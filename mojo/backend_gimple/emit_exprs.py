@@ -1783,6 +1783,16 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
         else:
             t = gen._new_val(ctype, f'{gen._env_param}->{gimple_ctypes._c_field_name(name)}')
         return ctype, t
+    # A module namespace alias (`import M as A` / `import M`), visible as a
+    # marker in this lexical scope but not a local/capture here. Lifted
+    # closures are emitted before their enclosing function body, so a
+    # function-body import recorded only when that body runs is absent from
+    # the closure's var_types; answer the marker value so member access and
+    # module-qualified calls resolve (see CODEGEN_selfhost_link_two_unqualified_calls).
+    if name in getattr(gen, '_module_alias_names', ()) and name not in gen.var_types:
+        t = gen._new_temp('int64_t')
+        gen._emit(f"  {t} = (int64_t)0;  /* module marker: {name} */")
+        return 'int64_t', t
     # Bare-imported module-scope `var` global (BUG-2026-009) — read it
     # via a real cross-translation-unit call into the DEFINING module's
     # own synthesized accessor, instead of falling through to the
