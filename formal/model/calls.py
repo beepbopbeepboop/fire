@@ -544,8 +544,7 @@ class ValueKinds:
                  callee_returns_value=None, callee_returns_none=None,
                  float_names=(), bool_names=(),
                  callee_is_bool=None, deref_kind=None,
-                 pointer_pointee_kind=None, callee_returned_parameter=None,
-                 functions=None):
+                 pointer_pointee_kind=None, callee_returned_parameter=None):
         self._int_names = frozenset(int_names)
         self._fn = fn
         self._string_names = frozenset(string_names)
@@ -569,8 +568,6 @@ class ValueKinds:
         self._param_kind = param_kind or (lambda name: None)
         self._slot_key = slot_key or (lambda expr: None)
         self._declared_kind = declared_kind or (lambda expr: None)
-        # Functions defined in this module (for closure detection)
-        self._functions = functions or {}
         # The hook that answers what a DEREFERENCE yields, and it is the one
         # kind question a load cannot answer from its own shape: a `p.value()`
         # is one word whether the pointee is an `Int64` or a `Float64`, so the
@@ -1060,7 +1057,7 @@ class ValueKinds:
 
         The vocabulary test `_param_list`'s parameter seeding uses — `int_names`
         and `string_names` are the build's own annotation vocabularies, read
-        from `formal/type_vocab.py` by both backends — and it answers None for
+        from `formal/types.py` by both backends — and it answers None for
         everything else, which is the safe direction: a container annotation
         (`List[Int]`), a `-> T` return type in a position that is not a
         declared type, and a name that is not in either vocabulary leave the
@@ -2155,14 +2152,6 @@ class ValueKinds:
         kind = self.locals.get(name)
         if kind is not None:
             return kind
-        # Check if this name is a function defined in this module
-        if name in self._functions:
-            # Check if this is a lifted lambda with captures (closure)
-            fn = self._functions[name]
-            if getattr(fn, "_capture_names", None):
-                return CLOSURE_KIND
-            # Plain function reference -> raw function pointer (not a closure)
-            return FUNCTION_PTR_KIND
         # A MODULE GLOBAL this function does not bind. Its value's shape is
         # stated at module level, in the slot's own initializer, and a use site
         # has nothing else to go on — so without this a container global is an
@@ -2255,9 +2244,6 @@ class ValueKinds:
             if e.op in ("*", "**"):
                 return None              # *args / **kwargs have no single kind
             return self.kind_of(e.operand)
-        if isinstance(e, F.LambdaExpr):
-            # A lambda expression evaluates to a closure (function pointer + environment)
-            return CLOSURE_KIND
         if isinstance(e, F.BinaryOp):
             if e.op in _COMPARISON_OPS or e.op in ("and", "or"):
                 return INT_KIND          # a comparison or a bool is 0/1
@@ -2619,7 +2605,7 @@ def bracket_value_params(fn):
 #   * `*args` / `**kwargs` at the call site, for the same reason.
 
 
-def _parameter_argument_shape(arg, rets=None, functions=None):
+def _parameter_argument_shape(arg, rets=None):
     """The KIND an argument's own SHAPE states, or None when it states none.
 
     Two rows and they are the same evidence: what the caller WROTE at this call
@@ -2654,27 +2640,6 @@ def _parameter_argument_shape(arg, rets=None, functions=None):
     nothing, so one opaque argument withdraws the whole parameter's kind rather
     than leaving it to be guessed at from the others.
     """
-    # Handle lambda expressions (capturing lambdas remain as LambdaExpr after lifting)
-    if isinstance(arg, F.LambdaExpr):
-        capture_names = getattr(arg, "_capture_names", None)
-        import sys
-        print(f"DEBUG _parameter_argument_shape: LambdaExpr, capture_names={capture_names}", file=sys.stderr)
-        if capture_names:
-            return CLOSURE_KIND
-        else:
-            return FUNCTION_PTR_KIND
-    
-    # Handle IdentExpr that refers to a lifted lambda function
-    if isinstance(arg, F.IdentExpr) and functions is not None:
-        fname = arg.name
-        if fname in functions:
-            fn = functions[fname]
-            capture_names = getattr(fn, "_capture_names", None)
-            if capture_names:
-                return CLOSURE_KIND
-            else:
-                return FUNCTION_PTR_KIND
-    
     if isinstance(arg, F.StringLiteral) and not getattr(arg, "is_bytes", 0):
         return STR_KIND
     if isinstance(arg, (F.ListExpr, F.TupleExpr, F.SetExpr)):
@@ -2936,10 +2901,8 @@ def parameter_kinds_by_call_site(functions, rets=None) -> dict:
                     passed.setdefault((callee, pname), set()).add(
                         (caller_name, arg.name))
                     continue
-                shape = _parameter_argument_shape(arg, rets, functions)
-                import sys
-                print(f"DEBUG parameter_kinds_by_call_site: claim for ({callee}, {pname}) = {shape}", file=sys.stderr)
-                claims.setdefault((callee, pname), set()).add(shape)
+                claims.setdefault((callee, pname), set()).add(
+                    _parameter_argument_shape(arg, rets))
     # A parameter's OWN DEFAULT is a claim on its kind, on exactly the footing a
     # call site's argument is. `def f(x="plain")` states what `x` holds as
     # plainly as `def f(x: String)` does, and its one call site `f()` says
@@ -2966,7 +2929,7 @@ def parameter_kinds_by_call_site(functions, rets=None) -> dict:
                                 or {}).items():
                 if pname not in names:
                     continue
-                shape = _parameter_argument_shape(expr, rets, functions)
+                shape = _parameter_argument_shape(expr, rets)
                 # A default the shape reader cannot classify (`None`, a name,
                 # an arithmetic expression) states NOTHING about the kind and
                 # must not join the set: a `None` in the unanimity set is a
@@ -3062,7 +3025,7 @@ def parameter_kinds_by_call_site(functions, rets=None) -> dict:
                             seen.add(agreed((node[0], site.name), active,
                                             depth + 1))
                         else:
-                            seen.add(_parameter_argument_shape(site, rets, functions))
+                            seen.add(_parameter_argument_shape(site, rets))
         active.discard(node)
         memo[node] = _agreed_parameter_kind(seen)
         return memo[node]
@@ -3120,10 +3083,7 @@ class ParameterKindReader:
 
     def for_function(self, fn_name):
         """The `param_kind` hook `ValueKinds` asks, bound to one function."""
-        result = lambda pname: self.table().get(fn_name, {}).get(pname)
-        import sys
-        print(f"DEBUG ParameterKindReader.for_function: fn_name={fn_name}, table={self.table()}", file=sys.stderr)
-        return result
+        return lambda pname: self.table().get(fn_name, {}).get(pname)
 
 
 

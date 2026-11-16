@@ -1,6 +1,6 @@
 """copy module for formal backend."""
-def copy(x):
+fn copy(x):
     return x
 
-def deepcopy(x):
+fn deepcopy(x):
     return x

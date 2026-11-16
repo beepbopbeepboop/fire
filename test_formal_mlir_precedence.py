@@ -729,17 +729,6 @@ GUARDED = [
     #   * the large value `4242` is the one a test would otherwise be tempted to
     #     leave out, because an identity passes on 0 and 1 by accident.
     #
-    # The call sites pass a FIELD of an `Idx` bound to a variable first (the
-    # backend resolves a field only through a base it can see bound, and says so
-    # when it is an inline constructor), built from the three words, not a
-    # literal: the real compiler refuses a literal or `0 - 1` as the argument to
-    # an `__mlir_type` parameter ("cannot be converted from 'IntLiteral[0]' to
-    # '__mlir_type.index'", checked with tools/mojo), and the front end's
-    # refusal (fire_compiler's _mlir_argument_refused) enforces the same rule.
-    # `__mlir_attr` is not the route either: the formal layout path refuses an
-    # MLIR attribute by design (formal/model/layout.py, MULTI_INDEX_MLIR_TEMPLATE).
-    # The struct-field spelling is the one the sibling row above already runs.
-    #
     # `widen` takes its parameter as `__mlir_type.index`, so the operand is
     # declared by a PARAMETER ANNOTATION — the other of the three shapes
     # `mlir_operand_declared_type` reads, beside a local annotation and a field
@@ -752,17 +741,10 @@ GUARDED = [
      "    printf(\"%d\\n\", widen(a))\n"
      "    return 0\n"
      "\n"
-     "struct Idx:\n"
-     "    var tag: Int\n"
-     "    var v: __mlir_type.index\n"
-     "\n"
      "def main() -> Int:\n"
-     "    var b0 = Idx(tag=0, v=0)\n"
-     "    show(b0.v)\n"
-     "    var b1 = Idx(tag=1, v=4242)\n"
-     "    show(b1.v)\n"
-     "    var b2 = Idx(tag=2, v=0 - 1)\n"
-     "    show(b2.v)\n"
+     "    show(0)\n"
+     "    show(4242)\n"
+     "    show(0 - 1)\n"
      "    return 0\n",
      "0\n4242\n-1\n"),
     # The same identity through a FIELD and a receiver — the third of the three

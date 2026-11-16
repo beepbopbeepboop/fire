@@ -81,37 +81,6 @@ def pool_slot(name):
     return sl
 
 
-def model_instructions(model):
-    """Extra rules a pool slot adds to every worker prompt that runs on MODEL (the slot's `instructions` list in
-    tools/pool.json), or [].
-
-    Keyed by MODEL, not by slot name, so a hand-run `--model` spawn of the same model gets the same rules as the
-    slot that normally runs it. The first use is the free OpenRouter router: a worker on it ran
-    `git config user.name openhands` in a linked worktree (2026-11-15), which writes the repository's shared
-    .git/config and so rewrote the author of every worktree's commits."""
-    out = []
-    for sl in load_pool()["slots"]:
-        if sl.get("model") == model:
-            for x in sl.get("instructions") or []:
-                if x not in out:
-                    out.append(x)
-    return out
-
-
-def with_model_rules(prompt, model):
-    """PROMPT with MODEL's extra rules added as their own section just before `## When you finish`, so they sit with
-    the rules and after `## Rules`: `_task_text` reads only what lies between `## The task` and `## Rules`, and must
-    keep reading the original task. Unchanged when the model has none."""
-    extra = model_instructions(model)
-    if not extra:
-        return prompt
-    block = "## Rules for this model\n\n" + "\n".join("- " + x for x in extra) + "\n\n"
-    marker = "## When you finish"
-    if marker in prompt:
-        return prompt.replace(marker, block + marker, 1)
-    return prompt.rstrip("\n") + "\n\n" + block.rstrip("\n") + "\n"
-
-
 GATES_FILE = os.path.join(MAIN, "tools", "gates.json")
 
 
@@ -131,18 +100,6 @@ def gate_skip_args():
 
 def pool_total():
     return sum(sl["count"] for sl in load_pool()["slots"])
-
-
-def mode():
-    """The campaign the pool is running, from tools/pool.json `mode`: `build` (high volume: the cheap landing gate,
-    no batch cap, land everything fast) or `drain` (work the backlog down: finishing and gate-repair work starts first,
-    batches of 8). One declaration, read by refill and the lander, instead of each guessing
-    from who is running or how the owner feels. An unreadable or unknown value is `drain`: the careful campaign."""
-    try:
-        m = load_pool().get("mode", "drain")
-    except (OSError, ValueError):
-        return "drain"
-    return m if m in ("build", "drain") else "drain"
 TERMINAL = {"integrated", "abandoned", "superseded"}
 
 
@@ -393,7 +350,6 @@ def cmd_spawn(a):
         prompt = open(os.path.join(MAIN, "tools", "control_prompt.md")).read().format(
             name=a.name, worktree=wt, branch=branch, main=MAIN, task=task.strip(),
             claims=", ".join(a.claim), control=os.path.join(MAIN, "tools", "control.py"))
-        prompt = with_model_rules(prompt, a.model)
         for src in a.file:  # reference inputs the worker may read, copied inside its sandbox
             shutil.copy(src, os.path.join(wt, ".tmp", os.path.basename(src)))
         open(os.path.join(wt, "TASK.md"), "w").write(prompt)
@@ -478,51 +434,8 @@ def done_and_gone(t, unmerged):
             and t.get("branch") not in unmerged)
 
 
-def integrator_holder():
-    """Who holds the integrator lock right now, or None when it is free. The lock is an flock, so "held" is asked of the
-    kernel (a probe lock attempt), not inferred from the file; the file's contents are the holder's record, written by
-    integrate.py's holder(). A held lock with no readable record (an integrator from before the record existed) reads {}."""
-    path = os.path.join(ctl_dir(), "integrator.lock")
-    if not os.path.exists(path):
-        return None
-    f = open(path, "a+")                      # append mode: reading must never truncate the holder's record
-    try:
-        try:
-            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            f.seek(0)
-            raw = f.read()
-            try:
-                rec = json.loads(raw)
-            except ValueError:
-                rec = {}
-            return rec if isinstance(rec, dict) else {}
-        fcntl.flock(f, fcntl.LOCK_UN)
-        return None
-    finally:
-        f.close()
-
-
-def describe_holder(rec):
-    """One status line for the integrator holding the lock: round, step, pid, and time left to its deadline."""
-    if not rec:
-        return "integrator: lock held, no holder record (an integrator from before the record existed)"
-    line = "integrator: round %s, step %s, pid %s" % (rec.get("round", "?"), rec.get("step", "?"), rec.get("pid", "?"))
-    if rec.get("deadline"):
-        left = (rec["deadline"] - time.time()) / 60.0
-        line += ", deadline " + ("in %.0f min" % left if left >= 0 else "PASSED %.0f min ago (it is overrunning)" % -left)
-    else:
-        line += ", no deadline"
-    if rec.get("merged"):
-        line += ", tasks " + " ".join(rec["merged"][:6]) + (" ..." if len(rec["merged"]) > 6 else "")
-    return line
-
-
 def cmd_status(a):
     reg = load()
-    h = integrator_holder()
-    if h is not None:
-        print(describe_holder(h))
     unmerged = unmerged_branches()
     items = sorted(reg.items(), key=lambda kv: kv[1]["slot"])
     shown = [(n, t) for n, t in items if a.all or not done_and_gone(t, unmerged)]
@@ -596,17 +509,6 @@ def norm_claim(c):
     if not m:
         raise ValueError("not a bug document or claim key: %r" % c)
     return "bug:" + m.group(1)
-
-
-def doc_claims(base):
-    """The claims a worker on bug doc BASE (a stem, e.g. `gate-stdlib-dylib`) holds. A gate ledger doc (`gate-<job>`)
-    is also the subject of the `gate:<job>` repair the verifier queues for that job, so its lane claims that too: one
-    item for scheduling, and `conflicts` then refuses either to start while the other is live, in both directions.
-    Two gate jobs share no claim, because the mapping is exact (the job is the whole rest of the stem), not a prefix."""
-    claims = ["bug:" + base]
-    if base.startswith("gate-") and len(base) > len("gate-"):
-        claims.append("gate:" + base[len("gate-"):])
-    return claims
 
 
 def external_conflicts(claims, skip=None):
@@ -711,21 +613,9 @@ def cmd_enqueue(a):
     if os.path.exists(os.path.join(qdir(), a.name + ".json")):
         sys.exit("task %s is already queued; a second enqueue would overwrite it (use free_task_name)" % a.name)
     # a task queued without --pool runs on whichever slot is free first (see refill); --pool only prefers one
-    # META arrives two ways: the CLI --meta flag is a JSON STRING, but in-process callers hand the
-    # queued item's meta as a DICT straight through the Namespace (integrate.py's proof review,
-    # bounce's re-queue) — json.loads on a dict is a TypeError that takes the whole land() pass
-    # down with it (measured 2026-12-08: five hours of no landings, master moving only on the
-    # controller's own commits). Accept both, and neither.
-    raw_meta = getattr(a, "meta", None)
-    if isinstance(raw_meta, dict):
-        meta = raw_meta
-    elif raw_meta:
-        meta = json.loads(raw_meta)
-    else:
-        meta = {}
     item = dict(name=a.name, claims=a.claim, base=a.base, task=task, files=a.file, needs=a.needs or [],
                 added=time.time(), pool=getattr(a, "pool", None), only=bool(getattr(a, "only", False)),
-                cls=getattr(a, "cls", None), meta=meta)
+                cls=getattr(a, "cls", None), meta=getattr(a, "meta", None) or {})
     json.dump(item, open(os.path.join(qdir(), a.name + ".json"), "w"), indent=1)
     print("queued %s (needs: %s)" % (a.name, ", ".join(item["needs"]) or "nothing"))
 
@@ -819,11 +709,7 @@ def mark_dead(model, sl, until=None, now=None):
     if until and until > now:
         end = until + RESET_MARGIN_S
     elif replenish_at(sl, now):
-        # a daily free tier: back when its tokens come back, not a fixed block — but never SOONER than one attempt
-        # window: the replenish is a wall-clock time, so a limit that lands just before it would otherwise buy an
-        # hour of quiet, and the next attempt would burn the same exhausted quota (2026-11-17: 12 h of work needs
-        # 12 h of quota, so a limit event always buys at least PROBE_EVERY_S)
-        end = max(replenish_at(sl, now), now + PROBE_EVERY_S)
+        end = replenish_at(sl, now)     # a daily free tier: back when its tokens come back, not a fixed block
     else:
         hours = sl.get("long_recover_days", 0) * 24 if strikes >= 2 and sl.get("long_recover_days") else sl["recover_hours"]
         end = now + hours * 3600
@@ -833,16 +719,8 @@ def mark_dead(model, sl, until=None, now=None):
     return hours
 
 
-PROBE_EVERY_S = 12 * 3600   # a limit event buys a daily tier this much quiet before its ban can end early,
-                            # AND the flat probe cadence of every daily tier without a probe_backoff field
+PROBE_EVERY_S = 12 * 3600   # a banned daily free tier is asked one word at most this often: they refill once a day
 PROBE_TIMEOUT_S = 180
-# Defaults for a slot that configures `"probe_backoff": {"base_s": …, "cap_s": …}` — the exponential
-# retry cadence for a banned tier: base_s after a refusal, doubling per refusal, capped at cap_s.
-# UNIQUE to nemotron-ultra for now (owner, 2026-12-08: "this backoff is unique to just this model");
-# every other daily-free tier keeps the flat PROBE_EVERY_S cadence. NVIDIA's free tokens are
-# independent of opencode's tiers — the ledger keys the full model string, so the bans never mix.
-PROBE_RETRY_BASE_S = 20
-PROBE_RETRY_CAP_S = 43200
 
 
 def probe_model(model):
@@ -860,13 +738,9 @@ def probe_free_bans(now=None, probe=probe_model):
     """Lift the ban on each banned daily free tier that answers, and drop bans for models no longer in the pool.
 
     A free tier's ban is a guess (its replenish time), and a limit can land minutes after a replenish, so the tier's
-    own answer decides: the ban is lifted at once when the tier answers, and otherwise re-asked on the slot's own
-    cadence — the FLAT PROBE_EVERY_S (one word, twice a day) for every daily tier, except a slot that configures
-    `"probe_backoff": {"base_s", "cap_s"}`, which retries exponentially: base_s after a refusal, doubling per
-    refusal, capped at cap_s (nemotron-ultra: 20 s -> 12 h, the owner's, 2026-12-08 — a burst limit is ridden out
-    in a minute; a spent daily quota converges to the flat cadence's pace by itself). A ban is keyed by MODEL, not
-    by slot, so removing the slot never cleared it: a model removed from pool.json kept its ledger row forever, and
-    re-adding it inherited the old ban. Removing the model now means removing its ban.
+    own answer decides: the ban is lifted at once when the tier answers, and otherwise re-asked every PROBE_EVERY_S.
+    A ban is keyed by MODEL, not by slot, so removing the slot never cleared it: a model removed from pool.json kept
+    its ledger row forever, and re-adding it inherited the old ban. Removing the model now means removing its ban.
 
     Returns the models it lifted. Called by refill, so a free tier recovers without a human running `probe-free`."""
     now = time.time() if now is None else now
@@ -876,34 +750,19 @@ def probe_free_bans(now=None, probe=probe_model):
     removed = [m for m in d if m not in pool_models]
     for m in removed:
         del d[m]
-    daily = {sl["model"]: sl for sl in slots if sl.get("replenish")}
+    daily = {sl["model"] for sl in slots if sl.get("replenish")}
     lifted, changed = [], bool(removed)
     for m, e in d.items():
-        sl = daily.get(m)
-        if sl is None or e["until"] <= now:
+        if m not in daily or e["until"] <= now or now - e.get("probed", 0) < PROBE_EVERY_S:
             continue
-        if now < e.get("next_probe", 0):
-            continue                      # not due yet: this tier's next probe, on its own cadence
         e["probed"] = now
         changed = True
         if probe(m):
             e["until"] = now
-            e.pop("next_probe", None)
-            e["probe_refusals"] = 0
             lifted.append(m)
             print("probe: %s answers; its ban is lifted" % m, flush=True)
         else:
-            n = e.get("probe_refusals", 0) + 1
-            e["probe_refusals"] = n
-            bo = sl.get("probe_backoff") or {}
-            if bo:
-                # the configured exponential cadence (nemotron-ultra's, and only its, for now)
-                wait = min(bo.get("base_s", PROBE_RETRY_BASE_S) * 2 ** (n - 1),
-                           bo.get("cap_s", PROBE_RETRY_CAP_S))
-            else:
-                wait = PROBE_EVERY_S      # the flat cadence every other daily tier keeps
-            e["next_probe"] = now + wait
-            print("probe: %s still refuses; retry in %d s" % (m, wait), flush=True)
+            print("probe: %s still refuses; next probe in %d s" % (m, PROBE_EVERY_S), flush=True)
     if changed:
         json.dump(d, open(os.path.join(ctl_dir(), LEDGER), "w"), indent=1)
     return lifted
@@ -1008,10 +867,7 @@ def auth_failed(t):
     return bool(AUTH_ERR.search(tail))
 
 
-FINISHING_PREFIXES = ("fix-merge-", "fix-red-", "fix-proof-", "fix-orch-", "fix-gate-", "fix-landed-", "bug-land-")   # tasks that carry finished work to master
-# bug-land-* is a LAND doc (integrate.land_doc): a finished branch that could not land.
-# fix-gate-* repairs master itself (a red gate job) and fix-landed-* repairs what verify_landed.py found after a
-# landing: both finish work that already exists, so both are finishing work, not fresh docs.
+FINISHING_PREFIXES = ("fix-merge-", "fix-red-", "fix-proof-", "fix-orch-")   # tasks that carry finished work to master
 def refill_key(item):
     """Queue order for refill: tasks that finish done work first, then oldest first."""
     return (0 if item["name"].startswith(FINISHING_PREFIXES) else 1, item["added"])
@@ -1143,52 +999,11 @@ def reset_cap(name, verdict):
         cr = t.setdefault("cap_review", {})
         cr["verdict"], cr["applied"] = verdict, time.strftime("%F %T")
         doc = cr.get("doc")
-    remove_review_doc(doc)
-
-
-def remove_review_doc(doc):
     if doc and os.path.exists(doc):
         os.remove(doc)
 
 
-def sweep_review_docs(dry_run=False):
-    """Remove every bugs/ORCH_REVIEW_*.md that nothing needs any more, and return the paths (removed, or to be removed).
-
-    A review doc is the evidence a capped chain is judged on, so it is needed exactly while something still depends on
-    it: a task that is still capped (`merge_capped`) and names it in its `cap_review`, or a live task or queued item
-    holding its `bug:ORCH_REVIEW_<slug>` claim (the reviewer working on it). Everything else is trash. The cases that
-    used to leave it behind: a STOP or no-verdict review (only FORWARD/FIXED removed it), a reviewer that vanished, a
-    capped task later abandoned or pruned, and a doc whose enqueue failed after the write. Derived from the state, so
-    it cleans up the docs those cases already left as well as any new ones. Called once per swarm pass."""
-    tasks = load()
-    needed = set()
-    for n, t in tasks.items():
-        cr = t.get("cap_review") or {}
-        if t.get("merge_capped") and cr.get("doc"):
-            needed.add(os.path.basename(cr["doc"]))
-        if t.get("state") not in TERMINAL and _working(n, t):
-            needed |= _review_claims(t.get("claims", []))
-    for f in os.listdir(qdir()):
-        if f.endswith(".json"):
-            try:
-                needed |= _review_claims(json.load(open(os.path.join(qdir(), f))).get("claims", []))
-            except (OSError, ValueError):
-                continue
-    gone = []
-    for path in sorted(glob.glob(os.path.join(MAIN, "bugs", "ORCH_REVIEW_*.md"))):
-        if os.path.basename(path) not in needed:
-            gone.append(path)
-            if not dry_run:
-                remove_review_doc(path)
-    return gone
-
-
-def _review_claims(claims):
-    """The review doc file names (`ORCH_REVIEW_<slug>.md`) that a list of claim keys holds."""
-    return {c[len("bug:"):] + ".md" for c in claims if c.startswith("bug:ORCH_REVIEW_")}
-
-
-CONTROLLER_FILES = {"TASK.md", "TASK_REPORT.md", "work.log", "exitcode", "REPORT.md"}   # written into a worker's tree by the controller, or (REPORT.md / TASK_REPORT.md) the worker's closing report, left untracked
+CONTROLLER_FILES = {"TASK.md", "work.log", "exitcode", "REPORT.md"}   # written into a worker's tree by the controller, or (REPORT.md) the worker's closing report, left untracked
 
 
 def tree_extras(wt):
@@ -1199,19 +1014,6 @@ def tree_extras(wt):
     st = subprocess.run(["git", "status", "--porcelain", "--untracked-files=all"],
                         capture_output=True, text=True, cwd=wt).stdout
     return [l[3:] for l in st.splitlines() if l[3:] not in CONTROLLER_FILES and not l[3:].startswith(".tmp/")]
-
-
-def tree_dirty_reason(p):
-    """Why worker tree P must be KEPT by cleanup, or None when it is clean and may go. A tree that vanished between the
-    listing and this check, or a `git status` that cannot run, is kept with its reason and never raised: one such tree
-    used to end the whole cleanup (2026-11-20: a tree removed mid-pass raised FileNotFoundError out of the thread pool,
-    and the swarm's cleanup, run twice per pass, ended every time)."""
-    if not os.path.isdir(p):
-        return "tree vanished during the pass"
-    try:
-        return "dirty" if tree_extras(p) else None
-    except OSError as e:
-        return "status failed: %s" % str(e)[:80]
 
 
 def retire_landed(name):
@@ -1376,9 +1178,7 @@ def cmd_refill(a):
 
     Circuit breaker: workers that died on arrival (a usage limit, an API outage) are bounced back to the queue with
     their worktree and branch removed, and nothing new starts for BREAKER_MIN minutes. Without it a limit turns this
-    loop into a worktree-and-branch factory. Drain mode (tools/pool.json `mode`) only ORDERS the queue
-    (refill_key: finishing work first); it never leaves a free slot idle. A free slot takes the best startable task,
-    a plain bug doc included (owner, 2026-11-15: qwen sat idle for hours behind a drain filter)."""
+    loop into a worktree-and-branch factory."""
     bounced = [n for n, t in list(load().items()) if dead_on_arrival(t) and bounce(n, t)]
     if bounced and not dead_models():   # a limit moved the work to another model; only an outage needs the pause
         json.dump({"until": time.time() + BREAKER_MIN * 60, "why": "%d workers died on arrival" % len(bounced)},
@@ -1413,7 +1213,7 @@ def cmd_refill(a):
     items = sorted(items_all, key=refill_key)
     started = 0
     items = [i for i in items if i["name"].startswith(tuple(a.prefix.split(",")))]
-    # The FORMAL lane is the owner's: its local Inkling runs formal* tasks by hand, and the swarm never starts one, on any slot
+    # The FORMAL lane is the owner's: its Qwen runs formal* tasks by hand, and the swarm never starts one, on any slot
     # (2026-10-31: queued formal tasks were started on haiku, which is paid and not for the formal lane).
     for it in items:
         if live + started >= a.target and not it["name"].startswith("fix-landed"):
@@ -1513,17 +1313,6 @@ def cmd_priority(a):
     print("integration priority: " + " > ".join(priority_list() or ["(none: slot order)"]))
 
 
-def cmd_mode(a):
-    """mode [build|drain] — declare which campaign the swarm is running (see mode()). With no argument, print it."""
-    if a.name:
-        if a.name not in ("build", "drain"):
-            sys.exit("mode is one of: build, drain")
-        p = load_pool()
-        p["mode"] = a.name
-        json.dump(p, open(POOL_FILE, "w"), indent=2)
-    print("mode: %s" % mode())
-
-
 def cmd_queue(a):
     """Every queued task, and what it waits on right now (computed here, so no pass has to log it)."""
     tasks, pool = load(), load_pool()
@@ -1564,7 +1353,7 @@ def cmd_ps(a):
     arguments: ours are launched with `run --model M --auto ... <PARENT>/work-N/TASK.md` (opencode v1: `--model M run --auto
     --dir <PARENT>/work-N`), theirs have neither."""
     tasks = load()
-    print("%-40s %-6s %-5s %-8s %-6s %-28s %s" % ("name", "pid", "alive", "tag", "cls", "model", "claims"))
+    print("%-40s %-6s %-5s %-6s %-28s %s" % ("name", "pid", "alive", "cls", "model", "claims"))
     for name, t in sorted(tasks.items()):
         if t.get("state") != "running":
             continue
@@ -1578,10 +1367,7 @@ def cmd_ps(a):
         claims = ",".join(t.get("claims") or [])[:40]
         model = (t.get("model") or t.get("pool") or "?")[:28]
         cls = (t.get("cls") or "?")[:6]
-        # a worker that exited with a DONE verdict and commits master lacks is waiting to LAND, not dead: the registry
-        # still says `running` until the integrator moves it, so `alive: no` alone reads as a crash (2026-11-15)
-        tag = "landable" if (not alive and state_of(t) == "exited-ok" and verdict(t) == "DONE" and ahead(t) > 0) else ""
-        print("%-40s %-6s %-5s %-8s %-6s %-28s %s" % (name[:40], pid, "yes" if alive else "no", tag, cls, model, claims))
+        print("%-40s %-6s %-5s %-6s %-28s %s" % (name[:40], pid, "yes" if alive else "no", cls, model, claims))
     # live process scan
     out = subprocess.run(["ps", "-axww", "-o", "pid=,etime=,rss=,args="], capture_output=True, text=True).stdout
     mine = other = 0
@@ -1795,8 +1581,6 @@ def cmd_cleanup(a):
     2026-11-10: a tree a plain PROCESS is working in (a hand-started test run, not a worker, not an
     opencode session, no outside claim) is also left alone — the run's cwd check is rescanned at the
     moment of removal, since the run of one is irreversible."""
-    for path in sweep_review_docs(dry_run=a.dry_run):
-        print("%s orchestration review doc %s" % ("would remove" if a.dry_run else "removed", path))
     reg = load()
     byw = {os.path.realpath(t["worktree"]): (n, t) for n, t in reg.items()}
     wt, cur = [], {}
@@ -1822,11 +1606,6 @@ def cmd_cleanup(a):
     except (RuntimeError, OSError, ValueError) as e:
         print("cleanup: %s; removing nothing" % e)     # cannot tell which trees a process is in: remove none
         return
-    # Every commit master has, read ONCE. A `git merge-base` per tree, run one after another over ~400 worker trees, was
-    # most of the 6-minute cleanup (2026-11-20), and the swarm runs cleanup twice a pass. None (unreadable) keeps every
-    # tree as unmerged: the conservative answer.
-    _rl = subprocess.run(["git", "rev-list", "master"], capture_output=True, text=True, cwd=MAIN)
-    merged_heads = set(_rl.stdout.split()) if _rl.returncode == 0 else None
     cands, kept = [], []
     for w in wt:
         p = os.path.realpath(w["path"])
@@ -1841,21 +1620,21 @@ def cmd_cleanup(a):
             kept.append((p, "live process in tree")); continue
         if _claimed_by_outside(p):
             kept.append((p, "claimed by an outside session")); continue
-        if w.get("branch") not in retire and (merged_heads is None or w.get("head") not in merged_heads):
+        if (w.get("branch") not in retire
+                and subprocess.run(["git", "merge-base", "--is-ancestor", w["head"], "master"], cwd=MAIN).returncode != 0):
             kept.append((p, "unmerged")); continue
         cands.append(p)
 
     # `git status` over a worker tree with a build/ in it is the slow step (~0.1-1 s each, 1900+ trees on
     # 2026-10-23 made the sequential loop outlast a 2-minute command timeout), and it is I/O bound, so fan it out.
+    def is_dirty(p):
+        return bool(tree_extras(p))             # the controller's own files (TASK.md, work.log, ...) are not dirt
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=a.jobs) as ex:
-        reasons = list(ex.map(tree_dirty_reason, cands))
+        dirty = list(ex.map(is_dirty, cands))
     safe = []
-    for p, r in zip(cands, reasons):
-        if r:
-            kept.append((p, r))
-        else:
-            safe.append(p)
+    for p, d in zip(cands, dirty):
+        (kept if d else safe).append((p, "dirty") if d else p)
     if safe and not a.dry_run:
         # The snapshot above predates the (parallel) git-status fan-out; rescan at the moment of the
         # irreversible step, so a run that started in the gap is still seen.
@@ -1971,11 +1750,7 @@ def restart(name, why, model=None):
     instead of round 300 of the same failure. A task whose doc is gone is not continued at all: 197 rounds of
     fix-gate-formal-host-import-shapes ran with no doc behind them (2026-11-10)."""
     t = load()[name]
-    if not doc_exists_for(t.get("claims", [])) and not t.get("rescue"):
-        # A rescue task (meta {"rescue": ...} riding into the record top-level at spawn) is doc-less
-        # BY DESIGN — the survey queued it for a family whose doc is gone — so the no-doc refusal
-        # below (the 197-round fix-gate-formal-host-import-shapes incident, 2026-11-10) does not
-        # apply; its budget is MAX_RESTARTS plus the worker's verdict-first off-ramp.
+    if not doc_exists_for(t.get("claims", [])):
         with registry() as reg:
             reg[name]["state"] = "abandoned"
         print("restart refused: %s has no bug doc for its claims %s; work exists only while its doc does"
@@ -2124,21 +1899,25 @@ def live_cwds(jobs=16):
     reads as "nothing is running anywhere"."""
     if not shutil.which("lsof"):
         raise RuntimeError("lsof is not available; cannot read process cwds")
-    # ONE lsof for every process's cwd. The old form ran `lsof -p PID` for each of the ~5,900 processes on the machine
-    # (~50 ms each, fanned out), which was the 6-minute cleanup (2026-11-20). `-d cwd -Fn` lists every cwd in one pass:
-    # `n<path>` lines, one per process. lsof exits non-zero when it cannot read some processes but still lists the rest,
-    # so only an empty output with a failure is an error. `jobs` is kept for callers; one call needs no fan-out.
-    try:
-        r = subprocess.run(["lsof", "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=300)
-    except (OSError, subprocess.SubprocessError) as e:
-        raise RuntimeError("lsof could not run: %s" % e)
-    if r.returncode != 0 and not r.stdout.strip():
-        raise RuntimeError("lsof failed: " + (r.stderr or "").strip()[:200])
-    cwds = set()
-    for line in r.stdout.splitlines():
-        if line.startswith("n") and len(line) > 1:
-            cwds.add(os.path.realpath(line[1:]))
-    return cwds
+    r = subprocess.run(["ps", "-axo", "pid="], capture_output=True, text=True)
+    if r.returncode != 0:
+        raise RuntimeError("ps failed: " + (r.stderr or r.stdout).strip()[:200])
+    pids = [int(x) for x in r.stdout.split()]
+
+    def one(pid):
+        try:
+            o = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
+                               capture_output=True, text=True, timeout=30).stdout
+        except (OSError, subprocess.SubprocessError):
+            return ""
+        for line in o.splitlines():
+            if line.startswith("n"):
+                return os.path.realpath(line[1:])
+        return ""
+
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=jobs) as ex:
+        return {c for c in ex.map(one, pids) if c}
 
 
 def busy_task_names(dirs, tasks):
@@ -2199,9 +1978,6 @@ def cmd_sync(a):
         else:
             doc_exists = doc_exists_for(it.get("claims", []))
         if not doc_exists:
-            if (it.get("meta") or {}).get("rescue"):
-                continue        # a rescue task is queued FOR a family whose doc is gone — the
-                                # absence is its premise, not staleness (survey_dead_work)
             removed.append(it["name"])
             if not dry:
                 _os.remove(path)
@@ -2228,24 +2004,10 @@ def cmd_sync(a):
         # A pid that is gone is not running. Record that, so the registry stops saying "running" for a worker that is
         # not (2026-11-10: a killed README worker stayed "running" for hours, shown by ps and claims). A task whose
         # session is still live is left alone, and an unreadable listing (live is None) changes nothing.
-        newly_dead = []
         with registry() as reg:
             for n in dead_running:
                 if n not in live and n in reg and reg[n].get("state") == "running":
                     reg[n]["state"] = "exited-err"
-                    newly_dead.append(n)
-        # Record a limit death HERE, on the pass that records the death: limit_hit reads the worker's work.log from
-        # its worktree, and the cleanup later in this same pass deletes a dead worker's tree. The ban's other
-        # readers (swarm's retire_dead, refill's bounce) run after that cleanup, so a limit death recorded there
-        # finds no log and the ban never lands — the exhausted model is then re-fed its next worker, which dies in
-        # a second (2026-11-17: two quota deaths left the ledger untouched and the model kept spawning).
-        for n in newly_dead:
-            t = tasks.get(n, {})
-            if t.get("pool") and t.get("model") and t.get("model") not in dead_models() and limit_hit(t):
-                _sl = find_slot(t["pool"])
-                if _sl is not None:
-                    h = mark_dead(t["model"], _sl, limit_reset(t))
-                    print("  banned %s for %.1f h: its worker hit a usage limit" % (t["model"], h), flush=True)
     if dead_running:
         print("sync: running-but-dead-in-registry=%d" % len(dead_running))
         for n in dead_running:
@@ -2286,12 +2048,6 @@ def cmd_sync(a):
             if sl is not None and m not in dead_models() and auth_failed(t):
                 hours = mark_dead(m, sl)
                 print("  banned %s for %.1f h: its worker could not authenticate" % (m, hours))
-                continue
-            # A usage-limit death is never restarted on the same model: the day's quota is spent, the next worker
-            # would die in a second, and the doc re-feeds to another model instead. (The ban usually lands in the
-            # state update above and is then caught by no_restart_reason; this covers the trees it missed.)
-            if limit_hit(t):
-                print("  skipped %s: its worker died on a usage limit; the doc is re-fed, not restarted" % n)
                 continue
             # Pool guard: never restart a worker whose slot is disabled (count 0) or already full,
             # and never one whose model is banned — a banned model's new worker only fails again.
@@ -2366,17 +2122,11 @@ def main():
     s.add_argument("--needs", nargs="*"); s.add_argument("--pool", default=None, help="the pool slot this task prefers")
     s.add_argument("--only", action="store_true", help="the task runs ONLY on its --pool slot (waits for it, never moves)")
     s.add_argument("--cls", choices=CLASSES, default=None, help="the work class: only slots of this class take it")
-    s.add_argument("--meta", default=None,
-                   help='JSON object stored on the queued item; its keys ride into the spawned task '
-                        'top-level. Rescue workers carry {"rescue": <dead task>} so sync/restart know '
-                        'the missing doc IS their premise, not staleness.')
     s.set_defaults(f=cmd_enqueue)
     sub.add_parser("probe-free", help="lift the ban on any daily free tier that answers a one-word prompt").set_defaults(f=cmd_probe_free)
     s = sub.add_parser("refill"); s.add_argument("--target", type=int, default=None, help="default: the pool's total slots")
     s.add_argument("--prefix", default="", help="start only queued tasks whose name begins with this"); s.set_defaults(f=cmd_refill)
     s = sub.add_parser("priority"); s.add_argument("names", nargs="*"); s.set_defaults(f=cmd_priority)
-    s = sub.add_parser("mode"); s.add_argument("name", nargs="?", choices=["build", "drain"])
-    s.set_defaults(f=cmd_mode)
     sub.add_parser("queue").set_defaults(f=cmd_queue)
     s = sub.add_parser("memtrim"); s.add_argument("--floor", type=float, default=4.0)
     s.add_argument("--interval", type=float, default=3.0); s.add_argument("--once", action="store_true"); s.set_defaults(f=cmd_memtrim)

@@ -29,20 +29,6 @@ UUID_CMD = 0x1B
 BUILD_VERSION_CMD = 0x32
 MAIN_CMD = 0x80000028
 DYLD_INFO_ONLY_CMD = 0x80000022
-DYLD_CHAINED_FIXUPS_CMD = 0x80000034
-DYLD_EXPORTS_TRIE_CMD = 0x80000033
-SYMTAB_CMD = 0x02
-DYSYMTAB_CMD = 0x0B
-SOURCE_VERSION_CMD = 0x1A
-FUNCTION_STARTS_CMD = 0x2B
-DATA_IN_CODE_CMD = 0x29
-RPATH_CMD = 0x1C
-CODE_SIGNATURE_CMD = 0x1D
-ROUTINES_64_CMD = 0x11
-
-# Chained fixups constants
-DYLD_CHAINED_FIXUPS_FORMAT = 0
-DYLD_CHAINED_PTR_FORMAT = 1
 
 MAGIC_64 = 0xFEEDFACF
 CPU_TYPE_ARM64 = 0x0100000C
@@ -170,25 +156,20 @@ def stub_size(arch: str = "arm64") -> int:
 
 # dyld bind opcodes (classic LC_DYLD_INFO binding)
 BIND_DONE = 0x00
-BIND_SET_DYLIB_ORDINAL_IMM = 0x00  # immediate ordinal in low 4 bits (0x01-0x0F), 0x00 = BIND_DONE
-# 0x30 = BIND_SET_SYMBOL_TRAILING_FLAGS_IMM. 0x40 is SET_TYPE_IMM.
-# Writing 0x40 here desynchronises the stream — the first character of
-# every symbol is eaten as the flags byte, and every later opcode is read
-# from the wrong offset, which is what made dyld (and `codesign`, which
-# runs the same validator) reject the image outright.
-BIND_SET_SYMBOL_TRAILING_FLAGS_IMM = 0x30
-BIND_SET_TYPE_IMM = 0x40
+BIND_SET_DYLIB_ORDINAL_IMM = 0x10
+BIND_SET_SYMBOL_TRAILING_FLAGS_IMM = 0x40
+BIND_SET_TYPE_IMM = 0x50
 # The segment index is the low nibble OF THE OPCODE: ld emits a literal 0x72
 # (0x70 | segment 2) followed by the ULEB offset. Writing 0x70 and then the
 # segment as a separate byte — as this used to — makes dyld read the segment
 # byte as the offset, so it bound at __DATA_CONST+2 and left the real GOT slot
 # at zero for the stub to branch through.
-BIND_SET_SEGMENT_AND_OFFSET_ULEB = 0x60
-BIND_DO_BIND = 0x70
+BIND_SET_SEGMENT_AND_OFFSET_ULEB = 0x70
+BIND_DO_BIND = 0x90
 BIND_TYPE_POINTER = 0x1
 # Flag byte ld emits for a function symbol (verified against the lazy-bind
 # stream of an ld-linked C program calling printf: `40 5f "_printf\0" 90 00`).
-BIND_SYMBOL_FLAGS_FUNCTION = 0x00
+BIND_SYMBOL_FLAGS_FUNCTION = 0x5F
 GOT_SEGMENT_INDEX = 2      # segment ordinal of __DATA_CONST (0=__PAGEZERO, 1=__TEXT)
 
 LIBSYSTEM_PATH = b"/usr/lib/libSystem.B.dylib\0"
@@ -210,7 +191,7 @@ PAGEZERO_SIZE = 0x100000000
 TEXT_BASE = 0x100000000
 DATA_BASE = TEXT_BASE + 0x4000
 LINKEDIT_BASE = TEXT_BASE + 0x8000
-PAGE_SIZE = 0x1000
+PAGE_SIZE = 0x4000
 
 
 def _linkedit_vm(linkedit_file: int, g_vm: int, g_size: int) -> int:
@@ -252,22 +233,16 @@ DYLINKER_CMDSIZE = len(_dylinker_cmd())
 
 # sizeofcmds of each executable layout (see the two builders below).
 NOEXTERN_SIZEOFCMDS = 72 + 152 + 72 + 48 + DYLINKER_CMDSIZE + 24 + 24 + 24
-# EXTERN_SIZEOFCMDS = base sizeofcmds for extern layout (no formal dylibs, no globals)
-# Actual sum of load command sizes (18 commands, no LC_CODE_SIGNATURE):
-# PAGEZERO(72) + TEXT(232) + DATA_CONST(152) + LINKEDIT(72)
-# + LOAD_DYLINKER(40) + UUID(24) + SYMTAB(24) + DYSYMTAB(80)
-# + LOAD_DYLIB(libSystem, 56) + BUILD_VERSION(24) + MAIN(24) + SOURCE_VERSION(16)
-# + FUNCTION_STARTS(16) + DATA_IN_CODE(16)
-# + LC_DYLD_CHAINED_FIXUPS(16) + LC_DYLD_EXPORTS_TRIE(16)
-# + LC_ROUTINES_64(32)
-# + LC_RPATH(libSystem, 20)
-# + LC_SEGMENT_64 for __DATA (72+80=152)
-# = 1084
-# RPATH is added per formal dylib, not in base.
-EXTERN_SIZEOFCMDS = 1084
+EXTERN_SIZEOFCMDS = (72 + 232 + 152 + 72 + 48 + DYLINKER_CMDSIZE + 24
+                     + 24 + 56 + 24)
 
-# The `__DATA` segment is now always emitted (to match chained fixups starts array).
-# Its segment command (72) plus one section header (80).
+# The `__DATA` segment a module-global slot table needs: its segment command
+# (72) plus one section header (80). A PARAMETER of the two layouts above
+# rather than a constant folded into them, because whether an image HAS module
+# state is a property of the source, and a program with no `global NAME` in it
+# must keep the layout it had — the entry offset moves with sizeofcmds, so
+# folding this in unconditionally would move every image on the tree for a
+# segment most of them do not have.
 DATA_SIZEOFCMDS = 72 + 80
 
 # Where `__DATA` is MAPPED for every image this module emits, Mach-O and dylib
@@ -305,7 +280,7 @@ GLOBALS_VM = TEXT_BASE + 0x400000
 # command, so the process dies of SIGILL/SIGKILL at launch with nothing on
 # stderr — which is exactly what this reserve exists to prevent. (The dylib
 # builder has always had this slack; see dylib_code_offset.)
-CODE_SIGNATURE_CMDSIZE = 48
+CODE_SIGNATURE_CMDSIZE = 16
 
 
 
@@ -355,13 +330,8 @@ def _text_filesize(body_end: int) -> int:
     `codesign` rejects outright). Growing __TEXT keeps vmaddr == TEXT_BASE +
     fileoff for every segment, so nothing the codegen computed off the entry
     base or a stub address moves.
-
-    However, on macOS 15+, dyld requires the __TEXT segment to be at least
-    96KB for ASLR to work properly. A smaller __TEXT segment causes dyld to fail
-    with mmap EINVAL when trying to slide the dylib.
     """
-    MIN_TEXT_SIZE = 0x18000  # 96KB minimum for ASLR compatibility
-    return max(_align_up(body_end, PAGE_SIZE), MIN_TEXT_SIZE)
+    return _align_up(body_end, PAGE_SIZE)
 
 
 def _write_text_segment(file: bytearray, o: int, filesize: int,
@@ -429,7 +399,7 @@ SG_READ_ONLY = 0x10
 # cosmetic: a main executable without MH_DYLDLINK and MH_PIE is killed by
 # dyld before it reaches its entry point (verified by bisecting the load
 # commands of a hand-built image — the same image runs with these flags set).
-MH_EXECUTE_FLAGS = MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE | 0x18000  # MH_HAS_TLV_DESCRIPTORS
+MH_EXECUTE_FLAGS = MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL | MH_PIE
 
 # The same set `ld` writes for a dylib: MH_NOUNDEFS | MH_DYLDLINK | MH_TWOLEVEL
 # | MH_NO_REEXPORTED_DYLIBS (0x100085). It used to be the literal 0x800005,
@@ -522,9 +492,16 @@ def build_macho_executable(code: bytes, arch: str = "arm64",
     patch(o + 60, "<I", 1)   # initprot r-- (dyld maps it read-only)
     o += 72
 
-    # Note: LC_DYLD_INFO_ONLY is omitted; we use LC_DYLD_CHAINED_FIXUPS instead
-    # (required on macOS 15+). The classic bind opcodes are not emitted.
-    # This saves 48 bytes in sizeofcmds and one load command.
+    patch(o + 0, "<I", DYLD_INFO_ONLY_CMD)
+    patch(o + 4, "<I", 48)
+    # No rebase stream. The address-valued module globals are filled by CODE in
+    # the startup stub rather than by the loader; see
+    # `arm64_codegen._emit_global_init` for the measurement behind that choice,
+    # which is that a classic LC_DYLD_INFO_ONLY rebase stream is parsed and then
+    # silently ignored on the macOS this backend runs on.
+    patch(o + 8, "<I", 0)
+    patch(o + 12, "<I", 0)
+    o += 48
 
     file[o : o + DYLINKER_CMDSIZE] = _dylinker_cmd()
     o += DYLINKER_CMDSIZE
@@ -545,7 +522,7 @@ def build_macho_executable(code: bytes, arch: str = "arm64",
     patch(o + 0, "<I", MAIN_CMD)
     patch(o + 4, "<I", 24)
     patch(o + 8, "<Q", entryoff)
-    patch(o + 16, "<Q", 536870912)  # 512MB stack size like gimple binary
+    patch(o + 16, "<Q", 0)
     o += 24
 
     assert o <= entryoff, (o, entryoff)
@@ -574,10 +551,10 @@ def extern_entry_offset(dylib_install_names=(), has_globals: bool = False) -> in
     """File offset of the entry point for the extern executable layout.
 
     The no-dependency case is the historical constant; each linked dylib adds
-    one LC_LOAD_DYLIB and one LC_RPATH to the load-command list, which pushes
-    the entry point down (the code has to start after the whole list, with room
-    for the LC_CODE_SIGNATURE codesign appends). The codegen needs this BEFORE
-    it emits, because the entry offset decides the base address every ADRP and
+    one LC_LOAD_DYLIB to the load-command list, which pushes the entry point
+    down (the code has to start after the whole list, with room for the
+    LC_CODE_SIGNATURE codesign appends). The codegen needs this BEFORE it
+    emits, because the entry offset decides the base address every ADRP and
     relative branch is computed against — hence a function rather than a
     constant.
 
@@ -585,9 +562,8 @@ def extern_entry_offset(dylib_install_names=(), has_globals: bool = False) -> in
     and with the same consequence: it moves the entry point, so the codegen has
     to know it before emitting and the linker has to use the same value."""
     extra = sum(dylib_command_size(n) for n in dylib_install_names)
-    # Each dylib also adds an RPATH command (20 bytes for @rpath)
-    rpath_size = len(dylib_install_names) * 20
-    return executable_entry_offset(EXTERN_SIZEOFCMDS + extra + rpath_size)
+    return executable_entry_offset(EXTERN_SIZEOFCMDS + extra
+                                   + (DATA_SIZEOFCMDS if has_globals else 0))
 
 
 def _bind_info(external_syms: list[str], dylib_of: dict = None,
@@ -613,12 +589,8 @@ def _bind_info(external_syms: list[str], dylib_of: dict = None,
     read-only page (an EXC_BAD_ACCESS inside dyld's own applyFixups).
     """
     out = bytearray()
-    import sys
-    print(f"DEBUG _bind_info: external_syms={external_syms}, dylib_of={dylib_of}", file=sys.stderr)
     for i, sym in enumerate(external_syms):
-        print(f"DEBUG _bind_info: processing sym={sym}, ordinal={(dylib_of or {}).get(sym, 1)}", file=sys.stderr)
         ordinal = (dylib_of or {}).get(sym, 1)
-        print(f"DEBUG _bind_info: out len before={len(out)}", file=sys.stderr)
         out += bytes((BIND_SET_DYLIB_ORDINAL_IMM | ordinal,))
         out += bytes((BIND_SET_SYMBOL_TRAILING_FLAGS_IMM,))
         # BIND_OPCODE_SET_SYMBOL_TRAILING_FLAGS_IMM is *trailing*: the symbol
@@ -663,148 +635,13 @@ def _bind_info(external_syms: list[str], dylib_of: dict = None,
         # so the answer cannot be a guess made here: the caller hands over
         # source spellings, and `macho_export_name`/`_c_export_name` are the two
         # ends of the one rule they are all read against.
-        print(f"DEBUG _bind_info: writing sym={sym!r}, bytes={sym.encode()!r}", file=sys.stderr)
-        sym_bytes = sym.encode()
-        print(f"DEBUG _bind_info: sym_bytes={sym_bytes!r}, len={len(sym_bytes)}", file=sys.stderr)
-        print(f"DEBUG _bind_info: out len before={len(out)}", file=sys.stderr)
-        out += sym_bytes
+        out += sym.encode()
         out += b"\0"
-        print(f"DEBUG _bind_info: out len after={len(out)}, out[-10:]={bytes(out[-10:])!r}", file=sys.stderr)
         out += bytes((BIND_SET_TYPE_IMM | BIND_TYPE_POINTER,))
         out += bytes((BIND_SET_SEGMENT_AND_OFFSET_ULEB | got_segment,))
         _uleb(out, i * 8)           # offset within __DATA_CONST
         out += bytes((BIND_DO_BIND,))
-        print(f"DEBUG _bind_info: out len after sym={sym}: {len(out)}", file=sys.stderr)
     out += bytes((BIND_DONE,))
-    return bytes(out)
-
-
-def _chained_fixups_info(external_syms: list[str], dylib_of: dict = None,
-                          got_segment: int = GOT_SEGMENT_INDEX,
-                          segment_vms: dict = None) -> bytes:
-    """Generate chained fixups (LC_DYLD_CHAINED_FIXUPS) for modern dyld.
-
-    Uses the arm64e format (format=0) with 64-bit fixup entries.
-    This matches what ld64 produces on macOS 15+.
-    """
-    if dylib_of is None:
-        dylib_of = {}
-    
-    # Build imports list: each unique (dylib_ordinal, symbol) pair
-    imports = []  # list of (ordinal, symbol_name)
-    sym_to_import = {}  # (ordinal, symbol) -> import_index
-    
-    for sym in external_syms:
-        ordinal = dylib_of.get(sym, 1)  # default to libSystem (ordinal 1)
-        key = (ordinal, sym)
-        if key not in sym_to_import:
-            sym_to_import[key] = len(imports)
-            imports.append(key)
-    
-    n_imports = len(imports)
-    if n_imports == 0:
-        return bytes()
-    
-    # Build symbols string table: concatenated null-terminated symbol names
-    # The first symbol is empty (offset 0), then each import's symbol
-    symbols_data = b'\0'  # offset 0 = empty string
-    sym_to_offset = {0: 0}  # import_index -> symbol offset in string table
-    for i, (ordinal, sym) in enumerate(imports):
-        sym_to_offset[i] = len(symbols_data)
-        symbols_data += sym.encode('utf-8') + b'\0'
-    symbols_size = len(symbols_data)
-    
-    # Build imports array: each entry is (addend << 8) | ordinal
-    # where addend is the byte offset into the symbols string table
-    # (This matches Apple's chained fixups format: low 8 bits = ordinal, high 24 bits = addend)
-    imports_array = []
-    for i, (ordinal, sym) in enumerate(imports):
-        addend = sym_to_offset[i]
-        imports_array.append((addend << 8) | ordinal)
-    
-    imports_size = n_imports * 4
-    
-    # Build fixup chains for DATA_CONST segment (segment 2 in Mach-O)
-    # We need one fixup per GOT entry (one per external_syms)
-    # The fixups are chained together in a single chain for DATA_CONST
-    
-    # Fixup entry format (arm64e, format=0): 64-bit
-    # bits 0-11:   next (offset to next fixup in chain, multiple of 8, 0 = end)
-    # bits 12-23:  target (page-relative offset of the pointer to fix up)
-    # bits 24-31:  ordinal (import index into imports array)
-    # bits 32-39:  addend (addend for symbol, usually 0)
-    # bits 40-43:  format (0 = arm64e)
-    # bits 44-63:  reserved (0)
-    
-    fixup_chains = []  # list of (target_offset, import_index, next_offset)
-    for i, sym in enumerate(external_syms):
-        ordinal = dylib_of.get(sym, 1)
-        import_index = sym_to_import[(ordinal, sym)]
-        got_offset = i * 8  # page-relative offset in DATA_CONST (each GOT entry is 8 bytes)
-        next_offset = 8 if i < len(external_syms) - 1 else 0
-        fixup_chains.append((got_offset, import_index, next_offset))
-    
-    fixups_size = len(fixup_chains) * 8
-    
-    # Layout:
-    # Header: 28 bytes
-    # Starts: 16 bytes (4 segments * 4 bytes)
-    # Imports: imports_size bytes
-    # Symbols: symbols_size bytes
-    # Fixup chains: fixups_size bytes (8-byte aligned)
-    
-    header_size = 28
-    starts_size = 16
-    # Fixup chains area starts after symbols, 8-byte aligned
-    fixup_chains_start = header_size + starts_size + imports_size + symbols_size
-    fixup_chains_start = (fixup_chains_start + 7) & ~7
-    
-    total_size = fixup_chains_start + fixups_size
-    total_size = (total_size + 7) & ~7
-    
-    out = bytearray(total_size)
-    
-    # Header
-    struct.pack_into('<IIIIIII', out, 0,
-                     0,                    # fixup_format = 0 (arm64e)
-                     header_size,          # starts_offset
-                     header_size + starts_size,  # imports_offset
-                     header_size + starts_size + imports_size,  # symbols_offset
-                     n_imports,            # imports_count
-                     1,                    # imports_format = 1 (DYLD_CHAINED_PTR_FORMAT)
-                     0)                    # symbols_format
-    
-    # Starts array: 4 entries for segments 1,2,3,4 (TEXT, DATA_CONST, DATA, LINKEDIT)
-    # Each entry is byte offset from start of fixup chains area to first fixup in that segment's chain
-    # Segment 1 (TEXT): no fixups
-    # Segment 2 (DATA_CONST): fixups start at offset 0 in fixup chains area
-    # Segment 3 (DATA): no fixups
-    # Segment 4 (LINKEDIT): no fixups
-    struct.pack_into('<IIII', out, header_size, 0, 0, 0, 0)
-    
-    # Imports array
-    for i, imp_val in enumerate(imports_array):
-        struct.pack_into('<I', out, header_size + starts_size + i * 4, imp_val)
-    
-    # Symbols string table
-    out[header_size + starts_size + imports_size : header_size + starts_size + imports_size + symbols_size] = symbols_data
-    
-    # Fixup chains (64-bit entries) - arm64e format (format=0)
-    # bits 0-11:   next
-    # bits 12-23:  target
-    # bits 24-31:  addend
-    # bits 32-39:  ordinal
-    # bits 40-43:  format
-    # bits 44-63:  reserved
-    for i, (target_offset, import_index, next_offset) in enumerate(fixup_chains):
-        entry = (next_offset & 0xFFF)
-        entry |= (target_offset & 0xFFF) << 12
-        entry |= (0) << 24          # addend = 0
-        entry |= (import_index & 0xFF) << 32  # ordinal at bits 32-39
-        entry |= (0) << 40          # format = 0 (arm64e)
-        entry |= (0) << 44          # reserved
-        struct.pack_into('<Q', out, fixup_chains_start + i * 8, entry)
-    
     return bytes(out)
 
 
@@ -1077,9 +914,8 @@ def build_macho_executable_extern(
     for k, d in enumerate(dylibs):
         for sym in d.get("symbols") or ():
             dylib_of[sym] = k + 2          # ordinal 1 is libSystem
-    import sys
-    print(f"DEBUG build_macho_executable_extern: dylibs symbols = {[list(d.get('symbols', []))[:5] for d in dylibs]}", file=sys.stderr)
-    print(f"DEBUG build_macho_executable_extern: dylib_of has heap_malloc = {'heap_malloc' in dylib_of}", file=sys.stderr)
+    bind = _bind_info(external_syms, dylib_of)
+    bind_len = len(bind)
 
     # Everything in __TEXT, then one page per `8 * n` of GOT, then __LINKEDIT
     # — all sized from the content, so a program past the first page gets more
@@ -1094,54 +930,16 @@ def build_macho_executable_extern(
     g_size = _align_up(len(gblob), PAGE_SIZE) if has_globals else 0
     g_vm = GLOBALS_VM if has_globals else 0
     _check_globals_do_not_overlap_text(text_size, has_globals)
-    # No classic bind opcodes - we use chained fixups only
-    bind_len = 0
     bind_file = g_file + g_size if has_globals else data_file + data_size
-    # Reserve space for code signature at end of __LINKEDIT (ad-hoc signatures are ~400 bytes)
-    SIGNATURE_SPACE = 400
-    # chained_fixups_len + exports_trie_len + signature_space (estimated)
-    linkedit_len = 400 + 56 + 28
     got_base_vm = TEXT_BASE + data_file
-    dylib_sizes = [dylib_command_size(d["install_name"]) for d in dylibs]
-    dylib_total = sum(dylib_sizes)
-    # Each linked dylib adds one RPATH command (20 bytes for @rpath)
-    rpath_size = len(dylibs) * 20
-    sizeofcmds = (EXTERN_SIZEOFCMDS + sum(dylib_sizes) + rpath_size
+    sizeofcmds = (EXTERN_SIZEOFCMDS + sum(
+        dylib_command_size(d["install_name"]) for d in dylibs)
         + (DATA_SIZEOFCMDS if has_globals else 0))
-    import sys
-    print(f"DEBUG SIZE: EXTERN={EXTERN_SIZEOFCMDS}, dylib_sizes={dylib_sizes}, dylib_total={sum(dylib_sizes)}, rpath_size={rpath_size}, DATA={DATA_SIZEOFCMDS if has_globals else 0}, sizeofcmds={sizeofcmds}", file=sys.stderr)
-    # The extern layout emits 14 load commands (PAGEZERO, TEXT, DATA_CONST,
-    # LINKEDIT, LOAD_DYLINKER, UUID, SYMTAB, DYSYMTAB,
-    # LOAD_DYLIB libSystem, BUILD_VERSION, MAIN, SOURCE_VERSION, FUNCTION_STARTS,
-    # DATA_IN_CODE); each linked dylib adds one more,
-    # and the __DATA segment one more still.
-    # Note: NO LC_CODE_SIGNATURE emitted - codesign adds it in reserved space.
-    # Base: 14 + 2 (DYLD_CHAINED_FIXUPS, DYLD_EXPORTS_TRIE) + 1 (LC_ROUTINES_64) + 1 (LC_RPATH libSystem) = 18
-    # (LC_DYLD_INFO_ONLY removed)
-    # Each formal dylib adds LC_LOAD_DYLIB + LC_RPATH = 2 commands
-    # Base: 19 commands (PAGEZERO, TEXT, DATA_CONST, DATA, LINKEDIT, LOAD_DYLINKER,
-    # UUID, SYMTAB, DYSYMTAB, LOAD_DYLIB libSystem, BUILD_VERSION, MAIN,
-    # SOURCE_VERSION, FUNCTION_STARTS, DATA_IN_CODE,
-    # LC_DYLD_CHAINED_FIXUPS, LC_DYLD_EXPORTS_TRIE, LC_ROUTINES_64, LC_RPATH libSystem)
-    ncmds = 19 + len(dylibs) * 2
-    # File must be large enough for __LINKEDIT segment (aligned to PAGE_SIZE)
-    # Pre-compute chained fixups and exports trie sizes to allocate enough space
-    chained_fixups = _chained_fixups_info(external_syms, dylib_of)
-    chained_fixups_len = len(chained_fixups)
-    n_formal_dylibs = len(dylibs)
-    imports_count = 1 + n_formal_dylibs
-    imports_size = imports_count * 4
-    starts_size = 16
-    imports_offset = 28 + starts_size
-    symbols_offset = imports_offset + imports_size
-    exports_trie_len = 28 + starts_size + imports_size + 2
-    exports_trie_len = (exports_trie_len + 7) & ~7
-    # Ensure __LINKEDIT filesize includes chained fixups + exports trie + signature (ad-hoc sig is ~400-500 bytes)
-    # The gimple binary has 5776 bytes with signature at offset 5360, so we need ~6KB
-    linkedit_len = chained_fixups_len + exports_trie_len + 2048
-    linkedit_filesize = _align_up(linkedit_len, PAGE_SIZE)
-    linkedit_fileoff = bind_file
-    file = bytearray(bind_file + linkedit_filesize)
+    # The extern layout emits 10 load commands (…LC_LOAD_DYLIB libSystem,
+    # LC_BUILD_VERSION, LC_MAIN); each linked dylib adds one more, and the
+    # __DATA segment one more still.
+    ncmds = 10 + len(dylibs) + (1 if has_globals else 0)
+    file = bytearray(bind_file + bind_len)
 
     def patch(off: int, fmt: str, *vals) -> None:
         struct.pack_into(fmt, file, off, *vals)
@@ -1200,102 +998,42 @@ def build_macho_executable_extern(
     patch(s + 56, "<I", 0)
     patch(s + 60, "<I", 0)
     patch(s + 64, "<I", 0x6)
-    patch(s + 68, "<I", 1)
+    patch(s + 68, "<I", 0)
     patch(s + 72, "<I", 0)
     o += 72 + 80
 
-    # Always emit a __DATA segment to match the chained fixups starts array expectation
-    # (TEXT, DATA_CONST, DATA, LINKEDIT). The gimple binary always has one.
     if has_globals:
         o = _write_data_segment(file, o, g_vm, g_file, g_size, gblob)
-    else:
-        # Minimal __DATA segment with a dummy __data section
-        # Place it after DATA_CONST in the file
-        data_vm = GLOBALS_VM
-        data_file = data_file + data_size  # after DATA_CONST
-        data_size = PAGE_SIZE
-        o = _write_data_segment(file, o, data_vm, data_file, data_size, b"\0" * PAGE_SIZE)
 
     # __LINKEDIT
-    # Estimate linkedit size: chained fixups + exports trie + signature space
-    # We'll compute actual sizes after generating the data
-    chained_fixups = _chained_fixups_info(external_syms, dylib_of)
-    chained_fixups_len = len(chained_fixups)
-    
-    # Build exports trie to get its size
-    n_formal_dylibs = len(dylibs)
-    imports_count = 1 + n_formal_dylibs
-    imports_size = imports_count * 4
-    starts_size = 16
-    imports_offset = 28 + starts_size
-    symbols_offset = imports_offset + imports_size
-    exports_trie_len = 28 + starts_size + imports_size + 2
-    exports_trie_len = (exports_trie_len + 7) & ~7
-    
-    # Ensure __LINKEDIT filesize includes chained fixups + exports trie + signature (ad-hoc sig is ~400-500 bytes)
-    # The gimple binary has 5776 bytes with signature at offset 5360, so we need ~6KB
-    linkedit_len = chained_fixups_len + exports_trie_len + 2048
+    linkedit_len = bind_len
     patch(o + 0, "<I", SEGMENT_64_CMD)
     patch(o + 4, "<I", 72)
     file[o + 8 : o + 24] = b"__LINKEDIT".ljust(16, b"\0")
     patch(o + 24, "<Q", _linkedit_vm(bind_file, g_vm, g_size))
     patch(o + 32, "<Q", _align_up(linkedit_len, PAGE_SIZE))
     patch(o + 40, "<Q", bind_file)
-    patch(o + 48, "<Q", _align_up(linkedit_len, PAGE_SIZE))
+    patch(o + 48, "<Q", linkedit_len)
     patch(o + 56, "<I", 1)   # maxprot r--: __LINKEDIT holds the code signature
     patch(o + 60, "<I", 1)   # initprot r--; dyld only reads the bind opcodes
     o += 72
 
-    # LC_DYLD_CHAINED_FIXUPS - required on macOS 15+ for code signing
-    # Note: we skip classic LC_DYLD_INFO_ONLY bind opcodes since we have chained fixups
-    # This is the modern format required on macOS 15+
-    chained_fixups_off = bind_file  # no classic bind data
-    patch(o + 0, "<I", DYLD_CHAINED_FIXUPS_CMD)
-    patch(o + 4, "<I", 16)
-    patch(o + 8, "<I", chained_fixups_off)
-    patch(o + 12, "<I", chained_fixups_len)
-    o += 16
-    file[chained_fixups_off : chained_fixups_off + chained_fixups_len] = chained_fixups
-
-    # LC_DYLD_EXPORTS_TRIE - required on macOS 15+ for chained fixups
-    # Minimal header with no exports (dyld will use chained fixups for binding)
-    exports_trie_off = chained_fixups_off + chained_fixups_len
-    # imports_count = 1 (libSystem) + number of formal dylibs
-    n_formal_dylibs = len(dylibs)
-    imports_count = 1 + n_formal_dylibs
-    imports_size = imports_count * 4
-    starts_size = 16  # 4 segments * 4 bytes
-    imports_offset = 28 + 16
-    symbols_offset = imports_offset + imports_size
-    exports_trie_len = 28 + 16 + imports_size + 2  # header + starts + imports + null terminators
-    exports_trie_len = (exports_trie_len + 7) & ~7  # align to 8
-    patch(o + 0, "<I", DYLD_EXPORTS_TRIE_CMD)
-    patch(o + 4, "<I", 16)
-    patch(o + 8, "<I", exports_trie_off)
-    patch(o + 12, "<I", exports_trie_len)
-    o += 16
-    # Write minimal exports trie header
-    exports_header = bytearray(exports_trie_len)
-    struct.pack_into('<IIIIIII', exports_header, 0,
-                     0,                    # fixup_format = 0 (legacy)
-                     28,                   # starts_offset (after header)
-                     28 + 16,              # imports_offset (after starts: 4 segments * 4 bytes)
-                     symbols_offset,       # symbols_offset
-                     imports_count,        # imports_count (libSystem + formal dylibs)
-                     1,                    # imports_format = 1 (DYLD_CHAINED_PTR_FORMAT)
-                     0)                    # symbols_format
-    # Write starts (4 segments * 4 bytes = 16 bytes)
-    struct.pack_into('<IIII', exports_header, 28, 0, 0, 0, 0)
-    # Write imports (imports_count * 4 bytes)
-    # libSystem: ordinal=1, addend=0
-    # formal dylibs: ordinal=2, 3, ... addend=0
-    # Format: (addend << 8) | ordinal
-    for i in range(imports_count):
-        ordinal = i + 1
-        struct.pack_into('<I', exports_header, imports_offset + i * 4, (0 << 8) | ordinal)
-    # Write symbols (minimal: empty strings)
-    struct.pack_into('<BB', exports_header, symbols_offset, 0, 0)
-    file[exports_trie_off : exports_trie_off + exports_trie_len] = exports_header
+    # LC_DYLD_INFO_ONLY -> bind_off/bind_size = bind data in __LINKEDIT;
+    # rebase_off/rebase_size stay zero (see the noextern builder for why).
+    # NOTE: dyld_info_command fields are uint32_t, not uint64_t.
+    patch(o + 0, "<I", DYLD_INFO_ONLY_CMD)
+    patch(o + 4, "<I", 48)
+    patch(o + 8, "<I", 0)
+    patch(o + 12, "<I", 0)
+    patch(o + 16, "<I", bind_file)            # bind_off
+    patch(o + 20, "<I", bind_len)             # bind_size
+    patch(o + 24, "<I", 0)         # weak_bind_off/size/...
+    patch(o + 28, "<I", 0)
+    patch(o + 32, "<I", 0)
+    patch(o + 36, "<I", 0)
+    patch(o + 40, "<I", 0)
+    patch(o + 44, "<I", 0)
+    o += 48
 
     # LC_LOAD_DYLINKER
     file[o : o + DYLINKER_CMDSIZE] = _dylinker_cmd()
@@ -1307,40 +1045,6 @@ def build_macho_executable_extern(
     patch(o + 4, "<I", 24)
     o += 24
 
-    # LC_SYMTAB - required for classic dyld bind format
-    # We don't have a real symbol table, so set to empty
-    patch(o + 0, "<I", SYMTAB_CMD)
-    patch(o + 4, "<I", 24)
-    patch(o + 8, "<I", 0)               # symoff (no symbol table)
-    patch(o + 12, "<I", 0)              # nsyms
-    patch(o + 16, "<I", 0)              # stroff
-    patch(o + 20, "<I", 0)              # strsize
-    o += 24
-
-    # LC_DYSYMTAB — provides indirect symbol table for classic bind
-    dysymtab_off = bind_file + bind_len  # after bind data in __LINKEDIT
-    patch(o + 0, "<I", DYSYMTAB_CMD)
-    patch(o + 4, "<I", 80)
-    patch(o + 8, "<I", 0)      # ilocalsym
-    patch(o + 12, "<I", 0)     # nlocalsym
-    patch(o + 16, "<I", 0)     # iextdefsym
-    patch(o + 20, "<I", 0)     # nextdefsym
-    patch(o + 24, "<I", 0)     # iundefsym
-    patch(o + 28, "<I", 0)     # nundefsym
-    patch(o + 32, "<I", 0)     # tocoff
-    patch(o + 36, "<I", 0)     # ntoc
-    patch(o + 40, "<I", 0)     # modtaboff
-    patch(o + 44, "<I", 0)     # nmodtab
-    patch(o + 48, "<I", 0)     # extrefsymoff
-    patch(o + 52, "<I", 0)     # nextrefsyms
-    patch(o + 56, "<I", 0)     # indirectsymoff
-    patch(o + 60, "<I", 0)     # nindirectsyms
-    patch(o + 64, "<I", 0)     # extreloff
-    patch(o + 68, "<I", 0)     # nextrel
-    patch(o + 72, "<I", 0)     # locreloff
-    patch(o + 76, "<I", 0)     # nlocrel
-    o += 80
-
     # LC_LOAD_DYLIB (libSystem)
     #
     # The name slice must be exactly as wide as the name. Writing 27 bytes
@@ -1385,187 +1089,8 @@ def build_macho_executable_extern(
     patch(o + 0, "<I", BUILD_VERSION_CMD)
     patch(o + 4, "<I", 24)
     patch(o + 8, "<I", 1)             # platform: macOS
-    patch(o + 12, "<I", 0x001B0200)   # minos 27.2
-    patch(o + 16, "<I", 0x001B0200)   # sdk 27.2
-    patch(o + 20, "<I", 0)            # ntools
-    o += 24
-
-    # LC_MAIN
-    patch(o + 0, "<I", MAIN_CMD)
-    patch(o + 4, "<I", 24)
-    patch(o + 8, "<Q", entryoff)
-    patch(o + 16, "<Q", 536870912)  # 512MB stack size like gimple binary
-    o += 24
-
-    # LC_SOURCE_VERSION
-    patch(o + 0, "<I", SOURCE_VERSION_CMD)
-    patch(o + 4, "<I", 16)
-    patch(o + 8, "<Q", 0)
-    o += 16
-
-    # LC_RPATH (for @rpath support in linked dylibs)
-    # Add one for the formal dylib path
-    for d in dylibs:
-        rpath = "@rpath"
-        rpath_name = rpath.encode("utf-8") + b"\0"
-        rpath_cmdsize = (12 + len(rpath_name) + 3) & ~3
-        patch(o + 0, "<I", RPATH_CMD)
-        patch(o + 4, "<I", rpath_cmdsize)
-        patch(o + 8, "<I", 12)  # path offset
-        file[o + 12 : o + 12 + len(rpath_name)] = rpath_name
-        o += rpath_cmdsize
-
-    # LC_RPATH for libSystem (required for libSystem.dylib)
-    rpath = "@rpath"
-    rpath_name = rpath.encode("utf-8") + b"\0"
-    rpath_cmdsize = (12 + len(rpath_name) + 3) & ~3
-    patch(o + 0, "<I", RPATH_CMD)
-    patch(o + 4, "<I", rpath_cmdsize)
-    patch(o + 8, "<I", 12)  # path offset
-    file[o + 12 : o + 12 + len(rpath_name)] = rpath_name
-    o += rpath_cmdsize
-
-    # LC_ROUTINES_64 (required for macOS 15+)
-    # Minimal header: init_address=0, init_module=0, reserved=0
-    patch(o + 0, "<I", ROUTINES_64_CMD)
-    patch(o + 4, "<I", 32)
-    patch(o + 8, "<Q", 0)  # init_address
-    patch(o + 16, "<Q", 0)  # init_module
-    patch(o + 24, "<Q", 0)  # reserved
-    o += 32
-
-    # LC_FUNCTION_STARTS (empty for now)
-    patch(o + 0, "<I", FUNCTION_STARTS_CMD)
-    patch(o + 4, "<I", 16)
-    patch(o + 8, "<I", 0)  # dataoff
-    patch(o + 12, "<I", 0)  # datasize
-    o += 16
-
-    # LC_DATA_IN_CODE (empty for now)
-    patch(o + 0, "<I", DATA_IN_CODE_CMD)
-    patch(o + 4, "<I", 16)
-    patch(o + 8, "<I", 0)  # dataoff
-    patch(o + 12, "<I", 0)  # datasize
-    o += 16
-
-    # Note: We do NOT emit LC_CODE_SIGNATURE here.
-    # codesign will add its own LC_CODE_SIGNATURE load command in the reserved space.
-    # We reserve CODE_SIGNATURE_CMDSIZE bytes after the load commands for this.
-    # The LC_CODE_SIGNATURE that codesign adds will point to signature data in __LINKEDIT.
-    pass
-
-    import sys
-    print(f"DEBUG ASSERT: o={o}, entryoff={entryoff}, sizeofcmds={sizeofcmds}, EXTERN_SIZEOFCMDS={EXTERN_SIZEOFCMDS}, has_globals={has_globals}", file=sys.stderr, flush=True)
-    assert o + CODE_SIGNATURE_CMDSIZE <= entryoff, (o, entryoff)
-    # Fill the CODE_SIGNATURE_CMDSIZE padding with a non-zero pattern
-    # so it doesn't look like a load command (cmd=0, cmdsize=0).
-    pad_start = o
-    pad_end = entryoff
-    for i in range(pad_start, pad_end):
-        file[i] = 0xCC  # INT3 instruction, non-zero
-    print(f"DEBUG: got_base_vm={hex(got_base_vm)}, stub_base_vm={hex(stub_base_vm)}, ssize={ssize}, n={n}", file=sys.stderr)
-    file[entryoff : entryoff + len(code)] = code
-    for i in range(n):
-        got_vm = got_base_vm + i * 8
-        stub_vm = stub_base_vm + i * ssize
-        f = stub_file + i * ssize
-        print(f"DEBUG: stub {i}: got_vm={hex(got_vm)}, stub_vm={hex(stub_vm)}, f={f}", file=sys.stderr)
-        file[f : f + ssize] = _stub_bytes(got_vm, stub_vm, arch)
-    # No classic bind opcodes - we use chained fixups only
-    if has_globals:
-        file[g_file : g_file + len(gblob)] = gblob
-    _stamp_content_uuid(file, uuid_at)
-    _assert_no_unclaimed_bytes(file, [(0, text_size), (data_file, data_size)]
-                               + ([(g_file, g_size)] if has_globals else [])
-                               + [(bind_file, _align_up(400, PAGE_SIZE))])
-    return bytes(file)
-
-    # LC_UUID
-    uuid_at = o + 8
-    patch(o + 0, "<I", UUID_CMD)
-    patch(o + 4, "<I", 24)
-    o += 24
-
-    # LC_SYMTAB - required for classic dyld bind format
-    # We don't have a real symbol table, so set to empty
-    patch(o + 0, "<I", SYMTAB_CMD)
-    patch(o + 4, "<I", 24)
-    patch(o + 8, "<I", 0)               # symoff (no symbol table)
-    patch(o + 12, "<I", 0)              # nsyms
-    patch(o + 16, "<I", 0)              # stroff
-    patch(o + 20, "<I", 0)              # strsize
-    o += 24
-
-    # LC_DYSYMTAB — provides indirect symbol table for classic bind
-    dysymtab_off = bind_file + bind_len  # after bind data in __LINKEDIT
-    patch(o + 0, "<I", DYSYMTAB_CMD)
-    patch(o + 4, "<I", 80)
-    patch(o + 8, "<I", 0)      # ilocalsym
-    patch(o + 12, "<I", 0)     # nlocalsym
-    patch(o + 16, "<I", 0)     # iextdefsym
-    patch(o + 20, "<I", 0)     # nextdefsym
-    patch(o + 24, "<I", 0)     # iundefsym
-    patch(o + 28, "<I", 0)     # nundefsym
-    patch(o + 32, "<I", 0)     # tocoff
-    patch(o + 36, "<I", 0)     # ntoc
-    patch(o + 40, "<I", 0)     # modtaboff
-    patch(o + 44, "<I", 0)     # nmodtab
-    patch(o + 48, "<I", 0)     # extrefsymoff
-    patch(o + 52, "<I", 0)     # nextrefsyms
-    patch(o + 56, "<I", 0)     # indirectsymoff
-    patch(o + 60, "<I", 0)     # nindirectsyms
-    patch(o + 64, "<I", 0)     # extreloff
-    patch(o + 68, "<I", 0)     # nextrel
-    patch(o + 72, "<I", 0)     # locreloff
-    patch(o + 76, "<I", 0)     # nlocrel
-    o += 80
-
-    # LC_LOAD_DYLIB (libSystem)
-    #
-    # The name slice must be exactly as wide as the name. Writing 27 bytes
-    # ("/usr/lib/libSystem.B.dylib\0") into a 26-byte slice makes bytearray
-    # *insert* the extra byte and shift everything after it right by one, which
-    # left the finished image a byte longer than __LINKEDIT's declared
-    # filesize — one unclaimed trailing byte, which is all it takes for
-    # `codesign` to refuse the whole executable with "main executable failed
-    # strict validation" and for the extern path to be unbuildable.
-    patch(o + 0, "<I", LOAD_DYLIB_CMD)
-    patch(o + 4, "<I", 56)
-    patch(o + 8, "<I", 24)
-    patch(o + 12, "<I", 0)          # timestamp
-    patch(o + 16, "<I", 0x10000)    # current version
-    patch(o + 20, "<I", 0x10000)    # compatibility version
-    file[o + 24 : o + 24 + len(LIBSYSTEM_PATH)] = LIBSYSTEM_PATH
-    o += 56
-
-    # One LC_LOAD_DYLIB per linked formal library, in the order the caller
-    # listed them — which is what fixes the dylib ordinals the bind stream
-    # uses (ordinal 1 is libSystem, so these are 2, 3, …). A dependency the
-    # loader cannot satisfy makes dyld refuse the image at launch, so the
-    # path recorded is the dylib's real location rather than its `@rpath`
-    # install name (which would additionally need an LC_RPATH here).
-    for d in dylibs:
-        name = d["install_name"].encode("utf-8") + b"\0"
-        dsize = dylib_command_size(d["install_name"])
-        patch(o + 0, "<I", LOAD_DYLIB_CMD)
-        patch(o + 4, "<I", dsize)
-        patch(o + 8, "<I", 24)
-        patch(o + 12, "<I", 0)          # timestamp
-        patch(o + 16, "<I", 0x10000)    # current version
-        patch(o + 20, "<I", 0x10000)    # compatibility version
-        file[o + 24 : o + 24 + len(name)] = name
-        o += dsize
-
-    # LC_BUILD_VERSION — not optional decoration. Without it this image is
-    # rejected by `codesign` with "main executable failed strict validation"
-    # (dyld has no declared platform/minimum OS to validate the load commands
-    # against), which is why the extern path could not be signed at all. Every
-    # other layout here has always carried one.
-    patch(o + 0, "<I", BUILD_VERSION_CMD)
-    patch(o + 4, "<I", 24)
-    patch(o + 8, "<I", 1)             # platform: macOS
-    patch(o + 12, "<I", 0x001B0200)   # minos 27.2
-    patch(o + 16, "<I", 0x001B0200)   # sdk 27.2
+    patch(o + 12, "<I", 0x000B0000)   # minos 11.0
+    patch(o + 16, "<I", 0x000B0000)   # sdk 11.0
     patch(o + 20, "<I", 0)            # ntools
     o += 24
 
@@ -1581,24 +1106,19 @@ def build_macho_executable_extern(
     # `codesign -s -` needs to add LC_CODE_SIGNATURE without landing it on the
     # first instructions.
     assert o + CODE_SIGNATURE_CMDSIZE <= entryoff, (o, entryoff)
-    import sys
-    print(f"DEBUG: got_base_vm={hex(got_base_vm)}, stub_base_vm={hex(stub_base_vm)}, ssize={ssize}, n={n}", file=sys.stderr)
     file[entryoff : entryoff + len(code)] = code
     for i in range(n):
         got_vm = got_base_vm + i * 8
         stub_vm = stub_base_vm + i * ssize
         f = stub_file + i * ssize
-        print(f"DEBUG: stub {i}: got_vm={hex(got_vm)}, stub_vm={hex(stub_vm)}, f={f}", file=sys.stderr)
         file[f : f + ssize] = _stub_bytes(got_vm, stub_vm, arch)
-    import sys
-    print(f"DEBUG build_macho_executable_extern: writing bind at offset {bind_file}, len={bind_len}, bind_data={bind.hex()[:100]}", file=sys.stderr)
     file[bind_file : bind_file + bind_len] = bind
     if has_globals:
         file[g_file : g_file + len(gblob)] = gblob
     _stamp_content_uuid(file, uuid_at)
     _assert_no_unclaimed_bytes(file, [(0, text_size), (data_file, data_size)]
                                + ([(g_file, g_size)] if has_globals else [])
-                               + [(bind_file, _align_up(bind_len + 400, PAGE_SIZE))])
+                               + [(bind_file, bind_len)])
     return bytes(file)
 
 
@@ -1845,20 +1365,11 @@ def dylib_load_commands(install_name: str, has_externs: bool,
     text_sections = (2 if has_externs else 1) + (1 if has_mod_init else 0)
     text_cmdsize = 72 + 80 * text_sections
     dep_cmds = sum(dylib_command_size(d) for d in deps)
-    # LC_DYLD_CHAINED_FIXUPS (16 bytes) only when has_externs
-    # LC_DYLD_EXPORTS_TRIE (16 bytes) always
-    chained_fixups_cmdsize = 16 if has_externs else 0
-    exports_trie_cmdsize = 16
-    sizeofcmds = (text_cmdsize + 72 + id_cmdsize + 24 + 24  # __TEXT, __LINKEDIT, LC_ID_DYLIB, LC_BUILD_VERSION, LC_UUID
-                  + chained_fixups_cmdsize + exports_trie_cmdsize  # LC_DYLD_CHAINED_FIXUPS, LC_DYLD_EXPORTS_TRIE
-                  + dep_cmds
+    sizeofcmds = (text_cmdsize + 72 + id_cmdsize + 24 + 24 + 48 + 16 + dep_cmds
                   + (dylib_command_size(LIBSYSTEM_PATH.decode()) + 152
                      if has_externs else 0)
                   + (DATA_SIZEOFCMDS if has_globals else 0))
-    # Base commands: __TEXT, __LINKEDIT, LC_ID_DYLIB, LC_BUILD_VERSION, LC_UUID,
-    # LC_DYLD_CHAINED_FIXUPS (if has_externs), LC_DYLD_EXPORTS_TRIE
-    base_ncmds = 5 + (1 if has_externs else 0) + 1
-    return sizeofcmds, (base_ncmds + (2 if has_externs else 0) + len(deps)
+    return sizeofcmds, (7 + (2 if has_externs else 0) + len(deps)
                         + (1 if has_globals else 0))
 
 
@@ -2041,22 +1552,17 @@ def build_macho_dylib(code: bytes, base_addr: int, exports: list,
     # `_assert_no_unclaimed_bytes` still sees every byte claimed, and the code
     # signature `codesign` appends after this lands where it always did.
     #
-    # With no externs there IS no chained fixups stream, so the trie is the whole of
-    # __LINKEDIT's content and `chained_fixups_file` is 0 as it was: a `linkedit_len`
-    # computed from the (empty) chained fixups stream would be negative and every byte of
+    # With no externs there IS no bind stream, so the trie is the whole of
+    # __LINKEDIT's content and `bind_off` is 0 as it was: a `linkedit_len`
+    # computed from the (empty) bind stream would be negative and every byte of
     # the trie past `linkedit_file` would be unclaimed, which is the invariant
     # `_assert_no_unclaimed_bytes` exists to catch — as it did, here, in the four
     # x86-64 dylib cases that build a library with no externs.
     if n:
-        chained_fixups = _chained_fixups_info(external_syms, dylib_of,
-                                              segment_vms={"__DATA_CONST": got_base_vm})
-        chained_fixups_len = len(chained_fixups)
-        chained_fixups_file = _align_up(linkedit_file + len(trie), 8)
-        linkedit_len = chained_fixups_file + chained_fixups_len - linkedit_file
+        bind_file = _align_up(linkedit_file + len(trie), 8)
+        linkedit_len = bind_file + len(bind) - linkedit_file
     else:
-        chained_fixups = b""
-        chained_fixups_len = 0
-        chained_fixups_file = 0
+        bind_file = 0
         linkedit_len = len(trie)
     file = bytearray(linkedit_file + linkedit_len)
 
@@ -2161,25 +1667,15 @@ def build_macho_dylib(code: bytes, base_addr: int, exports: list,
     patch(o + 4, "<I", 24)
     o += 24
 
-    # Use modern chained fixups (LC_DYLD_CHAINED_FIXUPS) instead of classic bind opcodes (LC_DYLD_INFO_ONLY).
-    # Required for macOS 15+ compatibility.
-    # Only emit LC_DYLD_CHAINED_FIXUPS when there are external symbols to fix up.
-    if n:
-        chained_fixups = _chained_fixups_info(external_syms, dylib_of,
-                                              segment_vms={"__DATA_CONST": got_base_vm})
-        chained_fixups_len = len(chained_fixups)
-        chained_fixups_file = _align_up(linkedit_file + len(trie), 8)
-        patch(o, "<I", DYLD_CHAINED_FIXUPS_CMD)
-        patch(o + 4, "<I", 16)
-        patch(o + 8, "<I", chained_fixups_file)
-        patch(o + 12, "<I", chained_fixups_len)
-        o += 16
-        linkedit_len = chained_fixups_file + chained_fixups_len - linkedit_file
-    else:
-        chained_fixups = b""
-        chained_fixups_len = 0
-        chained_fixups_file = 0
-        linkedit_len = len(trie)
+    patch(o, "<I", DYLD_INFO_ONLY_CMD)
+    patch(o + 4, "<I", 48)
+    # bind_off/bind_size in that field order, so dyld has GOT slots to fill;
+    # rebase_off/rebase_size stay zero (see the noextern builder).
+    patch(o + 8, "<I", 0)
+    patch(o + 12, "<I", 0)
+    patch(o + 16, "<I", bind_file)
+    patch(o + 20, "<I", len(bind))
+    o += 48
 
     patch(o, "<I", DYLD_EXPORTS_TRIE_CMD)
     patch(o + 4, "<I", 16)
@@ -2201,8 +1697,7 @@ def build_macho_dylib(code: bytes, base_addr: int, exports: list,
     if init_blob:
         file[init_file : init_file + len(init_blob)] = init_blob
     file[linkedit_file : linkedit_file + len(trie)] = trie
-    if n:
-        file[chained_fixups_file : chained_fixups_file + chained_fixups_len] = chained_fixups
+    file[bind_file : bind_file + len(bind)] = bind
     _stamp_content_uuid(file, uuid_at)
     _assert_no_unclaimed_bytes(
         file,

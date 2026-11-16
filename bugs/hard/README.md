@@ -6,20 +6,24 @@ deleted in the same commit, as for any bug.
 
 | doc | what it needs | for |
 |---|---|---|
-| `CODEGEN_stdlib_dylib_lazy_undefined_refs.md` | see doc | workers |
-| `CODEGEN_python_stdlib_closure_compilation.md` | see doc | workers |
+| `CODEGEN_simd_and_array_values_erase_to_int64.md` | see doc | workers |
+| `CODEGEN_simd_and_array_values_erase_to_int64-part4.md` | see doc | workers |
+| `CODEGEN_tagged_generator_mixed_type_step2.md` | see doc | workers |
 | `COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md` | see doc | workers |
+| `COMPILE_FAIL_Tools_c-analyzer_c_analyzer___main__.md` | see doc | workers |
+| `COMPILE_FAIL_Tools_c-analyzer_c_analyzer___main__-part4.md` | see doc | workers |
+| `COMPILE_FAIL_Tools_c-analyzer_c_common_scriptutil.md` | see doc | workers |
+| `COMPILE_FAIL_Tools_c-analyzer_c_common_tables.md` | see doc | workers |
+| `COMPILE_FAIL_Tools_c-analyzer_c_parser_parser___init__.md` | see doc | workers |
+| `COMPILE_FAIL_Tools_cases_generator_analyzer.md` | see doc | workers |
+| `DIAGNOSTICS_align_decorator.md` | see doc | workers |
+| `DIAGNOSTICS_binding_deferrals.md` | see doc | workers |
+| `DIAGNOSTICS_formatting_modular.md` | see doc | workers |
+| `DIAGNOSTICS_lsp_error_recovery.md` | see doc | workers |
 | `DIAGNOSTICS_missing_validation_modular.md` | see doc | workers |
-| `GATE_recover_land_remainder.md` | see doc | workers |
-| `GATE_red_recover-land_2026-11-02-part5.md` | see doc | workers |
-| `GATE_red_recover-land_2026-11-02-part5-part2.md` | see doc | workers |
+| `DIAGNOSTICS_mlir_annotations.md` | see doc | workers |
+| `DIAGNOSTICS_mojoc_imports.md` | see doc | workers |
+| `DIAGNOSTICS_trait_conformance.md` | see doc | workers |
 | `GPU_offload_validation_modular.md` | see doc | workers |
-| `GPU_offload_validation_nvidia.md` | see doc | workers |
-| `CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md` | see doc | workers |
-| `FORMAL_eval_eq_mojo_bridge_red_on_head.md` | see doc | workers |
-| `FORMAL_x86_endtoend_memory_ceiling.md` | see doc | workers |
-| `GIR_selfhost_compiled_output_diverges.md` | see doc | workers |
-| `CODEGEN_contextlib_aexit_dynamic_await_on_async_generator.md` | see doc | workers |
-| `CODEGEN_contextlib_exit_wrapper_captured_callback.md` | see doc | workers |
-| `CODEGEN_contextlib_inner_async_with_requires_compiled_aenter_aexit.md` | see doc | workers |
-| `FORMAL_x86_endtoend_memory_ceiling_over8GB.md` | see doc | workers |
+| `SUITE_gimplerunner_21_failing.md` | see doc | workers |
+| `SUITE_silentnoop.md` | see doc | workers |

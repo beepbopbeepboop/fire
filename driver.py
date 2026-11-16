@@ -27,7 +27,6 @@ import build_stdlib_dylib as bsd
 import gimple_codegen
 from gimple_codegen import compile_linked
 from build_config import (find_gcc, find_gxx,
-                          optional_unit_cc, optional_unit_cc_flags,
                           optional_unit_compile_failed, optional_unit_libs,
                           optional_unit_source,
                           referenced_optional_runtime_units)
@@ -91,7 +90,6 @@ def _build(c_code, stdlib, dylibs, objects, target, gcc, objflags, link_driver,
 
     link = [link_driver, '-o', target, client_o] + list(objects) + link_dylibs
     link += list(extra_libs)
-    link += ['-lm']  # math library for floor, pow, fmod, etc.
     for rp in rpaths:
         link += [f'-Wl,-rpath,{rp}']
     if platform.system() == 'Darwin':
@@ -191,7 +189,7 @@ def _compile_optional_unit(unit, src, plain, gcc):
 
 def compile_program(input_file, src, output=None, run=True,
                     opt_flag=None, debug_flag=None, program_args=None,
-                    auto_gpu=True, gpu_target="metal"):
+                    auto_gpu=True):
     """Compile (and optionally run) a Mojo program through the module-cache system.
     Returns the program's exit code when run / 0 on a successful build, or None if
     the build failed (caller decides the fallback)."""
@@ -205,7 +203,7 @@ def compile_program(input_file, src, output=None, run=True,
     # unit either directly in this module or inside an elaborated generic
     # it calls.
     c_code, dylibs, objects, cpp_code, needs_cxx = compile_linked(
-        src, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
+        src, filename=input_file, auto_gpu=auto_gpu)
     objects = list(objects)
     if cpp_code:
         objects.append(_build_client_cpp_object(cpp_code, gcc, objflags))
@@ -303,11 +301,8 @@ def compile_program(input_file, src, output=None, run=True,
 
     # Stdlib dylib: monolithic, CAS-built on first use; runtime folded in, so
     # programs need only one dylib on the link line.  Resolved *before* the
-    # cache key so its content participates in invalidation.  `stdlib_dylib`
-    # and not `build_stdlib`: the latter re-derives every module key and nms
-    # every object on EVERY build, which is the stdlib build's cost paid once
-    # per program; the currency stamp makes a warm checkout a two-file read.
-    stdlib = bsd.stdlib_dylib()
+    # cache key so its content participates in invalidation.
+    stdlib = bsd.build_stdlib()
 
     # Warm path: the whole program is content-addressed — a cache hit is a copy.
     link_files = list(dict.fromkeys(list(dylibs) + [stdlib])) + list(objects)
