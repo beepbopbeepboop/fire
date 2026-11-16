@@ -42,21 +42,9 @@ from fire_compiler import (
 import regex_compile
 import mlir
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name
-from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_put
-from mojo.middle.module_parse import parse_module_source
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
-# The arm-liveness RULE (`live_branch_bodies`) is shared with the do_imports
-# closure collector in `mojo.middle.module_shared`; only the condition FOLDER
-# differs (this scan has a `gen`). `comptime` is a leaf, so this edge cannot
-# close the `gimple_codegen` cycle the header warns about.
-import mojo.middle.comptime as comptime_eval
-import mojo.middle.float8_dtype as _float8_dtype
 import gimple_codegen
-import mojo.middle.rt_call as rt_call
-import mojo.ir.build as build
 import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_calls as ggc
 import mojo.backend_gimple.emit_infra as ginf
@@ -65,18 +53,15 @@ import mojo.backend_gimple.emit_exprs as gex
 # Re-export shared helpers from mojo.middle.resolve_shared via explicit imports.
 # (Was globals().update(dir(_shared)); self-hosted globals() is a
 # weak stub returning NULL — see runtime/fire_runtime.c _globals.)
-from mojo.middle.funcs_shared import _scan_from_imports_flat
 from mojo.middle.resolve_shared import *  # noqa: F401,F403
 from mojo.middle.resolve_shared import (
     _as_assignstmt_node, _as_multiassignstmt_node, _as_str, _as_vardecl_node, _calls_in_stmts, _closure_value_locals,
     _collect_calls_in_stmt, _collect_local_container_elems, _collect_return_elems, _decode_str_literal_text, _dtrace, _eval_const,
     _infer_list_elem_type, _infer_local_var_types, _infer_return_elem_type, _scratch_dict_copy, _is_none_literal, _is_sys_stderr, _lbn_target_names,
-    _lbn_walk, _module_const_int, _operand_is_dict, _parse_fstring_parts, _prepass_callee_key, _quick_type, _and_or_operand_type, _module_attr_call_return_type, _record_closure_alias,
+    _lbn_walk, _module_const_int, _operand_is_dict, _parse_fstring_parts, _prepass_callee_key, _quick_type, _module_attr_call_return_type, _record_closure_alias,
     _refine_generic_return_type, _sms_key, _str_literal_to_slit, _subst_idents, _type_expr_to_ann
 )
-# The enumerate-loop element-read rule, shared with the `for` statement and
-# `_gen_for_enumerate` (see its docstring in loops_shared).
-from mojo.middle.loops_shared import loop_elem_needs_kinded_read
+from mojo.middle.calls_shared import user_dunder_repr_call
 # gimple_gen_coro is reached via `gimple_codegen.gimple_gen_coro` below,
 # not a separate import of its own here -- see gimple_codegen.py's own
 # module-level `import gimple_gen_coro` and its comment on why a
@@ -118,11 +103,6 @@ def _locally_bound_names(gen, body: list, params: list = None) -> set:
 
 
 def _module_candidate_paths(gen, module_name: str) -> list:
-    """`_module_candidate_paths_from` for the module the backend is compiling now."""
-    return _module_candidate_paths_from(gen, module_name, getattr(gen, '_current_filename', None))
-
-
-def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
     """Ordered candidate source-file paths for `module_name` (dotted or
     bare) — exactly the search-path/extension/dotted-package resolution
     logic `_compile_imported_module` uses to locate a `.py`/`.mojo`
@@ -171,6 +151,7 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
     # stale and use syntax the parser can't handle).
     extensions = ['.py', '.mojo']
     importer_dir = None
+    _importer = getattr(gen, '_current_filename', None)
     if _importer:
         importer_dir = gimple_ctypes.os.path.dirname(gimple_ctypes.os.path.abspath(_importer))
     # RELATIVE imports (`from . import sibling` / `from ..pkg import mod`):
@@ -220,11 +201,6 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
                 _base_dir, _flat, f"__init__.py"))
             rel_mojo_paths.append(gimple_ctypes.os.path.join(
                 _base_dir, _flat, f"__init__.mojo"))
-            # A precompiled signature artifact stands in for a package whose
-            # sources are gone (`fire.py precompile <pkg> -o <pkg>.mojoc`),
-            # so it is tried only after every real source spelling.
-            rel_mojo_paths.append(gimple_ctypes.os.path.join(
-                _base_dir, f"{_flat}.mojoc"))
         return rel_mojo_paths
     # Explicit `sys.path.insert(...)` directories win outright — the user
     # said "look here first" (see _record_sys_path_inserts) — then the
@@ -238,38 +214,8 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
     # matching search_dirs walk), then CWD and its parent, and only
     # then this repo's own installation directory as a last resort.
     search_dirs = list(gen._extra_search_paths)
-    # Python 3 ABSOLUTE-import rule for a BARE name: a module inside a PACKAGE
-    # does NOT search its own package directory — `import logging` in
-    # `c_common/scriptutil.py` is the stdlib/installed `logging`, never the
-    # sibling `c_common/logging.py` (that one is only reachable as
-    # `c_common.logging`). Searching the importer's directory here compiled the
-    # sibling under the BARE module name, so its own `import logging` became a
-    # re-entrant self-import that the cycle guard skips, leaving module word 0 —
-    # the c-analyzer's startup `AttributeError: getLogger`
-    # (`_logging_toplevel` was `#line 9 .../c_common/logging.py`). Kept for:
-    #   * RELATIVE imports (handled above, before this line); and
-    #   * a FLAT importer (its directory has no `__init__.py`) — that is
-    #     Python's script-directory behaviour this compiler has always
-    #     supported (BUG-2026-014's sibling `parser.mojo`); and
-    #   * the entry script's own directory, which IS sys.path[0] for every
-    #     module of the program (`gen._entry_dir`).
-    # Only the importer's OWN directory is dropped; the bounded ANCESTOR walk
-    # below is kept for every importer, because it is what reaches a package
-    # ROOT for a dotted absolute import from a nested package member (the
-    # `Lib/ctypes/macholib/dyld.py` case in the comment below).
-    _entry_dir = getattr(gen, '_entry_dir', '') or ''
-    _importer_packaged = False
     if importer_dir:
-        _importer_packaged = gimple_ctypes.os.path.exists(
-            gimple_ctypes.os.path.join(importer_dir, '__init__.py'))
-    _skip_importer_scope = bool(
-        importer_dir) and _importer_packaged and (
-            not _entry_dir
-            or gimple_ctypes.os.path.abspath(importer_dir)
-            != gimple_ctypes.os.path.abspath(_entry_dir))
-    if importer_dir:
-        if not _skip_importer_scope:
-            search_dirs.append(importer_dir)
+        search_dirs.append(importer_dir)
         _anc = gimple_ctypes.os.path.dirname(importer_dir)
         for _ in range(6):
             if not _anc or _anc == '/':   # os.path.sep — opaque on the compiled path
@@ -279,8 +225,6 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
             if _parent == _anc:
                 break
             _anc = _parent
-    if _entry_dir and _entry_dir not in search_dirs:
-        search_dirs.append(_entry_dir)
     search_dirs += ['.', '..', script_dir]
     # A CPython source checkout's `Lib/`, when the IMPORTING FILE is inside one.
     # Appended LAST on purpose: every directory above it is more specific — the
@@ -320,19 +264,6 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
                 # import worked interpreted.
                 mojo_paths.append(gimple_ctypes.os.path.join(
                     d, module_name, f"__init__{ext}"))
-        # Precompiled signature artifact for a package whose sources are
-        # gone. LAST in this directory, after every real source spelling
-        # (flat `.py`/`.mojo` and the package `__init__`): a stale `.mojoc`
-        # beside live sources must never shadow them.
-        mojo_paths.append(gimple_ctypes.os.path.join(d, f"{module_name}.mojoc"))
-        # A dotted module `pkg.sub` may be served by the package-level
-        # precompiled artifact `pkg.mojoc` (the package was precompiled as a
-        # whole and its sources deleted), with no per-submodule artifact or
-        # source tree. Try the top-level package artifact after the direct
-        # submodule candidates so a real `pkg/sub` source still wins.
-        if '.' in module_name:
-            _top_pkg = module_name.split('.', 1)[0]
-            mojo_paths.append(gimple_ctypes.os.path.join(d, f"{_top_pkg}.mojoc"))
     # A DOTTED module_name (e.g. `import pkg.helper as m`, module_name ==
     # "pkg.helper") names a package-relative path, not a literal
     # filename with dots in it — the loop above only ever tried the
@@ -419,89 +350,28 @@ def _module_missing(gen, module_name: str) -> bool:
     """True when `module_name` is neither importable as a real Python module
     nor resolvable to a source file on the compiler's search path. A missing
     module is a compile-time error (modular: `error: unable to locate module
-    'X'`), not something to silently skipped.
-
-    `module_name` may be a RELATIVE spelling (`._regexes`): the source probe
-    must receive it verbatim (that is what anchors it at the importing
-    package), while the host-importability checks use the stripped suffix —
-    `find_spec('._regexes')` is not a thing. This used to strip the dots for
-    BOTH, so a valid `from ._regexes import X` was checked as the ABSOLUTE
-    `_regexes`; that only ever passed because the resolver searched the
-    importer's own package directory, which Python-3 absolute-import
-    semantics (correctly) no longer do — measured as the c-analyzer build's
-    `unable to locate module '_regexes'`."""
-    _dots = len(module_name or '') - len((module_name or '').lstrip('.'))
+    'X'`), not something to silently skipped."""
     _mn = (module_name or '').lstrip('.')
     if not _mn:
         return False
-    if _mn == '__main__':
-        # The running program's own module always exists. `find_spec` cannot
-        # be asked: for a script or `-c` main CPython raises
-        # `ValueError: __main__.__spec__ is None`, and the `except` below read
-        # that as "missing" — measured on `pdb.py:2558`
-        # (`import __main__; __main__.__dict__...`), a real module the runtime
-        # always has, the same class as `sys`/`posix` which pass this check.
-        # What the compiled runtime can DO with `__main__`'s attributes is a
-        # separate (unmodelled) question; refusing the import at compile time
-        # is simply the wrong answer to "does this module exist".
-        return False
-    if not _dots:
-        # Host-importability is a question about an ABSOLUTE name only.
-        import importlib.util as _ilu
-        _probed = False
-        try:
-            if _ilu.find_spec(_mn) is not None:
-                return False
-            _probed = True
-        except Exception:
-            pass
-        if not _probed or '.' not in _mn:
-            # (A bare stdlib name is answered from the table even when the probe ran: the
-            # table is the host's own `sys.stdlib_module_names`, so both agree, and the
-            # compiled binary's probe is not trusted to raise rather than answer None.)
-            # The self-hosted compiler has no host Python to ask (the probe above
-            # raised), so the standard library is answered from the embedded name
-            # table: without it `import os` was `unable to locate module` in the
-            # compiled binary and its dump diverged from the reference run.
-            try:
-                import imports as _imp_std
-                if _imp_std.is_stdlib_module(_mn):
-                    return False
-            except Exception:
-                pass
-    # A sibling/source module on the compiler's search path (the same
-    # resolution `_compile_imported_module` uses). The ORIGINAL spelling:
-    # a relative name resolves against the importing file's package.
+    import importlib.util as _ilu
     try:
-        if gen._submodule_source_path(module_name):
+        if _ilu.find_spec(_mn) is not None:
             return False
     except Exception:
         pass
-    if not _dots:
-        # A dotted name may be a symbol inside its parent package, not a
-        # module; only the leaf is missing when the parent resolves.
-        try:
-            import imports as _imp
-            if _imp.resolve(_mn).source:
-                return False
-        except Exception:
-            pass
-    # LAST, and only after every real resolution above came back empty: a name
-    # only SOME platform's CPython build provides is not a typo. `os.py` does
-    # `import nt` in its `elif 'nt' in _names:` arm and
-    # `multiprocessing/popen_spawn_win32.py` does `import _winapi` with no
-    # guard at all, so a platform-neutral `Lib/` checkout names both sides of
-    # the if; refusing them here made those stdlib modules uncompilable on the
-    # other platform (bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md,
-    # 2026-12-02). At this point membership means "the name is real; this
-    # host's build just does not carry it", so the failure belongs to run time
-    # (ImportError), not to compilation. Ordered AFTER `resolve()` on purpose:
-    # on a POSIX host `posix`/`pwd`/`fcntl`/... are in that table AND
-    # resolvable, and a resolvable module must be imported for real (see
-    # `imports.is_platform_only`'s own contract).
+    # A sibling/source module on the compiler's search path (the same
+    # resolution `_compile_imported_module` uses).
     try:
-        import imports as _imp2
-        if _imp2.is_platform_only(_mn):
+        if gen._submodule_source_path(_mn):
+            return False
+    except Exception:
+        pass
+    # A dotted name may be a symbol inside its parent package, not a module;
+    # only the leaf is missing when the parent resolves.
+    try:
+        import imports as _imp
+        if _imp.resolve(_mn).source:
             return False
     except Exception:
         pass
@@ -517,17 +387,13 @@ def _raise_missing_module(gen, module_name: str, loc=None):
     wrong-case root (`from TEST_BINARY_PACKAGE.inner1 import x`) reports
     `TEST_BINARY_PACKAGE`.
     """
-    _dots = len(module_name or '') - len((module_name or '').lstrip('.'))
-    _mn = (module_name or '')[_dots:]
-    if not _module_missing(gen, module_name):
+    _mn = (module_name or '').lstrip('.')
+    if not _module_missing(gen, _mn):
         return
     _leaf = _mn
     _parts = _mn.split('.')
     for _i in range(1, len(_parts) + 1):
-        # Probe with the DEPTH DOTS kept: a relative import's source exists
-        # relative to the importer, and `_module_missing` resolves it by the
-        # spelling it is given.
-        if _module_missing(gen, '.' * _dots + '.'.join(_parts[:_i])):
+        if _module_missing(gen, '.'.join(_parts[:_i])):
             _leaf = _parts[_i - 1]
             break
     _fn = getattr(gen, '_current_filename', '') or ''
@@ -597,7 +463,7 @@ def publish_a3_generators(gen, meta) -> None:
     (kwonly params → "kwonly params (v0)"), so `read_table` compiles
     through the cpp path and could not resolve the foreign handle,
     refusing the whole module with `a call to unresolved callee
-    'next(...)'`. See the c_common/tables.py compile bug (fixed; its doc is deleted).
+    'next(...)'`. See bugs/hard/COMPILE_FAIL_Tools_c-analyzer_c_common_tables.md.
 
     Must be called at the A3 registration site, not from gen_module: by the
     time gen_module runs, `mojo/middle/coro.py`'s `lower()` has already
@@ -622,8 +488,6 @@ def publish_a3_generators(gen, meta) -> None:
     qual = module_qualifier(getattr(gen, 'module_name', None) or '')
     if not qual:
         return
-    from mojo.middle.funcs_shared import generator_home_spellings
-    _spellings = generator_home_spellings(gen, qual)
     for _m in meta:
         # A method goes to `_generator_method_api` (keyed by struct), an
         # async generator drives a different API (`last_yield_was_wd`), and
@@ -639,120 +503,9 @@ def publish_a3_generators(gen, meta) -> None:
         _api = (gen._generator_api or {}).get(_name)
         if _api is None:
             continue
-        # Every spelling this compile can derive for this module — see
-        # `funcs_shared.generator_home_spellings`; a reader only has the
-        # spelling its own import binding produced.
-        for _qual in _spellings:
-            _key = _qual + '::' + _name
-            if _key not in gen._generator_home_api:
-                gen._generator_home_api[_key] = _api
-
-
-def _load_mojoc_signatures(gen, path: str, module_name: str = None) -> None:
-    """Register a precompiled `.mojoc` artifact's struct/trait records on
-    `gen`.
-
-    A `.mojoc` file stands in for a package whose sources are gone. It has no
-    AST to inline (it is a stored signature, not code), so the import itself
-    contributes no statements; what it does contribute is the signature an
-    instantiation must be checked against — `_ensure_generic_struct` reads
-    `gen._mojoc_structs` for that. Records keep their artifact spelling so
-    the one record reader (`mojo/middle/mojoc_artifact.py`) stays the only
-    reader of the format.
-
-    When the same underlying artifact is reached under two different package
-    names (dual mount), the alias is resolved before the artifact is read:
-    warn once, and record the alias so the first name stays canonical.
-    """
-    try:
-        from mojo.middle import mojoc_artifact
-        art = mojoc_artifact.load_artifact(path)
-    except Exception as e:
-        gimple_ctypes._debug_note('mojoc artifact unreadable', e)
-        return
-    # Dual-mount detection: the package name as requested/imported (the top
-    # component of module_name) may alias the artifact's own package identity
-    # or another name that resolves to the same artifact file.
-    _pkg = None
-    if module_name:
-        _pkg = module_name.split('.', 1)[0].lstrip('.')
-    _art_pkg = art.get('package') or os.path.splitext(os.path.basename(path))[0]
-    if not _pkg:
-        _pkg = _art_pkg
-    try:
-        _real = os.path.realpath(path)
-    except Exception:
-        _real = os.path.abspath(path)
-    _canon_map = getattr(gen, '_mojoc_pkg_canonical', None)
-    _alias_map = getattr(gen, '_mojoc_pkg_alias', None)
-    import sys as _sys
-    # The artifact's declared package name is the canonical identity when
-    # available; a different requested name is an alias (dual mount).
-    _preferred = _art_pkg or _pkg
-    if _canon_map is not None and _real in _canon_map:
-        _canon = _canon_map[_real]
-    elif _canon_map is not None:
-        _canon = _preferred
-        _canon_map[_real] = _canon
-    else:
-        _canon = _preferred
-    # Warn if accessed via an alias name (different from canonical).
-    if _pkg != _canon and _alias_map is not None and _pkg not in _alias_map:
-        _alias_map[_pkg] = _canon
-        print(
-            f"warning: '{_pkg}' and '{_canon}' name the same package; "
-            f"remove the duplicate import root or file that reaches it twice",
-            file=_sys.stderr)
-        print(
-            f"note: '{_canon}' is the name used in error messages and debug info",
-            file=_sys.stderr)
-    # Also, if the artifact's own name differs from how it was first
-    # registered under some other realpath-equivalent situation, ensure
-    # consistency (canonical is already set).
-    _canon_name = _canon if _canon_map is not None else _pkg
-    for _n, _rec in (art.get('structs') or {}).items():
-        if isinstance(_rec, dict):
-            gen._mojoc_structs.setdefault(_n, _rec)
-    # Expose the artifact's full records for symbol lookup by mojoc-backed
-    # package imports (structs and functions).
-    _pkg_recs = getattr(gen, '_mojoc_pkg_records', None)
-    if _pkg_recs is not None:
-        _entry = _pkg_recs.setdefault(_canon_name, {'structs': {}, 'functions': {}})
-        for _k, _v in (art.get('structs') or {}).items():
-            _entry['structs'].setdefault(_k, _v)
-        for _k, _v in (art.get('functions') or {}).items():
-            _entry['functions'].setdefault(_k, _v)
-        if _pkg != _canon_name and _alias_map is not None:
-            _pkg_recs.setdefault(_pkg, _pkg_recs.get(_canon_name, _entry))
-
-
-def _release_import_snapshots(a: set, b: set, c: set, d: set, e: set, f: set, g: set, h: set,
-                              i: set, j: set, k: set, l: set, m: set, n: set, o: set, q: set,
-                              r: set, t: set) -> None:
-    """Give back the rollback snapshots `_compile_imported_module` copies before each import.
-
-    They are read only by the `except` rollback, so once an attempt has returned or been rolled
-    back they are dead; `.clear()` is the one way a compiled set returns its table (a function
-    with a `try` gets no automatic frees, so each of the ~2,900 imports of a `--dump-full` used
-    to leave about eighteen copies of the whole registries behind for good)."""
-    a.clear()
-    b.clear()
-    c.clear()
-    d.clear()
-    e.clear()
-    f.clear()
-    g.clear()
-    h.clear()
-    i.clear()
-    j.clear()
-    k.clear()
-    l.clear()
-    m.clear()
-    n.clear()
-    o.clear()
-    q.clear()
-    r.clear()
-    t.clear()
+        _key = qual + '::' + _name
+        if _key not in gen._generator_home_api:
+            gen._generator_home_api[_key] = _api
 
 
 def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
@@ -774,26 +527,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
     mojo_paths = gen._module_candidate_paths(module_name)
     for path in mojo_paths:
         if gimple_ctypes.os.path.exists(path):
-            if isinstance(path, str) and path.endswith('.mojoc'):
-                # A precompiled signature artifact: read the signatures, no
-                # statements to inline (there is no code in the artifact).
-                _mojoc_base = os.path.splitext(os.path.basename(path))[0]
-                _mod_top = module_name.split('.', 1)[0].lstrip('.') if module_name else ''
-                _is_pkg_fallback = ('.' in (module_name or '')
-                                    and _mojoc_base == _mod_top
-                                    and _mojoc_base != module_name.lstrip('.'))
-                if _is_pkg_fallback:
-                    # Package-level mojoc used to serve a submodule import
-                    # (e.g. utils.a -> utils.mojoc). Only when the package
-                    # has no live sources; a real source package must win.
-                    _pkg_dir = os.path.join(os.path.dirname(path), _mod_top)
-                    if (os.path.isfile(os.path.join(_pkg_dir, '__init__.mojo'))
-                            or os.path.isfile(os.path.join(_pkg_dir, '__init__.py'))
-                            or os.path.isfile(os.path.join(os.path.dirname(path), _mod_top + '.mojo'))
-                            or os.path.isfile(os.path.join(os.path.dirname(path), _mod_top + '.py'))):
-                        continue
-                _load_mojoc_signatures(gen, path, module_name=module_name)
-                return (None, [])
             _abspath = gimple_ctypes.os.path.abspath(path)
             # `_ap_key`: a fresh `_as_str`-typed local for the two
             # `_compiling_file_paths` set ops. `_abspath` derives from the
@@ -808,12 +541,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
             _ap_key = _as_str(_abspath)
             if _ap_key in gen._inline_module_qualifiers:
                 _module_key = module_name.lstrip('.').replace('.', '_').replace('-', '_')
-                # Same empty-key invariant as the funcs_shared writers: a
-                # bare relative module (`from . import x`, or an empty
-                # module_name) sanitizes to '', the root compile's own
-                # module name -- never write '' -> <package> into the map.
-                if _module_key:
-                    gen._inline_module_qualifiers[_module_key] = gen._inline_module_qualifiers[_ap_key]
+                gen._inline_module_qualifiers[_module_key] = gen._inline_module_qualifiers[_ap_key]
             if _ap_key in gen._compiling_file_paths:
                 # This candidate resolves (by real file identity, not by
                 # the module NAME being looked up) to a file already
@@ -1056,7 +784,8 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 gen._record_sys_path_inserts(source, gimple_ctypes.os.path.dirname(gimple_ctypes.os.path.abspath(path)))
 
                 # Compile the module to get both code and type info
-                stmts = parse_module_source(source, path)
+                tokens = gimple_ctypes.py_tokenize(source)
+                stmts = gimple_ctypes.ast_rewriter.rewrite(gimple_ctypes.Parser(tokens).parse_module())
 
                 # Create a temporary codegen to extract types
                 # Use do_imports=True for transitive closure; share dedup sets and type information
@@ -1065,7 +794,7 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # emit_entry_points=False so imported module doesn't emit main/_gimple_main
                 temp_gen = gimple_codegen.GimpleGen(do_imports=True, emit_str_pool=False, emit_struct_defs=False,
                                      emit_entry_points=False, module_name=module_name,
-                                     relaxed_imports=True, gpu_target=gen._gpu_target)
+                                     relaxed_imports=True)
                 # `_as_str(path)`: `path` is the raw `for path in
                 # mojo_paths:` loop variable — but more fundamentally,
                 # NOT the raw `path` at all, even `_as_str`-guarded:
@@ -1088,11 +817,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # self-hosted `mojoc fire.py --dump-full` run vs the real
                 # absolute path on the next, for the identical invocation.
                 temp_gen._current_filename = _abspath  # Set filename for #line directives
-                # The ROOT entry's directory (sys.path[0] for the whole
-                # compile), not this module's: `_module_candidate_paths_from`
-                # consults it to decide whether a packaged importer may search
-                # its own directory (it may not — see the rule there).
-                temp_gen._entry_dir = getattr(gen, '_entry_dir', '')
                 # Record which FILE this module's statements really came
                 # from, on the SHARED gen (and hand the same dict to the
                 # temp_gen), so an ancestor that later re-emits one of
@@ -1119,26 +843,12 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._elem_repr_needed = gen._elem_repr_needed
                 temp_gen._elem_repr_hosted = (gen.emit_struct_defs
                                               or gen._elem_repr_hosted)
-                # Same bargain for the struct-value set comparator: this
-                # module's spliced body names `_mojo_struct_eq_<S>` and the
-                # ROOT's preamble is what defines it.
-                temp_gen._struct_set_eq_needed = gen._struct_set_eq_needed
-                temp_gen._struct_set_eq_csym = gen._struct_set_eq_csym
-                temp_gen._struct_set_hosted = (gen.emit_struct_defs
-                                               or gen._struct_set_hosted)
                 temp_gen._struct_allocs_needed = gen._struct_allocs_needed  # share: reflection dispatch scoping (see gen_module) needs every allocated struct visible, not just the root module's own
                 temp_gen._str_pool = gen._str_pool
                 temp_gen._str_pool_declared = gen._str_pool_declared  # share: one forward declaration per _slit_N in the TU, not one per module (see its own declaration)
                 temp_gen._regex_patterns = gen._regex_patterns  # share: finditer() lowering (see BACKLOG-CODEGEN.md §4f)
                 temp_gen._regex_progs = gen._regex_progs        # share: bubble compiled regex data up to root preamble
                 temp_gen._regex_progs_defined = gen._regex_progs_defined  # share: avoid duplicate emission across recursive paths
-                temp_gen._virt_dispatch_helpers = gen._virt_dispatch_helpers  # share: `_mojo_virt_` helper registrations made while lowering THIS imported module's bodies must reach the ROOT's _emit_reflection_dispatch (the only gen that emits definitions)
-                temp_gen._getattr_method_arms = gen._getattr_method_arms  # share: bound-method getattr arms recorded by THIS imported module's prototype walk must reach the ROOT's _emit_reflection_dispatch (the only gen that emits the `_mojo_getattr_<S>` definitions) — an unshared dict left every imported struct's arm table empty there
-                temp_gen._getattr_property_arms = gen._getattr_property_arms  # share: same, for the property (getter-call) arms — the erased-receiver `node.tokens` read must get the getter's RESULT on imported dataclasses, not an AttributeError
-                temp_gen._getattr_decorated_arms = gen._getattr_decorated_arms  # share: decorated-method getattr arms — the ROOT's _mojo_getattr_<S> must answer the WRAPPED value for structs defined in any module of the closure
-                temp_gen._decorated_method_wrapped = gen._decorated_method_wrapped  # share: call-site routing table (emit_methods' _lower_struct_method_call reads it while lowering THIS module's bodies; a sibling module's early pre-pass may have populated it first — first-wins, same getter name either way)
-                temp_gen._decorated_method_dec_csym = gen._decorated_method_dec_csym  # share: the decorator symbol the getter definition's guarded declaration names
-                temp_gen._emitted_decorated_getters = gen._emitted_decorated_getters  # share: one `_wrapped_<S>_<m>` DEFINITION per TU — the closure's sections all splice into the ROOT's unit, so per-gen dedup would double-define
                 temp_gen._const_str_locals = gen._const_str_locals  # share: re.sub() compile-time pattern folding (see _try_const_fold_str)
                 temp_gen.struct_field_types = gen.struct_field_types
                 # share: a struct's home-module qualifier (_struct_method_qualifier)
@@ -1152,10 +862,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # exports under (BUG-2026-032's arena.mojo/ast_nodes.mojo chain,
                 # discovered once the direct 2-level case above was fixed).
                 temp_gen._imported_struct_home = gen._imported_struct_home
-                # share: a skipped generator registered in a sibling unit
-                # must be visible to THIS unit's import-extern emission
-                # (`_unsupported_generator_names`, weak stub re-emission).
-                temp_gen._unsupported_generator_names = gen._unsupported_generator_names
                 # share: same reasoning as _imported_struct_home just above,
                 # for free functions (SB-1 fix, _func_qualifier) — a 3-level
                 # chain must see a function's home qualifier no matter which
@@ -1185,37 +891,12 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # mangled call-site suffix, so both halves of one mangled
                 # symbol always agree (log_match c52cbf-vs-7a6366 family).
                 temp_gen._home_def_param_types = gen._home_def_param_types
-                temp_gen._home_def_pts_committed = gen._home_def_pts_committed
-                temp_gen._stores_without_presence = gen._stores_without_presence
-                temp_gen._early_def_pts_used = gen._early_def_pts_used
                 # share: the RETURN-type twin of the store just shared, for the
                 # same reason and read by the same `_func_csym` mirror — a
                 # call site's emitted symbol carries the module qualifier, so
                 # only the defining unit's own answer for that qualifier can
                 # type that call.
                 temp_gen._home_def_return_types = gen._home_def_return_types
-                # The struct-METHOD twin of the return-type store just above
-                # (see its declaration in gimple_codegen.py): a method's
-                # definition is emitted by the HOME module's own nested
-                # temp_gen, and the importer's extern pass runs in a different
-                # gen with a different `func_return_types` table, so the two
-                # halves of one method symbol can only agree through a store
-                # that is shared by reference for the whole program compile.
-                temp_gen._home_struct_method_sigs = gen._home_struct_method_sigs
-                # The SYMBOL-keyed emitted-signature record (see its
-                # declaration): the importer's extern pass and a sibling
-                # unit's duplicate closure prototype must read the
-                # declaration the DEFINING unit actually emitted, and the two
-                # halves live in different temp_gens of one whole-program
-                # compile.
-                temp_gen._emitted_sym_sigs = gen._emitted_sym_sigs
-                # The type solver's state, shared by reference (see GimpleGen.__init__).
-                temp_gen._tsolve = gen._tsolve
-                temp_gen._qualifier_paths = gen._qualifier_paths
-                temp_gen._analyzed_paths = gen._analyzed_paths
-                temp_gen._tsolve_frozen = gen._tsolve_frozen
-                temp_gen._tsolve_ledger = gen._tsolve_ledger
-                temp_gen._tsolve_logged = gen._tsolve_logged
                 # Once per TRANSLATION UNIT, not once per module: a
                 # single-TU closure carries ~160 modules and the GPU
                 # introspection definitions are program-wide. Shared by
@@ -1432,12 +1113,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 temp_gen._link_objects = gen._link_objects
                 temp_gen._link_dylibs = gen._link_dylibs
                 temp_gen._link_needs_cxx_box = gen._link_needs_cxx_box
-                # Companion .cpp texts this closure built for IMPORTED
-                # modules: shared by reference so a companion discovered at
-                # any nesting depth reaches the ROOT entry point's
-                # `_refuse_dropped_companion` guard (the same reason the
-                # three link-line accumulators just above are shared).
-                temp_gen._dropped_companion_cpp = gen._dropped_companion_cpp
                 # Cross-module generator scalar contracts: share the
                 # importing side's collected hints with THIS temp_gen —
                 # gen_module applies the entries matching its own
@@ -1494,17 +1169,12 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # generator slots; the module's own statements are appended
                 # for ITS imports, so a generator reached through a chain of
                 # imports sees every call site compiled before it.
-                # One-hop calls into gimple_codegen: the two-hop
-                # `gimple_codegen.gimple_gen_coro.lower(...)` spelling is a module-attribute
-                # read the compiled compiler resolved at RUN time and missed
-                # (`AttributeError: gimple_gen_coro` compiling an imported module).
-                _ss_pair: list = gimple_codegen.coro_lower_imported(
-                    stmts, gen._closure_call_stmts, module_name, str(_abspath))
-                stmts = _ss_pair[0]
-                _ss_meta = _ss_pair[1]
+                gimple_codegen.gimple_gen_coro._PY_SRC[0] = str(_abspath).endswith('.py')
+                stmts, _ss_meta = gimple_codegen.gimple_gen_coro.lower(
+                    stmts, gen._closure_call_stmts, module_name)
                 temp_gen._closure_call_stmts = gen._closure_call_stmts + [stmts]
                 if _ss_meta:
-                    gimple_codegen.coro_register_imported(temp_gen, _ss_meta)
+                    gimple_codegen.gimple_gen_coro.register(temp_gen, _ss_meta)
                     publish_a3_generators(temp_gen, _ss_meta)
 
                 code = temp_gen.gen_module(stmts)
@@ -1573,15 +1243,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # same as the existing generic-instantiation sites
                 # already are for that pipeline.
                 if temp_gen.generated_cpp:
-                    # This companion's DEFINITIONS are not part of any
-                    # artifact the inline entry points return (only
-                    # `compile_linked`/`compile_to_gimple_with_cpp`'s
-                    # `link_objects_out` can hand the compiled object on).
-                    # Record the text so the ROOT's `_refuse_dropped_companion`
-                    # can name the symbols the discarded `.ci` would otherwise
-                    # leave undefined; an imported generator that only the
-                    # C++ path accepts used to be a raw link error here.
-                    gen._dropped_companion_cpp.append(temp_gen.generated_cpp)
                     _link_mod_cpp_obj = gen._compile_link_inline_cpp_unit(
                         temp_gen.generated_cpp)
                     if (_link_mod_cpp_obj is not None
@@ -1628,14 +1289,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                         gen._all_transitive_stmts_ids.add(_tsid)
                         gen._all_transitive_stmts_ordered.append(_ts)
                 # Return both code and parsed statements
-                _release_import_snapshots(modules_before, ptr_helpers_before, emitted_structs_before,
-                                          inline_defs_before, emitted_allocs_before, funcptr_needed_before,
-                                          funcptr_emitted_before, str_pool_declared_before,
-                                          emitted_c_helpers_before, regex_progs_defined_before,
-                                          emitted_list_marshalling_before, emitted_singletons_before,
-                                          stub_syms_before, auto_stubbed_before, compiling_paths_before,
-                                          imported_func_home_before, imported_struct_home_before,
-                                          inline_mod_qual_before)
                 return (code, stmts)
             except Exception as e:
                 # `print`, NOT `sys.stderr.write`: the self-hosted backend
@@ -1717,30 +1370,12 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # deliberately NOT in this list (re-published per winning
                 # spelling; rolling them back exposed a measured
                 # `conflicting types` on c_analyzer/__main__.py).
-                # An explicit scan, not `list(d.keys() - snapshot)`: compiled, `d.keys()` is a LIST and
-                # `mojo_set_difference` reads its first operand as a set's slot array, so this walked a
-                # list's memory as set slots (a `KeyError: 0` before, a crash in `_str_hash` once a module
-                # actually failed and rolled back). Same keys: those added since the snapshot.
-                for _k in list(gen._imported_func_home.keys()):
-                    if _k not in imported_func_home_before:
-                        if _k in gen._imported_func_home:
-                            del gen._imported_func_home[_k]
-                # An explicit scan, not `list(d.keys() - snapshot)`: compiled, `d.keys()` is a LIST and
-                # `mojo_set_difference` reads its first operand as a set's slot array, so this walked a
-                # list's memory as set slots (a `KeyError: 0` before, a crash in `_str_hash` once a module
-                # actually failed and rolled back). Same keys: those added since the snapshot.
-                for _k in list(gen._imported_struct_home.keys()):
-                    if _k not in imported_struct_home_before:
-                        if _k in gen._imported_struct_home:
-                            del gen._imported_struct_home[_k]
-                # An explicit scan, not `list(d.keys() - snapshot)`: compiled, `d.keys()` is a LIST and
-                # `mojo_set_difference` reads its first operand as a set's slot array, so this walked a
-                # list's memory as set slots (a `KeyError: 0` before, a crash in `_str_hash` once a module
-                # actually failed and rolled back). Same keys: those added since the snapshot.
-                for _k in list(gen._inline_module_qualifiers.keys()):
-                    if _k not in inline_mod_qual_before:
-                        if _k in gen._inline_module_qualifiers:
-                            del gen._inline_module_qualifiers[_k]
+                for _k in list(gen._imported_func_home.keys() - imported_func_home_before):
+                    del gen._imported_func_home[_k]
+                for _k in list(gen._imported_struct_home.keys() - imported_struct_home_before):
+                    del gen._imported_struct_home[_k]
+                for _k in list(gen._inline_module_qualifiers.keys() - inline_mod_qual_before):
+                    del gen._inline_module_qualifiers[_k]
                 # doc/OWNERSHIP_MODEL.md Phase 3's per-function state
                 # (gimple_gen_infra.py's begin_function/_owned_free_
                 # candidates) is NOT tied to modules_before/etc like the
@@ -1774,14 +1409,6 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # rolled back. Partial data from a failed compilation (e.g. build_stdlib_dylib
                 # failing but having populated its globals) is still needed so that the
                 # module's globals struct typedef can be emitted for callers that reference it.
-                _release_import_snapshots(modules_before, ptr_helpers_before, emitted_structs_before,
-                                          inline_defs_before, emitted_allocs_before, funcptr_needed_before,
-                                          funcptr_emitted_before, str_pool_declared_before,
-                                          emitted_c_helpers_before, regex_progs_defined_before,
-                                          emitted_list_marshalling_before, emitted_singletons_before,
-                                          stub_syms_before, auto_stubbed_before, compiling_paths_before,
-                                          imported_func_home_before, imported_struct_home_before,
-                                          inline_mod_qual_before)
                 continue
 
     # Module not found (e.g. stdlib module like sys, os)
@@ -1880,20 +1507,11 @@ def _classify_unresolved_export(gen, sym: str, name: str, inline_module: str,
     if gimple_ctypes.source_declares(text, ['struct'], name, '['):
         gen._imported_generic_structs.setdefault(sym, src_path)
         return True
-    # A declaration with a BRACKETED head (`def f[T]()`) makes this a generic;
-    # one with a bare head (`def f()`) does not. A name with BOTH -- Mojo's
-    # overloaded free functions routinely pair them (`is_apple_gpu()` and
-    # `is_apple_gpu[subarch: StaticString]()`) -- must be registered as an
-    # OVERLOAD too, or the call site has no overload set to match and emits
-    # the unsuffixed symbol, which no overload defines. The opener set is
-    # `'(['`, not `'('`: a bracketed head is a declaration of the same name.
-    _is_generic_fn = gimple_ctypes.source_declares(text, ['fn', 'def'], name, '[')
-    if _is_generic_fn:
+    if gimple_ctypes.source_declares(text, ['fn', 'def'], name, '['):
         gen._imported_generics.setdefault(sym, src_path)
-    if len(gimple_ctypes.source_decl_ends(text, ['fn', 'def'], name, '([')) > 1:
-        gen._imported_overloads.setdefault(sym, src_path)
         return True
-    if _is_generic_fn:
+    if len(gimple_ctypes.source_decl_ends(text, ['fn', 'def'], name, '(')) > 1:
+        gen._imported_overloads.setdefault(sym, src_path)
         return True
     # A struct DEFINITION (not a generic one): inline the whole module, which
     # brings the typedef, its `__init__`, its methods and its class
@@ -2000,14 +1618,7 @@ def _inline_bare_import_struct(gen, stmt, marker_reads) -> None:
     Still scoped to a LOCAL PROJECT SIBLING, deliberately: a stdlib module
     has a dylib (or module_loader's source-level export table) behind it, and
     inlining it here would emit a second definition of symbols the link
-    already binds to that dylib. A HOST SHIM is the same class as a local
-    sibling, not as a stdlib module, despite its canonical name: it is
-    in-tree source (`module_loader.host_shim_source`) with NO dylib behind
-    it, so the stdlib/test-path skip below must not turn it away either —
-    its file sits under TEST_PATH (`runtime/`), which is exactly how a
-    `import max.gpu.host as mgh` + `mgh.DeviceContext` program used to
-    build cleanly and then refuse at run time with "module
-    'std.gpu.host' is not compiled into this binary".
+    already binds to that dylib.
 
     Records into `gen._link_inline_modules` (or the generic/overload tables);
     returns nothing."""
@@ -2027,13 +1638,8 @@ def _inline_bare_import_struct(gen, stmt, marker_reads) -> None:
         if not _path:
             continue
         import module_loader as _mlmod_bis
-        # The stdlib/test skip, ONLY for a module that is not a host shim:
-        # a shim's canonical name looks stdlib and its source file sits
-        # under TEST_PATH, but it is in-tree source with no dylib behind
-        # it — the local-sibling class this function exists to inline.
-        if (_mlmod_bis.host_shim_source(_mod) is None
-                and (_path.startswith(_mlmod_bis.STDLIB_PATH)
-                     or _path.startswith(_mlmod_bis.TEST_PATH))):
+        if (_path.startswith(_mlmod_bis.STDLIB_PATH)
+                or _path.startswith(_mlmod_bis.TEST_PATH)):
             continue
         _res = gen._parsed_import(_mod)
         if not _res:
@@ -2043,31 +1649,6 @@ def _inline_bare_import_struct(gen, stmt, marker_reads) -> None:
             continue
         for _m in _members:
             _classify_unresolved_export(gen, _m, _m, _mod, _path, _text)
-
-
-def _import_scan_cond_state(gen, cond) -> int:
-    """`1`/`0`/`-1` (CONST_TRUE/FALSE/UNKNOWN) for a branch condition, folded
-    with the SAME evaluator the lowering uses (`gen._eval_const_bool_state`,
-    which folds `sys.platform` and `sys.byteorder` against the host).
-
-    The import scan below must agree with the lowering about which branches
-    can run. It did not: `scan` walked every arm of every `if`, so a
-    platform-only import in an arm that the lowering drops — CPython's
-    `if sys.platform == 'win32': import _winapi` idiom, `shutil.py:49` — was
-    reported as `error: unable to locate module '_winapi'` while the emitted
-    C contained no trace of the branch (measured: the same file builds, links
-    and runs correctly once that diagnostic is suppressed; see
-    bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md).
-    A condition this compiler cannot fold answers `-1` and everything is
-    scanned exactly as before, so an unprovable arm keeps its diagnostic.
-
-    An exception is `-1`, never `0`: a fold that breaks must not silently
-    delete a live branch's imports."""
-    try:
-        return gen._eval_const_bool_state(cond)
-    except Exception as e:
-        gimple_ctypes._debug_note('import-scan branch fold failed', e)
-        return -1
 
 
 def _register_link_imports(gen, stmts: list) -> list:
@@ -2096,7 +1677,7 @@ def _register_link_imports(gen, stmts: list) -> list:
         params = rest.rstrip(') ').strip()
         toks = head.strip().rsplit(None, 1)        # split off the function name
         ret = toks[0] if len(toks) == 2 else 'int'
-        if not params or gimple_ctypes.TypeLattice.is_void(params):
+        if not params or params == 'void':
             ptypes = []
         else:
             ptypes = [p.strip() for p in params.split(',')]
@@ -2126,12 +1707,6 @@ def _register_link_imports(gen, stmts: list) -> list:
         # does this resolution correctly (walking up from the current
         # file, same as _find_imported_struct/_resolve_test_relative_module).
         _sib_path = gen._parsed_import(module)[0]
-        # A precompiled `.mojoc` signature artifact: no bodies to link and no
-        # source-level exports to scan, but the stored struct/trait records
-        # are what an instantiation must be conformance-checked against.
-        if isinstance(_sib_path, str) and _sib_path.endswith('.mojoc'):
-            _load_mojoc_signatures(gen, _sib_path)
-            return {}, False, _sib_path
         # Guard BEFORE calling load_module, not just try/except around it:
         # this codegen's compiled try/except does not reliably catch a
         # raised exception, so a sibling `.py` compiler module (not under
@@ -2155,20 +1730,15 @@ def _register_link_imports(gen, stmts: list) -> list:
     # `mojo/middle/module_shared.py::_collect_import_modules`'s docstring).
     _marker_reads = _module_marker_attribute_reads(stmts)
 
-    def scan(stmt_list: list, guarded: bool):
-        # `guarded`: inside a `try` body whose handler catches a failed import
-        # (`comptime.try_guards_import`). The same rule the do_imports closure
-        # collector applies: a guarded missing module is handled at run time,
-        # so it is not refused here.
+    def scan(stmt_list: list):
         for stmt in stmt_list:
             if isinstance(stmt, gimple_ctypes.ImportStmt):
                 # A missing module is a compile-time error, in link mode too
                 # (modular: `error: unable to locate module 'X'`). Checked
                 # here, before the dylib/source resolution below silently
                 # skips an unresolvable name.
-                if not guarded:
-                    _raise_missing_module(gen, stmt.module,
-                                          f"{getattr(stmt, 'line', 0)}:{getattr(stmt, 'col', 0)}")
+                _raise_missing_module(gen, stmt.module,
+                                      f"{getattr(stmt, 'line', 0)}:{getattr(stmt, 'col', 0)}")
                 # `import M` needs TWO things registered here, and they are
                 # the only two arms of this ladder that ever matched a bare
                 # import — see the unreachable `elif isinstance(stmt,
@@ -2200,32 +1770,20 @@ def _register_link_imports(gen, stmts: list) -> list:
                 #    normal machinery already handles. `import a.b as q` is
                 #    left alone — the alias names the submodule directly,
                 #    which is the single-hop spelling `_register_sym`
-                #    already resolves — EXCEPT a HOST SHIM
-                #    (`module_loader.host_shim_source`): there `_register_sym`
-                #    resolves nothing (no dylib, no export table behind the
-                #    name), so an aliased shim import falls through to the
-                #    same empty-exports inlining as the non-aliased form
-                #    below. Without this arm `import max.gpu.host as mgh`
-                #    built cleanly and then refused `mgh.DeviceContext` at
-                #    run time as an uncompiled module.
+                #    already resolves.
                 for _im_pair in ([(stmt.module, stmt.alias)]
                                  + list(getattr(stmt, 'extra', None) or [])):
                     _im_m = gimple_ctypes._as_str(_im_pair[0])
-                    if '.' not in _im_m:
+                    if '.' not in _im_m or gimple_ctypes._as_str(_im_pair[1]):
                         continue
-                    if gimple_ctypes._as_str(_im_pair[1]):
-                        import module_loader as _mlmod_shim
-                        if _mlmod_shim.host_shim_source(_im_m) is None:
-                            continue
                     _exp2, _refl2, _src2 = _exports(_im_m)
                     if _exp2:
                         continue
                     if _src2 and gen._submodule_source_path(_im_m):
                         gen._link_inline_modules.add(_im_m)
             elif isinstance(stmt, gimple_ctypes.FromImportStmt):
-                if not guarded:
-                    _raise_missing_module(gen, stmt.module,
-                                          f"{getattr(stmt, 'line', 0)}:{getattr(stmt, 'col', 0)}")
+                _raise_missing_module(gen, stmt.module,
+                                      f"{getattr(stmt, 'line', 0)}:{getattr(stmt, 'col', 0)}")
                 exports, from_reflection, source = _exports(stmt.module)
                 for _fip11 in (getattr(stmt, 'name_alias_strs', None) or []):
                     name = gimple_ctypes._fi_name(_fip11)
@@ -2265,27 +1823,12 @@ def _register_link_imports(gen, stmts: list) -> list:
                         except Exception:
                             _ov_src = ''
                         if len(gimple_ctypes.source_decl_ends(
-                                _ov_src, ['fn', 'def'], name, '([')) > 1:
+                                _ov_src, ['fn', 'def'], name, '(')) > 1:
                             gen._imported_overloads.setdefault(sym, source)
                     # Record the module source for any imported name, so a
                     # comptime call to it can be evaluated at compile time.
                     if source:
                         gen._imported_fn_sources.setdefault(name, source)
-                    # A struct TYPE from a `.py` provider is not reflectable.
-                    # `reflect._struct_layout_sig` encodes only annotated
-                    # fields, and a Python class's `self.x = ...` fields have
-                    # none, so the dylib's descriptor is `struct Token { }`
-                    # and the importer would register an empty (or, for a
-                    # compiler-root name, the compiler's hardcoded) layout
-                    # for it. Drop the reflected entry and fall through to the
-                    # source classification below, which inlines the module
-                    # and so brings the class's real StructDef -- exactly the
-                    # route a `.py` sibling outside MOJO_PATH already takes.
-                    # Functions from the same module still come from the
-                    # dylib (the `info` of kind 1/2 is untouched).
-                    if (info and info.get('kind') == 3
-                            and source and source.endswith('.py')):
-                        info = None
                     if not info:
                         # Not a concrete export — if this is a bare `from
                         # PKG import SUBMODULE` (module marker, not a
@@ -2351,7 +1894,6 @@ def _register_link_imports(gen, stmts: list) -> list:
                         # available: on-demand elaboration for a generic /
                         # overloaded `def`, whole-module inlining for
                         # anything else. See `_classify_unresolved_export`.
-                        _found = False
                         if source:
                             try:
                                 msrc = open(source).read()
@@ -2383,14 +1925,6 @@ def _register_link_imports(gen, stmts: list) -> list:
                                                 _sibling, _smsrc):
                                             _found = True
                                             break
-                        # Link mode: no dylib for a local module. Inline the
-                        # module so its definitions (including global accessors)
-                        # land in this TU. This is the route that `_link_inline_modules`
-                        # already uses for functions and structs — it compiles the
-                        # sibling module into this translation unit so its globals
-                        # and their accessors are available on the link line.
-                        if not _found and not from_reflection and source and source.endswith('.mojo'):
-                            gen._link_inline_modules.add(stmt.module)
                         continue
                     if sym in seen:
                         continue
@@ -2470,8 +2004,6 @@ def _register_link_imports(gen, stmts: list) -> list:
                     else:
                         ret = info.get('c_return_type', 'int64_t')
                         ptypes = _param_ctypes(info.get('c_parameters'))
-                    ret = gimple_ctypes.c_client_callable_ctype(ret)
-                    ptypes = [gimple_ctypes.c_client_callable_ctype(p) for p in ptypes]
                     gen.func_return_types[sym] = ret
                     gen.func_param_types[sym] = ptypes
                     # Record this function's home module (SB-1 fix,
@@ -2484,19 +2016,7 @@ def _register_link_imports(gen, stmts: list) -> list:
                     # above (populated whether or not a dylib exists).
                     if source:
                         import module_loader as _mlmod
-                        # The DEFINING module when this statement only
-                        # reaches the name through a re-exporting package
-                        # `__init__` (`''` for a direct import / an
-                        # unresolvable name, where `source` is already the
-                        # right answer). `_note_own_func_home` is the SAME
-                        # registry `_emit_stdlib_import_externs` writes
-                        # later in the same compile, so the two must agree:
-                        # registering the named module here and the definer
-                        # there would mark the name _AMBIGUOUS_FUNC_HOME for
-                        # every reference instead of resolving it.
-                        _qual = (gen._reexported_defining_qualifier(
-                                     stmt.module, name, 'fn')
-                                 or _mlmod.module_name_for_path(source))
+                        _qual = _mlmod.module_name_for_path(source)
                         if _qual:
                             # _own_imported_func_home (per-instance): see
                             # its own comment — this module's own import
@@ -2529,38 +2049,17 @@ def _register_link_imports(gen, stmts: list) -> list:
                         decls.append(
                             f"extern {ret} {_csym} ({', '.join(ptypes) if ptypes else 'void'});")
             elif isinstance(stmt, gimple_ctypes.FunctionDef):
-                # A function body runs at call time, outside any enclosing try.
-                scan(stmt.body, False)
+                scan(stmt.body)
             elif isinstance(stmt, gimple_ctypes.IfStmt):
-                # Fold-aware, matching the lowering: an arm whose condition is
-                # provably false is not an import site (see
-                # `_import_scan_cond_state`). `-1` (unfoldable) scans every
-                # arm, so nothing that could run loses its diagnostic. Which
-                # arms are live is `comptime.live_branch_bodies`, the SAME rule
-                # the do_imports closure collector uses, so the two pipelines
-                # cannot disagree about a dead arm again; only the folder is
-                # per-site (this one has `gen`, the collector has a table).
-                _states = [_import_scan_cond_state(gen, stmt.condition)]
-                _bodies = [stmt.then_body]
-                for _elif_pair in stmt.elifs:
-                    _states.append(_import_scan_cond_state(gen, _elif_pair[0]))
-                    _bodies.append(_elif_pair[1])
-                for _arm in comptime_eval.live_branch_bodies(
-                        _bodies, _states, stmt.else_body):
-                    scan(_arm, guarded)
-            elif isinstance(stmt, (gimple_ctypes.WhileStmt, gimple_ctypes.ForStmt)):
-                scan(stmt.body, guarded)
-            elif isinstance(stmt, gimple_ctypes.TryStmt):
-                # Same arm rule as `module_shared._collect_import_modules_rec`:
-                # only the body is guarded by the `try`'s own handlers; the
-                # handler, else and finally arms carry the outer guard.
-                scan(stmt.body, guarded or comptime_eval.try_guards_import(stmt.handlers))
-                for _h in (stmt.handlers or []):
-                    scan(_h.body or [], guarded)
-                scan(stmt.else_body or [], guarded)
-                scan(stmt.finally_body or [], guarded)
+                scan(stmt.then_body)
+                for _, eb in stmt.elifs:
+                    scan(eb)
+                if stmt.else_body:
+                    scan(stmt.else_body)
+            elif isinstance(stmt, (gimple_ctypes.WhileStmt, gimple_ctypes.ForStmt, gimple_ctypes.TryStmt)):
+                scan(stmt.body)
 
-    scan(stmts, False)
+    scan(stmts)
     return decls
 
 
@@ -2599,14 +2098,6 @@ def _register_reflected_struct(gen, name, type_info, exports, parse_c_sig):
         if not msig:
             continue
         mret, mptypes = parse_c_sig(msig)
-        # A reflected C++-typed callable parameter must be spelled as the
-        # runtime's boxed word in a C-side extern/prototype (client TU).
-        mret = gimple_ctypes.c_client_callable_ctype(mret)
-        mptypes = [gimple_ctypes.c_client_callable_ctype(p) for p in mptypes]
-        # Rebuild the extern signature from sanitized types so the
-        # declaration matches the stored param types (a `std::function<...>`
-        # in `msig` is not valid C).
-        msig = gimple_ctypes.c_client_sanitize_signature_text(msig)
         # The C symbol is the function name inside the signature — this is
         # whatever the defining module's own compile actually emitted
         # (see GimpleGen._struct_method_csym_static / reflect.py's
@@ -2650,11 +2141,11 @@ def _new_temp(gen, ctype: str) -> str:
     # would have its ADDRESS written as the declaration's type:
     #     47303466400 * _t34;          /* should be `Parser * _t34;` */
     # which is invalid C and different on every run (ASLR).
-    ctype = gimple_ctypes._elem_name(ctype)
+    ctype = _as_str(ctype)
     gen.temp_counter += 1
     name = f"_t{gen.temp_counter}"
     gen.decls.append(f"  {gimple_ctypes._c_var_decl(ctype, name)};")
-    _var_put(gen, name, ctype)
+    gen.var_types[name] = ctype
     return name
 
 
@@ -2667,8 +2158,7 @@ def _new_val(gen, ctype: str, rhs: str) -> str:
     # produce identical streams and diff lands on the first real divergence.
     # Dead branch when MOJO_TRACE is unset (the default).
     if _dtrace.enabled():
-        _dtrace.note_text(_dtrace.str_hash(_as_str(ctype)) ^ _dtrace.str_hash(rhs),
-                          'val ' + _as_str(ctype) + ' | ' + rhs)
+        _dtrace.note(_dtrace.str_hash(_as_str(ctype)) ^ _dtrace.str_hash(rhs))
     t = gen._new_temp(ctype)
     # GIMPLE strict mode: a bare integer literal (e.g. `0`) is typed
     # plain 'int' by the C frontend; assigning it to a temp declared
@@ -2685,7 +2175,7 @@ def _new_val(gen, ctype: str, rhs: str) -> str:
     # usual implicit int->_Bool conversion under `-fgimple`'s stricter
     # verifier, same as it doesn't for int->int64_t. Both need the
     # explicit cast.
-    if (gimple_ctypes.TypeLattice.is_word(ctype) or gimple_ctypes.TypeLattice.is_bool(ctype)) and rhs.lstrip('-').isdigit():
+    if ctype in ('int64_t', '_Bool') and rhs.lstrip('-').isdigit():
         if rhs.startswith('-'):
             # A cast applied directly to a NEGATIVE literal
             # (`(int64_t)-1`, or even parenthesized: `(int64_t)(-1)`)
@@ -2710,12 +2200,12 @@ def _new_val(gen, ctype: str, rhs: str) -> str:
             # `__GIMPLE`-tagged struct method — see test_gimple.py's
             # "toplevel_comptime_const_visible_everywhere".
             mag = gen._new_temp(ctype)
-            gen._cast_into(mag, ctype, f"{rhs[1:]}")
-            build.assign(gen, t, f'-{mag}')
+            gen._emit(f'  {mag} = ({ctype}){rhs[1:]};')
+            gen._emit(f'  {t} = -{mag};')
         else:
-            gen._cast_into(t, ctype, rhs)
+            gen._emit(f'  {t} = ({ctype}){rhs};')
     else:
-        gen._copy(t, rhs)
+        gen._emit(f'  {t} = {rhs};')
     return t
 
 
@@ -2746,15 +2236,15 @@ def _select_val(gen, ctype: str, cond_ctype: str, cond_val: str, then_val, else_
     bb_then = gen._new_bb()
     bb_else = gen._new_bb()
     bb_merge = gen._new_bb()
-    gen._cond_goto(f"{cond}", bb_then, bb_else)
+    gen._emit(f"  if ({cond}) goto {bb_then}; else goto {bb_else};")
     gen._emit_label(bb_then)
     tv = then_val() if callable(then_val) else then_val
     gen._safe_coerce_emit(ctype, ctype, tv, result)
-    gen._goto(bb_merge)
+    gen._emit(f"  goto {bb_merge};")
     gen._emit_label(bb_else)
     ev = else_val() if callable(else_val) else else_val
     gen._safe_coerce_emit(ctype, ctype, ev, result)
-    gen._goto(bb_merge)
+    gen._emit(f"  goto {bb_merge};")
     gen._emit_label(bb_merge)
     return result
 
@@ -2778,7 +2268,7 @@ def _inc_val(gen, base: str) -> str:
     Tools/cases_generator/analyzer.py failed to compile on it — the
     module-level refusal is `cannot compile module` for the whole file
     because a GIMPLE parse error is not recoverable per-function."""
-    return gen._binop('int64_t', base, '+', '1LL')
+    return gen._new_val('int64_t', f'{base} + 1LL')
 
 
 def _call_expr(gen, ret_type: str, fname: str, arg_pairs: list, arg_nodes: list = None) -> str:
@@ -2810,25 +2300,25 @@ def _bool_not(gen, ctype: str, val: str) -> str:
     `x.__class__ is not T`), so the shape could not drift from what raw
     GIMPLE accepts.
     """
-    if gimple_ctypes.TypeLattice.ends_in_star(ctype) or gimple_ctypes.TypeLattice.is_voidp(ctype):
-        iv = gen._cast('int64_t', val)
+    if ctype.endswith(' *') or ctype == 'void *':
+        iv = gen._new_val('int64_t', f'(int64_t){val}')
         zt = 'int64_t'
-    elif gimple_ctypes.TypeLattice.is_bool(ctype):
-        iv = gen._cast('int', val)
+    elif ctype == '_Bool':
+        iv = gen._new_val('int', f'(int){val}')
         zt = 'int'
-    elif gimple_ctypes.TypeLattice.is_int_word(ctype):
+    elif ctype in ('int', 'int64_t'):
         iv = val
         zt = ctype
     else:
-        iv = gen._cast('int64_t', val)
+        iv = gen._new_val('int64_t', f'(int64_t){val}')
         zt = 'int64_t'
     # `0LL` for the 64-bit zero (a C-style cast is not a legal gimple
     # OPERAND — see _inc_val), `(int)0` for the int one, which does need the
     # cast because it is not a literal this emitter writes bare.
-    zero = (gen._new_val('int64_t', '0LL') if gimple_ctypes.TypeLattice.is_word(zt)
+    zero = (gen._new_val('int64_t', '0LL') if zt == 'int64_t'
             else gen._new_val('int', '(int)0'))
     t = gen._new_temp('_Bool')
-    gen._binop_into(t, f"{iv}", '==', f"{zero}")
+    gen._emit(f'  {t} = {iv} == {zero};')
     return t
 
 
@@ -2849,304 +2339,8 @@ def _bool_and(gen, left: str, right: str) -> str:
     that were already computed.
     """
     t = gen._new_temp('_Bool')
-    gen._binop_into(t, left, '&', right)
+    gen._emit(f'  {t} = {left} & {right};')
     return t
-
-
-def _rt_args(gen, fname: str, args: list) -> list:
-    """The argument list of a call to runtime function `fname`, one spelling
-    per argument.
-
-    `args` are VALUES (temp or variable names, or literal text), not
-    `(ctype, value)` pairs: a call site states what it passes and never what
-    type it believes it has.  The types come from the declarations
-    (`gen.var_types`) and from the runtime headers (`rt_sigs.RT_SIGS`), and
-    `_repr_fix_args` emits a conversion statement for any scalar argument
-    whose declared representation is not the parameter's -- the same last
-    step `_emit_call` takes, so a runtime call is converted the same way
-    whichever of the two spells it."""
-    fixed: list = ginf._repr_fix_args(gen, fname, args)
-    parts: list = []
-    for a in fixed:
-        parts.append(_as_str(a))
-    return parts
-
-
-def _rt_call(gen, ret_type: str, fname: str, args: list) -> str:
-    """`t = fname (args);` for a runtime function; returns the new temp.
-
-    THE way to call a runtime function for its value.  Do not spell the call
-    as text inside `gen._new_val(...)` (GIR stage 2)."""
-    fixed: list = _rt_args(gen, fname, args)
-    rhs: str = fname + '(' + ', '.join(fixed) + ')'
-    if _dtrace.enabled():
-        _dtrace.note_text(_dtrace.str_hash(_as_str(ret_type)) ^ _dtrace.str_hash(rhs),
-                          'call ' + _as_str(ret_type) + ' | ' + rhs)
-    t: str = gen._new_temp(ret_type)
-    ginf.note_call_result(gen, t, fname)
-    build.call_into(gen, t, fname, fixed)
-    return t
-
-
-def _rt_into(gen, dst: str, fname: str, args: list) -> None:
-    """`dst = fname (args);` for a runtime function, into an existing temp."""
-    ginf.note_call_result(gen, _as_str(dst).strip(), fname)
-    build.call_into(gen, _as_str(dst), fname, _rt_args(gen, fname, args))
-
-
-def _rt_void(gen, fname: str, args: list) -> None:
-    """`fname (args);` for a runtime function called for its effect."""
-    build.call_void(gen, fname, _rt_args(gen, fname, args))
-
-
-def _ptr_cast_widen(gen, ctype: str, val: str) -> str:
-    """`val`, widened through `int64_t` when it is about to be cast between a
-    POINTER and an integer that is NOT the 64-bit word.
-
-    `(uint8_t)(<pointer>)` and `(MojoList *)(<uint8_t>)` are reinterpretations
-    that change size: gcc reports `-Wpointer-to-int-cast` /
-    `-Wint-to-pointer-cast`, and `tools/gimple_lint.py` codes them as
-    `cast-narrow-int-to-ptr`. Going through the 64-bit word states what the
-    codegen means and keeps the same bits (measured on
-    `std/simd.mojo:2803/2811`, `_t44 = (uint8_t)_t43` and
-    `_t63 = (MojoList *)_t61`).
-
-    Only a NARROWER integer is widened; `int64_t` <-> pointer is same-size and
-    is left alone, as is any pointer->pointer cast."""
-    src = _elem_name(gen.var_types.get(_as_str(val)))
-    if not isinstance(src, str) or not src:
-        return val
-    _s_ptr = gimple_ctypes.TypeLattice.ends_in_star(src)
-    _d_ptr = gimple_ctypes.TypeLattice.ends_in_star(_as_str(ctype))
-    _widen = False
-    if _d_ptr and not _s_ptr:
-        if (_as_str(src) in gimple_ctypes._SCALAR_INT_TYPES
-                and not gimple_ctypes.TypeLattice.is_int_word(src)
-                and not gimple_ctypes.TypeLattice.is_bool(src)):
-            _widen = True
-    elif _s_ptr and not _d_ptr:
-        if (_as_str(ctype) in gimple_ctypes._SCALAR_INT_TYPES
-                and not gimple_ctypes.TypeLattice.is_int_word(_as_str(ctype))
-                and not gimple_ctypes.TypeLattice.is_bool(_as_str(ctype))):
-            _widen = True
-    if not _widen:
-        return val
-    _w = gen._new_temp('int64_t')
-    build.cast_into(gen, _w, 'int64_t', _as_str(val))
-    return _w
-
-
-def _cast(gen, ctype: str, val: str) -> str:
-    """`t = (ctype) val;` in a new temp of type `ctype`; returns the temp.
-
-    THE way to convert a value's C representation.  The temp's type and the
-    written cast are one argument, so they cannot disagree (GCC ignores the
-    written type and converts to the LEFT side's type; a cast written as text
-    could say one type and declare another).  Do not spell a cast as text
-    inside `gen._new_val(...)` (GIR stage 2)."""
-    ctype = gimple_ctypes._elem_name(ctype)
-    val = _ptr_cast_widen(gen, ctype, val)
-    return gen._new_val(ctype, '(' + ctype + ')' + _as_str(val))
-
-
-def _cast_into(gen, dst: str, ctype: str, val: str) -> None:
-    """`dst = (ctype) val;` into an existing temp, which must be declared
-    `ctype`."""
-    _ct = gimple_ctypes._elem_name(ctype)
-    val = _ptr_cast_widen(gen, _ct, val)
-    build.cast_into(gen, _as_str(dst), _ct, _as_str(val))
-
-
-_C_COMPARE_OPS: dict[str, bool] = {'==': True, '!=': True, '<': True, '>': True,
-                             '<=': True, '>=': True}
-
-
-def _widen_operand(gen, want: str, v: str) -> str:
-    """`v`, converted by its own cast statement when it is a variable whose
-    declared scalar type differs from `want` in class or width (`int` in an
-    `int64_t` sum, an integer in a `double` product, a `_Bool` in integer
-    arithmetic).  Pointers, literals and expressions are returned unchanged."""
-    dt = _elem_name(gen.var_types.get(v))
-    if dt is None:
-        return v
-    dts: str = _as_str(dt)
-    if dts == want:
-        return v
-    if rt_call.arg_needs_repr_cast(want, dts):
-        return gen._cast(want, v)
-    if gimple_ctypes.TypeLattice.is_c_int(rt_call._SCALAR_CLASS.get(want)) and gimple_ctypes.TypeLattice.is_cpp_bool(rt_call._SCALAR_CLASS.get(dts)):
-        return gen._cast(want, v)
-    return v
-
-
-def _binop_operands(gen, ctype: str, a: str, op: str, b: str) -> list:
-    """The two operand spellings of `a op b`, converted as GIMPLE requires.
-
-    Arithmetic: both operands must have the result's type, so a narrower or
-    differently-classed variable is widened to `ctype`.  Comparison: the two
-    operands must have each other's type, so the narrower is widened to the
-    wider (and an integer to a `double`); `ctype` (`_Bool`) is not consulted.
-
-    Returned as a list rather than joined text so the builder can make the
-    operation a statement shape; `_binop_text` is the joined form for the
-    statements that are still text."""
-    a = _as_str(a)
-    b = _as_str(b)
-    if op in _C_COMPARE_OPS:
-        at = _elem_name(gen.var_types.get(a))
-        bt = _elem_name(gen.var_types.get(b))
-        if at is not None and bt is not None:
-            ats: str = _as_str(at)
-            bts: str = _as_str(bt)
-            if ats != bts:
-                ac = rt_call._SCALAR_CLASS.get(ats)
-                bc = rt_call._SCALAR_CLASS.get(bts)
-                if ac is not None and bc is not None:
-                    a_up = (gimple_ctypes.TypeLattice.is_c_float(bc) and not gimple_ctypes.TypeLattice.is_c_float(ac)) or (
-                        ac == bc and rt_call._SCALAR_BITS[ats] < rt_call._SCALAR_BITS[bts]) or (
-                        gimple_ctypes.TypeLattice.is_cpp_bool(ac) and gimple_ctypes.TypeLattice.is_c_int(bc))
-                    b_up = (gimple_ctypes.TypeLattice.is_c_float(ac) and not gimple_ctypes.TypeLattice.is_c_float(bc)) or (
-                        ac == bc and rt_call._SCALAR_BITS[bts] < rt_call._SCALAR_BITS[ats]) or (
-                        gimple_ctypes.TypeLattice.is_cpp_bool(bc) and gimple_ctypes.TypeLattice.is_c_int(ac))
-                    if a_up:
-                        a = gen._cast(bts, a)
-                    elif b_up:
-                        b = gen._cast(ats, b)
-    elif ctype != '':
-        a = _widen_operand(gen, ctype, a)
-        b = _widen_operand(gen, ctype, b)
-    parts: list = []
-    parts.append(a)
-    parts.append(b)
-    return parts
-
-
-def _binop_text(gen, ctype: str, a: str, op: str, b: str) -> str:
-    """`a op b` as text; see `_binop_operands`."""
-    parts: list = _binop_operands(gen, ctype, a, op, b)
-    # `_as_str`: a list slot is a boxed word on the self-hosted path, and `+` on it
-    # concatenated nothing (every binary operation came out as `_t1 = ;`).
-    return _as_str(parts[0]) + ' ' + op + ' ' + _as_str(parts[1])
-
-
-def _binop(gen, ctype: str, a: str, op: str, b: str) -> str:
-    """`t = a op b;` in a new temp of type `ctype` -- THE way to emit
-    arithmetic, a bit operation or a comparison.  `op` is the C operator
-    ('+', '<<', '==', ...).  An operand is a temp, a local or literal text;
-    a variable operand of the wrong scalar type is converted first."""
-    return gen._new_val(ctype, _binop_text(gen, ctype, a, op, b))
-
-
-def _cmp(gen, a: str, op: str, b: str) -> str:
-    """`t = a op b;` in a new `_Bool` temp: a comparison."""
-    return gen._new_val('_Bool', _binop_text(gen, '_Bool', a, op, b))
-
-
-def _binop_into(gen, dst: str, a: str, op: str, b: str) -> None:
-    """`dst = a op b;` into an existing variable; see `_binop`."""
-    dst = _as_str(dst)
-    dt = _elem_name(gen.var_types.get(dst))
-    dts: str = '' if dt is None else _as_str(dt)
-    parts: list = _binop_operands(gen, dts, a, op, b)
-    build.binop_into(gen, dst, _as_str(parts[0]), op, _as_str(parts[1]))
-
-
-def _loop_head(gen, idx: str, n: str, bb_cond: str, bb_body: str,
-               bb_post: str, bb_after: str, stmt: bool) -> None:
-    """The head of a counted loop `while idx < n:` -- THE spelling of it.
-
-        bb_cond = gen._new_bb(); bb_body = gen._new_bb()
-        bb_post = gen._new_bb(); bb_after = gen._new_bb()
-        gen._loop_head(idx, n, bb_cond, bb_body, bb_post, bb_after, True)
-        ... bind the element, lower the body ...
-        gen._loop_tail(idx, bb_cond, bb_post, bb_after, True)
-
-    `idx` is an `int64_t` variable the caller has set to its start value.
-    Emits the jump to the test, the test, the branch, and the body's label.
-    `stmt` is True for a `for` STATEMENT, whose body may `break` (to
-    `bb_after`) or `continue` (to `bb_post`): the loop is then pushed on
-    `gen.loop_stack`, the depth is counted, and the body label carries the
-    iteration-count hint.  It is False for a comprehension or an internal
-    loop.  Pass the same `stmt` to `_loop_tail`.
-
-    `bb_post` is `''` for an internal loop that needs no `continue` target:
-    the increment then sits at the end of the body block and no extra block
-    is made.  Pass `''` to `_loop_tail` as well; `stmt` must be False."""
-    gen._goto(bb_cond)
-    gen._emit_label(bb_cond)
-    cond_t = gen._cmp(idx, '<', n)
-    gen._cond_goto(cond_t, bb_body, bb_after)
-    if stmt:
-        gen._loop_depth += 1
-        gen._emit_label(bb_body, f'count(guessed_local({10 ** gen._loop_depth}))')
-        gen.loop_stack.append((bb_post, bb_after))
-    else:
-        gen._emit_label(bb_body)
-
-
-def _loop_tail(gen, idx: str, bb_cond: str, bb_post: str, bb_after: str,
-               stmt: bool) -> None:
-    """The tail of a counted loop opened by `_loop_head`: `idx += 1`, back
-    to the test, and the label after the loop."""
-    if stmt:
-        gen.loop_stack.pop()
-        gen._loop_depth -= 1
-    if bb_post != '':
-        gen._goto(bb_post)
-        gen._emit_label(bb_post)
-    one = gen._new_val('int64_t', "(int64_t)1")
-    nxt = gen._binop('int64_t', idx, '+', one)
-    gen._copy(idx, nxt)
-    gen._goto(bb_cond)
-    gen._emit_label(bb_after)
-
-
-def _copy(gen, dst: str, src: str) -> None:
-    """`dst = src;` -- THE way to assign one value to another.
-
-    `dst` is a temp, a local, or an lvalue (`p->f`, `_root_globals.x`); `src`
-    is a temp, a local, or literal text.
-
-    When both are declared variables whose types differ in representation
-    (`int` vs `int64_t`, a pointer vs the `int64_t` it travels as), the
-    conversion is written out: `dst = (T) src;`.  A caller does not have to
-    know the two types to get a statement GCC's verifier accepts."""
-    dst = _as_str(dst)
-    src = _as_str(src)
-    dt = _elem_name(gen.var_types.get(dst))
-    st = _elem_name(gen.var_types.get(src))
-    if dt is not None and st is not None:
-        dts: str = _as_str(dt)
-        sts: str = _as_str(st)
-        if rt_call.copy_needs_cast(dts, sts):
-            build.copy(gen, dst, src, dts)
-            return
-        if dts == sts:
-            ginf.carry_value_info(gen, dst, src)
-    build.copy(gen, dst, src)
-
-
-def _goto(gen, label: str) -> None:
-    """`goto label;` -- THE way to emit an unconditional jump."""
-    label = _as_str(label)
-    ginf._emit_cf(gen, 'goto', '  goto ' + label + ';', label, len(gen._emit_frames) - 1)
-
-
-def _cond_goto(gen, cond: str, then_label: str, else_label: str) -> None:
-    """`if (cond) goto then_label; else goto else_label;` -- THE way to emit a
-    conditional jump.  `cond` is a `_Bool` temp (or a bare comparison)."""
-    build.cond_br(gen, _as_str(cond), _as_str(then_label), _as_str(else_label))
-
-
-def _ret(gen, val: str) -> None:
-    """`return val;` -- THE way to return a value from the function."""
-    val = _as_str(val)
-    ginf._emit_cf(gen, 'ret', '  return ' + val + ';', val, len(gen._emit_frames) - 1)
-
-
-def _ret_void(gen) -> None:
-    """`return;` -- THE way to return from a void function."""
-    ginf._emit_cf(gen, 'retv', gimple_codegen._RETURN, '', len(gen._emit_frames) - 1)
 
 
 def _void_call(gen, fname: str, arg_pairs: list) -> tuple:
@@ -3156,7 +2350,8 @@ def _void_call(gen, fname: str, arg_pairs: list) -> tuple:
 
 
 def _emit_label(gen, label: str, freq_hint: str = ''):
-    build.label(gen, label, freq_hint)
+    ann = f'  /* {freq_hint} */' if freq_hint else ''
+    gen.body_lines.append(f"\n{label}:{ann}")
     gen._last_was_terminal = False
 
 
@@ -3168,15 +2363,15 @@ def _strided_data_ptr(gen, pt: str, pv: str) -> str:
     sn = gimple_exprtypes._struct_name_of(pt)
     if sn and 'address' in (gen.struct_field_types.get(sn) or {}):
         addr = gen._new_val('int64_t', f"{pv}->address")
-        vp = gen._cast('void *', addr)
-        return gen._cast('int64_t *', vp)
-    if gimple_ctypes.TypeLattice.is_word_ptr(pt):
+        vp = gen._new_val('void *', f"(void *){addr}")
+        return gen._new_val('int64_t *', f"(int64_t *){vp}")
+    if pt == 'int64_t *':
         return gen._ensure_local(pt, pv)
-    if gimple_ctypes.TypeLattice.ends_in_star(pt):
-        return gen._cast('int64_t *', gen._ensure_local(pt, pv))
+    if pt.endswith(' *'):
+        return gen._new_val('int64_t *', f"(int64_t *){gen._ensure_local(pt, pv)}")
     loc = gen._ensure_local('int64_t', pv)
-    vp = gen._cast('void *', loc)
-    return gen._cast('int64_t *', vp)
+    vp = gen._new_val('void *', f"(void *){loc}")
+    return gen._new_val('int64_t *', f"(int64_t *){vp}")
 
 
 def _safe_coerce_emit(gen, src: str, dst: str, val: str, lhs: str) -> None:
@@ -3184,8 +2379,8 @@ def _safe_coerce_emit(gen, src: str, dst: str, val: str, lhs: str) -> None:
     through register temps as required by GIMPLE."""
     # Same chokepoint guard as _new_temp: these two are C TYPE text, and an
     # erased one is emitted as its own address in the cast written below.
-    src = gimple_ctypes._elem_name(src)
-    dst = gimple_ctypes._elem_name(dst)
+    src = _as_str(src)
+    dst = _as_str(dst)
     # An erased/unknown type on either side is emitted as an EMPTY cast
     # `()val` (not even valid C). Common arrival: an unpack element whose
     # type could not be resolved. Fall back to int64_t, the lattice's own
@@ -3196,33 +2391,6 @@ def _safe_coerce_emit(gen, src: str, dst: str, val: str, lhs: str) -> None:
     if not dst:
         dst = 'int64_t'
 
-    # A store OUT of a float8 dtype this compiler has no conversion rule for
-    # (`mojo.middle.float8_dtype`) is Modular's "not implemented" diagnostic,
-    # not a silent cast. The dtype's C type is the module's private token, so
-    # this one chokepoint sees every conversion site that reaches C: var
-    # initialisers, plain assignments, struct fields, return slots and call
-    # arguments (the last through `_coerce_to_type`, which delegates to
-    # `_safe_coerce_emit`). A store INTO the dtype is allowed — the value is
-    # converted FROM its own natural type, which Modular does implement — and
-    # a copy of a value of the same dtype is `src == dst`, also allowed.
-    _f8_src = _float8_dtype.float8_spelling_of_ctype(src)
-    if _f8_src is not None and src != dst:
-        if not _float8_dtype.has_float_conversion(
-                _f8_src, _float8_dtype.spelling_of_ctype(dst)):
-            raise RuntimeError(_float8_dtype.conversion_diagnostic(
-                _f8_src, _float8_dtype.spelling_of_ctype(dst)))
-    # A store INTO a float8 dtype rounds the value to that format (ties to
-    # even, overflow per the format), as Modular's conversion does. The value
-    # is then held as the exact double of the rounded result.
-    _f8_dst = _float8_dtype.float8_spelling_of_ctype(dst)
-    if _f8_dst is not None and src != dst:
-        _eb, _mb, _bias, _kind = _float8_dtype.float8_format(_f8_dst)
-        _kc = {'ieee': 0, 'fn': 1, 'fnuz': 2, 'ue8m0': 3}[_kind]
-        _rt = gen._new_temp('double')
-        gen._rt_into(_rt, 'mojo_f8_round', [f'(double){val}', str(_eb), str(_mb), str(_bias), str(_kc)])
-        val = _rt
-        src = 'double'
-
     # A BOXED word stored into a pointer-typed slot. `mojo_list_get_boxed` hands
     # back a box (a heap cell, kind 'l'/'p'/...) for every slot kind but a plain
     # int, and the tuple-unpack reader tags the word as such (`_boxed_vals`).
@@ -3231,10 +2399,10 @@ def _safe_coerce_emit(gen, src: str, dst: str, val: str, lhs: str) -> None:
     # header and crashed the self-hosted compiler (and, in a plain program,
     # dropped elements silently). `mojo_box_word` returns the slot's own word
     # for every box that has one and the input unchanged for a non-box.
-    if (gimple_ctypes.TypeLattice.is_word(src) and gimple_ctypes.TypeLattice.ends_in_star(dst) and not dst.startswith('void')
-            and gen._word_may_be_box(val)):
+    if (src == 'int64_t' and dst.endswith(' *') and not dst.startswith('void')
+            and val in getattr(gen, '_boxed_vals', ())):
         _uw = gen._new_temp('int64_t')
-        gen._rt_into(_uw, 'mojo_box_word', [f"{val}"])
+        gen._emit(f"  {_uw} = mojo_box_word ({val});")
         val = _uw
 
     # A dot-accessed struct member (e.g. a non-pointer module-globals
@@ -3258,21 +2426,6 @@ def _safe_coerce_emit(gen, src: str, dst: str, val: str, lhs: str) -> None:
     # gap was previously unreachable for that write because it hard-
     # failed even earlier (an entirely undeclared struct member) before
     # ever reaching -fgimple verification.
-    # A WORD that may hold a BOX stored into a `_Bool` slot (`return A and B` in a
-    # `-> Bool` function, where A is a bool and B an untyped call: the merge is a
-    # word whose short-circuit arm is `mojo_box_from_bool(A)`). `(_Bool)word` tests
-    # the box POINTER, so a boxed False read as True; ask the box for its truth.
-    if (gimple_ctypes.TypeLattice.is_word(src) and gimple_ctypes.TypeLattice.is_bool(dst)
-            and (gen._word_may_be_box(val) or gen._word_is_tagged(val)
-                 or gen._word_is_dyn(val))):
-        _tw = gen._call_expr('int', 'mojo_truthy_word', [('int64_t', gen._cast('int64_t', val))])
-        _zero = gen._new_temp('int')
-        gen._cast_into(_zero, 'int', '0')
-        _tb = gen._new_temp('_Bool')
-        gen._binop_into(_tb, _tw, '!=', _zero)
-        val = _tb
-        src = '_Bool'
-
     is_field = '->' in lhs or '.' in lhs
     # A dereferenced pointer lvalue (`*name`, e.g. a `{mut}`-capture-
     # spec's heap-boxed local -- see _seed_mut_captured_local_types)
@@ -3304,7 +2457,7 @@ def _safe_coerce_emit(gen, src: str, dst: str, val: str, lhs: str) -> None:
     if needs_temp:
         t = gen._new_temp(dst)
         _sce_simple_emit(gen, t, val, src, dst)
-        gen._copy(lhs, t)
+        gen._emit(f'  {lhs} = {t};')
     else:
         _sce_simple_emit(gen, lhs, val, src, dst)
 
@@ -3324,39 +2477,13 @@ def _sce_simple_emit(gen, dest: str, v: str, s: str, d: str) -> None:
         # immediate build-time error naming both types and the value.
         filename = getattr(gen, '_current_filename', '') or '<unknown>'
         line = getattr(gen, '_current_line', None)
-        if not line:
-            # `_current_line` is rarely set; the statement the failing store
-            # belongs to is named by the last `#line N "file"` directive
-            # already emitted above it.
-            _bl = ginf.body_text(gen)
-            _k = len(_bl) - 1
-            while _k >= 0 and _k > len(_bl) - 400:
-                _ln = _bl[_k]
-                if _ln.startswith('#line '):
-                    _parts = _ln.split()
-                    if len(_parts) >= 2 and _parts[1].isdigit():
-                        line = int(_parts[1])
-                    break
-                _k -= 1
         loc = f'{filename}:{line}' if line else filename
         _fn = getattr(gen, 'current_func_name', None)
         if _fn:
             loc = f'{loc} in function `{_fn}`'
-        # The last few statements emitted for the failing store: the temps in
-        # the message (`_t111`) only mean something next to the C that made them.
-        _ctx = []
-        _bl2 = ginf.body_text(gen)
-        _k2 = len(_bl2) - 1
-        while _k2 >= 0 and len(_ctx) < 6 and _k2 > len(_bl2) - 200:
-            _l2 = _bl2[_k2].strip()
-            if _l2 and not _l2.startswith('#'):
-                _ctx.append(_l2)
-            _k2 -= 1
-        _ctx.reverse()
         raise TypeError(
             f'cannot coerce {s} to {d} (incompatible container kinds) '
-            f'at {loc}: value={v!r} dest={dest!r}; last emitted: '
-            + ' | '.join(_ctx))
+            f'at {loc}: value={v!r} dest={dest!r}')
     # part 4 (measured 2026-10-22): a RUNTIME (list-backed) tuple stored into
     # a synthesized by-value `MojoTuple_*` struct. A direct `(MojoTuple_...)
     # <ptr/word>` cast is invalid C ("conversion to non-scalar type requested"
@@ -3370,62 +2497,62 @@ def _sce_simple_emit(gen, dest: str, v: str, s: str, d: str) -> None:
     # a cast never stores through a component ref).
     if (d.startswith('MojoTuple_') and d in gen.struct_field_types
             and s != d
-            and (gimple_ctypes.TypeLattice.ends_in_star(s) or s in gimple_ctypes._SCALAR_INT_TYPES)):
+            and (s.endswith(' *') or s in gimple_ctypes._SCALAR_INT_TYPES)):
         _tf = gen.struct_field_types[d]
-        if gimple_ctypes.TypeLattice.is_list(s):
+        if s == 'MojoList *':
             _lp = v
         else:
             _lv = gen._ensure_local(s, v)
-            _lp = gen._cast('MojoList *', _lv)
+            _lp = gen._new_val('MojoList *', f'(MojoList *){_lv}')
         for _fn in sorted(_tf, key=lambda _f: int(_f[1:])):
             _i = int(_fn[1:])
             _fc = _tf[_fn]
-            _idx = gen._cast('int64_t', f"{_i}")
-            if (gimple_ctypes.TypeLattice.is_double(_fc) or gimple_ctypes.TypeLattice.is_c_float(_fc)):
-                _rv = gen._rt_call('double', 'mojo_list_get_double', [f"{_lp}", _idx])
-                if gimple_ctypes.TypeLattice.is_c_float(_fc):
-                    _rv = gen._cast('float', _rv)
-            elif gimple_ctypes.TypeLattice.is_cstr(_fc):
-                _rv = gen._rt_call('char *', 'mojo_list_get_str', [f"{_lp}", _idx])
-            elif gimple_ctypes.TypeLattice.ends_in_star(_fc):
-                _rv = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{_lp}", _idx])
-                _rv = gen._cast(_fc, _rv)
+            _idx = gen._new_val('int64_t', f'(int64_t){_i}')
+            if _fc in ('double', 'float'):
+                _rv = gen._new_val('double', f'mojo_list_get_double ({_lp}, {_idx})')
+                if _fc == 'float':
+                    _rv = gen._new_val('float', f'(float){_rv}')
+            elif _fc == 'char *':
+                _rv = gen._new_val('char *', f'mojo_list_get_str ({_lp}, {_idx})')
+            elif _fc.endswith(' *'):
+                _rv = gen._new_val('int64_t', f'mojo_list_get_int ({_lp}, {_idx})')
+                _rv = gen._new_val(_fc, f'({_fc}){_rv}')
             else:
-                _rv = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{_lp}", _idx])
-                if not gimple_ctypes.TypeLattice.is_word(_fc):
-                    _rv = gen._cast(_fc, _rv)
-            build.assign(gen, f'{dest}.{_fn}', _rv)
+                _rv = gen._new_val('int64_t', f'mojo_list_get_int ({_lp}, {_idx})')
+                if _fc != 'int64_t':
+                    _rv = gen._new_val(_fc, f'({_fc}){_rv}')
+            gen._emit(f'  {dest}.{_fn} = {_rv};')
         return
     if True:
         literal = v.lstrip('-').isdigit()
         if literal and s in gimple_ctypes._SCALAR_INT_TYPES and d in gimple_ctypes._SCALAR_INT_TYPES:
-            if gimple_ctypes.TypeLattice.is_u8(d):
-                gen._rt_into(dest, 'mojo_uint8_from_int64', [f"{v}LL"])
-            elif gimple_ctypes.TypeLattice.is_u16(d):
-                gen._rt_into(dest, 'mojo_uint16_from_int64', [f"{v}LL"])
-            elif gimple_ctypes.TypeLattice.is_u32(d):
-                gen._rt_into(dest, 'mojo_uint32_from_int64', [f"{v}LL"])
-            elif gimple_ctypes.TypeLattice.is_uword(d):
-                build.assign(gen, dest, f'{v}ULL')
-            elif gimple_ctypes.TypeLattice.is_i8(d):
-                gen._rt_into(dest, 'mojo_int8_from_int64', [f"{v}LL"])
-            elif gimple_ctypes.TypeLattice.is_i16(d):
-                gen._rt_into(dest, 'mojo_int16_from_int64', [f"{v}LL"])
-            elif gimple_ctypes.TypeLattice.is_i32(d):
-                gen._rt_into(dest, 'mojo_int32_from_int64', [f"{v}LL"])
-            elif gimple_ctypes.TypeLattice.is_word(d):
-                build.assign(gen, dest, f'{v}LL')
-            elif gimple_ctypes.TypeLattice.is_bool(d):
-                gen._cast_into(dest, '_Bool', f"{v}")
+            if d == 'uint8_t':
+                gen._emit(f'  {dest} = mojo_uint8_from_int64 ({v}LL);')
+            elif d == 'uint16_t':
+                gen._emit(f'  {dest} = mojo_uint16_from_int64 ({v}LL);')
+            elif d == 'uint32_t':
+                gen._emit(f'  {dest} = mojo_uint32_from_int64 ({v}LL);')
+            elif d == 'uint64_t':
+                gen._emit(f'  {dest} = {v}ULL;')
+            elif d == 'int8_t':
+                gen._emit(f'  {dest} = mojo_int8_from_int64 ({v}LL);')
+            elif d == 'int16_t':
+                gen._emit(f'  {dest} = mojo_int16_from_int64 ({v}LL);')
+            elif d == 'int32_t':
+                gen._emit(f'  {dest} = mojo_int32_from_int64 ({v}LL);')
+            elif d == 'int64_t':
+                gen._emit(f'  {dest} = {v}LL;')
+            elif d == '_Bool':
+                gen._emit(f'  {dest} = (_Bool){v};')
             else:
-                gen._copy(dest, f"{v}")
+                gen._emit(f'  {dest} = {v};')
             return
         # GIMPLE: integer constant assigned to int64_t/_Bool needs explicit cast
         if s == d:
-            if gimple_ctypes.TypeLattice.is_word(d) and v.lstrip('-').isdigit():
-                gen._cast_into(dest, 'int64_t', f"{v}")
-            elif gimple_ctypes.TypeLattice.is_bool(d) and v.lstrip('-').isdigit():
-                gen._cast_into(dest, '_Bool', f"{v}")
+            if d == 'int64_t' and v.lstrip('-').isdigit():
+                gen._emit(f'  {dest} = (int64_t){v};')
+            elif d == '_Bool' and v.lstrip('-').isdigit():
+                gen._emit(f'  {dest} = (_Bool){v};')
             else:
                 # Same C type, but the value's *declared* type may still be
                 # wider than this same-typed slot (an int64_t ABI param
@@ -3433,22 +2560,22 @@ def _sce_simple_emit(gen, dest: str, v: str, s: str, d: str) -> None:
                 # implicit conversion, so cast explicitly.
                 declared = gen._declared_int_ctype(v)
                 if declared is not None and declared != s and s in gimple_ctypes._SCALAR_INT_TYPES:
-                    gen._cast_into(dest, s, f"{v}")
+                    gen._emit(f'  {dest} = ({s}){v};')
                 else:
-                    gen._copy(dest, f"{v}")
-        elif gimple_ctypes.TypeLattice.ends_in_star(s) and gimple_ctypes.TypeLattice.is_int_word(d):
+                    gen._emit(f'  {dest} = {v};')
+        elif s.endswith(' *') and d in ('int', 'int64_t'):
             # Load global into local before casting (GIMPLE restriction)
             v = gen._ensure_local(s, v)
             # GIMPLE: non-void pointer → int64_t requires void * intermediate
-            if not gimple_ctypes.TypeLattice.is_voidp(s):
-                vp = gen._cast('void *', f"{v}")
+            if s != 'void *':
+                vp = gen._new_val('void *', f'(void *){v}')
                 v = vp
-            ip = gen._cast('int64_t', f"{v}")
-            if gimple_ctypes.TypeLattice.is_word(d):
-                gen._copy(dest, f"{ip}")
+            ip = gen._new_val('int64_t', f'(int64_t){v}')
+            if d == 'int64_t':
+                gen._emit(f'  {dest} = {ip};')
             else:
-                gen._cast_into(dest, 'int', ip)
-        elif gimple_ctypes.TypeLattice.is_cstr(d) and gimple_ctypes.TypeLattice.is_char(s):
+                gen._emit(f'  {dest} = (int){ip};')
+        elif d == 'char *' and s == 'char':
             # A Python str of length 1 (a bare `char` in this codegen)
             # coerced into a `char *` STRING slot — e.g. the `char`
             # branch of a mixed-type ternary like `s[k-1] if k>0 else ''`
@@ -3468,31 +2595,17 @@ def _sce_simple_emit(gen, dest: str, v: str, s: str, d: str) -> None:
             # non-empty `prev`).
             v = gen._ensure_local(s, v)
             sv = gen._call_expr('char *', 'mojo_char_to_str', [('char', v)])
-            gen._copy(dest, sv)
-        elif gimple_ctypes.TypeLattice.ends_in_star(d) and (gimple_ctypes.TypeLattice.is_int_word(s) or gimple_ctypes.TypeLattice.is_char(s)):
+            gen._emit(f'  {dest} = {sv};')
+        elif d.endswith(' *') and s in ('int', 'int64_t', 'char'):
             # 'char' here too: a narrower-than-pointer scalar (e.g. a
             # single dereferenced byte from an unresolved generic
             # element access) cast directly to a pointer type is the
             # same -Wint-to-pointer-cast size mismatch as 'int' — widen
             # through int64_t first, same as the other narrow sources.
-            #
-            # A word of UNKNOWN KIND may be a TAGGED box, and the pointer is
-            # the box's PAYLOAD, not its address: `struct.unpack('<if',
-            # buf[0])` on an untyped list parameter passed the kind-'s' box
-            # where the bytes object was expected and the unpacker read the
-            # box header as a MojoBytes (SIGSEGV, no output). `mojo_box_word`
-            # unwraps 'p'/'s'/'l' and keeps an int/'i'/'d' word (a cast,
-            # exactly as before).
-            _wbox = (gimple_ctypes.TypeLattice.is_int_word(s)
-                     and (gen._word_may_be_box(_as_str(v))
-                          or gen._word_is_dyn(_as_str(v))))
             v = gen._ensure_local(s, v)
-            if _wbox:
-                v = gen._call_expr('int64_t', 'mojo_box_word',
-                                   [('int64_t', _as_str(v))])
-            ip = gen._cast('int64_t', f"{v}")
-            gen._cast_into(dest, d, ip)
-        elif gimple_ctypes.TypeLattice.ends_in_star(d) and (gimple_ctypes.TypeLattice.is_double(s) or gimple_ctypes.TypeLattice.is_c_float(s)):
+            ip = gen._new_val('int64_t', f'(int64_t){v}')
+            gen._emit(f'  {dest} = ({d}){ip};')
+        elif d.endswith(' *') and s in ('double', 'float'):
             # A FLOAT returned from a function whose inferred return type is a
             # pointer. `comptime.py`'s `eval_const` is the live case: it
             # genuinely returns bool/int/float/str/tuple, so its return-type
@@ -3507,32 +2620,13 @@ def _sce_simple_emit(gen, dest: str, v: str, s: str, d: str) -> None:
             # else in this file, and the same truncate-to-int word
             # `_to_int64('double', ...)` hands every other float consumer.
             v = gen._ensure_local(s, v)
-            ip = gen._cast('int64_t', f"{v}")
-            gen._cast_into(dest, d, ip)
-        elif (gimple_ctypes.TypeLattice.is_double(d) or gimple_ctypes.TypeLattice.is_c_float(d)) and gimple_ctypes.TypeLattice.ends_in_star(s):
-            # The mirror of the branch above, and the same C rule: a pointer
-            # converts only to an INTEGER type. `(double)<ptr>` is rejected
-            # outright ("pointer value used where a floating-point was
-            # expected"); it needs the same two-step through the int64_t word
-            # that every other pointer-to-number conversion here uses (see the
-            # `ends_in_star(s) and is_int_word(d)` branch above,
-            # including the void * intermediate GIMPLE requires).
-            #
-            # Found through `Array[Float32, buf_len](fill={})` in
-            # test/algorithm/test_vectorize.mojo: the Array fill-unroll
-            # coerces the `{}` fill value (a MojoDict *) to the element type,
-            # and b0910af72 made that arm actually fire for a comptime width,
-            # exposing this cast as gcc errors on every appended element.
-            v = gen._ensure_local(s, v)
-            if not gimple_ctypes.TypeLattice.is_voidp(s):
-                v = gen._cast('void *', f"{v}")
-            ip = gen._cast('int64_t', f"{v}")
-            gen._cast_into(dest, d, ip)
+            ip = gen._new_val('int64_t', f'(int64_t){v}')
+            gen._emit(f'  {dest} = ({d}){ip};')
         else:
             # GIMPLE: a cast operand must be a local, never a global decl
             # (e.g. a _slit_ string literal). Load it first.
             v = gen._ensure_local(s, v)
-            gen._cast_into(dest, d, f"{v}")
+            gen._emit(f'  {dest} = ({d}){v};')
 
 
 def _param_safe_name(gen, bare: str) -> str:
@@ -3661,15 +2755,6 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
     `enode` is the operand's AST node when the caller has it, and is the ONLY
     way a bool is distinguishable from the integer 1/0 it shares a slot with:
     a bool's C type here is a plain `int` (see `is_python_bool_expr`)."""
-    # `repr(None)` / `'%r' % None` / `f'{None!r}'` is "None", not the decimal
-    # of the integer word the literal lowers to (the `str()` route already
-    # answers this; `repr` did not, so `'%r' % None` printed `0`).
-    if enode is not None and gen._is_none_literal(enode):
-        return gen._new_val('char *', gen._intern_string('None'))
-    if gimple_ctypes.TypeLattice.is_tstr_template(rat):
-        return gen._call_expr('char *', 'mojo_template_repr', [('MojoTStrTemplate *', rav)])
-    if gimple_ctypes.TypeLattice.is_tstr_interpolation(rat):
-        return gen._call_expr('char *', 'mojo_interpolation_repr', [('MojoTStrInterpolation *', rav)])
     # `_Bool` FIRST, before every other arm: Python's repr of a bool is
     # `True`/`False`, and with no arm for it a `_Bool` fell all the way to
     # the int64_t one and printed `1`/`0` — the right value, the wrong type.
@@ -3680,24 +2765,14 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
     # `mojo_repr_bool` takes an `int`, not a `_Bool`, on purpose — this header
     # is included from the C++20 backend's translation units, where `_Bool`
     # does not exist — so the cast is the same one the print path makes.
-    if gimple_ctypes.TypeLattice.is_bool(rat) or (enode is not None and gimple_ctypes.TypeLattice.is_int_word(rat)
+    if rat == '_Bool' or (enode is not None and rat in ('int', 'int64_t')
                           and gimple_exprtypes.is_python_bool_expr(gen, enode)):
         return gen._call_expr('char *', 'mojo_repr_bool',
-                              [('int', gen._cast('int', rav))])
+                              [('int', gen._new_val('int', f'(int){rav}'))])
     # A WORD whose kind only the runtime knows (a regex group, a match, a
-    # DirEntry name), or a TAGGED/mixed-field word: its repr is spelled by the
-    # kind the runtime reads off it. Without the box half `repr(self.x)` on a
-    # mixed field holding an int box called the str helper on the box's
-    # address (SIGSEGV, classes/21_str_and_repr).
-    if gimple_ctypes.TypeLattice.is_int_word(rat) and gen._word_is_struct_union(rav):
-        # A RAW struct pointer of one of several unrelated struct types (a call
-        # to a function whose returns mix `Node *` / `Leaf *`): neither an
-        # integer nor a box, so `mojo_repr_word` would print its address. The
-        # per-struct field repr dispatches on the object's own type tag.
-        _su_vp = gen._cast('void *', rav)
-        return gen._call_expr('char *', '_mojo_dispatch_repr', [('void *', _su_vp)])
-    if gimple_ctypes.TypeLattice.is_int_word(rat) and (
-            gen._word_is_dyn(rav) or gen._word_may_be_box(rav)
+    # DirEntry name): its repr is spelled by the kind the runtime reads off it.
+    if rat in ('int', 'int64_t') and (
+            rav in gen._dyn_word_vals
             or (isinstance(enode, gimple_ctypes.IdentExpr)
                 and _as_str(enode.name) in gen._dyn_word_locals)):
         return gen._call_expr('char *', 'mojo_repr_word', [('int64_t', rav)])
@@ -3708,28 +2783,22 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
     # and its absence here is why `repr(x)` and `'%r' % x` printed the box's
     # decimal address while `str(x)`, `print(x)` and `'%s' % x` were right.
     # The container arms below are the same ones `_stringify_value` uses.
-    if gimple_ctypes.TypeLattice.is_int_word_or_voidp(rat):
+    if rat in ('int', 'int64_t', 'void *'):
         _real = gen._get_actual_type(rat, rav)
-        if (gimple_ctypes.TypeLattice.is_set(_real) or gimple_ctypes.TypeLattice.is_dict(_real) or gimple_ctypes.TypeLattice.is_list(_real)):
+        if _real in ('MojoList *', 'MojoSet *', 'MojoDict *'):
             rat = _real
-            rav = gen._cast(_real, rav)
+            rav = gen._new_val(_real, f'({_real}){rav}')
     # A `d[k]` read whose value type was unknown at compile time: the slot's
     # runtime kind (None/True/1.5/...) is recoverable from (dict,key).
     _dsr = getattr(gen, '_dict_slot_reads', {})
     _dsr_hit = _dsr.get(rav)
     if _dsr_hit is None and enode is not None and isinstance(enode, gimple_ctypes.IdentExpr):
         _dsr_hit = _dsr.get(_as_str(enode.name))
-    if gimple_ctypes.TypeLattice.is_int_word(rat) and _dsr_hit is not None:
+    if rat in ('int', 'int64_t') and _dsr_hit is not None:
         _dv, _kv, _kk = _dsr_hit
         if _kk == 'str':
             return gen._call_expr('char *', 'mojo_dict_repr_slot',
                                   [('MojoDict *', _dv), ('char *', _kv)])
-        if _kk == 'word':
-            # The recorded key is the raw word, not a char* (BUG-2026-032):
-            # the `_kw` twin renders the same slot, where the char* spelling
-            # cast the word to a C string pointer and dereferenced it.
-            return gen._call_expr('char *', 'mojo_dict_repr_slot_kw',
-                                  [('MojoDict *', _dv), ('int64_t', _kv)])
         if _kk == 'bytes':
             return gen._call_expr('char *', 'mojo_dict_repr_slot_bytes',
                                   [('MojoDict *', _dv), ('MojoBytes *', _kv)])
@@ -3737,26 +2806,25 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
             return gen._call_expr('char *', 'mojo_dict_repr_slot_none',
                                   [('MojoDict *', _dv)])
     # A call result may be a boxed dict-slot value carrying its runtime kind.
-    if gimple_ctypes.TypeLattice.is_int_word(rat) and isinstance(enode, gimple_ctypes.CallExpr):
+    if rat in ('int', 'int64_t') and isinstance(enode, gimple_ctypes.CallExpr):
         return gen._call_expr('char *', 'mojo_repr_word', [('int64_t', rav)])
-    if gimple_ctypes.TypeLattice.is_cstr(rat):
-        # A NULL str is None here (see mojo_repr_str_or_none in fire_runtime.c).
-        return gen._call_expr('char *', 'mojo_repr_str_or_none', [('char *', rav)])
-    if gimple_ctypes.TypeLattice.is_list(rat):
+    if rat == 'char *':
+        return gen._call_expr('char *', 'mojo_repr_str', [('char *', rav)])
+    if rat == 'MojoList *':
         # Unpacked into named locals, not splatted into the call: a `*call()`
         # of a returned tuple becomes ONE positional argument once
         # self-hosted (the whole `(fn, args)` pair printed as the callee).
         _lfn, _largs = gen._list_repr_call(rav)
         return gen._call_expr('char *', _lfn, _largs)
-    if gimple_ctypes.TypeLattice.is_set(rat):
+    if rat == 'MojoSet *':
         return gen._call_expr('char *', '_mojo_repr_set', [('MojoSet *', rav)])
-    if gimple_ctypes.TypeLattice.is_dict(rat):
+    if rat == 'MojoDict *':
         return gen._call_expr('char *', '_mojo_repr_dict', [('MojoDict *', rav)])
-    if gimple_ctypes.TypeLattice.is_bytes(rat):
+    if rat == 'MojoBytes *':
         return gen._call_expr('char *', 'mojo_bytes_repr', [('MojoBytes *', rav)])
-    if gimple_ctypes.TypeLattice.is_memoryview(rat):
+    if rat == 'MojoMemoryView *':
         return gen._call_expr('char *', 'mojo_memoryview_repr', [('MojoMemoryView *', rav)])
-    if gimple_ctypes.TypeLattice.ends_in_star(rat) or gimple_ctypes.TypeLattice.is_voidp(rat):
+    if rat.endswith(' *') or rat == 'void *':
         rav_local = gen._ensure_local(rat, rav)
         # A user-defined `__repr__` WINS over the generated field dump.
         # CPython calls it, and this compiler already emits the real method
@@ -3779,10 +2847,10 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
         # taking it would silently change the repr of every struct in the
         # tree that defines `__str__` without `__repr__` — a wide behaviour
         # change, recorded rather than smuggled in here.
-        _rsn = rat[:-2].strip() if gimple_ctypes.TypeLattice.ends_in_star(rat) else ''
+        _rsn = rat[:-2].strip() if rat.endswith(' *') else ''
         if _rsn:
-            _rcall = ginf.struct_repr_owned_call(gen, _rsn, rat, rav_local,
-                                                 ('__repr__',))
+            _rcall = user_dunder_repr_call(gen, _rsn, rat, rav_local,
+                                           ('__repr__',))
             if _rcall is not None:
                 return _rcall
         # Dispatch through the per-struct field-by-field reprs generated
@@ -3793,16 +2861,16 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
         # `repr(ast)` on a parsed AST list: every node printed as a
         # meaningless `<object at 0x...>` instead of its real fields,
         # since only mojo_repr_obj (no field-metadata table) existed.
-        vp = gen._cast('void *', rav_local)
+        vp = gen._new_val('void *', f'(void *){rav_local}')
         return gen._call_expr('char *', '_mojo_dispatch_repr', [('void *', vp)])
-    if (gimple_ctypes.TypeLattice.is_double(rat) or gimple_ctypes.TypeLattice.is_c_float(rat)):
-        rav_d = rav if gimple_ctypes.TypeLattice.is_double(rat) else gen._cast('double', rav)
+    if rat in ('double', 'float'):
+        rav_d = rav if rat == 'double' else gen._new_val('double', f'(double){rav}')
         return gen._call_expr('char *', 'mojo_repr_float', [('double', rav_d)])
-    rav64 = rav if gimple_ctypes.TypeLattice.is_word(rat) else gen._cast('int64_t', rav)
+    rav64 = rav if rat == 'int64_t' else gen._new_val('int64_t', f'(int64_t){rav}')
     # A word of unknown kind (boxed dict-slot value, tagged word, string
     # pointer held in int64_t, or plain integer): render via the runtime's
     # generic repr discriminator. For a plain integer it is the same decimal.
-    if gimple_ctypes.TypeLattice.is_int_word(rat):
+    if rat in ('int', 'int64_t'):
         return gen._call_expr('char *', 'mojo_repr_word', [('int64_t', rav64)])
     return gen._call_expr('char *', 'mojo_repr_int', [('int64_t', rav64)])
 
@@ -3820,7 +2888,7 @@ def _stub_result(gen, ctype: str, value: str, note: str) -> tuple[str, str]:
     """
     gimple_ctypes._debug_note('stubbed operation', note)
     t = gen._new_temp(ctype)
-    build.assign(gen, t, value, f"  /* {note} */")
+    gen._emit(f"  {t} = {value};  /* {note} */")
     return ctype, t
 
 
@@ -3876,16 +2944,6 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
         args.append(rval)
         return gen._sprintf_n(full_spec[:-1] + 's', args)
     if conv == 'c':
-        # CPython's `%c` accepts an integer CODE or a ONE-CHARACTER STRING;
-        # a str operand is the character itself, never its pointer. Reading
-        # it as an int printed the pointer's low byte -- `"%c%c" % (72, "i")`
-        # gave `Hx` where CPython gives `Hi` (strings/12). A width applies to
-        # the character as text, so the spec's conversion becomes `s`.
-        if gimple_ctypes.TypeLattice.is_cstr(et):
-            if width_ints:
-                return gen._sprintf_n(full_spec[:-1] + 's',
-                                      list(width_ints) + [ev])
-            return ev
         nv = gen._to_int64(et, ev)
         if width_ints:
             # `%*c`: C takes the code as an `int`, so route it through sprintf
@@ -3894,7 +2952,7 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
             args = list(width_ints)
             args.append(nv)
             return gen._sprintf_n(full_spec[:-1] + 'c', args)
-        cv = gen._cast('char', nv)
+        cv = gen._new_val('char', f'(char){nv}')
         return gen._call_expr('char *', 'mojo_char_to_str', [('char', cv)])
     if conv in 'diouxX':
         nv = gen._to_int64(et, ev)
@@ -3908,7 +2966,7 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
         args.append(nv)
         return gen._sprintf_n(c_spec, args)
     if conv in 'fFeEgG':
-        dv = ev if gimple_ctypes.TypeLattice.is_double(et) else gen._cast('double', ev)
+        dv = ev if et == 'double' else gen._new_val('double', f'(double){ev}')
         args = list(width_ints)
         args.append(dv)
         return gen._sprintf_n(full_spec, args)
@@ -3918,28 +2976,12 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
 
 def _cast_for_list(gen, elem_type: str, val: str, suf: str) -> str:
     """Coerce a value to the API's expected type; always returns an lvalue (temp if cast needed)."""
-    if suf == 'word':
-        # `mojo_list_set_word` takes the value as a tagged int64_t word
-        # and stamps the kind the word carries (see `_list_store_suffix`
-        # in emit_stmts). A `_Bool` boxes (the 0/1 word alone cannot say
-        # 'b'); an untyped word passes through RAW — `_to_int64` would
-        # `mojo_box_int`-unwrap a may-be-box word and truncate a boxed
-        # double to its int value before the store could stamp 'd';
-        # anything else (a container/bytes/struct pointer) converts as
-        # the int arm's pointer cast does.
-        if gimple_ctypes.TypeLattice.is_bool(elem_type):
-            iv = gen._to_int64(elem_type, val)
-            return gen._call_expr('int64_t', 'mojo_box_from_bool',
-                                  [('int64_t', iv)])
-        if gimple_ctypes.TypeLattice.is_word(elem_type):
-            return gen._ensure_local('int64_t', val)
+    if suf == 'int':
         return gen._to_int64(elem_type, val)
-    if gimple_ctypes.TypeLattice.is_c_int(suf):
-        return gen._to_int64(elem_type, val)
-    if gimple_ctypes.TypeLattice.is_double(suf):
-        if gimple_ctypes.TypeLattice.is_double(elem_type):
+    if suf == 'double':
+        if elem_type == 'double':
             return val
-        t = gen._cast('double', val)
+        t = gen._new_val('double', f"(double){val}")
         return t
     # str: a genuine single character (real C `char`/`int`/`int64_t` holding
     # a small ASCII code, e.g. from string indexing via mojo_str_char_at)
@@ -3962,14 +3004,14 @@ def _cast_for_list(gen, elem_type: str, val: str, suf: str) -> str:
     # storage convention) — the old "no pointer record → char byte" check
     # truncated it, appending the low byte of the pointer as a 1-char
     # string instead of the boxed string it points to.
-    if suf == 'str' and (gimple_ctypes.TypeLattice.is_char(elem_type) or gimple_ctypes.TypeLattice.is_char(actual)):
-        cval = val if gimple_ctypes.TypeLattice.is_char(elem_type) else gen._cast('char', val)
+    if suf == 'str' and (elem_type == 'char' or actual == 'char'):
+        cval = val if elem_type == 'char' else gen._new_val('char', f"(char){val}")
         return gen._call_expr('char *', 'mojo_char_to_str', [('char', cval)])
     # str: cast int-cast strings (boxed pointers stored as int64_t) to char*
-    if suf == 'str' and gimple_ctypes.TypeLattice.is_int_word(elem_type):
+    if suf == 'str' and elem_type in ('int', 'int64_t'):
         cp = gen._new_temp('char *')
-        ip = gen._cast('int64_t', val)
-        gen._cast_into(cp, 'char *', ip)
+        ip = gen._new_val('int64_t', f"(int64_t){val}")
+        gen._emit(f"  {cp} = (char *){ip};")
         return cp
     return val  # already char*
 
@@ -4020,722 +3062,7 @@ def _static_generic_return_ctype(gen, func_name: str) -> str | None:
     if not rm:
         return None
     ctype = gimple_ctypes._mojo_type(rm.group(1).strip())
-    return ctype if (gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_dict(ctype) or gimple_ctypes.TypeLattice.is_span(ctype) or gimple_ctypes.TypeLattice.is_list(ctype)) else None
-
-
-def _literal_mojo_type(arg):
-    """The Mojo type of a call argument that is a plain numeric literal, read
-    from its syntax alone (`104` is `Int`, `2.5` is `Float64`), or None."""
-    if isinstance(arg, gimple_ctypes.IntLiteral):
-        return 'Int'
-    if isinstance(arg, gimple_ctypes.FloatLiteral):
-        return 'Float64'
-    return None
-
-
-def _param_ann_mojo_type(gen, arg):
-    """The enclosing function's own PARAMETER annotation for `arg`, after
-    monomorphization — the declaration is the only place that names a type
-    an erased C type cannot say (`x: SIMD[Int64, 1]` erases to `int64_t`;
-    `span: Span[Int, MutOrigin]` erases to `Span *`). None when `arg` is not
-    a reference to a parameter of the function being compiled."""
-    if not isinstance(arg, gimple_ctypes.IdentExpr):
-        return None
-    fn = getattr(gen, '_current_func_node', None)
-    for _pname, _pann in (getattr(fn, 'params', None) or []):
-        _pn = _as_str(_pname)
-        if _pn is None:
-            continue
-        if _pn.lstrip('*') == _as_str(arg.name):
-            # An UNANNOTATED parameter (`def f(x)`) has no type spelling:
-            # `_as_str(None)` is None, and calling `.strip()` on it raised
-            # AttributeError (measured on std/memory/pointer.mojo as soon as
-            # a receiver proof asked this about every parameter).
-            _pa = _as_str(_pann)
-            return _pa.strip() if isinstance(_pa, str) else None
-    return None
-
-
-def _proven_arg_mojo_type(gen, arg, ctype):
-    """The Mojo type of a call argument when the syntax (or the enclosing
-    function's own declaration) proves it, else None: a numeric literal, a
-    direct constructor call, a List whose element type the call site proves
-    (a `MojoList *` erases it — `_list_arg_mojo_type`), or a parameter of the
-    function being compiled whose annotation names the type after
-    monomorphization (`x: SIMD[Int64, 1]`). The C type of an erased SIMD
-    value is `int64_t`, which cannot say which dtype it is; the declaration
-    can."""
-    lit = _literal_mojo_type(arg)
-    if lit is not None:
-        return lit
-    if isinstance(arg, gimple_ctypes.IdentExpr):
-        ann = _param_ann_mojo_type(gen, arg)
-        if ann is not None:
-            return ann
-        if gimple_ctypes.TypeLattice.is_span(ctype):
-            return _proven_span_arg_mojo_type(gen, arg)
-        return _list_arg_mojo_type(gen, arg, ctype)
-    if gimple_ctypes.TypeLattice.is_list(ctype):
-        lst = _list_arg_mojo_type(gen, arg, ctype)
-        if lst is not None:
-            return lst
-    if gimple_ctypes.TypeLattice.is_span(ctype):
-        return _proven_span_arg_mojo_type(gen, arg)
-    return _constructed_struct_type(gen, arg, ctype)
-
-
-def _list_ctor_fill_type(call):
-    """The element type of a `List(length=n, fill=<literal>)` constructor
-    call, read from the fill literal its own lowering copies (`_literal_
-    mojo_type` says `0` is an `Int`, so the list is a `List[Int]`), or None
-    when the call is not that shape or the fill is not a literal the syntax
-    can type. Both keywords must be present: that is the `length/fill` arm
-    `emit_calls`' own List lowering takes, and the other keyword spellings
-    build elements no literal names."""
-    if not (isinstance(call, gimple_ctypes.CallExpr)
-            and isinstance(call.func, gimple_ctypes.IdentExpr)
-            and call.func.name == 'List'):
-        return None
-    _length = _fill = None
-    for _kn, _kv in (call.kwargs or []):
-        _kname = _as_str(_kn)
-        if _kname == 'length':
-            _length = _kv
-        elif _kname == 'fill':
-            _fill = _kv
-    if _length is None or _fill is None:
-        return None
-    return _literal_mojo_type(_fill)
-
-
-def _list_ctor_mojo_type(gen, call):
-    """`'List[X]'` for a `List` constructor call whose element type its own
-    syntax NAMES, else None. Two spellings:
-    * `List(length=n, fill=<literal>)` — the fill literal (`_list_ctor_
-      fill_type`);
-    * `List[X](...)` — the explicit bracket, rendered by the one type-
-      expression renderer (`_type_expr_to_ann`, so `List[Span[T, o]]` keeps
-      its balanced nested argument instead of a `[^]]` truncation)."""
-    if not isinstance(call, gimple_ctypes.CallExpr):
-        return None
-    f = call.func
-    if isinstance(f, gimple_ctypes.IdentExpr) and f.name == 'List':
-        elem = _list_ctor_fill_type(call)
-        return 'List[%s]' % elem if elem else None
-    if (isinstance(f, gimple_ctypes.SubscriptExpr)
-            and isinstance(f.obj, gimple_ctypes.IdentExpr)
-            and f.obj.name == 'List'):
-        idx = f.index
-        elems = (idx.elements if isinstance(idx, gimple_ctypes.TupleExpr)
-                 else [idx])
-        if not elems:
-            return None
-        elem = _type_expr_to_ann(gen, elems[0])
-        return 'List[%s]' % elem if elem else None
-    return None
-
-
-def _bare_name_target_names(target) -> set:
-    """The names a store target REBINDS (as opposed to mutates in place): a
-    bare name, or the bare names of a tuple/list target (`a, b = ...`). A
-    subscript or member target (`p[0] = 3`, `p.x = y`) names the object being
-    mutated, not a rebinding of it — `_target_names`' deliberate
-    over-approximation would count it as a binding of `p`, which is exactly
-    what a `List` local's element-type proof must not do (`sort(p)` after
-    `p[0] = 3` must still see `p`'s element type)."""
-    if target is None:
-        return set()
-    if isinstance(target, (gimple_ctypes.IdentExpr, gimple_ctypes.TupleExpr,
-                           gimple_ctypes.ListExpr)):
-        return gex._target_names(target)
-    if isinstance(target, str):
-        return {target}
-    return set()
-
-
-# The pointer structs whose C representation is a single ERASED word
-# (`gimple_ctypes.ERASED_WORD_STRUCTS`). Their Mojo type is the only place
-# that says which element the address points at, so the calls that need an
-# element size (`unsafe_offset`, `unsafe_take_pointee`, `unsafe_write`, …)
-# read it from here — the word itself carries no pointee type. Measured on
-# std.builtin.sort: `array = span.as_ref().as_unsafe_any_origin()` is one
-# `int64_t`, and every Pointer method on it was a SILENT stub, so the sort
-# ran, linked and reordered nothing.
-_POINTER_MOJO_BASES = ('Pointer', 'UnsafePointer', 'OwnedPointer',
-                       'ArcPointer', 'ImmPointer')
-# Pointer methods that hand back the SAME address and pointee type. Mojo's
-# origin/mutability casts change neither, and a bitcast's own bracket names
-# the type it produces (handled separately in `_pointer_projection_type`).
-_POINTER_IDENTITY_METHODS = frozenset((
-    'as_unsafe_any_origin', 'as_imm', 'as_mut', 'unsafe_mut_cast',
-    'unsafe_origin_cast', 'unsafe_ptr_cast', 'origin_cast', 'mut_cast',
-    'decay', 'as_noalias_ptr'))
-
-
-def _mojo_base_of(mojo_type):
-    """The bare base name of a Mojo type spelling (`Pointer` for
-    `Pointer[Int, MutOrigin]`), else ''."""
-    if not isinstance(mojo_type, str):
-        return ''
-    text = mojo_type.strip()
-    if '[' in text:
-        return text.split('[', 1)[0].strip()
-    return text
-
-
-def _is_pointer_mojo(mojo_type):
-    """Whether a Mojo type spelling names one of the pointer structs."""
-    return _mojo_base_of(mojo_type) in _POINTER_MOJO_BASES
-
-
-def _mojo_first_arg(mojo_type):
-    """The first bracket argument of a Mojo type spelling, else None."""
-    if not isinstance(mojo_type, str):
-        return None
-    text = mojo_type.strip()
-    if '[' not in text or not text.endswith(']'):
-        return None
-    inner = text[text.index('[') + 1:-1]
-    parts = gimple_ctypes._split_top_level_commas(inner)
-    return parts[0].strip() if parts else None
-
-
-def _pointer_elem_mojo(mojo_type):
-    """The POINTEE Mojo type of a pointer spelling, else None."""
-    return _mojo_first_arg(mojo_type) if _is_pointer_mojo(mojo_type) else None
-
-
-def _pointer_elem_ctype(gen, mojo_type):
-    """The C type of a pointer's pointee, else None.
-
-    A known struct keeps its bare C name (this codegen carries struct VALUES
-    as `Struct *` and emits `_mojo_at_<Struct>` over that element size), and
-    every other spelling goes through `_mojo_type` (`Int` -> `int64_t`)."""
-    elem = _pointer_elem_mojo(mojo_type)
-    if not elem:
-        return None
-    if elem in (getattr(gen, 'struct_field_types', None) or {}):
-        return elem
-    return gimple_ctypes._mojo_type(elem)
-
-
-def _type_arg_text(expr):
-    """The SOURCE text of a bracket type argument (`Int`, `Pointer[Int]`,
-    `DType.float32`), else None. Used only to name a proven pointer type;
-    an unrenderable argument simply proves nothing."""
-    if isinstance(expr, gimple_ctypes.IdentExpr):
-        return _as_str(expr.name)
-    if isinstance(expr, gimple_ctypes.MemberExpr):
-        base = _type_arg_text(expr.obj)
-        return (base + '.' if base else '') + _as_str(expr.member)
-    if isinstance(expr, gimple_ctypes.SubscriptExpr):
-        base = _type_arg_text(expr.obj)
-        items = (expr.index.elements
-                 if isinstance(expr.index, gimple_ctypes.TupleExpr)
-                 else [expr.index])
-        inner = ', '.join(t for t in (_type_arg_text(x) for x in items) if t)
-        return f'{base}[{inner}]' if base and inner else None
-    if isinstance(expr, gimple_ctypes.IntLiteral):
-        return str(expr.value)
-    return None
-
-
-def _call_member_parts(node):
-    """`(member, receiver, bracket_args)` for `recv.m(...)` / `recv.m[T](...)`,
-    else None. A bracketed method call parses as a CallExpr whose func is a
-    SubscriptExpr over the MemberExpr, so both spellings are one shape here."""
-    if not isinstance(node, gimple_ctypes.CallExpr):
-        return None
-    f = node.func
-    brackets = None
-    if (isinstance(f, gimple_ctypes.SubscriptExpr)
-            and isinstance(f.obj, gimple_ctypes.MemberExpr)):
-        brackets = (list(f.attrs) if f.attrs is not None else
-                    [('*', e) for e in
-                     (f.index.elements
-                      if isinstance(f.index, gimple_ctypes.TupleExpr)
-                      else [f.index])])
-        f = f.obj
-    if not isinstance(f, gimple_ctypes.MemberExpr):
-        return None
-    return _as_str(f.member), f.obj, brackets
-
-
-def _pointer_projection_type(gen, value, resolve, seen):
-    """`'Pointer[X]'` when `value`'s own syntax proves a pointer of element
-    X, else None.
-
-    The erased C word loses the pointee, so the proofs are the spellings
-    that NAME it: a `Pointer[X]` annotation or parameter, an identity cast
-    (`as_unsafe_any_origin`, `unsafe_mut_cast`, … — same address and type),
-    a `Span[X].as_ref()` / `.unsafe_ptr()`, an `unsafe_offset` of a proven
-    pointer, and a `bitcast[Y]` whose bracket names Y. One-STEP walks only,
-    the same rule `_projection_type` follows, because each step is a proof
-    and a chain of guesses is not.
-
-    `resolve` answers a LOCAL's proven type (and tracks its own `seen`), so
-    this composes with `_proven_local_types` without re-entering it."""
-    if isinstance(value, gimple_ctypes.IdentExpr):
-        ann = _param_ann_mojo_type(gen, value)
-        if ann is None:
-            ann = resolve(_as_str(value.name), seen)
-        ann = ann.strip() if isinstance(ann, str) else None
-        return ann if _is_pointer_mojo(ann) else None
-    if not isinstance(value, gimple_ctypes.CallExpr):
-        return None
-    parts = _call_member_parts(value)
-    if parts is None:
-        # A direct pointer constructor `Pointer[X](...)`: the bracket IS the
-        # type, so it is the strongest proof there is.
-        f = value.func
-        if (isinstance(f, gimple_ctypes.SubscriptExpr)
-                and isinstance(f.obj, gimple_ctypes.IdentExpr)
-                and _as_str(f.obj.name) in _POINTER_MOJO_BASES):
-            items = (f.index.elements
-                     if isinstance(f.index, gimple_ctypes.TupleExpr) else [f.index])
-            text = ', '.join(t for t in (_type_arg_text(x) for x in items) if t)
-            return f'{_as_str(f.obj.name)}[{text}]' if text else None
-        return None
-    member, recv, brackets = parts
-    if member in ('unsafe_bitcast', 'bitcast'):
-        text = None
-        for _bn, _bv in (brackets or []):
-            text = _type_arg_text(_bv)
-            if text:
-                break
-        if _is_pointer_mojo(text):
-            return text
-        return 'Pointer[%s]' % text if text else None
-    if member in _POINTER_IDENTITY_METHODS:
-        return _pointer_projection_type(gen, recv, resolve, seen)
-    if member in ('as_ref', 'unsafe_ptr'):
-        # `Span[X, o].as_ref()` / `.unsafe_ptr()` is a `Pointer[X]`; on a
-        # pointer receiver the same names are the identity.
-        span_t = None
-        if isinstance(recv, gimple_ctypes.IdentExpr):
-            span_t = (_param_ann_mojo_type(gen, recv)
-                      or resolve(_as_str(recv.name), seen))
-        if isinstance(span_t, str) and _mojo_base_of(span_t) in (
-                gimple_ctypes.ERASED_SPAN_STRUCTS):
-            elem = _mojo_first_arg(span_t)
-            return 'Pointer[%s]' % elem if elem else None
-        return _pointer_projection_type(gen, recv, resolve, seen)
-    if member in ('unsafe_offset', 'offset'):
-        return _pointer_projection_type(gen, recv, resolve, seen)
-    return None
-
-
-def _pointer_mojo_type(gen, expr):
-    """The `Pointer[...]` Mojo type `expr`'s own syntax proves, else None.
-
-    Read by the erased-pointer method lowering (`_lmc_pointer_word` and the
-    subscript store arms): a receiver carried as one `int64_t` still needs
-    its element size, and this is the only proof of it."""
-    return _pointer_projection_type(
-        gen, expr, lambda n, _s: _proven_local_mojo_type(gen, n), set())
-
-
-def _container_ann_type(ann):
-    """The Mojo type an annotation NAMES when it is a container this proof
-    can project through (`List[X]`, `Span[X, origin]`, and a POINTER
-    `Pointer[X, …]`), else None. Read with a balanced trailing-bracket test
-    rather than a `[^][]` regex: the element of the list this exists for is
-    itself a bracketed type (`List[Span[T, origin]]`, std.builtin.sort's
-    `_quicksort` stack)."""
-    text = ann.strip()
-    for base in ('List', 'Span') + _POINTER_MOJO_BASES:
-        if text.startswith(base + '[') and text.endswith(']'):
-            inner = text[len(base) + 1:-1].strip()
-            return '%s[%s]' % (base, inner) if inner else None
-    return None
-
-
-def _container_elem_type(mojo_type):
-    """The element type of a proven `List[X]` / `Span[X, origin]`, else None.
-    For a Span the first bracket argument is the element; the origin is the
-    second (`Span[Int, MutOrigin]`)."""
-    if not isinstance(mojo_type, str):
-        return None
-    for base in ('List', 'Span'):
-        if mojo_type.startswith(base + '[') and mojo_type.endswith(']'):
-            inner = mojo_type[len(base) + 1:-1].strip()
-            if not inner:
-                return None
-            parts = gimple_ctypes._split_top_level_commas(inner)
-            return parts[0].strip() if parts else None
-    return None
-
-
-def _proven_local_types(gen) -> dict:
-    """{local name: Mojo type} for every local of the function being lowered
-    whose type its own binding statement PROVES.
-
-    The erased C types cannot say which element a container holds
-    (`MojoList *`) or which element/origin a `Span *` is, so a generic
-    parameter that names one (`Span[T, o]`) binds only from a PROVEN
-    argument (`elaborate._unify_param_ann`). The spellings that prove a
-    local's type are the ones that NAME it:
-
-    * `var p: List[X]` / `var p: Span[X, o]` — the annotation;
-    * `var p = List[X](...)` — the explicit bracket (`_list_ctor_mojo_type`);
-    * `var p = List(length=n, fill=<literal>)` — the fill literal;
-    * `var p = q.pop()` / `var p = q[i]` — a ONE-STEP projection from a
-      proven `q: List[X]`/`Span[X, o]` (`_container_elem_type`). This is the
-      shape std.builtin.sort's `_quicksort` takes: `var interval =
-      stack.pop()` where `stack` is a `List[Span[T, origin]]`, whose own type
-      is written by its `List[Span[T, origin]](capacity=...)` constructor —
-      without it every bare helper call (`_insertion_sort(interval, ...)`)
-      declined and stubbed.
-
-    The local must be bound exactly once in the function: a REBIND of the
-    name (a plain re-assignment, a loop or except target, a nested def's own
-    name or parameter — counted through `_names_bound_by`, conservatively as
-    `none_only_locals` does) ends the proof, but an in-place mutation (`p[0]
-    = 3`, `p.append(...)`) does not rebind the name and so does not end it.
-    A parameter is not a local: its annotation is read by
-    `_proven_arg_mojo_type`'s own parameter check.
-
-    Cached per function body keyed by `id(body)`, the way `_local_bindings`
-    does, so a body swap that bypasses `_reset_func` cannot serve a stale
-    answer and no save/restore slot is needed."""
-    body = getattr(gen, '_cur_func_body', None)
-    if body is None:
-        return {}
-    cache = getattr(gen, '_proven_local_types_cache', None)
-    if cache is None:
-        cache = {}
-        gen._proven_local_types_cache = cache
-    key = gimple_exprtypes._nid(body)    # not the bare list address (see `exprtypes._nid`)
-    hit = cache.get(key)
-    if hit is not None:
-        return hit
-    try:
-        nodes = gimple_exprtypes._walk_ast(body)
-    except Exception:
-        nodes = []
-    bound = {}
-
-    def _bump(name):
-        bound[name] = bound.get(name, 0) + 1
-
-    for n in nodes:
-        if isinstance(n, (gimple_ctypes.AssignStmt, gimple_ctypes.AugAssignStmt,
-                          gimple_ctypes.MultiAssignStmt)):
-            # A `None` store binds nothing new (`_names_bound_by`'s own
-            # rule); a subscript/member target mutates in place (see
-            # `_bare_name_target_names`).
-            if (isinstance(n, gimple_ctypes.AssignStmt)
-                    and gex._is_none_literal(n.value)
-                    and isinstance(n.target, gimple_ctypes.IdentExpr)):
-                continue
-            _targets = (n.targets if isinstance(n, gimple_ctypes.MultiAssignStmt)
-                        else [n.target])
-            for _t in _targets:
-                for _nm in _bare_name_target_names(_t):
-                    _bump(_nm)
-        else:
-            for _nm in gex._names_bound_by(n):
-                _bump(_nm)
-    params = set(getattr(gen, '_cur_func_params', None) or ())
-    decls = {}
-    for n in nodes:
-        if not isinstance(n, gimple_ctypes.VarDecl):
-            continue
-        name = _as_str(n.name)
-        if name in params or bound.get(name) != 1:
-            continue
-        decls.setdefault(name, n)
-    out = {}
-
-    def _resolve(name, seen):
-        if name in out:
-            return out[name]
-        d = decls.get(name)
-        if d is None or name in seen:
-            return None
-        seen = seen | {name}
-        typ = None
-        if isinstance(d.type_ann, str):
-            typ = _container_ann_type(d.type_ann)
-        if typ is None:
-            typ = _projection_type(gen, d.value, _resolve, seen)
-        if typ:
-            out[name] = typ
-        return typ
-
-    for name in decls:
-        _resolve(name, set())
-    cache[key] = out
-    return out
-
-
-def _projection_type(gen, value, resolve, seen):
-    """The proven Mojo type of a local's initializer expression: a `List`
-    constructor (`_list_ctor_mojo_type`), a POINTER the expression's own
-    syntax names (`_pointer_projection_type` — `span.as_ref()`, an identity
-    cast, an `unsafe_offset`), or a ONE-STEP projection out of a proven local
-    container — `.pop()` and a non-slice subscript. Anything else is not a
-    proof, and returns None rather than a guess."""
-    ptr_t = _pointer_projection_type(gen, value, resolve, seen)
-    if ptr_t:
-        return ptr_t
-    if isinstance(value, gimple_ctypes.CallExpr):
-        ct = _list_ctor_mojo_type(gen, value)
-        if ct:
-            return ct
-        f = value.func
-        if (isinstance(f, gimple_ctypes.MemberExpr)
-                and f.member == 'pop'
-                and isinstance(f.obj, gimple_ctypes.IdentExpr)):
-            return _container_elem_type(resolve(_as_str(f.obj.name), seen))
-        return None
-    if (isinstance(value, gimple_ctypes.SubscriptExpr)
-            and isinstance(value.obj, gimple_ctypes.IdentExpr)
-            and not isinstance(value.index, gimple_ctypes.SliceExpr)):
-        return _container_elem_type(resolve(_as_str(value.obj.name), seen))
-    return None
-
-
-def _proven_list_locals(gen) -> dict:
-    """{local name: 'List[X]'} for every local whose binding proves it is a
-    `List[X]` — the List-only view of `_proven_local_types`, kept because the
-    `MojoList *` argument proof (`_list_arg_mojo_type`) reads exactly that."""
-    return {name: typ for name, typ in _proven_local_types(gen).items()
-            if typ.startswith('List[')}
-
-
-def _proven_local_mojo_type(gen, name):
-    """The proven Mojo type of local `name` (`_proven_local_types`), else
-    None. The proof is per function body, so a same-named local in another
-    function cannot answer."""
-    return _proven_local_types(gen).get(name)
-
-
-def _list_arg_mojo_type(gen, arg, ctype):
-    """`'List[X]'` when a `MojoList *` call argument's element type is
-    provable from the argument's own syntax, else None.
-
-    A `MojoList *` erases the element (its getters cannot say which), so the
-    only proofs are the spellings that NAME it: the argument is the
-    `List(length=n, fill=<literal>)` / `List[X](...)` constructor call
-    itself, or a local whose one binding proves its type
-    (`_proven_local_types`). Anything else is unprovable, and the caller
-    declines the shape exactly as every other unprovable argument does
-    (the unimported prelude `sort` bug: the stdlib's `sort[T,
-    origin](span: Span[T, origin])` is the template this proof exists for)."""
-    if not gimple_ctypes.TypeLattice.is_list(ctype):
-        return None
-    if isinstance(arg, gimple_ctypes.CallExpr):
-        return _list_ctor_mojo_type(gen, arg)
-    if isinstance(arg, gimple_ctypes.IdentExpr):
-        typ = _proven_local_mojo_type(gen, _as_str(arg.name))
-        return typ if typ and typ.startswith('List[') else None
-    return None
-
-
-def _proven_span_arg_mojo_type(gen, arg):
-    """`'Span[X, o]'` for a `Span *` call argument whose type the call site
-    proves, else None: a local whose binding proves it (`_proven_local_types`
-    — a `Span` annotation, or a one-step `.pop()`/subscript projection from a
-    proven `List[Span[X, o]]`), the enclosing function's own parameter
-    annotation (`_param_ann_mojo_type`), or the argument expression itself
-    when it is that projection (`f(stack.pop(), ...)`). The erased `Span *`
-    C type cannot say either the element or the origin, and the nested
-    Span-taking helper chain (`_quicksort` -> `_insertion_sort`/`_sort3`/
-    `_quicksort_partition_*`) passes exactly this proven Span down."""
-    if isinstance(arg, gimple_ctypes.IdentExpr):
-        ann = _param_ann_mojo_type(gen, arg)
-        if ann:
-            return ann
-        typ = _proven_local_mojo_type(gen, _as_str(arg.name))
-        if typ and typ.startswith('Span['):
-            return typ
-        return None
-    typ = _projection_type(gen, arg,
-                           lambda n, _seen: _proven_local_mojo_type(gen, n),
-                           set())
-    return typ if typ and typ.startswith('Span[') else None
-
-
-def _inferred_arg_mojo_type(gen, arg, ctype):
-    """The argument's Mojo type for an INFERRED generic call's binding, when
-    the syntax proves it: the direct-constructor case `_constructed_struct_
-    type` always answered (`Foo()` is a `Foo`), — for a `MojoList *`
-    argument — the element type `_list_arg_mojo_type` proves (`List[Int]`),
-    and — for a `Span *` argument — the enclosing function's own parameter
-    annotation after monomorphization, a proven local (`_proven_local_types`,
-    including a one-step `List[Span[X, o]].pop()` projection), or the
-    projection expression itself (`span: Span[Int, MutOrigin]`; the C type
-    `Span *` cannot say which element/origin it is, and the proof is only
-    CONCRETE in an elaborated instance — in a still-generic body the
-    annotation is `Span[T, origin]` and `elaborate._unify_param_ann`'s
-    concreteness guard keeps it binding nothing, exactly as before).
-    Literal inference is deliberately UNCHANGED on this path (a literal's
-    `int64_t` erasure binds nothing here), so no binding an existing inferred
-    call has can move — the List/Span proofs are purely additive."""
-    if gimple_ctypes.TypeLattice.is_list(ctype):
-        return _list_arg_mojo_type(gen, arg, ctype)
-    if (gimple_ctypes.TypeLattice.is_word(ctype) or gimple_ctypes.TypeLattice.is_span(ctype)):
-        return _proven_span_arg_mojo_type(gen, arg)
-    return _constructed_struct_type(gen, arg, ctype)
-
-
-def _constructed_struct_type(gen, arg, ctype):
-    """The Mojo type of a call argument that is a direct constructor call of a
-    concrete struct of this module (`Foo()` -> `Foo`), or None. The C type
-    `Foo *` alone cannot name it (it is equally a `Pointer[Foo]`), so type
-    inference for `x: T` is given the type only where the syntax proves it."""
-    if (isinstance(arg, gimple_ctypes.CallExpr)
-            and isinstance(arg.func, gimple_ctypes.IdentExpr)
-            and arg.func.name in gen.struct_field_types
-            and ctype == f'{arg.func.name} *'):
-        return arg.func.name
-    return None
-
-
-def _generic_paths_for(gen) -> dict:
-    """The {name: source path} generic functions a call made from `gen` may
-    elaborate: this unit's own imported generics, plus — inside an elaborated
-    instantiation — the sibling generics its caller handed down. A nested
-    instantiation needs the whole chain (`mid` calls `ident` while `top` is the
-    unit that elaborated `mid`), so the sibling map is forwarded as well."""
-    out = dict(getattr(gen, '_sibling_generic_paths', None) or {})
-    out.update(gen._imported_generics)
-    return out
-
-
-def _generic_paths_with_module(gen, source, module_src) -> dict:
-    """`_generic_paths_for(gen)` plus every generic function defined in the
-    CALLEE's own source file. A generic body calling a sibling generic of its own
-    module (`rotate_bits_right[-shift]` calling `rotate_bits_left` in bit.mojo)
-    needs that sibling to elaborate; the caller's imports do not name it, and a
-    missing sibling declined the call into a silent 0."""
-    out = _generic_paths_for(gen)
-    for _m in re.finditer(r'^def ([A-Za-z_]\w*)\s*\[', module_src or '', re.M):
-        out.setdefault(_m.group(1), source)
-    return out
-
-
-#: The PRELUDE generic structs, `{base: declaring module}` — visible in every
-#: module without an import line, exactly like `GimpleGen._PRELUDE_GENERICS`
-#: for prelude generic FUNCTIONS. Kept beside `_param_struct_paths` (its only
-#: reader) rather than in the generator because nothing else may materialize
-#: them: registering `Span` in every module's `_imported_generic_structs` would
-#: change every field/return annotation site in the compile, and this table is
-#: read only when an ISOLATED INSTANTIATION unit is being built.
-_PRELUDE_STRUCT_MODULES = {'Span': 'std.collections.span'}
-
-
-def _param_struct_paths(gen, source, module_src, fn_name, arg_count) -> dict:
-    """{base name: source path} for every GENERIC STRUCT the callee's own
-    PARAMETER annotations mention, resolved through the callee MODULE's imports
-    (and through its own file).
-
-    The isolated instantiation TU is compiled from the template's text alone, so
-    a parameter annotation like `span: Span[T, origin]` — monomorphized to
-    `Span[Int64, MutOrigin]` — has no source for `Span` there and every mention
-    erases to the builtin `Span *`. `Span.unsafe_ptr()` then composed the
-    UNQUALIFIED `Span_unsafe_ptr`, which nothing defines (measured:
-    `U _Span_unsafe_ptr` from `_quicksort`'s object). Registering the struct's
-    source on that unit's generator is what lets its annotation materializer
-    (part 5's next step) reach the instance.
-
-    Only names the callee module can actually name are resolved, only capital
-    initials (a type), and nothing in the erased-word family (`Pointer`,
-    `Optional`, ... — those are never materialized, by design). An unresolvable
-    base is simply absent: the caller keeps the builtin erasure for it, exactly
-    as before."""
-    import elaborate
-    tmpl = elaborate.extract_fn_source(module_src, fn_name, arg_count=arg_count)
-    if not tmpl or '[' not in tmpl:
-        return {}
-    # The CALLEE module's own name, needed by `_find_generic_source` (it walks
-    # THAT module's `from M import Base` lines). `declaring_module_name` answers
-    # from the generator's own records, which an isolated instantiation (or a
-    # probe) may not have yet, so the caller-supplied source PATH is inverted
-    # through `_module_source_paths` as the second source.
-    decl = ''
-    try:
-        decl = elaborate.declaring_module_name(gen, module_src) or ''
-    except Exception:
-        decl = ''
-    if not decl and source:
-        import os as _os
-        _want = _os.path.abspath(str(source))
-        for _mk, _mkp in (getattr(gen, '_module_source_paths', None) or {}).items():
-            try:
-                if _os.path.abspath(str(_mkp)) == _want:
-                    decl = _mk
-                    break
-            except Exception:
-                continue
-    out: dict = {}
-    for _m in re.finditer(r'\b([A-Z]\w*)\s*\[', tmpl):
-        base = _m.group(1)
-        if base in out or base in gimple_ctypes.ERASED_WORD_STRUCTS:
-            continue
-        src = None
-        # The callee module's own file first (a struct declared beside the
-        # generic), then its own `from M import Base` hops, then the PRELUDE
-        # table (std's `Span` is visible everywhere without an import line, so
-        # no hop can name it).
-        if decl:
-            src = _module_declares_generic_struct(gen, decl, base)
-        if not src and decl:
-            for _m2 in _struct_import_hops(gen, decl, base):
-                src = _module_declares_generic_struct(gen, _m2, base)
-                if src:
-                    break
-        if not src and base in _PRELUDE_STRUCT_MODULES:
-            src = _module_declares_generic_struct(
-                gen, _PRELUDE_STRUCT_MODULES[base], base)
-        if src:
-            out[base] = src
-    return out
-
-
-def _module_declares_generic_struct(gen, module: str, base: str):
-    """`module`'s own source path when it declares `struct base[...]`, else None.
-
-    Deliberately NOT `gen._find_generic_source`: that one keeps a per-generator
-    `visited` guard for cycle protection, so a SECOND lookup of the same
-    (module, name) answers None — and this helper is asked once per callee, many
-    times in one compile. The question here is a plain "does this module declare
-    it", answered from the cached parse."""
-    try:
-        _p, _src, _mod = gen._parsed_import(module)
-    except Exception:
-        return None
-    if not _p or not _src:
-        return None
-    if gimple_ctypes.source_declares(_src, ['struct'], base, '['):
-        return _p
-    return None
-
-
-def _struct_import_hops(gen, module: str, base: str):
-    """The modules `module`'s own `from M import Base` lines name for `base`
-    (one hop), as module names — the re-export shape std uses to publish a
-    struct from a private submodule."""
-    try:
-        _p, _src, _mod = gen._parsed_import(module)
-    except Exception:
-        return []
-    if not _src:
-        return []
-    out = []
-    try:
-        _fi = _scan_from_imports_flat(_src)
-    except Exception:
-        return out
-    _j = 0
-    while _j < len(_fi):
-        _fmod = _fi[_j]
-        _fnames = _fi[_j + 1]
-        _j += 2
-        if gimple_ctypes.name_in_import_list(_fnames, base):
-            out.append(_fmod)
-    return out
+    return ctype if ctype in ('MojoList *', 'MojoDict *', 'MojoSet *', 'Span *') else None
 
 
 def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
@@ -4757,29 +3084,16 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
             raise RuntimeError(
                 f'cannot compile module: self recursive call to {_rec!r} will '
                 f'cause an infinite loop')
-    # A BARE call (`log(y)` inside an instantiation of `log`) has no bracket
-    # to inspect. It is a self-recursion only when it resolves to the SAME
-    # instantiation, or to none at all; `log(x.cast[.float32]())` inside
-    # `log[.float64, 1]` names a different one and is an ordinary call. So
-    # the name match is only remembered here, and the decision is taken
-    # below, once the type arguments have been inferred.
-    _bare_in_own_instance = False
-    if not explicit:
+    else:
+        # A bare call has no bracket to inspect, so the name test stands: the
+        # enclosing function is either the bare base or its mangled instance
+        # (`self_recursion_1_i_1_3`).
         _cfn = getattr(gen, 'current_func_name', None)
         if _cfn and (g == _cfn or _cfn.startswith(g + '_')):
-            _bare_in_own_instance = True
+            raise RuntimeError(
+                f'cannot compile module: self recursive call to {g!r} will '
+                f'cause an infinite loop')
     source = gen._imported_generics.get(g)
-    if not source:
-        # A sibling generic of the instantiation this unit is compiling
-        # (monomorphize.instantiate's `generic_paths`). Bare names included:
-        # `_sibling_generic_paths` is only ever populated inside an isolated
-        # instantiation TU, so in an ordinary module this lookup cannot fire
-        # at all, and there a bare `g(x)` that cannot elaborate (a
-        # non-generic overload of the same name, or a call whose deduced
-        # parameters bind nothing) simply returns None below and the ordinary
-        # call path keeps its meaning, exactly as it did before bare names
-        # reached this lookup.
-        source = (getattr(gen, '_sibling_generic_paths', None) or {}).get(g)
     if not source:
         return None
     # An instantiation the in-TU pre-pass ALREADY DEFINED in this translation
@@ -4804,8 +3118,6 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
     arg_pairs = [gen.lower_expr(a) for a in node.args]
     for _kn, _kexpr in (getattr(node, 'kwargs', None) or []):
         arg_pairs.append(gen.lower_expr(_kexpr))
-    module_src = None
-    type_args = None
     try:
         module_src = gen._generic_source_text(source)
         import elaborate
@@ -4904,28 +3216,8 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
                 else:
                     new_type_args.append(ta)
             type_args = new_type_args
-            # A `//` in the callee's bracket head: the explicit list names only
-            # the parameters after it, and the ones before it are deduced from
-            # the argument types (`bitcast[dtype, width](x)` binds `src_dtype`
-            # and `src_width` from `x`). Complete the list here so the
-            # elaborator sees one argument per parameter. A deduction that
-            # cannot be bound declines the instantiation, as an unbound
-            # argument always has.
-            _tmpl_dd = elaborate.extract_fn_source(
-                module_src, g, arg_count=len(arg_pairs))
-            if _tmpl_dd and elaborate.deduced_param_count(_tmpl_dd):
-                type_args = elaborate.complete_explicit_type_args(
-                    _tmpl_dd, type_args, [ct for ct, _ in arg_pairs],
-                    arg_mojo_types=[_proven_arg_mojo_type(gen, a, ct)
-                                    for a, (ct, _) in zip(node.args, arg_pairs)])
-                if type_args is None:
-                    return None
-            info = el.elaborate_generic_call(
-                module_src, g, type_args, arg_count=len(arg_pairs),
-                origin_module=elaborate.declaring_module_name(gen, module_src),
-                generic_paths=_generic_paths_with_module(gen, source, module_src),
-                generic_struct_paths=_param_struct_paths(
-                    gen, source, module_src, g, len(arg_pairs)))
+            info = el.elaborate_generic_call(module_src, g, type_args,
+                                             arg_count=len(arg_pairs))
             if info:
                 gen._refine_generic_return_type(
                     info, module_src, g, type_args, len(node.args),
@@ -5015,14 +3307,7 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
                         "definition-site body cannot be emitted".format(
                             g, gen.current_func_name, _ann))
             info = el.elaborate_generic_call_inferred(
-                module_src, g, [ct for ct, _ in arg_pairs],
-                origin_module=elaborate.declaring_module_name(gen, module_src),
-                arg_mojo_types=[_inferred_arg_mojo_type(gen, a, ct)
-                                for a, (ct, _) in zip(node.args, arg_pairs)],
-                generic_paths=_generic_paths_with_module(
-                    gen, source, module_src),
-                generic_struct_paths=_param_struct_paths(
-                    gen, source, module_src, g, len(node.args)))
+                module_src, g, [ct for ct, _ in arg_pairs])
     except RuntimeError:
         # The nested-async-in-a-generic guard above raises RuntimeError
         # deliberately — an honest refusal, not a "try something else"
@@ -5048,58 +3333,9 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
                 f"note: {type(_elab_e).__name__}: {_elab_e}")
         gimple_ctypes._debug_note('generic call elaboration failed')
         info = None
-    if _bare_in_own_instance and (
-            not info or info['symbol'] == getattr(gen, 'current_func_name', None)):
-        # No instantiation to call (the call would reach the generated C as
-        # a declared-never-defined extern), or the one being compiled.
-        raise RuntimeError(
-            f'cannot compile module: self recursive call to {g!r} will '
-            f'cause an infinite loop')
     if not info:
-        # An EXPLICIT bracket that supplies fewer CONCRETE arguments than the
-        # callee's non-defaulted comptime parameters is a program error, not
-        # an elaboration gap. `bind_type_args` declines it, and declining here
-        # lets the call fall through `_lower_call`'s stub path, which emits 0
-        # at exit 0 — a silent wrong answer (measured 2026-11-16:
-        # `param_fn[2](1)` with `def param_fn[x: Int, y: Int]` built and
-        # printed 0). The interpreter already names the mistake
-        # (`myinterpreter._raise_unbound_comptime_error`: "failed to infer
-        # parameter 'y' of 'param_fn'"); `test_interp_oracle.py`'s premise is
-        # that the two engines agree, so this path renders the same words as a
-        # user diagnostic. The check runs only when elaboration DECLINED and
-        # the type args were all concrete, so a still-generic body
-        # (`Self.T`, `U`) keeps declining exactly as before. `type_args` is
-        # only assigned INSIDE the try (the explicit arm), so a failure before
-        # its assignment keeps master's plain decline — the None init above
-        # makes the guard total instead of raising UnboundLocalError.
-        if explicit and module_src and type_args is not None:
-            import elaborate  # the try above may have failed before its own import
-            try:
-                _tmpl = elaborate.extract_fn_source(
-                    module_src, g, arg_count=len(arg_pairs))
-            except Exception:
-                _tmpl = None
-            _unbound = (elaborate.unbound_type_parameter(_tmpl, type_args)
-                        if _tmpl else None)
-            if _unbound and not elaborate.unbound_param_is_inferable(_tmpl, _unbound):
-                _cfn = getattr(gen, '_current_filename', '') or ''
-                _cln = getattr(node, 'line', 0) or 0
-                _clc = getattr(node, 'col', 0) or 0
-                _cat = f'{_cfn}:{_cln}:{_clc}: ' if _cfn else f'{_cln}:{_clc}: '
-                raise RuntimeError(
-                    f"{_cat}error: failed to infer parameter "
-                    f"'{_unbound}' of '{g}'")
         return None
-    # Which boxed (`int64_t`-erased) arguments this call PROVED are Spans:
-    # `_coerce_span_args` may only cast those back to `Span *` (see its own
-    # note). Computed from the call's own syntax, so an explicit-type-args
-    # call to a Span-taking generic keeps the old ABI and its old diagnostic.
-    _span_proofs = [
-        gimple_ctypes.TypeLattice.is_word(ct) and _proven_span_arg_mojo_type(gen, a) is not None
-        for a, (ct, _v) in zip(node.args, arg_pairs)
-    ]
-    return gen._emit_generic_instantiation(info, arg_pairs,
-                                           span_proofs=_span_proofs)
+    return gen._emit_generic_instantiation(info, arg_pairs)
 
 
 
@@ -5180,14 +3416,6 @@ def _materialize_generic_struct_mentions(gen, ann: str) -> str:
         for _m in re.finditer(r'\b([A-Za-z_]\w*)\s*\[', _out):
             _base = _m.group(1)
             if _base not in gen._imported_generic_structs:
-                continue
-            # A base this codegen models as an ERASED WOULD-BE word everywhere
-            # (`Pointer`, `Optional`, ...) is never materialized as a real
-            # struct here: every other site reads the word, so a struct would
-            # disagree with them. `gimple_ctypes.ERASED_WORD_STRUCTS` is the one
-            # table, shared with `elab_intu`'s in-TU route (which has always
-            # declined these) — the two routes must decline the same bases.
-            if _base in gimple_ctypes.ERASED_WORD_STRUCTS:
                 continue
             _close = gimple_exprtypes._matching_bracket(_out, _m.end() - 1)
             if _close is None:
@@ -5271,26 +3499,6 @@ def _ensure_generic_struct(gen, base_name: str, type_args: list) -> str | None:
     _known = _intu.get((base_name, tuple(type_args)))
     if _known:
         return _known
-    # A struct whose signature came from a precompiled `.mojoc` artifact has
-    # no source template to elaborate, but its stored bracket-parameter bound
-    # is still a constraint the instantiation must satisfy. Check it here,
-    # where a source-defined struct's own bound check would have run, and
-    # refuse with the ordinary diagnostic rather than fall through to the
-    # plain-constructor path (which is what made the modular
-    # `import_mojoc_conformance_error` import succeed silently).
-    _mojoc = getattr(gen, '_mojoc_structs', None) or {}
-    _mojoc_rec = _mojoc.get(base_name)
-    if _mojoc_rec is not None:
-        if _mojoc_rec.get('kind') == 'struct':
-            import mojo.middle.mojoc_conformance as _mojoc_conf
-            _diag = _mojoc_conf.conformance_diagnostic(
-                _mojoc_rec, [str(t) for t in type_args],
-                getattr(gen, '_source_text', '') or '', _mojoc)
-            if _diag:
-                raise RuntimeError(_diag)
-        # No template to monomorphize: the artifact carries a signature, not
-        # a body. Conforming instantiations fall through unchanged.
-        return None
     source = gen._imported_generic_structs.get(base_name)
     if not source:
         return None
@@ -5352,13 +3560,7 @@ def _ensure_generic_struct(gen, base_name: str, type_args: list) -> str | None:
         _emsg = str(e)
         if isinstance(e, RuntimeError) and (
                 'constraint failed' in _emsg
-                or 'comptime assertion failed' in _emsg
-                or ('function instantiation failed' in _emsg
-                    and 'struct alignment must be a positive power of 2' in _emsg)
-                or ('function instantiation failed' in _emsg
-                    and 'use of unknown declaration' in _emsg
-                    and '@align' in _emsg)
-                or _is_downcast_witness(e)):
+                or 'comptime assertion failed' in _emsg):
             raise
         # A `where` clause of the struct that is provably false for these type
         # args is a real diagnostic (modular: `error: violated constraint`),
@@ -5373,7 +3575,7 @@ def _ensure_generic_struct(gen, base_name: str, type_args: list) -> str | None:
             f"{type(e).__name__}: {e}")
         gimple_ctypes._debug_note('generic struct elaboration failed')
         info = None
-    return _register_generic_struct(gen, base_name, info, type_args)
+    return _register_generic_struct(gen, base_name, info)
 
 
 def _elaborate_generic_struct_call(gen, node: gimple_ctypes.CallExpr):
@@ -5409,13 +3611,7 @@ def _elaborate_generic_struct_call(gen, node: gimple_ctypes.CallExpr):
             _emsg = str(e)
             if isinstance(e, RuntimeError) and (
                     'constraint failed' in _emsg
-                    or 'comptime assertion failed' in _emsg
-                    or ('function instantiation failed' in _emsg
-                        and 'struct alignment must be a positive power of 2' in _emsg)
-                    or ('function instantiation failed' in _emsg
-                        and 'use of unknown declaration' in _emsg
-                        and '@align' in _emsg)
-                    or _is_downcast_witness(e)):
+                    or 'comptime assertion failed' in _emsg):
                 raise
             gimple_ctypes._debug_note('inferred generic struct elaboration failed')
             info = None
@@ -5427,35 +3623,16 @@ def _elaborate_generic_struct_call(gen, node: gimple_ctypes.CallExpr):
     return gen._lower_struct_constructor(name, node.args, node.kwargs)
 
 
-def _is_downcast_witness(e):
-    """The `rebind[downcast[T, Trait]]` witness diagnostic (see
-    elaborate.is_downcast_witness_diagnostic): re-raised at the instantiation
-    site, never swallowed as an elaboration-capability failure."""
-    import elaborate
-    return elaborate.is_downcast_witness_diagnostic(e)
-
-
-def _register_generic_struct(gen, base_name, info, type_args=None):
+def _register_generic_struct(gen, base_name, info):
     """The registration half of `_ensure_generic_struct`, split out so the
     INFERRED constructor path (`Struct(...)` with no bracket arguments) can
     reuse it verbatim rather than re-implementing the layout/method/link-line
     bookkeeping. `_ensure_generic_struct` is now the `Base[Args](...)` spelling
     of exactly this, plus the template lookup and the concrete-type-argument
-    guard.
-
-    `type_args` is the concrete argument list when the caller knows it, and is
-    recorded for the erased fat-pointer family only
-    (`gen._erased_struct_instances`), which is the map a receiver cast reads to
-    dispatch an erased `Span *` to a materialized instance's method."""
+    guard."""
     if not info:
         return None
     name = info['name']
-    # Which family this base belongs to, needed BOTH inside the registration
-    # block below (the narrowed refusal) and after it (the erased-instance
-    # record), so it is computed once here rather than only on the first
-    # registration of an instance — a second `_ensure_generic_struct` call for
-    # the same name skips the block entirely.
-    _erased = _as_str(base_name) in gimple_ctypes.ERASED_SPAN_STRUCTS
     if name not in gen.struct_field_types:
         # A method's C symbol is what the TU DEFINED, read back with `nm`
         # (`elaborate._defined_symbols`), and not a name composed here. That
@@ -5490,11 +3667,6 @@ def _register_generic_struct(gen, base_name, info, type_args=None):
         # no object, or `nm` was unavailable), fall back to composing the
         # bare name — the pre-existing behavior, kept so a cycle does not
         # regress into declining the struct entirely.
-        # Methods the instance built as traps (their `comptime assert` is false for it):
-        # calling one is the compile error, so `_emit_call` raises it.
-        _callee_asserts = getattr(gen, '_callee_deferred_asserts', None) or {}
-        _callee_asserts.update(info.get('deferred_asserts') or {})
-        gen._callee_deferred_asserts = _callee_asserts
         _syms = set(info.get('symbols') or ())
         # `nm` on Mach-O prints C symbols with the object format's own leading
         # underscore (`_Empty_Int___next__` for the C name
@@ -5537,42 +3709,11 @@ def _register_generic_struct(gen, base_name, info, type_args=None):
         _seen_names: dict = {}
         for _mn, _r, _p in info['methods']:
             _seen_names[_mn] = _seen_names.get(_mn, 0) + 1
-        # The all-or-nothing duplicate-name refusal, with ONE family exempt:
-        # the erased fat-pointer structs (`Span`/`ImmSpan`/`MutSpan`/
-        # `StringSlice`, `gimple_ctypes.ERASED_SPAN_STRUCTS`). Their instance
-        # type is erased to `Span *` everywhere, so a registered method whose
-        # receiver is that pointer is ABI-correct — which is what makes the
-        # `Span` runtime methods usable at all (part 5 of
-        # The unimported prelude `sort` work: `as_ref`, `unsafe_get`,
-        # `unsafe_swap_elements`, `unsafe_ptr` each occur ONCE, while
-        # `__init__`/`__getitem__`/`__iter__`/... are overloaded and stay
-        # unregistered below, exactly as the refusal would have left them).
-        # Every other base keeps the refusal byte for byte: registering an
-        # overloaded name there is what produced the measured
-        # `too many arguments to function 'FormatStruct_..._params'`.
-        if (_ambiguous or any(c > 1 for c in _seen_names.values())) and not _erased:
+        if _ambiguous or any(c > 1 for c in _seen_names.values()):
             return None
         _registered: dict = {}
         for mname, ret, ps in info['methods']:
             _base = f"{name}_{mname}"
-            if _erased and (_seen_names.get(mname, 0) > 1 or mname in _ambiguous):
-                # An overloaded method's instance symbol cannot be chosen from
-                # this module's erased view (that is the whole reason for the
-                # refusal above), so it is NOT registered: a call site that
-                # composes the unsuffixed name then finds nothing, which is the
-                # honest state, rather than dispatching to the wrong arity.
-                #
-                # ONE exception, and it is the one the CONSTRUCTOR path needs:
-                # `__new__` is composed unsuffixed by every `Span(...)`
-                # construction, and an erased struct's object defines exactly
-                # ONE such symbol even when the source overloads it (measured on
-                # std's `Span`: one `…___new`). Registering it when — and only
-                # when — the object's own symbol set has a single match keeps
-                # the no-guess rule: two symbols stay unregistered.
-                _new_cands = sorted(s for s in _norm
-                                    if s == _base or s.startswith(_base + '_'))
-                if mname != '__new__' or len(_new_cands) != 1:
-                    continue
             _cands = sorted(s for s in _norm
                             if s == _base or s.startswith(_base + '_'))
             if not _cands:
@@ -5598,28 +3739,8 @@ def _register_generic_struct(gen, base_name, info, type_args=None):
                     f"({', '.join([name + ' *'] + list(_ps)) or 'void'});")
             if decl not in gen._elaborated_externs:
                 gen._elaborated_externs.append(decl)
-    if (_erased and type_args is not None):
-        # The erased-receiver dispatch table: `(base, args) -> instance cname`.
-        # A `Span[T, o]` PARAMETER stays the builtin `Span *` (the ABI every
-        # call site already uses), so the only way a method call on it can
-        # reach the materialized body is this record — see part 5's steps 4-6.
-        _ei = getattr(gen, '_erased_struct_instances', None)
-        if _ei is None:
-            _ei = {}
-            gen._erased_struct_instances = _ei
-        _ei.setdefault((_as_str(base_name), tuple(str(a) for a in type_args)), name)
     if info['object'] not in gen._link_objects:
         gen._link_objects.append(info['object'])
-    # The objects this instance's own methods call (a struct method that
-    # materialized another generic struct): its `.o` only declares them. Without
-    # this the Span instance materialized for a `Span *` parameter never reached
-    # the top-level link line — measured as 0 Span symbols defined with three
-    # undefined.
-    for _nobj in info.get('nested_objects') or ():
-        if _nobj and _nobj not in gen._link_objects:
-            gen._link_objects.append(_nobj)
-            if str(_nobj).endswith('.cpp.o'):
-                gen._link_needs_cxx = True
     cpp_obj = info.get('cpp_object')
     if cpp_obj is not None and cpp_obj not in gen._link_objects:
         gen._link_objects.append(cpp_obj)
@@ -5627,87 +3748,7 @@ def _register_generic_struct(gen, base_name, info, type_args=None):
     return name
 
 
-def _coerce_span_args(gen, params, arg_pairs, span_proofs=None):
-    """Convert every argument whose instance parameter is a `Span *` into
-    the span ABI, in the two spellings a call site produces:
-
-    * `MojoList *` -> a fresh `Span` header over the list's own storage (the
-      implicit List→Span conversion the stdlib's Span-taking generics rely
-      on: `sort`'s `span: Span[T, origin]` is called with a `List`; a
-      `List[X]` is a `Span[X, mut]` over the same data and length). The span
-      does not own the storage — it is a view, and the list keeps it alive.
-    * `int64_t` -> a `(Span *)` cast, but ONLY at an index `span_proofs`
-      marks (a Span popped/subscripted out of a word-storing
-      `List[Span[X, o]]`, proved by `_proven_span_arg_mojo_type`). An
-      unproved `int64_t` keeps the old ABI: the cast is a consequence of the
-      proof, not a guess from the C type.
-
-    ONE helper for every `Span *` parameter, not a `sort`-only branch: any
-    future generic that takes a `Span` from a `List` (or a boxed Span)
-    argument converts here (the unimported prelude `sort` bug,
-    planning decision 1a). `params` is the instance's C param types
-    (elaborate's erased view), so the check is on the parameter, not the
-    annotation text."""
-    for i, (ctype, val) in enumerate(arg_pairs):
-        if i >= len(params) or not gimple_ctypes.TypeLattice.is_span(params[i]):
-            continue
-        if gimple_ctypes.TypeLattice.is_list(ctype):
-            gen._struct_allocs_needed.add('Span')
-            sp = gen._new_temp('Span *')
-            gen._rt_into(sp, '_alloc_Span', [])
-            # The field reads are materialized into temps BEFORE the span
-            # store, because `gcc -fgimple` rejects a component_ref in a
-            # memory store (`_span->_len = items->len;` is "invalid RHS for
-            # gimple memory store: 'component_ref'") and rejects a CAST over
-            # one in any position ("invalid operand in unary operation").
-            #
-            # The data word needs a CAST too, and it goes on the TEMP (a cast
-            # over a plain SSA name is the operand form GIMPLE accepts):
-            # `MojoList.data` is `int64_t *` (fire_runtime.h: the list stores
-            # WORDS), while `Span._data` is `char *` (the span is a raw view).
-            # Assigning one to the other without the cast is an incompatible
-            # pointer assignment, which is how stdlib-syntax went red on
-            # test/builtin/test_sort.mojo:73 and test/math/test_tanh.mojo:200
-            # (`_small_sort[length](list, _less_than)`):
-            #   error: assignment to 'char *' from incompatible pointer type
-            #   'int64_t *' {aka 'long long int *'}
-            # The cast was there before this helper was generalized; the
-            # generalization dropped it on the strength of the (wrong) note
-            # that `MojoList._data` is already `char *`.
-            _data = gen._new_temp('int64_t *')
-            build.assign(gen, _data, f"{val}->data")
-            _len = gen._new_temp('int64_t')
-            build.assign(gen, _len, f"{val}->len")
-            # The cast must be materialized into its OWN temp before the
-            # field store: `-fgimple` rejects a cast expression as the RHS
-            # of a COMPONENT_REF store ("non-register as LHS of unary
-            # operation"), which is exactly what this comment has said since
-            # the cast was restored — only the spelling had it inline
-            # (`_span->_data = (char *) _data;`), and it started being
-            # rejected once the List->Span conversion's data temp became a
-            # real `int64_t *` register (measured on
-            # test/builtin/test_sort.mojo's `sort[stable=True](list, …)`).
-            _data_c = gen._cast('char *', _data)
-            build.assign(gen, f"{sp}->_data", f'{_data_c}')
-            build.assign(gen, f"{sp}->_len", _len)
-            arg_pairs[i] = ('Span *', sp)
-        elif gimple_ctypes.TypeLattice.is_word(ctype) and span_proofs is not None and span_proofs[i]:
-            # A Span carried in a boxed word — `List[Span[X, o]].pop()` and
-            # `[i]` lower to the element's `int64_t` slot (the list stores
-            # words, not typed values). The element-type proof in
-            # `_proven_span_arg_mojo_type` is what established that the word
-            # IS a `Span *` (and `span_proofs[i]` records that this call had
-            # that proof), so cast it back; the pointer is the span header
-            # the list stored (`emit_calls`' List element lowering boxes the
-            # same address). An unproved `int64_t` deliberately keeps the
-            # old ABI/diagnostic rather than casting a guess.
-            sp = gen._new_temp('Span *')
-            build.assign(gen, sp, f"(Span *) {val}")
-            arg_pairs[i] = ('Span *', sp)
-    return arg_pairs
-
-
-def _emit_generic_instantiation(gen, info, arg_pairs, span_proofs=None):
+def _emit_generic_instantiation(gen, info, arg_pairs):
     """Record an elaborated instantiation (object on the link line, extern in
     the preamble, signature for calls) and emit the concrete call."""
     sym = info['symbol']
@@ -5719,13 +3760,6 @@ def _emit_generic_instantiation(gen, info, arg_pairs, span_proofs=None):
     if _cpp_obj is not None and _cpp_obj not in gen._link_objects:
         gen._link_objects.append(_cpp_obj)
         gen._link_needs_cxx = True
-    # The callees this instantiation's body calls (see elaborate_generic_call's
-    # `generic_paths`): its object only declares them, so they link here too.
-    for _nobj in info.get('nested_objects') or ():
-        if _nobj not in gen._link_objects:
-            gen._link_objects.append(_nobj)
-            if _nobj.endswith('.cpp.o'):
-                gen._link_needs_cxx = True
     gen.func_return_types[sym] = info['ret']
     gen.func_param_types[sym] = info['params']
     # The template may have trailing params with a default value (e.g.
@@ -5747,15 +3781,13 @@ def _emit_generic_instantiation(gen, info, arg_pairs, span_proofs=None):
     # so the call stays argument-count-safe against the extern decl.
     if len(arg_pairs) > len(info['params']):
         arg_pairs = arg_pairs[:len(info['params'])]
-    arg_pairs = _coerce_span_args(gen, info['params'], arg_pairs,
-                                  span_proofs=span_proofs)
     _decl = f"extern {info['ret']} {sym} ({', '.join(info['params']) or 'void'});"
     if _decl not in gen._elaborated_externs:
         gen._elaborated_externs.append(_decl)
-    if gimple_ctypes.TypeLattice.is_void(info['ret']):
+    if info['ret'] == 'void':
         gen._emit_call('', '', sym, arg_pairs)
         t = gen._new_temp('int')
-        build.assign(gen, t, "0", "  /* void generic call */")
+        gen._emit(f"  {t} = 0;  /* void generic call */")
         return 'int', t
     t = gen._call_expr(info['ret'], sym, arg_pairs)
     return info['ret'], t
@@ -5764,11 +3796,11 @@ def _emit_generic_instantiation(gen, info, arg_pairs, span_proofs=None):
 def _as_ptr(gen, ctype: str, val: str) -> tuple[str, str]:
     """Ensure (ctype, val) is a C pointer; if type inference lost it, cast to
     a generic pointer.  Returns (pointer_ctype, pointer_val)."""
-    if gimple_ctypes.TypeLattice.ends_in_star(ctype):
+    if ctype.endswith(' *'):
         return ctype, val
     pv = gen._new_temp('int64_t *')
     v64 = gen._ensure_local(ctype, val)
-    build.assign(gen, pv, f"(int64_t *) {v64}")
+    gen._emit(f"  {pv} = (int64_t *) {v64};")
     return 'int64_t *', pv
 
 
@@ -5824,13 +3856,6 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
     val_var = parts[1] if len(parts) >= 2 and parts[1] else '_enum_val'
 
     elem = gen._elem_of(it_val)
-    # The list's per-slot kinds when only the RUNTIME knows them: the value
-    # slot is the kinded word `mojo_list_get_boxed` answers, bound as
-    # `int64_t`, not the promoted element type. Same rule as
-    # `_gen_for_enumerate` / `_gen_for_list` — see
-    # `loop_elem_needs_kinded_read`'s docstring for the crash it prevents
-    # (`[... for i, v in enumerate(mixed)]`, containers/30).
-    _kinded_elem = loop_elem_needs_kinded_read(gen, it_val, it_val)
     # `gi` collects `(source name, saved token)` for every binding this arm
     # makes, restored together at the loop's end. Both slots are a
     # comprehension's OWN bindings, so neither may take over the enclosing
@@ -5850,11 +3875,10 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
         val_names = [v.strip() for v
                      in gen._split_top_level_comma(val_var[1:-1].strip())]
         val_var = gen._new_temp('int64_t')
-        _var_put(gen, val_var, 'int64_t')
+        gen.var_types[val_var] = 'int64_t'
     else:
         gi.append((val_var, ginf._compr_bind_target(gen, _as_str(val_var),
-                                               'int64_t' if _kinded_elem
-                                               else (elem if elem else 'int64_t'))))
+                                               elem if elem else 'int64_t')))
     # Emitted references go through _cname: _declare_var renames targets
     # colliding with C reserved identifiers (`index` is a POSIX function →
     # `_var_index`), and emitting the raw Python name wrote an UNDECLARED
@@ -5866,48 +3890,46 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
     idx_c = gen._cname(idx_var)
     val_c = gen._cname(val_var)
 
-    len64 = gen._rt_call('int64_t', 'mojo_list_len', [it_val])
+    len64 = gen._new_val('int64_t', f'mojo_list_len ({it_val})')
     idx64 = gen._new_val('int64_t', '(int64_t)0')
     bb_cond = gen._new_bb(); bb_body = gen._new_bb()
     bb_post = gen._new_bb(); bb_after = gen._new_bb()
-    gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
+    gen._emit(f"  goto {bb_cond};")
+    gen._emit_label(bb_cond)
+    cond_t = gen._new_val('_Bool', f"{idx64} < {len64}")
+    gen._emit(f"  if ({cond_t}) goto {bb_body}; else goto {bb_after};")
+    gen._emit_label(bb_body)
     if start_val is not None:
-        disp_idx = gen._binop('int64_t', idx64, '+', f"{start_val}")
-        gen._copy(f"{idx_c}", disp_idx)
+        disp_idx = gen._new_val('int64_t', f"{idx64} + {start_val}")
+        gen._emit(f"  {idx_c} = {disp_idx};")
     else:
-        gen._copy(f"{idx_c}", idx64)
+        gen._emit(f"  {idx_c} = {idx64};")
     suf = gimple_ctypes.TypeLattice.list_suffix(elem) if elem else 'int'
     # An element whose kind nothing recorded is a word of unknown kind (see
     # `_dyn_word_locals`), exactly as in the `for` statement's enumerate.
-    if (not elem or gimple_ctypes.TypeLattice.is_word(elem)) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, val_var)):
+    if (not elem or elem == 'int64_t') and gen.var_types.get(val_var) == 'int64_t':
         gen._dyn_word_locals.add(_as_str(val_var))
-    if _kinded_elem:
-        # A runtime-described slot (see `loop_elem_needs_kinded_read`): the
-        # kinded word, precisely as the `for`-statement enumerate reads it.
-        _ew = gen._rt_call('int64_t', 'mojo_list_get_boxed', [it_val, idx64])
-        gen._word_mark_boxed(val_c)
-        build.assign(gen, val_c, f"(int64_t) {_ew}")
-    elif gimple_ctypes.TypeLattice.is_double(suf):
-        gen._rt_into(val_c, 'mojo_list_get_double', [it_val, idx64])
+    if suf == 'double':
+        gen._emit(f"  {val_c} = mojo_list_get_double ({it_val}, {idx64});")
     elif suf == 'str':
-        temp_str = gen._rt_call('char *', 'mojo_list_get_str', [it_val, idx64])
+        temp_str = gen._new_val('char *', f"mojo_list_get_str ({it_val}, {idx64})")
         target_type = gen._type_of(val_var)
-        if gimple_ctypes.TypeLattice.is_cstr(target_type):
-            gen._copy(f"{val_c}", temp_str)
+        if target_type == 'char *':
+            gen._emit(f"  {val_c} = {temp_str};")
         else:
-            int_ptr = gen._cast('int64_t', temp_str)
-            gen._copy(f"{val_c}", f"{int_ptr}")
+            int_ptr = gen._new_val('int64_t', f"(int64_t){temp_str}")
+            gen._emit(f"  {val_c} = {int_ptr};")
     else:
-        raw64 = gen._rt_call('int64_t', 'mojo_list_get_int', [it_val, idx64])
+        raw64 = gen._new_val('int64_t', f"mojo_list_get_int ({it_val}, {idx64})")
         target_type = gen._type_of(val_var)
-        if target_type and not gimple_ctypes.TypeLattice.is_word(target_type):
+        if target_type and target_type != 'int64_t':
             gen._safe_coerce_emit('int64_t', target_type, raw64, val_c)
         else:
-            build.assign(gen, val_c, f"(int64_t) {raw64}")
+            gen._emit(f"  {val_c} = (int64_t) {raw64};")
     if val_names is not None:
         # Unpack the nested tuple slot bound above into its own names, with
         # the accessor matching the inner tuple's recorded slot type.
-        _pair_ptr = gen._cast('MojoList *', f"{val_c}")
+        _pair_ptr = gen._new_val('MojoList *', f"(MojoList *){val_c}")
         _pair_elem = gen._nested_elem_types.get(it_val, 'int64_t')
         _pair_suf = gimple_ctypes.TypeLattice.list_suffix(_pair_elem)
         for _vi in range(len(val_names)):
@@ -5916,23 +3938,29 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
                 continue
             gi.append((_vn, ginf._compr_bind_target(gen, _vn, _pair_elem)))
             _vc = gen._cname(_vn)
-            _vt = _elem_name(gen.var_types.get(_vn, _pair_elem))
+            _vt = gen.var_types.get(_vn, _pair_elem)
             if _pair_suf == 'str':
-                _sv = gen._rt_call('char *', 'mojo_list_get_str', [_pair_ptr, f"{_vi}"])
-                if gimple_ctypes.TypeLattice.is_cstr(_vt):
-                    gen._copy(f"{_vc}", _sv)
+                _sv = gen._new_val('char *', f"mojo_list_get_str ({_pair_ptr}, {_vi})")
+                if _vt == 'char *':
+                    gen._emit(f"  {_vc} = {_sv};")
                 else:
-                    _bv = gen._cast('int64_t', _sv)
-                    gen._copy(f"{_vc}", f"{_bv}")
+                    _bv = gen._new_val('int64_t', f"(int64_t){_sv}")
+                    gen._emit(f"  {_vc} = {_bv};")
                     gen._actual_types[_vn] = 'char *'
             else:
-                _iv = gen._rt_call('int64_t', 'mojo_list_get_int', [_pair_ptr, f"{_vi}"])
-                if gimple_ctypes.TypeLattice.is_word(_vt):
-                    gen._copy(f"{_vc}", _iv)
+                _iv = gen._new_val('int64_t', f"mojo_list_get_int ({_pair_ptr}, {_vi})")
+                if _vt == 'int64_t':
+                    gen._emit(f"  {_vc} = {_iv};")
                 else:
                     gen._safe_coerce_emit('int64_t', _vt, _iv, _vc)
     gen._gen_compr_append(node, gen0, res, res_type, bb_post)
-    gen._loop_tail(idx64, bb_cond, bb_post, bb_after, False)
+    gen._emit(f"  goto {bb_post};")
+    gen._emit_label(bb_post)
+    one64 = gen._new_val('int64_t', "(int64_t)1")
+    st = gen._new_val('int64_t', f"{idx64} + {one64}")
+    gen._emit(f"  {idx64} = {st};")
+    gen._emit(f"  goto {bb_cond};")
+    gen._emit_label(bb_after)
     # The comprehension is over: every name it bound is the enclosing
     # function's own binding again (see `ginf._restore_binding`).
     for _gn in gi:
@@ -5942,14 +3970,24 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
 def _compr_str_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     _iv = _as_str(it_val)   # see _compr_list_loop: keep the ptr a char* in the f-string
     saved_target = ginf._compr_bind_target(gen, _as_str(gen0.target), 'char')
-    len64 = gen._rt_call('int64_t', 'mojo_str_len', [_iv])
+    len64 = gen._new_val('int64_t', f'mojo_str_len ({_iv})')
     idx64 = gen._new_val('int64_t', '(int64_t)0')
     bb_cond = gen._new_bb(); bb_body = gen._new_bb()
     bb_post = gen._new_bb(); bb_after = gen._new_bb()
-    gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
-    gen._rt_into(gen._cname(gen0.target), 'mojo_char_at_str_cp', [f"mojo_str_data({_iv})", idx64])
+    gen._emit(f"  goto {bb_cond};")
+    gen._emit_label(bb_cond)
+    cond_t = gen._new_val('_Bool', f"{idx64} < {len64}")
+    gen._emit(f"  if ({cond_t}) goto {bb_body}; else goto {bb_after};")
+    gen._emit_label(bb_body)
+    gen._emit(f"  {gen._cname(gen0.target)} = mojo_char_at_str_cp (mojo_str_data({_iv}), {idx64});")
     gen._gen_compr_append(node, gen0, res, res_type, bb_post)
-    gen._loop_tail(idx64, bb_cond, bb_post, bb_after, False)
+    gen._emit(f"  goto {bb_post};")
+    gen._emit_label(bb_post)
+    one64 = gen._new_val('int64_t', "(int64_t)1")
+    st = gen._new_val('int64_t', f"{idx64} + {one64}")
+    gen._emit(f"  {idx64} = {st};")
+    gen._emit(f"  goto {bb_cond};")
+    gen._emit_label(bb_after)
     ginf._restore_binding(gen, _as_str(gen0.target), saved_target)
 
 
@@ -5975,11 +4013,15 @@ def _compr_cstr_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     # CODES, and `sorted(set("hello world"))` came back as
     # [32, 100, 101, ...] instead of [' ', 'd', 'e', ...].
     saved_target = ginf._compr_bind_target(gen, _as_str(gen0.target), 'char *')
-    len64 = gen._rt_call('int64_t', 'mojo_strlen', [_iv])
+    len64 = gen._new_val('int64_t', f'mojo_strlen ({_iv})')
     idx64 = gen._new_val('int64_t', '(int64_t)0')
     bb_cond = gen._new_bb(); bb_body = gen._new_bb()
     bb_post = gen._new_bb(); bb_after = gen._new_bb()
-    gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
+    gen._emit(f"  goto {bb_cond};")
+    gen._emit_label(bb_cond)
+    cond_t = gen._new_val('_Bool', f"{idx64} < {len64}")
+    gen._emit(f"  if ({cond_t}) goto {bb_body}; else goto {bb_after};")
+    gen._emit_label(bb_body)
     # `mojo_char_at_str`, for _gen_for_cstr's reason in full: gimple rejects a
     # `char` argument ("invalid argument to gimple call"), so the slice stood
     # in for `mojo_char_to_str` and allocated a two-byte buffer per character
@@ -5991,9 +4033,15 @@ def _compr_cstr_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     # runtime and never through `_mojo_at_char`, so requesting that one emits a
     # `static` definition with no call site (master's note beside
     # `_gen_for_cstr` says the same).
-    gen._rt_into(gen._cname(gen0.target), 'mojo_char_at_str', [_iv, idx64])
+    gen._emit(f"  {gen._cname(gen0.target)} = mojo_char_at_str ({_iv}, {idx64});")
     gen._gen_compr_append(node, gen0, res, res_type, bb_post)
-    gen._loop_tail(idx64, bb_cond, bb_post, bb_after, False)
+    gen._emit(f"  goto {bb_post};")
+    gen._emit_label(bb_post)
+    one64 = gen._new_val('int64_t', "(int64_t)1")
+    st = gen._new_val('int64_t', f"{idx64} + {one64}")
+    gen._emit(f"  {idx64} = {st};")
+    gen._emit(f"  goto {bb_cond};")
+    gen._emit_label(bb_after)
     ginf._restore_binding(gen, _as_str(gen0.target), saved_target)
 
 
@@ -6018,7 +4066,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             # empty `char *` "" pointer is non-null and would wrongly pass.
             cv = gen._ensure_bool_cond(_ct, cv)
             bb_next = gen._new_bb()
-            gen._cond_goto(f"{cv}", bb_next, bb_skip)
+            gen._emit(f"  if ({cv}) goto {bb_next}; else goto {bb_skip};")
             gen._emit_label(bb_next)
         gen._emit_label(bb_append)
 
@@ -6056,9 +4104,9 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         _it = _as_str(_ir[0])
         _iv_raw = _as_str(_ir[1])
         _iv = _iv_raw
-        if gimple_ctypes.TypeLattice.ends_in_star(_it) and not gimple_ctypes.TypeLattice.is_list(_it):
-            _iv = gen._cast('MojoList *', _iv_raw)
-        gen._rt_void('mojo_list_extend', [res, f"{_iv}"])
+        if _it.endswith(' *') and _it != 'MojoList *':
+            _iv = gen._new_val('MojoList *', f'(MojoList *){_iv_raw}')
+        gen._emit(f"  mojo_list_extend ({res}, {_iv});")
         # Carry the inner result's ELEMENT TYPE onto the outer one. The
         # single-clause path ends with `gen._elem_types[res] = et`, and
         # returning early here without the equivalent left the outer list's
@@ -6069,7 +4117,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         # `[None, 1, 2, 1, 2, 3, 2, 3, 4]`. Keyed on the pre-cast name,
         # which is what `lower_expr` registered.
         if _iv_raw in gen._elem_types:
-            _elem_put(gen, res, gen._elem_types[_iv_raw])
+            gen._elem_types[res] = gen._elem_types[_iv_raw]
         if _iv_raw in gen._nested_elem_types:
             gen._nested_elem_types[res] = gen._nested_elem_types[_iv_raw]
         # ...and the TUPLE per-slot types, which are a THIRD map and not part
@@ -6095,15 +4143,15 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         _ir = gen.lower_expr(_inner)
         _it = _as_str(_ir[0]); _iv_raw = _as_str(_ir[1])
         _iv = _iv_raw
-        if gimple_ctypes.TypeLattice.ends_in_star(_it) and not gimple_ctypes.TypeLattice.is_set(_it):
-            _iv = gen._cast('MojoSet *', _iv_raw)
+        if _it.endswith(' *') and _it != 'MojoSet *':
+            _iv = gen._new_val('MojoSet *', f'(MojoSet *){_iv_raw}')
         gen._emit_call('void', '', 'mojo_set_update',
                        [('MojoSet *', res), ('MojoSet *', _iv)])
         # The element type, as the single-clause set arm records it: without it
         # `sorted({s for s in strs for c in s})` cannot type its result and
         # yields raw char* decimals (see that arm's comment).
         if _iv_raw in gen._elem_types:
-            _elem_put(gen, res, gen._elem_types[_iv_raw])
+            gen._elem_types[res] = gen._elem_types[_iv_raw]
         return
 
     if _inner is not None and node.kind == 'dict':
@@ -6125,18 +4173,14 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         _ir = gen.lower_expr(_inner)
         _it = _as_str(_ir[0]); _iv_raw = _as_str(_ir[1])
         _iv = _iv_raw
-        if gimple_ctypes.TypeLattice.ends_in_star(_it) and not gimple_ctypes.TypeLattice.is_dict(_it):
-            _iv = gen._cast('MojoDict *', _iv_raw)
+        if _it.endswith(' *') and _it != 'MojoDict *':
+            _iv = gen._new_val('MojoDict *', f'(MojoDict *){_iv_raw}')
         gen._emit_call('void', '', 'mojo_dict_update',
                        [('MojoDict *', res), ('MojoDict *', _iv)])
         # The dict's VALUE type, keyed as the single-clause dict arm's
         # consumers key it (`d[k]` / `d.get(k)` read `_dict_val_types`).
         if _iv_raw in gen._dict_val_types:
             gen._dict_val_types[res] = gen._dict_val_types[_iv_raw]
-        # ...and the inner comprehension's KEY DOMAIN, on the same route: the
-        # merge carries the entries' keykind/key objects at run time, and this
-        # is what makes a later `.keys()` on the result read them as objects.
-        ginf._merge_dict_key_domain(gen, res, _iv_raw)
         return
 
     if node.kind == 'list' or node.kind == 'generator':
@@ -6162,7 +4206,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         # single-TU `--dump myinterpreter.py`.
         _lr = gen.lower_expr(node.element)
         et = _as_str(_lr[0]); ev = _lr[1]
-        if gimple_ctypes.TypeLattice.is_word(et) and gen._word_may_be_box(ev):
+        if et == 'int64_t' and ev in gen._boxed_vals:
             # the element IS a tagged word taken straight off a tagged-word
             # generator (`list(g())`, `[v for v in g()]`): append it under the
             # kind it carries (a float box as a double, a bool as a bool, a
@@ -6171,9 +4215,9 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', res), ('int64_t', ev)])
             gen._struct_slot_kinds[res] = ginf._RuntimeKinded(['int', 'str'])
-            gen._word_mark_slot_kinds(res)
+            gen._maybe_kinds_vals.add(res)
             return
-        if gimple_ctypes.TypeLattice.is_word(et) and (gen._word_is_dyn(ev)
+        if et == 'int64_t' and (ev in getattr(gen, '_dyn_word_vals', ())
                                 or gen._is_dyn_word(None, ev)):
             # A runtime-kinded word (e.g. re.Match.group() returns a str/bytes
             # word whose kind is only known at run time, and the lowering marks
@@ -6182,7 +4226,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', res), ('int64_t', ev)])
             gen._struct_slot_kinds[res] = ginf._RuntimeKinded(['int', 'str'])
-            gen._word_mark_slot_kinds(res)
+            gen._maybe_kinds_vals.add(res)
             return
         suf = gimple_ctypes.TypeLattice.list_suffix(et)
         ev_cast = gen._cast_for_list(et, ev, suf)
@@ -6190,9 +4234,9 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         if suf == 'str' and ev_cast.startswith('_slit_'):
             temp = gen._new_val('char *', f'{ev_cast}')
             ev_cast = temp
-        gen._rt_void(f"mojo_list_append_{suf}", [res, f"{ev_cast}"])
+        gen._emit(f"  mojo_list_append_{suf} ({res}, {ev_cast});")
         # Track element type so downstream for-loops use the right accessor
-        _elem_put(gen, res, et)
+        gen._elem_types[res] = et
         # A CALLABLE comprehension element, so `[f for ...][0](...)` can
         # dispatch. The literal and the `append` paths record through the
         # same helper, and a comprehension is the third way to build the list
@@ -6223,15 +4267,14 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         # `setdefault` (as the literal path also uses) so the first
         # iteration's answer is the one kept, exactly as the literal path
         # behaves when a literal mixes shapes.
-        if gimple_ctypes.TypeLattice.is_list(et):
+        if et == 'MojoList *':
             if ev in gen._elem_types:
                 # `_elem_types[res]` above stays 'MojoList *' (what res
                 # CONTAINS); `_nested_elem_types` says what those hold.
                 gen._nested_elem_types.setdefault(res, gen._elem_types[ev])
             if ev in gen._tuple_slot_types:
                 gen._tuple_slot_types[res] = gen._tuple_slot_types[ev]
-        elif (gimple_ctypes.TypeLattice.is_word(et) and ev in gen._elem_types
-                and not gimple_ctypes.TypeLattice.is_word(gimple_ctypes._elem_stored(gen, ev))):
+        elif et == 'int64_t' and ev in gen._elem_types and gen._elem_types[ev] != 'int64_t':
             # A BOXED tuple element: a call annotated `-> tuple[str, str]`
             # returns its pair as an `int64_t` handle (see `_mojo_type`) and
             # records the slots' type on the result value (`_return_elem_types`).
@@ -6241,7 +4284,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             # `char *`. Without it the unpack boxed them to `int64_t` and every
             # f-string over them printed an ADDRESS (`_t39 = (int64_t)5190...;`
             # where the reference prints `(int64_t)tokens;`).
-            _elem_put(gen, res, 'MojoList *')
+            gen._elem_types[res] = 'MojoList *'
             gen._nested_elem_types.setdefault(res, gen._elem_types[ev])
             if ev in gen._tuple_slot_types:
                 gen._tuple_slot_types[res] = gen._tuple_slot_types[ev]
@@ -6257,51 +4300,26 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         # stub on the shimless `--dump`).
         _sr = gen.lower_expr(node.element)
         et = _as_str(_sr[0]); ev = _sr[1]
-        if gimple_ctypes.TypeLattice.is_word(et) and gen._word_is_maybe_none(ev):
-            # The element may be the None box (a comprehension target over a
-            # None-bearing set/list): record the 'n' kind on the RESULT, so
-            # iterating the comprehension's set later takes the boxed read
-            # too instead of spelling its None member as the int 0.
-            # `mojo_set_add_word` below stores the box under tag 3.
-            ginf.note_set_elem_kind(gen, res, 'n')
-        # A struct value joins by value (tag 4) before the generic int arm
-        # stores its pointer. `{e.call for e in escapes.values()}` is the
-        # analyzer shape this exists for.
-        if (gimple_ctypes.TypeLattice.ends_in_star(et)
-                and ginf.emit_set_add_struct(gen, res, et, ev)):
-            if res not in gen._elem_types:
-                _elem_put(gen, res, et)
+        if et == 'char *':
+            gen._emit_call('void', '', 'mojo_set_add_str', [('MojoSet *', res), ('char *', ev)])
+        elif et == 'int64_t' and ev not in gen._int_word_vals:
+            # A word of unknown kind: see mojo_set_add_word.
+            gen._emit_call('void', '', 'mojo_set_add_word', [('MojoSet *', res), ('int64_t', ev)])
         else:
-            if gimple_ctypes.TypeLattice.is_bytes(et):
-                # A bytes element goes into the set's OWN tag-2 domain, exactly
-                # as the `{b'a', b'b'}` literal does. The else arm below stored
-                # its POINTER bit pattern through `mojo_set_add_int`, so the
-                # result was a set of ints: `{x for x in [b'k', b'z']}` had two
-                # elements but `b'k' in <it>` (mojo_set_contains_bytes, a tag-2
-                # probe) answered False. Silent, exit 0 — the set is a
-                # perfectly valid set of the wrong values.
-                gen._emit_call('void', '', 'mojo_set_add_bytes',
-                               [('MojoSet *', res), ('MojoBytes *', ev)])
-            elif gimple_ctypes.TypeLattice.is_cstr(et):
-                gen._emit_call('void', '', 'mojo_set_add_str', [('MojoSet *', res), ('char *', ev)])
-            elif gimple_ctypes.TypeLattice.is_word(et) and not gen._word_is_int_word(ev):
-                # A word of unknown kind: see mojo_set_add_word.
-                gen._emit_call('void', '', 'mojo_set_add_word', [('MojoSet *', res), ('int64_t', ev)])
-            else:
-                ev64 = gen._to_int64(et, ev)
-                gen._emit_call('void', '', 'mojo_set_add_int', [('MojoSet *', res), ('int64_t', ev64)])
-            # Record the element type, exactly as the list branch just above
-            # does for its own result. Without it the set is correct but
-            # UNDESCRIBABLE: `sorted(set(text))` reads the set's element type
-            # to type its result (`_lower_builtin_sorted`'s MojoSet branch),
-            # found nothing, and the sorted list came back untyped — so
-            # `sorted(set(s))` yielded raw char* DECIMALS
-            # (4358361792, 4358361408, ...) instead of one-character strings.
-            # The append above already dispatches on `et`, so the information
-            # was available; it just was not written down where the consumer
-            # looks for it.
-            if et and not gimple_ctypes.TypeLattice.is_word(et):
-                _elem_put(gen, res, et)
+            ev64 = gen._to_int64(et, ev)
+            gen._emit_call('void', '', 'mojo_set_add_int', [('MojoSet *', res), ('int64_t', ev64)])
+        # Record the element type, exactly as the list branch just above
+        # does for its own result. Without it the set is correct but
+        # UNDESCRIBABLE: `sorted(set(text))` reads the set's element type
+        # to type its result (`_lower_builtin_sorted`'s MojoSet branch),
+        # found nothing, and the sorted list came back untyped — so
+        # `sorted(set(s))` yielded raw char* DECIMALS
+        # (4358361792, 4358361408, ...) instead of one-character strings.
+        # The append above already dispatches on `et`, so the information
+        # was available; it just was not written down where the consumer
+        # looks for it.
+        if et and et != 'int64_t':
+            gen._elem_types[res] = et
     elif node.kind == 'dict':
         # The parser stores a dict comprehension as element=key_expr,
         # key=val_expr, so the pair handed over is (key, value) — the same

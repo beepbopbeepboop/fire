@@ -929,25 +929,6 @@ def instantiate(src: str, name: str, args) -> tuple:
             and _arg_is_bare_value(a)]
     if bare:
         if kind == KIND_FN:
-            # Known SIMD comptime specializations (sqrt, count_leading_zeros on
-            # SIMD[dtype,width]) are handled by the local machinery
-            # (`mojo/middle/comptime.specialization_args`) and must NOT be
-            # monomorphized as boundary symbols.  The demand system catches
-            # MonomorphError and treats them as "not a demand", but we avoid
-            # raising in the first place for these specific known cases.
-            if name in ("sqrt", "count_leading_zeros") and args and args[0].startswith("SIMD_"):
-                # This is a comptime specialization of a SIMD function.
-                # Return a signal that this is handled locally (not a demand).
-                raise MonomorphError(
-                    f"{name}[{', '.join(args)}] is a comptime specialization of a "
-                    f"FUNCTION template, and a value specialization of a function "
-                    f"is a call site binding, not a boundary symbol: both backends "
-                    f"already lower it through "
-                    f"`mojo/middle/comptime.specialization_args`, so demanding an "
-                    f"instantiation here would publish a second copy of a body the "
-                    f"build already emits under its own name.  This is not a "
-                    f"refusal of the program — the call keeps its brackets and the "
-                    f"local machinery answers them")
             raise MonomorphError(
                 f"{name}[{', '.join(args)}] is a comptime specialization of a "
                 f"FUNCTION template, and a value specialization of a function "
@@ -1690,13 +1671,7 @@ def _bare_call_demand(module_src, base, stmts, enclosing_stmt, call, module_leve
     inferred = infer_bare_call(stmts, enclosing_stmt, call, tmpl, kind, module_level, consumer_src)
     if not inferred:
         return None
-    # The admission test can raise MonomorphError for comptime specializations
-    # of function templates (e.g. sqrt[SIMD[dtype,width], 1]) which are handled
-    # by the local machinery, not by monomorphization.  Treat as "not a demand".
-    try:
-        instantiate(module_src, base, tuple(inferred))
-    except MonomorphError:
-        return None
+    instantiate(module_src, base, tuple(inferred))
     return tuple(inferred)
 
 

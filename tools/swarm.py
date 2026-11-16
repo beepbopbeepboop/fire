@@ -10,14 +10,12 @@ One pass, repeated:
              the feeder logs the reason every pass it reaches that doc. That line is the only stop: there is no retry
              count. Each re-feed logs what the previous attempt produced (commits, or none).
   2. REFILL  `control.py refill --target N --prefix bug-,fix-` -- a worker that finishes frees its slot at once.
-  3. LAND    finished bug-*/fix-* branches are merged by `integrate.py`; a conflicting branch is handed to a LAND doc
-             (bugs/LAND-*.md) (integrate.hand_to_land_doc). The campaign is tools/pool.json `mode`: `build` lands everything fast
-             in one pass; `drain` (the default) lands batches of 8,
-             finishing work (fix-gate/fix-merge/fix-proof/fix-orch, bug-land-*) first, in priority.json order.
+  3. LAND    finished bug-*/fix-* branches are merged by `integrate.py --stdlib` (gate = the stdlib compile only); a
+             conflicting branch is handed to a merge-fixer task (integrate.enqueue_merge_fix).
   4. VERIFY  after a landing, `verify_landed.py` (make check + stdlib-dylib) runs in the background on master; red files a
              fix-landed-* task that the next REFILL starts.
 The integrator and the verifier each take their own flock, so only one of each ever runs."""
-import argparse, atexit, fcntl, signal, glob, hashlib, json, os, re, subprocess, sys, time, traceback
+import argparse, fcntl, glob, hashlib, json, os, re, subprocess, sys, time, traceback
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import control as C
@@ -25,7 +23,6 @@ import integrate as I
 import task_text as T
 
 PREFIXES = ("bug-", "fix-")
-CTL_TIMEOUT_S = 900          # a control.py step that is not done in 15 minutes is wedged, not slow
 def marker(word):
     """A doc's control line `WORD: <value>` as a regex. The line is written by workers inside Markdown, and the
     commonest way to write it is as a heading (`# SPLIT: ...`, 2026-11-12: a replan's perfectly good decomposition
@@ -154,8 +151,6 @@ def apply_orch_reviews():
       FIXED    the reviewer fixed the orchestration: wait until its branch has LANDED (its registry entry is gone), so
                the reset happens on the fixed code (a landing reloads the swarm), then reset.
       STOP / no verdict   the cap stays (a review that cannot help is not retried past MAX_CAP_REVIEWS)."""
-    for path in C.sweep_review_docs():
-        log("removed orchestration review doc %s: nothing still needs it" % os.path.relpath(path, C.MAIN))
     for name, t in C.load().items():
         cr = t.get("cap_review")
         if not cr or cr.get("applied"):
@@ -315,8 +310,8 @@ def enqueue_doc(doc, base, cls, name, start=None):
     p = T.plan(doc, continue_from=start)
     if start and not p["start_branch"]:        # the branch no longer has the doc (it was fixed there): start from master
         log("%s: its branch %s has no doc; starting from master" % (doc, start))
-    cmd = [sys.executable, os.path.join(HERE, "control.py"), "enqueue", name,
-           *sum((["--claim", c] for c in C.doc_claims(base)), []), "--task", p["text"], "--cls", cls]
+    cmd = [sys.executable, os.path.join(HERE, "control.py"), "enqueue", name, "--claim", "bug:" + base,
+           "--task", p["text"], "--cls", cls]
     if p["start_branch"]:
         cmd += ["--base", p["start_branch"]]
     return subprocess.run(cmd, capture_output=True, text=True, cwd=C.MAIN).returncode == 0
@@ -375,136 +370,6 @@ def deleted_on_a_branch(base):
                         "bugs/%s.md" % base, "bugs/mid/%s.md" % base, "bugs/hard/%s.md" % base],
                        capture_output=True, text=True, cwd=C.MAIN)
     return bool(r.stdout.strip())
-
-
-RESCUE_CAP = 2   # rescue tasks per pass: they are judgement work, and a flood would clog the easy queue
-
-
-def _doc_deleted_on_master(base):
-    """Whether master's history shows a bugs/ doc with this stem deleted (the class dirs, exact stem) —
-    the survey's evidence for 'someone closed it outside the swarm; verify with the test case'."""
-    r = subprocess.run(["git", "log", "master", "--diff-filter=D", "--oneline", "--",
-                        "bugs/%s.md" % base, "bugs/mid/%s.md" % base, "bugs/hard/%s.md" % base],
-                       capture_output=True, text=True, cwd=C.MAIN)
-    return bool(r.stdout.strip())
-
-
-def survey_dead_work(st, dry_run=False):
-    """Dead attempts with unlanded commits whose origin doc is NOT on master — the families nothing
-    else will ever pick up.
-
-    The feeder globs bugs/ on master, so a doc that is gone (RENAMED — class moves and human renames
-    keep most of the stem — deleted as fixed by work outside the swarm, or never landed from a branch
-    at all) is invisible to it; continue_partial abandons those attempts with "no bug doc left: it is
-    fixed", an assumption that is wrong in all three cases and leaves the work rotting in its
-    worktree (cmd_cleanup refuses unmerged trees by design). This pass gathers the cheap evidence —
-    rename candidates, the branch's own test files, whether master's history shows the doc deleted —
-    and queues ONE rescue worker per claim family (the furthest-along attempt leads, the way
-    task_text.start_from continues a doc), capped per pass.
-
-    The worker's first job is the TEST-CASE verdict against current master: the doc's absence decides
-    nothing. A passing test means the work is landed and the tree resets for cleanup; a failing one
-    means the work is outstanding, and it moves to the CURRENT master tip — rebased, conflicts and
-    all — before it lands. De-duplication: one marker per claim family keyed by the branch head, so
-    a queued or handled rescue at the same tip is never repeated, and new commits on the branch
-    (new work) re-arm it."""
-    st.setdefault("rescued", {})
-    reg = C.load()
-    aheads = {}
-
-    def _ahead(name, t):
-        if name not in aheads:
-            aheads[name] = C.ahead(t)
-        return aheads[name]
-
-    # Phase 1 — eligible dead attempts, grouped by their first bug:/gate: claim; the furthest-along
-    # attempt (most commits, ties to the newer) leads each family.
-    groups = {}
-    running_claims, running_branches = set(), set()
-    for name, t in reg.items():
-        state = C.state_of(t)
-        if state == "running":
-            running_claims.update(t.get("claims", []))
-            if t.get("branch"):
-                running_branches.add(t["branch"])
-            continue
-        if not name.startswith(PREFIXES) or name in BUSY["names"]:
-            continue
-        # integrated = landed (its branch is on master); DONE belongs to the integrator.
-        # abandoned / superseded are the swarm's own RELEASE markers (a continued round,
-        # a spent restart chain) — they still count: the branch carries the work, and
-        # for a family whose doc is gone nothing else will ever pick it up (the
-        # prelude-sort family: every attempt abandoned, branches holding commits, the
-        # doc never on master). The grouping takes the furthest along.
-        if state == "integrated" or C.verdict(t) == "DONE":
-            continue
-        branch = t.get("branch") or ""
-        claims = [c for c in t.get("claims", []) if c.startswith(("bug:", "gate:"))]
-        if not branch or not claims or _ahead(name, t) <= 0:
-            continue                      # retire_dead owns the no-commit ones; DONE belongs to the integrator
-        key = claims[0]
-        cur = groups.get(key)
-        if cur is None or (_ahead(name, t), t.get("started", "")) > (cur[1][0], cur[1][1].get("started", "")):
-            groups[key] = (name, (_ahead(name, t), t))
-    # Phase 2 — one rescue per family, capped. A family is spoken for by a RUNNING task's claim or
-    # branch, or by any QUEUED task naming it (the queue files' raw text — the same cheap scan
-    # classify_retirable_branches uses).
-    qtext = ""
-    for f in sorted(os.listdir(C.qdir())):
-        if f.endswith(".json"):
-            qtext += open(os.path.join(C.qdir(), f), errors="replace").read()
-    n = 0
-    for key in sorted(groups):
-        if n >= RESCUE_CAP:
-            log("rescue: cap %d per pass reached; %d famil(y/ies) wait for the next" % (RESCUE_CAP, len(groups) - n))
-            break
-        name, (ahead, t) = groups[key]
-        branch = t["branch"]
-        base = key.split(":", 1)[1]
-        if key in running_claims or branch in running_branches or ('"%s"' % key) in qtext:
-            continue
-        if key.startswith("bug:") and bug_docs(base):
-            continue                      # the doc IS on master: the feed/continue path owns it
-        head = branch_head(branch)
-        marker = st["rescued"].get(key)
-        if marker and marker.get("head") == head:
-            mtask = marker.get("task") or ""
-            if mtask in reg or os.path.exists(os.path.join(C.qdir(), mtask + ".json")):
-                continue                  # that tip's rescue is queued, running, or landed
-            # A stale marker: the rescue task is GONE (sync's stale-queue pruning ate
-            # one before the rescue exemption existed; a hand-deletion does the same)
-            # and the tip has not moved — re-arm the family instead of suppressing it
-            # forever. A terminal registry entry still counts as handled: a spent
-            # rescue chain is not re-queued by the survey; a person decides.
-        is_bug = key.startswith("bug:")
-        candidates = T.rename_candidates(base) if is_bug else []
-        tests = T.branch_test_files(branch)
-        deleted = _doc_deleted_on_master(base) if is_bug else False
-        text = T.rescue_plan(branch, ahead, t.get("worktree"), base, candidates, tests, deleted,
-                             is_bug=is_bug)
-        slug = re.sub(r"[^a-z0-9-]+", "-", base.lower()).strip("-")
-        rname = C.free_task_name("fix-rescue-" + slug, 60)
-        cmd = [sys.executable, os.path.join(HERE, "control.py"), "enqueue", rname,
-               *sum((["--claim", c] for c in t.get("claims", []) if c.startswith(("bug:", "gate:"))), []),
-               "--task", text, "--cls", t.get("cls") or "easy", "--base", branch,
-               "--meta", json.dumps({"rescue": name})]
-        if dry_run:
-            log("rescue(dry): %s -> %s on %s: %d commit(s), %s not on master%s"
-                % (name, rname, branch, ahead, key,
-                   ("; renamed-doc candidates: " + ", ".join(candidates)) if candidates else ""))
-            n += 1
-            continue
-        if subprocess.run(cmd, capture_output=True, text=True, cwd=C.MAIN).returncode != 0:
-            log("rescue: FAILED to queue %s for family %s" % (rname, key))
-            continue
-        st["rescued"][key] = {"head": head, "task": rname, "when": time.time()}
-        log("rescue: queued %s for %s's dead attempt on %s (%d commit(s)); doc not on master — the "
-            "worker's first job is the test-case verdict, and outstanding work rebases to the master tip"
-            % (rname, name, branch, ahead))
-        n += 1
-    if not dry_run:
-        json.dump(st, open(state_path(), "w"), indent=1)
-    return n
 
 
 def landable(base):
@@ -615,31 +480,10 @@ def feed_view():
     return 0
 
 
-def ctl_script(script, args, timeout=CTL_TIMEOUT_S):
-    """ctl for another tools/ script (cpu_cap.py)."""
-    try:
-        return subprocess.run([sys.executable, os.path.join(HERE, script)] + list(args),
-                              capture_output=True, text=True, cwd=C.MAIN, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        log("%s %s: timed out after %d s; the pass goes on without it" % (script, " ".join(args), timeout))
-        return subprocess.CompletedProcess(args, 1, "", "")
-
-
-def ctl(args, timeout=CTL_TIMEOUT_S):
-    """Run one control.py subcommand under a timeout. A pass runs these in sequence, and an untimed child that wedges
-    holds the whole pass: no feed, no refill, every slot idle (2026-11-20: cleanup ran 6+ minutes a pass and the feed
-    never came). A timeout is logged, and the pass goes on without that step."""
-    try:
-        return subprocess.run([sys.executable, os.path.join(HERE, "control.py")] + list(args),
-                              capture_output=True, text=True, cwd=C.MAIN, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        log("control %s: timed out after %d s; the pass goes on without it" % (" ".join(args), timeout))
-        return subprocess.CompletedProcess(args, 1, "", "")
-
-
 def probe_free():
     """Ask every banned daily free tier one word (control.py probe-free), so its ban ends when it answers."""
-    r = ctl(["probe-free"])
+    r = subprocess.run([sys.executable, os.path.join(HERE, "control.py"), "probe-free"],
+                       capture_output=True, text=True, cwd=C.MAIN)
     for l in r.stdout.splitlines():
         if l.strip():
             log(l)
@@ -753,11 +597,10 @@ REPLAN_TASK = """You REPLAN a bug doc. You do NOT fix the bug.
 Read %(doc)s. It sits at a class the pool cannot serve (%(cls)s has no slot: %(slots)s), so it can
 never be worked as written. Decompose it instead:
 
-1. Decide the parts. Each part is a self-contained piece of work, small enough for the EASY class
-   (bugs/), which the pool serves. Never file a part at %(cls)s.
-2. File each part as a new doc named "<base>-part1", "<base>-part2", ... under bugs/ (easy).
-   A hard doc's replan produces easy work by policy: do not file parts under bugs/mid/ or bugs/hard/.
-   Each part doc must have:
+1. Decide the parts. Each part is a self-contained piece of work, small enough for a class the pool
+   CAN serve: %(servable)s. Never file a part at %(cls)s.
+2. File each part as a new doc named "<base>-part1", "<base>-part2", ... under bugs/ or bugs/mid/
+   — the highest class you can argue it needs, within %(servable)s. Each part doc must have:
    - a title and a Goal;
    - a "## Acceptance" section with the observable result;
    - a "## Done when" section naming ONE quick test (a file path and the command that runs it,
@@ -779,9 +622,7 @@ def replan_unserved():
     """Queue a replan for every doc at a class the pool cannot serve. Returns how many.
 
     This is the only way such a doc can move without breaking the ladder: an easy worker decomposes
-    it into parts filed at EASY (bugs/), and the original is marked SPLIT. A hard-doc replan's parts
-    are easy work by policy (2026-11-13): filing them at mid put the backlog on the one iceman slot
-    and left qwen idle, and the parts had never been easy, so there was no ladder step to preserve."""
+    it into parts filed at classes that DO have capacity, and the original is marked SPLIT."""
     pool = C.load_pool()
     unserved = unserved_classes(pool)
     if not unserved:
@@ -808,21 +649,15 @@ def replan_unserved():
                         json.dump(it, f, indent=1)
                     log("replan %s: corrected its queued class %s -> easy" % (name, old))
                 continue
-            _prev = C.load().get(name)
-            # A live entry, or one with unlanded commits, is work in flight or work to land: leave it.
-            # A TERMINAL entry with no commits is a dead attempt (the replan died before filing anything);
-            # treating any entry as "already queued" parked the doc forever (2026-11-13).
-            if _prev is not None and (C.state_of(_prev) not in C.TERMINAL or C.ahead(_prev) > 0):
-                continue
-            if split_reason("%s/%s" % (cls, base)) or claim_held(base):
+            if name in C.load() or split_reason("%s/%s" % (cls, base)) or claim_held(base):
                 continue
             text = REPLAN_TASK % {"doc": "bugs/%s/%s.md" % (cls, base), "cls": cls,
                                   "slots": ", ".join(slots), "servable": ", ".join(servable)}
             subprocess.run([sys.executable, os.path.join(HERE, "control.py"), "enqueue", name,
-                            *sum((["--claim", c] for c in C.doc_claims(base)), []), "--task", text, "--cls", "easy"],
+                            "--claim", "bug:" + base, "--task", text, "--cls", "easy"],
                            capture_output=True, text=True, cwd=C.MAIN)
-            log("replan bugs/%s/%s.md: class %s has no slot (%s); queued %s to split it into parts at easy"
-                % (cls, base, cls, ", ".join(slots), name))
+            log("replan bugs/%s/%s.md: class %s has no slot (%s); queued %s to split it into parts at %s"
+                % (cls, base, cls, ", ".join(slots), name, ", ".join(servable)))
             made += 1
     return made
 
@@ -860,18 +695,9 @@ def _move_citations(old, new):
     return [f for f in r.stdout.split() if f]
 
 
-_GIT_LAST_ERR = ""
-
-
 def _git(*a):
-    """(returncode, stdout) for a git command in the main checkout. Never exits: a pass must survive a failed move.
-
-    This is the ONE git entry point of a pass (tests replace it, so `make check` never runs git and needs no git binary).
-    git's stderr is left in `_GIT_LAST_ERR` for a caller that must quote the reason, so no caller ever needs a second,
-    uninterceptable `subprocess.run(["git", ...])`."""
-    global _GIT_LAST_ERR
+    """(returncode, stdout) for a git command in the main checkout. Never exits: a pass must survive a failed move."""
     r = subprocess.run(["git", *a], cwd=C.MAIN, capture_output=True, text=True)
-    _GIT_LAST_ERR = r.stderr
     return r.returncode, r.stdout
 
 
@@ -940,10 +766,9 @@ def apply_moves(st):
                     open(os.path.join(C.MAIN, f), "w", encoding="utf-8").write(body)
                 for base, old, new, cited in plan:
                     os.makedirs(os.path.dirname(os.path.join(C.MAIN, new)), exist_ok=True)
-                    rc, _ = _git("mv", old, new)     # through the seam: `make check` must never run git
+                    rc, _ = _git("mv", old, new)
                     if rc:
-                        raise RuntimeError("git mv %s %s failed: %s"
-                                           % (old, new, (_GIT_LAST_ERR or "").strip()))
+                        raise RuntimeError("git mv %s %s failed" % (old, new))
                     done.append((old, new))
             except Exception:                    # put back what this pass changed, then report it
                 for old, new in reversed(done):
@@ -1044,12 +869,8 @@ def retire_dead():
         subprocess.run([sys.executable, os.path.join(HERE, "control.py"), "mark", name, "abandoned"], capture_output=True)
         n += 1
         if not backfill and C.limit_hit(t) and t.get("pool"):   # an old log's limit line is history, not a live ban
-            _sl = C.find_slot(t["pool"])
-            if _sl is not None:
-                C.mark_dead(t["model"], _sl, C.limit_reset(t))
-                log("retired %s: a limit kill, slot %s banned until its reset" % (name, t["pool"]))
-            else:
-                log("retired %s: a limit kill, but slot %s is no longer in pool.json" % (name, t["pool"]))
+            C.mark_dead(t["model"], C.pool_slot(t["pool"]), C.limit_reset(t))
+            log("retired %s: a limit kill, slot %s banned until its reset" % (name, t["pool"]))
             continue
         if not backfill:
             for c in t.get("claims", []):
@@ -1071,24 +892,17 @@ def fresh_first(names, tasks):
 def probe(batch):
     """Merge and gate `batch` exactly as a landing would, changing NO state (integrate.py --probe). Returns
     (verdict, merged, failing, out): verdict GREEN/RED/EMPTY; merged is the set that was merged; failing the jobs."""
-    r = subprocess.run([sys.executable, os.path.join(HERE, "integrate.py"), "--probe", "--only"] + batch,
+    r = subprocess.run([sys.executable, os.path.join(HERE, "integrate.py"), "--stdlib", "--probe", "--only"] + batch,
                        capture_output=True, text=True, cwd=C.MAIN)
-    verdict, merged, failing = classify_probe(r.stdout + r.stderr)
-    return verdict, merged, failing, r.stdout + r.stderr
-
-
-def classify_probe(out):
-    """(verdict, merged, failing) for one probe's output. GREEN/RED: the gate ran. BUSY: another integrator holds the
-    lock. ERROR: the probe itself died with an exception (integrate.py prints PROBE ERROR). EMPTY: no verdict at all
-    (a refusal, or a process that ended without reporting). Only GREEN and RED say anything about the batch."""
+    out = r.stdout + r.stderr
     if "another integrator" in out:                  # the lock is held (the post-landing verifier runs under it)
-        return "BUSY", [], []
+        return "BUSY", [], [], out
     pm = re.search(r"^PROBE (GREEN|RED): ?(.*)$", out, re.M)
     if not pm:
-        return ("ERROR" if re.search(r"^PROBE ERROR", out, re.M) else "EMPTY"), [], []
+        return "EMPTY", [], [], out
     fm = re.search(r"^FAILED_JOBS: ?(.*)$", out, re.M)
     failing = fm.group(1).split() if fm else []      # JOBS only: a failing file is not a job (see failed_files)
-    return pm.group(1), pm.group(2).split(), failing
+    return pm.group(1), pm.group(2).split(), failing, out
 
 
 def failed_files(out):
@@ -1099,164 +913,50 @@ def failed_files(out):
 
 def find_culprit(seq, failing):
     """The branch that turns the gate red when added to the ones before it: binary search for the smallest red prefix
-    of `seq` (the whole of `seq` is red, with the jobs `failing`; prefixes before the culprit are green). A sub-probe
-    that is neither GREEN nor RED (the lock was busy, nothing to merge) proves nothing, so the search stops and names no
-    culprit: (None, [])."""
+    of `seq` (the whole of `seq` is red, with the jobs `failing`; prefixes before the culprit are green)."""
     lo, hi = 0, len(seq)
     while hi - lo > 1:
         mid = (lo + hi) // 2
         v2, _, f2, _ = probe(seq[:mid])
         if v2 == "RED":
             hi, failing = mid, f2
-        elif v2 == "GREEN":
-            lo = mid
         else:
-            return None, []
+            lo = mid
     return seq[hi - 1], failing or []
 
 
-# A batch whose probe gave no verdict twice in a row is not probed a third time: a model reads the evidence and decides
-# (probe_triage.py). Two is the bound on blind retries; it is the reason this loop cannot run all night.
-PROBE_STRIKE_LIMIT = 2
-
-
-def save_state(st):
-    with open(state_path(), "w") as f:
-        json.dump(st, f, indent=1)
-
-
-def batch_key(batch, tasks):
-    """The identity of a probe attempt: the sorted names AND each branch's tip. A strike against this key means 'this
-    exact batch failed to produce a verdict'; a new commit on any branch is a new key, so real progress is never blocked."""
-    parts = []
-    for n in sorted(batch):
-        sha = C.git("rev-parse", "--verify", "-q", tasks[n]["branch"], cwd=C.MAIN, check=False)
-        parts.append("%s@%s" % (n, sha or "?"))
-    return " ".join(parts)
-
-
-def strike_probe(st, key):
-    """Count one probe of KEY that gave no verdict. Returns the strikes so far, and saves the ledger."""
-    ledger = st.setdefault("probe_strikes", {})
-    rec = ledger.setdefault(key, {"n": 0, "parked": False, "retried": False})
-    rec["n"] += 1
-    while len(ledger) > 200:                # keep the ledger small: drop the oldest keys (dicts keep insertion order)
-        ledger.pop(next(iter(ledger)))
-    save_state(st)
-    return rec["n"]
-
-
-def clear_probe_strikes(st, key):
-    if st.get("probe_strikes", {}).pop(key, None) is not None:
-        save_state(st)
-
-
-def probe_parked(st, key):
-    return bool(st.get("probe_strikes", {}).get(key, {}).get("parked"))
-
-
-def resolve_stuck_batch(st, key, batch, tasks, out, verdict):
-    """Two probes of KEY gave no verdict. A Sonnet triager reads the evidence and returns ONE decision; the swarm
-    applies it. The triager can file a branch's LAND doc (which caps it), allow one retry, or park the batch. It
-    cannot land anything, edit gates.json, or mark a test expected-fail: the decision set is closed in probe_triage."""
-    import probe_triage as PT
-    rec = st["probe_strikes"][key]
-    log("triage: %s gave no verdict %d times in a row; asking the reviewer (%s)" % (verdict, rec["n"], PT.MODEL))
-    try:
-        decision = PT.ask(batch, out, verdict)
-    except Exception as e:                  # no usable decision: park, which is the safe default (no re-probe, no landing)
-        log("triage: no usable decision (%r); parking the batch" % (e,))
-        decision = {"action": "park", "branch": None, "reason": "triage failed: %s" % e}
-    log("triage: %s %s: %s" % (decision["action"], decision.get("branch") or "", decision.get("reason", "")[:300]))
-    if decision["action"] == "land_doc":
-        name = decision["branch"]
-        I._cap_merge_fix(name, "land doc: %s: probe triage: %s" % (name, decision.get("reason", "")[:200]))
-        I.land_doc(name, tasks[name], "probe keeps giving no verdict: %s" % decision.get("reason", "")[:200],
-                   "Branch: %s\nTriage: %s" % (tasks[name]["branch"], decision.get("reason", "")))
-        batch.remove(name)
-    elif decision["action"] == "retry" and not rec["retried"]:
-        rec["retried"] = True               # one retry per key, then it parks
-        rec["n"] = 0
-    else:
-        rec["parked"] = True
-    save_state(st)
-
-
 def land():
-    # build mode (tools/pool.json `mode`): high volume, no batch cap. The cap (8) existed because a batch meant one
-    # HEAVY gate run and one conflict storm; the landing gate is cheap now (tools/gates.json `landing`), a conflicting
-    # branch is peeled off to a merge fixer inside the loop below, and a red is bisected to its culprit by
-    # find_culprit, so everything finished lands in ONE pass instead of queueing 8 at a time behind it.
-    # drain mode: work the master patch down - batches of 8 (a red gate poisons few; the rest land next pass), and
-    # finishing work lands before fresh docs. Both modes gate with the same cheap landing gate.
-    build = C.mode() == "build"
-    LAND_BATCH = 0 if build else 8
+    # No batch cap. The cap (8) existed because a batch meant one HEAVY gate run and one conflict storm. The landing
+    # gate is now cheap (tools/gates.json `landing`: stdlib-syntax; the rest runs after landing in verify_landed.py),
+    # a conflicting branch is peeled off to a merge fixer inside the loop below, and a red is bisected to its culprit
+    # by find_culprit, so everything finished lands in ONE pass instead of queueing 8 at a time behind it.
     proofs = []
-    stuck = []
-    names = [n for n in I.pick_candidates(quiet=True, proof_out=proofs, stuck_out=stuck) if n.startswith(PREFIXES) and n not in BUSY["names"]]
+    names = [n for n in I.pick_candidates(quiet=True, proof_out=proofs) if n.startswith(PREFIXES) and n not in BUSY["names"]]
     for n, deleted in proofs:               # a DONE branch that deletes a doc without a test: a reviewer decides, not a person
         if n.startswith(PREFIXES) and n not in BUSY["names"]:
             tn = C.load()[n]
             log("proof review: %s deletes %s with no test changed; handing it to a reviewer (TEST or NOTESTCASE)"
                 % (n, " ".join(deleted)))
             I.enqueue_proof_review(n, tn, deleted)
-    for n, why, detail in stuck:            # a finished branch nothing will land or continue: its LAND doc carries it
-        if n.startswith(PREFIXES) and n not in BUSY["names"]:
-            tn = C.load()[n]
-            log("stuck: %s (%s); filing its LAND doc" % (n, why))
-            I._cap_merge_fix(n, "land doc: %s: %s" % (n, why))     # capped: no longer a candidate, never filed twice
-            I.land_doc(n, tn, why, "Branch: %s\n%s" % (tn["branch"], detail))
     names = fresh_first(names, C.load())
-    if not build:
-        # drain: the work that carries finished patches to master goes first, in priority.json order, then the rest.
-        names = sorted(names, key=lambda n: (0 if n.startswith(C.FINISHING_PREFIXES) else 1, C.priority_key(n)))
-    else:
-        names = sorted(names, key=C.priority_key)
     if not names:
         return None
     tasks = C.load()
     batch, landed = list(names), False
-    if LAND_BATCH:
-        batch = batch[:LAND_BATCH]                     # drain: a red full gate poisons few; the rest land next pass
-    st = load_state()
     while batch:
-        key = batch_key(batch, tasks)
-        if probe_parked(st, key):
-            # Escalated and parked: this exact batch (names AND branch tips) is not probed again until a tip moves or
-            # the triage decision changes the candidate set. This is the bound that stops the loop.
-            log("landing: parked, not re-probed (%s); it waits for a branch to change" % " ".join(batch)[:200])
-            break
-        log("landing: probing %d branch(es) behind the landing gate: %s" % (len(batch), " ".join(batch)[:300]))
-        _t0 = time.time()
         verdict, merged, failing, out = probe(batch)
-        log("landing: probe %s in %.0f s (merged %d of %d)" % (verdict, time.time() - _t0, len(merged), len(batch)))
-        if verdict in ("EMPTY", "ERROR"):   # no verdict: say what it printed, and count it against this batch
-            log("landing: probe gave no verdict (%s); its last lines: %s" % (
-                verdict, " | ".join(out.strip().splitlines()[-4:])[:400]))
-        for c in re.findall(r"^CONFLICT (\S+):", out, re.M):           # a branch that cannot merge: its LAND doc
+        for c in re.findall(r"^CONFLICT (\S+):", out, re.M):           # a branch that cannot merge: its fixer
             if c in batch:
-                log("conflict %s: filing its LAND doc" % c)
-                try:
-                    I.hand_to_land_doc(c, tasks[c], I.conflict_section(out, c))
-                except (Exception, SystemExit) as e:
-                    # One branch's doc failing must not end the pass for every other branch. The branch is capped before
-                    # the doc is filed (hand_to_land_doc), so it is not a candidate on the next pass either way.
-                    log("conflict %s: its LAND doc could not be filed (%r); it is left capped" % (c, e))
+                log("conflict %s: handing it to a merge fixer" % c)
+                I.enqueue_merge_fix(c, tasks[c], out)
                 batch.remove(c)
         if verdict == "BUSY":
             log("integrator busy (another integrator round holds the lock); landing waits for the next pass")
             break
-        if verdict in ("EMPTY", "ERROR"):
-            n = strike_probe(st, key)
-            if n >= PROBE_STRIKE_LIMIT:
-                resolve_stuck_batch(st, key, batch, tasks, out, verdict)
-            break
-        if verdict == "GREEN" or verdict == "RED":
-            clear_probe_strikes(st, key)
-        if not merged:
+        if verdict == "EMPTY" or not merged:
             break
         if verdict == "GREEN":
-            r = subprocess.run([sys.executable, os.path.join(HERE, "integrate.py"), "--only"] + merged,
+            r = subprocess.run([sys.executable, os.path.join(HERE, "integrate.py"), "--stdlib", "--only"] + merged,
                                capture_output=True, text=True, cwd=C.MAIN)
             for line in (r.stdout + r.stderr).splitlines():
                 if line.startswith(("GREEN", "RED", "CONFLICT", "another integrator", "master moved", "landing waits")):
@@ -1266,13 +966,6 @@ def land():
         # RED: the batch as a whole fails the gate. Find the one branch that breaks it; that branch goes to a fixer
         # with its failing tests named, and the rest of the batch is probed again (and lands when it is green).
         culprit, failing = find_culprit(merged, failing)
-        if culprit is None:
-            log("red: the batch is red but the culprit search was inconclusive (a sub-probe gave no GREEN/RED); "
-                "nothing is held and no gate doc is filed")
-            n = strike_probe(st, key)
-            if n >= PROBE_STRIKE_LIMIT:
-                resolve_stuck_batch(st, key, batch, tasks, out, "RED-INCONCLUSIVE")
-            break
         log("red: %s breaks the gate (%s); it is held and bugs/gate-<job>.md is the work, the rest of the batch continues"
             % (culprit, " ".join(failing) or "jobs unknown"))
         I.gate_doc(culprit, tasks[culprit], failing, failed_files(out))
@@ -1347,12 +1040,6 @@ def main():
     ap.add_argument("--why", metavar="DOC", default=None,
                     help="print why a bug doc is not being fed (a bugs/ path or a base name), and exit")
     ap.add_argument("--feed", action="store_true", help="show, grouped by reason, every doc the feed considers and why it waits")
-    ap.add_argument("--survey-dead", action="store_true",
-                    help="run only the dead-work survey and exit: queue rescue tasks for dead attempts "
-                         "whose origin doc is not on master (renamed / closed outside the swarm / never "
-                         "landed), each worker's first job being the test-case verdict against current master")
-    ap.add_argument("--dry-run", action="store_true",
-                    help="with --survey-dead: log what would be queued, queue nothing, write no state")
     a = ap.parse_args()
     if a.feed:
         sys.exit(feed_view())
@@ -1371,17 +1058,6 @@ def main():
         sys.stderr = _lf
     global _CODE_HASH, _LOCK_FD
     _LOCK_FD = take_lock()     # held until this process exits
-    # 2026-11-15: the swarm vanished mid-landing with no log line. Catchable signals now say so; a SIGKILL cannot be
-    # caught, but then the log ends with no "stopped" line, which is itself the evidence.
-    log("started: pid %d, ppid %d, target %s, mode %s" % (os.getpid(), os.getppid(), a.target, C.mode()))
-    atexit.register(lambda: log("stopped: pid %d exiting normally" % os.getpid()))
-    for _sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
-        signal.signal(_sig, lambda n, f: (log("stopped: pid %d got %s (ppid %d)" % (os.getpid(), signal.Signals(n).name, os.getppid())),
-                                          sys.exit(128 + n)))
-    if a.survey_dead:
-        n = survey_dead_work(load_state(), dry_run=a.dry_run)
-        log("survey-dead: %d rescue task(s) %s" % (n, "would be queued (dry run)" if a.dry_run else "queued"))
-        return
     _CODE_HASH = code_hash()   # the code this process runs; a change means re-exec (stale_code)
     while True:
         try:
@@ -1389,19 +1065,19 @@ def main():
             guard_ok = live_guard()
             if guard_ok:
                 apply_moves(load_state())        # a class change is a file move, so it lands before the feed reads the tree
-            ctl(["reap"])  # jobs of finished workers
+            subprocess.run([sys.executable, os.path.join(HERE, "control.py"), "reap"], capture_output=True, cwd=C.MAIN)  # jobs of finished workers
             # keep the control plane honest: reconcile queue/registry with the filesystem and recover dead workers
-            sr = ctl(["sync", "--restart-dead"])
+            sr = subprocess.run([sys.executable, os.path.join(HERE, "control.py"), "sync", "--restart-dead"], capture_output=True, text=True, cwd=C.MAIN)
             for line in (sr.stdout or "").splitlines():
                 if line.strip():
                     text = line.strip()
                     log(text if text.startswith("sync:") else "sync: " + text)   # control.py labels its own lines
             # safe, conservative cleanup every pass: only removes merged/clean/idle trees with no outside claim
-            cr = ctl(["cleanup"])
+            cr = subprocess.run([sys.executable, os.path.join(HERE, "control.py"), "cleanup"], capture_output=True, text=True, cwd=C.MAIN)
             for line in (cr.stdout or "").splitlines():
                 if line.strip() and ("removed" in line.lower() or "deleted" in line.lower() or "worktree" in line.lower()):
                     log("cleanup: " + line.strip())
-            fed = cont = retired = rescued = 0
+            fed = cont = retired = 0
             if guard_ok:
                 unserved = unserved_classes(warn_only=True)
                 if unserved:
@@ -1414,19 +1090,15 @@ def main():
                 fed = feed()
                 cont = continue_partial(load_state())
                 retired = retire_dead()
-                rescued = survey_dead_work(load_state())
             probe_free()
             drop_queued_busy()
-            log("feed +%d, continued %d, abandoned %d, rescued %d; %s" % (fed, cont, retired, rescued,
-                                                                          refill(a.target if a.target is not None else C.pool_total())))
-            ctl_script("cpu_cap.py", ["ratchet"])
+            log("feed +%d, continued %d, abandoned %d; %s" % (fed, cont, retired, refill(a.target if a.target is not None else C.pool_total())))
+            subprocess.run([sys.executable, os.path.join(HERE, "cpu_cap.py"), "ratchet"], capture_output=True, cwd=C.MAIN)
             if guard_ok and land():
                 verify_async()
-                ctl(["cleanup"])  # landed trees go
+                subprocess.run([sys.executable, os.path.join(HERE, "control.py"), "cleanup"], capture_output=True, cwd=C.MAIN)  # landed trees go
                 log("landed; post-landing verifier started")
-        except (Exception, SystemExit) as e:      # an unattended loop must survive one bad pass. SystemExit too: control.git()
-            #   and friends call sys.exit on a failed git command, which is not an Exception and used to end this
-            #   process with no log line (2026-11-14 13:43, 2026-11-15 10:31: a MERGE_RR.lock collision)
+        except Exception as e:      # an unattended loop must survive one bad pass
             log("pass failed: %r\n%s" % (e, traceback.format_exc()))   # the traceback names the line; the repr alone cost a code read (2026-11-12)
         if not a.interval:
             return

@@ -4,10 +4,8 @@ Resolves and loads .mojo module files from the official stdlib.
 Parses imported modules and makes symbols available to the codegen.
 """
 import os
-import re
 import ctypes
 from pathlib import Path
-from mojo.middle.global_ctypes import dispatch_table_global_ctype
 
 # C keywords / gcc-reserved identifiers that cannot be used as parameter
 # names in a generated extern (mirrors gimple_codegen._C_KEYWORDS +
@@ -202,365 +200,6 @@ def _ml_container_global(line: str) -> list[str]:
     return out
 
 
-_AUG_OPS = ('//=', '**=', '>>=', '<<=', '+=', '-=', '*=', '/=', '%=', '&=',
-            '|=', '^=', '@=')
-
-
-def _ml_triple_quote_state(line: str, open_q: str) -> str:
-    """The triple-quote delimiter still OPEN after `line`, given the one open
-    before it (empty when none). A delimiter is a run of three quotes, spelled
-    with `chr(39)`/`chr(34)` below so this docstring cannot open one itself.
-
-    A run inside a SINGLE-line string or after a `#` is not a delimiter, which
-    is what makes the answer agree with Python: this file itself has a
-    three-double-quote substring inside a single-quoted string in
-    `_out_name_read_in_body`, and treating that as an opener inverted the state
-    for the rest of the module. The answer is used to skip column-0 lines that
-    are the body of a multi-line string -- exporting `NAME = 41` from one
-    declares an accessor the defining module never emits, i.e. an undefined
-    symbol at link time."""
-    q3 = chr(39) * 3
-    d3 = chr(34) * 3
-    n = len(line)
-    i = 0
-    q = open_q
-    while i < n:
-        c = line[i]
-        if q != '':
-            if c == '\\':
-                i += 2
-                continue
-            if line.startswith(q, i):
-                q = ''
-                i += 3
-                continue
-            i += 1
-            continue
-        if c == '#':
-            return ''
-        if line.startswith(q3, i):
-            q = q3
-            i += 3
-            continue
-        if line.startswith(d3, i):
-            q = d3
-            i += 3
-            continue
-        if c == "'" or c == '"':
-            i += 1
-            while i < n:
-                if line[i] == '\\':
-                    i += 2
-                    continue
-                if line[i] == c:
-                    i += 1
-                    break
-                i += 1
-            continue
-        i += 1
-    return q
-
-
-def _ml_augmented_assign(line: str) -> tuple:
-    """`(name, base_op, rhs)` for a `NAME <augop>= RHS` line, where `base_op`
-    is the operator without its `=` (`'/'` for `A /= 2`), else `('', '', '')`.
-    `x += 1`, `x //= 2`, `x >>= 3` qualify; a plain `x = 1`, a comparison
-    (`x == 1`), a `#` comment and a name inside a string all answer empty (the
-    name must be the line's first token and the operator must follow it
-    directly). Indentation is deliberately ignored: a function-scope `global x`
-    followed by `x += 1` rebinds the same module global."""
-    n = len(line)
-    i = 0
-    while i < n and _ml_is_space(line[i]):
-        i += 1
-    e = _ml_ident_end(line, i)
-    if e == i:
-        return ('', '', '')
-    j = e
-    while j < n and _ml_is_space(line[j]):
-        j += 1
-    for op in _AUG_OPS:
-        if line.startswith(op, j):
-            after = j + len(op)
-            if after < n and line[after] == '=':
-                return ('', '', '')
-            return (line[i:e], op[:-1], line[after:].strip())
-    return ('', '', '')
-
-
-def _ml_aug_value_ctype(rhs: str) -> str:
-    """The C type of an augmented assignment's RHS when it is a whole-RHS
-    number literal, else ''. An integer literal is `int64_t` here, not the
-    `int` `_ml_py_number_ctype` answers for a small one: that is the type
-    `resolve_shared._local_value_type` gives an `IntLiteral` operand, which is
-    what the defining module's widening pass joins with."""
-    n = _ml_py_number_ctype(rhs)
-    if n == 'int' or n == 'int64_t':
-        return 'int64_t'
-    if n == 'double':
-        return 'double'
-    return ''
-
-
-def _ml_augmented_global_ctype(base: str, augs: list) -> str:
-    """The C type a module global ends up with after the augmented assignments
-    `augs` (`[(base_op, rhs), ...]`, in source order) rebind it, starting from
-    the type its one plain binding gave it (`base`). Mirrors
-    `module_gen._phase17_apply_augmented_global_types` step for step, with the
-    same `augmented_result_ctype` rule, so the export answers what the
-    defining module's accessor returns. Returns '' (withhold the export) when
-    the widening is not a numeric one the text scan can type: a non-numeric
-    base, or an RHS that is not a whole-RHS number literal (`A /= n`, `A +=
-    -1`, a string)."""
-    from mojo.middle.types import TypeLattice, augmented_result_ctype
-    if not TypeLattice.is_numeric(base):
-        return ''
-    cur = base
-    for base_op, rhs in augs:
-        rt = _ml_aug_value_ctype(rhs)
-        if rt == '':
-            return ''
-        cur = TypeLattice.join(cur, augmented_result_ctype(base_op, cur, rt))
-        if not TypeLattice.is_numeric(cur):
-            return ''
-    return cur
-
-
-def _ml_scalar_global(line: str) -> list[str]:
-    """`[name, annotation, rhs]` for a column-0 `NAME[: ANN] = RHS` line (a
-    plain `=`, not `==`), else `[]`. ANN is returned stripped, '' when absent;
-    RHS is the rest of the line, stripped. An annotation that is not a plain
-    `_ml_ann_char` run (`str | None`) does not match at all."""
-    k = _ml_ident_end(line, 0)
-    if k == 0:
-        return []
-    n = len(line)
-    j = k
-    while j < n and _ml_is_space(line[j]):
-        j += 1
-    ann: str = ''
-    if j < n and line[j] == ':':
-        j += 1
-        while j < n and _ml_is_space(line[j]):
-            j += 1
-        a0 = j
-        if not (j < n and (line[j].isalpha() or line[j] == '_')):
-            return []
-        while j < n and _ml_ann_char(line[j]):
-            j += 1
-        ann = line[a0:j].strip()
-        while j < n and _ml_is_space(line[j]):
-            j += 1
-    if j >= n or line[j] != '=':
-        return []
-    j += 1
-    if j < n and line[j] == '=':
-        return []
-    rhs = line[j:].strip()
-    if rhs == '':
-        return []
-    out: list[str] = []
-    out.append(line[:k])
-    out.append(ann)
-    out.append(rhs)
-    return out
-
-
-def _ml_py_ann_ctype(ann: str) -> str:
-    """The C type of a `.py` module global annotated `ann` (the head before any
-    `[`), or '' when it has no scalar C type here. These are the types the
-    DEFINING module's own accessor is emitted with: `int` and `bool` are both
-    `int`, `float` is `double`, `str` is `char *` (the mojo branch's table is
-    different -- there `Int` is int64_t -- and must not be shared)."""
-    annb = ann.split('[', 1)[0].strip()
-    if annb == 'str':
-        return 'char *'
-    if annb == 'float':
-        return 'double'
-    if annb == 'int' or annb == 'bool':
-        return 'int'
-    return ''
-
-
-def _ml_plain_str_literal(rhs: str) -> bool:
-    """True when `rhs` is exactly one quoted string literal with no quote of
-    the same kind inside it (`'x'`, `"x"`). Concatenation (`'a' + b`), a
-    triple-quoted or escaped string all answer False and stay unexported."""
-    if len(rhs) < 2 or rhs[0] not in ('"', "'") or rhs[-1] != rhs[0]:
-        return False
-    return rhs[0] not in rhs[1:-1] and '\\' not in rhs
-
-
-def _ml_radix_digit(c: str, radix: int) -> bool:
-    """`c` is one ASCII digit of the given radix (16, 10, 8 or 2)."""
-    if radix == 16:
-        return ('0' <= c <= '9') or ('a' <= c <= 'f') or ('A' <= c <= 'F')
-    if radix == 8:
-        return '0' <= c <= '7'
-    if radix == 2:
-        return c == '0' or c == '1'
-    return '0' <= c <= '9'
-
-
-def _ml_radix_digit_value(c: str) -> int:
-    """The numeric value of one ASCII digit `_ml_radix_digit` accepted."""
-    if '0' <= c <= '9':
-        return ord(c) - 48
-    if 'a' <= c <= 'f':
-        return ord(c) - 87
-    return ord(c) - 55
-
-
-_ML_C_INT_MAX = 2147483647
-_ML_C_INT_MIN = -2147483648
-# The largest signed 64-bit word. Both constants fit a C int64_t, which matters
-# because this file is compiled by the self-hosted compiler: `0x10000000000000000`
-# (2**64) does NOT fit and would arrive here as 0, and `0xFFFFFFFFFFFFFFFF`
-# arrives as -1 -- see `_ml_int_literal_ctype` for why that is harmless.
-_ML_I64_MAX = 0x7FFFFFFFFFFFFFFF
-_ML_I64_MIN = -0x8000000000000000
-_ML_U64_MASK = 0xFFFFFFFFFFFFFFFF
-
-
-def _ml_int_literal_ctype(text: str, i: int, end: int, radix: int) -> str:
-    """`int` / `int64_t` for the literal digits `text[i:end]` in `radix`,
-    decided by VALUE the way the defining module decides it: the digits are
-    taken as a signed 64-bit word (two's complement, so `0xffffffffffffffff`
-    and its decimal spelling are -1) and the type is `int` only when that word
-    fits a C int. Measured at the boundaries through `compile_module_to_c`
-    (2026-11-23): `0xffffffff` -> int64_t, `0xffffffffffffffff` -> int,
-    `0x8000000000000000` -> int64_t, `0xffffffff80000000` -> int,
-    `0xffffffff7fffffff` -> int64_t.
-
-    The two worlds this runs in read the same expression differently, and both
-    readings are the answer: `_ML_U64_MASK` truncates to the low 64 bits under
-    CPython's arbitrary-precision ints, while the SELF-HOSTED build's ints are
-    already 64-bit, so the mask is `& -1` (a no-op) and `v` is already the
-    signed reading. That is also why the re-reading below is guarded by
-    `v > _ML_I64_MAX`: only CPython can get there."""
-    v = 0
-    for k in range(i, end):
-        c = text[k]
-        if c == '_':
-            continue
-        v = (v * radix + _ml_radix_digit_value(c)) & _ML_U64_MASK
-    if v > _ML_I64_MAX:
-        v = _ML_I64_MIN + (v - _ML_I64_MAX - 1)
-    return 'int' if _ML_C_INT_MIN <= v <= _ML_C_INT_MAX else 'int64_t'
-
-
-def _ml_digit_span(text: str, i: int, radix: int) -> int:
-    """The index just past the run of radix-`radix` digits starting at `i`,
-    where one `_` BETWEEN two digits of the run is allowed (`1_000`) and a
-    leading or trailing `_` ends it. Answers `i` itself when there is no digit
-    at `i`. Plain scanning, not a regex: this file is compiled by the
-    self-hosted compiler, where `re` is not available inside a function."""
-    n = len(text)
-    j = i
-    while j < n:
-        c = text[j]
-        if _ml_radix_digit(c, radix):
-            j += 1
-        elif (c == '_' and j > i and j + 1 < n
-              and _ml_radix_digit(text[j + 1], radix)):
-            j += 1
-        else:
-            break
-    return j
-
-
-def _ml_py_number_ctype(rhs: str) -> str:
-    """`int` / `int64_t` / `double` for a whole-RHS Python NUMBER literal,
-    else ''.
-
-    Int: `41`, `0`, `1_000`, `0x29`, `0o17`, `0b101` -- typed by the VALUE
-    (`_ml_int_literal_ctype`: `int` while the literal's signed 64-bit word
-    fits a C int, `int64_t` otherwise; `_gscan_declare_global`'s IntLiteral
-    row says `int`, but the defining module's Phase 1.7 widening and the
-    accessor it emits follow the value -- measured at the boundaries
-    `2147483647` vs `2147483648`, `0x7fffffff` vs `0x80000000`, and
-    `0xffffffffffffffff`, which wraps to -1 and stays `int`).
-    Float: `1.5`, `.5`, `1.`, `1e9`, `1.5e-3` -- the exponent's sign is part
-    of the literal, a LEADING sign is not (`-41` is a UnaryOp, which the
-    defining module types from `_quick_type` as `int64_t`, so it must not be
-    claimed here)."""
-    n = len(rhs)
-    if n == 0:
-        return ''
-    # `0x29` / `0o17` / `0b101`: a radix marker then radix digits.
-    if n > 2 and rhs[0] == '0' and rhs[1] in 'xXoObB':
-        radix = 16 if rhs[1] in 'xX' else (8 if rhs[1] in 'oO' else 2)
-        end = _ml_digit_span(rhs, 2, radix)
-        if end != n or end == 2:
-            return ''
-        return _ml_int_literal_ctype(rhs, 2, end, radix)
-    i = _ml_digit_span(rhs, 0, 10)
-    int_end = i
-    is_float = False
-    if i < n and rhs[i] == '.':
-        is_float = True
-        frac = _ml_digit_span(rhs, i + 1, 10)
-        if i == 0 and frac == i + 1:
-            return ''          # a lone `.` with no digit on either side
-        i = frac
-    if i < n and rhs[i] in 'eE':
-        is_float = True
-        j = i + 1
-        if j < n and rhs[j] in '+-':
-            j += 1
-        exp = _ml_digit_span(rhs, j, 10)
-        if exp == j:
-            return ''          # `1e`, `1e+`
-        i = exp
-    if i != n or (i == 0):
-        return ''
-    if is_float:
-        return 'double'
-    return _ml_int_literal_ctype(rhs, 0, int_end, 10)
-
-
-def _ml_py_literal_ctype(rhs: str) -> str:
-    """The C type the DEFINING `.py` module gives a whole-RHS scalar literal
-    -- `char *` for a plain string, `int` / `int64_t` for a number or a bool,
-    `double` for a float -- or '' when `rhs` is not one. Each answer is the
-    type that module's own `__mojo_global_get_` accessor returns for the same
-    literal (module_gen's `_gscan_declare_global` literal rows plus the
-    out-of-range widening its Phase 1.7 pass applies), which is what makes the
-    importer's extern and the accessor agree by construction."""
-    if _ml_plain_str_literal(rhs):
-        return 'char *'
-    if rhs == 'True' or rhs == 'False':
-        return 'int'
-    return _ml_py_number_ctype(rhs)
-
-
-def _ml_py_global_ctype(ann: str, rhs: str, exports: dict) -> str:
-    """The C type a `.py` sibling's `NAME[: ANN] = RHS` global is exported
-    with, or '' to leave it unexported (its reads then keep the stub, as they
-    always did). An annotation decides it alone. Unannotated, a whole-RHS
-    scalar literal (`NAME = 'x'`, `NAME = 41`, `NAME = 1.5`, `NAME = True`)
-    qualifies with the type the defining module's own accessor returns for it
-    (see `_ml_py_literal_ctype`), as does a whole-RHS `callee(...)` to a
-    same-file `def` whose C return is a pointer, `char *` or `double`: that is
-    the rule the defining module applies to the same RHS, so the importer's
-    extern matches its accessor."""
-    if ann != '':
-        return _ml_py_ann_ctype(ann)
-    lit = _ml_py_literal_ctype(rhs)
-    if lit != '':
-        return lit
-    callee = _ml_plain_call_callee(rhs)
-    if callee == '' or callee not in exports:
-        return ''
-    ent = exports[callee]
-    if ent.get('kind') is not None or 'c_return_type' not in ent:
-        return ''
-    ct = ent['c_return_type']
-    if ct == 'char *' or ct == 'double' or ct.endswith(' *'):
-        return ct
-    return ''
-
-
 def _ml_from_imports(content: str) -> list[str]:
     """`[module, names_blob, module, names_blob, ...]` for every column-0
     `from MOD import (a, b)` (the blob is what the parentheses hold, which may
@@ -747,52 +386,6 @@ _TESTING_EXPORTS = {
 # nested inside read_reflection — so the self-host codegen emits their struct
 # typedefs at top level (a class nested in a function is referenced but never
 # declared in the generated C).
-
-
-def _out_name_read_in_body(lines: list, start: int, indent: int, name: str) -> bool:
-    """True when the body of the `def` on `lines[start]` (indented past `indent`)
-    reads `name` other than as a plain `name = e` assignment target. Docstrings
-    are skipped. The same test as mojo/middle/out_result.py's `_reads_name`, on
-    text: the scan must not rewrite a function the lowering leaves alone."""
-    import re as _re
-    body = []
-    for raw in lines[start + 1:]:
-        if raw.strip() == '':
-            continue
-        ind = len(raw) - len(raw.lstrip(' '))
-        if ind <= indent:
-            break
-        body.append(raw.strip())
-    in_doc = False
-    word = _re.compile(r'\b' + _re.escape(name) + r'\b')
-    for ln in body:
-        if ln.count('"""') % 2 == 1:
-            in_doc = not in_doc
-            continue
-        if in_doc:
-            continue
-        m = _re.match(r'^' + _re.escape(name) + r'\s*=(?!=)\s*(.*)$', ln)
-        if m:
-            if word.search(m.group(1)):
-                return True
-            continue
-        if word.search(ln):
-            return True
-    return False
-
-def _out_param_names(params_str: str) -> set:
-    """Names of the parameters in a `def` parameter-list text that carry the
-    `out` convention (`out result: T`)."""
-    names = set()
-    for _pp in params_str.split(','):
-        if ':' not in _pp:
-            continue
-        _head, _ = _pp.split(':', 1)
-        _words = _head.split()
-        if _words[:1] == ['out'] and len(_words) >= 2:
-            names.add(_words[-1])
-    return names
-
 class _ReflectSym(ctypes.Structure):
     _fields_ = [('name', ctypes.c_char_p), ('signature', ctypes.c_char_p),
                 ('addr', ctypes.c_void_p), ('kind', ctypes.c_int32)]
@@ -803,56 +396,60 @@ class _ReflectTable(ctypes.Structure):
                 ('n_syms', ctypes.c_uint32), ('reserved', ctypes.c_uint32),
                 ('syms', ctypes.POINTER(_ReflectSym))]
 
-# The stdlib path's finder lives in the LEAF module `stdlib_path` (which imports
-# only `os`), not here, and the three finder names are re-exported so every
-# existing caller — tests, tools — keeps importing them from the module it always
-# did; `STDLIB_PATH` is computed here from that finder exactly as before.
-# `cas.stdlib_fingerprint` needs the path too, and it must NOT drag this module
-# into a compile: this module is part of the compiler's own import closure, so a
-# function-scoped `from module_loader import STDLIB_PATH` there inlined the WHOLE
-# compiler (123 MB of C, 6.5 GB peak) into any compile that touched `cas`,
-# RESOURCE-killing the `gimple` job at its 4 GB class. See stdlib_path.py's
-# docstring.
-from stdlib_path import (_STDLIB_CHECKOUTS, _find_stdlib_path,  # noqa: F401  (re-export)
-                         _is_stdlib_root)
+# The Mojo library checkouts this tree can be built against, most-preferred
+# first.
+_STDLIB_CHECKOUTS = (
+    ('new-modular', 'Mojo/stdlib'),
+    ('modular', 'mojo/stdlib'),
+)
+
+
+def _is_stdlib_root(path):
+    """True if `path` is a Mojo stdlib root rather than some same-named dir.
+
+    Both checkouts keep the importable package tree under `stdlib/std`, so that
+    subdirectory is what distinguishes a real root from, say, a build output
+    directory that happens to be called `stdlib`.
+    """
+    return os.path.isdir(os.path.join(path, 'std'))
+
+
+def _find_stdlib_path():
+    """Find stdlib path using multiple strategies.
+
+    1. Check MOJO_STDLIB environment variable
+    2. Try each known checkout location (see _STDLIB_CHECKOUTS)
+    3. Search upward from current directory
+    4. Return the first candidate (runtime handles a missing stdlib gracefully)
+    """
+    # Strategy 1: Environment variable override
+    if 'MOJO_STDLIB' in os.environ:
+        path = os.environ['MOJO_STDLIB']
+        if os.path.isdir(path):
+            return path
+
+    # Strategy 2: Known checkout locations, most-preferred first
+    for checkout, rel in _STDLIB_CHECKOUTS:
+        abs_path = f'/Users/mrs/net/chatgpt/claude/{checkout}/{rel}'
+        if _is_stdlib_root(abs_path):
+            return abs_path
+
+    # Strategy 3: Search upward from current working directory
+    cwd = os.path.abspath(os.getcwd())
+    for _ in range(10):  # Search up to 10 levels
+        for checkout, rel in _STDLIB_CHECKOUTS:
+            candidate = os.path.join(cwd, checkout, *rel.split('/'))
+            if _is_stdlib_root(candidate):
+                return candidate
+        cwd = os.path.dirname(cwd)
+        if cwd == '/':
+            break
+
+    # Fallback: return the preferred path (runtime will handle missing stdlib gracefully)
+    return f'/Users/mrs/net/chatgpt/claude/{_STDLIB_CHECKOUTS[0][0]}/{_STDLIB_CHECKOUTS[0][1]}'
+
 STDLIB_PATH = _find_stdlib_path()
 TEST_PATH = os.path.join(HERE, 'runtime')  # For test modules
-
-# Canonical stdlib module names the CHECKED-OUT stdlib does not carry as
-# source, mapped to a host-side shim source in this repo. `std.gpu.host` is
-# the canonical spelling of Modular's `max.gpu.host` (see module_aliases.py);
-# the stdlib moved that package to `max` and no longer has a `std/gpu` tree at
-# all, so without this the compiled backend resolved nothing for the name and
-# reported `unable to locate module 'gpu'`. The shim file's BASENAME is
-# deliberately `<canonical name with dots as underscores>.mojo`: it lives
-# outside STDLIB_PATH, so `module_name_for_path` takes its basename as the
-# module qualifier, and that has to equal the qualifier the canonical module
-# spelling produces or an imported symbol's definition and its extern
-# declaration disagree on the C name.
-_HOST_SHIM_SOURCES = {
-    'std.gpu.host': os.path.join(HERE, 'runtime', 'host_shims',
-                                 'std_gpu_host.mojo'),
-    # The per-architecture descriptors (`A100`, `GPUInfo`): Modular's
-    # `max.gpu.host.info`, a sibling shim with its own basename.
-    'std.gpu.host.info': os.path.join(HERE, 'runtime', 'host_shims',
-                                      'std_gpu_host_info.mojo'),
-}
-
-
-def host_shim_source(module_name: str) -> str | None:
-    """The in-tree host-shim source for `module_name`, or None when the name
-    is not a host shim.
-
-    The one test of the HOST-SHIM ORIGIN: a shim wears a stdlib-looking
-    canonical name (`std.gpu.host`) but is LOCAL source in this repo, not a
-    stdlib-dylib member — so callers must not infer "stdlib module" from
-    the name (or from the shim file's path, which sits under TEST_PATH)
-    and skip inlining its source. `can_resolve_module_path` already
-    answers False for a shim for exactly this reason; this is the same
-    fact, asked positively. Keyed on the CANONICAL name, like
-    `_HOST_SHIM_SOURCES` itself (the parser canonicalises
-    `max.gpu.host` to `std.gpu.host` — see module_aliases.py)."""
-    return _HOST_SHIM_SOURCES.get(module_name)
 
 
 def module_name_for_path(path: str) -> str:
@@ -911,31 +508,6 @@ def module_name_for_path(path: str) -> str:
     return os.path.splitext(rel)[0].replace('/', '_').replace('-', '_')
 
 
-_IMPORTED_NAMES_MEMO: dict[str, set] = {}
-
-
-def scan_imported_names(src_content):
-    """Every word on a `from <module> import ...` line of `src_content`.
-
-    A struct name a function returns is an IMPORTED struct exactly when it is a
-    word on such a line. This replaces a per-function
-    `re.search(r'^\\s*from\\s+[\\w.]+\\s+import\\b.*\\b' + name + r'\\b', src, re.M)`, which
-    rescanned the whole source once per function returning a capitalised name; in the
-    self-hosted binary the regex engine allocates per start position and never frees
-    (measured: 50 GB of a 57 GB allocation sample on `--dump-full fire.py`). One pass
-    per source text, the answer kept for the next ask."""
-    if src_content in _IMPORTED_NAMES_MEMO:
-        return _IMPORTED_NAMES_MEMO[src_content]
-    _names: set = set()
-    for _il in src_content.split('\n'):
-        _im = re.match(r'^\s*from\s+[\w.]+\s+import\b(.*)', _il)
-        if _im:
-            for _w in re.findall(r'\w+', _im.group(1)):
-                _names.add(_w)
-    _IMPORTED_NAMES_MEMO[src_content] = _names
-    return _names
-
-
 class ModuleLoader:
     """Loads and caches Mojo modules from stdlib."""
 
@@ -959,16 +531,6 @@ class ModuleLoader:
         `MOJO_NO_SHIM=1 --dump` compile instead of just skipping that
         one import's externs."""
         parts = module_name.split('.')
-        if module_name in _HOST_SHIM_SOURCES:
-            # A host shim is a LOCAL source module, not a stdlib-dylib member:
-            # answering True here made the compiled path look for its symbols
-            # in the prebuilt stdlib dylib (where they are not) and dispatch
-            # `import std.gpu.host as m; m.DeviceContext` through the runtime's
-            # reflection, which does not know the shim's structs
-            # (`AttributeError: device_id` on the constructed value). False
-            # routes it through the same inline/sibling machinery a project's
-            # own `import helper as h` uses.
-            return False
         if len(parts) == 1 and not parts[0].startswith('std'):
             if os.path.exists(os.path.join(TEST_PATH, parts[0] + '.mojo')):
                 return True
@@ -980,12 +542,7 @@ class ModuleLoader:
         std.memory → .../stdlib/std/memory/__init__.mojo
         std.memory.Pointer → .../stdlib/std/memory/__init__.mojo (same module)
         test_helper → .../runtime/test_helper.mojo (for testing)
-
-        A name in `_HOST_SHIM_SOURCES` resolves to this repo's host-side shim
-        source instead of the (absent) stdlib file — see that table.
         """
-        if module_name in _HOST_SHIM_SOURCES:
-            return _HOST_SHIM_SOURCES[module_name]
         parts = module_name.split('.')
 
         # Check for test modules first (simple names like 'test_helper')
@@ -1056,24 +613,6 @@ class ModuleLoader:
     # modules — one implementation, two entry points, per this project's
     # "consolidate, don't duplicate" convention. (self._path_cache is set
     # up in __init__.)
-    def _py_sibling_exports(self, content: str, pydir: str, path: str) -> dict:
-        """`{name: export entry}` for every name a column-0 `from SIBLING import
-        ...` in the `.py` source `content` pulls from a sibling in `pydir`
-        (never `path` itself). The first sibling that exports a name wins."""
-        out: dict = {}
-        _reexp = _ml_from_imports(content)
-        for _rxi in range(0, len(_reexp) - 1, 2):
-            _srcmod = _ml_as_str(_reexp[_rxi])
-            _names_blob = _ml_as_str(_reexp[_rxi + 1])
-            _sib = os.path.join(pydir, _srcmod.split('.')[-1] + '.py')
-            if not os.path.isfile(_sib) or _sib == path:
-                continue
-            _sib_exp = self.load_module_from_path(_sib)
-            for _nm in _ml_idents(_names_blob):
-                if _nm in _sib_exp:
-                    out.setdefault(_nm, _sib_exp[_nm])
-        return out
-
     def load_module_from_path(self, path: str) -> dict:
         """Extract exported fn/def signatures from an ARBITRARY .mojo file
         path (no STDLIB_PATH/TEST_PATH restriction — see docstring above).
@@ -1210,8 +749,7 @@ class ModuleLoader:
                 # nested-closure note on the skip below for the measured
                 # failure this exists for).
                 _block_stack: list = []
-                _all_def_lines = _ml_def_logical_lines(src_content)
-                for _li, _raw_line in enumerate(_all_def_lines):
+                for _raw_line in _ml_def_logical_lines(src_content):
                     line = _raw_line.strip()
                     if not line or line.startswith('#'):
                         continue
@@ -1306,64 +844,11 @@ class ModuleLoader:
                                     param_type = param_type.strip()
                                     parameters.append((param_name, param_type))
 
-                        # A pointer-typed `out` result is a pointer RETURN (see
-                        # mojo/middle/out_result.py, which the definer and the
-                        # import parse both apply): drop the parameter and return
-                        # `struct <Pointee> *`, so the extern and the overload hash
-                        # (now over no parameters) match the definition.
-                        _ptr_out = [(_pn, _pt) for _pn, _pt in parameters
-                                    if _pt.strip().startswith(('Pointer[', 'UnsafePointer['))
-                                    and _pn in _out_param_names(params_str)]
-                        _ptr_return_c = None
-                        _ptr_pointee = None
-                        # Mirror mojo/middle/out_result.py: a body that reads the out name
-                        # (anything but a plain `name = e` target) is not rewritten.
-                        if _ptr_out and _out_name_read_in_body(
-                                _all_def_lines, _li, _indent, _ptr_out[0][0]):
-                            _ptr_out = []
-                        if '->' not in sig and len(_ptr_out) == 1:
-                            _pn0, _pt0 = _ptr_out[0]
-                            _inner = _pt0.split('[', 1)[1].split(',', 1)[0].split(']', 1)[0].strip()
-                            if _inner and '[' not in _inner:
-                                return_type = None
-                                parameters = [(_n, _t) for _n, _t in parameters if _n != _pn0]
-                                _ptr_return_c = f'struct {_inner} *'
-                                _ptr_pointee = _inner
-
                         # Build C signature from extracted info
-                        if return_type is None:
-                            # The pointee is mapped like any return annotation, so an
-                            # imported struct registers its layout here; only a struct
-                            # this module cannot name (private to its home) falls back to
-                            # the tag spelling.
-                            try:
-                                _pee = _ml_as_str(self._mojo_type_to_c(_ptr_pointee))
-                            except Exception:
-                                _pee = 'int64_t'
-                            c_return_type = (_pee[:-2].rstrip() + ' *') if _pee.endswith(' *') else _ptr_return_c
-                        else:
-                            try:
-                                c_return_type = _ml_as_str(self._mojo_type_to_c(return_type))
-                            except Exception:
-                                c_return_type = 'int64_t'
-                        # A return annotation naming a struct this module IMPORTS (`-> Passwd`
-                        # with `from .pwd import Passwd`) maps to the word above; the struct
-                        # is a pointer, so its extern returns `struct X *` (the same C type
-                        # as the definition's `X *`).
-                        if (isinstance(return_type, str) and c_return_type == 'int64_t'
-                                and re.match(r'^[A-Z]\w*$', return_type.strip())
-                                and return_type.strip() in scan_imported_names(src_content)):
-                            c_return_type = f'struct {return_type.strip()} *'
-                        # An `out` parameter is the result: the definer emits the
-                        # function void and writes through the pointer, so the
-                        # extern must be void too (see emit_calls._lower_out_param_call).
-                        # Only a plain (non-generic) annotation: that is the one shape the
-                        # caller rewrite supports (a struct object it allocates).
-                        if '->' not in sig and any(
-                                _pp.split(':', 1)[0].split()[:1] == ['out']
-                                and '[' not in _pp.split(':', 1)[1]
-                                for _pp in params_str.split(',') if ':' in _pp):
-                            c_return_type = 'void'
+                        try:
+                            c_return_type = _ml_as_str(self._mojo_type_to_c(return_type))
+                        except Exception:
+                            c_return_type = 'int64_t'
                         c_params = []
                         _star_idx = None
                         for idx_p, (pname, ptype) in enumerate(parameters):
@@ -1406,7 +891,7 @@ class ModuleLoader:
                                 else:
                                     bare_type = ptype
                                 try:
-                                    c_type = self._mojo_type_to_c(bare_type, param=True)
+                                    c_type = self._mojo_type_to_c(bare_type)
                                 except Exception:
                                     c_type = 'int64_t'
                                 # A named parameter can never be typed 'void' in C
@@ -1581,14 +1066,8 @@ class ModuleLoader:
                     _sgn = _ml_set_global_name(_ls)
                     if _sgn and _sgn not in exports:
                         _local_set_globals.add(_sgn)
-                        # The owner declares this global from the same dispatch
-                        # table (mojo/middle/global_ctypes.py), so the importer's
-                        # extern must agree or gcc rejects the two declarations.
-                        _sgn_ctype = dispatch_table_global_ctype(_sgn)
-                        if _sgn_ctype is None:
-                            _sgn_ctype = 'int64_t'
                         exports[_sgn] = {
-                            'kind': 'global_var', 'c_return_type': _sgn_ctype,
+                            'kind': 'global_var', 'c_return_type': 'int64_t',
                             'home_module_path': path}
                         continue
                     if not _scan_container_literals:
@@ -1631,115 +1110,24 @@ class ModuleLoader:
                     exports[_nm] = {
                         'kind': 'global_var', 'c_return_type': _crt,
                         'home_module_path': path}
-            # Scalar globals: `NAME: str = ...`, `NAME: int = ...`,
-            # `NAME = 41` / `NAME = 'x'` / `NAME = 1.5` / `NAME = True` (a
-            # whole-RHS scalar literal), `NAME = callee(...)` (all three
-            # decided by `_ml_py_global_ctype`), in ANY `.py` module, not
-            # only the compiler's own directory. The scan types a
-            # global exactly as its home module's accessor is typed, so an
-            # outside-dir definer exports the same entry a compiler sibling
-            # does. Gating it to `_selfhost_dir` left a separate compile of
-            # `from k_src import NAME` (k_src.py outside the compiler dir)
-            # reading `(int64_t)0` for a `str` global. Without an export, a
-            # function-scoped `from M import NAME` declared the name as a
-            # no-signature `extern int64_t NAME (...)` and read it through a
-            # `_funcptr_` stub, not the defining module's `M__mojo_global_get_
-            # NAME` accessor. Anything whose type is not decided here stays
-            # unexported, as before. The set/container scans above stay gated:
-            # they carry the conflicting-declaration cases documented there.
-            if path.endswith('.py'):
-                _pydir = os.path.dirname(path)
-                # Names this module imports from its sibling modules, with
-                # the sibling's own export entry. A callee that is re-exported
-                # (`from stdlib_path import _find_stdlib_path`, then
-                # `STDLIB_PATH = _find_stdlib_path()`) is typed by the sibling
-                # that DEFINES it, exactly as the home module types its accessor.
-                _sib_exp_by_name = self._py_sibling_exports(content, _pydir, path)
-                _callee_exports = dict(_sib_exp_by_name)
-                _callee_exports.update(exports)
-                # Names this module REBINDS with an augmented assignment
-                # (`X = 41` then `X /= 2`, at module scope or under `global
-                # X` in a body). The defining module's
-                # `_phase17_apply_augmented_global_types` widens the accessor
-                # after its literal/annotation rows: `double` for `A = 9; A /=
-                # 2` (also for the ANNOTATED `A: int = 9; A /= 2`), `int64_t`
-                # for `C = 3; C += 1`. The widening is typed here by
-                # `_ml_augmented_global_ctype`, which applies the SAME
-                # `augmented_result_ctype` rule as the definer, so the export
-                # is the accessor's type rather than a guess. The one case the
-                # text scan cannot decide is a name with more than one plain
-                # binding (a second `X = ...`, or one under `global X` in a
-                # body): its base type is the definer's join of all of them,
-                # so it is withheld and reads the old stub, where a
-                # wrong-typed extern reads garbage. Over-approximated (a LOCAL
-                # `X += 1` in a function without `global X` also counts), which
-                # again only withholds.
-                _aug_stmts: dict = {}
-                # Lines that are real module-level code. A `NAME = 41` line
-                # inside a multi-line string is not code: this tree's own
-                # fixtures embed whole generated programs in `"""..."""` (e.g.
-                # test_formal_x86_64_dylib.py's `BODY_MODULE` carries
-                # `LITERAL = 3` on its own column-0 line), and exporting those
-                # declares an accessor the defining module never emits -- an
-                # undefined symbol at link time.
-                _code_lines = []
-                _in_triple = ''
-                for _line in content.split('\n'):
-                    if _in_triple != '':
-                        _in_triple = _ml_triple_quote_state(_line, _in_triple)
-                        continue
-                    _in_triple = _ml_triple_quote_state(_line, '')
-                    if _in_triple == '':
-                        _code_lines.append(_line)
-                for _aline in _code_lines:
-                    _an, _aop, _arhs = _ml_augmented_assign(_aline)
-                    if _an != '':
-                        _aug_stmts.setdefault(_an, []).append((_aop, _arhs))
-                # Plain bindings of each name anywhere in the module, at any
-                # indentation (see the docstring: a `global` body binding
-                # rebinds the same global).
-                _plain_binds: dict = {}
-                for _line in _code_lines:
-                    _pb = _ml_scalar_global(_line.lstrip())
-                    if len(_pb) != 0:
-                        _plain_binds[_pb[0]] = _plain_binds.get(_pb[0], 0) + 1
-                for _line in _code_lines:
-                    if not _line or _line[0] in ' \t#':
-                        continue
-                    _sg = _ml_scalar_global(_line)
-                    if len(_sg) == 0 or _sg[0] in exports:
-                        continue
-                    _sgt = _ml_py_global_ctype(_sg[1], _sg[2], _callee_exports)
-                    if _sgt == '':
-                        continue
-                    if _sg[0] in _aug_stmts:
-                        if _plain_binds.get(_sg[0], 0) != 1:
-                            continue
-                        _sgt = _ml_augmented_global_ctype(_sgt, _aug_stmts[_sg[0]])
-                        if _sgt == '':
-                            continue
-                    # `FLAG = True` / `FLAG: bool = False`: the accessor is
-                    # `int` (a C word), but the VALUE is a Python bool, and
-                    # the importer's `print` must render True/False. Carried
-                    # as its own key so the C type stays what the definer's
-                    # accessor returns. An augmented name is no longer a bool
-                    # (`FLAG = True; FLAG += 1` is an int), so it never carries
-                    # the flag.
-                    _sg_entry = {
-                        'kind': 'global_var', 'c_return_type': _sgt,
-                        'home_module_path': path}
-                    if _sg[2] in ('True', 'False') and _sg[0] not in _aug_stmts:
-                        _sg_entry['py_bool'] = True
-                    exports[_sg[0]] = _sg_entry
                 # Re-exports: `from SIBLING import (a, b)` — a set global not
                 # defined locally but surfaced through this module carries the
                 # sibling's own home accessor.
-                for _nm, _si in _sib_exp_by_name.items():
-                    if (isinstance(_si, dict) and _si.get('kind') == 'global_var'
-                            and _si.get('c_return_type') in (
-                                'int64_t', 'MojoSet *', 'MojoDict *', 'MojoList *')
-                            and _nm not in exports):
-                        exports[_nm] = dict(_si)
+                _reexp = _ml_from_imports(content)
+                for _rxi in range(0, len(_reexp) - 1, 2):
+                    _srcmod = _ml_as_str(_reexp[_rxi])
+                    _names_blob = _ml_as_str(_reexp[_rxi + 1])
+                    _sib = os.path.join(_pydir, _srcmod.split('.')[-1] + '.py')
+                    if not os.path.isfile(_sib) or _sib == path:
+                        continue
+                    _sib_exp = self.load_module_from_path(_sib)
+                    for _nm in _ml_idents(_names_blob):
+                        _si = _sib_exp.get(_nm)
+                        if (isinstance(_si, dict) and _si.get('kind') == 'global_var'
+                                and _si.get('c_return_type') in (
+                                    'int64_t', 'MojoSet *', 'MojoDict *', 'MojoList *')
+                                and _nm not in exports):
+                            exports[_nm] = dict(_si)
 
             # Extract module-scope PLAIN `var NAME = EXPR` globals (not
             # `comptime` — those are handled separately, by re-parsing and
@@ -1937,7 +1325,7 @@ class ModuleLoader:
             return {}
 
     @staticmethod
-    def _mojo_type_to_c(mojo_type: str, param: bool = False) -> str:
+    def _mojo_type_to_c(mojo_type: str) -> str:
         """Convert Mojo type annotation to C type.
 
         This used to maintain its own small type_map (a second, independent
@@ -1977,17 +1365,8 @@ class ModuleLoader:
         top level, so a top-level import here would be a circular partial-
         init failure; by the time `load_module` is actually called at
         runtime both modules are fully loaded.
-
-        `param=True` asks for a PARAMETER's type instead of a general/return
-        one. The two differ for the string wrappers only, and that difference
-        is the whole point: a bare `StringSlice` parameter is `char *` in the
-        definition while `_mojo_type` (the return-type rule) boxes it to
-        int64_t, and `StringSlice[_]` is the fat-pointer `Span *`. The
-        parameter rule is `param_annotation_ctype`, the ONE statement of it
-        that `funcs_shared._param_ctype` also uses — see its docstring for
-        the stdlib-dylib undefined-reference this drift used to cause."""
+        """
         from gimple_codegen import _mojo_type
-        from mojo.middle.types import param_annotation_ctype
         mojo_type = mojo_type.strip()
 
         # A few shapes this text-only extractor can hand in that aren't a
@@ -2011,15 +1390,23 @@ class ModuleLoader:
         # default instead of a pointer type.
         if mojo_type == 'UnsafePointer':
             return 'int64_t *'
-        # Span/StringSlice: _mojo_type correctly resolves bracketed forms to
-        # 'Span *' and bare ones to boxed int64_t, but PARAMETER spellings
-        # differ (bare -> char *, bracketed -> Span *) per the shared rule.
-        # Every generated TU carries `typedef struct Span Span;` in its
-        # prelude, so returning Span * is parseable.
-        if param:
-            return param_annotation_ctype(mojo_type)
+        # Span/StringSlice: _mojo_type correctly resolves these to 'Span *'
+        # (the fat-pointer struct GimpleGen seeds into struct_field_types
+        # and typedefs into the preamble of a module IT is compiling), but
+        # this call site emits a bare `extern <type> sym(...);` declaration
+        # into a DIFFERENT file's translation unit that has no reason to
+        # have that typedef too -- "unknown type name 'Span'". Unlike
+        # MojoList/MojoDict/MojoSet (always available via fire_runtime.h,
+        # included everywhere), Span has no globally-available typedef, so
+        # box it to the same opaque-handle convention every other
+        # not-locally-declared struct type already uses in this codebase
+        # (see gimple_codegen.py's _lower_UnaryOp: "Struct types: return
+        # int64_t (opaque handle) -- can't cast struct to int64_t in
+        # GIMPLE"). Found via build_stdlib_dylib.py regressing to 12 skipped
+        # modules ("unknown type name 'Span'") the same day this method
+        # started delegating to _mojo_type.
         if mojo_type.split('[', 1)[0].strip() in ('Span', 'StringSlice'):
-            return 'Span *' if '[' in mojo_type else _mojo_type(mojo_type)
+            return 'int64_t *'
         return _mojo_type(mojo_type)
 
     def get_symbol_type(self, module_name: str, symbol_name: str) -> str:

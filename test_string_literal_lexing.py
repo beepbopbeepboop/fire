@@ -236,15 +236,7 @@ LITERALS = [
     # for all four, so a rule keyed on the lowercase `f` alone would pass the row
     # above and go red here.
     ("capital_F_field_spans_lines", 'F"a {1+1\n   } b"', 'F"a {1+1\n   } b"'),
-    # The t row's VALUE column is None: since the PEP 750 parser landed,
-    # `t"..."` parses to a `TstringLiteral` with structured `parts`, not a
-    # `StringLiteral` whose value is byte-exact source text, and its `.value`
-    # is a lossy debug reconstruction (triple-quoted wrapper, field text
-    # stripped) — there is no byte-exact contract to pin on this node. The
-    # rows' reason to exist is the LEXING of a field that spans lines under a
-    # `t` prefix, and that is still fully pinned here: CPython's accept
-    # verdict, one STRING token spanning the whole literal, and a clean parse.
-    ("t_field_spans_lines",      't"a {1+1\n   } b"',  None),
+    ("t_field_spans_lines",      't"a {1+1\n   } b"',  't"a {1+1\n   } b"'),
     # A `#` inside a field is CONTENT to a scanner that is only asking where the
     # literal ends, and this is the shape from the bug doc. It is here because
     # the first attempt at this fix gave `#` an arm — deciding when it starts a
@@ -727,18 +719,6 @@ def our_literal_flag(text):
     src = "def main():\n    " + text + "\n    return a\n"
     stmts = F.Parser(F.py_tokenize_named(src, "<t>")).with_filename("<t>").parse_module()
     lit = stmts[0].body[0].value
-    if isinstance(lit, F.TstringLiteral):
-        # A t-string is NOT a `StringLiteral` with an `is_interpolated` flag:
-        # since the PEP 750 parser landed, `t"..."` arrives as a
-        # `TstringLiteral` carrying structured `parts` (a `lit`/`expr`
-        # sequence), and a t-string is interpolated BY CONSTRUCTION — the flag
-        # is `True` without the node having to record it. `.value` is the
-        # node's own reconstruction of the template text, which is what this
-        # row can honestly pin. (Before the parser change this row read
-        # `lit.is_interpolated` off a `StringLiteral` and crashed with an
-        # AttributeError on the t-string row; the row was written when `t"..."`
-        # still parsed to a StringLiteral whose value was the source token.)
-        return lit.value, True
     return lit.value, lit.is_interpolated
 
 
@@ -757,14 +737,7 @@ FLAG_ROWS = [
     ("body_that_starts_with_f_quote", 'a = \'f"n"\'', 'f"n"', False),
     ("interpolated_f_string", 'a = f"n={n}"', 'f"n={n}"', True),
     ("body_that_starts_with_t_quote", 'a = "t\'x\'"', "t'x'", False),
-    # The t-string row has its own shape: since the PEP 750 parser landed,
-    # `t"..."` arrives as a `TstringLiteral` with structured `parts`, not a
-    # `StringLiteral` whose value is the source token — so the value is the
-    # node's own reconstruction of the template text (triple-quoted) and the
-    # flag is `True` by construction. The row still bites: the control above
-    # keeps a body-only value and `False`, so a reader that sniffs the value's
-    # first two characters still gets one of the two wrong.
-    ("interpolated_t_string", 'a = t"v={v}"', 't"""v={v}"""', True),
+    ("interpolated_t_string", 'a = t"v={v}"', 't"v={v}"', True),
     # The UPPERCASE spellings, which are the other half of the same question:
     # `_raw_string_is_ftstring` accepts `F`/`T` and the compiled path always
     # did, while the interpreter's own prefix test listed only `f"`/`t"` — so
@@ -803,11 +776,6 @@ def check_interpolated_flag(verbose):
     are the two halves of one question side by side — and both are checked
     against the value the parser produced, because a flag that disagreed with
     its own node would be a worse bug than the one it replaced.
-
-    The t-string row answers through a different node: a `TstringLiteral` is
-    interpolated by construction and its `.value` is the node's own
-    reconstruction of the template text, so the row pins that pair instead of
-    the source token — same question, one answer.
     """
     failures = []
     for name, text, expected_value, expected_flag in FLAG_ROWS:

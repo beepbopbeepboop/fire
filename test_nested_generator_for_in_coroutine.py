@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Regression for the c-analyzer's nested-generator capture wall (the bug
-doc was deleted with the fix):
+"""Regression for bugs/mid/COMPILE_FAIL_Tools_c-analyzer_c_analyzer___main__-part5:
 inside a generator that stays on the C++20-coroutine path, a plain consuming
 `for x in <nested generator>(...)` over a nested generator that captures an
 enclosing name must compile and run.

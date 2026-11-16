@@ -61,7 +61,7 @@ import re
 import mojo.middle.types as gimple_ctypes
 import mojo.middle.exprtypes as gimple_exprtypes
 import mojo.middle.iter_factory as iter_factory
-from mojo.middle.exprtypes import _walk_ast_invalidate, _walk_ast
+from mojo.middle.exprtypes import _walk_ast_invalidate
 from mojo.middle.closures import closure_lifted_name
 from mojo.middle.funcs_shared import _scan_from_imports_flat
 from fire_compiler import (
@@ -260,14 +260,14 @@ def _literal_type(node) -> str:
         if isinstance(node, cls):
             return name
     if isinstance(node, IdentExpr):
-        if gimple_ctypes.TypeLattice.is_none_type(node.name):
+        if node.name == 'None':
             return 'NoneType'
         if node.name in ('True', 'False'):
             return 'Bool'
     return ''
 
 
-def _literal_args(node: CallExpr) -> list:
+def _literal_args(node) -> list:
     """Mojo type arguments for `node`'s arguments when EVERY one of them is a
     literal this pass knows; otherwise None (the caller then refuses)."""
     if not node.args:
@@ -303,11 +303,6 @@ class _Work:
         # `monomorphize_source`'s part-4 parameters): the queue key is the
         # only identity that survives between the seed and `_materialize`.
         self.variadic_meta: dict = {}
-        # (fn base, type args) -> the CALL's runtime argument count, so
-        # `_materialize` picks the same same-named generic overload
-        # `extract_fn_source(..., arg_count=...)` picked during the seed
-        # (`exit()` vs `exit[intable](code)`).
-        self.fn_arg_count: dict = {}
 
     def enqueue(self, key, depth, queue):
         if key not in self.alias:
@@ -338,22 +333,10 @@ def _callee_kind(gen, name):
     return None
 
 
-def _type_expr_arg_ann(gen, e):
-    """`_type_expr_to_ann` plus the DottedLiteral value argument (`.int`,
-    `.float32`) that the in-TU seed renders and the `.o` route deliberately
-    does not. See `_bracket_args`."""
-    ann = gen._type_expr_to_ann(e)
-    if not ann and type(e).__name__ == 'DottedLiteral':
-        _p = getattr(e, 'path', '')
-        if isinstance(_p, str) and _p:
-            ann = '.' + _p
-    return ann
-
-
 def _bracket_args(gen, sub):
     idx = sub.index
     elems = idx.elements if isinstance(idx, TupleExpr) else [idx]
-    return [_type_expr_arg_ann(gen, e) for e in elems]
+    return [gen._type_expr_to_ann(e) for e in elems]
 
 
 def _live_aliases(work):
@@ -370,7 +353,7 @@ def _scope_names(scope) -> frozenset:
     """Every name the enclosing function binds: its runtime and bracketed
     parameters, and its locals (`comptime` values included). Empty at module
     level, where nothing is a parameter."""
-    if not scope:
+    if scope is None:
         return frozenset()
     _name, func_node, locals_map = scope
     names = set(locals_map)
@@ -462,172 +445,6 @@ def _fn_bracket_kinds(module_src, base):
         is_trait = any(p in traits for p in head_parts)
         kinds.append((name.strip(), is_trait))
     return kinds
-
-
-def _fn_arg_mojo_mention(gen, expr):
-    """The Mojo type a `Scalar[...]`/`SIMD[...]` constructor expression names,
-    or None. `Scalar[X](v)` IS `SIMD[X, 1]` — the fact that lets a callee's
-    `SIMD[.bool, size]` annotation bind `size` when the call omits it, which
-    is how `splat[.int](...)` (whose `size` is inferred, not passed) is
-    instantiated."""
-    if not isinstance(expr, CallExpr):
-        return None
-    if not (isinstance(expr.func, SubscriptExpr)
-            and isinstance(expr.func.obj, IdentExpr)):
-        return None
-    base = expr.func.obj.name
-    if base not in ('Scalar', 'SIMD'):
-        return None
-    idx = expr.func.index
-    elems = idx.elements if isinstance(idx, TupleExpr) else [idx]
-    anns = [_type_expr_arg_ann(gen, e) for e in elems]
-    if not anns or not anns[0]:
-        return None
-    if base == 'Scalar':
-        return 'SIMD[%s, 1]' % anns[0]
-    return 'SIMD[%s]' % ', '.join(anns)
-
-
-def _fn_template_has_comptime_control(tmpl) -> bool:
-    """Whether a generic function template uses `comptime if/for` in its body.
-
-    A value bracket argument can be substituted textually only when nothing in
-    the body DISPATCHES on it; a `comptime if` over a freshly substituted
-    value is exactly the shape `_fn_args_are_types` refuses value parameters
-    for. Absence of that control flow is what makes the substitution in
-    `_materialize` a faithful instantiation."""
-    try:
-        for s in Parser(py_tokenize(tmpl)).parse_module():
-            if not isinstance(s, FunctionDef):
-                continue
-            for n in _walk_ast(s.body):
-                if type(n).__name__ in ('ComptimeIfStmt', 'ComptimeForStmt',
-                                        'ComptimeVarStmt', 'ComptimeBranch'):
-                    return True
-    except Exception:
-        return True
-    return False
-
-
-def _bind_simd_mentions(tmpl, mojos):
-    """`{bracket_param: value}` inferred from arguments whose Mojo type the
-    call site spells as a `Scalar[X]`/`SIMD[X, N]` constructor mention.
-
-    Deliberately local to the omitted-leading-parameter path: the global
-    `elaborate._unify_param_ann` must NOT widen for this, because the `.o`
-    route also calls it and a wider binding there re-instantiates templates
-    that used to decline (measured: a `max_finite[.float64]` whose
-    monomorphized body fails gcc, and a bfloat16 SIMD instantiation that
-    trips a comptime assertion — both surfaced as stdlib dylib skips)."""
-    params = None
-    for s in Parser(py_tokenize(tmpl)).parse_module():
-        if isinstance(s, FunctionDef):
-            params = [p[0] for p in (s.params or [])]
-            anns = [p[1] for p in (s.params or [])]
-            break
-    if not params:
-        return {}
-    import elaborate as el
-    pnames = set(el.type_param_names(tmpl))
-    out = {}
-    for i in range(len(params)):
-        if i >= len(mojos):
-            break
-        am = mojos[i]
-        if not isinstance(am, str):
-            continue
-        _am = re.match(r'^SIMD\[\s*([^,\[\]]+)\s*(?:,\s*([^,\[\]]+)\s*)?\]$',
-                       am.strip())
-        if _am is None:
-            continue
-        _a0 = _am.group(1).strip()
-        _a1 = (_am.group(2) or '1').strip()
-        _ann = anns[i] if isinstance(anns[i], str) else ''
-        _ann = _ann.strip()
-        _ms = re.match(r'^Scalar\[\s*([^,\[\]]+)\s*\]$', _ann)
-        _mv = re.match(r'^SIMD\[\s*([^,\[\]]+)\s*(?:,\s*([^,\[\]]+)\s*)?\]$', _ann)
-        if _ms is not None:
-            if _ms.group(1) in pnames:
-                out.setdefault(_ms.group(1), _a0)
-        elif _mv is not None:
-            if _mv.group(1) in pnames:
-                out.setdefault(_mv.group(1), _a0)
-            if _mv.group(2) is not None and _mv.group(2) in pnames:
-                out.setdefault(_mv.group(2), _a1)
-    return out
-
-
-def _merged_fn_args(work, base, n):
-    """The bracket arguments for a generic FUNCTION call that omits leading
-    parameters, or None. Explicit arguments bind to the TRAILING parameters
-    (Mojo infers a leading parameter that appears in the signature's own
-    parameter types); the prefix is inferred from the call's argument
-    annotations. Returns None when the call is not that shape, so its old path
-    is untouched."""
-    if not (isinstance(n.func, SubscriptExpr) and isinstance(n.func.obj, IdentExpr)):
-        return None
-    explicit = _bracket_args(work.gen, n.func)
-    if not explicit or not all(_is_concrete(a) for a in explicit):
-        return None
-    import elaborate as el
-    module_src = _module_src(work.gen, base, 'fn')
-    if module_src is None:
-        return None
-    tmpl = el.extract_fn_source(module_src, base, arg_count=len(n.args or []))
-    if tmpl is None:
-        return None
-    params = el.type_param_names(tmpl)
-    if not params or len(explicit) >= len(params):
-        return None
-    skip = len(params) - len(explicit)
-    mojos = []
-    for a in (n.args or []):
-        mojos.append(_fn_arg_mojo_mention(work.gen, a))
-    inferred = _bind_simd_mentions(tmpl, mojos)
-    merged = []
-    for i in range(len(params)):
-        if i < skip:
-            v = inferred.get(params[i])
-            if v is None:
-                return None
-            merged.append(v)
-        else:
-            merged.append(explicit[i - skip])
-    return merged
-
-
-def _fn_args_bindable(work, base, args, merged_from_omission,
-                      literal_inference=False, arg_count=None) -> bool:
-    """Whether the in-TU materializer may instantiate this call's args.
-    Type parameters only, as before — except for an OMITTED-LEADING-PARAMETER
-    call whose inferred arguments include value parameters (`splat[.int]`'s
-    `dtype`): those are textually substituted and are safe only when the
-    template body has no comptime dispatch to fold (see
-    `_fn_template_has_comptime_control`).
-
-    `literal_inference` marks args that came from `_infer_fn_args`, which binds
-    a bracket parameter ONLY through an annotation that IS that parameter
-    (`code: intable`). Such a binding is a genuine type argument even when the
-    bound trait name is not visible to `_fn_bracket_kinds` (e.g. `Intable`
-    imported from std.traits), which is why the trait-shaped test below cannot
-    answer for it."""
-    if literal_inference:
-        for _a in args:
-            if not _is_concrete(_a):
-                return False
-        return True
-    if _fn_args_are_types(work, base, args):
-        return True
-    if not merged_from_omission:
-        return False
-    import elaborate as el
-    module_src = _module_src(work.gen, base, 'fn')
-    if module_src is None:
-        return False
-    tmpl = el.extract_fn_source(module_src, base, arg_count=arg_count)
-    if tmpl is None:
-        return False
-    return not _fn_template_has_comptime_control(tmpl)
 
 
 def _fn_args_are_types(work, base, args) -> bool:
@@ -725,7 +542,7 @@ def _infer_fn_args(work, base, node):
     c_ctys = [_LITERAL_C_TYPES.get(t) for t in lits]
     if any(c is None for c in c_ctys):
         return None
-    tmpl = elaborate.extract_fn_source(module_src, base, arg_count=len(node.args))
+    tmpl = elaborate.extract_fn_source(module_src, base)
     if not tmpl:
         return None
     try:
@@ -810,19 +627,8 @@ def _d2_ctor_args(work, base, node):
 # pointer), so materializing one as a real struct would disagree with every
 # other site that reads the word. `test_optional`'s `a[]` is the measured
 # casualty (`Optional_..___getitem__` called with the wrong arity).
-#
-# ONE table, two readers: this module's in-TU route below and
-# `emit_resolve._materialize_generic_struct_mentions` (the `.o` route's
-# annotation hook) must decline the same bases, or the two materialization
-# routes disagree about what a mention means. The second reader was added when
-# the 2-argument `Pointer[T, origin]` bracket started binding (part 2 of
-# CODEGEN_prelude_sort_is_not_resolved): `std/memory/pointer.mojo`'s own
-# `Pointer[Bool, MutOrigin]` annotation then materialized a REAL struct
-# (`_mlir_value` a struct field) in an instance TU where every other site reads
-# the erased word, and the instance died on `int64_t _Bool * _t3 = _t4;`
-# ("non-trivial conversion in 'var_decl'") — compile_stdlib's one unexpected
-# failure.
-_ERASED_WORD_STRUCTS = gimple_ctypes.ERASED_WORD_STRUCTS
+_ERASED_WORD_STRUCTS = frozenset(('Optional', 'OptionalReg', 'Pointer',
+                                 'UnsafePointer'))
 
 
 def _positional_bracket_ctor_args(work, base, node):
@@ -1534,7 +1340,7 @@ def _find_fn_def(name, scope, stmts: list):
     identifier a kind-None return (`_MapIterator[function]`) passes must
     resolve to one of these, so a bare TYPE arg can never bind the function
     slot (the kw arm predates this gate and cannot spell a type arg)."""
-    if scope:
+    if scope is not None:
         _fn_name, func_node, _locals = scope
         for s in (getattr(func_node, 'body', None) or []):
             if isinstance(s, FunctionDef) and getattr(s, 'name', None) == name:
@@ -1622,7 +1428,7 @@ def _fn_value_name(fn_name, scope):
       bound-method VALUE (env pointer + code pointer), not a callable by
       name, and the spliced body can only call a plain function.
     """
-    if not scope:
+    if scope is None:
         return fn_name, None
     _func_name, func_node, locals_map = scope
     body = getattr(func_node, 'body', None) or []
@@ -1683,7 +1489,7 @@ def _seed_one_factory(gen, work, mm, base, node, scope, stmts: list, import_map,
     if depth > 4:
         work.refuse(f'{base}(...): nested factory depth exceeds 4')
         return None
-    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
+    locs = scope[2] if scope is not None else None
     args = getattr(node, 'args', None) or []
     home = _factory_home(gen, import_map, base)
     if not home:
@@ -2126,7 +1932,7 @@ def _seed_multi_factory(gen, work, mm, base, node, scope, stmts: list, import_ma
     if depth > 4:
         work.refuse(f'{base}(...): nested factory depth exceeds 4')
         return None
-    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
+    locs = scope[2] if scope is not None else None
     args = getattr(node, 'args', None) or []
     factory_names = set(getattr(gen, '_imported_generics', {}))
     # Part 5 (2026-10-22): the struct-fn container kind (a local function
@@ -2340,7 +2146,7 @@ def _seed_out_res_factory(gen, work, mm, base, node, scope, stmts: list, import_
     args = getattr(node, 'args', None) or []
     if not args:
         return None   # zero-arg out-res: no measured lifting shape
-    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
+    locs = scope[2] if scope is not None else None
     factory_names = set(getattr(gen, '_imported_generics', {}))
     # The module's OWN top-level structs: the user-iterator constructor
     # argument (`zip(TestIter(2, {2}), ...)` — part 4) resolves against
@@ -2744,7 +2550,7 @@ def _seed_direct_ctor(gen, work, mm, base, node, fsrc, home, scope, stmts: list,
         work.refuse(f'{base}(...): {len(args_nodes)} value args for '
                     f'{len(tparams)} type parameters')
         return None
-    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
+    locs = scope[2] if scope is not None else None
     struct_names = {st.name for st in (stmts or ())
                     if type(st).__name__ == 'StructDef'}
     targs = []
@@ -2859,7 +2665,7 @@ _SITER_RETURN = {
 }
 _SITER_C = {
     '_SIterBytes': [
-        'static inline _SIterBytes * _alloc__SIterBytes (char *s)',
+        '_SIterBytes * _alloc__SIterBytes (char *s)',
         '{',
         '  _SIterBytes *p = (_SIterBytes *)malloc (sizeof (_SIterBytes));',
         '  p->__mojo_type_id = 0;',
@@ -2874,7 +2680,7 @@ _SITER_C = {
         f'idom every in-TU raise-exhaustion wrapper spells (the tag is the '
         f'crc32 of the class name, the runtime hardcodes it for the builtin '
         f'exceptions). */',
-        'static inline int64_t _SIterBytes___next__ (_SIterBytes *self)',
+        'int64_t _SIterBytes___next__ (_SIterBytes *self)',
         '{',
         '  if (self->index >= self->len) {',
         f'    mojo_exc_type_set ({_SITER_STOPITER_ID});',
@@ -2891,7 +2697,7 @@ _SITER_C = {
         'payload word (measured: the Optional(2) ctor answers the payload '
         'word, None is 0), so slot 1 is the same count. Free len(<local>) '
         'reads slot 1 through this (the emit_calls bounds branch). */',
-        'static inline MojoList * _SIterBytes_bounds (_SIterBytes *self)',
+        'MojoList * _SIterBytes_bounds (_SIterBytes *self)',
         '{',
         '  int64_t rem = self->len - self->index;',
         '  MojoList *t = mojo_list_new ();',
@@ -2903,7 +2709,7 @@ _SITER_C = {
         '}',
     ],
     '_SIterCodepoints': [
-        'static inline _SIterCodepoints * _alloc__SIterCodepoints (char *s)',
+        '_SIterCodepoints * _alloc__SIterCodepoints (char *s)',
         '{',
         '  _SIterCodepoints *p = (_SIterCodepoints *)malloc (sizeof (_SIterCodepoints));',
         '  p->__mojo_type_id = 0;',
@@ -2915,7 +2721,7 @@ _SITER_C = {
         '/* family S: the UTF-8 decoder the CodepointsIter pins (1-/2-/3-/'
         '4-byte sequences; the test string "a\\u0301" answers 97 then 0x0301 '
         'and "߷കൈ\\U0001f30d!" answers its 6 codepoints). */',
-        'static inline int64_t _SIC_cp_at (unsigned char *u, int64_t i)',
+        'static int64_t _SIC_cp_at (unsigned char *u, int64_t i)',
         '{',
         '  int64_t c0 = u[i];',
         '  int64_t cp;',
@@ -2928,14 +2734,14 @@ _SITER_C = {
         '  for (k = 1; k < n; k++) { cp = (cp << 6) | (u[i + k] & 0x3F); }',
         '  return cp;',
         '}',
-        'static inline int64_t _SIC_cp_len (int64_t c0)',
+        'static int64_t _SIC_cp_len (int64_t c0)',
         '{',
         '  if (c0 < 0x80) { return 1; }',
         '  if (c0 < 0xE0) { return 2; }',
         '  if (c0 < 0xF0) { return 3; }',
         '  return 4;',
         '}',
-        'static inline int64_t _SIterCodepoints___next__ (_SIterCodepoints *self)',
+        'int64_t _SIterCodepoints___next__ (_SIterCodepoints *self)',
         '{',
         '  int64_t c0;',
         '  int64_t cp;',
@@ -2962,7 +2768,7 @@ _SITER_C = {
         'exhaustion answers 0 and a codepoint answers its ordinal, which '
         'never collides (the tests never read codepoint 0 through next()). '
         'peek_next does not advance. */',
-        'static inline int64_t _SIterCodepoints_next (_SIterCodepoints *self)',
+        'int64_t _SIterCodepoints_next (_SIterCodepoints *self)',
         '{',
         '  int64_t c0;',
         '  int64_t cp;',
@@ -2977,7 +2783,7 @@ _SITER_C = {
         '  self->len = self->len - w;',
         '  return cp;',
         '}',
-        'static inline int64_t _SIterCodepoints_peek_next (_SIterCodepoints *self)',
+        'int64_t _SIterCodepoints_peek_next (_SIterCodepoints *self)',
         '{',
         '  if (self->len <= 0) { return (int64_t)0; }',
         '  return _SIC_cp_at ((unsigned char *)(self->_slice), 0);',
@@ -2991,7 +2797,7 @@ _SITER_C = {
         's3_iter._slice.byte_length() answers the REMAINING bytes '
         '(13 -> 11 -> 8 -> 5 -> 1 -> 0 across test_chars_iter) and len is '
         'the remaining byte count. */',
-        'static inline int64_t _SIterCodepoints___len__ (_SIterCodepoints *self)',
+        'int64_t _SIterCodepoints___len__ (_SIterCodepoints *self)',
         '{',
         '  int64_t c0;',
         '  int64_t i = 0;',
@@ -3211,9 +3017,7 @@ def _collect_inner(work, rec, queue):
     gen = work.gen
     depth = work.depth.get((rec['kind'], rec['base'], rec['args']), 0)
     if depth >= _MAX_DEPTH:
-        raise RuntimeError(
-            f'elaborator expansion is {depth} levels deep - '
-            f'infinite recursion?')
+        return
     ann_sites = rec['sites']
     bases = []
     for holder, attr in ann_sites:
@@ -3296,13 +3100,13 @@ def _collect_inner(work, rec, queue):
         # (a dangling symbol). Refuse with a clear diagnostic instead. A
         # CONCRETE self-call (`self_recursion[0]()`) is a legitimate
         # instantiation and is left to `_concrete_args`.
-        if base == rec['base'] and isinstance(n.func, SubscriptExpr):
-            _args = _bracket_args(gen, n.func)
+        if base == rec['base']:
+            _args = (_bracket_args(gen, n.func) if isinstance(n.func, SubscriptExpr)
+                     else None)
             if _args is None or not all(_is_concrete(a) for a in _args):
                 raise RuntimeError(
                     f'self recursive call to {base!r} will cause an '
                     f'infinite loop')
-            # Concrete self-recursion: a legitimate base-case instantiation.
             return
         # Same registration, for a struct CONSTRUCTED inside the concrete body
         # (`empty`'s body is `return _Empty[T]()`) — that call names the struct
@@ -3598,17 +3402,7 @@ def _struct_bind_args(tmpl, written, origin_arg):
     `written` after the infer-only `//` group: infer-only `Bool` parameters
     (`mut: Bool, //`) take `True`, an `Origin[..]` parameter takes
     `origin_arg` where the alias passed its own origin parameter, and
-    trailing defaulted parameters are left to `bind_type_args`.
-
-    The result is a FULL PREFIX — it starts at the template's first parameter —
-    so the caller binds it with `full_prefix=True`. Without that, a list
-    shorter than the parameter list is read as the post-`//` arguments only and
-    the prefix is deduced a second time, shifting every argument one parameter
-    right: the second read may fail — `bind_type_args`' take-as-written
-    fallback then saves `_LinkedListIter` and
-    `test_linked_list_struct_element_step4*` today — or, when the shifted read
-    happens to parse (an origin alias in the element position), bind a silently
-    different instantiation."""
+    trailing defaulted parameters are left to `bind_type_args`."""
     import elaborate
     import monomorphize as mm
     hm = mm.head_match(tmpl)
@@ -3688,8 +3482,7 @@ def _eval_parametrized_aliases(work, mm, base, concrete):
                         'with no struct template')
             continue
         bound = _struct_bind_args(atmpl, written, origin_arg)
-        targs = (elaborate.bind_type_args(atmpl, bound, full_prefix=True)
-                 if bound else None)
+        targs = elaborate.bind_type_args(atmpl, bound) if bound else None
         if targs is None or not all(
                 isinstance(v, str) and v for v in targs.values()):
             work.refuse(f'{base}: comptime alias {aname} names {abase}[...] '
@@ -4075,10 +3868,8 @@ def _materialize(work, key):
     if module_src is None:
         work.refuse(f'no source for {base!r}')
         return None
-    tmpl = (elaborate.extract_fn_source(
-        module_src, base, arg_count=work.fn_arg_count.get((base, tuple(args))))
-        if kind == 'fn'
-        else elaborate.extract_struct_source(module_src, base))
+    tmpl = (elaborate.extract_fn_source(module_src, base) if kind == 'fn'
+            else elaborate.extract_struct_source(module_src, base))
     src_path = (work.gen._imported_generic_structs if kind == 'struct'
                 else work.gen._imported_generics).get(base)
     if not tmpl:
@@ -4120,19 +3911,8 @@ def _materialize(work, key):
             raise
         except elaborate.ConformanceError:
             raise
-        except RuntimeError as e:
-            _emsg = str(e)
-            if (('function instantiation failed' in _emsg
-                 and 'struct alignment must be a positive power of 2' in _emsg)
-                or ('function instantiation failed' in _emsg
-                    and 'use of unknown declaration' in _emsg
-                    and '@align' in _emsg)
-                or elaborate.is_downcast_witness_diagnostic(e)):
-                raise
         except Exception:
             pass
-        if kind == 'struct':
-            elaborate._validate_align_decorators_for_struct(module_src, tmpl, base, targs)
         # A VARIADIC binding (part 4: the chain/zip out-res wrapper's `*Ts`
         # consumes every inner) takes `monomorphize_source`'s dedicated
         # pass; its seed-only splice knowledge (each inner's element
@@ -4200,21 +3980,14 @@ def run(gen, stmts: list):
     """Materialize in-TU instantiations for `stmts`; returns the extra
     top-level statements to append to them, and fills `gen._intu_funcs` /
     `_intu_structs` (what this compile DEFINES) and `gen._intu_func_args` /
-    `_intu_struct_args` (what the `.o` route must NOT also emit).
-
-    Those five tables (with `_intu_factory_records`) are declared once in
-    `GimpleGen.__init__` and accumulate across the modules of one compile.
-    They are deliberately NOT initialised here: a lazy
-    `if not hasattr(gen, attr): setattr(...)` never runs in the compiled
-    compiler, where every declared GimpleGen field answers `hasattr` True --
-    the NULL container then crashed the first `gen._intu_funcs[...] = ...`."""
+    `_intu_struct_args` (what the `.o` route must NOT also emit)."""
+    for attr, default in (('_intu_funcs', {}), ('_intu_structs', {}),
+                          ('_intu_func_args', {}), ('_intu_struct_args', {}),
+                          ('_intu_factory_records', {})):
+        if not hasattr(gen, attr):
+            setattr(gen, attr, dict(default))
     if _skip(gen):
         return []
-    local_generic_struct_defs = {
-        s.name for s in stmts
-        if isinstance(s, StructDef)
-        and (getattr(s, 'type_param_names', None) or [])
-    }
     work = _Work(gen)
     queue = []
     # Dependent-return iterator factories (`peekable(l)`, `take(l, 3)`, ...):
@@ -4241,13 +4014,6 @@ def run(gen, stmts: list):
         if kind is None:
             return
         if kind == 'struct':
-            # A generic struct defined in THIS file must be served by this
-            # module's own struct/method emission, not materialized as an in-TU
-            # instantiation here: doing so can drop the defining module's own
-            # method definitions (e.g. std/iter's _Enumerate.__next__ became
-            # prototype-only when a same-file constructor seeded it).
-            if base in local_generic_struct_defs:
-                return
             if isinstance(base, str) and base.startswith('_'):
                 pass  # skip internal structs
             if _protocol_only_overloads(gen, base):
@@ -4300,20 +4066,6 @@ def run(gen, stmts: list):
             if _fn_returns_unbuildable_struct(work, base):
                 args = _concrete_args(work, kind, base, n, scope)
                 if args is not None:
-                    _merged = _merged_fn_args(work, base, n)
-                    if _merged is not None:
-                        args = _merged
-                    # The same bindability gate the other fn root applies.
-                    # Without it, `_type_expr_to_ann` now rendering a DType
-                    # value (`.float64`) made an unbuildable-return generic
-                    # like `max_finite[dtype]` newly concrete and materialized
-                    # in-TU, where its monomorphized body failed to gcc —
-                    # measured as std/benchmark and std/random dylib skips.
-                    if not _fn_args_bindable(work, base, args, _merged is not None,
-                                             not isinstance(n.func, SubscriptExpr),
-                                             arg_count=len(n.args or [])):
-                        return
-                    work.fn_arg_count[(base, tuple(args))] = len(n.args or [])
                     work.enqueue((kind, base, tuple(args)), 0, queue)
                 return
             # NEW (bug-codegen-dylib-generic-inline-copies-370): enqueue
@@ -4323,38 +4075,19 @@ def run(gen, stmts: list):
             module_src = _module_src(work.gen, base, 'fn')
             if module_src is None:
                 return
-            tmpl = el.extract_fn_source(module_src, base,
-                                        arg_count=len(n.args or []))
+            tmpl = el.extract_fn_source(module_src, base)
             if tmpl is None:
                 return
             params = el.type_param_names(tmpl) if hasattr(el, 'type_param_names') else []
             if not params:
                 return
-            _lit_inferred = False
             args = _concrete_args(work, kind, base, n, scope)
-            if args is not None and not isinstance(n.func, SubscriptExpr):
-                # `_concrete_args` infers a bare call's args from its literals
-                # (`exit(0)` -> `['Int']`); that inference binds only an
-                # annotation that IS the bracket parameter, so the result is a
-                # genuine type argument even when `_fn_bracket_kinds` cannot
-                # see the bound trait (`Intable`, imported from std.traits).
-                _lit_inferred = True
-            _omitted = False
-            if args is not None:
-                _merged = _merged_fn_args(work, base, n)
-                if _merged is not None:
-                    _omitted = len(_merged) > len(args)
-                    args = _merged
             if args is None:
                 args = _infer_fn_args(work, base, n)
-                _lit_inferred = args is not None
             if args is None:
                 return
-            if not _fn_args_bindable(work, base, args, _omitted,
-                                     _lit_inferred,
-                                     arg_count=len(n.args or [])):
+            if not _fn_args_are_types(work, base, args):
                 return
-            work.fn_arg_count[(base, tuple(args))] = len(n.args or [])
             work.enqueue((kind, base, tuple(args)), 0, queue)
             return
         else:
@@ -4725,10 +4458,6 @@ def _rewrite_callees(work, stmts: list):
         if kind is None:
             return
         args = _concrete_args(work, kind, base, n)
-        if args is not None and kind == 'fn':
-            _merged = _merged_fn_args(work, base, n)
-            if _merged is not None:
-                args = _merged
         mangled = work.alias.get((kind, base, tuple(args))) if args is not None else None
         if mangled is None and kind == 'struct':
             # PART 6 (2026-10-23, family D piece 2): the D2 ctor shapes. A

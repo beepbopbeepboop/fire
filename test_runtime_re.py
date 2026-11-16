@@ -33,8 +33,8 @@ ENGINE_CASES = [
     (2, 0, r'[^/]*/[^/]*', 'ab/cd'), (2, 0, r'(?s:a.*)\Z', 'a/b/c'), (1, 0, r'a++b', 'aaab'),
     (1, 0, r'é+', 'xééx'), (1, 0, r'[é-ü]+', 'aéüb'),
     (1, 0, r'a\.b', 'a.b'), (1, 0, r'[.]', 'a.b'), (1, 0, r'(?i)abc', 'xABC'),
-    (1, 0, r'a{,2}', 'aaa'), (1, 0, r'a{x', 'a{x'), (2, 0, r'(?s:.*\.py)\Z', 'abc.py'),
-    (2, 0, r'(?s:a(?>.*?b)c.*)\Z', 'axxbcyy'),
+    (1, 0, r'a{,2}', 'aaa'), (1, 0, r'a{x', 'a{x'), (2, 0, r'(?s:.*\.py)\z', 'abc.py'),
+    (2, 0, r'(?s:a(?>.*?b)c.*)\z', 'axxbcyy'),
 ]
 
 
@@ -94,7 +94,7 @@ def main():
     print([m.group(1) for m in re.compile(r'(.)\1').finditer("aabbcdde")])
     named = re.compile(r'(?P<k>\w+)=(?P<v>\w+)').match("key=val")
     print(named.group('k'), named.group('v'))
-    print(re.compile(r'(?s:a.*)\Z').match("a\nb") is not None)
+    print(re.compile(r'(?s:a.*)\z').match("a\nb") is not None)
 
 main()
 '''

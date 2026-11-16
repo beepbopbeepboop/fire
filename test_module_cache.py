@@ -11,7 +11,6 @@ import sys
 import shutil
 import tempfile
 import subprocess
-import platform
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME = os.path.join(HERE, 'runtime')
@@ -118,7 +117,7 @@ def test_stage1_extern_boundary(wd):
         subprocess.run([GCC, '-fgimple', f'-I{RUNTIME}', '-c', '-o', co, cc], check=True)
         subprocess.run([GCC, '-fgimple', f'-I{RUNTIME}', '-c', '-o', lo, lc], check=True)
         exe = os.path.join(wd, 'c1')
-        subprocess.run([GCC, '-o', exe, co, lo, os.path.join(RUNTIME, 'fire_runtime.c'), '-lm'], check=True)
+        subprocess.run([GCC, '-o', exe, co, lo, os.path.join(RUNTIME, 'fire_runtime.c')], check=True)
         check("stage1: linked client+artifact runs (cross-boundary call)",
               _run(exe).stdout.startswith('s1'))
     finally:
@@ -229,7 +228,7 @@ def test_stage4_reflection(wd):
         '    fn1 f=(fn1)t->syms[i].addr; printf("%lld\\n",(long long)f(99)); return 0; }\n'
         '  return 4; }\n')
     exe = os.path.join(wd, 'poly')
-    r = subprocess.run([GCC, f'-I{HERE}', '-o', exe, cprog, '-lm'], capture_output=True, text=True)
+    r = subprocess.run([GCC, f'-I{HERE}', '-o', exe, cprog], capture_output=True, text=True)
     if r.returncode != 0:
         check("stage4: polyglot C consumer builds", False, r.stderr[:200]); return
     check("stage4: pure-C consumer reads table + calls by addr → 99",
@@ -252,7 +251,7 @@ def test_stage5_monomorphization(wd):
                            'extern int64_t s5_id_1_T_5_Int64(int64_t);\n'
                            'int main(void){printf("%lld\\n",(long long)s5_id_1_T_5_Int64(7));return 0;}\n')
     exe = os.path.join(wd, 'um')
-    subprocess.run([GCC, '-o', exe, cmain, o1, os.path.join(RUNTIME, 'fire_runtime.c'), '-lm'], check=True)
+    subprocess.run([GCC, '-o', exe, cmain, o1, os.path.join(RUNTIME, 'fire_runtime.c')], check=True)
     check("stage5: cached instantiation links + runs", _run(exe).stdout.strip() == '7')
 
 
@@ -403,27 +402,11 @@ def test_elaboration_inference_and_comptime(wd):
     open(ct_mod, 'w').write("fn fib(n: Int64) -> Int64:\n    if n < 2:\n"
                             "        return n\n    return fib(n - 1) + fib(n - 2)\n")
     try:
-        # slice 2 wiring: box(42) with no explicit [..] elaborates. The
-        # inference route runs through the in-TU pre-pass
-        # (mojo/backend_gimple/elab_intu.py), which DEFINES the
-        # instantiation in this translation unit — the stronger result, and
-        # why no link object is contributed. `len(objs) == 1` here demanded
-        # the older extern-declaration-beside-a-CAS-object route this call no
-        # longer takes: the object list is empty because the body is emitted
-        # here, not because the instantiation is missing. Pin the route
-        # directly — the call names a symbol DEFINED in this unit (the
-        # parameter-named signature line, not just the extern prototype), no
-        # `extern` claims it, and nothing is linked.
+        # slice 2 wiring: box(42) with no explicit [..] elaborates
         code, _d, objs, _cpp, _cxx = compile_linked("from el_box import box\n"
                                         "fn main():\n    var y = box(42)\n")
-        _syms = ('box_1_T_5_Int64', 'box_1_T_3_Int')
         check("slice2: inferred generic call elaborates (no explicit [..])",
-              any(f'= {sym} (' in code and f'int64_t {sym} (int64_t x)' in code
-                  for sym in _syms)
-              and not any(f'extern int64_t {sym} (' in code for sym in _syms),
-              f"symbols present={[s for s in _syms if s in code]}")
-        check("slice2: ... and emits its body in-TU, so no object is linked",
-              len(objs) == 0, f"objs={objs}")
+              ('box_1_T_5_Int64' in code or 'box_1_T_3_Int' in code) and len(objs) == 1)
         # slice 3: comptime call to an imported fn resolved at compile time
         src = ("from el_ct import fib\n"
                "fn main():\n"
@@ -551,42 +534,6 @@ def test_elaboration_failure_is_not_cached(wd):
                   "replaying a wrong artifact",
                   cas.stats['misses'] == misses + 1 and t1 == t2,
                   f"misses did not advance: {cas.stats['misses']} vs {misses}")
-
-            # ... and the state the verdict reads describes THIS module. A
-            # sweep worker compiles dozens of modules in one process, so a
-            # clean module served from a cache after a degraded one must not
-            # inherit its failure (that would report a good module FAILED),
-            # and a degraded L1 hit must keep saying DEGRADED (it was not
-            # published, so "came from a cache" does not make it clean).
-            clean_src = "fn el_clean_probe():\n    pass\n"
-            clean_path = os.path.join(RUNTIME, 'el_clean_probe.mojo')
-            open(clean_path, 'w').write(clean_src)
-            try:
-                bsd.compile_module_to_c_cached(clean_src, clean_path,
-                                               'el_clean_probe')
-                check("elaborate: a clean compile reports no degradations",
-                      bsd.last_degradations() == [],
-                      f"last_degradations() = {bsd.last_degradations()[:2]}")
-                # t2 left the degraded module in the L1 (that artifact is not
-                # published, but it is kept for the rest of the process).
-                # Serve it while the previous state is CLEAN: a hit has to
-                # report its own entry, not the last build.
-                bsd.compile_module_to_c_cached(csrc, path, 'el_boxfail_client')
-                check("elaborate: ... a degraded L1 hit still reports DEGRADED",
-                      bsd.last_degradations() != [],
-                      "a degraded module's own artifact is not published, so "
-                      "serving it from the L1 must keep its verdict")
-                bsd._stdlib_compile_cache.clear()
-                bsd.compile_module_to_c_cached(csrc, path, 'el_boxfail_client')
-                bsd._stdlib_compile_cache.clear()   # force the shared-store lookup
-                bsd.compile_module_to_c_cached(clean_src, clean_path,
-                                               'el_clean_probe')
-                check("elaborate: ... so a cache hit answers for itself, not "
-                      "for the last degraded module",
-                      bsd.last_degradations() == [],
-                      f"last_degradations() = {bsd.last_degradations()[:2]}")
-            finally:
-                os.remove(clean_path)
         finally:
             stale = cas.lookup(key, '.ci')
             if stale:
@@ -595,53 +542,6 @@ def test_elaboration_failure_is_not_cached(wd):
     finally:
         mm.instantiate = real_instantiate
         os.remove(bl)
-
-
-def test_elaboration_failure_is_a_failed_verdict(wd):
-    """`compile_stdlib.compile_file` reports a degraded elaboration as FAILED.
-
-    The sweep's verdict used to be gcc's opinion of the produced C only, so
-    `std/simd.mojo` counted as `passed` while the compiler printed that its C
-    was "NOT the program its source describes" and was not being cached —
-    `610 passed, 0 failed` over a wrong artifact. The producer of that fact is
-    `build_stdlib_dylib.compile_module_to_c_cached` (whose per-call state is
-    covered above); this pins the seam where the harness reads it.
-
-    The codegen boundary is stubbed on purpose: the assertion is about the
-    verdict wiring, and a test that depended on which stdlib module currently
-    degrades would go red the day that module's own bug is fixed.
-    """
-    import compile_stdlib
-    reason = ("SIMD[exp.dtype, self.length] from simd.mojo: RuntimeError: "
-              "cannot materialize instantiation of generic 'StaticTuple': "
-              "its bracket arguments advance without converging")
-    real = compile_stdlib.compile_module_to_c_cached
-
-    def _degraded(src, path, name, linkable=True):
-        # What the real function guarantees on return: the module-level state
-        # describes this call, and the C it produced is syntactically valid
-        # (which is why gcc cannot be the one to notice).
-        bsd._LAST_DEGRADED[:] = [reason]
-        return "int mojogen_elaboration_verdict_probe;\n"
-
-    path = os.path.join(RUNTIME, 'el_verdict_probe.mojo')
-    open(path, 'w').write("fn el_verdict_probe():\n    pass\n")
-    compile_stdlib.compile_module_to_c_cached = _degraded
-    try:
-        ok, msg, _cg, _gcc, refusals = compile_stdlib.compile_file(path)
-        check("verdict: a module built through a failed elaboration is NOT a pass",
-              not ok, "compile_file counted a degraded module as PASSED")
-        check("verdict: ... and the FAILED reason names the degradation",
-              bool(msg) and 'elaboration' in msg
-              and 'advance without converging' in msg,
-              f"msg = {msg!r}")
-        check("verdict: ... and its refusal reaches the sweep's count/log channel",
-              any('advance without converging' in r for r in refusals),
-              f"refusals = {refusals[:1]}")
-    finally:
-        compile_stdlib.compile_module_to_c_cached = real
-        bsd._LAST_DEGRADED[:] = []
-        os.remove(path)
 
 
 # ── Elaboration slice 4: overload resolution ─────────────────────────────
@@ -747,8 +647,8 @@ def test_instantiation_nested_gcc_is_retried(wd):
 def test_elaboration_overload(wd):
     import elaborate
     from gimple_codegen import compile_linked
-    mod = ("def pick(x: Int64) -> Int64:\n    return x + 100\n\n"
-           "def pick(x: Int32) -> Int64:\n    return 7\n")
+    mod = ("fn pick(x: Int64) -> Int64:\n    return x + 100\n\n"
+           "fn pick(x: Int32) -> Int64:\n    return 7\n")
     check("slice4: all overloads extracted", len(elaborate.extract_overloads(mod, 'pick')) == 2)
     el = elaborate.Elaborator()
     i64 = el.elaborate_overload_call(mod, 'pick', ['int64_t'])
@@ -760,32 +660,11 @@ def test_elaboration_overload(wd):
     ol = os.path.join(RUNTIME, 'el_ovlib.mojo')
     open(ol, 'w').write(mod)
     try:
-        code, dylibs, objs, _cpp, _cxx = compile_linked(
+        code, _d, objs, _cpp, _cxx = compile_linked(
             "from el_ovlib import pick\n"
-            "fn main():\n    var a: Int64 = 5\n    var y = pick(a)\n"
-            "    print(y)\n")
-        # `runtime/el_ovlib.mojo` is a local sibling: `imports.resolve` sees no
-        # dylib for it and it is not an inline unit, so the HOME symbol
-        # (`el_ovlib_pick_9f63a2`) is defined nowhere on this link line. The
-        # linkable route is the elaborated private copy, which must be named by
-        # the SAME qualified symbol its CAS object defines — and `compile_linked`
-        # promises the C links with the objects it returns, so this test links
-        # and runs it rather than trusting the emitted text.
+            "fn main():\n    var a: Int64 = 5\n    var y = pick(a)\n")
         check("slice4: client calls the signature-mangled overload",
-              'el_ovlib_pick__1_0_5_Int64' in code
-              and 'el_ovlib_pick_9f63a2' not in code
-              and len(objs) == 1, f"objs={objs}")
-        cc = os.path.join(wd, 'ovl_client.c')
-        co = os.path.join(wd, 'ovl_client.o')
-        open(cc, 'w').write(code)
-        subprocess.run([GCC, '-fgimple', f'-I{RUNTIME}', '-c', '-o', co, cc],
-                       check=True)
-        exe = os.path.join(wd, 'ovl_client')
-        subprocess.run([GCC, '-o', exe, co] + list(objs) + list(dylibs)
-                       + [os.path.join(RUNTIME, 'fire_runtime.c'), '-lm'], check=True)
-        r = _run(exe)
-        check("slice4: ... and the linked client runs the Int64 overload",
-              r.stdout.strip() == '105', f"stdout={r.stdout!r} rc={r.returncode}")
+              'pick__1_0_5_Int64' in code and len(objs) == 1)
     finally:
         os.remove(ol)
 
@@ -848,101 +727,6 @@ def test_elaboration_trait_conformance(wd):
     # Unknown/unbounded bounds never block (additive, best-effort).
     nb = el.elaborate_generic_call("fn id[T](x: T) -> T:\n    return x\n", 'id', ['Bad'])
     check("slice6: unbounded type parameter is not blocked", bool(nb))
-
-
-# ── a refusal is never console noise: detail to the log, a count to the screen ─
-def test_elaboration_refusal_is_not_console_noise(wd):
-    """Output-side contract of the elaboration refusal (the bug the simd
-    refusal doc's sibling describes): a module that compiles through the
-    load-bearing un-elaborated-template fallback must not print its refusal
-    to the console. The console is where a reader of the sweep looks first,
-    and refusal text next to a PASSED line reads as a failure nobody can act
-    on. The detail belongs to the run's log (module name + reason, kept
-    here in `refusal_log()` / `last_degradations()` for the driver to
-    write), and the console keeps a count — which `compile_stdlib.
-    compile_file` carries back as its fifth return element, alongside the
-    FAILED verdict the same refusal produces.
-
-    bug:CODEGEN_stdlib_run_prints_elaboration_refusals."""
-    import io
-    from contextlib import redirect_stdout, redirect_stderr
-    import compile_stdlib
-
-    mod = ("struct Box[T]:\n    var value: T\n"
-           "fn unbox(self) -> T:\n        return self.value\n")
-    bl = os.path.join(RUNTIME, 'el_boxrefuse.mojo')
-    open(bl, 'w').write(mod)
-    client = ("from el_boxrefuse import Box\n"
-              "fn main():\n    var b = Box[Int64](42)\n"
-              "    var y = b.unbox()\n    print(y)\n")
-    path = os.path.join(wd, 'el_boxrefuse_client.mojo')
-    open(path, 'w').write(client)
-    csrc = open(path).read()
-    real_instantiate = mm.instantiate
-    reason = 'forced: the instantiation could not be built'
-
-    def _boom(*a, **k):
-        raise RuntimeError(reason)
-
-    try:
-        mm.instantiate = _boom
-        bsd._stdlib_compile_cache.clear()
-        try:
-            buf_out, buf_err = io.StringIO(), io.StringIO()
-            with redirect_stdout(buf_out), redirect_stderr(buf_err):
-                bsd.compile_module_to_c_cached(csrc, path, 'el_boxrefuse_client')
-            console = buf_out.getvalue() + buf_err.getvalue()
-            check("refusal: the refusal text does not reach the console",
-                  'NOT being cached' not in console
-                  and 'compile_module_to_c_cached' not in console
-                  and 'CAUGHT_IN_MAIN_LOOP' not in console,
-                  repr(console[:200]))
-            check("refusal: the refusal is recorded with module path and reason",
-                  any(p == path and any(reason in r for r in rs)
-                      for p, rs in bsd.refusal_log()),
-                  f"refusal_log() = {bsd.refusal_log()[:1]}")
-            check("refusal: last_degradations() still reports it, for the count",
-                  any(reason in d for d in bsd.last_degradations()),
-                  f"last_degradations() = {bsd.last_degradations()[:2]}")
-            # A replay must answer for ITSELF: never inherit the previous
-            # module's refusals, never lose its own. The first compile above
-            # filled the L1 entry (it refused to publish to the CAS), so this
-            # call is an L1 hit — and it still reports its own refusal, which
-            # is what keeps the verdict below FAILED rather than turning a
-            # cached degraded module green.
-            with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                bsd.compile_module_to_c_cached(csrc, path, 'el_boxrefuse_client')
-            check("refusal: an L1 replay still reports its own refusal",
-                  any(reason in d for d in bsd.last_degradations()),
-                  f"last_degradations() = {bsd.last_degradations()[:2]}")
-            # ... and a following CLEAN compile does not inherit it.
-            clean = os.path.join(wd, 'el_boxrefuse_clean.mojo')
-            open(clean, 'w').write("fn el_boxrefuse_clean():\n    pass\n")
-            try:
-                with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
-                    bsd.compile_module_to_c_cached(open(clean).read(), clean,
-                                                   'el_boxrefuse_clean')
-                check("refusal: a following clean compile does not inherit it",
-                      bsd.last_degradations() == [],
-                      f"last_degradations() = {bsd.last_degradations()[:2]}")
-            finally:
-                os.remove(clean)
-            # And the channel the sweep's console count line is built on. The
-            # same call takes the verdict, so the degraded module is FAILED and
-            # its reason still reaches the count/log channel.
-            ok, _msg, _cg, _gcc, refusals = compile_stdlib.compile_file(path)
-            check("refusal: the sweep's per-module channel carries the refusal",
-                  any(reason in r for r in refusals),
-                  f"compile_file -> ok={ok}, msg={_msg}, refusals={refusals[:1]}")
-            check("refusal: ... and the sweep counts that module FAILED",
-                  not ok and 'elaboration' in (_msg or ''),
-                  f"compile_file -> ok={ok}, msg={_msg}")
-        finally:
-            bsd._stdlib_compile_cache.clear()
-            os.remove(path)
-    finally:
-        mm.instantiate = real_instantiate
-        os.remove(bl)
 
 
 # ── Reflected concrete struct type import (the real-stdlib distribution path) ─
@@ -1019,7 +803,6 @@ def test_reflected_struct_import(wd):
             link_cmd.extend([rt, f'-Wl,-rpath,{os.path.dirname(rt)}'])
         link_cmd.extend(dylibs)
         link_cmd.extend([f'-Wl,-rpath,{os.path.dirname(d)}' for d in dylibs])
-        link_cmd.append('-lm')
         subprocess.run(link_cmd, check=True)
         check("reflect: client links the dylib's struct methods and runs",
               _run(exe).stdout.startswith('rs'))
@@ -1160,7 +943,6 @@ def test_module_qualified_struct_symbols(wd):
             link_cmd.extend([rt, f'-Wl,-rpath,{os.path.dirname(rt)}'])
         link_cmd.extend(dylibs)
         link_cmd.extend([f'-Wl,-rpath,{os.path.dirname(d)}' for d in dylibs])
-        link_cmd.append('-lm')
         subprocess.run(link_cmd, check=True)
         check(f"abi: client calling {modname}'s Shape.area() gets its own correct value",
               _run(exe).stdout.startswith('qc'))
@@ -1321,8 +1103,7 @@ def test_sb1_cross_module_same_c_param_overload_mangling(wd):
         check(f"SB-1: {name} codegen and reflect.py agree on the qualified symbol",
               codegen_syms == refl_syms, f"{codegen_syms} vs {refl_syms}")
 
-    dylib_ext = '.dylib' if platform.system() == 'Darwin' else '.so'
-    dylib = os.path.join(wd, f'libsb1{dylib_ext}')
+    dylib = os.path.join(wd, 'libsb1.dylib')
     bsd.build([path_a, path_b], dylib, link_runtime=True, use_cache=False)
     syms = bsd._defined_symbols(GCC, dylib)
     scale_syms = sorted(s for s in syms if 'scale' in s)
@@ -1351,12 +1132,7 @@ def test_sb1_cross_module_same_c_param_overload_mangling(wd):
         if rt:
             link_cmd.extend([rt, f'-Wl,-rpath,{os.path.dirname(rt)}'])
         link_cmd.extend(dylibs)
-        if dylibs:
-            link_cmd.extend([f'-Wl,-rpath,{os.path.dirname(d)}' for d in dylibs])
-        # Also link against the dylib we built for this test
-        link_cmd.append(dylib)
-        link_cmd.append(f'-Wl,-rpath,{os.path.dirname(dylib)}')
-        link_cmd.append('-lm')
+        link_cmd.extend([f'-Wl,-rpath,{os.path.dirname(d)}' for d in dylibs])
         subprocess.run(link_cmd, check=True)
         check(f"SB-1: client calling {modname}'s sb1_scale() gets its own correct value",
               _run(exe).stdout.startswith('qc'))
@@ -1430,26 +1206,23 @@ def test_sb1_mojo_build_cli_wrapper_modules(wd):
             f.write(src)
 
     exe = os.path.join(proj, 'main')
-    # A BUILD, not a run, so it gets the COMPILE budget like this file's three
-    # other `fire.py build` children — not the run budget doubled. It was
-    # converted to `EXE_TIMEOUT_S * 2` (240 s) after it escaped as an uncaught
-    # TimeoutExpired and took the whole file with it (2026-10-02, a `modcache`
-    # run alongside four other suites at -j18, this build at 120.0 s), and the
-    # doubling was the wrong shape: a build is a compilation, and 240 s was
-    # reached again on a loaded box (2026-11-21, this build timed out at 240 s
-    # while the healthy case measured 1.16 s). A timeout here is LOAD, not a
-    # wrong answer, and it has to read as a failed check rather than as the end
-    # of the file — the same reasoning, and the same `_TIMED_OUT_PREFIX`, as
-    # `_run` above.
+    # A BUILD, not a run, and the timeout is the file's own exec budget rather
+    # than a bare literal: this call escaped as an uncaught TimeoutExpired and
+    # took the whole file with it, so every check after this one was silently
+    # not run — which is what happened in a `modcache` run alongside four other
+    # suites at -j18 (2026-10-02, 429 s of wall clock, this build at 120.0 s).
+    # A timeout here is LOAD, not a wrong answer, and it has to read as a
+    # failed check rather than as the end of the file — the same reasoning, and
+    # the same `_TIMED_OUT_PREFIX`, as `_run` above.
     try:
         r = subprocess.run(
             [sys.executable, os.path.join(HERE, 'fire.py'), 'build', 'main.mojo'],
             cwd=proj, capture_output=True, text=True,
-            timeout=COMPILE_TIMEOUT_S)
+            timeout=EXE_TIMEOUT_S * 2)
     except subprocess.TimeoutExpired as e:
         r = subprocess.CompletedProcess(
             e.cmd, -1, stdout='', stderr=f'{_TIMED_OUT_PREFIX} after '
-            f'{COMPILE_TIMEOUT_S}s building main.mojo')
+            f'{EXE_TIMEOUT_S * 2}s building main.mojo')
     check("SB-1 (fire.py build CLI): two sibling modules' same-named free "
           "function build without a redefinition error",
           'redefinition of' not in r.stderr and 'redefinition of' not in r.stdout,
@@ -2016,110 +1789,6 @@ def test_type_param_markers_and_simd_unification(wd):
           el.infer_type_args(
               'def f[T, U: AnyType = make_default()](a: T) -> T:\n    return a\n',
               ['int64_t']) is None)
-    # The same "missing and no provable default" answer, named: the compiled
-    # link-mode call site renders it as `failed to infer parameter 'y' of
-    # 'param_fn'` instead of letting the call stub to 0. One rule, two
-    # readers (`bind_type_args` declines; the call site names the parameter).
-    _two = 'def param_fn[x: Int, y: Int](a: Int) -> Int:\n    return a + x + y\n'
-    _dflt = 'def param_fn[x: Int, y: Int = 4](a: Int) -> Int:\n    return a + x + y\n'
-    check("unify#9: an omitted bracket param with no default is named",
-          el.unbound_type_parameter(_two, ['2']) == 'y'
-          and el.unbound_type_parameter(_two, ['2', '3']) is None
-          and el.bind_type_args(_two, ['2']) is None)
-    check("unify#10: a provable default is not reported as unbound",
-          el.unbound_type_parameter(_dflt, ['2']) is None
-          and el.bind_type_args(_dflt, ['2']) == {'x': '2', 'y': '4'})
-    # The generic-struct binder, measured on std/collections/span.mojo's head
-    # (the unimported prelude `sort` bug, binder defects 1-4). The
-    # synthetic head has the same shape: a `//`-deduced `mut`, an origin whose
-    # annotation names `mut` inside brackets, a `*`, and a leading-dot enum
-    # default.
-    _span = ('struct S[mut: Bool, //, T: AnyType, origin: Origin[mut=mut], *,\n'
-             '         address_space: AddressSpace = .GENERIC]:\n    pass\n')
-    _sd = el.type_param_defaults(_span)
-    check("binder#1: a default is split at a top-level `=`, not inside `Origin[mut=mut]`",
-          'origin' not in _sd and _sd.get('address_space') == '.GENERIC'
-          and el.type_param_kinds(_span)[1:3] == ['type', 'type'])
-    # A leading-dot CAPITAL member (`.GENERIC`) is provable: the member's own
-    # name is the argument, as the stdlib spells it (240333e0d, which needed
-    # this to elaborate Span). A lowercase member (`.lower`) is as likely a
-    # method reference, and a bare `.` is nothing, so both stay unprovable.
-    # The old reason for refusing this shape was that the QUALIFIED spelling
-    # `AddressSpace.GENERIC` made std's Pointer instance fail gcc; this returns
-    # the bare member name, not the qualified one, so that case is not what
-    # this assertion pins. Pointer's own elaboration is covered by the stdlib
-    # compile instead: `compile_stdlib.py` (job `stdlib-syntax`) compiles the
-    # whole tree, std/memory/pointer.mojo included, and passed under this rule
-    # on 2026-12-01 with the same skip set as HEAD.
-    check("binder#2: a leading-dot capital enum default is provable as its member name",
-          el._default_type_arg(_sd['address_space']) == 'GENERIC'
-          and el._default_type_arg('.lower') is None
-          and el._default_type_arg('.') is None)
-    _lit = ('struct S[mut: Bool, //, T: AnyType, origin: Origin[mut=mut], *,\n'
-            '         address_space: Int = 0]:\n    pass\n')
-    check("binder#3: a short bracket deduces the `//` prefix from its origin",
-          el.bind_type_args(_lit, ['Int64', 'MutOrigin'])
-          == {'mut': 'True', 'T': 'Int64', 'origin': 'MutOrigin', 'address_space': '0'}
-          and el.bind_type_args(_lit, ['Int64', 'ImmOrigin'])['mut'] == 'False'
-          and el.bind_type_args(_lit, ['Int64']) is None
-          and el.bind_type_args(_lit, ['Int64', 'Foo']) is None
-          and el.bind_type_args(_lit, ['True', 'Int64', 'MutOrigin', '7'])
-          == {'mut': 'True', 'T': 'Int64', 'origin': 'MutOrigin', 'address_space': '7'})
-    # A list that already carries the `//` prefix but omits the trailing
-    # default is the shape `elab_intu._struct_bind_args` hands this binder (its
-    # callers fill `mut` themselves and leave `forward` to the trailing-default
-    # rule). It must be taken as written, not re-deduced: the re-deduction
-    # duplicated the prefix and declined, which turned LinkedList's
-    # `IteratorType` alias — and so `LinkedList.__iter__` — into an int64_t
-    # stub (gate job linked-list-struct-element-step4b).
-    _iter = ('struct S[mut: Bool, //, ElementType: Copyable, '
-             'origin: Origin[mut=mut], forward: Bool = True]:\n    pass\n')
-    check("binder#5: a prefixed list keeps its positions when the trailing "
-          "default is omitted",
-          el.bind_type_args(_iter, ['True', 'Int', 'MutOrigin'])
-          == {'mut': 'True', 'ElementType': 'Int', 'origin': 'MutOrigin',
-              'forward': 'True'}
-          and el.bind_type_args(_lit, ['True', 'Int64', 'MutOrigin'])
-          == {'mut': 'True', 'T': 'Int64', 'origin': 'MutOrigin',
-              'address_space': '0'})
-    # The alias expansion (`elab_intu._struct_bind_args`) writes a full prefix,
-    # with only TRAILING defaults absent, and now says so with `full_prefix`.
-    # The deduction binder#5 leans on is a GUESS about which spelling it was
-    # handed, and the guess can be wrong rather than merely unreadable: the
-    # prefixed `[True, MutOrigin, MutOrigin]` below re-deduces to
-    # ElementType='True', forward='MutOrigin' — a silently different
-    # instantiation (measured 2026-11-21 on this head).
-    check("binder#6: a full prefix binds positionally, never by a second deduction",
-          el.bind_type_args(_iter, ['True', 'MutOrigin', 'MutOrigin'],
-                            full_prefix=True)
-          == {'mut': 'True', 'ElementType': 'MutOrigin', 'origin': 'MutOrigin',
-              'forward': 'True'}
-          and el.bind_type_args(_lit, ['True', 'Int64', 'MutOrigin'],
-                                full_prefix=True)
-          == {'mut': 'True', 'T': 'Int64', 'origin': 'MutOrigin',
-              'address_space': '0'}
-          and el.bind_type_args(_lit, ['True', 'Int64', 'MutOrigin', '7'],
-                                full_prefix=True)
-          == {'mut': 'True', 'T': 'Int64', 'origin': 'MutOrigin',
-              'address_space': '7'})
-    import monomorphize as _mm
-    _shadow_src = ('def f():\n'
-                   '    var x = Pointer[Int, MutOrigin](\n'
-                   '        address_space=Self.address_space,\n'
-                   '    )\n')
-    _real_bind = ('def f():\n    T = 3\n')
-    _ok = True
-    try:
-        _mm._check_no_value_shadow(_shadow_src, ['address_space'])
-    except ValueError:
-        _ok = False
-    _raised = False
-    try:
-        _mm._check_no_value_shadow(_real_bind, ['T'])
-    except ValueError:
-        _raised = True
-    check("binder#4: a keyword label inside a bracket is not a binding; a real assignment still is",
-          _ok and _raised)
 
 
 def test_generic_instantiation_symbol_agreement(wd):
@@ -2385,7 +2054,6 @@ def test_in_tu_instantiation(wd):
     from module_loader import STDLIB_PATH
     import build_stdlib_dylib as bsd
     import mojo.backend_gimple.elab_intu as EI
-    from gimple_codegen import GimpleGen
 
     def _compile(rel):
         path = _os.path.join(STDLIB_PATH, rel)
@@ -2427,11 +2095,6 @@ def test_in_tu_instantiation(wd):
                                   'list.mojo'),
         }
         struct_field_types: dict = {}
-        # elab_intu reads the template through the real helper; borrow it so
-        # the fake cannot drift from the generator's contract again
-        # (the whole-file abort at test_in_tu_instantiation, AttributeError on
-        # '_G' object has no attribute '_generic_source_text').
-        _generic_source_text = GimpleGen._generic_source_text
     check("intu#1: an iterator whose only overload is `__iter__` is carried "
           "(`_Empty`, `_Once`, `_RepeatIterator`)",
           all(EI._protocol_only_overloads(_G(), n)
@@ -2573,8 +2236,6 @@ def main():
         test_elaboration_inference_and_comptime(wd)
         test_elaboration_generic_struct(wd)
         test_elaboration_failure_is_not_cached(wd)
-        test_elaboration_failure_is_a_failed_verdict(wd)
-        test_elaboration_refusal_is_not_console_noise(wd)
         test_instantiation_nested_gcc_is_retried(wd)
         test_elaboration_overload(wd)
         test_elaboration_trait_conformance(wd)

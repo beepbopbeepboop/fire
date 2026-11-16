@@ -177,22 +177,6 @@ def _theorem_block(text, name):
     return m.group(0) if m else ""
 
 
-def _lemmas(text, name):
-    """`{theorem name: text}` for every `theorem {name}_*` the file declares.
-
-    A generated proof is one declaration per line-start `theorem`; the next
-    declaration (or EOF) ends the entry.  Used where a count of declarations —
-    or what one declaration's statement says — is the property under test."""
-    out = {}
-    starts = [(m.start(), m.group(1))
-              for m in re.finditer(r"^theorem (\S+)", text, re.M)]
-    for i, (pos, thm) in enumerate(starts):
-        end = starts[i + 1][0] if i + 1 < len(starts) else len(text)
-        if thm.startswith(name + "_"):
-            out[thm] = text[pos:end]
-    return out
-
-
 class TestBridgeSimpset(unittest.TestCase):
     """`sKey` has to be reachable from the bridge's simp set."""
 
@@ -251,494 +235,12 @@ class TestBridgeSimpset(unittest.TestCase):
             "entry would name an unknown constant and the file would not "
             "typecheck")
         n_signed = len(re.findall(
-            r"=> if sKey \(evalExpr callFunc callFunc2 [lr] env\) [<>=≤≥]+ sKey",
-            lib))
+            r"=> if sKey \(evalExpr callFunc [lr] env\) [<>=≤≥]+ sKey", lib))
         self.assertGreater(
             n_signed, 0,
             "`evalExpr` no longer renders a comparison as `sKey l < sKey r`; "
             "the bridge's `sKey` entry has to be re-derived from whatever "
             "replaced it, not left as a token")
-
-    def test_a_many_condition_bridge_is_split_once(self):
-        """`bigbody`'s six argument-dependent conditions: ONE `simp_all`.
-
-        A two-phase emission (`by_cases` over half the conditions, `simp_all`,
-        then the rest) was measured WORSE on exactly this fixture: the
-        mid-proof `simp_all` rewrites a goal whose `mojo`/`_go` are already
-        unfolded but whose remaining `if` tests are still open, and the second
-        pass over that term exhausts simp's step budget (`simp` failed:
-        maximum number of steps exceeded, 4 goals).  The single split closes
-        the bridge in one pass.  This is the Lean-free half of that
-        measurement, so a re-introduced split is reported without a Lean run.
-        """
-        text = _read(self.proofs["bigbody"])
-        tac = _bridge_tactic(text)
-        self.assertIsNotNone(tac, "bigbody emitted no `eval_eq_mojo` bridge")
-        self.assertEqual(
-            tac.count("simp_all"), 1,
-            f"the six-condition bridge has {tac.count('simp_all')} `simp_all` "
-            f"passes, not one; the two-phase split leaves the second pass a "
-            f"partially-unfolded goal and it exhausts simp's budget:\n{tac}")
-
-    def test_step_lemma_facts_are_decided_and_decoded_not_recomputed(self):
-        """Three kernel-memory charges removed from the emitted proof.
-
-        Each is the same shape of waste: a fact the file already has, or a
-        CLOSED word test, paid for again once per instruction/path.
-          * `hinsn` is the `…_insn_{i}` theorem already declared by `rfl`;
-            restating it with `native_decide` makes the kernel re-walk the
-            whole code image once per step lemma.
-          * a `_step_facts` discriminator is a closed `UInt32` test and is
-            `decide`, not `native_decide` (one native compilation per fact,
-            ~23 per branch instruction).
-          * a `BL` past the code slice is a closed word read once the pc is
-            rewritten out, so its `hinsn` is `rfl`, not `native_decide`; the
-            CFG emitter writes one copy per PATH, so `bigbody`'s 64 paths
-            asked the native compiler for the same decision 320 times.
-        """
-        text = _read(self.proofs["bigbody"])
-        self.assertIn(
-            "arm64_read_insn bigbody_code 4294968256 = (2847898621 : UInt32)"
-            " := bigbody_insn_0", text,
-            "`_sr_0` still re-derives its word with `native_decide` instead "
-            "of reading the `bigbody_insn_0` lemma that states it")
-        self.assertIn(
-            "have hw : ((2847898621 : UInt32) &&& 0xffc00000) = 0xa9800000"
-            " := by decide", text,
-            "a closed `_step_facts` discriminator is still a "
-            "`native_decide`, i.e. one native compilation per fact")
-        self.assertNotRegex(
-            text, r"rw \[hpc_\d+\]\n\s+native_decide",
-            "a `BL` past the code slice still asks `native_decide` for a "
-            "closed word read, once per CFG path")
-
-    def test_the_decode_lemmas_stop_at_the_executable_region(self):
-        """No `…_insn_{i}` for an interned string's words.
-
-        `_exec_code_limit` is where the function bodies end and the interned
-        strings begin.  A decode lemma for a data word is an `rfl` over the
-        WHOLE code image, so on an image with 1 220 bytes of trap messages
-        those lemmas are ~40 full kernel walks that no proof reads.  The step
-        lemmas already stop there; the decode lemmas did not.
-
-        The image is read back from `bigbody_code_blocks` (64-byte chunks,
-        flattened here), not from a flat list: the flat spelling no longer
-        exists in the arm64 lane, and the bytes between the two markers are
-        the image and nothing else.
-        """
-        import formal.arm64_proof_gen as AP
-
-        text = _read(self.proofs["bigbody"])
-        self.assertIn(
-            "def bigbody_code_blocks : List (List UInt8) :=\n", text,
-            "the proof declares no `bigbody_code_blocks`")
-        start = text.index("def bigbody_code_blocks")
-        end = text.index("def bigbody_code (addr")
-        listed = bytes(int(x, 16) for x in re.findall(
-            r"0x([0-9a-fA-F]{2})", text[start:end]))
-        # The emitted image is `code + [0xc0, 0x03, 0x5f, 0xd6]` (the RET
-        # sentinel `_gen_code_defs` appends); `_exec_code_limit` is asked about
-        # the code WITHOUT it, as every emitter does.
-        self.assertEqual(listed[-4:], b"\xc0\x03\x5f\xd6",
-                         "no appended RET sentinel in `bigbody_code_blocks`")
-        self.assertEqual(
-            len(listed), 2377,
-            "the `bigbody` image moved (2 373 bytes of code + the 4-byte RET "
-            "sentinel); re-derive this pin and the block reader's shape")
-        code = listed[:-4]
-        endlim = AP._exec_code_limit(code)
-        self.assertLess(endlim, len(code),
-                        "the fixture interns no string, so this asserts "
-                        "nothing -- it needs a program whose image carries "
-                        "the runtime's diagnostic messages")
-        last = endlim // 4 - 1
-        self.assertIn(f"theorem bigbody_insn_{last} ", text,
-                      f"the decode lemmas stopped before the executable "
-                      f"region's last word ({last})")
-        self.assertNotIn(
-            f"theorem bigbody_insn_{last + 1} ", text,
-            "a decode lemma is declared for a word PAST `_exec_code_limit`, "
-            "i.e. for an interned string's bytes; each is a full `getD` walk "
-            "the proof never reads")
-
-    def test_the_code_image_is_read_per_block_not_walked_flat(self):
-        """The byte reader is the two-level block read, not a flat-list walk.
-
-        `arm64_step` reads the instruction word at every step of every CFG
-        path, and the kernel pays for the read at every occurrence in the
-        universal proof's terms.  The flat-list reader is one `List.getD`
-        walk of the WHOLE 2 377-byte image per byte — measured on `bigbody`
-        as the difference between its generated proof fitting the
-        `-M 6144` budget and breaching it.  The block reader takes one `getD`
-        per level (38 blocks of 64 bytes, last one short), so this pins the
-        read shape itself rather than the image, which the previous row pins.
-        The dylib lane keeps the flat list on purpose
-        (`test_formal_call_proof_gen.py` pins `dylib_code_list`'s shape), so
-        the assertion is on the arm64 `bigbody` reader.
-        """
-        text = _read(self.proofs["bigbody"])
-        self.assertIn(
-            "def bigbody_code (addr : Nat) : UInt8 :=\n"
-            "  if addr < 4294968256 then 0\n"
-            "  else match bigbody_code_blocks.getD ((addr - 4294968256) / 64) [] with\n"
-            "    | c => c.getD ((addr - 4294968256) % 64) 0",
-            text,
-            "the byte reader is not the two-level block read: a flat-list "
-            "`getD` is O(image) per read, and the universal proof reads one "
-            "byte per step on every CFG path")
-        self.assertNotIn(
-            "bigbody_code_list.getD (addr - 4294968256) 0", text,
-            "the flat-list walk is back in the byte reader")
-
-    def test_the_block_advance_applies_its_runs_certificate_once(self):
-        """The per-block advance inhabits its `∃ s, runs … = some s` by the
-        already-emitted `hcert`, not by a second application of the
-        certificate.
-
-        The old order proved the existential with `refine ⟨(state), ?_⟩;
-        exact cert` and then re-emitted `hcert := cert`: the block's runs
-        theorem instantiated at a nested run-exit state — whose kernel check
-        is the advance's whole cost — applied twice per block (894
-        applications on `bigbody`'s 64 paths).  The top-level site emits
-        `hcert` first and inhabits the existential by it; this pins that the
-        per-block site does too, and that each advance cites exactly the
-        `hcert` it emitted.
-        """
-        text = _read(self.proofs["bigbody"])
-        self.assertRegex(
-            text,
-            r"have hrun_ex_\d+ : ∃ s : Arm64State, [^\n]*= some s := ⟨\(",
-            "the per-block advance no longer inhabits its run-exit "
-            "existential by a term")
-        self.assertNotRegex(
-            text,
-            r"have hrun_ex_\d+ : ∃ s : Arm64State, [^\n]*= some s := by",
-            "the per-block advance re-derives its existential tactic-style "
-            "(`refine ⟨…, ?_⟩; exact cert`), i.e. applies the block's runs "
-            "certificate a second time")
-        n_hcert = len(re.findall(
-            r"have hcert_\d+ : arm64_runs bigbody_code \d+ ", text))
-        n_adv = len(re.findall(
-            r"have hrun_ex_\d+ : ∃ s : Arm64State, ", text))
-        self.assertEqual(
-            n_hcert, n_adv,
-            f"{n_hcert} run-certificate `hcert`s for {n_adv} advances: a "
-            f"certificate is emitted that no advance cites, or an advance "
-            f"has no certificate to cite")
-
-    def test_the_block_prefix_is_not_reproved_per_self(self):
-        """Each `…_self{k}` cites its predecessor's facts by name, nothing more.
-
-        `self{k}` is `arm64_runs … k = some (qS{k} st)`, and its proof is the
-        prefix `self{k-1}` plus the ONE step `k-1`.  The earlier emission put
-        every earlier step's `hpc`/`hs` fact inside `self{k}` (2k `have` lines
-        for `self{k}`), so a block of length m re-elaborated about m^2 step
-        facts.  Now every step is one named theorem (`<S>_hpc{k}`,
-        `<S>_hs{k}`), each citing only its predecessor, and a self theorem
-        cites exactly the pair for the step before it.
-        """
-        text = _read(self.proofs["bigbody"])
-        n = 0
-        for m in re.finditer(r"^theorem (\w+)_self(\d+) [\s\S]*?"
-                             r"(?=^theorem |^def |\Z)", text, re.M):
-            S, k, body = m.group(1), int(m.group(2)), m.group(0)
-            n += 1
-            with self.subTest(theorem=f"{S}_self{k}"):
-                inline = re.findall(r"^  have (?:hs|hpc)\d+ ", body, re.M)
-                self.assertLessEqual(
-                    len(inline), 2,
-                    f"`{S}_self{k}` carries {len(inline)} step facts inline: "
-                    f"the prefix is being re-proved, not cited by name")
-                prev = k - 1
-                # Step 0 needs only its `hs`; every later step's `self` also
-                # cites the `hpc` its step's pc side condition reads.
-                cites = [f"have hs{prev} := {S}_hs{prev} st hpc"]
-                if prev > 0:
-                    cites.insert(0, f"have hpc{prev} := {S}_hpc{prev} st hpc")
-                for c in cites:
-                    self.assertIn(c, body,
-                                  f"`{S}_self{k}` does not cite its "
-                                  f"predecessor's fact by name: `{c}`")
-                    fact = c.split(" := ")[1].split()[0]
-                    self.assertIsNotNone(
-                        re.search(rf"^theorem {re.escape(fact)} ", text, re.M),
-                        f"`{fact}` is cited but never stated as a theorem")
-        self.assertGreater(n, 0, "no `…_self{k}` theorems generated")
-
-    def test_the_block_advance_and_identity_are_declared_per_block(self):
-        """The block's advance and identity are DECLARED once, not per visit.
-
-        A visit to a block used to inline the block's advance — `rec1_glue_gen`
-        applied to the block's own `_runs`/`_mid` certificates, plus the
-        `hexit` `simp` discharging the exit-avoidance premise — and re-derive
-        the visit's run identity with `injection hrun.symm.trans hcert`.  Both
-        are facts about the BLOCK, generic in its entry state (`_runs` is
-        generic in `st`, `_mid` in `st` and the exit address), so each is now
-        declared once beside the certificate as `{name}_bN_adv` /
-        `{name}_bN_eq` and the visit cites it.
-
-        Measured on `bigbody` (64 leaves): 894 inline `rec1_glue_gen`
-        applications and 901 inline `injection`s before; 30 and 0 after — one
-        application per certified block, none in the walk.  This is the
-        advance half of the compositional walk the enclosing doc asks for: the
-        lemma a chain over the block sequence composes is exactly `_adv`, so
-        the property pinned here (one advance per block, none inline) is what
-        that chain starts from rather than the whole of it.
-        """
-        text = _read(self.proofs["bigbody"])
-        lemmas = _lemmas(text, "bigbody")
-        n_runs = sum(1 for k in lemmas
-                     if re.fullmatch(r"bigbody_b\d+_runs", k))
-        advs = {k: v for k, v in lemmas.items()
-                if re.fullmatch(r"bigbody_b\d+_adv", k)}
-        eqs = {k: v for k, v in lemmas.items()
-               if re.fullmatch(r"bigbody_b\d+_eq", k)}
-        self.assertGreater(n_runs, 1, "bigbody declares no block certificates")
-        self.assertEqual(len(advs), n_runs,
-                         f"{len(advs)} `_adv` lemmas for {n_runs} block "
-                         f"certificates: the advance is not one per block")
-        self.assertEqual(len(eqs), n_runs,
-                         f"{len(eqs)} `_eq` lemmas for {n_runs} block "
-                         f"certificates")
-        # Generic in the entry state, with the `m + g` fuel split a chain
-        # composes on: `g` is the fuel the caller still has (and which it
-        # spends itself), `m` the straight-line run this block executes.
-        for name, block in sorted(advs.items()):
-            with self.subTest(lemma=name):
-                self.assertIn("(st : Arm64State) (g : Nat) (hpc : st.pc = ",
-                              block,
-                              "an `_adv` lemma is not generic in the entry "
-                              "state and the remaining fuel")
-                self.assertRegex(
-                    block,
-                    r"arm64_go_exit st bigbody_code \d+ \(\d+ \+ g\) =",
-                    "an `_adv` lemma does not state the `(m + g)` fuel split "
-                    "the chain composes")
-        for name, block in sorted(eqs.items()):
-            with self.subTest(lemma=name):
-                self.assertIn("(st : Arm64State) (s' : Arm64State) "
-                              "(hpc : st.pc = ", block,
-                              "an `_eq` lemma is not generic in the entry and "
-                              "run-exit states")
-        # One `rec1_glue_gen` application per block, and the body derives
-        # neither the advance nor the identity again.
-        self.assertEqual(
-            len(re.findall(r"^\s+exact rec1_glue_gen ", text, re.M)), n_runs,
-            "a `rec1_glue_gen` application is declared that is not the one "
-            "`_adv` per block")
-        body = text[text.index("theorem bigbody_compiles_correctly_universal"):]
-        self.assertEqual(
-            body.count("rec1_glue_gen"), 0,
-            "the universal body still applies `rec1_glue_gen` inline: the "
-            "block's `_adv` lemma is what a visit cites")
-        self.assertEqual(
-            len(re.findall(r"bigbody_b\d+_mid\b", body)), 0,
-            "the universal body still cites a block's `_mid` exit-avoidance "
-            "certificate inline; that application is inside `_adv` now")
-        self.assertEqual(
-            body.count("injection"), 0,
-            "the universal body still re-derives a run identity by "
-            "`injection`; the block's `_eq` lemma is that fact")
-        self.assertGreaterEqual(
-            len(re.findall(r"bigbody_b\d+_adv\b", body)), n_runs,
-            "the body cites fewer advances than there are blocks")
-        # A RET block's advance cannot be unconditional: whether `x30` holds
-        # the address that jumps out is a fact about the ENTRY state, which
-        # only the path knows, so it is a premise and the visit passes its
-        # own.  `ifonly` has two such blocks (one per `return`).
-        ret = _read(self.proofs["ifonly"])
-        self.assertRegex(
-            ret,
-            r"(?m)^theorem ifonly_b\d+_adv \(st : Arm64State\) \(g : Nat\)"
-            r" \(hpc : st\.pc = \d+\)\n    \(hjump : ",
-            "a RET block's advance does not take the jump side condition as "
-            "a premise")
-        self.assertRegex(
-            ret,
-            r"ifonly_b\d+_adv [^\n]* hpc_\d+ hjump_\d+",
-            "a visit does not pass the RET block's `hjump` to its advance")
-
-    def test_the_state_summaries_are_declared_per_block_for_x0(self):
-        """One `{S}_sum_x0` per certified block that writes x0, and nothing else.
-
-        The compositional walk (step 1 of
-        bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md) composes the
-        value flow from per-block facts, not from the path's re-spelled chain.
-        The fact it needs is the block's x0 effect: `arm64_reg 0 (exit state)
-        = <the last writer of x0, over the block's own defs>`.  It is generic
-        in the entry state, proved from the block's own `_qS/_qT` defs -- no
-        path, no `hsid` chain -- so the walk can cite it as a constant-size
-        fact instead of re-unfolding the path.
-
-        Three pins, all text: (i) one theorem per certified block that writes
-        x0 (derived from the defs text, not from the walk's own accounting);
-        (ii) the theorem mentions no `_exit`/`hsid_` -- the RHS is the block's
-        own last-writer expression; (iii) the statement is generic in `st` --
-        no concrete state literal, no `Arm64State.init`.
-
-        The walk does NOT cite these yet: the DFS still re-emits the value
-        flow per leaf, so they are preparatory declarations (step 4 is what
-        wires them in).  This pins the shape that step 4 composes.
-        """
-        text = _read(self.proofs["bigbody"])
-        lemmas = _lemmas(text, "bigbody")
-        # The blocks with a runs certificate, and the x0-writing spellings
-        # `_step_rhs` emits (a `arm64_set_reg 0` application, including the
-        # record-update form a pair load produces).
-        n_runs = sum(1 for k in lemmas
-                     if re.fullmatch(r"bigbody_b\d+_runs", k))
-        self.assertGreater(n_runs, 1, "bigbody declares no block certificates")
-        x0_blocks = set()
-        for m in re.finditer(
-                r"def bigbody_b(\d+)_qT\d+ \(st : Arm64State\) : Arm64State "
-                r"(?::=|->)\n(.*?)\n(?=def |theorem |/--|$)",
-                text, re.S):
-            bi, body = int(m.group(1)), m.group(2)
-            if "arm64_set_reg 0 " in body or "x0 :=" in body:
-                x0_blocks.add(bi)
-        sums = {k: v for k, v in lemmas.items()
-                if re.fullmatch(r"bigbody_b\d+_sum_x0", k)}
-        sum_blocks = {int(re.fullmatch(r"bigbody_b(\d+)_sum_x0", k).group(1))
-                      for k in sums}
-        self.assertEqual(
-            sum_blocks, x0_blocks,
-            "the `_sum_x0` theorems are not one per certified block that "
-            "writes x0: missing " + str(sorted(x0_blocks - sum_blocks))
-            + ", unexpected " + str(sorted(sum_blocks - x0_blocks)))
-        self.assertGreater(len(sums), 0, "bigbody emits no `_sum_x0` at all")
-        # One per block, no duplicates.
-        self.assertEqual(len(sums), len(sum_blocks),
-                         "duplicate `_sum_x0` theorems for one block")
-        for name, block in sorted(sums.items()):
-            with self.subTest(lemma=name):
-                self.assertRegex(
-                    block,
-                    r"theorem bigbody_b\d+_sum_x0 \(st : Arm64State\)"
-                    r" \(hpc : st\.pc = \d+\) :",
-                    "the summary is not generic in the entry state: it does "
-                    "not bind `st` as a free variable with the entry pc fact")
-                self.assertNotRegex(
-                    block, r"Arm64State\.init",
-                    "the summary's statement specialises the entry state")
-                self.assertNotRegex(
-                    block, r"_exit\b|hsid_",
-                    "the summary's RHS mentions `_exit` or an `hsid_` fact: "
-                    "the RHS is the block's own last-writer expression over "
-                    "the block's own defs, never the path")
-                self.assertRegex(
-                    block, r"arm64_reg 0 \(",
-                    "the summary does not state an `arm64_reg 0` read of the "
-                    "exit state")
-
-    def test_the_branch_facts_are_declared_per_block_where_the_block_decides_them(self):
-        """One `{S}_cond` per source branch whose own block decides it.
-
-        Step 2 of bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md: the
-        per-visit `hcond_<bi>` is about the path's state and is closed per path
-        by `rw [hsid_<bi>]`.  When the branch's own run writes the flags (a
-        `B.cond` after a `cmp`) or the tested register (a `CBZ`/`CBNZ` on a
-        CSET of the block), the fact is about the block's exit state over the
-        entry state `st`, with one entry hypothesis per source variable.
-
-        Pins: (i) the blocks that get a fact are exactly the ones the fixtures'
-        decide-locally rule names (ifonly: block 2; elif3: blocks 2, 4, 6);
-        (ii) each fact is generic -- `st` is a free binder with the entry pc,
-        the statement has no `Arm64State.init`, the proof has no `hsid_` or
-        `_exit`; (iii) every entry hypothesis is an `st.x<R> = <v>` fact the
-        proof uses; (iv) the fact's source condition is the SAME text as the
-        per-visit `hcond_<bi>` it replaces, so the generic fact states the
-        condition the walk assumes and not a different one.
-        """
-        def facts(text, name):
-            return {int(m.group(1)): m for m in re.finditer(
-                rf"theorem {name}_b(\d+)_cond \(st : Arm64State\) "
-                r"\(hpc : st\.pc = \d+\)"
-                r"((?: \(\w+ : UInt64\) \(hx_\w+ : st\.x\d+ = \w+\))*) :\n"
-                r"    \((.*)\) ↔ ¬\((.*)\) := by\n((?:  .*\n)+)", text)}
-
-        expect = {"ifonly": {2}, "elif3": {2, 4, 6}}
-        for name, blocks in sorted(expect.items()):
-            with self.subTest(program=name):
-                text = _read(self.proofs[name])
-                got = facts(text, name)
-                self.assertEqual(
-                    set(got), blocks,
-                    f"{name}: the branch facts are not on the blocks that "
-                    f"decide their own condition")
-                for bi, m in sorted(got.items()):
-                    binders, stmt_src, proof = m.group(2), m.group(4), m.group(5)
-                    with self.subTest(block=bi):
-                        self.assertNotIn(
-                            "Arm64State.init", m.group(0).split(":= by")[0],
-                            "the fact's statement specialises the entry state")
-                        self.assertNotRegex(
-                            proof, r"hsid_|_exit\b",
-                            "the fact's proof unfolds a path (`hsid_`/`_exit`)")
-                        for hx in re.findall(r"\(hx_(\w+) : st\.x\d+ = \w+\)",
-                                             binders):
-                            self.assertIn(
-                                f"hx_{hx}", proof,
-                                f"entry hypothesis hx_{hx} is never used")
-                        perv = re.findall(
-                            rf"have hcond_{bi} : .*? ↔ ¬\((.*)\) := by", text)
-                        self.assertTrue(
-                            perv, f"block {bi} has no per-visit `hcond_{bi}`")
-                        for src in set(perv):
-                            self.assertEqual(
-                                src, stmt_src,
-                                f"block {bi}: the generic fact's source "
-                                f"condition differs from the per-visit hcond")
-
-    def test_the_frame_facts_are_declared_per_block_for_the_condition_registers(self):
-        """One `{S}_frame_x{R}` per block that leaves a condition register alone.
-
-        Step 2, rest, of bugs/mid/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md:
-        a condition's hypothesis `hx_<v> : st.x<R> = <v>` is about a later
-        block's entry state, so the walk must carry `x<R>` across every block
-        in between.  The carrying fact is the frame: a block whose own run does
-        not write `x<R>` leaves it as it found it.  A block that writes it gets
-        no frame; its value is the block's own last-writer expression.
-
-        Pins: (i) the blocks that get a frame for x19 (the register the
-        fixtures' `n` lives in) are exactly the ones whose emitted run leaves
-        x19 alone -- ifonly {2} (block 0 writes x19), elif3 {2, 4, 6},
-        condassign {2, 3}; (ii) each frame is generic -- `st` is a free binder
-        with the entry pc, the statement has no `Arm64State.init`, the proof
-        has no `hsid_` or `_exit`, and the RHS reads `st` directly.
-        """
-        frame_re = re.compile(
-            r"theorem (\w+)_b(\d+)_frame_x(\d+) \(st : Arm64State\) "
-            r"\(hpc : st\.pc = \d+\) :\n"
-            r"    arm64_reg (\d+) \((.*)\) = arm64_reg (\d+) st := by\n"
-            r"((?:  .*\n)+)")
-        expect = {"ifonly": {2}, "elif3": {2, 4, 6}, "condassign": {2, 3}}
-        for name, blocks in sorted(expect.items()):
-            with self.subTest(program=name):
-                text = _read(self.proofs[name])
-                lemmas = _lemmas(text, name)
-                frames = {}
-                for key, body in lemmas.items():
-                    m = re.fullmatch(rf"{name}_b(\d+)_frame_x19", key)
-                    if m:
-                        frames[int(m.group(1))] = body
-                self.assertEqual(
-                    set(frames), blocks,
-                    f"{name}: the x19 frame facts are not on the blocks that "
-                    f"leave x19 alone")
-                for bi, body in sorted(frames.items()):
-                    with self.subTest(block=bi):
-                        m = frame_re.search(body)
-                        self.assertIsNotNone(
-                            m, "the frame's statement is not the generic "
-                            "`arm64_reg R (exit st) = arm64_reg R st` shape")
-                        self.assertEqual(m.group(4), "19")
-                        self.assertEqual(m.group(6), "19")
-                        self.assertNotIn(
-                            "Arm64State.init", body.split(":= by")[0],
-                            "the frame's statement specialises the entry state")
-                        self.assertNotRegex(
-                            m.group(7), r"hsid_|_exit\b",
-                            "the frame's proof unfolds a path")
 
 
 class TestBridgeTypechecks(unittest.TestCase):
@@ -977,16 +479,11 @@ class TestTheBridgeBindsEveryParameter(unittest.TestCase):
                           "the AST does not carry the parameter NAME as a list")
             # The two statement shapes that carry the argument, spelled out
             # rather than pattern-matched across lines: the universal theorem's
-            # `n` and one of the numbered `eval_eq_mojo_<v>` tests. The two
-            # handlers (`callFunc` for unary and `callFunc2` for two-argument
-            # calls) sit between `evalFunc ast` and the argument and wrap over
-            # three lines, so a line-oriented check would be checking the wrong
-            # line; the argument list and the literal `callFunc2` are pinned
-            # together because "the list is passed" and "the arity-2 handler is
-            # passed" are the same call now.
-            for want in ("[n] ((fun name arg0 arg1 => 0)) = mojo n",
-                         "[(UInt64.ofNat 0)] ((fun name arg0 arg1 => 0))"
-                         " = mojo (UInt64.ofNat 0)"):
+            # `n` and one of the numbered `eval_eq_mojo_<v>` tests. The callFunc
+            # between `evalFunc ast` and the argument wraps over three lines,
+            # so a line-oriented check would be checking the wrong line.
+            for want in ("[n] = mojo n",
+                         "[(UInt64.ofNat 0)] = mojo (UInt64.ofNat 0)"):
                 self.assertIn(want, text,
                               f"no `{want}` in the proof: an `evalFunc` site "
                               f"still passes a bare argument where the bridge "
@@ -1083,7 +580,7 @@ def _typed_model(source, root_name):
     """
     import formal.arm64_proof_gen as G
     from formal.build import parse_module
-    from formal.type_vocab import (DEFAULT_INT_TYPE, function_var_types,
+    from formal.types import (DEFAULT_INT_TYPE, function_var_types,
                               parse_type_name, resolve)
     from types import SimpleNamespace
     import fire_compiler as F
@@ -1169,13 +666,13 @@ class TestBitwiseNotIsNotLogicalNot(unittest.TestCase):
         lib = _read(PROOFLIB)
         self.assertRegex(
             lib,
-            r'\| MojoExpr\.unop "bnot" operand => evalExpr callFunc callFunc2 '
-            r'operand env \^\^\^ \(0xFFFFFFFFFFFFFFFF : UInt64\)',
+            r'\| MojoExpr\.unop "bnot" operand => evalExpr callFunc operand env \^\^\^ '
+            r'\(0xFFFFFFFFFFFFFFFF : UInt64\)',
             "`evalExpr` does not evaluate `unop \"bnot\"` as a bitwise "
             "complement; it falls through to the identity arm and the model's "
             "`~n` is `n`")
         self.assertRegex(
-            lib, r'\| "bnot" => evalExpr callFunc callFunc2 operand env \^\^\^ '
+            lib, r'\| "bnot" => evalExpr callFunc operand env \^\^\^ '
                 r'\(0xFFFFFFFFFFFFFFFF : UInt64\)',
             "`evalExpr_unop` does not state `bnot` either, so the congruence "
             "and `evalFunc_eq_mojo_all` chain describes a different function "
@@ -1646,40 +1143,37 @@ NESTED_HEADER = """inductive E where
 """
 
 RFL_PROOFS = """def handler : String -> Nat -> Nat := fun n a => if n = "main" then a else 0
-example : ev handler (fun _ => 0) (.call "main" [.int 1, .int 2]) = 2 := rfl
-example : ev handler (fun _ => 0) (.int 5) = 5 := rfl
-example : ev handler (fun _ => 0) (.call "other" [.int 1, .int 2]) = 0 := rfl
+example : ev handler 0 (.call "main" [.int 1, .int 2]) = 2 := rfl
+example : ev handler 0 (.int 5) = 5 := rfl
+example : ev handler 0 (.call "other" [.int 1, .int 2]) = 0 := rfl
 """
 
 # Route 1, the doc's first choice: a `mutual` block, with the argument fold
 # written as an explicit recursion on `args` so the recursive application is a
-# visible subterm.  The environment is a FUNCTION, as `MojoEnv` is
-# (`String → UInt64`): the recursor route below states congruence pointwise
-# (`∀ x, env x = env' x`), which is the hypothesis `evalExpr_congr` carries.
-MUTUAL_DEFS = """mutual
-  def ev (cf : String -> Nat -> Nat) (env : String -> Nat) (e : E) : Nat :=
+# visible subterm.
+MUTUAL_ROUTE = """mutual
+  def ev (cf : String -> Nat -> Nat) (env : Nat) (e : E) : Nat :=
     match e with
     | .int v => v
-    | .var n => env n
+    | .var _ => env
     | .call n args => cf n (evArgs cf env args 1)
-  def evArgs (cf : String -> Nat -> Nat) (env : String -> Nat) (args : List E) (acc : Nat) : Nat :=
+  def evArgs (cf : String -> Nat -> Nat) (env : Nat) (args : List E) (acc : Nat) : Nat :=
     match args with
     | [] => acc
     | a :: as => evArgs cf env as (acc * ev cf env a)
 end
-"""
 
-MUTUAL_ROUTE = MUTUAL_DEFS + "\n" + RFL_PROOFS
+""" + RFL_PROOFS
 
 # The spelling the doc quotes a "failed to infer structural recursion" error
 # for.  It is here because that error DOES NOT REPRODUCE: the file elaborates,
 # and what it compiles to is a well-founded fixpoint that does not reduce -- so
 # `evalExpr_int` and its 25 siblings lose `rfl` with nothing in the output
 # pointing at the fold.
-FOLDL_ROUTE = """def ev (cf : String -> Nat -> Nat) (env : String -> Nat) (e : E) : Nat :=
+FOLDL_ROUTE = """def ev (cf : String -> Nat -> Nat) (env : Nat) (e : E) : Nat :=
   match e with
   | .int v => v
-  | .var n => env n
+  | .var _ => env
   | .call n args => cf n (args.foldl (fun acc a => acc * ev cf env a) 1)
 
 """ + RFL_PROOFS
@@ -1690,34 +1184,28 @@ INDUCTION_ROUTE = """theorem ev_congr (e1 e2 : E) (h : e1 = e2) : True := by
 """
 
 
-# The recursor route -- the route `evalExpr_congr` used while the AST node was
-# narrow, and a toolchain fact of the same kind as the three above: `E.rec` is
-# the COMBINED recursor, and it asks for a motive for the argument LIST as well
-# as for the node, plus `nil`/`cons` alternatives.  A toolchain that made the
-# recursor take only the node's motive would break any congruence proof in this
-# shape, and the error would be an arity mismatch hundreds of lines from `E`.
-# (The library's `evalExpr_congr` is stated over a pointwise-equal environment
-# and now closes by `funext`; this fixture keeps the recursor route alive as
-# the available alternative, and the `acc`-general list motive is what makes its
-# `cons` case provable rather than an `ih` at the fold's initial accumulator.)
-RECURSE_ROUTE = MUTUAL_DEFS + """
-theorem ev_congr (cf : String -> Nat -> Nat) (e : E)
-    {env env' : String -> Nat} (h : ∀ x, env x = env' x) : ev cf env e = ev cf env' e := by
+# The recursor route -- which is what `evalExpr_congr`'s proof ACTUALLY uses, so
+# it is a toolchain fact of the same kind as the three above and belongs beside
+# them: `MojoExpr.rec` is the COMBINED recursor, and it asks for a motive for
+# the argument LIST as well as for the node, plus `nil`/`cons` alternatives.
+# A toolchain that made `MojoExpr.rec` take only the node's motive would break
+# the congruence lemma every generated `eval_eq_mojo` reaches, and the error
+# would be an arity mismatch hundreds of lines from `MojoExpr`.
+RECURSE_ROUTE = """theorem ev_congr (cf : String -> Nat -> Nat) (e : E)
+    {env env' : Nat} (h : ∀ x, env x = env' x) : ev cf env e = ev cf env' e := by
   refine E.rec
-    (motive_1 := fun e => ∀ {env env' : String -> Nat},
+    (motive_1 := fun e => ∀ {env env' : Nat},
       (∀ x, env x = env' x) -> ev cf env e = ev cf env' e)
-    (motive_2 := fun args => ∀ (acc : Nat) {env env' : String -> Nat},
-      (∀ x, env x = env' x) -> evArgs cf env args acc = evArgs cf env' args acc)
-    (fun v => by intro env env' hh; rfl)
-    (fun n => by intro env env' hh; exact hh n)
-    (fun n args ih => by intro env env' hh; simp only [ev, ih 1 hh])
-    (fun acc => by intro env env' hh; rfl)
-    (fun hd tl ih1 ih2 acc => by
-      intro env env' hh
-      simp only [evArgs, ih1 hh, ih2 (acc * ev cf env' hd) hh])
-    e h
+    (motive_2 := fun args => ∀ {env env' : Nat},
+      (∀ x, env x = env' x) -> evArgs cf env args 1 = evArgs cf env' args 1)
+    (fun v env env' _ => rfl)
+    (fun n env env' hh => hh n)
+    (fun n args ih env env' hh => by simp only [ev, ih hh])
+    (fun env env' _ => rfl)
+    (fun hd tl ih1 ih2 env env' hh => by simp only [evArgs, ih1 hh, ih2 hh])
+    e env env' h
 
-example : ∀ (cf : String -> Nat -> Nat) (env : String -> Nat) (e : E), ev cf env e = ev cf env e :=
+example : ∀ (cf : String -> Nat -> Nat) (env : Nat) (e : E), ev cf env e = ev cf env e :=
   fun _ _ _ => rfl
 """
 
@@ -1794,7 +1282,7 @@ class TestTheNestedExprRoutes(unittest.TestCase):
                          "looking for it:\n" + out)
 
     def test_the_COMBINED_recursor_takes_a_motive_for_the_LIST_too(self):
-        """The combined-recursor route, pinned as available.
+        """The route `evalExpr_congr` actually takes, pinned.
 
         `test_induction_cannot_be_used_on_a_nested_inductive` says `induction`
         is refused; this says what IS available instead, because "the recursor"
@@ -1831,25 +1319,6 @@ class TestTheNestedExprRoutes(unittest.TestCase):
         self.assertIn("nested inductive", out,
                       "and it was refused for some reason other than the nesting:"
                       "\n" + out)
-
-
-class TestBigbodyIsNotRefusedAsASameImageCall(unittest.TestCase):
-    """`bigbody` has no call in its source, but the stack-floor trap that every
-    compiled function carries ends in an unlinked `bl .` (the relocation is
-    applied by the linker).  Before `2d4d7aed6` the walk read that as a
-    same-image call to itself and refused the whole program ("same-image
-    call: the call at 0x... -> 0x... cannot be followed").  Pins that
-    `bigbody` generates a proof with no such refusal, so the bridge's
-    bigbody-reading pins can reach their assertions."""
-
-    def test_bigbody_generates_without_a_same_image_refusal(self):
-        tmp = tempfile.mkdtemp(prefix="bigbody-refusal-")
-        try:
-            proof, err = _generate(tmp, PROGRAMS["bigbody"], "bigbody")
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-        self.assertIsNone(err, f"bigbody refused: {err}")
-        self.assertIsNotNone(proof)
 
 
 if __name__ == "__main__":

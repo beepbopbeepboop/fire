@@ -11,7 +11,6 @@ imports).
 """
 
 import os
-import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -137,16 +136,12 @@ def test_lifted_closure_sees_enclosing_function_import():
                     '    def inner() -> Int64:\n'
                     '        return shadowed_fn()\n'
                     '    return inner()\n')
-    # Locate the lifted closure's own definition and check the symbol its
-    # body actually calls. Both sibling symbols are declared in the
-    # translation unit (each module's own definition), so the whole text
-    # cannot distinguish them; the closure's body can. The lifted name
-    # carries its DEFINING module's tag (`closures.closure_lift_tag`, e.g.
-    # `imports_main_outer_inner`), so match by the composed suffix rather
-    # than the bare spelling.
-    _m = re.search(r'__GIMPLE int64_t \w*outer_inner\b', code)
-    assert _m is not None, code
-    _start = _m.start()
+    # Locate the lifted closure's own definition (`outer_inner`) and check
+    # the symbol its body actually calls. Both sibling symbols are declared
+    # in the translation unit (each module's own definition), so the whole
+    # text cannot distinguish them; the closure's body can.
+    _start = code.find('__GIMPLE int64_t outer_inner')
+    assert _start >= 0, code
     _block = code[_start:_start + 2000]
     assert 'wildcard_shadow_a_shadowed_fn ()' in _block, _block
     assert 'wildcard_shadow_b_shadowed_fn ()' not in _block, _block
