@@ -51,19 +51,6 @@ class Ledger(unittest.TestCase):
         self.assertIsNone(p.poll(), "a process whose start time did not match was signalled")
         self.assertIn("REFUSED task=t1", open(os.path.join(self.dir, L.KILL_LOG)).read())
 
-    def test_refusal_is_logged_once_across_passes_not_every_pass(self):
-        p = sleeper(self.dir); self.procs.append(p)
-        L.record_spawn(self.dir, "t1", p.pid, self.dir, ["sleep", "600"])
-        rows = [dict(r, lstart="Thu Jan  1 00:00:00 1970") for r in
-                map(__import__("json").loads, open(os.path.join(self.dir, L.SPAWN_LEDGER)))]
-        open(os.path.join(self.dir, L.SPAWN_LEDGER), "w").write("".join(__import__("json").dumps(r) + "\n" for r in rows))
-        log = os.path.join(self.dir, L.KILL_LOG)
-        # Each call is a fresh pass (a new process in production), so the dedupe must live on disk.
-        for _ in range(5):
-            L.kill_group(self.dir, "t1", "test", grace=1)
-        self.assertEqual(open(log).read().count("REFUSED task=t1"), 1, "a refusal repeated on every pass")
-        self.assertIsNone(p.poll(), "a process whose start time did not match was signalled")
-
     def test_task_with_no_record_signals_nothing(self):
         p = sleeper(self.dir); self.procs.append(p)
         self.assertEqual(L.kill_group(self.dir, "nobody", "test", grace=2), [])

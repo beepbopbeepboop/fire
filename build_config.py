@@ -55,25 +55,6 @@ def find_gcc() -> str:
             return gcc_mp15
     return 'gcc'
 
-def find_asan_cc() -> str:
-    """The C compiler whose AddressSanitizer runtime RUNS on this machine, or
-    '' when there is none on PATH.
-
-    Not a stylistic preference: gcc-mp-15 *compiles* `-fsanitize=address`
-    fine, but its libasan.8 runtime hangs mapping the shadow region on this
-    macOS (`FindDynamicShadowStart` and never returns, even for
-    `int main(){return 0;}`), so a gcc-ASan binary cannot be run. Apple
-    clang's runtime works -- it is the sanitizer variant
-    `test_ptr_registry.py` already builds with -- which makes clang the only
-    usable ASan compiler here, and the one `--sanitize address` selects.
-
-    `_which`, not `shutil.which`, for the self-host reason `_which`'s own
-    docstring records: build_config is compiled into `mojoc`. Returns '' (not
-    a placeholder name) so the caller can produce one clear diagnostic naming
-    the missing ASan-capable compiler instead of a linker error against gcc."""
-    return _which('clang') or ''
-
-
 def find_gxx() -> str:
     """Find g++ binary: prefer g++-15 in PATH, fallback to MacPorts g++-mp-15, then g++.
 
@@ -147,18 +128,34 @@ _OPTIONAL_RUNTIME_UNITS = (
     ('zlib', 'fire_zlib.c', 'fire_zlib.h', '-lz', 'zlib1g-dev', '', ''),
     ('ssl', 'fire_ssl.c', 'fire_ssl.h', '-lssl -lcrypto', 'libssl-dev', '', ''),
     ('ncurses', 'fire_ncurses.c', 'fire_ncurses.h', '-lncurses', 'libncurses-dev', '', ''),
-    # GPU offload: Metal (Apple). Objective-C because gimple has no
-    # @autoreleasepool / id<MTLLibrary> -- this unit is the ONLY place
-    # Metal is touched, reached from generated C through the plain C API.
+    # GPU offload. The odd one out in this table on purpose: it is
+    # Objective-C, because the generated `.ci` is compiled `gcc -fgimple -x c`
+    # and gimple has no `@autoreleasepool` / `id<MTLLibrary>` -- so this unit
+    # is the ONLY place Metal is touched, reached from generated C through the
+    # plain C API in its header. Hence the per-unit compiler and flags
+    # (fields 5 and 6): the portable gcc-mp-15 this build uses everywhere else
+    # rejects the file outright ("expected identifier or '(' before '^' token"
+    # from NSObjCRuntime.h, and no -fobjc-arc at all), and ARC is load-bearing
+    # rather than stylistic -- the device/library/queue are file-scope
+    # statics, and without ARC they are autoreleased and can be freed under
+    # the library while a later dispatch still uses them.
+    #
+    # Linking Foundation+Metal only when the generated C actually references
+    # mojo_metal_* is the same rule as every row above: a program with no
+    # kernels must not acquire a GPU-framework dependency.
+    #
+    # The `mojo_metal_` PREFIX is load-bearing, not a naming preference.
+    # `referenced_optional_runtime_units` probes the generated C for the unit's
+    # namespace, and this registry's own source is inlined into every module
+    # that imports build_config -- so a namespace of `fire_metal_` matches this
+    # table's own `'fire_metal.m'` / `'fire_metal.h'` filename strings as a
+    # prefix, and every such module then drags Metal onto its link line.
+    # Measured, not predicted: test_sqlite3_runtime.py's "compiling a module
+    # that imports build_config pulls in NO optional unit (their symbols are in
+    # the generated C only as string data)" check fails on it. `mojo_<lib>_` is
+    # the convention every other row already follows, so the C API follows it.
     ('metal', 'fire_metal.m', 'fire_metal.h',
      '-framework Foundation -framework Metal', '', 'clang', '-fobjc-arc'),
-    # GPU offload: CUDA (NVIDIA). Plain C, links against the CUDA driver.
-    # The PTX source is compiled at load time by the driver (cuModuleLoadData),
-    # so no offline ptxas/nvlink step is needed. The generated C references
-    # mojo_cuda_* symbols, so this unit is pulled in exactly when a module
-    # has NVIDIA-target kernels.
-    ('cuda', 'fire_cuda.c', 'fire_cuda.h',
-     '-lcuda', 'cuda-toolkit', '', ''),
 )
 
 
@@ -270,13 +267,9 @@ def optional_unit_symbols(unit: str, rt_dir: str = None) -> list:
     edit here to fall out of date.  (That scanner is also what `formal/`
     consumes for the same reason; forking it would give the three a
     different answer to the same question.)"""
-    # A function-body `from X import f`, not `import reflect` + `reflect.f(...)`:
-    # the module-qualified spelling reached the compiled compiler as
-    # "int64_t.collect_runtime_exports_h() stubbed" (the loop below then ran zero
-    # times: `mojo_unsupported_iter ... build_config.py:272`).
-    from reflect import collect_runtime_exports_h
+    import reflect
     out = []
-    for entry in collect_runtime_exports_h(optional_unit_header(unit, rt_dir)):
+    for entry in reflect.collect_runtime_exports_h(optional_unit_header(unit, rt_dir)):
         out.append(entry['name'])
     return out
 
@@ -480,7 +473,7 @@ def optional_unit_compile_failed(unit: str, source: str, stderr: str) -> str:
     return '\n'.join(lines)
 
 
-__all__ = ['find_gcc', 'find_gxx', 'find_asan_cc', 'STDLIB_PATH', 'runtime_dir',
+__all__ = ['find_gcc', 'find_gxx', 'STDLIB_PATH', 'runtime_dir',
            'optional_unit_names', 'optional_unit_source',
            'optional_unit_cc', 'optional_unit_cc_flags',
            'optional_unit_header', 'optional_unit_libs',

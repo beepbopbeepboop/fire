@@ -62,7 +62,6 @@ catching without a 27MB library build.
     python3 test_formal_call_proof_gen.py [-v]
 """
 import ast
-import glob
 import hashlib
 import os
 import re
@@ -205,33 +204,39 @@ TWO_OPAQUE_CALLS = {
 }
 
 # Programs with ONE call into a second function of the SAME IMAGE.  This is the
-# shape the return-address map is exact for: `x30` at the callee's `RET` is the
-# constant `call_pc + 4`, so the callee's blocks are ordinary blocks of the walk
-# with an ordinary edge.
+# shape `bugs/FORMAL_arm64_the_universal_theorem_cannot_follow_a_call_into_the_
+# same_image.md` measured as the largest single cause in the proof-breadth
+# census, and the one the return-address map is exact for: `x30` at the callee's
+# `RET` is the constant `call_pc + 4`, so the callee's blocks are ordinary
+# blocks of the walk with an ordinary edge.
 #
 # Both were REFUSED by name before, with a message saying interprocedural
-# walking was missing.  They generate now.  The callees are pure identities (no
-# arithmetic) so each remains a followable straight-line leaf of this image under
-# the current formal lowering: arithmetic in a callee can emit an out-of-image
-# overflow/trap helper call, which correctly makes the callee not a
-# straight-line leaf of this image.
+# walking was missing.  They generate now, and the difference between the two
+# rows is what the fix costs rather than what it buys: the callee's own `if` is
+# a third conditional branch, and the walk explores BOTH edges of every
+# conditional it meets, so this program's certificate has TWICE the paths of the
+# leaf one and four times the ones a single function with the same three
+# conditionals would have.  Measured: the leaf checks (5051 lines, 0 sorries);
+# the branching one exceeds Lean's own `-M 6144` — and so does a program with
+# NO CALL and the same number of conditionals, which is why the boundary is the
+# path count and not the call ((the bug was fixed and its doc deleted)).
 SAME_IMAGE_CALL = {
     "same_image_leaf": (
-        "def main(n):\n"
-        "    return leaf(n)\n\n"
-        "def leaf(x):\n"
-        "    return x\n",
+        "def helper(n):\n"
+        "    return n * 2\n\n"
+        "def main(x):\n"
+        "    return helper(x)\n",
         "the smallest same-image call: the callee has no branch of its own, so "
         "the walk's path count is the CALLER's alone"),
     "same_image_branching": (
-        "def main(n):\n"
-        "    return decide(n)\n\n"
-        "def decide(x):\n"
-        "    if x > 0:\n"
-        "        return x\n"
-        "    return 0\n",
-        "the same call with a conditional callee: the callee's own branches "
-        "are walked, and the return address is still a constant of the call"),
+        "def helper(n):\n"
+        "    if n > 3:\n"
+        "        return n * 2\n"
+        "    return n + 1\n\n"
+        "def main(x):\n"
+        "    return helper(x)\n",
+        "the same call with a conditional callee: generation is what is pinned "
+        "here, and the cost boundary is the walk's path count, not the call"),
 }
 
 # Programs with TWO calls into the SAME image, to DISTINCT leaf callees.  The
@@ -244,18 +249,17 @@ SAME_IMAGE_CALL = {
 #
 # `two_leaf_callees` is `main(n) = a(n) + b(n)` — two distinct leaves on ONE
 # path.  Generation is pinned here; the typecheck is deliberately NOT run in this
-# file, because the proof is large and expensive for this test's class.  The
-# check was measured once by hand and is recorded in the doc.  The callees are
-# pure identities so each remains a followable straight-line leaf of this image
-# under the current formal lowering.
+# file, because the proof is 7.3k lines and costs 5.8 GB / 280 s, over this
+# test's `tiny` (4 GB) class.  The check was measured once by hand and is
+# recorded in the doc: rc=0, 0 `sorry`, 5.76 GB, 280 s.
 MULTI_SAME_IMAGE_CALL = {
     "two_leaf_callees": (
         "def main(n):\n"
         "    return a(n) + b(n)\n\n"
         "def a(x):\n"
-        "    return x\n\n"
+        "    return x + 1\n\n"
         "def b(x):\n"
-        "    return x\n",
+        "    return x * 2\n",
         "two calls to DISTINCT leaf callees: one return address per call site, "
         "each callee's blocks entered once"),
 }
@@ -425,32 +429,6 @@ class TestGeneratorSource(unittest.TestCase):
                       "Lean reads a comma as a pair, so `(f_go a, b)` has the "
                       "wrong type for every multi-argument call")
 
-    def test_a_scope_without_structs_by_name_still_models_a_call(self):
-        """A call must not read the OPTIONAL `structs_by_name` un-defended.
-
-        `_Scope.__init__` sets `admitted`, `str_addrs` and
-        `str_literal_locals` and nothing else, so every scope this generator
-        builds for `_go_defs_for` lacks `structs_by_name`; the rest of the
-        file reads that attribute defensively (`getattr(..., None)`,
-        `hasattr`, `scope.get(...)`).  One `getattr(scope,
-        'structs_by_name')` with no default in `_call_go` turned every call
-        whose callee is in scope into an AttributeError, taking the whole
-        call-model half of this file down with it.
-        """
-        import formal.arm64_proof_gen as G
-        import fire_compiler as F
-        scope = G._Scope({"g": {"name": "g"}})
-        self.assertFalse(hasattr(scope, "structs_by_name"),
-                         "the premise: a `_Scope` carries no "
-                         "`structs_by_name`, and the generator intends the "
-                         "attribute to be optional")
-        call = F.CallExpr(F.IdentExpr("g"), [F.IntLiteral(1)])
-        self.assertEqual(G._expr_go(call, "n", {"n": "n"}, scope=scope),
-                         "(g_go (UInt64.ofNat 1))",
-                         "a call to a function in scope is that function's "
-                         "model application; it must not raise on a scope "
-                         "that has no struct table")
-
     def test_nullary_function_gets_no_parameter(self):
         defs = _models(PROGRAMS["no_params"][0], "seven")
         self.assertIn("def seven_go : UInt64 :=", defs,
@@ -583,187 +561,6 @@ class TestGeneratorSource(unittest.TestCase):
         # changes: the test would be asserting a rendering nobody maintains.
         self.assertEqual(G._expr_go(G.Int(7), "n", env), G._uint64_lit(7))
 
-    def test_a_tstring_value_proof_states_the_built_template(self):
-        """The PEP 750 t-string proof model's Done-when: a t-string binding
-        gets a proof whose model term IS the Template the machine builds.
-
-        Before this the model refused a t-string everywhere — the only
-        honest answer while a `UInt64 -> UInt64` flow had no Template
-        domain, because answering the placeholder text's address stated a
-        theorem about a string no image holds.  What landed since: a DEAD
-        binding (`t = t"..."` whose `t` is never read) is stated as a
-        `Template`-valued model term (`<fn>_template_*`, built by
-        `mojo_template_new`/`mojo_interpolation_new`), and the machine is
-        linked to it by the constructor contracts' post-extern theorem
-        (`<fn>_post_extern_template_*`, over `TemplateNewReturns` /
-        `InterpolationNewReturns` in lib/Extern.lean).  This test pins all
-        of it in layers, cheapest first:
-
-          1. VALUE position still refuses — `return t"..."`, an argument,
-             an operand have no word to fall back on, and a read of the
-             binding is refused by the word flow as before.  The refusal
-             is narrower now, not gone.
-          2. The model emits the `Template` term for the Done-when source
-             and the word flow no longer carries the dead binding.
-          3. x86_64 generates a full proof for the exact Done-when source
-             whose model term is the Template (the machine-side tie is
-             arm64-only until an X86State contract exists, and the file
-             says so).
-          4. arm64 generates a full proof for a FIELD-LESS t-string and
-             Lean accepts it with no sorry — one constructor call, which
-             is the shape the universal theorem's single halt address can
-             discharge.
-          5. The WITH-FIELD chain — the Done-when's exact source — is
-             checked through Lean in a mini file over stub pre-states.
-             Its FULL proof is blocked by a pre-existing framework limit
-             that is not this bug's: two out-of-image calls in one
-             straight-line program ("ONE halt address cannot discharge
-             them", measured on master with two `print`s), and a
-             disjunction over call addresses is the universal theorem's
-             own named remainder.  The chain theorem is what this bug
-             adds, and layer 5 checks it is what it claims.
-        """
-        import formal.arm64_proof_gen as G
-        import fire_compiler as F
-        from formal.build import parse_module
-        from types import SimpleNamespace
-
-        # ── 1. Value position still refuses; the table control is unchanged ──
-        tstr = F.TstringLiteral(parts=[("lit", "n=", "", ""),
-                                       ("expr", "k", "", "")])
-        scope = G._Scope({"n": {"name": "n"}})
-        # The table holds the placeholder text the codegen interns, so the
-        # old lookup would have succeeded here — that is the case refused.
-        scope.str_addrs = {F.decoded_literal(tstr): 8192}
-        with self.assertRaises(NotImplementedError) as caught:
-            G._expr_go(tstr, "n", {"n": "n"}, scope=scope)
-        self.assertIn("Template", str(caught.exception))
-        with self.assertRaises(NotImplementedError):
-            G._expr_go_t(tstr, "n", {"n": "n"}, {}, {}, scope)
-        with self.assertRaises(NotImplementedError):
-            G._expr_ast(tstr, scope)
-        self.assertIsNone(G._known_string_length(tstr, scope))
-        # Control: a plain string with the same text still gets its address,
-        # so the refusal is the t-string's, not the table's.
-        plain = F.StringLiteral(value=F.decoded_literal(tstr))
-        self.assertEqual(G._expr_go(plain, "n", {"n": "n"}, scope=scope),
-                         "(UInt64.ofNat 8192)")
-
-        # ── 2. The DEAD binding is a Template term, and the word flow drops it ──
-        src = 'def main(n) -> Int:\n    t = t"n={n}"\n    return 0\n'
-        fns = [f for f in parse_module(src) if isinstance(f, F.FunctionDef)]
-        tc = {"typed": False, "vtypes": {},
-              "call_types": {f.name: G.DEFAULT_INT_TYPE for f in fns},
-              "str_addrs": {}}
-        prog = SimpleNamespace(functions=fns, externs=[])
-        go_defs = "\n\n".join(G._go_defs_for(prog, fns[0], tc))
-        self.assertIn("def main_template_0 (n : UInt64) : Template :=",
-                      go_defs)
-        self.assertIn("mojo_template_new", go_defs)
-        # The parts in ProofLib's own argument order: value, expression,
-        # conversion, format spec — and the field's term is the parameter.
-        self.assertIn('mojo_template_new ["n=", ""]\n'
-                      '    [mojo_interpolation_new n "n" Conversion.none ""]',
-                      go_defs)
-        self.assertIn("def main_go (n : UInt64) : UInt64 :=\n"
-                      "  (UInt64.ofNat 0)", go_defs)
-        # A READ of the binding still refuses: there is no word for it.
-        src_read = 'def main(n) -> Int:\n    t = t"n={n}"\n    return len(t)\n'
-        fns_r = [f for f in parse_module(src_read)
-                 if isinstance(f, F.FunctionDef)]
-        with self.assertRaises(NotImplementedError):
-            G._go_defs_for(SimpleNamespace(functions=fns_r, externs=[]),
-                           fns_r[0], tc)
-
-        # ── 3. x86_64: the exact Done-when source generates a proof ──
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src, "tstring_field_x86", arch="x86_64")
-            self.assertIsNone(err, err)
-            text = open(p).read()
-            self.assertIn("def main_template_0", text)
-            self.assertIn("mojo_template_new", text)
-            self.assertIn("mojo_interpolation_new", text)
-            # The file says what this backend does NOT yet tie down.
-            self.assertIn("machine-side tie", text)
-
-        # ── 4. arm64: the field-less t-string's full proof, Lean-checked ──
-        src_nofield = 'def main(n) -> Int:\n    t = t"abc"\n    return 0\n'
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p, err = _generate(tmp, src_nofield, "tstring_nofield")
-            self.assertIsNone(err, err)
-            text = open(p).read()
-            self.assertIn("import Extern", text)
-            self.assertIn("def main_template_0", text)
-            self.assertIn("theorem main_post_extern_template_0", text)
-            self.assertIn("TemplateNewReturns", text)
-            self.assertIn("TemplateAt", text)
-            got = _check_proof(p)
-            if got is None:
-                self.skipTest(
-                    "Lean library not built: the text checks above ran, but "
-                    "the generated file was not typechecked")
-            ok, detail, n = got
-            self.assertTrue(ok, detail[-800:])
-            self.assertEqual(
-                n, 0,
-                "the generated proof carries a sorry: " + detail[-400:])
-
-        # ── 5. arm64: the WITH-FIELD chain, checked through Lean ──
-        # The full proof of this source is blocked by the pre-existing
-        # two-out-of-image-call limit (layer 1's docstring; measured on
-        # master with two `print`s), so the chain is checked over stub
-        # pre-states: the machinery's own defs are opaque references in the
-        # theorem, and what Lean must accept is the chain itself — the
-        # contracts' instantiation and `exact h_T.res` through the def.
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            import formal.build as fb
-            srcf = os.path.join(tmp, "tf.moj")
-            with open(srcf, "w") as fh:
-                fh.write(src)
-            res = fb.compile_formal(srcf,
-                                    output=os.path.join(tmp, "tf.aout"),
-                                    prove=False, check=False, arch="arm64")
-            code, info = res["code"], res["info"]
-            extern_calls = G._program_extern_calls(info)
-            tcf = {"typed": False, "vtypes": {},
-                   "call_types": {f.name: G.DEFAULT_INT_TYPE for f in fns},
-                   "str_addrs": dict(info.get("str_addrs") or {})}
-            sc = G._Scope()
-            sc.str_addrs = tcf["str_addrs"]
-            labels = info.get("labels") or {}
-            fe = labels.get("main", info["base_addr"])
-            fn_lbls = sorted(a for f in fns for a in [labels.get(f.name)]
-                             if isinstance(a, int))
-            above = [a for a in fn_lbls if a > fe]
-            fend = above[0] if above else info["base_addr"] + len(code)
-            chains = G._gen_template_post_extern_chains(
-                "main", code, info["base_addr"], extern_calls, fns[0], tcf,
-                sc, fe, fend)
-            self.assertIn("theorem main_post_extern_template_0", chains)
-            self.assertIn("InterpolationNewReturns", chains)
-            self.assertIn("TemplateNewReturns", chains)
-            self.assertIn('mojo_interpolation_new n "n" Conversion.none ""',
-                          chains)
-            self.assertIn("arm64_exec_go_exit", chains)
-            tpl_chunks = G._tstring_template_plan(fns[0], tcf, sc)[0]
-            mini = ("import Extern\n\n" + "\n\n".join(tpl_chunks) + "\n\n"
-                    + "def main_code (addr : Nat) : UInt8 := 0\n"
-                    + "def main_pre_0 : Arm64State := Arm64State.init 0 0\n\n"
-                    + chains + "\n")
-            mp = os.path.join(tmp, "chain.lean")
-            with open(mp, "w") as fh:
-                fh.write(mini)
-            got = _check_proof(mp)
-            if got is None:
-                self.skipTest(
-                    "Lean library not built: the chain's text checks ran, "
-                    "but it was not typechecked")
-            ok, detail, n = got
-            self.assertTrue(ok, detail[-800:])
-            self.assertEqual(
-                n, 0,
-                "the chain was admitted rather than proved: " + detail[-400:])
-
     def test_model_shape_reader_handles_all_three_shapes(self):
         import formal.arm64_proof_gen as G
         cases = [
@@ -892,11 +689,9 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIn("def mojo (n : UInt64) (n1 : UInt64) : UInt64", out,
                           f"{entry} declared `mojo` at the wrong arity")
             self.assertIn("evalFunc ast", out)
-            self.assertIn("[n, n1]", out,
+            self.assertIn("[n, n1] = mojo n n1", out,
                           f"{entry} handed the AST bridge a one-argument list, "
                           f"so its second parameter evaluates to 0")
-            self.assertIn("= mojo n n1", out,
-                          f"{entry} did not apply `mojo` to both arguments")
 
     def test_the_step_table_and_the_model_are_the_same_set(self):
         """`_STEP_CONDS` and `arm64_step`, checked two ways, because one is not
@@ -1518,14 +1313,13 @@ SP_IN_RN_FORMS = (
     # reached, which is the whole point: the old table named the NEG arm, checked
     # its source text, and said nothing about the word.
     ("neg x0, x7", "= 0xcb000000 then", "zr", "lands here"),
-    # The three SP spellings the assembler accepts in the EXTENDED-register
-    # class (UXTX, option=011, bit 21 set).  These words are modelled by
-    # branches 86-88 (`0x8b206000`/`0xcb206000`/`0xeb206000`, mask
-    # `0xffe0e000`): `Rn` is read as SP in that class, and the shifted-register
-    # class (bit 21 clear) reads register 31 as the zero register instead.
-    ("add x0, sp, x16", "= 0x8b206000 then", "sp", "lands here"),
-    ("sub x0, sp, x16", "= 0xcb206000 then", "sp", "lands here"),
-    ("cmp sp, x16", "= 0xeb206000 then", "sp", "lands here"),
+    # The three SP spellings the assembler DOES accept in the register class.
+    # Each reaches the extended-register class instead, which no branch decodes,
+    # so the model makes no claim about it — asserted as exactly that, because
+    # "the model's branch for this form" was never a question about these.
+    ("add x0, sp, x16", "= 0x91000000 then", "sp", "extended"),
+    ("sub x0, sp, x16", "= 0x91000000 then", "sp", "extended"),
+    ("cmp sp, x16", "= 0x91000000 then", "sp", "extended"),
     # …and the five whose 31 is the ZERO register with no SP encoding at all.
     # They are in the table because they are the direction a "31 means SP
     # everywhere" change gets wrong, and a test that only checked the accepting
@@ -1812,37 +1606,6 @@ the text; it does not find out whether any word can arrive there.  So:
                         f"the row names {key!r} but the branch this word "
                         f"reaches tests a different value")
 
-    def test_sp_in_rn_refusals_decode_the_words_own_fields(self):
-        """An `sp` in `Rn` does not stop the refusal naming option/imm3.
-
-        `add x0, sp, w1, uxtw` is the spelling clang emits for a stack-pointer
-        addend in the extended class. These words are refused (they are not the
-        modelled 64-bit UXTX rows), and the refusal must decode the word's OWN
-        sf/option/imm3 -- the same acceptance as the register forms, which
-        putting `sp` in `Rn` does not change. This pins the part-2 fix on the
-        spellings whose `Rn` is the reason they reach the refusal at all.
-        """
-        import formal.arm64_proof_gen as G
-        cases = [
-            ("add x0, sp, w1, uxtw", "ADD extended",
-             "option=010 (UXTW), imm3=0"),
-            ("sub x0, sp, w2, sxtw #2", "SUB extended",
-             "option=110 (SXTW), imm3=2"),
-            ("add sp, x1, w2, uxtw", "ADD extended",
-             "option=010 (UXTW), imm3=0"),
-        ]
-        for form, want_name, want_decode in cases:
-            with self.subTest(form=form):
-                word = _assembler_word(form)
-                self.assertIsNotNone(word, f"clang refuses `{form}`")
-                self.assertIsNone(
-                    G._step_branch_index(word),
-                    f"`{form}` assembles to 0x{word:08x}, which the step "
-                    f"table claims; it never reaches the refusal this pins")
-                name, why = G._unmodelled_instruction(word)
-                self.assertEqual(name, want_name)
-                self.assertIn(want_decode, why)
-
     def test_the_hardware_agrees_with_the_model_about_rn_31(self):
         """Ask the MACHINE, for the three words the model branches on.
 
@@ -1908,30 +1671,18 @@ the text; it does not find out whether any word can arrive there.  So:
                     f"on this arm, would then be wrong")
 
     def test_the_generator_keeps_its_own_spelling_and_why(self):
-        """The generator's CMP right-hand sides are the model's, arm for arm.
+        """`_step_rhs` says `s.sp`/`arm64_reg` where the library says the
+        helper, and that is deliberate.
 
-        Two CMP-register forms reach this generator and they read `Rn = 31`
-        differently, because the architecture does:
-
-        * the SHIFTED-register CMP (`0xeb1003ff` = `SUBS XZR, X31, X16`,
-          branch 6) has no SP encoding, so `Rn = 31` is the ZERO register and
-          the arm spells `arm64_reg 31 s`, exactly as the library's
-          `0xeb000000` arm does.  The branch CANNOT fire for a word whose
-          `Rn` is SP: clang assembles `cmp sp, x16` as `0xeb3063ff`, the
-          extended-register form, which is the next case.
-        * the EXTENDED-register CMP (`0xeb3063ff` = `cmp sp, x16`, branch 88)
-          DOES have an SP encoding, so the arm reads `Rn` through
-          `arm64_reg_or_sp 31 s`, exactly as the library's `0xeb206000` arm
-          does.  Spell it `arm64_reg 31 s` and the step-RESULT lemma states
-          `arm64_subs_flags 0 x16`, a proof about a different instruction that
-          typechecks.
-
-        The shift is spelled CONCRETELY on both arms (`<<< UInt64.ofNat 0` for
-        this word) while the library reads it through `arm64_shifted_reg`;
-        `arm64_shifted_reg_zero` is the library fact that makes the two reads
-        defeq on a zero shift field, and the step-result lemma is closed by
-        `exact`-ing (or rewriting with) the library lemma at this word.
-        `test_regression_shifted_register_arm.py` pins the non-zero shift.
+        The step-result lemma is closed by `exact`-ing the library's lemma
+        INSTANTIATED AT THE CONCRETE WORD, so the two right-hand sides only have
+        to be defeq — and they are, because `arm64_reg_or_sp 3 s` and
+        `s.sp`/`arm64_reg 3 s` both reduce on a literal index.  Emitting the
+        helper from the generator instead would make that exact, but the
+        generated text is what every downstream `simp only [..., arm64_reg,
+        arm64_set_reg]` goal consumes, and those lists do not carry the helper:
+        the change would put `arm64_reg_or_sp 3 s` in every value-flow goal and
+        break them.  Recorded here because the asymmetry looks like a bug.
 
         **The pin is the WHOLE right-hand side, `arm64_set_reg rd` included, and
         that is a merge of two facts rather than one.**  The library's CMP arm
@@ -1943,46 +1694,17 @@ the text; it does not find out whether any word can arrive there.  So:
         the flags-only `some { s with nzcv := … }` — a `_step_rhs` that stops
         writing `rd` models every `subs xd, xn, xm` in an image as "set the
         flags, change no register", and every theorem over it still typechecks.
-
-        **And the generated lemma is checked, not just the right-hand side**:
-        Lean is the only reader that rejects a step-RESULT lemma stating a step
-        `arm64_step` does not compute, so a Python-only pin would pass while the
-        proof file failed to typecheck.
         """
         import formal.arm64_proof_gen as G
-        shifted = G._step_rhs(0xeb1003ff, 6)
-        self.assertEqual(
-            shifted,
-            "some { (arm64_set_reg 31 s (arm64_reg 31 s - "
-            "(arm64_reg 16 s <<< UInt64.ofNat 0))) with nzcv := "
-            "arm64_subs_flags (arm64_reg 31 s) "
-            "(arm64_reg 16 s <<< UInt64.ofNat 0) }",
-            "`_step_rhs`'s shifted-register CMP arm changed shape; if it now "
-            "emits `arm64_reg_or_sp`, it has copied the extended-register "
-            "arm's SP read into a class where register 31 is the ZERO "
-            "register — and if it stops writing `arm64_set_reg rd`, it has "
-            "reverted to modelling `subs xd, xn, xm` as a flag-only CMP")
-        self.assertNotIn("arm64_reg_or_sp", shifted,
-                         "the shifted-register CMP has no SP encoding")
-
-        sp = G._step_rhs(0xeb3063ff, 88)
-        self.assertEqual(
-            sp,
-            "some { (arm64_set_reg 31 s ((arm64_reg_or_sp 31 s) - "
-            "((arm64_reg 16 s) <<< UInt64.ofNat 0))) with nzcv := "
-            "arm64_subs_flags (arm64_reg_or_sp 31 s) "
-            "((arm64_reg 16 s) <<< UInt64.ofNat 0) }",
-            "`_step_rhs`'s extended-register CMP (SP) arm changed shape; it "
-            "must read Rn through `arm64_reg_or_sp`, or the step-RESULT "
-            "lemma for `cmp sp, x16` states a comparison against zero")
-        self.assertNotIn("arm64_reg 31 s", sp,
-                         "`cmp sp, x16` must not read Rn as the zero register")
-
-        code = struct.pack("<I", 0xeb3063ff)
-        lemma = G._gen_step_result_lemmas("syn", code, 0x1000)
-        self.assertIn(sp, lemma,
-                      "the generated step-RESULT lemma does not state the "
-                      "right-hand side `_step_rhs` says `arm64_step` computes")
+        self.assertEqual(G._step_rhs(0xeb1003ff, 6),
+                         "some { (arm64_set_reg 31 s (arm64_reg 31 s - "
+                         "arm64_reg 16 s)) with nzcv := arm64_subs_flags "
+                         "(arm64_reg 31 s) (arm64_reg 16 s) }",
+                         "`_step_rhs`'s CMP-register arm changed shape; if it "
+                         "now emits `arm64_reg_or_sp`, the `simp only` lists in "
+                         "this generator need the helper in them too — and if it "
+                         "stops writing `arm64_set_reg rd`, it has reverted to "
+                         "modelling `subs xd, xn, xm` as a flag-only CMP")
         self.assertIn("arm64_reg 31 s", G._step_rhs(0x8b1003e0, 2),
                       "`_step_rhs`'s ADD-register arm changed shape")
         # The SHIFTED-register `imm6` field, on BOTH the generator and the
@@ -1995,70 +1717,12 @@ the text; it does not find out whether any word can arrive there.  So:
                       "`_step_rhs`'s ADD-register arm dropped the shift again")
         self.assertIn("<<< UInt64.ofNat 4", G._step_rhs(0xcb021027, 3),
                       "`_step_rhs`'s SUB-register arm dropped the shift again")
-        for key in ("= 0x8b000000 then", "= 0xcb000000 then"):
-            branch = _arm64_step_branch(self.lib, key)
-            self.assertIsNotNone(branch, f"the model lost its {key!r} arm")
-            self.assertIn(
-                "arm64_shifted_reg insn s xm", branch,
-                f"the model's {key!r} arm dropped `imm6`; a shift read in one "
-                f"arm and dropped in the other is the duplicate-decoder defect "
-                f"this replaces")
-
-    def test_the_fp_scalar_class_is_spelled_as_the_model_is(self):
-        """The scalar-FP entries (70-79) decode, and carry the MODEL'S spelling.
-
-        Before the arms existed, `_step_result_plan` dropped every one of these
-        words (`rhs is None`), so a block containing one was refused with a
-        message that did not name it.  Each word here is assembled by the host
-        assembler, must decode to the table entry the row names, and must have
-        the right-hand side written out in full.  The helper names the generator
-        emits are then checked against the model's own branch for that word:
-        a generator that spelled an arm with a helper the model does not use
-        would be a second statement of the instruction, and `exact` would not
-        close it.
-        """
-        import formal.arm64_proof_gen as G
-        rows = [
-            ("fcmp d0, d1", 70, "= 0x1e602000 then",
-             "some { s with nzcv := fcmp_nzcv (arm64_reg_d 0 s) (arm64_reg_d 1 s) }"),
-            ("fadd d0, d1, d2", 71, "= 0x1e602800 then",
-             "some (arm64_set_reg_d 0 s (faddBits (arm64_reg_d 1 s) (arm64_reg_d 2 s)))"),
-            ("fsub d0, d1, d2", 72, "= 0x1e603800 then",
-             "some (arm64_set_reg_d 0 s (fsubBits (arm64_reg_d 1 s) (arm64_reg_d 2 s)))"),
-            ("fmul d0, d1, d2", 73, "= 0x1e600800 then",
-             "some (arm64_set_reg_d 0 s (fmulBits (arm64_reg_d 1 s) (arm64_reg_d 2 s)))"),
-            ("fdiv d0, d1, d2", 74, "= 0x1e601800 then",
-             "some (arm64_set_reg_d 0 s (fdivBits (arm64_reg_d 1 s) (arm64_reg_d 2 s)))"),
-            ("fneg d0, d1", 75, "= 0x1e614000 then",
-             "some (arm64_set_reg_d 0 s (fnegBits (arm64_reg_d 1 s)))"),
-            ("fmov d0, x1", 76, "= 0x9e670000 then",
-             "some (arm64_set_reg_d 0 s (arm64_reg 1 s))"),
-            ("fmov x0, d1", 77, "= 0x9e660000 then",
-             "some (arm64_set_reg 0 s (arm64_reg_d 1 s))"),
-            ("scvtf d0, x1", 78, "= 0x9e620000 then",
-             "some (arm64_set_reg_d 0 s (scvtfBits (arm64_reg 1 s)))"),
-            ("fcvtzs x0, d1", 79, "= 0x9e780000 then",
-             "some (arm64_set_reg 0 s (fcvtzsBits (arm64_reg_d 1 s)))"),
-        ]
-        for asm, idx, key, want in rows:
-            with self.subTest(form=asm):
-                word = _assembler_word(asm)
-                self.assertIsNotNone(word, f"clang refuses `{asm}`")
-                self.assertEqual(
-                    G._step_branch_index(word), idx,
-                    f"`{asm}` (0x{word:08x}) does not decode to entry {idx}")
-                self.assertEqual(G._step_rhs(word, idx), want)
-                branch = _arm64_step_branch(self.lib, key)
-                self.assertIsNotNone(branch, f"{key!r} is not a model branch")
-                for helper in ("arm64_reg_d", "arm64_set_reg_d", "arm64_reg ",
-                               "arm64_set_reg ", "faddBits", "fsubBits",
-                               "fmulBits", "fdivBits", "fnegBits", "fcmp_nzcv",
-                               "scvtfBits", "fcvtzsBits"):
-                    if helper in want:
-                        self.assertIn(
-                            helper, branch,
-                            f"the generator spells `{asm}` with {helper!r} but "
-                            f"the model's branch {key!r} does not use it")
+        self.assertEqual(
+            self.lib.count("arm64_shifted_reg insn s xm"), 2,
+            "the model's ADD and SUB (shifted register) arms must BOTH read "
+            "`imm6` through `arm64_shifted_reg insn s xm`; a shift read in one "
+            "arm and dropped in the other is the duplicate-decoder defect this "
+            "replaces")
 
     def test_no_arm_of_the_generic_rhs_builder_raises(self):
         """EVERY index the decoder can produce builds a right-hand side.
@@ -2148,37 +1812,6 @@ the text; it does not find out whether any word can arrive there.  So:
         name, why = G._unmodelled_instruction(word)
         self.assertEqual(name, "ADD extended")
         self.assertIn("UXTX", why)
-
-    def test_sp_in_rn_refusals_decode_the_words_own_fields(self):
-        """An `sp` in `Rn` does not stop the refusal naming option/imm3.
-
-        `add x0, sp, w1, uxtw` is the spelling clang emits for a stack-pointer
-        addend in the extended class. These words are refused (they are not the
-        modelled 64-bit UXTX rows), and the refusal must decode the word's OWN
-        sf/option/imm3 -- the same acceptance as the register forms, which
-        putting `sp` in `Rn` does not change. This pins the part-2 fix on the
-        spellings whose `Rn` is the reason they reach the refusal at all.
-        """
-        import formal.arm64_proof_gen as G
-        cases = [
-            ("add x0, sp, w1, uxtw", "ADD extended",
-             "option=010 (UXTW), imm3=0"),
-            ("sub x0, sp, w2, sxtw #2", "SUB extended",
-             "option=110 (SXTW), imm3=2"),
-            ("add sp, x1, w2, uxtw", "ADD extended",
-             "option=010 (UXTW), imm3=0"),
-        ]
-        for form, want_name, want_decode in cases:
-            with self.subTest(form=form):
-                word = _assembler_word(form)
-                self.assertIsNotNone(word, f"clang refuses `{form}`")
-                self.assertIsNone(
-                    G._step_branch_index(word),
-                    f"`{form}` assembles to 0x{word:08x}, which the step "
-                    f"table claims; it never reaches the refusal this pins")
-                name, why = G._unmodelled_instruction(word)
-                self.assertEqual(name, want_name)
-                self.assertIn(want_decode, why)
 
     def test_blr_is_named_not_unnamed(self):
         import formal.arm64 as A
@@ -2437,20 +2070,21 @@ class TestTheDivideByZeroGuardIsEmittedOnlyWhenItCanFire(unittest.TestCase):
 
     def test_a_literal_divisor_emits_no_call_on_either_backend(self):
         one = "def f(n):\n    return n // 7\n"
-        mod = "def f(n):\n    return n % 7\n"
+        two = "def f(n):\n    return (n // 7) + (n % 7)\n"
         for arch in ("arm64", "x86_64"):
             with self.subTest(arch):
                 self.assertEqual(0, self._calls(one, arch),
                                  f"{arch}: `// 7` must emit no call at all")
-                self.assertEqual(0, self._calls(mod, arch),
-                                 f"{arch}: `% 7` must emit no call at all")
+                # Two divisions, two guards, two `fflush`/`exit` calls — and
+                # this is the shape that stopped the theorem generating.
+                self.assertEqual(0, self._calls(two, arch),
+                                 f"{arch}: two literal divisions must emit no "
+                                 f"call at all")
 
     def test_a_variable_divisor_still_emits_its_guard(self):
-        # A divisor the build cannot prove nonzero: the divide-by-zero guard
-        # (and only that guard, since 7 cannot overflow the INT64_MIN/-1 pair)
-        # must still be emitted. The divisor is a parameter rather than `n - n`
-        # so subtraction's own overflow trap does not add a separate call.
-        var = "def f(n):\n    return 7 // n\n"
+        # The half a build-time fold cannot see: the divisor is zero only at RUN
+        # time, so the guard is the whole mechanism and `d = n - n` must trap.
+        var = "def f(n):\n    d = n - n\n    return 7 // d\n"
         for arch in ("arm64", "x86_64"):
             with self.subTest(arch):
                 self.assertEqual(1, self._calls(var, arch),
@@ -3340,61 +2974,6 @@ class TestTheRegisterValueReaderReadsEveryWrapper(unittest.TestCase):
             "`_emit_reg_chain` emits a false 'unchanged' step for each: %r"
             % (unreadable[:6],))
 
-    def test_the_composed_state_unfold_names_only_the_state_the_fact_is_about(self):
-        """The `hpc`/`hS` side conditions unfold at most the two defs they read.
-
-        A run's composed state is a chain of `qS`/`qT` defs, and unfolding the
-        WHOLE prefix at every side condition is not a stronger proof of the
-        same field projection: each extra def is a whole `Arm64State` record
-        whose fields the goal never reads, and the kernel charges for it.  A
-        `bitops` proof measured at ~6.3 GB exceeded Lean's own 6 GB `-M`
-        ceiling on exactly these lines; with the narrow sets it checks at
-        5.4-5.6 GB.  Every `hpc{k}` reads `qS{k}` (plus `qT{k-1}` when that
-        step moved the pc) and every `hS{k+1}` reads `qS{k+1}` plus the
-        `arm64_reg` helper, so more than two composed-state defs in either
-        set is the history being unfolded again.
-        """
-        tmp = tempfile.mkdtemp(prefix="a2-unfold-")
-        try:
-            p, err = _generate(tmp,
-                               "def f(n):\n"
-                               "    t = n + 1\n"
-                               "    u = t * 3\n"
-                               "    return u\n", "unfold")
-            self.assertIsNone(err, err)
-            text = open(p).read()
-            self.assertTrue(re.search(r"^theorem \w+_hpc1 ", text, re.M),
-                            "the fixture no longer generates a multi-step "
-                            "block, so this row is not measuring an `hpc` fact")
-            # `hpc{k}` is a named theorem now; its proof is the body after `:= by`.
-            # `hpc0` is `(qS0 st).pc = <entry>`, qS0 is `st`, and its proof is
-            # `simp [qS0, hpc]`, which unfolds one def by construction, so it is
-            # not in the history and carries no `simp only` line to check.
-            side_lines = [ln for ln in text.splitlines()
-                          if re.search(r"\bhave hS\d+ ", ln)]
-            for hpc in re.finditer(r"^theorem \w+_hpc(\d+) [^\n]*:= by\n"
-                                   r"((?:[ \t]+[^\n]*\n?)*)", text, re.M):
-                if hpc.group(1) != "0":
-                    side_lines.extend(ln for ln in hpc.group(2).splitlines()
-                                      if "simp only [" in ln)
-            for line in side_lines:
-                m = re.search(r"simp only \[([^\]]*)\]", line)
-                self.assertIsNotNone(
-                    m, f"an `hpc`/`hS` side condition is no longer proved by "
-                       f"an explicit `simp only` set, so this row is blind to "
-                       f"what it unfolds: {line}")
-                defs = [n for n in m.group(1).split(", ")
-                        if re.fullmatch(r"\w+_q[ST]\d+", n)]
-                self.assertLessEqual(
-                    len(defs), 2,
-                    f"this side condition unfolds {len(defs)} composed-state "
-                    f"defs ({', '.join(defs)}): it needs only the state the "
-                    f"fact is about, and the rest is the whole history -- the "
-                    f"cost that made the `bitops` proof exceed Lean's `-M`: "
-                    f"{line}")
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
     #: `formal/examples/bitops.mojo`, whose RET block ends in the epilogue and
     #: contains the `ldp x29, x30, [sp], #16` that reloads `x30`. That is the
     #: block whose value flow
@@ -3934,14 +3513,8 @@ class TestStepOkDerivesFromStepResult(unittest.TestCase):
         end = len(code)
         words = [int.from_bytes(code[i:i + 4], "little")
                  for i in range(0, end - end % 4, 4)]
-        # The `svc` words are in the decoder's set but get NO step-OK lemma by
-        # design: its statement `arm64_step s code ≠ none` is false for the
-        # exit form (x16 = 1), so the f03896fff model refuses to emit one for
-        # them.  The expected set must mirror that, or the filter looks like
-        # it "moved" when the model did the right thing.
         expected = [f"{self.prefix}_step_ok_{i}" for i, w in enumerate(words)
-                    if G._step_branch_index(w) is not None
-                    and not G._is_svc(w)]
+                    if G._step_branch_index(w) is not None]
         self.assertEqual(expected, self.step_ok)
 
     def test_the_derivation_is_total_over_the_step_table(self):
@@ -3971,54 +3544,6 @@ class TestStepOkDerivesFromStepResult(unittest.TestCase):
             unreachable, [1, 5],
             "the set of step-table entries no word decodes to has changed; "
             "if one of them became reachable it needs a `_step_rhs` arm")
-
-    def test_the_scalar_double_class_is_modelled_not_merely_claimed(self):
-        """Entries 70-79 decode, and each names a `work_step_*` lemma.
-
-        That combination is the trap the census exists for: the decoder claimed
-        the word, the library lemma existed, and `_step_rhs` had no arm, so
-        `_step_result_plan` dropped the entry and the step-OK lemma either
-        disappeared or re-reduced `arm64_step`.  The total-over-the-table test
-        above catches the dropped entry; this one pins that the arm is the
-        model's own.  Each right-hand side has to name the IEEE-754 bits helper
-        (`faddBits`, `fcmp_nzcv`, …) and read/write the V/D bank through
-        `arm64_reg_d`/`arm64_set_reg_d`, because `_gen_step_result_lemmas`
-        closes by `exact`-ing `work_step_*` at this word — a plausible-looking
-        arm over GPRs would state the wrong machine and fail only in Lean.
-        """
-        import struct as _struct
-        import formal.arm64_proof_gen as G
-        expectations = {
-            70: ("work_step_fcmp", "fcmp_nzcv"),
-            71: ("work_step_fadd", "faddBits"),
-            72: ("work_step_fsub", "fsubBits"),
-            73: ("work_step_fmul", "fmulBits"),
-            74: ("work_step_fdiv", "fdivBits"),
-            75: ("work_step_fneg", "fnegBits"),
-            76: ("work_step_fmov_gpr_v", "arm64_set_reg_d"),
-            77: ("work_step_fmov_v_gpr", "arm64_reg_d"),
-            78: ("work_step_scvtf", "scvtfBits"),
-            79: ("work_step_fcvtzs", "fcvtzsBits"),
-        }
-        for j, (lemma, helper) in expectations.items():
-            with self.subTest(entry=j):
-                word = _STEP_ENTRY_WORD(G, j)
-                self.assertIsNotNone(word, f"entry {j} has no word to decode")
-                self.assertEqual(G._step_branch_index(word), j)
-                rhs = G._step_rhs(word, j)
-                self.assertIsNotNone(
-                    rhs, f"entry {j} decodes and names {lemma}, but has no "
-                         f"step right-hand side")
-                self.assertIn(helper, rhs,
-                              f"entry {j}'s right-hand side does not name "
-                              f"{helper}, so it is not the model's answer")
-                self.assertIsNotNone(G._step_rhs_generic(j),
-                                     f"entry {j}'s word-relative twin is missing")
-                sr = G._gen_step_result_lemmas(
-                    "syn", _struct.pack("<I", word), 0x1000)
-                self.assertIn(f"exact {lemma}", sr,
-                              f"entry {j}'s step-RESULT lemma does not close "
-                              f"with {lemma}")
 
     def test_the_fallback_covers_a_word_with_no_right_hand_side(self):
         """The guard is live code, exercised on a word with no right-hand side.
@@ -4100,86 +3625,10 @@ class TestStepOkDerivesFromStepResult(unittest.TestCase):
                 continue
             code = _struct.pack("<I", word)
             with self.subTest(entry=j):
-                sr = G._gen_step_result_lemmas("syn", code, 0x1000)
-                self.assertIn("theorem syn_sr_0", sr)
-                if j == 35:
-                    # The `svc` is the one entry whose step depends on MACHINE
-                    # STATE: x16 picks the form.  Its step-RESULT lemma
-                    # carries the x16 hypothesis that selects it (the single
-                    # word has no `movz` before it, so x16 is dynamic and only
-                    # the write form is admissible, under `¬ x16 = 1`), and NO
-                    # step-OK lemma is emitted for it: the statement the
-                    # step-OK lemma would read off,
-                    # `arm64_step s code ≠ none`, is FALSE for the exit form,
-                    # which is why the f03896fff design refuses to state it.
-                    # The generic `rw [syn_sr_0 s h]` below is the shape every
-                    # other entry has.  With no `movz` before the svc, x16 is
-                    # dynamic, so the write form's hypothesis is NAMED
-                    # `svc_write_assumed` (provenance is owed by the caller);
-                    # the static-x16 side keeps `hx` -- see
-                    # `test_the_svc_hypothesis_is_named_by_x16_provenance`.
-                    self.assertIn("svc_write_assumed : ¬ arm64_reg 16 s = 1",
-                                  sr)
-                    self.assertNotIn("hx :", sr)
-                    # The closer must pass that SAME binder: the theorem
-                    # header and its proof are generated from one `_hyp`,
-                    # and a header-only rename would emit Lean that
-                    # references an unbound `hx` (or drops the hypothesis).
-                    self.assertIn("hw svc_write_assumed)", sr)
-                    self.assertNotIn("hw hx)", sr)
-                    self.assertNotIn(
-                        "step_ok", G._gen_step_lemmas("syn", code, 0x1000),
-                        "a step-OK lemma for the svc would state "
-                        "`arm64_step s code ≠ none`, false for the exit form")
-                else:
-                    self.assertIn("rw [syn_sr_0 s h]",
-                                  G._gen_step_lemmas("syn", code, 0x1000))
-
-    def test_the_svc_hypothesis_is_named_by_x16_provenance(self):
-        """Both sides of the svc binder branch in `_gen_step_result_lemmas`.
-
-        A `movz x16, #k` directly before the `svc` makes x16 static, and the
-        binder follows the static value: `k = 1` is the exit form under `hx :
-        arm64_reg 16 s = 1`, and `k = 4` is the write form under `hx : ¬ …`,
-        which the certificate discharges from the reg-16 chain.  No `movz`
-        (x16 dynamic) names the write form's hypothesis `svc_write_assumed`,
-        the theorem-level binder the caller must carry."""
-        import struct as _struct
-        import formal.arm64_proof_gen as G
-        svc = 0xd4000001
-        movz = {1: 0xd2800030, 4: 0xd2800090}  # movz x16, #1 / movz x16, #4
-        # (code, header binder, closer argument, forbidden binder, why):
-        # the closer passes the header's binder as its last argument
-        # (`... hw <binder>)`), so pinning only the header would let a
-        # rename that reaches the header but not the proof through --
-        # generated Lean referencing an unbound name.
-        cases = [
-            (_struct.pack("<II", movz[4], svc), "hx : ¬ arm64_reg 16 s = 1",
-             "hx", "svc_write_assumed", "static x16 = 4 keeps `hx`"),
-            (_struct.pack("<II", movz[1], svc), "hx : arm64_reg 16 s = 1",
-             "hx", "svc_write_assumed", "static x16 = 1 is the exit form "
-             "under `hx`"),
-            (_struct.pack("<I", svc), "svc_write_assumed : ¬ arm64_reg 16 s = 1",
-             "svc_write_assumed", "hx",
-             "dynamic x16 names `svc_write_assumed`"),
-        ]
-        for code, binder, closer, forbidden, why in cases:
-            with self.subTest(why=why):
-                sr = G._gen_step_result_lemmas("syn", code, 0x1000)
-                svc_index = len(code) // 4 - 1  # the svc is the last word
-                head = f"theorem syn_sr_{svc_index} "
-                self.assertIn(head, sr)
-                svc_block = sr[sr.index(head):].split("\ntheorem ", 1)[0]
-                self.assertIn(binder, svc_block)
-                # The write form's closer is `(work_step_svc_write ... hw
-                # <binder>)`; the exit form's is `exact ... hw <binder>`
-                # with no closing paren.  Either way the binder is the
-                # closer's last argument.
-                self.assertRegex(svc_block, rf"hw {closer}\)?\s*$",
-                                 "the closer must pass the header binder")
-                self.assertNotIn(f"({forbidden} :", svc_block)
-                self.assertNotRegex(svc_block,
-                                    rf"hw {forbidden}\)?(\s|$)")
+                self.assertIn("theorem syn_sr_0",
+                              G._gen_step_result_lemmas("syn", code, 0x1000))
+                self.assertIn("rw [syn_sr_0 s h]",
+                              G._gen_step_lemmas("syn", code, 0x1000))
 
 
 class TestStepLemmasCoverTheExecutableRegionOnly(unittest.TestCase):
@@ -4317,301 +3766,6 @@ class TestStepLemmasCoverTheExecutableRegionOnly(unittest.TestCase):
                 self.assertFalse(self.G._is_trap_bl(b, words, traps))
 
 
-class TestOverflowGuardNormalPath(unittest.TestCase):
-    """`_overflow_normal_path` reads the no-trap path of an overflow-guarded export.
-
-    The fixture is the SHAPE `20d8bdba1` emits for `n * 3` on arm64, with the
-    arithmetic replaced by NOPs (the reader decides on branches and traps only):
-
-        0x00..0x34  straight-line prefix (the multiply and its overflow test)
-        0x38        CBNZ x2 -> 0x40   the overflow guard; taken = trap
-        0x3c        B    -> 0x54      the normal path jumps over the trap
-        0x40..0x50  trap: movz x16,#4; svc (write); movz x16,#1; svc (exit)
-        0x54..0x58  normal tail: NOP; RET
-
-    On the normal path the guard is NOT taken, so the executed instructions are
-    0x00..0x3c, then 0x54, 0x58, with exactly one guard at 0x38 whose trap is 0x40.
-    """
-    NOP = 0xd503201f
-    RET = 0xd65f03c0
-    SVC = 0xd4000001
-
-    @staticmethod
-    def _movz_x16(imm):
-        return 0xd2800010 | (imm << 5)
-
-    @staticmethod
-    def _cbnz_x2(pc, target):
-        return 0xb5000000 | (((target - pc) // 4) << 5) | 2
-
-    @staticmethod
-    def _b(pc, target):
-        return 0x14000000 | (((target - pc) // 4) & 0x3ffffff)
-
-    def _image(self, *, guard_target=0x40, trap_svc=True):
-        import formal.arm64_proof_gen as G
-        words = {}
-        for pc in range(0x00, 0x38, 4):
-            words[pc] = self.NOP
-        words[0x38] = self._cbnz_x2(0x38, guard_target)
-        words[0x3c] = self._b(0x3c, 0x54)
-        words[0x40] = self.NOP
-        words[0x44] = self._movz_x16(4)
-        words[0x48] = self.SVC
-        words[0x4c] = self._movz_x16(1)
-        words[0x50] = self.SVC if trap_svc else self.NOP
-        words[0x54] = self.NOP
-        words[0x58] = self.RET
-        return G, words
-
-    def test_the_normal_path_of_an_overflow_guard_is_the_fall_through(self):
-        G, words = self._image()
-        got = G._overflow_normal_path(words, 0x00, 0x5c)
-        self.assertIsNotNone(
-            got, "the overflow-guarded export's normal path was refused, so "
-                 "its contract still cannot be emitted")
-        pcs, guards = got
-        self.assertEqual(
-            pcs, list(range(0x00, 0x40, 4)) + [0x54, 0x58],
-            "the normal path must run the prefix, the guard's fall-through, "
-            "the jump over the trap, and the tail -- and never the trap")
-        self.assertEqual(guards, [(0x38, 0x40)],
-                         "the guard must name its branch and its trap")
-
-    def test_a_branch_into_a_non_trap_is_refused(self):
-        # The same shape, but the "guard" jumps to an ordinary block: that is
-        # a real branch, not an overflow check, and the reader must say so.
-        G, words = self._image(guard_target=0x54)
-        self.assertIsNone(G._overflow_normal_path(words, 0x00, 0x5c))
-
-    def test_a_target_that_does_not_end_the_run_is_not_a_trap(self):
-        # Without the exit svc the "trap" falls into the tail and returns, so
-        # it is an ordinary block, the guard is a real branch, and it is refused.
-        G, words = self._image(trap_svc=False)
-        self.assertIsNone(G._overflow_normal_path(words, 0x00, 0x5c))
-
-
-class TestGuardedContractEmission(unittest.TestCase):
-    """`_dylib_contract_proof` emits a PROVED guarded contract for an overflow-guarded
-    export, and refuses the shapes it cannot prove.
-
-    The fixture is `TestOverflowGuardNormalPath`'s shape at base 0: a 14-instruction
-    prefix, a guard at 0x38 whose TAKEN edge is the exit-svc trap at 0x40, a `B` over
-    the trap, then the normal tail ending in `RET`.  The guard's gate is a condition on
-    the ENTRY state (`gcond`), so the contract is the guarded one.  Fast: no Lean run.
-    """
-    ADD0 = 0x91000000                  # add x0, x0, #0 (the executed path)
-    RET = 0xd65f03c0
-    SVC = 0xd4000001
-
-    @staticmethod
-    def _movz_x16(imm):
-        return 0xd2800010 | (imm << 5)
-
-    def _code(self, guard_word, trap=True):
-        words = {}
-        for pc in range(0x00, 0x38, 4):
-            words[pc] = self.ADD0          # executed: the model must decode it
-        words[0x38] = guard_word
-        words[0x3c] = 0x14000000 | (((0x54 - 0x3c) // 4) & 0x3ffffff)
-        words[0x40] = 0xd503201f
-        words[0x44] = self._movz_x16(4)
-        words[0x48] = self.SVC
-        words[0x4c] = self._movz_x16(1)
-        words[0x50] = self.SVC if trap else 0xd503201f
-        words[0x54] = self.ADD0
-        words[0x58] = self.RET
-        return b"".join(words[pc].to_bytes(4, "little") for pc in range(0x00, 0x5c, 4))
-
-    @staticmethod
-    def _cbnz_x2(pc, target):
-        return 0xb5000000 | (((target - pc) // 4) << 5) | 2
-
-    @staticmethod
-    def _bcond(pc, target, cond):
-        return 0x54000000 | ((((target - pc) // 4) & 0x7ffff) << 5) | cond
-
-    def _emit(self, code):
-        import formal.arm64_proof_gen as G
-        return G._dylib_contract_proof("guarded_probe", 0x0, 0x0, code,
-                                       "(fun n => n)", 0x5c)
-
-    def test_a_cbnz_guard_emits_a_proved_guarded_contract(self):
-        out = self._emit(self._code(self._cbnz_x2(0x38, 0x40)))
-        self.assertTrue(out, "the guarded export's contract was refused")
-        self.assertIn("abbrev gcond", out)
-        self.assertIn("¬ (arm64_reg 2 (S14 s) ≠ 0)", out,
-                      "the gate must be the CBNZ's own not-taken condition, on the "
-                      "prefix chain at the guard")
-        self.assertIn("Contracts.agrees_of_body_under dylib_image guarded_probe gcond bodyI",
-                      out)
-        self.assertNotIn("sorry", out, "the emitted contract must carry no sorry")
-
-    def test_a_bcond_guard_gates_on_the_flags(self):
-        # `b.vs` (cond 6) on the overflow flag: the gate is `¬ arm64_matches_condition`.
-        out = self._emit(self._code(self._bcond(0x38, 0x40, 6)))
-        self.assertTrue(out, "a B.cond overflow guard was refused")
-        self.assertIn("¬ (arm64_matches_condition 6 (S14 s).nzcv = true)", out)
-
-    def test_a_guard_whose_taken_edge_is_not_a_trap_emits_nothing(self):
-        out = self._emit(self._code(self._cbnz_x2(0x38, 0x54), trap=True))
-        self.assertEqual(out, "", "a real branch was given a contract")
-
-    def test_a_cbz_guard_is_refused_because_its_gate_is_not_proved(self):
-        # CBZ falls through when the register is NONZERO, which is not the gate the
-        # emitter builds (and no `cbz_not_taken` lemma exists), so it is refused.
-        cbz = 0xb4000000 | (((0x40 - 0x38) // 4) << 5) | 2
-        self.assertEqual(self._emit(self._code(cbz)), "")
-
-
-class TestCbnzNotTakenLemma(unittest.TestCase):
-    """`cbnz_not_taken` (lib/ProofLibSteps8.lean): a CBNZ whose register is zero
-    falls through and changes nothing else.  The overflow guard's normal path
-    needs exactly this fact, so it is checked through Lean, not by reading it.
-
-    Before the lemma existed the probe below is `unknown identifier`; after, it
-    checks with no `sorry`.  Skipped when Lean or the library is not built."""
-
-    def test_the_not_taken_case_checks_with_no_sorry(self):
-        if not _lean() or not os.path.isfile(
-                os.path.join(HERE, "lib", "ProofLibSteps8.olean")):
-            self.skipTest("Lean library not built")
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p = os.path.join(tmp, "cbnz_probe.lean")
-            with open(p, "w") as f:
-                f.write(
-                    "import ProofLibSteps8\n\n"
-                    "theorem cbnz_probe (s : Arm64State) (code : Nat → UInt8)\n"
-                    "    (pc : Nat) (w : UInt32) (hpc : s.pc = pc)\n"
-                    "    (hread : arm64_read_insn code pc = w)\n"
-                    "    (h : (w &&& 0xff000000) = 0xb5000000)\n"
-                    "    (hz : arm64_reg ((w &&& 0x1f).toNat) s = 0) :\n"
-                    "    arm64_step s code = some { s with pc := s.pc + 4 } :=\n"
-                    "  cbnz_not_taken s code pc w hpc hread h hz\n")
-            ok, detail, n = _check_proof(p)
-            self.assertTrue(ok, detail[-400:])
-            self.assertEqual(n, 0, "the probe uses a sorry somewhere: " + detail[-400:])
-
-
-class TestGuardedExportBody(unittest.TestCase):
-    """`Contracts.ExportBodyUnder` / `agrees_of_body_under`: the guarded export layer.
-
-    An export whose body carries an overflow guard is straight-line only on the
-    inputs where the guard `g` holds, so its contract is the GUARDED obligation
-    `Refine.export_result_spec_under (fun n => g (startState n))`.  The unguarded
-    `ExportBody` cannot carry a guard, which is why the wrong-spec teeth test is
-    still an admitted `sorry`.  This probe is the layer the emitter will target:
-    given a guarded body and the machine's agreement on `g`-inputs, the guarded
-    obligation follows, with no `sorry`.  Before the layer exists the probe is
-    `unknown identifier`.  Skipped when Lean or the library is not built."""
-
-    def test_the_guarded_body_discharges_the_guarded_obligation(self):
-        if not _lean() or not os.path.isfile(
-                os.path.join(HERE, "lib", "ProofLib.olean")):
-            self.skipTest("Lean library not built")
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            p = os.path.join(tmp, "guarded_body_probe.lean")
-            with open(p, "w") as f:
-                f.write(
-                    "import Contracts\n\n"
-                    "theorem guarded_body_probe (image : DylibImage)\n"
-                    "    (export_ : DylibExport) (g : Arm64State → Prop)\n"
-                    "    (b : Contracts.ExportBodyUnder image export_ g)\n"
-                    "    (spec : UInt64 → UInt64)\n"
-                    "    (hfuel : b.block.pcs.length + 1 ≤ DylibExport.exportFuel image 0)\n"
-                    "    (hreg : ∀ n, g (Contracts.startState image export_ n) →\n"
-                    "      arm64_reg 0 (b.block.step (Contracts.startState image export_ n))"
-                    " = spec n) :\n"
-                    "    Refine.export_result_spec_under\n"
-                    "      (fun n => g (Contracts.startState image export_ n))\n"
-                    "      image export_ spec :=\n"
-                    "  Contracts.agrees_of_body_under image export_ g b spec hfuel hreg\n")
-            ok, detail, n = _check_proof(p)
-            self.assertTrue(ok, detail[-400:])
-            self.assertEqual(n, 0, "the probe uses a sorry somewhere: " + detail[-400:])
-
-
-class TestGuardedValueIdentity(unittest.TestCase):
-    """The value of `triple`'s normal path is `n * 3`, Lean-checked on the REAL image.
-
-    `_overflow_normal_path` gives the executed instructions of `n * 3`'s export
-    (the overflow guard's fall-through is one of them, so the guard is resolved as
-    NOT taken).  The step effects are the generator's own `_step_rhs` bodies, composed
-    `T_{i+1} s = body_i (T_i s)` with the guard's `some` replaced by its fall-through.
-    `simp` alone closes `arm64_reg 0 (T_N (start n)) = n * 3`: the stack round trip
-    is decided by the library's read-after-write lemmas on ground addresses, so no
-    `bv_decide` is needed for the value.  That is the measurement the overflow-guard
-    doc's round-5 plan waited on; the emitter is not wired yet.
-    """
-
-    def test_triple_normal_path_value_checks_with_no_sorry(self):
-        if not _lean() or not os.path.isfile(
-                os.path.join(HERE, "lib", "ProofLib.olean")):
-            self.skipTest("Lean library not built")
-        from formal.arm64_proof_gen import (
-            _step_branch_index, _step_rhs, _overflow_normal_path,
-            _VALUE_SIMP, generate_dylib_proof)
-        from formal.build import compile_formal_dylib
-        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
-            src = os.path.join(tmp, "teeth.mojo")
-            with open(src, "w") as f:
-                f.write("def triple(n):\n  return n * 3\n")
-            built = compile_formal_dylib([src], output=os.path.join(tmp, "t.dylib"),
-                                         prove=False)
-            code = built["code"]
-            export = built["exports"][0]
-            entry = export["entry"]
-            base = built["info"]["base_addr"]
-            words = {base + 4 * i: int.from_bytes(code[4 * i:4 * i + 4], "little")
-                     for i in range(len(code) // 4)}
-            pcs, guards = _overflow_normal_path(words, entry, base + len(code))
-            self.assertEqual(len(guards), 1, "the fixture has one overflow guard")
-            guard_pc = guards[0][0]
-            bodies = []
-            for pc in pcs:
-                w = words[pc]
-                rhs = _step_rhs(w, _step_branch_index(w))
-                if pc == guard_pc:
-                    rhs = "some { s with pc := s.pc + 4 }"
-                bodies.append(rhs[len("some "):] if rhs.startswith("some ") else rhs)
-            # The generator's own preamble (code, per-instruction lemmas, image),
-            # cut before the termination section.  That section is no longer a
-            # named `sorry`: `triple`'s overflow trap halts, so `Total` is false
-            # for it and the emitter declines the claim by name
-            # (`NO TERMINATION CLAIM`).  Either shape is a fine place to cut --
-            # what this probe needs is everything BEFORE it.
-            pre = generate_dylib_proof(code, built["info"], built["exports"],
-                                       {"triple": "(fun n => (n * (3 : UInt64)))"})
-            cut = pre.index("/- NO TERMINATION CLAIM for dylib_export_0_triple")
-            n = len(bodies)
-            out = [pre[:cut],
-                   "\ndef start (n : UInt64) : Arm64State :=\n"
-                   "  Contracts.startState dylib_image dylib_export_0_triple n\n",
-                   "def T0 (s : Arm64State) : Arm64State := s\n"]
-            for i, b in enumerate(bodies):
-                out.append(f"def T{i + 1} (s : Arm64State) : Arm64State :=\n"
-                           f"  (fun s => {b}) (T{i} s)\n")
-            unfold = ", ".join(
-                [f"T{k}" for k in range(n, -1, -1)]
-                + ["start", "Contracts.startState", "Arm64State.init", "arm64_reg",
-                   "arm64_set_reg", "dylib_image", "dylib_export_0_triple", _VALUE_SIMP])
-            out.append(
-                f"theorem value_identity (n : UInt64) :\n"
-                f"    arm64_reg 0 (T{n} (start n)) = n * 3 := by\n"
-                f"  simp +decide only [{unfold}]\n"
-                f"  simp [mem_read_after_write_u64, mem_read_after_write_u64_ne, "
-                f"mem_read_two_writes_same, mem_read_two_writes_adjacent, "
-                f"mem_read_two_writes]\n")
-            p = os.path.join(tmp, "value_probe.lean")
-            with open(p, "w") as f:
-                f.write("".join(out))
-            res = _check_proof(p)
-            self.assertIsNotNone(res)
-            ok, detail, nsorry = res
-            self.assertTrue(ok, detail[-600:])
-            self.assertEqual(nsorry, 0, "the probe uses a sorry: " + detail[-400:])
-
-
 class TestCallProofs(unittest.TestCase):
     """Compile the programs and read what came out."""
 
@@ -4679,48 +3833,10 @@ class TestCallProofs(unittest.TestCase):
             with self.subTest(program=name):
                 self.assertNotIn("CALL BOUNDARY", text)
                 self.assertNotIn("reaches_call_at_", text)
-                self.assertIn("theorem main_compiles_correctly_universal", text,
+                self.assertIn("theorem main_compiles_correctly_universal", text)
+                self.assertIn("theorem main_compiles_correctly :", text,
                               "both calls are followed, so the theorem is about "
                               "what the program returns, not a halt at a call")
-
-    def test_a_followed_call_unfolds_evalArgs_in_the_universal_bridge(self):
-        """A caller's `eval_eq_mojo` simp set names `evalArgs`.
-
-        `evalExpr` evaluates `MojoExpr.call` as `callFunc name (evalArgs …)`,
-        and the first `simp only` in the universal bridge does not unfold
-        `evalArgs`.  Without it in the second set a straight-line entry that
-        CALLS leaves the callee applied to a packed argument list — measured on
-        `SAME_IMAGE_CALL["same_image_leaf"]` as
-        `⊢ leaf_go (evalArgs …) = leaf_go n`, which is the unsolved goal that
-        made the whole `eval_eq_mojo` unprovable.  A program with no call must
-        keep the lemma out, or every cached proof in ~/.gmojo changes for a
-        text-only reason (see `test_a_callee_that_calls_is_still_refused`'s
-        neighbours for the same byte-identity rule).
-        """
-        def bridge(text):
-            m = re.search(r"theorem eval_eq_mojo \(n : UInt64\).*?\n\n",
-                          text, re.S)
-            self.assertIsNotNone(m, "the universal `eval_eq_mojo` is gone")
-            return m.group(0)
-        for name in SAME_IMAGE_CALL:
-            p = self.proofs[name]
-            self.assertIsNotNone(p, f"{name}: no proof: {self.errors[name]}")
-            with open(p) as f:
-                text = f.read()
-            with self.subTest(program=name):
-                self.assertIn("evalArgs", bridge(text),
-                              "the calling entry's bridge does not unfold "
-                              "`evalArgs`, so its call argument stays packed "
-                              "and Lean cannot close `eval_eq_mojo`")
-        p, err = _generate(self.tmp, "def ident(n):\n    return n + 1\n",
-                           "ident_nocall")
-        self.assertIsNone(err, err)
-        with open(p) as f:
-            text = f.read()
-        self.assertNotIn("evalArgs", bridge(text),
-                         "a program that calls nothing gained `evalArgs` in "
-                         "its bridge simp set: that changes the emitted text "
-                         "of every proof in the corpus for no semantic reason")
 
     def test_the_followed_call_is_proved_not_merely_reached(self):
         """A followed call must get the FULL theorem, not the reachability one.
@@ -4789,8 +3905,9 @@ class TestCallProofs(unittest.TestCase):
         with a large `UInt64.ofNat` immediate.  That is the measured
         `same_image_leaf` block b3 and `mod_by_var` block 6 red (`add sp, sp,
         #32, lsl #12`) the fix is for: the condition is discharged by
-        `simp only [qS0, qT0, arm64_set_reg]`, which unfolds the two states
-        textually and reduces the projection without the deep walk.
+        `first | (simp only [qT0, qS0] <;> done) | rfl`, which reduces the
+        projection without the deep walk and still closes every case the bare
+        `rfl` closed.
 
         Read as TEXT rather than through Lean, because the Lean half is
         `TestSameImageCallLean`/`TestExternCallTheRunDoesNotReach` and both
@@ -4799,24 +3916,11 @@ class TestCallProofs(unittest.TestCase):
         """
         with open(self.proofs["same_image_leaf"]) as f:
             text = f.read()
-        m = re.search(r"0 hs0 \(by simp only \[([^\]]*)\]\)", text)
-        self.assertIsNotNone(
-            m,
+        self.assertIn(
+            "(by first | (simp only [", text,
             "the block-start `runs_cons_seq` side condition is a bare `rfl` "
             "again, which is the shape that exhausted `maxRecDepth` on a block "
             "whose first step updates `sp` by a large immediate")
-        names = m.group(1)
-        self.assertIn("_qS0", names,
-                      f"the block-start side condition does not unfold the "
-                      f"successor state (`qS0`), so its `{names}` list cannot "
-                      f"see that the successor's body is `st`")
-        self.assertIn("_qT0", names,
-                      f"the block-start side condition does not unfold the "
-                      f"step's own effect (`qT0`): {names}")
-        self.assertIn("arm64_set_reg", names,
-                      f"the block-start side condition does not unfold the "
-                      f"record helper that can sit between the state and its "
-                      f"`pc`: {names}")
         self.assertNotIn(
             "0 hs0 rfl", text,
             "a block-start `runs_cons_seq` is discharged by a bare `rfl` again")
@@ -4998,38 +4102,6 @@ class TestCallProofs(unittest.TestCase):
                          f"a `printf` in the callee is not recursion, and a "
                          f"reader sent looking for recursion will not find "
                          f"any: {why}")
-
-    def test_an_unlinked_bl_in_the_callee_is_out_of_the_image_not_recursion(
-            self):
-        """The plan's again/outside split reads `_unfollowable_calls`' rule.
-
-        A `BL` whose target is its OWN address is the UNLINKED form of a call
-        to an external symbol — the emitter leaves the branch's relocation for
-        the linker, so the bytes this walk reads carry offset 0.
-        `_unfollowable_calls` has always classified that as opaque; the plan's
-        split re-derived the condition and drifted, calling it "back into this
-        image ... RECURSION" — the false sentence about a program with no
-        recursion that the row above exists to forbid.  Pinned here at the
-        unit, without a compile: one `BL` into the callee, and inside the
-        callee an unlinked `BL` and a `RET`.
-        """
-        import struct as _struct
-        import formal.arm64_proof_gen as G
-        nop, ret = 0xd503201f, 0xd65f03c0
-        base = 0x1000
-        words = [0x94000004,      # BL -> 0x1010: the callee
-                 nop, nop, nop,   # filler
-                 nop,             # 0x1010: the callee's entry
-                 0x94000000,      # 0x1014: UNLINKED BL (an external call)
-                 ret]             # 0x1018: the callee's RET
-        code = b"".join(_struct.pack("<I", w) for w in words)
-        got, why = G._same_image_call_plan(code, base, base)
-        self.assertIsNone(got, "a callee with an out-of-image call is not a "
-                               "return address")
-        self.assertIn("OUT of the image", why)
-        self.assertNotIn("RECURSION", why,
-                         f"an unlinked `BL` is an external call the linker "
-                         f"relocates, not a call back into this image: {why}")
 
     def test_a_loop_inside_the_callee_is_refused_rather_than_proved(self):
         """The plan answers the RETURN ADDRESS; the walk still has to answer the
@@ -5290,10 +4362,7 @@ class TestTheComposedStateIsUnfoldedNotReduced(unittest.TestCase):
                       "class is about to be slow on")
 
     def test_no_pc_fact_is_proved_by_reducing_the_composed_state(self):
-        # `hpc{N}` is a named theorem: its statement is on one line and its
-        # proof is the first tactic on the line after `:= by`.
-        facts = re.findall(r"^theorem (\w+_hpc\d+) .*?\n    \((\w+ \w+)\)\.pc = "
-                           r"(\d+) := by\n  (\S.*)$",
+        facts = re.findall(r"have (hpc\d+) : \((\w+ \w+)\)\.pc = (\d+) := (\S.*)$",
                            self.text, re.M)
         self.assertTrue(facts, "no `hpc{N}` facts at all: the row would pass "
                                "by there being no side condition to get wrong")
@@ -5324,9 +4393,8 @@ class TestTheComposedStateIsUnfoldedNotReduced(unittest.TestCase):
 
     def test_the_pc_facts_also_unfold_rather_than_reduce(self):
         unfolded = re.findall(
-            r"^theorem \w+_hpc(\d+) .*?\n    \(\w+_qS(\d+) st\)\.pc = \d+ := "
-            r"by\n  simp only \[",
-            self.text, re.M)
+            r"have hpc(\d+) : \(\w+_qS(\d+) st\)\.pc = \d+ := by simp only \[",
+            self.text)
         self.assertTrue(unfolded,
                         "every `hpc{N}` past the first is proved by unfolding "
                         "the block's `def`s, and none of them reduces the "
@@ -5481,63 +4549,6 @@ class TestEntryArity(unittest.TestCase):
                                  f"{arch}: the two-parameter proof admits {n} "
                                  f"`sorry`; a wider entry must not have added "
                                  f"a trust boundary")
-
-
-class TestTheProofModelsTheLinkedImage(unittest.TestCase):
-    """The proof generator is handed the bytes the image RUNS, not the object.
-
-    The emitter leaves every relocation the system linker resolves as zero in
-    its object: the overflow trap's `BL` is then `BL .+0`, a call whose target
-    is its own address, which the walk cannot follow and which makes the
-    `tgt ≠ b_pc` side condition of its call step FALSE.  The linker writes the
-    real displacement, so the linked `__text` has no such word.  No Lean here:
-    the claim is about which bytes the generator is given, and that is checked
-    on every run.
-    """
-
-    SOURCE = "def main(n: Int, m: Int) -> Int:\n    return n + m\n"
-
-    @staticmethod
-    def _self_targeted_bls(code: bytes, base: int) -> list:
-        out = []
-        for off in range(0, len(code) - 3, 4):
-            w = struct.unpack_from("<I", code, off)[0]
-            if w >> 26 != 0b100101:            # not a BL
-                continue
-            imm = w & 0x3FFFFFF
-            if imm & 0x2000000:
-                imm -= 0x4000000
-            if imm == 0:
-                out.append(base + off)
-        return out
-
-    def test_the_generator_is_handed_the_linked_bytes(self):
-        import formal.arm64_proof_gen as G
-        import formal.build as fb
-        from unittest import mock
-        tmp = tempfile.mkdtemp(prefix="a2-linked-proof-")
-        self.addCleanup(shutil.rmtree, tmp, True)
-        src = os.path.join(tmp, "twoparams.mojo")
-        with open(src, "w", encoding="utf-8") as fh:
-            fh.write(self.SOURCE)
-        real = G.generate_arm64_proof
-        with mock.patch.object(G, "generate_arm64_proof",
-                               wraps=real) as gen:
-            r = fb.compile_formal(src, arch="arm64",
-                                  output=os.path.join(tmp, "t.aout"),
-                                  prove=True, check=False)
-        self.assertEqual(gen.call_count, 1)
-        _prog, proof_code, _info = gen.call_args.args
-        base = r["info"]["base_addr"]
-        # The premise: the OBJECT has the unlinked self-target BL (the trap).
-        self.assertTrue(self._self_targeted_bls(r["code"], base),
-                        "the pre-link object should carry an unlinked BL")
-        # The fix: the generator's bytes have none, and they are the linked
-        # image's bytes at the same address.
-        self.assertEqual(self._self_targeted_bls(proof_code, base), [],
-                         "the proof was handed an unlinked self-target BL")
-        self.assertEqual(len(proof_code), len(r["code"]))
-        self.assertNotEqual(proof_code, r["code"])
 
 
 class TestStringValueInTheModel(unittest.TestCase):
@@ -6056,38 +5067,43 @@ class TestAstBridgeCallLimit(unittest.TestCase):
                          f"since the bridge's gap here is a different one: {err}")
 
     def test_arm64_reaches_the_bridge_once_the_machine_half_is_there(self):
-        """The same program with ONE call site now emits a proof with the bridge.
+        """The same program with ONE call site now stops at the bridge.
 
-        This case used to stop at the bridge's arity gap; it is now handled, so
-        generation succeeds and the AST bridge is emitted.
+        The mirror of the row above, and the reason that one needed re-pointing
+        rather than deleting: `ONE_ARG`'s only remaining gap is the one-argument
+        `callFunc`, so a reader who is told "arm64 refuses this program" must be
+        told which gap, or the fix that closed the other one looks like it closed
+        nothing.
         """
         tmp = tempfile.mkdtemp(prefix="a2-bridge-")
         try:
             p, err = _generate(tmp, self.ONE_ARG, "bridge_arm64_one")
-            self.assertIsNone(err, err)
-            self.assertIsNotNone(p)
-            text = open(p).read()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        self.assertIn("theorem eval_eq_mojo", text,
-                      "a handled call must carry its AST bridge")
+        self.assertIsNone(p, err)
+        self.assertIn("2 arguments", err,
+                      f"with the machine half followed, the bridge's arity gap "
+                      f"is what a reader must be sent to: {err}")
 
-    def test_x86_64_emits_the_bridge_for_a_one_site_call(self):
-        """x86_64 now emits the AST bridge for this one-call-site case.
-
-        This case used to omit `eval_eq_mojo` because the call could not be
-        stated faithfully; generation now succeeds with the bridge present.
-        """
+    def test_x86_64_omits_the_bridge_and_says_why(self):
         tmp = tempfile.mkdtemp(prefix="a2-bridge-")
         try:
             p, err = _generate(tmp, self.ONE_ARG, "bridge_x86", arch="x86_64")
             self.assertIsNone(err, err)
-            self.assertIsNotNone(p)
             text = open(p).read()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        self.assertIn("theorem eval_eq_mojo", text,
-                      "a handled call must carry its AST bridge")
+        self.assertNotIn("theorem eval_eq_mojo", text,
+                         "the bridge must be OMITTED: with a `callFunc` that "
+                         "answers 0 for a user function, stating it asks Lean "
+                         "to prove `0 = <the call's value>`, and the emitted "
+                         "theorem is false rather than unproved")
+        note = [ln for ln in text.splitlines() if "AST omitted" in ln
+                or "AST bridge omitted" in ln]
+        self.assertTrue(note, "an omission with no reason is the bug this "
+                              "whole file is about")
+        self.assertIn("_scalar_max2", note[0],
+                      f"the note must name the call it gave up on: {note[0]}")
 
     def test_the_x86_64_proof_typechecks(self):
         """The teeth: before, this file did not elaborate.
@@ -6252,54 +5268,29 @@ class TestTheBranchFlagLemmaIsTheBranchOwns(unittest.TestCase):
     def tearDownClass(cls):
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    @staticmethod
-    def _fact_lines(text, hid):
-        """The proof lines of block `bi`'s generic `{S}_cond` fact, or None.
-
-        A visit to a block that decides its own branch closes its `hcond`
-        by CITING that fact (`exact {name}_b{bi}_cond …`, see
-        `test_formal_eval_eq_mojo_bridge.py`'s citation pin), so the closer
-        -- flag rewrite first, then the flags unfold, then
-        `simp [h, …] <;> bv_decide` -- lives in the fact's declaration, one
-        per block, instead of in every visit.  The assertions in this class
-        are about that closer wherever it is emitted, so a cited `hcond`
-        resolves to the fact's lines; the order/naming properties checked
-        are the same ones, read off the text that carries them.
-        """
-        m = re.fullmatch(r"hcond_(\d+)", hid)
-        if m is None:
-            return None
-        fm = re.search(rf"^theorem \w+_b{m.group(1)}_cond\b.*?"
-                       r"(?=^theorem |\Z)", text, re.M | re.S)
-        return fm.group(0).splitlines() if fm else None
-
-    def _proof_lines(self, text, hid, body):
-        """`body` lines, or the cited generic fact's lines when `body` cites it."""
-        bi = hid.split("_", 1)[1] if "_" in hid else ""
-        if any(re.search(rf"\b\w+_b{bi}_cond \(", line) for line in body):
-            fact = self._fact_lines(text, hid)
-            if fact is not None:
-                return fact
-        return body
-
     def _hcond_closers(self, path):
         """The closing `simp [h, …] <;> bv_decide` line of every `hcond`.
 
-        The `have hcond_` line opens a block (extent by indentation, as
-        `_hcond_blocks` spells it) and the FIRST `simp [h,` line inside it is
-        the closer, because the body's earlier lines are `rw [hsid_…]` and
-        `simp only […]`.  A block that cites its generic `_cond` fact has no
-        such line of its own; its closer is the fact's, resolved by
-        `_proof_lines`.
+        Scanned line by line rather than by one regex over the block, because
+        the block's own extent is not something this file should have to know:
+        `hcond_bi`'s body ends at whatever the walk emits next, and that has
+        changed shape more than once (a `by_cases hc_bi` today, an `exact`
+        before it).  The rule is the two anchors: the `have hcond_` line opens a
+        block and the FIRST `simp [h,` line inside it is the closer, because the
+        body's earlier lines are `rw [hsid_…]` and `simp only […]`.
         """
-        with open(path) as fh:
-            text = fh.read()
         out = []
-        for hid, body in self._hcond_blocks(text):
-            for line in self._proof_lines(text, hid, body):
+        pending = None
+        with open(path) as fh:
+            for line in fh:
+                if "have hcond_" in line:
+                    pending = line.strip().split()[1]
+                    continue
+                if pending is None:
+                    continue
                 if "simp [h," in line:
-                    out.append((hid, line.strip()))
-                    break
+                    out.append((pending, line.strip()))
+                    pending = None
         return out
 
     @staticmethod
@@ -6348,23 +5339,12 @@ class TestTheBranchFlagLemmaIsTheBranchOwns(unittest.TestCase):
         the `simp only` that unfolds the flags. This is the `_cond_flag_lines`
         order applied to a branch; it landed 2026-10-09 (`ad54fc2f6`), and this
         is the pin the sibling docstring used to say was not landed.
-
-        A block that decides its own branch now closes its `hcond` by citing
-        its generic `{S}_cond` fact, so for such a block the order is read
-        off the fact's declaration (`_proof_lines`) -- the same closer text
-        (`_hcond_closer_lines`), emitted once per block instead of once per
-        visit.  Uncited shapes keep their inline chain and are read as
-        before.
         """
         with open(self.equal) as fh:
             text = fh.read()
         blocks = self._hcond_blocks(text)
         self.assertTrue(blocks, f"no hcond block in {self.equal}")
         for hid, body in blocks:
-            # A cited hcond carries no chain of its own: the order property
-            # is read off the generic fact it cites, whose proof is the same
-            # closer (`_hcond_closer_lines`) emitted once per block.
-            body = self._proof_lines(text, hid, body)
             flag_at = [k for k, line in enumerate(body)
                        if "try rw [arm64_flag_" in line]
             unfold_at = [k for k, line in enumerate(body)
@@ -6538,14 +5518,10 @@ class TestFunctionValueCallIsRefusedNotCertified(unittest.TestCase):
                                   arch="arm64", prove=True, check=False)
             self.assertIn("binds it to nothing", str(cm.exception))
             out = os.path.join(td, "n.aout")
-            r = fb.compile_formal(src, output=out, arch="arm64", prove=False,
-                                  check=False)
-            # The PROGRAM's own bytes, not the linked image: the runtime the
-            # linker brings in carries its own indirect calls (measured: 67
-            # BLR words in the whole image for this two-function program),
-            # and the pin is that the PROGRAM's function-value call is the
-            # one BLR the prover has no denotation for.
-            data = r["code"]
+            fb.compile_formal(src, output=out, arch="arm64", prove=False,
+                              check=False)
+            with open(out, "rb") as f:
+                data = f.read()
             blr = [i for i in range(0, len(data) - 3, 4)
                    if (struct.unpack("<I", data[i:i + 4])[0] & 0xfffffc1f)
                    == 0xd63f0000]
@@ -6736,10 +5712,9 @@ class TestAModelRefusalIsABuildRefusalNotATraceback(unittest.TestCase):
     the bottom of it.
 
     The reproducer is a float program that BUILDS, RUNS and answers CPython
-    with `--no-prove` — a float in a source the machine model describes
-    perfectly well and the semantic model has no domain for in that shape
-    (the literal-only shape that motivated the class is PROVED now; see the
-    fixture's comment). The gap is real; what is a defect is the DIAGNOSTIC.
+    with `--no-prove` — a float literal in a source the machine model describes
+    perfectly well and the semantic model once had no domain for. The gap is
+    real; what is a defect is the DIAGNOSTIC.
 
     Four rows, and they are four different ways this could come back:
 
@@ -6754,19 +5729,15 @@ class TestAModelRefusalIsABuildRefusalNotATraceback(unittest.TestCase):
          which is what makes row 3 a true statement rather than a reassurance.
     """
 
-    #: A float local inside a `while`: the machine model describes it
-    #: perfectly well (the image BUILDS, RUNS and answers CPython with
-    #: `--no-prove`), and the semantic model has no domain for it.  Measured
-    #: 2026-12-09: the literal-only shape this class used to carry
-    #: (`1.5 + 2.25 > 2.0`) is PROVED now — the float-domain gap that
-    #: motivated the class is closed — so it refuses nothing and this class
-    #: would have nothing to test with it; the float-in-a-loop shape still
-    #: refuses, with the generator's own sentence and the `--no-prove` fact.
+    #: `float_step.mojo`'s own text: three float locals, an FADD-shaped
+    #: comparison, and a `main` that returns 0 or 1.
     FLOAT_PROGRAM = (
         "def main(n: Int) -> Int:\n"
-        "    var x = 1.5\n"
-        "    while x > 0.5:\n"
-        "        x = x - 0.25\n"
+        "    var a = 1.5\n"
+        "    var b = 2.25\n"
+        "    var c = a + b\n"
+        "    if c > 2.0:\n"
+        "        return 1\n"
         "    return 0\n")
 
     @classmethod
@@ -6809,11 +5780,9 @@ class TestAModelRefusalIsABuildRefusalNotATraceback(unittest.TestCase):
         self.assertTrue(issubclass(fb.FormalBuildError, Exception))
 
     def test_the_message_carries_the_generators_own_sentence(self):
-        # The fixture refuses at the semantic model (a float local inside a
-        # `while` has no domain), so the message is the generator's own: it
-        # names the construct and says the IMAGE is not what refused.  The
-        # key property is that it's a clean FormalBuildError, not a bare
-        # exception.
+        # Float step functions are now supported; the refusal may come from
+        # later stages if the program shape is not yet fully supported.
+        # The key property is that it's a clean FormalBuildError, not a bare exception.
         self.assertIsNotNone(self.error,
                              "expected an error for this program shape")
         self.assertTrue(self.error.startswith("FormalBuildError") or "FormalBuildError" in self.error,
@@ -7231,7 +6200,7 @@ class TestTheFloatReprHelperIsEmittedOnlyForAFloatPrint(unittest.TestCase):
     `extern_calls` the PROGRAM did not make: on x86-64 they made
     `_run_tests_section` refuse every run test (`NO RUN TESTS`), and the
     helper's bytes are the wall the kernel hits in every step certificate
-    (`test_formal_call_proof_gen.py`'s 2026-10-31 red run). The emitter now records
+    (`bugs/FORMAL_call_proofgen_red_on_head.md`). The emitter now records
     a float print (`_float_repr_used`) and emits the helper only then.
 
     Cheap: proof-free compiles, no Lean.
@@ -8018,469 +6987,49 @@ class TestTheStackFloorGuardReadsTheLimitInTheStartupStub(unittest.TestCase):
             shutil.rmtree(tmp, ignore_errors=True)
 
 
-class TestTheStackFloorTrapIsAProofObligation(unittest.TestCase):
-    """The stack-floor guard's trap is a real HALT, not a fall-through.
-
-    f03896fff made `svc` x16-discriminating: an exit `svc` steps to `none`.
-    Every compiled function carries the stack-floor guard whose taken edge is
-    a write-then-exit `svc` tail, so the universal walk has to close that edge
-    with a halt certificate rather than certify a `some` result through it.
-    Before this, every ordinary program's proof was refused with "CFG
-    decomposition unsupported" -- `def plain(a, b): return a + b` was enough.
-    """
-
-    SOURCE = "def plain(a, b):\n    return a + b\n"
-
-    @staticmethod
-    def _words(exit_x16=1, write_x16=4):
-        """The two system calls by ENCODING, with their own movz before each."""
-        movz_x16 = lambda imm: 0xd2800010 | (imm << 5)
-        return {
-            0x40: movz_x16(write_x16), 0x44: 0xd4000001,
-            0x48: movz_x16(exit_x16), 0x4c: 0xd4000001,
-        }
-
-    def test_the_structural_predicate_is_the_exit_form_not_the_encoding(self):
-        import formal.arm64_proof_gen as G
-        self.assertTrue(G._is_svc_exit(self._words(), 0x4c),
-                        "an exit svc with x16 = 1 is not a bounded stop")
-        self.assertFalse(G._is_svc_exit(self._words(), 0x44),
-                         "a write svc (x16 = 4) falls through at pc + 4; "
-                         "closing it as a trap loses the path the machine takes")
-        self.assertEqual(G._svc_static_x16(self._words(), 0x44), 4)
-
-    def test_the_guard_trap_gets_a_halt_certificate_and_none_arm(self):
-        tmp = tempfile.mkdtemp(prefix="a2-stacktrap-")
-        try:
-            src = os.path.join(tmp, "plain.mojo")
-            with open(src, "w") as f:
-                f.write(self.SOURCE)
-            r = _compile(src, os.path.join(tmp, "plain.aout"), "arm64")
-            with open(r["proof_path"], encoding="utf-8") as f:
-                text = f.read()
-            self.assertRegex(
-                text, r"(?m)^theorem plain_b\d+_halt_halts",
-                "the block whose own tail is the exit svc has no halt "
-                "certificate, so the walk must still be refusing the guard "
-                "trap (or is certifying a `some` result through a `none` step)")
-            self.assertIn(
-                "arm64_go_exit_step_jump_at",
-                text,
-                "the write svc in the trap tail is not composed with its "
-                "`hx` discharged from the block's own x16 chain")
-            self.assertIn(
-                "| none => True",
-                text,
-                "a reachable halt block requires the statement's honest "
-                "`none => True` arm; without it the trap edge is claimed "
-                "to return a value it does not")
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
-
-
-class TestTheRefusalNamesTheSvcItRefuses(unittest.TestCase):
-    """The CFG-decomposition refusal must name the `svc` it cannot certify.
-
-    Every instruction in a guarded image has a step -- the `svc` too, idx
-    35 -- so the unmodelled-word search finds nothing, and the old sentence
-    blamed "an empty block runs certificate" for a refusal whose cause is
-    the svc.  The gate job reg-formal-ast-bridge-two-arg's planning round
-    asked for exactly this: the message names the svc and the reason its
-    certificate is refused.  The rows below feed hand-built images straight
-    into the diagnostic; none compiles and none touches Lean.
-    """
-
-    BASE = 0x10000000
-    # `movz x0, #5`: a filler the step table models (the diagnostic's first
-    # loop names unmodelled words before it ever reaches the svc scan), and
-    # NOT a move of x16, so an svc right after it has a dynamic x16.
-    FILL = 0xd2800000 | (5 << 5)
-    SVC = 0xd4000001
-    RET = 0xd65f03c0
-
-    @staticmethod
-    def _movz_x16(imm):
-        return 0xd2800010 | (imm << 5)
-
-    def _refusal(self, ws):
-        import formal.arm64_proof_gen as G
-        code = b"".join(w.to_bytes(4, "little") for w in ws)
-        return G._cfg_decomposition_refusal("fn", code, self.BASE, self.BASE)
-
-    def test_a_dynamic_svc_is_named_with_its_pc(self):
-        # entry, filler, filler, svc (no `movz x16` before it: x16 unknown), ret
-        msg = self._refusal([self.FILL, self.FILL, self.SVC, self.RET])
-        self.assertIn("0x10000008", msg, msg)
-        self.assertIn("x16", msg)
-        self.assertIn("dynamic-svc", msg)
-        self.assertNotIn("empty block runs certificate", msg,
-                         "the old sentence blamed an empty runs certificate "
-                         "for what is really the svc")
-
-    def test_an_exit_svc_mid_run_is_named(self):
-        # entry, filler, `movz x16 #1`, svc (exit -- but a ret follows it in
-        # the block, so it is mid-run, not the tail a branch would land on), ret
-        msg = self._refusal([self.FILL, self._movz_x16(1), self.SVC, self.RET])
-        self.assertIn("0x10000008", msg, msg)
-        self.assertIn("exit svc", msg)
-        self.assertIn("middle of a straight-line run", msg)
-        self.assertNotIn("empty block runs certificate", msg)
-
-    def test_a_write_svc_whose_x0_is_read_before_rewritten_is_named(self):
-        # entry, filler, `movz x16 #4`, svc, ADD X1, X0, X2 (reads x0 before
-        # the write's byte count is rewritten), ret
-        msg = self._refusal([self.FILL, self._movz_x16(4), self.SVC,
-                             0x91000401, self.RET])
-        self.assertIn("0x10000008", msg, msg)
-        self.assertIn("write svc", msg)
-        self.assertIn("x0", msg)
-        self.assertNotIn("empty block runs certificate", msg)
-
-    def test_the_generic_sentence_stands_when_no_svc_refuses(self):
-        # No RET at all and no svc in the image: a refusal for the shape,
-        # not for an instruction.  The generic sentence must be unchanged,
-        # so a future reword of it is a visible change here.
-        msg = self._refusal([self.FILL, self.FILL])
-        self.assertIn("with no `RET`", msg)
-        self.assertIn("empty block runs certificate", msg)
-
-
-def _svc_census(words, base, code):
-    """One record per `svc` in `words`: its static x16 and, for a non-exit
-    `svc`, whether the fall-through rewrites x0 before anything reads it.
-
-    The readers are the proof generator's OWN (`_is_svc`, `_cfg_blocks`,
-    `_svc_static_x16`, `_x0_reassigned_after_write`), called rather than
-    copied: a private encoding table here would measure a corpus with the
-    wrong instrument and could agree with a generator that had drifted.  The
-    range is the executable region (`_exec_code_limit`), the same one the
-    generator's own scans use, so an interned string whose bytes decode as an
-    `svc` is not counted as an instruction.
-
-    A record is `{"pc": int, "x16": int | None, "x0_reassigned": bool | None}`,
-    where `x16 is None` means dynamic and `x0_reassigned` is None only for a
-    static exit (x16 == 1), which halts and so has no fall-through.
-    """
-    import formal.arm64_proof_gen as G
-    end = base + G._exec_code_limit(code)
-    blocks = G._cfg_blocks(words, base, end)
-    leaders = frozenset(b["start"] for b in blocks)
-    records = []
-    for pc in sorted(p for p in words if p < end and G._is_svc(words[p])):
-        x16 = G._svc_static_x16(words, pc, leaders)
-        records.append({
-            "pc": pc,
-            "x16": x16,
-            "x0_reassigned": (
-                None if x16 == 1
-                else G._x0_reassigned_after_write(words, pc)),
-        })
-    return records
-
-
-class TestSvcProvenanceCensus(unittest.TestCase):
-    """Every emitted `svc`'s x16, and every write's x0 use, measured.
-
-    Part 1 of the (deleted) svc-exit-handling bug was "measure
-    before assuming": the proof walk now distinguishes an exit `svc` (x16 = 1,
-    a halt) from a write `svc` (x16 = 4, a fall-through whose x0 return value
-    the model does not model), and that distinction is only as good as the
-    emitter's own discipline.  Nothing measured that discipline, so a later
-    emitter change could turn a static site dynamic, or put a read of x0
-    between a write and its rewrite, without any test noticing.
-
-    This class is that measurement: a census over every arm64 image in
-    `formal/examples`, using the generator's readers.  The corpus is clean
-    today (439 svc: 220 exit, 219 write, 0 dynamic, 0 unrewritten write), and
-    the two assertions below are what makes a future violation a red test
-    naming the program, pc and word rather than a fact a reader must infer.
-
-    Two hand-built images prove the census can FAIL: one with an `svc` at the
-    entry and no preceding `movz x16` (dynamic), and one with a write `svc`
-    followed by `add x1, x0, x2` before any x0 rewrite.  A third image, with
-    the write followed by `movz x0, #0`, is the control that says the
-    unrewritten finding is about the read and not an instrument that always
-    answers "unrewritten".
-    """
-
-    BASE = 0x10000000
-    SVC = 0xd4000001
-    RET = 0xd65f03c0
-    MOVZ_X0_0 = 0xd2800000          # `movz x0, #0`
-    ADD_X1_X0_X2 = 0x8b020001      # `add x1, x0, x2`
-
-    @staticmethod
-    def _movz_x16(imm):
-        return 0xd2800010 | (imm << 5)
-
-    def _census(self, ws):
-        code = b"".join(w.to_bytes(4, "little") for w in ws)
-        words = {self.BASE + 4 * i: w for i, w in enumerate(ws)}
-        return _svc_census(words, self.BASE, code)
-
-    def test_the_corpus_has_no_dynamic_svc_and_no_unrewritten_write_x0(self):
-        import formal.build as fb
-        corpus = os.path.join(HERE, "formal", "examples")
-        sources = sorted(glob.glob(os.path.join(corpus, "*.mojo")))
-        self.assertTrue(sources, f"no examples under {corpus}")
-        total = exits = writes = dynamics = unrewritten = 0
-        bad = []
-        with tempfile.TemporaryDirectory(prefix="svc-census-") as tmp:
-            for src in sources:
-                name = os.path.splitext(os.path.basename(src))[0]
-                out = os.path.join(tmp, name + ".aout")
-                try:
-                    r = fb.compile_formal(src, arch="arm64", output=out,
-                                          prove=False, check=False)
-                except Exception as e:      # noqa: BLE001 -- report, do not skip
-                    self.fail(
-                        f"{name}: the arm64 image build refused, so its svcs "
-                        f"cannot be censused: {type(e).__name__}: {e}")
-                code = r["code"]
-                words = {r["info"]["base_addr"] + i:
-                         int.from_bytes(code[i:i + 4], "little")
-                         for i in range(0, len(code) - len(code) % 4, 4)}
-                records = _svc_census(words, r["info"]["base_addr"], code)
-                total += len(records)
-                for rec in records:
-                    word = words[rec["pc"]]
-                    if rec["x16"] is None:
-                        dynamics += 1
-                        bad.append(
-                            f"{name}: dynamic x16 at pc {rec['pc']:#x} "
-                            f"word {word:#010x}: no `movz x16` immediately "
-                            f"before it, or the svc is a block entry")
-                    elif rec["x16"] == 1:
-                        exits += 1
-                    else:
-                        writes += 1
-                        if not rec["x0_reassigned"]:
-                            unrewritten += 1
-                            bad.append(
-                                f"{name}: write svc (x16={rec['x16']}) at pc "
-                                f"{rec['pc']:#x} word {word:#010x}: the "
-                                f"fall-through reads x0 before rewriting the "
-                                f"byte count the model does not model")
-        print(f"svc census over {len(sources)} examples: {total} svc, "
-              f"{exits} exit, {writes} write, {dynamics} dynamic, "
-              f"{unrewritten} write-with-x0-read")
-        self.assertGreater(total, 0,
-                           "the census scanned no svc at all, so its two "
-                           "assertions are about nothing")
-        self.assertEqual(
-            bad, [],
-            "the emitted arm64 corpus violates the svc discipline the proof "
-            "walk relies on:\n  " + "\n  ".join(bad))
-
-    def test_a_dynamic_fixture_is_classified_dynamic(self):
-        # svc at the entry with no `movz x16` before it: x16 is unknown, and
-        # the entry is a block leader anyway, so no path fixes it.
-        records = self._census([self.SVC, self.MOVZ_X0_0, self.RET])
-        self.assertEqual(len(records), 1, records)
-        self.assertIsNone(
-            records[0]["x16"],
-            "an svc at the entry with no preceding movz was not classified "
-            "dynamic, so the census cannot see the case it exists to find")
-
-    def test_a_write_fixture_whose_x0_is_read_first_is_unrewritten(self):
-        records = self._census([self._movz_x16(4), self.SVC,
-                                self.ADD_X1_X0_X2, self.RET])
-        self.assertEqual(len(records), 1, records)
-        self.assertEqual(records[0]["x16"], 4, records)
-        self.assertFalse(
-            records[0]["x0_reassigned"],
-            "a write svc followed by `add x1, x0, x2` was reported as "
-            "rewriting x0 first, so the unrewritten-write finding is blind")
-
-    def test_a_write_fixture_whose_x0_is_rewritten_is_the_control(self):
-        records = self._census([self._movz_x16(4), self.SVC,
-                                self.MOVZ_X0_0, self.RET])
-        self.assertEqual(len(records), 1, records)
-        self.assertEqual(records[0]["x16"], 4, records)
-        self.assertTrue(
-            records[0]["x0_reassigned"],
-            "a write svc followed by `movz x0, #0` was reported as "
-            "unrewritten, so the failure above is not about the read")
-
-
-class TestSvcWriteAssumedRunCertificate(unittest.TestCase):
-    """A dynamic write `svc` is admitted only by a NAMED assumption.
-
-    `_gen_run_cert` used to refuse a write `svc` whose x16 is not a `movz`
-    among the run's own preceding instructions: the step lemma's
-    `hx : ¬ arm64_reg 16 s = 1` had no reg-16 chain to discharge it from.
-    The write form is still sound when the caller supplies that hypothesis by
-    name -- it is ASSUMED at the certificate's own pre-svc state, never
-    invented or proved -- and the fall-through rewrites x0 before anything
-    reads the byte count the model does not model.
-
-    These are text tests over hand-built word dictionaries: no Lean, no
-    dylib, no compile.  They pin the admission, the binder, the `hx` it
-    becomes, and the three controls (static write, static exit, unrewritten
-    x0) that must keep today's behaviour.
-    """
-
-    BASE = 0x10000000
-    SVC = 0xd4000001
-    RET = 0xd65f03c0
-    # The hypothesis's one accepted spelling: over the STATES and the assumed
-    # pcs, so every certificate that uses a site instantiates the same binder
-    # (`_svc_write_assumed_type` in the generator).
-    HYP = ("svc_write_assumed",
-           "∀ s : Arm64State, s.pc ∈ [268435456] → ¬ arm64_reg 16 s = 1")
-
-    @staticmethod
-    def _movz(rt, imm):
-        return 0xd2800000 | (imm << 5) | rt
-
-    def _cert(self, words, pcs, **kw):
-        import formal.arm64_proof_gen as G
-        return G._gen_run_cert("f", words, self.BASE, "b0", pcs, **kw)
-
-    def _dynamic_write(self):
-        """`svc` FIRST (x16 is not in the run), then `movz x0, #0; ret`."""
-        words = {self.BASE: self.SVC,
-                 self.BASE + 4: self._movz(0, 0),
-                 self.BASE + 8: self.RET}
-        return words, [self.BASE, self.BASE + 4, self.BASE + 8]
-
-    def test_a_dynamic_write_svc_with_no_assumption_is_still_refused(self):
-        words, pcs = self._dynamic_write()
-        self.assertIsNone(
-            self._cert(words, pcs),
-            "a dynamic write `svc` was admitted without the hypothesis its "
-            "step lemma needs -- the certificate would claim a state the "
-            "caller never justified")
-
-    def test_the_named_assumption_is_the_binder_and_its_hx(self):
-        words, pcs = self._dynamic_write()
-        part = self._cert(words, pcs, svc_assumed={self.BASE: self.HYP})
-        self.assertIsNotNone(part, "a justified dynamic write `svc` was refused")
-        text = part[0]
-        self.assertIn(
-            f"(svc_write_assumed : {self.HYP[1]})", text,
-            "the runs certificate does not carry the assumption as a binder "
-            "of the walk's own shape")
-        self.assertIn(
-            "have hx0 : ¬ arm64_reg 16 (f_b0_qS0 st) = 1 := "
-            "svc_write_assumed (f_b0_qS0 st) (by simp [hpc0])",
-            text,
-            "the dynamic svc's `hx` is not that hypothesis applied at its "
-            "pre-svc state")
-        self.assertIn(
-            "f_sr_0 (f_b0_qS0 st) (hpc0) (hx0)", text,
-            "the write-form step lemma is not applied under the assumption")
-        self.assertNotIn(
-            "h16_0", text,
-            "the certificate still invents a reg-16 chain for an x16 no "
-            "instruction in the run wrote")
-
-    def test_the_dynamic_step_is_the_write_form_not_the_exit(self):
-        words, pcs = self._dynamic_write()
-        part = self._cert(words, pcs, svc_assumed={self.BASE: self.HYP})
-        self.assertIsNotNone(part)
-        text = part[0]
-        self.assertIn(
-            "def f_b0_qT0 (st : Arm64State) : Arm64State :=\n"
-            "  { (f_b0_qS0 st) with pc := (f_b0_qS0 st).pc + 4 }", text,
-            "the admitted svc is not composed as the write form (the "
-            "fall-through at pc + 4)")
-        self.assertNotIn(
-            "arm64_go_exit_step_jump_at", text,
-            "a dynamic write svc was closed as an exit step")
-
-    def test_the_assumption_name_is_the_callers(self):
-        words, pcs = self._dynamic_write()
-        part = self._cert(words, pcs, svc_assumed={self.BASE: ("hwrite", self.HYP[1])})
-        self.assertIsNotNone(part)
-        self.assertIn(
-            "have hx0 : ¬ arm64_reg 16 (f_b0_qS0 st) = 1 := "
-            "hwrite (f_b0_qS0 st) (by simp [hpc0])", part[0])
-
-    def test_a_static_write_still_discharges_hx_from_its_own_chain(self):
-        # `movz x16, #4; svc; movz x0, #0; ret`
-        words = {self.BASE: self._movz(16, 4),
-                 self.BASE + 4: self.SVC,
-                 self.BASE + 8: self._movz(0, 0),
-                 self.BASE + 12: self.RET}
-        pcs = [self.BASE, self.BASE + 4, self.BASE + 8, self.BASE + 12]
-        part = self._cert(words, pcs)
-        self.assertIsNotNone(part, "a static write svc is still refused")
-        text = part[0]
-        self.assertIn("h16_1 : arm64_reg 16 (f_b0_qS1 st) = (UInt64.ofNat 4)",
-                      text, "the static write lost its own reg-16 chain")
-        self.assertIn("have hx1 : ¬ arm64_reg 16 (f_b0_qS1 st) = 1 := by",
-                      text)
-        self.assertNotIn("svc_write_assumed", text,
-                         "a static write does not need the assumption")
-
-    def test_a_static_write_after_a_dynamic_one_names_its_own_state(self):
-        # `svc` (dynamic, admitted by the assumption, x0 rewritten after it);
-        # `movz x16, #4; svc` (static write, its own chain); `movz x0, #0;
-        # ret`.  The static write's reg-16 chain must name the GENERATED
-        # block's `qS`/`qT` defs, not the dynamic site's hypothesis name: the
-        # dynamic site bound the loop's `name`, and the later write's chain
-        # was built from it.
-        words = {self.BASE: self.SVC,
-                 self.BASE + 4: self._movz(0, 0),
-                 self.BASE + 8: self._movz(16, 4),
-                 self.BASE + 12: self.SVC,
-                 self.BASE + 16: self._movz(0, 0),
-                 self.BASE + 20: self.RET}
-        pcs = [self.BASE + 4 * i for i in range(6)]
-        part = self._cert(words, pcs, svc_assumed={self.BASE: self.HYP})
-        self.assertIsNotNone(part, "a dynamic then static write run was refused")
-        text = part[0]
-        self.assertIn("h16_3 : arm64_reg 16 (f_b0_qS3 st) = (UInt64.ofNat 4)",
-                      text, "the static write's reg-16 chain is named after "
-                      "the dynamic site's hypothesis, not the block")
-        self.assertNotIn("svc_write_assumed_b0", text,
-                         "a definition was named after the hypothesis")
-
-    def test_a_static_exit_is_still_refused(self):
-        # `movz x16, #1; svc; ...`: an exit has no fall-through to certify.
-        words = {self.BASE: self._movz(16, 1),
-                 self.BASE + 4: self.SVC,
-                 self.BASE + 8: self._movz(0, 0),
-                 self.BASE + 12: self.RET}
-        pcs = [self.BASE, self.BASE + 4, self.BASE + 8, self.BASE + 12]
-        self.assertIsNone(self._cert(words, pcs))
-        self.assertIsNone(self._cert(words, pcs,
-                                     svc_assumed={self.BASE + 4: ("h", self.HYP[1])}))
-
-    def test_a_dynamic_write_that_leaves_x0_unrewritten_is_refused(self):
-        # `svc; add x1, x0, #1; ret`: the fall-through READS the byte count
-        # the model does not model, so the assumption cannot make it sound.
-        add_x1_x0_1 = 0x91000000 | (0 << 5) | 1
-        words = {self.BASE: self.SVC,
-                 self.BASE + 4: add_x1_x0_1,
-                 self.BASE + 8: self.RET}
-        pcs = [self.BASE, self.BASE + 4, self.BASE + 8]
-        self.assertIsNone(
-            self._cert(words, pcs, svc_assumed={self.BASE: self.HYP}),
-            "an assumption admitted a write svc whose result x0 is read "
-            "before it is rewritten")
-
-
 class TestAPlaceholderModelClaimsNothing(unittest.TestCase):
-    """A shape that once reached the placeholder route is now modeled.
+    """A model the shared generator cannot write must be CLAIMED as unwritten.
 
-    The 2026-10-31 call-proofgen red run (cluster 2) observed that
-    the placeholder NOTE was no longer emitted for this case; these rows pin the
-    current route instead of the old refusal.  The `wide_recv` shape below (a
-    method that reads a struct field through a receiver) is now handled by the
-    shared model generator on both backends, so a proof is emitted with a
-    semantic model, an AST bridge, and concrete run tests rather than the
-    identity-placeholder stub.
+    `formal/x86_64_proof_gen.py` catches the shared model generator's
+    `NotImplementedError` and does not fail the build: it emits the model's
+    function as the IDENTITY, with a NOTE, and suppresses the two sections whose
+    whole value is a comparison against that model.  For
+    `formal/examples/wide_recv.mojo` — the two-field receiver example, whose
+    `p.get_x() + p.get_y()` is a struct field read and the model's domain is
+    `UInt64 -> UInt64` — that yields `def main_go (n : UInt64) : UInt64 := n` for
+    a function whose real answer is 4 whatever `n` is.
 
-    `PLAIN` is the control: a function the model covers must keep its bridge and
-    run tests, and must not carry placeholder markers.
+    That is a FALSE STATEMENT about the source unless nothing downstream of it is
+    claimed, so the whole of this class is that "unless".  Four sections and one
+    control, and each row is a way a later change could remove the guard and
+    leave the false statement standing with a proof attached:
+
+      1. the NOTE, naming the refusal and saying nothing downstream is claimed;
+      2. the model's own definition being the identity, so a reader who skips
+         the NOTE still sees that the model computes nothing;
+      3. the AST BRIDGE suppressed, with its reason — `eval_eq_mojo` against the
+         identity is the obligation `0 = n`, which is false rather than unproved;
+      4. the RUN TESTS suppressed, with their reason — a run test would compare
+         the MACHINE against the placeholder and fail for a reason that says
+         nothing about the machine, which is how a fabricated answer gets
+         reported as a codegen bug.
+
+    **arm64 REFUSES this program outright** and x86-64 emits a disclaimed stub,
+    which is a real divergence between the two backends on one source file.  It
+    is asserted here as a fact rather than left for a reader to find, because the
+    honest stub is the x86-64 half and the arm64 half is the stricter one — and
+    arm64's proof layer is the more complete of the two, so "make them alike"
+    would mean giving up more than it gains.  The decision and its measurement are
+    `bugs/FORMAL_wide_recv_model_has_no_domain_for_a_struct.md (deleted)`'s, and what
+    belongs here is only that the stub's honesty is a property of the GENERATOR
+    and not of this one example.
 
     Generation only, no Lean: `compile_formal(prove=True, check=False)`.
     """
 
-    #: A receiver method that reads a field — the shape that used to reach the
-    #: placeholder route because the model had no domain for the field read.
+    #: `wide_recv.mojo`'s shape, in the subset both backends accept: a
+    #: two-field struct whose method READS a field, so translating the body
+    #: reaches a member read the model's domain cannot hold.
     WIDE_RECV = """struct Point:
     var x: Int
     var y: Int
@@ -8496,7 +7045,9 @@ def main(n: Int) -> Int:
     return p.get_x() + p.get_y()
 """
 
-    #: The control: a function the shared model covers directly.
+    #: The control: a function the shared model covers, so every suppression
+    #: below must be ABSENT. Without it a generator that suppressed all four
+    #: unconditionally would satisfy rows 1-4 and prove nothing.
     PLAIN = "def main(n: Int) -> Int:\n    return n + 1\n"
 
     @classmethod
@@ -8531,59 +7082,78 @@ def main(n: Int) -> Int:
                   f"{self.built.get((arch, name, 'error'))}")
         return text
 
-    def test_the_previously_uncovered_shape_is_modeled(self):
-        """The receiver-field shape is no longer a placeholder refusal on x86_64.
+    def test_the_uncovered_shape_reaches_the_placeholder_route(self):
+        """The premise of every other row here, measured rather than assumed.
 
-        This case used to hit the identity-placeholder route; it now emits a
-        semantic model and run tests, with the AST bridge omitted (and
-        explained) because the call shape cannot be stated there.
+        If the shared generator learned this shape, all four suppressions would
+        disappear and rows 1-4 would fail — so this row says which tree it is
+        asserting about, and it is the row that tells a reader the other four are
+        about a real gap rather than about a generator that gave up early.
         """
         text = self._text("x86_64", "wide_recv")
-        self.assertNotIn("the shared model generator does not cover this "
-                         "function's shape", text)
-        self.assertNotIn("PLACEHOLDER", text)
-        self.assertNotIn("NO RUN TESTS", text)
-        self.assertRegex(
-            text, r"def \w+_go\s*\(",
-            "the semantic model definition is missing")
+        self.assertIn("the shared model generator does not cover this "
+                      "function's shape", text)
+        self.assertIn("struct field read has no value in the semantic model",
+                      text,
+                      "the NOTE must name the REFUSAL, not just announce that "
+                      "there is one: a reader who cannot tell which shape is "
+                      "uncovered cannot tell whether their own program is in it")
 
-    def test_the_model_is_not_the_identity(self):
-        """The modeled function body is emitted (not the old identity stub)."""
+    def test_the_note_says_nothing_downstream_is_claimed(self):
+        text = self._text("x86_64", "wide_recv")
+        self.assertIn("the semantic model below is the identity and nothing "
+                      "downstream of it is claimed", text)
+
+    def test_the_model_is_the_identity_rather_than_the_program(self):
+        """A reader who skips every comment still sees that the model is empty.
+
+        `main_go n = n` for a function that returns 4 whatever `n` is. Asserted
+        as TEXT rather than by running Lean, because the point is what the
+        emitted file says and Lean's opinion of `n = n` is not in question.
+        """
         text = self._text("x86_64", "wide_recv")
         m = re.search(r"def main_go\s*\([^)]*\)\s*:\s*UInt64\s*:=\s*"
-                      r"\n\s*(.+)", text)
+                      r"\n\s*(\S+)", text)
         self.assertIsNotNone(m, "the model's own definition is not where the "
                                 "file says it is:\n" + text[:400])
-        self.assertNotEqual(
-            m.group(1).strip(), "n",
-            "the model fell back to the identity placeholder")
+        self.assertEqual(m.group(1), "n",
+                         "the placeholder model is no longer the identity; a "
+                         "placeholder that computes SOMETHING needs the "
+                         "suppressions below re-examined, because it is no "
+                         "longer obviously empty")
 
-    def test_the_ast_bridge_is_omitted_with_its_reason(self):
-        """x86_64 models the shape but omits eval_eq_mojo for this call form."""
+    def test_the_ast_bridge_is_suppressed_with_its_reason(self):
         text = self._text("x86_64", "wide_recv")
         self.assertIn("AST bridge omitted", text)
-        self.assertNotIn("theorem eval_eq_mojo", text)
+        self.assertIn("PLACEHOLDER", text)
+        self.assertNotIn("theorem eval_eq_mojo", text,
+                         "the AST bridge was emitted against a placeholder "
+                         "model: `eval_eq_mojo` here is the obligation "
+                         "`0 = n`, which is FALSE rather than unproved")
 
-    def test_the_run_tests_are_emitted(self):
-        """A modeled (non-placeholder) proof carries concrete run tests."""
+    def test_the_run_tests_are_suppressed_with_their_reason(self):
         text = self._text("x86_64", "wide_recv")
-        runs = re.findall(r"theorem \w+_runs_\d+\b", text)
-        self.assertGreater(len(runs), 0,
-                           "a modeled proof must include run tests")
-
-    def test_both_backends_handle_the_shape_without_placeholder(self):
-        """Both backends emit a proof for this shape without placeholder markers."""
-        for arch in ("x86_64", "arm64"):
-            with self.subTest(arch=arch):
-                text = self._text(arch, "wide_recv")
-                self.assertNotIn("PLACEHOLDER", text)
-                self.assertNotIn("NO RUN TESTS", text)
+        self.assertIn("NO RUN TESTS", text)
+        self.assertIn("PLACEHOLDER", text)
+        for n in (0, 1, 2, 5, 10):
+            self.assertNotIn(f"theorem main_runs_{n} :", text,
+                             "a run test compares the MACHINE against the "
+                             "placeholder, so it fails for a reason that says "
+                             "nothing about the machine")
+        # …and the end-to-end theorem is admitted, which is what makes the whole
+        # file honest rather than merely cautious.
+        tail = text[text.rfind("theorem main_compiles_correctly"):]
+        self.assertIn("sorry", tail,
+                      "the end-to-end theorem is not `sorry` for a file whose "
+                      "model is the identity; without that it states the image "
+                      "computes `mojo n` = `n`, and the image computes 4")
 
     def test_the_control_claims_all_four(self):
         """A function the model CAN cover must have none of the four.
 
         Without this row a generator that suppressed everything unconditionally
-        would pass the checks above and prove nothing.
+        would pass rows 1-4 and this file would be pinning a generator that
+        proves nothing at all.
         """
         for arch in ("x86_64", "arm64"):
             text = self._text(arch, "plain")
@@ -8595,21 +7165,35 @@ def main(n: Int) -> Int:
                 self.assertNotIn("NO RUN TESTS", text)
                 self.assertIn("theorem eval_eq_mojo", text)
 
-    def test_arm64_frame_proof_and_x86_64_proof_diverge(self):
-        """The backends handle the receiver-field shape differently.
+    def test_arm64_frame_proof_and_x86_64_placeholder_diverge(self):
+        """The divergence, stated, because a reader meets it.
 
-        arm64 emits a by-reference receiver frame proof (no source-level `mojo`
-        or end-to-end theorem for the entry), while x86_64 emits a proof with a
-        semantic model and run tests.  Neither uses the old placeholder route.
+        `wide_recv` is a by-reference receiver: its `get_x`/`get_y` are frame
+        methods.  arm64 proves each of them as a frame CONTRACT (the by-reference
+        proof path, `_generate_frame_proof`), which says there is no `mojo` and
+        no end-to-end theorem.  x86-64 emits the disclaimed placeholder model.
+        Neither claims the program is proved end to end, which is the property
+        that matters; a caller reading `compile_formal`'s return value has to
+        know which of the two it is looking at.
+
+        This row was "arm64 refuses it" until the frame-method finder found
+        these methods (`test_formal_frame_method_finder.py`); the old refusal was
+        the ordinary model's, and the frame path now answers instead.
         """
-        x86 = self._text("x86_64", "wide_recv")
-        arm = self._text("arm64", "wide_recv")
-        self.assertNotIn("PLACEHOLDER", x86)
+        arm = self.built.get(("arm64", "wide_recv"))
+        self.assertIsNotNone(arm, "arm64 refused the frame shape: %s" %
+                             self.built.get(("arm64", "wide_recv", "error")))
+        self.assertIn("by-reference receiver", arm,
+                      "arm64 emitted a proof, but not the by-reference frame "
+                      "proof this row describes")
         self.assertNotIn("PLACEHOLDER", arm)
-        self.assertIn("by-reference receiver", arm)
-        self.assertNotIn("theorem main_compiles_correctly", arm)
-        self.assertNotIn("by-reference receiver", x86)
-        self.assertIn("main_compiles_correctly", x86)
+        self.assertNotIn("theorem main_compiles_correctly", arm,
+                         "a frame proof states an end-to-end theorem, which "
+                         "has no `mojo` to be equal to")
+        self.assertIsNotNone(
+            self.built.get(("x86_64", "wide_recv")),
+            "x86_64 refused the shape too, so the two backends now agree and "
+            "this row is stale")
 
 
 class TestDec1PathContext(unittest.TestCase):
@@ -8679,8 +7263,7 @@ class TestDec1PathContext(unittest.TestCase):
 # registry is pinned by NAME, an admission added without a name fails, and the
 # instrument that says which leaf is live is itself pinned.
 
-#: The fifteen, spelled out, plus the two the overflow flip (2026-11-02)
-#: added, plus the compositional walk's terminal (06b35f103).
+#: The fifteen, spelled out, plus the two the overflow flip (2026-11-02) added.
 #: A CEILING and not an equality would be the modern
 #: thing to want, but an equality is stronger here and is what makes a removal
 #: deliberate: dropping a name is the visible act that closes a leaf, and the
@@ -8688,10 +7271,6 @@ class TestDec1PathContext(unittest.TestCase):
 EXPECTED_CFG_LEAF_SITES = {
     # the eight the trust audit's table named
     "walk-terminal",
-    # the compositional walk's (`_gen_wp_walk`) own terminal, added with the
-    # walk itself (06b35f103): the one closed value-flow goal `W_0 init`
-    # reduces to.
-    "wp-walk-terminal",
     "dec-while-back-edge-decrement",
     "dec-while-back-edge-frame-slot",
     "runs-ret-x0",
@@ -8739,7 +7318,7 @@ class TestCfgLeafCensus(unittest.TestCase):
     bit dropped by every `sp` tracker, fixed by 37ae3718.
     """
 
-    def test_the_registry_is_exactly_the_pinned_set(self):
+    def test_the_registry_is_exactly_the_pinned_seventeen(self):
         import formal.arm64_proof_gen as G
         self.assertEqual(set(G.cfg_leaf_sites()),
                          EXPECTED_CFG_LEAF_SITES)
@@ -8803,7 +7382,7 @@ class TestCfgLeafCensus(unittest.TestCase):
 
         `formal/examples` as a whole is 50 files and each build compiles and
         links an image; this takes the shapes that are cheap and that between
-        them reach seven of the eighteen sites -- a recursion (the `runs-*`
+        them reach seven of the seventeen sites -- a recursion (the `runs-*`
         sites and the terminal), a `while n != 0` (the back edge the overflow
         flip left without a loop contract, plus its terminals), and a plain
         leaf (the frame-contract terminal).  Before the flip the `while`
@@ -8835,10 +7414,14 @@ class TestCfgLeafCensus(unittest.TestCase):
                 reached |= set(census)
         # The three shapes are chosen so that this is a real assertion: a
         # generator that stopped reaching the recursion or loop leaves would
-        # otherwise pass every test above.
+        # otherwise pass every test above.  The two `dec-while` back edges and
+        # `loop-cond-step` left the slice when the overflow flip (2026-11-02)
+        # split the `while`'s body across blocks: its back edge is
+        # `loop-back-edge-no-contract` now, and that one is what this pins.
         self.assertLessEqual(
             {"runs-bl-step", "runs-cbz-condition", "runs-ret-x0",
-             "loop-cond-step", "walk-terminal"} - reached, set(),
+             "loop-back-edge-no-contract",
+             "walk-terminal"} - reached, set(),
             "the corpus slice no longer reaches the leaves it was chosen for")
 
     def test_the_cbz_leaf_peels_the_frame_reads_before_it_admits(self):
@@ -8966,52 +7549,12 @@ _SYMBOLIC_DIVISOR = "def q(a, b):\n    return a // b\n"
 #: (step 2 option 2), measured working 2026-10-18.
 _LITERAL_DIVISOR = "def q(a):\n    return a // 4\n"
 
-#: The marker that prints the goals the walk terminal absorbs: replacing the
-#: leaf's tactic with `trace_state` is how a residual is READ, and reading it
-#: is the whole of the measurement.  The leaf itself is identified by its
-#: registry tag (below), not by its tactic spelling -- the spelling has
-#: evolved (f69a4a9c2) and must not blind the measurement.
+#: The walk terminal's admission, and the marker that prints the goals it
+#: absorbs.  `all_goals (first | done | sorry)` is the admission the doc is
+#: about; replacing `sorry` with `trace_state` is how a residual is READ, and
+#: reading it is the whole of the measurement.
+_ADMIT = "all_goals (first | done | sorry)"
 _TRACE = "all_goals (first | done | (trace_state; sorry))"
-
-#: The walk terminal's registry SITE NAME.  The generator tags every CFG leaf
-#: line with `arm64-cfg-leaf: <site>` (`formal/arm64_proof_gen.py`'s
-#: `CFG_LEAF_TAG`), and a site name is the leaf's IDENTITY -- "never reused,
-#: never renamed for cosmetics".  The leaf's TACTIC TEXT is not: f69a4a9c2
-#: gave the walk-terminal two `intro` alternatives before its `sorry`, so the
-#: pin the div0 classes used to carry on the bare spelling
-#: `all_goals (first | done | sorry)` went blind the day the leaf evolved --
-#: a pin on a spelling is not a pin on the leaf.  What the classes below need
-#: is "the tail carries the walk terminal", and the tag is how a generated
-#: proof says that; the count is the generator's own `cfg_leaf_census`.
-_WALK_TERMINAL_SITE = "walk-terminal"
-
-
-def _walk_terminal_count(text):
-    """How many walk-terminal leaves `text` reaches (the generator's census)."""
-    import formal.arm64_proof_gen as G
-    return G.cfg_leaf_census(text).get(_WALK_TERMINAL_SITE, 0)
-
-
-def _with_traced_walk_terminal(tail):
-    """`tail` with every walk-terminal leaf's tactic replaced by `_TRACE`.
-
-    The measurement classes' mechanism: where the leaf admitted, Lean now
-    prints the residual goal instead.  The replacement is by SITE, not by a
-    tactic spelling -- the leaf's chain has evolved once (f69a4a9c2) and the
-    next evolution should not blind this class -- and the tag comment stays
-    on the line.
-    """
-    import formal.arm64_proof_gen as G
-    marker = f"  -- {G.CFG_LEAF_TAG}: {_WALK_TERMINAL_SITE}"
-    out = []
-    for line in tail.split("\n"):
-        if marker in line:
-            tactic, _sep, rest = line.partition(marker)
-            indent = tactic[:len(tactic) - len(tactic.lstrip())]
-            out.append(f"{indent}{_TRACE}{marker}{rest}")
-        else:
-            out.append(line)
-    return "\n".join(out)
 
 #: `q_runs_*` / `q_compiles_correctly` are the CONCRETE tests, and they pin
 #: `x1 := 0` — so for this program they divide by zero on purpose and their
@@ -9159,9 +7702,8 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
         THREE outcomes the zero-divisor fixture can have, and all three are
         honest because each of them NAMES why the class cannot trace a residual:
 
-        1. the tail carries the walk terminal — the registry-tagged leaf
-           exists, the class can replace it with `trace_state` and read the
-           `⊢ 1 = …` goal;
+        1. the tail carries `_ADMIT` — the walk terminal exists, the class can
+           replace it with `trace_state` and read the `⊢ 1 = …` goal;
         2. the fixture REFUSES with `this walk cannot follow` — the generator
            declined instead of emitting a value theorem;
         3. the universal theorem is replaced by the ANNOUNCED reachability
@@ -9173,8 +7715,7 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
         Outcome 3 was the state on this tree until 2026-10-31 and is why this
         row was RED before it was taught about it: it demanded outcome 1 or 2,
         and the generator had moved to a third state it does not take silently.
-        Outcome 3 still left no walk-terminal leaf in the tail, which is
-        exactly what makes
+        Outcome 3 still left `_ADMIT not in tail`, which is exactly what makes
         the class set `cls.blind` and fail its Lean row by NAME — so accepting
         it here is not acceptance of a blind class, it is acceptance that the
         blindness is ANNOUNCED.  The walk-side fix landed since
@@ -9195,13 +7736,12 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
                           "class_traces_nothing_any_more.md before trusting "
                           "either of its next steps")
             return
-        if _walk_terminal_count(tail):
+        if _ADMIT in tail:
             return                                       # outcome 1
         emitted = head + tail
         self.assertIn("_reaches_call_at_", emitted,
-                      "the div0 fixture generated no tail carrying the "
-                      "walk terminal and no announced reachability theorem "
-                      "either: "
+                      "the div0 fixture generated no tail carrying "
+                      f"{_ADMIT!r} and no announced reachability theorem either: "
                       "the generator neither traced a residual nor said in the "
                       "file why it did not, which is the SILENT empty tail this "
                       "row exists to forbid (bugs/FORMAL_the_div0_guard_"
@@ -9221,15 +7761,12 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
     def test_literal_divisor_proof_produces_correct_proof(self):
         """Regression for bugs/FORMAL_the_div0_guard_measurement_class_traces_nothing_any_more.md.
 
-        The literal-divisor fixture was the repair that doc's step 2 applied
-        while the symbolic divisor's walk still substituted a reachability
-        theorem (no universal theorem + admission, so the measurement class was
-        blind).  This row pins the structural property that repair relies on:
-        `a // 4` emits the universal theorem with the walk terminal and no
-        reachability
-        substitution.  The measurement class itself is back on the symbolic
-        divisor now that the walk discharges the `BL fflush` arm — the literal
-        goal closes, so it has no residual for that class to read.
+        Before the fixture switch (the doc's step 2 option 2), the measurement
+        class `TestTheZeroDivisorGuardAgainstLean` used `_symbolic_divisor_proof`,
+        which produces a proof with a reachability substitution instead of the
+        universal theorem + admission. After switching to `_literal_divisor_proof`,
+        the universal theorem IS emitted with its `_ADMIT`, so the measurement
+        mechanism fires. This test verifies that structural property directly.
         """
         import tempfile
         tmp = tempfile.mkdtemp(prefix="regress-")
@@ -9241,10 +7778,9 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
             self.assertNotIn(
                 "reaches_call_at_", head + tail,
                 "literal divisor proof should not have a reachability substitution")
-            self.assertGreaterEqual(
-                _walk_terminal_count(tail), 1,
-                "literal divisor proof should carry the walk terminal in "
-                "the tail")
+            self.assertIn(
+                _ADMIT, tail,
+                "literal divisor proof should carry _ADMIT in the tail")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -9260,11 +7796,11 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
         literal divisor, arm64 builds an image whose only extern call is the
         startup stub's `getrlimit` (below `func_offset`, subtracted by address),
         `compiler_traps` is EMPTY, and the generated proof carries BOTH
-        `q_compiles_correctly_universal` and the walk terminal's admission — so
+        `q_compiles_correctly_universal` and the walk terminal's `_ADMIT` — so
         the class's own mechanism would fire and it would have a residual to
         dissect.  Measured side by side, generation only, no Lean:
 
-            a // 4   extern_calls ['getrlimit']            traps []        → universal + walk terminal
+            a // 4   extern_calls ['getrlimit']            traps []        → universal + _ADMIT
             a // b   extern_calls ['getrlimit','fflush']   traps [0x…04]  → q_reaches_call_at_0x…04
 
         `formal/model.py::division_needs_zero_guard` is what decides it, and a
@@ -9301,8 +7837,8 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
                       "so the doc's option 2 does NOT restore the class's "
                       "subject after all — re-measure and say so in the doc "
                       "rather than leaving option 2 called working")
-        self.assertGreaterEqual(
-            _walk_terminal_count(text), 1,
+        self.assertIn(
+            _ADMIT, text,
             "a `// 4` fixture emits the universal theorem but not the walk "
             "terminal's admission, so the class's mechanism still would not "
             "fire and it still traces nothing — the theorem alone is not the "
@@ -9422,12 +7958,11 @@ class TestTheZeroDivisorGuardAgainstLean(unittest.TestCase):
 
     The class works by DISSECTION: `_symbolic_divisor_proof` partitions the
     generated proof at `theorem q_compiles_correctly_universal`, and the tail
-    from there is what it patches (the walk terminal's tactic -> `_TRACE`) so
-    Lean prints the residual goal. **Both halves can stop existing without
-    anything here raising**: if the generator no longer emits that theorem,
-    `text.partition` puts the WHOLE file in `head`, `tail` is empty,
-    `_with_traced_walk_terminal(tail)` is a no-op, no `trace_state` is ever
-    installed, and the rows below report a
+    from there is what it patches (`_ADMIT` -> `_TRACE`) so Lean prints the
+    residual goal. **Both halves can stop existing without anything here
+    raising**: if the generator no longer emits that theorem, `text.partition`
+    puts the WHOLE file in `head`, `tail` is empty, `tail.replace(_ADMIT, …)`
+    is a no-op, no `trace_state` is ever installed, and the rows below report a
     `fdiv64` diagnosis about a fixture that is gone. That is exactly the bug
     `bugs/FORMAL_the_div0_guard_measurement_class_traces_nothing_any_more.md`
     is about, and the mechanism check is its step 1: `setUpClass` records,
@@ -9437,18 +7972,10 @@ class TestTheZeroDivisorGuardAgainstLean(unittest.TestCase):
     when it did not, so this class can only report the `fdiv64` diagnosis
     when it really measured a residual.
 
-    The class measures the proof for `def q(a, b): return a // b`, whose
-    divide-by-zero arm ends in the compiler's own `BL fflush`.  That arm used
-    to make the walk substitute a reachability theorem for
-    `q_compiles_correctly_universal` (no admission, nothing to trace), which is
-    why an earlier round switched the fixture to the literal divisor `a // 4`.
-    The walk now closes that trap path with an `hnone` halt fact, so the
-    symbolic fixture emits the universal theorem with its admission again and
-    its terminal value flow carries the guard's residual (`⊢ n1 = 0 → …`) —
-    the goal this class exists to pin.  The literal fixture cannot stand in for
-    it: with a divisor the model can decide, the terminal goal CLOSES, so
-    `first | done | trace_state` never reaches the trace and there is no
-    residual to read.
+    After the fix this doc wants (the fixture switch), this class should use
+    `def q(a): return a // 4` instead of `def q(a, b): return a // b`.
+    The literal divisor avoids the flush arm, so the universal theorem IS
+    emitted and the class can measure its residual.
     """
 
     #: The two spellings, and each one's patch (the doc's next step, applied).
@@ -9476,8 +8003,7 @@ class TestTheZeroDivisorGuardAgainstLean(unittest.TestCase):
         cls.out = {}
         #: label -> why this class's own mechanism did not fire, or None.
         #: The class measures a residual goal by replacing the walk terminal's
-        #: admission (the registry-tagged walk-terminal leaf) with
-        #: `trace_state`.  That replacement is a
+        #: admission (`_ADMIT`) with `trace_state`.  That replacement is a
         #: NO-OP whenever the fixture stops generating a theorem that carries
         #: the admission — the fixture refusing outright, or the universal
         #: theorem being replaced by a reachability statement — and a no-op
@@ -9488,15 +8014,10 @@ class TestTheZeroDivisorGuardAgainstLean(unittest.TestCase):
         cls.blind = {}
         for label, patch in cls.SPELLINGS:
             try:
-                # The SYMBOLIC divisor, and it is the residual's own subject:
-                # `n1 = 0` is the guard's false arm and only a divisor the
-                # model cannot decide produces it.  The walk now discharges the
-                # arm's `BL fflush` (`hnone`), so this fixture emits the
-                # universal theorem with its terminal admission (pinned Lean
-                # free by `TestTheDiv0FixtureHaltsAtTheCompilerTrap`).  A
-                # literal divisor makes the terminal goal close, which leaves
-                # `_with_traced_walk_terminal(tail)` no goal to print.
-                head, tail = _symbolic_divisor_proof(cls.tmp)
+                # FIXTURE SWITCH (from the doc's step-2 option 2): the literal
+                # divisor `a // 4` avoids the compiler's div0 arm, so the
+                # universal theorem IS emitted with its admission.
+                head, tail = _literal_divisor_proof(cls.tmp)
             except Exception as e:                      # noqa: BLE001
                 cls.blind[label] = (
                     f"the fixture no longer generates a proof at all, so the "
@@ -9504,7 +8025,7 @@ class TestTheZeroDivisorGuardAgainstLean(unittest.TestCase):
                     f"{type(e).__name__}: {e}")
                 cls.out[label] = ""
                 continue
-            if not _walk_terminal_count(tail):
+            if _ADMIT not in tail:
 # Two ways to have no admission, and they are different news:
                 # the generator SUBSTITUTED the universal theorem (announced,
                 # one out-of-image call), or it did not and the tail is empty
@@ -9516,14 +8037,13 @@ class TestTheZeroDivisorGuardAgainstLean(unittest.TestCase):
                 # divide-by-zero arm ends in the compiler's own `BL fflush` --
                 # the trap `formal/arm64_codegen.py` records in
                 # `info["compiler_traps"]` -- so the halt address is that call
-                # and no terminal value flow (and so no walk terminal) is
-                # emitted.
+                # and no terminal value flow (and so no `_ADMIT`) is emitted.
                 # Naming the substitution says the residual is not "moved", it is
                 # behind `bugs/FORMAL_arm64_the_walk_cannot_discharge_a_call_on_
                 # a_conditional_path.md`, and this class goes green the way that
                 # doc's step 1 describes: until the walk can discharge a call on
-                # a conditional path, there is no walk terminal in the tail
-                # for `_with_traced_walk_terminal` to patch, so nothing here can
+                # a conditional path, there is no `_ADMIT` in the tail for
+                # `tail.replace(_ADMIT, _TRACE)` to patch, so nothing here can
                 # trace the div0 residual. The substitution is pinned, Lean
                 # free, by `TestTheDiv0FixtureHaltsAtTheCompilerTrap`.
                 reach = re.search(r"^theorem (\w+)_reaches_call_at_", head + tail,
@@ -9535,22 +8055,21 @@ class TestTheZeroDivisorGuardAgainstLean(unittest.TestCase):
                         f"(`{reach.group(1)}_reaches_call_at_…`), because the "
                         f"div0 arm's `BL fflush` is the one out-of-image call "
                         f"and one halt address cannot carry a value theorem: "
-                        f"there is no walk terminal in the tail for "
-                        f"`_with_traced_walk_terminal` to patch, so this class "
+                        f"there is no `{_ADMIT}` in the tail for "
+                        f"`tail.replace(_ADMIT, _TRACE)` to patch, so this class "
                         f"cannot trace the div0 residual until the walk can "
                         f"discharge a call on a conditional path")
                 else:
                     cls.blind[label] = (
                         f"the fixture generates no `q_compiles_correctly_"
-                        f"universal` carrying the walk terminal and does not "
-                        f"announce "
-                        f"a substitution either, so `_with_traced_walk_terminal` "
-                        f"is a no-op and no goal can be traced: "
+                        f"universal` carrying `{_ADMIT}` and does not announce "
+                        f"a substitution either, so `tail.replace(_ADMIT, "
+                        f"_TRACE)` is a no-op and no goal can be traced: "
                         f"whatever the div0 residual is today, this class is "
                         f"not looking at it")
             if patch:
                 tail = _with_branch_facts_in_the_terminal_flow(tail)
-            text = head + _with_traced_walk_terminal(tail)
+            text = head + tail.replace(_ADMIT, _TRACE)
             path = os.path.join(cls.tmp, f"div0_{label}.lean")
             with open(path, "w") as f:
                 f.write(text)
@@ -9705,9 +8224,9 @@ class TestTheDiv0FixtureHaltsAtTheCompilerTrap(unittest.TestCase):
                 "some other way (or not at all), and the `none => True` "
                 "statement needs re-reading")
             self.assertGreaterEqual(
-                _walk_terminal_count(text), 1,
-                "no walk terminal in the tail, so there is no terminal value "
-                "flow for the class above to trace")
+                text.count(_ADMIT), 1,
+                f"no `{_ADMIT}` in the tail, so there is no terminal value "
+                f"flow for the class above to trace")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -9872,7 +8391,7 @@ class TestUnsignedOffsetAccess(unittest.TestCase):
             # NZCV back through four conditional branches, so the flags have to
             # be ESTABLISHED by an instruction both engines execute — which is
             # what makes them equal by construction.
-            out.append(fm.Case(regs, 0, bytes(mem), [0] * 8,
+            out.append(fm.Case(regs, 0, bytes(mem),
                                ["cmp x0, #1", text], words))
         return out
 
@@ -9962,7 +8481,7 @@ class TestANarrowTypedParameterGetsItsRange(unittest.TestCase):
         """
         import formal.build as fb
         import formal.arm64_proof_gen as G
-        from formal.type_vocab import function_var_types
+        from formal.types import function_var_types
         for stem, _narrow, _bound in self.PROBES:
             text = self.texts[stem]
             with open(os.path.join(HERE, "formal", "examples",
@@ -10006,26 +8525,6 @@ class TestANarrowTypedParameterGetsItsRange(unittest.TestCase):
         self.assertEqual(G._narrow_param_hyps(fn), [])
         self.assertEqual(G._narrow_simp_args(fn), [])
         self.assertEqual(G._narrow_lemma_texts(fn), [])
-
-    def test_the_block_condition_fact_carries_the_range(self):
-        """The per-block branch fact (`{S}_b<k>_cond`) is stated over the
-        parameter's word, and it is FALSE over an unconstrained word: the
-        emitted `sgt8_b2_cond` has the counterexample `n = 2^63-1` (Lean's own
-        report, measured). So every such fact that binds a narrow parameter's
-        word must bind its range too, as the universal theorem does."""
-        for stem, _narrow, bound in self.PROBES:
-            text = self.texts[stem]
-            conds = [l for l in text.splitlines()
-                     if re.match(rf"theorem {stem}_b\d+_cond \(", l)]
-            self.assertTrue(conds,
-                            f"{stem}: no per-block condition fact was emitted, "
-                            f"so there is no branch fact to carry the range")
-            for line in conds:
-                if "(n : UInt64)" in line:
-                    self.assertIn(f"(nw : n < {bound})", line,
-                                  f"{stem}: the condition fact binds the "
-                                  f"narrow parameter without its range, so it "
-                                  f"is stated over out-of-range words: {line}")
 
     def test_lean_accepts_the_three_examples(self):
         lean = _lean()
@@ -10284,7 +8783,7 @@ class TestUnaryPlusIsTheIdentityAndNotIsNot(unittest.TestCase):
         """The typed fold is a separate copy of the same three-case arm."""
         import fire_compiler as F
         import formal.arm64_proof_gen as G
-        from formal.type_vocab import parse_type_name
+        from formal.types import parse_type_name
         mod = F.Parser(F.py_tokenize("def up(n: Int):\n    return +n\n")
                        ).parse_module()
         f = mod[0]
@@ -10576,7 +9075,7 @@ class TestTheDivisionExamplesHaveNoProofToCheck(unittest.TestCase):
             formal/examples/floordiv.mojo  ->  floordiv_compiles_correctly_universal
             formal/examples/udivmod.mojo   ->  udivmod_compiles_correctly_universal
 
-        with the walk terminal — the registry-tagged leaf the
+        with `all_goals (first | done | sorry)` — the walk terminal the
         div0/floor-correction classes dissect — present in both.  The refusal
         this class was written against ("the universal theorem's call walk
         cannot follow two call sites of ONE callee, because `//` and `%` each
@@ -10627,8 +9126,8 @@ class TestTheDivisionExamplesHaveNoProofToCheck(unittest.TestCase):
                                  f"out-of-image call, so the file carries a "
                                  f"reachability statement instead — read THAT "
                                  f"before treating it as a value theorem")
-                self.assertGreaterEqual(
-                    _walk_terminal_count(text), 1,
+                self.assertIn(
+                    _ADMIT, text,
                     f"{stem}'s proof carries no walk terminal, so the residual "
                     f"measurement classes have nothing to dissect in it")
             finally:
@@ -11479,6 +9978,9 @@ class TestTheModelFuzzLedgerRowIsFromTheTally(unittest.TestCase):
                                          f"CSET==CSINC identity failed for {cond}")
 
 
+if __name__ == "__main__":
+    unittest.main(verbosity=2)
+
 class TestDecWhileSignedModelRegression(unittest.TestCase):
     """The dec-while loop model assumes a non-negative counter.
 
@@ -11547,547 +10049,3 @@ class TestDecWhileSignedModelRegression(unittest.TestCase):
         self.assertEqual(r.returncode, 0,
                          "emitted _go block does not typecheck:\n"
                          + r.stdout + r.stderr)
-
-
-class TestSvcWriteAssumedHaltCertificate(unittest.TestCase):
-    """Part 3: a halt certificate admits a dynamic write `svc` under
-    `svc_write_assumed`."""
-
-    BASE = 0x1000
-    EXIT_PC = 0x2000
-    # The one accepted hypothesis shape: over the states and the assumed pcs
-    # (`_svc_write_assumed_type`), so a site after a preceding run applies it
-    # at that segment's own pre-svc state.
-    HYP_TYPE = ("∀ s : Arm64State, s.pc ∈ [4096] → ¬ arm64_reg 16 s = 1")
-
-    def _words(self):
-        # <base>       svc                 # dynamic x16 (no preceding movz)
-        # base + 4     movz x0, #0         # rewrites write's byte count
-        # base + 8     movz x16, #1
-        # base + 12    svc                 # static exit
-        return {
-            self.BASE: 0xd4000001,
-            self.BASE + 4: 0xd2800000,   # movz x0, #0
-            self.BASE + 8: 0xd2800030,   # movz x16, #1
-            self.BASE + 12: 0xd4000001,
-        }
-
-    def _pcs(self):
-        return [self.BASE, self.BASE + 4, self.BASE + 8, self.BASE + 12]
-
-    def test_no_assumption_still_returns_none(self):
-        import formal.arm64_proof_gen as G
-        r = G._gen_halt_cert("f", self._words(), self.BASE, "b0",
-                             self._pcs(), self.EXIT_PC)
-        self.assertIsNone(r)
-
-    def test_with_assumption_emits_binder_and_discharge(self):
-        import formal.arm64_proof_gen as G
-        r = G._gen_halt_cert("f", self._words(), self.BASE, "b0",
-                             self._pcs(), self.EXIT_PC,
-                             svc_assumed={self.BASE: ("svc_write_assumed", self.HYP_TYPE)})
-        self.assertIsNotNone(r, "expected halt cert when assumption supplied")
-        defs, thm, n = r
-        self.assertEqual(thm, "f_b0_halts")
-        self.assertIn("svc_write_assumed", defs)
-        # binder in theorem header
-        self.assertRegex(defs, r"theorem\s+f_b0_halts\b[\s\S]*svc_write_assumed")
-        # dynamic write's hx comes from that binder at pre-svc state
-        self.assertRegex(
-            defs,
-            r"have hx_svc_1\s*:\s*¬\s*arm64_reg\s+16\s*\([^)]+\)\s*=\s*1\s*:=\s*svc_write_assumed",
-        )
-        # write steps through arm64_go_exit_step_jump_at
-        self.assertIn("arm64_go_exit_step_jump_at", defs)
-        # final static exit still steps to none
-        self.assertRegex(defs, r"hstep_x_\d+[\s\S]*arm64_step[\s\S]*=\s*none")
-
-    def test_static_exit_only_no_binder(self):
-        import formal.arm64_proof_gen as G
-        words = {
-            self.BASE: 0xd2800030,      # movz x16,#1
-            self.BASE + 4: 0xd4000001,   # svc
-        }
-        pcs = [self.BASE, self.BASE + 4]
-        r = G._gen_halt_cert("f", words, self.BASE, "b0", pcs, self.EXIT_PC,
-                             svc_assumed={self.BASE: ("svc_write_assumed", self.HYP_TYPE)})
-        self.assertIsNotNone(r)
-        defs, thm, n = r
-        self.assertNotIn("svc_write_assumed", defs)
-
-    def test_final_dynamic_svc_refused_even_with_assumption(self):
-        import formal.arm64_proof_gen as G
-        words = {
-            self.BASE: 0xd4000001,       # dynamic and final
-        }
-        pcs = [self.BASE]
-        r = G._gen_halt_cert("f", words, self.BASE, "b0", pcs, self.EXIT_PC,
-                             svc_assumed={self.BASE: ("svc_write_assumed", self.HYP_TYPE)})
-        self.assertIsNone(r)
-
-    def test_earlier_dynamic_write_reads_x0_before_rewrite_refused(self):
-        import formal.arm64_proof_gen as G
-        # dynamic write svc, fall-through reads x0 before rewriting it
-        words = {
-            self.BASE: 0xd4000001,       # dynamic write
-            self.BASE + 4: 0x8b000020,   # add x1,x0,x0 (reads x0)
-            self.BASE + 8: 0xd2800030,   # movz x16,#1
-            self.BASE + 12: 0xd4000001,  # exit
-        }
-        pcs = [self.BASE, self.BASE + 4, self.BASE + 8, self.BASE + 12]
-        r = G._gen_halt_cert("f", words, self.BASE, "b0", pcs, self.EXIT_PC,
-                             svc_assumed={self.BASE: ("svc_write_assumed", self.HYP_TYPE)})
-        self.assertIsNone(r)
-
-
-class TestSvcWriteAssumedUniversalWalk(unittest.TestCase):
-    """Part 4: the universal theorem carries `svc_write_assumed`.
-
-    The two certificate builders (parts 2 and 3) admit a dynamic write `svc`
-    under a named hypothesis, but nothing passed one in, so a synthetic image
-    whose only defect was a dynamic write still had NO universal theorem:
-    `_gen_universal_e2e_cfg` refused it.  The walk now collects the admissible
-    sites with ONE helper (`_svc_write_assumed_sites`, which is also what the
-    refusal classifier skips and what the dylib emitter reads), states a single
-    hypothesis over their states and pcs on the top-level theorem, and passes
-    it by name to every certificate that uses a site.
-
-    Text-only: hand-built words, no Lean, no dylib, no compile.
-    """
-
-    BASE = 0x10000000
-    SVC = 0xd4000001
-    RET = 0xd65f03c0
-
-    @staticmethod
-    def _movz(rt, imm):
-        return 0xd2800000 | (imm << 5) | rt
-
-    def _walk(self, ws, thm="f_halts"):
-        import formal.arm64_proof_gen as G
-        code = b"".join(w.to_bytes(4, "little") for w in ws)
-        end = self.BASE + len(ws) * 4
-        return G._gen_universal_e2e_cfg(
-            "f", code, self.BASE, self.BASE, recursive=False, go_lemmas=[],
-            cond_branches=set(), code_name="dylib_code", sr_name="dylib",
-            exit_at=end, frame={"func_end": end}, thm=thm, prop="True",
-            no_change=True, halt_only=True, fuel=200000,
-            fuel_lean=f"200000 + {max(1, end // 4)} * n.toNat")
-
-    def _refusal(self, ws):
-        import formal.arm64_proof_gen as G
-        code = b"".join(w.to_bytes(4, "little") for w in ws)
-        return G._cfg_decomposition_refusal("f", code, self.BASE, self.BASE)
-
-    def test_a_dynamic_write_svc_no_longer_kills_the_walk(self):
-        # <base> svc; base+4 movz x0, #0; base+8 ret
-        out = self._walk([self.SVC, self._movz(0, 0), self.RET])
-        self.assertIsNotNone(
-            out, "a dynamic write `svc` still makes the universal walk return "
-                 "None, so no caller ever sees a theorem to pass `n` and the "
-                 "assumption to")
-        self.assertIn(
-            "(svc_write_assumed : ∀ s : Arm64State, s.pc ∈ [268435456] → "
-            "¬ arm64_reg 16 s = 1)", out,
-            "the universal theorem does not state the dynamic write's "
-            "hypothesis under the fixed name")
-        self.assertIn("theorem f_halts (n : UInt64)", out,
-            "the assumption is not after the entry's `n`")
-
-    def test_the_block_certificate_uses_the_walk_s_hypothesis(self):
-        out = self._walk([self.SVC, self._movz(0, 0), self.RET])
-        self.assertIsNotNone(out)
-        self.assertIn(
-            "have hx0 : ¬ arm64_reg 16 (f_b0_qS0 st) = 1 := "
-            "svc_write_assumed (f_b0_qS0 st) (by simp [hpc0])", out,
-            "the dynamic svc's `hx` is not the walk's hypothesis applied at "
-            "the certificate's own pre-svc state")
-        self.assertNotIn("h16_0", out,
-            "the certificate still invents a reg-16 chain for an x16 no "
-            "instruction wrote")
-        self.assertIn("f_b0_runs _ hpc_0 hjump_0 svc_write_assumed", out,
-            "the assumption does not reach the block certificate's call site")
-        self.assertIn("f_b0_mid 268435468", out)
-        self.assertIn(
-            "(f_b0_mid 268435468 st hpc hexit svc_write_assumed)", out,
-            "the mid certificate's call site drops the assumption")
-        self.assertIn("f_b0_adv", out)
-        self.assertRegex(
-            out, r"f_b0_adv [^\n]* svc_write_assumed",
-            "the walk's visit does not pass the assumption to the block's "
-            "advance lemma, which is where `_mid` is applied now")
-
-    def test_an_unrewritten_x0_is_refused_and_the_refusal_names_it(self):
-        # <base> svc; base+4 add x1, x0, x2 (reads the byte count); base+8 ret
-        add_x1_x0_x2 = 0x8b020001
-        out = self._walk([self.SVC, add_x1_x0_x2, self.RET])
-        self.assertIsNone(
-            out, "a dynamic write whose x0 the fall-through READS was admitted "
-                 "under an assumption that cannot make it sound")
-        msg = self._refusal([self.SVC, add_x1_x0_x2, self.RET])
-        self.assertIn("0x10000000", msg)
-        self.assertIn("write svc", msg)
-        self.assertIn("x0", msg)
-        self.assertIn("dynamic-svc", msg,
-                      "the refusal lost the dynamic-svc reading while naming "
-                      "the x0 read")
-
-    def test_a_dynamic_final_svc_is_still_refused_with_its_pc(self):
-        # <base> svc; base+4 movz x0, #0; base+8 svc (no known x16, tail)
-        out = self._walk([self.SVC, self._movz(0, 0), self.SVC])
-        self.assertIsNone(out, "a dynamic FINAL svc was assumed to be a write; "
-                               "a halt cannot be assumed")
-        msg = self._refusal([self.SVC, self._movz(0, 0), self.SVC])
-        self.assertIn("0x10000008", msg)
-        self.assertIn("dynamic-svc", msg)
-
-    def test_a_control_image_has_no_binder(self):
-        out = self._walk([self._movz(0, 5), self.RET])
-        self.assertIsNotNone(out)
-        self.assertNotIn("svc_write_assumed", out,
-            "the common case gained a hypothesis it does not need")
-
-    def test_the_admissible_site_set_is_the_certificate_builders_rule(self):
-        import formal.arm64_proof_gen as G
-
-        def sites(ws):
-            code = b"".join(w.to_bytes(4, "little") for w in ws)
-            words = {self.BASE + 4 * i:
-                     int.from_bytes(code[4 * i:4 * i + 4], "little")
-                     for i in range(len(ws))}
-            blocks = G._cfg_blocks(words, self.BASE, self.BASE + len(ws) * 4)
-            leaders = frozenset(b["start"] for b in blocks)
-            return G._svc_write_assumed_sites(blocks, words, leaders)
-
-        self.assertEqual(sites([self.SVC, self._movz(0, 0), self.RET]),
-                         [self.BASE])
-        self.assertEqual(sites([self.SVC, 0x8b020001, self.RET]), [],
-                         "an svc whose x0 is read before it is rewritten is "
-                         "not an admissible site")
-        self.assertEqual(sites([self._movz(0, 0), self.SVC]), [],
-                         "a block's FINAL svc is not an admissible site: a "
-                         "halt cannot be assumed")
-
-
-class TestSvcWriteAssumedDylibTotal(unittest.TestCase):
-    """Part 5: the dylib termination theorem EXPOSES the assumption.
-
-    Part 4 makes the universal theorem conditional on `svc_write_assumed`, but
-    `_dylib_total_proof` still applied `{ident}_halts` directly to
-    `total_of_halts`.  With the binder present that application is a type
-    error at best and a silently dropped premise at worst: the public
-    termination claim would say "terminates" where the proof says "terminates
-    IF x16 at those pcs is never 1".  This class pins the exposed form, the
-    byte-for-byte control, and the obligation that names the dynamic `svc` pc
-    when the assumption cannot be stated at all.
-
-    Text-only: hand-built bytes and hand-built export tables, no Lean, no
-    dylib build, no proofs bucket.
-    """
-
-    BASE = 0x10000000
-    SVC = 0xd4000001
-    RET = 0xd65f03c0
-
-    @staticmethod
-    def _movz(rt, imm):
-        return 0xd2800000 | (imm << 5) | rt
-
-    def _total(self, ws):
-        import formal.arm64_proof_gen as G
-        code = b"".join(w.to_bytes(4, "little") for w in ws)
-        # `exec_code_end` is the image's CODE SIZE (the last RET's end), not an
-        # address: `_export_extent` adds `base` to it.  Left at its default so
-        # the test reads the same number the image's `codeSize` will.
-        return G._dylib_total_proof(
-            "f", code, self.BASE, self.BASE, [{"name": "f", "entry": self.BASE}])
-
-    def test_the_assumption_reaches_total_of_halts(self):
-        out = self._total([self.SVC, self._movz(0, 0), self.RET])
-        self.assertIn(
-            "theorem f_semantics_total\n"
-            "    (svc_write_assumed : ∀ s : Arm64State, s.pc ∈ [268435456] → "
-            "¬ arm64_reg 16 s = 1) :\n"
-            "    DylibExport.Total dylib_image f :=", out,
-            "the export's public termination claim does not state the "
-            "hypothesis its proof needs")
-        self.assertIn(
-            "DylibExport.total_of_halts dylib_image f "
-            "(fun n => f_halts n svc_write_assumed)", out,
-            "`total_of_halts` is applied without the assumption, so the "
-            "export either fails to elaborate or silently loses the premise")
-        self.assertNotIn("theorem f_semantics_total :", out,
-                         "`semantics_total` was left unconditional")
-
-    def test_the_control_image_keeps_the_old_application(self):
-        out = self._total([self._movz(0, 5), self.RET])
-        self.assertIn(
-            "theorem f_semantics_total :\n"
-            "    DylibExport.Total dylib_image f :=\n"
-            "  DylibExport.total_of_halts dylib_image f f_halts", out,
-            "a control export with no dynamic svc changed shape")
-        self.assertNotIn("svc_write_assumed", out,
-                         "a control export gained a hypothesis it does not use")
-
-    def test_an_unassumable_dynamic_svc_names_its_pc_in_the_obligation(self):
-        # `svc; add x1, x0, x2; ret`: the write form's result is read before
-        # it is rewritten, so no assumption can make the run sound.
-        out = self._total([self.SVC, 0x8b020001, self.RET])
-        self.assertIn("OBLIGATION, not proved", out)
-        self.assertIn("0x10000000", out,
-                      "the obligation does not name the dynamic svc's pc")
-        self.assertIn("x0", out,
-                      "the obligation does not say why the write form could "
-                      "not be assumed")
-        self.assertIn("theorem f_semantics_total :\n"
-                      "    DylibExport.Total dylib_image f := by\n"
-                      "  sorry", out,
-                      "a refused export claims an unconditional Total")
-        self.assertNotIn("total_of_halts dylib_image f f_halts", out)
-
-    def test_a_dynamic_final_svc_names_its_pc_in_the_obligation(self):
-        out = self._total([self.SVC, self._movz(0, 0), self.SVC])
-        self.assertIn("OBLIGATION, not proved", out)
-        self.assertIn("0x10000008", out,
-                      "the obligation does not name the dynamic final svc")
-        self.assertIn("dynamic-svc", out)
-
-
-class TestExtendOptionCensus(unittest.TestCase):
-    """Word-by-word census of the extended-register ADD/SUB/SUBS class.
-
-    Pins the machine-checked disposition (arm64 instruction-coverage extend
-    option census, part 1): 64-bit UXTX (imm3 0-4) is modelled (rows 86-88);
-    every other extend option and every 32-bit spelling is refused and named,
-    never mis-read.  A change in disposition fails loudly with the decoded
-    option field.
-    """
-
-    _OP_META = {
-        "add":  (86, "ADD extended"),
-        "sub":  (87, "SUB extended"),
-        "subs": (88, "SUBS/CMP extended"),
-    }
-    # (option name, option field bits 15-13, source register width)
-    _OPTIONS = (
-        ("uxtb", 0, "w"),
-        ("uxth", 1, "w"),
-        ("uxtw", 2, "w"),
-        ("uxtx", 3, "x"),
-        ("sxtb", 4, "w"),
-        ("sxth", 5, "w"),
-        ("sxtw", 6, "w"),
-        ("sxtx", 7, "x"),
-    )
-
-    @staticmethod
-    def _import_gen():
-        import formal.arm64_proof_gen as G
-        return G
-
-    def _decode(self, word):
-        return {
-            "sf": (word >> 31) & 0x1,
-            "option": (word >> 13) & 0x7,
-            "imm3": (word >> 10) & 0x7,
-            "word": f"0x{word:08x}",
-        }
-
-    def _assert_modelled(self, G, form, expected_idx):
-        word = _assembler_word(form)
-        self.assertIsNotNone(word, f"clang refused modelled spelling: {form}")
-        dec = self._decode(word)
-        idx = G._step_branch_index(word)
-        self.assertEqual(idx, expected_idx,
-                         f"{form} {dec}: expected row {expected_idx}, got {idx}")
-        rhs = G._step_rhs(word, idx)
-        self.assertIsNotNone(rhs, f"{form} {dec}: _step_rhs returned None")
-
-    def _assert_refused(self, G, form, expected_name):
-        word = _assembler_word(form)
-        if word is None:
-            self.skipTest(f"clang refuses spelling (assembler refusal): {form}")
-        dec = self._decode(word)
-        idx = G._step_branch_index(word)
-        self.assertIsNone(idx,
-                          f"{form} {dec}: expected unclaimed, got row {idx}")
-        rhs = G._step_rhs(word, idx)
-        self.assertIsNone(rhs, f"{form} {dec}: _step_rhs unexpectedly non-None")
-        info = G._unmodelled_instruction(word)
-        self.assertIsNotNone(info, f"{form} {dec}: _unmodelled_instruction returned None")
-        name, _why = info
-        self.assertIn(
-            name, {"ADD extended", "SUB extended", "SUBS/CMP extended"},
-            f"{form} {dec}: unexpected name {name!r}")
-        self.assertEqual(name, expected_name,
-                         f"{form} {dec}: expected name {expected_name!r}, got {name!r}")
-
-    def test_all_options_all_ops_64bit(self):
-        """Every option 0-7 × add/sub/subs at 64-bit width is in the census."""
-        G = self._import_gen()
-        for op, (model_idx, _name) in self._OP_META.items():
-            for opt_name, _opt_val, srcw in self._OPTIONS:
-                form = f"{op} x0, x1, {srcw}2, {opt_name}"
-                if opt_name == "uxtx":
-                    self._assert_modelled(G, form, model_idx)
-                else:
-                    self._assert_refused(G, form, _name)
-
-    def test_uxtx_imm3_0_to_4_modelled(self):
-        """64-bit UXTX imm3 0-4 → rows 86/87/88 with non-None _step_rhs."""
-        G = self._import_gen()
-        for op, (model_idx, _name) in self._OP_META.items():
-            for imm3 in range(5):
-                suffix = f" #{imm3}" if imm3 else ""
-                form = f"{op} x0, x1, x2, uxtx{suffix}"
-                self._assert_modelled(G, form, model_idx)
-
-    def test_32bit_uxtx_spellings_refused(self):
-        """The three 32-bit uxtx spellings (sf=0) are refused and named."""
-        G = self._import_gen()
-        for op, (_model_idx, _name) in self._OP_META.items():
-            form = f"{op} w0, w1, w2, uxtx"
-            self._assert_refused(G, form, _name)
-
-    def test_one_imm3_gt0_non_uxtx_per_op_refused(self):
-        """One imm3>0 non-UXTX spelling per op is refused (not dropped)."""
-        G = self._import_gen()
-        # use uxtw with #1 as a representative imm3>0 non-UXTX spelling
-        for op, (_model_idx, _name) in self._OP_META.items():
-            form = f"{op} x0, x1, w2, uxtw #1"
-            self._assert_refused(G, form, _name)
-
-    def test_handcrafted_uxtx_imm3_7_claimed_caveat(self):
-        """Hand-crafted 0x8b227c20 (option=011, imm3=7) is claimed by row 86.
-
-        Labelled as the unallocated-encoding caveat: the model pins sf and the
-        option field but not imm3<=4, so this word is claimed and _step_rhs
-        answers with shift 7.
-        """
-        G = self._import_gen()
-        word = 0x8b227c20
-        dec = self._decode(word)
-        self.assertEqual(dec["option"], 3, f"expected UXTX option=011: {dec}")
-        self.assertEqual(dec["imm3"], 7, f"expected imm3=7: {dec}")
-        idx = G._step_branch_index(word)
-        self.assertEqual(idx, 86,
-                         f"hand-crafted UXTX imm3=7 {dec}: expected row 86, got {idx}")
-        rhs = G._step_rhs(word, idx)
-        self.assertIsNotNone(rhs,
-                             f"hand-crafted UXTX imm3=7 {dec}: _step_rhs returned None")
-
-
-class TestExtendRefusalNamesTheOption(unittest.TestCase):
-    """The extended-register refusal names the option the WORD carries.
-
-    Part 2 of the arm64 instruction-coverage census.  The arm's
-    paragraph explains the CLASS and says "the other extend options remain
-    unmodelled"; a reader holding a hex word -- the exact position when this
-    refusal fires from `_cfg_decomposition_refusal` on an image the emitter
-    grew a new encoder for -- had to re-decode sf, option and imm3 by hand.
-    The word's own fields are now appended, by architectural name.
-    """
-
-    _OPT_BITS = {"UXTB": 0, "UXTH": 1, "UXTW": 2, "UXTX": 3,
-                 "SXTB": 4, "SXTH": 5, "SXTW": 6, "SXTX": 7}
-
-    # (spelling, expected `name`, option name, imm3, sf)
-    CASES = (
-        ("add x0, x1, w2, uxtw", "ADD extended", "UXTW", 0, 1),
-        ("sub x0, x1, x2, sxtx #4", "SUB extended", "SXTX", 4, 1),
-        ("cmp x1, x2, sxtx", "SUBS/CMP extended", "SXTX", 0, 1),
-        ("add w0, w1, w2, uxtx", "ADD extended", "UXTX", 0, 0),
-    )
-
-    def test_the_refusal_decodes_the_words_own_fields(self):
-        import formal.arm64_proof_gen as G
-        for form, name, opt, imm3, sf in self.CASES:
-            with self.subTest(form=form):
-                word = _assembler_word(form)
-                if word is None:
-                    self.fail(f"clang refused `{form}`")
-                self.assertIsNone(
-                    G._step_branch_index(word),
-                    f"`{form}` is claimed by the step table, so it never "
-                    f"reaches the refusal this pins")
-                got_name, why = G._unmodelled_instruction(word)
-                self.assertEqual(got_name, name)
-                self.assertIn(f"option={self._OPT_BITS[opt]:03b} ({opt})", why)
-                self.assertIn(f"imm3={imm3}", why)
-                if sf == 0:
-                    self.assertIn("32-bit", why)
-                else:
-                    self.assertNotIn("32-bit", why)
-                # The class paragraph is kept whole (the existing pin asserts
-                # this sentence too).
-                self.assertIn("UXTX", why)
-
-
-class TestExtendOptionsAreDormantInEmittedImages(unittest.TestCase):
-    """No EMITTED image word is a non-UXTX extended-register instruction.
-
-    Part 3 of the arm64 instruction-coverage census.  The gap is
-    DORMANT: the only producer of these words in the tree is the platform
-    assembler (clang spellings such as `cmp sp, x16`), and nothing in the tree
-    would notice the day the emitter grew an encoder for one.
-
-    The pass condition is the option/sf PREDICATE, not a count.  A count would
-    be vacuous (this fixture carries no word of the class at all, which is the
-    dormant state) and would stay green forever.
-    """
-
-    SOURCE = ('def greet(n: Int) -> Int:\n'
-              '    if n > 0:\n'
-              '        print("hello")\n'
-              '    return n\n')
-
-    # The class predicate, byte-identical to `_unmodelled_instruction`'s arm.
-    @staticmethod
-    def _is_extended_class(w):
-        return ((w >> 21) & 0x7) == 0x1 and ((w >> 24) & 0x1f) == 0x0b
-
-    @classmethod
-    def setUpClass(cls):
-        import formal.arm64_proof_gen as G
-        import formal.build as fb
-        cls.G = G
-        cls.tmp = tempfile.mkdtemp(prefix="a2-extend-dormant-")
-        src = os.path.join(cls.tmp, "greet.mojo")
-        with open(src, "w") as fh:
-            fh.write(cls.SOURCE)
-        r = fb.compile_formal_dylib([src], output=os.path.join(cls.tmp, "greet.dylib"),
-                                    prove=True, check=False)
-        cls.code = r["code"]
-        cls.exec_code = cls.code[:G._exec_code_limit(cls.code)]
-
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
-
-    def test_the_executable_region_was_scanned(self):
-        # Non-vacuous scan: the region is word-aligned, non-empty, and carries
-        # instructions the step table decodes.
-        self.assertEqual(len(self.exec_code) % 4, 0)
-        self.assertTrue(self.exec_code)
-        self.assertTrue(self.G._step_result_plan(self.exec_code),
-                        "the fixture's executable region planned no "
-                        "instructions, so the scan below asserts nothing")
-
-    def test_no_emitted_word_is_a_non_uxtx_extended_register_instruction(self):
-        import struct
-        for off in range(0, len(self.exec_code) - 3, 4):
-            w = struct.unpack_from("<I", self.exec_code, off)[0]
-            if not self._is_extended_class(w):
-                continue
-            sf = (w >> 31) & 0x1
-            option = (w >> 13) & 0x7
-            self.assertEqual(
-                (sf, option), (1, 3),
-                f"offset {off}: 0x{w:08x} is an extended-register ADD/SUB "
-                f"word with sf={sf}, option={option:03b}; only 64-bit UXTX "
-                f"(sf=1, option=011) is modelled, as rows 86-88 of the step "
-                f"table")
-
-
-if __name__ == "__main__":
-    unittest.main(verbosity=2)

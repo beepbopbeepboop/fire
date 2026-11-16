@@ -100,11 +100,11 @@ struct nullcontext:
     var enter_result: Int = 0
     var exit_result: Int = 0
 
-    def __enter__(self) -> Int:
+    fn __enter__(self) -> Int:
         """`__enter__` returns `enter_result`, which is what the `as` name binds."""
         return self.enter_result
 
-    def __exit__(self) -> Int:
+    fn __exit__(self) -> Int:
         """`__exit__` returns `exit_result` — False in CPython, so nothing is suppressed.
 
         Nothing can be suppressed here in any case: this path has no unwinder,

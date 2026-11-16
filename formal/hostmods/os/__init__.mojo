@@ -139,7 +139,7 @@ from ._syscalls import fs_getpid, fs_getppid, fs_getuid, fs_getpgid, fs_sysconf
 from ._syscalls import fs_access, fs_utimes, fs_symlink, fs_link, fs_mkfifo, fs_umask
 from ._syscalls import fs_kill, fs_killpg, fs_setsid
 from .path import exists, isfile, isdir, islink, lexists, getsize
-from .path import join, abspath
+from .path import join
 from hoststatus import status_ok, status_err
 
 # ── NOT PROVIDED, and why ───────────────────────────────────────────────────
@@ -1579,22 +1579,3 @@ def os_free(p) -> int:
     caller's decision.
     """
     return fs_free(p)
-
-
-# ── Accessor functions for module-level variables that cannot cross dylib boundary ─────
-
-def environ_snapshot() -> Pointer[Int64]:
-    """`os.environ_snapshot()`: get process environment as a snapshot.
-
-    ADMITTED: the formal target has no module-level `os.environ` variable.
-    Returns a fresh snapshot blob. Use this instead of `os.environ` which
-    cannot cross the dylib boundary as a module-level variable.
-    """
-    envp = fs_environ_vec()
-    if envp == 0:
-        return 0
-    n = _environ_count(envp)
-    var b: Pointer[Int64] = malloc(8 * (1 + 2 * n))
-    memset(b, 0, 8 * (1 + 2 * n))
-    _environ_fill(envp, b, n)
-    return b

@@ -42,19 +42,14 @@ extern void mojo_frame_set_resuming(int64_t gen);
    handful), so mirror just what is used. MOJO_EXC_STACK_MAX must match
    fire_runtime.h's value. */
 #include <setjmp.h>
-/* Track this unit's allocations with the collector (the coroutine records and generator
-   handles hold the only reference to live values while parked): fire_gc.inc. */
-#define MOJO_GC_WEAK_FALLBACK 1
-#include "fire_alloc_census.h"
 #define MOJO_EXC_STACK_MAX 64
 extern jmp_buf _mojo_exc_stack[MOJO_EXC_STACK_MAX];
 extern int     _mojo_exc_top;
 
 /* Layer 2 also needs a way to hand a body its stashed args: */
 extern void *__mojo_coro_env(MojoCoro *c);   /* defined in mojo_coro.c (added) */
-extern void  mojo_cleanup_pad_checkpoint(int lvl, int nc);  /* fire_runtime.c */
 
-#define MOJO_GEN_MAX_ARGS 12
+#define MOJO_GEN_MAX_ARGS 8
 
 typedef struct MojoGen {
     MojoCoro *coro;
@@ -197,23 +192,6 @@ int64_t __mojo_gen_new_5(int64_t body, int64_t a0, int64_t a1, int64_t a2, int64
 int64_t __mojo_gen_new_6(int64_t body, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5)
 { int64_t a[6] = { a0,a1,a2,a3,a4,a5 }; return mgen_new((void (*)(int64_t))(uintptr_t)body, a, 6); }
 
-/* 7..12 argument slots (the compiler's own `_trait_method_requirements`
-   takes 8 parameters). Kept in step with MOJO_GEN_MAX_ARGS and with
-   `mojo/middle/coro.py::MAX_GEN_SLOTS`, which refuses a larger generator
-   instead of emitting a call to a symbol that does not exist. */
-int64_t __mojo_gen_new_7(int64_t body, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6)
-{ int64_t a[7] = { a0,a1,a2,a3,a4,a5,a6 }; return mgen_new((void (*)(int64_t))(uintptr_t)body, a, 7); }
-int64_t __mojo_gen_new_8(int64_t body, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7)
-{ int64_t a[8] = { a0,a1,a2,a3,a4,a5,a6,a7 }; return mgen_new((void (*)(int64_t))(uintptr_t)body, a, 8); }
-int64_t __mojo_gen_new_9(int64_t body, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8)
-{ int64_t a[9] = { a0,a1,a2,a3,a4,a5,a6,a7,a8 }; return mgen_new((void (*)(int64_t))(uintptr_t)body, a, 9); }
-int64_t __mojo_gen_new_10(int64_t body, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8, int64_t a9)
-{ int64_t a[10] = { a0,a1,a2,a3,a4,a5,a6,a7,a8,a9 }; return mgen_new((void (*)(int64_t))(uintptr_t)body, a, 10); }
-int64_t __mojo_gen_new_11(int64_t body, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8, int64_t a9, int64_t a10)
-{ int64_t a[11] = { a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10 }; return mgen_new((void (*)(int64_t))(uintptr_t)body, a, 11); }
-int64_t __mojo_gen_new_12(int64_t body, int64_t a0, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8, int64_t a9, int64_t a10, int64_t a11)
-{ int64_t a[12] = { a0,a1,a2,a3,a4,a5,a6,a7,a8,a9,a10,a11 }; return mgen_new((void (*)(int64_t))(uintptr_t)body, a, 12); }
-
 /* Method variants: a0 is the receiver pointer (self/cls), passed to the
    body as a real 2nd argument; a1.. are the ordinary params. */
 int64_t __mojo_gen_new_m0(int64_t body, int64_t self)
@@ -227,28 +205,6 @@ int64_t __mojo_gen_new_m2(int64_t body, int64_t self, int64_t a1, int64_t a2)
 
 int64_t __mojo_gen_new_m3(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3)
 { int64_t a[4] = { self, a1, a2, a3 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 4, 1); }
-
-/* Method slots 4..11: MAX_GEN_SLOTS is 12 parameters INCLUDING the
-   receiver, so a method generator may ask for m11. Only m0..m3 were
-   defined, and a method generator with five or more slots lowered fine
-   and then failed at LINK on `__mojo_gen_new_m4` (measured on the
-   c-analyzer `Declarations.__find`, 2026-12-01). */
-int64_t __mojo_gen_new_m4(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4)
-{ int64_t a[5] = { self, a1, a2, a3, a4 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 5, 1); }
-int64_t __mojo_gen_new_m5(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5)
-{ int64_t a[6] = { self, a1, a2, a3, a4, a5 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 6, 1); }
-int64_t __mojo_gen_new_m6(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6)
-{ int64_t a[7] = { self, a1, a2, a3, a4, a5, a6 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 7, 1); }
-int64_t __mojo_gen_new_m7(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7)
-{ int64_t a[8] = { self, a1, a2, a3, a4, a5, a6, a7 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 8, 1); }
-int64_t __mojo_gen_new_m8(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8)
-{ int64_t a[9] = { self, a1, a2, a3, a4, a5, a6, a7, a8 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 9, 1); }
-int64_t __mojo_gen_new_m9(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8, int64_t a9)
-{ int64_t a[10] = { self, a1, a2, a3, a4, a5, a6, a7, a8, a9 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 10, 1); }
-int64_t __mojo_gen_new_m10(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8, int64_t a9, int64_t a10)
-{ int64_t a[11] = { self, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 11, 1); }
-int64_t __mojo_gen_new_m11(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8, int64_t a9, int64_t a10, int64_t a11)
-{ int64_t a[12] = { self, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 12, 1); }
 
 /* Called from inside the body (via __c) to read a stashed argument. */
 int64_t
@@ -361,21 +317,17 @@ __mojo_gen_send_d(int64_t bits)
 extern void   *mojo_list_new(void);
 extern void    mojo_list_append_int(void *, int64_t);
 extern void    mojo_list_append_word(void *, int64_t);
-extern void    mojo_mark_as_tuple(void *);
 
 /* Each slot goes in through `mojo_list_append_word`: the stored word is the same raw bits
    `mojo_list_append_int` stored, but the slot's KIND is recorded as well (a string pointer, a
-   None / bool / float box, a list), so a consumer that reads the yielded tuple dynamically -- a loop
-   over the result of a call through a function value, or a generator that re-yields what it was given,
-   or `list(gen)` -- spells a None as None and a string as a string instead of as an integer.
-   The box is a TUPLE, so it is marked as one (see mojo_mark_as_tuple): without the mark, its repr
-   was list brackets, `[[1, 2], 0]` for `([1, 2], 0)`. */
+   None / bool / float box), so a consumer that reads the yielded tuple dynamically -- a loop over the
+   result of a call through a function value, or a generator that re-yields what it was given --
+   spells a None as None and a string as a string instead of as an integer. */
 static int64_t
 tuple_box(const int64_t *slots, int n)
 {
     void *l = mojo_list_new();
     for (int i = 0; i < n; i++) mojo_list_append_word(l, slots[i]);
-    mojo_mark_as_tuple(l);
     return (int64_t)(uintptr_t)l;
 }
 
@@ -419,17 +371,6 @@ extern void   *mojo_list_new(void);
 extern void    mojo_list_append_int(void *, int64_t);
 extern int64_t mojo_list_get_int(void *, int64_t);
 extern int64_t mojo_list_len(void *);
-
-/* The VALUE-view conversion's append/read-back entry points (see
-   mojo_tagged_tuple_unbox below): each one records the slot's kind on the
-   list it builds, which is what makes the result an ordinary Python tuple
-   rather than a flat word array. */
-extern void    mojo_list_append_str_kinded(void *, const char *);
-extern void    mojo_list_append_double_kinded(void *, double, char);
-extern void    mojo_list_append_kinded(void *, int64_t, char, char);
-extern void    mojo_list_append_kinded_none(void *);
-extern void    mojo_mark_as_tuple(void *);
-extern double  mojo_double_from_bits(int64_t);
 
 static int64_t
 tuple_box_tagged(const int64_t *pairs, int k)
@@ -491,53 +432,6 @@ double mojo_tagged_double(int64_t box, int64_t p)
     int64_t w = _tagged_word(box, p);
     double d; __builtin_memcpy(&d, &w, 8);
     return d;
-}
-
-/* The Python-VALUE view of a tagged nested-tuple box: a fresh, tuple-marked
-   `MojoList *` whose every slot is appended under its OWN kind, so print/repr,
-   `len`, indexing, iteration and destructuring all see an ordinary tuple and
-   need to know nothing about the `[tag, word, ...]` layout.
-
-   This is the ONE conversion, done where the box is consumed
-   (`_emit_generator_tuple_unpack`'s nested-slot arm); the alternative — teaching
-   every ordinary tuple consumer about the private layout — is what the flat
-   tag list used to leak into, and it printed `[0, 1, 0, 2]` for `(1, 2)`.
-   `mojo_tagged_*` stay as the raw accessors for callers that read a box
-   element-by-element; this hands back a value they can stop needing.
-
-   Returns the tuple's bits as an int64_t, matching the rest of this seam. */
-int64_t
-mojo_tagged_tuple_unbox(int64_t box)
-{
-    void *out = mojo_list_new();
-    int64_t pairs = box ? mojo_list_len((void *)(uintptr_t)box) / 2 : 0;
-    for (int64_t i = 0; i < pairs; i++) {
-        int64_t t = _tagged_tag(box, i);
-        int64_t w = _tagged_word(box, i);
-        switch (t) {
-        case MOJO_TAG_STR:
-            mojo_list_append_str_kinded(out, (const char *)(uintptr_t)w);
-            break;
-        case MOJO_TAG_DOUBLE:
-            mojo_list_append_double_kinded(out, mojo_double_from_bits(w), 'i');
-            break;
-        case MOJO_TAG_LIST:
-            /* A nested container travels as its pointer word; the slot's kind
-               is what makes the repr recurse into it instead of printing the
-               address as a decimal. */
-            mojo_list_append_kinded(out, w, 'l' /* MOJO_KIND_LIST */, 'i');
-            break;
-        case MOJO_TAG_NONE:
-            mojo_list_append_kinded_none(out);
-            break;
-        case MOJO_TAG_INT:
-        default:
-            mojo_list_append_int(out, w);
-            break;
-        }
-    }
-    mojo_mark_as_tuple(out);
-    return (int64_t)(uintptr_t)out;
 }
 
 /* resume: 1 = produced a value (read via __mojo_gen_value), 0 = done. On an
@@ -702,10 +596,6 @@ __mojo_gen_close(int64_t gen, int64_t ge_type)
     int saved_top = _mojo_exc_top;
     if (saved_top + 1 >= MOJO_EXC_STACK_MAX) return 0;
     _mojo_exc_top = saved_top + 1;
-    /* Like every other level, the pad must own a CURRENT checkpoint, or a
-       raise landing here would unwind with a stale one (the trampoline's
-       pad records its own; see mojo_cleanup_pad_checkpoint). */
-    mojo_cleanup_pad_checkpoint(_mojo_exc_top, 0);
     volatile int64_t ignored = 0;
     if (setjmp(_mojo_exc_stack[_mojo_exc_top]) == 0) {
         int64_t out = 0;

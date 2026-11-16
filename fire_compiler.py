@@ -9,12 +9,6 @@ import sys
 import dataclasses
 from dataclasses import dataclass, field
 
-# The ONE public-spelling -> canonical-module table (see module_aliases.py).
-# Applied HERE, while parsing an import, so every consumer of the AST — the
-# interpreter and the compiled backend alike — sees one spelling for a module
-# and therefore agrees on its qualifier and its host shim.
-import module_aliases as _module_aliases
-
 # ── Mojo pointer type shims ────────────────────────────────────────
 class _MojoPointerBase:
     def __init__(self, value=None): self._value = value
@@ -129,29 +123,12 @@ def _wrap_signed64(v: int) -> int:
             return v
         if _neg and _l <= '9223372036854775808':
             return v
-    # Wider than int64: wrap modulo 2**64 on the DECIMAL TEXT with two 32-bit limbs, so no
-    # operand ever exceeds ~2**36 and nothing here needs a bignum. (The compiled path used to
-    # take `int('1844...')` to -1 and then crash in the bignum subtract, so the former
-    # `v % 2**64` branch was only ever right under CPython.) Limbs are built from 65536 * 65536
-    # because a literal wider than `int` is itself unsafe self-hosted.
-    _m16 = 65536
-    _m32 = _m16 * _m16
-    _hi = 0
-    _lo = 0
-    for _ch in _l:
-        _lo = _lo * 10 + (ord(_ch) - 48)
-        _hi = (_hi * 10 + _lo // _m32) % _m32
-        _lo = _lo % _m32
-    if _neg:
-        # two's-complement negate the 64-bit pair
-        _nb = 0
-        if _lo != 0:
-            _nb = 1
-        _lo = (_m32 - _lo) % _m32
-        _hi = (_m32 - _hi - _nb) % _m32
-    if _hi >= _m32 // 2:
-        _hi = _hi - _m32
-    return _hi * _m32 + _lo
+    # CPython-only bignum: wrap modulo 2**64, then to signed.
+    _two64 = int('18446744073709551616')
+    v = v % _two64
+    if v >> 63:
+        v = v - _two64
+    return v
 
 def _signed_int64(value: int) -> int:
     return _wrap_signed64(value)
@@ -236,21 +213,6 @@ def _parse_int_literal(text: str) -> int:
             d = 0
         v = v * base + d
         i = i + 1
-    # A literal short enough that it cannot overflow int64 IS its value; asking `_wrap_signed64`
-    # would run `str(v)` on it, and compiled, `str()` of an integer WORD whose value equals a
-    # registered list's address renders that LIST (`_container_key_str`, a quadratic string
-    # build): one such literal held the whole-closure run at 100% CPU for over an hour (6413 of
-    # 6413 samples under parse_int_literal -> _wrap_signed64 -> str). Digits per base that always
-    # fit: 18 decimal, 15 hex (60 bits), 20 octal (60 bits), 62 binary.
-    _fits = 18
-    if base == 16:
-        _fits = 15
-    elif base == 8:
-        _fits = 20
-    elif base == 2:
-        _fits = 62
-    if n <= _fits:
-        return v
     return _wrap_signed64(v)
 
 @dataclass
@@ -332,34 +294,9 @@ class StringLiteral:
 
 @dataclass
 class TstringLiteral:
-    """Template string literal (PEP 750 t-string).
-    
-    Stores the parsed template parts as a list of tuples:
-    - ('lit', literal_text, '', '') for literal string parts
-    - ('expr', expr_text, format_spec, conversion) for interpolation parts
-    """
-    parts: list  # List of (kind, text, spec, conv) tuples
+    value: str
     line: int = 0
     col: int = 0
-    
-    @property
-    def value(self) -> str:
-        """For backward compatibility - reconstruct the raw t-string text."""
-        # This is used by code that expects a string value
-        # We reconstruct a representation for debugging
-        result = []
-        for kind, text, spec, conv in self.parts:
-            if kind == 'lit':
-                result.append(text)
-            else:
-                s = '{' + text
-                if conv:
-                    s += '!' + conv
-                if spec:
-                    s += ':' + spec
-                s += '}'
-                result.append(s)
-        return 't"""' + ''.join(result) + '"""'
 
 def is_fstring_literal(node) -> bool:
     """True iff `node` is a `StringLiteral` this parser built from an
@@ -562,9 +499,6 @@ class SubscriptExpr:
     attrs: object = None   # keyword bracket params, e.g. MLIR op attrs [pred=..., _type=...]
     line: int = 0
     col: int = 0
-    # Names of `index`'s elements (None = positional) for a bracket that mixes
-    # positional and keyword items after a positional first item. None otherwise.
-    kw_names: object = None
 
 @dataclass
 class SliceExpr:
@@ -690,15 +624,6 @@ class AssignStmt:
     # it when present, since a dataclass field with a default is exactly the
     # `name: Type = default` shape that reaches this branch.
     type_ann: object = None
-    # True for the binding statement of an `alias NAME = value` declaration.
-    # `alias` is a soft keyword (a plain identifier in Python sources, like
-    # `fn`/`struct`), so the parser leaves it as a no-op ExprStmt beside the
-    # ordinary AssignStmt it already produced; this field is the explicit
-    # marker that the assignment IS the declaration, so a consumer never has
-    # to pair two statements by line. Readers: unknown_decl_check (the RHS of
-    # a declaration is not a read — see its `_node`), and anything else that
-    # needs to tell a module alias from a module-level assignment.
-    is_alias: bool = False
 
 @dataclass
 class AugAssignStmt:
@@ -815,9 +740,6 @@ class FunctionDef:
     # is: that list is the RUNTIME parameter list and its length is the
     # trailing-default offset arithmetic's input.
     comptime_param_annotations: dict = field(default_factory=dict)
-    # Names declared `*Name: Type` in the bracket list (variadic parameters),
-    # in declaration order. Read by _check_variadic_element_types.
-    variadic_bracket_params: list = field(default_factory=list)
     is_generator: bool = False  # True if `yield`/`yield from` appears directly in this
         # function's own body (not inside a nested def/lambda/comprehension — a `yield`
         # there belongs to THAT inner scope, matching real Python scoping rules).
@@ -865,8 +787,6 @@ class FunctionDef:
     # directions, so the flag is explicit.
     captures: list = field(default_factory=list)
     has_capture_list: bool = False
-    # Origin parameter name of a `ref[x]`/`mut[x]` return, or "" when absent.
-    return_origin: str = ""
     line: int = 0
     col: int = 0
 
@@ -958,29 +878,8 @@ class StructDef:
     fields: list
     methods: list[FunctionDef]
     decorators: list = field(default_factory=list)
-    # Parsed argument/expression of a struct's `@align(...)` decorator, or None
-    # when absent. Kept on the StructDef so later stages (e.g. struct emission
-    # and elaboration-time validation) can inspect it directly.
-    align_expr: object = None
     comptime_aliases: dict = field(default_factory=dict)  # name -> value expr
     bases: list = field(default_factory=list)  # base class/struct names, e.g. `struct Child(Base):`
-    # Parallel to `bases`: one (base_name, where_text) per positional trait
-    # base. `where_text` is the source text of a conditional conformance
-    # (`struct S[T](Copyable where conforms_to(T, Copyable)):`) or "" when the
-    # base is unconditional. Kept separate so readers of `bases` (names only)
-    # are unchanged.
-    base_constraints: list = field(default_factory=list)
-    # Parallel to `bases`: the base list AS SPELLED, one entry per base —
-    # `enum.Enum` for `class K(enum.Enum):`, `Enum` for a bare `class K(Enum):`.
-    # `bases` keeps the TRAILING name only (deliberate: it is what makes
-    # `commondialog.Dialog` resolve), which throws the qualifier away and makes
-    # `enum.Enum` indistinguishable from this module's own `Enum`. The compiled
-    # inheritance merge needs the distinction (see
-    # `gimple_codegen._merge_struct_inheritance`): a DOTTED base names another
-    # module's class, and a base defined LATER in the same file cannot be a
-    # base at all (Python binds bases at class-creation time). Read by that
-    # merge only; every name reader still uses `bases`.
-    base_qualifiers: list = field(default_factory=list)
     # Keyword arguments in the class/struct base list, e.g.
     # `class M(TypedDict, extra_items=bool, closed=True):` (PEP 728/692).
     # Each entry is (name, value_expr).  The parser used to consume and
@@ -988,28 +887,6 @@ class StructDef:
     # dropped PEP 728's `extra_items`/`closed` before any consumer could see
     # them — the root cause of PYTHON3.15_typeddict_extra_items.
     keywords: list = field(default_factory=list)
-    # The `where` clauses after the parameter list, parsed the same way as
-    # FunctionDef.where_clause: None when absent, one expression, or a list.
-    # A `(cond, "message")` entry is a TupleExpr. See _parse_where_clauses.
-    where_clause: object = None
-    # Parallel tables for comptime member declarations, keyed by member name:
-    # the declared type annotation ('' when the member has none) and the
-    # member's own `where` clause text ('' when none). Kept beside
-    # StructDef.comptime_aliases so that table's many value readers are
-    # unchanged. Two string-valued dicts rather than one dict of tuples: the
-    # self-hosted compiled path stores dict values as one machine word, and a
-    # tuple value has no such representation (a list of tuples is used for
-    # `base_constraints`, but `bases`-style parallel lists are the established
-    # spelling for a table the compiled path has to read back).
-    comptime_member_types: dict = field(default_factory=dict)
-    comptime_member_wheres: dict = field(default_factory=dict)
-    # (name, type-annotation source) for each bracket parameter, in declaration
-    # order. Read by _check_inferred_param_dependencies.
-    bracket_types: list = field(default_factory=list)
-    # Full bracket-parameter records in declaration order, one per name in the
-    # bracket block: (name, type_annotation_source_or_"", default_source_text_or_None).
-    # Includes trait-bounded type parameters that bracket_types omits.
-    bracket_param_info: list = field(default_factory=list)
     line: int = 0
     col: int = 0
     # A "mark visited" flag set via plain attribute assignment (not passed to
@@ -1070,11 +947,6 @@ class TraitDef:
     name: str
     methods: list[FunctionDef]
     decorators: list = field(default_factory=list)
-    # Parent trait names in declaration order, e.g. `trait Sub(Base):`.
-    # Parsed from the parenthesised trait list; empty when none declared.
-    bases: list = field(default_factory=list)
-    # Trait comptime member requirements: (name, type_ann, where_clause).
-    comptime_members: list = field(default_factory=list)
     line: int = 0
     col: int = 0
 
@@ -1183,25 +1055,11 @@ class ComptimeForStmt:
 
 @dataclass
 class ComptimeVarStmt:
-    """Compile-time variable assignment: comptime NAME = expr
-
-    `comptime_params` is the bracket parameter block of a GENERIC comptime
-    alias (`comptime IsTriviallyDeinitable[T: AnyType]: Bool = ...`), in
-    declaration order. Such an alias has no value of its own — its RHS names
-    the parameters — so the evaluator cannot fold it until an APPLICATION
-    (`IsTriviallyDeinitable[Int]`) supplies them. Keeping the names (instead
-    of only skipping the brackets, which is what the parser did before) is
-    what lets that substitution happen; see mojo/middle/comptime.py's
-    `_comptime_alias_template` / `_eval_alias_application` and
-    `_gmi_find_comptime_one`.
-    """
+    """Compile-time variable assignment: comptime NAME = expr"""
     target: str
     value: object
-    type_ann: str = None
-    where_clause: str = ""
     line: int = 0
     col: int = 0
-    comptime_params: list = None
 
 
 # ── Unpacking-target representation ─────────────────────────────────
@@ -2306,21 +2164,6 @@ def decoded_literal(lit) -> str:
     the source wrote a backslash."""
     if isinstance(lit, str):
         return lit
-    # Handle TstringLiteral - reconstruct the template text
-    if hasattr(lit, 'parts'):
-        result = []
-        for kind, text, spec, conv in lit.parts:
-            if kind == 'lit':
-                result.append(text)
-            else:
-                s = '{' + text
-                if conv:
-                    s += '!' + conv
-                if spec:
-                    s += ':' + spec
-                s += '}'
-                result.append(s)
-        return ''.join(result)
     if getattr(lit, "is_raw", False):
         return lit.value
     return decode_c_escapes(lit.value)
@@ -2518,662 +2361,6 @@ def _src_loc(src: str, pos: int, filename: str = "") -> str:
     return f"{line}:{col}: "
 
 
-def _iter_ast_nodes(root):
-    """Every dataclass node under `root`, depth-first, without recursion limits."""
-    stack = [root]
-    while stack:
-        x = stack.pop()
-        if isinstance(x, (list, tuple)):
-            stack.extend(x)
-        elif dataclasses.is_dataclass(x) and not isinstance(x, type):
-            yield x
-            for f in dataclasses.fields(x):
-                stack.append(getattr(x, f.name))
-
-
-def _parse_type_text(text):
-    """The expression AST of a type annotation's source text, or None."""
-    try:
-        return Parser(py_tokenize(text))._parse_expr(0)
-    except Exception:
-        return None
-
-
-def _is_placeholder(e) -> bool:
-    return type(e).__name__ == "IdentExpr" and e.name == "_"
-
-
-def _has_placeholder(e) -> bool:
-    if e is None:
-        return False
-    if _is_placeholder(e):
-        return True
-    if type(e).__name__ == "SubscriptExpr":
-        return _has_placeholder(e.obj) or _has_placeholder(e.index)
-    if type(e).__name__ == "TupleExpr":
-        return any(_has_placeholder(x) for x in e.elements)
-    return False
-
-
-def _type_elements(e) -> list:
-    """The bracket arguments of a subscript type, as a list (one for `T[x]`)."""
-    idx = e.index
-    if type(idx).__name__ == "TupleExpr":
-        return list(idx.elements)
-    return [idx]
-
-
-def _render_type(e, env) -> str:
-    """Source text of a type expression, with each name in `env` replaced by its
-    already-rendered text. Source is written the way Mojo prints it:
-    `Pair[c, c]`."""
-    n = type(e).__name__
-    if n == "IdentExpr":
-        return env.get(e.name, e.name) if env else e.name
-    if n == "IntLiteral":
-        return f"Int({e.value})"
-    if n == "SubscriptExpr":
-        args = ", ".join(_render_type(x, env) for x in _type_elements(e))
-        return f"{_render_type(e.obj, env)}[{args}]"
-    if n == "TupleExpr":
-        return "(" + ", ".join(_render_type(x, env) for x in e.elements) + ")"
-    return "?"
-
-
-def _idents_in_order(e, out: list) -> list:
-    """Every name in `e`, in the order it first appears, appended to `out`."""
-    n = type(e).__name__
-    if n == "IdentExpr":
-        if e.name not in out:
-            out.append(e.name)
-    elif n == "SubscriptExpr":
-        _idents_in_order(e.obj, out)
-        for x in _type_elements(e):
-            _idents_in_order(x, out)
-    elif n == "TupleExpr":
-        for x in e.elements:
-            _idents_in_order(x, out)
-    return out
-
-
-def _check_inferred_param_dependencies(stmts, filename) -> None:
-    """An inferred parameter (`_` in its type) cannot depend on a non-inferred
-    parameter of the same signature (measured with the real compiler, 2026-11-11,
-    modular test/mojo-parser/autoparam_dependency_errors.mojo):
-
-        struct NeedsPair[a: Int, b: Int, p: Pair[a, b]]: ...
-        struct RepeatedDep[c: Int, X: NeedsPair[c, c, _]]: ...
-        # error: inferred parameter of type 'Pair[c, c]' cannot depend on
-        #        non-inferred parameter 'c'
-
-    The `_` in `NeedsPair[c, c, _]` is the implicit parameter `p` of
-    NeedsPair; its type `Pair[a, b]` with `a`, `b` replaced by the arguments
-    is `Pair[c, c]`. Reported once per distinct non-inferred name it mentions,
-    at the struct's line. Only a callee declared in the same module is checked:
-    a callee this file does not declare cannot be proven, so it is skipped."""
-    structs = {}
-    for st in stmts:
-        if type(st).__name__ == "StructDef":
-            structs.setdefault(st.name, st)
-    lines = []
-    for st in stmts:
-        if type(st).__name__ != "StructDef" or not st.bracket_types:
-            continue
-        non_inferred = {name for name, t in st.bracket_types
-                        if not _has_placeholder(_parse_type_text(t or ""))}
-        for _pname, ptype in st.bracket_types:
-            outer = _parse_type_text(ptype or "")
-            if outer is None or type(outer).__name__ != "SubscriptExpr":
-                continue
-            callee = structs.get(outer.obj.name) if type(outer.obj).__name__ == "IdentExpr" else None
-            if callee is None or not callee.bracket_types:
-                continue
-            args = _type_elements(outer)
-            if len(args) != len(callee.bracket_types):
-                continue
-            for slot, arg in enumerate(args):
-                if not _is_placeholder(arg):
-                    continue
-                cname, ctype = callee.bracket_types[slot]
-                implicit = _parse_type_text(ctype or "")
-                if implicit is None:
-                    continue
-                # Callee parameter -> the rendered argument the caller passed.
-                env = {}
-                for j, (jname, _jt) in enumerate(callee.bracket_types):
-                    if j != slot:
-                        env[jname] = _render_type(args[j], None)
-                rendered = _render_type(implicit, env)
-                # The caller's names the implicit type reads: the callee's
-                # params it mentions, replaced by the arguments that carry them.
-                reads = []
-                for name in _idents_in_order(implicit, []):
-                    if name in env:
-                        j = [k for k, (n2, _t2) in enumerate(callee.bracket_types) if n2 == name][0]
-                        for dep in _idents_in_order(args[j], []):
-                            if dep not in reads:
-                                reads.append(dep)
-                for dep in reads:
-                    if dep in non_inferred:
-                        loc = f"{filename}:{st.line}:1: " if filename else f"{st.line}:1: "
-                        lines.append(f"{loc}error: inferred parameter of type "
-                                     f"'{rendered}' cannot depend on non-inferred "
-                                     f"parameter '{dep}'")
-    if lines:
-        raise RuntimeError("\n".join(lines))
-
-
-def _render_element_type(e, structs) -> str:
-    """The element type of a variadic parameter as Mojo prints it: an unnamed
-    `_` placeholder is shown as the name of the parameter it stands for in the
-    callee (`NeedsPair[a, b, _]` prints `NeedsPair[a, b, p]`)."""
-    if type(e).__name__ == "SubscriptExpr" and type(e.obj).__name__ == "IdentExpr":
-        callee = structs.get(e.obj.name)
-        parts = []
-        for k, x in enumerate(_type_elements(e)):
-            if _is_placeholder(x) and callee is not None and k < len(callee.bracket_types):
-                parts.append(callee.bracket_types[k][0])
-            else:
-                parts.append(_render_element_type(x, structs))
-        return f"{e.obj.name}[{', '.join(parts)}]"
-    return _render_type(e, None)
-
-
-def _check_variadic_element_types(stmts, filename) -> None:
-    """A variadic parameter's element type must be an inferred-free type that
-    names none of the signature's own bracket parameters (measured with the real
-    compiler, 2026-11-11, modular test/mojo-parser/autoparam_dependency_errors.mojo):
-
-        def variadic_deps[a: Int, b: Int, *Xs: NeedsPair[a, b, _]](): ...
-        # error: element type parameter 'NeedsPair[a, b, p]' must be an
-        #        'inferred' parameter
-
-    A `_` placeholder makes the element an inferred parameter, and a name from
-    the signature makes it depend on a parameter the signature declares. Neither
-    is allowed, and each variadic parameter is reported once. `*Xs: Int`,
-    `*Xs: Movable` and `*Xs: Pair[1, 2]` name no parameter and pass."""
-    structs = {}
-    for st in stmts:
-        if type(st).__name__ == "StructDef":
-            structs.setdefault(st.name, st)
-    fns = []
-    for st in stmts:
-        if type(st).__name__ == "FunctionDef":
-            fns.append(st)
-        elif type(st).__name__ == "StructDef":
-            fns.extend(m for m in (st.methods or []) if type(m).__name__ == "FunctionDef")
-    lines = []
-    for fn in fns:
-        variadic = getattr(fn, "variadic_bracket_params", None) or []
-        if not variadic:
-            continue
-        signature = set(fn.comptime_params or [])
-        for v in variadic:
-            elem_text = (fn.comptime_param_annotations or {}).get(v)
-            elem = _parse_type_text(elem_text or "")
-            if elem is None:
-                continue
-            mentioned = set(_idents_in_order(elem, []))
-            if not (_has_placeholder(elem) or (mentioned & signature)):
-                continue
-            rendered = _render_element_type(elem, structs)
-            loc = f"{filename}:{fn.line}:1: " if filename else f"{fn.line}:1: "
-            lines.append(f"{loc}error: element type parameter '{rendered}' "
-                         f"must be an 'inferred' parameter")
-    if lines:
-        raise RuntimeError("\n".join(lines))
-
-
-def _module_name_from_filename(filename: str | None) -> str | None:
-    if not filename:
-        return None
-    import os
-    base = os.path.basename(filename)
-    if not base:
-        return None
-    name, _ext = os.path.splitext(base)
-    return name or None
-
-
-def _docstring_block_abs_loc(block, node_line: int, node_col: int):
-    # node positions are 1-based within the parsed block snippet.
-    if node_line <= 1:
-        return (block.line, block.col + max(node_col - 1, 0))
-    return (block.line + node_line - 1, node_col)
-
-
-# filename -> mtime at which `_check_docstring_self_imports` last passed it.
-_SELF_IMPORT_CHECKED: dict[str, float] = {}
-
-
-def _check_docstring_self_imports(stmts, filename) -> None:
-    """Reject `import X` / `from X import ...` (and equivalent self-imports)
-    inside mojo docstring code blocks of module X."""
-    import os
-    module_name = _module_name_from_filename(filename)
-    if not module_name:
-        return
-    # Each file is parsed once per importer that asks for it, so this check (a re-read of the
-    # file plus a docstring scan and a re-parse of every example block) ran again for text it
-    # had already passed. A file this call has passed, unchanged since, is not looked at again;
-    # a file that FAILS raises before anything is recorded, so a refusal is never skipped.
-    _stamp = -1.0
-    if filename and os.path.exists(filename):
-        _stamp = os.path.getmtime(filename)
-        if filename in _SELF_IMPORT_CHECKED and _SELF_IMPORT_CHECKED[filename] == _stamp:
-            return
-    try:
-        from mojo.middle.docstring_blocks import extract_module_docstring_mojo_blocks
-    except Exception:
-        return
-    # Read source text for accurate positions when possible.
-    source = None
-    if filename and os.path.exists(filename):
-        try:
-            with open(filename, "r", encoding="utf-8") as f:
-                source = f.read()
-        except Exception:
-            source = None
-    try:
-        blocks = extract_module_docstring_mojo_blocks(stmts, source=source)
-    except Exception:
-        return
-    for block in blocks:
-        try:
-            block_stmts = Parser(py_tokenize(block.code)).parse_module()
-        except Exception:
-            # A non-parsing doc example is not a self-import diagnostic.
-            continue
-        for st in block_stmts:
-            imported_modules = []
-            if isinstance(st, ImportStmt):
-                if st.module:
-                    imported_modules.append((st.module, getattr(st, "line", 1), getattr(st, "col", 1)))
-                extra = getattr(st, "extra", None) or []
-                for mod, _alias in extra:
-                    if mod:
-                        imported_modules.append((mod, getattr(st, "line", 1), getattr(st, "col", 1)))
-            elif isinstance(st, FromImportStmt):
-                mod = st.module or ""
-                if mod and not mod.startswith("."):
-                    imported_modules.append((mod, getattr(st, "line", 1), getattr(st, "col", 1)))
-            for mod, ln, col in imported_modules:
-                root = mod.split(".", 1)[0]
-                if root == module_name:
-                    abs_line, abs_col = _docstring_block_abs_loc(block, ln or 1, col or 1)
-                    loc = f"{filename}:{abs_line}:{abs_col}: " if filename else f"{abs_line}:{abs_col}: "
-                    raise SyntaxError(f"{loc}error: module '{module_name}' cannot import itself")
-    if _stamp >= 0.0:
-        _SELF_IMPORT_CHECKED[filename] = _stamp
-
-
-def _module_function_defs(stmts) -> dict:
-    """`{name: FunctionDef}` for each module-level function whose name is
-    defined exactly once. A name defined twice (an overload, a redefinition)
-    has no single signature to check a call against, so it is left out."""
-    counts = {}
-    by_name = {}
-    for st in stmts:
-        if type(st).__name__ == "FunctionDef":
-            counts[st.name] = counts.get(st.name, 0) + 1
-            by_name[st.name] = st
-    return {name: st for name, st in by_name.items() if counts[name] == 1}
-
-
-# Literal node kinds whose value can never convert to an MLIR type. The four
-# are the kinds measured with the real compiler (tools/mojo, 2026-11-12):
-# every one is refused by a `__mlir_type.index` parameter, including `3`.
-_MLIR_REFUSED_LITERALS = ("IntLiteral", "FloatLiteral", "StringLiteral", "BoolLiteral")
-
-# The primitive value type names this front end recognises — the values a
-# `__mlir_type.*` parameter can never hold. Measured with the real compiler
-# (tools/mojo, 2026-11-12): a value of type Int, Float64, Int64, String or
-# Bool is each refused by a `__mlir_type.index` parameter, whether it arrives
-# as a literal, a `var` of that type (declared or inferred from its literal
-# initialiser) or a parameter of it. The families are the front end's own
-# scalar vocabulary (myinterpreter's _INT_TYPE_NAMES / _FLOAT_TYPE_NAMES)
-# plus Bool and String.
-_MLIR_REFUSED_PRIMITIVES = frozenset((
-    "Int", "Int8", "Int16", "Int32", "Int64", "Int128", "Int256",
-    "UInt", "UInt8", "UInt16", "UInt32", "UInt64", "UInt128", "UInt256",
-    "Float16", "Float32", "Float64", "BFloat16",
-    "Bool", "String",
-))
-
-# The type the real compiler infers for a `var` from a LITERAL initialiser
-# (measured 2026-11-12: `var y = 3` is 'Int', `var y = 2.5` is 'Float64',
-# `var y = "s"` is 'String', `var y = True` is 'Bool' — each refused at a
-# `__mlir_type.index` argument). Keys are the front end's own literal node
-# kinds, so `var y = <literal>` gets exactly the value the same literal
-# carries when passed as a call argument.
-_MLIR_LITERAL_INIT_TYPES = {
-    "IntLiteral": "Int",
-    "FloatLiteral": "Float64",
-    "StringLiteral": "String",
-    "BoolLiteral": "Bool",
-}
-
-# (node kind, field) pairs whose content belongs to a CHILD scope, not the
-# scope being walked: function and lambda bodies, struct field and method
-# lists, trait method lists, except-handler bodies, with-statement bodies and
-# the expressions of a comprehension. `_mlir_iter_scope` stops there;
-# `_mlir_child_scopes` visits each as its own scope with its own bindings.
-_MLIR_SCOPE_SKIP = frozenset((
-    ("FunctionDef", "body"),
-    ("LambdaExpr", "body"),
-    ("StructDef", "fields"),
-    ("StructDef", "methods"),
-    ("TraitDef", "methods"),
-    ("ExceptHandler", "body"),
-    ("WithStmt", "body"),
-    ("Comprehension", "element"),
-    ("Comprehension", "value"),
-    ("Comprehension", "generators"),
-))
-
-
-def _mlir_iter_scope(content):
-    """Every dataclass node under `content`, depth-first, without recursion
-    limits, without entering child-scope content (`_MLIR_SCOPE_SKIP`): that
-    content is walked by the child scope's own pass. The stack walk yields in
-    reverse document order; `_mlir_nodes_in_order` re-orders it."""
-    stack = [content]
-    while stack:
-        x = stack.pop()
-        if isinstance(x, (list, tuple)):
-            stack.extend(x)
-        elif dataclasses.is_dataclass(x) and not isinstance(x, type):
-            kind = type(x).__name__
-            yield x
-            for f in dataclasses.fields(x):
-                if (kind, f.name) in _MLIR_SCOPE_SKIP:
-                    continue
-                stack.append(getattr(x, f.name))
-
-
-def _mlir_nodes_in_order(content):
-    """`_mlir_iter_scope` in source order: bindings are collected and calls
-    checked in the order the source declares them (a later same-scope
-    declaration shadows an earlier one, and the first source-order bad call
-    is the one reported)."""
-    return reversed(list(_mlir_iter_scope(content)))
-
-
-def _mlir_decl_type(decl):
-    """The primitive type of a `var` declaration, or None. The declared
-    annotation wins when present (only if it names one of
-    _MLIR_REFUSED_PRIMITIVES); otherwise the type of a literal initialiser
-    (_MLIR_LITERAL_INIT_TYPES). None also means "bound, type unknown to this
-    front end" — a non-primitive declaration or a non-literal initialiser —
-    and it still shadows an outer binding of the same name at lookup."""
-    if isinstance(decl.type_ann, str):
-        return decl.type_ann if decl.type_ann in _MLIR_REFUSED_PRIMITIVES else None
-    if decl.value is not None:
-        _attr_type = _mlir_attr_value_type(decl.value)
-        if _attr_type is not None:
-            return _attr_type
-        return _MLIR_LITERAL_INIT_TYPES.get(type(decl.value).__name__)
-    return None
-
-
-def _mlir_attr_value_type(value):
-    """`__mlir_type.<T>` for an MLIR attribute value written with its type
-    (`__mlir_attr.`1 : si32``), or None. The member text is the attribute's own
-    spelling, so its type is what follows the last ` : `. Such a value is an MLIR
-    value of type T, not a primitive: it is accepted where a `__mlir_type.<T>`
-    is expected and refused where a different MLIR type is (see
-    `_mlir_argument_refused`)."""
-    if (type(value).__name__ == "MemberExpr" and type(value.obj).__name__ == "IdentExpr"
-            and value.obj.name == "__mlir_attr"
-            and isinstance(value.member, str) and value.member.startswith("`")
-            and value.member.endswith("`") and " : " in value.member):
-        t = value.member[1:-1].rsplit(" : ", 1)[1].strip()
-        if t:
-            return "__mlir_type." + t
-    return None
-
-
-def _mlir_bare_names(target):
-    """The local names a comma-joined unpacking target binds: a lone `y`, or
-    each element of an `a, b`. Dotted (`st.lineno`) and subscripted
-    (`d["k"]`) elements SET an existing value, and a starred (`*rest`)
-    element takes the remainder container; none of them binds a fresh local,
-    so they are left out."""
-    if not isinstance(target, str):
-        return []
-    names = []
-    for part in target.split(","):
-        part = part.strip()
-        if part and not any(ch in part for ch in '.,[*"\''):
-            names.append(part)
-    return names
-
-
-def _mlir_param_bindings(names, types):
-    """{name: type-or-None} for a scope's parameters, where `names` is the
-    parameter name list and `types` the parallel declared-type list (holes
-    are None). A parameter of a primitive type is a value of that type
-    (measured 2026-11-12: `def bar(y: Float64)` calling `foo(y)` is refused
-    at the `y`); every other parameter still binds its name, shadowing an
-    outer binding of the same name. `*args`-style parameters bind the
-    unstarred name and hold a container, so they shadow as unknown."""
-    bindings = {}
-    for i, pname in enumerate(names):
-        if not isinstance(pname, str):
-            continue
-        ptype = types[i] if i < len(types) else None
-        if pname.startswith("*"):
-            bindings[pname[1:]] = None
-        else:
-            bindings[pname] = (ptype if isinstance(ptype, str)
-                               and ptype in _MLIR_REFUSED_PRIMITIVES else None)
-    return bindings
-
-
-def _mlir_scope_bindings(content):
-    """{name: type-or-None} for the bindings DECLARED in one scope: its own
-    `var` declarations (declared or literal-initialiser type, _mlir_decl_type)
-    and comptime variables (their declared annotation is discarded at parse
-    time, so only a literal initialiser gives a type), plus the targets of
-    its `for` loops and `:=` (bound, type unknown to this front end). A None
-    entry shadows an outer binding of the same name: the lookup must stop at
-    the inner binding even when its type is unknown. In source order, so a
-    later declaration (e.g. a `for` target over a `var` of the same name)
-    shadows the earlier one."""
-    bindings = {}
-    for node in _mlir_nodes_in_order(content):
-        kind = type(node).__name__
-        if kind == "VarDecl":
-            if "," not in node.name:
-                bindings[node.name] = _mlir_decl_type(node)
-        elif kind == "ComptimeVarStmt":
-            if node.target:
-                t = None
-                if node.value is not None:
-                    t = _MLIR_LITERAL_INIT_TYPES.get(type(node.value).__name__)
-                bindings[node.target] = t
-        elif kind in ("ForStmt", "ComptimeForStmt"):
-            for name in _mlir_bare_names(node.target):
-                bindings[name] = None
-        elif kind == "WalrusExpr":
-            if node.name:
-                bindings[node.name] = None
-    return bindings
-
-
-def _mlir_child_scopes(content):
-    """(child_content, child_bindings) for every direct child scope under
-    `content`, in reverse document order (the caller reverses before
-    scheduling). Function and lambda bodies carry their parameters' bindings;
-    a struct's scope is its fields plus its methods (the methods become child
-    scopes when that scope is walked); a trait's is its methods;
-    except-handler, with-statement and comprehension bodies carry their bound
-    names (types this front end does not track: they only shadow)."""
-    for node in _mlir_iter_scope(content):
-        kind = type(node).__name__
-        if kind == "FunctionDef":
-            yield node.body, _mlir_param_bindings(
-                [p[0] for p in node.params], [p[1] for p in node.params])
-        elif kind == "LambdaExpr":
-            yield node.body, _mlir_param_bindings(
-                [p[0] for p in node.params], node.param_types)
-        elif kind == "StructDef":
-            yield list(node.fields) + list(node.methods), {}
-        elif kind == "TraitDef":
-            yield list(node.methods), {}
-        elif kind == "ExceptHandler":
-            bindings = {}
-            if node.name:
-                bindings[node.name] = None
-            yield node.body, bindings
-        elif kind == "WithStmt":
-            bindings = {}
-            for item in node.items:
-                for name in _mlir_bare_names(item.alias):
-                    bindings[name] = None
-            yield node.body, bindings
-        elif kind == "Comprehension":
-            bindings = {}
-            for gen in node.generators:
-                if isinstance(gen.target, str) and "," not in gen.target:
-                    bindings[gen.target] = None
-            yield ([node.element] + ([node.value] if node.value is not None else [])
-                   + list(node.generators)), bindings
-
-
-def _check_mlir_type_argument_calls(stmts, filename) -> None:
-    """A literal, or a value of primitive type, is not an MLIR value
-    (measured with the real compiler, 2026-11-12): `def foo(x:
-    __mlir_type.index)` called as `foo(1.5)`, `foo(3)`, `foo("s")`, `foo(True)`,
-    with a primitive-typed variable (`var y = 2.5; foo(y)`, `var y: Int64 = 3;
-    foo(y)`), or with a primitive-typed parameter (`def bar(y: Float64):
-    foo(y)`) is refused with "invalid call to 'foo': value passed to 'x'
-    cannot be converted ... to '__mlir_type.index'" at the argument. Checked
-    for a module-level function defined once, positionally up to the first
-    `*`-parameter, and for a keyword argument naming an MLIR parameter
-    (reported at the value, as the out-argument check does).
-
-    A variable's static type comes from the per-scope table merged over the
-    lexical scopes around the call: the scope's own `var`/comptime
-    declarations (declared type, or the type of a literal initialiser) and its
-    parameters, with the innermost binding of a name winning. A name whose
-    type this front end does not track (a non-literal initialiser, a
-    non-primitive declaration, a loop/handler/with/comprehension target, an
-    unannotated parameter) is never refused — and still shadows an outer
-    binding of the same name. The real message's `from '<type>'` half is not
-    reproduced."""
-    targets = {}
-    for name, fn in _module_function_defs(stmts).items():
-        mlir = {}
-        for i, (pname, ptype) in enumerate(fn.params):
-            if str(pname).startswith("*"):
-                break
-            if isinstance(ptype, str) and ptype.startswith("__mlir_type."):
-                mlir[i] = pname
-        if mlir:
-            targets[name] = (fn, mlir)
-    if not targets:
-        return
-    work = [(list(stmts), {})]
-    while work:
-        content, outer = work.pop()
-        table = {**outer, **_mlir_scope_bindings(content)}
-        for node in _mlir_nodes_in_order(content):
-            if type(node).__name__ != "CallExpr":
-                continue
-            fn_node = node.func
-            if type(fn_node).__name__ != "IdentExpr" or fn_node.name not in targets:
-                continue
-            fn, mlir = targets[fn_node.name]
-            for i, a in enumerate(node.args):
-                if type(a).__name__ == "UnaryOp":
-                    break  # `*x` at the call site shifts every later position
-                if i in mlir and _mlir_argument_refused(a, table, fn.params[i][1]):
-                    _raise_mlir_refusal(fn_node.name, mlir[i], fn.params[i][1], a, filename)
-            for kw_name, kw_value in (node.kwargs or []):
-                hit = [i for i, pname in mlir.items() if pname == kw_name]
-                if hit and _mlir_argument_refused(kw_value, table, fn.params[hit[0]][1]):
-                    _raise_mlir_refusal(fn_node.name, kw_name, fn.params[hit[0]][1], kw_value, filename)
-        children = list(_mlir_child_scopes(content))
-        for child_content, child_bindings in reversed(children):
-            work.append((child_content, {**table, **child_bindings}))
-
-
-def _mlir_argument_refused(value, table: dict, param_type=None):
-    """Whether a call argument must be refused at an MLIR parameter: a
-    literal of one of _MLIR_REFUSED_LITERALS, an identifier the scope table
-    resolves to a primitive value type, or an identifier holding an MLIR
-    attribute of a type other than the parameter's (`__mlir_attr.`1 : si32``
-    passed to `__mlir_type.index`)."""
-    kind = type(value).__name__
-    if kind in _MLIR_REFUSED_LITERALS:
-        return True
-    if kind == "IdentExpr":
-        t = table.get(value.name)
-        if t is None:
-            return False
-        if t.startswith("__mlir_type."):
-            return t != param_type
-        return True
-    return False
-
-
-def _raise_mlir_refusal(fn_name, pname, ptype, value, filename) -> None:
-    loc = f"{filename}:{value.line}:{value.col}: " if filename else f"{value.line}:{value.col}: "
-    raise RuntimeError(f"{loc}error: invalid call to '{fn_name}': value passed to "
-                       f"'{pname}' cannot be converted to '{ptype}'")
-
-
-def _check_out_argument_calls(stmts, filename) -> None:
-    """An `out` argument is not a call argument (measured with the real compiler,
-    2026-11-11): `def f(out x: Int)` called as `f(y)` is refused with
-    "invalid call to 'f': unexpected argument" at the argument. Checked for a
-    module-level function whose name is defined once and that has no `*args`:
-    a positional argument past the non-`out` parameters is refused. Keyword
-    arguments and a missing `out` argument are not this check."""
-    capacity = {}
-    out_names = {}
-    for st in _module_function_defs(stmts).values():
-        conv = st.param_convs or {}
-        if not any(v == "out" for v in conv.values()):
-            continue
-        if any(str(p[0]).startswith("*") for p in st.params):
-            continue
-        capacity[st.name] = len([p for p in st.params if conv.get(p[0]) != "out"])
-        out_names[st.name] = {p[0] for p in st.params if conv.get(p[0]) == "out"}
-    if not capacity:
-        return
-    for node in _iter_ast_nodes(stmts):
-        if type(node).__name__ != "CallExpr":
-            continue
-        fn = node.func
-        if type(fn).__name__ != "IdentExpr" or fn.name not in capacity:
-            continue
-        cap = capacity[fn.name]
-        if len(node.args) > cap:
-            a = node.args[cap]
-            loc = f"{filename}:{a.line}:{a.col}: " if filename else f"{a.line}:{a.col}: "
-            raise RuntimeError(f"{loc}error: invalid call to '{fn.name}': unexpected argument")
-        # An out parameter is not a keyword argument either. Real Mojo reports it
-        # at the VALUE (measured: `f(x=y)` at 6:9, the `y`).
-        for kw_name, kw_value in (node.kwargs or []):
-            if kw_name in out_names[fn.name]:
-                loc = (f"{filename}:{kw_value.line}:{kw_value.col}: " if filename
-                       else f"{kw_value.line}:{kw_value.col}: ")
-                raise RuntimeError(
-                    f"{loc}error: invalid call to '{fn.name}': unexpected keyword argument '{kw_name}'")
-
-
-def _warn_fn_keyword(filename, tok) -> None:
-    """The `fn` keyword was removed from the language. A `fn` DEFINITION is
-    still accepted and draws the real compiler's message at the keyword; the
-    decision on 2026-11-11 (6408a0b14) is a warning, not a refusal. An
-    identifier named `fn` is not a definition and is not reported: CPython code
-    uses it as a name, and the parser accepts that."""
-    loc = f"{filename}:{tok.line}:{tok.col}: " if filename else f"{tok.line}:{tok.col}: "
-    print(f"{loc}warning: 'fn' has been removed; use 'def' instead", file=sys.stderr)
-
-
 def py_tokenize(src: str) -> list[Token]:
     """Tokenize with layout rules derived from the .md spec:
         - Indentation (4 spaces) → INDENT/DEDENT
@@ -3201,38 +2388,11 @@ def py_tokenize(src: str) -> list[Token]:
     return py_tokenize_named(src, "")
 
 
-# The token list of every source text this process has tokenized, keyed by the text.
-#
-# A whole-closure compile asks for the same file's tokens over and over: measured on
-# `--dump-full fire.py`, 29,970 tokenize calls over 312M characters, of which only 4,331
-# sources were distinct and 93% of the characters were a repeat (the closure loader
-# re-parsing each module per importer, `_parsed_import` per query). The self-hosted binary
-# never frees, and the scan below allocates a string per character, so each repeat was
-# about a gigabyte-scale permanent leak (the whole run reached the 96 GB ceiling).
-#
-# The cached list is handed out WHOLE: every caller gives it to `Parser`, which only reads
-# its tokens and never edits the list or a token. A source that does not tokenize raises
-# before anything is stored, so a refusal (which names `filename`) is never replayed under
-# a different file name.
-_TOKENIZE_CACHE: dict[str, list[Token]] = {}
-
-
 def py_tokenize_named(src: str, filename: str) -> list[Token]:
     """`py_tokenize(src)`, with `filename` used only to prefix an
     "unterminated string literal" diagnostic; pass `""` and the message
     carries `line:col:` alone. Same shape as `Parser._loc`, so a lexer
-    refusal reads exactly like the parser's own.
-
-    Memoized on the source text (see `_TOKENIZE_CACHE`)."""
-    if src in _TOKENIZE_CACHE:
-        return _TOKENIZE_CACHE[src]
-    toks: list[Token] = _py_tokenize_named_uncached(src, filename)
-    _TOKENIZE_CACHE[src] = toks
-    return toks
-
-
-def _py_tokenize_named_uncached(src: str, filename: str) -> list[Token]:
-    """The scan itself, with no memo."""
+    refusal reads exactly like the parser's own."""
     import re
     string_cache = {}
     # Kept pairs from the backslash join below, restored into the STRING token
@@ -3522,8 +2682,6 @@ def _py_tokenize_named_uncached(src: str, filename: str) -> list[Token]:
     prev_ended_string = False  # previous physical line ended with a string literal,
                                # so this line continues an implicit string
                                # concatenation (`"a"\n "b"`)
-    prev_string_indent = -1    # indentation of that string-ending line; a
-                               # continuation must be indented further than it
     for line_idx, line in enumerate(joined):
         physical_line = line_nums[line_idx]
         expanded = _indent_expanded(line)
@@ -3547,7 +2705,6 @@ def _py_tokenize_named_uncached(src: str, filename: str) -> list[Token]:
         # was lexed from its stripped text, so an indented token's column
         # was short by the indentation and every column was 0-based.
         _stmt_cursor = 0
-        _merged_line = False  # this line joined the previous string-ending line
         for stmt_idx, stmt in enumerate(sub_stmts):
             stmt = stmt.strip()
             if not stmt: continue
@@ -3572,16 +2729,6 @@ def _py_tokenize_named_uncached(src: str, filename: str) -> list[Token]:
                                     and (s[1] in '"\''
                                          or (len(s) >= 3 and s[1] in 'fFrRbBuUtT'
                                              and s[2] in '"\''))))
-            # A more-indented string line continuing a string-ending line is one
-            # implicit concatenation (`comptime assert c, "a"\n    " b"`). The
-            # NEWLINE that ended the previous line is already in `out`; drop it
-            # so the parser sees adjacent STRING tokens and `_merge_string_literals`
-            # folds them. Same-indent string lines stay separate statements, as
-            # they are in Python.
-            if _string_cont and indent > prev_string_indent \
-                    and out and out[-1].kind == "NEWLINE":
-                out.pop()
-                _merged_line = True
             if stmt_idx == 0 and paren_depth == 0 \
                     and not continued_from_prev \
                     and not (prev_ended_string and _string_cont):
@@ -3658,22 +2805,12 @@ def _py_tokenize_named_uncached(src: str, filename: str) -> list[Token]:
         # string concatenation that continues on a following, more-indented line
         # (`"a"\n "b"`). Record it so the next physical line suppresses INDENT.
         _last_tok = None
-        # Walk back by index: `reversed(out)` builds a reversed COPY of the whole token
-        # list per physical line (quadratic over a file; the compiled compiler spent most
-        # of its tokenizer time in that copy).
-        _bk = len(out) - 1
-        while _bk >= 0:
-            _t = out[_bk]
+        for _t in reversed(out):
             if _t.kind in ("NEWLINE", "INDENT", "DEDENT"):
-                _bk -= 1
                 continue
             _last_tok = _t
             break
         prev_ended_string = (_last_tok is not None and _last_tok.kind == "STRING")
-        # A merged continuation keeps the statement's own indent, so a third
-        # literal is still measured against the line that started the run.
-        if not _merged_line:
-            prev_string_indent = indent
     last_line = 0
     if line_nums:
         last_line = line_nums[-1]
@@ -3816,35 +2953,7 @@ _BUILTIN_TRAITS = {
     'Comparable', 'Indexer', 'Absable', 'Powable', 'Roundable',
 }
 
-_AST_FIELD_NAMES: dict[type, list] = {}
-
-
-def _ast_field_names(node) -> list:
-    """The dataclass field NAMES of an AST node, cached per class; `[]` for anything that is not a
-    dataclass instance (a string, an int, None).
-
-    Whole-AST passes read a node's children through this, not through `dataclasses.fields(node)` (a
-    fresh list per node) or `node.__dict__` (a fresh dict of every field per node, plus a list and a
-    tuple per field from `.items()`): compiled, none of those is ever freed, and a pass runs it once
-    per node of the whole program. Same fields in the same order as `dataclasses.fields`; the AST
-    classes are dataclasses and no pass hangs a node-valued attribute outside their fields."""
-    # Not a dataclass instance (a string, an int, None, a list): no fields, and NO cache entry.
-    # Compiled, `type(x)` of such a word is its type TAG, which for a string is read from the
-    # string's own first bytes, so every distinct string was a distinct key and the cache grew
-    # one empty list per string node (3,588 entries for ~100 AST classes).
-    if not dataclasses.is_dataclass(node):
-        return []
-    _nc = type(node)
-    if _nc in _AST_FIELD_NAMES:
-        return _as_list(_AST_FIELD_NAMES[_nc])
-    _names: list = []
-    for _f in dataclasses.fields(node):
-        _names.append(_f.name if hasattr(_f, 'type') else _f)
-    _AST_FIELD_NAMES[_nc] = _names
-    return _names
-
-
-def _scan_yield_bearing(node, out_ids, active: set):
+def _scan_yield_bearing(node, out_ids):
     """Walk `node`'s subtree collecting id() of every statement/expression
     node that has a YieldExpr/YieldFromExpr reachable within it, WITHOUT
     crossing into a nested FunctionDef/LambdaExpr body (a `yield` there
@@ -3872,24 +2981,12 @@ def _scan_yield_bearing(node, out_ids, active: set):
     found = False
     if isinstance(node, list):
         for item in node:
-            if _scan_yield_bearing(item, out_ids, active):
+            if _scan_yield_bearing(item, out_ids):
                 found = True
-    else:
-        _fnames = _ast_field_names(node)
-        if len(_fnames) == 0:
-            return False
-        # A tree never meets one of its own ancestors, so refusing to re-enter a node that is already
-        # on the walk's current path changes nothing for an AST. It is what keeps a value that is NOT an
-        # AST node (a `Type`, whose canonical spelling's `.cls` is itself) from recursing forever when
-        # a field word turns out to be one: that was an unbounded descent in the compiled compiler.
-        _nid = id(node)
-        if _nid in active:
-            return False
-        active.add(_nid)
-        for _fname in _fnames:
-            if _scan_yield_bearing(getattr(node, _fname), out_ids, active):
+    elif dataclasses.is_dataclass(node):
+        for f in dataclasses.fields(node):
+            if _scan_yield_bearing(getattr(node, f.name), out_ids):
                 found = True
-        active.discard(_nid)
     if found:
         out_ids.add(id(node))
     return found
@@ -3899,7 +2996,7 @@ def _detect_generator(body: list):
     """Given a FunctionDef's own body (list of statements), return
     (is_generator, yield_bearing_node_ids frozenset-or-None)."""
     out_ids = set()
-    found = _scan_yield_bearing(body, out_ids, set())
+    found = _scan_yield_bearing(body, out_ids)
     if not found:
         return False, None
     return True, frozenset(out_ids)
@@ -3942,18 +3039,6 @@ _BUILTIN_NAMES = frozenset({
     'filter', 'isinstance', 'hasattr', 'getattr', 'setattr', 'type', 'open',
     'input', 'self', 'super',
 })
-
-
-# Builtins whose argument is consulted for its STATIC TYPE only, at compile
-# time (`type_of(x)` — real Mojo's compile-time analogue of Python's `type(x)`;
-# `__type_of` is the double-underscore spelling the stdlib also uses). They are
-# compiler-provided: no source file declares them. The consumer that explained
-# this first is `ownership_check._COMPTIME_TYPE_FUNCS` (a moved-from binding is
-# still readable as a TYPE), and `unknown_decl_check` uses the same fact to
-# accept the name in a bracket argument (`taker[type_of(x)]`). One definition,
-# because two copies of a builtin list is how one of them goes stale and a
-# valid program becomes "use of unknown declaration 'type_of'".
-_COMPTIME_TYPE_FUNCS = frozenset({'type_of', '__type_of'})
 
 
 # Calls whose result is a fresh, side-effect-free iterable — the ones the
@@ -4559,13 +3644,7 @@ def _namedtuple_spec(call, target: str):
     if call.kwargs or len(call.args) != 2:
         return None
     typename, spec = call.args
-    if not isinstance(typename, StringLiteral):
-        return None
-    # A typed `str` view: an erased element has no static kind, so a method
-    # call on it would resolve at run time (the compiled compiler has no such
-    # lookup for `isidentifier`).
-    _tn_text: str = _as_str(typename.value)
-    if not _tn_text.isidentifier():
+    if not isinstance(typename, StringLiteral) or not typename.value.isidentifier():
         return None
     if isinstance(spec, StringLiteral):
         names = spec.value.replace(',', ' ').split()
@@ -4574,10 +3653,9 @@ def _namedtuple_spec(call, target: str):
         names = [e.value for e in spec.elements]
     else:
         return None
-    for _n in names:
+    for n in names:
         # Python's namedtuple refuses a leading underscore (rename=False) and
         # a non-identifier at run time; here both are a refusal, not a guess.
-        n: str = _as_str(_n)
         if not n.isidentifier() or n.startswith('_') or n == 'self':
             return None
     if len(set(names)) != len(names):
@@ -4585,74 +3663,13 @@ def _namedtuple_spec(call, target: str):
     return target, names, typename.value
 
 
-def _nt_spec_names(node, known_fields):
-    """The field NAMES a `namedtuple(...)` spec expression denotes, or None.
-
-    Handles the literal spellings `_namedtuple_spec` already accepted
-    (`'a b'`, `['a', 'b']`, `('a', 'b')`) AND the two computed shapes real
-    stdlib code uses:
-
-      * `('frame',) + Traceback._fields` — a concatenation, resolved when every
-        side resolves (nested `+` included);
-      * `X._fields` — the field tuple of a namedtuple THIS module already
-        lowered, read from `known_fields` (name -> names). CPython's `_fields`
-        is exactly that tuple, so this is the value, not a guess.
-
-    Returning None leaves the assignment alone, which the compiled path still
-    refuses by name (never a guess)."""
-    if isinstance(node, StringLiteral) and not node.is_bytes:
-        return node.value.replace(',', ' ').split()
-    if isinstance(node, (ListExpr, TupleExpr)):
-        out = []
-        for e in (node.elements or []):
-            if not isinstance(e, StringLiteral):
-                return None
-            out.append(e.value)
-        return out
-    if isinstance(node, BinaryOp) and node.op == '+':
-        l = _nt_spec_names(node.left, known_fields)
-        if l is None:
-            return None
-        r = _nt_spec_names(node.right, known_fields)
-        if r is None:
-            return None
-        return list(l) + list(r)
-    if (isinstance(node, MemberExpr) and node.member == '_fields'
-            and isinstance(node.obj, IdentExpr)):
-        _k = _as_str(node.obj.name)
-        if _k in known_fields:
-            return list(known_fields[_k])
-    return None
-
-
-def _nt_spec_literal(names) -> TupleExpr:
-    """A `('a', 'b')` TupleExpr of StringLiterals for the field `names`, so a
-    resolved spec REPLACES the computed expression in the tree (see
-    `desugar_namedtuples`): leaving `Traceback._fields` in place made the
-    tuple-op scan below report a `_fields` read on a namedtuple value, which
-    the lowered class cannot serve."""
-    els = [StringLiteral(value=n) for n in names]
-    return TupleExpr(elements=els)
-
-
 def _namedtuple_arg_type(e):
     """The Mojo type of a LITERAL constructor argument, or None when the
-    argument is not a literal this can type (a name, a call, a container...)."""
+    argument is not a literal this can type (a name, a call, a float...)."""
     if isinstance(e, IntLiteral):
         return 'int'
     if isinstance(e, UnaryOp) and e.op == '-' and isinstance(e.operand, IntLiteral):
         return 'int'
-    if isinstance(e, FloatLiteral):
-        # A float literal IS type evidence, and the one spelling `_resolve_type`
-        # maps to `double` is `float` (measured: `x: float` emits `double x;`,
-        # the same as `x: Float64`). Before this the only float field a lowered
-        # namedtuple could have was the `int` default, so every `LinearRegression
-        # (slope=0.1, intercept=1.5)` was refused outright — statistics.py:97's
-        # module-level example call is exactly that. A unary minus over one is
-        # the same kind (`slope=-0.5`).
-        return 'float'
-    if (isinstance(e, UnaryOp) and e.op == '-' and isinstance(e.operand, FloatLiteral)):
-        return 'float'
     if isinstance(e, StringLiteral) and not e.is_bytes:
         return 'str'
     return None
@@ -4677,121 +3694,30 @@ def _all_nodes(stmts: list) -> list:
 
 def _namedtuple_field_types(nodes: list, name: str, fields: list) -> list:
     """The Mojo type of each field of namedtuple `name`, read off every call
-    in the module that constructs it or calls `._replace`.
-
-    Evidence is a LITERAL argument: `int`/`str`/`float` is a fact about the
-    value. Everything else (a name, a call, a container, a ternary) is left
-    untyped, which the class builder spells as the kind-neutral `int` word —
-    the runtime renders such a word by its own kind (`mojo_cstr_or_int_str`),
-    the same representation every unannotated parameter and class field in
-    this codegen already has. Such a field used to be a named REFUSAL, and
-    that refusal is what kept selectors.py (`SelectorKey(fileobj,
-    self._fileobj_lookup(fileobj), events, data)`), unittest/util.py
-    (`_Mismatch(cnt_s, cnt_t, elem)`) and statistics.py's `LinearRegression
-    (slope=..., intercept=...)` out of the compiled stdlib (bug:
-    COMPILE_FAIL_collections___init__). Keyword arguments are matched to
-    fields by NAME (Python's own rule); an unknown name or a field given twice
-    is still refused, because that is a program CPython itself rejects.
+    in the module that constructs it or calls `._replace`. Each argument must
+    be a literal of one consistent type per field; anything else is a named
+    refusal, because the compiled path cannot type a field from a value it
+    cannot see (and an untyped field is one type for ALL instances, so a
+    mixed int/str field would silently print its ints as strings).
 
     A namedtuple that is never constructed defaults its fields to `int`: no
     value ever reaches them."""
     kinds: list = [None] * len(fields)
 
-    def _field_index(nm) -> int:
-        # An explicit scan, not `fields.index(nm)`: this file is compiled by
-        # the self-hosted backend for --dump-full, where a str-keyed list
-        # `.index` is not one of the shapes the lowering vouches for (the same
-        # reason the surrounding code avoids `any(<genexpr>)`).
-        for _i in range(len(fields)):
-            if fields[_i] == nm:
-                return _i
-        return -1
-
     def note(call, what: str):
-        # `*`/`**` splats are `UnaryOp` nodes INSIDE `args` (the parser never
-        # puts them in `kwargs`), so their arity and types are a RUN-TIME fact:
-        # the CALL is what binds them now (`emit_calls._bind_call_with_star_
-        # splat` checks the length against the constructor's parameter list and
-        # raises CPython's TypeError). This pass only TYPES the fields, so it
-        # types what is still visible — the literal arguments before the splat
-        # and a literal keyword whose name is a field — and leaves the rest the
-        # kind-neutral word, exactly as it does for any other non-literal
-        # argument. (platform.py's `IOSVersionInfo(*result)` and ssl.py's
-        # `DefaultVerifyPaths(..., *parts)` are the two stdlib shapes.)
-        _splat_op = ''
-        for _a in (call.args or []):
-            if isinstance(_a, UnaryOp) and _a.op in ('*', '**'):
-                _splat_op = _a.op
-                break
-        if _splat_op != '':
-            if what == 'constructing':
-                for _ai, _a in enumerate(call.args or []):
-                    if isinstance(_a, UnaryOp) and _a.op in ('*', '**'):
-                        break
-                    _t = _namedtuple_arg_type(_a)
-                    if _t is not None and _ai < len(fields) and kinds[_ai] is None:
-                        kinds[_ai] = _t
-                for _kwi in range(len(call.kwargs or [])):
-                    _kwp = call.kwargs[_kwi]
-                    _kwn = (_kwp[0] if isinstance(_kwp[0], str)
-                            else getattr(_kwp[0], 'name', None))
-                    _kidx = _field_index(_kwn)
-                    if _kidx < 0:
-                        continue
-                    _t = _namedtuple_arg_type(_kwp[1])
-                    if _t is not None and kinds[_kidx] is None:
-                        kinds[_kidx] = _t
-            return
-        # Positional slots first, then keywords by NAME — `namedtuple` is
-        # Python's `collections.namedtuple`, so a keyword must name a field and
-        # no field may be given twice. Anything else (a name that is not a
-        # field, a repeat) keeps the hard refusal: those are programs CPython
-        # would raise TypeError on, not shapes to guess about.
-        slots: list = [None] * len(fields)
-        if len(call.args) > len(fields):
+        if call.kwargs or len(call.args) != len(fields):
             raise RuntimeError(
-                f'cannot compile module: {what} {name} with {len(call.args)} '
-                f'positional arguments; the compiled path lowers namedtuple '
-                f'{name} only with its {len(fields)} fields '
+                f'cannot compile module: {what} {name} with keyword or wrong-arity '
+                f'arguments; the compiled path lowers namedtuple {name} only with '
+                f'its {len(fields)} fields positionally '
                 '(bug:COMPILE_FAIL_collections___init__)')
         for i, a in enumerate(call.args):
-            slots[i] = a
-        # Index, not `for kw, a in (call.kwargs or [])`: a 2-tuple unpack over
-        # list elements boxes both slots to int64_t once this file is compiled
-        # by the self-hosted backend, which would make every keyword look
-        # unknown and refuse a valid construction there.
-        for _kwi in range(len(call.kwargs or [])):
-            _kwp = call.kwargs[_kwi]
-            kw = _kwp[0]
-            a = _kwp[1]
-            kn = kw if isinstance(kw, str) else getattr(kw, 'name', None)
-            _ki = _field_index(kn)
-            if _ki < 0 or slots[_ki] is not None:
-                raise RuntimeError(
-                    f'cannot compile module: {what} {name} with keyword {kn!r}, '
-                    f'which is not one of its {len(fields)} fields or is given '
-                    'twice; the compiled path lowers namedtuple keyword '
-                    'arguments by field name only '
-                    '(bug:COMPILE_FAIL_collections___init__)')
-            slots[_ki] = a
-        _unfilled = False
-        for _si in range(len(slots)):
-            if slots[_si] is None:
-                _unfilled = True
-        if _unfilled:
-            raise RuntimeError(
-                f'cannot compile module: {what} {name} without a value for '
-                f'every one of its {len(fields)} fields; the compiled path '
-                'lowers namedtuple construction only when every field is '
-                'given (bug:COMPILE_FAIL_collections___init__)')
-        for i, a in enumerate(slots):
             t = _namedtuple_arg_type(a)
             if t is None:
-                # Not a literal: the field keeps the kind-neutral word (see
-                # this function's docstring). A field that IS typed by some
-                # other site's literal keeps that answer — a literal is a fact
-                # about the value, an opaque expression is not.
-                continue
+                raise RuntimeError(
+                    f'cannot compile module: {what} {name} with a non-literal argument '
+                    f'for field {fields[i]!r}; the compiled path types a namedtuple '
+                    'field only from literals (bug:COMPILE_FAIL_collections___init__)')
             if kinds[i] is None:
                 kinds[i] = t
             elif kinds[i] != t:
@@ -4849,16 +3775,18 @@ _NT_TUPLE_BUILTINS = frozenset((
 _NT_TUPLE_MEMBERS = frozenset(('_asdict', '_make', '_fields', '_field_defaults'))
 
 
-def _namedtuple_value_names(nodes: list, name: str) -> set:
-    """The local names that hold a value of namedtuple `name` SOMEWHERE in
-    this module: a `name(...)` construction, a `._replace(...)` of one, the
-    name it is assigned to, or a parameter annotated `name`.
+def _namedtuple_tuple_use(nodes: list, name: str):
+    """A description of the first place a value of namedtuple `name` is used as
+    a TUPLE (indexed, unpacked, iterated, passed to a tuple builtin, or given a
+    tuple-only member), or None.
 
-    Tracking is by name across the whole module, so a name that is a
-    namedtuple value anywhere is treated as one everywhere — a false
-    positive, never a silent miss. Shared by `_namedtuple_tuple_use` (which
-    refuses the tuple operations the lowered class cannot serve) and
-    `_rewrite_namedtuple_unpacks` (which lowers the one it can)."""
+    A value is one built by a `name(...)` call or a `._replace(...)` of one,
+    the name it is assigned to, or a parameter annotated `name`. Tracking is by
+    name across the whole module, so a name that is a namedtuple value anywhere
+    is checked everywhere: a false refusal, never a silent one. A value that
+    reaches a tuple operation WITHOUT passing through one of those names (an
+    element of a container, a field of another struct) is not seen here; that
+    gap is recorded in bug:COMPILE_FAIL_collections___init__."""
     tracked: set = set()
 
     def is_value(e):
@@ -4883,38 +3811,14 @@ def _namedtuple_value_names(nodes: list, name: str) -> set:
                     and n.target.name not in tracked and is_value(n.value)):
                 tracked.add(n.target.name)
                 changed = True
-    return tracked
-
-
-def _namedtuple_tuple_use(nodes: list, name: str):
-    """A description of the first place a value of namedtuple `name` is used as
-    a TUPLE (indexed, iterated, passed to a tuple builtin, or given a
-    tuple-only member), or None.
-
-    UNPACKING is not in this list: `_rewrite_namedtuple_unpacks` lowers it into
-    field reads (`a, b = point` → `_nt = point; a = _nt.a; b = _nt.b`), which
-    the lowered class CAN serve, with CPython's ValueError when the target
-    count does not match the field count. Everything else here reads the
-    struct's storage as a tuple, which no lowering can fix: `p[0]` printed a
-    stack address with exit 0, `len(p)` was 0.
-
-    A value that reaches a tuple operation WITHOUT passing through one of the
-    tracked names (an element of a container, a field of another struct) is not
-    seen here; that gap is recorded in bug:COMPILE_FAIL_collections___init__."""
-    tracked = _namedtuple_value_names(nodes, name)
-
-    def is_value(e):
-        if isinstance(e, CallExpr):
-            if isinstance(e.func, IdentExpr) and e.func.name == name:
-                return True
-            if isinstance(e.func, MemberExpr) and e.func.member == '_replace':
-                return is_value(e.func.obj)
-            return False
-        return isinstance(e, IdentExpr) and e.name in tracked
-
     for n in nodes:
         if isinstance(n, SubscriptExpr) and is_value(n.obj):
             return 'indexing'
+        if isinstance(n, AssignStmt) and isinstance(n.target, (TupleExpr, ListExpr)) \
+                and is_value(n.value):
+            return 'unpacking'
+        if isinstance(n, MultiAssignStmt) and is_value(n.value):
+            return 'unpacking'
         if isinstance(n, ForStmt) and is_value(n.iterable):
             return 'iterating over'
         if isinstance(n, CallExpr) and isinstance(n.func, IdentExpr) \
@@ -4944,57 +3848,7 @@ def desugar_namedtuples(stmts: list) -> list:
     # Cleared in place, not rebound: gimple_codegen imports this list by name,
     # so a rebound global would leave its copy pointing at the previous call's.
     del DESUGARED_NAMEDTUPLE_NAMES[:]
-    # Resolve a COMPUTED spec (`('frame',) + Traceback._fields`) to the literal
-    # tuple it denotes, in source order, before the main loop and before any
-    # tuple-op scan: `_fields` of a namedtuple this module already lowered is a
-    # known value, but the class this pass emits has named fields only, so the
-    # scan below would refuse the read. Rewriting the spec argument removes the
-    # read from the tree entirely and lets `_namedtuple_spec` accept the same
-    # literal it always did. (Measured: inspect.py:1616's `_FrameInfo`, the one
-    # stdlib site; the modules that read `_fields` at RUN time, platform.py's
-    # `cls._fields`, are a different question this does not touch.)
-    _nt_known: dict = {}
-    for _st0 in stmts:
-        # A CLASS whose base is a namedtuple this module lowered INHERITS its
-        # `_fields` (a tuple subclass cannot add slots), so `class
-        # Traceback(_Traceback):` makes `Traceback._fields` the base's list —
-        # inspect.py:1616's spec refers to the subclass, not to `_Traceback`.
-        if isinstance(_st0, StructDef) and len(_st0.bases or []) == 1:
-            _b0 = _as_str(_st0.bases[0])
-            if _b0 in _nt_known:
-                _nt_known[_as_str(_st0.name)] = list(_nt_known[_b0])
-            continue
-        if not (isinstance(_st0, AssignStmt) and isinstance(_st0.target, IdentExpr)
-                and isinstance(_st0.value, CallExpr)):
-            continue
-        _c0 = _st0.value
-        _fn0 = _c0.func
-        _is_nt0 = ((isinstance(_fn0, IdentExpr) and _fn0.name == 'namedtuple')
-                   or (isinstance(_fn0, MemberExpr) and _fn0.member == 'namedtuple'
-                       and isinstance(_fn0.obj, IdentExpr)
-                       and _fn0.obj.name == 'collections'))
-        if not _is_nt0 or len(_c0.args or []) != 2:
-            continue
-        _names0 = _nt_spec_names(_c0.args[1], _nt_known)
-        if _names0 is None:
-            continue
-        _ok0 = True
-        for _n0 in _names0:
-            if not isinstance(_n0, str):
-                _ok0 = False
-            else:
-                _n0s: str = _as_str(_n0)
-                if (not _n0s.isidentifier() or _n0s.startswith('_')
-                        or _n0s == 'self'):
-                    _ok0 = False
-        if not _ok0:
-            continue
-        _c0.args[1] = _nt_spec_literal(_names0)
-        _nt_known[_as_str(_st0.target.name)] = list(_names0)
-    # Built at the first namedtuple, not up front: it walks every node of the module, and most
-    # modules have none. Compiled, that walk allocated a field-name list per node, never freed.
-    nodes: list = []
-    _nodes_built = False
+    nodes = _all_nodes(stmts)
     for i, st in enumerate(stmts):
         if not (isinstance(st, AssignStmt) and isinstance(st.target, IdentExpr)
                 and isinstance(st.value, CallExpr)):
@@ -5005,9 +3859,6 @@ def desugar_namedtuples(stmts: list) -> list:
         name = spec[0]
         fields = spec[1]
         shown = spec[2]
-        if not _nodes_built:
-            nodes = _all_nodes(stmts)
-            _nodes_built = True
         types = _namedtuple_field_types(nodes, name, fields)
         use = _namedtuple_tuple_use(nodes, name)
         if use is not None:
@@ -5297,17 +4148,6 @@ def _as_str(e: object) -> str:
     return e
 
 
-def _ann_absent(a: object) -> bool:
-    """True when a parameter's annotation slot (`params[i][1]`) says "no annotation".
-
-    `a is None` alone is not enough on the self-hosted compiled path: an absent
-    annotation reaches a tuple element as the word 0 (None and 0 share bits, GIR
-    stage 5c), and `0 is None` is false there, so every unannotated parameter
-    read as annotated (empty `_cur_untyped_params`, truthiness as `word != 0`).
-    A real annotation is a non-empty string or an AST node, both truthy."""
-    return a is None or not a
-
-
 def _as_set(e: object) -> set:
     """`MojoSet *` view of a value the compiled backend erased to int64_t
     (e.g. a `set` slot round-tripped through a returned tuple / a
@@ -5502,78 +4342,6 @@ def _canon_conv(conv: str):
 # ── Code generator ─────────────────────────────────────────────────
 
 
-def align_value_error(val: int) -> str | None:
-    """Shared @align value rule: None if valid, else a diagnostic suffix."""
-    try:
-        v = int(val)
-    except Exception:
-        return f"@align value must be a positive power of 2, got {val}"
-    if v <= 0 or (v & (v - 1)) != 0:
-        return f"@align value must be a positive power of 2, got {v}"
-    if v > (1 << 29):
-        return "@align value exceeds maximum alignment (2^29)"
-    return None
-
-
-def _expr_constraint_text(node: object) -> str:
-    """Best-effort source-like text for a conditional-conformance `where`
-    expression. Only the forms needed for declaration-time implication checks
-    are rendered precisely (conforms_to calls, and/or/not, names, members,
-    parens/tuples). Anything else degrades to a conservative string so an
-    unknown shape is never mis-interpreted as a known one."""
-    if node is None:
-        return ""
-    if isinstance(node, IdentExpr):
-        return str(node.name)
-    if isinstance(node, MemberExpr):
-        obj = _expr_constraint_text(node.obj)
-        return f"{obj}.{node.member}"
-    if isinstance(node, CallExpr):
-        func = _expr_constraint_text(node.func)
-        args = ", ".join(_expr_constraint_text(a) for a in (node.args or []))
-        return f"{func}({args})"
-    if isinstance(node, SubscriptExpr):
-        obj = _expr_constraint_text(node.obj)
-        idx = _expr_constraint_text(node.index)
-        return f"{obj}[{idx}]"
-    if isinstance(node, UnaryOp):
-        op = str(node.op)
-        operand = _expr_constraint_text(node.operand)
-        if op == 'not':
-            return f"not {operand}"
-        return f"{op}{operand}"
-    if isinstance(node, BinaryOp):
-        op = str(node.op)
-        left = _expr_constraint_text(node.left)
-        right = _expr_constraint_text(node.right)
-        return f"{left} {op} {right}"
-    if isinstance(node, BoolLiteral):
-        return "True" if node.value else "False"
-    if isinstance(node, IntLiteral):
-        raw = getattr(node, 'raw', None)
-        return str(raw) if raw is not None else str(getattr(node, 'value', 0))
-    if isinstance(node, FloatLiteral):
-        raw = getattr(node, 'raw', None)
-        return str(raw) if raw is not None else str(getattr(node, 'value', 0.0))
-    if isinstance(node, SubscriptExpr):
-        obj = _expr_constraint_text(node.obj)
-        idx = node.index
-        if isinstance(idx, TupleExpr):
-            elems = idx.elements if hasattr(idx, 'elements') else []
-            inner = ", ".join(_expr_constraint_text(e) for e in elems)
-        else:
-            inner = _expr_constraint_text(idx)
-        return f"{obj}[{inner}]"
-    if isinstance(node, TupleExpr):
-        elems = node.elements if hasattr(node, 'elements') else []
-        if len(elems) == 1:
-            return f"({_expr_constraint_text(elems[0])})"
-        return "(" + ", ".join(_expr_constraint_text(e) for e in elems) + ")"
-    if isinstance(node, StringLiteral):
-        return str(node.value)
-    return f"<{type(node).__name__}>"
-
-
 class Parser:
     _tok: list
     _pos: int
@@ -5581,21 +4349,8 @@ class Parser:
     _pending_decs: list
     _comptime_rhs_failures: list
     _struct_param_names: list
-    # PEP 765 context stack (set in __init__); declared so the compiled Parser struct has the field.
-    _try_finally_stack: list
-    # Lexical loop nesting depth; see `self._loop_depth` in __init__.
-    _loop_depth: int
     _known_traits: set
     _lazy_import_blockers: list
-    # Recovered parse diagnostics (see `self.errors = []` in __init__).
-    errors: list
-    # The `*Name: Type` variadic bracket parameters of the LAST bracket list
-    # parsed (`_parse_generic_params_capture`), read once by `_parse_funcdef`
-    # to fill `FunctionDef.variadic_bracket_params`. A plain attribute
-    # assignment rather than a dataclass field with a default: it is only
-    # meaningful immediately after a bracket list, and `_parse_funcdef` reads
-    # it only inside the `if LBRACKET` branch that just set it.
-    _last_bracket_variadics: list
 
     def __init__(self, tokens: list[Token]):
         self._tok = tokens
@@ -5608,13 +4363,6 @@ class Parser:
         # INNERMOST disallowed scope (CPython's symtable checks try first,
         # then function, then class, and each nested block starts fresh).
         self._lazy_import_blockers = []
-        # Empty until a bracket list is parsed; see the class-level note.
-        self._last_bracket_variadics = []
-        # Diagnostics recorded while parsing in recovery mode. Each entry is a
-        # SyntaxError (or a string message) describing a recovered parse error.
-        # `parse_module(recover=True)` collects errors here and continues; the
-        # default non-recovering path still raises on the first error.
-        self.errors = []
         # `comptime NAME = <rhs>` the parser could not parse, as
         # `[(loc, text, exception_text), ...]`. A comptime right-hand side has
         # two very different fates that used to be INDISTINGUISHABLE: a
@@ -5636,38 +4384,6 @@ class Parser:
         # still what part 3 of that doc has to replace.
         self._comptime_rhs_failures: list = []
         self._struct_param_names = []
-        # Stack of try-finally contexts for PEP 765: disallow return/break/continue
-        # that would exit a finally block. Each entry is
-        # (try line, finally line, enclosing loop depth).
-        #
-        # The loop depth is what distinguishes the two shapes CPython treats
-        # differently, and conflating them refused real, legal stdlib source:
-        #
-        #   finally:
-        #       while stack:            # loop OPENED INSIDE the finally
-        #           if done: continue   # legal: targets that inner loop
-        #
-        #   finally:
-        #       for x in xs: break      # legal, same reason
-        #
-        # versus a `break`/`continue` in the finally body itself, which targets
-        # a loop ENCLOSING the try and so would jump out of the finally — the
-        # only shape PEP 765 (an error since Python 3.15) forbids. Measured on
-        # CPython 3.14.6's `Lib/shutil.py:727` (`continue` in a `while` inside
-        # a `finally`) and `Lib/asyncio/locks.py:285` (`break` in a `while`
-        # inside a `finally`); both are legal Python and both were refused by
-        # the blanket check, which is why the c-analyzer closure could not even
-        # PARSE its way past `shutil`.
-        #
-        # `return` is unaffected by loop depth — any return in a finally body
-        # leaves the function through that finally — but it is still scoped to
-        # the FUNCTION: a nested `def` inside a finally is a separate frame,
-        # so `_parse_funcdef` saves and clears this stack around the body.
-        self._try_finally_stack: list = []
-        # Number of lexical loops currently being parsed; incremented around a
-        # while/for body and its `else` suite (which belongs to the loop, so a
-        # `break` there targets the same loop).
-        self._loop_depth = 0
         # `struct Box[T: Movable]:` — a generic TYPE parameter bound by a
         # trait, syntactically identical to `struct SIMD[width: Int]:`'s
         # genuine comptime VALUE parameter (`name: Ident` either way). This
@@ -5693,8 +4409,8 @@ class Parser:
 
     def _check_out_self_declaration(self, name, fn_name_tok, params, param_convs, toks):
         """Refuse an `out self` receiver on a method that is not a constructor,
-        the shapes the real compiler refuses at the declaration (measured with
-        `tools/mojo build` on 2026-11-11):
+        the shapes the real compiler refuses at the declaration (measured
+        2026-11-11; see bugs/TEST_out_self_with_return_type_fixtures_are_invalid_mojo.md):
 
         * `out self` with no other parameter: `self argument must be present
           in instance method`, at the function name;
@@ -5764,11 +4480,9 @@ class Parser:
         comptime_params = []
         comptime_param_defaults = {}
         comptime_param_annotations = {}
-        variadic_bracket_params = []
         if self._peek().kind == "LBRACKET":
             (comptime_params, comptime_param_defaults,
              comptime_param_annotations) = self._parse_generic_params_capture()
-            variadic_bracket_params = list(self._last_bracket_variadics)
         _fn_name_tok = t
         self._expect("LPAREN")
         _params_start = self._pos
@@ -5949,34 +4663,15 @@ class Parser:
                         depth -= 1
                     elif t.kind == "EOF": break
         ret = None
-        return_origin = ""
         _ret_tok = self._peek()
         if self._peek().kind == "ARROW":
             self._advance()
             # Drop `ref` lifetime prefix on return type and skip lifetime parameters
             if self._is_kw("ref"):
                 self._advance()
-                # Capture/skip lifetime/origin parameters in brackets: ref[Origin]/ref[x]
+                # Skip lifetime parameters in brackets: ref[Origin]
                 if self._peek().kind == "LBRACKET":
-                    self._advance()  # [
-                    if self._peek().kind in ("NAME", "KW"):
-                        return_origin = _as_str(self._peek().value)
-                        self._advance()
-                        depth_b = 1
-                        while depth_b > 0:
-                            tb = self._peek()
-                            if tb.kind == "LBRACKET":
-                                depth_b += 1
-                            elif tb.kind == "RBRACKET":
-                                depth_b -= 1
-                                if depth_b == 0:
-                                    self._advance()
-                                    break
-                            elif tb.kind == "EOF":
-                                break
-                            self._advance()
-                    else:
-                        self._skip_bracketed()
+                    self._skip_bracketed()
             _ret_tok = self._peek()
             ret = self._parse_type_ann()
             # Skip additional qualifiers after return type
@@ -6002,7 +4697,21 @@ class Parser:
         # constraint fails (`where (Self.is_owned) else "may only be called on
         # owned lists":`); it is parsed, not skipped, so the clause is fully
         # consumed and the signature still ends at its COLON.
-        where_clause, where_else = self._parse_where_clauses()
+        where_clause = None
+        where_else = None
+        if self._peek().kind == "NAME" and self._peek().value == "where":
+            self._advance()  # where
+            _wc_parts = []
+            while self._peek().kind not in ("COLON", "NEWLINE", "EOF"):
+                _wc_parts.append(self._parse_expr(0))
+                if self._peek().kind == "COMMA":
+                    self._advance()
+                    continue
+                break
+            where_clause = _wc_parts[0] if len(_wc_parts) == 1 else _wc_parts
+            if self._peek().kind == "KW" and self._peek().value == "else":
+                self._advance()  # else
+                where_else = self._parse_expr(0)
         # Capture list in curly braces: `def handler(...) {mut count, var s}:`
         #
         # This used to be skipped token by token, which made the list
@@ -6035,54 +4744,12 @@ class Parser:
             if self._is_kw("ref"):
                 self._advance()
                 if self._peek().kind == "LBRACKET":
-                    self._advance()  # [
-                    if self._peek().kind in ("NAME", "KW"):
-                        return_origin = _as_str(self._peek().value)
-                        self._advance()
-                        depth_b = 1
-                        while depth_b > 0:
-                            tb = self._peek()
-                            if tb.kind == "LBRACKET":
-                                depth_b += 1
-                            elif tb.kind == "RBRACKET":
-                                depth_b -= 1
-                                if depth_b == 0:
-                                    self._advance()
-                                    break
-                            elif tb.kind == "EOF":
-                                break
-                            self._advance()
-                    else:
-                        self._skip_bracketed()
+                    self._skip_bracketed()
             ret = self._parse_type_ann()
         self._expect("COLON")
         self._lazy_import_blockers.append("functions")
-        # A nested function is its own frame: `return` inside it returns from
-        # IT, not from the function whose `finally` lexically encloses the
-        # `def`, and a `break`/`continue` in it targets one of ITS loops. Both
-        # CPython answers ("legal") fall out of clearing the try-finally stack
-        # and the loop depth here — without this, `def g(): return 2` written
-        # inside a `finally` was refused as "return not allowed inside a
-        # 'finally' block" although the return never leaves that finally.
-        _saved_try_finally = self._try_finally_stack
-        _saved_loop_depth = self._loop_depth
-        self._try_finally_stack = []
-        self._loop_depth = 0
-        # try/finally, not straight-line restore: `parse_module(recover=True)`
-        # (the LSP's diagnostic path) catches a body's SyntaxError and keeps
-        # parsing the NEXT statement, so leftover state from the refused body
-        # would make every later statement look like it is inside that finally.
-        # The `_lazy_import_blockers` pop rides in the same `finally:` for the
-        # same reason — on the straight-line path after it, a refused body
-        # left a stale "functions" blocker behind, refusing every later legal
-        # top-level `lazy import` (see
-        # test_lazy_import_recovery_does_not_leak_blockers).
-        try:
-            body = self._parse_block()
-        finally:
-            self._try_finally_stack = _saved_try_finally
-            self._loop_depth = _saved_loop_depth
-            self._lazy_import_blockers.pop()
+        body = self._parse_block()
+        self._lazy_import_blockers.pop()
         is_generator, yield_bearing_node_ids = _detect_generator(body)
         return FunctionDef(name=name, params=params, return_type=ret,
                            body=body, decorators=decorators,
@@ -6093,44 +4760,13 @@ class Parser:
                            comptime_params=comptime_params,
                            comptime_param_defaults=comptime_param_defaults,
                            comptime_param_annotations=comptime_param_annotations,
-                           variadic_bracket_params=variadic_bracket_params,
                            is_generator=is_generator,
                            yield_bearing_node_ids=yield_bearing_node_ids,
                            is_async=is_async,
                            captures=captures,
                            has_capture_list=has_capture_list,
                            where_clause=where_clause,
-                           where_else=where_else,
-                           return_origin=return_origin)
-
-    def _parse_where_clauses(self):
-        """Parse any `where` clauses at the current position: `(clause, else)`.
-
-        A declaration may carry several `where` keywords (`where (a > 0, "a")
-        where (b > 0, "b")`) and each keyword may take comma-separated
-        expressions. Every expression goes into one list in source order; the
-        result is `None` (no clause), the single expression, or the list. A
-        `(cond, "message")` entry stays a TupleExpr, which the consumer reads
-        as a message clause. `else "<message>"` after the clauses is returned
-        separately (FunctionDef.where_else). Stops at the COLON / NEWLINE / EOF
-        that ends the declaration header, so the caller's own COLON check
-        still applies."""
-        parts = []
-        where_else = None
-        while self._peek().kind == "NAME" and self._peek().value == "where":
-            self._advance()  # where
-            while self._peek().kind not in ("COLON", "NEWLINE", "EOF"):
-                parts.append(self._parse_expr(0))
-                if self._peek().kind == "COMMA":
-                    self._advance()
-                    continue
-                break
-        if self._peek().kind == "KW" and self._peek().value == "else" and parts:
-            self._advance()  # else
-            where_else = self._parse_expr(0)
-        if not parts:
-            return None, where_else
-        return (parts[0] if len(parts) == 1 else parts), where_else
+                           where_else=where_else)
 
     def _parse_capture_list(self):
         """A brace-delimited CAPTURE list on a nested `def`:
@@ -6245,13 +4881,11 @@ class Parser:
         # Parse struct parameter block [x: Type, y: Type = default, ...] as fields
         param_fields = []
         bracket_params = []
-        bracket_param_info = []
         if self._peek().kind == "LBRACKET":
             param_fields = self._parse_struct_params_as_fields()
             bracket_params = [f.name for f in param_fields
                               if isinstance(f, VarDecl)]
             type_param_names = list(getattr(self, '_struct_param_names', []) or [])
-            bracket_param_info = list(getattr(self, '_struct_bracket_param_info', []) or [])
         else:
             type_param_names = []
         # `struct Child(Base1, Base2):` / `class Child(Base):` — Python-style
@@ -6263,8 +4897,6 @@ class Parser:
         # execute_StructDef), and keywords are preserved on the StructDef so
         # consumers that need them (e.g. TypedDict/PEP 728) can read them.
         bases = []
-        base_constraints = []
-        base_qualifiers = []
         class_keywords = []
         if self._peek().kind == "LPAREN":
             self._advance()
@@ -6280,19 +4912,7 @@ class Parser:
                     break
                 if t.kind == "COMMA" and depth == 1:
                     self._advance(); expect_name = True; continue
-                # A `KW` token is a qualifier root when the next token is a
-                # DOT: `class KIND(enum.Enum)` — `enum` is in `_KEYWORDS` (the
-                # enum DECLARATION keyword), so it lexes as KW and this branch
-                # skipped it, losing the qualifier and leaving `bases` /
-                # `base_qualifiers` as if the source had written bare `Enum`.
-                # That is the c-analyzer KIND/Enum confusion: `Enum` is also a
-                # class in that file, and the compiled merge then grafted the
-                # local one on. Only a KW followed by DOT is taken, so a real
-                # keyword in the base list is still not a base NAME.
-                if (depth == 1 and expect_name
-                        and (t.kind == "NAME"
-                             or (t.kind == "KW"
-                                 and self._peek(1).kind == "DOT"))):
+                if depth == 1 and expect_name and t.kind == "NAME":
                     nxt = self._peek(1)
                     is_kwarg = nxt.kind in ("ASSIGN", "EQUAL") or (
                         nxt.kind == "OP" and nxt.value == "=")
@@ -6322,43 +4942,32 @@ class Parser:
                     # compiled struct from the imported commondialog
                     # module) — see COMPILE_FAIL_tkinter_filedialog.
                     last_name = t.value
-                    _base_parts = [t.value]
                     self._advance()
                     while self._peek().kind == "DOT" and self._peek(1).kind == "NAME":
                         self._advance()  # consume DOT
                         last_name = self._peek().value
-                        _base_parts.append(last_name)
                         self._advance()  # consume NAME
-                    where_text = ""
-                    # Conditional conformance: `Trait where conforms_to(T, X)`
-                    # inside the base list. `where` is a NAME token here.
-                    if depth == 1 and self._peek().kind == "NAME" and self._peek().value == "where":
-                        self._advance()  # consume 'where'
-                        where_expr = self._parse_expr(0)
-                        where_text = _expr_constraint_text(where_expr)
                     bases.append(last_name)
-                    base_constraints.append((last_name, where_text))
-                    base_qualifiers.append(".".join(_base_parts))
                     expect_name = False
                     continue
                 self._advance()
-        # Optional `where` clauses after the parameter / base list, parsed as
-        # FunctionDef's are, so a struct's own constraint (`struct S[N: Int]
-        # where (N > 0, "N must be positive"):`) is enforced at instantiation.
-        # The bases themselves are a token soup above, so a `where` inside
-        # that list (`Movable where False`) is still consumed there.
-        struct_where, _ = self._parse_where_clauses()
+        # Optional `where conforms_to(...)` clause after the base list, the
+        # struct-level counterpart of the one `_parse_funcdef` already skips
+        # after a parameter list:
+        #     struct Iter[...](Iterable where conforms_to(...), ...) \
+        #         where conforms_to(T.Element, Deinitable):
+        # The bases are consumed as a token soup above, so the clause lands
+        # here. It constrains conformance and carries no codegen meaning in
+        # this backend, so it is skipped to the colon — the same treatment
+        # `_parse_funcdef`'s own `where` skip gets.
+        if self._peek().kind == "NAME" and self._peek().value == "where":
+            self._advance()
+            while self._peek().kind not in ("COLON", "NEWLINE", "EOF"):
+                self._advance()
         self._expect("COLON")
         self._lazy_import_blockers.append("classes")
-        # Pop in a `finally:`, not on the straight-line path: a SyntaxError
-        # from the body under `parse_module(recover=True)` propagates past a
-        # straight-line pop and would leave a stale "classes" blocker
-        # refusing every later legal top-level `lazy import` (the
-        # `_parse_funcdef` pattern).
-        try:
-            body = self._parse_block()
-        finally:
-            self._lazy_import_blockers.pop()
+        body = self._parse_block()
+        self._lazy_import_blockers.pop()
         fields  = param_fields + [s for s in body if isinstance(s, (VarDecl, AssignStmt))]
         methods = [s for s in body if isinstance(s, FunctionDef)]
 
@@ -6531,87 +5140,17 @@ class Parser:
         # _as_comptimevar_node). `_cs` is statically ComptimeVarStmt, so
         # `.target` compiles to a direct `char *` load on both backends.
         aliases = {}
-        comptime_member_types = {}
-        comptime_member_wheres = {}
         for _cs in body:
             if not isinstance(_cs, ComptimeVarStmt):
                 continue
             _cvnode = _as_comptimevar_node(_cs)
             aliases[_cvnode.target] = _cvnode.value
-            comptime_member_types[_cvnode.target] = _cvnode.type_ann or ""
-            comptime_member_wheres[_cvnode.target] = _cvnode.where_clause or ""
         decs    = getattr(self, "_pending_decs", [])
         self._pending_decs = []
-        self._validate_align_decorators(decs)
-        align_expr = self._extract_struct_align_expr(decs)
         return StructDef(name=name, fields=fields, methods=methods, decorators=decs,
-                         align_expr=align_expr,
-                         comptime_aliases=aliases,
-                         comptime_member_types=comptime_member_types,
-                         comptime_member_wheres=comptime_member_wheres,
-                         bases=bases,
-                         base_constraints=base_constraints,
-                         base_qualifiers=base_qualifiers,
-                         keywords=class_keywords,
+                         comptime_aliases=aliases, bases=bases, keywords=class_keywords,
                          bracket_params=bracket_params,
-                         type_param_names=type_param_names,
-                         where_clause=struct_where,
-                         bracket_param_info=bracket_param_info,
-                         bracket_types=[(f.name, f.type_ann) for f in param_fields
-                                        if isinstance(f, VarDecl)])
-
-    def _extract_struct_align_expr(self, decorators):
-        for dec in (decorators or []):
-            if isinstance(dec, CallExpr):
-                func = dec.func
-                if isinstance(func, IdentExpr) and func.name == "align":
-                    if dec.args:
-                        return dec.args[0]
-                    return None
-            elif isinstance(dec, str) and dec == "align":
-                return None
-        return None
-
-    def _validate_align_decorators(self, decorators):
-        for dec in decorators:
-            head = None
-            args = None
-            kwargs = None
-            loc_line = 0
-            loc_col = 0
-            if isinstance(dec, str):
-                if dec == "align":
-                    head = "align"
-                    args = []
-                    kwargs = []
-            elif isinstance(dec, CallExpr):
-                func = dec.func
-                if isinstance(func, IdentExpr) and func.name == "align":
-                    head = "align"
-                    args = dec.args
-                    kwargs = dec.kwargs
-                    loc_line = getattr(dec, "line", 0) or getattr(func, "line", 0)
-                    loc_col = getattr(dec, "col", 0) or getattr(func, "col", 0)
-            if head != "align":
-                continue
-            loc_tok = Token("", "", loc_line, loc_col)
-            if len(args) != 1 or (kwargs and len(kwargs) != 0):
-                raise SyntaxError(
-                    f"{self._loc(loc_tok)}@align requires exactly one argument")
-            arg = args[0]
-            val = self._eval_align_constant_int(arg)
-            if val is None:
-                continue
-            err = align_value_error(val)
-            if err is not None:
-                raise SyntaxError(f"{self._loc(loc_tok)}{err}")
-
-    def _eval_align_constant_int(self, expr):
-        if isinstance(expr, IntLiteral):
-            return expr.value
-        if isinstance(expr, UnaryOp) and expr.op == "-" and isinstance(expr.operand, IntLiteral):
-            return -expr.operand.value
-        return None
+                         type_param_names=type_param_names)
 
     def _parse_enum(self):
         # `enum Name: member1, member2, ...` — not real Mojo syntax (the real
@@ -6672,7 +5211,7 @@ class Parser:
         value = None
         if self._peek().kind == "ASSIGN":
             self._advance()
-            value = self._parse_expr(0)
+            value = self._parse_expr()
         return (t.value, value)
 
     def _build_enum_struct(self, name, members, decs):
@@ -6686,9 +5225,7 @@ class Parser:
             else:
                 aliases[member_name] = IntLiteral(next_auto, raw='')
                 next_auto += 1
-        align_expr = self._extract_struct_align_expr(decs)
         return StructDef(name=name, fields=[], methods=[], decorators=decs,
-                         align_expr=align_expr,
                          comptime_aliases=aliases)
 
     def _parse_trait(self):
@@ -6696,56 +5233,26 @@ class Parser:
         name = self._expect("NAME").value
         # Skip generic type-param block [T: Trait, ...]
         if self._peek().kind == "LBRACKET": self._skip_bracketed()
-        bases = []
         if self._peek().kind == "LPAREN":
             self._advance()
-            # Parse parent trait list, e.g. `trait Sub(Base):`.
+            # Skip balanced parentheses in trait list
             depth = 1
-            expect_name = True
             while depth > 0:
-                t = self._peek()
+                t = self._advance()
                 if t.kind == "LPAREN":
-                    self._advance(); depth += 1; continue
-                if t.kind == "RPAREN":
-                    self._advance(); depth -= 1; continue
-                if t.kind == "EOF":
+                    depth += 1
+                elif t.kind == "RPAREN":
+                    depth -= 1
+                elif t.kind == "EOF":
                     break
-                if t.kind == "COMMA" and depth == 1:
-                    self._advance(); expect_name = True; continue
-                if depth == 1 and expect_name and t.kind == "NAME":
-                    last_name = t.value
-                    self._advance()
-                    while self._peek().kind == "DOT" and self._peek(1).kind == "NAME":
-                        self._advance()
-                        last_name = self._peek().value
-                        self._advance()
-                    bases.append(last_name)
-                    expect_name = False
-                    continue
-                self._advance()
         self._expect("COLON")
         self._lazy_import_blockers.append("classes")
-        # Exception-safe pop, as in `_parse_struct`: a refused trait body
-        # under `parse_module(recover=True)` must not leak the "classes"
-        # blocker into the statements that follow.
-        try:
-            body = self._parse_block()
-        finally:
-            self._lazy_import_blockers.pop()
+        body = self._parse_block()
+        self._lazy_import_blockers.pop()
         methods = [s for s in body if isinstance(s, FunctionDef)]
-        # A trait's `comptime NAME: Type` is a REQUIREMENT; the same spelling
-        # with a value (`comptime NAME: Type = default`, e.g. EnumLike's
-        # `_enum_elt_type_for_case`) supplies a default and imposes nothing on
-        # conforming types. Only the value-less form is a requirement.
-        comptime_members = []
-        for s in body:
-            if isinstance(s, ComptimeVarStmt) and s.value is None:
-                comptime_members.append(
-                    (s.target, s.type_ann or "", s.where_clause or ""))
         decs = getattr(self, "_pending_decs", [])
         self._pending_decs = []
-        return TraitDef(name=name, methods=methods, decorators=decs, bases=bases,
-                        comptime_members=comptime_members)
+        return TraitDef(name=name, methods=methods)
 
     def _parse_try(self):
         # The `try` keyword's own line, recorded because `TryStmt` is the one
@@ -6759,128 +5266,99 @@ class Parser:
         line = self._peek().line
         self._expect("KW", "try"); self._expect("COLON")
         self._lazy_import_blockers.append("try/except blocks")
-        # The blocker pop is in a `finally:` spanning the WHOLE try parse
-        # (body, handlers, else, finally), not on the straight-line path
-        # after it: a SyntaxError raised by any of those blocks propagates
-        # out of `_parse_block`, and under `parse_module(recover=True)`
-        # parsing then CONTINUES at the next statement — a straight-line
-        # pop would leave the stale "try/except blocks" blocker refusing
-        # every later legal top-level `lazy import` (the `_parse_funcdef`
-        # pattern; see test_lazy_import_recovery_does_not_leak_blockers).
-        try:
-            body = self._parse_block()
-            handlers = []
-            while self._is_kw("except"):
+        body = self._parse_block()
+        handlers = []
+        while self._is_kw("except"):
+            self._advance()
+            # `except*` exception groups (PEP 654): the star is cosmetic for
+            # our tag-based dispatch — accept and ignore it.
+            if self._peek().kind == "OP" and self._peek().value == "*":
                 self._advance()
-                # `except*` exception groups (PEP 654): the star is cosmetic for
-                # our tag-based dispatch — accept and ignore it.
-                if self._peek().kind == "OP" and self._peek().value == "*":
-                    self._advance()
-                exc_type, exc_name = None, None
-                if self._peek().kind == "LPAREN":
-                    # Parenthesized tuple of exception types:
-                    #   except (ValueError, TypeError):
-                    # Stored as a list of dotted-name strings; codegen ORs the
-                    # tag match across every type in the tuple.
-                    self._advance()
-                    names = []
-                    while self._peek().kind != "RPAREN":
-                        names.append(self._parse_dotted_name())
-                        if self._peek().kind == "COMMA": self._advance()
-                        else: break
-                    self._expect("RPAREN")
-                    exc_type = names
-                    if self._is_kw("as"):
-                        self._advance(); exc_name = self._ident()
-                elif self._peek().kind != "COLON" and not self._is_kw("as"):
-                    # The common case is a single (possibly dotted) exception
-                    # type, e.g. `except ValueError:` / `except
-                    # asyncio.CancelledError:`. Try that fast path first (it's
-                    # stored as a plain string, which the interpreter's and
-                    # gimple_codegen's per-type tag dispatch special-case for
-                    # speed). But real Python's `except` clause actually takes a
-                    # full *expression* — a bare name is just the common
-                    # special case of that — evaluated once and checked against
-                    # the raised exception. So if what follows the dotted name
-                    # isn't the end of the clause (COLON or `as`), it wasn't a
-                    # plain dotted name after all (e.g. a function call like
-                    # `except get_error_types():`) — rewind and reparse it as a
-                    # general expression, using the same "expr but don't
-                    # swallow a following `as`" precedence trick _parse_with
-                    # uses for `with EXPR as alias:`.
-                    #
-                    # The dotted-name fast path only makes sense when the type
-                    # position actually starts with a NAME/KW token; anything
-                    # else (INT/FLOAT/STRING literals, etc. — not unambiguously
-                    # "no type here", but not name-shaped either, e.g. a
-                    # malformed `except 42:`) has no dotted-name shape to try at
-                    # all, so go straight to the general expression parse.
-                    if self._peek().kind in ("NAME", "KW"):
-                        saved = self._pos
-                        name = self._parse_dotted_name()
-                        if self._peek().kind == "COLON" or self._is_kw("as"):
-                            # Mojo's `except <target>:` binds the caught error to a
-                            # target (a bare lowercase name), unlike Python's
-                            # `except <Type>:` type pattern. A single bare
-                            # lowercase NAME with no `as` is a binding; anything
-                            # else (dotted path, uppercase type, `as` form) is a
-                            # type pattern. See modular's ParserStmts.cpp
-                            # parseTryStmt FIXME: `"except Kind" is supposed to be
-                            # a type pattern ... You need to use "except Kind as
-                            # name" to bind the error to a name.`
-                            if (self._peek().kind == "COLON" and '.' not in name
-                                    and name[:1].islower()):
-                                exc_type = None
-                                exc_name = name
-                            else:
-                                exc_type = name
-                        elif self._peek().kind == "COMMA":
-                            exc_type = name
-                            self._advance()
-                            exc_name = self._ident()
+            exc_type, exc_name = None, None
+            if self._peek().kind == "LPAREN":
+                # Parenthesized tuple of exception types:
+                #   except (ValueError, TypeError):
+                # Stored as a list of dotted-name strings; codegen ORs the
+                # tag match across every type in the tuple.
+                self._advance()
+                names = []
+                while self._peek().kind != "RPAREN":
+                    names.append(self._parse_dotted_name())
+                    if self._peek().kind == "COMMA": self._advance()
+                    else: break
+                self._expect("RPAREN")
+                exc_type = names
+                if self._is_kw("as"):
+                    self._advance(); exc_name = self._ident()
+            elif self._peek().kind != "COLON" and not self._is_kw("as"):
+                # The common case is a single (possibly dotted) exception
+                # type, e.g. `except ValueError:` / `except
+                # asyncio.CancelledError:`. Try that fast path first (it's
+                # stored as a plain string, which the interpreter's and
+                # gimple_codegen's per-type tag dispatch special-case for
+                # speed). But real Python's `except` clause actually takes a
+                # full *expression* — a bare name is just the common
+                # special case of that — evaluated once and checked against
+                # the raised exception. So if what follows the dotted name
+                # isn't the end of the clause (COLON or `as`), it wasn't a
+                # plain dotted name after all (e.g. a function call like
+                # `except get_error_types():`) — rewind and reparse it as a
+                # general expression, using the same "expr but don't
+                # swallow a following `as`" precedence trick _parse_with
+                # uses for `with EXPR as alias:`.
+                #
+                # The dotted-name fast path only makes sense when the type
+                # position actually starts with a NAME/KW token; anything
+                # else (INT/FLOAT/STRING literals, etc. — not unambiguously
+                # "no type here", but not name-shaped either, e.g. a
+                # malformed `except 42:`) has no dotted-name shape to try at
+                # all, so go straight to the general expression parse.
+                if self._peek().kind in ("NAME", "KW"):
+                    saved = self._pos
+                    name = self._parse_dotted_name()
+                    if self._peek().kind == "COLON" or self._is_kw("as"):
+                        # Mojo's `except <target>:` binds the caught error to a
+                        # target (a bare lowercase name), unlike Python's
+                        # `except <Type>:` type pattern. A single bare
+                        # lowercase NAME with no `as` is a binding; anything
+                        # else (dotted path, uppercase type, `as` form) is a
+                        # type pattern. See modular's ParserStmts.cpp
+                        # parseTryStmt FIXME: `"except Kind" is supposed to be
+                        # a type pattern ... You need to use "except Kind as
+                        # name" to bind the error to a name.`
+                        if (self._peek().kind == "COLON" and '.' not in name
+                                and name[:1].islower()):
+                            exc_type = None
+                            exc_name = name
                         else:
-                            self._pos = saved
-                            exc_type = self._parse_expr(0)
-                    else:
-                        exc_type = self._parse_expr(0)
-                    if self._is_kw("as"):
-                        self._advance(); exc_name = self._ident()
+                            exc_type = name
                     elif self._peek().kind == "COMMA":
+                        exc_type = name
                         self._advance()
                         exc_name = self._ident()
-                self._expect("COLON")
-                handlers.append(ExceptHandler(exc_type=exc_type, name=exc_name,
-                                               body=self._parse_block()))
-            else_body = None
-            if self._is_kw("else"):
-                self._advance(); self._expect("COLON"); else_body = self._parse_block()
-            finally_body = None
-            _has_finally = False
-            if self._is_kw("finally"):
-                _has_finally = True
-                # Push try-finally context for PEP 765 check BEFORE parsing finally body.
-                # The pop is in a `finally:`, not on the straight-line path after
-                # it — the same exception-safety `_parse_funcdef`'s save/clear/
-                # restore of this stack already relies on. A SyntaxError raised
-                # BY the finally body (the PEP 765 refusal itself, or any other
-                # malformed statement in it) propagates out of `_parse_block`;
-                # under `parse_module(recover=True)` parsing then CONTINUES at
-                # the next statement, and a straight-line pop would leave the
-                # stale entry on the stack, making every later break/continue
-                # in a loop at this depth look like it jumps out of THIS
-                # finally (measured: a legal top-level `for ... break` after a
-                # refused module-level try/finally was refused as inside a
-                # finally that no longer exists).
-                self._try_finally_stack.append((line, self._peek().line if self._peek() else line, self._loop_depth))
-                try:
-                    self._advance(); self._expect("COLON"); finally_body = self._parse_block()
-                finally:
-                    self._try_finally_stack.pop()
-            return TryStmt(body=body, handlers=handlers,
-                           else_body=else_body, finally_body=finally_body,
-                           line=line)
-        finally:
-            self._lazy_import_blockers.pop()
+                    else:
+                        self._pos = saved
+                        exc_type = self._parse_expr(0)
+                else:
+                    exc_type = self._parse_expr(0)
+                if self._is_kw("as"):
+                    self._advance(); exc_name = self._ident()
+                elif self._peek().kind == "COMMA":
+                    self._advance()
+                    exc_name = self._ident()
+            self._expect("COLON")
+            handlers.append(ExceptHandler(exc_type=exc_type, name=exc_name,
+                                           body=self._parse_block()))
+        else_body = None
+        if self._is_kw("else"):
+            self._advance(); self._expect("COLON"); else_body = self._parse_block()
+        finally_body = None
+        if self._is_kw("finally"):
+            self._advance(); self._expect("COLON"); finally_body = self._parse_block()
+        self._lazy_import_blockers.pop()
+        return TryStmt(body=body, handlers=handlers,
+                       else_body=else_body, finally_body=finally_body,
+                       line=line)
 
     def _parse_with(self):
         self._expect("KW", "with")
@@ -6943,33 +5421,47 @@ class Parser:
         # Also allow backtick-quoted identifiers: comptime `A` = Byte(ord("A"))
         if t.kind == "NAME" or (t.kind == "STRING" and t.value.startswith("`")):
             name = self._advance().value
-            type_ann = None
-            where_clause = ""
-            # `comptime Alias[T, U]: Type = ...` — CAPTURE the bracket
-            # parameters, do not only skip them. A generic comptime alias is
-            # applied at a call site (`Alias[Int]`), and the evaluator binds
-            # these names to that application's arguments; without the names
-            # the alias stays an undeclared identifier and a `comptime if`
-            # over it becomes a runtime branch on a zero word.
-            comptime_params = None
-            if self._peek().kind == "LBRACKET":
-                comptime_params, _cp_defaults, _cp_anns = \
-                    self._parse_generic_params_capture()
-            # Optional type annotation: comptime MIN: Bool = False
+            # Skip optional type parameters: comptime Alias[T, U]: Type = ...
+            if self._peek().kind == "LBRACKET": self._skip_bracketed()
+            # Skip optional type annotation: comptime MIN: Bool = False
             if self._peek().kind == "COLON":
                 self._advance()  # skip colon
-                type_ann = self._parse_type_ann()
-                # Optional `where <expr>` clause AFTER the annotation —
-                # `comptime F: Trait where conforms_to(T, Movable) = ...`.
-                # Parsed as an expression and retained (as text) for trait
-                # comptime member requirement checking, while preserving the
-                # tolerant fallback behavior.
+                self._parse_type_ann()  # parse and discard type annotation
+                # Skip an optional `where <expr>` clause AFTER the annotation —
+                # the mid-statement form the funcdef/struct-head `where` skips
+                # (see _parse_funcdef's own and _parse_struct's) have no
+                # business with: `comptime F: Trait where conforms_to(T,
+                # Movable & Deinitable) = ...`. Every std/collections
+                # container (Array, List, Deque, LinkedList, Dict) spells its
+                # `IteratorOwnedType` alias exactly this way, MULTI-LINE:
+                #
+                #     comptime IteratorOwnedType: Iterator where conforms_to(
+                #         Self.T, Deinitable & Movable
+                #     ) = _ListIterOwned[Self.T]
+                #
+                # Without this the next token after the annotation is the NAME
+                # `where`, not `ASSIGN`, so the function returned
+                # ExprStmt(IdentExpr(name)) — the alias silently dropped — and
+                # the continuation `where conforms_to(...) = ...` parsed as an
+                # ORDINARY assignment statement, which _parse_struct then put
+                # into StructDef.fields, where every `.name` reader (elaborate
+                # .py's _struct_layout_anns is the measured crash) died with
+                # "AttributeError: 'AssignStmt' object has no attribute
+                # 'name'".
+                #
+                # The clause is an EXPRESSION (`conforms_to(...) and
+                # conforms_to(...)` — Dict's is two calls joined by `and` with
+                # no enclosing parens), followed by `= <RHS>`, so it is parsed
+                # as one expression and discarded — a skip-to-NEWLINE (the
+                # funcdef form) would swallow the `= <RHS>` for the single-line
+                # spelling, since NEWLINE is only emitted once brackets balance.
+                # The fallback token-skip (on a misparse of the clause itself)
+                # stops at the `=` so the RHS stays reachable.
                 if self._peek().kind == "NAME" and self._peek().value == "where":
                     self._advance()  # where
                     _where_saved = self._pos
-                    _wexpr = None
                     try:
-                        _wexpr = self._parse_expr(0)
+                        self._parse_expr(0)
                     except (SyntaxError, ValueError, TypeError, AttributeError,
                             IndexError, KeyError):
                         self._pos = _where_saved
@@ -6978,7 +5470,7 @@ class Parser:
                             self._parse_type_ann()
                             self._pos = _where_saved
                             try:
-                                _wexpr = self._parse_expr(0)
+                                self._parse_expr(0)
                             except Exception:
                                 self._pos = _where_saved
                                 while self._peek().kind not in (
@@ -6989,11 +5481,6 @@ class Parser:
                             while self._peek().kind not in (
                                     "ASSIGN", "NEWLINE", "DEDENT", "EOF"):
                                 self._advance()
-                    if _wexpr is not None:
-                        try:
-                            where_clause = _expr_constraint_text(_wexpr) or ""
-                        except Exception:
-                            where_clause = ""
             # A multi-target comptime binding: `comptime a, b = expr(...)`,
             # which unpacks ONE compile-time value into two names, and each
             # target may itself be a parenthesised (possibly nested) group —
@@ -7057,26 +5544,12 @@ class Parser:
                 # `test_gimple_runner.py`. The rename stays: it is free, and it
                 # keeps this function's own C output identical to what the
                 # self-host stages were compared byte-for-byte against.
-                return [ComptimeVarStmt(target=_name, value=rhs,
-                                        type_ann=type_ann,
-                                        where_clause=where_clause,
-                                        comptime_params=comptime_params)
-                        for _name in targets]
+                return [ComptimeVarStmt(target=_name, value=rhs) for _name in targets]
             if self._peek().kind == "ASSIGN":
                 self._advance()
                 # Parse/skip RHS expression, handling complex function types
                 rhs = self._skip_comptime_rhs()
-                return [ComptimeVarStmt(target=name, value=rhs,
-                                        type_ann=type_ann,
-                                        where_clause=where_clause,
-                                        comptime_params=comptime_params)]
-            # Declaration form without value, e.g. trait comptime requirement:
-            #   `comptime _enum_is_exhaustive: Bool`
-            if type_ann is not None or where_clause:
-                return [ComptimeVarStmt(target=name, value=None,
-                                        type_ann=type_ann,
-                                        where_clause=where_clause,
-                                        comptime_params=comptime_params)]
+                return [ComptimeVarStmt(target=name, value=rhs)]
             return ExprStmt(IdentExpr(name))
         raise SyntaxError(f"{self._loc(t)}Unexpected token after comptime: {t.value!r}")
 
@@ -7181,9 +5654,7 @@ class Parser:
                     if self._peek().kind in ("NEWLINE", "DEDENT", "EOF", "SEMICOLON"):
                         break
                     elems.append(self._parse_expr(0))
-                # Separate local — `_parse_return`'s reassignment join.
-                tuple_expr = TupleExpr(elements=elems)
-                return tuple_expr
+                expr = TupleExpr(elements=elems)
             return expr
         except (SyntaxError, ValueError, TypeError, AttributeError,
                 IndexError, KeyError) as e:
@@ -7329,7 +5800,15 @@ class Parser:
             elifs, else_body = [], None
             while self._is_kw("elif"):
                 self._advance()
-                ec = self._parse_if_cond()
+                t2 = self._peek()
+                if t2.kind == "NAME" and t2.value == "case":
+                    self._advance()
+                    p = self._parse_expr(0)
+                    self._expect("ASSIGN")
+                    v = self._parse_expr(0)
+                    ec = MatchCaseIf(pattern=p, value=v)
+                else:
+                    ec = self._parse_expr(0)
                 self._expect("COLON"); eb = self._parse_block()
                 elifs.append((ec, eb))
             if self._is_kw("else"):
@@ -7344,7 +5823,15 @@ class Parser:
         elifs, else_body = [], None
         while self._is_kw("elif"):
             self._advance()
-            ec = self._parse_if_cond()
+            t2 = self._peek()
+            if t2.kind == "NAME" and t2.value == "case":
+                self._advance()
+                p = self._parse_expr(0)
+                self._expect("ASSIGN")
+                v = self._parse_expr(0)
+                ec = MatchCaseIf(pattern=p, value=v)
+            else:
+                ec = self._parse_expr(0)
             self._expect("COLON"); eb = self._parse_block()
             elifs.append((ec, eb))
         if self._is_kw("else"):
@@ -7379,12 +5866,7 @@ class Parser:
             target = "(" + ", ".join(names) + ")"
         self._expect("KW","in"); iterable=self._parse_expr(0)
         self._expect("COLON")
-        self._loop_depth += 1
-        try:
-            body = self._parse_block()
-        finally:
-            self._loop_depth -= 1
-        return ComptimeForStmt(target=target,iterable=iterable,body=body)
+        return ComptimeForStmt(target=target,iterable=iterable,body=self._parse_block())
 
     def _parse_pass(self):
         t = self._peek()
@@ -7394,12 +5876,6 @@ class Parser:
     def _parse_return(self):
         t = self._peek()
         self._expect("KW", 'return')
-        # PEP 765: Disallow return that would exit a finally block. Loop depth
-        # does not matter here (any return in a finally body leaves through it)
-        # and the stack is cleared inside a nested `def`, so mere presence is
-        # the whole test.
-        if self._try_finally_stack:
-            raise SyntaxError(f"{self._filename}:{t.line}:{t.col}: 'return' not allowed inside a 'finally' block")
         if self._peek().kind in ("NEWLINE","EOF","DEDENT"):
             return ReturnStmt(value=None, line=t.line, col=t.col)
         expr = self._parse_expr(0)
@@ -7442,27 +5918,11 @@ class Parser:
         return RaiseStmt(value=val)
 
     def _parse_break(self):
-        t = self._peek()
         self._expect("KW", 'break')
-        # PEP 765: Disallow break that would exit a finally block. A `break`
-        # for a loop OPENED inside the finally body (`for x in xs: break` in a
-        # `finally:`) stays inside it and is legal — see `_loop_depth`'s
-        # comment in `__init__`.
-        if self._try_finally_stack:
-            _try_line, _finally_line, _finally_loop_depth = self._try_finally_stack[-1]
-            if self._loop_depth <= _finally_loop_depth:
-                raise SyntaxError(f"{self._filename}:{t.line}:{t.col}: 'break' not allowed inside a 'finally' block")
         return BreakStmt()
 
     def _parse_continue(self):
-        t = self._peek()
         self._expect("KW", 'continue')
-        # PEP 765: Disallow continue that would exit a finally block (same
-        # loop-depth rule as `_parse_break` above).
-        if self._try_finally_stack:
-            _try_line, _finally_line, _finally_loop_depth = self._try_finally_stack[-1]
-            if self._loop_depth <= _finally_loop_depth:
-                raise SyntaxError(f"{self._filename}:{t.line}:{t.col}: 'continue' not allowed inside a 'finally' block")
         return ContinueStmt()
 
     def _parse_assert(self, is_comptime=False):
@@ -7579,12 +6039,7 @@ class Parser:
                 prec = _PREC.get(t.value, -1)
                 if prec < min_prec: break
                 op = self._advance().value
-                # `**` is RIGHT-associative (`2 ** 3 ** 2` is 512, not 64),
-                # the one binary operator Python treats that way. Parsing the
-                # right side at `prec + 1` made this parser left-associative,
-                # so the compiled answer for `2 ** 3 ** 2` was 64. Every other
-                # operator keeps the left-associative +1.
-                right = self._parse_expr(prec if op == '**' else prec + 1)
+                right = self._parse_expr(prec + 1)
                 if op == ":=" and isinstance(left, IdentExpr):
                     left = WalrusExpr(name=left.name, value=right)
                 else:
@@ -7615,18 +6070,7 @@ class Parser:
             return AwaitExpr(value=self._parse_unary(), line=t.line, col=t.col)
         if t.kind == "OP" and t.value in ("-", "+", "~"):
             self._advance()
-            # Python's grammar puts `**` TIGHTER than a prefix unary sign:
-            # `-2 ** 2` is `-(2 ** 2)` = -4, not `(-2) ** 2` = 4. Parsing the
-            # operand with `_parse_unary` alone left the `**` to the OUTER
-            # expression loop, which then folded it over the already-negated
-            # operand — the compiled answer was 4 (flow/19_int_floor_mod_
-            # negative's `-2 ** 2`). `_parse_expr(_PREC['**'])` consumes a
-            # power here and still stops before every looser operator
-            # (`-a * b` stays `(-a) * b`), and the right operand of `**` can
-            # itself start with a unary sign because `_parse_expr` begins with
-            # `_parse_unary` (`2 ** -1` still parses).
-            return UnaryOp(op=t.value,
-                           operand=self._parse_expr(_PREC['**']))
+            return UnaryOp(op=t.value, operand=self._parse_unary())
         # Handle == prefix in match patterns like case == x
         if t.kind == "OP" and t.value == "==":
             self._advance()
@@ -7860,12 +6304,6 @@ class Parser:
                         # so this covers 1-D slicing (a[1:2]), generic params
                         # (List[T, n]), and multi-dim slicing (a[0:2, ::]).
                         items = [self._parse_subscript_item()]
-                        # The name of each item (None when positional), kept
-                        # because `compile_info[k, target=A100.target]` leads with
-                        # a positional and so lands HERE: its keyword name must
-                        # survive or `target=` is unreadable. See `kw_names`.
-                        item_names = [None]
-                        has_keyword = False
                         while self._peek().kind == "COMMA":
                             self._advance()
                             if self._peek().kind == "RBRACKET": break
@@ -7873,25 +6311,19 @@ class Parser:
                             if self._peek().kind == "OP" and self._peek().value == "*":
                                 self._advance()
                                 items.append(self._parse_expr(0))
-                                item_names.append(None)
                             # Keyword argument: name = value (generic params)
                             elif self._peek().kind in ("NAME", "KW") and self._peek(1).kind == "ASSIGN":
-                                kw_name = self._peek().value
                                 self._advance()  # name
                                 self._advance()  # =
                                 items.append(self._parse_subscript_item())
-                                item_names.append(kw_name)
-                                has_keyword = True
                             # Ellipsis: ...
                             elif (self._peek().kind == "DOT" and
                                   self._peek(1).kind == "DOT" and
                                   self._peek(2).kind == "DOT"):
                                 self._advance(); self._advance(); self._advance()
                                 items.append(EllipsisLiteral())
-                                item_names.append(None)
                             else:
                                 items.append(self._parse_subscript_item())
-                                item_names.append(None)
                         self._expect("RBRACKET")
                         if len(items) == 1:
                             only = items[0]
@@ -7921,12 +6353,7 @@ class Parser:
                             else:
                                 expr = SubscriptExpr(obj=expr, index=only)
                         else:
-                            # `attrs` stays None here: it would share its nodes
-                            # with `index`, which every AST walker would then see
-                            # twice. `kw_names` is the names alone.
-                            expr = SubscriptExpr(
-                                obj=expr, index=TupleExpr(elements=items),
-                                kw_names=item_names if has_keyword else None)
+                            expr = SubscriptExpr(obj=expr, index=TupleExpr(elements=items))
             elif t.kind == "LPAREN":
                 args, kwargs_list = self._parse_paren_args()
                 expr = CallExpr(func=expr, args=args, kwargs=kwargs_list, line=line, col=col)
@@ -8246,37 +6673,10 @@ class Parser:
             i += 2
         return ''.join(out)
 
-    def _escape_literal_braces(self, text: str) -> str:
-        """Double every brace in `text` except those inside a named-character
-        escape (backslash, N, then braces around a name), which stays intact.
-        A scan rather than an re.sub with a lambda reading m.group(1) and
-        m.group(2): the compiled re.sub callback is handed only the matched
-        text (group 0), so a callback using other groups cannot be lowered."""
-        _out = ''
-        _n = len(text)
-        _i = 0
-        while _i < _n:
-            _c = text[_i]
-            if _c == '\\' and _i + 2 < _n and text[_i + 1] == 'N' and text[_i + 2] == '{':
-                _j = _i + 3
-                while _j < _n and text[_j] != '{' and text[_j] != '}':
-                    _j += 1
-                if _j < _n and text[_j] == '}':
-                    _out += text[_i:_j + 1]
-                    _i = _j + 1
-                    continue
-            if _c == '{' or _c == '}':
-                _out += _c + _c
-            else:
-                _out += _c
-            _i += 1
-        return _out
-
     def _merge_string_literals(self, raws: list, line: int, col: int):
         """Fold a run of adjacent implicitly-concatenated STRING tokens
-        into one StringLiteral or TstringLiteral. If any is a t-string the
-        result is a TstringLiteral with parsed parts; if any is an f-string
-        the result is a single f-string; otherwise it is a plain string."""
+        into one StringLiteral. If any is an f/t-string the result is a
+        single f-string (`f<q>...<q>`); otherwise it is a plain string."""
         _any_ft = False
         for _r in raws:
             if self._raw_string_is_ftstring(_r):
@@ -8320,118 +6720,22 @@ class Parser:
             if not self._raw_string_is_ftstring(_r):
                 if self._raw_string_is_raw(_r):
                     _inner = _inner.replace('\\', '\\\\')
-                _inner = self._escape_literal_braces(_inner)
+                _inner = re.sub(r'(\\N\{[^{}]*\})|([{}])',
+                                lambda _m: _m.group(1) if _m.group(1)
+                                else _m.group(2) * 2,
+                                _inner)
             _merged += _inner
-        if _is_t:
-            # Parse the merged t-string content into structured parts
-            parts = self._parse_tstring_parts(_merged)
-            return TstringLiteral(parts, line=line, col=col)
         _dq3 = '"' * 3
         _sq3 = "'" * 3
-        _prefix = 'f'
+        _prefix = 't' if _is_t else 'f'
         if _dq3 not in _merged:
             return StringLiteral(_prefix + _dq3 + _merged + _dq3, line=line, col=col,
-                                 is_interpolated=True, is_tstring=False)
+                                 is_interpolated=True, is_tstring=_is_t)
         if _sq3 not in _merged:
             return StringLiteral(_prefix + _sq3 + _merged + _sq3, line=line, col=col,
-                                 is_interpolated=True, is_tstring=False)
+                                 is_interpolated=True, is_tstring=_is_t)
         return StringLiteral(_prefix + '"' + _merged.replace('"', '\\"') + '"',
-                             line=line, col=col, is_interpolated=True, is_tstring=False)
-
-    def _parse_tstring_parts(self, inner: str) -> list:
-        """Parse t-string body into list of (kind, text, spec, conv) tuples.
-        
-        Same parsing logic as _parse_fstring_parts in resolve_shared.py.
-        kind is 'lit' for literal text, 'expr' for interpolation expressions.
-        """
-        parts: list = []
-        i = 0
-        buf = []
-        while i < len(inner):
-            c = inner[i]
-            if c == '{':
-                if i + 1 < len(inner) and inner[i+1] == '{':
-                    buf.append('{'); i += 2; continue
-                if buf:
-                    parts.append(('lit', ''.join(buf), '', '')); buf = []
-                i += 1
-                depth = 1
-                expr_chars = []
-                _q = ''
-                while i < len(inner) and depth > 0:
-                    ch = inner[i]
-                    if _q != '':
-                        if ch == _q:
-                            _q = ''
-                    elif ch == '"' or ch == "'":
-                        _q = ch
-                    elif ch == '{': depth += 1
-                    elif ch == '}': depth -= 1
-                    if depth > 0:
-                        expr_chars.append(ch)
-                    i += 1
-                expr_src = ''.join(expr_chars)
-                # Split the expression from its optional format spec / conversion
-                _spec = ''
-                _conv = ''
-                _depth = 0
-                _q = ''
-                for _k, _ch in enumerate(expr_src):
-                    if _q != '':
-                        if _ch == _q:
-                            _q = ''
-                    elif _ch == '"' or _ch == "'":
-                        _q = _ch
-                    elif _ch in '([{':
-                        _depth += 1
-                    elif _ch in ')]}':
-                        _depth -= 1
-                    elif _ch == ':' and _depth == 0:
-                        _spec = expr_src[_k + 1:]
-                        expr_src = expr_src[:_k]
-                        break
-                    elif (_ch == '!' and _depth == 0
-                          and not expr_src[_k + 1:_k + 2] == '='):
-                        # `!=` is the operator, not a `!r` conversion.
-                        _conv = expr_src[_k + 1:]
-                        expr_src = expr_src[:_k]
-                        # `{x!r:>8}`: the spec follows the conversion.
-                        _cc = _conv.find(':')
-                        if _cc >= 0:
-                            _spec = _conv[_cc + 1:]
-                            _conv = _conv[:_cc]
-                        break
-                # Check for self-documenting form BEFORE parsing conversion/spec
-                # Self-documenting: expression ends with '=' (but not '==', '!=', '<=', '>=')
-                _selfdoc_check = expr_src.rstrip()
-                _is_selfdoc = (_selfdoc_check.endswith('=') and 
-                              _selfdoc_check[-2:] not in ('==', '!=', '<=', '>=')
-                              and len(_selfdoc_check) > 1)
-                
-                if _is_selfdoc:
-                    # Mirror `_parse_fstring_parts` (resolve_shared.py): the
-                    # self-documenting text (the expression AS WRITTEN, `=`
-                    # and any surrounding whitespace included) becomes part
-                    # of the preceding literal, and the conversion defaults
-                    # to repr ONLY when neither an explicit conversion nor a
-                    # format spec was written — `{x=}` is `!r`, `{x=:.2f}`
-                    # keeps conversion None, `{x=!r:.2f}` keeps `r`. The old
-                    # `conv == '='` marker overwrote an explicit `!r`/`!s`
-                    # and left every consumer to re-derive (and mis-derive)
-                    # the expansion.
-                    parts.append(('lit', expr_src, '', ''))
-                    expr_src = _selfdoc_check[:-1]  # Remove the '='
-                    if _conv == '' and _spec == '':
-                        _conv = 'r'
-                
-                parts.append(('expr', expr_src.strip(), _spec, _conv))
-            elif c == '}' and i + 1 < len(inner) and inner[i+1] == '}':
-                buf.append('}'); i += 2
-            else:
-                buf.append(c); i += 1
-        if buf:
-            parts.append(('lit', ''.join(buf), '', ''))
-        return parts
+                             line=line, col=col, is_interpolated=True, is_tstring=_is_t)
 
     def _parse_primary(self):
         t = self._peek()
@@ -8499,16 +6803,11 @@ class Parser:
             if self._raw_string_is_bytes(_raw0):
                 return StringLiteral(self._decode_bytes_literal(_raw0),
                                      line=line, col=col, is_bytes=True)
-            if self._raw_string_is_tstring(_raw0):
-                # Single t-string: parse into TstringLiteral with structured parts
-                inner = self._string_literal_inner(_raw0)
-                parts = self._parse_tstring_parts(inner)
-                return TstringLiteral(parts, line=line, col=col)
             return StringLiteral(self._strip_string_prefix_and_quotes(_raw0),
                                  line=line, col=col,
                                  is_raw=self._raw_string_is_raw(_raw0),
                                  is_interpolated=self._raw_string_is_ftstring(_raw0),
-                                 is_tstring=False)
+                                 is_tstring=self._raw_string_is_tstring(_raw0))
         if t.kind == "LBRACKET": return self._parse_list_or_compr()
         if t.kind == "LBRACE": return self._parse_dict_or_set()
         if t.kind == "LPAREN":
@@ -8559,7 +6858,7 @@ class Parser:
             self._advance()
             if t.value == "lambda" and t.kind == "NAME" and (
                 self._peek().kind == "COLON"
-                or self._peek().kind in ("NAME", "KW")
+                or self._peek().kind == "NAME"
                 # LBRACKET/LPAREN/LBRACE are the Mojo lambda's own parameter
                 # block, capture list and parameter list; `lambda` is a real
                 # Python keyword and so is never an ordinary identifier, which
@@ -9144,7 +7443,6 @@ class Parser:
         return target, saw_comma
 
     def _parse_generator(self):
-        for_tok = self._peek()
         self._expect("KW", "for")
         target, _ = self._parse_generator_target()
         self._expect("KW", "in")
@@ -9152,11 +7450,7 @@ class Parser:
         conditions = []
         while self._is_kw("if"):
             self._advance(); conditions.append(self._parse_expr(1))
-        # The clause's own `for` keyword: genexp_body builds this clause's
-        # ForStmt from it, and a line-less ForStmt emits no `#line` directive
-        # for its lines (the iterable lowering, the loop header).
-        return Generator(target=target, iterable=iterable, conditions=conditions,
-                         line=for_tok.line, col=for_tok.col)
+        return Generator(target=target, iterable=iterable, conditions=conditions)
 
     def _parse_generators(self):
         """Parse one or more chained `for ... in ... [if ...]` clauses, as in
@@ -9176,7 +7470,6 @@ class Parser:
         # not comptime VALUE parameters), but the StructDef's type_param_names
         # must still see them — see that field's comment.
         self._struct_param_names = []
-        self._struct_bracket_param_info = []
         while True:
             t = self._peek()
             if t.kind in ('RBRACKET', 'EOF'):
@@ -9191,51 +7484,39 @@ class Parser:
             if t.kind == 'COMMA':
                 self._advance()
                 continue
-            # Try to parse: name: Type [= default]. `mut` is a convention keyword
-            # elsewhere, but a bracket parameter may be named `mut`
-            # (`struct XOrigin[mut: Int, ...]`, modular's parameters_errors.mojo);
-            # it is a name when a colon follows it.
-            _mut_name = (t.kind == 'KW' and t.value == 'mut'
-                         and self._peek(1).kind == 'COLON')
-            if t.kind == 'NAME' or _mut_name:
+            # Try to parse: name: Type [= default]
+            if t.kind == 'NAME':
                 name = t.value
                 self._struct_param_names.append(name)
                 self._advance()
-                type_ann = ''
-                default_text = None
                 if self._peek().kind == 'COLON':
                     self._advance()  # consume ':'
                     type_ann = self._parse_type_ann()
-                    # Optional default value ('=' tokenizes as ASSIGN)
+                    # Skip optional default value ('=' tokenizes as ASSIGN)
                     if self._peek().kind in ('EQUAL', 'ASSIGN') or (
                             self._peek().kind == 'OP' and self._peek().value == '='):
                         self._advance()  # consume '='
-                        # Capture default value expression as source text.
+                        # Skip default value expression (balanced brackets)
                         depth = 0
-                        parts = []
                         while True:
                             pk = self._peek()
                             if pk.kind == 'EOF':
                                 break
                             if pk.kind in ('LPAREN', 'LBRACKET', 'LBRACE'):
                                 depth += 1
-                                parts.append(self._advance().value)
+                                self._advance()
                             elif pk.kind in ('RPAREN', 'RBRACE'):
                                 depth -= 1
-                                parts.append(self._advance().value)
+                                self._advance()
                             elif pk.kind == 'RBRACKET':
                                 if depth <= 0:
                                     break
                                 depth -= 1
-                                parts.append(self._advance().value)
+                                self._advance()
                             elif pk.kind == 'COMMA' and depth == 0:
                                 break
                             else:
-                                parts.append(self._advance().value)
-                        text = " ".join(parts).strip()
-                        for ch in "[](),.":
-                            text = text.replace(" " + ch, ch).replace(ch + " ", ch)
-                        default_text = text if text else None
+                                self._advance()
                     # `name: TraitName` is a generic TYPE parameter (T conforms
                     # to the trait), not a comptime VALUE parameter — it must
                     # NOT become a real field, or @fieldwise_init's synthesized
@@ -9247,7 +7528,6 @@ class Parser:
                 else:
                     # No colon — skip this token (could be a bare type name)
                     pass
-                self._struct_bracket_param_info.append((name, type_ann, default_text))
             else:
                 self._advance()  # skip unexpected token
         return fields
@@ -9319,8 +7599,7 @@ class Parser:
         """Consume a `def f[dtype: DType, width: SIMDSize, //, ...](...)`
         generic/comptime parameter block like `_skip_bracketed`, but also
         return the parameter names in declaration order together with the
-        DECLARED DEFAULTS of the ones written `name = expr` or
-        `name: Type = expr` — enough for
+        DECLARED DEFAULTS of the ones written `name = expr` — enough for
         the interpreter to bind a call-site subscript (`f[Int32]()`) to
         names by position, e.g. so the function body can read `dtype` as a
         plain value, and to answer `f[T=Int]()` for a parameter the bracket
@@ -9349,8 +7628,6 @@ class Parser:
         names = []
         defaults = {}
         annotations = {}
-        variadic = []
-        pending_star = False
         depth = 1
         expect_name = True
         while depth > 0:
@@ -9374,57 +7651,32 @@ class Parser:
             if t.kind == "EOF":
                 break
             if t.kind == "COMMA" and depth == 1:
-                # A bare `*,` is the keyword-only separator, not a variadic: its
-                # star must not carry onto the next parameter's name.
-                pending_star = False
                 self._advance(); expect_name = True; continue
-            if depth == 1 and expect_name and t.kind == "OP" and t.value == "*":
-                # `*Name: Type`: a variadic bracket parameter.
-                pending_star = True
-                self._advance()
-                continue
             if depth == 1 and expect_name and t.kind in ("NAME", "KW"):
                 _nm = t.value
                 names.append(_nm)
-                if pending_star:
-                    variadic.append(_nm)
-                    pending_star = False
                 self._advance()
                 expect_name = False
                 if self._peek().kind == "COLON":
                     self._advance()
                     annotations[_nm] = self._capture_bracket_param_annotation()
-                    # `name: Type = default`: the annotation span stops at the
-                    # top-level `=`, so the default is read here, exactly as for
-                    # the unannotated `name = default` spelling above. Without
-                    # this the `= 4` was swallowed into the annotation text and
-                    # `comptime_param_defaults` had no entry, which made a
-                    # legal declaration look like an omitted required parameter
-                    # at the bracket.
-                    if self._peek().kind == "ASSIGN":
-                        self._advance()
-                        defaults[_nm] = self._parse_bracket_param_default()
                     continue
                 if self._peek().kind == "ASSIGN":
                     self._advance()
                     defaults[_nm] = self._parse_bracket_param_default()
                 continue
             self._advance()
-        self._last_bracket_variadics = variadic
         return names, defaults, annotations
 
     def _capture_bracket_param_annotation(self) -> str:
         """The DECLARED TYPE of a bracketed parameter, as source text.
 
-        Consumes tokens until the next top-level COMMA or RBRACKET -- or a
-        top-level `=` that introduces the parameter's default
-        (`def f[x: Int = 4]`), which `_parse_generic_params_capture` then reads
-        with `_parse_bracket_param_default` -- and returns them joined with
-        spaces. Same span discipline as `_parse_bracket_param_default`, and for
-        the same reason: what FOLLOWS is parameter-list punctuation (`//`, `,`,
-        `]`), not part of the type. Text and not a parsed expression because a
-        type is not an expression here, and the consumers
-        (`model.param_annotation` -> `declared_type_kind`,
+        Consumes tokens until the next top-level COMMA or RBRACKET and returns
+        them joined with spaces -- the same span discipline as
+        `_parse_bracket_param_default`, and for the same reason: what FOLLOWS is
+        parameter-list punctuation (`//`, `,`, `]`), not part of the type. Text
+        and not a parsed expression because a type is not an expression here, and
+        the consumers (`model.param_annotation` -> `declared_type_kind`,
         `model.optional_receiver_types`) reduce it from text.
 
         The span is consumed whether or not anybody wants it, so the caller's
@@ -9441,11 +7693,6 @@ class Parser:
             if t.kind == "COMMA" and depth == 1:
                 break
             if t.kind == "RBRACKET" and depth == 1:
-                break
-            # A `=` at bracket depth 1 is the parameter's DEFAULT, not part of
-            # its type (`def f[x: Int = 4]`). One inside a function-typed
-            # annotation's parens lives at depth > 1 and stays part of it.
-            if t.kind == "ASSIGN" and depth == 1:
                 break
             if t.kind in ("LBRACKET", "LPAREN", "LBRACE"):
                 depth += 1
@@ -10003,7 +8250,7 @@ class Parser:
                 parts.append(self._advance().value)
         return " ".join(parts)
 
-    def _parse_unpack_target(self) -> str:
+    def _parse_unpack_target(self):
         """Parse a single unpacking-target element, supporting nested tuples:
         (a, (b, c)) and a single starred element within a comma-list
         (`a, *rest`), matching Python's extended-unpacking grammar. The
@@ -10144,12 +8391,7 @@ class Parser:
         silently inert."""
         self._advance()          # skip LPAREN
         args = []
-        # Two parallel lists, not a dict: nearly every call has no keyword at all, and an empty
-        # dict is the heaviest empty container in the compiled compiler (this ran once per call
-        # expression parsed, and nothing frees it). A repeated name keeps its FIRST position and
-        # takes the LAST value, exactly as the dict did.
-        kw_names = []
-        kw_vals = []
+        keywords = {}
         while self._peek().kind != "RPAREN":
             # Handle unpacking (*expr / **expr). Don't consume the
             # star(s) here — let _parse_expr (via _parse_unary) wrap
@@ -10166,23 +8408,12 @@ class Parser:
             elif self._peek().kind in ("NAME", "KW") and self._peek(1).kind == "ASSIGN":
                 keyword_name = self._advance().value  # get keyword name
                 self._advance()  # skip =
-                _kw_expr = self._parse_expr(0)  # parse and store value
-                if keyword_name in kw_names:
-                    kw_vals[kw_names.index(keyword_name)] = _kw_expr
-                else:
-                    kw_names.append(keyword_name)
-                    kw_vals.append(_kw_expr)
+                keywords[keyword_name] = self._parse_expr(0)  # parse and store value
             else:
-                first_tok = self._peek()
                 first = self._parse_expr(0)
                 if self._is_kw("for"):
                     gens = self._parse_generators()  # allow chained for-clauses
-                    # The genexp's line/col is its element's first token, as
-                    # the parenthesised form's is its `(`. Without it the
-                    # hoisted `__genexp_N` body had no line, so none of its
-                    # statements carried a `#line` directive.
-                    args = [Comprehension(kind="generator", element=first, generators=gens,
-                                          line=first_tok.line, col=first_tok.col)]
+                    args = [Comprehension(kind="generator", element=first, generators=gens)]
                     continue
                 args.append(first)
             if self._peek().kind == "COMMA": self._advance()
@@ -10194,8 +8425,8 @@ class Parser:
         # self-hosted trap (same family as `''.join(<genexpr>)`):
         # the compiled result erased to the garbage non-list 1.
         kwargs_list = []
-        for _ki in range(len(kw_names)):
-            kwargs_list.append((kw_names[_ki], kw_vals[_ki]))
+        for _kw_name, _kw_val in keywords.items():
+            kwargs_list.append((_kw_name, _kw_val))
         return args, kwargs_list
 
     def _parse_decorator_args(self, dec_name: str):
@@ -10308,119 +8539,13 @@ class Parser:
     def _is_kw(self, *w) -> bool:
         t = self._peek(); return t.kind == "KW" and t.value in w
 
-    def parse_module(self, recover: bool = False) -> list:
+    def parse_module(self) -> list:
         stmts = []
-        self.errors = []
         self._skip_newlines()
         while not self._at_end():
-            if recover:
-                start_pos = self._pos
-                try:
-                    self._parse_stmt_into(stmts)
-                except SyntaxError as e:
-                    self.errors.append(e)
-                    # Synchronize: advance past the failing construct so parsing
-                    # can continue at the next likely top-level declaration.
-                    self._synchronize_top_level(start_pos)
-                except Exception as e:
-                    # Treat other parse-time failures as recoverable errors too
-                    # so a malformed declaration does not abort the module.
-                    self.errors.append(e)
-                    self._synchronize_top_level(start_pos)
-            else:
-                self._parse_stmt_into(stmts)
+            self._parse_stmt_into(stmts)
             self._skip_newlines()
-        stmts = _synthesize_fieldwise_inits(stmts)
-        _check_out_argument_calls(stmts, self._filename)
-        _check_mlir_type_argument_calls(stmts, self._filename)
-        # Both are declaration-signature diagnostics over the same module, so
-        # report them together (a module with one of each shows both, as the
-        # real compiler does) rather than letting the first raise hide the rest.
-        _sig_errors = []
-        for _sig_check in (_check_inferred_param_dependencies,
-                           _check_variadic_element_types):
-            try:
-                _sig_check(stmts, self._filename)
-            except RuntimeError as _e:
-                _sig_errors.append(str(_e))
-        if _sig_errors:
-            raise RuntimeError("\n".join(_sig_errors))
-        _check_docstring_self_imports(stmts, self._filename)
-        return stmts
-
-    def _synchronize_top_level(self, start_pos: int):
-        """Recover after a parse error at module scope by skipping the refused
-        construct entirely and stopping at the start of the next top-level
-        declaration or statement. Must always make progress when not at EOF.
-
-        The refused construct's own indentation is what has to be tracked, not
-        just "the first non-layout token after a NEWLINE": when the error was
-        raised deep inside it (a `def` inside a `def`, a statement in a `try`
-        body), the first such token is still INSIDE the construct's block.
-        Resuming there reparsed the block's remaining statements as
-        module-level ones, invented `ReturnStmt`/`VarDecl` nodes, and made the
-        block's own DEDENT surface as a spurious "Unexpected DEDENT" that
-        swallowed the following legal statement. So skip until the nesting is
-        back to the depth `start_pos` began at, THEN stop — skipping the
-        construct's handler/finally clauses (`except`/`elif`/`else`/
-        `finally`), which sit at that same depth but belong to the statement
-        being abandoned.
-        """
-        if self._pos == start_pos and not self._at_end():
-            self._advance()
-        if self._at_end():
-            return
-        # Relative INDENT/DEDENT depth between the refused statement's start
-        # and the failure point, then maintained as layout tokens are skipped:
-        # 0 is the refused statement's own level, >0 is inside its blocks.
-        depth = 0
-        i = start_pos
-        while i < self._pos and i < len(self._tok):
-            k = self._tok[i].kind
-            if k == "INDENT":
-                depth += 1
-            elif k == "DEDENT":
-                if depth > 0:
-                    depth -= 1
-            i += 1
-        # Finish the physical line the parser stopped on.
-        while not self._at_end() and self._peek().kind != "NEWLINE":
-            t = self._peek()
-            if t.kind == "INDENT":
-                depth += 1
-            elif t.kind == "DEDENT":
-                if depth > 0:
-                    depth -= 1
-            self._advance()
-        # Then skip the construct's remaining body lines, the layout climbing
-        # back to its own level, and its own clause headers.
-        while not self._at_end():
-            t = self._peek()
-            k = t.kind
-            if k == "NEWLINE":
-                self._advance()
-                continue
-            if k == "INDENT":
-                depth += 1
-                self._advance()
-                continue
-            if k == "DEDENT":
-                if depth > 0:
-                    depth -= 1
-                self._advance()
-                continue
-            if depth > 0:
-                # Still inside the refused construct's block body.
-                self._advance()
-                continue
-            if k == "KW" and t.value in ("except", "elif", "else", "finally"):
-                # A clause of the refused compound statement: drop its header
-                # line; the loop above then drops its indented body.
-                self._advance()
-                while not self._at_end() and self._peek().kind != "NEWLINE":
-                    self._advance()
-                continue
-            return
+        return _synthesize_fieldwise_inits(stmts)
 
     def _parse_stmt_into(self, stmts: list):
         """Parse one statement and append it to `stmts`.
@@ -10521,19 +8646,6 @@ class Parser:
             return YieldExpr(value=None, line=line, col=col)
         val = self._parse_expr(0)
         # Implicit tuple: yield a, b, c — same convention as `return a, b`.
-        #
-        # A SEPARATE local for the tuple, never `val = TupleExpr(...)`: this is
-        # `_parse_return`'s documented reassignment join, and here it also read
-        # `val.line`/`val.col` AFTER the reassignment. `val` was first an
-        # opaquely boxed `_parse_expr` result (compiled as int64_t); joining
-        # that assignment site with a real `TupleExpr *` made the local's C
-        # type `TupleExpr *`, so the two reads went through that layout against
-        # whatever struct the box really held, and the emitted `TupleExpr`
-        # carried a garbage `elements` list. Measured on the self-hosted
-        # compiler: `def f(node): yield 1, 2` crashed its `.ast` dump with
-        # SIGSEGV inside `_mojo_repr_list` (the repr walked the corrupt list's
-        # slot kinds), which is why every `bootstrap-stage2-dumps` run over
-        # `fire_compiler.py` died.
         if self._peek().kind == "COMMA":
             elements = [val]
             while self._peek().kind == "COMMA":
@@ -10542,8 +8654,7 @@ class Parser:
                         "RBRACKET", "RBRACE", "COLON", "SEMICOLON"):
                     break
                 elements.append(self._parse_expr(0))
-            tuple_expr = TupleExpr(elements=elements, line=val.line, col=val.col)
-            return YieldExpr(value=tuple_expr, line=line, col=col)
+            val = TupleExpr(elements=elements, line=val.line, col=val.col)
         return YieldExpr(value=val, line=line, col=col)
 
     def _parse_expr_or_yield(self) -> object:
@@ -10607,8 +8718,6 @@ class Parser:
         if t.kind == "NAME" and t.value in ("async", "__async"):
             nxt = self._peek(1)
             if nxt.kind == "KW" and nxt.value in ("def", "fn"):
-                if nxt.value == "fn":
-                    _warn_fn_keyword(self._filename, nxt)
                 self._advance()  # consume 'async'/'__async'
                 self._advance()  # consume 'def'/'fn'
                 return self._parse_funcdef([], is_async=True)
@@ -10623,41 +8732,12 @@ class Parser:
                 stmt.is_async = True
                 return stmt
             # else: `async` used as an ordinary identifier — fall through.
-        # `alias` is a soft keyword like `fn`/`struct`: real Python has no
-        # `alias` keyword, so `alias = ...`, `alias.attr`, `alias(...)` and
-        # `alias, x = ...` are all ordinary identifier uses. Only commit to a
-        # declaration when the shape that follows could actually BE one:
-        # `alias` then a name-like token then `=`, `:` or `[`. The declaration
-        # is the AssignStmt alone, marked `is_alias`: the keyword itself is not
-        # a statement, so no consumer (the interpreter, module_gen's type-alias
-        # harvest, the diagnostics passes) has to recognise a sentinel before
-        # it. The marker is also what keeps unknown_decl_check from reporting
-        # the alias's value as a read — an alias value the folder cannot
-        # resolve must leave its consumer undecided, not become a false
-        # positive.
-        if t.kind == "NAME" and t.value == "alias":
-            nxt, nxt2 = self._peek(1), self._peek(2)
-            name_like = nxt.kind in ("NAME", "KW") or (
-                nxt.kind == "STRING" and nxt.value.startswith("`"))
-            if name_like and nxt2.kind in ("ASSIGN", "COLON", "LBRACKET"):
-                self._advance()  # consume 'alias'
-                inner = self._parse_stmt()
-                if not isinstance(inner, AssignStmt):
-                    raise SyntaxError(
-                        f"{self._loc(t)}`alias` must bind a name with `=`")
-                inner.is_alias = True
-                return inner
         if t.kind == "NAME" and t.value == "__enum":
             return self._parse_struct()
         if t.kind == "KW":
             if t.value == "import": return self._parse_import()
             if t.value == "from":   return self._parse_from_import()
-            if t.value in ('var', 'let'):
-                # `let` is the constant-declaration sibling of `var` and takes
-                # exactly the same shapes (measured against the real compiler,
-                # 2026-11-12). It must be dispatched here: left to fall through,
-                # `let y = 2.5` parses as ExprStmt(IdentExpr('let')) plus a
-                # separate AssignStmt, silently dropping the declaration.
+            if t.value == 'var':
                 # `var` is ambiguous, same as `fn`/`struct`: it's both this
                 # dialect's declaration keyword AND a perfectly ordinary
                 # Python identifier (arguably more common as a plain name
@@ -10718,7 +8798,6 @@ class Parser:
                     if not looks_like_funcdef:
                         pass  # fall through to expression statement
                     else:
-                        _warn_fn_keyword(self._filename, t)
                         self._advance(); return self._parse_funcdef([])
                 else:
                     self._advance(); return self._parse_funcdef([])
@@ -10785,39 +8864,7 @@ class Parser:
                 if looks_like_enumdef:
                     return self._parse_enum()
                 # else: fall through to expression statement
-            if t.value == "trait":
-                # `trait` is ambiguous the same way `fn`/`struct`/`enum` are:
-                # real Python has no `trait` keyword, so a local named `trait`
-                # is a legal identifier (`trait = ...`, `trait.foo(...)`,
-                # `trait(...)`). Without this carve-out the compiler's own
-                # Python sources cannot use `trait` as a variable name at all —
-                # mojo/middle/mojoc_conformance.py's
-                # `trait = (records or {}).get(...)` was refused with
-                # "Expected NAME got ASSIGN('=')", which aborted every
-                # whole-program compile of the self-host.
-                #
-                # Only commit to the trait declaration parse when the shape
-                # that follows could actually BE one: `trait` immediately
-                # followed by a name-like token and then `[` (generic params),
-                # `(` (bases), or `:` (straight into the body). If it is clearly
-                # used as an ordinary identifier, fall through to
-                # expression/assignment parsing. Otherwise (e.g. a malformed or
-                # incomplete declaration like bare `trait` on its own line) keep
-                # routing to `_parse_trait` so parse errors/recovery behave as
-                # before.
-                nxt, nxt2 = self._peek(1), self._peek(2)
-                name_like = nxt.kind in ("NAME", "KW") or (
-                    nxt.kind == "STRING" and nxt.value.startswith("`"))
-                looks_like_traitdef = name_like and nxt2.kind in ("LBRACKET", "LPAREN", "COLON")
-                if looks_like_traitdef:
-                    return self._parse_trait()
-                if nxt.kind in ("ASSIGN", "DOT", "LPAREN", "LBRACKET"):
-                    # Ordinary identifier use at statement position.
-                    pass  # fall through to expression/assignment parsing
-                else:
-                    # Malformed/incomplete trait declaration: let _parse_trait
-                    # produce the diagnostic/recovery.
-                    return self._parse_trait()
+            if t.value == "trait": return self._parse_trait()
             if t.value == "try": return self._parse_try()
             if t.value == "with": return self._parse_with()
             if t.value == "comptime" or t.value == "param":
@@ -10961,8 +9008,6 @@ class Parser:
                 self._advance()
                 kw = self._peek()
             if kw.kind == "KW" and kw.value in ("def", "fn"):
-                if kw.value == "fn":
-                    _warn_fn_keyword(self._filename, kw)
                 self._advance()
                 return self._parse_funcdef(decs, is_async=is_async)
             # Field-level decorators (e.g. @__allow_legacy_any_origin_fields)
@@ -11191,11 +9236,6 @@ class Parser:
         while self._peek().kind == "DOT":
             self._advance()
             module += "." + self._ident()
-        # `import max.gpu.host` — resolve a public alias to the module this
-        # tree implements (see module_aliases.py). The alias keeps both
-        # backends on one spelling, which is what makes their module
-        # qualifiers agree.
-        module = _module_aliases.canonical_module_name(module)
         alias: str = None
         if self._is_kw("as"):
             self._advance(); alias = self._ident()
@@ -11227,10 +9267,6 @@ class Parser:
         elif not module:
             # No dots and no name: error
             self._expect("NAME")  # Will raise error
-        # Resolve a public alias (`from max.gpu.host import DeviceContext`) to
-        # the module this tree implements. See module_aliases.py — the same
-        # table the `import` form above and both backends use.
-        module = _module_aliases.canonical_module_name(module)
         if (self._peek().kind == "NAME" and self._peek().value == "lazy"
                 and self._peek(1).kind == "KW" and self._peek(1).value == "import"):
             raise SyntaxError(
@@ -11287,11 +9323,7 @@ class Parser:
                               name_alias_strs=_nas, line=t.line, col=t.col)
 
     def _parse_var_decl(self):
-        # `var` and `let` are both declaration sigils with the same shapes.
-        t0 = self._peek()
-        if t0.kind != "KW" or t0.value not in ("var", "let"):
-            raise SyntaxError(f"{self._loc(t0)}Expected 'var' or 'let' got {t0.kind}({t0.value!r})")
-        self._advance()
+        self._expect("KW", 'var')
         # Allow KW, backtick identifiers as variable names (e.g., "out", "fn", `6bit`)
         t = self._peek()
         if t.kind == "NAME": name = self._advance().value
@@ -11322,9 +9354,7 @@ class Parser:
                         self._advance()
                         if self._peek().kind == "NEWLINE": break
                         rhs.append(self._parse_expr(0))
-                    # Separate local — `_parse_return`'s reassignment join.
-                    tuple_value = TupleExpr(elements=rhs)
-                    return VarDecl(name=",".join(names), type_ann=None, value=tuple_value)
+                    value = TupleExpr(elements=rhs)
                 return VarDecl(name=",".join(names), type_ann=None, value=value)
             else:
                 # No assignment, treat as error or incomplete
@@ -11346,38 +9376,35 @@ class Parser:
                     if self._peek().kind in ("NEWLINE", "DEDENT", "EOF"):
                         break
                     rhs_elements.append(self._parse_expr(0))
-                # Separate local — `_parse_return`'s reassignment join.
-                tuple_value = TupleExpr(elements=rhs_elements)
-                return VarDecl(name=name, type_ann=type_ann, value=tuple_value)
+                value = TupleExpr(elements=rhs_elements)
         return VarDecl(name=name, type_ann=type_ann, value=value)
 
-    def _parse_if_cond(self):
-        """The condition of an `if`/`elif`: an ordinary expression, or the
-        `case <pattern> = <value>` form (a `MatchCaseIf`). One function with one
-        binding per caller, NOT two bindings of one local: a local bound to a
-        `MatchCaseIf` in one arm and to `_parse_expr`'s result in the other is typed
-        by its FIRST binding in the self-hosted compiler, so the `(cond, body)` tuple
-        built from it recorded a `MatchCaseIf` element repr and a stage2 `.ast` printed
-        every elif's BinaryOp with a MatchCaseIf's field names."""
+    def _parse_if(self):
+        self._expect("KW", "if")
         t = self._peek()
         if t.kind == "NAME" and t.value == "case":
             self._advance()  # consume 'case'
             pattern = self._parse_expr(0)
             self._expect("ASSIGN")
             value = self._parse_expr(0)
-            return MatchCaseIf(pattern=pattern, value=value)
-        return self._parse_expr(0)
-
-    def _parse_if(self):
-        self._expect("KW", "if")
-        cond = self._parse_if_cond()
+            cond = MatchCaseIf(pattern=pattern, value=value)
+        else:
+            cond = self._parse_expr(0)
         self._expect("COLON")
         body = self._parse_block()
         elifs, else_body = [], None
         self._skip_newlines()
         while self._is_kw("elif"):
             self._advance()
-            ec = self._parse_if_cond()
+            t2 = self._peek()
+            if t2.kind == "NAME" and t2.value == "case":
+                self._advance()
+                p = self._parse_expr(0)
+                self._expect("ASSIGN")
+                v = self._parse_expr(0)
+                ec = MatchCaseIf(pattern=p, value=v)
+            else:
+                ec = self._parse_expr(0)
             self._expect("COLON"); eb = self._parse_block()
             elifs.append((ec, eb))
             self._skip_newlines()
@@ -11388,18 +9415,22 @@ class Parser:
 
     def _parse_while(self):
         self._expect("KW", "while")
-        cond = self._parse_if_cond()
+        t = self._peek()
+        if t.kind == "NAME" and t.value == "case":
+            self._advance()
+            pattern = self._parse_expr(0)
+            self._expect("ASSIGN")
+            value = self._parse_expr(0)
+            cond = MatchCaseIf(pattern=pattern, value=value)
+        else:
+            cond = self._parse_expr(0)
         self._expect("COLON")
-        self._loop_depth += 1
-        try:
-            body = self._parse_block()
-            else_body = None
-            self._skip_newlines()
-            if self._is_kw("else"):
-                self._advance(); self._expect("COLON")
-                else_body = self._parse_block()
-        finally:
-            self._loop_depth -= 1
+        body = self._parse_block()
+        else_body = None
+        self._skip_newlines()
+        if self._is_kw("else"):
+            self._advance(); self._expect("COLON")
+            else_body = self._parse_block()
         return WhileStmt(condition=cond, body=body, else_body=else_body)
 
     def _is_match_stmt(self):
@@ -11606,15 +9637,11 @@ class Parser:
                 elems.append(self._parse_expr(0))
             iterable = TupleExpr(elements=elems)
         self._expect("COLON")
-        self._loop_depth += 1
-        try:
-            body = self._parse_block()
-            else_body = None
-            if self._is_kw("else"):
-                self._advance(); self._expect("COLON")
-                else_body = self._parse_block()
-        finally:
-            self._loop_depth -= 1
+        body = self._parse_block()
+        else_body = None
+        if self._is_kw("else"):
+            self._advance(); self._expect("COLON")
+            else_body = self._parse_block()
         return ForStmt(target=target, iterable=iterable, body=body, else_body=else_body,
                        line=_for_tok.line, col=_for_tok.col)
 

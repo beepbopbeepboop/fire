@@ -15,7 +15,7 @@ content fingerprint (cas.compiler_fingerprint), which is what catches uncommitte
 working-tree edits during development. Both are mixed into the keys.
 """
 import os
-import sys
+import subprocess
 
 # Set to "1.0", "1.1", ... for a tagged release build (overrides the git SHA).
 RELEASE = None
@@ -52,28 +52,6 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _VERSION_CACHE = None
 
 
-# Pre-compute the git version at module load time (CPython only).
-# On the formal backend, this will fail gracefully and we'll use the fallback.
-try:
-    import subprocess
-    _git_result = subprocess.run(
-        ['git', '-C', _HERE, 'rev-parse', '--short', 'HEAD'],
-        capture_output=True, text=True, timeout=5
-    )
-    if _git_result.returncode == 0 and _git_result.stdout.strip():
-        _GIT_VERSION = _git_result.stdout.strip()
-        _dirty_result = subprocess.run(
-            ['git', '-C', _HERE, 'diff', '--quiet', 'HEAD'],
-            capture_output=True, text=True, timeout=5
-        )
-        if _dirty_result.returncode != 0:
-            _GIT_VERSION += '-dirty'
-    else:
-        _GIT_VERSION = None
-except Exception:
-    _GIT_VERSION = None
-
-
 def version() -> str:
     """The compiler version string; computed once per process.
 
@@ -89,14 +67,32 @@ def version() -> str:
     if RELEASE:
         _VERSION_CACHE = RELEASE
         return _VERSION_CACHE
-    
-    # Use pre-computed git version (None on formal backend)
-    if _GIT_VERSION is not None:
-        _VERSION_CACHE = _GIT_VERSION
-        return _VERSION_CACHE
-    
-    # Fallback for formal backend or environments without git
-    _VERSION_CACHE = 'formal'
+    # Two named helpers rather than one `_git(*args)`, and that is the SECOND
+    # thing this file had to give up to build, measured on the same two
+    # architectures: `*args` has no variadic ABI on the formal path — a formal
+    # value is one 64-bit word, so the arguments past the fixed ones have
+    # nowhere to be packed, and a tuple of them is a blob in the CALLER's frame
+    # ("`version__git`: the body reads 'args', its *-parameter, and this path
+    # has no variadic ABI"). There are exactly two call sites and two fixed
+    # shapes, so a named parameter each is the whole of the fix, and it removes
+    # the nested `def` as well — which was a closure capture this path has to
+    # flatten before it can lower the function at all.
+    try:
+        r = subprocess.run(['git', '-C', _HERE, 'rev-parse', '--short', 'HEAD'],
+                           capture_output=True, text=True, timeout=5)
+        if r.returncode == 0 and r.stdout.strip():
+            v = r.stdout.strip()
+            # `git diff --quiet HEAD` → 0 clean, non-0 if tracked files changed
+            # (untracked files / build artifacts don't count as "dirty").
+            d = subprocess.run(['git', '-C', _HERE, 'diff', '--quiet', 'HEAD'],
+                               capture_output=True, text=True, timeout=5)
+            if d.returncode != 0:
+                v += '-dirty'
+            _VERSION_CACHE = v
+            return _VERSION_CACHE
+    except Exception:
+        pass
+    _VERSION_CACHE = 'unknown'
     return _VERSION_CACHE
 
 
