@@ -106,7 +106,7 @@ def gen_stmt(gen, node):
     # statement being executed. Nothing is emitted unless the function is instrumented.
     if (gen._frame_func and hasattr(node, 'line') and node.line and node.line > 0
             and gen.current_func_name == gen._frame_func):
-        gen._void_call('mojo_frame_set_line', [('int64_t', gen._new_val('int64_t', f'(int64_t){int(node.line)}'))])
+        gen._void_call('mojo_frame_set_line', [('int64_t', gen._cast('int64_t', f"{int(node.line)}"))])
     # Every physical line this statement emits -- its own lines, its compound
     # header's, and the lines of any synthetic lowering -- is stamped with this
     # statement's directive by `emit_infra._emit_raw`, so GCC numbers it from
@@ -306,7 +306,7 @@ def _try_bind_iter_cursor(gen, name, value, is_decl=False):
             and itc.iter_name_escapes_into_call(gen._cur_func_body, name)):
         _liw = gen._call_expr('int64_t', 'mojo_listiter_new', [(at, av)])
         gen._declare_var(name, 'int64_t')
-        gen._emit(f"  {gen._write_dest(name)} = {_liw};")
+        gen._copy(f"{gen._write_dest(name)}", _liw)
         gen._dyn_word_locals.add(name)
         return True
     if _rebind and (gen.var_types.get(name) != 'MojoList *' or at != 'MojoList *'):
@@ -328,7 +328,7 @@ def _try_bind_iter_cursor(gen, name, value, is_decl=False):
     elem = gen._elem_of(av)
     if not _rebind:
         gen._declare_var(name, at)
-    gen._emit(f"  {gen._write_dest(name)} = {av};")
+    gen._copy(f"{gen._write_dest(name)}", av)
     cname = gen._cname(name)
     cur = gen._new_temp('int64_t')
     gen._emit(f"  {cur} = (int64_t)0;")
@@ -735,7 +735,7 @@ def _gen_stmt_VarDecl(gen, node):
             if isinstance(node.type_ann, str) else node.type_ann
         if isinstance(_sann, str) and _sann in gen.struct_field_types:
             gen._struct_allocs_needed.add(_sann)
-            gen._emit(f"  {gen._write_dest(node.name)} = _alloc_{_sann} ();")
+            gen._rt_into(gen._write_dest(node.name), f"_alloc_{_sann}", [])
         _dv = gen._annotation_dict_val_type(node.type_ann)
         if _dv is not None:
             gen._dict_val_types[node.name] = _dv
@@ -944,7 +944,7 @@ def _emit_dynattr_setattr_dispatch(gen, member: str, vtype: str, v: str,
     v64 = gen._new_temp('int64_t')
     gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
     obj64 = gen._to_int64(ot, ov)
-    vp_tmp = gen._new_val('void *', f"(void *){obj64}")
+    vp_tmp = gen._cast('void *', obj64)
     gen._emit_call('void', '', '_mojo_dispatch_setattr',
                     [('void *', vp_tmp), ('char *', key_tmp), ('int64_t', v64)])
 
@@ -1245,7 +1245,18 @@ def _tagged_opt_is_some_expr(gen, value_node, target_node, ot, ov, op,
     return '1'
 
 
-def _gen_stmt_AssignStmt(gen, node):
+def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
+    # `globals()[key] = value` at module scope: a store through the module's
+    # namespace dict, which in the compiled path IS the `_<mod>_globals`
+    # struct. Lowered to a name dispatch over the statically-known module
+    # names (the same set `globals()` itself snapshots) — see
+    # `emit_infra.lower_module_globals_setitem`. Must run before the generic
+    # subscript store, which would only mutate the snapshot's temporary dict
+    # (and would never see a live view of the module).
+    if (isinstance(node.target, gimple_ctypes.SubscriptExpr)
+            and ginf.is_module_globals_call(gen, node.target.obj)):
+        ginf.lower_module_globals_setitem(gen, node)
+        return
     # Box tracking (part 4, further, test_python_object): a box-producing
     # VALUE records its target local (`c = a / b` makes c a box — a
     # truediv result, so a double-bits one too) for later binary-op
@@ -1358,19 +1369,19 @@ def _gen_stmt_AssignStmt(gen, node):
             suf = gimple_ctypes.TypeLattice.list_suffix(elem_type)
             set_et = elem_type if elem_type != 'unknown' else 'int64_t'
             for i, tgt in enumerate(before):
-                idx64 = gen._new_val('int64_t', f"(int64_t){i}")
-                sev = gen._new_val(set_et, f"mojo_list_get_{suf} ({lp}, {idx64})")
+                idx64 = gen._cast('int64_t', f"{i}")
+                sev = gen._rt_call(set_et, f"mojo_list_get_{suf}", [f"{lp}", f"{idx64}"])
                 gen._assign_target(tgt, set_et, sev)
-            total = gen._new_val('int64_t', f"mojo_list_len ({lp})")
-            star_start = gen._new_val('int64_t', f"(int64_t){n_before}")
+            total = gen._rt_call('int64_t', 'mojo_list_len', [f"{lp}"])
+            star_start = gen._cast('int64_t', f"{n_before}")
             # GIMPLE (-fgimple) requires both operands of a binary expr to
             # have the identical type, so each literal operand must go
             # through its own int64_t temp — a bare C `int` literal next to
             # an int64_t SSA name is a hard gcc verifier error ("type
             # mismatch in binary expression"), not a warning.
-            n_after64 = gen._new_val('int64_t', f"(int64_t){n_after}")
-            star_stop = gen._new_val('int64_t', f"{total} - {n_after64}")
-            star_v = gen._new_val('MojoList *', f"mojo_list_slice ({lp}, {star_start}, {star_stop})")
+            n_after64 = gen._cast('int64_t', f"{n_after}")
+            star_stop = gen._binop('int64_t', total, '-', f"{n_after64}")
+            star_v = gen._rt_call('MojoList *', 'mojo_list_slice', [f"{lp}", star_start, star_stop])
             if lp in getattr(gen, '_maybe_kinds_vals', ()):
                 gen._maybe_kinds_vals.add(star_v)
                 if lp in getattr(gen, '_struct_slot_kinds', {}):
@@ -1382,9 +1393,9 @@ def _gen_stmt_AssignStmt(gen, node):
                 gen._elem_types[star_v] = elem_type
             gen._assign_target(star_target, 'MojoList *', star_v)
             for j, tgt in enumerate(after):
-                j64 = gen._new_val('int64_t', f"(int64_t){j}")
-                idx64 = gen._new_val('int64_t', f"{star_stop} + {j64}")
-                sev = gen._new_val(set_et, f"mojo_list_get_{suf} ({lp}, {idx64})")
+                j64 = gen._cast('int64_t', f"{j}")
+                idx64 = gen._binop('int64_t', star_stop, '+', f"{j64}")
+                sev = gen._rt_call(set_et, f"mojo_list_get_{suf}", [f"{lp}", f"{idx64}"])
                 gen._assign_target(tgt, set_et, sev)
             return
         if isinstance(node.value, (gimple_ctypes.TupleExpr, gimple_ctypes.ListExpr)) \
@@ -1432,7 +1443,7 @@ def _gen_stmt_AssignStmt(gen, node):
                     # a further dynamic local on the next unpack.
                     gen._assign_target(
                         tgt, 'int64_t',
-                        gen._new_val('int64_t', f'mojo_tagged_int ((int64_t){v}, {i})'))
+                        gen._rt_call('int64_t', 'mojo_tagged_int', [f"(int64_t){v}", f"{i}"]))
                 return
             for i, tgt in enumerate(targets):
                 # _tuple_elem_value resolves an int64_t-boxed tuple handle
@@ -1481,7 +1492,7 @@ def _gen_stmt_AssignStmt(gen, node):
             return
         gen._void_call('mojo_frame_set_attr',
                        [('int64_t', gen._to_int64(_fo_t, _fo_v)),
-                        ('int64_t', gen._new_val('int64_t', f"(int64_t){FRAME_SETTABLE_IDS[_as_str(node.target.member)]}")),
+                        ('int64_t', gen._cast('int64_t', f"{FRAME_SETTABLE_IDS[_as_str(node.target.member)]}")),
                         ('int64_t', gen._to_int64(_fv_t, _fv_v))])
         return
     vtype, v = gen.lower_expr(node.value)
@@ -1608,14 +1619,27 @@ def _gen_stmt_AssignStmt(gen, node):
                      and v in getattr(gen, '_boxed_vals', ())
                      and gen.var_types.get(_copy_src) == 'int64_t'
                      and ginf.tagged_for_target_name(gen, _copy_src))
+        # A call to a float+pointer function is a tagged word too
+        # (`lower_expr` marks its temp in `_tagged_word_vals`), and binding it
+        # to a name must keep the box: `mojo_box_word` below would hand a
+        # double box on unchanged but a LIST box's word as an int, and the
+        # name would lose the kind every later consumer dispatches on. Unlike
+        # the generator cases the RHS itself is proof for THIS store, so the
+        # name-level "every binding is tagged" walk is not needed.
+        _call_tagged = (vtype == 'int64_t'
+                        and isinstance(node.value, gimple_ctypes.CallExpr)
+                        and isinstance(node.value.func, gimple_ctypes.IdentExpr)
+                        and _as_str(node.value.func.name) in getattr(
+                            gen, '_ret_may_hold_float', ()))
         # A receive-only name (`x = yield`, every binding of it) keeps the
         # resume word's box too: `x = yield` after `next(it)` is the None box,
         # and the name must render it as None (`tagged_recv_name`).
         _keep_tagged_box = (vtype == 'int64_t'
                             and (v in getattr(gen, '_tagged_word_vals', ())
-                                 or _for_copy)
+                                 or _for_copy or _call_tagged)
                             and gen.var_types.get(tname, 'int64_t') == 'int64_t'
-                            and (ginf.tagged_next_bind_name(gen, _as_str(tname))
+                            and (_call_tagged
+                                 or ginf.tagged_next_bind_name(gen, _as_str(tname))
                                  or ginf.tagged_recv_name(gen, _as_str(tname))))
         # A MIXED name (`x = 0` beside `x = v` over a tagged generator) is a
         # box-holding local too, so every int64 store into it must be a box:
@@ -1625,7 +1649,8 @@ def _gen_stmt_AssignStmt(gen, node):
         # A tagged word and a non-int64 name never mix: see
         # MIXED_NAME_NON_INT64_REFUSAL. Refused here, before any store is
         # emitted, rather than unwrapping the box into a str/float slot.
-        _tagged_bind = (v in getattr(gen, '_tagged_word_vals', ()) or _for_copy)
+        _tagged_bind = (v in getattr(gen, '_tagged_word_vals', ()) or _for_copy
+                        or _call_tagged)
         # A float/str/bool/int store into a box-holding name is boxed by its
         # kind here, BEFORE any refusal below reads the value's C type, so it
         # is carried by the box rather than refused. A container stored into a
@@ -1698,7 +1723,7 @@ def _gen_stmt_AssignStmt(gen, node):
             gen._dyn_word_locals.add(_as_str(tname))
         elif vtype == 'int64_t' and v in getattr(gen, '_boxed_vals', ()):
             _bw = gen._new_temp('int64_t')
-            gen._emit(f'  {_bw} = mojo_box_word ({v});')
+            gen._rt_into(_bw, 'mojo_box_word', [f"{v}"])
             v = _bw
             gen._dyn_word_vals.add(v)
         # A word of unknown kind bound to a local makes the LOCAL one too
@@ -2309,7 +2334,7 @@ def _gen_stmt_AssignStmt(gen, node):
             v64 = gen._new_temp('int64_t')
             gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
             obj64 = gen._to_int64(ot, ov)
-            vp_tmp = gen._new_val('void *', f"(void *){obj64}")
+            vp_tmp = gen._cast('void *', obj64)
             gen._emit_call('void', '', '_mojo_dispatch_setattr',
                             [('void *', vp_tmp), ('char *', key_tmp), ('int64_t', v64)])
         elif (gimple_exprtypes._struct_name_of(ot) in gimple_ctypes._FIXED_RUNTIME_STRUCT_NAMES
@@ -2332,7 +2357,7 @@ def _gen_stmt_AssignStmt(gen, node):
             v64 = gen._new_temp('int64_t')
             gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
             obj64 = gen._to_int64(ot, ov)
-            vp_tmp = gen._new_val('void *', f"(void *){obj64}")
+            vp_tmp = gen._cast('void *', obj64)
             gen._emit_call('void', '', '_mojo_dispatch_setattr',
                             [('void *', vp_tmp), ('char *', key_tmp), ('int64_t', v64)])
         elif gen._is_except_as_member_target(node.target.obj):
@@ -2385,7 +2410,7 @@ def _gen_stmt_AssignStmt(gen, node):
                 v64 = gen._new_temp('int64_t')
                 gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
                 obj64 = gen._to_int64(ot, ov)
-                vp_tmp = gen._new_val('void *', f"(void *){obj64}")
+                vp_tmp = gen._cast('void *', obj64)
                 gen._emit_call('void', '', '_mojo_dispatch_setattr',
                                 [('void *', vp_tmp), ('char *', key_tmp), ('int64_t', v64)])
                 return
@@ -2413,9 +2438,15 @@ def _gen_stmt_AssignStmt(gen, node):
                     and node.target.obj.name in getattr(gen, "_nullable_ptrs", ())
                     and '*' in ot):
                 _nul = gen._new_temp('void *')
-                gen._emit(f'  {_nul} = (void *){ov};')
+                gen._cast_into(_nul, 'void *', ov)
                 _msg = "'NoneType' object has no attribute '" + node.target.member + "'"
-                gen._emit(f"  if ({_nul} == 0) mojo_raise_attribute_error ({gen._intern_string(_msg)});")
+                _isnull = gen._bool_not('void *', f"{_nul}")
+                _bb_raise = gen._new_bb()
+                _bb_after = gen._new_bb()
+                gen._cond_goto(_isnull, _bb_raise, _bb_after)
+                gen._emit_label(_bb_raise)
+                gen._rt_void('mojo_raise_attribute_error', [gen._intern_string(_msg)])
+                gen._emit_label(_bb_after)
             gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(node.target.member)}")
             gimple_ctypes.presence_set_emit(gen, gen._struct_name_owner.get(struct_name), node.target.member, ov, op)
             # PART 6 (2026-10-22, family C): the tagged-Optional side-band
@@ -2441,7 +2472,7 @@ def _gen_stmt_AssignStmt(gen, node):
                     _some_t = gen._new_val('_Bool', _some)
                 else:
                     _some_t = gen._new_temp('_Bool')
-                    gen._emit(f'  {_some_t} = {_some};')
+                    gen._copy(_some_t, f"{_some}")
                 gen._emit(f'  {ov}{op}{_sf}_is_some = {_some_t};')
             # Propagate elem/dict-val types from value to field name so
             # later field loads (in _lower_MemberExpr) can recover the
@@ -2522,14 +2553,14 @@ def _gen_stmt_AssignStmt(gen, node):
             suf  = gimple_ctypes.TypeLattice.list_suffix(elem)
             idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
             ev_cast = gen._cast_for_list(vtype, v, suf)
-            gen._emit(f"  mojo_list_set_{suf} ({obj_v}, {idx64}, {ev_cast});")
+            gen._rt_void(f"mojo_list_set_{suf}", [f"{obj_v}", f"{idx64}", ev_cast])
         elif ot == 'MojoBytes *':
             # `ba[i] = v` — bytearray element store (bytes is immutable in
             # Python, but the C type is shared; a store to a genuine
             # `bytes` value is a TypeError real code never reaches).
             idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
             v64 = gen._to_int64(vtype, v)
-            gen._emit(f"  mojo_bytearray_setitem ({obj_v}, {idx64}, {v64});")
+            gen._rt_void('mojo_bytearray_setitem', [f"{obj_v}", idx64, v64])
         elif ot == 'MojoDict *':
             # Record the dict's value type so later reads recover it (esp.
             # pointer values: dict-of-dicts/lists/sets, or a plain struct
@@ -2623,9 +2654,9 @@ def _gen_stmt_AssignStmt(gen, node):
                 if not _is_dict:
                     # It's a list - cast to MojoList* and set element
                     ip = gen._new_temp('int64_t')
-                    gen._emit(f"  {ip} = (int64_t){obj_v};")
+                    gen._cast_into(ip, 'int64_t', f"{obj_v}")
                     lp = gen._coerce_to_type('int64_t', 'MojoList *', ip)
-                    idx64 = gen._new_val('int64_t', f"(int64_t){idx_v}")
+                    idx64 = gen._cast('int64_t', idx_v)
                     # Get element type from the nested list
                     # First try _elem_of, then check _nested_elem_types, then default to int64_t
                     elem = gen._elem_of(obj_v)
@@ -2637,11 +2668,11 @@ def _gen_stmt_AssignStmt(gen, node):
                     elem = elem or 'int64_t'
                     suf = gimple_ctypes.TypeLattice.list_suffix(elem)
                     ev_cast = gen._cast_for_list(vtype, v, suf)
-                    gen._emit(f"  mojo_list_set_{suf} ({lp}, {idx64}, {ev_cast});")
+                    gen._rt_void(f"mojo_list_set_{suf}", [f"{lp}", f"{idx64}", ev_cast])
                 else:
                     # Default to dict (original behavior)
                     ip = gen._new_temp('int64_t')
-                    gen._emit(f"  {ip} = (int64_t){obj_v};")
+                    gen._cast_into(ip, 'int64_t', f"{obj_v}")
                     dp = gen._coerce_to_type('int64_t', 'MojoDict *', ip)
                     _, key_tmp2 = gen._char_to_cstr(it, idx_v, True, True)
                     # The same one store the statically-typed arm above uses;
@@ -2687,9 +2718,9 @@ def _gen_stmt_AssignStmt(gen, node):
                                 _blist = f"{obj_v}->{gimple_ctypes._safe_field(_bf)}"
                                 elem_b = gen._elem_of(_blist) or gen._elem_types.get(_blist) or 'int64_t'
                                 suf_b = gimple_ctypes.TypeLattice.list_suffix(elem_b)
-                                idx64_b = gen._new_val('int64_t', f"(int64_t){idx_v}")
+                                idx64_b = gen._cast('int64_t', idx_v)
                                 ev_cast_b = gen._cast_for_list(vtype, v, suf_b)
-                                gen._emit(f"  mojo_list_set_{suf_b} ({_blist}, {idx64_b}, {ev_cast_b});")
+                                gen._rt_void(f"mojo_list_set_{suf_b}", [_blist, f"{idx64_b}", ev_cast_b])
                                 _backed = True
                                 break
                     # Also try any field that's a container
@@ -2706,9 +2737,9 @@ def _gen_stmt_AssignStmt(gen, node):
                                     _blist = f"{obj_v}->{gimple_ctypes._safe_field(_bf)}"
                                     elem_b = gen._elem_of(_blist) or gen._elem_types.get(_blist) or 'int64_t'
                                     suf_b = gimple_ctypes.TypeLattice.list_suffix(elem_b)
-                                    idx64_b = gen._new_val('int64_t', f"(int64_t){idx_v}")
+                                    idx64_b = gen._cast('int64_t', idx_v)
                                     ev_cast_b = gen._cast_for_list(vtype, v, suf_b)
-                                    gen._emit(f"  mojo_list_set_{suf_b} ({_blist}, {idx64_b}, {ev_cast_b});")
+                                    gen._rt_void(f"mojo_list_set_{suf_b}", [_blist, f"{idx64_b}", ev_cast_b])
                                     _backed = True
                                     break
                 if _backed:
@@ -2725,9 +2756,9 @@ def _gen_stmt_AssignStmt(gen, node):
                             fields = gen.struct_field_types[elem_t]
                             if fields and vtype == f'{elem_t} *':
                                 gen._ptr_helpers_needed.add(elem_t)
-                                idx64 = gen._new_val('int64_t', f"(int64_t){idx_v}")
-                                ptr_typed = gen._new_val(ot, f"({ot}){obj_v}")
-                                addr = gen._new_val(ot, f"_mojo_at_{gimple_ctypes._c_id(elem_t)} ({ptr_typed}, {idx64})")
+                                idx64 = gen._cast('int64_t', idx_v)
+                                ptr_typed = gen._cast(ot, f"{obj_v}")
+                                addr = gen._rt_call(ot, f"_mojo_at_{gimple_ctypes._c_id(elem_t)}", [f"{ptr_typed}", f"{idx64}"])
                                 for fname, ftype in fields.items():
                                     safe_fn = gimple_ctypes._safe_field(fname)
                                     if gimple_ctypes.re.match(r'^.+\[\d+\]$', ftype):
@@ -2781,7 +2812,7 @@ def _gen_stmt_AssignStmt(gen, node):
                                             # pattern already used for `calloc(1, sizeof(...))`
                                             # struct allocation elsewhere in this codegen.
                                             _esz = gen._new_val('int64_t', f"(int64_t) sizeof({_ect})")
-                                            _nbytes = gen._new_val('int64_t', f"{_esz} * {_acnt}")
+                                            _nbytes = gen._binop('int64_t', _esz, '*', f"{_acnt}")
                                         gen._emit(f"  memcpy({addr}->{safe_fn}, {v}->{safe_fn}, {_nbytes});")
                                         continue
                                     fv = gen._new_val(ftype, f"{v}->{safe_fn}")
@@ -2812,13 +2843,25 @@ def _gen_stmt_AssignStmt(gen, node):
                                     "to interpreting this module from source instead")
                         else:
                             gen._ptr_helpers_needed.add(elem_t)
-                            idx64 = gen._new_val('int64_t', f"(int64_t){idx_v}")
+                            idx64 = gen._cast('int64_t', idx_v)
                             # Cast obj_v to the pointer type (it may be stored as integer)
-                            ptr_typed = gen._new_val(ot, f"({ot}){obj_v}")
-                            addr = gen._new_val(ot, f"_mojo_at_{gimple_ctypes._c_id(elem_t)} ({ptr_typed}, {idx64})")
+                            ptr_typed = gen._cast(ot, f"{obj_v}")
+                            addr = gen._rt_call(ot, f"_mojo_at_{gimple_ctypes._c_id(elem_t)}", [f"{ptr_typed}", f"{idx64}"])
                             v_cast = gen._new_temp(elem_t)
                             gen._safe_coerce_emit(vtype, elem_t, v, v_cast)
                             gen._emit(f"  *{addr} = {v_cast};")
+                    elif isinstance(ot, str) and ot in ('float', 'double', '__fp16'):
+                        # Scalar-erased SIMD/Scalar lane WRITE (same model and
+                        # reason as the read arm in `_lower_subscript`, and as
+                        # the MultiAssign chain's copy): the erased value IS the
+                        # lane, so assign the slot instead of emitting
+                        # `scalar[i] = x`, which gcc rejects.
+                        if vtype == ot:
+                            gen._copy(f"{obj_v}", f"{v}")
+                        else:
+                            _wv = gen._new_temp(ot)
+                            gen._safe_coerce_emit(vtype, ot, v, _wv)
+                            gen._copy(f"{obj_v}", _wv)
                     else:
                         gen._emit(f"  {obj_v}[{idx_v}] = {v};")
     elif isinstance(node.target, gimple_ctypes.SliceExpr):
@@ -2847,12 +2890,12 @@ def _gen_stmt_AssignStmt(gen, node):
             if vtype == 'MojoBytes *':
                 _rhs_b = v
             elif vtype == 'MojoList *':
-                _rhs_b = gen._new_val('MojoBytes *', f"mojo_bytes_from_list ({v})")
+                _rhs_b = gen._rt_call('MojoBytes *', 'mojo_bytes_from_list', [f"{v}"])
             else:
                 _rhs_b = gen._coerce_to_type('int64_t', 'MojoBytes *', gen._to_int64(vtype, v))
             if stgt.step is None:
                 start_v, stop_v = gen._lower_slice_bounds(stgt)
-                gen._emit(f"  mojo_bytearray_splice ({obj_v}, {start_v}, {stop_v}, {_rhs_b});")
+                gen._rt_void('mojo_bytearray_splice', [f"{obj_v}", f"{start_v}", f"{stop_v}", f"{_rhs_b}"])
                 return
         lp = obj_v if ot == 'MojoList *' else gen._coerce_to_type(
             'int64_t', 'MojoList *', gen._to_int64(ot, obj_v))
@@ -2869,7 +2912,7 @@ def _gen_stmt_AssignStmt(gen, node):
             # negative-index / omitted-stop normalization) with slice READS
             # and `del x[a:b]`.
             start_v, stop_v = gen._lower_slice_bounds(stgt)
-            gen._emit(f"  mojo_list_splice ({lp}, {start_v}, {stop_v}, {rhs});")
+            gen._rt_void('mojo_list_splice', [f"{lp}", f"{start_v}", f"{stop_v}", rhs])
         else:
             # `x[a:b:k] = y` — an "extended slice" assignment: no size
             # change, each selected slot overwritten in order, and Python
@@ -2891,8 +2934,7 @@ def _gen_stmt_AssignStmt(gen, node):
                 has_stop = '1'
             else:
                 stop64, has_stop = '0', '0'
-            gen._emit(f"  mojo_list_assign_step ({lp}, {has_start}, {start64}, "
-                      f"{has_stop}, {stop64}, {step64}, {rhs});")
+            gen._rt_void('mojo_list_assign_step', [f"{lp}", f"{has_start}", f"{start64}", f"{has_stop}", f"{stop64}", step64, rhs])
     elif isinstance(node.target, gimple_ctypes.CallExpr) and isinstance(node.target.func, gimple_ctypes.IdentExpr) \
             and node.target.func.name == '__get_address_as_uninit_lvalue' \
             and node.target.args:
@@ -2979,7 +3021,8 @@ def _gen_stmt_AugAssignStmt(gen, node):
         if (base_op == '|'
                 and isinstance(node.target, gimple_ctypes.IdentExpr)
                 and gen._type_of(node.target.name) == 'MojoDict *'):
-            gen._emit(f'  mojo_frozendict_check_no_mut_method ({gen._cname(node.target.name)}, "__ior__");')
+            gen._rt_void('mojo_frozendict_check_no_mut_method',
+                         [f"{gen._cname(node.target.name)}", '"__ior__"'])
         fake  = gimple_ctypes.BinaryOp(op=base_op, left=node.target, right=node.value)
         vtype, v = gen.lower_expr(fake)
     else:
@@ -2992,12 +3035,12 @@ def _gen_stmt_AugAssignStmt(gen, node):
             lv_a   = gen._cname(tname)
             rv_a   = rv
             if ttype != arith:
-                ct = gen._new_val(arith, f"({arith}){gen._cname(tname)}")
+                ct = gen._cast(arith, f"{gen._cname(tname)}")
                 lv_a = ct
             if rtype != arith:
-                ct = gen._new_val(arith, f"({arith}){rv}")
+                ct = gen._cast(arith, rv)
                 rv_a = ct
-            tmp = gen._new_val(arith, f"{lv_a} {c_op} {rv_a}")
+            tmp = gen._binop(arith, f"{lv_a}", f"{c_op}", f"{rv_a}")
             vtype, v = arith, tmp
         else:
             # Skip emitting comment to avoid GIMPLE global-passing issues
@@ -3090,7 +3133,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
             key_tmp = gen._new_val('char *', f"{key_slit}")
             v64 = gen._new_temp('int64_t')
             gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
-            vp_tmp = gen._new_val('void *', f"(void *){ov}")
+            vp_tmp = gen._cast('void *', ov)
             gen._emit_call('void', '', '_mojo_dispatch_setattr',
                             [('void *', vp_tmp), ('char *', key_tmp), ('int64_t', v64)])
         elif (gimple_exprtypes._struct_name_of(ot) in gimple_ctypes._FIXED_RUNTIME_STRUCT_NAMES
@@ -3106,7 +3149,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
             key_tmp = gen._new_val('char *', f"{key_slit}")
             v64 = gen._new_temp('int64_t')
             gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
-            vp_tmp = gen._new_val('void *', f"(void *){ov}")
+            vp_tmp = gen._cast('void *', ov)
             gen._emit_call('void', '', '_mojo_dispatch_setattr',
                             [('void *', vp_tmp), ('char *', key_tmp), ('int64_t', v64)])
         elif gen._is_except_as_member_target(node.target.obj):
@@ -3184,7 +3227,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
             elem = gen._elem_of(obj_v)
             suf  = gimple_ctypes.TypeLattice.list_suffix(elem)
             idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
-            gen._emit(f"  mojo_list_set_{suf} ({obj_v}, {idx64}, {v});")
+            gen._rt_void(f"mojo_list_set_{suf}", [f"{obj_v}", idx64, f"{v}"])
         elif ot == 'MojoDict *':
             # `d[k] += val` etc. — mirrors _gen_stmt_AssignStmt's MojoDict*
             # branch (this one had no dict case at all: any dict-subscript
@@ -3225,7 +3268,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
                           or gen._get_actual_type(it, idx_v) == 'char *')
             if actual_type == 'MojoDict *' or (idx_is_str and actual_type not in ('MojoList *', 'MojoSet *')):
                 ip = gen._new_temp('int64_t')
-                gen._emit(f"  {ip} = (int64_t){obj_v};")
+                gen._cast_into(ip, 'int64_t', f"{obj_v}")
                 dp = gen._coerce_to_type('int64_t', 'MojoDict *', ip)
                 _, key_tmp2 = gen._char_to_cstr(it, idx_v, True, True)
                 if vtype == 'char *':
@@ -3235,12 +3278,12 @@ def _gen_stmt_AugAssignStmt(gen, node):
                     gen._emit_call('void', '', 'mojo_dict_set_int',
                                     [('MojoDict *', dp), ('char *', key_tmp2), (vtype, v)])
             else:
-                ip = gen._new_val('int64_t', f"(int64_t){obj_v}")
+                ip = gen._cast('int64_t', f"{obj_v}")
                 lp = gen._coerce_to_type('int64_t', 'MojoList *', ip)
                 elem = gen._elem_of(obj_v)
                 suf = gimple_ctypes.TypeLattice.list_suffix(elem)
                 idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
-                gen._emit(f"  mojo_list_set_{suf} ({lp}, {idx64}, {v});")
+                gen._rt_void(f"mojo_list_set_{suf}", [lp, idx64, f"{v}"])
         elif _dsa_sn and not gen._struct_defines_method(_dsa_sn, '__setitem__'):
             # `d[k] += v` on a builtin-`dict` subclass: read-modify-write
             # through the backing MojoDict (the read half already went
@@ -3262,8 +3305,8 @@ def _gen_stmt_AugAssignStmt(gen, node):
                 cn = gimple_ctypes._c_id(elem_t)
                 gen._ptr_helpers_needed.add(elem_t)
                 idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
-                ptr_t = gen._new_val(ot, f"({ot}){obj_v}")
-                addr = gen._new_val(ot, f"_mojo_at_{cn} ({ptr_t}, {idx64})")
+                ptr_t = gen._cast(ot, f"{obj_v}")
+                addr = gen._rt_call(ot, f"_mojo_at_{cn}", [f"{ptr_t}", idx64])
                 v_cast = gen._new_temp(elem_t)
                 gen._safe_coerce_emit(vtype, elem_t, v, v_cast)
                 gen._emit(f"  *{addr} = {v_cast};")
@@ -3402,6 +3445,179 @@ def _redecl_upgrade_default(gen, name: str, ctype: str) -> None:
             return
 
 
+def _is_float_mixed_return(gen) -> bool:
+    """Is the body being emitted one whose return type inference widened to
+    the TAGGED WORD because its arms mix a float with a pointer?
+
+    The answer comes from `_float_mixed_return_bodies`, the set
+    `infra_infer._infer_return_type_core` records against the SAME body object,
+    so this emitter cannot disagree with the declared return type: the body is
+    only in the set because inference widened it to `int64_t`, and `func_ret_type`
+    is that answer here. A body not in the set keeps every arm's own spelling
+    exactly as before."""
+    if _as_str(getattr(gen, 'func_ret_type', '') or '') != 'int64_t':
+        return False
+    _body = getattr(gen, '_cur_func_body', None)
+    return _body is not None and id(_body) in getattr(
+        gen, '_float_mixed_return_bodies', ())
+
+
+def _box_float_mixed_return_arm(gen, vtype: str, v: str) -> tuple[str, str]:
+    """Box one return arm of a float+pointer function into the tagged word.
+
+    Every arm that has no `int64_t` spelling is boxed by its own kind, so a
+    consumer that only sees the word (`mojo_repr_boxed`, the list kind
+    reader) still renders the value: `double` -> kind 'd', `char *` -> 'p',
+    `MojoList *` (tuple or list) -> 'l', `MojoBytes *` -> 's'. An `int`/`_Bool`
+    arm is already a plain word and passes through unchanged.
+
+    Any OTHER pointer kind — a dict, a set, a struct — is refused rather than
+    guessed: a box's "container" kind renders through the LIST repr, so
+    reading a dict pointer out of it would walk dict memory as a slot array.
+    A diagnostic naming the function is the only honest answer; the shapes
+    that matter today (`comptime.eval_const`) return str/list/None/float."""
+    vt = _as_str(vtype)
+    if vt in ('int', 'int64_t'):
+        # A plain integer has an int64_t spelling, so it IS the word.
+        return vtype, v
+    if vt == '_Bool':
+        # A bool is its OWN kind in the tagged word: the raw 1/0 prints as an
+        # integer, and CPython prints True/False.
+        return 'int64_t', gen._call_expr(
+            'int64_t', 'mojo_box_from_bool',
+            [('int64_t', gen._to_int64('_Bool', v))])
+    if vt in ('double', 'float'):
+        dv = v if vt == 'double' else gen._cast('double', v)
+        return 'int64_t', gen._call_expr('int64_t', 'mojo_box_from_double',
+                                         [('double', dv)])
+    if vt == 'char *':
+        return 'int64_t', gen._call_expr('int64_t', 'mojo_box_from_str',
+                                         [('char *', v)])
+    if vt == 'MojoList *':
+        return 'int64_t', gen._call_expr('int64_t', 'mojo_box_from_list',
+                                         [('MojoList *', v)])
+    if vt == 'MojoBytes *':
+        return 'int64_t', gen._call_expr('int64_t', 'mojo_box_from_bytes',
+                                         [('void *', v)])
+    raise TypeError(
+        f"function {_as_str(getattr(gen, 'current_func_name', '') or '?')!r} "
+        f"returns a float beside a {vt!r}; a tagged word can carry a float "
+        f"beside an int/str/list/tuple/bytes/None, but not beside this pointer "
+        f"kind (a box of it would be rendered by the wrong repr)")
+
+
+_NON_POINTER_SCALAR_ARM_CTYPES = ('double', 'float', 'int', 'int64_t', '_Bool')
+
+# A declaration whose scalar arm is legitimate: the annotation ITSELF is a
+# scalar value type (Bool, Int, Codepoint, SIMD[...]). Its C type may still be
+# a struct pointer (`Bool *`), but a `_Bool`/int arm is the value, not a
+# mistyped pointer.
+_SCALAR_ANNOTATION_FAMILY = {
+    'Bool': 'bool', 'BoolLiteral': 'bool',
+    'Int': 'int', 'Int8': 'int', 'Int16': 'int', 'Int32': 'int',
+    'Int64': 'int', 'UInt': 'int', 'UInt8': 'int', 'UInt16': 'int',
+    'UInt32': 'int', 'UInt64': 'int', 'Codepoint': 'int', 'Byte': 'int',
+    'Index': 'int', 'c_int': 'int', 'c_uint': 'int', 'c_long': 'int',
+    'c_ulong': 'int', 'c_short': 'int', 'c_ushort': 'int',
+    'c_ssize_t': 'int', 'c_size_t': 'int', 'c_ptrdiff_t': 'int',
+    'Float16': 'float', 'Float32': 'float', 'Float64': 'float',
+    'FloatLiteral': 'float',
+}
+
+
+def _annotation_scalar_family(ann: str) -> str | None:
+    """The scalar family a return ANNOTATION names, or None when it is not a
+    scalar value type. `SIMD[DType.bool, 4]` and `Scalar[DType.int32]` are
+    scalars too: their bracket carries the dtype, so the base alone is not
+    enough."""
+    base = (ann or '').split('[', 1)[0].strip()
+    if base in _SCALAR_ANNOTATION_FAMILY:
+        return _SCALAR_ANNOTATION_FAMILY[base]
+    if base in ('SIMD', 'Scalar', 'DTypePointer'):
+        _inner = (ann or '').lower()
+        for name, fam in (('bool', 'bool'), ('float', 'float'),
+                          ('int', 'int'), ('uint', 'int')):
+            if name in _inner:
+                return fam
+    return None
+
+
+def _scalar_shape_arm_kind(node) -> str | None:
+    """The scalar family a return arm is BY ITS SOURCE SHAPE, or None.
+
+    The C type cannot answer this question, and that is the whole reason this
+    function exists: a String or container value is an erased `int64_t` box,
+    `None` is `int 0`, and a `Bool` value is `_Bool`, so on the C side a
+    legitimate pointer arm and a mistyped scalar arm are the same word. Only
+    shapes whose static Mojo type is a scalar in every context are named here
+    — literals, comparisons, `not`, and a sign applied to a literal. An
+    IdentExpr or a call is deliberately NOT named: `return result^` returning
+    a String is an `int64_t` on the C side and must stay legal.
+    """
+    while isinstance(node, gimple_ctypes.UnaryOp) and node.op in ('-', '+'):
+        node = node.operand
+    if isinstance(node, gimple_ctypes.IntLiteral):
+        return 'int'
+    if isinstance(node, gimple_ctypes.FloatLiteral):
+        return 'float'
+    if isinstance(node, gimple_ctypes.BoolLiteral):
+        return 'bool'
+    if isinstance(node, gimple_ctypes.CompareChain):
+        return 'bool'
+    if (isinstance(node, gimple_ctypes.BinaryOp)
+            and node.op in ('==', '!=', '<', '<=', '>', '>=')):
+        return 'bool'
+    if isinstance(node, gimple_ctypes.UnaryOp) and node.op == 'not':
+        return 'bool'
+    return None
+
+
+def _check_float_arm_into_annotated_pointer(gen, vtype, node=None) -> None:
+    """Refuse a scalar return arm in a function whose return type is a pointer.
+
+    A pointer C return type reaches this emitter only from an ANNOTATION
+    (`-> String`, `-> MojoList *`, ...): an inferred scalar+pointer join is
+    widened to the tagged word before we get here (`_is_float_mixed_return`).
+    So a scalar arm is a contradiction of a static type, and Mojo rejects it
+    as a type error. The old spelling, `(char *)<scalar>` cast into the
+    pointer, compiled (gcc warns, not errors) and silently handed the caller
+    the raw bits as the pointer (`print(pick(0))` dereferenced address 7 for
+    `return 7`). The diagnostic is the honest answer: it names the function,
+    the arm's type and the annotated return type.
+
+    The C TYPE is authoritative for float arms only. For int/bool arms it is
+    not: `return result^` (String) and `return None` (a NULL pointer) both
+    emit int64_t/int, and a `-> Bool` method's comparison arm is `_Bool`; the
+    first two are ordinary pointer arms and the third matches its scalar
+    annotation. 2026-11-12: reading the C type for int/bool turned all of
+    those into errors and made 83 stdlib files fail. So an int/bool arm is
+    refused only when its SOURCE SHAPE is unambiguously scalar (see
+    `_scalar_shape_arm_kind`) and the annotation is not a scalar of that
+    family."""
+    _rt = _as_str(getattr(gen, 'func_ret_type', '') or '')
+    _vt = _as_str(vtype)
+    if not _rt.endswith(' *'):
+        return
+    if _vt in ('double', 'float'):
+        raise TypeError(
+            f"function {_as_str(getattr(gen, 'current_func_name', '') or '?')!r} "
+            f"is annotated to return {_rt!r} but has a return arm of type "
+            f"{_vt!r}; a float cannot be returned as a pointer "
+            f"(fix the annotation or the returned value)")
+    _kind = _scalar_shape_arm_kind(node) if node is not None else None
+    if _kind is None:
+        return
+    _ann_family = _annotation_scalar_family(
+        _as_str(getattr(gen, 'current_func_ret_ann', '') or ''))
+    if _ann_family == _kind:
+        return
+    raise TypeError(
+        f"function {_as_str(getattr(gen, 'current_func_name', '') or '?')!r} "
+        f"is annotated to return {_rt!r} but has a return arm of type "
+        f"{_vt!r}; a scalar of that type cannot be returned as a pointer "
+        f"(fix the annotation or the returned value)")
+
+
 def _gen_stmt_ReturnStmt(gen, node):
     # doc/OWNERSHIP_MODEL.md Phase 3 codegen wiring (TODO item 1) — see
     # gimple_gen_infra.py's "Public entry points" section for the whole
@@ -3430,6 +3646,13 @@ def _gen_stmt_ReturnStmt(gen, node):
     if node.value is None:
         ginf.emit_return_frees(gen)
         gmp._cattr_leave(gen)
+        # A bare `return` is `return None`, and in a tagged function a None is
+        # the shared None box, not the NULL word (which `mojo_repr_boxed` would
+        # read as the integer 0).
+        if _is_float_mixed_return(gen):
+            _nv = gen._call_expr('int64_t', 'mojo_box_none', [])
+            gen._ret(_nv)
+            return
         # If function returns non-void, return default value
         if gen.func_ret_type and gen.func_ret_type != 'void':
             ret = gen.func_ret_type
@@ -3454,14 +3677,14 @@ def _gen_stmt_ReturnStmt(gen, node):
             # the function's own inferred return type is int64_t, so the
             # bare-return path's naked `return 0;` mismatched.
             if ret == 'int' or ret.endswith(' *'):
-                gen._emit(f"  return 0;")
+                gen._ret('0')
             else:
                 tmp = gen._new_temp(ret)
                 zero_lit = '0.0' if ret == 'double' else '0'
-                gen._emit(f"  {tmp} = ({ret}){zero_lit};")
-                gen._emit(f"  return {tmp};")
+                gen._cast_into(tmp, ret, f"{zero_lit}")
+                gen._ret(tmp)
         else:
-            gen._emit(gimple_codegen._RETURN)
+            gen._ret_void()
     else:
         # Declared `str` BEFORE the unpack: `lower_expr`'s tuple result comes
         # back as an untyped pair once self-hosted, so an undeclared `v` was an
@@ -3471,6 +3694,7 @@ def _gen_stmt_ReturnStmt(gen, node):
         vtype: str = ''
         v: str = ''
         vtype, v = gen.lower_expr(node.value)
+        _check_float_arm_into_annotated_pointer(gen, vtype, node.value)
         # A dict slot read whose runtime kind is on the slot: box it so the
         # kind survives a return (callers cannot see this frame's dict/key temps).
         _dsr = getattr(gen, '_dict_slot_reads', None)
@@ -3659,15 +3883,39 @@ def _gen_stmt_ReturnStmt(gen, node):
         if gen.current_func_name and v in gen._func_value_names:
             gen._return_func_value_names[gen.current_func_name] = \
                 gen._func_value_names[v]
+        # A float+pointer function returns the TAGGED WORD: box this arm by
+        # its kind so the declared `int64_t` return carries the value instead
+        # of truncating it into the pointer the old join chose. AFTER the
+        # bookkeeping above, which is about the value's own container shape and
+        # still wants the unboxed `v`.
+        if _is_float_mixed_return(gen):
+            if isinstance(node.value, gimple_ctypes.NoneLiteral) or (
+                    isinstance(node.value, gimple_ctypes.IdentExpr)
+                    and _as_str(node.value.name) == 'None'):
+                # `return None` lowers as the word 0, which is an int slot's
+                # value, not the shared None box the kind reader looks for.
+                # The parser spells it as either a NoneLiteral or the bare
+                # identifier `None` (the same pair `coro.py` checks).
+                vtype, v = 'int64_t', gen._call_expr('int64_t',
+                                                     'mojo_box_none', [])
+            elif isinstance(node.value, gimple_ctypes.BoolLiteral):
+                # A bool arm lowers to the same `int` 1/0 an int arm does, so
+                # without the kind the word prints `1` where CPython prints
+                # `True`. `mojo_box_from_bool` is the tagged-word spelling.
+                vtype, v = 'int64_t', gen._call_expr(
+                    'int64_t', 'mojo_box_from_bool',
+                    [('int64_t', gen._to_int64(vtype, v))])
+            else:
+                vtype, v = _box_float_mixed_return_arm(gen, vtype, v)
         ret = gen.func_ret_type
         if ret == 'void':
-            gen._emit(gimple_codegen._RETURN)
+            gen._ret_void()
         elif ret and ret != 'void' and vtype != ret:
             tmp = gen._new_temp(ret)
             gen._safe_coerce_emit(vtype, ret, v, tmp)
-            gen._emit(f"  return {tmp};")
+            gen._ret(tmp)
         else:
-            gen._emit(f"  return {v};")
+            gen._ret(f"{v}")
 
 
 def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
@@ -3726,28 +3974,28 @@ def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
             # pointer boxing site in this file uses), or gcc rejects the
             # direct `int64_t` -> `MojoSet *` argument as "makes pointer
             # from integer without a cast".
-            _vp = gen._new_val('void *', f'(void *){val}')
-            val = gen._new_val(_real_ctype, f'({_real_ctype}){_vp}')
+            _vp = gen._cast('void *', val)
+            val = gen._cast(_real_ctype, _vp)
             ctype = _real_ctype
     if ctype in gen._CONTAINER_LEN_FN:
         n = gen._call_expr('int64_t', gen._CONTAINER_LEN_FN[ctype], [(ctype, val)])
         b = gen._new_temp('_Bool')
         zero = gen._new_temp('int64_t')
         gen._emit(f"  {zero} = (int64_t)0;")
-        gen._emit(f"  {b} = {n} != {zero};")
+        gen._binop_into(b, n, '!=', zero)
         return b
     if ctype == 'char *':
         n = gen._call_expr('int', 'mojo_truthy_cstr', [('char *', val)])
         b = gen._new_temp('_Bool')
-        gen._emit(f"  {b} = {n} != 0;")
+        gen._binop_into(b, n, '!=', '0')
         return b
     if ctype in ('void *',) or (ctype.endswith(' *') and ctype != '_Bool'):
         ip   = gen._new_temp('int64_t')
         zero = gen._new_temp('int64_t')
         b    = gen._new_temp('_Bool')
-        gen._emit(f"  {ip} = (int64_t){val};")
+        gen._cast_into(ip, 'int64_t', val)
         gen._emit(f"  {zero} = (int64_t)0;")
-        gen._emit(f"  {b} = {ip} != {zero};")
+        gen._binop_into(b, ip, '!=', zero)
         return b
     if ctype == 'int64_t' and (
             val in gen._dyn_word_vals or val in gen._dyn_word_locals
@@ -3760,7 +4008,7 @@ def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
         # it emitted `extern int64_t NonlocalStmt (...)` for a class.
         n = gen._call_expr('int', 'mojo_truthy_word', [('int64_t', val)])
         b = gen._new_temp('_Bool')
-        gen._emit(f"  {b} = {n} != 0;")
+        gen._binop_into(b, n, '!=', '0')
         return b
     if ctype == 'int64_t':
         # PART 6 (2026-10-22, family C): a temp holding a READ of a tagged
@@ -3779,16 +4027,16 @@ def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
         zero = gen._new_temp('int64_t')
         b    = gen._new_temp('_Bool')
         gen._emit(f"  {zero} = (int64_t)0;")
-        gen._emit(f"  {b} = {val} != {zero};")
+        gen._binop_into(b, f"{val}", '!=', zero)
         return b
     # int and other integer types: avoid GIMPLE type-mismatch by going through int64_t
     if ctype not in ('_Bool',):
         b = gen._new_temp('_Bool')
         v64 = gen._new_temp('int64_t')
         z64 = gen._new_temp('int64_t')
-        gen._emit(f"  {v64} = (int64_t){val};")
+        gen._cast_into(v64, 'int64_t', val)
         gen._emit(f"  {z64} = (int64_t)0;")
-        gen._emit(f"  {b} = {v64} != {z64};")
+        gen._binop_into(b, v64, '!=', z64)
         return b
     return val
 
@@ -3836,8 +4084,8 @@ def _apply_isinstance_narrowings(gen, cond) -> dict:
         # actually matches.
         if ot == ptr_ct:
             continue
-        vp = gen._new_val('void *', f'(void *){ov}')
-        cast = gen._new_val(ptr_ct, f'({ptr_ct}){vp}')
+        vp = gen._cast('void *', ov)
+        cast = gen._cast(ptr_ct, vp)
         saved[key] = gen._narrowed_exprs.get(key)
         gen._narrowed_exprs[key] = (ptr_ct, cast)
     return saved
@@ -3900,7 +4148,7 @@ def _gen_stmt_IfStmt(gen, node):
             _n_else = len(node.else_body) if node.else_body else 0
             has_else = _n_elifs > 0 or _n_else > 0
             bb_false = gen._new_bb() if has_else else bb_merge
-            gen._emit(f"  if ({cond_v}) goto {bb_true}; else goto {bb_false};")
+            gen._cond_goto(f"{cond_v}", bb_true, f"{bb_false}")
             gen._emit_label(bb_true)
             _narrowed = gen._apply_isinstance_narrowings(node.condition)
             _bscope = ginf._open_block_scope(gen)
@@ -3960,9 +4208,9 @@ def _gen_stmt_IfStmt(gen, node):
                         except Exception:
                             bname_c = bname
                         try:
-                            gen._emit(f"  {bname_c} = {bev};")
+                            gen._copy(f"{bname_c}", bev)
                         except Exception:
-                            gen._emit(f"  {bname} = {bev};")
+                            gen._copy(f"{bname}", bev)
                     except Exception:
                         try:
                             gen._declare_var(bname, 'int64_t')
@@ -3972,9 +4220,9 @@ def _gen_stmt_IfStmt(gen, node):
                             except Exception:
                                 bname_c = bname
                             try:
-                                gen._emit(f"  {bname_c} = {ev};")
+                                gen._copy(f"{bname_c}", f"{ev}")
                             except Exception:
-                                gen._emit(f"  {bname} = {ev};")
+                                gen._copy(f"{bname}", f"{ev}")
                         except Exception:
                             pass
             except Exception:
@@ -3984,7 +4232,7 @@ def _gen_stmt_IfStmt(gen, node):
             ginf._close_block_scope(gen, _bscope)
             gen._restore_isinstance_narrowings(_narrowed)
             if not gen._last_was_terminal:
-                gen._emit(f"  goto {bb_merge};")
+                gen._goto(bb_merge)
             current_false = bb_false
             elifs = list(node.elifs)
             _ei = 0
@@ -4007,7 +4255,7 @@ def _gen_stmt_IfStmt(gen, node):
                         ev = gen._ensure_bool_cond(ec_t, ev)
                     except Exception:
                         pass
-                gen._emit(f"  if ({ev}) goto {next_true}; else goto {next_false};")
+                gen._cond_goto(f"{ev}", next_true, f"{next_false}")
                 gen._emit_label(next_true)
                 _bscope = ginf._open_block_scope(gen)
                 if type(ec).__name__ == 'MatchCaseIf' or getattr(getattr(ec, '__class__', None), '__name__', '') == 'MatchCaseIf':
@@ -4058,7 +4306,7 @@ def _gen_stmt_IfStmt(gen, node):
                                     gen._track_pointer_actual_type(bname, btype, bev, btype)
                                 except Exception:
                                     pass
-                                gen._emit(f"  {bname} = {bev};")
+                                gen._copy(f"{bname}", bev)
                             except Exception:
                                 try:
                                     try:
@@ -4071,9 +4319,9 @@ def _gen_stmt_IfStmt(gen, node):
                                     except Exception:
                                         bname_c = bname
                                     try:
-                                        gen._emit(f"  {bname_c} = {ev};")
+                                        gen._copy(f"{bname_c}", f"{ev}")
                                     except Exception:
-                                        gen._emit(f"  {bname} = {ev};")
+                                        gen._copy(f"{bname}", f"{ev}")
                                 except Exception:
                                     pass
                     except Exception:
@@ -4082,7 +4330,7 @@ def _gen_stmt_IfStmt(gen, node):
                     gen.gen_stmt(s)
                 ginf._close_block_scope(gen, _bscope)
                 if not gen._last_was_terminal:
-                    gen._emit(f"  goto {bb_merge};")
+                    gen._goto(bb_merge)
                 current_false = next_false
             if _n_else > 0 and node.else_body:
                 gen._emit_label(current_false)
@@ -4119,7 +4367,7 @@ def _gen_stmt_IfStmt(gen, node):
     _flow_saved = dict(getattr(gen, '_flow_none_state', {}) or {})
     _branch_end_states = []
 
-    gen._emit(f"  if ({cond_v}) goto {bb_true}; else goto {bb_false};")
+    gen._cond_goto(f"{cond_v}", bb_true, f"{bb_false}")
     gen._emit_label(bb_true)
     _narrowed = gen._apply_isinstance_narrowings(node.condition)
     _bscope = ginf._open_block_scope(gen)
@@ -4139,7 +4387,7 @@ def _gen_stmt_IfStmt(gen, node):
     # exactly why the self-hosted `_used_idents_node` returned an empty
     # set for a closure body once it got inlined into `_scan_for_closures`.
     if not gen._last_was_terminal:
-        gen._emit(f"  goto {bb_merge};")
+        gen._goto(bb_merge)
         _merge_reachable = True
 
     current_false = bb_false
@@ -4160,7 +4408,7 @@ def _gen_stmt_IfStmt(gen, node):
         # as truthy and emitting `  = call (...)` with an empty LHS (the
         # list_ops/list_append corruption).
         ev = gen._ensure_bool_cond(ec_t, ev)
-        gen._emit(f"  if ({ev}) goto {next_true}; else goto {next_false};")
+        gen._cond_goto(f"{ev}", next_true, f"{next_false}")
         gen._emit_label(next_true)
         _elif_narrowed = gen._apply_isinstance_narrowings(ec)
         _bscope = ginf._open_block_scope(gen)
@@ -4171,7 +4419,7 @@ def _gen_stmt_IfStmt(gen, node):
         gen._restore_isinstance_narrowings(_elif_narrowed)
         _branch_end_states.append(dict(getattr(gen, '_flow_none_state', {}) or {}))
         if not gen._last_was_terminal:
-            gen._emit(f"  goto {bb_merge};")
+            gen._goto(bb_merge)
             _merge_reachable = True
         current_false = next_false
 
@@ -4184,7 +4432,7 @@ def _gen_stmt_IfStmt(gen, node):
         ginf._close_block_scope(gen, _bscope)
         _branch_end_states.append(dict(getattr(gen, '_flow_none_state', {}) or {}))
         if not gen._last_was_terminal:
-            gen._emit(f"  goto {bb_merge};")
+            gen._goto(bb_merge)
             _merge_reachable = True
     else:
         # No else branch - fall-through path keeps saved state
@@ -4227,7 +4475,7 @@ def _gen_stmt_IfStmt(gen, node):
         gen._last_was_terminal = True
 
 
-def _gen_stmt_StructDef(gen, node):
+def _gen_stmt_StructDef(gen, node: gimple_ctypes.StructDef) -> None:
     """A `class` statement, reached only when it sits inside a function body
     (a module-level StructDef is emitted by gen_module, never through
     gen_stmt). The class body runs when the statement executes, so each
@@ -4330,7 +4578,7 @@ def _gen_stmt_StructDef(gen, node):
                     _box_expr = (getattr(gen, '_gimple_mut_ptr', None)
                                  or {}).get(_src_name) or ''
             if _box_expr != '':
-                gen._emit(f"  {cattrs[aname]} = {_box_expr};")
+                gen._copy(f"{cattrs[aname]}", f"{_box_expr}")
                 continue
         # A per-execution cell (module_gen registration): this execution gets its
         # OWN storage, and the global is pointed at it before the store below, so
@@ -4345,8 +4593,8 @@ def _gen_stmt_StructDef(gen, node):
                 # The accessor's definition, once per TU (see `_c_helper_def`).
                 gen._elaborated_externs.append(_cell_hd)
                 gen._elaborated_externs.append('')
-            gen._emit(f'  {_cp} = {_cell_h} ();')
-            gen._emit(f'  {cattrs[aname]} = {_cp};')
+            gen._rt_into(_cp, f"{_cell_h}", [])
+            gen._copy(f"{cattrs[aname]}", _cp)
         gen._gen_stmt_AssignStmt(gimple_ctypes.AssignStmt(
             target=gimple_ctypes.MemberExpr(
                 obj=gimple_ctypes.IdentExpr(name=node.name, line=node.line),
@@ -4398,8 +4646,7 @@ def _gen_stmt_DelStmt(gen, node):
             _dt_t, _dt_v = gen.lower_expr(target.obj)
             gen._void_call('mojo_frame_del_attr',
                            [('int64_t', gen._to_int64(_dt_t, _dt_v)),
-                            ('int64_t', gen._new_val('int64_t',
-                                                     f"(int64_t){FRAME_SETTABLE_IDS[_as_str(target.member)]}"))])
+                            ('int64_t', gen._cast('int64_t', f"{FRAME_SETTABLE_IDS[_as_str(target.member)]}"))])
             continue
         # A bare single-slice subscript (`x[a:b]`) parses as a SliceExpr
         # with .obj attached directly, NOT wrapped in a SubscriptExpr —
@@ -4419,7 +4666,7 @@ def _gen_stmt_DelStmt(gen, node):
             # branch reasoning for the same ambiguity.
             lp = ov if ot == 'MojoList *' else gen._coerce_to_type(
                 'int64_t', 'MojoList *', gen._to_int64(ot, ov))
-            gen._emit(f"  mojo_list_del_slice ({lp}, {start_v}, {stop_v});")
+            gen._rt_void('mojo_list_del_slice', [f"{lp}", f"{start_v}", f"{stop_v}"])
             continue
         if not isinstance(target, gimple_ctypes.SubscriptExpr):
             gimple_ctypes._debug_note('DelStmt target not supported (only container[key]/[slice])',
@@ -4431,13 +4678,13 @@ def _gen_stmt_DelStmt(gen, node):
             start_v, stop_v = gen._lower_slice_bounds(target.index)
             lp = ov if ot == 'MojoList *' else gen._coerce_to_type(
                 'int64_t', 'MojoList *', gen._to_int64(ot, ov))
-            gen._emit(f"  mojo_list_del_slice ({lp}, {start_v}, {stop_v});")
+            gen._rt_void('mojo_list_del_slice', [f"{lp}", f"{start_v}", f"{stop_v}"])
             continue
         if ot == 'MojoBytes *':
             # `del ba[i]` — bytearray element removal.
             idx_type, idx_val = gen.lower_expr(target.index)
             idx64 = gen._to_int64(idx_type, idx_val)
-            gen._emit(f"  mojo_bytearray_delitem ({ov}, {idx64});")
+            gen._rt_void('mojo_bytearray_delitem', [ov, idx64])
             continue
         if ot == 'MojoDict *':
             key_type, key_val = gen.lower_expr(target.index)
@@ -4469,10 +4716,10 @@ def _gen_stmt_DelStmt(gen, node):
             bb_dict = gen._new_bb(); bb_not_dict = gen._new_bb()
             bb_list = gen._new_bb(); bb_after = gen._new_bb()
             isd = gen._call_expr('int', 'mojo_is_registered_dict', [('int64_t', it64)])
-            gen._emit(f"  if ({isd}) goto {bb_dict}; else goto {bb_not_dict};")
+            gen._cond_goto(isd, bb_dict, bb_not_dict)
             gen._emit_label(bb_not_dict)
             isl = gen._call_expr('int', 'mojo_is_registered_list', [('int64_t', it64)])
-            gen._emit(f"  if ({isl}) goto {bb_list}; else goto {bb_after};")
+            gen._cond_goto(isl, bb_list, bb_after)
             gen._emit_label(bb_dict)
             dp = gen._coerce_to_type('int64_t', 'MojoDict *', it64)
             dkey_type, dkey_val = gen.lower_expr(target.index)
@@ -4480,7 +4727,7 @@ def _gen_stmt_DelStmt(gen, node):
             gen._emit_call('int64_t', '', 'mojo_dict_pop_int',
                              [('MojoDict *', dp), (dkey_type, dkey_val),
                               ('int64_t', '0')])
-            gen._emit(f"  goto {bb_after};")
+            gen._goto(bb_after)
             gen._emit_label(bb_list)
             lp = gen._coerce_to_type('int64_t', 'MojoList *', it64)
             lidx_type, lidx_val = gen.lower_expr(target.index)
@@ -4489,7 +4736,7 @@ def _gen_stmt_DelStmt(gen, node):
             # — this is still `del x[i]`, not `x.pop(i)`.
             gen._emit_call('int64_t', '', 'mojo_list_delitem',
                              [('MojoList *', lp), ('int64_t', lidx64)])
-            gen._emit(f"  goto {bb_after};")
+            gen._goto(bb_after)
             gen._emit_label(bb_after)
         else:
             gimple_ctypes._debug_note('DelStmt subscript on unsupported container type', ot)
@@ -4819,7 +5066,7 @@ def _gen_stmt_MatchStmt(gen, node):
     bb_merge = gen._new_bb()
     case_bbs = [gen._new_bb() for _ in node.cases]
     next_check_bb = gen._new_bb() if node.cases else bb_merge
-    gen._emit(f"  goto {next_check_bb};")
+    gen._goto(f"{next_check_bb}")
     for i, match_case in enumerate(node.cases):
         gen._emit_label(next_check_bb)
         has_more = i + 1 < len(node.cases)
@@ -4845,7 +5092,7 @@ def _gen_stmt_MatchStmt(gen, node):
         # what this chain already tests one block at a time.
         patterns = _flatten_or_patterns(patterns)
         if not patterns:
-            gen._emit(f"  goto {next_check_bb};")
+            gen._goto(f"{next_check_bb}")
         for j, pattern in enumerate(patterns):
             fail_bb = gen._new_bb() if j + 1 < len(patterns) else next_check_bb
             # `.NAME` against a struct-typed subject resolves against that type
@@ -4893,7 +5140,7 @@ def _gen_stmt_MatchStmt(gen, node):
                             if cname not in gen.var_types:
                                 gen._declare_var(cname, at)
                             gen._safe_coerce_emit(at, gen.var_types.get(cname, at), av, cname)
-                    gen._emit(f"  goto {arm_bb};")
+                    gen._goto(f"{arm_bb}")
                     cv = None
             elif kind in formal_model.MATCH_REFUSED_KINDS:
                 # Emit a refusal error message and raise.
@@ -4903,28 +5150,28 @@ def _gen_stmt_MatchStmt(gen, node):
                     getattr(pattern, 'line', 0) or getattr(match_case, 'line', 0) or 0))
             elif kind == "wildcard":
                 # Irrefutable, binds nothing.
-                gen._emit(f"  goto {arm_bb};")
+                gen._goto(f"{arm_bb}")
                 break
             elif kind == "capture":
                 # Unbound bare name: assign subject to it, then this arm always
                 # runs (the pattern list stops here). The formal emitter's
                 # _lower_one_case has already bound this name in its local set.
-                gen._emit(f"  {pattern.name} = {subj_v};")
-                gen._emit(f"  goto {arm_bb};")
+                gen._copy(f"{pattern.name}", subj_v)
+                gen._goto(f"{arm_bb}")
                 break
             else:
                 # 'name' or 'value': compare subject with pattern via ==.
                 ct, cv = gen.lower_expr(gimple_ctypes.BinaryOp(op='==', left=subj_ref, right=pattern))
                 cv = gen._ensure_bool_cond(ct, cv)
             if cv is not None:
-                gen._emit(f"  if ({cv}) goto {arm_bb}; else goto {fail_bb};")
+                gen._cond_goto(f"{cv}", f"{arm_bb}", f"{fail_bb}")
             if j + 1 < len(patterns):
                 gen._emit_label(fail_bb)
         if guard_bb is not None:
             gen._emit_label(guard_bb)
             gt, gv = gen.lower_expr(match_case.guard)
             gv = gen._ensure_bool_cond(gt, gv)
-            gen._emit(f"  if ({gv}) goto {case_bbs[i]}; else goto {next_check_bb};")
+            gen._cond_goto(f"{gv}", f"{case_bbs[i]}", f"{next_check_bb}")
 
     for i, match_case in enumerate(node.cases):
         gen._emit_label(case_bbs[i])
@@ -4932,7 +5179,7 @@ def _gen_stmt_MatchStmt(gen, node):
         for s in match_case.body:
             gen.gen_stmt(s)
         ginf._close_block_scope(gen, _bscope)
-        gen._emit(f"  goto {bb_merge};")
+        gen._goto(bb_merge)
 
     gen._emit_label(bb_merge)
 
@@ -4946,11 +5193,11 @@ def _gen_stmt_WhileStmt(gen, node):
     bb_cond  = gen._new_bb()
     bb_body  = gen._new_bb()
     bb_after = gen._new_bb()
-    gen._emit(f"  goto {bb_cond};")
+    gen._goto(bb_cond)
     gen._emit_label(bb_cond)
     cond_type, cond_v = gen.lower_expr(node.condition)
     cond_v = gen._ensure_bool_cond(cond_type, cond_v)
-    gen._emit(f"  if ({cond_v}) goto {bb_body}; else goto {bb_after};")
+    gen._cond_goto(f"{cond_v}", bb_body, bb_after)
     gen._loop_depth += 1
     gen._emit_label(bb_body, f'count(guessed_local({10 ** gen._loop_depth}))')
     gen.loop_stack.append((bb_cond, bb_after))
@@ -4959,7 +5206,7 @@ def _gen_stmt_WhileStmt(gen, node):
     _body_end_state = dict(getattr(gen, '_flow_none_state', {}) or {})
     gen.loop_stack.pop()
     gen._loop_depth -= 1
-    gen._emit(f"  goto {bb_cond};")
+    gen._goto(bb_cond)
     gen._emit_label(bb_after)
     # Join: keep None on any path (zero or more iterations).
     _merged = dict(_flow_saved)
@@ -5093,7 +5340,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                 v64 = gen._new_temp('int64_t')
                 gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
                 obj64 = gen._to_int64(ot, ov)
-                vp_tmp = gen._new_val('void *', f"(void *){obj64}")
+                vp_tmp = gen._cast('void *', obj64)
                 gen._emit_call('void', '', '_mojo_dispatch_setattr',
                                 [('void *', vp_tmp), ('char *', key_tmp), ('int64_t', v64)])
                 continue
@@ -5106,7 +5353,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                 v64 = gen._new_temp('int64_t')
                 gen._safe_coerce_emit(vtype, 'int64_t', v, v64)
                 obj64 = gen._to_int64(ot, ov)
-                vp_tmp = gen._new_val('void *', f"(void *){obj64}")
+                vp_tmp = gen._cast('void *', obj64)
                 gen._emit_call('void', '', '_mojo_dispatch_setattr',
                                 [('void *', vp_tmp), ('char *', key_tmp), ('int64_t', v64)])
                 continue
@@ -5141,9 +5388,15 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                     and target.obj.name in getattr(gen, "_nullable_ptrs", ())
                     and '*' in ot):
                 _nul = gen._new_temp('void *')
-                gen._emit(f'  {_nul} = (void *){ov};')
+                gen._cast_into(_nul, 'void *', ov)
                 _msg2 = "'NoneType' object has no attribute '" + target.member + "'"
-                gen._emit(f"  if ({_nul} == 0) mojo_raise_attribute_error ({gen._intern_string(_msg2)});")
+                _isnull2 = gen._bool_not('void *', f"{_nul}")
+                _bb_raise2 = gen._new_bb()
+                _bb_after2 = gen._new_bb()
+                gen._cond_goto(_isnull2, _bb_raise2, _bb_after2)
+                gen._emit_label(_bb_raise2)
+                gen._rt_void('mojo_raise_attribute_error', [gen._intern_string(_msg2)])
+                gen._emit_label(_bb_after2)
             gen._safe_coerce_emit(vtype, field_type, v, f"{ov}{op}{gimple_ctypes._safe_field(target.member)}")
             gimple_ctypes.presence_set_emit(gen, gen._struct_name_owner.get(sn), target.member, ov, op)
         elif isinstance(target, gimple_ctypes.SubscriptExpr):
@@ -5154,7 +5407,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                 suf  = gimple_ctypes.TypeLattice.list_suffix(elem)
                 idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
                 ev_cast = gen._cast_for_list(vtype, v, suf)
-                gen._emit(f"  mojo_list_set_{suf} ({obj_v}, {idx64}, {ev_cast});")
+                gen._rt_void(f"mojo_list_set_{suf}", [obj_v, f"{idx64}", ev_cast])
             elif ot == 'MojoDict *':
                 _, key_tmp = gen._char_to_cstr(it2, idx_v, True, True)
                 gen._emit_dict_int_value_store(obj_v, 'char *', key_tmp,
@@ -5171,16 +5424,16 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                 if not (actual_type == 'MojoDict *'
                         or (_idx_is_str2 and actual_type not in ('MojoList *', 'MojoSet *'))):
                     ip = gen._new_temp('int64_t')
-                    gen._emit(f"  {ip} = (int64_t){obj_v};")
+                    gen._cast_into(ip, 'int64_t', obj_v)
                     lp = gen._coerce_to_type('int64_t', 'MojoList *', ip)
-                    idx64 = gen._new_val('int64_t', f"(int64_t){idx_v}")
+                    idx64 = gen._cast('int64_t', idx_v)
                     elem = gen._elem_of(obj_v) or 'int64_t'
                     suf = gimple_ctypes.TypeLattice.list_suffix(elem)
                     ev_cast = gen._cast_for_list(vtype, v, suf)
-                    gen._emit(f"  mojo_list_set_{suf} ({lp}, {idx64}, {ev_cast});")
+                    gen._rt_void(f"mojo_list_set_{suf}", [lp, f"{idx64}", ev_cast])
                 else:
                     ip = gen._new_temp('int64_t')
-                    gen._emit(f"  {ip} = (int64_t){obj_v};")
+                    gen._cast_into(ip, 'int64_t', obj_v)
                     dp = gen._coerce_to_type('int64_t', 'MojoDict *', ip)
                     _, key_tmp2 = gen._char_to_cstr(it2, idx_v, True, True)
                     gen._emit_dict_int_value_store(dp, 'char *', key_tmp2,
@@ -5198,11 +5451,24 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                     cn = gimple_ctypes._c_id(elem_t)
                     gen._ptr_helpers_needed.add(elem_t)
                     idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
-                    ptr_t = gen._new_val(ot, f"({ot}){obj_v}")
-                    addr = gen._new_val(ot, f"_mojo_at_{cn} ({ptr_t}, {idx64})")
+                    ptr_t = gen._cast(ot, obj_v)
+                    addr = gen._rt_call(ot, f"_mojo_at_{cn}", [f"{ptr_t}", f"{idx64}"])
                     v_cast = gen._new_temp(elem_t)
                     gen._safe_coerce_emit(vtype, elem_t, v, v_cast)
                     gen._emit(f"  *{addr} = {v_cast};")
+            elif ot in ('float', 'double', '__fp16'):
+                # Scalar-erased SIMD/Scalar lane WRITE, mirroring the read arm
+                # in `_lower_subscript` (and for the same reason: a scalar has
+                # no legal Mojo subscript, so this is a lane of the erased
+                # value). The erased value IS the lane, so assign the slot
+                # instead of emitting `scalar[i] = x`, which gcc rejects with
+                # "subscripted value is neither array nor pointer nor vector".
+                if vtype == ot:
+                    gen._copy(obj_v, v)
+                else:
+                    _wv = gen._new_temp(ot)
+                    gen._safe_coerce_emit(vtype, ot, v, _wv)
+                    gen._copy(obj_v, _wv)
             elif not gen._emit_struct_subscript_write(obj_v, ot, idx_v, v, vtype):
                 gen._emit(f"  {obj_v}[{idx_v}] = {v};")
         else:
@@ -5392,7 +5658,7 @@ def _emit_try_loop_exit_exc_pops(gen) -> None:
             _npops += 1
             _exited.append(_i)
     for _i in range(_npops):
-        gen._emit("  mojo_exc_pop ();")
+        gen._rt_void('mojo_exc_pop', [])
     # Innermost first: the regions are recorded outermost-first.
     _bodies = getattr(gen, '_try_finally_bodies', None) or []
     for _i in reversed(_exited):
@@ -5407,7 +5673,7 @@ def _gen_stmt_BreakStmt(gen, node):
     if gen.loop_stack:
         ginf.emit_loop_exit_frees(gen)
         _emit_try_loop_exit_exc_pops(gen)
-        gen._emit(f"  goto {gen._loop_break_bb()};")
+        gen._goto(f"{gen._loop_break_bb()}")
     else:
         # Skip emitting comment to avoid GIMPLE global-passing issues
         pass
@@ -5417,7 +5683,7 @@ def _gen_stmt_ContinueStmt(gen, node):
     if gen.loop_stack:
         ginf.emit_loop_exit_frees(gen)
         _emit_try_loop_exit_exc_pops(gen)
-        gen._emit(f"  goto {gen._loop_continue_bb()};")
+        gen._goto(f"{gen._loop_continue_bb()}")
     else:
         # Skip emitting comment to avoid GIMPLE global-passing issues
         pass
@@ -5426,6 +5692,29 @@ def _gen_stmt_ContinueStmt(gen, node):
 def _gen_stmt_ExprStmt(gen, node):
     if isinstance(node.value, gimple_ctypes.CallExpr) and isinstance(node.value.func, gimple_ctypes.IdentExpr):
         raw_name = gen._ident_call_name(node.value.func)
+        # `constrained(cond, msg)` in statement position: this bare-call fast
+        # path never reaches _lower_call, so route through the shared
+        # compile-time checker before any other statement lowering.
+        _constrained_res = ggc._try_lower_constrained(gen, node.value)
+        if _constrained_res is not None:
+            return
+        # A bare call to a GENERIC function with inferred parameters
+        # (`invalid(Foo())`, no bracket): the instantiation is decided by
+        # `_lower_call`'s `_elaborate_generic_call` arm, which this
+        # statement fast path never reaches. Without this the call fell to
+        # the generic call-building path below as a plain extern named
+        # after the template (`invalid (_t1);`), which links against a
+        # weak "unavailable in compiled mode" stub: the program built, ran,
+        # and silently skipped the call -- including a call whose
+        # instantiation the elaborator REJECTS (bugs/
+        # DIAGNOSTICS_formatting_modular-part5: invalid_downcast_error.mojo
+        # built clean instead of reporting the missing witness table).
+        # Locally-bound names are excluded: a parameter or local shadowing
+        # the template is an ordinary call.
+        if (node.value.func.name in gen._imported_generics
+                and not gen._locally_binds_name(node.value.func.name)):
+            gen._lower_call(node.value)
+            return
         # A bare, value-discarding call to an offloaded DEVICE function.
         # This handler has its own fast path for statement-position calls and
         # never reaches _lower_call, so without this the launch hook only
@@ -5473,14 +5762,14 @@ def _gen_stmt_ExprStmt(gen, node):
         _acl_key = (gen.current_func_name, raw_name)
         if _acl_key in gen._async_closure_api:
             handle, _vct = gen._lower_async_closure_construct(_acl_key, node.value)
-            gen._emit(f"  {gen._async_closure_api[_acl_key]['base']}_destroy ({handle});")
+            gen._rt_void(f"{gen._async_closure_api[_acl_key]['base']}_destroy", [f"{handle}"])
             return
         if raw_name in gen._async_api:
             api = gen._async_api[raw_name]
             arg_pairs = [_lower_stmt_arg(gen, a) for a in node.value.args]
             base = api['base']
             handle = gen._call_expr('MojoAsync *', f"{base}_start", arg_pairs)
-            gen._emit(f"  {base}_destroy ({handle});")
+            gen._rt_void(f"{base}_destroy", [f"{handle}"])
             return
         if raw_name in ('strided_load', 'strided_store') and node.value.args:
             gen._lower_strided(node.value, store=(raw_name == 'strided_store'))
@@ -5759,7 +6048,7 @@ def _gen_stmt_ExprStmt(gen, node):
             if _ex_t not in ('int', 'int64_t', '_Bool'):
                 _msg = gen._stringify_value(_ex_t, _ex_v)
                 gen._emit_call('void', '', 'mojo_print_stderr', [('char *', _msg)])
-                gen._emit("  exit (1);")
+                gen._rt_void('exit', ['1'])
                 return
 
         # Handle keyword arguments for regular function calls
@@ -5971,7 +6260,8 @@ def _eval_comptime_assert_msg(gen, node):
     if msg_node is not None:
         try:
             import mojo.middle.comptime as _comptime_eval
-            m = _comptime_eval.eval_const(msg_node, getattr(gen, '_comptime_vals', {}) or {})
+            m = _comptime_eval.eval_const(msg_node, getattr(gen, '_comptime_vals', {}) or {},
+                                          conforms_to_pred=ggc._comptime_conforms_to_pred(gen))
             if isinstance(m, str):
                 msg = m
             elif m is not None:
@@ -6003,8 +6293,10 @@ def _gen_stmt_AssertStmt(gen, node):
     if getattr(node, 'is_comptime', False):
         import mojo.middle.comptime as _comptime_eval
         cvals = getattr(gen, '_comptime_vals', {}) or {}
+        _cpred = ggc._comptime_conforms_to_pred(gen)
         try:
-            _res = _comptime_eval.eval_const_bool(getattr(node, 'value'), cvals)
+            _res = _comptime_eval.eval_const_bool(getattr(node, 'value'), cvals,
+                                                  conforms_to_pred=_cpred)
         except Exception:
             _res = None
         if _res is False:
@@ -6012,7 +6304,8 @@ def _gen_stmt_AssertStmt(gen, node):
                 return
         if _res is None:
             try:
-                _st = _comptime_eval.eval_const_bool_state(getattr(node, 'value'), cvals)
+                _st = _comptime_eval.eval_const_bool_state(getattr(node, 'value'), cvals,
+                                                           conforms_to_pred=_cpred)
             except Exception:
                 _st = None
             if _st == 0:  # CONST_FALSE
@@ -6025,7 +6318,7 @@ def _gen_stmt_AssertStmt(gen, node):
     _, v = gen.lower_expr(node.value)
     bb_trap = gen._new_bb()
     bb_ok   = gen._new_bb()
-    gen._emit(f"  if ({v}) goto {bb_ok}; else goto {bb_trap};")
+    gen._cond_goto(v, bb_ok, bb_trap)
     gen._emit_label(bb_trap)
     # `stderr`/`stdout` are macOS macros (`__stderrp`) that are not legal in
     # -fgimple's restricted subset, so the message goes through the runtime's
@@ -6039,8 +6332,8 @@ def _gen_stmt_AssertStmt(gen, node):
                        [('char *', gen._stringify_value(mt, mv, node.msg))])
     gen._emit_call('void', '', 'mojo_print_stderr',
                    [('char *', gen._new_val('char *', gen._intern_string(gimple_ctypes._c_escape('\n'))))])
-    gen._emit("  __builtin_trap ();")
-    gen._emit(f"  goto {bb_ok};")
+    gen._rt_void('__builtin_trap', [])
+    gen._goto(bb_ok)
     gen._emit_label(bb_ok)
 
 
@@ -6049,7 +6342,7 @@ def _gen_stmt_RaiseStmt(gen, node):
     # message, and object were already set when it was first raised (or
     # by the handler binding below), so just propagate.
     if node.value is None:
-        gen._emit("  mojo_raise ();")
+        gen._rt_void('mojo_raise', [])
         return
 
     # `raise ExcName(...)` / `raise ExcName` (constructor call or bare
@@ -6087,7 +6380,7 @@ def _gen_stmt_RaiseStmt(gen, node):
     # below) is still live in the runtime slot; leave it alone.
 
     if exc_name:
-        gen._emit(f"  mojo_exc_type_set ({gen._exc_type_id(exc_name)});")
+        gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id(exc_name)}"])
     if exc_name == 'StopIteration' and isinstance(val, gimple_ctypes.CallExpr) and len(val.args) == 1:
         # `raise StopIteration(x)`: `ex.value` is x (set AFTER the type, which clears it).
         _sv_t, _sv_v = gen.lower_expr(val.args[0])
@@ -6114,8 +6407,8 @@ def _gen_stmt_RaiseStmt(gen, node):
             mv = gen._call_expr('char *', 'mojo_str_dup_registered', [('char *', mv)])
             # Build exception object with args list (root cause: args must travel with object)
             args_list = gen._new_temp('MojoList *')
-            gen._emit(f"  {args_list} = mojo_list_new ();")
-            gen._emit(f"  mojo_list_append_str ({args_list}, {mv});")
+            gen._rt_into(args_list, 'mojo_list_new', [])
+            gen._rt_void('mojo_list_append_str', [args_list, mv])
             # A STRING in both arms: `_exc_type_id` is an int and "0" is a str,
             # which the compiled compiler joins into one slot, so `str(type_tag)`
             # below read a number as text and crashed in `new_val`.
@@ -6128,10 +6421,10 @@ def _gen_stmt_RaiseStmt(gen, node):
             exc_text = gen._call_expr('char *', 'mojo_exc_text_new',
                                       [('int64_t', gen._new_val('int64_t', type_tag)), ('char *', mv),
                                        ('MojoList *', args_list)])
-            gen._emit(f"  mojo_exc_obj_set ({exc_text});")
-            gen._emit(f"  mojo_exc_msg_set ({exc_text});")
+            gen._rt_void('mojo_exc_obj_set', [exc_text])
+            gen._rt_void('mojo_exc_msg_set', [exc_text])
 
-    gen._emit("  mojo_raise ();")
+    gen._rt_void('mojo_raise', [])
 
 
 
@@ -6261,7 +6554,7 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         # Retrieve the exception object from the runtime.
         # Use a temp to avoid casting function call results in GIMPLE.
         temp_var = gen._new_temp('void *')
-        gen._emit(f"  {temp_var} = mojo_exc_obj_get ();")
+        gen._rt_into(temp_var, 'mojo_exc_obj_get', [])
         bound = gen._new_temp(exc_ctype)
         gen._emit(f"  {bound} = ({exc_ctype}) {temp_var};")
         # The name is a heap box when a nested closure or a class declared in
@@ -6290,7 +6583,7 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         ginf._close_block_scope(gen, _bscope)
     # Only emit goto if the exception handler didn't end with a return
     if not gen._last_was_terminal:
-        gen._emit(f"  goto {bb_after};")
+        gen._goto(bb_after)
     if bind_name:
         if had_c_name:
             gen._c_names[bind_name] = restore_c_name
@@ -6341,21 +6634,21 @@ def _gen_stmt_TryStmt(gen, node):
     temp_top2 = gen._new_temp('int')
     temp_addr = gen._new_temp('void *')  # jmp_buf is int[48], use void* to avoid type mismatch
     gen._emit(f"  {temp_top1} = _mojo_exc_top;")
-    gen._emit(f"  {temp_inc} = {temp_top1} + 1;")
+    gen._binop_into(temp_inc, temp_top1, '+', '1')
     gen._emit(f"  _mojo_exc_top = {temp_inc};")
     gen._emit(f"  {temp_top2} = _mojo_exc_top;")
     # Snapshot the cleanup-thunk stack depth this level unwinds back down to
     # on an exception (doc/OWNERSHIP_MODEL.md's exception-handling option 2)
     # — must happen after the _mojo_exc_top bump above (it indexes the
     # checkpoint table by that level) and before setjmp.
-    gen._emit("  mojo_cleanup_checkpoint_save ();")
+    gen._rt_void('mojo_cleanup_checkpoint_save', [])
     # The cell pointers this region's handler restores (see the bb_exc block
     # below). Taken before setjmp, so the values survive the longjmp.
     _cell_snap = gmp._cattr_snapshot(gen)
     # GIMPLE: pass array element directly to setjmp (decays to int*)
-    gen._emit(f"  {sj_ret} = setjmp (_mojo_exc_stack[{temp_top2}]);")
-    gen._emit(f"  {cond_t} = {sj_ret} != 0;")
-    gen._emit(f"  if ({cond_t}) goto {bb_exc}; else goto {bb_try};")
+    gen._rt_into(sj_ret, 'setjmp', [f"_mojo_exc_stack[{temp_top2}]"])
+    gen._binop_into(cond_t, sj_ret, '!=', '0')
+    gen._cond_goto(cond_t, bb_exc, bb_try)
 
     bb_finally = gen._new_bb() if node.finally_body else None
     bb_finally_done = gen._new_bb() if node.finally_body else None
@@ -6408,13 +6701,13 @@ def _gen_stmt_TryStmt(gen, node):
     # its finally twice — over-counting any counter the finally mutated,
     # and, in a `while` loop around the try, skipping loop iterations.)
     if not _had_terminal:
-        gen._emit("  mojo_exc_pop ();")
+        gen._rt_void('mojo_exc_pop', [])
         if bb_else:
-            gen._emit(f"  goto {bb_else};")
+            gen._goto(f"{bb_else}")
         elif node.finally_body:
-            gen._emit(f"  goto {bb_finally_done};")
+            gen._goto(f"{bb_finally_done}")
         else:
-            gen._emit(f"  goto {bb_after};")
+            gen._goto(bb_after)
 
     # Early-`return`-inside-try path: intercepted_emit rewrote each
     # `return X` in the body to `mojo_exc_pop (); goto {bb_finally};`.
@@ -6426,7 +6719,7 @@ def _gen_stmt_TryStmt(gen, node):
             gen.gen_stmt(s)
         ginf._close_block_scope(gen, _bscope)
         if _return_value is not None:
-            gen._emit(f"  return {_return_value};")
+            gen._ret(f"{_return_value}")
         elif _saw_return[0]:
             # A valueless `return;` was intercepted in the try body. Only
             # a void-returning body (a generator body is one) lowers a
@@ -6434,13 +6727,13 @@ def _gen_stmt_TryStmt(gen, node):
             # already rewrites the non-void case to `return 0;`/a typed
             # temp, which takes the branch above. So emitting `return;`
             # here is correct and needed: it ends the (generator) body.
-            gen._emit("  return;")
+            gen._ret_void()
         else:
             # Dead code: no `return` at all in the try body, so nothing
             # jumps to bb_finally. Fall through to bb_after rather than
             # emitting a bare `return;` that would fail -Wreturn-mismatch
             # in a non-void function (real: device_graph.mojo's `region`).
-            gen._emit(f"  goto {bb_after};")
+            gen._goto(bb_after)
 
     # Normal-path `finally` landing pad (only when there is no `else`
     # clause — with an `else`, bb_else runs the finally itself).
@@ -6450,14 +6743,14 @@ def _gen_stmt_TryStmt(gen, node):
         for s in node.finally_body:
             gen.gen_stmt(s)
         ginf._close_block_scope(gen, _bscope)
-        gen._emit(f"  goto {bb_after};")
+        gen._goto(bb_after)
 
     # Reset terminal state for caller
     if not _had_terminal:
         gen._last_was_terminal = False
 
     gen._emit_label(bb_exc)
-    gen._emit("  mojo_exc_pop ();")
+    gen._rt_void('mojo_exc_pop', [])
     # An exception that unwound out of a call may have left a nested execution's
     # cell in a function-scoped class's global (see emit_methods._cattr_restore_
     # begin). This function's own cells are restored here, before any handler
@@ -6473,7 +6766,7 @@ def _gen_stmt_TryStmt(gen, node):
         # nothing when there are no handlers) dropped the exception on the
         # floor entirely: `try: raise ValueError("x") finally: print("c")`
         # printed neither the cleanup nor anything else, and exited 0.
-        gen._emit(f"  goto {bb_exc_reraise};")
+        gen._goto(bb_exc_reraise)
     # `except Exception`/`except BaseException` must catch *anything* —
     # in real Python every raised type is an Exception subclass, but the
     # tag-equality dispatch below has no notion of inheritance, so
@@ -6515,7 +6808,7 @@ def _gen_stmt_TryStmt(gen, node):
         # propagate to the enclosing frame instead of guessing.
         exc_type_t = gen._new_temp('int64_t')
         gen._declare_var(exc_type_t, 'int64_t')
-        gen._emit(f"  {exc_type_t} = mojo_exc_type_get ();")
+        gen._rt_into(exc_type_t, 'mojo_exc_type_get', [])
 
         # Plain loop, not `{id(h): gen._new_bb() for h in handlers}` — a
         # dict comprehension with int keys (`id(h)`) and str VALUES: the
@@ -6553,14 +6846,14 @@ def _gen_stmt_TryStmt(gen, node):
             for dname in sorted(descendant_names):
                 tid = gen._exc_type_id(dname)
                 tid_t = gen._new_temp('int64_t')
-                gen._emit(f"  {tid_t} = (int64_t){tid};")
+                gen._cast_into(tid_t, 'int64_t', f"{tid}")
                 one_match = gen._new_temp('_Bool')
-                gen._emit(f"  {one_match} = {exc_type_t} == {tid_t};")
+                gen._binop_into(one_match, exc_type_t, '==', tid_t)
                 if is_match is None:
                     is_match = one_match
                 else:
                     combined = gen._new_temp('_Bool')
-                    gen._emit(f"  {combined} = {is_match} | {one_match};")
+                    gen._binop_into(combined, f"{is_match}", '|', one_match)
                     is_match = combined
             if i == 0:
                 # Untagged (0) is treated leniently and falls to the
@@ -6571,14 +6864,14 @@ def _gen_stmt_TryStmt(gen, node):
                 zero_t = gen._new_temp('int64_t')
                 gen._emit(f"  {zero_t} = (int64_t)0;")
                 is_untagged = gen._new_temp('_Bool')
-                gen._emit(f"  {is_untagged} = {exc_type_t} == {zero_t};")
+                gen._binop_into(is_untagged, exc_type_t, '==', zero_t)
                 combined = gen._new_temp('_Bool')
                 # Bitwise, not `||`: both operands are already plain 0/1
                 # _Bool values, and this file's raw-GIMPLE dialect wants
                 # one simple binary op per statement, not a short-circuit
                 # operator (see the and/or eager-evaluation note in
                 # PLAN.md for the same underlying constraint).
-                gen._emit(f"  {combined} = {is_untagged} | {is_match};")
+                gen._binop_into(combined, is_untagged, '|', f"{is_match}")
                 is_match = combined
             # Raw-GIMPLE wants both branches of every conditional
             # explicit — no implicit fallthrough — so each check needs
@@ -6587,7 +6880,7 @@ def _gen_stmt_TryStmt(gen, node):
                 next_bb = gen._new_bb()
             else:
                 next_bb = _as_str(handler_bbs[id(bare[0])]) if bare else bb_no_match
-            gen._emit(f"  if ({is_match}) goto {_as_str(handler_bbs[id(h)])}; else goto {next_bb};")
+            gen._cond_goto(f"{is_match}", _as_str(handler_bbs[id(h)]), f"{next_bb}")
             if i + 1 < n_typed:
                 gen._emit_label(next_bb)
 
@@ -6600,7 +6893,7 @@ def _gen_stmt_TryStmt(gen, node):
         # it inline in _emit_except_handler, so without this hop an
         # unhandled-by-any-handler exception skipped the cleanup entirely),
         # then keep propagating.
-        gen._emit(f"  goto {bb_exc_reraise};")
+        gen._goto(bb_exc_reraise)
 
     # Finally-then-propagate block (see bb_exc_reraise's declaration).
     gen._emit_label(bb_exc_reraise)
@@ -6609,7 +6902,7 @@ def _gen_stmt_TryStmt(gen, node):
         for s in node.finally_body:
             gen.gen_stmt(s)
         ginf._close_block_scope(gen, _bscope)
-    gen._emit("  mojo_raise ();")
+    gen._rt_void('mojo_raise', [])
 
     if bb_else:
         gen._emit_label(bb_else)
@@ -6624,7 +6917,7 @@ def _gen_stmt_TryStmt(gen, node):
             ginf._close_block_scope(gen, _bscope)
         # Only emit goto if the else block didn't end with a return
         if not gen._last_was_terminal:
-            gen._emit(f"  goto {bb_after};")
+            gen._goto(bb_after)
 
     gen._emit_label(bb_after)
 
@@ -6732,12 +7025,12 @@ def _with_emit_exits(gen, _ex_ts, _ex_vs, _ex_sns, _ex_gbases, _ex_gvs, _on_exc=
                                     ('char *', _em), ('void *', _eo)])
                     gen._emit_call('void', '', 'mojo_exc_pending_set', [('int', '0')])
                     done_t = gen._new_temp('_Bool')
-                    gen._emit(f"  {done_t} = {_gbase}_resume ({_gval});")
+                    gen._rt_into(done_t, f"{_gbase}_resume", [f"{_gval}"])
                 gen._emit_call('void', '', f"{_gbase}_destroy",
                                [('MojoGenerator *', _gval)])
             else:
                 done_t = gen._new_temp('_Bool')
-                gen._emit(f"  {done_t} = {_gbase}_resume ({_gval});")
+                gen._rt_into(done_t, f"{_gbase}_resume", [f"{_gval}"])
                 gen._emit_call('void', '', f"{_gbase}_destroy",
                                [('MojoGenerator *', _gval)])
             continue
@@ -6843,7 +7136,7 @@ def _gen_stmt_WithStmt(gen, node):
         if gen_api is not None:
             base = gen_api['base']
             resume_t = gen._new_temp('_Bool')
-            gen._emit(f"  {resume_t} = {base}_resume ({ctx_v});")
+            gen._rt_into(resume_t, f"{base}_resume", [f"{ctx_v}"])
             if item.alias is not None:
                 alias = _with_item_alias_name(item.alias)
                 val_t = gen._call_expr('int64_t', f"{base}_value",
@@ -6998,16 +7291,16 @@ def _gen_stmt_WithStmt(gen, node):
             temp_inc  = gen._new_temp('int')
             temp_top2 = gen._new_temp('int')
             gen._emit(f"  {temp_top1} = _mojo_exc_top;")
-            gen._emit(f"  {temp_inc} = {temp_top1} + 1;")
+            gen._binop_into(temp_inc, temp_top1, '+', '1')
             gen._emit(f"  _mojo_exc_top = {temp_inc};")
             gen._emit(f"  {temp_top2} = _mojo_exc_top;")
             _ar_cell_snap = gmp._cattr_snapshot(gen)
             # Checkpoint the cleanup-thunk stack exactly like the try/
             # except idiom: on the longjmp the runtime unwinds to it.
-            gen._emit("  mojo_cleanup_checkpoint_save ();")
-            gen._emit(f"  {sj_ret} = setjmp (_mojo_exc_stack[{temp_top2}]);")
-            gen._emit(f"  {cond_t} = {sj_ret} != 0;")
-            gen._emit(f"  if ({cond_t}) goto {bb_exc}; else goto {bb_try};")
+            gen._rt_void('mojo_cleanup_checkpoint_save', [])
+            gen._rt_into(sj_ret, 'setjmp', [f"_mojo_exc_stack[{temp_top2}]"])
+            gen._binop_into(cond_t, sj_ret, '!=', '0')
+            gen._cond_goto(cond_t, bb_exc, bb_try)
 
             gen._emit_label(bb_try)
             _bscope = ginf._open_block_scope(gen)
@@ -7017,8 +7310,8 @@ def _gen_stmt_WithStmt(gen, node):
                     # the block did NOT raise, so the expectation fails.
                     # (Pop first, so the stack is balanced if the driver
                     # no_raise call ever becomes a no-op.)
-                    gen._emit("  mojo_exc_pop ();")
-                    gen._emit("  assert_raises_no_raise ();")
+                    gen._rt_void('mojo_exc_pop', [])
+                    gen._rt_void('assert_raises_no_raise', [])
                 # break/continue lower to a bare `goto <loop label>;` and
                 # leave this protected region without raising — the block
                 # failed to raise, so no_raise before the jump (same leak
@@ -7040,18 +7333,18 @@ def _gen_stmt_WithStmt(gen, node):
             ginf._close_block_scope(gen, _bscope)
 
             if not gen._last_was_terminal:
-                gen._emit("  mojo_exc_pop ();")
-                gen._emit("  assert_raises_no_raise ();")
-                gen._emit(f"  goto {bb_after};")
+                gen._rt_void('mojo_exc_pop', [])
+                gen._rt_void('assert_raises_no_raise', [])
+                gen._goto(bb_after)
 
             gen._emit_label(bb_exc)
-            gen._emit("  mojo_exc_pop ();")
+            gen._rt_void('mojo_exc_pop', [])
             gmp._cattr_restore_emit(gen, _ar_cell_snap)
             # The block raised, as required: swallow and continue. The
             # exception state (type tag / message) is left as-is — the
             # marker's driver-side bookkeeping owns it, and the next
             # assert site reads no exception state.
-            gen._emit(f"  goto {bb_after};")
+            gen._goto(bb_after)
 
             gen._emit_label(bb_after)
             return
@@ -7113,15 +7406,15 @@ def _gen_stmt_WithStmt(gen, node):
         temp_top2 = gen._new_temp('int')
         temp_addr = gen._new_temp('void *')  # jmp_buf is int[48], use void* to avoid type mismatch
         gen._emit(f"  {temp_top1} = _mojo_exc_top;")
-        gen._emit(f"  {temp_inc} = {temp_top1} + 1;")
+        gen._binop_into(temp_inc, temp_top1, '+', '1')
         gen._emit(f"  _mojo_exc_top = {temp_inc};")
         gen._emit(f"  {temp_top2} = _mojo_exc_top;")
         # See _gen_stmt_TryStmt's identical checkpoint-save call for why.
-        gen._emit("  mojo_cleanup_checkpoint_save ();")
+        gen._rt_void('mojo_cleanup_checkpoint_save', [])
         # GIMPLE: pass array element directly to setjmp (decays to int*)
-        gen._emit(f"  {sj_ret} = setjmp (_mojo_exc_stack[{temp_top2}]);")
-        gen._emit(f"  {cond_t} = {sj_ret} != 0;")
-        gen._emit(f"  if ({cond_t}) goto {bb_exc}; else goto {bb_try};")
+        gen._rt_into(sj_ret, 'setjmp', [f"_mojo_exc_stack[{temp_top2}]"])
+        gen._binop_into(cond_t, sj_ret, '!=', '0')
+        gen._cond_goto(cond_t, bb_exc, bb_try)
 
         gen._emit_label(bb_try)
         # Set when the interceptor below has ALREADY emitted this region's
@@ -7180,22 +7473,22 @@ def _gen_stmt_WithStmt(gen, node):
         # codegen instead of `try`). It does NOT re-emit the teardown when the
         # interceptor already did it above (`_teardown_done`).
         if not gen._last_was_terminal:
-            gen._emit("  mojo_exc_pop ();")
+            gen._rt_void('mojo_exc_pop', [])
             _with_emit_exits(gen, _ctx_ts, _ctx_vs, _ctx_sns, _gctx_bases, _gctx_vs)
-            gen._emit(f"  goto {bb_after};")
+            gen._goto(bb_after)
         elif not _teardown_done[0]:
-            gen._emit("  mojo_exc_pop ();")
+            gen._rt_void('mojo_exc_pop', [])
             _with_emit_exits(gen, _ctx_ts, _ctx_vs, _ctx_sns, _gctx_bases, _gctx_vs)
 
         gen._emit_label(bb_exc)
-        gen._emit("  mojo_exc_pop ();")
+        gen._rt_void('mojo_exc_pop', [])
         # The body's exception arrived by longjmp (mojo_raise), which does not set
         # the pending flag: it is in flight by definition here. Mark it, so the
         # re-raise check after the exits sees it. Only a generator context
         # manager that swallows the exception clears it, and that is the one
         # suppression the check exists to honour. Without the mark the exception
         # was dropped silently, and the enclosing `try` never ran its handler.
-        gen._emit("  mojo_exc_pending_set (1);")
+        gen._rt_void('mojo_exc_pending_set', ['1'])
         _with_emit_exits(gen, _ctx_ts, _ctx_vs, _ctx_sns, _gctx_bases, _gctx_vs, True)
         # A context manager may suppress the exception (e.g. a
         # @contextlib.contextmanager generator that catches and does not
@@ -7203,16 +7496,16 @@ def _gen_stmt_WithStmt(gen, node):
         # exits.
         _pend = gen._call_expr('int', 'mojo_exc_pending_get', [])
         _has_pend = gen._new_temp('_Bool')
-        gen._emit(f"  {_has_pend} = {_pend} != 0;")
+        gen._binop_into(_has_pend, _pend, '!=', '0')
         _bb_reraise = gen._new_bb()
         _bb_supp = gen._new_bb()
-        gen._emit(f"  if ({_has_pend}) goto {_bb_reraise}; else goto {_bb_supp};")
+        gen._cond_goto(_has_pend, _bb_reraise, _bb_supp)
         gen._emit_label(_bb_reraise)
-        gen._emit("  mojo_raise ();")
+        gen._rt_void('mojo_raise', [])
         if not gen._last_was_terminal:
-            gen._emit(f"  goto {bb_after};")
+            gen._goto(bb_after)
         gen._emit_label(_bb_supp)
-        gen._emit(f"  goto {bb_after};")
+        gen._goto(bb_after)
 
         gen._emit_label(bb_after)
     else:

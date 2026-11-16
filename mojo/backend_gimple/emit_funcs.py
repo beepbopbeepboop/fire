@@ -59,7 +59,7 @@ from mojo.middle.funcs_shared import *  # noqa: F401,F403
 from mojo.middle.funcs_shared import (
     _SELFHOST_EXTRA_FIELD_CACHE, _as_dict, _as_funcdef_node, _as_str, _as_structdef_node, _find_generic_source,
     _find_imported_struct, _find_symbol_home_module, _from_import_name_is_submodule, _resolved_export_entry, _imported_field_ctype, _local_sibling_module_exports, _note_struct_attr_alias, _note_struct_import_alias, _note_vararg_trailing_param_types, _pair_key,
-    _param_ctype, _parsed_import, _resolve_import_module_qualifier, _resolve_reexported_closure_func, _resolve_test_relative_module, _ris_base,
+    _param_ctype, _parsed_import, _reexported_defining_qualifier, _resolve_import_module_qualifier, _resolve_reexported_closure_func, _resolve_test_relative_module, _ris_base,
     _ris_collect, _scan_from_imports_flat, _selfhost_begin_compile, _selfhost_extracted_fn_index, _selfhost_files_key, _selfhost_gen_self_param_ctype, _selfhost_parsed_source, _sgfs_resolve_ann, _signature_ctypes,
     _struct_method_overload_ids, _struct_method_qualifier
 )
@@ -142,7 +142,7 @@ def _gen_stmt_FunctionDef(gen, node: FunctionDef):
         env_var  = f"_env_{node.name}"
         alloc_fn = f"_alloc_{ci.env_struct}"
         gen._declare_var(env_var, f"{ci.env_struct} *")
-        gen._emit(f"  {env_var} = {alloc_fn} ();")
+        gen._rt_into(env_var, alloc_fn, [])
         for vname, vtype in ci.captures:
             # The FIELD's type, once, for every branch below — a by-reference
             # capture (`ci.mut_names`) is stored as a pointer to the owner's
@@ -439,10 +439,10 @@ def _gen_stmt_FromImportStmt(gen, node):
                 # two-step GIMPLE-safe sequence _lower_IdentExpr's global-read
                 # branch and the submod.GLOBAL branch both emit).
                 raw_ptr = gen._new_val(_gv_decl, f'{_gv_field}')
-                vp = gen._new_val('void *', f'(void *){raw_ptr}')
-                gen._emit(f"  {gen._cname(symbol_name)} = (int64_t){vp};")
+                vp = gen._cast('void *', raw_ptr)
+                gen._cast_into(f"{gen._cname(symbol_name)}", 'int64_t', vp)
             else:
-                gen._emit(f"  {gen._cname(symbol_name)} = {_gv_field};")
+                gen._copy(f"{gen._cname(symbol_name)}", _gv_field)
             continue
         # BUG-2026-021: resolve the name for real when the module is
         # resolvable — a function-scoped `from sibling import f` used to fall
@@ -522,11 +522,14 @@ def _gen_stmt_FromImportStmt(gen, node):
         if isinstance(_fi_info, dict) and _fi_info.get('signature'):
             if not (isinstance(gen.imported_symbols.get(symbol_name), dict)
                     and 'signature' in gen.imported_symbols[symbol_name]):
+                # The signature stays under the DEFINING name, exactly as
+                # the module-scope path (`_register_sym`) stores it: it
+                # describes the defining function, and the local alias is
+                # only a binding. The import-extern block renames the
+                # original identifier to the C symbol (`original_name` ->
+                # `csym` below); renaming it to the alias here made that
+                # rename a no-op and left the extern under the alias name.
                 _fi_sig = _fi_info['signature']
-                if symbol_name != name:
-                    import re as _re_fi
-                    _fi_sig = _re_fi.sub(r'\b' + _re_fi.escape(name) + r'\b',
-                                         symbol_name, _fi_sig, count=1)
                 gen.imported_symbols[symbol_name] = {
                     # `_fi_eff_mod`, not `node.module`: when the name only
                     # REACHES this module through a re-export, every reader
@@ -633,6 +636,16 @@ def _gen_stmt_FromImportStmt(gen, node):
                         ]
                 if _fi_pts:
                     gen._imported_home_param_types[_pair_key(_fi_home, symbol_name)] = list(_fi_pts)
+            if symbol_name != name:
+                # The C symbol every call site under this alias is emitted
+                # with, resolved HERE, inside the function-body scope whose
+                # `record_flat=False` home binding `_func_csym` reads. The
+                # module-level import-extern preamble runs after that scope
+                # is popped, so resolving it there drops the qualifier and
+                # declares the bare name (a second, independent mismatch
+                # with the call site). The preamble reads this instead.
+                gen.imported_symbols[symbol_name]['csym'] = _as_str(
+                    gen._func_csym(symbol_name))
             # Param defaults too — same gap as the top-level loop had
             # before its own BUG-2026-020 fix.
             try:
@@ -703,8 +716,22 @@ def _gen_stmt_FromImportStmt(gen, node):
         # consults, and `Alias(...)` inside the function built the generic
         # opaque-constructor fallback. Same shared writer, so the two
         # scopes cannot disagree about what the alias names.
+        #
+        # When the writer confirms the aliased name IS a class, stop here:
+        # the module-scope twin deliberately never puts a class binding in
+        # `imported_symbols` ("a function I can emit an extern for"), and
+        # falling through to the bare no-signature tail below did exactly
+        # that — the extern pass emitted a weak `int64_t Alias (...)`
+        # "unavailable in compiled mode" stub and every value read of the
+        # alias bound to it (`g = Alias` printed `<function Alias at ...>`).
+        # The alias's identity lives in `_struct_import_aliases`, which the
+        # constructor dispatch and the IdentExpr class-value lowering both
+        # consult. First-writer-wins is preserved by the shared writer.
+        _is_class_alias = None
         if not getattr(node, 'wildcard', False):
-            gen._note_struct_import_alias(node.module, symbol_name, name)
+            _is_class_alias = gen._note_struct_import_alias(node.module, symbol_name, name)
+        if _is_class_alias is not None:
+            continue
         # Use known signature if available. Default to 'int64_t' (NOT
         # 'int') for unknown symbols — this must match the fallback
         # return type every other unknown-callee path in this file
@@ -777,13 +804,13 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
             bb_merge = gen._new_bb()
             bb_true = gen._new_bb()
             bb_false = bb_merge
-            gen._emit(f"  if ({cond_v_bool}) goto {bb_true}; else goto {bb_false};")
+            gen._cond_goto(f"{cond_v_bool}", bb_true, f"{bb_false}")
             gen._emit_label(bb_true)
             _bscope = ginf._open_block_scope(gen)
             for s in node.then_body:
                 gen.gen_stmt(s)
             ginf._close_block_scope(gen, _bscope)
-            gen._emit(f"  goto {bb_merge};")
+            gen._goto(bb_merge)
             gen._emit_label(bb_merge)
             if getattr(node, 'else_body', None):
                 for s in node.else_body:
@@ -815,7 +842,7 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
             # Unknown at compile time: emit as runtime branch
             _, cv = gen.lower_expr(elif_cond)
             bb_t = gen._new_bb(); bb_m = gen._new_bb()
-            gen._emit(f"  if ({cv}) goto {bb_t}; else goto {bb_m};")
+            gen._cond_goto(cv, bb_t, bb_m)
             gen._emit_label(bb_t)
             gen._comptime_runtime_depth = getattr(gen, '_comptime_runtime_depth', 0) + 1
             try:
@@ -825,7 +852,7 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
                 gen._close_block_scope(_bscope)
             finally:
                 gen._comptime_runtime_depth -= 1
-            gen._emit(f"  goto {bb_m};")
+            gen._goto(bb_m)
             gen._emit_label(bb_m)
             return
         if node.else_body:
@@ -847,13 +874,13 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
         else:
             bb_false = bb_merge
         bb_true = gen._new_bb()
-        gen._emit(f"  if ({cond_v}) goto {bb_true}; else goto {bb_false};")
+        gen._cond_goto(cond_v, bb_true, f"{bb_false}")
         gen._emit_label(bb_true)
         _bscope = gen._open_block_scope()
         for s in node.then_body:
             gen.gen_stmt(s)
         gen._close_block_scope(_bscope)
-        gen._emit(f"  goto {bb_merge};")
+        gen._goto(bb_merge)
         # elif chains
         for _elif_idx, (elif_cond, elif_body) in enumerate(elifs):
             gen._emit_label(bb_false)
@@ -864,20 +891,20 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
                 bb_false = gen._new_bb()
             else:
                 bb_false = bb_merge
-            gen._emit(f"  if ({elif_cv}) goto {bb_elif_true}; else goto {bb_false};")
+            gen._cond_goto(f"{elif_cv}", bb_elif_true, f"{bb_false}")
             gen._emit_label(bb_elif_true)
             _bscope = gen._open_block_scope()
             for _elif_stmt in elif_body:
                 gen.gen_stmt(_elif_stmt)
             gen._close_block_scope(_bscope)
-            gen._emit(f"  goto {bb_merge};")
+            gen._goto(bb_merge)
         if has_else:
             gen._emit_label(bb_false)
             _bscope = gen._open_block_scope()
             for s in node.else_body:
                 gen.gen_stmt(s)
             gen._close_block_scope(_bscope)
-            gen._emit(f"  goto {bb_merge};")
+            gen._goto(bb_merge)
         gen._emit_label(bb_merge)
     finally:
         gen._comptime_runtime_depth -= 1
@@ -2365,7 +2392,8 @@ def _commit_home_def_pts(gen, node) -> None:
     call). See `_record_home_def_pts`'s docstring for the companion
     failure (a later NON-EMITTING re-compile clobbering the emitted
     value) that rules out blanket last-wins."""
-    sig = gen._signature_ctypes(node.params, node)
+    sig = [gimple_ctypes.c_client_callable_ctype(t)
+           for t in gen._signature_ctypes(node.params, node)]
     if not sig:
         return
     store = getattr(gen, '_home_def_param_types', None)
@@ -2444,7 +2472,7 @@ def _home_def_return_type(gen, qualifier: str, bare_name: str):
     return store.get(_pair_key(qualifier, bare_name))
 
 
-def _imported_def_pts(gen, bare_name: str, definer_only: bool = False) -> list | None:
+def _imported_def_pts(gen, bare_name: str) -> list | None:
     """BUG-2026-024 helper: the parameter ctypes recorded for `bare_name` by
     its HOME module at FromImportStmt registration time
     (_imported_home_param_types, keyed (sanitized_home_qualifier, name)),
@@ -2463,10 +2491,15 @@ def _imported_def_pts(gen, bare_name: str, definer_only: bool = False) -> list |
     vs mod.computer.network.get_energy -> call sites emitted
     computer_case_get_energy_77b31a against definition ..._0ed997).
 
-    `definer_only=True` skips the importer's own snapshot tier, so a hit means
-    a unit that DEFINES the name committed this signature (module_gen's extern
-    block uses it: an extern may only be re-typed from a definition that is
-    really in the translation unit).
+    Both tiers below are read for every caller. The import-extern block used
+    to pass `definer_only=True` so an extern could only be re-typed from a
+    definition really in the translation unit, but that left it with
+    `module_loader`'s text-scan arity whenever the definition belonged to
+    ANOTHER unit (the ordinary single-module compile): the scan drops
+    unannotated parameters, so the extern declared fewer arguments than the
+    call sites — whose mangled suffix comes from `_effective_param_types` —
+    passed. It now reads the same list the name was hashed from, which is
+    what both tiers exist to supply.
 
     Never raises: an _AMBIGUOUS_FUNC_HOME entry resolves to None here so
     the caller falls through to the shared-slot tier; the authoritative
@@ -2531,7 +2564,7 @@ def _imported_def_pts(gen, bare_name: str, definer_only: bool = False) -> list |
             pts = _def_store.get(_pair_key(_sq, bare_name))
             if pts is not None:
                 return pts
-        if store and not definer_only:
+        if store:
             pts = store.get(_pair_key(_sq, bare_name))
             if pts is not None:
                 return pts
@@ -2554,7 +2587,46 @@ def _effective_param_types(gen, bare_name: str) -> list | None:
         pts = _imported_def_pts(gen, bare_name)
     if pts is None:
         pts = gen.func_param_types.get(bare_name)
+    if pts is None:
+        pts = _import_entry_param_types(gen, bare_name)
+    if pts:
+        pts = [gimple_ctypes.c_client_callable_ctype(p) for p in pts]
     return pts
+
+
+def _import_entry_param_types(gen, bare_name: str) -> list | None:
+    """Bare c parameter types read out of the symbol's OWN import entry.
+
+    The designated tiers above are all populated by registration passes that
+    run after gen_module's early `/* from <mod> */` extern block, so on that
+    first pass they are empty and `_overload_suffix` hashed the empty list —
+    the extern went out as `extern char * mojo_middle_types__mojo_type
+    (char * ann)` (right qualifier, NO suffix) while every call site,
+    resolved later, emitted `mojo_middle_types__mojo_type_d719e0`. Two spellings
+    of one function: gcc reports the call as an implicit declaration, then
+    "conflicting types" against the real prototype.
+
+    `imported_symbols[name]['c_parameters']` is the one store that IS filled by
+    then, but it keeps the parameter NAMES (`['char * ann']`) while the
+    overload hash is defined over the BARE types (`['char *']` -> `_d719e0`).
+    Strip the trailing identifier and the hash matches the defining module's
+    own compile. Guarded on a `'signature'` being present so a module ALIAS
+    entry (`{module, return_type: 'unknown'}`) can never be hashed as a
+    function.
+    """
+    _info = _as_dict(_as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name))
+    if not _info or not _as_str(_info.get('signature')):
+        return None
+    _cps = _info.get('c_parameters')
+    if not isinstance(_cps, list) or not _cps:
+        return None
+    _out = []
+    for _cp in _cps:
+        _s = _as_str(_cp)
+        if not _s:
+            continue
+        _out.append(re.sub(r'\s+[A-Za-z_][A-Za-z0-9_]*$', '', _s))
+    return _out or None
 
 
 def _overload_suffix(gen, bare_name: str) -> str:
@@ -2666,31 +2738,6 @@ def _note_own_func_home(gen, bare_name: str, module_name: str,
         home[bare_name] = gimple_codegen._AMBIGUOUS_FUNC_HOME
 
 
-def _find_decl_location(gen, module: str, name: str):
-    """Best-effort `(path, line, col)` of `name`'s top-level declaration in
-    `module`'s source, for an ambiguity note. None when the module or the
-    declaration cannot be located."""
-    import os as _os
-    try:
-        _p = gen._submodule_source_path(module)
-    except Exception:
-        _p = None
-    if not _p:
-        return None
-    try:
-        with open(_p, 'r') as _f:
-            _lines = _f.readlines()
-    except Exception:
-        return None
-    import re as _re
-    _pat = _re.compile(r'^\s*(?:def|fn|struct|trait|enum|alias|comptime|var|let)\s+'
-                       + _re.escape(name) + r'\b')
-    for _i, _ln in enumerate(_lines, 1):
-        if _pat.match(_ln):
-            return (_p, _i, 1)
-    return None
-
-
 def _push_import_scope(gen) -> dict:
     """Push a fresh lexical-scope import-binding map onto
     _import_scope_stack (see its docstring) and return it — used at the
@@ -2734,7 +2781,53 @@ def _collect_body_import_bindings(gen, node_list: list, scope: dict,
     to a different module, the unbound reference is ambiguous and is
     refused rather than silently resolved to either one."""
     for stmt in node_list:
-        if isinstance(stmt, gimple_ctypes.FromImportStmt) and not getattr(stmt, 'wildcard', False):
+        if isinstance(stmt, gimple_ctypes.ImportStmt):
+            # A plain `import M as A` binds a MODULE NAMESPACE in this
+            # lexical scope, not a symbol: record it exactly as
+            # `_gen_stmt_ImportStmt` will when the body is emitted (module
+            # alias set + a `{module, return_type: 'unknown'}` entry), and
+            # record the name -> qualifier binding in the scope frame the
+            # same way the `FromImportStmt` branch below does. Without the
+            # frame entry, a lifted closure (`_gen_lifted_closure_body`
+            # seeds its scope from `_func_import_frames`, and the
+            # whole-module pre-scan fills that BEFORE any body is emitted)
+            # cannot see an alias its enclosing function binds, so
+            # `A.member(...)` inside the closure lowers on an unknown
+            # name: a placeholder receiver plus a bare/stubbed callee
+            # instead of the qualified symbol. Without the alias-set entry
+            # the module-marker branches (`_lower_MemberExpr`,
+            # `_lower_IdentExpr`, the module-qualified call paths) never
+            # recognize it as a namespace at all.
+            #
+            # `__impmod__` marks the binding as a plain-import alias so the
+            # `FromImportStmt` ambiguity check below does not treat a later
+            # `from Y import A` (a legal Python shadow, not an ambiguous
+            # same-name import) as an error.
+            for _im_mod_raw, _im_alias_raw in gimple_ctypes._import_targets(stmt):
+                _im_mod = gimple_ctypes._as_str(_im_mod_raw)
+                _im_alias = gimple_ctypes._as_str(_im_alias_raw)
+                # `import a.b` (no alias) binds the top-level package name
+                # `a` — same rule as `_gen_stmt_ImportStmt`.
+                if _im_alias:
+                    _im_local = _im_alias
+                elif '.' in _im_mod:
+                    _im_local = _im_mod[:_im_mod.index('.')]
+                else:
+                    _im_local = _im_mod
+                if not _im_local:
+                    continue
+                _im_q = gen._resolve_import_module_qualifier(_im_mod)
+                if not _im_q:
+                    continue
+                scope[_im_local] = _im_q
+                scope['__mod__' + _im_local] = _im_mod
+                scope['__impmod__' + _im_local] = _im_mod
+                gen._module_alias_names.add(_im_local)
+                gen.imported_symbols[_im_local] = {
+                    'module': _im_mod,
+                    'return_type': 'unknown',
+                }
+        elif isinstance(stmt, gimple_ctypes.FromImportStmt) and not getattr(stmt, 'wildcard', False):
             for _fip3 in (getattr(stmt, 'name_alias_strs', None) or []):
                 nm = gimple_ctypes._fi_name(_fip3)
                 alias = gimple_ctypes._fi_alias(_fip3)
@@ -2762,7 +2855,8 @@ def _collect_body_import_bindings(gen, node_list: list, scope: dict,
                     continue
                 _local_nm = alias if alias else nm
                 _prev_q = scope.get(_local_nm)
-                if _prev_q is not None and _prev_q != q:
+                if (_prev_q is not None and _prev_q != q
+                        and ('__impmod__' + _local_nm) not in scope):
                     # The same name imported from two different modules into
                     # one function scope is ambiguous (modular's
                     # import_fn_scope_ambiguous.mojo). A re-import from the
@@ -2770,30 +2864,13 @@ def _collect_body_import_bindings(gen, node_list: list, scope: dict,
                     # pre-scan, so the diagnostic points at the SECOND import
                     # (the body pass runs after this map is already filled and
                     # would otherwise flag the first one).
-                    _iln = getattr(stmt, 'line', 0) or 0
-                    _ilc = getattr(stmt, 'col', 0) or 0
-                    _ifn = getattr(gen, '_current_filename', '') or ''
-                    _iat = f'{_ifn}:{_iln}:{_ilc}: ' if _ifn else f'{_iln}:{_ilc}: '
-                    # Notes naming where each module declares the name, as
-                    # modular does (`note: 'X' declared here` / `also declared
-                    # here`). Best-effort: resolve each module to a source
-                    # file and find the declaration line.
-                    _prev_mod = scope.get('__mod__' + _local_nm)
-                    _decls = []
-                    for _mod in (_prev_mod, stmt.module):
-                        if not _mod:
-                            continue
-                        _d = _find_decl_location(gen, _mod, _local_nm)
-                        if _d:
-                            _decls.append(_d)
-                    _note_txt = ''
-                    if len(_decls) == 2:
-                        _note_txt = (f"\n{_decls[0][0]}:{_decls[0][1]}:{_decls[0][2]}: "
-                                     f"note: '{_local_nm}' declared here")
-                        _note_txt += (f"\n{_decls[1][0]}:{_decls[1][1]}:{_decls[1][2]}: "
-                                      f"note: '{_local_nm}' also declared here")
-                    raise RuntimeError(
-                        f"{_iat}error: import of '{_local_nm}' is ambiguous{_note_txt}")
+                    # The message and its notes come from the one shared
+                    # formatter (mojo/middle/import_ambiguity.py), the same one
+                    # the module-scope check uses.
+                    from mojo.middle.import_ambiguity import ambiguous_import_error
+                    raise RuntimeError(ambiguous_import_error(
+                        gen, _local_nm, scope.get('__mod__' + _local_nm), stmt.module,
+                        getattr(stmt, 'line', 0) or 0))
                 scope[_local_nm] = q
                 scope['__mod__' + _local_nm] = stmt.module
                 _lex = getattr(gen, '_lexical_func_import_homes', None)
@@ -2979,6 +3056,22 @@ def _func_qualifier(gen, bare_name: str) -> str:
         # to layer on the per-compile `_inline_module_qualifiers` remap,
         # which needs a `gen`.
         from mojo.middle.module_shared import module_qualifier
+        # An EMPTY module name means "no module" (the root compile's own
+        # `GimpleGen` is built without one), so it must sanitize to no
+        # qualifier. Without this guard the remap below answered for it:
+        # `_inline_module_qualifiers` is keyed by the SANITIZED module of
+        # every inlined file AND by `module.lstrip('.')...` for relative
+        # imports (`funcs_shared.py:1276`), so a `from . import x` writes
+        # the key `''` — and the last such writer in a whole-closure build
+        # was `mojo.middle`, making `_sanitize_qualifier('')` return
+        # `mojo_middle`. Every function the ROOT module defined then got a
+        # spurious `mojo_middle_` prefix while its importers' call sites
+        # (resolved through their own non-empty module) stayed bare:
+        # fire.py's `build_executable` was emitted as
+        # `mojo_middle_build_executable_d8f39a` against call sites emitting
+        # `build_executable_d8f39a` — undefined symbol at link.
+        if not q:
+            return ''
         key = module_qualifier(q)
         resolved = gen._inline_module_qualifiers.get(key, key)
         return module_qualifier(resolved)
@@ -3056,6 +3149,32 @@ def _func_qualifier(gen, bare_name: str) -> str:
                 if _sanitize_qualifier(_lq) != _cand:
                     raise RuntimeError(_ambiguous_func_import_error(bare_name))
         return _cand
+    # Tier 4 — the symbol's OWN import entry. Every writer that records a
+    # genuine imported function (`_register_sym`, `_gen_stmt_FromImportStmt`'s
+    # body pass, the re-export resolver) stores the DEFINING module in
+    # `imported_symbols[name]['module']`, and `_func_csym` needs that module
+    # to build the same mangled symbol the defining module's own compile
+    # emitted. Tiers 1-3 are all populated by the import scan, which runs
+    # AFTER gen_module's early `/* from <mod> */` extern block — so on that
+    # first pass every tier misses and this name used to come back
+    # unqualified. The extern was then emitted as `extern char * _mojo_type
+    # (...)` while the call sites, resolved later, emitted
+    # `mojo_middle_types__mojo_type_d719e0` — "implicit declaration of
+    # function ... did you mean ..." plus a conflicting weak
+    # `int64_t _mojo_type (...)` "unavailable in compiled mode" stub from the
+    # call sites that still saw the bare name.
+    #
+    # Guarded on a `'signature'` being present (and `return_type` not
+    # `unknown`) so a module ALIAS entry — `{module, return_type: 'unknown'}`,
+    # written by `_gen_stmt_ImportStmt`/the submodule-alias path — can never
+    # be mistaken for a function and inherit a bogus qualifier.
+    _imp4 = getattr(gen, 'imported_symbols', None)
+    if _imp4 and bare_name in _imp4:
+        _info4 = _as_dict(_imp4[bare_name])
+        if _as_str(_info4.get('signature')) and _info4.get('return_type') != 'unknown':
+            _mod4 = _as_str(_info4.get('module'))
+            if _mod4 and _mod4 != 'unknown':
+                return _sanitize_qualifier(_mod4)
     return ''
 
 
@@ -3304,7 +3423,7 @@ def _seed_annotated_param_elem_types(gen, node) -> None:
         _pbase = _pa.split('[', 1)[0].strip()
         if _pbase in ('Tuple', 'tuple') and '[' in _pa:
             gen._ensure_tuple_struct(_pa)
-        if _pbase not in ('list', 'List', 'set', 'Set', 'frozenset', 'dict', 'Dict', 'Span') or '[' not in _pa:
+        if _pbase not in ('list', 'List', 'set', 'Set', 'frozenset', 'dict', 'Dict', 'Span', 'Array', 'FixedSizeArray') or '[' not in _pa:
             continue
         _pin = gimple_ctypes._split_top_level_commas(
             _pa[_pa.index('[') + 1:_pa.rindex(']')].strip())
@@ -3331,7 +3450,12 @@ def _seed_annotated_param_elem_types(gen, node) -> None:
         # char* (the `_mojo_at_int64_t` / `*` errors in python.mojo's
         # Python.dict(tuples: Span[Tuple[...], _]) body, which only became
         # visible once that overload's signature was correct).
-        if _pbase == 'Span':
+        # `Array[T, N]` and `FixedSizeArray[T, N]` carry the count SECOND, so
+        # they take their element from the first bracket argument too — see
+        # `bugs/hard/CODEGEN_simd_and_array_values_erase_to_int64.md`. Without this
+        # their two-arg bracket fails the `len(_pin) != 1` gate below and the
+        # parameter's element type was never seeded.
+        if _pbase in ('Span', 'Array', 'FixedSizeArray'):
             if not _pin or not _pin[0].strip():
                 continue
             _pin = [_pin[0]]
@@ -3359,6 +3483,17 @@ def _seed_annotated_param_elem_types(gen, node) -> None:
                 gen._nested_elem_types.setdefault(bare, _sc)
         else:
             _ec = _annotated_elem_ctype(gen, _eann)
+            if _ec == 'float':
+                # `Float32` elements of a container are stored as C `double`
+                # (the Array/FixedSizeArray constructor arm does the same:
+                # `MojoList`'s float elements are doubles — emit_calls.py
+                # `_elem_ct == 'float' -> 'double'`). Without this a
+                # param-seeded element stayed `float`, so `a[0]` read
+                # `mojo_list_get_float` and `Span(a)` read `_mojo_at_float`,
+                # while the same value built by a constructor read
+                # `mojo_list_get_double`/`_mojo_at_double` — see
+                # `bugs/hard/CODEGEN_simd_and_array_values_erase_to_int64.md`.
+                _ec = 'double'
             if _ec and _ec != 'int64_t':
                 gen._elem_types.setdefault(bare, _ec)
 
@@ -3443,7 +3578,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
     # Set module context for global field access
     gen._current_module_ctx = gen.module_name if len(gen.module_name) > 0 else "root"
     gen.current_func_name = node.name
-    # A module-level function is not a method: clear the struct a previous
+    gen._current_func_node = node    # A module-level function is not a method: clear the struct a previous
     # METHOD body left behind (the method path sets it and never resets it).
     # A stale name made a local called `cls` here take the classmethod arm of
     # `_lower_MemberExpr`, lowering `cls.methods` to a dynamic
@@ -3599,6 +3734,8 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
             ret_type = 'int64_t'
 
     gen.func_ret_type = ret_type
+    gen.current_func_ret_ann = (
+        node.return_type if isinstance(node.return_type, str) else '')
     # Sync so forward declarations (Phase 2b) match Phase 2a inference
     gen.func_return_types[node.name] = ret_type
     # ...and so does every CALL SITE of this definition, which reaches this
@@ -3657,6 +3794,11 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
             ctype = 'MojoList *'
         else:
             ctype = gen._param_ctype(pname, ptype, node)
+        # A callable-valued parameter is typed `std::function<...>` for C++
+        # coroutine units, but a C-emitted function spells it as the runtime's
+        # boxed word. `emit_funcs` writes C/GIMPLE output, so keep the C form
+        # in the signature, stored param types and the body's var type.
+        ctype = gimple_ctypes.c_client_callable_ctype(ctype)
         safe_bare = gen._param_safe_name(bare)
         gen.var_types[bare] = ctype
         if safe_bare != bare:
@@ -3697,7 +3839,10 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
     params_str = ', '.join(param_strs) if param_strs else 'void'
     # Record that this function takes varargs so call sites can pack args
     if has_varargs:
-        gen.func_param_types[node.name] = gen._signature_ctypes(node.params, node)
+        gen.func_param_types[node.name] = [
+            gimple_ctypes.c_client_callable_ctype(t)
+            for t in gen._signature_ctypes(node.params, node)
+        ]
         gen._note_vararg_trailing_param_types(node)
     # The emit is the authority for the shared signature store: commit the
     # exact param types this definition's symbol/prototype were built from,
@@ -3709,7 +3854,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
 
     # For main (in main module only), call class-attr initializer first
     if node.name == 'main' and gen.emit_struct_defs:
-        gen._emit('  _mojo_classattr_init ();')
+        gen._rt_void('_mojo_classattr_init', [])
 
     gen._seed_mut_captured_local_types(node.name)
     gen._seed_addressed_locals(node.body)
@@ -3774,7 +3919,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         _n_body_lines = len(gen.body_lines)
         _last_body_line = gen.body_lines[_n_body_lines - 1] if _n_body_lines > 0 else ''
         if not _last_body_line.strip().startswith('return'):
-            gen._emit('  return 0;')
+            gen._ret('0')
 
     # For main function in root module, rename to _gimple_main and create wrapper
     # For main function in library module, rename to _{module}_main to avoid collision
@@ -3870,7 +4015,8 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         lines.append(f"#if USE_PYTHON")
         lines.append(f"  Py_Finalize ();")
         lines.append(f"#endif")
-        lines.append(f"  return result;")
+        # `main` returns a C `int`; `result` has the Mojo `main`'s own type.
+        lines.append(f"  return (int)result;")
         lines.append(f"}}")
 
     gen._pop_import_scope()
@@ -3889,16 +4035,22 @@ def _gen_toplevel(gen, toplevel_stmts: list) -> str:
     else:
         fn_name = gimple_ctypes._module_toplevel_name(gen.module_name)
     gen.current_func_name = fn_name
-    gen._current_struct_name = ""   # top-level code is outside any method body
-    gen.func_ret_type = 'void'
+    gen._current_func_node = None
+    gen._current_struct_name = ""   # top-level code is outside any method body    gen.func_ret_type = 'void'
+    gen.current_func_ret_ann = ''
     gen.func_return_types[fn_name] = 'void'
 
     # Generate code for each top-level statement
     gen._in_toplevel_gen = True
+    gen._toplevel_bound_globals = []
     gen._frame_enter_module()
     try:
         for stmt in toplevel_stmts:
             gen.gen_stmt(stmt)
+            # AFTER the statement is lowered: a `globals()` inside this
+            # statement must see only the names bound by earlier ones (see
+            # `emit_infra.lower_module_globals_read`).
+            ginf.note_toplevel_bindings(gen, stmt)
     finally:
         gen._in_toplevel_gen = False
     gen._frame_leave()
@@ -4789,9 +4941,9 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     # Key by overload so overloaded methods don't share closure state (each
     # overload's lifted closures + capture env are distinct).
     gen.current_func_name = f"{struct_name}_{node.name}{overload_id}"
+    gen._current_func_node = node
     gimple_exprtypes.record_bool_params(gen, node)
     gen._current_struct_name = struct_name  # for Self() constructor call lowering
-
     # Seed param types for pre-pass inference
     for i, (pname, ptype) in enumerate(node.params):
         # Strip Mojo parameter modifiers (inout, borrowed, etc.)
@@ -4895,6 +5047,8 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
             ret_type = 'void'
 
     gen.func_ret_type = ret_type
+    gen.current_func_ret_ann = (
+        node.return_type if isinstance(node.return_type, str) else '')
     # Sync so forward declarations (Phase 2b) match Phase 2a inference.
     # Store BOTH the base name (for single-overload lookups) and the
     # per-overload keyed name (so multi-overload methods don't clobber each other).
@@ -4930,7 +5084,10 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     if has_varargs:
         # Keep self + any fixed params before *args, then pack the rest; e.g.
         # __call__(self, interpreter, *args) must keep `interpreter`.
-        gen.func_param_types[method_full_name] = gen._signature_ctypes(node.params, node, struct_name)
+        gen.func_param_types[method_full_name] = [
+            gimple_ctypes.c_client_callable_ctype(t)
+            for t in gen._signature_ctypes(node.params, node, struct_name)
+        ]
     # Prefer THIS overload's own suffixed entry (registered in Pass 2b-bis,
     # gimple_codegen.py's per-struct-method overload-candidate pass) over
     # the bare/unsuffixed key. A later pre-pass (~line 10907, "CRITICAL:
@@ -4985,6 +5142,10 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                     ctype = gen._resolve_type(ptype)
             else:
                 ctype = gen._param_ctype(pname, ptype, node)
+        # A callable-valued parameter is typed `std::function<...>` for C++
+        # coroutine units, but a C-emitted method spells it as the runtime's
+        # boxed word.
+        ctype = gimple_ctypes.c_client_callable_ctype(ctype)
         gen.var_types[bare] = ctype
         # Register in _actual_types so _get_actual_type resolves the real
         # type for for-loop iterables and other dispatch paths. Must happen

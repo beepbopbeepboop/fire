@@ -940,6 +940,12 @@ void mojo_print_stderr(char *str) {
 }
 
 /* File I/O — via Python (if enabled) or via C stdio */
+/* The open-file registry's definition is below (`_reg_file`, next to the
+ * container registries); the opaque open/close pair above it needs these
+ * first. See `mojo_is_registered_file`'s comment for why the registry
+ * exists. */
+void mojo_file_register(int64_t fh);
+void mojo_file_unregister(int64_t fh);
 #if USE_PYTHON
 MojoFileHandle mojo_open(char *filename, char *mode) {
     PyObject *open_func = PyObject_GetAttrString(
@@ -957,12 +963,14 @@ MojoFileHandle mojo_open(char *filename, char *mode) {
         return NULL;
     }
 
+    mojo_file_register((int64_t)(intptr_t)fh);
     return (MojoFileHandle)fh;
 }
 
 void mojo_close(MojoFileHandle fh) {
     if (!fh) return;
 
+    mojo_file_unregister((int64_t)(intptr_t)fh);
     PyObject *file_obj = (PyObject *)fh;
     PyObject *close_result = PyObject_CallMethod(file_obj, "close", NULL);
 
@@ -1095,11 +1103,15 @@ MojoFileHandle mojo_open(char *filename, char *mode) {
         mojo_exc_obj_set(heap_msg);
         mojo_raise();
     }
+    mojo_file_register((int64_t)(intptr_t)f);
     return (MojoFileHandle)f;
 }
 
 void mojo_close(MojoFileHandle fh) {
-    if (fh) fclose((FILE *)fh);
+    if (fh) {
+        mojo_file_unregister((int64_t)(intptr_t)fh);
+        fclose((FILE *)fh);
+    }
 }
 
 int64_t mojo_write(MojoFileHandle fh, char *data, int64_t len) {
@@ -1255,6 +1267,37 @@ static _PtrReg _reg_list;
 int mojo_is_registered_list(int64_t addr) {
     if (addr < 65536) return 0;
     return _pr_has(&_reg_list, (uint64_t)addr);
+}
+
+/* Registry of every OPEN FILE word this runtime handed out (`mojo_open`,
+ * `mojo_open_file`, `mojo_open_file_ex`), so a `for line in <file>:` over a
+ * value whose C type is the untyped `int64_t` word can tell a file handle
+ * from a container at run time. A word of unknown kind is iterable as a
+ * list, a dict or a set (`mojo_iter_word`), and a file is the fourth kind:
+ * without this registry the only answers were to read the FILE* as a
+ * MojoList (garbage length, body silently ran zero times — the c-analyzer
+ * `c_common/tables.py` consumer's `bad header ''`) or to report "object is
+ * not iterable". Membership is positive evidence, like `_reg_list`: only an
+ * address this runtime itself returned for an open is registered, so a plain
+ * integer/pointer word can never be mistaken for a file. `mojo_close`
+ * removes the entry; a handle the program never closes (the A3 path's
+ * `with open(...)` has no teardown) stays registered, which keeps it
+ * iterable for as long as the word exists. */
+static _PtrReg _reg_file;
+
+void mojo_file_register(int64_t fh) {
+    if (fh < 65536) return;
+    _pr_add(&_reg_file, (uint64_t)fh);
+}
+
+void mojo_file_unregister(int64_t fh) {
+    if (fh < 65536) return;
+    _pr_del(&_reg_file, (uint64_t)fh);
+}
+
+int mojo_is_registered_file(int64_t addr) {
+    if (addr < 65536) return 0;
+    return _pr_has(&_reg_file, (uint64_t)addr);
 }
 
 /* Registry of every `char *` string this runtime is responsible for that is
@@ -1865,6 +1908,19 @@ int64_t mojo_double_to_bits(double v) {
     return bits;
 }
 
+float mojo_float_from_bits(int64_t bits) {
+    uint32_t w = (uint32_t)bits;
+    float v;
+    memcpy(&v, &w, sizeof(v));
+    return v;
+}
+
+int64_t mojo_float_to_bits(float v) {
+    uint32_t w;
+    memcpy(&w, &v, sizeof(w));
+    return (int64_t)w;
+}
+
 /* The box read as a double. A value that is NOT a box — or a box of a kind
  * that is not a double's — comes back as its own numeric value, not 0: the
  * codegen marks a whole READ SITE as possibly boxed (the runtime decides per
@@ -1924,6 +1980,39 @@ int64_t mojo_box_from_str(char *s)
     bx->magic = MOJO_BOX_MAGIC;
     bx->bits = (int64_t)(intptr_t)s;
     bx->kind = 'p';
+    _pr_add(&_reg_box, (uint64_t)(uintptr_t)bx);
+    return (int64_t)(uintptr_t)bx;
+}
+
+/* A LIST (or runtime tuple: a MojoList carrying mojo_mark_as_tuple) travelling
+ * in a TAGGED word — the return value of a function whose arms mix a float
+ * with a list/tuple (`comptime.eval_const` returns a built tuple beside a
+ * float). A heap cell, because a double beside a pointer has no arm type of
+ * its own; the box is kind-'l' and `mojo_repr_boxed` renders it through
+ * `mojo_repr_list_kinds`, which reads the list's own per-slot kinds and its
+ * tuple marker. Nothing else in this runtime creates a kind-'l' box: 'l' is
+ * otherwise only a LIST-SLOT kind (see `mojo_repr_slot_kind`), so the two
+ * meanings cannot be confused — both are "the pointer to a list". */
+int64_t mojo_box_from_list(MojoList *l)
+{
+    MojoBox *bx = (MojoBox *)malloc(sizeof(MojoBox));
+    if (!bx) return (int64_t)(intptr_t)l;
+    bx->magic = MOJO_BOX_MAGIC;
+    bx->bits = (int64_t)(intptr_t)l;
+    bx->kind = 'l';
+    _pr_add(&_reg_box, (uint64_t)(uintptr_t)bx);
+    return (int64_t)(uintptr_t)bx;
+}
+
+/* A bytes value in a TAGGED word: kind 's', whose repr `mojo_repr_boxed`
+ * already spells (`mojo_bytes_repr`). Same reason as `mojo_box_from_list`. */
+int64_t mojo_box_from_bytes(void *b)
+{
+    MojoBox *bx = (MojoBox *)malloc(sizeof(MojoBox));
+    if (!bx) return (int64_t)(intptr_t)b;
+    bx->magic = MOJO_BOX_MAGIC;
+    bx->bits = (int64_t)(intptr_t)b;
+    bx->kind = 's';
     _pr_add(&_reg_box, (uint64_t)(uintptr_t)bx);
     return (int64_t)(uintptr_t)bx;
 }
@@ -2001,6 +2090,10 @@ void mojo_list_append_word(MojoList *l, int64_t w)
              * is ignored -- the same shape `None` takes in every other list. */
             case 'n': _list_word_push(l, MOJO_KIND_NONE, 0, 'i'); return;
             case 's': _list_word_push(l, MOJO_KIND_BYTES, bx->bits, 'i'); return;
+            /* A list/tuple box (`mojo_box_from_list`): the slot IS that nested
+             * container, so it takes the container kind — not the int word,
+             * which is the pointer and printed as a decimal address. */
+            case 'l': _list_word_push(l, MOJO_KIND_LIST, bx->bits, 'i'); return;
             default:  _list_word_push(l, 'i', bx->bits, 'i'); return;
         }
     }
@@ -2220,6 +2313,18 @@ int mojo_truthy_word(int64_t w)
  * address decimal. */
 char *mojo_repr_boxed(int64_t v)
 {
+    /* A registered LIST is a container, not an integer: a value of
+     * compile-time-unknown kind holding one (a compiled generator's
+     * yielded word, a dict slot) must render as the list/tuple it is.
+     * Without this arm it fell to `mojo_str_from_int` and printed the
+     * container's ADDRESS. Real: Tools/c-analyzer's `read_table` yields
+     * `tuple(...)` out of a C++ generator whose signature can only call the
+     * yield an int word, so a consumer's `print(row)` printed
+     * `4363506656` instead of `('1', '2')`. Per-slot kinds are read from
+     * the list itself when it carries them (mojo_repr_list_kinds), which is
+     * how a tuple of strings renders each slot as a string. */
+    if (mojo_is_registered_list(v))
+        return mojo_repr_list_kinds((MojoList *)(intptr_t)v, NULL);
     if (mojo_is_boxed(v)) {
         MojoBox *bx = (MojoBox *)(intptr_t)v;
         switch (bx->kind) {
@@ -3276,6 +3381,66 @@ void mojo_list_append_double(MojoList *l, double v)
 void mojo_list_append_str(MojoList *l, const char *v)
 {
     mojo_list_append_int(l, (int64_t)(uintptr_t)v);
+}
+
+/* The LINES of an open-file word, for `for line in <file>:` where the word's
+ * C type is the untyped `int64_t` (the A3 generator ABI and this codegen's
+ * scalar body model both keep a file as just a word). Returns a fresh
+ * `MojoList *` of fresh strings — one per line, WITH the trailing newline,
+ * exactly like Python's `for line in f` — or NULL when `v` is not an open
+ * file this runtime handed out.
+ *
+ * NULL is the "not a file" answer, not an error: the caller is a `for` over
+ * a word of unknown kind, which may equally be a list/dict/set, and the
+ * generated code falls back to those arms on NULL. That is why this is a
+ * runtime question at all: `_iter_significant_lines(lines)` in the c-analyzer
+ * sources is called BOTH with `infile.read().splitlines()` (a list of
+ * strings) and with an open file object, so no single static type is right
+ * at both call sites.
+ *
+ * The list owns its strings (`mojo_list_free_owned_strs`), which is what
+ * codegen registers for the temp this returns. Lines are materialized
+ * eagerly: this runtime's iteration protocol is a list, and a file whose
+ * lines are iterated is a table/small text file in every caller this
+ * lowering exists for (the alternative — a lazy iterator struct — would add
+ * an ownership shape for every `for` arm to know about). */
+MojoList *mojo_file_lines(int64_t v)
+{
+    if (!mojo_is_registered_file(v)) return NULL;
+    MojoList *lines = mojo_list_new();
+    if (!lines) return NULL;
+#if USE_PYTHON
+    PyObject *file_obj = (PyObject *)(intptr_t)v;
+    for (;;) {
+        PyObject *line = PyObject_CallMethod(file_obj, "readline", NULL);
+        if (!line) { PyErr_Clear(); break; }
+        Py_ssize_t n = 0;
+        const char *s = PyUnicode_AsUTF8AndSize(line, &n);
+        if (!s || n <= 0) { Py_DECREF(line); break; }
+        char *copy = (char *)malloc((size_t)n + 1);
+        if (copy) {
+            memcpy(copy, s, (size_t)n);
+            copy[n] = '\0';
+            mojo_list_append_str(lines, copy);
+        }
+        Py_DECREF(line);
+    }
+#else
+    FILE *f = (FILE *)(intptr_t)v;
+    char *buf = NULL;
+    size_t cap = 0;
+    ssize_t n;
+    while ((n = getline(&buf, &cap, f)) != -1) {
+        char *copy = (char *)malloc((size_t)n + 1);
+        if (copy) {
+            memcpy(copy, buf, (size_t)n);
+            copy[n] = '\0';
+            mojo_list_append_str(lines, copy);
+        }
+    }
+    free(buf);
+#endif
+    return lines;
 }
 
 /* Python negative-index semantics (list[-1] == list[len-1]) — none of the
@@ -9124,6 +9289,38 @@ int mojo_in_dispatch_int(int64_t container, int64_t needle)
     return 0;
 }
 
+/* `needle in container` where the CONTAINER is a TAGGED word: the result of a
+ * function whose arms mix a float with a list/tuple/str/None, or a kind-mixed
+ * yield. Its static C type is the erased int64_t that carries the box, so the
+ * ordinary membership lowering took its integer fallback and answered False for
+ * every such test (`3 in t` printed False where CPython prints True) — the box
+ * address is not a registered container. Unbox by kind, exactly as
+ * `mojo_word_subscript` / `mojo_len_word` / `mojo_word_slice` do for the same
+ * value model, and ask the same registry dispatch a bare container would.
+ *
+ * A float, int, bool or None word is not iterable in Python, so it raises
+ * TypeError (CPython's answer for `1 in 2.5`) rather than reporting "no". A
+ * bytes container is matched only by an already-bytes needle: converting the
+ * other needle kinds is the static path's job (`_lower_in_dispatch`'s
+ * `MojoBytes *` arm), which owns the codegen's evidence about them. */
+int mojo_word_contains(int64_t container, int64_t needle)
+{
+    int64_t c = mojo_box_word(container);
+    int64_t n = mojo_box_word(needle);
+    if (mojo_is_registered_bytes(c)) {
+        if (mojo_is_registered_bytes(n))
+            return mojo_bytes_contains((MojoBytes *)(intptr_t)c,
+                                       (MojoBytes *)(intptr_t)n);
+        mojo_raise_type_error((char *)"a bytes-like object is required");
+        return 0;
+    }
+    if (mojo_is_registered_list(c) || mojo_is_registered_dict(c)
+        || mojo_is_registered_set(c) || mojo_boxed_is_str(c))
+        return mojo_in_dispatch_int(c, n);
+    mojo_raise_type_error((char *)"argument is not iterable");
+    return 0;
+}
+
 /* ── `==` / `!=` between values: Python value equality ──────────────────────
  *
  * The compiled path used to lower every comparison between two containers to
@@ -9383,6 +9580,17 @@ static int _value_kind(int64_t v)
  * empty sequence slices to. */
 int64_t mojo_word_slice(int64_t w, int64_t start, int64_t stop)
 {
+    /* A TAGGED word (a mixed-return value or a kind-mixed yield) carries its
+     * container pointer in the box's bits; slicing the BOX's own address
+     * would read the heap cell as a container. Unbox the pointer kinds that
+     * have one, exactly as `mojo_len_word` does. */
+    if (mojo_is_boxed(w)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)w;
+        if (bx->kind == 'l') w = bx->bits;
+        else if (bx->kind == 'p') w = bx->bits;
+        else if (bx->kind == 's') w = bx->bits;
+        else { mojo_raise_type_error((char *)"object is not sliceable"); return 0; }
+    }
     if (mojo_is_registered_list(w))
         return (int64_t)(intptr_t)mojo_list_slice((MojoList *)(intptr_t)w, start, stop);
     if (mojo_is_registered_bytes(w))
@@ -9390,6 +9598,70 @@ int64_t mojo_word_slice(int64_t w, int64_t start, int64_t stop)
     if (mojo_boxed_is_str(w))
         return (int64_t)(intptr_t)mojo_cstr_slice((char *)(intptr_t)w, start, stop);
     return (int64_t)(intptr_t)mojo_list_new();
+}
+
+/* `w[i]` where the receiver is a WORD of unknown kind — the tagged result of a
+ * function whose arms mix a float with a pointer (or a kind-mixed yield). The
+ * value could be a list/tuple, a str or a bytes object, so the answer is
+ * dispatched by the word's kind, exactly as `mojo_len_word` and
+ * `mojo_word_slice` do for the same value model. A list/tuple slot comes back
+ * BOXED when it holds a float (`mojo_list_get_boxed`), which is the same word
+ * a caller of a mixed-return function already handles; a str subscript is the
+ * one-char string `mojo_char_at_str_cp` answers everywhere else. A float, int
+ * or None receiver has no subscript in Python, so it raises rather than
+ * reading the heap cell as a container. */
+int64_t mojo_word_subscript(int64_t w, int64_t i)
+{
+    if (mojo_is_boxed(w)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)w;
+        if (bx->kind == 'l') return mojo_list_get_boxed((MojoList *)(intptr_t)bx->bits, i);
+        if (bx->kind == 'p')
+            return (int64_t)(intptr_t)mojo_char_at_str_cp((char *)(intptr_t)bx->bits, i);
+        if (bx->kind == 's')
+            return mojo_bytes_get_checked((MojoBytes *)(intptr_t)bx->bits, i);
+        if (bx->kind == 'n')
+            mojo_raise_type_error((char *)"'NoneType' object is not subscriptable");
+        mojo_raise_type_error((char *)"object is not subscriptable");
+        return 0;
+    }
+    if (mojo_is_registered_list(w))
+        return mojo_list_get_boxed((MojoList *)(intptr_t)w, i);
+    if (mojo_is_registered_bytes(w))
+        return mojo_bytes_get_checked((MojoBytes *)(intptr_t)w, i);
+    if (mojo_boxed_is_str(w))
+        return (int64_t)(intptr_t)mojo_char_at_str_cp((char *)(intptr_t)w, i);
+    mojo_raise_type_error((char *)"object is not subscriptable");
+    return 0;
+}
+
+/* The MojoList* a TAGGED word holds, for `word.method(...)` on a receiver whose
+ * static C type is the erased int64_t: a kind-'l' box (or a bare registered
+ * list) is the list. Every other kind — a float, a str, bytes, None — is not a
+ * list, so this raises TypeError instead of letting the caller read the box
+ * header as a MojoList header (which is what the old cast did: `t.append(5)`
+ * on a tagged list crashed writing through the box). The caller's list arms
+ * all take that pointer; nothing here guesses an element type. */
+MojoList *mojo_word_as_list(int64_t w)
+{
+    int64_t u = mojo_box_word(w);
+    if (mojo_is_registered_list(u))
+        return (MojoList *)(intptr_t)u;
+    mojo_raise_type_error((char *)"object is not a list");
+    return mojo_list_new();
+}
+
+/* The text pointer a TAGGED word holds, for the str arms of `word.method(...)`:
+ * a kind-'p' string box, or a bare string word. A float/int/None/bytes word has
+ * no text, so raise rather than hand the box address to strlen (which is what
+ * the old `(char *)` cast of an int64_t receiver did). */
+char *mojo_word_as_text(int64_t w)
+{
+    if (mojo_is_str_box(w))
+        return (char *)(intptr_t)mojo_str_box_word(w);
+    if (mojo_boxed_is_str(w))
+        return (char *)(intptr_t)w;
+    mojo_raise_type_error((char *)"object has no string methods");
+    return (char *)"";
 }
 
 /* `s.startswith(p)` / `s.endswith(p)` with `p` held as a word: Python's
@@ -11184,7 +11456,96 @@ int64_t mojo_open_file(char *path) {
      * real Python's builtin open() — see mojo_raise_file_not_found. */
     FILE *f = fopen(path, "r");
     if (!f) mojo_raise_file_not_found(path);
+    mojo_file_register((int64_t)(intptr_t)f);
     return (int64_t)(intptr_t)f;
+}
+
+int64_t mojo_open_file_ex(char *path, char *mode, char *newline) {
+    /* Extended open honoring an explicit newline argument when provided.
+     * newline==NULL means "not provided" (default behavior). */
+    if (mode == NULL) mode = "r";
+#if USE_PYTHON
+    PyObject *builtins = PyImport_ImportModule("builtins");
+    if (!builtins) {
+        PyErr_Print();
+        return 0;
+    }
+    PyObject *open_func = PyObject_GetAttrString(builtins, "open");
+    Py_DECREF(builtins);
+    if (!open_func) {
+        PyErr_Print();
+        return 0;
+    }
+    PyObject *fh = NULL;
+    if (newline != NULL) {
+        PyObject *args = Py_BuildValue("(ss)", path, mode);
+        PyObject *kwargs = Py_BuildValue("{s:s}", "newline", newline);
+        if (args && kwargs) {
+            fh = PyObject_Call(open_func, args, kwargs);
+        }
+        Py_XDECREF(args);
+        Py_XDECREF(kwargs);
+    } else {
+        fh = PyObject_CallFunction(open_func, "ss", path, mode);
+    }
+    Py_DECREF(open_func);
+    if (!fh) {
+        PyErr_Print();
+        return 0;
+    }
+    mojo_file_register((int64_t)(intptr_t)fh);
+    return (int64_t)(intptr_t)fh;
+#else
+    const char *eff_mode = mode;
+    char mode_buf[8];
+    /* newline='' requests no universal newline translation; approximate
+     * with binary mode for read-like opens when not already binary. */
+    if (newline != NULL && newline[0] == '\0') {
+        int has_b = 0;
+        for (const char *p = mode; *p; p++) if (*p == 'b') { has_b = 1; break; }
+        if (!has_b) {
+            size_t n = strlen(mode);
+            if (n < sizeof(mode_buf) - 1) {
+                memcpy(mode_buf, mode, n);
+                mode_buf[n] = 'b';
+                mode_buf[n + 1] = '\0';
+                eff_mode = mode_buf;
+            }
+        }
+    }
+    FILE *f = fopen(path, eff_mode);
+    if (!f) {
+        FILE *probe = fopen(path, "r");
+        mojo_exc_type_set(probe ? _MOJO_EXC_TAG_OSERROR
+                                : _MOJO_EXC_TAG_FILENOTFOUND);
+        char msg[512];
+        snprintf(msg, sizeof msg, "[Errno 2] cannot open '%s' (mode '%s')",
+                 path ? path : "?", eff_mode ? eff_mode : "?");
+        char *heap_msg = strdup(msg);
+        mojo_exc_msg_set(heap_msg);
+        mojo_exc_obj_set(heap_msg);
+        mojo_raise();
+        return 0;
+    }
+    mojo_file_register((int64_t)(intptr_t)f);
+    return (int64_t)(intptr_t)f;
+#endif
+}
+
+/* The builtin `open` as a dynamic-call WORD, i.e. the default of a parameter
+ * spelled `_open=open` (Tools/c-analyzer's `read_table`). A compiled
+ * generator that takes `_open=open` gets its signature registered so calls by
+ * value can bind the other defaults by name (`csv.reader` for `_get_reader`,
+ * the tab for `sep`); `_cpp_sig_default_word` refuses to spell a default it
+ * does not know, and refusing ONE default used to drop the WHOLE signature,
+ * so `_get_reader` arrived as 0 and `read_table` jumped to address 0.
+ * `mojo_dyn_call` passes plain functions integer words, so the three
+ * positional/keyword values arrive as (path, mode, newline). */
+int64_t mojo_open_default(int64_t path, int64_t mode, int64_t newline)
+{
+    return mojo_open_file_ex((char *)(intptr_t)path,
+                             mode ? (char *)(intptr_t)mode : NULL,
+                             newline ? (char *)(intptr_t)newline : NULL);
 }
 
 /* ── REPL and utility functions ──────────────────────────────────────*/
@@ -11942,6 +12303,7 @@ MojoList *mojo_str_chars(char *s)
 MojoList *mojo_iter_word(int64_t v)
 {
     if (mojo_is_registered_list(v)) return (MojoList *)(intptr_t)v;
+    { MojoList *fl = mojo_file_lines(v); if (fl) return fl; }
     if (mojo_is_listiter(v)) {
         /* the REMAINING elements; the iterator is exhausted by the loop */
         MojoListIter *it = (MojoListIter *)(intptr_t)v;
@@ -13881,6 +14243,12 @@ typedef struct { char *name; char *path; int is_dir_nofollow; int is_symlink; in
  * a registered list slices as a list, anything else as a string. */
 int64_t mojo_word_slice_step(int64_t w, int has_start, int64_t start,
                              int has_stop, int64_t stop, int64_t step) {
+    /* A TAGGED word: see mojo_word_slice's identical unbox. */
+    if (mojo_is_boxed(w)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)w;
+        if (bx->kind == 'l' || bx->kind == 'p' || bx->kind == 's') w = bx->bits;
+        else { mojo_raise_type_error((char *)"object is not sliceable"); return 0; }
+    }
     if (mojo_is_registered_list(w))
         return (int64_t)(intptr_t)mojo_list_slice_step((MojoList *)(intptr_t)w, has_start,
                                                        start, has_stop, stop, step);
@@ -15969,6 +16337,8 @@ int64_t mojo_len_word(int64_t v)
         MojoBox *bx = (MojoBox *)(intptr_t)v;
         if (mojo_is_str_box(v)) return (int64_t)strlen((char *)(intptr_t)mojo_str_box_word(v));
         if (bx->kind == 's') return mojo_bytes_len((MojoBytes *)(intptr_t)bx->bits);
+        /* A list/tuple box (`mojo_box_from_list`): the bits ARE the list. */
+        if (bx->kind == 'l') return mojo_list_len((MojoList *)(intptr_t)bx->bits);
         mojo_raise_type_error((char *)"object has no len()");
         return 0;
     }
@@ -17742,6 +18112,32 @@ int mojo_isinstance_type(int64_t w)
 {
     return mojo_is_classobj(w);
 }
+/* 1 when `w` names a class: a run-time class handle, or a static class's type
+ * tag (the word `_lower_IdentExpr` lowers a class name to). The query behind
+ * `issubclass(<word>, object)`, which is True for exactly those words. */
+int mojo_is_classword(int64_t w)
+{
+    return mojo_is_classobj(w) || _class_find(w) != 0;
+}
+/* `issubclass(a, b)` over the run-time class table. Both operands are class
+ * words: a class handle from `mojo_type_new`, or a static class's type tag.
+ * A word that is neither (an integer, a string, a container) is not a class
+ * and answers 0 -- which is what the compiler's own guard
+ * `isinstance(value, type) and issubclass(value, BaseException)` needs, since
+ * that guard has already established the word is a class. `object` is the top
+ * of every hierarchy and is answered by the lowering, not here. The
+ * derivation walk is `_class_derives`, the same one `isinstance` uses. */
+int mojo_issubclass_rtclass(int64_t a, int64_t b)
+{
+    int64_t atag, btag;
+    if (mojo_is_classobj(a)) atag = ((MojoClassObj *)(intptr_t)a)->tag;
+    else if (_class_find(a)) atag = a;
+    else return 0;
+    if (mojo_is_classobj(b)) btag = ((MojoClassObj *)(intptr_t)b)->tag;
+    else if (_class_find(b)) btag = b;
+    else return 0;
+    return _class_derives(atag, btag, 0);
+}
 /* `type(x)` for a word that may be a run-time class or an instance of one: a class is an
  * instance of its metaclass (plain `type` when it has none), an instance's type is its class;
  * anything else is the struct tag `type(x)` has always been. */
@@ -18104,4 +18500,70 @@ int64_t mojo_next_word(int64_t w, int has_default, int64_t dflt)
     case 2: return mojo_box_from_double(((double (*)(void *))sg->value)(h));
     default: return ((int64_t (*)(void *))sg->value)(h);
     }
+}
+
+/* ── csv.reader (tabled foreign callable) ────────────────────────────── */
+static int64_t _csv_reader_impl(int64_t lines_word, MojoDict *kw)
+{
+    char delim = ',';
+    if (kw && mojo_dict_contains(kw, (char *)"delimiter")) {
+        int64_t dv = mojo_dict_get_int(kw, (char *)"delimiter");
+        char *s = 0;
+        if (mojo_word_is_text(dv)) s = (char *)(intptr_t)mojo_str_box_word(dv);
+        else if (mojo_boxed_is_str(dv)) s = (char *)(intptr_t)dv;
+        else if ((intptr_t)dv > 4096) s = (char *)(intptr_t)dv;
+        if (s && s[0]) delim = s[0];
+    }
+    MojoList *rows = mojo_list_new();
+    MojoList *lines = 0;
+    if (mojo_is_registered_list(lines_word)) {
+        lines = (MojoList *)(intptr_t)lines_word;
+    } else {
+        lines = mojo_iter_word(lines_word);
+    }
+    if (!lines) return (int64_t)(intptr_t)rows;
+    int64_t n = mojo_list_len(lines);
+    for (int64_t i = 0; i < n; i++) {
+        int64_t lw = mojo_list_get_boxed(lines, i);
+        char *line = 0;
+        if (mojo_word_is_text(lw)) line = (char *)(intptr_t)mojo_str_box_word(lw);
+        else if (mojo_boxed_is_str(lw)) line = (char *)(intptr_t)lw;
+        else line = (char *)(intptr_t)lw;
+        if (!line) line = (char *)"";
+        size_t len = strlen(line);
+        char *tmp = (char *)malloc(len + 1);
+        if (!tmp) continue;
+        memcpy(tmp, line, len + 1);
+        while (len > 0 && (tmp[len-1] == '\n' || tmp[len-1] == '\r')) tmp[--len] = 0;
+        MojoList *row = mojo_list_new();
+        char *p = tmp;
+        for (;;) {
+            char *q = strchr(p, delim);
+            if (!q) {
+                mojo_list_append_str(row, strdup(p));
+                break;
+            }
+            *q = 0;
+            mojo_list_append_str(row, strdup(p));
+            p = q + 1;
+        }
+        mojo_list_append_int(rows, (int64_t)(intptr_t)row);
+        free(tmp);
+    }
+    return (int64_t)(intptr_t)rows;
+}
+int64_t mojo_csv_reader_vf(int64_t lines_word, MojoList *packed, MojoDict *kw)
+{
+    (void)packed;
+    return _csv_reader_impl(lines_word, kw);
+}
+
+static MojoVarargFn *_csv_reader_vfn = 0;
+void *mojo_csv_reader_w = 0;
+__attribute__((constructor)) static void _mojo_csv_reader_init(void)
+{
+    if (!_csv_reader_vfn) {
+        _csv_reader_vfn = mojo_vararg_fn_new((void *)mojo_csv_reader_vf, 0, 1, 1, 0);
+    }
+    mojo_csv_reader_w = (void *)_csv_reader_vfn;
 }

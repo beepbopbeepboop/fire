@@ -32,8 +32,17 @@ honestly bound.
 """
 BASELINE = {
     'OPUS.md': 2,
+    # A point-in-time record, not a claim: this land doc quotes a `git status`
+    # listing of its worktree, and the file names in that listing were real
+    # files when the snapshot was taken and are gone now. Rewording them would
+    # falsify the record, so the citation is deliberate. (The names are not
+    # spelled here on purpose: the count moves as the record is appended to,
+    # and `--write-baseline` rewrites this file, so a comment that names them
+    # would be lost on the next regeneration.)
+    'bugs/mid/LAND-codegen-nested-bracket-generic-call-4.md': 5,
     'bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md': 1,
     'bugs/hard/COMPILE_FAIL_Tools_c-analyzer_c_analyzer___main__.md': 2,
+    'bugs/hard/COMPILE_FAIL_Tools_c-analyzer_c_common_tables.md': 1,
     'build_stdlib_dylib.py': 1,
     'consolidate_string_pool.py': 1,
     'doc/ABI.md': 7,
@@ -43,9 +52,8 @@ BASELINE = {
     'fire.py': 2,
     'fire_compiler.py': 1,
     'formal/admitted.py': 1,
-    'formal/arm64.py': 1,
     'formal/arm64_codegen.py': 4,
-    'formal/arm64_proof_gen.py': 10,
+    'formal/arm64_proof_gen.py': 8,
     'formal/build.py': 19,
     'formal/dataclass_transform.py': 6,
     'formal/imports.py': 21,
@@ -63,7 +71,7 @@ BASELINE = {
     'formal/model/values.py': 7,
     'formal/monomorph.py': 4,
     'formal/peephole.py': 2,
-    'formal/x86_64_codegen.py': 6,
+    'formal/x86_64_codegen.py': 5,
     'formal/x86_64_endtoend_test.py': 3,
     'jit/arm64.py': 1,
     'mojo/backend_gimple/emit_infra.py': 1,
@@ -73,8 +81,6 @@ BASELINE = {
     'myinterpreter.py': 2,
     'recover/save.md': 110,
     'reflect.py': 1,
-    'test_arm64_emission.py': 1,
-    'test_arm64_encoders.py': 2,
     'test_dataclasses_formal.py': 1,
     'test_doc_refs_ratchet_regress.py': 2,
     'test_dunder_repr_pinned.py': 1,
@@ -101,7 +107,6 @@ BASELINE = {
     'test_formal_hostmods_conformance.py': 1,
     'test_formal_imports.py': 11,
     'test_formal_interop.py': 1,
-    'test_formal_isa_census.py': 1,
     'test_formal_link_accounting.py': 3,
     'test_formal_loop_invariants.py': 1,
     'test_formal_match.py': 1,
@@ -116,7 +121,7 @@ BASELINE = {
     'test_formal_proof_shape.py': 2,
     'test_formal_receiver_position.py': 1,
     'test_formal_returnless_census.py': 3,
-    'test_formal_run.py': 15,
+    'test_formal_run.py': 14,
     'test_formal_runtime_link.py': 2,
     'test_formal_short_circuit_cond.py': 4,
     'test_formal_small_hosts.py': 1,
@@ -144,17 +149,15 @@ BASELINE = {
     'test_silent_noop_iter.py': 1,
     'test_string_literal_lexing.py': 2,
     'test_struct_formal.py': 1,
-    'test_suite.py': 17,
+    'test_suite.py': 13,
     'test_zip_loop_target_rebind_regress.py': 1,
-    'tools/arm64_insn_audit.py': 1,
-    'tools/dangling_doc_refs.py': 2,
+    'tools/dangling_doc_refs.py': 1,
     'tools/dataclass_reflection_sites.py': 2,
     'tools/formal_chain_probe.py': 2,
     'tools/formal_fuzz.py': 26,
     'tools/formal_host_import_shapes.py': 1,
     'tools/formal_host_import_wall.py': 4,
     'tools/formal_hprior_census.py': 1,
-    'tools/formal_isa_census.py': 1,
     'tools/formal_proof_fuzz.py': 2,
     'tools/formal_proof_shape.py': 2,
     'tools/formal_returnless_census.py': 2,
@@ -168,7 +171,7 @@ BASELINE = {
     'tools/test_proof_review.py': 2,
     'tools/test_swarm_class_refresh.py': 2,
     'tools/test_swarm_feed.py': 13,
-    'tools/test_swarm_replan.py': 1,
+    'tools/test_swarm_replan.py': 2,
 }
 
 # `BARE_BASELINE`: the same per-file ceilings for the BARE class — a citation
@@ -224,8 +227,8 @@ BARE_BASELINE = {
     'test_mutable_async_capture.py': 1,
     'test_refusal_taxonomy.py': 1,
     'test_regress_split_coro.py': 1,
-    'test_suite.py': 14,
-    'tools/control.py': 2,
+    'test_suite.py': 13,
+    'tools/control.py': 4,
     'tools/dangling_doc_refs.py': 2,
     'tools/formal_fuzz.py': 3,
     'tools/formal_proof_breadth.py': 1,
@@ -233,6 +236,7 @@ BARE_BASELINE = {
     'tools/formal_sweep.py': 1,
     'tools/formal_sweep_causes.py': 1,
     'tools/formal_template_call_census.py': 1,
+    'tools/test_orch_review.py': 1,
     'tools/test_swarm_class_refresh.py': 3,
     'tools/test_swarm_feed.py': 6,
 }

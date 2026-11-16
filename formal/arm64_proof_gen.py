@@ -4945,6 +4945,39 @@ def _step_rhs(w: int, idx: int):
         cond = (w >> 12) & 0xf
         return (f"some (arm64_set_reg {rd} s (if arm64_matches_condition "
                 f"{cond} s.nzcv then arm64_reg {rn} s else arm64_reg {rm} s))")
+    # 70-79: the scalar-double FP class.  `arm64_step` decodes all ten and
+    # `_WORK_STEP` already names a library lemma for each, so leaving them out
+    # here made `_step_result_plan` drop every one: the decoder claimed the
+    # entry, the proof side had no right-hand side, and the step-OK lemma had
+    # to re-reduce the whole `arm64_step` chain (when it was emitted at all).
+    #
+    # Each spelling below is the `work_step_*` conclusion instantiated at this
+    # word, because `_gen_step_result_lemmas` closes the lemma by `exact`-ing
+    # it: `arm64_reg_d` for a V/D read, `arm64_set_reg_d` for a V/D write, and
+    # the IEEE-754 bit helper named by the model's own arm.  The value helpers
+    # operate on `UInt64` BITS (`lib/IEEE754.lean`), not on `Float`, so they
+    # have the decidable equality the lemma's `rfl` closer needs.
+    if idx == 70:  # FCMP Dn, Dm: flags only, no register write
+        return (f"some {{ s with nzcv := fcmp_nzcv "
+                f"(arm64_reg_d {rn} s) (arm64_reg_d {rm} s) }}")
+    if idx in (71, 72, 73, 74):  # FADD/FSUB/FMUL/FDIV Dd, Dn, Dm
+        helper = {71: "faddBits", 72: "fsubBits",
+                  73: "fmulBits", 74: "fdivBits"}[idx]
+        return (f"some (arm64_set_reg_d {rd} s ({helper} "
+                f"(arm64_reg_d {rn} s) (arm64_reg_d {rm} s)))")
+    if idx == 75:  # FNEG Dd, Dn
+        return (f"some (arm64_set_reg_d {rd} s "
+                f"(fnegBits (arm64_reg_d {rn} s)))")
+    if idx == 76:  # FMOV Dd, Xn: GPR -> V/D
+        return f"some (arm64_set_reg_d {rd} s (arm64_reg {rn} s))"
+    if idx == 77:  # FMOV Xd, Dn: V/D -> GPR
+        return f"some (arm64_set_reg {rd} s (arm64_reg_d {rn} s))"
+    if idx == 78:  # SCVTF Dd, Xn: signed 64-bit int -> double
+        return (f"some (arm64_set_reg_d {rd} s "
+                f"(scvtfBits (arm64_reg {rn} s)))")
+    if idx == 79:  # FCVTZS Xd, Dn: double -> signed 64-bit int
+        return (f"some (arm64_set_reg {rd} s "
+                f"(fcvtzsBits (arm64_reg_d {rn} s)))")
     # CSINC/CSINV/CSNEG (handle by word to be robust to table layout)
     if (w & 0xffe00c00) == 0x9a800400 and not ((w & 0xffff0fe0) == 0x9a9f07e0):  # CSINC, not CSET
         cond = (w >> 12) & 0xf
@@ -4974,13 +5007,6 @@ def _step_rhs(w: int, idx: int):
         if (w & 0xffe00c00) == 0xda800000:
             return (f"some (arm64_set_reg {rd} s (if arm64_matches_condition "
                     f"{cond} s.nzcv then arm64_reg {rn_c} s else arm64_reg {rm_c} s ^^^ (0xffffffffffffffff : UInt64)))")
-    if idx == 86:  # CSNEG
-        cond = (w >> 12) & 0xf
-        rn_c = (w >> 5) & 0x1f
-        rm_c = (w >> 16) & 0x1f
-        if (w & 0xffe00c00) == 0xda800400:
-            return (f"some (arm64_set_reg {rd} s (if arm64_matches_condition "
-                    f"{cond} s.nzcv then arm64_reg {rn_c} s else (0 : UInt64) - arm64_reg {rm_c} s))")
     if idx == 86:  # ADD Xd, Xn, Xm, UXTX #imm3 (extended register, SP class)
         rn = (w >> 5) & 0x1f
         rm = (w >> 16) & 0x1f
@@ -5327,6 +5353,29 @@ def _step_rhs_generic(idx: int):
         return (f"some (arm64_set_reg {_RD} s (if arm64_matches_condition "
                 f"(((w >>> 12) &&& 0xf).toNat) s.nzcv then arm64_reg {_RN} s "
                 f"else arm64_reg {_RM} s))")
+    # 70-79: the scalar-double FP class, word-relative twin of `_step_rhs`'s
+    # arms.  None of these reads the pc, so the closer takes its `exact` path.
+    if idx == 70:  # FCMP
+        return (f"some {{ s with nzcv := fcmp_nzcv "
+                f"(arm64_reg_d {_RN} s) (arm64_reg_d {_RM} s) }}")
+    if idx in (71, 72, 73, 74):
+        helper = {71: "faddBits", 72: "fsubBits",
+                  73: "fmulBits", 74: "fdivBits"}[idx]
+        return (f"some (arm64_set_reg_d {_RD} s ({helper} "
+                f"(arm64_reg_d {_RN} s) (arm64_reg_d {_RM} s)))")
+    if idx == 75:
+        return (f"some (arm64_set_reg_d {_RD} s "
+                f"(fnegBits (arm64_reg_d {_RN} s)))")
+    if idx == 76:
+        return f"some (arm64_set_reg_d {_RD} s (arm64_reg {_RN} s))"
+    if idx == 77:
+        return f"some (arm64_set_reg {_RD} s (arm64_reg_d {_RN} s))"
+    if idx == 78:
+        return (f"some (arm64_set_reg_d {_RD} s "
+                f"(scvtfBits (arm64_reg {_RN} s)))")
+    if idx == 79:
+        return (f"some (arm64_set_reg {_RD} s "
+                f"(fcvtzsBits (arm64_reg_d {_RN} s)))")
     if idx in (54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 85):
         _I9G = "(((w >>> 12) &&& 0x1ff).toNat)"
         _IDX = "(((w >>> 10) &&& 0xfff).toNat)"
@@ -6657,13 +6706,27 @@ def _emit_reg_chain(name: str, words: dict, tag: str, run_pcs: list, r: int, st:
 
 def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
                   exit_pc: int = 0, code_name: str = None,
-                  sr_name: str = None):
+                  sr_name: str = None, svc_assumed: dict = None):
     """Emit wrapper defs + a runs-certificate for a straight-line run.
 
     `code_name` / `sr_name` name the SHARED code and step-lemma families when
     the run belongs to a function other than the one they were emitted for --
     which is the by-reference receiver case, where one image's step lemmas are
     used by every method's contract.
+
+    `svc_assumed` maps the pc of a write `svc` whose x16 is not statically
+    known to the `(name, type)` of the hypothesis that stands in for it.  The
+    hypothesis is a SINGLE binder over the states and their pcs
+    (`_svc_write_assumed_type`), stated once on every emitted theorem whose
+    proof uses a site's `hx{k}`; the site's own pre-`svc` state instantiates
+    it with the pc fact the certificate already has.  One binder (not one per
+    site) is what lets the same named hypothesis be passed through a whole
+    walk, from a block certificate to the generated top-level theorem, with
+    nothing re-stated.  The hypothesis is assumed, never proved here and
+    never invented: a dynamic write `svc` with no entry in this map is still
+    refused.  With no map (the default) the behaviour is exactly the
+    pre-assumption one, so every existing caller is unchanged until the
+    universal walk supplies the assumption.
 
     A run is a maximal straight-line sequence of instructions (no branches in
     the middle); it may end in a RET.  Returns (defs_text, cert_name,
@@ -6693,16 +6756,68 @@ def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
     L = []
     A = L.append
     A(f"def {S}_qS0 (st : Arm64State) : Arm64State := st")
+    # A write `svc` may be composed, but only when BOTH halves of its
+    # provenance are in this run: the `movz` that set x16 is one of the
+    # run's own earlier instructions (so the `hx` the step lemma needs is
+    # discharged from the reg-16 chain and not assumed about an arbitrary
+    # state), and the fall-through rewrites x0 before anything reads the
+    # byte count the model does not model.  An exit `svc` has no successor
+    # to certify and is still refused.  A dynamic write has no chain, so it
+    # is admitted only by the caller's named `svc_assumed` hypothesis; with
+    # none supplied it is refused exactly as before.
+    svc_write = {}
+    svc_dynamic = {}
+    for k, pc in enumerate(run_pcs):
+        if not _is_svc(words.get(pc, 0)):
+            continue
+        prev_pc = pc - 4
+        prev = words.get(prev_pc)
+        if (k > 0 and run_pcs[k - 1] == prev_pc and prev is not None
+                and (prev & 0xffe0001f) in (0xd2800010, 0x52800010)):
+            x16 = (prev >> 5) & 0xffff
+        else:
+            x16 = None
+        if x16 is None:
+            # No `movz x16` in this run to chain from.  The write form is
+            # still sound when the caller supplies the named hypothesis the
+            # step lemma needs (`¬ arm64_reg 16 s = 1`) AND the fall-through
+            # rewrites x0 before reading it; otherwise this is a refusal.
+            hyp = (svc_assumed or {}).get(pc)
+            if not hyp or not _x0_reassigned_after_write(words, pc):
+                return None
+            svc_dynamic[pc] = hyp
+            continue
+        if x16 == 1:
+            return None
+        if not _x0_reassigned_after_write(words, pc):
+            return None
+        svc_write[pc] = x16
+    rhss = []
     for k, pc in enumerate(run_pcs):
         idx = _step_branch_index(words[pc])
-        rhs = _step_rhs(words[pc], idx)
+        if idx == 35:
+            rhs = "some { s with pc := s.pc + 4 }"
+        else:
+            rhs = _step_rhs(words[pc], idx)
         if rhs is None or not rhs.startswith("some "):
             return None
+        rhss.append(rhs)
+    # A step whose effect moves the pc (the write `svc`, `RET`) composes with
+    # `runs_cons_jump`, not `runs_cons_seq`: `arm64_runs` adds the implicit
+    # `pc + 4` only for a step that left the pc alone.  The composed state is
+    # then the step's own result, with no further bump.
+    pc_writes = ["pc :=" in (rhs[len("some "):] if rhs.startswith("some ")
+                             else rhs) for rhs in rhss]
+    for k, rhs in enumerate(rhss):
         body = re.sub(r"\bs\b", f"({S}_qS{k} st)", rhs)
         A(f"def {S}_qT{k} (st : Arm64State) : Arm64State :=\n  {body[len('some '):]}")
         if k + 1 < m:
-            A(f"def {S}_qS{k + 1} (st : Arm64State) : Arm64State := "
-              f"{{ {S}_qT{k} st with pc := {run_pcs[k + 1]} }}")
+            if pc_writes[k]:
+                A(f"def {S}_qS{k + 1} (st : Arm64State) : Arm64State := "
+                  f"{S}_qT{k} st")
+            else:
+                A(f"def {S}_qS{k + 1} (st : Arm64State) : Arm64State := "
+                  f"{{ {S}_qT{k} st with pc := {run_pcs[k + 1]} }}")
     # pc facts (shared by self_k / runs / mid)
     #
     # `hpc{k}` is the side condition `runs_cons_seq`/`runs_cons_jump` wants, and
@@ -6711,18 +6826,92 @@ def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
     # reduction `rfl` asks for and why it is not free.  Each `k` unfolds only
     # the chain up to itself, which is all its own projection needs.
     defs_unfold = _block_state_unfold(S, m)
+
+    def _pc_proof(k):
+        proof = _state_proof(_block_state_unfold(S, k + 1))
+        # A jump step's `qS{k}` is its predecessor's post-step state, whose
+        # `pc` is `(qS{k-1}).pc + 4`; `simp` exposes the arithmetic but does
+        # not decide it, and `hpc{k-1}` is in context.
+        return proof + " <;> omega" if any(pc_writes[:k]) else proof
+
     pc_facts = []
     pc_facts.append(f"  have hpc0 : ({S}_qS0 st).pc = {run_pcs[0]} := by")
     pc_facts.append(f"    simp [{S}_qS0, hpc]")
     for k in range(1, m):
         pc_facts.append(f"  have hpc{k} : ({S}_qS{k} st).pc = {run_pcs[k]} := "
-                        + _state_proof(_block_state_unfold(S, k + 1)))
+                        + _pc_proof(k))
     step_facts = []
+    hx_facts = []
+    # A dynamic write `svc` is admitted by the caller's named hypothesis, so
+    # every theorem whose proof applies that site's step lemma carries the
+    # hypothesis as a binder.  Its type is fixed HERE, at the run's own
+    # pre-svc state (`{S}_qS{k} st`), so the same name can be passed to the
+    # self/mid/runs theorems without re-stating the state.
     for k, pc in enumerate(run_pcs):
         i = (pc - base) // 4
-        step_facts.append(f"  have hs{k} : arm64_step ({S}_qS{k} st) {code_name} "
-                          f"= some ({S}_qT{k} st) :=\n"
-                          f"      {sr_name}_sr_{i} ({S}_qS{k} st) (hpc{k})")
+        if _is_svc(words[pc]):
+            if pc in svc_dynamic:
+                name, _typ = svc_dynamic[pc]
+                hx_facts.append(
+                    f"  have hx{k} : ¬ arm64_reg 16 ({S}_qS{k} st) = 1 := "
+                    f"{name} ({S}_qS{k} st) (by simp [hpc{k}])")
+                step_facts.append(
+                    f"  have hs{k} : arm64_step ({S}_qS{k} st) {code_name} "
+                    f"= some ({S}_qT{k} st) :=\n"
+                    f"      {sr_name}_sr_{i} ({S}_qS{k} st) (hpc{k}) (hx{k})")
+                continue
+            # The step lemma is `work_step_svc_write`, under its `hx`
+            # hypothesis.  Discharge that from the run's OWN reg-16 chain:
+            # the preceding `movz` is in this run (the admission above
+            # checked it), so the chain ends in the literal x16, and the
+            # literal is not 1.
+            x16 = svc_write[pc]
+            chain, final = _emit_reg_chain(name, words, tag, run_pcs[:k], 16,
+                                           st="st")
+            hx_facts.append(
+                f"  have h16_{k} : arm64_reg 16 ({S}_qS{k} st) = {final} := by\n"
+                f"    have hq : arm64_reg 16 ({S}_qS{k} st) = "
+                f"arm64_reg 16 ({S}_qT{k - 1} st) := "
+                f"{_state_proof(_block_state_unfold(S, k + 1))}\n"
+                f"    rw [hq]\n"
+                + "\n".join("    " + line for line in chain))
+            hx_facts.append(
+                f"  have hx{k} : ¬ arm64_reg 16 ({S}_qS{k} st) = 1 := by\n"
+                f"    rw [h16_{k}]\n"
+                f"    decide")
+            step_facts.append(
+                f"  have hs{k} : arm64_step ({S}_qS{k} st) {code_name} "
+                f"= some ({S}_qT{k} st) :=\n"
+                f"      {sr_name}_sr_{i} ({S}_qS{k} st) (hpc{k}) (hx{k})")
+        else:
+            step_facts.append(f"  have hs{k} : arm64_step ({S}_qS{k} st) "
+                              f"{code_name} = some ({S}_qT{k} st) :=\n"
+                              f"      {sr_name}_sr_{i} ({S}_qS{k} st) (hpc{k})")
+
+    # Binder group for a theorem whose proof uses the first `upto` steps'
+    # `hx` facts.  There is ONE assumption per certificate, however many
+    # dynamic sites it uses: the caller states a single hypothesis over every
+    # admissible pc, so a run with two dynamic writes must not bind the same
+    # name twice (that would ask the caller for two arguments where the
+    # statement has one).  The name is deduplicated by identity of the
+    # hypothesis, which is also why the type is not printed per site.
+    def _svc_binders(upto):
+        seen, out = set(), []
+        for pc in run_pcs[:upto]:
+            hyp = svc_dynamic.get(pc)
+            if hyp and hyp[0] not in seen:
+                seen.add(hyp[0])
+                out.append(f"({hyp[0]} : {hyp[1]})")
+        return out
+
+    def _svc_binder_args(upto):
+        seen, out = set(), []
+        for pc in run_pcs[:upto]:
+            hyp = svc_dynamic.get(pc)
+            if hyp and hyp[0] not in seen:
+                seen.add(hyp[0])
+                out.append(hyp[0])
+        return out
 
     # The `hseq` side condition of `runs_cons_seq` is discharged two ways, and
     # the split is not stylistic.  For the block's FIRST instruction the source
@@ -6743,75 +6932,105 @@ def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
     # first-step `sp` one).
     # self_k theorems: arm64_runs code k st = some (qS_k st) for 1 <= k <= m-1
     for k in range(1, m):
-        A(f"theorem {S}_self{k} (st : Arm64State) (hpc : st.pc = {run_pcs[0]}) :")
+        head = f"theorem {S}_self{k} (st : Arm64State) (hpc : st.pc = {run_pcs[0]})"
+        for b in _svc_binders(k):
+            head += f"\n    {b}"
+        A(head + " :")
         A(f"    arm64_runs {code_name} {k} st = some ({S}_qS{k} st) := by")
         A("\n".join(pc_facts[:k + 1]))
+        A("\n".join(hx_facts[:k]))
         A("\n".join(step_facts[:k]))
         if k == 1:
-            A(f"  rw [runs_cons_seq st ({S}_qT0 st) {code_name} 0 hs0 "
-              f"(by first | (simp only [{S}_qT0, {S}_qS0] <;> done) | rfl),")
-            A(f"      show st.pc + 4 = {run_pcs[1]} from by rw [hpc]]")
+            if pc_writes[0]:
+                A(f"  rw [runs_cons_jump st ({S}_qT0 st) {code_name} 0 hs0 "
+                  f"(by simp only [{S}_qT0]; omega)]")
+            else:
+                A(f"  rw [runs_cons_seq st ({S}_qT0 st) {code_name} 0 hs0 "
+                  f"(by first | (simp only [{S}_qT0, {S}_qS0] <;> done) | rfl),")
+                A(f"      show st.pc + 4 = {run_pcs[1]} from by rw [hpc]]")
             A(f"  exact runs_zero {code_name} ({S}_qS1 st)")
         else:
-            A(f"  rw [runs_append {code_name} {k - 1} 1 st, {S}_self{k - 1} st hpc]")
+            self_args = " ".join([f"{S}_self{k - 1} st hpc"]
+                                 + _svc_binder_args(k - 1))
+            A(f"  rw [runs_append {code_name} {k - 1} 1 st, {self_args}]")
             A(f"  simp only []")
-            A(f"  rw [runs_cons_seq ({S}_qS{k - 1} st) ({S}_qT{k - 1} st) "
-              f"{code_name} 0 hs{k - 1} "
-              f"{_state_proof(_block_state_unfold(S, k), paren=True)},")
-            A(f"      show ({S}_qS{k - 1} st).pc + 4 = {run_pcs[k]} "
-              f"from by rw [hpc{k - 1}]]")
+            if pc_writes[k - 1]:
+                A(f"  rw [runs_cons_jump ({S}_qS{k - 1} st) ({S}_qT{k - 1} st) "
+                  f"{code_name} 0 hs{k - 1} "
+                  f"(by simp only [{S}_qT{k - 1}]; omega)]")
+            else:
+                A(f"  rw [runs_cons_seq ({S}_qS{k - 1} st) ({S}_qT{k - 1} st) "
+                  f"{code_name} 0 hs{k - 1} "
+                  f"{_state_proof(_block_state_unfold(S, k), paren=True)},")
+                A(f"      show ({S}_qS{k - 1} st).pc + 4 = {run_pcs[k]} "
+                  f"from by rw [hpc{k - 1}]]")
             A(f"  exact runs_zero {code_name} ({S}_qS{k} st)")
         A("")
 
     # runs certificate
     idx_last = _step_branch_index(words[run_pcs[-1]])
-    cert_exit = (f"({S}_qT{m - 1} st)"
-                 if idx_last == 0
+    last_is_ret = idx_last == 0
+    last_moves_pc = pc_writes[m - 1]
+    # A step that moves the pc already produced the successor address, so the
+    # certificate's exit is its own result; a sequential step gets the implicit
+    # `pc + 4` the runner adds.
+    cert_exit = (f"({S}_qT{m - 1} st)" if last_moves_pc
                  else f"({{ {S}_qT{m - 1} st with pc := {run_pcs[-1] + 4} }})")
-    if idx_last == 0:
+    if last_is_ret:
         # RET-ending run: the jump side-condition (RET pc != current pc) is a
         # value-flow hypothesis the caller must supply.  `hjump` is stated on
         # the pre-RET state's x30 (the return address).
-        hjump_name = f"{S}_qS{m - 1}"
-        A(f"theorem {S}_runs (st : Arm64State) (hpc : st.pc = {run_pcs[0]})")
-        A(f"    (hjump : ({S}_qS{m - 1} st).x30.toNat ≠ {run_pcs[-1]}) :")
-        A(f"    arm64_runs {code_name} {m} st = some {cert_exit} := by")
-        A("\n".join(pc_facts))
-        A("\n".join(step_facts))
-        if m == 1:
-            A(f"  rw [runs_cons_jump st ({S}_qT0 st) {code_name} 0 hs0")
-            A(f"      (by rw [show ({S}_qT0 st).pc = ({S}_qS0 st).x30.toNat "
-              f"from {_state_proof(_block_state_unfold(S, 1))}]; exact hjump)]")
+        head = (f"theorem {S}_runs (st : Arm64State) "
+                f"(hpc : st.pc = {run_pcs[0]})")
+        head += (f"\n    (hjump : ({S}_qS{m - 1} st).x30.toNat "
+                 f"≠ {run_pcs[-1]})")
+    else:
+        head = (f"theorem {S}_runs (st : Arm64State) "
+                f"(hpc : st.pc = {run_pcs[0]})")
+    for b in _svc_binders(m):
+        head += f"\n    {b}"
+    A(head + " :")
+    A(f"    arm64_runs {code_name} {m} st = some {cert_exit} := by")
+    A("\n".join(pc_facts))
+    A("\n".join(hx_facts))
+    A("\n".join(step_facts))
+    if m == 1:
+        if last_moves_pc:
+            if last_is_ret:
+                A(f"  rw [runs_cons_jump st ({S}_qT0 st) {code_name} 0 hs0")
+                A(f"      (by rw [show ({S}_qT0 st).pc = ({S}_qS0 st).x30.toNat "
+                  f"from {_state_proof(_block_state_unfold(S, 1))}]; exact hjump)]")
+            else:
+                A(f"  rw [runs_cons_jump st ({S}_qT0 st) {code_name} 0 hs0 "
+                  f"(by simp only [{S}_qT0]; omega)]")
             A(f"  exact runs_zero {code_name} ({S}_qT0 st)")
         else:
-            A(f"  rw [runs_append {code_name} {m - 1} 1 st, {S}_self{m - 1} st hpc]")
-            A(f"  simp only []")
-            A(f"  rw [runs_cons_jump ({S}_qS{m - 1} st) ({S}_qT{m - 1} st) "
-              f"{code_name} 0 hs{m - 1}")
-            A(f"      (by rw [show ({S}_qT{m - 1} st).pc = ({S}_qS{m - 1} st).x30.toNat "
-              f"from {_state_proof(defs_unfold)}]; exact hjump)]")
-            A(f"  exact runs_zero {code_name} ({S}_qT{m - 1} st)")
-        exit_expr = f"({S}_qT{m - 1} st)"
-    else:
-        A(f"theorem {S}_runs (st : Arm64State) (hpc : st.pc = {run_pcs[0]}) :")
-        A(f"    arm64_runs {code_name} {m} st = some {cert_exit} := by")
-        A("\n".join(pc_facts))
-        A("\n".join(step_facts))
-        if m == 1:
             A(f"  rw [runs_cons_seq st ({S}_qT0 st) {code_name} 0 hs0 "
               f"(by first | (simp only [{S}_qT0, {S}_qS0] <;> done) | rfl),")
             A(f"      show st.pc + 4 = {run_pcs[0] + 4} from by rw [hpc]]")
             A(f"  exact runs_zero {code_name} ({{ {S}_qT0 st with pc := {run_pcs[0] + 4} }})")
+    else:
+        self_args = " ".join([f"{S}_self{m - 1} st hpc"]
+                             + _svc_binder_args(m - 1))
+        A(f"  rw [runs_append {code_name} {m - 1} 1 st, {self_args}]")
+        A(f"  simp only []")
+        if last_moves_pc:
+            A(f"  rw [runs_cons_jump ({S}_qS{m - 1} st) ({S}_qT{m - 1} st) "
+              f"{code_name} 0 hs{m - 1}")
+            if last_is_ret:
+                A(f"      (by rw [show ({S}_qT{m - 1} st).pc = ({S}_qS{m - 1} st).x30.toNat "
+                  f"from {_state_proof(defs_unfold)}]; exact hjump)]")
+            else:
+                A(f"      (by simp only [{S}_qT{m - 1}]; omega)]")
+            A(f"  exact runs_zero {code_name} ({S}_qT{m - 1} st)")
         else:
-            A(f"  rw [runs_append {code_name} {m - 1} 1 st, {S}_self{m - 1} st hpc]")
-            A(f"  simp only []")
             A(f"  rw [runs_cons_seq ({S}_qS{m - 1} st) ({S}_qT{m - 1} st) "
               f"{code_name} 0 hs{m - 1} {_state_proof(defs_unfold, paren=True)},")
             A(f"      show ({S}_qS{m - 1} st).pc + 4 = {run_pcs[-1] + 4} "
               f"from by rw [hpc{m - 1}]]")
             A(f"  exact runs_zero {code_name} "
               f"({{ {S}_qT{m - 1} st with pc := {run_pcs[-1] + 4} }})")
-        exit_expr = f"({{ {S}_qT{m - 1} st with pc := {run_pcs[-1] + 4} }})"
+    exit_expr = cert_exit
     A("")
     # The exit-avoidance hypothesis is stated over the run's pc *list*, not as
     # a nested conjunction of per-pc disequalities: Lean cannot synthesise
@@ -6820,8 +7039,12 @@ def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
     # `∀ p ∈ [p₀, …], p ≠ exit` leaf-by-leaf, so the cost scales with block
     # length instead of failing.  `work_mid_hk` turns it into the per-case fact.
     pcs_lit = ", ".join(str(pc) for pc in run_pcs)
-    A(f"theorem {S}_mid (exit : Nat) (st : Arm64State) (hpc : st.pc = {run_pcs[0]})")
-    A(f"    (hexit : ∀ p ∈ [{pcs_lit}], p ≠ exit) :")
+    mid_head = (f"theorem {S}_mid (exit : Nat) (st : Arm64State) "
+                f"(hpc : st.pc = {run_pcs[0]})")
+    mid_head += f"\n    (hexit : ∀ p ∈ [{pcs_lit}], p ≠ exit)"
+    for b in _svc_binders(m):
+        mid_head += f"\n    {b}"
+    A(mid_head + " :")
     A(f"    ∀ u < {m}, ∀ su, arm64_runs {code_name} u st = some su → su.pc ≠ exit := by")
     A("  intro u hu su hsu")
     cases = " ∨ ".join(f"u = {k}" for k in range(m))
@@ -6837,7 +7060,9 @@ def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
             A("    exact hk")
         else:
             A(f"    have hself : arm64_runs {code_name} {k} st = some ({S}_qS{k} st) :=")
-            A(f"      {S}_self{k} st hpc")
+            self_args = " ".join([f"{S}_self{k} st hpc"]
+                                 + _svc_binder_args(k))
+            A(f"      {self_args}")
             A(f"    have heq : some ({S}_qS{k} st) = some su := hself.symm.trans hsu")
             A("    injection heq with hq")
             A("    subst hq")
@@ -6845,6 +7070,250 @@ def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
             A("    exact hk")
     def_names = [f"{S}_qS0", f"{S}_qT0"] + [f"{S}_qS{k}" for k in range(1, m)] + [f"{S}_qT{k}" for k in range(1, m)]
     return "\n".join(L), f"{S}_runs", f"{S}_mid", exit_expr, def_names, (idx_last == 0)
+
+
+def _gen_halt_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
+                   exit_pc: int, code_name: str = None, sr_name: str = None,
+                   leaders=frozenset(), svc_assumed: dict[int, tuple[str, str]] | None = None):
+    """Emit the pieces of a proof that a straight-line run ENDS the program.
+
+    The run is a block whose last instruction is a statically-known exit `svc`
+    (`_is_svc_exit`) and whose earlier `svc`s, if any, are writes.  Such a
+    block has no successor at all, so `_gen_run_cert` cannot describe it: that
+    function certifies a `some` result, and the exit step is `none`.
+
+    The proof is built from the same run certificates as the rest of the walk,
+    in segments split at the `svc`s:
+
+      * a segment of ordinary instructions is one `_gen_run_cert` run;
+      * a write `svc` is one `arm64_go_exit_step_jump_at`, with its `hx`
+        hypothesis discharged from the segment's own x16 chain;
+      * the final exit `svc` is the one step whose result is `none`.
+
+    The theorem it emits takes the entry state, a fuel, and the fuel bound, so
+    every edge that reaches this block calls ONE certificate rather than each
+    re-deriving the same halt.
+
+    Returns `(defs_text, halt_theorem_name, n_steps)` or None when the block is
+    not this shape or a system call's number is not statically known.
+
+    `svc_assumed` is the same `{pc: (name, type)}` channel `_gen_run_cert`
+    takes: a dynamic write `svc` BEFORE the final exit is admitted under the
+    caller's named hypothesis, which is stated once on `{S}_halts` and
+    instantiated at each site's own pre-`svc` state.  A dynamic FINAL `svc` is
+    still refused -- a halt cannot be assumed.
+    """
+    code_name = code_name or f"{name}_code"
+    sr_name = sr_name or name
+    if not run_pcs:
+        return None
+    if not _is_svc_exit(words, run_pcs[-1], leaders):
+        return None
+    svc_x16 = {}
+    dynamic_writes = set()
+    for pc in run_pcs:
+        if not _is_svc(words.get(pc, 0)):
+            continue
+        x = _svc_static_x16(words, pc, leaders)
+        if x is None:
+            if pc == run_pcs[-1]:
+                return None
+            if not (svc_assumed and pc in svc_assumed):
+                return None
+            if not _x0_reassigned_after_write(words, pc):
+                return None
+            dynamic_writes.add(pc)
+            continue
+        svc_x16[pc] = x
+    for pc, x in svc_x16.items():
+        if pc != run_pcs[-1] and x == 1:
+            # An early exit means the block cannot reach its tail; the split
+            # below would certify instructions after a halt, which is a claim
+            # about a state no path has.
+            return None
+    total = len(run_pcs)
+    S = f"{name}_{tag}"
+
+    # Split the instructions at the svcs.  `("run", [])` is a legal segment
+    # (two adjacent system calls) and is skipped rather than certifying zero
+    # instructions.
+    segs, cur = [], []
+    for pc in run_pcs:
+        if _is_svc(words.get(pc, 0)):
+            segs.append(("run", cur))
+            segs.append(("svc", pc))
+            cur = []
+        else:
+            cur.append(pc)
+    if cur:
+        segs.append(("run", cur))
+
+    L = []
+    run_tags = {}
+    for j, (kind, pcs) in enumerate(segs):
+        if kind != "run" or not pcs:
+            continue
+        seg_tag = f"{tag}_r{j}"
+        part = _gen_run_cert(name, words, base, seg_tag, pcs, exit_pc,
+                             code_name=code_name, sr_name=sr_name)
+        if part is None:
+            return None
+        defs_text, cert, mid, exit_expr, def_names, is_ret = part
+        if is_ret:
+            return None
+        L.append(defs_text)
+        run_tags[j] = dict(tag=seg_tag, pcs=pcs, cert=cert, mid=mid,
+                           exit_expr=exit_expr,defs=def_names,chain=None)
+
+    A = L.append
+    A(f"theorem {S}_halts (st : Arm64State) (hpc : st.pc = {run_pcs[0]})")
+    # ONE binder, however many dynamic sites the block has: the caller's
+    # hypothesis is over the STATES and their pcs, so every site instantiates
+    # the same name and the call site supplies it once.  Binding it twice
+    # would ask the caller for two arguments where the statement has one.
+    _seen_hyp = set()
+    for pc in run_pcs:
+        hyp = (svc_assumed or {}).get(pc) if pc in dynamic_writes else None
+        if hyp and hyp[0] not in _seen_hyp:
+            _seen_hyp.add(hyp[0])
+            A(f"    ({hyp[0]} : {hyp[1]})")
+    A(f"    (f : Nat) (hf : {total} < f) :")
+    A(f"    arm64_go_exit st {code_name} {exit_pc} f = none := by")
+
+    cur_state, cur_pc_fact, cur_fuel, cur_pc = "st", "hpc", "f", run_pcs[0]
+    prev_run = None          # the run segment immediately before this svc
+    for j, (kind, pcs) in enumerate(segs):
+        if kind == "svc":
+            pc = pcs
+            hpc = f"hpc_svc_{j}"
+            hpc_proof = cur_pc_fact
+            A(f"  have {hpc} : ({cur_state}).pc = {pc} := {hpc_proof}")
+            if pc in dynamic_writes:
+                if pc == run_pcs[-1]:
+                    return None
+                hx = f"hx_svc_{j}"
+                # The hypothesis is stated over the states and their pcs, so
+                # every site -- entry or after a preceding segment -- applies
+                # it at its own pre-svc state with the pc fact it just built.
+                name = svc_assumed[pc][0]
+                A(f"  have {hx} : ¬ arm64_reg 16 ({cur_state}) = 1 := "
+                  f"{name} ({cur_state}) (by simp [{hpc}])")
+                i = (pc - base) // 4
+                tgt = f"{{ {cur_state} with pc := {pc + 4} }}"
+                A(f"  have hstep_w_{j} : arm64_step ({cur_state}) {code_name} = "
+                  f"some ({tgt} : Arm64State) := by")
+                A(f"    have hsr := {sr_name}_sr_{i} ({cur_state}) {hpc} {hx}")
+                A(f"    rw [hsr, {hpc}]")
+                A(f"    try rfl")
+                A(f"  have hne_w_{j} : ({tgt} : Arm64State).pc ≠ ({cur_state}).pc := by")
+                A(f"    rw [{hpc}]")
+                A(f"    change {pc + 4} ≠ {pc}")
+                A(f"    decide")
+                A(f"  have hgj_w_{j} := arm64_go_exit_step_jump_at ({cur_state}) "
+                  f"({tgt}) {code_name} {exit_pc} ({cur_fuel} - 1) {pc} "
+                  f"hstep_w_{j} hne_w_{j} {hpc} (by decide)")
+                A(f"  rw [show ({cur_fuel} - 1) + 1 = {cur_fuel} from by omega] at hgj_w_{j}")
+                A(f"  rw [hgj_w_{j}]")
+                cur_state, cur_pc, cur_fuel, cur_pc_fact = tgt, pc + 4, f"({cur_fuel} - 1)", "by rfl"
+                prev_run = None
+                continue
+            x = svc_x16[pc]
+            if prev_run is None:
+                # The number is static in the IMAGE but not in this run: no
+                # preceding movz is in the segment, so there is no chain from
+                # which to discharge `hx`.  Refuse rather than assume.
+                return None
+            rr = prev_run
+            chain_lines, final = _emit_reg_chain(
+                name, words, rr["tag"], rr["pcs"], 16,
+                st=f"({rr['input']})")
+            if not re.fullmatch(r"\(?UInt64\.ofNat \d+\)?", final or ""):
+                return None
+            rr["chain"] = (chain_lines, final)
+            h16 = f"h16_svc_{j}"
+            hx = f"hx_svc_{j}"
+            A(f"  have {h16} : arm64_reg 16 ({cur_state}) = {final} := by")
+            A(f"    rw [{rr['hsid']}]")
+            A(f"    change arm64_reg 16 ({name}_{rr['tag']}_qT"
+              f"{len(rr['pcs']) - 1} ({rr['input']})) = {final}")
+            for line in chain_lines:
+                A(f"    {line}")
+            if x == 1:
+                A(f"  have {hx} : arm64_reg 16 ({cur_state}) = 1 := by")
+                A(f"    rw [{h16}]")
+                A(f"    decide")
+                i = (pc - base) // 4
+                A(f"  have hstep_x_{j} : arm64_step ({cur_state}) {code_name} = none := by")
+                A(f"    have hsr := {sr_name}_sr_{i} ({cur_state}) {hpc} {hx}")
+                A(f"    rw [hsr]")
+                A(f"  have hne_x_{j} : ({cur_state}).pc ≠ {exit_pc} := by")
+                A(f"    rw [{hpc}]")
+                A(f"    decide")
+                A(f"  rw [show {cur_fuel} = ({cur_fuel} - 1) + 1 from by omega]")
+                A(f"  unfold arm64_go_exit")
+                A(f"  rw [if_neg (by omega), if_neg hne_x_{j}, hstep_x_{j}]")
+                A(f"  try rfl")
+                return "\n".join(L), f"{S}_halts", total
+            A(f"  have {hx} : ¬ arm64_reg 16 ({cur_state}) = 1 := by")
+            A(f"    rw [{h16}]")
+            A(f"    decide")
+            i = (pc - base) // 4
+            tgt = f"{{ {cur_state} with pc := {pc + 4} }}"
+            A(f"  have hstep_w_{j} : arm64_step ({cur_state}) {code_name} = "
+              f"some ({tgt} : Arm64State) := by")
+            A(f"    have hsr := {sr_name}_sr_{i} ({cur_state}) {hpc} {hx}")
+            A(f"    rw [hsr, {hpc}]")
+            A(f"    try rfl")
+            A(f"  have hne_w_{j} : ({tgt} : Arm64State).pc ≠ ({cur_state}).pc := by")
+            A(f"    rw [{hpc}]")
+            A(f"    change {pc + 4} ≠ {pc}")
+            A(f"    decide")
+            A(f"  have hgj_w_{j} := arm64_go_exit_step_jump_at ({cur_state}) "
+              f"({tgt}) {code_name} {exit_pc} ({cur_fuel} - 1) {pc} "
+              f"hstep_w_{j} hne_w_{j} {hpc} (by decide)")
+            A(f"  rw [show ({cur_fuel} - 1) + 1 = {cur_fuel} from by omega] at hgj_w_{j}")
+            A(f"  rw [hgj_w_{j}]")
+            cur_state, cur_pc, cur_fuel, cur_pc_fact = tgt, pc + 4, f"({cur_fuel} - 1)", "by rfl"
+            prev_run = None
+            continue
+        if not pcs:
+            continue
+        m = len(pcs)
+        rr = run_tags[j]
+        rr["input"] = cur_state
+        hpc = f"hpc_run_{j}"
+        hpc_proof = cur_pc_fact if cur_state == "st" else "by rfl"
+        A(f"  have {hpc} : ({cur_state}).pc = {pcs[0]} := {hpc_proof}")
+        tc_expr = re.sub(r"\bst\b", f"({cur_state})", rr["exit_expr"])
+        hcert = f"hcert_run_{j}"
+        A(f"  have {hcert} : arm64_runs {code_name} {m} ({cur_state}) = "
+          f"some ({tc_expr}) := {rr['cert']} ({cur_state}) {hpc}")
+        hs = f"s_run_{j}"
+        hrun = f"hrun_run_{j}"
+        A(f"  rcases (show ∃ s, arm64_runs {code_name} {m} ({cur_state}) = "
+          f"some s from ⟨_, {hcert}⟩) with ⟨{hs}, {hrun}⟩")
+        hsid = f"hsid_run_{j}"
+        A(f"  have {hsid} : {hs} = ({tc_expr}) := by")
+        A(f"    injection {hrun}.symm.trans {hcert}")
+        hmid = f"hmid_run_{j}"
+        A(f"  have {hmid} := {rr['mid']} {exit_pc} ({cur_state}) {hpc} (by simp)")
+        next_pc = pcs[-1] + 4
+        hpc_next = f"hpc_run_{j}_end"
+        A(f"  have {hpc_next} : ({hs}).pc = {next_pc} := by")
+        A(f"    rw [{hsid}]")
+        A(f"    try rfl")
+        htc = f"htc_run_{j}"
+        A(f"  have {htc} : ({hs}).pc ≠ {exit_pc} := by")
+        A(f"    rw [{hpc_next}]")
+        A(f"    decide")
+        A(f"  rw [show {cur_fuel} = {m} + ({cur_fuel} - {m}) from by omega]")
+        A(f"  rw [go_exit_glue {code_name} {exit_pc} {m} ({cur_fuel} - {m}) "
+          f"({cur_state}) {hs} {hrun} {hmid} {htc}]")
+        rr["hsid"] = hsid
+        rr["input"] = cur_state
+        prev_run = rr
+        cur_state, cur_fuel, cur_pc_fact, cur_pc = hs, f"({cur_fuel} - {m})", hpc_next, next_pc
+    return None
 
 
 def _reduced_sp(pcs: list, words: dict) -> str:
@@ -8404,6 +8873,11 @@ def _svc_static_x16(words: dict, pc: int, leaders=frozenset()):
     block: otherwise another path can reach the `svc` with a different x16,
     and the answer is None, which the caller treats as dynamic.
 
+    Both spellings of the move are accepted because both leave the same x16:
+    the emitter spells some sites `movz x16` (0xd2800010 mask) and others
+    `movz w16` (0x52800010 mask), and a reader that only knew the first
+    measured every exit `svc` written the second way as dynamic.
+
     `leaders` is the set of block-start addresses (branch targets and fall-
     throughs); a `svc` at one of them is dynamic.
     """
@@ -8412,11 +8886,166 @@ def _svc_static_x16(words: dict, pc: int, leaders=frozenset()):
     prev = words.get(pc - 4)
     if prev is None:
         return None
-    # MOVZ Xd, #imm16 (64-bit, hw = 0) with Rd = 16: bits 31..21 are
-    # 1 1 0 1 0 0 1 0 1 0 0 (sf=1, opc=10, 100101, hw=00), bits 4..0 are 10000.
-    if (prev & 0xffe0001f) != 0xd2800010:
+    if (prev & 0xffe0001f) not in (0xd2800010, 0x52800010):
         return None
     return (prev >> 5) & 0xffff
+
+
+def _is_svc_exit(words: dict, pc: int, leaders=frozenset()) -> bool:
+    """Whether the `svc` at `pc` is statically `SYS_exit` (x16 = 1).
+
+    Encoding is not exit: a `SYS_write` `svc` falls through at `pc + 4`.  The
+    block structure that decides "this block cannot return" must ask this
+    question, not `_is_svc`, or a write tail is closed as a trap and the
+    fall-through the machine takes is lost.  A dynamic `svc` is not a KNOWN
+    exit either, so it answers False rather than guessing.
+    """
+    return (_is_svc(words.get(pc, 0))
+            and _svc_static_x16(words, pc, leaders) == 1)
+
+
+def _reads_x0(w: int, idx: int):
+    """Whether the instruction reads `x0`, or None when this reader cannot tell.
+
+    A conservative answer is the only sound one: False is returned only for a
+    form whose encoding makes x0 impossible as an operand.  Used by
+    `_x0_reassigned_after_write`'s proof-side check, where a "maybe" has to
+    be refused rather than believed.
+
+    The register fields are the instruction's own: `Rd` is bits 4..0, `Rn`
+    bits 9..5 and `Rm` bits 20..16.  For a store pair both `Rt` and `Rt2` are
+    read; for a load pair the base is read and the destinations are written.
+    """
+    rd = w & 0x1f
+    rn = (w >> 5) & 0x1f
+    rm = (w >> 16) & 0x1f
+    rt2 = (w >> 10) & 0x1f
+    # No GPR operand at all: immediates, ADRP, B/BL, B.cond (flags), RET
+    # (x30).  RET's word is fixed and does not read x0.
+    if idx == 0 or idx == 14 or idx == 15 or idx == 20 or idx == 51:
+        return False
+    if idx in (23, 24, 25):                      # MOVZ / MOVN / MOVK
+        return False
+    if idx in (16, 17):                          # CBZ / CBNZ
+        return (w & 0x1f) == 0
+    if idx in (52, 53):                          # TBZ / TBNZ
+        return (w & 0x1f) == 0
+    if idx in (10, 11, 12):                      # ADD/SUB immediate
+        return rn == 0
+    if idx in (2, 3, 4, 5, 8):                   # register arithmetic
+        return rn == 0 or rm == 0
+    if idx in (6, 66):                           # CMP/CMN, SUBS/ADDS
+        if rd == 31:                             # compare spelling: two reads
+            return rn == 0 or rm == 0
+        # The register-writing spelling still reads `Rn`/`Rm`, and x0 can be
+        # either.  The immediate spelling's "Rm" bits are the immediate, but
+        # being conservative here costs a refusal, never a false proof.
+        return rn == 0 or rm == 0
+    if idx == 21:                                # STP
+        return 0 in (w & 0x1f, rt2, rn)
+    if idx == 22:                                # LDP: base is read
+        return rn == 0
+    if idx == 18:                                # LDR Xt, [Xn, #imm]
+        return rn == 0
+    if idx == 19:                                # NOP-like / no register read
+        return False
+    if idx in (54, 56, 58, 59, 60, 61, 62, 64):  # loads: base read
+        return rn == 0
+    if idx in (55, 57, 63, 65):                  # stores: value and base read
+        return 0 in (w & 0x1f, rn)
+    return None
+
+
+def _x0_reassigned_after_write(words: dict, pc: int, limit: int = 16) -> bool:
+    """Whether x0 is rewritten before anything can read the write's result.
+
+    A `SYS_write` `svc` returns the number of bytes written in x0, and the
+    model does not model that value: its write step leaves x0 as it was.  A
+    continuation that reads x0 before rewriting it would therefore be proved
+    about a state the machine never has.  So a straight-line run may pass
+    through a write `svc` only when the fall-through rewrites x0 before any
+    instruction that reads it, and before any control-flow instruction (a
+    branch changes which code sees the stale value, and an `svc` starts
+    another syscall whose arguments could name it).
+
+    **The walk is over the IMAGE's fall-through, not the run's suffix**, so a
+    run that ends at the write `svc` is checked past its own end.  That is the
+    direction the unsoundness points: the next block is where a reader would
+    be, and a proof of this block cannot see it otherwise.  Unknown
+    instruction shapes answer "no", which is a refusal, not a guess.
+    """
+    cur = pc + 4
+    for _ in range(limit):
+        w = words.get(cur)
+        if w is None:
+            return False
+        idx = _step_branch_index(w)
+        if idx is None:
+            return False
+        if idx in (0, 14, 15, 16, 17, 35, 51, 52, 53):
+            return False
+        reads = _reads_x0(w, idx)
+        if reads is None or reads:
+            return False
+        wr = _regs_written(w, idx)
+        if wr is not None and 0 in wr:
+            return True
+        cur += 4
+    return False
+
+
+def _svc_write_assumed_sites(blocks: list, words: dict, leaders) -> list:
+    """The pcs of the dynamic write `svc`s a generated theorem may ASSUME.
+
+    A dynamic write `svc` has no `movz x16` the reader can see
+    (`_svc_static_x16` answers None), so the certificate builders have no
+    reg-16 chain to discharge `work_step_svc_write`'s `hx : ¬ arm64_reg 16 s =
+    1` from.  They admit it only under a caller-supplied hypothesis of exactly
+    that shape, and this function is the ONE answer to "which sites are
+    admissible": the universal walk collects the binder from it,
+    `_cfg_decomposition_refusal` skips these when it explains a refusal, and
+    `_dylib_total_proof` reads the same set to state the export's termination
+    under the same hypothesis.  Three scans with three slightly different
+    rules would be three answers to one question.
+
+    A site is admissible only when the fall-through rewrites `x0` before
+    anything reads it (`_x0_reassigned_after_write`): assuming the write form
+    makes the step's successor a fact, but not the byte count the model leaves
+    unmodelled in `x0`.  A block's LAST `svc` is never admitted -- a dynamic
+    tail can be `SYS_exit`, and a halt cannot be assumed (the walk refuses it
+    with the dynamic-svc message rather than treating it as a write).
+
+    The answer is sorted so the hypothesis's pc list is a deterministic
+    function of the image: the walk and the dylib emitter must spell the same
+    type for the same program.
+    """
+    sites = []
+    for b in blocks:
+        for pc in b["instrs"][:-1]:
+            if not _is_svc(words.get(pc, 0)):
+                continue
+            if _svc_static_x16(words, pc, leaders) is not None:
+                # A known write (`x16 = 4`) or a known exit (`x16 = 1`): the
+                # first has its own chain, the second is not a write at all.
+                continue
+            if _x0_reassigned_after_write(words, pc):
+                sites.append(pc)
+    return sorted(sites)
+
+
+def _svc_write_assumed_type(pcs) -> str:
+    """The Lean TYPE of the `svc_write_assumed` hypothesis at `pcs`.
+
+    One hypothesis, stated once on the generated theorem and passed to every
+    block certificate that uses a site: `x16` is never the exit number at any
+    of the dynamic `svc` pcs.  Stating it over the STATES and their pcs (not
+    once per site) is what lets one binder reach every certificate: a site's
+    own pre-`svc` state is a value, and its pc is a fact the certificate
+    already has, so the certificate instantiates the same hypothesis rather
+    than accepting a differently-typed copy of it.
+    """
+    return ("∀ s : Arm64State, s.pc ∈ ["
+            + ", ".join(str(pc) for pc in pcs) + "] → ¬ arm64_reg 16 s = 1")
 
 
 def _trap_terminating(blocks: list, words: dict) -> set:
@@ -8438,6 +9067,7 @@ def _trap_terminating(blocks: list, words: dict) -> set:
     second guard) is closed under the same rule.
     """
     by_start = {b["start"]: b for b in blocks}
+    leaders = frozenset(by_start)
     out = set()
     changed = True
     while changed:
@@ -8454,7 +9084,7 @@ def _trap_terminating(blocks: list, words: dict) -> set:
             w = words.get(b["instrs"][-1])
             if w is None:
                 continue
-            if _is_svc(w):
+            if _is_svc_exit(words, b["instrs"][-1], leaders):
                 out.add(b["start"])
                 changed = True
             elif _step_branch_index(w) == 15:        # BL
@@ -8482,6 +9112,77 @@ def _is_trap_bl(b: dict, words: dict, trap: set) -> bool:
     if w is None or _step_branch_index(w) != 15:
         return False
     return b["instrs"][-1] + 4 in trap
+
+
+def _stack_floor_guard_dead_fall(b: dict, words: dict, trap: set) -> bool:
+    """True when this block is the emitter's stack-floor guard and the MODEL
+    never takes its trap edge.
+
+    The guard `formal/arm64_codegen.py::_emit_stack_floor_guard` emits is
+
+        ADRP X17, page ; ADD X17, X17, #off ; LDR X16, [X17]
+        ADD X17, SP, #0 ; CMP X17, X16 ; B.HS ok
+        <trap: write the message, then movz x0/#2, movz x16/#1, svc>
+
+    so the trap is the FALL-THROUGH and the `B.HS` (condition 2, `SP >= floor`)
+    goes to the ok label.  That word is a `svc`, so `_trap_terminating` puts
+    the trap block in `trap`, and `_cfg_blocks` makes it a successor of this
+    block — but `arm64_step` steps the exit `svc` to `none`, so the walk cannot
+    give the trap block a runs certificate, and before this rule its presence
+    made `_gen_universal_e2e_cfg` answer `None` for EVERY function whose
+    prologue carries a guard.
+
+    **The edge really is dead, and the reason is the model's own initial
+    state.**  The walk starts every run at `Arm64State.init n base`, whose
+    `mem` is `fun _ => 0`, and the stub that writes the floor into `__DATA` on
+    a real machine is NOT part of the walked range.  So the `LDR` reads 0,
+    `CMP SP, 0` never borrows, and `B.HS` is taken for every state the run
+    visits (`SP >= 0` is true for every `UInt64`).  A dylib has no startup
+    stub at all, so the floor word is 0 there in the image too.
+
+    This predicate only chooses WHICH arm the walk may skip.  The arm is
+    closed in the emitted proof by an actual theorem about the branch's
+    condition (see the `cbz` arm of `emit_block`), proved by unfolding the
+    block's own run and reducing the flags — so a machine whose load did NOT
+    reduce to zero would be a failing proof, not a wrongly-skipped edge.
+
+    Recognised SYNTACTICALLY, because the sequence is the emitter's own and
+    the walk has no value model to ask: the six trailing words must be
+    ADRP -> ADD(imm, same register) -> LDR(through it) -> ADD(rd, SP, #0) ->
+    SUBS(XZR, rd, loaded) -> B.cond HS.  Any other branch, or a guard whose
+    trap edge is not a block the machine cannot return from, is left alone.
+    """
+    if b["kind"] != "cbz" or len(b["instrs"]) < 6:
+        return False
+    if b["targets"][0] not in trap:
+        return False
+    _tail = [words.get(pc) for pc in b["instrs"][-6:]]
+    if any(w is None for w in _tail):
+        return False
+    w_adrp, w_add, w_ldr, w_sp, w_cmp, w_b = _tail
+    if _step_branch_index(w_adrp) != 20:              # ADRP
+        return False
+    adrp_rd = w_adrp & 0x1f
+    if _step_branch_index(w_add) != 10:               # ADD immediate (64-bit)
+        return False
+    if (w_add & 0x1f) != adrp_rd or ((w_add >> 5) & 0x1f) != adrp_rd:
+        return False
+    if _step_branch_index(w_ldr) != 18:               # LDR (unsigned offset)
+        return False
+    ldr_rt = w_ldr & 0x1f
+    if ((w_ldr >> 5) & 0x1f) != adrp_rd:
+        return False
+    if _step_branch_index(w_sp) != 10:                # ADD immediate (64-bit)
+        return False
+    if (w_sp & 0x1f) == 31 or ((w_sp >> 5) & 0x1f) != 31:
+        return False
+    sp_rd = w_sp & 0x1f
+    if _step_branch_index(w_cmp) != 6:                # SUBS (CMP)
+        return False
+    if ((w_cmp & 0x1f) != 31 or ((w_cmp >> 5) & 0x1f) != sp_rd
+            or ((w_cmp >> 16) & 0x1f) != ldr_rt):
+        return False
+    return _step_branch_index(w_b) == 51 and (w_b & 0xf) == 2   # B.HS
 
 
 def _overflow_normal_path(words: dict, entry: int, func_end: int):
@@ -8594,6 +9295,7 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
         end = func_end
     blocks = _cfg_blocks(words, func_entry, end)
     by_start = {b["start"]: b for b in blocks}
+    leaders = frozenset(by_start)
     out = []
     for pc in sorted(p for p in words if func_entry <= p < end - 4):
         if _step_branch_index(words[pc]) != 15:       # 15 = BL
@@ -8602,7 +9304,7 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
         if tgt is None or tgt == func_entry:
             continue                                   # self-call: contracted
         nxt = by_start.get(pc + 4)
-        if nxt is not None and _is_svc(words[nxt["instrs"][-1]]):
+        if nxt is not None and _is_svc_exit(words, nxt["instrs"][-1], leaders):
             continue                                   # bounded stop: no return
         kind = ("opaque" if not (func_entry <= tgt < end) else "intralocal")
         out.append({"kind": kind, "pc": pc, "target": tgt, "func_end": end})
@@ -8862,7 +9564,7 @@ def _unmodelled_instruction(word: int):
         12-bit-offset access cannot express, which in practice means a NEGATIVE
         frame offset (measured: `0xf81a83a0` is `stur x0, [x29, #-0x58]`, and
         `#-0x58` is exactly what a spill below the frame base needs).
-        `bugs/FORMAL_arm64_instruction_coverage.md` lists this pair as the one
+        `bugs/hard/FORMAL_arm64_instruction_coverage.md` lists this pair as the one
         instruction whose emission carried a real bug, and the step table still
         has no arm for it.
       * **the EXTENDED-register `ADD`/`SUB`** — bits 28..23 = `010111`, bit 21
@@ -8903,6 +9605,18 @@ def _unmodelled_instruction(word: int):
         else:
             which = ("SUBS/CMP extended" if (word >> 29) & 1 else
                      "SUB extended" if (word >> 30) & 1 else "ADD extended")
+            # The word's OWN fields, by architectural name. A reader holding a
+            # hex word (the position this refusal fires from, on an image the
+            # emitter grew a new encoder for) otherwise has to re-decode sf,
+            # option and imm3 by hand; the paragraph above explains the CLASS,
+            # not this word.
+            _opt = (word >> 13) & 0x7
+            _imm3 = (word >> 10) & 0x7
+            _sf = (word >> 31) & 0x1
+            _opts = ("UXTB", "UXTH", "UXTW", "UXTX",
+                     "SXTB", "SXTH", "SXTW", "SXTX")
+            _dec = ("32-bit, " if _sf == 0 else "")
+            _dec = _dec + f"option={_opt:03b} ({_opts[_opt]}), imm3={_imm3}"
             return (which,
                     "A64's EXTENDED-register `ADD`/`SUB` — bits 28..24 = 01011 with "
                     "bit 21 set — which is where the architecture keeps the SP "
@@ -8911,7 +9625,8 @@ def _unmodelled_instruction(word: int):
                     "`Rn = 31` as the zero register. This class is modelled for UXTX "
                     "(option=011), 64-bit only; the other extend options remain unmodelled. "
                     "Measured by assembling the spelling and running it: `add x0, sp, x1, uxtw` "
-                    "remains unmodelled while `add x0, sp, x1, lsl #0` (UXTX) is modelled.")
+                    "remains unmodelled while `add x0, sp, x1, lsl #0` (UXTX) is modelled. "
+                    + _dec)
     top = word & 0xffc00000
     if top in (0xf8000000, 0xf8400000):
         which = "STUR" if top == 0xf8000000 else "LDUR"
@@ -8919,7 +9634,7 @@ def _unmodelled_instruction(word: int):
                 f"the unscaled (9-bit displacement) form, which is how a "
                 f"frame access at a NEGATIVE offset is reached; the step table "
                 f"has arms for the scaled `STR`/`LDR` and not for these, and "
-                f"`bugs/FORMAL_arm64_instruction_coverage.md` lists the pair "
+                f"`bugs/hard/FORMAL_arm64_instruction_coverage.md` lists the pair "
                 f"as uncovered.")
     return (None, "")
 
@@ -8955,6 +9670,19 @@ def _cfg_decomposition_refusal(name: str, code: bytes, base: int,
     `RET` — because that is the range whose words the certificates are built
     from. A word outside it is not in the way, and naming one would send the
     reader to an instruction nothing here executes.
+
+    **The `svc` is a second search.**  When the unmodelled-word loop finds
+    nothing, the refusal is most often an `svc` whose certificate cannot be
+    BUILT even though the instruction has a step (idx 35, so the loop above
+    skips it): a dynamic x16 that is not an admissible ASSUMED write, an exit
+    `svc` mid-run (a runs certificate certifies a `some` successor and cannot
+    cross a halt), or a write `svc` whose x0 the fall-through does not rewrite
+    before a read.  The scan classifies the
+    image's `svc`s the same way the certificate builders do —
+    `_svc_static_x16` over the block's leaders, `_x0_reassigned_after_write`
+    — skips the dynamic writes `_svc_write_assumed_sites` says the walk
+    assumes, and names the first one that refuses, so the "every instruction has a
+    step" sentence stops blaming an empty runs certificate for an svc.
     """
     words = {base + i: int.from_bytes(code[i:i + 4], "little")
              for i in range(0, len(code) - len(code) % 4, 4)}
@@ -8982,6 +9710,65 @@ def _cfg_decomposition_refusal(name: str, code: bytes, base: int,
               "None are a shape with no `RET`, a block whose runs certificate "
               "is empty, and a fixed-fuel caller whose budget is below the "
               "instruction count.")
+    blocks = _cfg_blocks(words, func_entry, func_end)
+    leaders = frozenset(b["start"] for b in blocks)
+    # The dynamic write `svc`s a generated theorem may ASSUME are not the
+    # cause of a refusal: the walk admits them under `svc_write_assumed`
+    # (`_svc_write_assumed_sites` is the one rule), so skipping exactly that
+    # set keeps the message pointing at the site that really refuses instead
+    # of at the first dynamic one in pc order.
+    assumed = set(_svc_write_assumed_sites(blocks, words, leaders))
+    for pc in sorted(p for p in words
+                     if func_entry <= p < func_end and _is_svc(words[p])):
+        block = next((b for b in blocks if pc in b["instrs"]), None)
+        if block is None:
+            continue
+        x16 = _svc_static_x16(words, pc, leaders)
+        if x16 is None:
+            if pc in assumed:
+                continue
+            _tail = block["instrs"][-1] == pc
+            _x0_reader = (not _tail
+                          and not _x0_reassigned_after_write(words, pc))
+            return (
+                f"universal theorem: CFG decomposition unsupported for this "
+                f"function shape, and every instruction in its own code has a "
+                f"step, so the cause is not an unmodelled word: it is the svc "
+                f"at {pc:#x} in {name}'s own code, whose x16 the image does "
+                f"not fix (no `movz x16` immediately before it in the block, "
+                f"or the svc is a block entry another path can reach with a "
+                f"different x16).  The step is x16-discriminating -- exit "
+                f"halts, write continues -- and with x16 unknown the walk "
+                f"refuses rather than guessing which form the machine takes, "
+                f"which is the dynamic-svc case the svc-exit design leaves "
+                f"refused."
+                + ("" if not _x0_reader else
+                   f"  It cannot be assumed to be the write form either: the "
+                   f"fall-through past {pc:#x} does not rewrite x0 before "
+                   f"reading the write svc's byte count, which the model does "
+                   f"not model, so the unrewritten value is a fact about a "
+                   f"state the machine never has."))
+        if x16 == 1 and block["instrs"][-1] != pc:
+            return (
+                f"universal theorem: CFG decomposition unsupported for this "
+                f"function shape, and every instruction in its own code has a "
+                f"step, so the cause is not an unmodelled word: it is the "
+                f"exit svc at {pc:#x} in {name}'s own code, in the middle of "
+                f"a straight-line run.  x16 = 1 halts the machine, so a runs "
+                f"certificate -- which certifies a `some` successor -- cannot "
+                f"cross it; an exit svc belongs at the tail of the block a "
+                f"branch lands on, where the walk closes it with a halt "
+                f"certificate instead.")
+        if x16 != 1 and not _x0_reassigned_after_write(words, pc):
+            return (
+                f"universal theorem: CFG decomposition unsupported for this "
+                f"function shape, and every instruction in its own code has a "
+                f"step, so the cause is not an unmodelled word: it is the "
+                f"write svc at {pc:#x} in {name}'s own code.  SYS_write "
+                f"returns the byte count in x0 and the model does not model "
+                f"that value, so the fall-through must rewrite x0 before any "
+                f"instruction reads it; this one does not, or it crosses a "
+                f"branch the walk cannot see through.")
     return ("universal theorem: CFG decomposition unsupported for this function "
             "shape, and every instruction in its own code has a step, so the "
             "cause is not an unmodelled word: the walk returns None for a shape "
@@ -9065,6 +9852,38 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # weakening of every universal theorem in the corpus for nothing.
     _trap = _trap_terminating(blocks, words)
     _trap_stop = any(_is_trap_bl(b, words, _trap) for b in blocks)
+    # The trap edges the MODEL never takes: `(block start, target pc)` for the
+    # stack-floor guard's `B.HS` fall-through.  The guard is in every guarded
+    # prologue, and its trap arm is an exit `svc` — reachable in the CFG but
+    # not in any run from `Arm64State.init`, whose memory is all zero (see
+    # `_stack_floor_guard_dead_fall`).  Reachability below, and the `cbz` arm
+    # that closes the arm, both read this ONE set.
+    _dead_edges = {(b["start"], b["targets"][0]) for b in blocks
+                   if _stack_floor_guard_dead_fall(b, words, _trap)}
+    # The blocks whose own last instruction is a known exit `svc`.  `_trap`
+    # also contains a `BL` block whose fall-through is one of these (the call
+    # returns into a halt), but such a block still has to be CERTIFIED, so the
+    # halt certificate is keyed by this narrower set.
+    _blocks_by_start = {b["start"]: b for b in blocks}
+    _leaders = frozenset(_blocks_by_start)
+    _halt_blocks = {b["start"] for b in blocks
+                    if _is_svc_exit(words, b["instrs"][-1], _leaders)}
+    _halt_info = {}
+    # The dynamic write `svc`s this walk may ASSUME instead of refusing: one
+    # helper decides, so the binder here, the refusal classifier's skip, and
+    # the dylib emitter's restatement of the same type cannot disagree.  One
+    # binder over all the pcs, passed to every certificate that uses a site,
+    # and stated on the universal theorem through the `hyps` channel.
+    _svc_sites = _svc_write_assumed_sites(blocks, words, _leaders)
+    _svc_hyp = (("svc_write_assumed", _svc_write_assumed_type(_svc_sites))
+                if _svc_sites else None)
+
+    def _svc_assumed_for(pcs):
+        """The `{pc: (name, type)}` channel for one block's certificates."""
+        if _svc_hyp is None:
+            return None
+        assumed = {pc: _svc_hyp for pc in pcs if pc in _svc_sites}
+        return assumed or None
 
     def _trap_branch(b) -> bool:
         """A conditional block that reaches a bounded stop on either edge.
@@ -9147,7 +9966,22 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             continue
         _reach_i.add(_i0)
         _b0 = blocks[_i0]
-        _succ = [_by_start[t] for t in _b0["targets"] if t in _by_start]
+        # A bounded stop has no successor: the machine ends there (an exit
+        # `svc`) or the model answers `none` at the call that leads into one,
+        # so a block after it is not executed and needs no runs certificate.
+        # Without this the div0 trap's fall-through block -- a `svc` tail, in
+        # `_trap` -- was certified, which the corrected `svc` arm (f03896fff)
+        # made fail, so `formal/examples/mod_by_var.mojo` lost its universal
+        # theorem.  The trap block ITSELF is still certified when a live branch
+        # reaches it: that `None` is what keeps a genuinely trapping export a
+        # named obligation rather than a proof about a run that can halt.
+        if _b0["start"] in _trap:
+            continue
+        # A dead edge is not a successor: the model's `B.HS` on the stack-floor
+        # guard is taken for every state the run visits, so the trap arm is not
+        # part of the run the walk has to certify (`_dead_edges` above).
+        _succ = [_by_start[t] for t in _b0["targets"]
+                 if t in _by_start and (_b0["start"], t) not in _dead_edges]
         # A `seq` block has no `targets` of its own: its successor is the
         # next block in pc order, which is the fall-through the machine
         # takes.  A `ret` has none.
@@ -9155,6 +9989,29 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             _succ.append(_fall[_i0])
         _stack.extend(_j for _j in _succ if _j not in _reach_i)
     _reach = [blocks[i] for i in _order if i in _reach_i]
+    # A reachable block with a LIVE branch target in a halt block: that
+    # edge's `go_exit` is `none`, so the universal statement needs the
+    # `none => True` arm.  It is NOT `_trap_stop` (the run test is still a
+    # value run -- the stack-floor guard's trap is not taken under the
+    # concrete initial state), which is why the two questions are separate.
+    #
+    # A DEAD edge must not count, for the same reason the run never takes
+    # it: the cbz arm closes the guard's trap arm by contradiction
+    # (`hguard_{bi}` proves the branch is taken for every state the run
+    # visits), so no `none` result can come from it, and the arm it keeps
+    # out of the statement is provable.  On the constant-fuel path that
+    # matters twice over: `DylibExport.total_of_halts` takes the statement
+    # at `none => False`, so a `none => True` spelling -- forced by the
+    # guard's dead edge alone -- is a type error at the application.
+    # Measured on the branching-export image: `Application type mismatch`
+    # on the `none` arm, the whole generated dylib proof rejected, while
+    # the `semantics_total` check in the test passed (it reads the
+    # emitter's text, not the typechecker's verdict).
+    _trap_branch_reach = any(
+        any(t in _halt_blocks for t in b["targets"]
+            if (b["start"], t) not in _dead_edges) for b in _reach)
+    _branch_trap_targets = {t for b in _reach for t in b["targets"]
+                            if t in _halt_blocks}
     if fuel is not None:
         _acyclic = all(t > b["instrs"][-1] for b in _reach for t in b["targets"])
         # Loop-contract machinery (below, ~line 8286/10707) handles cyclic
@@ -9336,6 +10193,44 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # --- per-block straight-line runs certificates ---
     run_info = {}  # bi -> (cert_name, mid_name, exit_expr, m_run)
     for bi, block in enumerate(blocks):
+        if (block["start"] in _branch_trap_targets
+                and fuel is None and frame is None):
+            # A DIRECT branch (the stack-floor guard is the common one) lands
+            # on a block whose own tail is an exit `svc`.  That edge has no
+            # returning state, so it needs a halt certificate rather than the
+            # `some` run certificate below, and `emit_block` closes it with
+            # one call.  Only direct branch targets are generated: a halt
+            # block reached as a `BL`'s fall-through is closed by the `bl`
+            # arm's own trap stop, and certifying it here would be a def
+            # nothing consumes.
+            #
+            # This branch must run BEFORE the reachability placeholder below,
+            # on purpose: the BFS does not follow the guard's DEAD trap edge
+            # (`_dead_edges`), so the guard's trap block is the one branch
+            # target of a reachable block that is NOT in `_reach_i`.  It is
+            # still the block whose tail is the exit `svc`, and the suite
+            # pins that such a block carries a halt certificate
+            # (`test_formal_call_proof_gen.py`: `plain_bN_halt_halts`); before
+            # the dead-edge cut it was in `_reach_i` via the trap edge and
+            # fell into this same branch.  Every OTHER branch target of a
+            # reachable block IS in `_reach_i` (the BFS follows all live
+            # edges), so the placeholder below still receives exactly the
+            # blocks it was added for -- the image's runtime tail and data
+            # past the last `ret`.
+            hpart = _gen_halt_cert(
+                name, words, base, f"b{bi}_halt", block["instrs"], exit_pc,
+                code_name=code_name, sr_name=sr_name,
+                leaders=_leaders, svc_assumed=_svc_assumed_for(block["instrs"]))
+            if hpart is None:
+                return None
+            hdefs, hname, htotal = hpart
+            _halt_info[bi] = (hname, htotal)
+            run_info[bi] = (None, None, "st", 0, [], False, 0, [])
+            A(f"/-- Block {bi}: start={block['start']:#x} is a halt block "
+              f"({len(block['instrs'])} instructions, no successor) -/")
+            A(hdefs)
+            A("")
+            continue
         if _reach_i is not None and bi not in _reach_i:
             # Not on any path from `func_entry`, so `emit_block` never visits
             # it and its certificate is a def nothing consumes.  It MUST be
@@ -9348,7 +10243,9 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # `test_formal_dylib.py`'s `pick`, whose last data block decodes
             # nothing.  The placeholder keeps `run_info` total so every index
             # below stays valid; the entry is never read for a block with no
-            # visit.
+            # visit.  (The guard's trap block -- the one branch target the
+            # dead-edge cut keeps out of `_reach_i` -- is certified in the
+            # halt-certificate branch above, not skipped here.)
             run_info[bi] = (None, None, "st", 0, [], False, 0, [])
             continue
         if block["kind"] in ("seq", "ret"):
@@ -9359,7 +10256,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             run_info[bi] = (None, None, "st", 0, [], False, 0, [])
             continue
         part = _gen_run_cert(name, words, base, f"b{bi}", run_pcs, exit_pc,
-                             code_name=code_name, sr_name=sr_name)
+                             code_name=code_name, sr_name=sr_name,
+                             svc_assumed=_svc_assumed_for(run_pcs))
         if part is None:
             return None
         defs_text, cert_name, mid_name, exit_expr, def_names, is_ret = part
@@ -9832,6 +10730,13 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         block = blocks[bi]
         kind = block["kind"]
         cert_name, mid_name, exit_expr, m_run, def_names, is_ret, run_last_pc, run_pcs = run_info[bi]
+        # The `svc_write_assumed` argument, when this certificate binds one.
+        # Every theorem the run certificate emits that uses an assumed site
+        # carries the ONE binder, so the call site appends the hypothesis by
+        # name; a run with no site gets the text it always had.
+        _svc_arg = (" " + _svc_hyp[0]) if (
+            _svc_hyp is not None
+            and any(pc in _svc_sites for pc in run_pcs)) else ""
         # The address this block's `RET` returns to, when the walk reached
         # it by descending into a callee of the same image.  `None` for
         # every block the entry itself reaches, and `None` is exactly the
@@ -9848,6 +10753,24 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         run_start = block["instrs"][0] if block["instrs"] else block["start"]
         m = re.match(r"^s_(\d+)$", state.strip())
         _pf = _pc_fact_lookup(state)
+        if bi in _halt_info and not is_contract:
+            # A block whose own tail is an exit `svc`: the edge that reached
+            # it has no successor, and the pre-pass emitted ONE halt
+            # certificate for the whole block.  The statement's `none` arm is
+            # `True` (`_trap_branch_reach`), so the run ending here is closed
+            # by rewriting with that certificate.
+            _hname, _htotal = _halt_info[bi]
+            _hp = _pf if _pf is not None else "by rfl"
+            _hsvc = (" " + _svc_hyp[0]) if (
+                _svc_hyp is not None
+                and any(pc in _svc_sites for pc in block["instrs"])) else ""
+            A(f"{IND}have hpc_halt_{bi} : ({state}).pc = {run_start} := {_hp}")
+            A(f"{IND}have hnone_halt_{bi} : arm64_go_exit ({state}) {C} "
+              f"{EXIT} {fuel_n} = none := "
+              f"{_hname} ({state}) hpc_halt_{bi}{_hsvc} {fuel_n} (by omega)")
+            A(f"{IND}rw [hnone_halt_{bi}]")
+            A(f"{IND}exact True.intro")
+            return
         if is_contract and bi == 0:
             A(f"{IND}have hpc_{bi} : ({state}).pc = {run_start} := {ctx['hpc']}")
         elif _pf is not None:
@@ -9881,9 +10804,9 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                       f"≠ {run_last_pc} := by")
                     A(f"{IND}  rw [hx30_{bi}]")
                     A(f"{IND}  native_decide")
-                cert_args = f"{cert_name} _ hpc_{bi} hjump_{bi}"
+                cert_args = f"{cert_name} _ hpc_{bi} hjump_{bi}{_svc_arg}"
             else:
-                cert_args = f"{cert_name} _ hpc_{bi}"
+                cert_args = f"{cert_name} _ hpc_{bi}{_svc_arg}"
             # The state argument is `_`, not the record literal: `hpc_{bi}`
             # (`<state>.pc = pc`) fixes it by unification, and spelling it out
             # makes the elaborator compare two separately-elaborated copies of
@@ -9936,7 +10859,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             A(f"{IND}have h_adv_{bi} : arm64_go_exit ({state}) {C} {EXIT} {fuel_n}")
             A(f"{IND}    = arm64_go_exit s_{bi} {C} {EXIT} {fuel_next} := by")
             A(f"{IND}  have hg := rec1_glue_gen {C} {EXIT} {m_run} {fuel_next} "
-              f"({state}) s_{bi} hrun_{bi} ({mid_name} {EXIT} ({state}) hpc_{bi} hexit_{bi})")
+              f"({state}) s_{bi} hrun_{bi} ({mid_name} {EXIT} ({state}) hpc_{bi} hexit_{bi}{_svc_arg})")
             A(f"{IND}  rw [show {m_run} + {fuel_next} = {fuel_n} from by omega] at hg")
             A(f"{IND}  exact hg")
             A(f"{IND}rw [h_adv_{bi}]")
@@ -11092,6 +12015,27 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # fall branch
             if cbz_force is None:
                 A(f"{IND}·")
+            if (block["start"], fall) in _dead_edges:
+                # The stack-floor guard's trap arm.  `hc_{bi}` here is
+                # `¬(arm64_matches_condition 2 s_cur.nzcv)`, and the model
+                # takes the branch for every state the run visits: the floor
+                # word is read from memory the run never writes (the walk
+                # starts at `Arm64State.init`, whose `mem` is zero), so the
+                # compare cannot borrow.  That theorem is proved here from the
+                # block's own run rather than assumed, so this arm is closed
+                # by a fact Lean checks, not by the recognizer's opinion.
+                A(f"{IND}  have hguard_{bi} : {_condtxt} := by")
+                if m_run > 0 and cert_name is not None:
+                    A(f"{IND}    rw [hsid_{bi}]")
+                _unfold = list(def_names) + [
+                    'arm64_reg', 'arm64_set_reg', 'Arm64State.init',
+                    'arm64_subs_flags', 'arm64_matches_condition',
+                    'mem_read_u64', 'mem_write_u64', 'mem_write_u32',
+                    'mem_write_u16', 'mem_write_u8']
+                A(f"{IND}    simp only [{', '.join(_unfold)}]")
+                A(f"{IND}    native_decide")
+                A(f"{IND}  exact absurd hguard_{bi} hc_{bi}")
+                return
             if _is_sc_self:
                 A(f"{IND}  have hscL_{bi} : "
                   + (f"({_src})" if _hcond_neg else f"¬({_src})")
@@ -11183,6 +12127,9 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         block = blocks[bi]
         kind = block["kind"]
         cert_name, mid_name, exit_expr, m_run, def_names, is_ret, run_last_pc, run_pcs = run_info[bi]
+        _svc_arg = (" " + _svc_hyp[0]) if (
+            _svc_hyp is not None
+            and any(pc in _svc_sites for pc in run_pcs)) else ""
         IND = "  " * (depth + 1)
         path = path | {bi}
         n = _rn[0]
@@ -11233,7 +12180,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 A(f"{IND}  exact fun h => hx30ret {run_last_pc} (by decide) h.symm")
                 hj = f" hj_{n}"
             A(f"{IND}have hcert_{n} : arm64_runs {C} {m_run} ({cur}) = some ({rhs}) := "
-              f"{cert_name} _ {cur_pc}{hj}")
+              f"{cert_name} _ {cur_pc}{hj}{_svc_arg}")
             A(f"{IND}have hrun_ex_{n} : ∃ s : Arm64State, arm64_runs {C} {m_run} ({cur}) "
               f"= some s := ⟨({rhs}), hcert_{n}⟩")
             A(f"{IND}rcases hrun_ex_{n} with ⟨s_{n}, hrun_{n}⟩")
@@ -11243,7 +12190,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             A(f"{IND}  rw [runs_append_some {C} ({acc}) {m_run} {st0} ({cur}) {hacc}]")
             A(f"{IND}  exact hrun_{n}")
             append_avoid(acc, m_run, cur, hacc,
-                         f"({mid_name} {exit_pc} ({cur}) {cur_pc} (by simp))", "block")
+                         f"({mid_name} {exit_pc} ({cur}) {cur_pc} (by simp){_svc_arg})", "block")
             if not is_ret:
                 rhs_pc = run_pcs[-1] + 4
                 A(f"{IND}have hpc_{n} : (s_{n}).pc = {rhs_pc} := by rw [hsid_{n}]")
@@ -11917,6 +12864,14 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             + ((", " + _fr0["init_extra"]) if _fr0.get("init_extra") else "")
             + " }")
     _fr = frame or {}
+    # The dynamic-write assumption reaches the top-level theorem through the
+    # SAME `hyps` channel a frame contract uses for its own binders -- one
+    # mechanism, not a second spelling of "extra hypothesis".  It comes after
+    # the entry's `n` so a caller says `{thm} n svc_write_assumed`, which is
+    # the order the dylib termination theorem (`_dylib_total_proof`) applies.
+    if _svc_hyp is not None:
+        _fr = dict(_fr, hyps=(list(_fr.get("hyps") or [])
+                              + [(_svc_hyp[0], _svc_hyp[1], None)]))
     # The `frame` dict is this emitter's EXPLICIT-STATEMENT channel: it is how a
     # caller says "the terminal proposition is not `s.x0 = mojo n`".  The three
     # keyword arguments above are the same channel spelled directly, for the
@@ -12000,7 +12955,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # trampoline outside the code slice, where `arm64_step` answers `none`).
     # For a function without such a path the run never halts early, and
     # `none => False` stays — the stronger claim, unchanged byte for byte.
-    _none_br = "True" if _trap_stop else "False"
+    _none_br = "True" if (_trap_stop or _trap_branch_reach) else "False"
     if not _via_prog:
         A(f"    (match arm64_exec_go_exit {init} {C} {exit_pc} ({FUEL0}) with")
         A(f"     | some s => {_prop}")
@@ -12250,6 +13205,10 @@ def _gen_step_result_lemmas(name: str, code: bytes, base: int,
     """
     blocks = []
     plan = _step_result_plan(code, limit)
+    end = len(code) if limit is None else limit
+    _words_list = [int.from_bytes(code[i:i + 4], "little")
+                   for i in range(0, end - end % 4, 4)]
+    word_by_pc = {base + i * 4: w for i, w in enumerate(_words_list)}
     for i in extra_idx or ():
         if i in plan:
             continue
@@ -12264,6 +13223,44 @@ def _gen_step_result_lemmas(name: str, code: bytes, base: int,
         plan[i] = (w, idx, rhs)
     for i, (w, idx, rhs) in sorted(plan.items()):
         pc = base + i * 4
+        if idx == 35:
+            # An `svc`'s successor is decided by x16, which is machine
+            # state, so one encoding cannot select one lemma.  The static
+            # reader answers from the `movz` directly before the `svc` --
+            # leaders are deliberately NOT consulted: the lemma is a
+            # conditional fact over ANY state satisfying its `hx`
+            # hypothesis, and it is the DISCHARGE of `hx` at the application
+            # site that owes provenance.  Static `1` gets the exit form
+            # (halts, no result); anything else, including a dynamic x16,
+            # gets the write form under the `hx` hypothesis.
+            prev = word_by_pc.get(pc - 4)
+            x16 = None
+            if prev is not None and (prev & 0xffe0001f) in (0xd2800010, 0x52800010):
+                x16 = (prev >> 5) & 0xffff
+            if x16 == 1:
+                hx_type = "arm64_reg 16 s = 1"
+                _lemma = "work_step_svc_exit"
+                concl = "none"
+            else:
+                hx_type = "\u00ac arm64_reg 16 s = 1"
+                _lemma = "work_step_svc_write"
+                concl = "some { s with pc := s.pc + 4 }"
+            # `work_step_svc_write` states its successor with the BOUND pc
+            # parameter while the right-hand side writes `s.pc` -- the same
+            # gap the ADRP comment below closes with `simpa [h]`, and the
+            # exit form has no pc in its conclusion, so it keeps `exact`.
+            _closer = (f"simpa [h] using ({_lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw hx)"
+                       if _lemma == "work_step_svc_write" else
+                       f"exact {_lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw hx")
+            blocks.append(
+                f"theorem {name}_sr_{i} (s : Arm64State) (h : s.pc = {pc})\n"
+                f"    (hx : {hx_type}) :\n"
+                f"  arm64_step s {name}_code = {concl} := by\n"
+                f"  have hinsn : arm64_read_insn {name}_code {pc} = ({w} : UInt32) "
+                f":= by native_decide\n"
+                f"  have hw : (({w} : UInt32) &&& 0xffe0001f) = 0xd4000001 := by native_decide\n"
+                f"  {_closer}")
+            continue
         if idx in _WORK_STEP_BY_IDX:
             lemma, tests = _WORK_STEP_BY_IDX[idx]
             pos = 0
@@ -14248,6 +15245,13 @@ def generate_arm64_proof(prog, code, info) -> str:
     _callees2 = _callee_call_table(go_defs, prog, func_name, arity=2)
     _cf2_text = _call_func2_lean(func_name, _admitted_calls_map2,
                                 exports=_callees2)
+    # The two-argument call environment this program's AST needs, read once and
+    # passed by both the universal `eval_eq_mojo` theorem and every concrete
+    # instance: the concrete theorems used to omit it and rely on `evalFunc`'s
+    # default, which answers 0, so a two-argument user call made the concrete
+    # proposition false while the universal one (and `eval_eq_mojo_test`) was
+    # stated correctly.
+    _ast_call_env2 = _cf2_text if '_cf2_text' in locals() else '(fun name arg0 arg1 => 0)'
     # The model's arity is the SOURCE arity, so applying it to `n` is wrong for
     # a function that takes no parameters -- `def ret42(): return 42` used to
     # be modelled as `ret42_go (n : UInt64)`, a parameter the source does not
@@ -14272,7 +15276,7 @@ def generate_arm64_proof(prog, code, info) -> str:
         _, _dec1_rec = _dec1_pattern(fn)
         param = fn.params[0][0] if fn.params else "n"
         rec_hrhs = _expr_rec_hrhs(fn.body[0].else_body[0].value, func_name, param)
-        _cf2_use = _cf2_text if '_cf2_text' in locals() else '(fun name arg0 arg1 => 0)'
+        _cf2_use = _ast_call_env2
         eval_eq_mojo_proof = (
             f"simp +decide [mojo, ast, evalFunc, MojoEnv, evalBody, evalBodyEnv, evalExpr, u64pow, u64powGo]\n"
             f"  by_cases hn : n = 0\n"
@@ -14306,7 +15310,7 @@ def generate_arm64_proof(prog, code, info) -> str:
         # one-line arm must not carry a second pair -- otherwise `fib`'s proof
         # gains `ast ((fun ...))` and stops being byte-identical to HEAD's.
         _cf_unparenthesised = _cf[1:-1] if _cf.startswith("(") else _cf
-        _cf2_use = _cf2_text if '_cf2_text' in locals() else '(fun name arg0 arg1 => 0)'
+        _cf2_use = _ast_call_env2
         eval_eq_mojo_proof = (
             f"have hunf : evalFunc ast ({_cf_unparenthesised}) [n] ({_cf2_use}) =\n"
             f"      (if n ≤ (1 : UInt64) then n else mojo (n - 1) + mojo (n - 2)) := by\n"
@@ -14403,7 +15407,7 @@ def generate_arm64_proof(prog, code, info) -> str:
         eval_eq_mojo_section = (
             f"/-- eval_eq_mojo: AST evaluation agrees with the semantic model. -/\n"
             f"theorem eval_eq_mojo {_entry_binders(arity)} :\n"
-            f"  evalFunc ast {_cf_text} {_entry_arg_list(enames)} ({_cf2_text if '_cf2_text' in locals() else '(fun name arg0 arg1 => 0)'}) = "
+            f"  evalFunc ast {_cf_text} {_entry_arg_list(enames)} ({_ast_call_env2}) = "
             f"{_apply_args('mojo', enames)} := by\n"
             f"  {eval_eq_mojo_proof}"
         )
@@ -14502,7 +15506,7 @@ def generate_arm64_proof(prog, code, info) -> str:
             eval_tests.append(
                 f"theorem eval_eq_mojo_{v} :\n"
                 f"  evalFunc ast {_cf_text} "
-                f"{_entry_arg_list(_vv)} = {_apply_args('mojo', _vv)} := by\n"
+                f"{_entry_arg_list(_vv)} ({_ast_call_env2}) = {_apply_args('mojo', _vv)} := by\n"
                 f"{_tac_eval}"
             )
         _tv = ([f"(UInt64.ofNat {test_input})"] +
@@ -14510,7 +15514,7 @@ def generate_arm64_proof(prog, code, info) -> str:
         eval_tests.append(
             f"theorem eval_eq_mojo_test :\n"
             f"  evalFunc ast {_cf_text} {_entry_arg_list(_tv)} "
-            f"({_cf2_text if '_cf2_text' in locals() else '(fun name arg0 arg1 => 0)'}) = {_apply_args('mojo', _tv)} := by\n"
+            f"({_ast_call_env2}) = {_apply_args('mojo', _tv)} := by\n"
             f"{_tac_eval}"
         )
         eval_test_block = "\n\n".join(eval_tests)
@@ -15941,6 +16945,20 @@ def _dylib_total_proof(ident: str, code: bytes, base: int, entry: int,
     if exec_code_end is None:
         exec_code_end = _exec_code_limit(code)
     func_end = _export_extent(exports, entry, base, exec_code_end)
+    # The same admissible-site rule the walk itself asks
+    # (`_svc_write_assumed_sites`), over the same block partition: the
+    # universal theorem states `svc_write_assumed` over exactly these pcs, so
+    # this function must spell the same type or the application of
+    # `{ident}_halts` below is a type error.  Re-reading the walk's TEXT for
+    # the binder would work too and would be a second, weaker reader: a
+    # silent format drift in the walk would turn the assumption into a
+    # dropped premise instead of a compile failure, which is the defect part 5
+    # exists to close.
+    _words = {base + i: int.from_bytes(code[i:i + 4], "little")
+              for i in range(0, len(code) - len(code) % 4, 4)}
+    _blocks = _cfg_blocks(_words, entry, func_end)
+    _svc_sites = _svc_write_assumed_sites(
+        _blocks, _words, frozenset(b["start"] for b in _blocks))
     try:
         walk = _gen_universal_e2e_cfg(
             f"{ident}_walk", code, base, entry, recursive=False, go_lemmas=[],
@@ -15979,20 +16997,58 @@ def _dylib_total_proof(ident: str, code: bytes, base: int, entry: int,
             #    generated proof would be a statement about a different run and
             #    Lean would reject it. The check moved from "same number in two
             #    places" to "the typechecker agrees", which cannot rot silently.
-            fuel_lean=f"{_EXPORT_FUEL_BASE} + {max(1, len(code) // 4)} * n.toNat")
+            #    The PATH is `exec_code_end / 4`, NOT `len(code) / 4`: the image
+            #    is defined with `codeSize := exec_code_end` (the last `RET`'s
+            #    end), so the longer `code` — which carries the interned strings
+            #    after the last `RET` — would put a different `exportFuel` in the
+            #    walk and `total_of_halts` rejects it.  That is exactly the drift
+            #    this comment promises is caught, and it was: measured on the
+            #    branching-export test after the stack-floor trap arm stopped
+            #    defeating the walk, with 374 where the library had 70.
+            fuel_lean=f"{_EXPORT_FUEL_BASE} + {max(1, exec_code_end // 4)} * n.toNat")
     except (NotImplementedError, ValueError):
         walk = None
     if walk is None:
+        # The walk's own refusal, inside the obligation's docstring.  The
+        # sentence below names the CLASSES of shape it cannot decompose; this
+        # names the one site in THIS export (`_cfg_decomposition_refusal`),
+        # so "no proof because a dynamic svc at 0x…" is distinguishable from
+        # "no proof because a loop" without re-deriving the image by hand.
+        # The reason is not swallowed, and no unconditional `Total` is stated.
+        _why = _cfg_decomposition_refusal(ident, code, base, entry)
+        _why = _why.replace("-/", "- /")
         return (
             f"/-- OBLIGATION, not proved: this export's run terminates for every\n"
             f"    argument.  The constant-fuel CFG walk does not cover it: its\n"
             f"    control flow has a loop or a call, or a path ends in an exit\n"
             f"    `svc`, which the model steps to `none` (no final state). An\n"
             f"    overflow trap is such a path, so termination for every argument\n"
-            f"    is not a fact of the model. -/\n"
+            f"    is not a fact of the model.\n"
+            f"    The walk's refusal, so the reason is not swallowed:\n"
+            f"    {_why} -/\n"
             f"theorem {ident}_semantics_total :\n"
             f"    DylibExport.Total dylib_image {ident} := by\n"
             f"  sorry")
+    if _svc_sites:
+        # The export's termination is a fact only under the dynamic write
+        # `svc` assumption, and the theorem says so instead of dropping it.
+        # `total_of_halts` takes a function of `n`, so the walk's theorem is
+        # partially applied with the export's own `n` and then the
+        # assumption -- the order the walk's binder list has.
+        _hyp = _svc_write_assumed_type(_svc_sites)
+        return (
+            f"{walk}\n\n"
+            f"/-- TERMINATION, PROVED UNDER `svc_write_assumed`: `{ident}_halts`\n"
+            f"    walks this export's code from its entry to the exit for every\n"
+            f"    argument, at `exportFuel`, provided x16 at the dynamic write\n"
+            f"    `svc` pcs is never 1.  The hypothesis is the walk's own and is\n"
+            f"    passed through here; it is not discharged inside a private\n"
+            f"    certificate and dropped on the way out. -/\n"
+            f"theorem {ident}_semantics_total\n"
+            f"    (svc_write_assumed : {_hyp}) :\n"
+            f"    DylibExport.Total dylib_image {ident} :=\n"
+            f"  DylibExport.total_of_halts dylib_image {ident} "
+            f"(fun n => {ident}_halts n svc_write_assumed)")
     return (
         f"{walk}\n\n"
         f"/-- TERMINATION, PROVED: `{ident}_halts` walks this export's code from\n"

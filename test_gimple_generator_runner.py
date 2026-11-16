@@ -259,6 +259,74 @@ def _build_foreign_package_run(entry_rel, entry_src, cwd):
     return out, cpython_stdout
 
 
+def _build_foreign_package_run_files(entry_src, files, cwd):
+    """`_build_foreign_package_run` with the caller's OWN package content —
+    `files` is the full package (rel path -> source, including `__init__.py`
+    and the entry's `main.py`) instead of the shared `_FOREIGN_PKG_FILES`.
+    For cross-module fixtures whose sibling modules differ from the shared
+    package (the tables.py part-4/part-5 regressions below). Returns
+    (compiled_stdout, cpython_stdout, cpython_completed)."""
+    pkg = os.path.join(cwd, 'fpp')
+    os.makedirs(pkg, exist_ok=True)
+    for rel, src in files.items():
+        with open(os.path.join(pkg, rel), 'w') as f:
+            f.write(src)
+    entry = os.path.join(pkg, 'main.py')
+    with open(entry, 'w') as f:
+        f.write(entry_src)
+    cp = subprocess.run([sys.executable, '-m', 'fpp.main'], cwd=cwd,
+                        capture_output=True, text=True,
+                        timeout=RUN_TIMEOUT_S)
+    cpython_stdout = cp.stdout
+    c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
+        entry_src, do_imports=True, filename=entry)
+    if not cpp_code:
+        raise RuntimeError(
+            "expected a non-empty generated .cpp — the entry's generator "
+            "should be cpp-path (the fixture's unrepresentable kwonly "
+            "default is what forces it down the cpp path)")
+    exe = _build_generator_program_from_code(c_code, cpp_code)
+    out = subprocess.run([exe], capture_output=True,
+                         timeout=RUN_TIMEOUT_S).stdout.decode()
+    return out, cpython_stdout, cp
+
+
+def _test_foreign_package_case(name, files, entry_src, want):
+    """`_test_foreign_a3_generator_handle` for a caller-defined package
+    (`files` is the FULL package content — `_build_foreign_package_run_files`
+    instead of the shared `_FOREIGN_PKG_FILES`). `want` is asserted against
+    CPython's own output first, so a fixture that drifted from its documented
+    expectation fails as a FIXTURE bug and not as a compiler regression."""
+    global _PASS, _FAIL
+    try:
+        wd = tempfile.mkdtemp(prefix='mojo_gen_fpp_')
+        got, cpy, cp = _build_foreign_package_run_files(entry_src, files, wd)
+    except subprocess.TimeoutExpired as e:
+        print(f"TIMEOUT {name}: {e}")
+        _FAIL += 1
+        return
+    except Exception as e:
+        print(f"FAIL  {name}: {e}")
+        _FAIL += 1
+        return
+    if cp.returncode != 0:
+        print(f"FAIL  {name}: CPython reference exited {cp.returncode}: "
+              f"{cp.stderr[-500:]} — fixture is wrong, not the compiler")
+        _FAIL += 1
+        return
+    if cpy != want:
+        print(f"FAIL  {name}: CPython baseline is not {want!r} (got {cpy!r}) "
+              f"— fixture is wrong, not the compiler")
+        _FAIL += 1
+        return
+    if got == cpy:
+        print(f"PASS  {name}")
+        _PASS += 1
+    else:
+        print(f"FAIL  {name}: compiled stdout {got!r} != CPython {cpy!r}")
+        _FAIL += 1
+
+
 def _test_foreign_a3_generator_handle(name, entry_src, want):
     """Compile+run the package fixture and compare against CPython on the
     very same files. `want` is asserted against CPython's own output first,
@@ -274,6 +342,42 @@ def _test_foreign_a3_generator_handle(name, entry_src, want):
         return
     except Exception as e:
         print(f"FAIL  {name}: {e}")
+        _FAIL += 1
+        return
+    if cpy != want:
+        print(f"FAIL  {name}: CPython baseline is not {want!r} (got {cpy!r}) "
+              f"— fixture is wrong, not the compiler")
+        _FAIL += 1
+        return
+    if got == cpy:
+        print(f"PASS  {name}")
+        _PASS += 1
+    else:
+        print(f"FAIL  {name}: compiled stdout {got!r} != CPython {cpy!r}")
+        _FAIL += 1
+
+
+def _test_foreign_package_case(name, files, entry_src, want):
+    """`_test_foreign_a3_generator_handle` for a caller-defined package
+    (`files` is the FULL package content — `_build_foreign_package_run_files`
+    instead of the shared `_FOREIGN_PKG_FILES`). `want` is asserted against
+    CPython's own output first, so a fixture that drifted from its documented
+    expectation fails as a FIXTURE bug and not as a compiler regression."""
+    global _PASS, _FAIL
+    try:
+        wd = tempfile.mkdtemp(prefix='mojo_gen_fpp_')
+        got, cpy, cp = _build_foreign_package_run_files(entry_src, files, wd)
+    except subprocess.TimeoutExpired as e:
+        print(f"TIMEOUT {name}: {e}")
+        _FAIL += 1
+        return
+    except Exception as e:
+        print(f"FAIL  {name}: {e}")
+        _FAIL += 1
+        return
+    if cp.returncode != 0:
+        print(f"FAIL  {name}: CPython reference exited {cp.returncode}: "
+              f"{cp.stderr[-500:]} — fixture is wrong, not the compiler")
         _FAIL += 1
         return
     if cpy != want:
@@ -349,6 +453,111 @@ def _foreign_a3_generator_handle_for_loop():
         "\n"
         "main()\n",
         "60\n")
+
+
+def _foreign_module_qualified_generator_tuple_for():
+    # `for a, b in <module>.<generator>(...):` inside a compiled generator
+    # body — the module-qualified (not `self.method`, not a bare imported
+    # name) delegation form, with a tuple-unpacked loop target. Real:
+    # c_common/tables.py's `parse_table` consuming
+    # `strutil.parse_entries(entries, ignoresep=sep)` (a cross-module
+    # generator, delegated with a keyword argument, tuple-unpacked).
+    global _PASS, _FAIL
+    name = "foreign_module_qualified_generator_tuple_for"
+    try:
+        wd = tempfile.mkdtemp(prefix='mojo_gen_fqm_', dir='.tmp')
+        os.makedirs(os.path.join(wd, 'fpq'), exist_ok=True)
+        with open(os.path.join(wd, 'fpq', '__init__.py'), 'w') as f:
+            f.write('')
+        # A tuple-yielding generator in another module. Scalar int pairs keep
+        # the value protocol simple and the cpp path eligible.
+        with open(os.path.join(wd, 'fpq', 'sub.py'), 'w') as f:
+            f.write("def pairs(n):\n"
+                    "    i = 0\n"
+                    "    while i < n:\n"
+                    "        yield i, i * 2\n"
+                    "        i = i + 1\n")
+        entry_src = ("from . import sub\n"
+                     "\n"
+                     "def consume(n, *, start=[]):\n"
+                     "    for a, b in sub.pairs(n):\n"
+                     "        yield a + b\n"
+                     "\n"
+                     "def main():\n"
+                     "    print(sum(consume(4)))\n"
+                     "\n"
+                     "main()\n")
+        entry = os.path.join(wd, 'fpq', 'main.py')
+        with open(entry, 'w') as f:
+            f.write(entry_src)
+        cp = subprocess.run([sys.executable, '-m', 'fpq.main'],
+                            cwd=wd, capture_output=True, text=True,
+                            timeout=RUN_TIMEOUT_S)
+        cpython_stdout = cp.stdout
+        c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
+            entry_src, do_imports=True, filename=entry)
+        if not cpp_code:
+            raise RuntimeError(
+                "expected a non-empty generated .cpp (consumer must take the "
+                "cpp C++20-coroutine path)")
+        exe = _build_generator_program_from_code(c_code, cpp_code)
+        out = subprocess.run([exe], capture_output=True,
+                             timeout=RUN_TIMEOUT_S).stdout.decode()
+        if cpython_stdout != "18\n":
+            print(f"FAIL  {name}: CPython baseline wrong (got {cpython_stdout!r})")
+            _FAIL += 1
+            return
+        if out == cpython_stdout:
+            print(f"PASS  {name}")
+            _PASS += 1
+        else:
+            print(f"FAIL  {name}: compiled stdout {out!r} != CPython {cpython_stdout!r}")
+            _FAIL += 1
+    except subprocess.TimeoutExpired as e:
+        print(f"TIMEOUT {name}: {e}")
+        _FAIL += 1
+    except Exception as e:
+        print(f"FAIL  {name}: {e}")
+        _FAIL += 1
+
+
+
+def _regression_tables_callable_param_generator_handle_arg():
+    # COMPILE_FAIL_Tools_c-analyzer_c_common_tables-part5: a call THROUGH a
+    # callable-valued parameter whose ARGUMENT is a compiled-generator HANDLE
+    # local — tables.py's read_table doing
+    # `lines = strutil._iter_significant_lines(infile)` then
+    # `for row in _get_reader(lines, delimiter=sep or '\t'):`. Before the fix
+    # `cpp_core._cpp_dyn_call_expr` refused the handle argument ("C type is not
+    # statically a word, string or container"); the lowering now materializes
+    # the handle into a fresh `MojoList *` and packs that.
+    #
+    # `mlines.iter_lines` is A3-lowered exactly like
+    # `strutil._iter_significant_lines`; `_get_reader=csv.reader` (a callable
+    # default) keeps `read_table` on the cpp path, and the csv.reader tabled
+    # runtime iterates the materialized list of lines.
+    _test_foreign_package_case(
+        "tables_callable_param_generator_handle_arg",
+        {'__init__.py': '',
+         'mlines.py': (
+             "def iter_lines(lines):\n"
+             "    for line in lines:\n"
+             "        yield line\n")},
+        (
+            "import csv\n"
+            "from . import mlines\n"
+            "\n"
+            "def read_table(entries, header, *, sep=',', _get_reader=csv.reader):\n"
+            "    lines = mlines.iter_lines(entries)\n"
+            "    for row in _get_reader(lines, delimiter=sep):\n"
+            "        yield row[0]\n"
+            "\n"
+            "def main():\n"
+            "    for v in read_table([\"a,b\", \"1,2\"], \"a,b\", sep=','):\n"
+            "        print(v)\n"
+            "\n"
+            "main()\n"),
+        "a\n1\n")
 
 
 def test_generator_stdout(name: str, mojo_src: str, expected_stdout: str):
@@ -1176,53 +1385,439 @@ def _regression_read_table_callable_reader():
     # Root-cause regression for bugs/hard/COMPILE_FAIL_Tools_c-analyzer_c_common_tables.md:
     # `_get_reader` is a callable-valued parameter (default csv.reader); the
     # loop `for row in _get_reader(lines, ...):` in `read_table` must compile
-    # and run correctly.
+    # and produce output matching CPython ground truth.
+    mojo_src = """\
+import csv
+
+def read_table(infile, header, *, sep='\\t',
+               _get_reader=csv.reader):
+    lines = infile.splitlines()
+    for row in _get_reader(lines, delimiter=sep):
+        yield row
+
+def main():
+    data = "a\\tb\\n1\\t2\\n3\\t4\\n"
+    for r in read_table(data, "a\\tb", sep='\\t'):
+        print(r[0], r[1])
+main()
+"""
+    cpy_src = """\
+import csv
+
+def read_table(infile, header, *, sep='\\t',
+               _get_reader=csv.reader):
+    lines = infile.splitlines()
+    for row in _get_reader(lines, delimiter=sep):
+        yield row
+
+def main():
+    data = "a\\tb\\n1\\t2\\n3\\t4\\n"
+    for r in read_table(data, "a\\tb", sep='\\t'):
+        print(r[0], r[1])
+main()
+"""
     test_generator_matches_cpython(
         "cpp_for_callable_param_read_table_like",
-        """\
-def _get_reader_list(lines, delimiter='\t'):
-    res = []
-    for line in lines:
-        if delimiter in line:
-            res.append(line.split(delimiter))
-        else:
-            res.append([line])
-    return res
+        mojo_src,
+        cpy_src)
 
-def read_table(infile, header, *, sep='\t',
-               _get_reader=_get_reader_list):
+
+def _regression_read_table_callable_reader_untabled_refusal():
+    # An untabled callable-valued parameter must still be refused by name
+    # (honest refusal, no silent wrong behavior).
+    src = """\
+def my_reader(lines):
+    return []
+
+def read_table(infile, *, _get_reader=my_reader):
     lines = infile.splitlines()
-    for row in _get_reader(lines, delimiter=sep):
+    for row in _get_reader(lines):
         yield row
 
 def main():
-    data = "a\\tb\\n1\\t2\\n3\\t4\\n"
-    for r in read_table(data, "a\tb", sep='\t'):
-        print(r[0], r[1])
-main()
-""",
-        """\
-def _get_reader_list(lines, delimiter='\t'):
-    res = []
-    for line in lines:
-        if delimiter in line:
-            res.append(line.split(delimiter))
-        else:
-            res.append([line])
-    return res
+    for r in read_table("a"):
+        print(r)
+"""
+    test_generator_refused(
+        "cpp_for_callable_param_read_table_like_untabled_refusal",
+        src,
+        "_get_reader")
 
-def read_table(infile, header, *, sep='\t',
-               _get_reader=_get_reader_list):
-    lines = infile.splitlines()
-    for row in _get_reader(lines, delimiter=sep):
-        yield row
+
+def _regression_for_over_file_object():
+    global _PASS, _FAIL
+    # A compiled generator's `for line in <open file>` (fixed 2026-11-14; the
+    # bug doc that tracked it was deleted with the fix). A file word is not a
+    # MojoList, a dict or a set,
+    # so the `int64_t`-word iterator dispatch used to read the FILE* as a
+    # container (garbage length: the body ran ZERO times -- the c-analyzer
+    # consumer's `read_table` then raised `bad header ''`) or, on the cpp
+    # path, `TypeError: object is not iterable`. Both fixtures below are
+    # asserted against CPython run on the same source at test time, because
+    # the failure mode is a silent zero-iteration loop, not a crash.
+    _p = os.path.join('.tmp', '_for_over_file_object_regression.txt')
+    with open(_p, 'w', newline='') as _f:
+        _f.write('a\nb\n')
+    try:
+        # 1. The plain single-module shape (A3 stack-switch path).
+        mojo_src = f"""\
+def gen(p):
+    with open(p) as f:
+        for line in f:
+            yield line.strip()
 
 def main():
-    data = "a\\tb\\n1\\t2\\n3\\t4\\n"
-    for r in read_table(data, "a\tb", sep='\t'):
-        print(r[0], r[1])
+    p = r'''{_p}'''
+    for x in gen(p):
+        print(repr(x))
+
 main()
-""")
+"""
+        cpy_src = f"""\
+def gen(p):
+    with open(p) as f:
+        for line in f:
+            yield line.strip()
+
+def main():
+    p = r'''{_p}'''
+    for x in gen(p):
+        print(repr(x))
+
+main()
+"""
+        test_generator_matches_cpython(
+            "for_over_file_object_lines", mojo_src, cpy_src)
+
+        # 1b. The cpp C++20-coroutine companion path: a keyword-only parameter
+        # the A3 gate cannot fill (`*, start=[]`) keeps this generator on the
+        # cpp path, whose boxed-list arm used to read the FILE* as a
+        # MojoList. Also covers `_open=open` as a manager PARAMETER
+        # (`with _open(p, newline='') as f:`), the read_table shape.
+        mojo_src = f"""\
+def gen_iter(p, *, start=[]):
+    with open(p) as f:
+        for line in f:
+            yield line.strip()
+
+def gen_iter_param(p, *, _open=open, start=[]):
+    with _open(p, newline='') as f:
+        for line in f:
+            yield line.strip()
+
+def main():
+    p = r'''{_p}'''
+    for x in gen_iter(p):
+        print(repr(x))
+    for x in gen_iter_param(p):
+        print(repr(x))
+
+main()
+"""
+        cpy_src = f"""\
+def gen_iter(p):
+    with open(p) as f:
+        for line in f:
+            yield line.strip()
+
+def gen_iter_param(p, _open=open):
+    with _open(p, newline='') as f:
+        for line in f:
+            yield line.strip()
+
+def main():
+    p = r'''{_p}'''
+    for x in gen_iter(p):
+        print(repr(x))
+    for x in gen_iter_param(p):
+        print(repr(x))
+
+main()
+"""
+        test_generator_matches_cpython(
+            "for_over_file_object_lines_cpp", mojo_src, cpy_src)
+
+        # 2. The SAME generator (in ANOTHER module) is called with a list of
+        # strings at one call site and an open file at another --
+        # c_common/strutil.py's `_iter_significant_lines(lines)` exactly. The
+        # list call site records string element evidence, which used to make
+        # the file call read the handle as a MojoList and run zero times;
+        # iteration must dispatch on the runtime kind of the word, not on one
+        # call site's type. The foreign module keeps the generator on the A3
+        # path (as strutil's is), while the entry's own `with open` is what
+        # hands it the file word across the module boundary.
+        wd = tempfile.mkdtemp(prefix='mojo_gen_fileobj_')
+        pkg = os.path.join(wd, 'fpp')
+        os.makedirs(pkg)
+        with open(os.path.join(pkg, '__init__.py'), 'w') as _f:
+            _f.write('')
+        with open(os.path.join(pkg, 'mlines.py'), 'w') as _f:
+            _f.write("def iter_lines(lines):\n"
+                     "    for line in lines:\n"
+                     "        yield line.strip()\n")
+        entry_src = (
+            "from . import mlines\n"
+            "\n"
+            "def main():\n"
+            f"    p = r'''{os.path.abspath(_p)}'''\n"
+            "    data = ['  one  ', '  two  ']\n"
+            "    for x in mlines.iter_lines(data):\n"
+            "        print(repr(x))\n"
+            "    with open(p) as f:\n"
+            "        for x in mlines.iter_lines(f):\n"
+            "            print(repr(x))\n"
+            "\n"
+            "main()\n")
+        entry = os.path.join(pkg, 'main.py')
+        with open(entry, 'w') as _f:
+            _f.write(entry_src)
+        _cp = subprocess.run([sys.executable, '-m', 'fpp.main'], cwd=wd,
+                             capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT_S)
+        c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
+            entry_src, do_imports=True, filename=entry)
+        if '__mgco_mlines_iter_lines' not in c_code:
+            raise RuntimeError(
+                "fixture no longer A3-lowers the imported generator "
+                "iter_lines, so it does not exercise the stack-switch "
+                "file-object loop it exists for")
+        _exe = _build_generator_program_from_code(c_code, cpp_code)
+        _got = subprocess.run([_exe], capture_output=True,
+                              timeout=RUN_TIMEOUT_S).stdout.decode()
+        _want = "'one'\n'two'\n'a'\n'b'\n"
+        if _cp.returncode != 0 or _cp.stdout != _want:
+            raise RuntimeError(
+                f"CPython reference did not produce {_want!r} "
+                f"(rc={_cp.returncode}, stdout={_cp.stdout!r})")
+        if _got == _want:
+            print("PASS  for_over_file_object_list_or_file")
+            _PASS += 1
+        else:
+            print(f"FAIL  for_over_file_object_list_or_file: "
+                  f"CPython {_want!r}, compiled {_got!r}")
+            _FAIL += 1
+    finally:
+        try:
+            os.remove(_p)
+        except Exception:
+            pass
+
+
+def _regression_with_tabled_open_in_generator():
+    # The tables.py `read_table` `with open(...)` refusal: a `with open(...)`
+    # (and a call through a parameter whose default is builtin open) in a plain
+    # compiled generator body (cpp C++20 coroutine path) must evaluate the
+    # manager, bind the alias, run the body, and close on the normal path.
+    # `*, start=[]` forces the cpp coroutine path (rejects the A3 stack-switch
+    # pass).
+    _p = os.path.join('.tmp', '_part2_open_regression.txt')
+    with open(_p, 'w', newline='') as _f:
+        _f.write('hello\nworld\n')
+    try:
+        mojo_src = f"""\
+def gen_read(p, *, start=[]):
+    with open(p) as f:
+        yield f.read()
+
+def gen_read_param(p, *, _open=open, start=[]):
+    with _open(p, newline='') as f:
+        yield f.read()
+
+def main():
+    p = r'''{_p}'''
+    for x in gen_read(p):
+        print(repr(x))
+    for x in gen_read_param(p):
+        print(repr(x))
+
+main()
+"""
+        cpy_src = f"""\
+def gen_read(p):
+    with open(p) as f:
+        yield f.read()
+
+def gen_read_param(p, _open=open):
+    with _open(p, newline='') as f:
+        yield f.read()
+
+def main():
+    p = r'''{_p}'''
+    for x in gen_read(p):
+        print(repr(x))
+    for x in gen_read_param(p):
+        print(repr(x))
+
+main()
+"""
+        test_generator_matches_cpython(
+            "cpp_with_tabled_open_in_generator",
+            mojo_src,
+            cpy_src)
+    finally:
+        try:
+            os.remove(_p)
+        except Exception:
+            pass
+
+    # Untabled manager default must still be refused by name.
+    src = """\
+class CM:
+    pass
+
+def make_cm():
+    return CM()
+
+def g(*, _cm=make_cm, start=[]):
+    with _cm() as x:
+        yield 1
+
+def main():
+    for v in g():
+        print(v)
+main()
+"""
+    test_generator_refused(
+        "cpp_with_tabled_open_in_generator_untabled_refusal",
+        src,
+        "`with <context manager> as <name>:` over a manager")
+
+def _regression_raise_mixed_tuple_literal_in_generator():
+    # A compiled generator (cpp coroutine path) raising with a mixed-scalar
+    # tuple message like `raise NotImplementedError((header, line))` must
+    # get past the cpp coroutine lowering (the pre-fix refusal:
+    # "a list-literal argument with mixed element types is not supported at a
+    # compiled-generator call in a coroutine body" on the raise-message tuple)
+    # and build the message as a char* repr string. Directly exercises the
+    # cpp coroutine generator unit that parse_table hit.
+    global _PASS, _FAIL
+    name = "cpp_raise_mixed_tuple_literal_in_generator"
+    try:
+        import fire_compiler as _fc
+        src = (
+            "def gen(header, code):\n"
+            "    raise NotImplementedError((header, code))\n"
+            "    yield 1\n"
+        )
+        stmts = _fc.Parser(_fc.py_tokenize(src)).parse_module()
+        fn = stmts[0]
+        g = gimple_codegen.GimpleGen()
+        g._cpp_module_fn_names = set()
+        g._cpp_early_global_names = set()
+        cpp_text, _value_ctype, _base, _params = g._gen_cpp_generator_unit(fn)
+        # The raise must lower to a throw with a string-built message (no
+        # mixed-element list-literal refusal), so the message is a char*.
+        if "throw _MojoCppExc" not in cpp_text:
+            raise AssertionError("no throw _MojoCppExc in generated cpp coroutine unit")
+        if "mojo_str_cat_free" not in cpp_text and "strdup" not in cpp_text:
+            raise AssertionError("raise message was not lowered to a string repr")
+        print(f"PASS  {name}")
+        _PASS += 1
+    except Exception as e:
+        print(f"FAIL  {name}: {e}")
+        _FAIL += 1
+
+
+def _regression_tables_module_qualified_tuple_for():
+    # The tables.py part-4 shape (fixed 2026-11-13): a TUPLE-target
+    # `for` over a MODULE-QUALIFIED call to a FOREIGN module's compiled
+    # generator, with a KEYWORD argument, inside a cpp C++20-coroutine
+    # generator body — tables.py's parse_table doing
+    # `for line, filename in strutil.parse_entries(entries, ignoresep=sep):`.
+    #
+    # `consume` is forced down the cpp path by the unrepresentable `start=[]`
+    # kwonly default (the list literal the A3 gate does not admit — same trick
+    # as `_foreign_a3_generator_handle_next`); `mpe.parse_entries` yields
+    # (str, None) tuples like the real `strutil.parse_entries` does, and is
+    # A3-lowered (kwonly `ignoresep` alone does NOT keep it off A3, measured
+    # 2026-11-13), so it registers in `_generator_home_api` via
+    # `publish_a3_generators`. On the 2026-11-13 tree the refusal was the
+    # ROUTING: `_cpp_iterable_is_delegatable_generator_call` (cpp_async.py)
+    # accepted only bare names and self/cls methods, so the loop fell to the
+    # generic emitter and `_cpp_refuse_unpacking_target` (cpp_core.py)
+    # refused the tuple target:
+    #
+    #     consume: a tuple `for` target (line, filename) over this iterable
+    #     is not supported in a compiled generator/coroutine body ...
+    #
+    # Part 4 fixed the routing, the delegate's per-slot unpack, and the A3
+    # kind of a local bound to `str.split()` (so `item` is a string slot).
+    # Wired into run_tests() next to
+    # `_regression_raise_mixed_tuple_literal_in_generator` by that fix.
+    _test_foreign_package_case(
+        "tables_module_qualified_tuple_for",
+        {'__init__.py': '',
+         'mpe.py': (
+             "def parse_entries(entries, *, ignoresep=None):\n"
+             "    for entry in entries:\n"
+             "        if ignoresep and ignoresep in entry:\n"
+             "            subentries = [entry]\n"
+             "        else:\n"
+             "            subentries = entry.strip().replace(',', ' ').split()\n"
+             "        for item in subentries:\n"
+             "            yield item, None\n")},
+        (
+            "from . import mpe\n"
+            "\n"
+            "def consume(entries, *, sep=',', start=[]):\n"
+            "    for line, filename in mpe.parse_entries(entries, ignoresep=sep):\n"
+            "        if filename:\n"
+            "            yield line + '/' + filename\n"
+            "        else:\n"
+            "            yield line\n"
+            "\n"
+            "def main():\n"
+            "    for v in consume([\"x,y\", \"a b\", \"c\"]):\n"
+            "        print(v)\n"
+            "\n"
+            "main()\n"),
+        "x,y\na\nb\nc\n")
+
+
+def _regression_tables_callable_param_generator_handle_arg():
+    # COMPILE_FAIL_Tools_c-analyzer_c_common_tables-part5: a call THROUGH a
+    # callable-valued parameter whose ARGUMENT is a compiled-generator HANDLE
+    # local — tables.py's read_table doing
+    # `lines = strutil._iter_significant_lines(infile)` then
+    # `for row in _get_reader(lines, delimiter=sep or '\t'):`. The handle is
+    # not statically a word, string or container, so `_cpp_dyn_call_expr`
+    # (cpp_core.py:1875, refusal at :1927) refuses:
+    #
+    #     read_table: a call through the callable-valued parameter
+    #     '_get_reader' passes an argument whose C type is not statically
+    #     a word, string or container.
+    #
+    # `mlines.iter_lines` is A3-lowered (no kwonly params) exactly like
+    # `strutil._iter_significant_lines`; `_get_reader=csv.reader` (a callable
+    # default) keeps `read_table` on the cpp path, and the csv.reader tabled
+    # runtime (part 2 / 7e6a8ac5c) iterates the materialized list of lines.
+    # Measured 2026-11-13: the SAME fixture with `lines = entries` (a list,
+    # no handle) compiles and runs, so this regression is red ONLY for the
+    # generator-handle-argument shape.
+    #
+    # RED until part 5 lands; wire into run_tests() in that fix.
+    _test_foreign_package_case(
+        "tables_callable_param_generator_handle_arg",
+        {'__init__.py': '',
+         'mlines.py': (
+             "def iter_lines(lines):\n"
+             "    for line in lines:\n"
+             "        yield line\n")},
+        (
+            "import csv\n"
+            "from . import mlines\n"
+            "\n"
+            "def read_table(entries, header, *, sep=',', _get_reader=csv.reader):\n"
+            "    lines = mlines.iter_lines(entries)\n"
+            "    for row in _get_reader(lines, delimiter=sep):\n"
+            "        yield row[0]\n"
+            "\n"
+            "def main():\n"
+            "    for v in read_table([\"a,b\", \"1,2\"], \"a,b\", sep=','):\n"
+            "        print(v)\n"
+            "\n"
+            "main()\n"),
+        "a\n1\n")
 
 
 def _cpp_coroutine_builtin_module_constant():
@@ -8572,6 +9167,55 @@ def main():
         print(v)
 """, "5\n3\n1\n")
 
+    # ── keyword arguments at a DELEGATED generator call bind by NAME ──
+    # (`c_common/tables.py`'s `read_table` build bug: it does `yield from
+    # read_table(infile, header, sep=sep, fix=fix, _open=_open,
+    # _get_reader=_get_reader)`, and `c_common/fsutil.py`'s
+    # `yield from iter_files(root, suffix, relparent, get_files=..., ...)` /
+    # `yield from iter_many(items, onempty=None)` are the same shape.)
+    #
+    # The cpp coroutine path used to drop `call.kwargs` entirely at a
+    # delegated call: the arity check counted only positional arguments and
+    # refused the whole module ("`yield from tick(...)`: expected 3
+    # argument(s), got 1"). Appending the keywords positionally instead would
+    # pass the arity check but put `bump` in `step`'s slot, so this case
+    # writes them in REVERSE declaration order and pins the real values.
+    test_generator_stdout("generator_recursive_yield_from_keywords_bind_by_name", """\
+def tick(n, *, step, bump=100):
+    if n <= 0:
+        return
+    yield n + bump
+    yield from tick(n - step, bump=bump + 1, step=step)
+
+def main():
+    for v in tick(5, step=2, bump=0):
+        print(v)
+""", "5\n4\n3\n")
+
+    # The same binder serves `for ... in <generator>(...)` consumption
+    # (`cpp_core._cpp_for_generator_delegate`), which used to flatten the
+    # keywords into `call.args` in place — mutating the AST node, and
+    # correct only in declaration order. `extra=1, scale=scale` is reversed
+    # against `def pairs(n, *, scale, extra=0)`: the old flattening bound
+    # extra=1 to `scale` and printed 46, CPython prints 64.
+    test_generator_stdout("generator_for_in_keywords_bind_by_name", """\
+def pairs(n, *, scale, extra=0):
+    i = 0
+    while i < n:
+        yield i * scale + extra, 0
+        i = i + 1
+
+def consume(n, *, scale):
+    total = 0
+    for a, b in pairs(n, extra=1, scale=scale):
+        total = total + a + b
+    yield total
+
+def main():
+    for v in consume(4, scale=10):
+        print(v)
+""", "64\n")
+
     # ── lambda literals inside a generator body ───────────────────────
     # (the (since-fixed) compiled-generator lambda-expression bug) -- 0-, 1-
     # and 2-parameter lambdas, a lambda re-bound on each branch of an
@@ -9139,6 +9783,25 @@ def g():
 
 def main():
     print([x for a, b in g()])
+main()
+""", "multi-slot comprehension target over a generator whose yield arity is not a tuple")
+
+    # The SET-comprehension spelling pins the precedence, not just the
+    # consumer: the unknown-declaration pass runs BEFORE codegen, so an
+    # element expression reading an undeclared name (here `x`) used to reach
+    # that pass first and die with `use of unknown declaration 'x'` instead
+    # of the arity mismatch that makes this comprehension uncompilable.
+    # The refusal is raised by a dedicated pipeline pre-pass
+    # (mojo/middle/coro.py's
+    # refuse_multi_slot_comprehension_over_nontuple_generator) that shares
+    # one message builder with _compr_generator_loop's own raise — which of
+    # the two stages noticed first no longer changes the diagnostic.
+    test_generator_refused("gen_multi_slot_set_comprehension_target_over_one_value_generator_refused", """\
+def g():
+    yield 1
+
+def main():
+    print({x for a, b in g()})
 main()
 """, "multi-slot comprehension target over a generator whose yield arity is not a tuple")
 
@@ -10062,9 +10725,16 @@ def main():
 
     _foreign_a3_generator_handle_next()
     _foreign_a3_generator_handle_for_loop()
+    _foreign_module_qualified_generator_tuple_for()
+    _regression_tables_callable_param_generator_handle_arg()
     _foreign_cpp_module_global_value()
     _cpp_for_over_callable_local_is_named()
     _regression_read_table_callable_reader()
+    _regression_read_table_callable_reader_untabled_refusal()
+    _regression_with_tabled_open_in_generator()
+    _regression_for_over_file_object()
+    _regression_raise_mixed_tuple_literal_in_generator()
+    _regression_tables_module_qualified_tuple_for()
     _cpp_coroutine_builtin_module_constant()
     _cpp_coroutine_exc_ctor_value()
 
@@ -12354,10 +13024,67 @@ def main():
 main()
 """, "1\n7\n")
 
+    _test_method_returns_generator_via_subclass_inchain()
+
     if _FAIL:
         print(f"\n{_PASS} passed, {_FAIL} failed")
         raise SystemExit(1)
     print(f"\n{_PASS} passed, {_FAIL} failed")
+
+
+def _test_method_returns_generator_via_subclass_inchain():
+    """In-chain import: a base method returns cls.gen_method(...) or None
+    (polymorphic generator method on subclasses) and a caller unpacks the
+    result. The imported module must compile without 'no known generator API'."""
+    global _PASS, _FAIL
+    name = "method_returns_generator_via_subclass_inchain"
+    try:
+        wd = tempfile.mkdtemp(prefix='mojo_gen_mrg_')
+        os.makedirs(os.path.join(wd, 'pkg', 'parser'), exist_ok=True)
+        files = {
+            'pkg/__init__.py': '',
+            'pkg/parser/__init__.py': 'from ..info import Sub\n',
+            'pkg/info.py': (
+                "class Base:\n"
+                "    @classmethod\n"
+                "    def _format_data(cls, data):\n"
+                "        raise NotImplementedError\n"
+                "    @classmethod\n"
+                "    def _render_item(cls, data):\n"
+                "        if data is None:\n"
+                "            return None\n"
+                "        return cls._format_data(data)\n"
+                "    @classmethod\n"
+                "    def _row(cls):\n"
+                "        rendered = cls._render_item([1])\n"
+                "        rendered, = rendered\n"
+                "        return rendered\n"
+                "\n"
+                "class Sub(Base):\n"
+                "    @classmethod\n"
+                "    def _format_data(cls, data):\n"
+                "        for x in data:\n"
+                "            yield str(x)\n"
+            ),
+        }
+        for rel, src in files.items():
+            p = os.path.join(wd, rel)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, 'w') as f:
+                f.write(src)
+        entry = os.path.join(wd, 'pkg', 'parser', '__init__.py')
+        with open(entry) as f:
+            entry_src = f.read()
+        c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
+            entry_src, do_imports=True, filename=entry)
+        if '# ERROR: compiling imported module' in c_code:
+            raise RuntimeError('imported module compile error:\n' + '\n'.join(
+                l for l in c_code.splitlines() if '# ERROR' in l))
+        print(f"PASS  {name}")
+        _PASS += 1
+    except Exception as e:
+        print(f"FAIL  {name}: {e}")
+        _FAIL += 1
 
 
 # ONE entry point. This file used to carry TWO `if __name__ == '__main__':`

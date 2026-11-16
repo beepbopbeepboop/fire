@@ -1,5 +1,7 @@
 {
   "default_slot": "qwen-local",
+  "mode": "drain",
+  "mode_note": "build: high-volume campaign - light gate (--stdlib), no batch cap, land everything fast. drain: work the backlog down - finishing and gate-repair work starts first, the full landing gate, batches of 8. `control.py mode build|drain` flips it; everything that used to guess the campaign reads this.",
   "slots": [
     {
       "name": "openrouter-free",
@@ -46,7 +48,7 @@
     {
       "name": "haiku",
       "model": "claude-haiku-5-5",
-      "count": 1,
+      "count": 0,
       "kind": "claude",
       "recover_hours": 4.23,
       "class": "easy"

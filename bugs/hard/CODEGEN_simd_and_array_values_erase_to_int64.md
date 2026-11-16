@@ -1,4 +1,4 @@
-SPLIT: part1 landed (Array/FixedSizeArray ctor tracked), part2 landed in this branch (Span over Array inherits element type), CODEGEN_simd_and_array_values_erase_to_int64-part3, CODEGEN_simd_and_array_values_erase_to_int64-part4, CODEGEN_simd_and_array_values_erase_to_int64-part5
+SPLIT: CODEGEN_simd_and_array_values_erase_to_int64-part1, CODEGEN_simd_and_array_values_erase_to_int64-part2, CODEGEN_simd_and_array_values_erase_to_int64-part3
 
 # CODEGEN: SIMD values and `Array`/`Span` elements erase to `int64_t`, so their real type is unknown
 
@@ -92,14 +92,34 @@ from the annotation it is written with.
    scalar C type of `X`, including when `X` is a `comptime` local bound to
    `DType.float32`/`float64`.
 
-## Exact next step
+## Remaining work (replanned 2026-11-15)
 
-(1) landed in this worktree: `_lower_call`'s generic container constructors arm
+Part 1 (the type-alias arm), part 2 (the alias as a constructor callee), part 3
+(a `comptime`-bound float DType), part 4 (a container parameter keeps its
+element type) and part 5 (`Scalar[X]` resolves to X's scalar C type) all
+landed; their docs were deleted and their assertions are pins in
+`test_codegen_erased_container_values_pins.py`.
+
+What still erases is now three easy parts under `bugs/`, each with a red
+Done-when probe in `test_codegen_erased_container_values.py`:
+
+- `CODEGEN_simd_and_array_values_erase_to_int64-part1.md` — a float
+  `SIMD`/`Scalar` constructor whose dtype is written as the scalar type name
+  (`SIMD[Float32, 4]`) keeps `float`/`double` instead of erasing to
+  `int64_t`. This is the leftover type *spelling*.
+- `CODEGEN_simd_and_array_values_erase_to_int64-part2.md` — a `List[T]()`
+  constructor's bracket element type reaches the caller of a function that
+  returns the list, so `List[Float32]` reads `1.5` instead of its bit
+  pattern. This is the leftover container crossing a call boundary.
+- `CODEGEN_simd_and_array_values_erase_to_int64-part3.md` — an unannotated
+  function returning a float SIMD local keeps the scalar C type at the
+  boundary (the body's local is already `float`; the inferred signature is
+  what truncates it).
+
+`(1)` landed in this worktree: `_lower_call`'s generic container constructors arm
 now handles `Array`/`FixedSizeArray`, builds `mojo_list_new()`, records
 `gen._elem_types[t]` from the bracket's first type argument, and initializes
 `N` elements from `fill=` when statically known. The probe emits a tracked
-`MojoList *` and no longer reads elements via `mojo_list_get_int`. Start with
-part 2 (`Span(<tracked container>)` inherits the element type), per
-`CODEGEN_simd_and_array_values_erase_to_int64-part2.md`. Byte-identical
+`MojoList *` and no longer reads elements via `mojo_list_get_int`. Byte-identical
 generated C is NOT expected for these representation changes; gate follow-ups
 with the `test/math` files plus `test_codegen_local_bindings_cache.py`.
