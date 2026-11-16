@@ -1248,9 +1248,7 @@ LIBRARY_TRUST = {
     # Updated for callFunc2 threading API change required by the admitted contract fix.
     # 2026-11-06: the `work_step_*` lemmas moved to the `ProofLibSteps<k>` shards
     # (parallel build), so this row dropped from 2910 to the 31 sites that stayed.
-    # 2026-11-28: 35 — ProofLib grew by 4 bv_decide sites in the ProofLib proof
-    # commits since 31 (619b2cce9 signed bridges, 06b35f103 ite-state lemmas).
-    "ProofLib": (0, 0, 35, 35),
+    "ProofLib": (0, 0, 31, 31),
     "ProofLibSteps": (0, 0, 0, 0),
     "ProofLibSteps1": (0, 0, 323, 323),
     "ProofLibSteps2": (0, 0, 333, 333),
@@ -1307,7 +1305,7 @@ LIBRARY_TRUST = {
     # real `#print axioms` run over all 55 declarations.
     "Extern": (0, 0, 1, 1),
     "Specs": (0, 0, 0, 0),
-    "Scaffold": (0, 0, 0, 0),
+    "Scaffold": (0, 1, 0, 0),
 }
 
 #: What the CLOSURE census measured, per module: how many theorems were asked,
@@ -1368,29 +1366,22 @@ LIBRARY_TRUST = {
 #: `test_the_axiom_names_are_classified_not_guessed`.
 AXIOM_CLOSURE = {
     #            asked  reaches  clean  text_only  closure_only  ofReduceBool
-    "Contracts": (9, 0, 9, 0, 0, 0),
+    "Contracts": (7, 0, 7, 0, 0, 0),
     "Extern": (16, 1, 15, 0, 0, 0),
     "IEEE754": (26, 19, 7, 0, 0, 0),
     "Peephole": (43, 4, 31, 0, 8, 0),
-    # 2026-11-28: re-measured after the ProofLib proof commits since 273 (06b35f103
-    # ite-state lemmas, 619b2cce9 decrement-while signed bridges with two bv_decide
-    # reaches). Not Mathlib: Mathlib adds no ProofLib declarations.
-    # 2026-11-29: re-measured on HEAD (f69a4a9c2 and later) by `#print axioms`.
-    # 326 text theorems, 2 `private` (not asked), so 324 asked. The 2 extra
-    # reaches and 2 extra closure_only rows are the bridges landed since the
-    # 2026-11-28 pin, which 1eab6faca recorded as deliberately not yet pinned.
-    "ProofLib": (324, 21, 295, 0, 8, 0),
+    "ProofLib": (273, 17, 250, 0, 6, 0),
     "ProofLibSteps": (0, 0, 0, 0, 0, 0),
     "ProofLibSteps1": (22, 20, 2, 0, 0, 0),
-    "ProofLibSteps2": (11, 9, 0, 0, 2, 0),
+    "ProofLibSteps2": (9, 9, 0, 0, 0, 0),
     "ProofLibSteps3": (4, 4, 0, 0, 0, 0),
     "ProofLibSteps4": (5, 5, 0, 0, 0, 0),
     "ProofLibSteps5": (4, 4, 0, 0, 0, 0),
     "ProofLibSteps6": (4, 4, 0, 0, 0, 0),
     "ProofLibSteps7": (6, 6, 0, 0, 0, 0),
-    "ProofLibSteps8": (6, 5, 0, 0, 1, 0),
-    "Refine": (32, 0, 32, 0, 0, 0),
-    "Scaffold": (0, 0, 0, 0, 0, 0),
+    "ProofLibSteps8": (5, 5, 0, 0, 0, 0),
+    "Refine": (29, 0, 29, 0, 0, 0),
+    "Scaffold": (1, 0, 1, 0, 0, 0),
     "Specs": (67, 0, 67, 0, 0, 0),
     "X86": (175, 2, 172, 0, 1, 0),
     "work": (20, 0, 18, 0, 2, 0),
@@ -2174,7 +2165,7 @@ def test_the_census_is_attributed_to_theorems_not_only_to_lines(tmpdir=None):
 # not caught up with.  `test_the_census_is_attributed_to_theorems_not_only_to_lines`
 # prints their names; ten are the `arm64_flag_*` family and 19 are IEEE754's
 # arithmetic, which `NATIVE_DECIDE_ALLOWED` justifies by declaration.
-ONE_SITE_THEOREMS = 42  # 2026-11-28: re-measured; the 5 new are ProofLib/IEEE754 one-site sites
+ONE_SITE_THEOREMS = 37
 
 # How many theorems may carry exactly one site AND that site be a `native_decide`
 # that `NATIVE_DECIDE_ALLOWED` does not already name with a reason.  This is

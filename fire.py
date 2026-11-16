@@ -151,76 +151,6 @@ def _extract_codegen_flags(args: list):
     return opt_flag, debug_flag, remaining
 
 
-def _extract_diagnostic_format(args: list):
-    """Pull --diagnostic-format <text|json> (or --diagnostic-format=<fmt>) out
-    of an argument list. Returns (fmt, remaining_args); 'text' is the default.
-    The json form is the modular compiler's machine-readable diagnostic
-    stream (see myinterpreter.mojo_diagnostic)."""
-    fmt = 'text'
-    rest = []
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == '--diagnostic-format' and i + 1 < len(args):
-            fmt = args[i + 1]
-            i += 2
-            continue
-        if a.startswith('--diagnostic-format='):
-            fmt = a.split('=', 1)[1]
-            i += 1
-            continue
-        rest.append(a)
-        i += 1
-    if fmt not in ('text', 'json'):
-        print(f"error: unknown --diagnostic-format '{fmt}' (expected text or json)",
-              file=sys.stderr)
-        sys.exit(2)
-    return fmt, rest
-
-
-def _extract_werror(args: list):
-    """Pull --Werror / --Wno-error out of an argument list (last wins). Returns
-    (werror, remaining_args): warnings the static pass finds are reported as
-    errors, and stop the program, under --Werror."""
-    werror = False
-    rest = []
-    for a in args:
-        if a == '--Werror':
-            werror = True
-        elif a == '--Wno-error':
-            werror = False
-        else:
-            rest.append(a)
-    return werror, rest
-
-
-def _extract_use_mlir_diagnostics(args: list, diagnostic_format: str):
-    """Pull --use-mlir-diagnostics[=true|false] out of an argument list. There
-    is no MLIR layer here, so the flag has no effect on text output, but the
-    modular front end rejects the JSON stream combined with it, and so do we:
-    `{"kind":"error","message":"--diagnostic-format=json is incompatible with
-    --use-mlir-diagnostics=true"}` on stdout/stderr, exit 1 (the spelling is
-    the one modular's test/mojo-parser/diagnostic_format.mojo checks)."""
-    rest = []
-    value = None
-    for a in args:
-        if a == '--use-mlir-diagnostics':
-            value = 'true'
-        elif a.startswith('--use-mlir-diagnostics='):
-            value = a.split('=', 1)[1]
-        else:
-            rest.append(a)
-    if value not in (None, 'true', 'false'):
-        print(f"error: invalid value '{value}' for --use-mlir-diagnostics "
-              "(expected true or false)", file=sys.stderr)
-        sys.exit(2)
-    if value == 'true' and diagnostic_format == 'json':
-        print('{"kind":"error","message":"--diagnostic-format=json is incompatible '
-              'with --use-mlir-diagnostics=true"}', file=sys.stderr)
-        sys.exit(1)
-    return rest
-
-
 def _extract_backend(args: list):
     """Pull --backend=<name> (or --backend <name>) out of an argument list.
 
@@ -294,34 +224,6 @@ def _extract_gpu_flags(args: list):
         else:
             remaining.append(a)
     return auto_gpu, remaining
-
-
-def _extract_gpu_target(args: list):
-    """Pull `--gpu-target=<name>` (or `--gpu-target <name>`) out of an argument list.
-
-    Returns (gpu_target, remaining_args). 'metal' is the default; 'nvidia'
-    selects the NVIDIA PTX codegen path. Last occurrence wins.
-    """
-    gpu_target = 'metal'
-    remaining = []
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == '--gpu-target' and i + 1 < len(args):
-            gpu_target = args[i + 1]
-            i += 2
-            continue
-        if a.startswith('--gpu-target='):
-            gpu_target = a.split('=', 1)[1]
-            i += 1
-            continue
-        remaining.append(a)
-        i += 1
-    if gpu_target not in ('metal', 'nvidia'):
-        print(f"error: unknown gpu-target '{gpu_target}' "
-              f"(expected metal|nvidia)", file=sys.stderr)
-        sys.exit(2)
-    return gpu_target, remaining
 
 
 def _extract_formal_flags(args: list):
@@ -822,38 +724,7 @@ def _format_error_message(e):
     return msg
 
 
-def _is_user_diagnostic(exc):
-    """True for an exception that IS the program's compile error (a
-    RuntimeError whose text is a modular-style `error: ...` diagnostic, with or
-    without a leading `file:line:col:`), as opposed to the compiler failing to
-    handle the program. The first must be reported and stop the build; the
-    second may fall back to another path."""
-    if not isinstance(exc, RuntimeError):
-        return False
-    text = str(exc).lstrip()
-    return text.startswith('error:') or ': error: ' in text.split('\n', 1)[0]
-
-
-def static_gate(src_code, filename, werror=False):
-    """Declaration-level diagnostics the modular compiler reports before
-    compiling anything (see myinterpreter.static_module_diagnostics): print them
-    and return True when any is an error, so `build`/the bare compile-and-run
-    path stop exactly as `run` does. A source that does not parse is left to
-    the compiler's own error."""
-    try:
-        from fire_compiler import py_tokenize, Parser
-        from myinterpreter import static_module_diagnostics
-        stmts = Parser(py_tokenize(src_code)).with_filename(filename or "<stdin>").parse_module()
-        text, errors = static_module_diagnostics(stmts, filename, src_code, werror)
-    except Exception:
-        return False
-    if text is not None:
-        print(text, file=sys.stderr)
-    return bool(errors)
-
-
-def interpret_and_execute(src_code, filename=None, argv=None, diagnostic_format='text',
-                          werror=False):
+def interpret_and_execute(src_code, filename=None, argv=None):
     """Runs the interpretation in a worker thread with a large native stack.
 
     Deep *Mojo-level* recursion (e.g. a recursive-descent parser written in
@@ -881,19 +752,10 @@ def interpret_and_execute(src_code, filename=None, argv=None, diagnostic_format=
         try:
             sys.argv = argv if argv is not None else [filename or "<stdin>"]
             from fire_compiler import py_tokenize, Parser, FunctionDef, IfStmt, ExprStmt, CallExpr, IdentExpr
-            from myinterpreter import Interpreter, mojo_diagnostic, static_module_diagnostics
+            from myinterpreter import Interpreter
             tokens = py_tokenize(src_code)
             stmts = Parser(tokens).with_filename(filename or "<stdin>").parse_module()
             interpreter = Interpreter(filename=filename, argv=argv)
-            # Declaration-level errors the modular compiler reports before
-            # anything runs (all of them, in source order).
-            static_diag, static_errors = static_module_diagnostics(
-                stmts, filename, src_code, werror)
-            if static_diag is not None:
-                print(static_diag, file=sys.stderr)
-            if static_errors:
-                exit_code.append(1)
-                return
             for stmt in stmts:
                 interpreter.execute(stmt)
 
@@ -928,30 +790,6 @@ def interpret_and_execute(src_code, filename=None, argv=None, diagnostic_format=
             base_msg = str(e)
             msg = _format_error_message(e)
             tb_lines = None
-            # An unknown declaration in Mojo source is a diagnostic, not a
-            # crash: print the modular-format block (file:line:col, the
-            # source line, the caret) and no Python traceback.
-            from myinterpreter import mojo_diagnostic
-            diag = mojo_diagnostic(e, filename, src_code, diagnostic_format)
-            if diag is not None:
-                print(diag, file=sys.stderr)
-                exit_code.append(1)
-                return
-            # CPython 3.11+'s traceback module generates AttributeError suggestions
-            # from the exception's `name` and `obj` attributes. We set these in
-            # _tag_attribute_error for our own suggestion logic, but we don't
-            # want the traceback module to use them (we print our own suggestion
-            # in the "Error:" line). So we temporarily remove them before printing
-            # the traceback.
-            _saved_name = getattr(e, 'name', None)
-            _saved_obj = getattr(e, 'obj', None)
-            _saved_self_obj = getattr(e, 'self_obj', None)
-            if _saved_name is not None:
-                delattr(e, 'name')
-            if _saved_obj is not None:
-                delattr(e, 'obj')
-            if _saved_self_obj is not None:
-                delattr(e, 'self_obj')
             if msg != base_msg:
                 # A 3.15 suggestion was appended — CPython prints it on the
                 # exception's own final line, so the traceback's last line
@@ -1131,17 +969,14 @@ def link_executable(objs, exe_file, extra_ldflags=None, cxx=False):
     unaffected — only the final link driver choice changes. Defaults to
     cxx=False (gcc), so build_executable's ordinary all-C link is unchanged."""
     driver = _GXX_BIN if cxx else _GCC_BIN
-    # fire_runtime.c uses math functions (pow, rint, nearbyint, floor, fmod, etc.)
-    # so -lm is always needed when linking with the Mojo runtime.
-    ldflags = ['-lm'] + list(extra_ldflags or [])
-    link_cmd = [driver, "-o", exe_file] + list(objs) + ldflags
+    link_cmd = [driver, "-o", exe_file] + list(objs) + list(extra_ldflags or [])
     return subprocess.run(link_cmd, capture_output=True, text=True)
 
 
 def build_executable(input_file: str, src: str, output: str = None,
                      opt_flag: str = None, debug_flag: str = None,
                      quiet: bool = False,
-                     auto_gpu: bool = True, gpu_target: str = "metal") -> bool:
+                     auto_gpu: bool = True) -> bool:
     """Compile Mojo source to executable using GIMPLE codegen.
 
     **Every intermediate goes in a scratch directory this call OWNS, beside the
@@ -1229,10 +1064,10 @@ def build_executable(input_file: str, src: str, output: str = None,
         if gimple_codegen.module_may_have_supported_generator(src, filename=input_file):
             c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
                 src, do_imports=True, filename=input_file,
-                link_objects_out=sibling_cpp_objs, auto_gpu=auto_gpu, gpu_target=gpu_target)
+                link_objects_out=sibling_cpp_objs, auto_gpu=auto_gpu)
         else:
             c_code = gimple_codegen.compile_to_gimple_cached(
-                src, do_imports=True, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
+                src, do_imports=True, filename=input_file, auto_gpu=auto_gpu)
         ci_file = basename + ".ci"
         with open(ci_file, "w") as f:
             f.write(c_code)
@@ -1375,7 +1210,7 @@ def build_executable(input_file: str, src: str, output: str = None,
                     lib_dir = os.path.dirname(lib_dir)
             py_lib = matches[0] if matches else ""
 
-            py_ldflags = [f"-L{configdir}", "-ldl", py_lib, "-lm"]
+            py_ldflags = [f"-L{configdir}", "-ldl", py_lib]
             if _IS_DARWIN:
                 py_ldflags.append("-framework")
                 py_ldflags.append("CoreFoundation")
@@ -1453,25 +1288,6 @@ def build_executable(input_file: str, src: str, output: str = None,
         # left is visible and attributable.
         shutil.rmtree(scratch, ignore_errors=True)
 
-
-def closure_has_stub_definition(c_code):
-    """True when a generated `.ci` artifact defines a weak "unavailable in
-    compiled mode" stub: a function whose definition line carries the
-    `mojo_print ((char *)"<name>: unavailable in compiled mode` body.
-
-    The match is on a stub DEFINITION, not on the bare phrase. The phrase also
-    appears as text in every closure that contains this file (its own string
-    literals land in the artifact's `_slit_N` string pool) and in embedded
-    docstrings; neither is a stub a call can reach. Every emitter writes a stub
-    as one line that begins with `__attribute__((weak))`, which is what the
-    `.*` anchors on, and a `_slit` or docstring line has no such prefix. One
-    regex search is a single pass over the artifact and does not split it into
-    a 120 MB line list."""
-    return re.search(
-        r'__attribute__\(\(weak\)\).*mojo_print ?\(\(char \*\)"[^"\n]*: '
-        r'unavailable in compiled mode', c_code) is not None
-
-
 def main():
     # Pull -O*/-g* codegen flags and --backend out of argv first so they
     # may appear anywhere. backend selects the codegen path: 'gimple'
@@ -1486,10 +1302,6 @@ def main():
     # flags, so it is stripped from argv before `program_args = sys.argv[2:]`
     # and never reaches the executed program as an argument of its own.
     auto_gpu, rest = _extract_gpu_flags(rest)
-    gpu_target, rest = _extract_gpu_target(rest)
-    diagnostic_format, rest = _extract_diagnostic_format(rest)
-    rest = _extract_use_mlir_diagnostics(rest, diagnostic_format)
-    werror, rest = _extract_werror(rest)
     if formal and not backend_explicit:
         # --formal alone means the arm64 formal backend, but an explicit
         # --backend wins: `build --formal --backend=x86_64` is how the x86-64
@@ -1578,21 +1390,6 @@ def main():
               "(X0) and requires --formal", file=sys.stderr)
         sys.exit(2)
     formal_test_input = _pop_test_input(sys.argv)
-
-    # precompile: parse a package directory and write a .mojoc signature
-    # artifact (no codegen/compilation). Used by the mojoc import diagnostics
-    # path to carry signatures across a source-deleted boundary.
-    if sys.argv[1] == 'precompile':
-        sys.argv.pop(1)
-        pre_out = _pop_flag_value(sys.argv, '-o')
-        pre_inputs = [a for a in sys.argv[1:] if not a.startswith('-')]
-        if not pre_inputs or pre_out is None:
-            print(f"{_tool_name()} precompile: usage: precompile <pkg-dir> -o <out>.mojoc",
-                  file=sys.stderr)
-            sys.exit(2)
-        from mojo.middle import mojoc_artifact
-        mojoc_artifact.write_artifact(pre_inputs[0], pre_out)
-        return
 
     # Check for dylib command: compile one or more .mojo LIBRARY modules
     # (no main()/top-level entry point needed — same "library module" shape
@@ -1780,22 +1577,17 @@ def main():
                 arch=backend, check_contracts=check_contracts,
                 loop_invariants=loop_invariants, opt=opt))
 
-        if static_gate(src, input_file, werror):
-            sys.exit(1)
         try:
             import driver
             rc = driver.compile_program(
                 input_file, src, output=build_output, run=False,
                 opt_flag=opt_flag, debug_flag=debug_flag, auto_gpu=auto_gpu)
-        except Exception as e:
-            if _is_user_diagnostic(e):
-                print(f"Error building: {e}", file=sys.stderr)
-                sys.exit(1)
+        except Exception:
             rc = None
         if rc is None:
             success = build_executable(input_file, src, output=build_output,
                                        opt_flag=opt_flag, debug_flag=debug_flag,
-                                       auto_gpu=auto_gpu, gpu_target=gpu_target)
+                                       auto_gpu=auto_gpu)
             rc = 0 if success else 1
         sys.exit(rc)
 
@@ -1816,21 +1608,11 @@ def main():
             return
         import gimple_codegen
         c_code = gimple_codegen.compile_to_gimple_parallel_frozen(
-            src, do_imports=True, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
+            src, do_imports=True, filename=input_file, auto_gpu=auto_gpu)
         f_out = open(basename + ".ci", "w")
         f_out.write(c_code)
         f_out.close()
         print("✓ Generated " + basename + ".ci", file=sys.stderr)
-        # A weak "unavailable in compiled mode" stub is the emitter's
-        # by-design degrade for a call it cannot lower. It is invisible in the
-        # artifact's verdict: the dump exits 0 and prints only the line above,
-        # while every CALLER of the dump (bootstrap's stage2/stage3 binaries
-        # above all) links against the stub and reads its `0`. So the one
-        # place that knows the artifact also knows this, and says it: the
-        # bootstrap jobs' `reject=CLOSURE_INCOMPLETE` matches this line.
-        if closure_has_stub_definition(c_code):
-            print("closure: " + basename + ".ci carries an unavailable in "
-                  "compiled mode stub", file=sys.stderr)
         return
 
     # If --dump requested, generate .tok, .ast, .ci, .pyi files
@@ -1901,7 +1683,7 @@ def main():
                 try:
                     c_code = gimple_codegen.compile_to_gimple(
                         src, do_imports=False, filename=input_file,
-                        auto_gpu=auto_gpu, gpu_target=gpu_target)
+                        auto_gpu=auto_gpu)
                 except Exception as e:
                     print("compile_to_gimple failed: " + str(e), file=sys.stderr)
                     import traceback; traceback.print_exc(file=sys.stderr)
@@ -1938,8 +1720,7 @@ def main():
 
     # `fire run <file>`: force the interpreter, no compile attempt at all.
     if run_interp:
-        interpret_and_execute(src, filename=input_file, argv=[input_file] + program_args,
-                          diagnostic_format=diagnostic_format, werror=werror)
+        interpret_and_execute(src, filename=input_file, argv=[input_file] + program_args)
         return
 
     # Default for a .mojo program: compile and run it through the module-cache
@@ -1960,8 +1741,6 @@ def main():
                 prove, run_it=True, arch=backend,
                 check_contracts=check_contracts,
                 loop_invariants=loop_invariants, opt=opt))
-        if static_gate(src, input_file, werror):
-            sys.exit(1)
         try:
             import driver
             rc = driver.compile_program(
@@ -1969,17 +1748,13 @@ def main():
                 debug_flag=debug_flag, program_args=program_args,
                 auto_gpu=auto_gpu)
         except Exception as e:
-            if _is_user_diagnostic(e):
-                print(f"Error: {e}", file=sys.stderr)
-                sys.exit(1)
             print(f"driver error, interpreting instead: {e}", file=sys.stderr)
             rc = None
         if rc is not None:
             sys.exit(rc)
 
     # Otherwise interpret as Mojo
-    interpret_and_execute(src, filename=input_file, argv=[input_file] + program_args,
-                          diagnostic_format=diagnostic_format, werror=werror)
+    interpret_and_execute(src, filename=input_file, argv=[input_file] + program_args)
 
 if __name__ == '__main__':
     main()

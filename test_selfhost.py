@@ -219,42 +219,6 @@ def dylib_module_path_refuses_a_generated_cpp() -> bool:
     return ok
 
 
-def coro_module_compiles_to_c() -> bool:
-    """`mojo/middle/coro.py` itself compiles to C.
-
-    The compiler's own Figure-8 middle tier has to be compilable by the
-    compiler it builds, not merely interpretable from source: a module of
-    the self-host closure that the compiled path cannot take is a hole in
-    the self-host build (`closure_coroutines_are_lowerable` above narrows
-    that to the coroutine/link half). `coro.py`'s `_lower_callable_choices`
-    used to carry a recursive GENERATOR (`_walk_lists`) whose dynamic
-    `getattr` the C++ companion refuses and whose A3 tuple slot the static
-    scan cannot type — so this compile raised with "cannot compile module".
-    The walk is an eager list now; this is the regression that keeps a
-    future shape from silently turning the compile back into a refusal.
-
-    `linkable=False` because this probe has no link line; it asks only that
-    codegen returns C for the module.
-    """
-    sys.path.insert(0, REPO)
-    from build_stdlib_dylib import compile_module_to_c
-    path = os.path.join(REPO, 'mojo', 'middle', 'coro.py')
-    with open(path, encoding='utf-8') as f:
-        src = f.read()
-    try:
-        c = compile_module_to_c(src, path, 'coro', linkable=False)
-    except Exception as e:
-        print(f"  ✗ mojo/middle/coro.py does not compile to C: "
-              f"{type(e).__name__}: {str(e)[:300]}")
-        return False
-    ok = bool(c) and '_walk_lists' in c
-    if not ok:
-        print("  ✗ mojo/middle/coro.py compiled to empty C, or without its "
-              "statement walk")
-    print(f"  mojo/middle/coro.py compiles to C ({len(c)} bytes): {ok}")
-    return ok
-
-
 def closure_coroutines_are_lowerable() -> bool:
     """No module of the self-host closure may contain a generator the
     compiled path cannot lower in place.
@@ -437,39 +401,6 @@ def run_produced_binary(exe: str, td: str) -> tuple:
         print(f"  self-hosted compiler on the call+f-string program: "
               f"exit={r2.returncode} ci_bytes={len(text2)}")
         return (r2.returncode or 1, 0, 1)
-    # ...and the produced `.ci` must be the PROGRAM, not just a plausible
-    # artefact: link it and RUN it. A statement-position call lowered to a
-    # lone `(int64_t)0` compiles, links and prints NOTHING, so every
-    # content-shape check above stays green while the compiled compiler has
-    # stopped compiling calls. Measured on `print(1)`: `_try_lower_constrained`
-    # answered its miss with a non-zero word, so `_gen_stmt_ExprStmt` returned
-    # before its print lowering (see that function's miss-sentinel docstring).
-    prog3 = os.path.join(td, "probe_print.mojo")
-    with open(prog3, "w") as f:
-        f.write("print(1)\n")
-    r3 = subprocess.run([exe, "--dump-full", prog3], cwd=td,
-                        capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-    ci3 = os.path.join(td, "probe_print.ci")
-    if r3.returncode != 0 or not os.path.exists(ci3):
-        print(f"  self-hosted compiler on `print(1)`: exit={r3.returncode}")
-        return (r3.returncode or 1, 0, 1)
-    from build_config import find_gcc
-    exe3 = os.path.join(td, "probe_print.exe")
-    cc3 = subprocess.run(
-        [find_gcc(), '-fgimple', '-x', 'c',
-         f'-I{os.path.join(REPO, "runtime")}', '-o', exe3, ci3,
-         os.path.join(REPO, 'runtime', 'fire_runtime.c'), '-lm'],
-        capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-    if cc3.returncode != 0:
-        print("  the compiled compiler's `print(1)` ci does not link: "
-              + '; '.join(cc3.stderr.splitlines()[-4:]))
-        return (1, 0, 1)
-    run3 = subprocess.run([exe3], capture_output=True, text=True,
-                          timeout=RUN_TIMEOUT_S)
-    if run3.stdout != "1\n":
-        print(f"  the compiled compiler's `print(1)` printed "
-              f"{run3.stdout!r} (rc={run3.returncode}), want '1\\n'")
-        return (1, 0, 1)
     return (r.returncode, len(text),
             text.count("unavailable in compiled mode")
             + text2.count("unavailable in compiled mode"))
@@ -561,7 +492,6 @@ def run() -> tuple:
     that reads like a build failure; the scratch check next because it is the
     only one that does not need the closure."""
     static_ok = closure_coroutines_are_lowerable() and \
-        coro_module_compiles_to_c() and \
         dylib_module_path_refuses_a_generated_cpp() and \
         pinned_prototypes_match_their_definitions()
     scratch_ok = build_scratch_is_private_and_removed()

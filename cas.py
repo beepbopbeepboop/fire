@@ -80,7 +80,7 @@ ABI_VERSION = "2"
 # and served stale .ci/.o. The mojo/** glob below closes that hole the same
 # way the gimple_* glob closed the 2026-08 one.
 _COMPILER_SOURCES = [
-    'mlir.py', 'module_loader.py', 'stdlib_path.py', 'ast_rewriter.py',
+    'mlir.py', 'module_loader.py', 'ast_rewriter.py',
     'generated_dispatch.py', 'fire_compiler.py',
     'elaborate.py', 'monomorphize.py', 'comptime.py',
     'imports.py', 'reflect.py', 'build_stdlib_dylib.py',
@@ -145,12 +145,6 @@ for _p in _list_py_files(HERE, prefix='gimple_', recursive=False):
 # The actual compiler implementation (post-2026-09 package split). Paths are
 # repo-relative with forward slashes so the fingerprint is host-OS-stable.
 for _p in _list_py_files(os.path.join(HERE, 'mojo')):
-    _COMPILER_SOURCES.append(os.path.relpath(_p, HERE).replace(os.sep, '/'))
-# `formal/` is imported by fire.py (the proof/model side of the compiler), so a
-# change there changes the compiler a cached artifact was built by. It was
-# outside this key, which the self-host-key completeness check catches: the
-# import walk reached 21 `formal/*.py` modules with no hash covering them.
-for _p in _list_py_files(os.path.join(HERE, 'formal')):
     _COMPILER_SOURCES.append(os.path.relpath(_p, HERE).replace(os.sep, '/'))
 
 # Runtime ABI: every cached object is compiled against this header (and links the
@@ -288,7 +282,6 @@ _SELFHOST_EXTRA = [
     'cas.py',
     'determinism_trace.py',
     'jit/arm64.py',
-    'unknown_decl_check.py',  # compiler-provided builtins, reached from fire.py
     # The `formal` package's __init__, reached because
     # mojo/backend_gimple/emit_stmts.py does a function-local
     # `from formal import model as formal_model` (delayed inside the function
@@ -298,10 +291,6 @@ _SELFHOST_EXTRA = [
     # closure check reported it as the one file the walk reaches that the key
     # does not hash.
     'formal/__init__.py',
-    # Reached from fire.py's formal sweep path (added 2026-12-06): the walk
-    # finds it imported by the formal driver, and a module the closure touches
-    # must be in the key.
-    'tools/formal_sweep.py',
 ]
 
 _selfhost_fp_cache = None
@@ -582,16 +571,8 @@ def stdlib_fingerprint() -> str:
     if _stdlib_fp_cache is None:
         h = hashlib.blake2b(digest_size=20)
         try:
-            # `stdlib_path`, not `module_loader`: the latter is part of the
-            # compiler's own import closure (it imports `gimple_codegen`), and
-            # this compiler inlines a function-scoped import's whole module, so
-            # importing it from here put the ENTIRE compiler into the closure of
-            # any compile that touched `cas` (123 MB of C, 6.5 GB peak, which
-            # RESOURCE-killed the `gimple` job at its 4 GB class). This function
-            # needs a path, not a compiler.
-            from stdlib_path import _find_stdlib_path
-            _root = _find_stdlib_path()
-            root = _root if _root and os.path.isdir(_root) else None
+            from module_loader import STDLIB_PATH
+            root = STDLIB_PATH if STDLIB_PATH and os.path.isdir(STDLIB_PATH) else None
         except Exception:
             root = None
         if root:
@@ -678,7 +659,7 @@ def formal_fingerprint() -> str:
 # ── Compile-to-GIMPLE keys ─────────────────────────────────────────────
 
 def compile_key(source: str, do_imports: bool, filename: str = "",
-                deps_digest: str = "", auto_gpu: bool = True, gpu_target: str = "metal") -> str:
+                deps_digest: str = "", auto_gpu: bool = True) -> str:
     """Key (`compile/<hash>`) for caching compile_to_gimple output (.ci).
 
     Folds in the entry source, do_imports mode, filename, ABI_VERSION, the
@@ -705,7 +686,6 @@ def compile_key(source: str, do_imports: bool, filename: str = "",
         'mojo-compile-v1', ABI_VERSION, compiler_fingerprint(),
         stdlib_fingerprint(), source, 't' if do_imports else 'f',
         filename, deps_digest, 'gpu' if auto_gpu else 'nogpu',
-        'gt:' + gpu_target,
         'minel:' + os.environ.get('MOJO_OFFLOAD_MIN_ELEMENTS', ''),
     )
 

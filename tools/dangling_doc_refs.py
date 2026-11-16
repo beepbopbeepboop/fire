@@ -98,7 +98,7 @@ SUFFIXES = ('.md', '.py')
 # requires the `bugs/` prefix, so a comment that wrote
 # `FORMAL_dataclass_partial_construction` with no directory — which is how all
 # eleven sites in `formal/` and its tests were written, and how the survey at
-# the arm64 instruction-coverage survey still cites its deleted bit-test
+# `bugs/FORMAL_arm64_instruction_coverage.md` still cites its deleted bit-test
 # doc — was invisible to a census whose entire job is to find those.
 #
 # It is a SEPARATE class rather than a second regex over one list, because the
@@ -164,16 +164,6 @@ def candidates():
     Falls back to the directory walk, with a warning, if git cannot answer —
     the census is still true, it just cannot distinguish this worktree's
     scaffolding from the repository's files.
-
-    BOTH paths drop `SELF_PATH`. The fallback used to drop only the derived
-    directories, so an export of a commit with no `.git` (which takes the
-    fallback) scanned the LEDGER as if it were a citer: the ledger's whole
-    content is the names of deleted docs other files still cite, so it looks
-    like a file that cites every one of them and `--ratchet` reports the
-    commit's own ledger as fresh gains. That is two answers for two copies of
-    one commit, the failure class this file's module docstring names. The
-    exclusion belongs to the question ("which files can CITE a doc"), not to
-    the way the file list was produced.
     """
     import subprocess
     try:
@@ -200,9 +190,7 @@ def candidates():
         for name in sorted(filenames):
             if name.endswith(SUFFIXES):
                 rel = os.path.relpath(os.path.join(dirpath, name), ROOT)
-                rel = rel.replace(os.sep, '/')
-                if rel != SELF_PATH:
-                    out.append(rel)
+                out.append(rel.replace(os.sep, '/'))
     return out
 
 
@@ -307,61 +295,6 @@ def find(skip=()):
                 by_doc.setdefault(name, []).append((rel, lineno))
                 by_file.setdefault(rel, []).append((name, lineno))
     return have, by_doc, by_file
-
-
-def sanitize_text(text):
-    """TEXT with every citation of a doc this tree no longer has rewritten to
-    the bare stem plus "(deleted)"; a citation that resolves is left untouched.
-
-    The caller is a tool that files a NEW doc whose prose quotes a task that
-    named a bug doc (`integrate.land_doc`'s `**Original work:**` line, from the
-    worker's task summary, which quotes the worker's task file, which says to fix
-    `bugs/<doc>.md`). When the branch being filed is the fix, that doc has
-    already been deleted, so the citation would be dangling from the doc's first
-    commit: a brand-new file has a 0 ceiling in the ratchet, so the doc-refs
-    gate is red the moment the doc lands, and every later landing round
-    inherits the red (observed 2026-11-17, the land doc for a task whose
-    summary named a doc deleted by the round that fixed it).
-
-    The rewrite is to the bare stem, not an annotation, because the two
-    classes answer "deleted" differently: `bare_find` skips a line that already
-    carries a `deleted_convention` word, but the `bugs/`-prefixed walk in
-    `find()` has no such skip, so a prefixed path must come OUT of the text.
-    Dropping both the `bugs/` prefix and the `.md` at once serves the two
-    classes with one spelling, and the "(deleted)" suffix is the convention
-    `bare_find` skips, so a reader (and any later, broader walk) sees the
-    reference is historical, not a pointer.
-
-    One honest gap: `bare_find` also lets a citation resolve against a `.md`
-    BESIDE the citing file, a question `sanitize_text` cannot ask (it has no
-    citing file). A name that resolves only there would be rewritten — which
-    can only happen for a file under a derived directory the walk drops, since
-    every other in-tree `.md` basename is in `md_names` — so the rewrite is
-    conservative, never the other way round.
-    """
-    have = existing_docs()
-    bug_names = {n.rsplit('/', 1)[-1] for n in have}
-    md_names = all_markdown_basenames()
-    spans = []
-    for m in REF.finditer(text):
-        name = m.group(1)                  # the cited path, e.g. `hard/FOO.md`
-        if f'bugs/{name}' not in have:
-            # the bare stem: no directory, no `.md`, so neither class can match the rewrite
-            spans.append((m.start(), m.end(), name[:-3].rsplit('/', 1)[-1]))
-    for m in BARE_REF.finditer(text):
-        stem = m.group(1)
-        if stem + '.md' not in bug_names and stem + '.md' not in md_names:
-            spans.append((m.start(), m.end(), stem))
-    spans.sort()
-    out, prev = [], 0
-    for start, end, stem in spans:
-        if start < prev:
-            continue                      # the two classes never overlap, but the merge is by position
-        out.append(text[prev:start])
-        out.append(stem + ' (deleted)')
-        prev = end
-    out.append(text[prev:])
-    return ''.join(out)
 
 
 # ── the ratchet ────────────────────────────────────────────────────────────
@@ -591,20 +524,6 @@ def ratchet_verdict(by_file, bare_by_file=None, baseline=None,
             ratchet_regressions(bare_by_file or {}, bare))
 
 
-def ratchet_green(regressions, bare_regressions):
-    """True only when NEITHER class gained a citation of a deleted doc.
-
-    The ONE green condition `--ratchet` may take. The prefixed and bare halves
-    come from one `ratchet_verdict` call, so a caller that tests one of them
-    makes the other ledger unenforceable — which is exactly what happened here:
-    a bare-only gain printed "no file gained a citation ... all at or below
-    their baseline" and exited 0 while the bare corpus was above it. The
-    sentence and the exit code have to be the same verdict, so both the
-    decision and the tests read it here rather than at the call site.
-    """
-    return not regressions and not bare_regressions
-
-
 def write_baseline(by_file, bare_by_file=None, skip=(), baseline=None,
                    bare_baseline=None):
     """Regenerate BOTH ledger tables, and report what moved.
@@ -694,9 +613,6 @@ SAID_TO_STATUS = {
     'refused': 'refused',
     'too-large': 'too-large',
     'sorry': 'sorry',
-    # The census records a crashed run as its own verdict (`fib`,
-    # `for_two_bounds`); it is a status the reader owns, like the others.
-    'crash': 'crash',
 }
 
 
@@ -951,7 +867,7 @@ def main() -> int:
             for rel, (observed, allowed) in sorted(stale.items()):
                 print(f'  {rel}: {observed} (baseline {allowed}) — entry is '
                       f'stale; delete it, or re-run --write-baseline')
-        if ratchet_green(regressions, bare_regressions):
+        if not regressions:
             print(f'ratchet: no file gained a citation of a deleted doc '
                   f'({total} `bugs/`-prefixed across {len(by_file)} files, '
                   f'{bare_total} bare across {len(bare_by_file)} files, '

@@ -799,18 +799,6 @@ def test_bracket_param_default_is_captured():
     check("bracket_param_default_is_not_in_param_defaults",
           'y' not in (fd.param_defaults or {}), repr(fd.param_defaults))
 
-    # The ANNOTATED spelling is the same declaration. `_capture_bracket_param
-    # _annotation` used to consume `= 4` into the annotation text ("Int = 4"),
-    # so the default had no table entry and an omitted bracket parameter read
-    # as required (a spurious `failed to infer parameter 'y'`).
-    fda = _named(_parse('def fa[T, y: Int = 4]():\n    return y\n'), 'fa')
-    check("annotated_bracket_param_keeps_its_type",
-          (fda.comptime_param_annotations or {}).get('y') == 'Int',
-          repr(getattr(fda, 'comptime_param_annotations', None)))
-    ya = (fda.comptime_param_defaults or {}).get('y')
-    check("annotated_bracket_param_default_is_captured",
-          isinstance(ya, N.IntLiteral) and ya.value == 4, repr(ya))
-
     # A parameter with no default is absent from the table, not present with
     # a None value — "no default" and "a default of None" must stay
     # distinguishable, because the former is what makes an unsupplied
@@ -919,90 +907,6 @@ def test_comptime_rhs_misparse_is_refused():
                   "%s: %s" % (type(e).__name__, e))
 
 
-def test_let_declaration_parses_as_vardecl():
-    # `let` in statement position is a declaration sigil like `var`. It used to fall
-    # through to expression parsing, yielding ExprStmt(IdentExpr('let')) and a
-    # separate AssignStmt, so the declaration silently vanished from the tree.
-    from fire_compiler import VarDecl, ExprStmt, IdentExpr, AssignStmt
-    fn = _fns(_parse("def main():\n    let a = 2.5\n"))[0]
-    check("let_body_is_one_statement", len(fn.body) == 1, repr(fn.body))
-    if fn.body:
-        s = fn.body[0]
-        check("let_is_vardecl", isinstance(s, VarDecl), type(s).__name__)
-        if isinstance(s, VarDecl):
-            check("let_vardecl_name", s.name == "a", repr(s.name))
-            check("let_vardecl_value_is_float",
-                  type(s.value).__name__ == "FloatLiteral", type(s.value).__name__)
-        check("let_is_not_identexpr_stmt",
-              not (isinstance(s, ExprStmt) and isinstance(s.value, IdentExpr)
-                   and s.value.name == 'let'))
-    # `var` and `let` agree on every declaration shape: an annotation is kept,
-    # and a `let` after a `var` is its own VarDecl.
-    fn2 = _fns(_parse("def main():\n    let b: Int = 3\n"))[0]
-    s2 = fn2.body[0] if fn2.body else None
-    check("let_annotated_is_vardecl", isinstance(s2, VarDecl), type(s2).__name__)
-    if isinstance(s2, VarDecl):
-        check("let_annotated_keeps_type", s2.type_ann is not None)
-    fn3 = _fns(_parse("def main():\n    var c = 1\n    let d = 2\n"))[0]
-    kinds = [type(s).__name__ for s in fn3.body]
-    check("var_then_let_both_vardecl", kinds == ["VarDecl", "VarDecl"], repr(kinds))
-
-
-def test_string_default_ends_its_sub_stream():
-    """`def f[S: StringLiteral = "x"]` must PARSE and keep the string default.
-
-    A bracket-parameter default is re-parsed from its own token SPAN, and that
-    sub-stream has no EOF unless one is added. `Parser._advance` never steps
-    past the last token, so a span ending in a STRING left
-    `while self._peek().kind == "STRING"` (implicit concatenation) spinning
-    forever, appending to a list: ~35 GB of footprint in minutes, and the
-    benchmark closure compile in test_stdlib_dylib_lazy_undefined_refs_probes
-    p7 hit it. The alarm turns a regression into a failure in seconds instead
-    of a machine-wide memory event.
-    """
-    import signal
-
-    class _Hang(Exception):
-        pass
-
-    def _alarm(*_):
-        raise _Hang()
-
-    old = signal.signal(signal.SIGALRM, _alarm)
-    signal.setitimer(signal.ITIMER_REAL, 5.0)
-    try:
-        stmts = _parse('def f[S: StringLiteral = "x"]() -> Int:\n    return 1\n')
-        hung = False
-    except _Hang:
-        hung = True
-    finally:
-        signal.setitimer(signal.ITIMER_REAL, 0)
-        signal.signal(signal.SIGALRM, old)
-    check("string_default_does_not_hang_the_parser", not hung,
-          "parse still running after 5s: the sub-stream has no EOF")
-    if hung:
-        return
-    fn = stmts[0]
-    check("string_default_parses_to_a_function", isinstance(fn, N.FunctionDef),
-          repr(type(fn)))
-    # The default is kept, not just parsed: the string that ends the
-    # sub-stream must come back as the value itself (a misparse that no
-    # longer hangs would still be a bug, and the value is the check that
-    # catches it).
-    s_default = (fn.comptime_param_defaults or {}).get('S')
-    check("string_default_value_is_kept",
-          isinstance(s_default, N.StringLiteral) and s_default.value == 'x',
-          repr(s_default))
-    # Adjacent literals in the default still concatenate (the loop's purpose).
-    stmts2 = _parse('def g[S: StringLiteral = "a" "b"]() -> Int:\n    return 1\n')
-    check("adjacent_string_default_parses", isinstance(stmts2[0], N.FunctionDef),
-          repr(type(stmts2[0])))
-    ab_default = (stmts2[0].comptime_param_defaults or {}).get('S')
-    check("adjacent_string_defaults_concatenate",
-          isinstance(ab_default, N.StringLiteral) and ab_default.value == 'ab',
-          repr(ab_default))
-
-
 def run_tests():
     print("=" * 70)
     print("PARSER: new-modular syntax")
@@ -1011,19 +915,15 @@ def run_tests():
                test_imm_convention, test_struct_where,
                test_multi_target_comptime, test_nested_target_comptime, test_fn_type_in_subscript,
                test_decorated_import, test_multi_statement_result,
-               test_let_declaration_parses_as_vardecl,
                # Both sides of this merge appended a case to the same list
                # and neither was a revert of the other: this branch brought
                # the bracket/comptime cases, master brought the struct-param
                # trait bounds. The union, each name once.
                test_struct_param_trait_bounds,
-               test_string_default_ends_its_sub_stream,
                test_used_idents_covers_new_syntax,
                test_bracket_mixing_keyword_and_positional,
                test_bracket_param_default_is_captured,
                test_comptime_rhs_misparse_is_refused,
-               test_pep765_finally_loop_nesting,
-               test_pep765_recovery_does_not_leak_finally_context,
                test_comptime_type_constraint_ampersand):
         print(f"\n--- {fn.__name__}")
         fn()
@@ -1043,158 +943,6 @@ def test_comptime_type_constraint_ampersand():
         check("comptime_ampersand_is_binaryop", isinstance(stmts[0].value, BinaryOp))
         if isinstance(stmts[0].value, BinaryOp):
             check("comptime_ampersand_op_is_and", stmts[0].value.op == '&')
-
-
-def test_pep765_finally_loop_nesting():
-    """`break`/`continue`/`return` in a `finally`: which ones CPython allows.
-
-    The blanket "any of the three while a try-finally is on the stack" rule
-    refused LEGAL source that the real Python stdlib contains — measured on
-    CPython 3.14.6's `Lib/shutil.py:727` (`continue` in a `while` opened
-    inside the `finally`) and `Lib/asyncio/locks.py:285` (`break` in one),
-    which together were the only two files of that tree's 595 that this
-    parser could not read. A `break`/`continue` whose TARGET loop is opened
-    inside the finally stays inside it; only one that would jump OUT of the
-    finally is the PEP 765 error. `return` is scoped to the function, so one
-    in a nested `def` inside a `finally` is legal while one in the finally
-    body is not.
-    """
-    # Still refused: jumping out of the finally.
-    check_raises("pep765_break_exits_finally", (
-        "for x in xs:\n"
-        "    try:\n"
-        "        pass\n"
-        "    finally:\n"
-        "        break\n"))
-    check_raises("pep765_continue_exits_finally", (
-        "for x in xs:\n"
-        "    try:\n"
-        "        pass\n"
-        "    finally:\n"
-        "        continue\n"))
-    check_raises("pep765_return_in_finally", (
-        "def f():\n"
-        "    try:\n"
-        "        pass\n"
-        "    finally:\n"
-        "        return 1\n"))
-
-    # Legal: the target loop is inside the finally.
-    try:
-        _parse("for x in xs:\n"
-               "    try:\n"
-               "        pass\n"
-               "    finally:\n"
-               "        while x:\n"
-               "            continue\n")
-        check("pep765_continue_in_loop_in_finally", True)
-    except SyntaxError as e:
-        check("pep765_continue_in_loop_in_finally", False, str(e))
-    try:
-        _parse("for x in xs:\n"
-               "    try:\n"
-               "        pass\n"
-               "    finally:\n"
-               "        for y in x:\n"
-               "            break\n")
-        check("pep765_break_in_loop_in_finally", True)
-    except SyntaxError as e:
-        check("pep765_break_in_loop_in_finally", False, str(e))
-    # A loop's `else` suite belongs to the loop, so `continue` there also does
-    # not leave the finally.
-    try:
-        _parse("for x in xs:\n"
-               "    try:\n"
-               "        pass\n"
-               "    finally:\n"
-               "        for y in x:\n"
-               "            pass\n"
-               "        else:\n"
-               "            continue\n")
-        check("pep765_continue_in_loop_else_in_finally", True)
-    except SyntaxError as e:
-        check("pep765_continue_in_loop_else_in_finally", False, str(e))
-
-    # Legal: a nested function is its own frame, so its `return` (and its own
-    # loops' break/continue) never leave the enclosing finally.
-    try:
-        stmts = _parse("def f():\n"
-                       "    try:\n"
-                       "        pass\n"
-                       "    finally:\n"
-                       "        def h():\n"
-                       "            return 2\n"
-                       "        x = h()\n"
-                       "    return x\n")
-        check("pep765_return_in_nested_def_in_finally",
-              len(_fns(stmts)) == 1)
-    except SyntaxError as e:
-        check("pep765_return_in_nested_def_in_finally", False, str(e))
-    try:
-        _parse("for x in xs:\n"
-               "    try:\n"
-               "        pass\n"
-               "    finally:\n"
-               "        def h():\n"
-               "            for y in x:\n"
-               "                break\n"
-               "        h()\n")
-        check("pep765_break_in_loop_in_nested_def_in_finally", True)
-    except SyntaxError as e:
-        check("pep765_break_in_loop_in_nested_def_in_finally", False, str(e))
-
-
-def test_pep765_recovery_does_not_leak_finally_context():
-    """A refused `finally` body must not leak its PEP 765 context into the
-    statements `parse_module(recover=True)` goes on to parse (the LSP's
-    diagnostic path).
-
-    `_parse_try` pushed its `_try_finally_stack` entry, parsed the finally
-    body, and popped it on the straight-line path only — so the very
-    SyntaxError the push exists to raise skipped the pop. At module level
-    (where no enclosing `_parse_funcdef` restore cleans up afterwards) the
-    stale entry then made `parse_module(recover=True)` refuse the NEXT,
-    perfectly legal loop's `break`/`continue` as though it were still
-    inside that finally: a file with one real PEP 765 error acquired a
-    second, spurious one, and the parser was left believing it was still
-    inside a finally at end of module. The entry now pops in a `finally:`,
-    the same pattern `_parse_funcdef`'s save/clear/restore already uses
-    for this stack.
-    """
-    src = ("for x in xs:\n"
-           "    try:\n"
-           "        pass\n"
-           "    finally:\n"
-           "        break\n"
-           "for z in zs:\n"
-           "    break\n")
-    p = N.Parser(N.py_tokenize(src))
-    stmts = p.parse_module(recover=True)
-    errors = [str(e) for e in getattr(p, "errors", [])]
-    check("pep765_recovery_records_only_the_real_error",
-          len(errors) == 1 and "'break' not allowed inside a 'finally' block" in errors[0],
-          repr(errors))
-    check("pep765_recovery_keeps_following_loop",
-          any(isinstance(s, N.ForStmt) for s in stmts), repr(stmts))
-    check("pep765_recovery_leaves_finally_stack_empty",
-          p._try_finally_stack == [], repr(p._try_finally_stack))
-
-    src = ("while x:\n"
-           "    try:\n"
-           "        pass\n"
-           "    finally:\n"
-           "        continue\n"
-           "while z:\n"
-           "    continue\n")
-    p = N.Parser(N.py_tokenize(src))
-    p.parse_module(recover=True)
-    errors = [str(e) for e in getattr(p, "errors", [])]
-    check("pep765_recovery_continue_records_only_the_real_error",
-          len(errors) == 1 and "'continue' not allowed inside a 'finally' block" in errors[0],
-          repr(errors))
-    check("pep765_recovery_continue_leaves_finally_stack_empty",
-          p._try_finally_stack == [], repr(p._try_finally_stack))
-
 
 
 # The ampersand case joins the run list here rather than in __main__, which

@@ -17,7 +17,7 @@ Proof generation is intentionally NOT wired up yet.
 """
 
 from formal.arm64 import *
-from formal.type_vocab import (IntType, DEFAULT_INT_TYPE, function_var_types,
+from formal.types import (IntType, DEFAULT_INT_TYPE, function_var_types,
                           common_type, infer_expr, resolve, cmp_signed,
                           parse_type_name, _range_args, TYPE_NAMES,
                           STRING_TYPE_NAMES, DICT_TYPE_NAMES,
@@ -521,11 +521,6 @@ def _callee_symbol(func) -> str | None:
         return _specialization_of(func)
     if isinstance(func, F.IdentExpr):
         return func.name
-    if isinstance(func, F.DottedLiteral):
-        # DottedLiteral: .VariantName - an enum variant constructor call
-        # without the owning type. The formal backend has no type context to
-        # resolve these at emission time.
-        return None
     parts = []
     node = func
     while isinstance(node, F.MemberExpr):
@@ -693,15 +688,13 @@ class ARM64Codegen:
                  comptime_hook=None, module_source: str = "",
 dylib_exports: list = None, globals_base: int = None,
                  import_aliases: dict = None, extern_decls: dict = None,
-                 entry_args: list = None, opt: bool = False,
-                 disable_stack_limit: bool = False):
+                 entry_args: list = None, opt: bool = False):
         # The verified peephole pass (`formal/peephole.py`), off by default.
         # `compile()` runs it AFTER `resolve()` — it reads the patched branch
         # displacements — and refuses to run any rule whose Lean theorem
         # `lib/Peephole.lean` does not declare.
         self.opt = bool(opt)
         self.test_input = test_input
-        self.disable_stack_limit = bool(disable_stack_limit)
         # The startup stub's argument values, already NORMALISED by
         # `formal/build.py::_make_codegen` (the one place both backends are
         # constructed), so this backend and its proof generator read the same
@@ -721,11 +714,6 @@ dylib_exports: list = None, globals_base: int = None,
         # names whose calls produce no value, transitively over `return <call>`
         # chains (`model.returnless_function_names`). None means "not computed".
         self._returnless = None
-        # Lazily filled by `_callee_returns_none` from `self._functions`: the
-        # name -> "every path answers None" resolver
-        # (`model.function_returns_none_resolver`). None means "not computed";
-        # the same one-table-per-compile shape as `_returnless`.
-        self._returns_none = None
         # Lazily filled by `_refuse_foreign_bytes_into_text_parameter`: the
         # parameters each function measures as TEXT, transitively through calls
         # that forward a bare parameter (`model.text_measured_parameters`).
@@ -841,8 +829,6 @@ dylib_exports: list = None, globals_base: int = None,
         # it is not).
         self._statement_calls: set = set()
         self._returns_frame = None
-        self._returns_heap = False
-        self._in_heap_return = False
         self._image_returns_frame: dict = {}
         self._entry_name = None
         # Stack of enclosing loops, innermost last. Each entry:
@@ -1092,12 +1078,9 @@ dylib_exports: list = None, globals_base: int = None,
         # contract (`model.stack_floor_guarded_names` carries the measurement).
         # A module dylib has no entry function and every function may be an
         # export, so it keeps the cycle-or-branch rule.
-        if self.disable_stack_limit:
-            self._guarded_names = set()
-        else:
-            self._guarded_names = M.stack_floor_guarded_names(
-                self._functions.values(), self._structs,
-                every_function=emit_startup)
+        self._guarded_names = M.stack_floor_guarded_names(
+            self._functions.values(), self._structs,
+            every_function=emit_startup)
 
         # A NAME is not an ADDRESS, and this is where that stops being true by
         # accident. `self._functions[f.name] = f` above means a name with two
@@ -1135,18 +1118,6 @@ dylib_exports: list = None, globals_base: int = None,
         first_func_name = functions[0].name
         self._entry_name = first_func_name if emit_startup else None
         if emit_startup:
-            # The PROCESS entry is the STARTUP STUB, which sits here at
-            # `base_addr` and calls the entry function with the materialised
-            # argument before exiting with its result. The system linker's
-            # `-e,<sym>` names a SYMBOL, so the stub needs one: without it the
-            # image was linked `-e,_<entry function>`, macOS called that
-            # function directly with `(argc, argv, envp)` and every example
-            # computed its answer from the argument count (`sum(10)` returned
-            # `sum(argc)` = 1). `info["entry_sym"]` is that symbol;
-            # `_build_object_file` defines it at the image's first byte.
-            startup_label = M.PROGRAM_ENTRY_SYMBOL
-            self.asm.label(startup_label)
-            startup_offset = self.asm.labels[startup_label]
             # **The stack floor is read ONCE, here in the startup stub — and
             # AFTER the `stp` that saves X29/X30.** The read is a `getrlimit`
             # CALL, and a `bl` clobbers X30 (the link register); emitting it
@@ -1192,18 +1163,6 @@ dylib_exports: list = None, globals_base: int = None,
             self.asm.emit_label_rel(first_func_name, here_offset=-4)
             self.asm.emit(encode_ldp_sp_post(29, 30))
             self.asm.emit(encode_ret())
-
-        # A LIBRARY's stack-floor initializer, when one is needed. It is emitted
-        # BEFORE the bodies, where the startup stub sits in an executable: it is
-        # a function of its own that nothing branches to, so no path tree walks
-        # it, and it is registered as the first load-time entry below. It has to
-        # be a separate function at all because the floor it fills is what every
-        # guarded body reads; see `_emit_library_floor_init`.
-        self._floor_init_label = None
-        if not emit_startup and self._guarded_names:
-            self._floor_init_label = M.LIBRARY_FLOOR_INIT_LABEL
-            self._internal_labels.add(M.LIBRARY_FLOOR_INIT_LABEL)
-            self._emit_library_floor_init()
 
         for f, label in zip(functions, self._def_labels):
             self._emit_function(f, label)
@@ -1251,14 +1210,9 @@ dylib_exports: list = None, globals_base: int = None,
             "base_addr": base_addr,
             "entry_offset": self.asm.labels.get(first_func_name, 0),
             "func_offset": self.asm.labels.get(first_func_name, 0),
-            "startup_offset": startup_offset if emit_startup else 0,
             "labels": {n: a for n, a in self.asm.labels.items()
                        if n not in self._internal_labels},
             "func_name": first_func_name,
-            # The startup stub's own symbol (`emit_startup` only): the system
-            # linker enters an executable by SYMBOL, and the entry FUNCTION is
-            # not it -- the stub is what passes the example's argument.
-            "entry_sym": (M.PROGRAM_ENTRY_SYMBOL if emit_startup else None),
             "external_syms": external_syms,
             "extern_calls": extern_calls,
             # The `BL fflush` inside each of this backend's own bounded stops.
@@ -1292,24 +1246,10 @@ dylib_exports: list = None, globals_base: int = None,
             # program on this path, since a program enters its body through
             # the startup stub instead — so the key is inert unless a dylib
             # reads it.
-            # The library floor initializer, when there is one, is FIRST: the
-            # guarded prologues in the bodies read the floor it fills, and the
-            # loader runs these in order before any export can be called.
-            "mod_init_addrs": (
-                ([self.asm.labels[self._floor_init_label]]
-                 if self._floor_init_label else [])
-                + [self.asm.labels[f.name]
-                   for f in M.module_body_functions(functions)
-                   if f.name in self.asm.labels]),
-            # The SYMBOL NAMES of `mod_init_addrs`, same order: a dylib's
-            # `-exported_symbols_list` may only name symbols the object DEFINES,
-            # and the load-time address array is data, so `-dead_strip` needs
-            # each body as a rooted export or it removes code the image calls.
-            "mod_init_syms": (
-                ([self._floor_init_label]
-                 if self._floor_init_label else [])
-                + [f.name for f in M.module_body_functions(functions)
-                   if f.name in self.asm.labels]),
+            "mod_init_addrs": [
+                self.asm.labels[f.name]
+                for f in M.module_body_functions(functions)
+                if f.name in self.asm.labels],
             # The EXCEPTION KIND TABLE, published rather than recomputed and put
             # in `info` for both proof generators to read, because the word an
             # unwinder writes on one side has to mean the same integer on the
@@ -1341,284 +1281,6 @@ dylib_exports: list = None, globals_base: int = None,
             "cond_branches": sorted(self._cond_branch_pcs),
         }
         return code, info
-
-    def _build_object_file(self, code: bytes, info: dict, base_addr: int,
-                           exports: list = None, data: bytes = b"") -> bytes:
-        """Build a Mach-O object file from pre-compiled code and info.
-
-        This uses the assembler state (extern_refs, relocs, labels) from a
-        previous compilation that was done with skip_adrp_resolution=True.
-        """
-        from formal.macho_object import MachOObjectBuilder, Symbol, N_SECT, N_UNDF, Relocation, Section
-        from formal.macho_object import add_external_call_reloc, macho_symbol_name
-        from formal.macho_object import Arm64Reloc
-        import struct
-
-        # LOCAL BRANCHES CARRY A RELOCATION TOO, and this is the whole reason
-        # a module library used to die on the first call into its own code.
-        #
-        # `resolve()` patches a `bl`/`b` to a local label with the delta the
-        # CODEGEN's layout implies, and the object then has no record that the
-        # branch targets that atom at all. A dylib is linked with
-        # `-dead_strip`, whose roots are the exported symbols only: an internal
-        # helper reached through such a branch (ast.mojo's `_lex`, shlex's
-        # scanners, re's parser) has NO incoming relocation, so ld64 considers
-        # it dead, deletes it, and compacts the section. The branch keeps its
-        # old delta and lands in the middle of whatever moved into that place --
-        # measured: `tokenize_from`'s `bl _lex` landed 0x45d0 BEFORE the dylib's
-        # __TEXT, in unmapped memory, because everything between the two atoms
-        # had been stripped (object __text 0x1bb98, linked __text 0x7a74).
-        #
-        # So a CALL becomes a real ARM64_RELOC_BRANCH26 against a local
-        # symbol. Its addend is the instruction's own imm26, so that field is
-        # ZEROED here: ld64 writes target - pc itself, which is also what keeps
-        # the call right after dead_strip moves either end.
-        #
-        # ONLY `bl`, never `b`. A relocation target becomes an ATOM boundary,
-        # and atoms are laid out (and dead-stripped) independently: a `b` to a
-        # loop head is a label in the MIDDLE of a function, so relocating it
-        # splits the function at the loop head and the fall-through remainder
-        # -- which no relocation refers to -- is dropped. Measured: doing this
-        # for `b` too made `show`'s body end after 176 bytes and fall through
-        # into the next function. A `bl` target is a function entry, which is
-        # already a boundary, so nothing falls through it.
-        code = bytearray(code)
-        _local_branch_relocs: list[tuple[str, int]] = []
-        for kind, label, pos in self.asm.relocs:
-            if kind != "rel" or label not in self.asm.labels:
-                continue
-            text_offset = pos - base_addr
-            if not 0 <= text_offset <= len(code) - 4:
-                continue
-            insn = struct.unpack_from("<I", code, text_offset)[0]
-            if (insn >> 26) != 0x25:                 # BL
-                continue
-            struct.pack_into("<I", code, text_offset, insn & 0xFC000000)
-            _local_branch_relocs.append((label, text_offset))
-
-        # Create object builder
-        builder = MachOObjectBuilder()
-
-        # Emit the code into __text section
-        builder.emit_code("__text", bytes(code))
-
-        # Emit the module-global DATA image (module slots, the reserved stack
-        # words, container blobs). `build.globals_base` maps the segment at a
-        # fixed address and every slot access is an absolute reference computed
-        # from it, so the section must be present and the caller places it
-        # there (`-segaddr __DATA`). Without this an image that reads a module
-        # global or the stack floor faults on a page no segment covers.
-        if data:
-            _dsect = builder.add_section(Section(name="__mojodata",
-                                                 segname="__DATA", align=3))
-            builder.emit_code("__mojodata", data)
-            # A root for `-dead_strip` and the address the second pass
-            # measures (`model.DATA_START_SYMBOL`'s comment).
-            builder.add_symbol(Symbol(
-                name=macho_symbol_name(M.DATA_START_SYMBOL), type=N_SECT,
-                sect=_dsect, value=0, extern=True))
-
-        # Add relocations for external calls
-        for sym, addr, size, kind in self.asm.extern_refs:
-            if kind == "bl":
-                # The address is absolute (base_addr + offset in text section)
-                # Convert to offset within __text section
-                text_offset = addr - base_addr
-                add_external_call_reloc(builder, text_offset, sym)
-
-        # Add relocations for local labels that use ADRP/ADD (string literals, lambda names, etc.)
-        # After compilation with skip_adrp_resolution=True, self.asm.relocs
-        # contains only the adrp relocs for local labels (preserved by resolve())
-        # Only add relocations for labels defined in this object file (in self.asm.labels)
-        for kind, label, pos in self.asm.relocs:
-            if kind == "adrp" and label in self.asm.labels:
-                # The ADRP instruction is at pos, ADD is at pos+4
-                # Convert absolute address to section offset
-                text_offset = pos - base_addr
-                label_offset = self.asm.labels[label] - base_addr
-                
-                # First add the symbol, then get its index for the relocation
-                builder.add_symbol(Symbol(
-                    name=label,
-                    type=N_SECT,
-                    sect=1,  # __text section
-                    value=label_offset,
-                    extern=False
-                ))
-                sym_idx = builder.get_symbol_index(label)
-                
-                # Add PAGE21 relocation for ADRP
-                builder.add_relocation("__text", Relocation(
-                    r_address=text_offset,
-                    r_symbolnum=sym_idx,
-                    r_pcrel=True,
-                    r_length=2,
-                    r_extern=True,
-                    r_type=Arm64Reloc.PAGE21
-                ))
-                # Add PAGEOFF12 relocation for ADD (at pos+4)
-                builder.add_relocation("__text", Relocation(
-                    r_address=text_offset + 4,
-                    r_symbolnum=sym_idx,
-                    r_pcrel=False,
-                    r_length=2,
-                    r_extern=True,
-                    r_type=Arm64Reloc.PAGEOFF12
-                ))
-
-        # The local-branch relocations the block above prepared: one symbol per
-        # target label (shared with the adrp block, which may already have
-        # defined it -- a duplicate symbol name is a link failure), then a
-        # BRANCH26 whose addend is the zeroed imm26.
-        for label, text_offset in _local_branch_relocs:
-            if label not in builder.symbol_map:
-                builder.add_symbol(Symbol(
-                    name=label,
-                    type=N_SECT,
-                    sect=1,          # __text
-                    value=self.asm.labels[label] - base_addr,
-                    extern=False))
-            sym_idx = builder.get_symbol_index(label)
-            builder.add_relocation("__text", Relocation(
-                r_address=text_offset,
-                r_symbolnum=sym_idx,
-                r_pcrel=True,
-                r_length=2,
-                r_extern=True,
-                r_type=Arm64Reloc.BRANCH26))
-
-        # The load-time initializer array's own symbols. `link.py` exports
-        # these (an exported symbol is a `-dead_strip` root; the array holds
-        # bare addresses, which the linker cannot see as a reference), so the
-        # object must DEFINE each one or the link fails with
-        # "Undefined symbols ... referenced from <initial-undefines>".
-        # ONE symbol per NAME: ld64 asserts ("malformed atom files with
-        # duplicate names") when an object defines the same name twice, which
-        # happens when the FIRST function of a module dylib is its
-        # `__module_body__` (then `func_name` and the initializer entry name the
-        # same label). Tracked here rather than in the builder because the same
-        # guard has to cover the export table and the undefined list too.
-        _sym_added = set()
-        # Collect module initializer symbols for __mod_init_func section
-        _mod_init_symbols = []
-        for _mis in (info.get("mod_init_syms") or []):
-            # `self.asm.labels`, not `info["labels"]`: the floor initializer is
-            # an INTERNAL label and `info["labels"]` deliberately omits those.
-            _mia = self.asm.labels.get(_mis)
-            if _mia is None:
-                continue
-            _msym = macho_symbol_name(_mis)
-            if _msym in _sym_added:
-                continue
-            _sym_added.add(_msym)
-            _mod_init_symbols.append(_msym)
-            builder.add_symbol(Symbol(
-                name=_msym,
-                type=N_SECT,
-                sect=1,  # __text section
-                value=_mia - base_addr,
-                extern=True
-            ))
-
-        # Add __mod_init_func section for module initializers
-        if _mod_init_symbols:
-            builder.add_mod_init_func(_mod_init_symbols)
-
-        # Add symbols for all external symbols (undefined, to be resolved at link)
-        external_syms = info.get("external_syms", [])
-        for sym in external_syms:
-            _esym = macho_symbol_name(sym)
-            if _esym in _sym_added:
-                continue
-            _sym_added.add(_esym)
-            builder.add_symbol(Symbol(
-                name=_esym,
-                type=N_UNDF,
-                extern=True
-            ))
-
-        # Add symbols for exported functions (with mangled names)
-        labels = info.get("labels", {})
-        if exports:
-            for exp in exports:
-                symbol = exp.get("symbol")
-                name = exp.get("name")
-                if symbol and name and name in labels:
-                    # Symbol value is section-relative offset
-                    _xsym = macho_symbol_name(symbol)
-                    if _xsym in _sym_added:
-                        continue
-                    _sym_added.add(_xsym)
-                    addr = labels[name]
-                    text_offset = addr - base_addr
-                    builder.add_symbol(Symbol(
-                        name=_xsym,
-                        type=N_SECT,
-                        sect=1,  # __text section
-                        value=text_offset,
-                        extern=True
-                    ))
-
-        # The STARTUP STUB's symbol: the process entry of an executable (the
-        # stub is the image's first byte, so its section offset is 0). Absent
-        # for a compiled dylib, which has no stub.
-        _esym = info.get("entry_sym")
-        if _esym and macho_symbol_name(_esym) not in _sym_added:
-            _sym_added.add(macho_symbol_name(_esym))
-            builder.add_symbol(Symbol(
-                name=macho_symbol_name(_esym),
-                type=N_SECT,
-                sect=1,  # __text section
-                value=0,
-                extern=True
-            ))
-
-        # Add entry point symbol
-        func_name = info.get("func_name") or "__module_body__"
-        # For MH_OBJECT, symbol value is section-relative offset, not absolute address
-        func_offset = info.get("func_offset", 0)
-        text_offset = func_offset - base_addr
-        if macho_symbol_name(func_name) not in _sym_added:
-            _sym_added.add(macho_symbol_name(func_name))
-            builder.add_symbol(Symbol(
-                name=macho_symbol_name(func_name),
-                type=N_SECT,
-                sect=1,  # __text section
-                value=text_offset,
-                extern=True
-            ))
-
-        # Build and return object file
-        obj = builder.build()
-        return obj
-
-    def emit_object(self, stmts: list, base_addr: int = 0x100000014,
-                    emit_startup: bool = True, structs: list = None,
-                    exports: list = None,
-                    data: bytes = b"") -> tuple[bytes, dict, bytes]:
-        """Compile and emit a Mach-O object file (MH_OBJECT) for the given module.
-
-        This uses the system linker path: emit a .o file with proper relocations
-        that can be linked by clang/ld64.
-
-        `exports` is a list of export dicts (from _formal_exports) containing
-        the mangled symbol names that should be exported from this object file.
-
-        Returns (object_file_bytes, info_dict, code_bytes).
-        """
-        # Enable object file mode: skip ADRP resolution for string literals
-        self.asm.skip_adrp_resolution = True
-
-        # First, compile to get the code and external symbol info
-        # We need to capture extern_refs before they're resolved
-        code, info = self.compile(stmts, base_addr, emit_startup, structs)
-
-        # Disable object file mode for subsequent compilations
-        self.asm.skip_adrp_resolution = False
-
-        # Build object file from the compiled state
-        obj = self._build_object_file(code, info, base_addr, exports, data)
-        return obj, info, code
 
     @property
     def func_name(self):
@@ -1711,7 +1373,6 @@ dylib_exports: list = None, globals_base: int = None,
         # that does. The join is still what `_emit_call` asks, since a call site
         # carries a name; the by-name table stays name-keyed for that reason.
         self._returns_frame = getattr(f, "_returns_frame_struct", None)
-        self._returns_heap = getattr(f, "_returns_heap", False)
         if self._returns_frame is None:
             # A function that never went through the frame analysis (a
             # synthetic one in an emitter unit test) has no per-function answer,
@@ -2156,16 +1817,32 @@ dylib_exports: list = None, globals_base: int = None,
         # `ulimit -s 2048` where the usable stack is exactly 14 frames: `n=13`
         # exits 0 and `n=14` dies of SIGSEGV with no output.
         #
-        # AFTER the argument moves. The guard is call-free now (it LOADS the
-        # floor word, and the floor is filled once at load time by the startup
-        # stub for a program or by `_emit_library_floor_init` for a library), so
-        # it clobbers only X16/X17 and nothing it touches holds an argument. The
-        # homes are still written first, so the order is one thing to reason
-        # about for every guarded prologue: the argument homes, then the guard,
-        # then the frame. The historical reason for this order was a `getrlimit`
-        # call inside the guard, which clobbered every caller-saved argument
-        # register; that call moved out of the prologue, and the placement
-        # constraint that remains is the one below.
+        # AFTER the argument moves, and the reason is a LIBRARY's guard rather
+        # than a program's. A program image's guard is four instructions that
+        # touch only X16/X17 (the startup stub already read `getrlimit` — see
+        # `_emit_stack_floor_init`), but a LIBRARY has no stub, so its first
+        # guarded prologue still emits the `getrlimit` call, and AAPCS gives a
+        # call every caller-saved register: X0..X17, which is where every
+        # incoming argument still is at the top of this prologue. That guard
+        # parks argument 0 in X14 and puts it back, because it is the one
+        # register whose value it needed for itself, and arguments 1..7 would be
+        # simply destroyed. Measured, and the shape of the failure is a contract
+        # check reading a parameter that is no longer the caller's: on arm64,
+        # `formal/examples/bounds_index.mojo`'s `at_offset(2, 5)` and
+        # `at_offset(4, 5)` exited 1 through `debug_assert` where CPython answers
+        # 2 and 4 — two parameters, and the guard ran before the second was
+        # saved. One-argument functions were unaffected, which is why this sat
+        # behind every single-argument case in the corpus. Keeping the homes
+        # first for BOTH shapes is one ordering to reason about, and a program's
+        # guard is unharmed by registers it never writes.
+        #
+        # It cannot be fixed by pushing the arguments around the call instead:
+        # a `sub sp, #16` across `getrlimit` was measured as a hang or a SIGSEGV
+        # on EVERY program (`def helper(x): return x + 1` with a `main` that
+        # calls it), because the C library reads SP-relative state across the
+        # boundary and the offsets the rest of this prologue computes from SP
+        # are then wrong by that much. The callee-saved homes are the only place
+        # an argument can live across this call.
         #
         # **…which is why the homes are written BEFORE the guard and the pushes
         # that preserve them come AFTER it.** The registers are the homes, so
@@ -2370,10 +2047,9 @@ dylib_exports: list = None, globals_base: int = None,
     def _emit_stack_floor_init(self) -> None:
         """Read `RLIMIT_STACK` once and park the FLOOR in `__DATA`.
 
-        Called from the STARTUP STUB (`compile`'s `emit_startup` branch, before
-        the entry function is called) and from the LIBRARY's load-time
-        initializer (`_emit_library_floor_init`), both outside every function
-        body, and that placement is the whole reason this is its own method. The read
+        Called from the STARTUP STUB only — `compile`'s `emit_startup` branch,
+        before the entry function is called and outside every function body —
+        and that placement is the whole reason this is its own method. The read
         is a `getrlimit` CALL, and a call inside a guarded prologue is a `BL` on
         a path `formal/arm64_proof_gen.py` WALKS: the walker cannot follow a call
         out of the image, so with the read in the prologue it refused proof
@@ -2396,18 +2072,6 @@ dylib_exports: list = None, globals_base: int = None,
         `STACK_FLOOR_BUDGET_BYTES` on every process, which is the guard that
         never fires under a reduced `ulimit -s`.
         """
-        # ON again, and the disarm this replaces was about the OLD container:
-        # "classic dyld bind format not working on macOS 15+, causing getrlimit
-        # GOT entry to remain 0 and crash at startup". That is a fact about the
-        # hand-written `LC_DYLD_INFO_ONLY` bind stream, which the system linker
-        # path no longer emits -- `getrlimit` now arrives through ld64's
-        # `__TEXT,__stubs`, the same mechanism every other C call in every
-        # library and program uses, so there is no GOT slot left to stay zero.
-        # With the init disarmed the floor word was never written, every
-        # prologue's `CMP/B.HS` compared against 0 and never fired, and
-        # `deep(5000)` was a bare SIGSEGV again (measured: exit 139 on both
-        # backends; with the init and the guard on: exit 2 with the trap
-        # message).
         if self._globals_base is None:
             # No `__DATA`, so no word to keep the floor in. `formal/build.py`
             # always hands a base over — the data segment is unconditional since
@@ -2464,41 +2128,6 @@ dylib_exports: list = None, globals_base: int = None,
         self.asm.emit(encode_str_xt_xn_imm(16, 17, 0))
         self.asm.label(done_label)
 
-    def _emit_library_floor_init(self) -> None:
-        """The LIBRARY's load-time stack-floor initializer, as a function.
-
-        A program's floor is filled by its startup stub, which runs once before
-        `main`. A LIBRARY has no stub (`emit_startup=False`), so before this its
-        floor word was never written: every guarded prologue loaded zero, `SP >=
-        0` always held, and a recursive export that exhausted the stack died with
-        SIGSEGV rather than the trap the guard exists to give. Measured on a
-        dylib built from `def deep(n): ... return 1 + deep(n - 1)`, which
-        answered signal 11 at depth 240 (`test_formal_dylib.py`'s
-        `test_a_dylib_export_traps_at_its_stack_floor`).
-
-        Filling the floor LAZILY from the first guarded prologue, the other
-        obvious answer, anchors it to whichever caller ran first and is wrong
-        either way: a first call near the top stores a floor too high, and one
-        near the bottom stores a floor below the real stack. So the floor is
-        anchored at LOAD time, the moment the program's is anchored at process
-        entry, and the loader runs this function before any export can be called
-        (it is the first entry of `info["mod_init_addrs"]`, which `formal/elf.py`
-        and `formal/macho_linker.py` write into the load-time array).
-
-        The body is the stub's own sequence, `_emit_stack_floor_init`, wrapped in
-        a frame that saves X29/X30: the `getrlimit` inside it is a `BL`, which
-        clobbers the link register, and the loader's `ret` must return to the
-        loader. Nothing branches to this function, so no path tree walks it and
-        the proof layer's walked range never reaches it. It is emitted before the
-        bodies, where the stub is, so it is the same code the stub would be
-        for the same arguments.
-        """
-        self.asm.label(M.LIBRARY_FLOOR_INIT_LABEL)
-        self.asm.emit(encode_stp_sp_pre(29, 30))
-        self._emit_stack_floor_init()
-        self.asm.emit(encode_ldp_sp_post(29, 30))
-        self.asm.emit(encode_ret())
-
     def _emit_stack_floor_guard(self) -> None:
         """Refuse instead of dying when the frame just taken crosses the floor.
 
@@ -2510,11 +2139,8 @@ dylib_exports: list = None, globals_base: int = None,
         one outcome this backend already has an idiom for and the one a caller
         can read.
 
-        The FLOOR is a `__DATA` word filled ONCE, at load time, before any
-        guarded code can run: by the STARTUP STUB for a program, and by the
-        library's load-time initializer (`_emit_library_floor_init`, which is
-        `_emit_stack_floor_init` as a function) for a dylib. So the guard only
-        LOADS it and compares:
+        The FLOOR is a `__DATA` word the STARTUP STUB filled once
+        (`_emit_stack_floor_init`), so the guard only LOADS it and compares:
 
             ADRP+ADD X17, &floor ; LDR X16, [X17]      the floor word
             ADD X17, SP, #0 ; CMP X17, X16
@@ -2522,14 +2148,18 @@ dylib_exports: list = None, globals_base: int = None,
             <message> ; movz x0, 2 ; movz x16, 1 ; svc #0x80   SP < floor
 
         There is **no call in this sequence**, and that is deliberate as well as
-        necessary: the `getrlimit` that fills `&limit` lives in the load-time
-        initializer (the startup stub, or `_emit_library_floor_init`), where no
-        path tree walks it.
+        necessary: the `getrlimit` that fills `&limit` lives in the startup stub
+        (`_emit_stack_floor_init`), where no path tree walks it.
 
-        A guarded prologue in a library is the same sequence. The one thing a
-        library does differently is WHEN the floor is filled, and that is why it
-        has an initializer and not a lazy store in the prologue: see
-        `_emit_library_floor_init`.
+                ADRP+ADD X16, &floor ; LDR X16, [X16]
+                ADD X17, SP, #0 ; CMP X17, X16
+                B.HS ok                                    SP >= floor: carry set
+                movz x0, 2 ; movz x16, 1 ; svc #0x80       SP < floor: exit(2)
+            ok:
+
+          * **A library** (no stub) has no floor in `__DATA` yet, so the first
+            guarded prologue reads the limit itself and stores the floor — the
+            original shape, below.
 
         The move is the arm64 twin of x86-64's `_emit_stack_floor_init` and it is
         the WALKER, not taste, that decided it: a `BL getrlimit` in every
@@ -2631,11 +2261,7 @@ dylib_exports: list = None, globals_base: int = None,
         _emit_sub_imm(self.asm, 31, 31, 16)
         self.asm.emit_adrp_add(1, label)
         self.asm.emit(encode_movz_xd_imm(0, 2))              # fd = stderr
-        # The BYTE length, `M.diagnostic_length`, not `len(text)`: the interned
-        # blob is `text.encode()`, and the message is not ASCII (an em dash is
-        # three bytes). `len(text)` made the write stop two bytes short — measured
-        # as 837 written of 839 on the first arm64 trap run.
-        self.asm.emit(encode_movz_xd_imm(2, M.diagnostic_length(text)))  # length
+        self.asm.emit(encode_movz_xd_imm(2, len(text)))      # length
         self.asm.emit(encode_movz_xd_imm(16, DARWIN_SYS_WRITE))
         self.asm.emit(encode_svc(0x80))
         _emit_add_imm(self.asm, 31, 31, 16)
@@ -3048,12 +2674,6 @@ dylib_exports: list = None, globals_base: int = None,
                 self._refuse_return_annotation_kind_mismatch(stmt.value)
                 if self._returns_frame is not None:
                     self._emit_frame_return(stmt.value)
-                elif self._returns_heap:
-                    # Heap-allocated container return: allocate container on heap
-                    # and return the pointer. Set context flag for nested expressions.
-                    self._in_heap_return = True
-                    self._emit_expr(stmt.value)
-                    self._in_heap_return = False
                 else:
                     self._emit_expr(stmt.value)
                 if self._recv_ref_receiver is not None:
@@ -3455,19 +3075,13 @@ dylib_exports: list = None, globals_base: int = None,
             return
 
         if isinstance(stmt, F.VarDecl):
-            # Declaration: register is allocated by _collect_var_names.
-            # Emit an initializer when one was given; otherwise zero-initialize
-            # to avoid reading uninitialized memory (which would return garbage
-            # and differ between architectures).
+            # Declaration: register is allocated by _collect_var_names; only
+            # emit an initializer when one was given.
+            # Same as AssignStmt: ann is metadata; value emission gates.
             if stmt.value is not None:
                 self._emit_expr(stmt.value)
                 self._store_var(stmt.name, 0)
                 self._note_binding(stmt.name, stmt.value)
-            else:
-                # Zero-initialize: mov x0, #0; store_var
-                self._emit_mov_imm("X0", 0)
-                self._store_var(stmt.name, 0)
-                self._note_binding(stmt.name, None)
             return
 
         if isinstance(stmt, F.TryStmt):
@@ -4728,23 +4342,6 @@ dylib_exports: list = None, globals_base: int = None,
             self.asm.emit_adrp_add(0, label)
             return
 
-        if isinstance(expr, F.TstringLiteral):
-            # Template string (PEP 750): evaluate as a Template object.
-            # For now, emit the plain string representation (like f-string)
-            # by concatenating all literal parts.
-            parts = expr.parts
-            plain = ''
-            for kind, text, spec, conv in parts:
-                if kind == 'lit':
-                    plain += text
-                else:
-                    plain += '{' + text + '}'
-            # Create a synthetic StringLiteral with the plain representation
-            synthetic = F.StringLiteral(value=plain, line=expr.line, col=expr.col)
-            label = self._intern_string(synthetic)
-            self.asm.emit_adrp_add(0, label)
-            return
-
         if isinstance(expr, F.UnaryOp):
             # `-s` is negation of an address and `~s` is a bit complement of
             # one, and both are refused with `model.string_unary_refusal`,
@@ -4915,23 +4512,6 @@ dylib_exports: list = None, globals_base: int = None,
                 # compute. Refused by name here, because the arm below would
                 # read the slot key `DType.<member>` and report a missing FIELD.
                 raise CodegenError(M.dtype_member_refusal("DType", expr.member))
-            
-            # Handle enum variant access: EnumType.VariantName
-            # Check if the base is an IdentExpr (type name) and that type is an enum
-            if isinstance(expr.obj, F.IdentExpr):
-                enum_name = expr.obj.name
-                variant_name = expr.member
-                if M.struct_is_enum(self._structs, enum_name):
-                    enum_struct = self._structs.get(enum_name)
-                    if enum_struct:
-                        for const_name, const_default in M.struct_class_constants(enum_struct):
-                            if const_name == variant_name:
-                                # Emit the variant tag as an immediate integer
-                                tag_value = M.class_constant_word(variant_name, const_default, ())[1]
-                                if isinstance(tag_value, int):
-                                    self._emit_mov_imm("X0", tag_value)
-                                    return
-            
             key = _member_slot_key(expr)
             if key is not None:
                 # A chain DEEPER than a frame slot reaching a VALUE position is
@@ -5075,29 +4655,10 @@ dylib_exports: list = None, globals_base: int = None,
             # address of its lifted symbol when registered, else 0.
             lam_name = getattr(expr, "_lifted_name", None)
             if lam_name and lam_name in self._functions:
-                lam_func = self._functions[lam_name]
-                capture_names = getattr(lam_func, "_capture_names", [])
-                if capture_names:
-                    # Capturing lambda: create closure struct [code_ptr, env_ptr]
-                    self._emit_closure_creation(lam_name, expr)
-                    return
-                else:
-                    # Non-capturing lambda: just the function address
-                    self.asm.emit_adrp_add(0, lam_name)
-                    return
+                self.asm.emit_adrp_add(0, lam_name)
+                return
             self.asm.emit(encode_movz_wd_imm(0, 0))
             return
-
-        if isinstance(expr, F.DottedLiteral):
-            # DottedLiteral: .VariantName - an enum variant reference without
-            # the owning type. The formal backend has no type context to resolve
-            # these at emission time. CPython resolves them against the expected
-            # type in the surrounding context (assignment, match, etc.).
-            raise CodegenError(
-                f"unsupported expression DottedLiteral on the formal "
-                f"arm64 path: dot-relative enum variant '{expr.path}' requires "
-                f"type context to resolve. Use the fully qualified name "
-                f"(e.g., EnumName.{expr.path}) or a type annotation.")
 
         raise CodegenError(
             f"unsupported expression {type(expr).__name__} on the formal "
@@ -5148,7 +4709,7 @@ dylib_exports: list = None, globals_base: int = None,
 
         The decision is model.ValueKinds' (it has to come out the same on both
         backends); this only supplies the hooks that are this backend's:
-        the annotation vocabularies from formal.type_vocab, a callee's kind from its
+        the annotation vocabularies from formal.types, a callee's kind from its
         declared return type or its return statements, the local-slot key for a
         field chain, and — since a field's DECLARED type is a fact about the
         struct rather than about this function — `_declared_kind` below."""
@@ -5179,12 +4740,10 @@ ctor_field_value=self._ctor_field_value_for(name),
             callee_is_bool=lambda callee: self._callee_is_bool(
                 callee, stack | {name}),
             callee_returns_value=self._callee_returns_value,
-            callee_returns_none=self._callee_returns_none,
             callee_returned_parameter=self._callee_returned_parameter,
             dict_names=DICT_TYPE_NAMES,
             deref_kind=lambda e: M.pointer_deref_kind(
                 fn, e, self._structs, self._functions),
-            functions=self._functions,
             param_kind=self._param_kinds.for_function(name))
         self._vkinds_cache[name] = vk
         return vk
@@ -5648,31 +5207,6 @@ ctor_field_value=self._ctor_field_value_for(name),
                 self._functions.values())
         return name not in self._returnless
 
-    def _callee_returns_none(self, name):
-        """Whether EVERY path out of the local function `name` answers `None`.
-
-        **Direction (b)'s question**, and the one `ValueKinds.is_none_value`
-        asks a call before `print` (or a `printf`'s `%s`) renders it: a
-        function that falls off its end, or whose every `return` is `None` or a
-        call to one that answers `None`, is statically `None`, and the four
-        characters are the only honest rendering this path has for it (a value
-        here is one 64-bit word, and `None` is the absence of one).
-
-        **The answer is the TRANSITIVE one, and the recursion lives in
-        `model.function_returns_none_resolver`** — the same shape as
-        `_callee_returns_value` above and for the same reason: `def h(a): return
-        g(a)` with a return-less `g` is `None` one hop out, so a reader that
-        stopped at the first function would print the word `g` never wrote.
-        The resolver is built once over `self._functions` (the emitter's table)
-        and its cycle/not-of-this-unit answers are the shared reader's, so
-        arm64 and x86-64 cannot disagree about what a call to one function
-        produces.
-        """
-        if self._returns_none is None:
-            self._returns_none = M.function_returns_none_resolver(
-                self._functions)
-        return self._returns_none(name)
-
     def _callee_returned_parameter(self, name):
         """The positional index of a parameter `name` hands straight back.
 
@@ -5726,9 +5260,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             return M.STR_KIND
         if ann in TYPE_NAMES:
             return M.INT_KIND
-        # Check if this function returns a heap container
-        if getattr(fn, "_returns_heap", False):
-            return M.HEAP_KIND
         return vk.return_kind
 
     def _callee_is_dict(self, name, stack):
@@ -6106,7 +5637,6 @@ ctor_field_value=self._ctor_field_value_for(name),
 
     def _emit_subscript(self, e: F.SubscriptExpr) -> None:
         """`obj[index]` → element/byte value in X0.
-        import sys as _s; print('DBG ARMSUBS', type(e.obj).__name__, getattr(e.obj, 'name', None), file=_s.stderr)
 
         List/tuple blobs: `[count:i64][e0…]`, unsigned bounds-checked
         (negative indices wrap like Python, then bounds-check); OOB →
@@ -9679,10 +9209,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         rather than through a CallExpr. `total` is how many arguments are in the
         registers right now, which is what decides whether a variadic tail has
         to be laid out; a name that is not variadic ignores it."""
-        import sys
-        print(f"DEBUG _emit_extern_call: symbol={symbol}, total={total}", file=sys.stderr)
         area = self._emit_variadic_area(symbol, total)
-        print(f"DEBUG _emit_extern_call: area={area}", file=sys.stderr)
         self.asm.emit_extern_bl(self._dylib_syms.get(symbol, symbol))
         if area:
             self.asm.emit(encode_add_xd_xn_imm(31, 31, area))
@@ -9858,13 +9385,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             val, base, self._BLOB_OFFSET_REG))
 
     def _emit_list(self, expr: F.ListExpr) -> None:
-        """Allocate a list blob: [count:i64][elem0]...[elemN-1].
+        """Stack-allocate a list blob: [count:i64][elem0]...[elemN-1].
 
-        If `_in_heap_return` is true, allocate on heap and return pointer in X0.
-        Otherwise stack-allocate in frame: [count:i64][elem0]...[elemN-1].
-
-        X0 exits holding the blob address. Elements are int64s or string/inner-list
-        pointers. Star-unpack elements have no compile-time length and raise.
+        X0 exits holding the blob address (pointer-sized, no heap). Elements
+        are int64s or string/inner-list pointers. Cursor reserves the full
+        blob before any element is evaluated so nested lists sit above it.
+        Exits without moving SP — the blob lives until the function returns.
+        Star-unpack elements have no compile-time length and raise.
 
         The blob is allocated with CAPACITY slots, not `n` of them, when the
         function appends to this literal (see `_scan_list_caps`): the count
@@ -9878,12 +9405,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         n = len(expr.elements)
         cap = max(n, self._list_caps.get(id(expr), n))
         size = 8 * (1 + cap)
-        
-        if self._in_heap_return:
-            # Allocate on heap
-            self._emit_heap_list(expr, n, cap, size)
-            return
-        
         if self._compr_reloc:
             # The per-iteration base in place of a fixed blob. This literal is
             # the ELEMENT (or a container inside the element) of a
@@ -9926,58 +9447,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         if n == 0:
             self._emit_list_base(offset)
         self.asm.emit(encode_mov_zr_xn(0, 9))
-
-    def _emit_heap_list(self, expr: F.ListExpr, n: int, cap: int, size: int) -> None:
-        """Allocate a list blob on heap and return pointer in X0."""
-        # size = 8 * (1 + cap) = count(8) + elements(cap*8)
-        # Call heap.list_alloc(cap) which returns pointer to [count][elements...]
-        self._emit_call(F.CallExpr(
-            func=F.IdentExpr(name="heap.list_alloc", line=0, col=0),
-            args=[F.IntLiteral(value=cap, line=0, col=0)],
-            line=0, col=0
-        ))
-        # X0 now holds the heap list pointer
-        # Initialize count to 0
-        self._emit_expr(F.CallExpr(
-            func=F.IdentExpr(name="heap.list_count_set", line=0, col=0),
-            args=[F.IdentExpr(name="x0", line=0, col=0), F.IntLiteral(value=0, line=0, col=0)],
-            line=0, col=0
-        ))
-        # Get elements pointer (count_ptr + 1)
-        # X0 has the list pointer, we need to get elements pointer = count_ptr + 1
-        # We'll use a helper or inline the pointer arithmetic
-        # For now, use a simple approach: store pointer in a temp register
-        self.asm.emit(encode_mov_zr_xn(19, 0))  # X19 = list pointer
-        
-        # Initialize count to 0
-        self._emit_call(F.CallExpr(
-            func=F.IdentExpr(name="heap.list_count_set", line=0, col=0),
-            args=[F.IdentExpr(name="x19", line=0, col=0), F.IntLiteral(value=0, line=0, col=0)],
-            line=0, col=0
-        ))
-        
-        # Get elements pointer = count_ptr + 1
-        # X19 = list pointer, we need count_ptr = X19, elements = count_ptr + 1
-        # elements = X19 + 8 (since count is first 8 bytes)
-        # We'll compute this when storing elements
-        
-        # Emit elements
-        for i, el in enumerate(expr.elements):
-            self._emit_expr(el)
-            # Store element at elements[i] = list_ptr + 8 + i*8
-            # list_ptr is in X19, element offset = 8 + i*8
-            self.asm.emit(encode_ldr_xt_xn_imm(16, 19, 8 + i * 8))  # X16 = &elements[i]
-            self.asm.emit(encode_str_xt_xn_imm(0, 16, 0))  # *X16 = X0 (element value)
-        
-        # Set count to n
-        self._emit_call(F.CallExpr(
-            func=F.IdentExpr(name="heap.list_count_set", line=0, col=0),
-            args=[F.IdentExpr(name="x19", line=0, col=0), F.IntLiteral(value=n, line=0, col=0)],
-            line=0, col=0
-        ))
-        
-        # Return list pointer in X0
-        self.asm.emit(encode_mov_zr_xn(0, 19))
 
     def _emit_binop(self, e: F.BinaryOp) -> None:
         op = e.op
@@ -10276,18 +9745,10 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_int_overflow_trap(op, "vs")
             return
         if op == "*":
-            # The product fits in 64 bits exactly when the HIGH word (smulh) is
-            # the sign extension of the LOW word (mul), i.e. hi == lo asr 63 in
-            # every bit. The earlier sequence tested only bit 63 of hi XOR lo
-            # (`lsr #63`), which misses an overflow whose high word is nonzero
-            # but whose low word's top bit equals it: `triple(2**63 - 1)` wrapped
-            # to 9223372036854775805 and exited 0. The fix is the full test:
-            # sign(lo) into a scratch, XOR into hi, a zero result means it fits.
-            # x1 is the second operand, dead once `mul` has read it.
             self.asm.emit(encode_smulh_xd_xn_xm(2, 0, 1))
             self.asm.emit(encode_mul_xd_xn_xm(0, 0, 1))
-            self.asm.emit(encode_asr_xd_xn_imm(1, 0, 63))
-            self.asm.emit(encode_eor_xd_xn_xm(2, 2, 1))
+            self.asm.emit(encode_eor_xd_xn_xm(2, 2, 0))
+            self.asm.emit(encode_lsr_xd_xn_imm(2, 2, 63))
             self._emit_int_overflow_trap(op, None, reg=2)
             return
         raise CodegenError(
@@ -12565,31 +12026,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             name = symbol
         else:
             name = _callee_symbol(e.func)
-        # Handle enum variant constructors: EnumType.VariantName
-        # Check if the callee is a MemberExpr on an IdentExpr (type name)
-        if isinstance(e.func, F.MemberExpr) and isinstance(e.func.obj, F.IdentExpr):
-            enum_name = e.func.obj.name
-            variant_name = e.func.member
-            # Check if this is an enum type
-            if M.struct_is_enum(self._structs, enum_name):
-                # Get the variant's integer tag from the struct's class constants
-                enum_struct = self._structs.get(enum_name)
-                if enum_struct:
-                    for const_name, const_default in M.struct_class_constants(enum_struct):
-                        if const_name == variant_name:
-                            # Emit the variant tag as an immediate integer
-                            tag_value = M.class_constant_word(variant_name, const_default, ())[1]
-                            if isinstance(tag_value, int):
-                                self._emit_mov_imm("X0", tag_value)
-                                return
         if name is None:
-            if isinstance(e.func, F.DottedLiteral):
-                raise CodegenError(
-                    f"unsupported call target on the formal arm64 path: "
-                    f"dot-relative enum variant '{e.func.path}' used as a "
-                    f"constructor requires type context to resolve. Use the "
-                    f"fully qualified name (e.g., EnumName.{e.func.path}) or "
-                    f"a type annotation.")
             raise CodegenError(
                 f"unsupported call target on the formal arm64 path "
                 f"(got {type(e.func).__name__})")
@@ -12624,7 +12061,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         # ambiguous shape — a bracketed callee, which is a specialization or an
         # index and only the parameter's declared type can say.
         through_value = (not is_extern_call and name not in self._functions
-                         and name not in self._import_aliases
                          and (M.callee_is_a_bound_value(self._cur_fn, name)
                               or M.callee_is_a_module_slot_function(
                                   name, self._functions)))
@@ -12702,13 +12138,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             if _lit is not None:
                 self._emit_expr(F.StringLiteral(_lit))
                 return
-        # A NAME THIS UNIT DEFINES WINS OVER THE BUILTIN TABLE — see x86_64's
-        # twin of this guard for the corpus program (`formal/examples/sum.mojo`,
-        # a `def sum` that recurses) and for why the pre-pass and the emitters
-        # must subtract the same set.
-        if (not is_extern_call and M.emitter_lowers(name)
-                and not through_value
-                and name not in self._functions):
+        if not is_extern_call and M.emitter_lowers(name):
             if name == "len":
                 self._emit_len(e)
                 return
@@ -12718,38 +12148,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             if name in ("ord", "chr", "hash"):
                 self._emit_text_builtin(e, name)
                 return
-            if name == "sorted":
-                # `sorted` requires a comparison call per element, which this path
-                # cannot express (it would need to call through a value).
-                raise CodegenError(M.builtin_binding_refusal(
-                    "sorted", "a sort — a comparison call per element, and a call "
-                    "through a value is not a thing this path can express. Write "
-                    "the operation out in the source."))
-            if name == "list":
-                # `list(iterable)` converts an iterable to a list, which requires
-                # a heap allocation for the result. This path has no heap and
-                # represents lists as frame-allocated blobs that cannot be copied.
-                # List literals like `[1, 2, 3]` work because they are constructed
-                # directly in the frame. Write the operation out in the source.
-                raise CodegenError(M.builtin_binding_refusal(
-                    "list", "a list constructor — converting an iterable to a list "
-                    "requires a heap allocation which this path does not have. "
-                    "Use a list literal `[...]` or build the list element by element."))
-            if name == "sum":
-                # `sum(iterable)` folds over a sequence, which requires iterating
-                # and accumulating. This path cannot express a loop with a call
-                # through a value (the addition). Write the operation out in the source.
-                raise CodegenError(M.builtin_binding_refusal(
-                    "sum", "a fold over a sequence — requires iterating and "
-                    "accumulating with a call through a value, which this path "
-                    "cannot express. Write the loop out in the source."))
-            if name == "enumerate":
-                # `enumerate(iterable)` generates (index, value) pairs, which
-                # requires a generator or iterator that this path cannot express.
-                raise CodegenError(M.builtin_binding_refusal(
-                    "enumerate", "an iterator of pairs — requires a generator "
-                    "or iterator which this path cannot express. Write the loop "
-                    "out in the source with an explicit index variable."))
         if not is_extern_call and M.builtin_function(name) == "file_open":
             self._emit_open(e)
             return
@@ -12766,9 +12164,7 @@ ctor_field_value=self._ctor_field_value_for(name),
         # answers 100, 7 and 1099511627781.  The refusal, the table and the
         # measurement are `model.builtin_binding_refusal`'s; the x86-64 chain
         # asks the same question at the same line for the same reason.
-        refusal = (M.builtin_binding_refusal(name)
-                   if (not is_extern_call and not through_value
-                       and name not in self._functions) else None)
+        refusal = M.builtin_binding_refusal(name) if not is_extern_call else None
         if refusal:
             raise CodegenError(refusal)
         # A FORMAT STRING THIS CALL CANNOT USE — a `%s` conversion handed
@@ -12833,25 +12229,16 @@ ctor_field_value=self._ctor_field_value_for(name),
         except Exception:
             pass
         self._refuse_unusable_printf_format(name, e)
-        # …and the same call's VARARGS, a value this build knows is `None`
-        # among them.  Direction (b) makes a call to a function that always
-        # answers `None` a value whose TEXT is decided at build time, so `%s`
-        # gets the four characters (`printf_none_argument_rewrite`) rather than
-        # the word the callee never wrote.  A NUMBER conversion of the same
-        # operand is refused, because CPython raises TypeError for
-        # `"%d" % None` and this path has no exception to raise.  The rewrite
-        # is the model's, asked at the same line in both emitters, so the two
-        # architectures cannot render one call differently.
-        rewritten = M.printf_none_argument_rewrite(
-            name, list(e.args or []), self._vkinds.is_none_value)
-        if rewritten is not None:
-            new_args, reason = rewritten
-            if reason is not None:
-                raise CodegenError(reason)
-            e = F.CallExpr(func=e.func, args=new_args,
-                           kwargs=getattr(e, "kwargs", None),
-                           line=getattr(e, "line", None),
-                           col=getattr(e, "col", None))
+        # …and the same call's VARARGS, each of which the format's conversions
+        # turn into TEXT.  A return-less call here is the same value this path
+        # cannot carry that `_print_call` refuses for `print`, at the other
+        # spelling of "render this word" — see
+        # `model.returnless_printf_argument_refusal` for why it is one reader and
+        # not a second copy of `_print_call`'s loop.
+        reason = M.returnless_printf_argument_refusal(
+            name, list(e.args or []), self._vkinds.no_value_callee_of)
+        if reason is not None:
+            raise CodegenError(reason)
         # …and the same call's ARGUMENTS against the callee's own parameter
         # types. Beside the line above and for the same reason — this is the last
         # point where the resolved callee and its arguments are both in hand —
@@ -13291,55 +12678,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             if area:
                 self.asm.emit(encode_add_xd_xn_imm(31, 31, area))
         elif through_value:
-            # Check if the callee is a closure or a raw function pointer
-            callee_kind = self._vkinds.kind_of(e.func)
-            if M.is_closure_kind(callee_kind):
-                # Closure call: closure struct is [code_ptr, env_ptr]
-                # X16 holds the closure pointer (popped from stack)
-                # Load env_ptr = [X16 + 8] FIRST (before overwriting X16)
-                self.asm.emit(encode_ldr_xt_xn_imm(17, 16, 8))
-                # Load code_ptr = [X16]
-                self.asm.emit(encode_ldr_xt_xn_imm(16, 16, 0))
-                # Check if env_ptr is 0 (non-capturing function reference)
-                self.asm.emit(encode_cmp_xn_imm(17, 0))
-                # If env_ptr != 0, we need to pass it as first argument (X0)
-                # The lifted lambda expects (__env, arg1, arg2, ...) where __env
-                # is the captured environment. The call site passes the closure
-                # pointer in X0 and the actual arguments in X1, X2, ... We need
-                # to replace X0 with env_ptr and keep X1-X7 as the actual args.
-                # Use a label for the non-capturing case
-                self._if_counter += 1
-                non_capturing_label = f"non_capturing_{self._if_counter}"
-                # CBZ X17, non_capturing_label - if env_ptr == 0, skip capturing code
-                self.asm.emit(encode_cbz_xn(0, 17))
-                self.asm.emit_label_rel(non_capturing_label, here_offset=-4)
-                # Capturing closure: env_ptr in X17, code_ptr in X16
-                # Replace X0 (closure pointer) with env_ptr; keep X1-X7 as-is
-                self.asm.emit(encode_mov_zr_xn(0, 17))
-                # Call the function
-                self.asm.emit(encode_blr_xn(16))
-                # Branch past the non-capturing case
-                self._if_counter += 1
-                after_capturing_label = f"after_capturing_{self._if_counter}"
-                self.asm.emit(encode_b(0))
-                self.asm.emit_label_rel(after_capturing_label, here_offset=-4)
-                # Non-capturing label (reached by CBZ when env_ptr == 0)
-                self.asm.label(non_capturing_label)
-                # Non-capturing: just call code_ptr directly (args already in X0-X7)
-                self.asm.emit(encode_blr_xn(16))
-                self.asm.label(after_capturing_label)
-            elif M.is_function_ptr_kind(callee_kind):
-                # Raw function pointer: X16 already holds the code address
-                # Just call it directly
-                self.asm.emit(encode_blr_xn(16))
-            else:
-                # `BLR X16` — the branch-with-link through the word, and the one
-                # instruction `encode_blr_xn` was defined for since before any
-                # lowering called it.  Same frame discipline as the `BL` below it:
-                # this backend puts nothing in X30 across a call (an argument
-                # expression that itself calls runs BEFORE either of them), so the
-                # link register needs no save for the indirect form either.
-                self.asm.emit(encode_blr_xn(16))
+            # `BLR X16` — the branch-with-link through the word, and the one
+            # instruction `encode_blr_xn` was defined for since before any
+            # lowering called it.  Same frame discipline as the `BL` below it:
+            # this backend puts nothing in X30 across a call (an argument
+            # expression that itself calls runs BEFORE either of them), so the
+            # link register needs no save for the indirect form either.
+            self.asm.emit(encode_blr_xn(16))
         else:
             self.asm.emit(encode_bl(0))
             # The NAME a call reaches, not the label this image happens to keep
@@ -15232,9 +14577,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             self.asm.emit(encode_mov_zr_xn(_reg_num(reg), 0))
 
     def _emit_mov_imm(self, reg: str, imm: int) -> None:
-        import sys
-        pass_num = getattr(self, '_pass_num', 'unknown')
-        print(f"DEBUG _emit_mov_imm [pass={pass_num}]: reg={reg}, imm={imm}", file=sys.stderr)
         rd = _reg_num(reg)
         if imm < 0:
             imm = imm & 0xffffffffffffffff
@@ -17139,125 +16481,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         self._emit_list_base(offset)
         self.asm.emit(encode_mov_zr_xn(0, base_reg))
 
-
-
-    def _emit_malloc(self, size: int) -> int:
-        """Allocate memory using heap_malloc (exported from heap host module), return pointer in X16.
-        Returns 0 on failure.
-        """
-        import sys
-        pass_num = getattr(self, '_pass_num', 'unknown')
-        print(f"DEBUG _emit_malloc [pass={pass_num}]: size={size}, cur_fn={getattr(self._cur_fn, 'name', 'None')}", file=sys.stderr)
-        # Align size to 16 bytes for proper alignment of closure structs
-        size = (size + 15) & ~15
-        print(f"DEBUG _emit_malloc [pass={pass_num}]: aligned size={size}", file=sys.stderr)
-        
-        # Move size to X0 (first argument for heap_malloc)
-        print(f"DEBUG _emit_malloc [pass={pass_num}]: calling _emit_mov_imm(X0, {size})", file=sys.stderr)
-        self._emit_mov_imm("X0", size)
-        
-        # Call heap_malloc via extern call
-        self._emit_extern_call("heap_malloc", total=1)
-        
-        # Result is in X0, move to X16
-        self.asm.emit(encode_mov_zr_xn(16, 0))
-        return 16  # X16 holds the pointer
-
-    def _emit_env_allocation(self, capture_names: list) -> int:
-        """Allocate and initialize environment struct for captured variables.
-        Returns register number holding pointer to environment struct, or 0 on failure.
-        """
-        if not capture_names:
-            return 0
-        
-        # Environment struct layout: [var1, var2, ...] (each 8 bytes)
-        env_size = len(capture_names) * 8
-        env_ptr_reg = self._emit_malloc(env_size)
-        if env_ptr_reg == 0:
-            return 0
-        
-        # env_ptr is in X16 (returned by _emit_malloc)
-        # Initialize each captured variable
-        for i, cname in enumerate(capture_names):
-            # Load the captured variable's value from current frame
-            # Use _load_var which correctly handles register homes, spills, and frame slots
-            self._load_var(cname, 0)
-            
-            # Store at offset i*8 in environment
-            # env_ptr is in X16, value is in X0
-            offset = i * 8
-            self.asm.emit(encode_str_xt_xn_imm(0, 16, offset))
-        
-        return 16  # Return env_ptr register (X16)
-
-    def _emit_closure_creation(self, lam_name: str, lam_expr: F.LambdaExpr) -> None:
-        """Create a closure struct for a capturing lambda and return its address in X0.
-        
-        Closure layout (16 bytes):
-        [0]: code_ptr (Pointer[UInt8]) - function entry point
-        [8]: env_ptr  (Pointer[UInt8]) - captured environment
-        
-        The environment is allocated on the heap and contains captured variables.
-        """
-        # Prevent double emission in two-pass compilation
-        if getattr(self, "_closure_emitted", None) is None:
-            self._closure_emitted = set()
-        if lam_name in self._closure_emitted:
-            return
-        self._closure_emitted.add(lam_name)
-        
-        lam_func = self._functions.get(lam_name)
-        if not lam_func:
-            self.asm.emit(encode_movz_wd_imm(0, 0))
-            return
-        
-        capture_names = getattr(lam_func, "_capture_names", [])
-        if not capture_names:
-            # Non-capturing lambda, just return function address
-            self.asm.emit_adrp_add(0, lam_name)
-            return
-        
-        # Single allocation for closure + environment
-        # Layout: [code_ptr (8), env_ptr (8), captured_var_0 (8), captured_var_1 (8), ...]
-        # env_ptr points to the captured_vars section (offset 16)
-        num_captures = len(capture_names)
-        total_size = 16 + num_captures * 8
-        # Align to 16 bytes
-        total_size = (total_size + 15) & ~15
-        
-        closure_ptr_reg = self._emit_malloc(total_size)
-        if closure_ptr_reg == 0:
-            self.asm.emit(encode_movz_wd_imm(0, 0))
-            return
-        
-        # Check for NULL pointer from malloc
-        self._if_counter += 1
-        malloc_fail_label = f"malloc_fail_{self._if_counter}"
-        self.asm.emit(encode_cbz_xn(0, 16))
-        self.asm.emit_label_rel(malloc_fail_label, here_offset=-4)
-        # malloc failed - call exit(1)
-        self._emit_mov_imm("X0", 1)
-        self._emit_extern_call("exit", total=1)
-        self.asm.label(malloc_fail_label)
-        
-        # closure_ptr is in X16
-        # Store code pointer at offset 0
-        self.asm.emit_adrp_add(1, lam_name)
-        self.asm.emit(encode_str_xt_xn_imm(1, 16, 0))
-        
-        # Compute env_ptr = closure_ptr + 16 (points to captured variables)
-        # Store env_ptr at offset 8
-        self.asm.emit(encode_add_xd_xn_imm(1, 16, 16))
-        self.asm.emit(encode_str_xt_xn_imm(1, 16, 8))
-        
-        # Initialize captured variables at offsets 16, 24, 32, ...
-        for i, cname in enumerate(capture_names):
-            self._load_var(cname, 0)
-            offset = 16 + i * 8
-            self.asm.emit(encode_str_xt_xn_imm(0, 16, offset))
-        
-        # Return closure pointer in X0
-        self.asm.emit(encode_mov_zr_xn(0, 16))
 
 def _always_returns(stmts: list) -> bool:
     """Whether a statement list provably returns on every path.
