@@ -690,7 +690,7 @@ def diagnostic_length(text: str) -> int:
     which is the same defect class as the silence this message replaced, one
     step down: the reader is told the bound and then loses the last sentence,
     which is the one naming what does NOT help. The same measurement for
-    `dict_store_overflow_message`,
+    `dict_store_overflow_message`, `dict_store_no_room_message`,
     `dict_store_other_blob_message` and `blob_growth_overflow_message` loses 2-4
     bytes each; `int_parse_trap_message` and `int_overflow_trap_message` are
     ASCII today and lose nothing, which is exactly why this went unnoticed —
@@ -732,6 +732,35 @@ def dict_store_overflow_message(name: str, capacity: int) -> str:
             f"on this path, so the blob cannot grow. Build the dict with the "
             f"keys it needs at construction time, or move the stores into a "
             f"function of their own so the capacity each one sees is its own.")
+
+
+def dict_store_no_room_message(name: str, key: str) -> str:
+    """Why a `d[k] = v` on a blob this build cannot size stopped.
+
+    The two cases a reservation cannot reach, and they are DIFFERENT problems
+    with different repairs, so they say different sentences:
+
+      * the base is not a local bound to a dict LITERAL in the function being
+        emitted — a struct field, a call's result, a `Dict[…]` parameter. The
+        blob was built somewhere else, so this build never saw its pairs and
+        cannot reserve for an insert. The repair is to give the table the key
+        at the place that builds it.
+      * the key is a statically-known CONTAINER, which this path compares
+        element-wise against canonical values and never materialises, so there
+        is no key WORD to write on an insert. The repair is a key this path
+        can hold in one word.
+
+    Before this the second case and the first were one silent `exit(1)`, which
+    is the worst of the three answers this path can give: not a wrong number a
+    reader can compare, not a named refusal they can act on, but silence.
+    """
+    return (f"formal: a dict store of {key!r} into {name!r} needs a pair this "
+            f"build cannot reserve. The key is a statically-known container, "
+            f"and this path compares such a key element-wise against "
+            f"canonical values without ever materialising it, so an insert has "
+            f"no single word to write — nothing about the table's size is "
+            f"wrong; the key spelling is. Use a key this path holds in one "
+            f"word (a string or an integer).")
 
 
 def dict_store_other_blob_message(name: str, key: str) -> str:
@@ -982,9 +1011,9 @@ def dict_lookup_miss_message(base: str, key: str) -> str:
 
     A bounded stop on this path is supposed to NAME its bound before it stops;
     `_emit_stop_diagnostic` is the shared `write(2)` every one of them uses, and
-    `dict_store_overflow_message` /
-    `dict_store_other_blob_message` are the two that answer for a dict STORE.
-    A dict READ's miss was the third bounded stop with no message, and it is
+    `dict_store_overflow_message` / `dict_store_no_room_message` /
+    `dict_store_other_blob_message` are the three that answer for a dict STORE.
+    A dict READ's miss was the fourth bounded stop with no message, and it is
     the one a program is most likely to take: `d = {"a": 1}` then `d["z"]`
     exits 1 on both architectures with nothing on stdout and nothing on stderr,
     where CPython raises `KeyError: 'z'`.
@@ -994,7 +1023,7 @@ def dict_lookup_miss_message(base: str, key: str) -> str:
     invent — but silence makes it indistinguishable from a program that
     crashed, from an assert that failed, and from a divide by zero, and a
     reader of the output cannot tell which.  So this is the sentence for the
-    case the two store messages do not cover, which is a base whose capacity
+    case the three store messages do not cover, which is a base whose capacity
     this build never computed: the STORE arms know the capacity because a store
     is what needed the reservation, and a READ has no reservation to know it by.
 
@@ -1243,17 +1272,6 @@ def container_membership_refusal(spelled_needle: str, spelled_haystack: str,
     touched here; `d[(1, 2)]` is refused too, by the pre-existing
     `multi_index_refusal_for`, which is a fact about this tree rather than
     something this change took away.
-
-    **One shape is admitted around this refusal** (`container_dict_
-    membership_admitted`, asked by both membership emitters before this
-    function): a DICT haystack whose every key is established to be a
-    container blob by the writer census (`dict_scan_keys_are_
-    containers` — the same evidence the dict lookup scan asks), with a
-    container-literal or name-bound needle. There the scan compares
-    element-wise at run time (the lookup scan's dyn compare), so every
-    candidate it dereferences is a blob this build established. A LIST
-    haystack keeps the refusal: its elements carry no key census, and a
-    scalar element would be dereferenced as a blob by the same loop.
     """
     if not container_operand_is_blob(needle_kind):
         return None
@@ -1814,7 +1832,7 @@ def _plain_word_names(fn) -> set:
     passes a word unless the caller passed a frame — which is the case
     `frame_declared_parameter_refusal` exists for and which the emitters enforce
     per call site. An annotated one is a word only when the annotation is one of
-    the scalar or string vocabularies `formal/type_vocab.py` publishes
+    the scalar or string vocabularies `formal/types.py` publishes
     (`TYPE_NAMES`, `STRING_TYPE_NAMES`, `BOOL_TYPE_NAMES`, `FLOAT_TYPE_NAMES`,
     `DTYPE_TYPE_NAMES`): a `Dict` is a blob and a struct is a frame, so
     `DICT_TYPE_NAMES` is deliberately not among them, and an annotation none of
@@ -1849,7 +1867,7 @@ _PLAIN_WORD_LITERALS = (F.IntLiteral, F.FloatLiteral, F.StringLiteral,
                         F.BoolLiteral, F.NoneLiteral)
 
 #: The annotations `_plain_word_names` accepts for a parameter, and the five
-#: vocabularies `formal/type_vocab.py` publishes rather than a list written here: a
+#: vocabularies `formal/types.py` publishes rather than a list written here: a
 #: fourth copy of "what does this annotation mean" is the one that drifts.
 _PLAIN_WORD_TYPE_NAMES = (frozenset(TYPE_NAMES)
                           | STRING_TYPE_NAMES | BOOL_TYPE_NAMES
@@ -2333,27 +2351,6 @@ def string_binary_refusal(op: str, left_kind, right_kind,
     a string nor a number, and putting it last would have it pre-empted by a
     `string_concat_refusal` that does not apply to it.
     """
-    if left_kind == TEMPLATE_KIND or right_kind == TEMPLATE_KIND:
-        # A Template's word is a struct address, so every operator that
-        # is not IDENTITY reaches this table holding an address where a
-        # value was meant — `t + 1` is address arithmetic, `t < u` is a
-        # heap-layout comparison, `t in x` walks a struct as a blob.
-        # CPython's Template defines no arithmetic, ordering or
-        # containment either (it raises TypeError), so the refusal is
-        # the language's answer, not a missing lowering. `==`/`!=`/`is`
-        # are allowed through: Template equality IS identity in
-        # CPython, and a word compare is exactly that.
-        if op in ("==", "!=", "is", "is not"):
-            return None
-        return (
-            f"the operator `{spelled_op or op}` on a Template value "
-            f"(a PEP 750 t-string) is refused: a Template defines no "
-            f"arithmetic, ordering or containment in CPython (it raises "
-            f"`TypeError`), and on this path its one word is the address "
-            f"of its runtime struct, so the operator would run on a heap "
-            f"address and answer with a number describing the layout "
-            f"rather than the program. Identity (`==`, `!=`, `is`) is "
-            f"the one comparison a Template has, and it is lowered")
     if (left is not None and right is not None and fn is not None
             and untyped_callee is not None):
         word = string_compare_word_refusal(
@@ -2903,20 +2900,6 @@ def string_unary_refusal(op: str, kind, spelled_operand: str) -> str | None:
     """
     if op not in STRING_ARITHMETIC_UNARY_OPS:
         return None
-    if kind == TEMPLATE_KIND:
-        # `-t`/`~t` on a struct address: negation/complement of a heap
-        # pointer, a number describing the layout. `not t` is NOT here
-        # (it is not in STRING_ARITHMETIC_UNARY_OPS): a Template is
-        # always truthy in CPython and the truthiness row answers it
-        # correctly by identity, so only the arithmetic ops refuse.
-        return (
-            f"unary {op!r} is refused on a Template value (a PEP 750 "
-            f"t-string). A Template defines no negation or complement in "
-            f"CPython, and on this path its word is the address of its "
-            f"runtime struct, so {op!r} would complement/negate a heap "
-            f"address and return a number the source never wrote. "
-            f"`not <template>` is not refused: it is the identity test, "
-            f"and a Template is always truthy")
     if not string_operand_is_string(kind):
         return None
     return (
@@ -3119,8 +3102,6 @@ BYTE_BLOB_CTORS = frozenset({"bytearray"})
 # the element width of what the first builds.
 BLOB_TYPE_CTORS = frozenset({
     "List", "list", "Tuple", "tuple", "Set", "set", "Dict", "dict",
-    "HeapList", "heap_list",  # heap-allocated list
-    "Closure", "closure",  # closure/function pointer
 }) | BYTE_BLOB_CTORS
 
 
@@ -3290,7 +3271,7 @@ def declared_type_kind(ann, int_names=(), string_names=(), decls=None,
     produces the pre-existing unclassified refusal rather than a new one.
 
     `int_names` / `string_names` are the backend's annotation vocabularies
-    (`formal.type_vocab.TYPE_NAMES` / `STRING_TYPE_NAMES`) rather than constants
+    (`formal.types.TYPE_NAMES` / `STRING_TYPE_NAMES`) rather than constants
     here, for the reason every other shared table in this file takes them from
     the caller: the two backends must not answer this question from two private
     lists, and a name is a string, not a representation.
@@ -3308,9 +3289,9 @@ def declared_type_kind(ann, int_names=(), string_names=(), decls=None,
     the same widening the construct already made for a local, so leaving the
     field spelling refused would have been the inconsistency.
 
-    A separate argument, and NOT defaulted to `formal.type_vocab.DTYPE_TYPE_NAMES`
+    A separate argument, and NOT defaulted to `formal.types.DTYPE_TYPE_NAMES`
     here, for the reason the two above are not: this module deliberately does
-    not import `formal.type_vocab` (`STRING_TYPE_CTORS`' own comment), and a default
+    not import `formal.types` (`STRING_TYPE_CTORS`' own comment), and a default
     would give this function a fourth answer its model-internal callers do not
     pass — `one_word_value_text_evidence` and `dylib_export_return_kind` ask
     "is this holder / this export a TEXT value", where a type tag is not text
@@ -3365,18 +3346,6 @@ def declared_type_kind(ann, int_names=(), string_names=(), decls=None,
         return INT_KIND
     if base in dtype_names:
         return TYPE_KIND
-    if base == "Template":
-        # A PEP 750 `Template` is a WORD on this path — the pointer to the
-        # runtime struct the constructors built — and neither a string nor
-        # an integer: classifying it `TEMPLATE_KIND` is what makes the
-        # emitters' Template-field reads recognise a `Template`-annotated
-        # parameter or field as a Template base (and every other string
-        # question refuse it by name) rather than falling through to the
-        # ordinary field path, which has no way to say what the base holds.
-        # The kind states the REPRESENTATION only: no provenance follows
-        # from an annotation, and a read's value tie is the proof
-        # generator's arrival machinery, not this row's.
-        return TEMPLATE_KIND
     if decls is not None:
         inner = structs_declared(base, decls)
         if inner is not None and struct_is_framed(inner):
@@ -3389,33 +3358,7 @@ def declared_type_kind(ann, int_names=(), string_names=(), decls=None,
         # be one kind or the emitter reads one layout and `len` another.
         return byte_blob_kind()
     if base in BLOB_TYPE_CTORS:
-        # The ELEMENT kind, when the declaration states one. `List[Float64]`
-        # as a parameter type used to classify as a bare `list` — no element
-        # kind at all — so `a[0]` over a `List[Float64]` parameter was an
-        # unestablished kind: `a[0] * 0.5` refused as a type mix, and in
-        # `acc + A[i] * B[j]` over `List[Float32]` parameters the product
-        # silently took the INTEGER multiply over two double bit patterns
-        # (measured: the image built and trapped on integer overflow at run
-        # time — `test_llm/dumb_gemm.mojo`'s `gemm_dumb`, step-22b row 17).
-        # The element annotation is in the source text, so it is read here,
-        # recursively, with the same vocabularies: `List[Float64]` →
-        # `list:float64`, `List[String]` → `list:str`, a nested container
-        # likewise. A declaration without brackets (`List`) or with an
-        # element this vocabulary cannot map keeps `list_kind(None)` —
-        # unestablished, exactly as before. `Dict` is deliberately NOT
-        # given an element kind here: a dict subscript's kind is its
-        # initializer/store axis (`_dict_subscript_kind`), and the value
-        # kind is not the element kind a blob walk reads.
-        elem = None
-        if base in ("List", "list", "HeapList", "heap_list",
-                    "Tuple", "tuple", "Set", "set"):
-            text = _strip_type_decorations(ann.strip())
-            args = _split_type_args(text) if text else []
-            if args:
-                elem = declared_type_kind(
-                    args[0], int_names, string_names, decls,
-                    bool_names, dtype_names, float_names)
-        return list_kind(elem)
+        return list_kind(None)
     return None
 
 
@@ -3438,7 +3381,7 @@ def declared_type_is_dict(ann, dict_names=("Dict", "dict")) -> bool:
     containers, while this one maps a type to a SPELLING of a subscript. Merging
     them would have to make one of the two answers wrong.
 
-    `dict_names` is the caller's vocabulary (`formal.type_vocab.DICT_TYPE_NAMES`),
+    `dict_names` is the caller's vocabulary (`formal.types.DICT_TYPE_NAMES`),
     for the same reason every other shared table here takes it from the caller:
     a name is a string, and the two backends must not answer this from two
     private lists.
@@ -3455,7 +3398,7 @@ def annotation_is_bool(ann, bool_names=()) -> bool:
 
     NOT `declared_type_kind(ann) == INT_KIND` and deliberately not: a kind says
     what a value IS, and both an `Int` and a `Bool` are `INT_KIND` on this path
-    (a Bool is a word holding 0 or 1, and `formal.type_vocab.BOOL_TYPE_NAMES`' own
+    (a Bool is a word holding 0 or 1, and `formal.types.BOOL_TYPE_NAMES`' own
     comment is the argument). What `pop.select` needs is the narrower fact —
     "is this 0 or 1" — because that is what makes `x != 0` the right lowering of
     `x.__mlir_bool__()` rather than a `char *`'s "is this address non-zero", and
@@ -4611,46 +4554,3 @@ def pointer_bounded_method(method: str):
     """The lowering name of a pointer-bounded string method, or None."""
     entry = POINTER_BOUNDED_METHODS.get(method)
     return entry[0] if entry else None
-
-
-# ── Closure support ──────────────────────────────────────────────────────────
-
-def make_closure(code_ptr: int, env_ptr: int) -> int:
-    """Create a closure value from code pointer and environment pointer.
-    
-    On the formal backend, a closure is a heap-allocated struct with layout:
-    [code_ptr: Pointer[UInt8]][env_ptr: Pointer[UInt8]]
-    
-    This function returns the heap address of the closure struct.
-    The actual allocation is handled by the backend via admitted contracts.
-    """
-    # This is a placeholder - the actual implementation is in the backend
-    # via admitted contracts. The value model just recognizes the kind.
-    return 0  # placeholder
-
-
-def call_closure(closure_ptr: int, args: list) -> int:
-    """Call a closure with the given arguments.
-    
-    The closure is a heap pointer to a struct [code_ptr, env_ptr].
-    The call sequence is:
-    1. Load code_ptr = [closure_ptr]
-    2. Load env_ptr = [closure_ptr + 8]
-    3. Pass env_ptr as implicit first argument
-    3. Call code_ptr with (env_ptr, args...)
-    
-    The actual implementation is in the backend via admitted contracts.
-    """
-    # This is a placeholder - the actual implementation is in the backend
-    # via admitted contracts.
-    return 0  # placeholder
-
-
-def closure_kind() -> str:
-    """Return the closure kind identifier."""
-    return CLOSURE_KIND
-
-
-def is_closure_kind(kind: str) -> bool:
-    """Check if a kind is a closure kind."""
-    return kind == CLOSURE_KIND

@@ -64,10 +64,9 @@ and the pass checks it:
 ## What is NOT here
 
 The arm64 rules that need the `STR`/`LDR`/`MOVZ` arms of `arm64_step`, and the
-x86-64 rules the pass's table names but does not enable. Both were written
-down, with the exact lemma each one is waiting on, in the
-peephole-rules-without-proofs doc (since deleted). Nothing in this file is
-a placeholder: every theorem below is
+x86-64 rules the pass's table names but does not enable. Both are written down
+in `bugs/FORMAL_peephole_rules_without_proofs.md` with the exact lemma each one
+is waiting on. Nothing in this file is a placeholder: every theorem below is
 proved, and there is no `sorry`.
 -/
 
@@ -145,8 +144,8 @@ the arm all three arm64 rules below are about. It is also the reason this file
 is not a rewrite of `arm64_step`'s `if`-chain: the chain is 70 arms deep and
 this one is the tenth, and a rule that needs the `STR` arm would have to
 discharge sixty negations to reach it. That cost is why the rule table stops
-here, and it was written down rather than guessed at in the
-peephole-rules-without-proofs doc (since deleted).
+here, and it is written down rather than guessed at in
+`bugs/FORMAL_peephole_rules_without_proofs.md`.
 
 Its shape in the model, which the side conditions are read off: `rd = 31` takes
 an `sp` branch and is refused; `Rn` is read through `arm64_reg_or_sp`, which is
@@ -1022,7 +1021,7 @@ theorem peephole_x86_store_load_disp8 (s : X86State) (code : Nat → UInt8)
   rw [hs1] at e1
   have ht1 : t1 = { s with
       mem := mem_write_bytes s.mem
-        (x86_eff_addr (x86_get_reg s (rm + x86_rex_b rex)).toNat disp)
+        (Int.ofNat (x86_get_reg s (rm + x86_rex_b rex)).toNat + disp).toNat
         (x86_get_reg s (reg + x86_rex_r rex)) 8,
       rip := m + 4 } := Option.some.inj e1
   have h_rip1 : t1.rip = m + 4 := by rw [ht1]
@@ -1036,11 +1035,11 @@ theorem peephole_x86_store_load_disp8 (s : X86State) (code : Nat → UInt8)
   have h_src : x86_get_reg t1 (reg + x86_rex_r rex) = x86_get_reg s (reg + x86_rex_r rex) := by
     rw [ht1]; rfl
   have h_mem : t1.mem = mem_write_bytes s.mem
-      (x86_eff_addr (x86_get_reg s (rm + x86_rex_b rex)).toNat disp)
+      (Int.ofNat (x86_get_reg s (rm + x86_rex_b rex)).toNat + disp).toNat
       (x86_get_reg s (reg + x86_rex_r rex)) 8 := by
     rw [ht1]
   have h_read : mem_read_bytes t1.mem
-      (x86_eff_addr (x86_get_reg t1 (rm + x86_rex_b rex)).toNat disp) 8
+      (Int.ofNat (x86_get_reg t1 (rm + x86_rex_b rex)).toNat + disp).toNat 8
       = x86_get_reg s (reg + x86_rex_r rex) := by
     rw [h_base, h_mem, mem_read_bytes_write_same]
     simp [lowMask_eight]
@@ -1344,7 +1343,7 @@ theorem peephole_x86_load_pair_disp8 (s : X86State) (code : Nat → UInt8)
     have hbase_lt : rm + x86_rex_b rex < 16 := by omega
     exact x86_get_reg_set_reg_other (rm + x86_rex_b rex) dst s _ hbase_lt h_dst_lt (Ne.symm h_ne)
   have hdst1 : x86_get_reg t1 dst = mem_read_bytes s.mem
-      (x86_eff_addr (x86_get_reg s (rm + x86_rex_b rex)).toNat disp) 8 := by
+      (Int.ofNat (x86_get_reg s (rm + x86_rex_b rex)).toNat + disp).toNat 8 := by
     rw [ht1]
     exact x86_get_reg_set_reg_same s dst _ h_dst_lt
   have e2 := x86_step_mov_rm64_mem_disp8 t1 code (m + 4) rex modrm reg rm dst disp
@@ -1352,7 +1351,7 @@ theorem peephole_x86_load_pair_disp8 (s : X86State) (code : Nat → UInt8)
   rw [hs2] at e2
   have ht2 := Option.some.inj e2
   rw [ht2, hmem1, hbase1]
-  have hval : mem_read_bytes s.mem (x86_eff_addr (x86_get_reg s (rm + x86_rex_b rex)).toNat disp) 8
+  have hval : mem_read_bytes s.mem (Int.ofNat (x86_get_reg s (rm + x86_rex_b rex)).toNat + disp).toNat 8
       = x86_get_reg t1 dst := hdst1.symm
   rw [hval, x86_set_reg_self t1 dst h_dst_lt]
   simp [hmem1]

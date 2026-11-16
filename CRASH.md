@@ -52,29 +52,23 @@ reproducible on a two-line program. Signal is SIGSEGV (11), shell status 139.
 ## 2. Blast radius in the gate
 
 > **Historical.** The three EXPECTED rows below were the state when this was
-> written. The first and third have since changed marker, because of the
+> written. Only the first has changed, and it changed because of the
 > `expect=`-vs-`disabled=` decision rather than because anything was fixed:
 > `ab-native` is now `disabled=CODEGEN_ab_native_fails` — registered,
 > and NOT RUN at all, because it measured 20.5 GB and held 55 of a 96 GB machine
 > budget exclusively in every run to be told what its own marker already said.
-> `bootstrap-stage2-dumps` was likewise `disabled=` for a time (not run;
-> see that gate doc, since deleted with its fix when the job came back
-> on), and `native-dumpfull`'s marker came off when the bootstrap chain went
-> green (2026-10-25). The census is CLAUDE.md, "Known-failing
+> The other two are still `expect=`. The census is CLAUDE.md, "Known-failing
 > tests", or `python3 tools/suite.py --list`.
 
-One root cause made three registered steps red. At the time of writing
-they were marked `expect=` in `tools/suite.py` and reported as EXPECTED,
-and five more steps skipped behind them. (Updated against the registry:
-`ab-native` and `native-dumpfull` now carry no marker, and
-`bootstrap-stage2-dumps` likewise carries none today — registered and
-run.)
+One root cause makes three registered steps red. They are marked
+`expect=` in `tools/suite.py` and report as EXPECTED, and five more steps
+skip behind them:
 
 | step | state |
 |---|---|
 | `ab-native` | EXPECTED — now `disabled=`, not run (see the banner) |
 | `native-dumpfull` | EXPECTED |
-| `bootstrap-stage2-dumps` | DISABLED at the time of writing — all **45** sub-jobs `exit -11` when last run (the gate doc that tracked it has since been deleted with the fix; the job runs today) |
+| `bootstrap-stage2-dumps` | EXPECTED — all **45** sub-jobs `exit -11` |
 | `bootstrap-stage2-transitive`, `bootstrap-stage3-dumps`, `bootstrap-stage3-transitive`, `bootstrap-verify`, `bootstrap-validate` | SKIP, all `dependency did not pass` |
 
 So `make gate` currently reports `19 passed, 0 failed, 5 skipped, 3

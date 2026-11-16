@@ -119,9 +119,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 sys.path.insert(0, HERE)
 
-from exec_budget import run_captured  # noqa: E402, per-child CPU budget
-
 BUILD_TIMEOUT = 300
+RUN_TIMEOUT = 120
 BACKENDS = ("arm64", "x86_64")
 
 # The only architecture whose image this host can EXECUTE. Building the other
@@ -152,12 +151,14 @@ def build(source, out, backend="arm64", cwd=None):
 
 def cpython(source, cwd=None):
     """CPython's own answer for `source`: (exit status, stdout)."""
-    r = run_captured([sys.executable, source], cwd=cwd or HERE)
+    r = subprocess.run([sys.executable, source], capture_output=True,
+                       text=True, timeout=RUN_TIMEOUT, cwd=cwd or HERE)
     return r.returncode, r.stdout
 
 
 def run_binary(out):
-    r = run_captured([out])
+    r = subprocess.run([out], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT)
     return r.returncode, r.stdout
 
 
@@ -1221,7 +1222,7 @@ def test_module_body_classification(tmpdir, verbose):
         # module-level folder grew an arm for it (`model.fold_module_value`).
         # It is body-only-by-omission: both emitters lower a `FloatLiteral` with
         # `int(expr.value)` ("formal is int-only; truncate toward zero") and
-        # `formal/type_vocab.py` types it `DEFAULT_INT_TYPE`, so the build KNEW the
+        # `formal/types.py` types it `DEFAULT_INT_TYPE`, so the build KNEW the
         # value and the folder declined to say so — `collect_module_symbols`
         # recorded the name `rebound`, `module_body` declined the store, and a
         # dylib was refused for having a body at all. Measured on this

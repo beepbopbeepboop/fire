@@ -74,27 +74,6 @@ def fn_returns_a_value(fn) -> bool:
     return bool(_value_return_exprs(fn))
 
 
-def _bare_return_call_name(expr):
-    """The callee NAME of a `return callee(…)`, or None for every other shape.
-
-    The ONE reader of "this `return` hands back the result of a local
-    function", shared by `_return_expr_produces_no_value` (direction (a)'s
-    "no value" reader) and `_return_expr_returns_none` (direction (b)'s "always
-    `None`" reader) so the two cannot disagree about which `return` they are
-    looking at.
-
-    A bare name only: a call through a receiver (`self.f()`) binds a method
-    whose body this table does not hold under that spelling, and a dotted
-    callee (`mod.f()`) is a name this unit did not compile. Both are the
-    conservative direction — an unrecognised shape leaves the function reading
-    exactly as it did before.
-    """
-    if (isinstance(expr, F.CallExpr)
-            and isinstance(expr.func, F.IdentExpr)):
-        return expr.func.name
-    return None
-
-
 def _return_expr_produces_no_value(expr, returnless: set) -> bool:
     """Whether a `return <expr>` produces the "no value" this path cannot carry.
 
@@ -108,7 +87,9 @@ def _return_expr_produces_no_value(expr, returnless: set) -> bool:
     It needs the function's own binding table, which is a different walk, and it
     is the rarer of the two spellings; `return _err(msg)` is the one that occurs.
     """
-    return _bare_return_call_name(expr) in returnless
+    return (isinstance(expr, F.CallExpr)
+            and isinstance(expr.func, F.IdentExpr)
+            and expr.func.name in returnless)
 
 
 def returnless_function_names(functions) -> set:
@@ -198,79 +179,19 @@ def _body_returns_a_value(fn, callee_returns_value) -> bool:
     return False
 
 
-def _return_expr_returns_none(expr, callee_returns_none) -> bool:
-    """Whether a `return <expr>` hands back `None`, given the callee table.
-
-    Two shapes, and both are facts rather than inferences: the `None`
-    singleton itself (`return None`, which is the only value-returning spelling
-    that is statically `None`), and `return callee(…)` where `callee` is already
-    known to answer `None` on every path. Everything else — a literal, an
-    arithmetic term, a call this build cannot resolve — is NOT claimed to be
-    `None`, which is the conservative direction: an unrecognised shape keeps
-    the rendering it already had.
-    """
-    if is_none_expression(expr):
-        return True
-    name = _bare_return_call_name(expr)
-    return name is not None and callee_returns_none(name)
-
-
-def function_returns_none(fn, callee_returns_none=None) -> bool:
-    """Whether EVERY path out of `fn` answers `None`.
-
-    **Direction (b)'s reader**, and the one `ValueKinds.is_none_value` asks about
-    a call: `def g(a, b): w = 1` answers `None` in CPython (it falls off the
-    end), so a call to `g` is a value whose TEXT is decided at build time, even
-    though this path has no word for it. The two spellings are both here: a
-    body with no value-returning `return` at all (falls off the end, or only
-    bare `return`s), and a body whose every value-returning `return` is `None`
-    itself or a call to another function this reader has already answered
-    `None` for (`return g(a, b)` one hop out).
-
-    `callee_returns_none` is the hook that carries the second spelling across
-    definitions, exactly as `callee_returns_value` carries the direction-(a)
-    question for `function_returns_a_value`. The emitters supply the transitive
-    resolver (`function_returns_none_resolver`) built over their own function
-    table. Without it the source-only answer is `False` for any body with a
-    `return <expr>` — which is the permissive direction, not a claim that the
-    function produces something.
-
-    A generator or coroutine is excluded, and so is a function that DECLARES a
-    non-`None` return type, for `function_returns_a_value`'s reason: the value
-    is the object, and a declaration is the source saying a value is coming.
-    `-> None` is not such a declaration at the ABI, which is why `def g(a) ->
-    None: w = 1` IS read as answering `None`.
-    """
+def function_returns_none(fn) -> bool:
+    """True if this function returns None (falls off end or only bare returns)."""
     if getattr(fn, "is_generator", False) or getattr(fn, "is_async", False):
         return False
     if fn_declares_a_return(fn):
+        # Declared non-None return - but could be None declared? fn_declares_a_return
+        # returns True only for non-None declarations
         return False
-    exprs = _value_return_exprs(fn)
-    if not exprs:
+    returns = _value_return_exprs(fn)
+    if not returns:
+        # No value-returning returns means falls off end or bare returns -> returns None
         return True
-    resolve = callee_returns_none or (lambda name: False)
-    return all(_return_expr_returns_none(e, resolve) for e in exprs)
-
-
-def function_returns_none_resolver(functions):
-    """A `name -> bool` resolver for `function_returns_none`, over a
-    `{name: FunctionDef}` table — the transitive half, in one place.
-
-    The same shape as `function_returns_a_value_resolver` and for the same
-    reason: the name→definition map is the emitter's, and a reader that stopped
-    at the first hop would call `def h(): return g()` a value while `g` falls
-    off its end. A CYCLE answers False (the name is not provably `None`), and so
-    does a name that is not in `functions` (a linked module's export, whose
-    source is not here to read). Both are the safe direction: a wrong "this is
-    `None`" would render the four characters over a value the program computed.
-    """
-    def resolve(name, _seen=frozenset()):
-        fn = functions.get(name)
-        if fn is None or name in _seen:
-            return False
-        return function_returns_none(
-            fn, lambda callee, _s=_seen | {name}: resolve(callee, _s))
-    return resolve
+    return False
 
 
 def function_returns_a_value(fn, callee_returns_value=None) -> bool:
@@ -379,104 +300,6 @@ def returnless_printf_argument_refusal(name: str, args, no_value_callee_of):
     return None
 
 
-def printf_none_conversion_refusal(callee: str, conv: str) -> str:
-    """Why a NON-text conversion of a value this build knows is `None` is
-    refused.
-
-    `%s` is answerable — `None` becomes the four characters, which is what
-    CPython's `"%s" % None` writes — and every other conversion is not: CPython
-    raises `TypeError` for `"%d" % None`, and this path has no exception to
-    raise and no word for `None` that is a number. Emitting the leftover word
-    would be the silent number this whole reader exists to stop, so the call is
-    refused by name with the reason and the two ways forward.
-    """
-    return (
-        f"the `%{conv}` conversion in {callee}'s format string reads a value "
-        f"that is `None`: CPython evaluates that call to `None`, `%{conv}` "
-        f"asks for a number, and CPython's own `\"%{conv}\" % None` raises "
-        f"TypeError. This path has no exception to raise and no word for "
-        f"`None` that is a number, so the conversion would render whatever the "
-        f"callee's last instruction left in the return register — a number "
-        f"nothing in the source wrote. Use `%s` to render the `None` as text, "
-        f"or give the callee a `return`"
-    )
-
-
-def printf_none_argument_rewrite(name: str, args, is_none_value):
-    """Rewrite a `printf` vararg this build knows is `None`, or refuse it.
-
-    `(new_args, refusal)`, or None when the call has no such vararg. Direction
-    (b) makes a call to a function that always answers `None` a value whose
-    TEXT is decided at build time; `printf` is the second position where that
-    text would otherwise be a raw word (`print`'s is `print_constant_text`'s).
-    `%s` is the one conversion that RENDERS text, so a known-`None` operand
-    there becomes the literal `None` — the same four characters CPython writes
-    for `"%s" % None`. A number conversion of the same operand is decided by
-    WHAT the `None` is, and the two answers are decided together here so the
-    two emitters cannot disagree about one call:
-
-      * the `None` SINGLETON — a module-level constant the substitution spelled
-        `None`, or a `None` literal — is the fold's definite word 0
-        (`NONE_WORD`), so a number conversion is the FOLD reaching the printf
-        argument exactly as it reaches an arithmetic operand and a struct-field
-        default: the operand is replaced by `IntLiteral(NONE_WORD)` and `%d`
-        prints 0. This is the gap `003053a3f` left and the later numeric
-        refusal over-captured — the word the source wrote (None, represented as
-        0) is not "a number nothing in the source wrote".
-      * a RETURN-LESS CALL or a LOCAL BINDING is `None` the build cannot
-        resolve to a word: the call's value is an absence (its epilogue wrote
-        no return register), and a local's slot may hold that leftover instead
-        of a stored 0. A number conversion of either is
-        `printf_none_conversion_refusal`'s — printing the leftover word would
-        be the silent number this whole reader exists to stop.
-
-    `is_none_value` is the caller's `ValueKinds.is_none_value` hook (the ONE
-    reader of "this expression is statically `None`"), and it is tri-state —
-    only a definite `True` rewrites or refuses, so an operand whose `None`-ness
-    this build cannot see keeps whatever behaviour it had.
-
-    The conversion list is `printf_conversion_specifiers`', one entry per
-    CONSUMED argument including `*` widths, so index `j` of the list is vararg
-    `j` — the same index arithmetic the text-conversion check uses. The format
-    index is `printf_format_arg_index`'s, so `sprintf`'s buffer is not mistaken
-    for the format. A non-literal format is not scanned, which is every other
-    format reader's permissive direction.
-    """
-    idx = printf_format_arg_index(name)
-    if idx is None or idx >= len(args):
-        return None
-    fmt = args[idx]
-    if not isinstance(fmt, F.StringLiteral):
-        return None
-    convs = printf_conversion_specifiers(F.decoded_literal(fmt))
-    if convs is None:
-        return None
-    new_args = list(args)
-    changed = False
-    for j, conv in enumerate(convs):
-        k = idx + 1 + j
-        if k >= len(new_args):
-            break
-        if is_none_value(new_args[k]) is not True:
-            continue
-        if conv != "s":
-            if is_none_expression(new_args[k]):
-                # The `None` SINGLETON: the fold's definite word 0. Replace the
-                # operand with `IntLiteral(NONE_WORD)` so the number conversion
-                # prints the representation, the same fold that reaches an
-                # arithmetic operand and a struct-field default. The template is
-                # the operand itself, so the literal keeps the read site's
-                # line/col for any later diagnostic. A return-less call or a
-                # local binding is NOT the singleton and keeps the refusal.
-                new_args[k] = folded_literal_node(NONE_WORD, new_args[k])
-                changed = True
-                continue
-            return (None, printf_none_conversion_refusal(name, conv))
-        new_args[k] = F.StringLiteral(NONE_TEXT)
-        changed = True
-    return (new_args, None) if changed else None
-
-
 class ValueKinds:
     """What the names of one function hold, decided from its source.
 
@@ -570,8 +393,7 @@ class ValueKinds:
                  callee_returns_value=None, callee_returns_none=None,
                  float_names=(), bool_names=(),
                  callee_is_bool=None, deref_kind=None,
-                 pointer_pointee_kind=None, callee_returned_parameter=None,
-                 functions=None):
+                 pointer_pointee_kind=None, callee_returned_parameter=None):
         self._int_names = frozenset(int_names)
         self._fn = fn
         self._string_names = frozenset(string_names)
@@ -595,8 +417,6 @@ class ValueKinds:
         self._param_kind = param_kind or (lambda name: None)
         self._slot_key = slot_key or (lambda expr: None)
         self._declared_kind = declared_kind or (lambda expr: None)
-        # Functions defined in this module (for closure detection)
-        self._functions = functions or {}
         # The hook that answers what a DEREFERENCE yields, and it is the one
         # kind question a load cannot answer from its own shape: a `p.value()`
         # is one word whether the pointee is an `Int64` or a `Float64`, so the
@@ -651,16 +471,6 @@ class ValueKinds:
         # `own_shape_kind` as a claim.  Lazy rather than eager: most functions
         # never ask, and the scan is the whole statement tree.
         self._appended_names = None
-        # The `d[k] = v` stores of this function, scanned lazily for the same
-        # reason `appended_names` is: a dict literal's pair kinds describe the
-        # table only until a store writes a word of another kind, and the
-        # store-kind reader (`_dict_store_value_kind`) needs the sites before
-        # it can claim a kind for a subscript whose key no literal wrote.
-        # The scan records NODES; their kinds are read at query time, after
-        # both `_scan` passes have filled `locals`/`_own_shape`.
-        self._dict_store_evidence_cache = None
-        self._dict_key_evidence_cache = None
-        self._resolving_store_kind = False
         # The DICT-NESS axis, parallel to `locals`: `{name: True|False}` for the
         # names this function's own statements bound to a dict (or to something
         # that is not one), and `return_is_dict` below for the function's RETURN
@@ -951,11 +761,6 @@ class ValueKinds:
         """
         if is_none_expression(value):
             return True
-        if isinstance(value, F.CallExpr):
-            callee = _flat_callee(value) or getattr(
-                getattr(value, "func", None), "name", None)
-            if isinstance(callee, str) and self._callee_returns_none(callee):
-                return True
         if isinstance(value, self._NOT_NONE):
             return False
         return None
@@ -1096,7 +901,7 @@ class ValueKinds:
 
         The vocabulary test `_param_list`'s parameter seeding uses — `int_names`
         and `string_names` are the build's own annotation vocabularies, read
-        from `formal/type_vocab.py` by both backends — and it answers None for
+        from `formal/types.py` by both backends — and it answers None for
         everything else, which is the safe direction: a container annotation
         (`List[Int]`), a `-> T` return type in a position that is not a
         declared type, and a name that is not in either vocabulary leave the
@@ -1934,30 +1739,8 @@ class ValueKinds:
         return None
 
     def is_none_value(self, e):
-        """True when `e` spells `None`, False when it is a value, and None when
-        this function's source does not say.
-
-        The third of the three axes `kind_of` cannot carry. `None` has no WORD
-        on this path — a formal value is one 64-bit word and this is the absence
-        of one — so the only way to render it is to know at BUILD time that the
-        operand is `None` and write those four characters into the format
-        string (`print_constant_text`). That is direction (b): a function that
-        falls off its end, or whose every `return` is `None` or a call to one
-        that does, ALWAYS answers `None`, and a call to it is therefore as
-        decidable as the literal. `function_returns_none` is the ONE reader of
-        that question, closed over `return` chains by the emitter's
-        `callee_returns_none` hook (see `function_returns_none_resolver`).
-
-        The evidence: the `None` expression itself (`is_none_expression`, which
-        knows both spellings the parser produces), a NAME every statement of
-        this function binds to one, from `_none_of` under the unanimity rule —
-        which needs a False to be reachable at all, so a literal of another kind
-        answers False (`_NOT_NONE`) and `n = None` then `n = 5` leaves the name
-        out instead of keeping the first binding — and a CALL whose callee is
-        known to answer `None`. `n = None; print(n)` printed `0` on both
-        architectures before this existed; `n = None` then `n = 5` then
-        `print(n)` claims nothing, which is the rule that keeps the first fix
-        from being a wrong one.
+        """True when `e` is the `None` singleton, False when it is a value, and
+        None when this function's source does not say.
         """
         if e is None:
             return None
@@ -1970,10 +1753,14 @@ class ValueKinds:
                 return None
             return self._none_of.get(e.name)
         if isinstance(e, F.CallExpr):
-            callee = _flat_callee(e) or getattr(
-                getattr(e, "func", None), "name", None)
-            if isinstance(callee, str) and self._callee_returns_none(callee):
-                return True
+            callee = _flat_callee(e) or getattr(getattr(e, "func", None), "name", None)
+            if isinstance(callee, str):
+                if not self._callee_returns_value(callee):
+                    return None
+                if getattr(self, '_callee_returns_none', None) and self._callee_returns_none(callee):
+                    return True
+                # In direction (b), functions that fall off end or have bare returns return None
+                return None
         return None
 
     def is_bytes_value(self, e):
@@ -2191,14 +1978,6 @@ class ValueKinds:
         kind = self.locals.get(name)
         if kind is not None:
             return kind
-        # Check if this name is a function defined in this module
-        if name in self._functions:
-            # Check if this is a lifted lambda with captures (closure)
-            fn = self._functions[name]
-            if getattr(fn, "_capture_names", None):
-                return CLOSURE_KIND
-            # Plain function reference -> raw function pointer (not a closure)
-            return FUNCTION_PTR_KIND
         # A MODULE GLOBAL this function does not bind. Its value's shape is
         # stated at module level, in the slot's own initializer, and a use site
         # has nothing else to go on — so without this a container global is an
@@ -2291,9 +2070,6 @@ class ValueKinds:
             if e.op in ("*", "**"):
                 return None              # *args / **kwargs have no single kind
             return self.kind_of(e.operand)
-        if isinstance(e, F.LambdaExpr):
-            # A lambda expression evaluates to a closure (function pointer + environment)
-            return CLOSURE_KIND
         if isinstance(e, F.BinaryOp):
             if e.op in _COMPARISON_OPS or e.op in ("and", "or"):
                 return INT_KIND          # a comparison or a bool is 0/1
@@ -2415,22 +2191,6 @@ class ValueKinds:
                 if ctor in BYTE_BLOB_CTORS:
                     return byte_blob_kind()
                 return LIST_PREFIX
-            # A FILE read: `f.read()` yields TEXT (a `char *` the backends
-            # build by looping `read(2)`), gated on the receiver being a
-            # descriptor the way the emitter's guard gates it — an `open(...)`
-            # call result, or a name classified integer. The emitter refuses
-            # every non-descriptor receiver by name
-            # (`VALUE_METHOD_RECEIVERS`), so this classification only ever
-            # describes a value a built program actually holds. Asked BEFORE
-            # the `callee is None` return below: for the chained spelling
-            # `open(p, "r").read()` the callee has no flat name (its receiver
-            # is itself a call), and that return would answer None — binding
-            # the result to the integer default, so `len(s)` refused a
-            # string it plainly holds. Measured on both architectures.
-            if isinstance(e.func, F.MemberExpr) and e.func.member == "read" \
-                    and (is_open_call(e.func.obj)
-                         or self.kind_of(e.func.obj) == INT_KIND):
-                return STR_KIND
             if callee is None:
                 return None
             # A call that hands one of its arguments straight back keeps that
@@ -2529,427 +2289,11 @@ class ValueKinds:
         (`self.d["a"]`) has no initializer in this map, so it falls through to
         the list reading rather than reaching for one. That is the conservative
         direction and it is the same refusal the shape got before.
-
-        The literal-key answer is asked FIRST, because it is per-key evidence:
-        `{"a": 10, "b": "text"}` says what `d["a"]` holds even though the table
-        as a whole has no single value kind. Only when the literal did not
-        write this key — an empty literal, or a key only a STORE wrote — is
-        `_dict_store_value_kind` asked, and it answers only on unanimity over
-        every pair and every store, so a mixed table still claims nothing.
         """
         obj = e.obj
         if not isinstance(obj, F.IdentExpr):
             return None
-        keyed = dict_literal_key_value_kind(self._dict_inits.get(obj.name),
-                                            e.index)
-        if keyed is not None:
-            return keyed
-        return self._dict_store_value_kind(obj.name)
-
-    def _dict_store_evidence(self):
-        """`(stores, retracted)` for this function's `d[k] = v` sites.
-
-        `stores` is `{name: [value node, …]}`, one entry per plain
-        subscript-assignment site on a bare name in THIS function's own body
-        (a nested `def`/`lambda` is not descended into, by
-        `walk_stmt_trips`' rule — its stores are its own scope's, and counting
-        them here would claim a kind for words this function never wrote).
-
-        `retracted` is the names this map must not answer for, and it is the
-        escape half of the evidence, in the conservative direction:
-
-          * a name used anywhere OTHER than as a subscript base, a binding
-            target, or one of the read-only container uses — passed to a
-            call, returned, aliased (`e = d`), read as a method receiver
-            (`d.get(k)`) — because such a use is a handoff this scan cannot
-            follow: the word a later subscript reads may have been written
-            through the alias, in another kind, by code this map never saw.
-            The read-only uses are `len(d)`, `x in d` and a walk over `d`
-            (`for k in d`, a comprehension generator): they read the count
-            or the keys and cannot write a value word, and a store in a walk
-            body is a site this map records like any other;
-          * an augmented subscript store (`d[k] += v`, a read-modify-write
-            whose result kind is its operand's, not the stored one's) or an
-            augmented rebinding of the name itself (`d |= …`);
-          * an inserting dict method on the name (`update`, `setdefault`) —
-            the dict spelling of `appended_names`' list retraction;
-          * a loop/with/comprehension target reusing the name.
-
-        Lazily built and cached as NODES, like `appended_names`: the kinds of
-        the stored values are read at query time in
-        `_dict_store_value_kind`, because a first `_scan` pass may classify a
-        name the second pass is the one that binds.
-        """
-        if self._dict_store_evidence_cache is not None:
-            return self._dict_store_evidence_cache
-        nodes = [n for n, _trips in walk_stmt_trips(
-            getattr(self._fn, "body", None) or [], lambda _s: 1)]
-        base_ids: set = set()
-        target_ids: set = set()
-        read_ids: set = set()
-        rebound: set = set()
-
-        def collect_target(t) -> None:
-            if isinstance(t, F.IdentExpr):
-                target_ids.add(id(t))
-            elif isinstance(t, (F.TupleExpr, F.ListExpr)):
-                for el in (getattr(t, "elements", None) or []):
-                    collect_target(el)
-
-        for node in nodes:
-            if isinstance(node, F.SubscriptExpr) \
-                    and isinstance(node.obj, F.IdentExpr):
-                base_ids.add(id(node.obj))
-            if isinstance(node, (F.AssignStmt, F.AugAssignStmt)):
-                collect_target(getattr(node, "target", None))
-            elif isinstance(node, F.MultiAssignStmt):
-                for t in (getattr(node, "targets", None) or []):
-                    collect_target(t)
-            if isinstance(node, (F.ForStmt, F.ComptimeForStmt)):
-                for nm in _target_names(getattr(node, "target", None)):
-                    rebound.add(nm)
-                collect_target(getattr(node, "target", None))
-                _it = getattr(node, "iterable", None)
-                if isinstance(_it, F.IdentExpr):
-                    read_ids.add(id(_it))
-            if isinstance(node, F.Comprehension):
-                for gen in (getattr(node, "generators", None) or []):
-                    for nm in _target_names(getattr(gen, "target", None)):
-                        rebound.add(nm)
-                    collect_target(getattr(gen, "target", None))
-                    _it = getattr(gen, "iterable", None)
-                    if isinstance(_it, F.IdentExpr):
-                        read_ids.add(id(_it))
-            if isinstance(node, F.CallExpr) \
-                    and isinstance(node.func, F.IdentExpr) \
-                    and node.func.name == "len":
-                for _a in (getattr(node, "args", None) or []):
-                    if isinstance(_a, F.IdentExpr):
-                        read_ids.add(id(_a))
-            if isinstance(node, F.BinaryOp) and node.op in ("in", "not in") \
-                    and isinstance(node.right, F.IdentExpr):
-                read_ids.add(id(node.right))
-            if isinstance(node, F.WithStmt):
-                for it in (getattr(node, "items", None) or []):
-                    if getattr(it, "alias", None) is not None:
-                        rebound.add(str(it.alias))
-        stores: dict = {}
-        retracted: set = set(rebound)
-        for node in nodes:
-            if isinstance(node, F.AssignStmt) \
-                    and isinstance(node.target, F.SubscriptExpr) \
-                    and isinstance(node.target.obj, F.IdentExpr):
-                stores.setdefault(node.target.obj.name, []).append(node.value)
-            if isinstance(node, F.AugAssignStmt):
-                t = node.target
-                if isinstance(t, F.SubscriptExpr) \
-                        and isinstance(t.obj, F.IdentExpr):
-                    retracted.add(t.obj.name)
-                elif isinstance(t, F.IdentExpr):
-                    retracted.add(t.name)
-            if isinstance(node, F.CallExpr) \
-                    and isinstance(node.func, F.MemberExpr) \
-                    and isinstance(node.func.obj, F.IdentExpr) \
-                    and node.func.member in ("update", "setdefault"):
-                retracted.add(node.func.obj.name)
-            if isinstance(node, F.IdentExpr) \
-                    and id(node) not in base_ids \
-                    and id(node) not in target_ids \
-                    and id(node) not in read_ids:
-                retracted.add(node.name)
-        self._dict_store_evidence_cache = (stores, retracted)
-        return self._dict_store_evidence_cache
-
-    def _dict_store_value_kind(self, name):
-        """The kind every word this table can be read through holds, or None.
-
-        The store half of `_dict_subscript_kind`: asked only when the literal
-        did not write the subscripted key, so the evidence has to be the
-        STORES this function itself performed — `d = {}; d[k] = "big"`, where
-        the empty literal states no value kind at all and the old answer was
-        the bare-list fallback (`subscript_element_kind` of a kindless blob:
-        None), which is why `print(d[k])` refused with "cannot tell whether
-        SubscriptExpr is a string or a number" about a word whose only writer
-        in the whole function is one string literal.
-
-        Unanimity or nothing, over BOTH writer sets — every pair the literal
-        wrote (`_pair_value_kind`, the same reader the per-key gate uses) and
-        every store site (`_dict_store_evidence`) — because a subscript this
-        asks about can name any key, so one disagreeing writer is enough to
-        leave the read undecided. The gates, each a retraction of part of the
-        claim rather than a cheaper answer:
-
-          * the name's every binding is the ONE dict literal in `_dict_inits`
-            (its tombstone rule) and the name is not in `_conflicts`;
-          * at least one store exists — a table nothing wrote a value into
-            has no word to classify, and the no-store shapes keep exactly the
-            refusal they had (the `REFUSALS` rows over a name key and over a
-            key the literal lacks are both no-store tables);
-          * no writer's kind is unstated: a pair value or a stored value that
-            `_pair_value_kind`/`_own_shape_of` cannot classify, a `**` splat
-            pair, a call result (whose kind is the callee's, filtered by
-            `_own_shape_of` for the same reason `_constructed_field_kind`
-            filters it), or a bare name with no own shape;
-          * the claimed kind is a scalar or a blob element kind — the kinds a
-            subscript read can honestly carry here. A closure, a type tag or
-            a template word is not claimed from a store.
-
-        `_resolving_store_kind` cuts the cycle `d[k] = d[j]`: classifying the
-        stored subscript asks this function again, and the inner answer is
-        None, which makes the outer claim fail closed rather than recurse.
-        """
-        if self._resolving_store_kind or name in self._conflicts:
-            return None
-        init = self._dict_inits.get(name)
-        if init is None:
-            return None
-        stores, retracted = self._dict_store_evidence()
-        if name in retracted:
-            return None
-        values = stores.get(name)
-        if not values:
-            return None
-        self._resolving_store_kind = True
-        try:
-            kinds: set = set()
-            for v in values:
-                k = self._store_value_kind(v)
-                if k is None:
-                    return None
-                kinds.add(k)
-            for pair in (getattr(init, "pairs", None) or []):
-                if len(pair) < 2 or pair[1] is None or (
-                        isinstance(pair[0], F.UnaryOp)
-                        and pair[0].op in ("**", "*")):
-                    return None
-                k = _pair_value_kind(pair[1])
-                if k is None:
-                    return None
-                kinds.add(k)
-        finally:
-            self._resolving_store_kind = False
-        if len(kinds) != 1:
-            return None
-        kind = kinds.pop()
-        if kind in (INT_KIND, STR_KIND, FLOAT_KIND) or is_list_kind(kind):
-            return kind
-        return None
-
-    def _dict_key_evidence(self):
-        """`(keys, retracted)` for this function's `d[k] = v` KEY sites.
-
-        `keys` is `{name: [key node, …]}`, one entry per plain subscript
-        store on a bare name in THIS function's own body (a nested
-        `def`/`lambda` store is not counted — its keys are written in its
-        own scope). `retracted` starts from `_dict_store_evidence`'s escape
-        set — a name handed anywhere else than a subscript base, an
-        augmented store or `|=` rebinding, an `update`/`setdefault`, a
-        loop/with/comprehension rebind — and adds every name that OCCURS
-        inside a nested `def`/`lambda` in this body: a capture there is a
-        write this scan cannot follow either, and unlike the VALUE-kind
-        reader this census feeds, the claim it gates is not benign when it
-        is wrong (see `dict_keys_are_all_containers`).
-        """
-        if self._dict_key_evidence_cache is not None:
-            return self._dict_key_evidence_cache
-        nodes = [n for n, _trips in walk_stmt_trips(
-            getattr(self._fn, "body", None) or [], lambda _s: 1)]
-        keys: dict = {}
-        for node in nodes:
-            if isinstance(node, F.AssignStmt) \
-                    and isinstance(node.target, F.SubscriptExpr) \
-                    and isinstance(node.target.obj, F.IdentExpr):
-                keys.setdefault(node.target.obj.name, []).append(
-                    node.target.index)
-        _stores, retracted = self._dict_store_evidence()
-        retracted = set(retracted)
-        for node in iter_nodes(getattr(self._fn, "body", None) or []):
-            if isinstance(node, (F.FunctionDef, F.LambdaExpr)):
-                for inner in iter_nodes(node):
-                    if isinstance(inner, F.IdentExpr):
-                        retracted.add(inner.name)
-        self._dict_key_evidence_cache = (keys, retracted)
-        return self._dict_key_evidence_cache
-
-    def _key_node_writes_a_blob(self, node) -> bool:
-        """True when `node`, evaluated as a dict key, writes a BLOB POINTER.
-
-        A container literal writes its blob whatever its elements are — the
-        candidate-safety question this answers ("may the scan dereference
-        this word as `[count][elem]…`?") is about the WORD, not about
-        whether the key itself is admissible as a needle, which is
-        `container_key_is_admissible`'s separate question. Anything else is
-        its value kind: a list-kind word is a blob pointer, and every other
-        word a scalar — including a string's `char *`, whose first eight
-        bytes the scan would read as a count. An unclassified word (an
-        unannotated parameter reads back the integer default) is scalar,
-        which is the conservative direction for the claim below.
-        """
-        if node is None:
-            return False
-        if isinstance(node, (F.TupleExpr, F.ListExpr, F.SetExpr,
-                             F.DictExpr, F.Comprehension)):
-            return True
-        try:
-            kind = self.kind_of(node)
-        except Exception:
-            return False
-        return kind is not None and is_list_kind(kind)
-
-    def dict_literal_keys_are_all_containers(self, init) -> bool:
-        """True when every pair key of a dict LITERAL writes a blob pointer.
-
-        A `**` splat pair has no stated key at all, so it declines the
-        claim — the same gate `_dict_store_value_kind` puts on pair VALUES.
-        An empty literal is vacuously True: it wrote no candidate the
-        element-wise scan could dereference.
-        """
-        for pair in (getattr(init, "pairs", None) or []):
-            if len(pair) < 2 or pair[0] is None or (
-                    isinstance(pair[0], F.UnaryOp)
-                    and pair[0].op in ("**", "*")):
-                return False
-            if not self._key_node_writes_a_blob(pair[0]):
-                return False
-        return True
-
-    def dict_keys_are_all_containers(self, name) -> bool:
-        """True when every key this function can have written into `name`'s
-        dict is a container blob — the candidate-safety condition for the
-        element-wise dict scan.
-
-        The scan `_emit_key_blob_eq` (and its x86-64 twin) dereferences
-        EVERY candidate key word as a blob: count first, then element
-        words. That is sound only while every pair in the table holds a
-        blob, and it was measured faulting on both architectures, signal
-        11, on `d = {1: "x"}` read with the tuple needle `(1, 2)` — the
-        integer `1` taken for a blob address — and on the legitimate
-        mixed dict `{1: "x"}` later storing and reading back `(1, 2)`,
-        where CPython answers the stored value. A refusal is the honest
-        answer for a table whose writers this function cannot establish
-        are all containers, so the claim is unanimity over BOTH writer
-        sets with the escape retractions, exactly `_dict_store_value_kind`'s
-        shape turned from values to keys:
-
-          * the name's every binding is the ONE dict literal in
-            `_dict_inits` (its tombstone) and the name is not in
-            `_conflicts` — a dict this function did not build from a
-            literal it can see (a parameter, a call result, a field)
-            states no writers here, so it declines;
-          * the name is not retracted (`_dict_key_evidence`): no handoff,
-            no nested-def capture, no `update`, no augmented store;
-          * every literal pair key and every `d[k] = v` store key writes
-            a blob (`_key_node_writes_a_blob`).
-
-        Zero writers (a bare `{}` nothing stored into) is vacuously True:
-        the scan then runs over zero candidates and misses, which is
-        CPython's `KeyError` stop, reached without dereferencing anything.
-        """
-        if name in self._conflicts:
-            return False
-        init = self._dict_inits.get(name)
-        if init is None:
-            return False
-        keys, retracted = self._dict_key_evidence()
-        if name in retracted:
-            return False
-        if not self.dict_literal_keys_are_all_containers(init):
-            return False
-        return all(self._key_node_writes_a_blob(k)
-                   for k in keys.get(name, ()))
-
-    def _key_element_node_is_string(self, node) -> bool:
-        """True when `node`'s established kind is a non-pointer string.
-
-        The element half of the key-content question: a call element
-        (`k("a")`) answers through the func-kind hook (the callee's
-        return statements, with its parameters classified by the
-        call-site table), a name through its binding, a literal through
-        itself. Anything else — an int, an unclassified word — is not a
-        string the scan may dereference. """
-        try:
-            kind = self.kind_of(node)
-        except Exception:
-            return False
-        return kind is not None and is_non_pointer_string(kind)
-
-    def dict_literal_key_element_is_string(self, init, pos) -> bool:
-        """True when every pair key of a dict LITERAL that HAS a position
-        `pos` holds a string there.
-
-        A pair whose key is shorter than `pos` never compares at `pos`
-        (the count check rejects it first), so it neither grants nor
-        denies the position. A non-container-literal key, or a `**`
-        splat, states no elements at all and declines — the same gates
-        `dict_literal_keys_are_all_containers` puts on pair keys.
-        """
-        for pair in (getattr(init, "pairs", None) or []):
-            if len(pair) < 2 or pair[0] is None or (
-                    isinstance(pair[0], F.UnaryOp)
-                    and pair[0].op in ("**", "*")):
-                return False
-            key = pair[0]
-            if not isinstance(key, (F.TupleExpr, F.ListExpr)):
-                return False
-            elems = list(getattr(key, "elements", None) or [])
-            if len(elems) <= pos:
-                continue
-            if not self._key_element_node_is_string(elems[pos]):
-                return False
-        return True
-
-    def dict_key_element_kind_is_string(self, name, pos) -> bool:
-        """True when every key this function writes into `name`'s dict
-        holds a STRING at element position `pos` (among keys that have
-        one) — the condition for comparing that position by content.
-
-        The element-wise scan compares element WORDS, which is content
-        equality only for interned literals: a computed string element
-        (a concatenation's fresh `strdup` buffer, a call's result) is a
-        different address from an equal one built at another site, and
-        the word compare misses a key that is there. Comparing by
-        content (`strcmp`-equivalent byte walk) is sound only while
-        every candidate's element at `pos` is a `char *` — a scalar
-        candidate there would be dereferenced as text and fault, the
-        element-level twin of locus 1's mixed-key fault. So: the
-        all-containers census must hold (every candidate is a blob),
-        and every writer — literal pairs and `d[k] = v` stores — must
-        state a string at `pos` or state no element there. A writer
-        whose elements are not stated (a name-bound tuple key, a call
-        result) declines the position outright.
-        """
-        if not self.dict_keys_are_all_containers(name):
-            return False
-        init = self._dict_inits.get(name)
-        if init is None:
-            return False
-        if not self.dict_literal_key_element_is_string(init, pos):
-            return False
-        keys, _retracted = self._dict_key_evidence()
-        for w in keys.get(name, ()):
-            if not isinstance(w, (F.TupleExpr, F.ListExpr)):
-                return False
-            elems = list(getattr(w, "elements", None) or [])
-            if len(elems) <= pos:
-                continue
-            if not self._key_element_node_is_string(elems[pos]):
-                return False
-        return True
-
-    def _store_value_kind(self, value):
-        """The evidence kind of one stored VALUE, or None.
-
-        `_own_shape_of`'s filter, with the bare-name arm `_constructed_field_kind`
-        uses: a call's kind is a fact about the callee and carries no evidence
-        here, and a bare name's `kind_of` answer may be the "a word is an
-        integer" default for an unannotated parameter, so a name is asked of
-        `own_shape_kind` — the statement that bound it, or nothing.
-        """
-        if isinstance(value, F.CallExpr):
-            return None
-        if isinstance(value, F.IdentExpr):
-            return self.own_shape_kind(value.name)
-        return self._own_shape_of(value)
+        return dict_literal_key_value_kind(self._dict_inits.get(obj.name), e.index)
 
     def _string_method_kind(self, call):
         """What a lowered or folded string method call yields, or None.
@@ -3087,7 +2431,7 @@ def bracket_value_params(fn):
 #   * `*args` / `**kwargs` at the call site, for the same reason.
 
 
-def _parameter_argument_shape(arg, rets=None, functions=None):
+def _parameter_argument_shape(arg, rets=None):
     """The KIND an argument's own SHAPE states, or None when it states none.
 
     Two rows and they are the same evidence: what the caller WROTE at this call
@@ -3122,25 +2466,6 @@ def _parameter_argument_shape(arg, rets=None, functions=None):
     nothing, so one opaque argument withdraws the whole parameter's kind rather
     than leaving it to be guessed at from the others.
     """
-    # Handle lambda expressions (capturing lambdas remain as LambdaExpr after lifting)
-    if isinstance(arg, F.LambdaExpr):
-        capture_names = getattr(arg, "_capture_names", None)
-        if capture_names:
-            return CLOSURE_KIND
-        else:
-            return FUNCTION_PTR_KIND
-    
-    # Handle IdentExpr that refers to a lifted lambda function
-    if isinstance(arg, F.IdentExpr) and functions is not None:
-        fname = arg.name
-        if fname in functions:
-            fn = functions[fname]
-            capture_names = getattr(fn, "_capture_names", None)
-            if capture_names:
-                return CLOSURE_KIND
-            else:
-                return FUNCTION_PTR_KIND
-    
     if isinstance(arg, F.StringLiteral) and not getattr(arg, "is_bytes", 0):
         return STR_KIND
     if isinstance(arg, (F.ListExpr, F.TupleExpr, F.SetExpr)):
@@ -3207,13 +2532,6 @@ def _declared_value_shape(ann):
         return None
     if annotation_base_name(ann) in STRING_TYPE_CTORS:
         return STR_KIND
-    if annotation_base_name(ann) == "Template":
-        # The same row `declared_type_kind` carries, for the same reason
-        # the String row is in both: two readers of one annotation must
-        # not disagree about what the word holds, or a Template parameter
-        # classified through a call-site chain and one classified from its
-        # own declaration are different kinds of value.
-        return TEMPLATE_KIND
     if return_type_is_blob(ann):
         return LIST_PREFIX
     return None
@@ -3409,8 +2727,8 @@ def parameter_kinds_by_call_site(functions, rets=None) -> dict:
                     passed.setdefault((callee, pname), set()).add(
                         (caller_name, arg.name))
                     continue
-                shape = _parameter_argument_shape(arg, rets, functions)
-                claims.setdefault((callee, pname), set()).add(shape)
+                claims.setdefault((callee, pname), set()).add(
+                    _parameter_argument_shape(arg, rets))
     # A parameter's OWN DEFAULT is a claim on its kind, on exactly the footing a
     # call site's argument is. `def f(x="plain")` states what `x` holds as
     # plainly as `def f(x: String)` does, and its one call site `f()` says
@@ -3437,7 +2755,7 @@ def parameter_kinds_by_call_site(functions, rets=None) -> dict:
                                 or {}).items():
                 if pname not in names:
                     continue
-                shape = _parameter_argument_shape(expr, rets, functions)
+                shape = _parameter_argument_shape(expr, rets)
                 # A default the shape reader cannot classify (`None`, a name,
                 # an arithmetic expression) states NOTHING about the kind and
                 # must not join the set: a `None` in the unanimity set is a
@@ -3533,7 +2851,7 @@ def parameter_kinds_by_call_site(functions, rets=None) -> dict:
                             seen.add(agreed((node[0], site.name), active,
                                             depth + 1))
                         else:
-                            seen.add(_parameter_argument_shape(site, rets, functions))
+                            seen.add(_parameter_argument_shape(site, rets))
         active.discard(node)
         memo[node] = _agreed_parameter_kind(seen)
         return memo[node]
@@ -3591,8 +2909,7 @@ class ParameterKindReader:
 
     def for_function(self, fn_name):
         """The `param_kind` hook `ValueKinds` asks, bound to one function."""
-        result = lambda pname: self.table().get(fn_name, {}).get(pname)
-        return result
+        return lambda pname: self.table().get(fn_name, {}).get(pname)
 
 
 
@@ -4759,18 +4076,6 @@ def dylib_value_member_refusal(name: str, module: str, leaf: str,
     publishes nothing of the sort produces an empty list, which is reported as
     such rather than left out.
 
-    **A PREFIXED NAME THAT DOES NOT SPELL THE MEMBER IS NOT THE REPAIR.** The
-    list being non-empty says the module publishes *some* operation spelled
-    `attr_*`; it does not say any of them spells the member the source wrote.
-    `sys.path.insert(0, '.')` is the measured instance: `sys` publishes
-    `path_get` — a zero-argument reader that hands back the admitted empty
-    list — and no `path_insert`, so telling that reader to call `path_get` to
-    insert is a repair that does not exist, the same defect the empty-list
-    half exists to avoid one step along. `_value_operations_repair` therefore
-    asks the sharper question when the member is known: is `attr_leaf`
-    itself published? If not, the message lists what *is* published and says
-    none of it spells `leaf`, rather than handing the list over as the answer.
-
     None when `attr` is not an export of the parent, which is the two cases this
     must not touch: `pkg.sub.twice(…)` (a SUBMODULE with its own library, so the
     arms above already answered it) and `pkg.nosuchattribute.twice(…)` (nothing
@@ -4785,6 +4090,15 @@ def dylib_value_member_refusal(name: str, module: str, leaf: str,
     ops |= set(dylib_export_module(forwarded, parent) if forwarded else ())
     if attr not in ops:
         return None
+    related = sorted(n for n in ops if n.startswith(attr + "_"))
+    if related:
+        shown = ", ".join(related[:8])
+        if len(related) > 8:
+            shown += ", …"
+        repair = (f"the operations on it are published as FUNCTIONS of "
+                  f"`{parent}`, and those beginning `{attr}_` are they: "
+                  f"{shown} — call one of those, passing whatever the "
+                  f"`{attr}`-returning function hands back")
     repair = _value_operations_repair(parent, attr, ops, leaf)
     return (f"{name}(): `{module}` is not a module with a library on this "
             f"link line — `{attr}` is a FUNCTION of `{parent}`, so "
@@ -4796,8 +4110,7 @@ def dylib_value_member_refusal(name: str, module: str, leaf: str,
             f"cannot cross a dylib boundary at all")
 
 
-def _value_operations_repair(module: str, attr: str, published,
-                             leaf: str | None) -> str:
+def _value_operations_repair(module: str, attr: str, published, leaf: str) -> str:
     """The REPAIR half of the call-through-a-value refusal, from one place.
 
     **One reader, and it is the substantive half.** A module that publishes `foo`
@@ -4816,34 +4129,13 @@ def _value_operations_repair(module: str, attr: str, published,
     `environ.get(k)`). Before this was shared they were two sentences about one
     capability, which is how the second came to claim a function had "nowhere to
     live" while the first named it correctly.
-
-    `leaf` is the MEMBER the source wrote (`insert` in `sys.path.insert(…)`),
-    or None when this chokepoint does not know it — the imported spelling is
-    detected at the unplaced name, before any member is read. The distinction
-    is load-bearing in the middle case: a non-empty `attr_*` list whose names
-    do not include `attr_leaf` (`sys` publishes `path_get` and no
-    `path_insert`) is NOT a repair for `leaf`, and saying "call one of those"
-    about it is false in exactly the way the empty list was. So the known-leaf
-    spelling asks whether `attr_leaf` itself is published; the unknown-leaf
-    caller keeps the generic list, because it cannot ask.
     """
     ops = sorted(n for n in published if n.startswith(attr + "_"))
     if not ops:
-        if leaf is None:
-            return (f"`{module}` publishes no function whose name begins "
-                    f"`{attr}_`, so it publishes no operation on it at all, "
-                    f"and there is no spelling of an operation on it for "
-                    f"this path")
         return (f"`{module}` publishes no function whose name begins "
                 f"`{attr}_`, so it publishes no operation on it at all, and "
                 f"there is no spelling of `{leaf}` for this path")
     shown = ", ".join(ops[:8]) + (", …" if len(ops) > 8 else "")
-    if leaf is not None and f"{attr}_{leaf}" not in ops:
-        return (f"`{module}` publishes no function that spells `{leaf}` on "
-                f"this value: the functions it publishes beginning "
-                f"`{attr}_` are {shown}, and there is no `{attr}_{leaf}` "
-                f"among them, so none of them is the `{leaf}` operation "
-                f"and there is no spelling of `{leaf}` for this path")
     return (f"the operations on it are published as FUNCTIONS of "
             f"`{module}`, and those beginning `{attr}_` are they: {shown} — "
             f"call one of those, passing whatever the `{attr}`-returning "
@@ -4887,11 +4179,7 @@ def imported_function_as_a_value_refusal(name: str, mod: str, fn_name: str,
     if not published or key not in published:
         return None
     ops = set(published)
-    # The member this operation names is not known at this chokepoint (the
-    # caller detected the unplaced imported name, not the member read), so
-    # `leaf` is None: the repair lists the published operations generically
-    # rather than claiming any one of them spells that member.
-    repair = _value_operations_repair(mod, key, ops, None)
+    repair = _value_operations_repair(mod, key, ops, f"{name}.…")
     who = f"{fn_name}: " if fn_name else ""
     aliased = (f" under the name `{key}`" if key != name else "")
     return (f"{who}{name!r} is imported from `{mod}`{aliased}, and it is one of "
@@ -5269,17 +4557,6 @@ def dylib_aliased_export(by_name: dict, by_module: dict, callee: str,
         entry = dylib_export_module(forwarded, module).get(defined)
         if entry is not None:
             return entry
-    # A package's manifest can omit the re-export under `reexports` (a
-    # namespace library has an empty export trie), so `forwarded` may be
-    # missing an entry the DEFINING module plainly publishes. Fall back to
-    # the one submodule of `module` that exports `defined` -- the same
-    # definition the forwarding would name, so the gate and the emitter
-    # cannot disagree about where the name lives.
-    _subs = [m for m in (by_module or {})
-             if m != module and m.startswith(module + ".")
-             and defined in (by_module[m] or {})]
-    if len(_subs) == 1:
-        return by_module[_subs[0]][defined]
     if "." in defined:
         return dylib_export_lookup(by_name, by_module, defined)
     return by_name.get(defined)

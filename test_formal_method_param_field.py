@@ -73,13 +73,10 @@ import subprocess
 import sys
 import tempfile
 
-# Compile budget stays a wall clock; each child RUN goes through `run_captured`,
-# bounded by its own CPU time (see `exec_budget`'s docstring).
-from exec_budget import BudgetExceeded, run_captured
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 180
+RUN_TIMEOUT = 60
 
 # (name, mojo, python, want_exit, want_stdout_or_None, needle_or_None)
 #
@@ -539,7 +536,7 @@ CASES = [
     # `formal/arm64_codegen.py`'s `_emit_frame_constructor`).  The check read it
     # as "a call to 'P'", found no frame there, and refused the program as a
     # declaration no call site agrees with — which is the opposite of what the
-    # call site does.  `formal/type_vocab.py`'s `mask_of(IntType(w, False))` is the
+    # call site does.  `formal/types.py`'s `mask_of(IntType(w, False))` is the
     # shipped instance of a false refusal fixed by 3e8b0803's `_frame_valued_calls`
     #
     # `p.a * 10 + p.b` rather than a sum, so a read at the wrong SLOT says which
@@ -1134,12 +1131,12 @@ CASES = [
      "    var pad: Int\n"
      "    var inner: Opt\n"
      "\n"
-     "    def set(mut self, n: Int):\n"
+     "    def set(out self, n: Int):\n"
      "        self.inner = Opt()\n"
      "        self.inner.v = n\n"
      "        self.inner.has = 1\n"
      "\n"
-     "    def get(mut self) -> Int:\n"
+     "    def get(out self) -> Int:\n"
      "        return self.inner.v * 10 + self.inner.has\n"
      "\n"
      "def main() -> int:\n"
@@ -1179,7 +1176,7 @@ CASES = [
      "    def __init__(out self, o: Opt):\n"
      "        self.inner = o\n"
      "\n"
-     "    def get(mut self) -> Int:\n"
+     "    def get(out self) -> Int:\n"
      "        return self.inner.v * 10 + self.inner.has\n"
      "\n"
      "def mk(n: Int) -> Opt:\n"
@@ -1270,7 +1267,7 @@ CASES = [
      "    var pad: Int\n"
      "    var inner: Opt\n"
      "\n"
-     "    def get(mut self) -> Int:\n"
+     "    def get(out self) -> Int:\n"
      "        var t = self.inner\n"
      "        return t.v * 10 + t.has\n"
      "\n"
@@ -1318,7 +1315,7 @@ CASES = [
      "    def __init__(out self, o: Opt):\n"
      "        self.inner = o\n"
      "\n"
-     "    def get(mut self) -> Int:\n"
+     "    def get(out self) -> Int:\n"
      "        var t = self.inner\n"
      "        return t.v * 10 + t.has\n"
      "\n"
@@ -1360,11 +1357,11 @@ CASES = [
      "    var pad: Int\n"
      "    var inner: Opt\n"
      "\n"
-     "    def get(mut self) -> Int:\n"
+     "    def get(out self) -> Int:\n"
      "        var t = self.inner\n"
      "        return t.v * 10 + t.has\n"
      "\n"
-     "    def blank(mut self, k: Int) -> Int:\n"
+     "    def blank(out self, k: Int) -> Int:\n"
      "        self.inner = k\n"
      "        return 0\n"
      "\n"
@@ -1448,7 +1445,7 @@ CASES = [
      "    var pad: Int\n"
      "    var mid: Mid\n"
      "\n"
-     "    def get(mut self) -> Int:\n"
+     "    def get(out self) -> Int:\n"
      "        var m = self.mid\n"
      "        var i = m.deep\n"
      "        return i.a * 10 + i.b\n"
@@ -1499,12 +1496,12 @@ CASES = [
      "    var pad: Int\n"
      "    var inner: Opt\n"
      "\n"
-     "    def set(mut self, n: Int):\n"
+     "    def set(out self, n: Int):\n"
      "        self.inner = Opt()\n"
      "        self.inner.v = n\n"
      "        self.inner.has = 1\n"
      "\n"
-     "    def get(mut self) -> Int:\n"
+     "    def get(out self) -> Int:\n"
      "        var t = self.inner\n"
      "        return t.v * 10 + t.has\n"
      "\n"
@@ -1541,10 +1538,10 @@ CASES = [
      "    var pad: Int\n"
      "    var inner: Opt\n"
      "\n"
-     "    def set(mut self, o: Opt):\n"
+     "    def set(out self, o: Opt):\n"
      "        self.inner = o\n"
      "\n"
-     "    def get(mut self) -> Int:\n"
+     "    def get(out self) -> Int:\n"
      "        return self.inner.v * 10 + self.inner.has\n"
      "\n"
      "def mk(n: Int) -> Opt:\n"
@@ -1593,10 +1590,10 @@ CASES = [
      "    var pad: Int\n"
      "    var inner: Opt\n"
      "\n"
-     "    def set(mut self, o: Opt):\n"
+     "    def set(out self, o: Opt):\n"
      "        self.inner = o\n"
      "\n"
-     "    def get(mut self) -> Int:\n"
+     "    def get(out self) -> Int:\n"
      "        var t = self.inner\n"
      "        return t.v * 10 + t.has\n"
      "\n"
@@ -1653,7 +1650,7 @@ CASES = [
      "    var pad: Int\n"
      "    var inner: Opt\n"
      "\n"
-     "    def get(mut self) -> Int:\n"
+     "    def get(out self) -> Int:\n"
      "        return self.inner.v * 10 + self.inner.has\n"
      "\n"
      "def steal(o: Opt) -> Box:\n"
@@ -1704,7 +1701,7 @@ CASES = [
      "    var pad: Int\n"
      "    var inner: Opt\n"
      "\n"
-     "    def get(mut self) -> Int:\n"
+     "    def get(out self) -> Int:\n"
      "        var t = self.inner\n"
      "        for t in [7]:\n"
      "            t = t + 1\n"
@@ -1736,7 +1733,8 @@ def run_cpython(source, tmpdir, name):
     path = os.path.join(tmpdir, name + ".py")
     with open(path, "w") as f:
         f.write(source)
-    p = run_captured([sys.executable, path])
+    p = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT)
     return p.returncode, p.stdout
 
 
@@ -1745,7 +1743,8 @@ def run_image(path, backend):
     argv = [path]
     if backend == "x86_64" and sys.platform == "darwin":
         argv = ["arch", "-x86_64", path]
-    p = run_captured(argv)
+    p = subprocess.run(argv, capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT)
     return p.returncode, p.stdout
 
 
@@ -1828,8 +1827,6 @@ def main():
                                    want_stdout, needle, tmpdir, args.verbose)
             except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
-            except BudgetExceeded as e:                # a wedged or starved run
-                ok, detail = False, str(e)
             except Exception as e:                     # noqa: BLE001
                 ok, detail = False, f"{type(e).__name__}: {e}"
                 if args.verbose:

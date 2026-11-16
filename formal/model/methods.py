@@ -767,8 +767,7 @@ def is_string_method(method: str) -> bool:
 
 
 def value_method_refusal(method: str, receiver_kind, dotted: str, *,
-                         receiver_is_fd=None, receiver_shape=None,
-                         receiver_trait=None) -> str | None:
+                         receiver_is_fd=None, receiver_shape=None) -> str | None:
     """Why `recv.method()` cannot be lowered here, or None when it can.
 
     Shared by both backends so the two architectures cannot disagree about
@@ -833,8 +832,7 @@ def value_method_refusal(method: str, receiver_kind, dotted: str, *,
                 f"{LENGTH_DEPENDENT_METHODS[method]}. "
                 f"{string_method_remedy(method)}")
     return _shape_guarded_refusal(method, receiver_kind, dotted,
-                                  receiver_is_fd, receiver_shape,
-                                  receiver_trait)
+                                  receiver_is_fd, receiver_shape)
 
 
 # The names whose missing half is a CODE POINT rather than a LENGTH, and so
@@ -966,8 +964,6 @@ VALUE_METHOD_RECEIVERS = {
                                   "the C library's open(2)"),
     "close": ("a file descriptor", "open(...) on this path, which lowers to "
                                    "the C library's open(2)"),
-    "read": ("a file descriptor", "open(...) on this path, which lowers to "
-                                  "the C library's open(2)"),
 }
 
 
@@ -1002,13 +998,10 @@ VALUE_METHOD_RECEIVERS = {
 #     measurement), and `.field` off the result reads the frame slot.  This is
 #     the same shape as the string decision's "the length is a computation" —
 #     the representation supplies the answer and no instruction is spent.
-#   * a FLOAT pointee narrower than binary64 is refused.  A `Float32` VALUE
-#     widens to a double on this path, but a `Float32` POINTEE is four bytes
-#     in MEMORY: widening is a conversion of a value in a register, and a
-#     load has no register to convert in — an eight-byte load would take the
-#     next four bytes of memory in as significand, and a four-byte load
-#     would put binary32 bits in a word every consumer reads as binary64.
-#     Either is a wrong answer, not an approximation.
+#   * a FLOAT pointee is refused.  A formal value has no float kind distinct
+#     from an int (the same absence as `__mlir_bool__`), so a 4-byte float load
+#     would put float bits in a register the program then treats as an integer.
+#     That is a wrong answer, not an approximation.
 #   * a BLOB pointee (a list's frame, whose first word is its count) is refused:
 #     a `List` is not named by a pointee type anywhere, and reading its first
 #     word as a pointee value would answer with the length.
@@ -1228,13 +1221,10 @@ FLOAT_POINTEE_WIDTHS = {"Float64": 8}
 POINTEES_REFUSED = {
     "Float16": "a Float16 is two bytes of IEEE binary16 and this path has no "
                "float kind to hold them",
-    "Float32": "a Float32 is four bytes of IEEE binary32 in memory, and "
-               "this path's float kind is an eight-byte double: a Float32 "
-               "VALUE widens to that double in a register, but a load has no "
-               "register to widen in — an eight-byte load would read the "
-               "next four bytes of memory in as significand, and a four-byte "
-               "load would put binary32 bits in a word every consumer reads "
-               "as binary64 — a wrong answer, not an approximation",
+    "Float32": "a Float32 is four bytes of IEEE binary32 and this path has no "
+               "float kind distinct from an int, so the load would put float "
+               "bits in a register the program then treats as an integer — a "
+               "wrong answer, not an approximation",
     # **`Float64` USED TO BE HERE, and it is now LOADED** rather than refused:
     # the width of the load is `dereference_lowering`'s `("float", 8, False)`
     # answer, and the KIND its loaded word carries is `pointer_deref_kind`'s,
@@ -1272,15 +1262,7 @@ POINTEES_REFUSED = {
 # than a read of the exponent field.  A name here is therefore a LOAD this path
 # answers and a STORE it still refuses (`pointer_store_lowering`), because a
 # store needs the RHS's kind and this path checks none there.
-# Spelled out, NOT derived from `FLOAT_TYPE_NAMES` any more: that vocabulary
-# now also carries `Float32`, whose VALUE widens to a double on this path
-# (see `formal/type_vocab.py`) but whose POINTEE is four bytes in memory —
-# a `Pointer[Float32]` load through an eight-byte read would take padding
-# in as significand, and stays refused by name in `POINTEES_REFUSED` above.
-# Deriving this set from the annotation vocabulary would have let exactly
-# that load through. A pointee float is a spelling that MEANS binary64 in
-# memory, and only those two do.
-POINTEE_FLOAT_NAMES = frozenset({"Float64", "float64"})
+POINTEE_FLOAT_NAMES = frozenset(FLOAT_TYPE_NAMES)
 
 
 def pointee_args(text: str) -> list:
@@ -1963,7 +1945,7 @@ def _is_integer_expression(fn, e, depth=0) -> bool:
     inference.
 
     The conservative direction, and it is the only one available: this path's
-    shared type reader (`formal.type_vocab.infer_expr`) answers a bare name with the
+    shared type reader (`formal.types.infer_expr`) answers a bare name with the
     DEFAULT INTEGER TYPE, so it cannot tell `k` (an `Int`) from `q` (a pointer)
     and using it here would scale `p + q`.  So a name counts only when the
     function DECLARES it as one of `INT_TYPE_CTORS`, a literal counts because a
@@ -2954,43 +2936,6 @@ def _receiver_declared_annotation(fn, expr, decls: dict):
     return (ann, False)
 
 
-def receiver_trait_bound(fn, expr):
-    """`(type_param, bound_text_or_None)` when `expr` is a direct parameter of
-    `fn` annotated with one of `fn`'s own template parameters, else None.
-
-    The receiver-kind half of row 35 (`std/format/repr.mojo:29`:
-    `value.write_repr_to(string)` on `repr[T: Writable](value: T)`). The
-    kind machinery classifies an uninstantiated template parameter's receiver
-    by its default, so `value_method_refusal`'s generic arm used to end
-    "...would be a guess about what it means on 'int'" about a receiver the
-    source declared as a trait-bound generic -- a claim about a concrete
-    type nobody wrote. This reader answers the narrower question from the
-    declarations the AST already carries (`comptime_params` +
-    `comptime_param_annotations` + the parameter's own annotation): the
-    receiver IS the enclosing template's parameter, and its bound text --
-    if the parser recorded one -- is what names the method set it could
-    be called through once instantiated per concrete type. Direct
-    parameters only: a field or a local derived from one is a different
-    question with a different missing fact, and is not claimed here.
-    """
-    if fn is None or not isinstance(expr, F.IdentExpr):
-        return None
-    cps = getattr(fn, "comptime_params", None) or ()
-    if not cps:
-        return None
-    for p in (list(getattr(fn, "params", None) or [])):
-        if isinstance(p, (tuple, list)) and p and p[0] == expr.name \
-                and len(p) > 1 and isinstance(p[1], str):
-            ann = p[1].strip()
-            if ann in cps:
-                bound = (getattr(fn, "comptime_param_annotations", None)
-                         or {}).get(ann)
-                return (ann, bound.strip()
-                        if isinstance(bound, str) and bound.strip() else None)
-            return None
-    return None
-
-
 def _parameter_position(fn, name):
     """`fn`'s 0-based position of the parameter spelled `name`, or None.
 
@@ -3451,18 +3396,6 @@ def subscript_base_lowering(fn, obj, decls: dict, functions: dict = None,
     from a caller whose argument this image cannot place. The census above is
     the number that decides it, and it is why the fallback stays.
     """
-    # A declared LIST/TUPLE base is a `[count][e…]` BLOB, not a pointer to its
-    # element: the count at offset 0 is not a value, and the element address is
-    # `base + BLOB_HEADER_BYTES + i*stride`. `dereference_lowering` would answer
-    # "load" for the blob pointer and drop the header, so `bs[0]` returned the
-    # count (the list length) instead of the first element. The declared
-    # container names the spelling outright; no call-site inference is needed,
-    # and an unannotated/pointer parameter must still take the "load" spelling.
-    if isinstance(obj, F.IdentExpr):
-        _ann, _pointee = _receiver_declared_annotation(fn, obj, decls)
-        _base = annotation_base_name(_ann) if _ann else None
-        if _base in frozenset({"List", "Tuple", "Dict"}):
-            return ("blob", 8, False, None)
     how, why = dereference_lowering(fn, obj, decls, functions, structs_by_name,
                                     index_scaled=True)
     if how is not None:
@@ -4211,7 +4144,7 @@ MLIR_BOOL_METHODS = {
                      "holds, and an unannotated word is an integer here, so "
                      "`(receiver != 0)` would answer 1 for a `char *` that "
                      "happens to be non-null. The missing thing is the DECLARED "
-                     "TYPE and not a kind: `formal.type_vocab.BOOL_TYPE_NAMES` "
+                     "TYPE and not a kind: `formal.types.BOOL_TYPE_NAMES` "
                      "names the annotations that carry it and "
                      "`model.annotation_is_bool` is the one reader of them. "
                      "Annotate the receiver `Bool`",
@@ -4257,7 +4190,7 @@ def is_open_call(expr) -> bool:
 
 
 def _shape_guarded_refusal(method, receiver_kind, dotted, receiver_is_fd,
-                           receiver_shape, receiver_trait=None):
+                           receiver_shape):
     """The receiver-kind half of `value_method_refusal`, or None when honest.
 
     Reached only for a method that is in NEITHER string table, so everything
@@ -4335,34 +4268,6 @@ def _shape_guarded_refusal(method, receiver_kind, dotted, receiver_is_fd,
                 return None
             return list_clear_refusal(dotted, receiver_kind, receiver_shape)
         return None
-    if receiver_trait is not None:
-        # Row 35 (`value.write_repr_to()` on `repr[T: Writable](value: T)`):
-        # the receiver is the enclosing template's own parameter, so the
-        # kind it was classified as ('int' by default) is a guess about a
-        # concrete type the source never wrote. Say what the declaration
-        # actually states: a generic parameter, whose method set -- if its
-        # bound names a trait -- exists only per concrete instantiation.
-        param, bound = receiver_trait
-        who = (f"the trait-bound generic parameter `{param}`, bounded by "
-               f"`{bound}`" if bound and bound != "AnyType" else
-               f"the generic parameter `{param}`" + (
-                   f", bounded only by `{bound}`, which names no method "
-                   f"set" if bound else ""))
-        return (f"{dotted}() is a method call on a value, and this backend "
-                f"lowers only "
-                f"{', '.join(sorted(BUILTIN_VALUE_METHODS))} (on "
-                f"{_article_join(sorted({v[0] for v in VALUE_METHOD_RECEIVERS.values()}))}"
-                f") and the string methods "
-                f"{', '.join(sorted(POINTER_BOUNDED_METHODS))}"
-                f" — the receiver is "
-                f"{receiver_shape or 'a plain word'} on this path, and "
-                f"its receiver is {who}, so there is no concrete receiver "
-                f"type for either table to key {method!r} on: the method "
-                f"set is the bound's, instantiated per concrete type this "
-                f"path does not here have. Refused rather than emitted as "
-                f"a call to a symbol spelled {dotted!r}, which is what "
-                f"this used to do: the image built and then died in the "
-                f"loader")
     holds = repr(receiver_kind) if receiver_kind else "a word of unknown contents"
     return (f"{dotted}() is a method call on a value, and this backend "
             f"lowers only "
@@ -4492,28 +4397,8 @@ EMITTER_BUILTINS = {
     "range": "range_list",
     "len": "len",
     "print": "print",
-    # Both names fold an integer LITERAL through the one method both emitters
-    # define for the shape (`_emit_text_conversion_literal`); a run-time
-    # value is refused downstream. There is no `_emit_str`/`_emit_repr`:
-    # the suffixes here used to claim there were, which is what
-    # `check_emitter_builtin_agreement` measured.
-    "str": "text_conversion_literal",
-    "repr": "text_conversion_literal",
-    # `bool` was here for one day (2026-11-29, `f85a05449`) with an arm64-only
-    # `_emit_bool`, and it is GONE. The arm compared the lowered expression's
-    # ONE word against zero, which is `bool(5)` correct and `bool(a)` for an
-    # `Optional[...]` a plausible wrong number: the answer there is "does this
-    # optional HAVE a value", not "is its payload word non-zero", and the
-    # arm64 image printed `1` for `var a: Optional[Bool] = None` where CPython
-    # prints `0`. x86_64 never had the arm, so the two backends also disagreed
-    # about whether the spelling was supported at all. `NOT_LOWERED_BUILTINS`
-    # is the settled answer (one sentence for both backends, naming the
-    # compare-and-normalize that would have to be written out), and
-    # `test_formal_optional.py`'s two `bool(...)` refusal rows pin it.
-    "sorted": "sorted",
-    "list": "list",
-    "sum": "sum",
-    "enumerate": "enumerate",
+    "str": "str",
+    "repr": "repr",
     # `ord`, `chr` and `hash` are here for a reason that is not "the backend can
     # do them": ONE of them can and two cannot, and all three reached the LINKER
     # as dangling symbols before, because a name absent from this table is a
@@ -4528,18 +4413,6 @@ EMITTER_BUILTINS = {
 }
 
 
-# The `EMITTER_BUILTINS` names that an emitter REFUSES by name instead of
-# lowering. Both emitters dispatch these in the same `if name == …` chain as the
-# lowered names, because the chain is what owns every builtin the backend has an
-# opinion about, and each arm raises a refusal rather than emitting code. They
-# are in `EMITTER_BUILTINS` for that dispatch and for `FRAME_VARIADIC_BUILTIN_CALLS`,
-# but they are NOT lowered, so the pre-pass in `not_lowered_builtin_refusal` must
-# not defer them to the emitter: deferring is what let the emitter's own
-# `is refused on this path: …` sentence stand in for the table's
-# `is not lowered on this path …` one, and the proof census marks only the latter.
-EMITTER_REFUSED_BY_NAME = frozenset({"sorted", "list", "sum", "enumerate"})
-
-
 def emitter_lowers(name: str) -> bool:
     """True when a backend's call emitter lowers a call to `name` ITSELF.
 
@@ -4547,12 +4420,6 @@ def emitter_lowers(name: str) -> bool:
     name == …` chains all have to answer the same way, asked here once.
     """
     return name in EMITTER_BUILTINS
-
-
-def emitter_answers(name: str) -> bool:
-    """True when an emitter LOWERS `name` to code, as opposed to dispatching it
-    only to refuse it. `emitter_lowers` minus `EMITTER_REFUSED_BY_NAME`."""
-    return emitter_lowers(name) and name not in EMITTER_REFUSED_BY_NAME
 
 
 def builtin_function(name: str):

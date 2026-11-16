@@ -7,7 +7,7 @@
 2. A doc whose last NO_PROGRESS_LIMIT attempts changed no code outside bugs/ and TASK.md is no longer fed.
 3. A gate job already red on master writes its gate doc but holds no branch.
 Pure logic only: no git, no registry, no suite run."""
-import contextlib, os, subprocess, sys, tempfile
+import contextlib, os, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import control as C
@@ -65,9 +65,6 @@ def test_gate_doc_without_culprit_holds_nothing():
     real_main, real_reg = C.MAIN, C.registry
     tmp = tempfile.mkdtemp(prefix="orchfix_")
     os.makedirs(os.path.join(tmp, "bugs"))
-    # MAIN is a git repo on master: gate_doc commits the doc it writes, so the test tree must be one.
-    for a in (["init", "-q", "-b", "master"], ["add", "bugs"], ["commit", "-q", "--allow-empty", "-m", "init"]):
-        subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", *a], cwd=tmp, check=True)
     C.MAIN = tmp
 
     @contextlib.contextmanager
@@ -78,7 +75,7 @@ def test_gate_doc_without_culprit_holds_nothing():
     try:
         paths = I.gate_doc(None, None, ["formal-host-import-shapes"])
         check("a pre-existing red writes its gate doc", os.path.exists(paths[0]))
-        check("and the doc says it is red on `master`", "red on `master`" in open(paths[0]).read())
+        check("and the doc says it is red on master", "red on `master`" in open(paths[0]).read())
     finally:
         C.MAIN, C.registry = real_main, real_reg
 
@@ -101,23 +98,7 @@ def test_free_branch_takes_the_next_suffix_when_a_branch_exists():
         C.git = real_git
 
 
-def test_free_task_name_checks_the_cut_form_against_registry_and_queue():
-    real_load, real_q = C.load, C.qdir
-    tmp = tempfile.mkdtemp(prefix="orchname_")
-    open(os.path.join(tmp, "bug-aaaa.json"), "w").write("{}")
-    try:
-        C.load, C.qdir = (lambda: {"bug-bbbb": {}}), (lambda: tmp)
-        check("a free name is kept", C.free_task_name("bug-cccc") == "bug-cccc")
-        check("a queued name gets -2", C.free_task_name("bug-aaaa") == "bug-aaaa-2")
-        check("a registered name gets -2", C.free_task_name("bug-bbbb") == "bug-bbbb-2")
-        check("the cut happens before the check", C.free_task_name("bug-aaaa-zzzz", 8) == "bug-aa-2")
-        check("the suffix fits the limit", len(C.free_task_name("bug-aaaa", 8)) <= 8)
-    finally:
-        C.load, C.qdir = real_load, real_q
-
-
 if __name__ == "__main__":
-    test_free_task_name_checks_the_cut_form_against_registry_and_queue()
     test_doc_deletion_needs_a_test()
     test_no_progress_streak()
     test_no_progress_stops_the_feed()

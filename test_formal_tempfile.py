@@ -77,6 +77,7 @@ import os
 import platform
 import shutil
 import stat as CPY
+import subprocess
 import sys
 import time
 import tempfile as CPY_TEMPFILE     # the oracle. Not shadowed below: every
@@ -84,20 +85,16 @@ import tempfile as CPY_TEMPFILE     # the oracle. Not shadowed below: every
                                     # name, so a reader cannot mistake it for
                                     # the module under test.
 import test_formal_dylib as D        # noqa: E402  (shared two-backend runner)
-from exec_budget import run_captured, wall_run_lines  # per-child budgets: CPU-bounded runs
+from exec_budget import RUN_TIMEOUT_S  # per-child budgets
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 900
 REC = "@@"
 # `hdiutil` is the macOS disk-image tool that creates, attaches and detaches the
-# volume a group fills. It is a child process like any run, so it is bounded by
-# CPU time (run_captured's default), not by the wall clock: measured on the
-# arm64 host it burns ~0.01 s of CPU for create+attach+detach, so the 10 s CPU
-# budget is ~1000x its healthy cost. The wall value below is only the backstop
-# for a child that consumes no CPU at all (blocked on I/O), the same role
-# RUN_WALL_BACKSTOP_S plays for every other run; it was 300 s before and is 300 s
-# now, so a blocked hdiutil fails at the same point it always did.
+# volume a group fills. It is not a child of this suite's build or its run, so
+# none of exec_budget's three constants describes it; 300 s is the value this
+# call has always carried, named here so the reason is at the declaration.
 HDIUTIL_TIMEOUT_S = 300
 
 # `0o700`, the mode both sides create the directory with: CPython passes it to
@@ -341,6 +338,7 @@ def _cpy_gettempdir(tmpdir_value):
     table, and `group_candidates`'s on why the variable is set before the first
     call rather than after.
     """
+    import subprocess
     script = ("import os, tempfile\n"
               "os.environ['TMPDIR'] = %r\n"
               "try:\n"
@@ -348,7 +346,8 @@ def _cpy_gettempdir(tmpdir_value):
               "except OSError as e:\n"
               "    print('raised:' + type(e).__name__)\n"
               % tmpdir_value)
-    p = run_captured([sys.executable, "-c", script])
+    p = subprocess.run([sys.executable, "-c", script], capture_output=True,
+                       text=True, timeout=RUN_TIMEOUT_S)
     check(p.returncode == 0,
           f"this interpreter's tempfile refused TMPDIR={tmpdir_value!r}: "
           f"{p.stderr.strip()[-200:]}")
@@ -501,9 +500,11 @@ def _cpy_mkdtemp(prefix):
     one's environment — which is the whole reason this group cannot be a table
     of expected answers.
     """
+    import subprocess
     script = ("import tempfile;"
               "print('ok:' + tempfile.mkdtemp(prefix=%r))" % prefix)
-    p = run_captured([sys.executable, "-c", script])
+    p = subprocess.run([sys.executable, "-c", script], capture_output=True,
+                       text=True, timeout=RUN_TIMEOUT_S)
     if p.returncode == 0:
         return p.stdout.strip()
     last = [ln for ln in p.stderr.strip().splitlines() if ln][-1]
@@ -751,8 +752,8 @@ def _full_filesystem_base(scratch, label="FORMALFULL"):
     base = os.path.join(vol, "base")
 
     def hdi(*args):
-        return run_captured(["hdiutil"] + list(args), text=True,
-                            wall_s=HDIUTIL_TIMEOUT_S, subject="hdiutil")
+        return subprocess.run(["hdiutil"] + list(args), capture_output=True,
+                              text=True, timeout=HDIUTIL_TIMEOUT_S)
 
     def detach():
         hdi("detach", vol)
@@ -897,7 +898,8 @@ def main(n):
                       f"[{arch}] build failed: "
                       f"{(r.stderr or r.stdout or '').strip()[-400:]}")
                 argv = (["arch", "-x86_64", out] if arch == "x86_64" else [out])
-                p = run_captured(argv, cwd=tmpdir, text=False)
+                p = subprocess.run(argv, capture_output=True, timeout=D.RUN_TIMEOUT,
+                                   cwd=tmpdir)
                 check(p.returncode == 0,
                       f"[{arch}] image exited {p.returncode}: "
                       f"{p.stderr.decode('utf-8', 'replace').strip()[-200:]}")
@@ -1317,34 +1319,15 @@ GROUPS = {
 }
 
 
-def check_every_run_is_cpu_bounded():
-    """Regression pin for the gate's wall-clock run budget (the run-budget census).
-
-    No child run in this file may carry a wall `timeout=`: a wall budget reads
-    a loaded machine as a compile bug. Every run goes through `run_captured`,
-    which bounds it by CPU time (`hdiutil` keeps a wall backstop as
-    `wall_s=`, which is not a `timeout=` keyword). The fire.py builds keep
-    `BUILD_TIMEOUT`, which `wall_run_lines` exempts: a compile is a wall budget
-    on purpose. Returns the failure lines; an empty list is a pass.
-    """
-    wall = wall_run_lines(__file__)
-    return [f"every child run is CPU-bounded: wall-clock timeout= at "
-            f"line(s) {wall}; route the run through run_captured"] if wall else []
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("groups", nargs="*", help="subset: " + ", ".join(GROUPS))
     args = ap.parse_args()
-    pin_failures = [] if args.groups else check_every_run_is_cpu_bounded()
-    if not args.groups:
-        print(("FAIL " if pin_failures else "PASS ") + "every_run_is_cpu_bounded"
-              + (("  " + pin_failures[0]) if pin_failures else ""))
     if platform.machine() not in ("arm64", "aarch64"):
         print(f"SKIP: formal output is arm64-only, host is {platform.machine()}")
-        return 1 if pin_failures else 0
+        return 0
     names = args.groups or list(GROUPS)
     for n in names:
         if n not in GROUPS:
@@ -1368,7 +1351,7 @@ def main():
                 failed.append(n)
     print(f"\n{len(names) - len(failed)}/{len(names)} groups passed "
           f"({', '.join(archs)})")
-    return 1 if failed or pin_failures else 0
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

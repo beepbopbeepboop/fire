@@ -15,22 +15,12 @@ def test_implicit_string_concat():
     test_content = 'def f():\n    x = "first"\n        "second"\n    return x\n'
 
     fd, test_file = tempfile.mkstemp(suffix='.mojo')
-    out_file = test_file + '.bin'
     try:
         with os.fdopen(fd, 'w') as f:
             f.write(test_content)
 
-        # `-o` keeps the built binary beside the source in the temp dir:
-        # `fire.py build` without `-o` names the output after the input's
-        # basename minus the extension and resolves it against the CWD (the
-        # repo root here, not the source's temp dir), which would leave an
-        # untracked executable in the checkout on every run. Same convention
-        # as the sibling build tests (test_comptime_parity.py,
-        # test_regress_formal_known_limits_4326.py);
-        # test_implicit_string_concat_cleanup.py pins that the tree stays
-        # clean.
         result = subprocess.run(
-            ['python3', 'fire.py', 'build', '-o', out_file, test_file],
+            ['python3', 'fire.py', 'build', test_file],
             capture_output=True, text=True,
             cwd=os.path.dirname(__file__) or '.',
         )
@@ -44,13 +34,7 @@ def test_implicit_string_concat():
         )
         print("✓ Implicit string concatenation test passed")
     finally:
-        # The build only produces out_file on success, so a failed build's
-        # missing binary must not turn cleanup into a second failure.
-        for path in (test_file, out_file):
-            try:
-                os.unlink(path)
-            except OSError:
-                pass
+        os.unlink(test_file)
 
 
 if __name__ == '__main__':

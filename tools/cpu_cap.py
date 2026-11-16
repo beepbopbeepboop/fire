@@ -12,17 +12,13 @@ loop therefore stops itself, instead of running for days.
 Policy (tools/cpu_policy.json): the default starts at 2 hours. A task may ask for more, up to the
 ceiling (7 days), with --hours. `ratchet` only ever LOWERS the default: it is set to twice the 90th
 percentile of recent measured runs, never below the floor (10 minutes), and only once there are at
-least FLOOR_RUNS measured runs. Records live in the fleet control directory's cpu/ subdir —
-control.ctl_dir(), the one funnel for live control data across every copy of the tree (worktrees,
-sibling checkouts): MAIN/.git/control is that directory only from the main checkout, and diverges
-or breaks everywhere else (.git is a FILE in a worktree)."""
+least FLOOR_RUNS measured runs. Records live in .git/control/cpu/, one JSON file per run."""
 import argparse, glob, json, os, resource, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-import control as C
+MAIN = os.path.dirname(HERE)
 POLICY = os.path.join(HERE, "cpu_policy.json")
-RECDIR = os.path.join(C.ctl_dir(), "cpu")
+RECDIR = os.path.join(MAIN, ".git", "control", "cpu")
 FLOOR_RUNS = 5
 GRACE_S = 60
 

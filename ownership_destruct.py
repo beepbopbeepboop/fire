@@ -114,7 +114,6 @@ documented tradeoffs):
 import dataclasses
 import fire_compiler as N
 from fire_compiler import is_fstring_literal
-from fire_compiler import _as_ident_node, _as_member_node, _as_callexpr_node, _as_set
 from ownership_check import _terminates, _block_terminates
 
 
@@ -227,416 +226,6 @@ def _is_fresh_string_expr(node) -> bool:
     return _is_string_percent_expr(node)
 
 
-def _provably_str_expr(node, str_params, str_locals=None, recv_struct=None, str_fields=None) -> bool:
-    """True iff `node`'s value is certainly a string, proved syntactically:
-    a parameter annotated `str`/`char *` (`str_params`), a local every one of
-    whose bindings was itself provably string (`str_locals`, name -> bool,
-    built by `_census_str_locals`), a plain string literal, a slice or `+` of
-    provably-string operands (both sides), an f-string, or a member of a
-    receiver whose struct is known (`recv_struct`: receiver name -> struct
-    name) and whose field is proven string-typed for that struct
-    (`str_fields`: struct name -> proven-string field names, built by
-    infra_infer._build_str_field_table from EVERY store in the struct)."""
-    if node is None:
-        return False
-    if isinstance(node, N.IdentExpr):
-        _nm = _as_str(node.name)
-        # A recorded local binding governs over the parameter fact: a
-        # parameter REBOUND by a non-string assignment is no longer the
-        # annotated parameter's value (the census records that binding).
-        if str_locals is not None and _nm in str_locals:
-            return bool(str_locals[_nm])
-        return _nm in str_params
-    if isinstance(node, N.StringLiteral):
-        return not getattr(node, 'is_bytes', False)
-    if isinstance(node, N.SliceExpr):
-        return _provably_str_expr(node.obj, str_params, str_locals, recv_struct, str_fields)
-    if isinstance(node, N.BinaryOp) and node.op == '+':
-        return (_provably_str_expr(node.left, str_params, str_locals, recv_struct, str_fields)
-                and _provably_str_expr(node.right, str_params, str_locals, recv_struct, str_fields))
-    if isinstance(node, N.MemberExpr) and recv_struct is not None and str_fields is not None:
-        if isinstance(node.obj, N.IdentExpr):
-            _rn = _as_str(node.obj.name)
-            if _rn in recv_struct:
-                _sn = _as_str(recv_struct[_rn])
-                if _sn in str_fields:
-                    _sf = str_fields[_sn]
-                    return _as_str(node.member) in _sf
-        return False
-    return is_fstring_literal(node)
-
-
-def _is_fresh_bytes_expr(node, str_params, funcs, str_locals=None, recv_struct=None, str_fields=None) -> bool:
-    """True iff `node`'s value is a brand-new MojoBytes allocation by
-    construction, so a callee returning it hands the caller sole ownership:
-
-      - `bytes(...)` / `bytearray(...)` -- every lowering arm of
-        `_lc_bytes_ctor`/`_lc_bytearray_ctor` allocates (`mojo_bytes_empty`/
-        `_zeros` are fresh `mojo_bytes_alloc` calls; copy/from_str/from_list/
-        memoryview_tobytes likewise; bytearray then marks that allocation).
-        Declined when the module defines its own `bytes`/`bytearray`
-        (`funcs` knows it), where the call may be the user's function.
-      - `<provably-str>.encode(...)` -- the char* lowering is
-        `mojo_bytes_from_str`, always an allocation. The receiver bound is
-        load-bearing: on a bytes receiver the lowering returns the receiver
-        itself (measured: `b.encode()` -> `return b;`), and on a user struct
-        it is the struct's own method, which may return stored storage --
-        both would make a caller's free a use-after-free.
-      - a `b"..."` literal -- its one lowering builds `mojo_bytes_new_lit`
-        at the literal site, a fresh allocation per evaluation (unlike a
-        plain string literal, which is pooled and never credited here).
-    """
-    if isinstance(node, N.StringLiteral):
-        return bool(getattr(node, 'is_bytes', False))
-    if not isinstance(node, N.CallExpr):
-        return False
-    if isinstance(node.func, N.IdentExpr):
-        _nm = _as_str(node.func.name)
-        if _nm in ('bytes', 'bytearray'):
-            if funcs and _nm in funcs:
-                return False
-            return True
-        return False
-    if (isinstance(node.func, N.MemberExpr)
-            and _as_str(node.func.member) == 'encode'):
-        return _provably_str_expr(node.func.obj, str_params, str_locals, recv_struct, str_fields)
-    return False
-
-
-def _is_fresh_returning_call(node, funcs, methods, structs, chain: list, str_fields=None) -> bool:
-    """True iff `node` is a call to a plain identifier-named function in the
-    `funcs` table that `_analyze_returns_fresh` itself proves fresh-returning
-    (every path returning a display / fresh-string / fresh-bytes value, or
-    itself only such transitive calls).
-
-    Transitivity is the whole point: a wrapper `def mk2(s): return mk(s)`
-    hands its caller exactly the brand-new container `mk` built, so crediting
-    `mk2` (and freeing its result at read-once consumers) is as sound as
-    crediting `mk` -- and declining it leaked the temp per call (measured:
-    the direct, local-bound and two-hop shapes all declined before this).
-
-    Bounds, each load-bearing:
-      - identifier callees only, looked up in `funcs` by PRESENCE test +
-        indexed read (an untyped `.get()` miss is the truthy None box in the
-        compiled compiler -- this module's standing trap). A method call
-        declines: which body runs depends on the receiver's type, which this
-        analysis does not prove here.
-      - a callee already on `chain` (the names `_analyze_returns_fresh` is
-        currently proving, innermost last) declines, so direct and mutual
-        recursion terminate as "not proven" instead of recursing forever;
-      - the chain is capped at 4 names (`_summarize_params` caps its own
-        chain at 2 the same way, and the two chains are threaded through
-        each other -- see `_summarize_params`): deeper wrapper chains
-        simply leak.
-      - the callee must pass the FULL analysis, so this module's existing
-        refusals carry across the hop untouched: async/generator/decorated
-        callees, a path falling off the end or returning None/a parameter/
-        a field, and a closure capturing the returned local all decline the
-        wrapper too. An identity callee (`return l`) therefore launders
-        nothing.
-    """
-    if not isinstance(node, N.CallExpr):
-        return False
-    if not isinstance(node.func, N.IdentExpr):
-        return False
-    _nm = _as_str(node.func.name)
-    if _nm == '' or _nm in chain or len(chain) >= 4:
-        return False
-    if not funcs or _nm not in funcs:
-        return False
-    _callee = funcs[_nm]
-    return _analyze_returns_fresh(_callee, funcs, methods, structs, chain, str_fields)
-
-
-def _target_ident_names(tgt, out: list) -> None:
-    """Append every plain name `tgt` binds (identifier, or tuple/list of
-    them) to `out`. A subscript/member target binds no name. ForStmt and
-    Generator targets arrive as TEXT (`'t'`, `'(a, b)'`), so a string target
-    is split on commas after stripping the brackets."""
-    if isinstance(tgt, str):
-        _s = tgt.strip()
-        if _s[:1] in ('(', '['):
-            _s = _s[1:]
-        if _s[-1:] in (')', ']'):
-            _s = _s[:-1]
-        for _part in _s.split(','):
-            _pn = _part.strip().lstrip('*')
-            if _pn != '':
-                out.append(_pn)
-    elif isinstance(tgt, N.IdentExpr):
-        out.append(_as_str(tgt.name))
-    elif isinstance(tgt, (N.TupleExpr, N.ListExpr)):
-        for _e in tgt.elements:
-            _target_ident_names(_e, out)
-
-
-def _collect_ident_names(node, out: list) -> None:
-    """Append the name of every IdentExpr under `node` to `out` (generic
-    walk; used only to POISON names found in match patterns)."""
-    if isinstance(node, (list, tuple)):
-        for _item in node:
-            _collect_ident_names(_item, out)
-        return
-    if not _is_node(node):
-        return
-    if isinstance(node, N.IdentExpr):
-        out.append(_as_str(node.name))
-        return
-    for _f in dataclasses.fields(node):
-        _collect_ident_names(getattr(node, _f.name), out)
-
-
-def _census_note(facts: _FuncFacts, name: str, proven: bool) -> None:
-    """Record one binding of `name` in the str-local census: True only while
-    EVERY binding recorded so far was proven string (presence + indexed
-    read, never `.get()` -- this module's standing trap)."""
-    if name == '':
-        return
-    _prev = True
-    if name in facts.str_locals:
-        _prev = bool(facts.str_locals[name])
-    facts.str_locals[name] = _prev and proven
-
-
-def _census_note_target(facts: _FuncFacts, tgt, rhs, ann_str: bool) -> None:
-    """Record the binding(s) of an assign/var target. A plain identifier is
-    proven iff its annotation is string-typed or its RHS is provably string
-    against the facts recorded SO FAR (the walk is sequential, so a name
-    proven only by a later assignment declines -- safe); a tuple target is
-    proven elementwise against a tuple RHS of the same length, and poisoned
-    in every other shape."""
-    if isinstance(tgt, str):
-        _proven0 = ann_str or _provably_str_expr(rhs, facts.str_params, facts.str_locals, facts.recv_struct, facts.str_fields)
-        _census_note(facts, tgt, _proven0)
-        return
-    if isinstance(tgt, N.IdentExpr):
-        _proven = ann_str or _provably_str_expr(rhs, facts.str_params, facts.str_locals, facts.recv_struct, facts.str_fields)
-        _census_note(facts, _as_str(tgt.name), _proven)
-        return
-    if isinstance(tgt, (N.TupleExpr, N.ListExpr)) and isinstance(rhs, (N.TupleExpr, N.ListExpr)) \
-            and len(tgt.elements) == len(rhs.elements):
-        for _ei in range(len(tgt.elements)):
-            _census_note_target(facts, tgt.elements[_ei], rhs.elements[_ei], False)
-        return
-    _names: list = []
-    _target_ident_names(tgt, _names)
-    for _nm in _names:
-        _census_note(facts, _nm, False)
-
-
-def _census_walk(node, facts: _FuncFacts) -> None:
-    """Sequential whole-body census of every binding form, for
-    `analyze_returns_fresh`'s encode() receivers (a20n463). Each binding is
-    recorded in `facts.str_locals` (see `_census_note`); forms whose RHS
-    cannot be proven string here -- for/comprehension/except/with targets,
-    walrus, augmented assigns, tuple unpacks of a non-tuple RHS, imports,
-    `del`, globals, match-pattern captures, and nested-scope names (whose
-    bodies are NOT walked: an inner assignment must never credit an outer
-    name) -- record False. Declining is the only failure mode; a recorded
-    True means every binding the walk reached was provably string at the
-    point it was recorded."""
-    if isinstance(node, (list, tuple)):
-        for _item in node:
-            _census_walk(_item, facts)
-        return
-    if not _is_node(node):
-        return
-    if isinstance(node, N.FunctionDef):
-        _census_note(facts, _as_str(node.name), False)
-        for _pn, _pa in (node.params or []):
-            _census_note(facts, _as_str(_pn).lstrip('*'), False)
-        for _f in dataclasses.fields(node):
-            if _f.name != 'body':
-                _census_walk(getattr(node, _f.name), facts)
-        return
-    if isinstance(node, N.LambdaExpr):
-        for _p in (node.params or []):
-            if isinstance(_p, str):
-                _census_note(facts, _p.lstrip('*'), False)
-            elif isinstance(_p, (list, tuple)) and len(_p) > 0:
-                _census_note(facts, _as_str(_p[0]).lstrip('*'), False)
-        for _f in dataclasses.fields(node):
-            if _f.name != 'body':
-                _census_walk(getattr(node, _f.name), facts)
-        return
-    if isinstance(node, N.VarDecl):
-        _ann_str = node.type_ann in ('str', 'char *')
-        _census_note_target(facts, N.IdentExpr(name=node.name), node.value, _ann_str)
-        if isinstance(node.type_ann, str) and node.type_ann != '':
-            _cn = _as_str(node.name)
-            if _cn in facts.recv_struct and facts.recv_struct[_cn] != node.type_ann:
-                facts.recv_struct[_cn] = ''
-            elif _cn not in facts.recv_struct:
-                facts.recv_struct[_cn] = node.type_ann
-        _census_walk(node.value, facts)
-        return
-    if isinstance(node, N.AssignStmt):
-        _ann_str = getattr(node, 'type_ann', None) in ('str', 'char *')
-        _census_note_target(facts, node.target, node.value, _ann_str)
-        if _ann_str and isinstance(node.target, N.IdentExpr):
-            _cn2 = _as_str(node.target.name)
-            _ta = _as_str(getattr(node, 'type_ann', ''))
-            if _cn2 in facts.recv_struct and facts.recv_struct[_cn2] != _ta:
-                facts.recv_struct[_cn2] = ''
-            elif _cn2 not in facts.recv_struct:
-                facts.recv_struct[_cn2] = _ta
-        _census_walk(node.value, facts)
-        _census_walk(node.target, facts)
-        return
-    if isinstance(node, (N.ForStmt, N.ComptimeForStmt)):
-        _names2: list = []
-        _target_ident_names(node.target, _names2)
-        for _nm2 in _names2:
-            _census_note(facts, _nm2, False)
-        _census_walk(node.iterable, facts)
-        _census_walk(node.body, facts)
-        _census_walk(getattr(node, 'else_body', None), facts)
-        return
-    if isinstance(node, N.Generator):
-        _names3: list = []
-        _target_ident_names(node.target, _names3)
-        for _nm3 in _names3:
-            _census_note(facts, _nm3, False)
-        _census_walk(node.iterable, facts)
-        _census_walk(node.conditions, facts)
-        return
-    if isinstance(node, N.ExceptHandler):
-        _hn = getattr(node, 'name', None)
-        if isinstance(_hn, str):
-            _census_note(facts, _hn, False)
-        elif isinstance(_hn, N.IdentExpr):
-            _census_note(facts, _as_str(_hn.name), False)
-        _census_walk(node.body, facts)
-        _census_walk(node.exc_type, facts)
-        return
-    if isinstance(node, N.WithItem):
-        _al = getattr(node, 'alias', None)
-        if isinstance(_al, str):
-            _census_note(facts, _al, False)
-        elif isinstance(_al, N.IdentExpr):
-            _census_note(facts, _as_str(_al.name), False)
-        _census_walk(node.expr, facts)
-        return
-    if isinstance(node, N.WalrusExpr):
-        _census_note(facts, _as_str(node.name), False)
-        _census_walk(node.value, facts)
-        return
-    if isinstance(node, N.AugAssignStmt):
-        _names4: list = []
-        _target_ident_names(node.target, _names4)
-        for _nm4 in _names4:
-            _census_note(facts, _nm4, False)
-        _census_walk(node.value, facts)
-        return
-    if isinstance(node, N.MatchCase):
-        _pats: list = []
-        _collect_ident_names(getattr(node, 'patterns', None), _pats)
-        for _pn2 in _pats:
-            _census_note(facts, _pn2, False)
-        _census_walk(node.body, facts)
-        _census_walk(getattr(node, 'guard', None), facts)
-        return
-    if isinstance(node, N.ImportStmt):
-        _im = getattr(node, 'alias', None)
-        if not (isinstance(_im, str) and _im != ''):
-            _im = _as_str(getattr(node, 'module', '')).split('.')[0]
-        _census_note(facts, _as_str(_im), False)
-        return
-    if isinstance(node, N.FromImportStmt):
-        for _src in (getattr(node, 'name_alias_strs', None) or [], getattr(node, 'names', None) or []):
-            for _ent in _src:
-                if isinstance(_ent, str):
-                    _toks = _ent.replace(',', ' ').split()
-                    if _toks:
-                        _census_note(facts, _toks[-1], False)
-        return
-    if isinstance(node, (N.GlobalStmt, N.NonlocalStmt)):
-        for _gn in (node.names or []):
-            _census_note(facts, _as_str(_gn), False)
-        return
-    if isinstance(node, N.DelStmt):
-        for _dt in (node.targets or []):
-            _dnames: list = []
-            _target_ident_names(_dt, _dnames)
-            for _dnm in _dnames:
-                _census_note(facts, _dnm, False)
-        return
-    if isinstance(node, N.ComptimeVarStmt):
-        _tgt5 = getattr(node, 'target', None)
-        _census_note_target(facts, _tgt5, getattr(node, 'value', None),
-                            getattr(node, 'type_ann', None) in ('str', 'char *'))
-        _census_walk(getattr(node, 'value', None), facts)
-        return
-    if isinstance(node, N.StructDef):
-        _census_note(facts, _as_str(node.name), False)
-        for _f2 in dataclasses.fields(node):
-            if _f2.name not in ('methods', 'nested_structs'):
-                _census_walk(getattr(node, _f2.name), facts)
-        return
-    for _f3 in dataclasses.fields(node):
-        _census_walk(getattr(node, _f3.name), facts)
-
-
-def _census_str_locals(body, facts: _FuncFacts) -> None:
-    """Run `_census_walk` over a function body (see its docstring)."""
-    _census_walk(body, facts)
-
-
-def _find_assign_rhs(node, name: str):
-    """The RHS of the (single, per the caller's assign-count gate) plain
-    `name = ...` / `var name = ...` binding under `node`, else None. Nested
-    scopes are not entered. Used only to collect definite-assignment needs
-    for a bare-returned local's encode() receiver."""
-    if isinstance(node, (list, tuple)):
-        for _item in node:
-            _r = _find_assign_rhs(_item, name)
-            if _r is not None:
-                return _r
-        return None
-    if not _is_node(node):
-        return None
-    if isinstance(node, (N.FunctionDef, N.LambdaExpr)):
-        return None
-    if isinstance(node, N.VarDecl) and _as_str(node.name) == name:
-        return node.value
-    if isinstance(node, N.AssignStmt) and isinstance(node.target, N.IdentExpr) \
-            and _as_str(node.target.name) == name:
-        return node.value
-    for _f in dataclasses.fields(node):
-        _r2 = _find_assign_rhs(getattr(node, _f.name), name)
-        if _r2 is not None:
-            return _r2
-    return None
-
-
-def _encode_receiver_names(node, facts: _FuncFacts, out: set) -> None:
-    """Collect the local names an encode() receiver expression reads through
-    the shapes `_provably_str_expr` credits (identifier, slice, `+`, member
-    root): those locals must be definitely assigned wherever the encode()
-    runs, exactly like a bare-returned local. Parameters are excluded by
-    the caller."""
-    if isinstance(node, N.CallExpr) and isinstance(node.func, N.MemberExpr) \
-            and _as_str(node.func.member) == 'encode':
-        _encode_receiver_names(node.func.obj, facts, out)
-        return
-    if isinstance(node, N.SliceExpr):
-        _encode_receiver_names(node.obj, facts, out)
-        return
-    if isinstance(node, N.BinaryOp) and node.op == '+':
-        _encode_receiver_names(node.left, facts, out)
-        _encode_receiver_names(node.right, facts, out)
-        return
-    if isinstance(node, N.MemberExpr):
-        _root = node
-        while isinstance(_root, N.MemberExpr):
-            _root = _root.obj
-        if isinstance(_root, N.IdentExpr):
-            out.add(_as_str(_root.name))
-        return
-    if isinstance(node, N.IdentExpr):
-        out.add(_as_str(node.name))
-
-
 def _is_maybe_fresh_expr(node) -> bool:
     """A right-hand side that MAY build a brand-new container the assigned name
     would solely own: a call (a runtime function such as `.split()`/`.keys()`,
@@ -682,8 +271,8 @@ class _FuncFacts:
     — see module docstring for exactly what each disqualifies."""
 
     def __init__(self):
-        self.assign_count: dict[str, int] = {}       # name -> int
-        self.all_ctor_assigns: dict[str, bool] = {}  # name -> bool (True until proven False)
+        self.assign_count = {}       # name -> int
+        self.all_ctor_assigns = {}   # name -> bool (True until proven False)
         self.disqualified = set()    # names ruled out by rules 3-8
         # Callee parameter summaries (see `_summarize_params`): memo maps a
         # callee's name to the '|'-joined names of its non-escaping
@@ -697,35 +286,7 @@ class _FuncFacts:
         # (recorded, not an escape) and needs to know which names were built
         # ONLY by container displays, not merely by "maybe fresh" calls.
         self.allow_return = False
-        self.all_display: dict[str, bool] = {}       # name -> bool: every assignment a display
-        # Str-annotated parameter names of the function under analysis
-        # (analyze_returns_fresh only; empty for every other scan, which
-        # leaves `_is_fresh_bytes_expr` declining encode() receivers).
-        self.str_params = set()
-        # Binding census for `analyze_returns_fresh` (a20n463): `str_locals`
-        # maps a local name to True iff EVERY binding of it the census walk
-        # found was provably string when recorded (any binding form the
-        # census cannot prove -- a for/comprehension/except/walrus/import
-        # target, a tuple unpack, an augmented assign -- records False, and
-        # False is sticky). `recv_struct` maps a receiver name to its struct
-        # name (from a parameter annotation, a `Struct(...)` prescan bind, or
-        # a `var x: Struct` annotation) for member-receiver `encode()` proofs;
-        # `str_fields` maps a struct name to its proven-string field names.
-        # All three stay empty outside an `analyze_returns_fresh` scan, which
-        # leaves every encode() receiver but a parameter's declined there.
-        self.str_locals: dict[str, bool] = {}
-        self.recv_struct: dict[str, str] = {}
-        self.str_fields: dict = {}
-        # Chain of `analyze_returns_fresh` callees currently being proved
-        # fresh for THIS function (names, innermost last; empty outside an
-        # `analyze_returns_fresh` scan). A transitive fresh-returning call
-        # (`_is_fresh_returning_call`, consulted at the assignment site below)
-        # declines any callee already on the chain, which is what makes a
-        # direct or mutual recursion terminate as "not proven" instead of
-        # recursing forever. Kept separate from `visiting` above: that list
-        # is `_summarize_params`' own chain, and seeding it with these names
-        # would change escape summaries this scan does not own.
-        self.fresh_chain: list = []
+        self.all_display = {}        # name -> bool: every assignment a display
         # Struct instances. `structs` maps a struct name to {method name:
         # FunctionDef} for the module's structs whose constructor the caller has
         # vetted (see infra_infer._build_analysis_structs); `struct_bound` maps
@@ -736,17 +297,10 @@ class _FuncFacts:
         self.struct_bound = {}
 
     def note_assign(self, name: str, is_ctor: bool, is_display: bool = False):
-        _n0: int = 0
-        if name in self.assign_count:
-            _n0 = self.assign_count[name]
-        self.assign_count[name] = _n0 + 1
-        prev: bool = True
-        if name in self.all_ctor_assigns:
-            prev = self.all_ctor_assigns[name]
+        self.assign_count[name] = self.assign_count.get(name, 0) + 1
+        prev = self.all_ctor_assigns.get(name, True)
         self.all_ctor_assigns[name] = prev and is_ctor
-        prev_d: bool = True
-        if name in self.all_display:
-            prev_d = self.all_display[name]
+        prev_d = self.all_display.get(name, True)
         self.all_display[name] = prev_d and is_display
 
     def disqualify(self, name: str):
@@ -773,13 +327,8 @@ class _FuncFacts:
         # dict-key-derived) `name` sidesteps whatever `.items()`-pair
         # unpacking loses.
         for name in self.assign_count:
-            # Presence test + indexed read, not `.get(name)`: a `.get` with no
-            # default of a value the compiler cannot type is the BOXED read
-            # (`count == 1` compared a box with the int 1, so no local was ever
-            # a candidate and no list was stack-allocated or freed).
-            count: int = self.assign_count[name]
-            if (count == 1 and name in self.all_ctor_assigns
-                    and self.all_ctor_assigns[name]
+            count = self.assign_count.get(name)
+            if (count == 1 and self.all_ctor_assigns.get(name)
                     and name not in self.disqualified):
                 out.add(name)
         return out
@@ -794,8 +343,7 @@ class _FuncFacts:
         Keys only, for the same self-hosting reason as `candidates()`."""
         out = set()
         for name in self.assign_count:
-            if (name in self.all_ctor_assigns and self.all_ctor_assigns[name]
-                    and name not in self.disqualified):
+            if self.all_ctor_assigns.get(name) and name not in self.disqualified:
                 out.add(name)
         return out
 
@@ -807,33 +355,15 @@ def _resolve_callee(func, funcs, methods):
     independently readable and because the two modules may diverge once
     Phase 3 proper starts (this one may need finer-grained per-call-site
     info Phase 2 never needed)."""
-    # `_as_*_node` views, not raw chained reads: the compiled backend refines
-    # neither a chained expression nor a plain local through `isinstance()`
-    # (see fire_compiler._as_ident_node's docstring), so `func.obj.name` read
-    # straight off a boxed `func` came back as a boxed word and `== 'self'`
-    # never matched. Every `obj.method(...)` call in this analysis then fell to
-    # the generic MemberExpr rule, which disqualified the receiver as a
-    # bound-method value — measured on classes/01_basic_class: `r` was
-    # disqualified once per `r.area()`/`r.perimeter()`/`r.scale(...)` call, so
-    # the ownership analysis found no candidate and the reference's stack
-    # allocation of `r = Rectangle(3, 4)` never happened.
     if isinstance(func, N.IdentExpr):
-        _fn = _as_str(_as_ident_node(func).name)
-        if _fn in funcs:
-            return funcs[_fn]
-        return None
-    if isinstance(func, N.MemberExpr):
-        _fm = _as_member_node(func)
-        if isinstance(_fm.obj, N.IdentExpr):
-            if _as_str(_as_ident_node(_fm.obj).name) == 'self':
-                _mn = _as_str(_fm.member)
-                if _mn in methods:
-                    return methods[_mn]
-        return None
+        return funcs.get(func.name)
+    if (isinstance(func, N.MemberExpr) and isinstance(func.obj, N.IdentExpr)
+            and func.obj.name == 'self'):
+        return methods.get(func.member)
     return None
 
 
-def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, structs=None, fresh_chain=None) -> str:
+def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, structs=None) -> str:
     """'|'-joined names of `callee`'s parameters that PROVABLY do not escape
     it, by the same escape rules this module applies to a local: analysing
     the callee's own body with its parameters treated as ordinary names, a
@@ -846,14 +376,6 @@ def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, struct
     `read` parameter into a field would leave the caller's container
     reachable after the caller frees it. The body analysis has no such gap:
     an alias (`y = param`) disqualifies `param` exactly as it would a local.
-
-    A container parameter that is iterated hands out ELEMENT pointers into its
-    own storage (`for v in param`), and a set or dict owns those elements. So
-    the same `key_views_consumed` rule that guards a local set/dict applies
-    here: a loop variable that is returned or stored (`out.append(v)`) would
-    outlive the caller's free of a fresh argument. Without it a
-    `return`-ed list of a parameter's elements dangled after the caller freed
-    `{'r', 'q'}` (CODEGEN_set_literal_param_loses_element_type).
 
     Conservative by construction: '' (nothing proven) for a callee that is
     async/a generator (its parameters live in a frame that outlives the
@@ -871,14 +393,6 @@ def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, struct
     sub = _FuncFacts()
     sub.memo = memo
     sub.visiting = visiting + [key]
-    # The fresh-return chain crosses this boundary too (a20n456): a scan
-    # here reaches `_is_fresh_returning_call` at its assignment site, which
-    # recurses into `_analyze_returns_fresh`; without inheriting the
-    # caller's chain (and appending this callee), an analyze<->summarize
-    # ping-pong reset both guards at every hop and recursed until
-    # `RecursionError` compiling fire_compiler.py (80 analyze levels
-    # measured). One accumulated chain bounds the pair together.
-    sub.fresh_chain = (fresh_chain or []) + [key]
     sub.structs = structs or {}
     _prescan_struct_binds(callee.body, sub)
     for stmt in callee.body:
@@ -886,7 +400,7 @@ def _summarize_params(callee, funcs, methods, memo: dict, visiting: list, struct
     out = ''
     for pname, _ in callee.params:
         p = pname.lstrip('*')
-        if p not in sub.disqualified and key_views_consumed(callee.body, p):
+        if p not in sub.disqualified:
             out = out + p + '|'
     memo[key] = out
     return out
@@ -942,7 +456,7 @@ def _scan_operand(op, read_only_position: bool, facts: _FuncFacts, funcs, method
 
 
 def _param_is_nonescaping(callee, pname: str, funcs, methods, facts: _FuncFacts) -> bool:
-    summary = _summarize_params(callee, funcs, methods, facts.memo, facts.visiting, facts.structs, facts.fresh_chain)
+    summary = _summarize_params(callee, funcs, methods, facts.memo, facts.visiting, facts.structs)
     return pname in summary.split('|')
 
 
@@ -962,10 +476,7 @@ def _call_arg_is_safe(idx: int, in_closure: bool, is_whitelisted_builtin: bool, 
         return False
     if is_whitelisted_builtin:
         return True
-    # `isinstance`, not `is None`: `callee` is an untyped `funcs[...]`/`methods[...]` read or a
-    # miss, and compiled a miss is a boxed None that is not `None` -- `callee.name` then raised
-    # `AttributeError: name` and the whole imported module was dropped from the closure.
-    if not isinstance(callee, N.FunctionDef):
+    if callee is None:
         return False
     real_idx = idx + offset
     if not (0 <= real_idx < len(param_names)):
@@ -973,7 +484,7 @@ def _call_arg_is_safe(idx: int, in_closure: bool, is_whitelisted_builtin: bool, 
     return _param_is_nonescaping(callee, param_names[real_idx], funcs, methods, facts)
 
 
-def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=False):
+def _scan_expr(node, facts: _FuncFacts, funcs, methods, in_closure=False):
     """Visits every expression node reachable from `node`. THE CORE
     SOUNDNESS RULE (fixed 2026-09-15 after a real, reproducible self-host
     crash — see the "IMPORTANT correctness fix" note in the module
@@ -1028,16 +539,10 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
         return
 
     if isinstance(node, N.CallExpr):
-        # ONE typed view of the call, then single-level field reads: `node` is
-        # an untyped parameter, so `node.args` / `node.func` are chained reads
-        # that the compiled backend answers through dynamic dispatch (see
-        # fire_compiler._as_callexpr_node). Everything below reads `_call`.
-        _call = _as_callexpr_node(node)
-        _cfn = _call.func
-        callee = None if in_closure else _resolve_callee(_cfn, funcs, methods)
-        if (isinstance(callee, N.FunctionDef) and isinstance(_cfn, N.IdentExpr)
-                and (_as_ident_node(_cfn).name in facts.assign_count
-                     or _as_ident_node(_cfn).name in facts.disqualified)):
+        callee = None if in_closure else _resolve_callee(node.func, funcs, methods)
+        if (callee is not None and isinstance(node.func, N.IdentExpr)
+                and (node.func.name in facts.assign_count
+                     or node.func.name in facts.disqualified)):
             # The caller assigns or receives a local of this name (a function
             # pointer, a parameter): it is not the module-level function.
             callee = None
@@ -1046,31 +551,13 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
         # does not retain `self`; the method then also supplies the parameter
         # conventions for the remaining arguments.
         struct_recv = ''
-        _is_member = False
-        if isinstance(_cfn, N.MemberExpr):
-            _is_member = True
-        _cm = None
-        if _is_member:
-            _cm = _as_member_node(_cfn)
-        _has_recv = False
-        if _is_member:
-            if isinstance(_cm.obj, N.IdentExpr):
-                _has_recv = True
-        if (not isinstance(callee, N.FunctionDef) and not in_closure and _has_recv):
-            _rn = _as_str(_as_ident_node(_cm.obj).name)
-            _sb = ''
-            if _rn in facts.struct_bound:
-                _sb = _as_str(facts.struct_bound[_rn])
-            if _sb != '':
+        if (callee is None and not in_closure and isinstance(node.func, N.MemberExpr)
+                and isinstance(node.func.obj, N.IdentExpr)):
+            _rn = _as_str(node.func.obj.name)
+            _sn = facts.struct_bound.get(_rn, '')
+            if _sn != '':
                 struct_recv = _rn
-                # Presence tests + indexed reads at BOTH levels: a `.get`
-                # miss on this dict-of-dicts is the boxed None word, not
-                # Python's None (see _FuncFacts.candidates' own note).
-                _m = None
-                if _sb in facts.structs:
-                    _ms = facts.structs[_sb]
-                    if _cm.member in _ms:
-                        _m = _ms[_cm.member]
+                _m = facts.structs.get(_sn, {}).get(node.func.member)
                 # Explicit nested tests, NOT `_m is not None and _m.params and
                 # ...`: self-hosted, a bool operand followed by a list operand in
                 # one `and` chain feeds the BOOL's raw value (1) into the later
@@ -1085,16 +572,12 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
                     callee = _m
                 else:
                     facts.disqualify(_rn)
-        is_whitelisted_builtin = False
-        if not in_closure:
-            if isinstance(_cfn, N.IdentExpr):
-                if _as_ident_node(_cfn).name in _NONRETAINING_BUILTINS:
-                    is_whitelisted_builtin = True
-        _have_callee = isinstance(callee, N.FunctionDef)
-        param_names = [p[0] for p in callee.params] if _have_callee else []
-        offset = 1 if (_have_callee and _is_member) else 0
+        is_whitelisted_builtin = (not in_closure and isinstance(node.func, N.IdentExpr)
+                                   and node.func.name in _NONRETAINING_BUILTINS)
+        param_names = [p[0] for p in callee.params] if callee else []
+        offset = 1 if (callee and isinstance(node.func, N.MemberExpr)) else 0
 
-        for i, a in enumerate(_call.args):
+        for i, a in enumerate(node.args):
             if isinstance(a, N.IdentExpr):
                 if not _call_arg_is_safe(i, in_closure, is_whitelisted_builtin, callee,
                                          param_names, offset, funcs, methods, facts):
@@ -1104,10 +587,10 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
                 # route it through the generic IdentExpr default below.
             else:
                 _scan_expr(a, facts, funcs, methods, in_closure)
-        for kw_name, v in (_call.kwargs or []):
+        for kw_name, v in (node.kwargs or []):
             if isinstance(v, N.IdentExpr):
                 safe = (not in_closure) and (is_whitelisted_builtin or (
-                    _have_callee
+                    callee is not None
                     and _param_is_nonescaping(callee, kw_name, funcs, methods, facts)))
                 if not safe:
                     facts.disqualify(v.name)
@@ -1120,7 +603,7 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
         # receiver was fully decided above (and would look like a bound-method
         # VALUE to the MemberExpr rule).
         if struct_recv == '':
-            _scan_expr(_cfn, facts, funcs, methods, in_closure)
+            _scan_expr(node.func, facts, funcs, methods, in_closure)
         return
 
     if isinstance(node, N.MemberExpr):
@@ -1128,15 +611,8 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
             _scan_expr(node.obj, facts, funcs, methods, in_closure)
         else:
             _rn2 = _as_str(node.obj.name)
-            _sn2 = ''
-            if _rn2 in facts.struct_bound:
-                _sn2 = _as_str(facts.struct_bound[_rn2])
-            _has_meth = False
-            if _sn2 != '':
-                if _sn2 in facts.structs:
-                    if node.member in facts.structs[_sn2]:
-                        _has_meth = True
-            if _sn2 != '' and _has_meth:
+            _sn2 = facts.struct_bound.get(_rn2, '')
+            if _sn2 != '' and node.member in facts.structs.get(_sn2, {}):
                 # `p.method` NOT in call position (a call is handled in the
                 # CallExpr case): a bound method captures `self`, so `p` now
                 # lives wherever that value goes.
@@ -1264,10 +740,7 @@ def _scan_stmt(stmt, facts: _FuncFacts, funcs, methods):
                 # constructor, x now holds the same pointer.
                 facts.disqualify(value.name)
             facts.note_assign(name, is_ctor,
-                               _is_constructor_expr(value) or _is_fresh_string_expr(value)
-                               or _is_fresh_bytes_expr(value, facts.str_params, funcs, facts.str_locals, facts.recv_struct, facts.str_fields)
-                               or _is_fresh_returning_call(value, funcs, methods,
-                                                           facts.structs, facts.fresh_chain, facts.str_fields))
+                               _is_constructor_expr(value) or _is_fresh_string_expr(value))
             _scan_expr(value, facts, funcs, methods)
         else:
             # Non-identifier target (subscript/member): its RHS is now
@@ -1542,14 +1015,6 @@ def _dfa_stmt(stmt, assigned: set, terminals: list) -> None:
     if isinstance(stmt, N.AssignStmt) and isinstance(stmt.target, N.IdentExpr):
         assigned.add(_as_str(stmt.target.name))
         return
-    if isinstance(stmt, N.AssignStmt) and isinstance(stmt.target, (N.TupleExpr, N.ListExpr)):
-        # `t, u = ...` definitely assigns every plain name in the target on
-        # the paths that reach past it (a failed unpack raises instead).
-        _tnames: list = []
-        _target_ident_names(stmt.target, _tnames)
-        for _tn in _tnames:
-            assigned.add(_tn)
-        return
     if isinstance(stmt, N.VarDecl):
         assigned.add(_as_str(stmt.name))
         return
@@ -1606,7 +1071,7 @@ def _dfa_walk_block(body, assigned: set, terminals: list) -> None:
         _dfa_stmt(stmt, assigned, terminals)
 
 
-def _definitely_assigned(fn: N.FunctionDef, candidates: set) -> set:
+def _definitely_assigned(fn, candidates: set) -> set:
     """Of `candidates` (names already cleared by the escape analysis
     above), returns only those provably assigned on EVERY path from
     function entry to EVERY point control can leave the function — see
@@ -1633,7 +1098,7 @@ def _definitely_assigned(fn: N.FunctionDef, candidates: set) -> set:
     return candidates & _ia_term
 
 
-def _scan_function(fn: N.FunctionDef, funcs, methods, structs=None) -> _FuncFacts:
+def _scan_function(fn, funcs, methods, structs=None) -> _FuncFacts:
     """The whole-function escape scan shared by `analyze_function` and
     `analyze_scoped_locals`: every fact the module docstring's rules 1-8
     need, accumulated over `fn`'s body. `facts` is explicitly typed
@@ -1653,7 +1118,7 @@ def _scan_function(fn: N.FunctionDef, funcs, methods, structs=None) -> _FuncFact
     return facts
 
 
-def analyze_function(fn: N.FunctionDef, funcs, methods, structs=None) -> set:
+def analyze_function(fn, funcs, methods, structs=None) -> set:
     """Returns the set of local names in `fn` that are destroy candidates
     per the module docstring's rules 1-8, AND are definitely assigned on
     every path to every point the function can exit (see
@@ -1715,14 +1180,6 @@ def _count_name(node, name: str) -> int:
             return 1
         if '{' in node and name in node:
             return 1
-        # A comma-joined binding list (`var x, y = ...` stores the name as
-        # "x,y"; a tuple `for` target can be stored the same way). Without
-        # this, `x` was never counted as bound there, so a same-named second
-        # binding looked like the only one.
-        if ',' in node:
-            for piece in node.split(','):
-                if piece.strip() == name:
-                    return 1
         return 0
     n = 0
     if isinstance(node, (list, tuple)):
@@ -1762,7 +1219,7 @@ def _decl_name(stmt) -> str:
     return ''
 
 
-def analyze_scoped_locals(fn: N.FunctionDef, funcs, methods, whole: set, structs=None) -> set:
+def analyze_scoped_locals(fn, funcs, methods, whole: set, structs=None) -> set:
     """Block-scoped twin of `analyze_function`: the locals that are a
     destroy candidate for THEIR LOOP BODY rather than for the whole
     function, i.e. exactly the ones `analyze_function` cannot credit
@@ -1831,7 +1288,7 @@ def analyze_scoped_locals(fn: N.FunctionDef, funcs, methods, whole: set, structs
         # the name must occur nowhere else: nested same-name declarations
         # count twice (inside the outer region and their own), so they fail
         # the equality below and stay unfreed rather than shadow each other.
-        if ok and decls >= 1 and nm in facts.assign_count and decls == facts.assign_count[nm] \
+        if ok and decls >= 1 and decls == facts.assign_count.get(nm) \
                 and _count_name(fn.body, nm) == region:
             out.add(nm)
     return out
@@ -1894,9 +1351,7 @@ def _nested_capture_names(node) -> tuple:
         for item in node:
             c, n = _nested_capture_names(item)
             complete = complete and c
-            # `n` comes out of a returned tuple, so the compiled backend erases it to
-            # int64_t: `|=` on the bare word is "cannot convert to a pointer type".
-            names |= _as_set(n)
+            names |= n
         return complete, names
     if not _is_node(node):
         return True, names
@@ -1922,15 +1377,11 @@ def _nested_capture_names(node) -> tuple:
     for f in dataclasses.fields(node):
         c, n = _nested_capture_names(getattr(node, f.name))
         complete = complete and c
-        names |= _as_set(n)
+        names |= n
     return complete, names
 
 
-def analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs=None, str_fields=None) -> bool:
-    return _analyze_returns_fresh(fn, funcs, methods, structs, [], str_fields)
-
-
-def _analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs, chain: list, str_fields=None) -> bool:
+def analyze_returns_fresh(fn, funcs, methods, structs=None) -> bool:
     """True iff EVERY call to `fn` provably returns a brand-new container that
     nothing else references, so the caller may own it (and free it).
 
@@ -1949,28 +1400,14 @@ def _analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs, chain: li
         `return` is bare. A path that falls off the end or returns None hands
         the caller a NULL pointer, and freeing that crashes;
       - each returned value is a container DISPLAY (`return []`,
-        `return [a, b]`) or a fresh-bytes expression (`_is_fresh_bytes_expr`:
-        a `bytes()`/`bytearray()` call, a provably-string receiver's
-        `encode()`, a `b"..."` literal), or a bare local that (i) is assigned
-        exactly once, from a fresh-producing expression (a display, a
-        fresh-string/fresh-bytes form, or a transitive fresh-returning call
-        -- the `all_display` fact), (ii) is definitely assigned on every
-        path to every
+        `return [a, b]`), or a bare local that (i) is assigned exactly once,
+        from a display, (ii) is definitely assigned on every path to every
         exit (else the return reads an uninitialised pointer) and (iii) never
         escapes any way OTHER than this return — the module docstring's
         rules, with `return name` recorded instead of disqualifying. A
-        returned call result is accepted only TRANSITIVELY:
-        `_is_fresh_returning_call` recurses into this same analysis for a
-        plain identifier callee in `funcs`, so every condition above must
-        hold for the callee too (a wrapper around an identity callee, a
-        decorated callee, or a callee with a non-fresh return path declines);
-        a callee already on the `chain` being proved declines, as does any
-        chain past 4 names.
+        returned call result is deliberately NOT accepted: whether it is
+        fresh is exactly the question being asked.
     """
-    _fn_name = _as_str(fn.name)
-    if _fn_name in chain:
-        return False
-    _chain = chain + [_fn_name]
     if fn.is_async or fn.is_generator or fn.decorators:
         return False
     if not fn.body or not _block_terminates(fn.body):
@@ -1981,50 +1418,18 @@ def _analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs, chain: li
         return False
     facts = _FuncFacts()
     facts.allow_return = True
-    facts.fresh_chain = _chain
     facts.structs = structs or {}
     _prescan_struct_binds(fn.body, facts)
     for pname, _ in fn.params:
         facts.disqualify(pname.lstrip('*'))
-    # Parameters annotated as strings: the only `.encode()` receivers
-    # `_is_fresh_bytes_expr` may credit (see its docstring for why a bytes
-    # or struct receiver must not be).
-    for _pn, _pa in fn.params:
-        if _pa in ('str', 'char *'):
-            facts.str_params.add(_pn.lstrip('*'))
-    # Receiver structs for member `.encode()` proofs: a parameter annotated
-    # with a struct this analysis knows, or a local the prescan bound to a
-    # `Struct(...)` construction. The local census below adds `var x: Struct`
-    # annotations as it walks.
-    facts.str_fields = str_fields or {}
-    for _pn2, _pa2 in fn.params:
-        if _pa2 in facts.structs or _pa2 in facts.str_fields:
-            facts.recv_struct[_pn2.lstrip('*')] = _pa2
-    for _rn3 in facts.struct_bound:
-        facts.recv_struct[_rn3] = _as_str(facts.struct_bound[_rn3])
-    _census_str_locals(fn.body, facts)
     for stmt in fn.body:
         _scan_stmt(stmt, facts, funcs, methods)
     names = set()
-    _param_names: set = set()
-    for _epn, _epa in fn.params:
-        _param_names.add(_epn.lstrip('*'))
     for r in rets:
         v = r.value
         if v is None:
             return False
-        if (_is_constructor_expr(v) or _is_fresh_string_expr(v)
-                or _is_fresh_bytes_expr(v, facts.str_params, funcs, facts.str_locals, facts.recv_struct, facts.str_fields)
-                or _is_fresh_returning_call(v, funcs, methods, structs, _chain, facts.str_fields)):
-            # An encode() receiver local (or struct-receiver local) must be
-            # definitely assigned wherever this return runs, exactly like a
-            # bare-returned local below: parameters are always assigned, so
-            # only non-parameter receiver names join the gate.
-            _recv: set = set()
-            _encode_receiver_names(v, facts, _recv)
-            for _rn4 in _recv:
-                if _rn4 not in _param_names:
-                    names.add(_rn4)
+        if _is_constructor_expr(v) or _is_fresh_string_expr(v):
             continue
         nm = _moved_name(v)
         if nm == '':
@@ -2033,19 +1438,9 @@ def _analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs, chain: li
             nm = _as_str(v.name)
         if nm in facts.disqualified:
             return False
-        if (nm not in facts.assign_count or facts.assign_count[nm] != 1
-                or nm not in facts.all_display or not facts.all_display[nm]):
+        if facts.assign_count.get(nm) != 1 or not facts.all_display.get(nm):
             return False
         names.add(nm)
-        # The returned local's sole assignment may itself be an encode() of
-        # a receiver local: that receiver joins the same gate.
-        _rhs = _find_assign_rhs(fn.body, nm)
-        if _rhs is not None:
-            _recv2: set = set()
-            _encode_receiver_names(_rhs, facts, _recv2)
-            for _rn5 in _recv2:
-                if _rn5 not in _param_names:
-                    names.add(_rn5)
     if names:
         _da = _definitely_assigned(fn, names)
         for nm in names:
@@ -2072,7 +1467,7 @@ def _analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs, chain: li
     # two apart, since both leave `captures == []`.
     _caps_complete, _captured = _nested_capture_names(fn.body)
     if _caps_complete:
-        if names & _as_set(_captured):
+        if names & _captured:
             return False
     elif _has_nested_scope(fn.body):
         return False
@@ -2154,14 +1549,6 @@ def receiver_results_consumed(node, name: str, consumed: bool = False) -> bool:
             if not receiver_results_consumed(v, name, f.name == 'condition'):
                 return False
         return True
-    if isinstance(node, N.AugAssignStmt):
-        # `t += x` is `t = t + x`: the value is an operand of the same
-        # read-only operator the BinaryOp arm above accepts, and the target
-        # is written. The generic field walk below gave the value
-        # `consumed=False`, so a receiver method result read by `+=` looked
-        # like an alias kept past the statement.
-        return (receiver_results_consumed(node.target, name, False)
-                and receiver_results_consumed(node.value, name, True))
     for f in dataclasses.fields(node):
         if not receiver_results_consumed(getattr(node, f.name), name, False):
             return False
@@ -2230,17 +1617,6 @@ def _name_uses_consumed(node, name: str, consumed: bool = False) -> bool:
             if not _name_uses_consumed(v, name, f.name == 'condition'):
                 return False
         return True
-    if isinstance(node, N.AugAssignStmt):
-        # `t += x` is `t = t + x`: the value is an operand of the same
-        # read-only operator the BinaryOp arm above accepts, and the target is
-        # written. The generic field walk below gave the value
-        # `consumed=False`, so `for x in l: t += x` looked like a RETAINED use
-        # of the loop variable. That made a callee which merely sums its list
-        # argument (`total(l)`) summarise as retaining `l`, so a caller never
-        # freed a fresh list argument: measured +600 B per iteration on
-        # gimplerunner's gimple_solver_callee_summaries_iteration_sibling_loops.
-        return (_name_uses_consumed(node.target, name, False)
-                and _name_uses_consumed(node.value, name, True))
     for f in dataclasses.fields(node):
         if not _name_uses_consumed(getattr(node, f.name), name, False):
             return False
@@ -2610,7 +1986,7 @@ def _walk_names(node):
             stack.append(getattr(n, f.name))
 
 
-def returns_fresh_closure(fn: N.FunctionDef) -> bool:
+def returns_fresh_closure(fn) -> bool:
     """True iff EVERY call to `fn` provably returns a brand-new CAPTURING
     closure that nothing else can reference, so the CALLER may own the value —
     and, with it, the environment and the `{mut}` boxes it holds — freeing all
@@ -2768,348 +2144,6 @@ def _collect_key_views(node, name: str, keyvars: list) -> bool:
         if not _collect_key_views(getattr(node, f.name), name, keyvars):
             return False
     return True
-
-
-def _sacc_decl_value_ok(value) -> bool:
-    """A declaration may start a string accumulator from a plain string literal
-    or from `String(<plain string literal>)`, the two spellings a string local
-    is written with. Both are static text, which is why the declaration copies
-    the value to the heap (`mojo_str_own`) instead of aliasing it."""
-    if isinstance(value, N.CallExpr):
-        if not (isinstance(value.func, N.IdentExpr) and value.func.name == 'String'
-                and len(value.args) == 1 and not value.kwargs):
-            return False
-        value = value.args[0]
-    return (isinstance(value, N.StringLiteral) and not value.is_interpolated
-            and not value.is_bytes and not value.is_tstring)
-
-
-def _sacc_qualifies(fn: N.FunctionDef, name: str) -> bool:
-    """Whether `name`, declared by a top-level `var` of `fn`, is a string
-    accumulator: every mention of it in the whole body is one of the shapes
-    below, and there is at least one reassignment.
-
-      * the declaration itself (the only binding);
-      * `name = name + e`, where `e` does not mention `name`;
-      * an operand of a read-only binary operator (`+`, `==`, ...), which
-        returns a new value and keeps no reference to its operands;
-      * `return name`, which transfers the value to the caller;
-      * an argument of `len(...)` / `print(...)`, which keep nothing.
-
-    Counting is over-inclusive on purpose (`_count_name`): anything the walk
-    does not recognise, including a mention inside a nested `def`, a lambda,
-    an f-string, a `for` target or a `del`, makes the total exceed the
-    recognised count and disqualifies the name. Over-freeing is a use-after-
-    free, so the rule errs toward keeping a value alive."""
-    body = fn.body
-    total = _count_name(body, name)
-    decls = 0
-    accumulates = 0
-    sanctioned = 0
-    for node in _walk_names(body):
-        if isinstance(node, N.VarDecl):
-            if _count_name(node.name, name) > 0:
-                decls += 1
-                sanctioned += 1
-        elif isinstance(node, N.AssignStmt):
-            tgt = node.target
-            if isinstance(tgt, N.IdentExpr) and tgt.name == name:
-                v = node.value
-                if (not node.is_alias and isinstance(v, N.BinaryOp) and v.op == '+'
-                        and isinstance(v.left, N.IdentExpr) and v.left.name == name
-                        and _count_name(v.right, name) == 0):
-                    accumulates += 1
-                    # The target only; the left operand is counted as a read-
-                    # only operand of the `+` below.
-                    sanctioned += 1
-        elif isinstance(node, N.BinaryOp):
-            if node.op in _READ_ONLY_BINOPS:
-                for side in (node.left, node.right):
-                    if isinstance(side, N.IdentExpr) and side.name == name:
-                        sanctioned += 1
-        elif isinstance(node, N.ReturnStmt):
-            if isinstance(node.value, N.IdentExpr) and node.value.name == name:
-                sanctioned += 1
-        elif isinstance(node, N.CallExpr):
-            if isinstance(node.func, N.IdentExpr) and node.func.name in ('len', 'print'):
-                for arg in node.args:
-                    if isinstance(arg, N.IdentExpr) and arg.name == name:
-                        sanctioned += 1
-    return decls == 1 and accumulates >= 1 and total == sanctioned
-
-
-def analyze_str_accumulators(fn: N.FunctionDef) -> set:
-    """The local string names of `fn` that are OWNED ACCUMULATORS: a string
-    built up by reassignment (`out = out + ch` in a loop) that the function
-    owns outright, so each reassignment may free the value it replaces.
-
-    Only a top-level `var name = <string literal>` (or `String(<literal>)`)
-    declaration qualifies a name, and `_sacc_qualifies` decides the rest. The
-    declaration runs once, before any use, so the name is bound on every path
-    that reaches a use; parameters are excluded, as in `_scan_function`.
-
-    Codegen (emit_stmts / emit_infra) then keeps the invariant the free relies
-    on: the declaration copies its literal to the heap, and every later store
-    frees the previous value. A name in this set is never freed at function
-    exit: a `return name` hands it to the caller, and any other exit path
-    keeps today's leak, which is the safe direction."""
-    params = set()
-    for pname, _ in fn.params:
-        params.add(pname.lstrip('*'))
-    out = set()
-    for stmt in fn.body:
-        if not isinstance(stmt, N.VarDecl) or not isinstance(stmt.name, str):
-            continue
-        name = stmt.name
-        if name in params or not _sacc_decl_value_ok(stmt.value):
-            continue
-        if _sacc_qualifies(fn, name):
-            out.add(name)
-    return out
-
-
-def _exc_name_text(x) -> str:
-    """The text of a handler name/type field, which producers spell as a
-    plain string or, for a bare identifier type, an `IdentExpr`."""
-    if isinstance(x, str):
-        return x
-    if isinstance(x, N.IdentExpr):
-        return _as_str(x.name)
-    return ''
-
-
-def _starts_lower(s: str) -> bool:
-    """Does `s` start like a bind-all NAME (`e`, `caught_err`, `_exc`): an ASCII
-    lowercase letter, an underscore, or a non-ASCII lowercase letter?
-
-    The positive form of the question `_exc_candidate_name` asks (it used to be
-    `not _starts_upper(et)`, an ASCII range test that replaced a slice-then-
-    `.isupper()` that answered False in the compiled compiler), because the
-    negative form was also True for a string that is not
-    text at all. The compiled parser stores the `exc_type` of `except
-    ValueError:` as a boxed word (its local holds a str, a list, an expression
-    and None, so it is a tagged word), `_exc_name_text` hands that box back as
-    the "string" (its `isinstance(x, str)` unwraps the box and answers True,
-    and the return is the box itself, not its payload), and the box's first
-    byte is the 0x01 of its magic: not upper, so the typed nameless handler
-    looked like a bind-all `except e:` and `analyze_bare_exc_handlers` never
-    listed it -- no `mojo_exc_obj_get` capture at handler entry in
-    flow/13, 15, 16, 18, 41, 43, funcs/20, 29, params/08, min/try_except and
-    classes/25. A lowercase-identifier start is true of no box."""
-    if len(s) == 0:
-        return False
-    c: int = ord(s[0])
-    if c < 128:
-        return (c >= 97 and c <= 122) or c == 95
-    return s[0].islower()
-
-
-def _exc_candidate_name(handler) -> str:
-    """The local `handler` binds the caught exception to, as this analysis
-    can tell without a symbol table, or '' when it binds nothing.
-
-    `except ... as e:` carries the name in `handler.name`. The bind-all
-    idiom `except e:` reaches this analysis with the name in `exc_type`
-    only from producers that did not resolve it (the parser already puts
-    it in `name`); there it is told apart from a real type name by case --
-    exception types are capitalized (`ValueError`), bind names are
-    ordinary identifiers (`e`, `caught_err`). Codegen re-resolves the
-    binding with the real symbol table (`_handler_bind_name`) and only
-    frees when that resolution is in the returned set, so a misread here
-    can only lose a free, never invent one."""
-    nm = _exc_name_text(handler.name)
-    if nm:
-        return nm
-    et = _exc_name_text(handler.exc_type)
-    if et and _starts_lower(et):
-        return et
-    return ''
-
-
-def _exc_own_handlers(node, out: list) -> None:
-    """Append every `ExceptHandler` under `node` that sits in `node`'s own
-    scope -- not inside a nested `def`/`lambda`, whose handlers belong to
-    that nested function's own analysis."""
-    if isinstance(node, (list, tuple)):
-        for item in node:
-            _exc_own_handlers(item, out)
-        return
-    if not _is_node(node):
-        return
-    if isinstance(node, (N.FunctionDef, N.LambdaExpr)):
-        return
-    if isinstance(node, N.ExceptHandler):
-        out.append(node)
-    for f in dataclasses.fields(node):
-        _exc_own_handlers(getattr(node, f.name), out)
-
-
-def _exc_mentions_text(node, needle: str) -> bool:
-    """True iff any string leaf under `node` contains `needle`."""
-    if isinstance(node, str):
-        return needle in node
-    if isinstance(node, (list, tuple)):
-        for item in node:
-            if _exc_mentions_text(item, needle):
-                return True
-        return False
-    if not _is_node(node):
-        return False
-    for f in dataclasses.fields(node):
-        if _exc_mentions_text(getattr(node, f.name), needle):
-            return True
-    return False
-
-
-def _exc_sanctioned_count(node, name: str, in_handler: bool) -> int:
-    """How many mentions of `name` under `node` are reads that cannot retain
-    the exception object, given `in_handler` (this subtree runs inside a
-    handler body/finally binding `name`, so a mention here still executes
-    before that handler's fall-through free):
-
-      * an operand of a read-only binary operator (the same `_READ_ONLY_
-        BINOPS` as the string-accumulator rule: every one returns a new
-        value and keeps no reference to its operands);
-      * an argument of `len(...)` / `print(...)`, which keep nothing.
-
-    Everything else -- a store, a call argument, `str(name)` (the identity
-    on the message string, so it aliases), a member/subscript read such as
-    `name.args`, a return, a mention inside a nested scope, a mention
-    outside the handler binding it -- is simply not counted, so the
-    caller's total-vs-sanctioned comparison disqualifies the name. The
-    walk does not descend into a nested `def`/`lambda` at all: a closure
-    capturing `name` could read it after the handler, which is exactly
-    the use-after-free this rule exists to refuse."""
-    if isinstance(node, (list, tuple)):
-        n = 0
-        for item in node:
-            n += _exc_sanctioned_count(item, name, in_handler)
-        return n
-    if not _is_node(node):
-        return 0
-    if isinstance(node, (N.FunctionDef, N.LambdaExpr)):
-        return 0
-    if isinstance(node, N.TryStmt):
-        n = _exc_sanctioned_count(node.body, name, in_handler)
-        binds = False
-        for h in node.handlers or []:
-            hb = _exc_candidate_name(h) == name
-            if hb:
-                binds = True
-            n += _exc_sanctioned_count(h.body, name, in_handler or hb)
-        if node.else_body:
-            n += _exc_sanctioned_count(node.else_body, name, in_handler)
-        if node.finally_body:
-            # The finally copy emitted for the handler binding `name` runs
-            # before that handler's fall-through free, so it inherits the
-            # sanctioned territory (codegen emits the free after it).
-            n += _exc_sanctioned_count(node.finally_body, name, in_handler or binds)
-        return n
-    n = 0
-    if in_handler:
-        if isinstance(node, N.BinaryOp) and node.op in _READ_ONLY_BINOPS:
-            for side in (node.left, node.right):
-                if isinstance(side, N.IdentExpr) and _as_str(side.name) == name:
-                    n += 1
-        elif isinstance(node, N.CallExpr):
-            if isinstance(node.func, N.IdentExpr) \
-                    and _as_str(node.func.name) in ('len', 'print'):
-                for arg in node.args or []:
-                    if isinstance(arg, N.IdentExpr) and _as_str(arg.name) == name:
-                        n += 1
-    for f in dataclasses.fields(node):
-        n += _exc_sanctioned_count(getattr(node, f.name), name, in_handler)
-    return n
-
-
-def analyze_exc_bindings(fn: N.FunctionDef) -> set:
-    """The handler-bound names of `fn` whose caught exception object may be
-    freed (`mojo_exc_free`) at the handler's fall-through exit: every binding
-    of the name is an `except ... as name` (or bind-all) handler in `fn`'s
-    own scope, the name is not a parameter, and EVERY mention of it in the
-    whole body is the binding itself or a sanctioned read inside such a
-    handler (`_exc_sanctioned_count`). Counting is `_count_name`'s
-    over-inclusive walk against that sanctioned count, exactly as in
-    `_sacc_qualifies`, so any shape this analysis does not recognise -- a
-    store (`kept.append(e)`), a pass to a call, `str(e)`, `e.args`, a
-    return, a nested-scope capture -- disqualifies the name for the whole
-    function. Qualification is per NAME, not per handler: two handlers
-    binding `e` are freed only if both are clean, which is the safe
-    direction and matches how codegen consumes the set.
-
-    A body mentioning `exc_info` anywhere disqualifies every name: that is
-    a second channel that can hand out the live exception object without
-    ever naming the binding. (On the compiled path `sys.exc_info()` does
-    not lower today, but the free must not depend on that staying true.)"""
-    if _exc_mentions_text(fn.body, 'exc_info'):
-        return set()
-    params = set()
-    for pname, _ in fn.params:
-        params.add(pname.lstrip('*'))
-    handlers = []
-    _exc_own_handlers(fn.body, handlers)
-    candidates = set()
-    for h in handlers:
-        cn = _exc_candidate_name(h)
-        if cn:
-            candidates.add(cn)
-    out = set()
-    for name in candidates:
-        if name in params:
-            continue
-        bindings = 0
-        for h in handlers:
-            if _exc_candidate_name(h) == name:
-                bindings += 1
-        sanctioned = _exc_sanctioned_count(fn.body, name, False)
-        if bindings >= 1 and _count_name(fn.body, name) == bindings + sanctioned:
-            out.add(name)
-    return out
-
-
-def exc_handler_key(handler: N.ExceptHandler) -> str:
-    """The identity of one handler in `analyze_bare_exc_handlers`'s result.
-
-    Its source position, not `id(handler)`: an `id()`-keyed set is unreliable
-    in the self-hosted compiler (the compiled binary's object ids do not
-    survive the set's round trip through the frame), so the nameless-handler
-    free silently stopped firing there (funcs/20: `except StopIteration:`
-    lost its `mojo_exc_free`). Two `except` clauses never share a position.
-    The parser records it (`ExceptHandler.line/col`)."""
-    return f'{handler.line}:{handler.col}'
-
-
-def analyze_bare_exc_handlers(fn: N.FunctionDef) -> list:
-    """The `exc_handler_key`s of `fn`'s own-scope handlers that bind NO name -- a bare
-    `except:` or a typed `except ValueError:` with no `as` -- whose caught
-    exception object codegen may free at the handler's fall-through exit.
-
-    A nameless handler has no name to sanction, so there is no mention to
-    audit: nothing in its body can reference the exception object except a
-    bare `raise`, and that path longjmps out of the handler without ever
-    reaching the fall-through free. Codegen captures `mojo_exc_obj_get()`
-    into a temp at handler entry and frees that pointer, so a nested
-    handler inside the body (which overwrites and may free its own object,
-    clearing the globals) cannot turn this free into freeing the WRONG
-    exception (`mojo_exc_free` also refuses to clear globals that no
-    longer alias its argument). The one disqualifier is the `exc_info`
-    channel, as in `analyze_exc_bindings`.
-
-    This is the extension the bounded-memory repro needs: its handler is a
-    bare `except:` (`gimple_loop_scoped_containers_freed_on_exception_
-    unwind`), so a named-binding rule alone frees nothing there."""
-    if _exc_mentions_text(fn.body, 'exc_info'):
-        return []
-    handlers = []
-    _exc_own_handlers(fn.body, handlers)
-    # A list, not a set: the keys are freshly built f-strings, and a set's
-    # membership test compares them by ADDRESS in the compiled compiler, so
-    # the lookup in emit_stmts never found a key this function had stored.
-    out = []
-    for h in handlers:
-        if not _exc_candidate_name(h):
-            out.append(exc_handler_key(h))
-    return out
 
 
 def analyze_module(stmts: list):

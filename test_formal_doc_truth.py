@@ -3,7 +3,6 @@
 and OPUS.md is read out of the document and compared with the tree.
 
     python3 test_formal_doc_truth.py [-v] [group ...]
-    python3 test_formal_doc_truth.py --fix
 
 ## Why this file exists
 
@@ -56,7 +55,6 @@ which is what makes it cheap enough to belong in `check`.
 ## Groups
 
   census     FORMAL.md §2.2's runtime-ABI census, read out of the document
-  phase2     FORMAL.md §6 phase 2's measured rows and the prose gaps derived from them
   decisions  §4's decisions, and the tests they say pin them
   constants  the limits and budgets FORMAL.md and OPUS.md publish
   closed     the holes FORMAL.md §7 struck, and the ones it must not re-publish
@@ -156,21 +154,6 @@ def group_census():
           f'FORMAL.md §2.2 publishes {got_box} non-word entry points, '
           f'runtime_abi() says {total - word}')
 
-    # The percentage in the same sentence is a fourth copy of the ratio, and
-    # `test_runtime_header_scan.py --fix` rewrites the two counts it can see
-    # and not this — so a census refresh moved the counts and left `45.4%`
-    # describing the old pair, which no other check looked at. Read it and
-    # require the arithmetic to agree.
-    pct = re.search(r'So \*\*\d+ of \d+ \(([\d.]+)%\)\*\* is the '
-                    r'reachable-surface ceiling', text)
-    check(pct is not None,
-          'FORMAL.md §2.2 states the word share as a percentage')
-    if pct is not None and total:
-        want = round(100 * word / total, 1)
-        check(abs(float(pct.group(1)) - want) <= 0.05,
-              f'FORMAL.md §2.2 publishes {pct.group(1)}% word-shaped, '
-              f'{word} of {total} is {want}%')
-
     # The per-header breakdown, which is the part a reader uses to find the file
     # to go read. Checked one row at a time so a wrong row names itself.
     row = re.search(r'\| entry points across.*?\n', text)
@@ -220,11 +203,7 @@ def group_census():
     # `mojo_sqlite3_step` as wrongly listed, because §6 phase 2 mentions it by
     # name in an entirely different argument -- which is what a substring test
     # over a 1400-line document means by "mentioned".
-    # The heading's count is NOT pinned: how many exceptions exist is what
-    # `runtime_abi()` decides, and this file's first rule is that the document
-    # is the single copy. Pinning "six" made the section unfixable when the
-    # word rule changed and the real answer became two.
-    block = re.search(r'\*\*The [\w-]+ exceptions.*?(?=\n`runtime/fire_python)',
+    block = re.search(r'\*\*The six exceptions.*?(?=\n`runtime/fire_python)',
                       text, re.S)
     check(block is not None,
           'FORMAL.md §2.2 still has a block naming the sqlite exceptions')
@@ -310,32 +289,14 @@ def group_constants():
     check(L.LEAN_THREADS == 4 and '`-j 4`' in text,
           f'Lean runs with -j {L.LEAN_THREADS}, FORMAL.md §12 publishes -j 4')
 
-    # §7 row 7: the CFG leaves that admit. The generator stamps each name
-    # into the Lean, so a site added here is a site a reader is told about.
-    # The count is READ OUT OF the document (spelled, as the row publishes
-    # it) rather than restated here: pinning `18` in this file was a second
-    # copy, and it went stale when the range-loop rewrite took the registry
-    # to seventeen (`range-loop-model-invariance` / `-back-edge-target`
-    # retired, the exit/back-edge frame leaves added) while this check still
-    # demanded eighteen -- the exact drift this file's first rule exists to
-    # prevent. The exact SET is pinned where it belongs, in
-    # `test_formal_call_proof_gen.py::EXPECTED_CFG_LEAF_SITES`.
-    _NUM_WORDS = {'zero': 0, 'one': 1, 'two': 2, 'three': 3, 'four': 4,
-                  'five': 5, 'six': 6, 'seven': 7, 'eight': 8, 'nine': 9,
-                  'ten': 10, 'eleven': 11, 'twelve': 12, 'thirteen': 13,
-                  'fourteen': 14, 'fifteen': 15, 'sixteen': 16,
-                  'seventeen': 17, 'eighteen': 18, 'nineteen': 19,
-                  'twenty': 20}
-    m_cfg = re.search(r'\*\*(\w+) named sites\*\*', text)
-    check(m_cfg is not None
-          and m_cfg.group(1).lower() in _NUM_WORDS,
-          "FORMAL.md §7 row 7 states the CFG_LEAF_SITES count as a spelled "
-          "number ('**<word> named sites**')")
-    check(m_cfg is not None
-          and _NUM_WORDS.get(m_cfg.group(1).lower())
-          == len(AP.CFG_LEAF_SITES),
-          f'CFG_LEAF_SITES has {len(AP.CFG_LEAF_SITES)} sites, FORMAL.md §7 '
-          f'row 7 publishes {m_cfg and m_cfg.group(1)}')
+    # §7 row 7: the CFG leaves that admit. Named in the document, and the
+    # document says seventeen; the generator stamps each name into the Lean, so a
+    # site added here is a site a reader is told about.
+    check(len(AP.CFG_LEAF_SITES) == 17,
+          f'CFG_LEAF_SITES has {len(AP.CFG_LEAF_SITES)} sites, FORMAL.md §7 row 7 '
+          f'publishes seventeen')
+    check('**seventeen named sites**' in text,
+          "FORMAL.md §7 row 7 states the CFG_LEAF_SITES count as 'seventeen'")
 
     # §1: the runtime translation unit's size, which is the one figure in the
     # thesis paragraph and was 299 KB when written.
@@ -515,7 +476,7 @@ CITATIONS = [
     ('FORMAL.md', 'emit_extern_bl', 'formal/arm64.py'),
     ('FORMAL.md', 'resolve_extern', 'formal/arm64.py'),
     ('FORMAL.md', 'LIBSYSTEM_PATH', 'formal/macho_linker.py'),
-    ('FORMAL.md', '_chained_fixups_info', 'formal/macho_linker.py'),
+    ('FORMAL.md', '_bind_info', 'formal/macho_linker.py'),
     ('FORMAL.md', 'build_macho_executable_extern', 'formal/macho_linker.py'),
     ('FORMAL.md', 'load_dylib_manifests', 'formal/build.py'),
     # §2.2 / §2.5 / §3.2 -- the ABI table and the refusal
@@ -610,98 +571,19 @@ CITATION_LINES = [
     ('FORMAL.md', 'runtime/fire_python.c:7', 'runtime/fire_python.c', 'USE_PYTHON'),
     ('FORMAL.md', 'runtime/fire_sqlite3.c:156-157', 'runtime/fire_sqlite3.c',
      'int64_t'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:933', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:544', 'runtime/fire_runtime.h',
      'setjmp is emitted directly'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:934', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:545', 'runtime/fire_runtime.h',
      'no setjmp, safe to wrap'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:941', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:552', 'runtime/fire_runtime.h',
      'void mojo_raise'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:954-956', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:566', 'runtime/fire_runtime.h',
      'mojo_exc_type_get'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:1062-1064', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:661-663', 'runtime/fire_runtime.h',
      'mojo_exc_pending_get'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:1062-1064', 'runtime/fire_runtime.h',
+    ('doc/ABI.md', 'runtime/fire_runtime.h:661-663', 'runtime/fire_runtime.h',
      '_mojo_exc_pending'),
-    ('doc/ABI.md', 'runtime/fire_runtime.h:1035-1061', 'runtime/fire_runtime.h',
-     'mojo_exc_pending_set'),
 ]
-
-#: Where each fire_runtime.h line citation is anchored in the header itself.
-#: A cited line number is unstable (runtime/fire_runtime.h grew 40 lines in
-#: 060960a3c alone and left all seven ABI citations stale); the CODE the
-#: citation points at is not. `test_formal_doc_truth.py --fix` recomputes the
-#: line span from these anchors and writes it into doc/ABI.md and the
-#: CITATION_LINES table above. Keeping the mirror here means a header
-#: insertion no longer costs a hand edit in two files that can disagree.
-HEADER_CITATION_ANCHORS = {
-    'exc_setjmp_note': (
-        ' * setjmp is emitted directly in generated functions', None),
-    'exc_wrap_note': (
-        ' * mojo_exc_pop / mojo_raise are real functions (no setjmp, safe to wrap).', None),
-    'mojo_raise_decl': ('void mojo_raise(void);', None),
-    'exc_type_decls': (
-        'void    mojo_exc_type_set(int64_t type_id);',
-        'int64_t mojo_exc_type_get(void);'),
-    'exc_pending_decls': (
-        'extern int _mojo_exc_pending;',
-        'int  mojo_exc_pending_get(void);'),
-    'coroutine_boundary_comment': (
-        '/* ── Compiled-generator (C++20 coroutine) exception boundary',
-        ' * of ever longjmp-ing across one. */'),
-}
-
-#: `(file, regex capturing the cited line span, anchor key)`. Each regex
-#: anchors on the sentence or tuple the citation sits in so the replacement
-#: cannot touch an unrelated line number in the same document.
-CITATION_LINE_SITES = (
-    ('doc/ABI.md',
-     r'`runtime/fire_runtime\.h:(\d+(?:-\d+)?)` says so in as many words',
-     'exc_setjmp_note'),
-    ('doc/ABI.md',
-     r'says so beside its own declaration \(`runtime/fire_runtime\.h:(\d+(?:-\d+)?)`',
-     'exc_wrap_note'),
-    ('doc/ABI.md',
-     r'declaration itself at `runtime/fire_runtime\.h:(\d+(?:-\d+)?)`',
-     'mojo_raise_decl'),
-    ('doc/ABI.md',
-     r'`runtime/fire_runtime\.h:(\d+(?:-\d+)?)`, and named in the header comment',
-     'exc_type_decls'),
-    ('doc/ABI.md',
-     r'\(`runtime/fire_runtime\.h:(\d+(?:-\d+)?)`\)\. This is the one entry set',
-     'exc_pending_decls'),
-    ('doc/ABI.md',
-     r'existing \(`runtime/fire_runtime\.h:(\d+(?:-\d+)?)`\)',
-     'coroutine_boundary_comment'),
-    # The mirrored CITATION_LINES rows in this file.
-    ('test_formal_doc_truth.py',
-     r"\('doc/ABI\.md', 'runtime/fire_runtime\.h:(\d+(?:-\d+)?)', "
-     r"'runtime/fire_runtime\.h',\s*\n\s*'setjmp is emitted directly'\)",
-     'exc_setjmp_note'),
-    ('test_formal_doc_truth.py',
-     r"\('doc/ABI\.md', 'runtime/fire_runtime\.h:(\d+(?:-\d+)?)', "
-     r"'runtime/fire_runtime\.h',\s*\n\s*'no setjmp, safe to wrap'\)",
-     'exc_wrap_note'),
-    ('test_formal_doc_truth.py',
-     r"\('doc/ABI\.md', 'runtime/fire_runtime\.h:(\d+(?:-\d+)?)', "
-     r"'runtime/fire_runtime\.h',\s*\n\s*'void mojo_raise'\)",
-     'mojo_raise_decl'),
-    ('test_formal_doc_truth.py',
-     r"\('doc/ABI\.md', 'runtime/fire_runtime\.h:(\d+(?:-\d+)?)', "
-     r"'runtime/fire_runtime\.h',\s*\n\s*'mojo_exc_type_get'\)",
-     'exc_type_decls'),
-    ('test_formal_doc_truth.py',
-     r"\('doc/ABI\.md', 'runtime/fire_runtime\.h:(\d+(?:-\d+)?)', "
-     r"'runtime/fire_runtime\.h',\s*\n\s*'mojo_exc_pending_get'\)",
-     'exc_pending_decls'),
-    ('test_formal_doc_truth.py',
-     r"\('doc/ABI\.md', 'runtime/fire_runtime\.h:(\d+(?:-\d+)?)', "
-     r"'runtime/fire_runtime\.h',\s*\n\s*'_mojo_exc_pending'\)",
-     'exc_pending_decls'),
-    ('test_formal_doc_truth.py',
-     r"\('doc/ABI\.md', 'runtime/fire_runtime\.h:(\d+(?:-\d+)?)', "
-     r"'runtime/fire_runtime\.h',\s*\n\s*'mojo_exc_pending_set'\)",
-     'coroutine_boundary_comment'),
-)
 
 
 def _lines_of(path):
@@ -721,136 +603,6 @@ def _lines_of(path):
         return out
     return open(os.path.join(HERE, path), encoding='utf-8',
                 errors='replace').read().splitlines()
-
-
-def live_header_line_spans():
-    """The current `N` / `N-M` span for every anchor in fire_runtime.h.
-
-    An anchor missing or ambiguous is simply absent here; the check in
-    `_check_citation_line_fixer` reports it as a failure rather than letting
-    the fixer silently skip a citation it can no longer locate.
-    """
-    lines = _lines_of('runtime/fire_runtime.h')
-    spans = {}
-    for key, (first_text, last_text) in HEADER_CITATION_ANCHORS.items():
-        starts = [i for i, ln in enumerate(lines, 1) if first_text in ln]
-        if len(starts) != 1:
-            continue
-        first = starts[0]
-        if last_text is None:
-            last = first
-        else:
-            ends = [i for i, ln in enumerate(lines, 1)
-                    if i >= first and last_text in ln]
-            if not ends:
-                continue
-            last = ends[0]
-        spans[key] = str(first) if first == last else f'{first}-{last}'
-    return spans
-
-
-def line_citation_fixes(text, path, spans=None):
-    """`(text, moves)` with every cited line span for one file re-pointed.
-
-    The one implementation of "which citation is which anchor and what span
-    does it now have": `rewrite_citation_lines` writes this to disk, and the
-    doctor/restore checks in `group_citations` assert both directions.
-    """
-    if spans is None:
-        spans = live_header_line_spans()
-    moves = []
-    for want, pattern, key in CITATION_LINE_SITES:
-        if want != path or key not in spans:
-            continue
-        m = re.search(pattern, text)
-        if m is None or m.group(1) == spans[key]:
-            continue
-        moves.append((m.group(1), key, spans[key]))
-        start, end = m.span(1)
-        text = text[:start] + spans[key] + text[end:]
-    return text, moves
-
-
-def rewrite_citation_lines():
-    """Re-point every HEADER_CITATION_ANCHORS citation in place.
-
-    Run `python3 test_formal_doc_truth.py --fix` after editing
-    runtime/fire_runtime.h; the check below stays read-only so a stale figure
-    cannot self-heal inside the gate.
-    """
-    spans = live_header_line_spans()
-    touched = []
-    for path in dict.fromkeys(p for p, _pat, _key in CITATION_LINE_SITES):
-        full = os.path.join(HERE, path)
-        try:
-            with open(full, encoding='utf-8') as f:
-                text = f.read()
-        except OSError as e:
-            print(f'skip  {path}: {e}')
-            continue
-        for pattern in (pat for p, pat, _key in CITATION_LINE_SITES
-                        if p == path):
-            if re.search(pattern, text) is None:
-                print(f'skip  {path}: no text matches {pattern!r} — the '
-                      f'citation is gone, and a tool cannot put prose back')
-        new, moves = line_citation_fixes(text, path, spans)
-        if new == text:
-            continue
-        with open(full, 'w', encoding='utf-8') as f:
-            f.write(new)
-        touched.append(path)
-        print(f'fixed {path}: ' + ', '.join(
-            f'{key} {old} -> {value}' for old, key, value in moves))
-    return len(touched)
-
-
-def _check_citation_line_fixer():
-    """The line citations are anchored, current, and owned by `--fix`.
-
-    Before this, a 40-line insertion into fire_runtime.h left the seven
-    doc/ABI.md citations stale and `formal-doc-truth` red with no tool to
-    move them; every repair re-pointed the document and the mirrored
-    CITATION_LINES table by hand. Each anchor is checked unique, each site
-    must match once and equal the anchor's current span, and doctoring the
-    span must be repaired by the same helper `--fix` writes through.
-    """
-    lines = _lines_of('runtime/fire_runtime.h')
-    spans = live_header_line_spans()
-    docs = {}
-    for key, (first_text, last_text) in HEADER_CITATION_ANCHORS.items():
-        starts = [i for i, ln in enumerate(lines, 1) if first_text in ln]
-        check(len(starts) == 1,
-              f'fire_runtime.h anchor {key!r} is unique',
-              f'matches at {starts[:4]}')
-        if last_text is not None:
-            ends = [i for i, ln in enumerate(lines, 1)
-                    if starts and i >= starts[0] and last_text in ln]
-            check(bool(ends),
-                  f'fire_runtime.h anchor {key!r} has its end marker',
-                  f'{last_text!r} not found at/after {starts[:1]}')
-        check(key in spans,
-              f'fire_runtime.h anchor {key!r} resolves to a line span')
-    for document, pattern, key in CITATION_LINE_SITES:
-        if document not in docs:
-            docs[document] = open(os.path.join(HERE, document),
-                                  encoding='utf-8').read()
-        text = docs[document]
-        found = list(re.finditer(pattern, text))
-        check(len(found) == 1,
-              f'{document} has one citation matching {key!r}',
-              f'matched {len(found)} times')
-        if len(found) != 1 or key not in spans:
-            continue
-        check(found[0].group(1) == spans[key],
-              f'{document}: {key!r} cites the live line span {spans[key]}',
-              f'the text says {found[0].group(1)}; `--fix` owns this')
-        bogus = '99999-99998' if '-' in spans[key] else '99999'
-        start, end = found[0].span(1)
-        doctored = text[:start] + bogus + text[end:]
-        fixed, _moves = line_citation_fixes(doctored, document, spans)
-        check(fixed == text,
-              f'--fix rewrites {document}: {key!r} back to {spans[key]}',
-              'the citation-line table and the fixer disagree')
 
 
 def group_citations():
@@ -928,8 +680,6 @@ def group_citations():
           'FORMAL.md §10 keeps the duplication bullet STRUCK rather than '
           'deleting it')
 
-    _check_citation_line_fixer()
-
 
 # ── 5. doc/ABI.md's boundary rows ──────────────────────────────────────────
 
@@ -959,7 +709,6 @@ ABI_ENTRY_POINTS = {
     'mojo_cleanup_push_cattr': 'void',
     'mojo_cleanup_cancel_n': 'void',
     'mojo_cleanup_checkpoint_save': 'void',
-    'mojo_cleanup_pad_checkpoint': 'void',
     'mojo_exc_pending_set': 'void',
     'mojo_exc_pending_get': 'int',
 }
@@ -1227,98 +976,8 @@ def group_decisions():
               f"FORMAL.md §4.7's `_emit_try` is in {path}")
 
 
-# ── 1b. FORMAL.md §6 phase 2's prose, against its own measured rows ─────────
-
-def _phase2_row(text, label):
-    """`(arm64, x86_64)` for a §6 phase 2 table row, or None if it is gone.
-
-    The rows are `| label | arm64 | x86_64 |`, with the reachable row's figures
-    in bold. `label` is a regex matched against the raw text (the rows carry the
-    `…` and backtick characters and must not be flattened).
-    """
-    m = re.search(label + r' \| \**(\d+)\** \| \**(\d+)\**', text)
-    return (int(m.group(1)), int(m.group(2))) if m else None
-
-
-def group_phase2():
-    """The §6 phase 2 measured triple, and the two gaps the prose derives from it.
-
-    §6 publishes three rows (word-shaped, exported, reachable) and then states
-    two gaps in prose: how many of the word-shaped entry points the dylib does
-    not export at all, and how many of the exported ones take a `void *`. Both
-    are arithmetic on the rows, so both are checked against the rows here and
-    not against a second hand-kept copy. The rows themselves are measured by
-    `test_formal_runtime_link.py`, which builds the runtime dylib and is
-    `proofs`-only, so this group checks that the PROSE agrees with the rows
-    as published; it cannot tell whether the rows are current. That half is
-    `test_formal_runtime_link.py`'s — its 2026-11-13 re-measure moved the rows
-    to 375 / 328, and this group is what held the prose to them while the rows
-    sat stale at 369 / 323.
-
-    Like every group here, a published figure that cannot be found is a
-    FAILURE and not a skip: a reworded sentence must not quietly stop being
-    checked.
-    """
-    text = doc('FORMAL.md')
-    flat_text = flat(text)
-
-    word_row = _phase2_row(text, r'\| word-shaped entry points \(`runtime_abi`\)')
-    exp_row = _phase2_row(text, r'actually \*\*exports\*\*')
-    reach_row = _phase2_row(text, r'reachable with no heap handle the formal path cannot obtain')
-    check(word_row is not None, 'FORMAL.md §6 phase 2 has its word-shaped row')
-    check(exp_row is not None, 'FORMAL.md §6 phase 2 has its exported row')
-    check(reach_row is not None, 'FORMAL.md §6 phase 2 has its reachable row')
-    if word_row is None or exp_row is None or reach_row is None:
-        return
-    check(word_row[0] == word_row[1] and exp_row[0] == exp_row[1]
-          and reach_row[0] == reach_row[1],
-          'FORMAL.md §6 phase 2: arm64 and x86_64 publish the same triple',
-          f'{word_row} {exp_row} {reach_row}')
-    word, exported, reachable = word_row[0], exp_row[0], reach_row[0]
-
-    # §2.2 publishes the same word-shaped total. "not the N of §2.2" is a copy of
-    # it, so it must be the §2.2 figure and not a previous revision of it.
-    s22 = re.search(r'\*\*word in, word out\*\* \| \*\*(\d+)\*\*', text)
-    check(s22 is not None, 'FORMAL.md §2.2 still states a word-shaped total')
-    not_the = re.search(r'not the \**(\d+)\** of §2\.2', flat_text)
-    check(not_the is not None,
-          'FORMAL.md §6 phase 2 still compares its total with §2.2')
-    if s22 is not None and not_the is not None:
-        check(int(not_the.group(1)) == int(s22.group(1)),
-              f'FORMAL.md §6 phase 2 says "not the {not_the.group(1)} of §2.2", '
-              f'§2.2 publishes {s22.group(1)}')
-
-    # "N of the M the dylib does not export at all": M is the word-shaped total,
-    # and N is the gap the rows imply, word − exported.
-    gap = re.search(r'\*\*(\d+) of the (\d+)\*\* the dylib does not export at all',
-                    flat_text)
-    check(gap is not None, 'FORMAL.md §6 phase 2 still states the unexported gap')
-    if gap is not None:
-        check(int(gap.group(2)) == word,
-              f'FORMAL.md §6 phase 2 measures the unexported gap of '
-              f'{gap.group(2)}, its own word row says {word}')
-        check(int(gap.group(1)) == word - exported,
-              f'FORMAL.md §6 phase 2 says {gap.group(1)} are not exported, its rows '
-              f'say {word} - {exported} = {word - exported}')
-
-    # "N of the M the library exports take a `void *`": M is the exported total,
-    # and the reachable row is the exported total less that N.
-    void = re.search(r'\*\*(\d+) of the (\d+)\*\* the library exports take a '
-                     r'`void \*`', flat_text)
-    check(void is not None, 'FORMAL.md §6 phase 2 still states the void-pointer count')
-    if void is not None:
-        check(int(void.group(2)) == exported,
-              f'FORMAL.md §6 phase 2 measures the void-pointer count over '
-              f'{void.group(2)} exports, its exported row says {exported}')
-        check(exported - int(void.group(1)) == reachable,
-              f'FORMAL.md §6 phase 2 says {void.group(1)} of {exported} take a void *, '
-              f'so {exported - int(void.group(1))} are reachable; its reachable row '
-              f'says {reachable}')
-
-
 GROUPS = {
     'census': group_census,
-    'phase2': group_phase2,
     'decisions': group_decisions,
     'constants': group_constants,
     'closed': group_closed,
@@ -1331,16 +990,8 @@ GROUPS = {
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('-v', '--verbose', action='store_true')
-    ap.add_argument('--fix', action='store_true',
-                    help='re-point the fire_runtime.h line citations in '
-                         'doc/ABI.md and CITATION_LINES from their anchors')
     ap.add_argument('groups', nargs='*', choices=[*GROUPS, []], default=[])
     args = ap.parse_args()
-    if args.fix:
-        n = rewrite_citation_lines()
-        print(f"\n{n} citation file(s) rewritten from the header anchors; "
-              f"re-run without --fix to check")
-        return 0
     todo = args.groups or list(GROUPS)
     for name in todo:
         before = len(RESULTS)

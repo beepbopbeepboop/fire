@@ -1839,14 +1839,7 @@ def offload_module(stmts: list, lengths_sink: dict | None = None,
     return _offload_module_inner(stmts, lengths_sink, grids_sink, force_fuse=None)
 
 
-# The two sinks are annotated because both are genuinely `dict`s (the
-# `offload_module` wrapper above declares `dict | None`, and the body indexes
-# them by kernel name): an unannotated sink compiles to `int64_t` and the
-# whole-closure dump then emits the DEFINITION under one overload suffix and
-# the call sites under another (`..._offload_module_inner_3ead71` called,
-# `..._142165` defined — gcc "implicit declaration"). The annotation is what
-# makes the definition and every call site hash the same list.
-def _offload_module_inner(stmts: list, lengths_sink: dict, grids_sink: dict,
+def _offload_module_inner(stmts: list, lengths_sink, grids_sink,
                           force_fuse=None) -> tuple:
     """Both halves of increment 3, over a whole module.
 

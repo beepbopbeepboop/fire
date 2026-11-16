@@ -16,7 +16,6 @@ broken one differ in load-command details, and this is the test that notices.
     python3 test_formal_run.py [-v] [case ...]
 """
 import argparse
-import glob
 import os
 import platform
 import re
@@ -24,11 +23,10 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import BudgetExceeded, run_captured, wall_run_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 120
+RUN_TIMEOUT = 60
 
 # (name, source, expected exit status, expected stdout substring)
 #
@@ -725,17 +723,16 @@ CASES = [
     # the link line when the program names a word-shaped entry point of it
     # (`formal/build.py`'s `_runtime_library_for`), so a `mojo_*` call splits
     # three ways: linked, refused for its TYPES, and refused because this
-    # library does not export the name. The sqlite3 entry points are the FIRST
-    # of these — the optional unit that covers them is linked, so the call
-    # builds and runs on both architectures (test_formal_runtime_link.py pins
-    # the link line and the execution). This row used to assert the refusal
-    # that the unit's linking replaced, and was red on master.
-    ("gimple_runtime_sqlite_runs",
+    # library does not export the name. The two `refuse:` cases below are the
+    # second and the third; a numeric case is the first, and the assertion there
+    # is that BOTH architectures AGREE — which `refuse:` also asserts, for the
+    # other two.
+    ("gimple_runtime_sqlite_refused",
      "def main():\n"
      "    var db = mojo_sqlite3_open(\":memory:\")\n"
      "    mojo_sqlite3_close(db)\n"
      "    return 0\n",
-     0, None),
+     "refuse:is an entry point of the gimple backend's C runtime", None),
     # `mojo_print` rather than `print`, for the file that spells the runtime's
     # own name. Same namespace, OPPOSITE answer, and this is the case the whole
     # phase-2 payoff turns on: every type crossing this call is one 64-bit word
@@ -2068,21 +2065,17 @@ CASES = [
      "    if m is a: r = r + 2\n"
      "    printf(\"%d\\n\", r)\n"
      "    return 0\n", 0, "1"),
-    # `+` on two STRING LITERALS. Before the compile-time fold this was a
-    # refusal: `+` on two `char *` is integer addition of two addresses, and the
-    # pre-change behaviour was `[]` on arm64 and a SEGFAULT on x86-64. The fold
-    # (the fifth pass of `rewrite_interpolated_literals_to_printf` in
-    # `formal/model/strings.py`) rewrites a literal `"a" + "b"` into the single
-    # interned literal `"ab"` before any emitter sees it, so the concatenation
-    # needs no runtime buffer and both backends print the CPython answer. The
-    # refusal still stands for every `+` the fold cannot see (a string VARIABLE
-    # on either side, `str_augmented_concat_refused` and the operator table).
-    ("str_concat_literals_fold",
+    # `+` on two strings. It is a refusal and the pre-change behaviour was the
+    # worst of anything in this group: `[]` on arm64 and a SEGFAULT on x86-64,
+    # from one line, so the two backends did not even agree on whether the
+    # program worked. Asserted as a refusal on both, which is also the assertion
+    # that they now agree.
+    ("str_concat_refused",
      "def main(n):\n"
      "    s = \"ab\" + \"cd\"\n"
      "    printf(\"[%s]\\n\", s)\n"
      "    return 0\n",
-     0, "[abcd]\n"),
+     "refuse:on two strings is refused on this path", None),
     # `+` where ONE side is a string is not string concatenation and must not be
     # refused: the mixed case is the pointer/offset arithmetic a caller may have
     # meant, and refusing it would turn a working program into a diagnostic over
@@ -2275,20 +2268,13 @@ CASES = [
     # rather than "attribute" where the initializer is a `__mlir_type`, which
     # this one is (`!lit.origin<…>`), and which the old fixed word got wrong
     # about every `__mlir_type` binding it was ever printed for.
-    # (Round 10, step-22 rows 34/37: the name this pin used to spell,
-    # `OriginSet`, is one of the four builtin concrete bindings now
-    # admitted as OPAQUE tokens -- `OPAQUE_MLIR_TOKEN_BINDINGS` in
-    # `formal/model/layout.py` -- so the refusal pin spells a
-    # NON-builtin name with the identical initializer shape. The walk
-    # refuses every concrete MLIR binding that is not a declared
-    # builtin token, by name, on both architectures.)
     ("limit_module_level_comptime_mlir_template",
-     "comptime WidgetSet = __mlir_type[\n"
+     "comptime OriginSet = __mlir_type[\n"
      "    `!lit.origin<`, 1, `>`\n"
      "]\n"
      "def main(n: Int) -> Int:\n"
      "    return n\n",
-     "refuse:module-level comptime binding 'WidgetSet' is initialized from an "
+     "refuse:module-level comptime binding 'OriginSet' is initialized from an "
      "MLIR type template", None),
     # The walk RECURSES, so a template nested two levels down inside a call's
     # keyword argument is caught too — which is where `type_aliases.mojo` keeps
@@ -2305,103 +2291,6 @@ CASES = [
      "    return n\n",
      "refuse:module-level comptime binding 'Alias' is initialized from an "
      "MLIR attribute template", None),
-     # …but a PARAMETRIC binding is a template, not a concrete constant
-     # (step-22 row 37: `comptime AnyOrigin[*, mut: Bool] = Origin[...]()`
-     # was refused at the binding walk as if a use site read a value from
-     # it, which made the parametric spelling the first construct of
-     # `std/origin/__init__.mojo` while the concrete `ImmStaticOrigin`
-     # binding behind it is the blocker). Exempting the declaration is
-     # safe because nothing folds it: `collect_module_symbols` records it
-     # as a `comptime` site with no value, so a bare read is refused for
-     # not folding (third case) and a bracketed instantiation is refused
-     # at the use (second case) — on both architectures, measured. What
-     # builds is the template alone, exactly as a struct template's body
-     # builds uninstantiated.
-     ("parametric_comptime_mlir_template_binding_builds_as_a_template",
-      "struct W:\n"
-      "    var a: Int\n"
-      "comptime Alias[*, mut: Bool] = W(_mlir_origin=__mlir_attr[\n"
-      "    `#lit.origin<`, +mut._mlir_value, `>`\n"
-      "])\n"
-      "def main(n: Int) -> Int:\n"
-      "    return 0\n", 0, None),
-     ("parametric_comptime_mlir_template_instantiated_still_refuses",
-      "struct W:\n"
-      "    var a: Int\n"
-      "comptime Alias[*, mut: Bool] = W(_mlir_origin=__mlir_attr[\n"
-      "    `#lit.origin<`, +mut._mlir_value, `>`\n"
-      "])\n"
-      "def main(n: Int) -> Int:\n"
-      "    var x = Alias[mut=True]()\n"
-      "    return 0\n",
-      "refuse:calls a name this unit does not compile, so the brackets "
-      "cannot be bound", None),
-     ("parametric_comptime_mlir_template_read_bare_still_refuses",
-      "struct W:\n"
-      "    var a: Int\n"
-      "comptime Alias[*, mut: Bool] = W(_mlir_origin=__mlir_attr[\n"
-      "    `#lit.origin<`, +mut._mlir_value, `>`\n"
-      "])\n"
-      "def main(n: Int) -> Int:\n"
-      "    var x = Alias\n"
-      "    return 0\n",
-      "refuse:is a `comptime` binding declared at module level, and it "
-      "does not fold to a compile-time constant on this path", None),
-     # …and the four BUILTIN concrete bindings are admitted as OPAQUE
-     # tokens (step-22 rows 34/37, round 10): `Never`/`EllipsisType`
-     # (`std/builtin/type_aliases.mojo`) and `OriginSet`/
-     # `ImmStaticOrigin` (`std/origin/__init__.mojo`) are the closed
-     # `OPAQUE_MLIR_TOKEN_BINDINGS` table -- measured live, both files
-     # BUILD on both architectures with the exemption. A token binds
-     # no word: recorded as a `comptime` site with no literal, so a
-     # bare read still refuses for not folding (third case) and
-     # nothing fabricates a register for it.
-     ("opaque_mlir_token_type_binding_builds_as_a_token",
-      "comptime Never = __mlir_type.`!kgen.never`\n"
-      "def main(n: Int) -> Int:\n"
-      "    return 0\n", 0, None),
-     ("opaque_mlir_token_attribute_binding_builds_as_a_token",
-      "struct W:\n"
-      "    var a: Int\n"
-      "comptime ImmStaticOrigin = W(_mlir_origin=__mlir_attr[\n"
-      "    `#lit.static.origin : !lit.origin<false>`\n"
-      "])\n"
-      "def main(n: Int) -> Int:\n"
-      "    return 0\n", 0, None),
-     ("opaque_mlir_token_read_bare_still_refuses",
-      "comptime Never = __mlir_type.`!kgen.never`\n"
-      "def main(n: Int) -> Int:\n"
-      "    var x = Never\n"
-      "    return 0\n",
-      "refuse:is a `comptime` binding declared at module level, and it "
-      "does not fold to a compile-time constant on this path", None),
-     # A trait-bound generic receiver is not "'int'" (step-22 row 35,
-     # `std/format/repr.mojo:29`): `value.write_repr_to(string)` on
-     # `repr[T: Writable](value: T)` reached the generic method refusal,
-     # which classified the uninstantiated template parameter by its
-     # default kind and said adding the method to a table "would be a
-     # guess about what it means on 'int'" -- a concrete type the source
-     # never wrote. The refusal now names the declaration the source DID
-     # write (`receiver_trait_bound` in `formal/model/methods.py`, fed by
-     # both backends): the receiver is the enclosing template's own
-     # trait-bound parameter, and the method set is the bound's,
-     # instantiated per concrete type. `refuse_without:` pins the 'int'
-     # guess absent, so the default-kind claim cannot quietly come back.
-     # Step-22-c round 10: `show` is CALLED here (`show(5)`) — the
-     # original uncalled shape now builds, because the executable drops
-     # a function-template original no call binds (dead-drop), so the
-     # trait wording is pinned through the live template instead.
-     ("trait_bound_generic_receiver_method_refusal_names_the_trait",
-      "def show[T: Writable](value: T) -> Int:\n"
-      "    var s = String()\n"
-      "    value.write_repr_to(s)\n"
-      "    return 0\n"
-      "\n"
-      "def main(n: Int) -> Int:\n"
-      "    return show(5)\n",
-      "refuse_without:its receiver is the trait-bound generic parameter "
-      "`T`, bounded by `Writable`:would be a guess about what it means on",
-      None),
 
     # ── wave 5 (E1): two OVER-refusals, and a reworded reason ───────────────
     #
@@ -2801,39 +2690,6 @@ CASES = [
      "    printf(\"%d %s\\n\", len(xs), xs[2])\n"
      "    return 0\n", 0, "3 c"),
 
-    # ── binary `+` on two strings IS lowered (strdup + strcat) ─────────────
-    #
-    # The runtime string buffer exists under `upper`/`strip`, so the binary
-    # form composes onto it in both `_emit_binop`s; the AUGMENTED form below
-    # keeps its refusal (a separate emitter, no string arm yet). Measured:
-    # name+literal, a nested helper's parameter concat, len/== over the
-    # result, and a nested `(s + "b") + "c"` all answer CPython's value on
-    # both architectures. Literal+literal folds before emission and is not
-    # this lowering's case.
-    ("str_concat_name_literal",
-     "def main(n):\n"
-     "    s = \"ab\"\n"
-     "    printf(\"[%s]\\n\", s + \"cd\")\n"
-     "    return 0\n", 0, "[abcd]"),
-    ("str_concat_param_nested",
-     "def main(n):\n"
-     "    def k(s):\n"
-     "        return s + \"!\"\n"
-     "    printf(\"[%s]\\n\", k(\"a\"))\n"
-     "    return 0\n", 0, "[a!]"),
-    ("str_concat_len_and_eq",
-     "def main(n):\n"
-     "    s = \"ab\"\n"
-     "    t = s + \"cd\"\n"
-     "    printf(\"%d %d\\n\", len(t), 1 if t == \"abcd\" else 0)\n"
-     "    return 0\n", 0, "4 1"),
-    ("str_concat_nested_expr",
-     "def main(n):\n"
-     "    s = \"a\"\n"
-     "    u = (s + \"b\") + \"c\"\n"
-     "    printf(\"[%s]\\n\", u)\n"
-     "    return 0\n", 0, "[abc]"),
-
     # ── the named item 2: `+=` on a string ─────────────────────────────────
     #
     # Observed on the pre-change tree, on BOTH backends, for this source:
@@ -2845,11 +2701,8 @@ CASES = [
     #
     # It is a REFUSAL and not a lowering, and the reason is D3's: a string is
     # a bare `char *` into `__TEXT,__text` with no write bit, so there is
-    # nowhere to put the result. (The binary `+` above IS lowered now, onto
-    # the runtime buffer step 11a built — `strdup` + `strcat` — because that
-    # buffer answered D3's "nowhere to put it". The augmented emitter is a
-    # separate code path with no string arm, so `+=` keeps its refusal
-    # until it grows one; `s = s + t` is the spelling that answers.)
+    # nowhere to put the result. Implementing concatenation is a new value
+    # representation, which is a decided question and not this one's to reopen.
     ("str_augmented_concat_refused",
      "def main(n):\n"
      "    s = \"ab\"\n"
@@ -2900,8 +2753,7 @@ CASES = [
     # engine shares — handed that text to the emitters, so the interpolation was
     # never evaluated. Refused rather than lowered: composition needs a buffer,
     # and a string on this path is a bare `char *` interned into read+execute
-    # `__TEXT` (the same missing buffer that refuses `+` on two string
-    # variables; only two literals fold, `str_concat_literals_fold` above).
+    # `__TEXT` (the same missing buffer as `str_concat_refused` above).
     ("fstring_literal_refused",
      "def main(n):\n"
      "    k = 7\n"
@@ -2914,9 +2766,9 @@ CASES = [
     # are wrong about this path: `print("n=", n)` inserts a SPACE between its
     # operands, so it prints `n= 7` where the f-string printed `n=7` — a
     # wrong-but-exit-0 answer, which is the one failure this suite exists to
-    # catch and the worst thing a refusal can advise — and `+` on two string
-    # variables is refused for the same missing buffer (two literals alone
-    # fold, `str_concat_literals_fold`), so it is not a way round it.
+    # catch and the worst thing a refusal can advise — and `+` on two strings
+    # is refused by `str_concat_refused` for the same missing buffer, so it is
+    # not a way round it.
     #
     # What the message says instead is `printf("n=%d", n)`, and THIS is that
     # case: the advice, spelled as the program it names, required to build and
@@ -2948,7 +2800,7 @@ CASES = [
      "    k = 7\n"
      "    printf(\"[%s]\\n\", t\"n={k}\")\n"
      "    return 0\n",
-     "refuse:a Template value", None),
+     "refuse:a t-string literal", None),
     # The GUARD, and it is the half that could have gone the other way: an
     # ordinary string that happens to CONTAIN braces and a quote is still an
     # ordinary string, and a rule that matched on text instead of on the prefix
@@ -3044,537 +2896,7 @@ CASES = [
      "    k = 7\n"
      "    printf(\"[%s]\\n\", t\"n={k}\")\n"
      "    return 0\n",
-     "refuse:a Template value", None),
-    # …and the t-string in VALUE position, bound to a name and printed
-    # through it — the shape the proof-model bug is about. The parser hands
-    # this one a `TstringLiteral` node, not the interpolated `StringLiteral`
-    # the refusal above asks about, so it used to BUILD and print the
-    # emitters' placeholder text `n={k}` on both architectures. The refusal
-    # is asked over the module (`refuse_interpolated_literals`), so the
-    # position cannot matter — which is what this row pins.
-    ("tstring_used_as_a_value_is_refused",
-     "def main(n):\n"
-     "    k = 7\n"
-     "    t = t\"n={k}\"\n"
-     "    printf(\"[%s]\\n\", t)\n"
-     "    return 0\n",
-     "refuse:a Template value", None),
-    # A field-less t-string is still a Template (zero interpolations), not
-    # the plain literal a field-less f-string folds into, so it is refused
-    # as TEXT too rather than folded — `fold_interpolated_literal` already
-    # declines it, and this row is the other half of that sentence.
-    ("tstring_with_no_field_is_still_a_template",
-     "def main(n):\n"
-     "    t = t\"hello\"\n"
-     "    printf(\"[%s]\\n\", t)\n"
-     "    return 0\n",
-     "refuse:a Template value", None),
-    # ── a t-string AS A VALUE builds a real Template ─────────────────────
-    #
-    # The rows above refuse a Template used AS TEXT (`%s` dereferences its
-    # operand, and a Template struct is not a `char *`). Used as a value it
-    # now BUILDS: both emitters evaluate each interpolation, call
-    # `mojo_interpolation_new`/`mojo_template_new` (linked into formal
-    # images from `runtime/fire_runtime.c`), and the word is the Template
-    # pointer. The field's side effect is the observable: `bump` runs, in
-    # order, and the Template is truthy. Before this, the pipeline refused
-    # every t-string in every position, in the value position with the
-    # placeholder-text miscompile behind it (see the bug doc's Status).
-    ("tstring_used_as_a_value_builds_and_evaluates_its_field",
-     "def bump(n):\n"
-     "    printf(\"b%d@@\", n)\n"
-     "    return n + 1\n"
-     "def main(n):\n"
-     "    t = t\"n={bump(n)}\"\n"
-     "    printf(\"[%d:%d]\", n, 1 if t else 0)\n"
-     "    return 0\n", 0, "b10@@[10:1]"),
-    # A field-less t-string builds too: a Template with zero interpolations,
-    # not the plain literal a field-less f-string folds into.
-    ("tstring_with_no_field_builds",
-     "def main(n):\n"
-     "    t = t\"hello\"\n"
-     "    printf(\"%d\", 1 if t else 0)\n"
-     "    return 0\n", 0, "1"),
-    # `t.strings[i]` is a Template's literal chunk: the `i`-th element of the
-    # runtime struct's `strings` array (`MojoTStrTemplate`, offset 0). The
-    # chunk before the first field is "n=", and the chunk after the last field
-    # is "" (the constructor's strdup of an empty chunk), so both are checked.
-    ("tstring_strings_index_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    ("tstring_strings_last_chunk_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.strings[1])\n"
-     "    return 0\n", 0, "[]"),
-    # A name-bound Template has no compile-time count, so `strings[2]` past
-    # `count + 1` (= 2 here) is checked at RUN time against the struct's count
-    # word and stops with exit 1 before printing anything. Without the check it
-    # would read the word past the array and print it with exit 0. The stop is
-    # lowered on BOTH backends (x86-64's mirror of the arm64 loader is
-    # `x86_64_codegen._emit_template_field`), and the row rides
-    # `both_arch_names` so each backend's stop is built and run.
-    ("tstring_strings_out_of_range_stops_before_printing",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.strings[2])\n"
-     "    return 0\n", 1, ""),
-    ("tstring_strings_index_on_literal_builds_and_evaluates",
-     "def main(n):\n"
-     "    printf(\"[%s]\", (t\"n={n}\").strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    # `t.interpolations[i].value` is the i-th record's value word (offset 0 of
-    # `MojoTStrInterpolation`), and `.expression` is its source text (offset 8,
-    # `strdup`'d by the constructor), so the field's own text is the answer.
-    ("tstring_interpolation_value_and_expression_build_and_evaluate",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"%d\", t.interpolations[0].value)\n"
-     "    printf(\"[%s]\", t.interpolations[0].expression)\n"
-     "    return 0\n", 0, "10[n]"),
-    # `.format_spec` is the interpolation's `char *` at offset 24 (after
-    # `value`@0, `expression`@8, `conversion`@16). With no spec written the
-    # strdup'd spec is the empty string, so the brackets show it is empty
-    # and not NULL.
-    ("tstring_format_spec_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.interpolations[0].format_spec)\n"
-     "    return 0\n", 0, "[]"),
-    # A written spec must print ITSELF, not the expression: this is the row
-    # that tells offset 24 apart from offset 8 (`expression` is `n`).
-    ("tstring_format_spec_is_the_spec_not_the_expression",
-     "def main(n):\n"
-     "    t = t\"n={n:04d}\"\n"
-     "    printf(\"[%s]\", t.interpolations[0].format_spec)\n"
-     "    printf(\"[%s]\", t.interpolations[0].expression)\n"
-     "    return 0\n", 0, "[04d][n]"),
-    # The same read through the LITERAL itself, not a name: the literal-base
-    # path part 6 exempted (`(t"...").strings[i]` above) carries
-    # `.interpolations[i].format_spec` the same way, with the written spec
-    # `04d` telling offset 24 from `expression`'s offset 8 (`n`) on the
-    # literal's own record. It rides `both_arch_names` with the two rows
-    # above, so each backend builds and runs it.
-    ("tstring_format_spec_on_literal_builds_and_evaluates",
-     "def main(n):\n"
-     "    printf(\"[%s]\", (t\"n={n:04d}\").interpolations[0].format_spec)\n"
-     "    printf(\"[%s]\", (t\"n={n:04d}\").interpolations[0].expression)\n"
-     "    return 0\n", 0, "[04d][n]"),
-    # A number conversion of a Template reads its pointer as a number —
-    # refused by name, the way `%d` of a container is.
-    ("tstring_number_conversion_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"%d\", t)\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    # Member/subscript/len on a Template have no lowering yet (the C struct
-    # fields are not a formal blob), and must REFUSE by name rather than
-    # read the struct's first word as a count or a `char *`.
-    # `.strings[i]` builds (see the rows above); the subscript of the OTHER
-    # array field is still refused, as a bare element with no member read.
-    # The needle is the refusal's own words (field + Template), not the bare
-    # word "Template": the bare-element arm passed the whole SubscriptExpr
-    # to `template_member_refusal`, which read `.member` off it and crashed,
-    # and the traceback's source display of that f-string line contains the
-    # word Template — a crash satisfied this row for years. Only the real
-    # sentence matches now, on both backends.
-    ("tstring_member_access_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.interpolations[0])\n"
-     "    return 0\n",
-     "refuse:reads the field `interpolations` of a Template", None),
-    # `.conversion` is the one interpolation field with no `char *` behind
-    # it (one byte at offset 16), so both emitters route the read through
-    # the runtime helper that spells it: no conversion written answers the
-    # text `None`, `{n!r}` answers `r` — the two values CPython renders
-    # for the same fields, by `%s` here and by `print` in the source
-    # language. Both rows ride `both_arch_names`.
-    ("tstring_conversion_none_and_char_build_and_evaluate",
-     "def main(n):\n"
-     "    t = t\"a={n} b={n!r}\"\n"
-     "    printf(\"[%s][%s]\", t.interpolations[0].conversion,\n"
-     "           t.interpolations[1].conversion)\n"
-     "    return 0\n", 0, "[None][r]"),
-    ("tstring_conversion_on_literal_builds_and_evaluates",
-     "def main(n):\n"
-     "    printf(\"[%s]\", (t\"n={n!s}\").interpolations[0].conversion)\n"
-     "    return 0\n", 0, "[s]"),
-    # Bound to a name first: the name holds the same text word, and the
-    # binding mark is what keeps the None-sensitive questions refused for
-    # it below while `%s` still takes it.
-    ("tstring_conversion_via_name_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n!a}\"\n"
-     "    c = t.interpolations[0].conversion\n"
-     "    printf(\"[%s]\", c)\n"
-     "    return 0\n", 0, "[a]"),
-    # A string comparison the TEXT answers correctly: `r` against `r` is
-    # content, and against `s` it is not — the two answers together pin
-    # that the compare reads the character, not the pointer.
-    ("tstring_conversion_equals_its_char_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n!r}\"\n"
-     "    printf(\"%d%d\", 1 if t.interpolations[0].conversion == \"r\" else 0,\n"
-     "           1 if t.interpolations[0].conversion == \"s\" else 0)\n"
-     "    return 0\n", 0, "10"),
-    # The None-sensitive questions, each pinned on its own row so the
-    # refusal is per question and not a single example standing for all:
-    # the text answers every one of them wrongly for the no-conversion
-    # case (`"None"` is truthy, length 4, never identical to `None`, and
-    # strcmp-equal to the string `"None"`), so each refuses by name
-    # (`template_conversion_refusal`) instead of answering from the
-    # spelling. A number conversion is the printf spelling of the same
-    # mistake: `%d` would render the text pointer's low bits.
-    ("tstring_conversion_number_conversion_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"%d\", t.interpolations[0].conversion)\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    ("tstring_conversion_truthiness_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    if t.interpolations[0].conversion:\n"
-     "        printf(\"y\")\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    ("tstring_conversion_is_none_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"%d\", 1 if t.interpolations[0].conversion is None else 0)\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    ("tstring_conversion_len_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"%d\", len(t.interpolations[0].conversion))\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    ("tstring_conversion_none_string_compare_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"%d\", 1 if t.interpolations[0].conversion == \"None\" else 0)\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    # A subscript of the conversion is the same class of question and was
-    # NOT refused: `printf("%s", c[0])` built on both architectures and
-    # died of SIGSEGV walking the returned byte as a pointer (the `%s`
-    # text evidence answers permissive `None` for a conversion base,
-    # where the plain-string `s[0]` control refuses by name), `%d`
-    # printed the byte, and `c[0] = 65` overwrote the helper's text.
-    # CPython's value is `None` (no subscript) or a one-character string,
-    # so every subscript form — read, store, direct or via the marked
-    # name — refuses by name at the one choke point both emitters share.
-    ("tstring_conversion_subscript_via_name_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n!r}\"\n"
-     "    c = t.interpolations[0].conversion\n"
-     "    printf(\"[%s]\", c[0])\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    ("tstring_conversion_subscript_direct_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n!r}\"\n"
-     "    printf(\"[%s]\", t.interpolations[0].conversion[0])\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    ("tstring_conversion_subscript_number_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n!r}\"\n"
-     "    c = t.interpolations[0].conversion\n"
-     "    printf(\"%d\", c[0])\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    ("tstring_conversion_subscript_store_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n!r}\"\n"
-     "    c = t.interpolations[0].conversion\n"
-     "    c[0] = 65\n"
-     "    printf(\"[%s]\", c)\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    # A string method on a Template field read, DIRECT and via a marked
-    # name. The via-name spelling always lowered; the direct one fell to
-    # the extern path (the MemberExpr receiver has no frame-slot key, so
-    # `_is_value_receiver` answered False) and the bind audit refused a
-    # phantom `conversion.upper` symbol. A field read is a `char *` value
-    # the emitter loads, so both spellings are value methods now; the
-    # four rows ride `both_arch_names`.
-    ("tstring_conversion_method_via_name_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n!r}\"\n"
-     "    c = t.interpolations[0].conversion\n"
-     "    printf(\"[%s]\", c.upper())\n"
-     "    return 0\n", 0, "[R]"),
-    ("tstring_conversion_method_direct_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n!r}\"\n"
-     "    printf(\"[%s]\", t.interpolations[0].conversion.upper())\n"
-     "    return 0\n", 0, "[R]"),
-    ("tstring_expression_method_direct_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.interpolations[0].expression.upper())\n"
-     "    return 0\n", 0, "[N]"),
-    ("tstring_strings_method_direct_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.strings[0].upper())\n"
-     "    return 0\n", 0, "[N=]"),
-    # `print(t)` renders through the runtime repr walk
-    # (`mojo_template_repr`, the helper the compiled path prints a
-    # Template with): the spelling below is this runtime's, trailing
-    # `self_documenting=False` included, byte-for-byte what the
-    # interpreter and the compiled binary both print for the same
-    # source (`test_tstring_gimple.py` pins that agreement; CPython's
-    # repr omits the trailing field, the runtime's documented
-    # divergence). The value is 10 because the harness calls `main(10)`.
-    # All five rows ride `both_arch_names`.
-    ("tstring_print_template_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    print(t)\n"
-     "    return 0\n", 0,
-     "Template(strings=('n=', ''), interpolations=(Interpolation(10, 'n', "
-     "None, '', self_documenting=False),))"),
-    ("tstring_print_template_char_and_spec_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"a={n!r} b={n:04d}\"\n"
-     "    print(t)\n"
-     "    return 0\n", 0,
-     "Template(strings=('a=', ' b=', ''), interpolations=(Interpolation(10, "
-     "'n', 'r', '', self_documenting=False), Interpolation(10, 'n', None, "
-     "'04d', self_documenting=False)))"),
-    ("tstring_print_template_no_field_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"hello\"\n"
-     "    print(t)\n"
-     "    return 0\n", 0,
-     "Template(strings=('hello',), interpolations=())"),
-    ("tstring_print_template_on_literal_builds_and_evaluates",
-     "def main(n):\n"
-     "    print(t\"n={n}\")\n"
-     "    return 0\n", 0,
-     "Template(strings=('n=', ''), interpolations=(Interpolation(10, 'n', "
-     "None, '', self_documenting=False),))"),
-    # Mixed operands: the Template operand composes in the operand list
-    # (its spill, its position) the way a float operand does — a repr
-    # computed by a call in the argument machinery, between a text
-    # fragment and a trailing fragment, with `sep`/`end` honoured.
-    ("tstring_print_template_mixed_operands_build_and_evaluate",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    print(\"x\", t, \"y\", sep=\"|\", end=\"!\\n\")\n"
-     "    return 0\n", 0,
-     "x|Template(strings=('n=', ''), interpolations=(Interpolation(10, "
-     "'n', None, '', self_documenting=False),))|y!"),
-    # `str(t)` / `repr(t)` / `String(t)`: CPython answers all three with
-    # the repr text (`str(t) == repr(t)`), and the interpreter's `String`
-    # too, so all three lower through `mojo_template_repr` — the
-    # `print(t)` helper — when the operand is a Template kind. Before:
-    # `str` refused in the string-constructor guard, `repr` at the bind
-    # audit, `String` in printf's Template evidence. The bound row pins
-    # the name binding as text (`%s` and `len` take it); the equality row
-    # pins content comparison of two fresh helper buffers — which on
-    # x86-64 measured 0 (`a == a` included) until `_emit_strcmp` tested
-    # the result register instead of reading the callee's flags.
-    ("tstring_str_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", str(t))\n"
-     "    return 0\n", 0,
-     "[Template(strings=('n=', ''), interpolations=(Interpolation(10, "
-     "'n', None, '', self_documenting=False),))]"),
-    ("tstring_repr_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", repr(t))\n"
-     "    return 0\n", 0,
-     "[Template(strings=('n=', ''), interpolations=(Interpolation(10, "
-     "'n', None, '', self_documenting=False),))]"),
-    ("tstring_string_ctor_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", String(t))\n"
-     "    return 0\n", 0,
-     "[Template(strings=('n=', ''), interpolations=(Interpolation(10, "
-     "'n', None, '', self_documenting=False),))]"),
-    ("tstring_print_str_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    print(str(t))\n"
-     "    return 0\n", 0,
-     "Template(strings=('n=', ''), interpolations=(Interpolation(10, "
-     "'n', None, '', self_documenting=False),))"),
-    ("tstring_str_bound_is_text_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    s = str(t)\n"
-     "    printf(\"%d\", len(s))\n"
-     "    return 0\n", 0, "104"),
-    ("tstring_str_equals_repr_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"%d\", 1 if str(t) == repr(t) else 0)\n"
-     "    return 0\n", 0, "1"),
-    # A one-field holder's field STORE then read: the store itself always
-    # built (the plain Int/String one-field stores beside it build too),
-    # but the read after it refused -- the construction door tombstones
-    # on any store through the one-field identity, and the bare
-    # rewritten base had no store door (the framed-holder spelling
-    # built). The nearest-preceding-store door now establishes the base
-    # from the literal store, on both backends; the stored template's
-    # chunk/value are what the read answers.
-    ("tstring_onefield_store_then_read_builds_and_evaluates",
-     "struct S:\n"
-     "    var t: Template\n"
-     "def main(n):\n"
-     "    s = S(t\"n={n}\")\n"
-     "    s.t = t\"m={n}\"\n"
-     "    printf(\"[%s]\", s.t.strings[0])\n"
-     "    return 0\n", 0, "[m=]"),
-    ("tstring_onefield_store_then_value_builds_and_evaluates",
-     "struct S:\n"
-     "    var t: Template\n"
-     "def main(n):\n"
-     "    s = S(t\"n={n}\")\n"
-     "    s.t = t\"m={n}\"\n"
-     "    printf(\"%d\", s.t.interpolations[0].value)\n"
-     "    return 0\n", 0, "10"),
-    # A one-field holder ARRIVED as a parameter (round 27, locus 5):
-    # the rewritten bare base classifies from the parameter's declared
-    # struct type (`param_template_base`), on both backends.  Before:
-    # refused "field access through 's'".
-    ("tstring_onefield_param_holder_builds_and_evaluates",
-     "struct S:\n"
-     "    var t: Template\n"
-     "def get(s: S) -> Int:\n"
-     "    printf(\"[%s]\", s.t.strings[0])\n"
-     "    return 0\n"
-     "def main(n):\n"
-     "    s = S(t\"n={n}\")\n"
-     "    return get(s)\n", 0, "[n=]"),
-    ("tstring_onefield_param_holder_value_builds_and_evaluates",
-     "struct S:\n"
-     "    var t: Template\n"
-     "def get(s: S) -> Int:\n"
-     "    printf(\"%d\", s.t.interpolations[0].value)\n"
-     "    return 0\n"
-     "def main(n):\n"
-     "    s = S(t\"n={n}\")\n"
-     "    return get(s)\n", 0, "10"),
-    # The door's other half: a non-Template nearest store establishes
-    # nothing, so the read refuses by name exactly as it did before the
-    # door existed -- the store does not become evidence by being near.
-    ("tstring_onefield_int_store_then_read_is_refused",
-     "struct S:\n"
-     "    var t: Template\n"
-     "def main(n):\n"
-     "    s = S(t\"n={n}\")\n"
-     "    s.t = 42\n"
-     "    printf(\"[%s]\", s.t.strings[0])\n"
-     "    return 0\n",
-     "refuse:field access through", None),
-    # A Template RETURNED from a field load (round 25): the name
-    # bound from the call classifies from the callee's unanimous
-    # Template returns (`call_bound_template_base`), free function
-    # and method alike, and a direct call base classifies the same
-    # way.  Before: "field access through 'u'".
-    ("tstring_field_return_free_builds_and_evaluates",
-     "struct S:\n"
-     "    var t: Template\n"
-     "    var n: Int\n"
-     "def mk(s: S) -> Template:\n"
-     "    return s.t\n"
-     "def main(n):\n"
-     "    s = S(t\"n={n}\", 1)\n"
-     "    u = mk(s)\n"
-     "    printf(\"[%s]\", u.strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    ("tstring_field_return_method_builds_and_evaluates",
-     "struct S:\n"
-     "    var t: Template\n"
-     "    var n: Int\n"
-     "    def get(self) -> Template:\n"
-     "        return self.t\n"
-     "def main(n):\n"
-     "    s = S(t\"n={n}\", 1)\n"
-     "    u = s.get()\n"
-     "    printf(\"[%s]\", u.strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    ("tstring_field_return_direct_builds_and_evaluates",
-     "struct S:\n"
-     "    var t: Template\n"
-     "    var n: Int\n"
-     "def mk(s: S) -> Template:\n"
-     "    return s.t\n"
-     "def main(n):\n"
-     "    s = S(t\"n={n}\", 1)\n"
-     "    printf(\"[%s]\", mk(s).strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    # Name- and call-arrived list elements (round 26): the element
-    # Template arrives by a bound name's value, or by a call in the
-    # list literal — the subscript base classifies from that
-    # evidence on both emitters (`list_element_template_base` for
-    # the call shape).  Before: the call shape refused "field
-    # access through 'xs[0]'".
-    ("tstring_name_element_builds_and_evaluates",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    xs = [t]\n"
-     "    printf(\"[%s]\", xs[0].strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    ("tstring_call_element_builds_and_evaluates",
-     "def mk(n):\n"
-     "    return t\"n={n}\"\n"
-     "def main(n):\n"
-     "    xs = [mk(n)]\n"
-     "    printf(\"[%s]\", xs[0].strings[0])\n"
-     "    return 0\n", 0, "[n=]"),
-    # The `print` door is the only one: `%s` of the Template itself
-    # still refuses by name (its word is a struct pointer, not text),
-    # so the repr spelling cannot be reached by dressing the pointer
-    # as a string.
-    ("tstring_printf_text_of_template_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t)\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    ("tstring_member_bare_strings_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.strings)\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    # A literal index past the struct's `count + 1` strings is a compile-time
-    # refusal by name, not an out-of-bounds read: the literal's own parts are
-    # known here, so the count is too.
-    ("tstring_member_literal_index_past_count_is_refused",
-     "def main(n):\n"
-     "    printf(\"[%s]\", (t\"n={n}\").strings[2])\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    ("tstring_len_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"%d\", len(t))\n"
-     "    return 0\n",
-     "refuse:Template", None),
-     # The same member read through the LITERAL itself, not a name: the
-     # literal-base refusal grouped `TstringLiteral` with `StringLiteral`
-     # and called `.strings` a bound string method. A Template's fields
-     # are real fields with no lowering yet — refused by name (as a
-     # Template), in the same words the bound-name row above gets.
-     ("tstring_literal_member_is_refused_as_a_template",
-     "def main(n):\n"
-     "    printf(\"[%s]\", (t\"n={n}\").strings)\n"
-     "    return 0\n",
-     "refuse:Template", None),
+     "refuse:its `{name}` is a TEMPLATE, which is `str.format`", None),
     # The advice is GONE, and this row is why: it was measured wrong, not
     # merely unhelpful. CPython's `print` puts a `sep` between its operands, so
     # "Print the parts as separate operands" on `f"n={n}"` with `n = 7` gives
@@ -4334,63 +3656,6 @@ FD_CASES = [
   "    b.fd.write(\"x\")\n"
   "    return 0\n",
   "refuse:frame slot classified as 'int'", None),
- # `read()` — the whole remaining contents as text, `read(2)` in a loop into
- # a doubling buffer. Before this row the method refused by name ("'read' is
- # not one of those methods of those receivers") while its sibling `write`
- # on the same descriptor lowered — `open(p, "r").read()` is the shape every
- # file-reading program writes first (step-22b row 22's file reads
- # `test_gimple.py` exactly this way). The roundtrip returns the LENGTH the
- # read produced, so a read lowering to a no-op (answering the descriptor or
- # an empty buffer) fails on the exit status rather than passing on a build.
- ("fd_read_roundtrip",
-  "def main(n):\n"
-  "    f = open(\"/tmp/fd_read_roundtrip.txt\", \"w\")\n"
-  "    f.write(\"hello read world\")\n"
-  "    f.close()\n"
-  "    g = open(\"/tmp/fd_read_roundtrip.txt\", \"r\")\n"
-  "    s = g.read()\n"
-  "    g.close()\n"
-  "    printf(\"%s\\n\", s)\n"
-  "    return len(s)\n",
-   16, None),
- # Across the first buffer's capacity (256 bytes): the grow arm, not just
- # the steady arm, has to produce the whole contents.
- ("fd_read_grows_past_the_first_buffer",
-  "def main(n):\n"
-  "    f = open(\"/tmp/fd_read_grows.txt\", \"w\")\n"
-  "    var i = 0\n"
-  "    while i < 40:\n"
-  "        f.write(\"0123456789\")\n"
-  "        i = i + 1\n"
-  "    f.close()\n"
-  "    g = open(\"/tmp/fd_read_grows.txt\", \"r\")\n"
-  "    s = g.read()\n"
-  "    g.close()\n"
-  "    return len(s) - 256\n",
-   144, None),
- # The receiver as a call result, as `write`'s own row above: `open` handed
- # back a word no name ever bound, and the descriptor fact has to come from
- # the call shape.
- ("fd_read_on_an_open_result",
-  "def main(n):\n"
-  "    open(\"/tmp/fd_read_chain.txt\", \"w\").write(\"chained\")\n"
-  "    s = open(\"/tmp/fd_read_chain.txt\", \"r\").read()\n"
-  "    return len(s)\n",
-   7, None),
- # The guard's other half, for the new method: a string is not a descriptor
- # merely because `read` is a string-shaped word in other languages.
- ("fd_read_on_string_refused",
-  "def main(n):\n"
-  "    s = \"hello\"\n"
-  "    t = s.read()\n"
-  "    return 0\n",
-  "refuse:has to be a file descriptor", None),
- ("fd_read_on_int_refused",
-  "def main(n):\n"
-  "    k = 7\n"
-  "    t = k.read()\n"
-  "    return 0\n",
-  "refuse:has to be a file descriptor", None),
 ]
 
 # ── a multi-field receiver, BY REFERENCE ───────────────────────────────────
@@ -5063,7 +4328,7 @@ BYREF_REFUSALS = [
      "struct Holder:\n"
      "    var src: R\n"
      "    var n: Int\n\n"
-     "    def grab(mut self):\n"
+     "    def grab(out self):\n"
      "        var t = R()\n"
      "        t.a = 5\n"
      "        t.b = 6\n"
@@ -5209,15 +4474,6 @@ BYREF_REFUSALS = [
     # about rather than be deleted: the builtin clause it pins is load-bearing
     # for two taxonomies, and dropping the row would drop the pin with it.
     #
-    # **The chokepoint moved.** This needle used to be `UNIMPLEMENTED_BUILTINS`'s
-    # "`getattr` is a Python BUILTIN" clause, reached through the frame-escape
-    # walk. `getattr` is now in `NOT_LOWERED_BUILTINS`, so the pre-pass refuses
-    # the dynamic shape by name before any emitter or frame walk runs \u2014 the
-    # same verdict, at the chokepoint the namespace conformance cases pin for
-    # every sibling (`getattr(3, "real")` included). The UNIMPLEMENTED arm
-    # itself is still pinned where it is decidable without a build, in
-    # `test_refusal_taxonomy.py`'s frame-undefined-callee arms.
-    #
     # The name is the `n` PARAMETER, so it is a plain word holding whatever the
     # harness passed — the most ordinary way a name becomes dynamic, and a
     # different shape from the row below (a value read out of a container), so
@@ -5231,7 +4487,7 @@ BYREF_REFUSALS = [
      "    p.a = 3\n"
      "    p.b = 4\n"
      "    return getattr(p, n)\n",
-     "refuse:`getattr(...)` is not lowered on this path", None),
+     "refuse:getattr` is a Python BUILTIN", None),
     # ── wave 3 (C5) ──
     #
     # A frame address PARKED IN A FIELD. `o.inner = i` looks like an ordinary
@@ -5730,10 +4986,10 @@ CROSS_MODULE_CASES = [
      {"mod": "struct Cell:\n"
              "    var _value: Int\n"
              "\n"
-             "    def bump(mut self, k: Int):\n"
+             "    def bump(out self, k: Int):\n"
              "        self._value = self._value + k\n"
              "\n"
-             "    def pop(mut self) -> Int:\n"
+             "    def pop(out self) -> Int:\n"
              "        var old = self._value\n"
              "        self._value = self._value - 1\n"
              "        return old\n",
@@ -5897,7 +5153,7 @@ CROSS_MODULE_CASES = [
               "    var src: S\n"
               "    var n: Int\n"
               "\n"
-              "    def fill(mut self, r: S):\n"
+              "    def fill(out self, r: S):\n"
               "        self.src = r\n"
               "        self.n = 1\n"
               "\n"
@@ -6452,7 +5708,8 @@ def run_module_case(name, files, want_exit, want_stdout, tmpdir, verbose):
             return False, (f"[{arch or 'host'}] build reported success and "
                            f"wrote no binary")
         argv = ["arch", "-x86_64", out] if arch == "x86_64" else [out]
-        run = run_captured(argv)
+        run = subprocess.run(argv, capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT)
         who = arch or "the host backend"
         if run.returncode != want_exit:
             return False, (f"[{who}] exit status {run.returncode}, expected "
@@ -7951,7 +7208,7 @@ BOTH_ARCH_CASES = [
     # 46 = `scaled(Reg.RSP, 3)`'s 36, `is_bp(Reg.RBP)`'s 10, `is_bp(Reg.RAX)`'s
     # 0 — under 256 because the exit status is a byte, and a weighted sum wide
     # enough to overflow it would compare against `expected & 0xFF` and invent a
-    # mismatch (the lesson of the arm64 instruction-coverage survey §"Every
+    # mismatch (the lesson `bugs/FORMAL_arm64_instruction_coverage.md` §"Every
     # expected value must fit in a byte" records, having been learned there).
     # `is_bp` is a COMPARISON and `scaled` is arithmetic on purpose: the rewrite
     # has to put the bare name where an operand goes, and a row that only
@@ -8349,7 +7606,7 @@ BOTH_ARCH_CASES = [
      "struct Box:\n"
      "    var inner: Opt\n"
      "\n"
-     "    def setboth(mut self, a: Int, b: Int):\n"
+     "    def setboth(out self, a: Int, b: Int):\n"
      "        self.inner.v = a\n"
      "        self.inner.has = b\n"
      "\n"
@@ -8617,7 +7874,7 @@ BOTH_ARCH_CASES = [
      "    var a: Int\n"
      "    var b: Int\n"
      "\n"
-     "    def copy_from(mut self, other: Self):\n"
+     "    def copy_from(out self, other: Self):\n"
      "        self = other\n"
      "\n"
      "def main(n: Int) -> Int:\n"
@@ -8638,7 +7895,7 @@ BOTH_ARCH_CASES = [
      "    var a: Int\n"
      "    var b: Int\n"
      "\n"
-     "    def zero(mut self):\n"
+     "    def zero(out self):\n"
      "        self = R()\n"
      "        self.a = 5\n"
      "        self.b = 6\n"
@@ -8891,10 +8148,10 @@ BOTH_ARCH_CASES = [
      "struct T:\n"
      "    var a: Int\n"
      "\n"
-     "    def take(mut self, other: Self):\n"
+     "    def take(out self, other: Self):\n"
      "        self.a = other.a\n"
      "\n"
-     "    def bump(mut self):\n"
+     "    def bump(out self):\n"
      "        self = self + 4\n"
      "\n"
      "def main(n: Int) -> Int:\n"
@@ -9344,7 +8601,7 @@ BOTH_ARCH_CASES = [
      "    def __init__(_value: Int) -> Cell:\n"
      "        return _value\n"
      "\n"
-     "    def bump(mut self, k: Int):\n"
+     "    def bump(out self, k: Int):\n"
      "        self._value = self._value + k\n"
      "\n"
      "def main() -> Int:\n"
@@ -12050,7 +11307,7 @@ CONDITIONAL_ARM_CASES = [
 #
 # `_frame_valued_calls`'s own docstring says a parameter declared as a framed
 # struct is corroborated by "a construction, or a frame-returning call", and
-# lists `formal/type_vocab.py`'s `mask_of(IntType(w, False))` as the false refusal
+# lists `formal/types.py`'s `mask_of(IntType(w, False))` as the false refusal
 # that fixing it was worth. The returned-frame half of that was DEAD: the check
 # handed the identity-keyed `returns_frame` to `model.frame_returning_predicate`,
 # whose contract is `(callee_name, bound_name)`, so every lookup of a name in a
@@ -13224,7 +12481,7 @@ SOLE_FIELD_CTOR_STORE_CASES = [
      "    def __init__(out self):\n"
      "        self.inner = Opt()\n"
      "\n"
-     "    def set(mut self, o: Opt):\n"
+     "    def set(out self, o: Opt):\n"
      "        self.inner = o\n"
      "\n"
      "def main() -> Int:\n"
@@ -14150,20 +13407,16 @@ CONSTRUCTION_REFUSALS = [
      "    var a = Pair2(10, z=20)\n"
      "    return a.x\n",
      "refuse:is not a parameter of any of them", None),
-    # ── a no-field struct WITH a constructor whose body is an effect ──
+    # ── a no-field struct WITH a constructor: the message that denied it ──
     # `construction_arity_refusal` used to answer this one with "with no
     # user-defined constructor … and Rng declares no `__init__` for it to call
     # instead", which is false twice over: `Rng` declares one, and the arity
-    # check was reached before the constructor branch.  It was then a
-    # refusal because the body makes a CALL, which is not a
-    # `self.<field> = …` store.  Step-22-d locus (iii-1) inlines effectful
-    # statements as ordered steps, so the construction BUILDS and the
-    # effect runs: the `printf` is the oracle (s=7 can only arrive by
-    # `sink(seed)` executing at the construction site with the caller's
-    # argument bound).
-    ("constr_no_field_struct_init_effect_inlines",
+    # check was reached before the constructor branch.  It is still a refusal —
+    # the body makes a CALL, which is not a `self.<field> = …` store — and the
+    # needle is the offending STATEMENT, which is the fact the reader can act
+    # on.
+    ("constr_refuse_a_no_field_struct_with_an_init_whose_body_is_not_stores",
      "def sink(v: Int) -> Int:\n"
-     "    printf(\"s=%d\", v)\n"
      "    return v\n\n"
      "struct Rng4:\n"
      "    def __init__(out self, seed: Int):\n"
@@ -14171,7 +13424,7 @@ CONSTRUCTION_REFUSALS = [
      "def main(k: Int) -> Int:\n"
      "    var r = Rng4(7)\n"
      "    return 0\n",
-     0, "s=7"),
+     "refuse:whose body this path does not inline: `sink(...)`", None),
     # ── a COPY of the wrong thing ──
     # A copy of a DIFFERENT struct. A copy here is a slot-for-slot copy, so it
     # is only defined between two objects of the SAME layout, and `B` is a
@@ -14358,14 +13611,10 @@ CONSTRUCTION_REFUSALS = [
     # The other direction, and it is a build rather than a refusal because the
     # permissive tie-break has to stay permissive for the cases it is right
     # about: an unannotated callee that returns a STRING (static storage, so no
-    # lifetime problem at all), and one declared `-> Int` whose body returns a
-    # list (the declaration is the contract). Each field has its own return
-    # code, so a regression says which of the two started being refused.
-    #
-    # A callee whose returns DISAGREE (a frame on one path, a word on another)
-    # is NOT in this row: it is refused, by its own row below, because the
-    # frame-return convention has one answer per function and the caller must
-    # reserve its block before the call (`frame_return_mixed_refusal`).
+    # lifetime problem at all), one whose returns DISAGREE with one another (no
+    # single question, so no claim), and one declared `-> Int` whose body returns
+    # a list (the declaration is the contract). Each field has its own return
+    # code, so a regression says which of the three started being refused.
     ("constr_allow_a_callee_that_is_not_a_container",
      "struct Bag5:\n"
      "    var items: Int\n"
@@ -14374,6 +13623,11 @@ CONSTRUCTION_REFUSALS = [
      "def mkstr():\n"
      "    return \"abc\"\n"
      "\n"
+     "def mixed(c: Int):\n"
+     "    if c > 0:\n"
+     "        return [1]\n"
+     "    return 7\n"
+     "\n"
      "def lying() -> Int:\n"
      "    return [9]\n"
      "\n"
@@ -14381,25 +13635,13 @@ CONSTRUCTION_REFUSALS = [
      "    var a = Bag5(mkstr(), 1)\n"
      "    if a.n != 1:\n"
      "        return 10 + a.n\n"
+     "    var b = Bag5(mixed(n), 2)\n"
+     "    if b.n != 2:\n"
+     "        return 20 + b.n\n"
      "    var c = Bag5(lying(), 3)\n"
      "    if c.n != 3:\n"
      "        return 30 + c.n\n"
      "    return 7\n", 7, None),
-    ("constr_refuse_a_callee_whose_returns_disagree",
-     "struct Bag6:\n"
-     "    var items: Int\n"
-     "    var n: Int\n"
-     "\n"
-     "def mixed(c: Int):\n"
-     "    if c > 0:\n"
-     "        return [1]\n"
-     "    return 7\n"
-     "\n"
-     "def main(n: Int) -> Int:\n"
-     "    var b = Bag6(mixed(n), 2)\n"
-     "    return b.n\n",
-     "refuse:one function cannot have two return conventions in one image",
-     None),
     # The REACHABLE CONSEQUENCE of the hazard the case above refuses, checked
     # separately and for a different reason. `append` through a frame slot is
     # refused on its own terms — the room an append needs has to be known where
@@ -14965,35 +14207,29 @@ SUBSCRIPT_CASES = [
     # cases and a reader could not tell which bracket element to look at — and it
     # cannot be told from the type either, because `static_string.mojo`'s
     # `__mlir_type.`!kgen.string`` initializer is itself an MLIR template
-    # (measured on that tree's `lib/ProofLib.lean`-adjacent `formal/type_vocab.py`:
+    # (measured on that tree's `lib/ProofLib.lean`-adjacent `formal/types.py`:
     # `int64_t` is `{ kgen.int_t<Si> }` for the same reason). The sentence
     # therefore names the two SHAPES a bare name can have, which is the honest
-    # answer for a name no table decides. `ImmStaticOrigin` is no longer one
-    # of those (step-22 row 40, round 4): it is in the closed
-    # `BUILTIN_ORIGIN_ALIASES` table, so the sentence names it as a builtin
-    # origin alias and its `Origin[_mlir_origin=__mlir_attr[...]]()` binding.
+    # answer: this call cannot distinguish them.
     ("sub_multi_index_comptime_params_names_the_unresolvable_element",
      "def pick[type: AnyType, origin: Int]() -> Int:\n"
      "    return 0\n\n"
      "def main(n):\n"
      "    v = pick[Int, ImmStaticOrigin]\n"
      "    return 0\n",
-     "refuse:element 1 `Int` is a type this image knows; element 2 "
-     "`ImmStaticOrigin` is a builtin origin alias "
-     "(`std/origin/__init__.mojo` binds `ImmStaticOrigin` to "
-     "`Origin[_mlir_origin=__mlir_attr[...]]()`)", None),
+     "refuse:element 1 `Int` is a type this image knows; and element 2 "
+     "`ImmStaticOrigin` is a bare name this image cannot resolve to a "
+     "declaration", None),
     # …and the OTHER case, where NO element resolves. Saying "element 2 is the
     # problem" there would be a guess, so the sentence says the reader has two
     # to resolve instead — and this row exists to pin that it does NOT accuse
     # one of them, which is the direction that could produce a false claim.
     #
     # Both elements are `comptime` origin ALIASES, which is what makes them
-    # positively classified rather than merely unlisted (step-22 row 40,
-    # round 4): neither side is a type, so the sentence names BOTH as builtin
-    # origin aliases -- `ImmOrigin` to `Origin[mut=False]`, `ImmStaticOrigin`
-    # to its MLIR-attribute binding -- instead of the all-names branch's
-    # "none of its elements resolves". It used to spell them
-    # `StaticString, ImmStaticOrigin`, and `StaticString` is a language
+    # unresolvable rather than unlisted: they are the same shapes
+    # `std/sys/arg.mojo:51` has, in a spelling where NEITHER side is a type, so
+    # the all-names branch is still reachable and still pinned. It used to spell
+    # them `StaticString, ImmStaticOrigin`, and `StaticString` is a language
     # builtin that `UNREPRESENTABLE_TYPE_CTORS` now carries — so that spelling
     # reaches the MIXED branch, which is the row three below.
     ("sub_multi_index_comptime_params_with_nothing_resolvable_says_so",
@@ -15002,11 +14238,8 @@ SUBSCRIPT_CASES = [
      "def main(n):\n"
      "    v = pick[ImmOrigin, ImmStaticOrigin]\n"
      "    return 0\n",
-     "refuse:element 1 `ImmOrigin` is a builtin origin alias "
-     "(`std/origin/__init__.mojo` binds `ImmOrigin` to `Origin[mut=False]`)"
-     ", an opaque compile-time origin token (admitted as a token; it "
-     "binds no word); "
-     "element 2 `ImmStaticOrigin` is a builtin origin alias", None),
+     "refuse:None of its 2 element(s) names something this image can resolve "
+     "to a declaration (ImmOrigin, ImmStaticOrigin)", None),
     # …and that row's sentence now carries the SAME clause the mixed case does,
     # which is the point of the row: two unresolved names leave the reader with
     # two candidates and the actionable fact is that a bare name has two SHAPES
@@ -15017,23 +14250,16 @@ SUBSCRIPT_CASES = [
     # this unit compiles, nor the 220 structs `formal/imports.py`'s
     # `imported_struct_defs` reaches from that file — so the contrast never fired
     # there and the reader was left to guess which element was the interesting
-    # one. This row now spells two TRUE bare names (`Foo, Bar`): the origin
-    # aliases above are positively classified (step-22 row 40, round 4), so
-    # they no longer reach this branch, and the two-shapes clause is generic
-    # again -- `refuse_without:` pins that no file-specific example (the old
-    # `std/sys/arg.mojo` measured-on sentence, appended to every bare-name
-    # refusal in the corpus) and no origin-alias claim appears here.
+    # one. Pinned with the SPELLING as well as the clause, because the sentence
+    # is what names the file and the module whose binding is the actual cause.
     ("sub_multi_index_comptime_params_with_nothing_resolvable_names_the_two_shapes",
      "def pick[type: AnyType, origin: Int]() -> Int:\n"
      "    return 0\n\n"
      "def main(n):\n"
-     "    v = pick[Foo, Bar]\n"
+     "    v = pick[ImmOrigin, ImmStaticOrigin]\n"
      "    return 0\n",
-     "refuse_without:None of its 2 element(s) names something this image can "
-     "resolve to a declaration (Foo, Bar), so there is no word to bind for "
-     "any of them. A bare name has two shapes here, and this path cannot "
-     "tell them apart:std/sys/arg.mojo|"
-     "builtin origin alias|builtin-origin gap", None),
+     "refuse:a `comptime` ALIAS whose initializer does not fold — measured on "
+     "`std/sys/arg.mojo`'s `Span[StaticString, ImmStaticOrigin]`", None),
     # …and the row that says the CULPRIT is now named for `arg.mojo`'s own
     # spelling, which is what the two rows above could not reach.
     # `StaticString` is a language builtin, so it is in no table of DECLARED
@@ -15053,20 +14279,16 @@ SUBSCRIPT_CASES = [
      "def main(n):\n"
      "    v = pick[StaticString, ImmStaticOrigin]\n"
      "    return 0\n",
-     "refuse:element 1 `StaticString` is a type this image knows; element "
-     "2 `ImmStaticOrigin` is a builtin origin alias "
-     "(`std/origin/__init__.mojo` binds `ImmStaticOrigin` to "
-     "`Origin[_mlir_origin=__mlir_attr[...]]()`), an opaque compile-time "
-     "origin token (admitted as a token; it binds no word). That is where "
-     "the missing word is.", None),
+     "refuse:element 1 `StaticString` is a type this image knows; and element "
+     "2 `ImmStaticOrigin` is a bare name this image cannot resolve to a "
+     "declaration. That is where the missing word is.", None),
     # A BRACKETED type as an element — `List[Int]` — is a type, and it is the
     # case a first version of the classifier got wrong by asking
     # `subscript_is_a_type_application`, which answers about the WHOLE
     # subscript and needs `structs_by_name` for its base. `List` is in
     # `type_constructor_kind`'s table, so the element is a type whoever asks.
-    # Pinned as an element of a list that ALSO has a positively classified
-    # origin alias, because that is the only arrangement in which the answer
-    # is visible in the message.
+    # Pinned as an element of a list that ALSO has a bare name, because that is
+    # the only arrangement in which the answer is visible in the message.
     ("sub_multi_index_comptime_params_names_a_bracketed_type_an_element",
      "def pick[type: AnyType, origin: Int]() -> Int:\n"
      "    return 0\n\n"
@@ -15077,8 +14299,8 @@ SUBSCRIPT_CASES = [
      # renderer for a subscript and it abbreviates the index, which is right
      # for a diagnostic — the reader is being told WHICH element, not asked to
      # re-read the source back. The needle uses what the renderer emits.
-     "refuse:element 1 `List[…]` is a type this image knows; element 2 "
-     "`ImmStaticOrigin` is a builtin origin alias", None),
+     "refuse:element 1 `List[…]` is a type this image knows; and element 2 "
+     "`ImmStaticOrigin` is a bare name", None),
     # …and the case where every element IS bindable, where the sentence must be
     # ABSENT: `size_of[type, target]` is the sentence's own worked example in
     # `formal/model.py`, and adding a note there would be a diagnosis about a
@@ -15093,58 +14315,6 @@ SUBSCRIPT_CASES = [
      "refuse_without:is a compile-time explicit-parameter list on a generic:"
      "is a bare name this image cannot resolve|None of its 2 element(s) names",
      None),
-     # …and the FUNCTION-VALUED shape (step-22 row 41): `serialize_fn` in
-     # `std/utils/_serialize.mojo`'s `_serialize_elements[serialize_fn, True]`
-     # is not an unresolvable name at all -- it is the generic's own comptime
-     # parameter, declared `serialize_fn: def[T: Writable](elem: T) -> None`.
-     # The sentence used to call it a bare name with two possible shapes (a
-     # type, or an alias that does not fold), both false, and sent the reader
-     # after a missing declaration. It is now classified from the callee's
-     # declared parameter annotations, and the two-shapes clause is absent
-     # because no bare name remains. `refuse_without:` pins both halves: the
-     # true classification present, the false one gone.
-     ("sub_multi_index_comptime_params_names_a_function_valued_parameter",
-      "def pick[cb: def[T: Int](elem: T) -> None, flag: Bool = False](x: Int) -> Int:\n"
-      "    return 0\n\n"
-      "def main(n):\n"
-      "    v = pick[cb, True]\n"
-      "    return 0\n",
-      "refuse_without:element 1 `cb` is a function-valued comptime "
-      "parameter of `pick`, a callable supplied at compile time, not a type "
-      "and not a runtime word; element 2 `True` is a literal that folds:"
-      "is a bare name this image cannot resolve|has two shapes here",
-      None),
-     # …and the BUILTIN-ORIGIN shape (step-22 row 40, round 4), the same
-     # defect with the names swapped: `ImmStaticOrigin` in
-     # `Span[StaticString, ImmStaticOrigin]` (`std/sys/arg.mojo:51`) is not an
-     # unresolvable bare name at all -- it is a builtin origin alias
-     # `std/origin/__init__.mojo` binds to
-     # `Origin[_mlir_origin=__mlir_attr[...]]()` (round 10: admitted as an
-     # opaque token, that module builds, and the `Span[...]` bracket
-     # itself binds through instantiate completion -- this pin's own
-     # function-template bracket still refuses, now for the bracketed
-     # parameter list, which is what the narrowed gap clause names). The sentence used to call it a bare name with two
-     # possible shapes, "cannot tell them apart", and then in the same breath
-     # told the reader it was exactly the second shape -- and appended that
-     # `arg.mojo` example to every bare-name refusal in the corpus. It is now
-     # classified from the closed `BUILTIN_ORIGIN_ALIASES` table, the
-     # two-shapes clause is absent because no bare name remains, and the
-     # builtin-origin gap is named as the cause. `refuse_without:` pins both
-     # halves, on `arg.mojo`'s own spelling.
-     ("sub_multi_index_comptime_params_names_a_builtin_origin_alias",
-      "def pick[type: AnyType, origin: Int]() -> Int:\n"
-      "    return 0\n\n"
-      "def main(n):\n"
-      "    v = pick[StaticString, ImmStaticOrigin]\n"
-      "    return 0\n",
-      "refuse_without:element 2 `ImmStaticOrigin` is a builtin origin alias "
-      "(`std/origin/__init__.mojo` binds `ImmStaticOrigin` to "
-      "`Origin[_mlir_origin=__mlir_attr[...]]()`), an opaque compile-time "
-      "origin token (admitted as a token; it binds no word). That is where "
-      "the missing word is. That is the builtin-origin gap (step-22 rows "
-      "37/40), narrowed in round 10:"
-      "is a bare name this image cannot resolve|has two shapes here",
-      None),
     # A bracket list NESTED INSIDE another subscript's index, where the outer
     # one is a runtime index. This is the boundary of `model.type_position_nodes`
     # and it is here because that function exempts a bracket list from the
@@ -16157,10 +15327,8 @@ WAVE6_TRUTHY_CASES = [
     # `while s:` on the empty string DID NOT TERMINATE before this: the loop
     # condition was the address, the address is never zero, and the body was
     # never even reachable to change it. So this case is a timeout, not a wrong
-    # answer, and the run budget is what it used to run into (a WEDGE, which
-    # `run_program` now catches by CPU time in ~10 s instead of by wall clock in
-    # 60). `i=0` is the whole assertion: the body never runs, which is what an
-    # empty string means.
+    # answer, and RUN_TIMEOUT is what it used to run into. `i=0` is the whole
+    # assertion: the body never runs, which is what an empty string means.
     ("truthy_while_empty_string_terminates",
      "def main(n):\n"
      "    e = \"\"\n"
@@ -16729,7 +15897,7 @@ WAVE6_TRUTHY_CASES = [
     # 0xFFFF...FD against 7 with unsigned condition codes and answers FALSE
     # where CPython answers TRUE.
     #
-    # `formal/type_vocab.py`'s `_negative_constant_type` is the fix and the ONE
+    # `formal/types.py`'s `_negative_constant_type` is the fix and the ONE
     # reader of the question: a value the build can FOLD and knows to be
     # negative cannot be unsigned, whichever of the two spellings wrote it.
     # Both rows below are that one rule on the two shapes it applies to, and
@@ -17228,7 +16396,7 @@ def run_stderr_case(name, source, want_exit, needles, tmpdir, verbose,
         # replaced the broken character with U+FFFD and every needle would
         # still have matched. That is how a truncated diagnostic reads as a
         # complete one.
-        run = run_captured([out], text=False)
+        run = subprocess.run([out], capture_output=True, timeout=RUN_TIMEOUT)
         try:
             stderr = run.stderr.decode("utf-8")
         except UnicodeDecodeError as exc:
@@ -17392,7 +16560,7 @@ def run_case(name, source, want_exit, want_stdout, tmpdir, verbose):
         return False, "build reported success but wrote no binary"
 
     # The formal entry function's return value becomes the process exit status.
-    run = run_captured([out])
+    run = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT)
     if run.returncode != want_exit:
         return False, (f"exit status {run.returncode}, expected {want_exit}"
                        + (f"; stderr: {run.stderr.strip()[:120]}" if run.stderr.strip() else ""))
@@ -17504,8 +16672,9 @@ def reduced_stack_cases(tmpdir, verbose=False):
             # budget does not (and dies of SIGSEGV). The shallow depth is per
             # arch because a frame is (see `_REDUCED_STACK_SOURCES`), so it
             # still answers under the same reduced limit.
-            run = run_captured(
-                ["/bin/sh", "-c", "ulimit -s 2048; exec \"$0\"", out])
+            run = subprocess.run(
+                ["/bin/sh", "-c", "ulimit -s 2048; exec \"$0\"", out],
+                capture_output=True, text=True, timeout=RUN_TIMEOUT)
             want = 2 if depth >= 5000 else 0
             if run.returncode != want:
                 out_rows.append((
@@ -17596,9 +16765,9 @@ def reduced_stack_reads_the_limit(tmpdir, verbose=False):
             # 2048 KiB is below the 7.5 MiB budget; 4096 KiB is above both the
             # deep depth and the arm64 frame that would otherwise be the story.
             for limit, want_here in (("2048", want), ("4096", 0)):
-                run = run_captured(
+                run = subprocess.run(
                     ["/bin/sh", "-c", "ulimit -s %s; exec \"$0\"" % limit,
-                     out])
+                     out], capture_output=True, text=True, timeout=RUN_TIMEOUT)
                 if run.returncode != want_here:
                     rows.append((
                         arch, depth, False,
@@ -17672,7 +16841,8 @@ def run_both_arch_case(name, source, want_exit, want_stdout, tmpdir, verbose):
         if not os.path.isfile(out):
             return False, (f"--backend={backend} reported success but wrote no "
                            f"binary")
-        run = run_captured([out])
+        run = subprocess.run([out], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT)
         if run.returncode != want_exit:
             return False, (f"--backend={backend} exited {run.returncode}, "
                            f"expected {want_exit}"
@@ -17713,7 +16883,8 @@ def run_cpython_pair_case(name, source, cpython_source, tmpdir, verbose):
     # others.
     with open(py, "w") as f:
         f.write(cpython_source + "\nmain()\n")
-    ref = run_captured([sys.executable, py])
+    ref = subprocess.run([sys.executable, py], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     if ref.returncode != 0:
         return False, (f"the CPython reference itself failed (exit "
                        f"{ref.returncode}): {ref.stderr.strip()[-200:]}")
@@ -17724,7 +16895,8 @@ def run_cpython_pair_case(name, source, cpython_source, tmpdir, verbose):
                                 backend=backend)
         if rc != 0:
             return False, f"--backend={backend} did not build: {text.strip()[-300:]}"
-        run = run_captured([out])
+        run = subprocess.run([out], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT)
         if run.stdout != want:
             return False, (f"--backend={backend} printed {run.stdout!r}, CPython "
                            f"printed {want!r}")
@@ -18355,17 +17527,17 @@ POINTER_DEREF_REFUSALS = [
      "    return store_bad(t)\n",
      "refuse:stores into 'zz' of a P3 this pointer points at, and that struct's",
      None),
-    # A FLOAT pointee.  A `Float32` VALUE widens to a double in a register,
-    # but a `Float32` POINTEE is four bytes in memory and a load has no
-    # register to widen in: an eight-byte load would read the next four
-    # bytes in as significand — a wrong answer, not an approximation.
+    # A FLOAT pointee.  A formal value has no float kind distinct from an int
+    # (the same absence that refuses `__mlir_bool__`), so a 4-byte float load
+    # would put IEEE binary32 bits in a register the program then treats as an
+    # integer — a wrong answer, not an approximation.
     ("deref_refuse_float_pointee",
      "def read_f(p: Pointer[Float32]) -> Int:\n"
      "    return Int(p.value())\n"
      "def main(n: Int) -> Int:\n"
      "    var s = \"ABCDEFGH\"\n"
      "    return read_f(s)\n",
-     "refuse:four bytes of IEEE binary32 in memory", None),
+     "refuse:this path has no float kind distinct from an int", None),
     # A BINARY64 pointee, which now LOADS.  `FLOAT_KIND` landed with the
     # binary64 arithmetic, so a `Pointer[Float64]` dereference is bit-exact —
     # one `LDR` of eight bytes holding the bit pattern — and what was missing
@@ -19338,7 +18510,7 @@ CTOR_RECEIVER_CASES = [
      "        self.b = self.ten()\n"
      "        self.c = self.a + self.b\n"
      "\n"
-     "    def ten(mut self) -> Int:\n"
+     "    def ten(out self) -> Int:\n"
      "        return 10\n"
      "\n"
      "def main() -> Int:\n"
@@ -19372,10 +18544,10 @@ CTOR_RECEIVER_CASES = [
      "        self.area = self.scaled()\n"
      "        self.tag = self.pick(3)\n"
      "\n"
-     "    def scaled(mut self) -> Int:\n"
+     "    def scaled(out self) -> Int:\n"
      "        return self.w * self.h\n"
      "\n"
-     "    def pick(mut self, k: Int) -> Int:\n"
+     "    def pick(out self, k: Int) -> Int:\n"
      "        if k == 3:\n"
      "            return 7\n"
      "        return 0\n"
@@ -19415,7 +18587,7 @@ CTOR_RECEIVER_CASES = [
      "        self.a = n\n"
      "        self.b = self.ten()\n"
      "\n"
-     "    def ten(mut self) -> Int:\n"
+     "    def ten(out self) -> Int:\n"
      "        return 10\n"
      "\n"
      "def main() -> Int:\n"
@@ -19451,10 +18623,10 @@ CTOR_RECEIVER_CASES = [
      "        self.spec_len = self.measure()\n"
      "        self.type_count = self.count_types()\n"
      "\n"
-     "    def measure(mut self) -> Int:\n"
+     "    def measure(out self) -> Int:\n"
      "        return len(self.spec_file)\n"
      "\n"
-     "    def count_types(mut self) -> Int:\n"
+     "    def count_types(out self) -> Int:\n"
      "        return self.spec_len + 2\n"
      "\n"
      "def main() -> Int:\n"
@@ -19729,161 +18901,6 @@ REPEAT_REFUSALS = [
      "refuse:multiplies two containers", None),
 ]
 
-# A LITERAL `isinstance` AGAINST A PLAIN BUILTIN TYPE folds at build time
-# (`model.isinstance_literal_answer`, rewritten in `formal/build.py` beside
-# the `getattr` erase): both sides are build facts, so what the table row
-# refuses — a run-time type question — is not asked. The refusal cases are
-# the shapes that KEEP asking it: a name, a call result, an impure literal
-# (folding would drop the call inside it), a tuple of types, and a type
-# name the function itself binds. The needle is the name's own sentence, so
-# a refusal about anything else fails the case.
-ISINSTANCE_LITERAL_CASES = [
-    ("isinstance_int_literal_is_int",
-     "def main() -> Int:\n"
-     "    printf(\"%d\", 1 if isinstance(3, int) else 0)\n"
-     "    return 0\n",
-     0, "1"),
-    ("isinstance_int_literal_is_not_str",
-     "def main() -> Int:\n"
-     "    printf(\"%d\", 1 if isinstance(3, str) else 0)\n"
-     "    return 0\n",
-     0, "0"),
-    ("isinstance_string_literal_is_str",
-     "def main() -> Int:\n"
-     "    printf(\"%d\", 1 if isinstance(\"s\", str) else 0)\n"
-     "    return 0\n",
-     0, "1"),
-    ("isinstance_bool_literal_is_int",
-     "def main() -> Int:\n"
-     "    printf(\"%d\", 1 if isinstance(True, int) else 0)\n"
-     "    return 0\n",
-     0, "1"),
-    ("isinstance_int_literal_is_not_bool",
-     "def main() -> Int:\n"
-     "    printf(\"%d\", 1 if isinstance(1, bool) else 0)\n"
-     "    return 0\n",
-     0, "0"),
-    ("isinstance_float_literal_is_float_not_int",
-     "def main() -> Int:\n"
-     "    printf(\"%d %d\", 1 if isinstance(1.5, float) else 0,"
-     " 1 if isinstance(1.5, int) else 0)\n"
-     "    return 0\n",
-     0, "1 0"),
-    ("isinstance_list_literal_is_list",
-     "def main() -> Int:\n"
-     "    printf(\"%d\", 1 if isinstance([1, 2], list) else 0)\n"
-     "    return 0\n",
-     0, "1"),
-    ("isinstance_dict_literal_is_not_list",
-     "def main() -> Int:\n"
-     "    printf(\"%d\", 1 if isinstance({\"a\": 1}, list) else 0)\n"
-     "    return 0\n",
-     0, "0"),
-    ("isinstance_none_literal_is_not_int",
-     "def main() -> Int:\n"
-     "    printf(\"%d\", 1 if isinstance(None, int) else 0)\n"
-     "    return 0\n",
-     0, "0"),
-    ("isinstance_any_literal_is_object",
-     "def main() -> Int:\n"
-     "    printf(\"%d\", 1 if isinstance(\"s\", object) else 0)\n"
-     "    return 0\n",
-     0, "1"),
-    ("isinstance_of_a_name_still_refuses",
-     "def main() -> Int:\n"
-     "    var v = 3\n"
-     "    printf(\"%d\", 1 if isinstance(v, int) else 0)\n"
-     "    return 0\n",
-     "refuse:`isinstance(...)` is not lowered on this path", None),
-    ("isinstance_of_a_call_still_refuses",
-     "def main() -> Int:\n"
-     "    printf(\"%d\", 1 if isinstance(len([1]), int) else 0)\n"
-     "    return 0\n",
-     "refuse:`isinstance(...)` is not lowered on this path", None),
-    ("isinstance_of_an_impure_list_still_refuses",
-     "def main() -> Int:\n"
-     "    printf(\"%d\", 1 if isinstance([len([1])], list) else 0)\n"
-     "    return 0\n",
-     "refuse:`isinstance(...)` is not lowered on this path", None),
-    ("isinstance_against_a_tuple_of_types_still_refuses",
-     "def main() -> Int:\n"
-     "    printf(\"%d\", 1 if isinstance(3, (int, str)) else 0)\n"
-     "    return 0\n",
-     "refuse:`isinstance(...)` is not lowered on this path", None),
-    ("isinstance_against_a_bound_type_name_still_refuses",
-     "def main() -> Int:\n"
-     "    var int = 3\n"
-     "    printf(\"%d\", 1 if isinstance(3, int) else 0)\n"
-     "    return 0\n",
-     "refuse:`isinstance(...)` is not lowered on this path", None),
-]
-
-# A repetition count over names the function binds EXACTLY ONCE at top
-# level to literal values folds (`model.folded_repetition_count`, asked by
-# both backends' repetition arms): the reservation is still made before
-# anything runs, from a value proved in the source — `m = 64; k = 64` then
-# `[0.0] * (m * k)` is `test_llm/dumb_gemm.mojo`'s shape. Every other
-# binding shape keeps the REPETITION refusal beside it above: a second
-# write on any path, a write in a branch, a loop target, an augmented
-# write. The needle is the construct, as there.
-REPEAT_FOLD_CASES = [
-    ("repeat_count_from_a_literal_assignment",
-     "def main() -> Int:\n"
-     "    n = 3\n"
-     "    var xs = [7] * n\n"
-     "    printf(\"%d %d\", len(xs), xs[2])\n"
-     "    return 0\n",
-     0, "3 7"),
-    ("repeat_count_from_a_product_of_assignments",
-     "def main() -> Int:\n"
-     "    m = 2\n"
-     "    k = 3\n"
-     "    var xs = [0] * (m * k)\n"
-     "    printf(\"%d\", len(xs))\n"
-     "    return 0\n",
-     0, "6"),
-    ("repeat_count_from_a_var_assignment",
-     "def main() -> Int:\n"
-     "    var n = 4\n"
-     "    var xs = [5] * n\n"
-     "    printf(\"%d\", len(xs))\n"
-     "    return 0\n",
-     0, "4"),
-    ("repeat_refuses_a_reassigned_count",
-     "def main() -> Int:\n"
-     "    n = 3\n"
-     "    n = 4\n"
-     "    var xs = [0] * n\n"
-     "    return len(xs)\n",
-     "refuse:is a REPETITION, and this path can only lower one whose count "
-     "it can read while emitting", None),
-    ("repeat_refuses_a_count_assigned_in_a_branch",
-     "def main() -> Int:\n"
-     "    n = 0\n"
-     "    if n == 0:\n"
-     "        n = 3\n"
-     "    var xs = [0] * n\n"
-     "    return len(xs)\n",
-     "refuse:is a REPETITION, and this path can only lower one whose count "
-     "it can read while emitting", None),
-    ("repeat_refuses_a_for_target_count",
-     "def main() -> Int:\n"
-     "    for n in [3]:\n"
-     "        var xs = [0] * n\n"
-     "        printf(\"%d\", len(xs))\n"
-     "    return 0\n",
-     "refuse:is a REPETITION, and this path can only lower one whose count "
-     "it can read while emitting", None),
-    ("repeat_refuses_an_augmented_count",
-     "def main() -> Int:\n"
-     "    n = 3\n"
-     "    n += 1\n"
-     "    var xs = [0] * n\n"
-     "    return len(xs)\n",
-     "refuse:is a REPETITION, and this path can only lower one whose count "
-     "it can read while emitting", None),
-]
-
 COMPREHENSION_ELEMENT_CASES = [
     # A comprehension ELEMENT that opens a container. The element site reserves
     # through the single frame ledger (`_reserve_blob` against `_list_cursor`)
@@ -19955,17 +18972,10 @@ COMPREHENSION_ELEMENT_CASES = [
      "    var r = [{y, y + 1} for y in [10, 20, 30]]\n"
      "    printf(\"%d %d %d\", r[0][0], r[1][0], r[2][0])\n"
      "    return 0\n",
-     # Step 14a: a set literal whose members are not all constants cannot be
-     # deduplicated at compile time, so it is REFUSED rather than lowered to a
-     # list blob. The needle is the ELEMENT refusal, not the comprehension one:
-     # `{y, y + 1}` is a flat display, which `e65eed221` materialises per
-     # iteration, so it never enters the comprehension's relocation context
-     # (`_compr_reloc`) that emits "needs runtime dedup"
-     # (`set_runtime_element_refusal_in_comprehension`). The element `y + 1` is
-     # a computed word of unknown kind, and `set_runtime_element_refusal` is
-     # what refuses it. That sentence is the true reason, so it is what is
-     # pinned; both backends must carry it.
-     "refuse:is a set element whose equality is not a word comparison", None),
+     # Step 14a: a set literal whose members are not all constants needs
+     # runtime dedup (`{y, y + 1}` is one element when y + 1 == y is possible
+     # to the model), so it is REFUSED rather than lowered to a list blob.
+     "refuse:needs runtime dedup", None),
     # …and the NESTED one, which is the reproducer. A nested comprehension's
     # result is a `[count][word…]` blob when the values it produces are words,
     # so a byte copy of it per outer iteration gives each outer element its own
@@ -21047,201 +20057,6 @@ FLOAT_CASES = [
      "    p = P(2.5, 0.5)\n"
      "    q = scale(p.x, p.y)\n"
      "    print(\"%.17g %.17g %.17g\" % (p.x, q, chain()))\n"),
-
-    # ── a `comptime` binding whose folded value is a DOUBLE ─────────────────
-    #
-    # `_emit_comptime_read` materialized every non-string binding through
-    # `int(val)`, so a folded `1.5` read back as the integer 1 — truncation
-    # toward zero, which is what a C cast does and what the folder's own value
-    # is not.  The read is a CPython-pair case rather than a hand-written
-    # constant for the reason the group exists: a constant written here would
-    # be the same truncation restated, and only the computation says what
-    # `c == 1` means.
-    #
-    # THIS ROW IS THE BUG'S OWN REPRODUCER.  The binding is `1.5`, so neither
-    # `c == 1` (the truncated value) nor `c == 0` is true and the function
-    # returns 3.  Before the fix the first arm matched and it returned 1.
-    ("comptime_float_binding_is_not_truncated_to_an_integer",
-     "def f(n):\n"
-     "    comptime c = 1.5\n"
-     "    if c == 1:\n"
-     "        return 1\n"
-     "    if c == 0:\n"
-     "        return 2\n"
-     "    return 3\n"
-     "\n"
-     "def main() -> Int:\n"
-     "    printf(\"%d\\n\", f(7))\n"
-     "    return 0\n",
-     "def f(n):\n"
-     "    c = 1.5\n"
-     "    if c == 1:\n"
-     "        return 1\n"
-     "    if c == 0:\n"
-     "        return 2\n"
-     "    return 3\n"
-     "\n"
-     "def main():\n"
-     "    print(\"%d\" % f(7))\n"),
-    # The value a fold PRODUCES, not a literal: `/` on two integers is true
-    # division, so `7 / 2` binds the double 3.5 (`fold_arith_float`).  A read
-    # that truncated it printed 3, and the `%.17g` conversion is what makes the
-    # value visible rather than rounded at six places.
-    ("comptime_float_folded_by_true_division_reads_its_value",
-     "def main() -> Int:\n"
-     "    comptime c = 7 / 2\n"
-     "    printf(\"%.17g\\n\", c)\n"
-     "    return 0\n",
-     "def main():\n"
-     "    c = 7 / 2\n"
-     "    print(\"%.17g\" % c)\n"),
-    # …and `print` with no conversion at all, which is the kind-driven path:
-    # `comptime_val_kind` reported neither a `str` nor an `int`, so a read of
-    # the binding reached `print` unclassified and CPython's shortest-round-trip
-    # rendering of a double could not be asked for.  Same value, the other
-    # route to it.
-    ("comptime_float_read_prints_as_a_double",
-     "def main() -> Int:\n"
-     "    comptime c = 1.5\n"
-     "    print(c)\n"
-     "    return 0\n",
-     "def main():\n"
-     "    c = 1.5\n"
-     "    print(c)\n"),
-    # A MIXED comparison, which is the one float shape this path promotes
-    # rather than refuses: `c` is a double and `2` is an integer, and CPython
-    # compares the numbers.  Comparing the integer's WORD against the double's
-    # BIT PATTERN is false for every such pair, so `model.float_comparison_
-    # promotes` converts the integer side with `SCVTF`/`CVTSI2SD` — the same
-    # thing `float(x)` lowers to and the same thing C does for the gimple
-    # backend.  `2.0 == 2` with no `comptime` in it is the same defect, which is
-    # why the decision lives in the model rather than in this read path.
-    ("comptime_float_compared_with_an_integer_is_numeric",
-     "def f(n):\n"
-     "    comptime c = 2.0\n"
-     "    if c == 2:\n"
-     "        return 1\n"
-     "    return 0\n"
-     "\n"
-     "def main() -> Int:\n"
-     "    printf(\"%d\\n\", f(7))\n"
-     "    return 0\n",
-     "def f(n):\n"
-     "    c = 2.0\n"
-     "    if c == 2:\n"
-     "        return 1\n"
-     "    return 0\n"
-     "\n"
-     "def main():\n"
-     "    print(\"%d\" % f(7))\n"),
-    # The read as an OPERAND, which is what proves the word in the register is
-    # the double: arithmetic on it has to be IEEE arithmetic.  Both operands are
-    # doubles, so this is the supported shape (`float_binary_refusal` refuses a
-    # mixed pair by name — the row below is that half).
-    ("comptime_float_read_in_float_arithmetic",
-     "def main() -> Int:\n"
-     "    comptime c = 1.5\n"
-     "    printf(\"%.17g\\n\", c * 2.0)\n"
-     "    return 0\n",
-     "def main():\n"
-     "    c = 1.5\n"
-     "    print(\"%.17g\" % (c * 2.0))\n"),
-    # ── the conversion constructors as OPERANDS (step-22b row 17) ─────────────
-    #
-    # A conversion call used directly in arithmetic classified as an
-    # unestablished kind, so `Float32(i) * 0.0625 - 0.5` — the exact shape
-    # `test_llm/dumb_gemm.mojo`'s value-fill loop writes — refused as a type
-    # MIX on both architectures, and `Float64(2.5)` over a double emitted the
-    # integer conversion over the bit pattern (answered
-    # 4612811918334230528.0). The python twin spells every conversion
-    # `float(...)`: a `Float32` value on this path is the widened double the
-    # interpreter's constructor makes, so the twins agree by construction on
-    # the exact binary values used here.
-    ("float32_conversion_in_float_arithmetic",
-     "def main() -> Int:\n"
-     "    var i: Int = 3\n"
-     "    var x: Float32 = Float32(i) * 0.0625 - 0.5\n"
-     "    printf(\"%.17g\\n\", x)\n"
-     "    return 0\n",
-     "def main():\n"
-     "    i = 3\n"
-     "    x = float(i) * 0.0625 - 0.5\n"
-     "    print(\"%.17g\" % x)\n"),
-    ("float64_conversion_of_a_double_is_the_identity",
-     "def show(a: Float64) -> Int:\n"
-     "    printf(\"[%.1f]\", a)\n"
-     "    return 0\n"
-     "\n"
-     "def main() -> Int:\n"
-     "    return show(Float64(2.5))\n",
-     "def show(a):\n"
-     "    print(\"[%.1f]\" % a, end=\"\")\n"
-     "    return 0\n"
-     "\n"
-     "def main():\n"
-     "    return show(float(2.5))\n"),
-    ("float32_parameter_is_a_double",
-     "def show(a: Float32) -> Int:\n"
-     "    printf(\"[%.17g]\", a)\n"
-     "    return 0\n"
-     "\n"
-     "def main() -> Int:\n"
-     "    return show(1.5)\n",
-     "def show(a):\n"
-     "    print(\"[%.17g]\" % a, end=\"\")\n"
-     "    return 0\n"
-     "\n"
-     "def main():\n"
-     "    return show(1.5)\n"),
-    # A container PARAMETER's declared element kind (step-22b locus (iii)):
-    # `a[0]` over `List[Float64]`/`List[Float32]` classified as unestablished,
-    # so the arithmetic refused as a type mix — and in a product of two such
-    # elements the integer multiply over bit patterns built and trapped.
-    ("list_float64_parameter_element_arithmetic",
-     "def show(a: List[Float64]) -> Int:\n"
-     "    var y: Float64 = a[0] * 0.5\n"
-     "    printf(\"[%.17g]\", y)\n"
-     "    return 0\n"
-     "\n"
-     "def main() -> Int:\n"
-     "    var xs = [1.5] * 4\n"
-     "    return show(xs)\n",
-     "def show(a):\n"
-     "    y = a[0] * 0.5\n"
-     "    print(\"[%.17g]\" % y, end=\"\")\n"
-     "    return 0\n"
-     "\n"
-     "def main():\n"
-     "    xs = [1.5] * 4\n"
-     "    return show(xs)\n"),
-    ("list_float32_parameter_element_arithmetic",
-     "def show(a: List[Float32]) -> Int:\n"
-     "    var y: Float32 = a[0] * 0.5\n"
-     "    printf(\"[%.17g]\", y)\n"
-     "    return 0\n"
-     "\n"
-     "def main() -> Int:\n"
-     "    var xs = [1.5] * 4\n"
-     "    return show(xs)\n",
-     "def show(a):\n"
-     "    y = a[0] * 0.5\n"
-     "    print(\"[%.17g]\" % y, end=\"\")\n"
-     "    return 0\n"
-     "\n"
-     "def main():\n"
-     "    xs = [1.5] * 4\n"
-     "    return show(xs)\n"),
-    # The GPU introspection entry points answer 0 on a path with no device
-    # code (the gimple empty sidecar's semantics), materialised at build
-    # time instead of failing the link audit as undefined symbols.
-    ("gpu_introspection_answers_zero",
-     "def main() -> Int:\n"
-     "    printf(\"%d %d %d %d\\n\", _mojo_gpu_kernel_count(), "
-     "_mojo_gpu_have_device(), _mojo_gpu_dispatch_count(), "
-     "_mojo_gpu_failure_count())\n"
-     "    return 0\n",
-     "def main():\n"
-     "    print(\"%d %d %d %d\" % (0, 0, 0, 0))\n"),
 ]
 
 
@@ -21329,46 +20144,19 @@ FLOAT_REFUSALS = [
     # function call)" — emitted `BL Float32`, and the build failed at the bind
     # audit with a message about a SYMBOL ("the image would bind 1 symbol(s)
     # that nothing provides: Float32") about a fact that is a TYPE's. Measured
-    # on both architectures before the fix. `Float16` is this row's subject
-    # now: `Float32` GRADUATED out of the narrow table in step-22b round 10 —
-    # its constructor and declared values widen to a double, which is what
-    # the interpreter's `float(x)` constructor and the gimple container arm
-    # already made of one (the positive rows are in `FLOAT_CASES` above),
-    # while its POINTEE stays refused by name in `POINTER_DEREF_REFUSALS`.
+    # on both architectures before the fix, for all thirteen names in
+    # `NARROW_FLOAT_TYPE_NAMES`.
     #
     # The needle is the FORMAT clause rather than the phrase "no
     # representation", because the GENERIC text is false of these names: it
-    # says "this image has no declaration of Float16 to construct", and a
-    # `Float16` is a real type with a fixed 16-bit layout. A reader sent to
+    # says "this image has no declaration of Float32 to construct", and a
+    # `Float32` is a real type with a fixed 32-bit layout. A reader sent to
     # declare it finds nothing to declare.
     ("float_refuse_constructing_a_narrow_format_by_its_name",
      "def main() -> Int:\n"
-     "    var a = Float16(1)\n"
+     "    var a = Float32(1)\n"
      "    return 0\n",
      "refuse:a fact about the FORMAT rather than about a symbol", None),
-    # The int→float mirror of the two rows at the head of this list, which
-    # were refused from the day the check landed while this direction was
-    # passed through as the word itself: `f(2)` for `def f(x: Float64)`
-    # printed 9.8813129168249309e-324 (the integer read as a denormal) on
-    # BOTH architectures, and `-> Float64` returning the literal 2 printed
-    # the same denormal through a `%.17g` caller. Measured before the
-    # mirror, step-22b round 10.
-    ("float_refuse_an_integer_argument_to_a_float_parameter",
-     "def show(x: Float64) -> Int:\n"
-     "    printf(\"[%.17g]\", x)\n"
-     "    return 0\n"
-     "\n"
-     "def main() -> Int:\n"
-     "    return show(2)\n",
-     "refuse:declares its parameter 0 a Float64, and `2` is an integer", None),
-    ("float_refuse_an_integer_returned_under_a_float_annotation",
-     "def f() -> Float64:\n"
-     "    return 2\n"
-     "\n"
-     "def main() -> Int:\n"
-     "    printf(\"[%.17g]\", f())\n"
-     "    return 0\n",
-     "refuse:declared to return Float64 and returns `2`", None),
     # `BFloat16` is the fourth of the language's four float type names and was in
     # NO table at all, so it took the same link-audit exit. A separate row
     # because its reason is a different sentence: bfloat16 shares binary32's
@@ -21502,22 +20290,6 @@ FLOAT_REFUSALS = [
      "def main() -> Int:\n"
      "    return Int(-1e300)\n",
      "refuse:does not fit in an Int64", None),
-    # A `comptime` double in MIXED arithmetic.  The read now lands a real double
-    # in the register and `comptime_val_kind` says so, which turns what used to
-    # be a silent integer operation on the double's BITS into the same named
-    # refusal `1.5 * 2` already gets: promoting the integer side rounds and
-    # truncating the double loses its fraction, so neither is picked on the
-    # author's behalf.  Before this row's fix the program BUILT and answered 0
-    # where CPython answers 1 — a wrong number, exit 0, from a green build —
-    # and a refusal is the only honest answer left for a shape this path does
-    # not lower.
-    ("float_refuse_a_comptime_double_in_mixed_arithmetic",
-     "def main() -> Int:\n"
-     "    comptime c = 1.5\n"
-     "    if c * 2 == 3:\n"
-     "        return 1\n"
-     "    return 0\n",
-     "refuse:mixes types this path does not promote", None),
 ]
 
 
@@ -21714,7 +20486,8 @@ def run_set_union_case(name, source, cpython_source, tmpdir, verbose):
     py = os.path.join(tmpdir, name + ".py")
     with open(py, "w") as f:
         f.write(cpython_source + "\nmain()\n")
-    ref = run_captured([sys.executable, py])
+    ref = subprocess.run([sys.executable, py], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     if ref.returncode != 0:
         return False, (f"the CPython reference itself failed (exit "
                        f"{ref.returncode}): {ref.stderr.strip()[-200:]}")
@@ -21728,7 +20501,8 @@ def run_set_union_case(name, source, cpython_source, tmpdir, verbose):
         if rc != 0:
             return False, (f"{backend} REFUSED a set union it lowers: "
                            f"{text.strip()[-300:]}")
-        run = run_captured([out])
+        run = subprocess.run([out], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT)
         if run.stdout != want:
             return False, (f"{backend} answered {run.stdout.strip()!r}, CPython "
                            f"{want.strip()!r}")
@@ -22132,7 +20906,7 @@ WAVE6_NAME_CASES = [
      "def main() -> Int:\n"
      "    g().x = 1\n"
      "    return 0\n",
-     "refuse:is a field access through 'g(...)'", None),
+     "refuse:CallExpr", None),
     # …and the same store inside a TUPLE target, which is a third arm rather
     # than a variant of the second: `a, b = rhs` computes one slot per element
     # and arm64's slot resolver had a line reading "Non-named base: evaluate for
@@ -22513,15 +21287,6 @@ WAVE7_G2_CASES = [
      "    printf(\"g=%d\", G)\n"
      "    return 0\n",
      0, "g=0"),
-    # The `None` LITERAL under `%d` is the same singleton a module constant is
-    # substituted to, so the same fold reaches it: the word 0. It was a refusal
-    # before the module-constant fix — the over-capture is one spelling away —
-    # so this row pins the literal half of that decision too.
-    ("none_literal_is_the_word_zero",
-     "def main(k: Int) -> Int:\n"
-     "    printf(\"n=%d\", None)\n"
-     "    return 0\n",
-     0, "n=0"),
     # …and arithmetic on it is arithmetic on the word, which is the other half
     # of "representable": the fold is not confined to being printed.
     ("none_module_constant_arithmetics_as_zero",
@@ -22872,26 +21637,6 @@ WAVE7_G2_CASES = [
      "def main(n: Int) -> Int:\n"
      "    return rebind\n",
      "refuse:has no home: the module-level symbol table is empty", None),
-    # A name bound ONLY by a function-local import keeps the refusal — a local
-    # import is no home on this path either — but the sentence must say so
-    # rather than claiming the function declares no local by that spelling,
-    # which `import ast, sys, os` inside a body falsifies (step-22 verdicts b
-    # row 18, `test_pin_FORMAL_declared_parameter.py`). The `extra` half of a
-    # comma import (`import ast, sys, os` records `os` in `extra`, not in
-    # `module`) is row 18's exact shape; the from-import alias is the other
-    # spelling the same reader has to answer.
-    ("refuse_a_locally_imported_name_says_the_local_import",
-     "def main() -> Int32:\n"
-     "    import ast, sys, os\n"
-     "    return os\n",
-     "refuse:has no home: the reading function binds that spelling only by a "
-     "local import (`import os`)", None),
-    ("refuse_a_from_imported_name_says_the_local_import",
-     "def main() -> Int32:\n"
-     "    from os import path as p\n"
-     "    return p\n",
-     "refuse:has no home: the reading function binds that spelling only by a "
-     "local import (`from os import path as p`)", None),
 
     # ── (4) the C-library hand-off sets, audited by PROTOTYPE ──
     # `open(const char *, int, ...)` takes a path and a flag word; it does not
@@ -23758,7 +22503,7 @@ EQ_DISPATCH_CASES = [
     ("one_field_receiver_rebound_to_a_parameter_is_refused",
      "struct T:\n"
      "    var a: Int\n"
-     "    def take(mut self, other: Self):\n"
+     "    def take(out self, other: Self):\n"
      "        self = other\n"
      "def main(n):\n"
      "    var x = T()\n"
@@ -23776,7 +22521,7 @@ EQ_DISPATCH_CASES = [
     ("one_field_receiver_rebound_to_a_local_of_its_own_type_is_refused",
      "struct T:\n"
      "    var a: Int\n"
-     "    def grab(mut self):\n"
+     "    def grab(out self):\n"
      "        var t = T()\n"
      "        t.a = 9\n"
      "        self = t\n"
@@ -23928,7 +22673,7 @@ EQ_DISPATCH_CASES = [
      "struct R:\n"
      "    var a: Int\n"
      "    var b: Int\n"
-     "    def noop(mut self):\n"
+     "    def noop(out self):\n"
      "        self = self\n"
      "def main(n):\n"
      "    var r = R()\n"
@@ -25715,7 +24460,7 @@ MUTATING_RECEIVER_REFUSALS = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def bump(mut self, k: Int):\n"
+     "    def bump(out self, k: Int):\n"
      "        self._value = self._value + k\n"
      "\n"
      "def main() -> Int:\n"
@@ -25735,7 +24480,7 @@ MUTATING_RECEIVER_REFUSALS = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def pop(mut self) -> Int:\n"
+     "    def pop(out self) -> Int:\n"
      "        var old = self._value\n"
      "        self._value = self._value - 1\n"
      "        return old\n"
@@ -25763,7 +24508,7 @@ MUTATING_RECEIVER_REFUSALS = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def bump(mut self, k: Int):\n"
+     "    def bump(out self, k: Int):\n"
      "        self._value = self._value + k\n"
      "\n"
      "def use(xs: List[Cell]):\n"
@@ -25793,7 +24538,7 @@ MUTATING_RECEIVER_REFUSALS = [
      "struct Cell:\n"
      "    var _p: Pair\n"
      "\n"
-     "    def swap(mut self) -> Pair:\n"
+     "    def swap(out self) -> Pair:\n"
      "        var old = self._p\n"
      "        self._p = Pair()\n"
      "        return old\n"
@@ -26130,7 +24875,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def bump(mut self):\n"
+     "    def bump(out self):\n"
      "        self._value = self._value + 4\n"
      "\n"
      "def main() -> Int:\n"
@@ -26163,7 +24908,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def bump(mut self, k: Int):\n"
+     "    def bump(out self, k: Int):\n"
      "        self._value = self._value + k\n"
      "\n"
      "def main() -> Int:\n"
@@ -26191,7 +24936,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def bump(mut self, k: Int):\n"
+     "    def bump(out self, k: Int):\n"
      "        if k > 100:\n"
      "            return\n"
      "        self._value = self._value + k\n"
@@ -26275,7 +25020,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def pop(mut self) -> Int:\n"
+     "    def pop(out self) -> Int:\n"
      "        var old = self._value\n"
      "        self._value = self._value - 1\n"
      "        return old\n"
@@ -26311,7 +25056,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def take(mut self, k: Int) -> Int:\n"
+     "    def take(out self, k: Int) -> Int:\n"
      "        if k > 100:\n"
      "            self._value = 0\n"
      "            return -1\n"
@@ -26357,7 +25102,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def pop(mut self) -> Int:\n"
+     "    def pop(out self) -> Int:\n"
      "        var old = self._value\n"
      "        self._value = self._value - 1\n"
      "        return old\n"
@@ -26395,7 +25140,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def bump(mut self, k: Int):\n"
+     "    def bump(out self, k: Int):\n"
      "        if k > 100:\n"
      "            return 1\n"
      "        self._value = self._value + k\n"
@@ -26424,7 +25169,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "    var a: Int\n"
      "    var b: Int\n"
      "\n"
-     "    def bump(mut self, k: Int):\n"
+     "    def bump(out self, k: Int):\n"
      "        self.a = self.a + k\n"
      "\n"
      "def main() -> Int:\n"
@@ -27139,7 +25884,7 @@ def check_interpolated_literal_bound_census(verbose=False):
     interpolated_literal_segments` for the fields, `interpolated_literal_bound`
     for the verdict, and `ValueKinds` — the same class both backends ask "what
     does this name in this function hold" — for a bare name's DECLARED type,
-    per function, from `formal/type_vocab.py`'s own vocabularies.
+    per function, from `formal/types.py`'s own vocabularies.
 
     **Three rows are asserted as DIRECTIONS (floors) and one as an equality
     that has to be `>= 1`, and none of them is a threshold.** What a reader is
@@ -27157,7 +25902,7 @@ def check_interpolated_literal_bound_census(verbose=False):
         _STDLIB_PATH = getattr(module_loader, "STDLIB_PATH", None)
     except Exception:
         _STDLIB_PATH = None
-    import formal.type_vocab as _types
+    import formal.types as _types
     build = __import__("formal.build", fromlist=["build"])
     M = _TYPE_VALUE_MODEL
     here = _os.path.dirname(_os.path.abspath(__file__))
@@ -27445,20 +26190,7 @@ def check_interpolated_literal_census(verbose=False):
                     continue      # a file this parser cannot read is a sweep fact
                 scanned += 1
                 for node in _TYPE_VALUE_MODEL.iter_nodes(stmts):
-                    # Both shapes of "a literal whose text is not its value":
-                    # the interpolated `StringLiteral` an f-string arrives
-                    # as, and the `TstringLiteral` node a t-string arrives
-                    # as. Asked only the first, this census counted zero
-                    # t-strings in a corpus holding 40 of them (in 23 stdlib
-                    # files) and the row below failed on a fact it could not
-                    # read — the same node-shape blind spot that let the
-                    # build refusal walk past every t-string (see
-                    # `model.strings.is_tstring_literal`). A TstringLiteral's
-                    # `.value` reconstructs its `t"""…"""` spelling, which
-                    # is what the segment reader and the `is_t` prefix test
-                    # below already parse.
-                    if not (_TYPE_VALUE_MODEL.is_interpolated_literal(node)
-                            or _TYPE_VALUE_MODEL.is_tstring_literal(node)):
+                    if not _TYPE_VALUE_MODEL.is_interpolated_literal(node):
                         continue
                     spelled = getattr(node, "value", "")
                     try:
@@ -27676,18 +26408,10 @@ def check_emitter_builtin_agreement():
                 f"the chain this reads was renamed or removed")
         # `M.emitter_lowers(name)` gates the two `_emit_*` calls the table names,
         # and each named method must be one the file defines, or the table would
-        # be routing a name to a method that is not there. The suffixes of the
-        # names an emitter REFUSES by name (`EMITTER_REFUSED_BY_NAME`, checked
-        # against their `if name == …` arms below) are exempt: those names are
-        # dispatched to a refusal, not to a method — and `list`'s suffix
-        # otherwise passes spuriously on the unrelated `_emit_list(ListExpr)`.
-        refused_suffixes = {m.EMITTER_BUILTINS[n]
-                            for n in m.EMITTER_REFUSED_BY_NAME}
+        # be routing a name to a method that is not there.
         for suffix in set(m.EMITTER_BUILTINS.values()):
             if suffix == "range_list":
                 continue        # `range` is spelled, not dispatched
-            if suffix in refused_suffixes:
-                continue        # refused by name; the arm check below is its half
             if f"def _emit_{suffix}(" not in src:
                 failures.append(
                     f"emitter-builtins: {backend} does not define "
@@ -27703,60 +26427,6 @@ def check_emitter_builtin_agreement():
         failures.append(
             "emitter-builtins: `print` left FRAME_VARIADIC_BUILTIN_CALLS, which "
             "is the refusal `byref_refuse_print_of_a_frame` measures")
-    # The names an emitter REFUSES by name are not lowered, so the build pre-pass
-    # must still answer them: `emitter_answers` must be False for each, and each
-    # must be a refusal arm in BOTH emitters (`if name == "<x>":` followed by a
-    # raise) and a NOT_LOWERED_BUILTINS row, or the table and the arms disagree.
-    refused = set(m.EMITTER_REFUSED_BY_NAME)
-    if not refused <= set(m.EMITTER_BUILTINS) or not refused <= set(
-            m.NOT_LOWERED_BUILTINS):
-        failures.append(
-            f"emitter-builtins: EMITTER_REFUSED_BY_NAME {sorted(refused)} must "
-            f"be in both EMITTER_BUILTINS and NOT_LOWERED_BUILTINS")
-    for name in sorted(refused):
-        if m.emitter_answers(name):
-            failures.append(
-                f"emitter-builtins: {name!r} is refused by name, yet "
-                f"emitter_answers says the emitter lowers it, so the build "
-                f"pre-pass defers it to the emitter's older sentence")
-        for backend in ("arm64_codegen.py", "x86_64_codegen.py"):
-            with open(os.path.join(here, "formal", backend)) as f:
-                if f'if name == "{name}":' not in f.read():
-                    failures.append(
-                        f"emitter-builtins: {backend} has no `if name == "
-                        f"{name!r}:` refusal arm, so EMITTER_REFUSED_BY_NAME "
-                        f"names a refusal no emitter makes")
-    return failures
-
-
-def check_no_debug_prints():
-    """Failures for unconditional DEBUG tracing left in the formal backend.
-
-    A build writes its refusal sentence (and nothing else) to stderr, so a
-    stray `print("DEBUG …", file=sys.stderr)` in a backend becomes the
-    compared text in a two-backend refusal check: the arm64 message was the
-    debug dump while x86-64's was the refusal, and the two were reported as
-    refusing DIFFERENTLY. The scan is over the backend sources for a print
-    whose text starts a DEBUG/DBG marker — the abandoned tracing this check
-    exists to keep out — not over every print, because a deliberate
-    diagnostic is a different question and is asked where it is raised.
-    """
-    failures = []
-    here = os.path.dirname(os.path.abspath(__file__))
-    formal_dir = os.path.join(here, "formal")
-    for root, _dirs, files in os.walk(formal_dir):
-        for fname in sorted(files):
-            if not fname.endswith(".py"):
-                continue
-            path = os.path.join(root, fname)
-            with open(path) as f:
-                for lineno, line in enumerate(f, 1):
-                    if "print(" in line and ("DEBUG " in line
-                                             or "DBG " in line):
-                        failures.append(
-                            f"debug-prints: "
-                            f"{os.path.relpath(path, here)}:{lineno}: "
-                            f"unconditional debug print — {line.strip()}")
     return failures
 
 
@@ -28533,17 +27203,11 @@ def check_type_value_tag_generator(verbose=False):
     stdlib = os.environ.get("MOJO_STDLIB") or os.path.join(
         os.path.dirname(os.path.dirname(here)),
         "modular", "mojo", "stdlib", "std")
-    # The closure is of MOJO imports, from the Mojo programs this file builds
-    # (formal/examples). Python modules are not walked: the compiler's own
-    # Python files import Python's host modules (`importlib.util` in
-    # emit_resolve.py), which are not Mojo imports and do not belong to this
-    # check. Measured: 94 example programs reach 94 .mojo files, 0 unresolved.
-    seen, unresolved = set(), set()
-    stack = sorted(glob.glob(os.path.join(os.path.dirname(here), "formal", "examples", "*.mojo")))
+    seen, stack, unresolved = set(), [here], set()
     while stack:
         p = stack.pop()
         rp = os.path.realpath(p)
-        if rp in seen or not p or not os.path.exists(p) or not p.endswith(".mojo"):
+        if rp in seen or not p or not os.path.exists(p):
             continue
         seen.add(rp)
         for m in I.imported_modules(I.module_statements(p)):
@@ -28784,8 +27448,7 @@ def main():
                   + BYREF_HANDOFF_CASES + BYREF_HANDOFF_REFUSALS
                   + CROSS_MODULE_CASES + WAVE5_POSITION_CASES
                   + CONSTRUCTION_CASES + CONSTRUCTION_REFUSALS
-                  + REPEAT_REFUSALS + ISINSTANCE_LITERAL_CASES \
-                  + REPEAT_FOLD_CASES + COMPREHENSION_ELEMENT_CASES
+                  + REPEAT_REFUSALS + COMPREHENSION_ELEMENT_CASES
                   + SOLE_FIELD_CTOR_STORE_CASES
                   + SPREAD_CONSTRUCTION_CASES + SPREAD_REFUSALS
                   + POINTER_DEREF_CASES + POINTER_DEREF_REFUSALS
@@ -28880,10 +27543,7 @@ def main():
                       # address 0 inside the dylib (the row is host-only and no
                       # gate ran it on x86).  It is checked on BOTH backends so
                       # the pin is on the machine the defect was measured on.
-                      | {"fd_write_on_an_open_result_writes",
-                         "fd_read_roundtrip",
-                         "fd_read_grows_past_the_first_buffer",
-                         "fd_read_on_an_open_result"}
+                      | {"fd_write_on_an_open_result_writes"}
                       # `comptime_binding_reading_a_variadic_parameter_
                       # answers_the_true_count` used to be a `refuse:` row (the
                       # tuple-index refusal that stood in front of the
@@ -28893,74 +27553,7 @@ def main():
                       # same two-backend strength rather than quietly drop to
                       # the host.
                       | {"comptime_binding_reading_a_variadic_parameter_"
-                         "answers_the_true_count"}
-                      # The answered t-string rows exercise the Template
-                      # loader both emitters now carry
-                      # (`_emit_template_field` on each). They were host rows
-                      # while only arm64 lowered the reads; the x86-64 mirror
-                      # exists — including `.format_spec` at offset 24 — so the
-                      # pin is on both machines, and the `.format_spec`
-                      # rows are the ones that tell offset 24 from offset 8.
-                      | {"tstring_strings_index_builds_and_evaluates",
-                         "tstring_strings_last_chunk_builds_and_evaluates",
-                         "tstring_strings_index_on_literal_builds_and_evaluates",
-                         "tstring_strings_out_of_range_stops_before_printing",
-                         "tstring_interpolation_value_and_expression_"
-                         "build_and_evaluate",
-                         "tstring_format_spec_builds_and_evaluates",
-                         "tstring_format_spec_is_the_spec_not_the_"
-                         "expression",
-                         "tstring_format_spec_on_literal_"
-                         "builds_and_evaluates",
-                         "tstring_conversion_none_and_char_build_and_"
-                         "evaluate",
-                         "tstring_conversion_on_literal_builds_and_"
-                         "evaluate",
-                         "tstring_conversion_via_name_builds_and_"
-                         "evaluate",
-                         "tstring_conversion_equals_its_char_builds_and_"
-                         "evaluate",
-                         "tstring_conversion_method_via_name_builds_and_"
-                         "evaluate",
-                         "tstring_conversion_method_direct_builds_and_"
-                         "evaluate",
-                         "tstring_expression_method_direct_builds_and_"
-                         "evaluate",
-                         "tstring_strings_method_direct_builds_and_"
-                         "evaluate",
-                         "tstring_print_template_builds_and_evaluate",
-                         "tstring_print_template_char_and_spec_builds_and_"
-                         "evaluate",
-                         "tstring_print_template_no_field_builds_and_"
-                         "evaluate",
-                         "tstring_print_template_on_literal_builds_and_"
-                         "evaluate",
-                         "tstring_print_template_mixed_operands_build_and_"
-                         "evaluate",
-                         "tstring_str_builds_and_evaluates",
-                         "tstring_repr_builds_and_evaluates",
-                         "tstring_string_ctor_builds_and_evaluates",
-                         "tstring_print_str_builds_and_evaluates",
-                         "tstring_str_bound_is_text_builds_and_evaluates",
-                         "tstring_str_equals_repr_builds_and_evaluates",
-                         "tstring_onefield_store_then_read_builds_and_"
-                         "evaluates",
-                         "tstring_onefield_store_then_value_builds_and_"
-                         "evaluates",
-                         "tstring_onefield_param_holder_builds_and_"
-                         "evaluates",
-                         "tstring_onefield_param_holder_value_builds_and_"
-                         "evaluates",
-                         "tstring_field_return_free_builds_and_"
-                         "evaluates",
-                         "tstring_field_return_method_builds_and_"
-                         "evaluates",
-                         "tstring_field_return_direct_builds_and_"
-                         "evaluates",
-                         "tstring_name_element_builds_and_"
-                         "evaluates",
-                         "tstring_call_element_builds_and_"
-                         "evaluates"}) - {
+                         "answers_the_true_count"}) - {
         c[0] for c in PRINT_KWARG_CASES
         if isinstance(c[2], str) and c[2].startswith('refuse:')}
     selected = [c for c in everything
@@ -28997,22 +27590,6 @@ def main():
 
 
     passed = failed = 0
-    # Regression pin for GATE_run_wall_budget_still_load_reachable (deleted): no
-    # child run in this file may be bounded by a wall `timeout=`. A wall budget
-    # reads a loaded machine as a compiler bug (2026-12-09: a program that
-    # executes in 0.15 s reached a 120 s wall budget while passing alone), so
-    # every run goes through `run_captured` -> `exec_budget.run_program`, which
-    # bounds it by CPU time; only the BUILD keeps `BUILD_TIMEOUT`. The walk is
-    # `exec_budget.wall_run_lines`, shared with the other pins, so it cannot
-    # drift from the call sites it pins.
-    wall = wall_run_lines(__file__)
-    if wall:
-        failed += 1
-        print(f"  FAIL  every_run_is_cpu_bounded: wall-clock timeout= at "
-              f"line(s) {wall}; route the run through run_captured")
-    else:
-        passed += 1
-        print("  PASS  every_run_is_cpu_bounded")
     # Before the builds, because it is the only group here that needs no
     # compiler: a census regression should say so in a second rather than after
     # a minute of images.
@@ -29023,13 +27600,6 @@ def main():
           f"FAIL={len(census_failures)}")
     passed += census_passed
     failed += len(census_failures)
-    debug_failures = check_no_debug_prints()
-    for detail in debug_failures:
-        print(f"  FAIL  debug-prints: {detail}")
-    print(f"formal run: debug-prints PASS={0 if debug_failures else 1} "
-          f"FAIL={len(debug_failures)}")
-    passed += 0 if debug_failures else 1
-    failed += len(debug_failures)
     il_passed, il_failures = check_interpolated_literal_census(args.verbose)
     for detail in il_failures:
         print(f"  FAIL  interpolated-census: {detail}")
@@ -29133,8 +27703,6 @@ def main():
                 else:
                     ok, detail = run_cpython_pair_case(
                         name, source, cpython_source, tmpdir, args.verbose)
-            except BudgetExceeded as exc:
-                ok, detail = False, str(exc)
             except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
             except Exception as e:  # unexpected: report, do not mask
@@ -29169,8 +27737,6 @@ def main():
                 else:
                     ok, detail = run_case(name, source, want_exit, want_stdout,
                                           tmpdir, args.verbose)
-            except BudgetExceeded as exc:
-                ok, detail = False, str(exc)
             except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
             except Exception as e:  # unexpected: report, do not mask

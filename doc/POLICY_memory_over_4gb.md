@@ -121,9 +121,8 @@ Other measured footprints (same gates):
 ## Why this is one bug and not many
 
 `CODEGEN_bootstrap_resource_blowup` records the ~192 GB runaway and its attribution.
-The self-hosted binary used to allocate boxed values and never free them; the conservative
-collector (`doc/GC.md`) is now always on and reclaims what is unreachable. It cannot shrink a
-working set that is genuinely live, so any algorithm that re-derives one per iteration, per function or per
+The self-hosted binary allocates boxed values and never frees them (no garbage collector, no
+regions), so any algorithm that re-derives a working set per iteration, per function or per
 pass turns into gigabytes: the round-5 regression is exactly that shape, one loop in one
 pass, and the pre-pass cost above is the same thing at the whole-closure scale. Fixes that
 shrink one allocation site help by the amount of that site; the durable fix is that the
@@ -170,18 +169,3 @@ Verification of any fix here is heavy by nature (it rebuilds the self-host chain
 the integrator's job: `python3 tools/integrate.py --only <task> --jobs mojoc ab-native
 native-dumpfull`, with the before/after peaks reported, and the `leaks` report on
 `fire.py` attached to the fix.
-
-## `formal-dylib`: 4.58 GB, measured 2026-11-16
-
-`test_formal_dylib.py` was classed `tiny` (4 GB) from a 0.1 GB peak its own
-branch measured. Re-measured with `/usr/bin/time -l`: **peak RSS 4.58 GB**,
-263 s wall, `PASS=*** FAIL=3`. At the 4 GB class the suite killed it before it
-finished (`RESOURCE ... not a verdict on the output`), which also meant the
-job's `expect=3` could not be verified in either direction. Re-classed to
-`small` (8), with a `memwhy` pointing here.
-
-This is a debt under the standard above, not a fact about the workload: the
-4.58 GB is the Lean dylib contract proof over the whole export closure, and
-nothing here says it should need that. The three failures it then reported were
-`DylibExport.Total` obligations over a false statement, since fixed (the emitter
-now declines the claim); the job passes.

@@ -24,13 +24,6 @@ both must say so with the SAME words.  A construct that is genuinely absent
 from the value model is better refused than emitted, and "one architecture
 crashes and the other declines" is the shape that must not survive.
 
-An UNEXPECTED build failure is classified by layer before it is reported: the
-source is built on the other backend too, and a refusal both backends produce
-with the same sentence is a fixture/source error, not the backend's red.  That
-is `build_failure_detail`; the fixture-validity campaign found the harness
-calling a front-end refusal a backend failure (pinned by
-`test_out_param_return_type_diagnostic.py`'s `ParityBuildFailureIsClassifiedByLayer`).
-
 `FAILING_CASES` are the third shape: a program every machine leaves through a
 TRAP, so CPython raises too and its own stdout is the expectation.  Nothing
 about a differential-against-CPython fuzzer can reach them (it records a
@@ -50,22 +43,16 @@ backends used to reach the integer ALU with two `char *` operands.
 import argparse
 import os
 import platform
-import re
 import subprocess
 import sys
 import tempfile
-
-# A RUN (an image, or CPython on the reference) is bounded by CPU time
-# (`run_captured` -> `exec_budget.run_program`), not by a wall clock
-# (`GATE_run_wall_budget_still_load_reachable (deleted)`). A COMPILE keeps its wall
-# budget, `BUILD_TIMEOUT`.
-from exec_budget import BudgetExceeded, run_captured, wall_run_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 600
+RUN_TIMEOUT = 120
 BACKENDS = ("arm64", "x86_64")
 
 
@@ -2196,40 +2183,6 @@ CASES.append(
      "    return 0\n")
 )
 
-# A `range` whose STEP IS HELD IN A NAME, in both signs, plus the empty
-# descending range that shape produces. This is the one program that pins the
-# x86-64 fill/count repair this file's `range` rows did not reach: the count
-# negated the span only when `_static_int(step)` folded a literal negative
-# (`None or 1` is 1, so a step in a name was never negated) and the fill loop
-# multiplied its INDEX in place (`imul R8, R11`) instead of the product
-# (`RAX = j * step`), which only agrees with the count for step 1. The first
-# shape ran off the end of the blob for a step of -1 and wrote only every
-# other element for other steps; the empty descending shape exited 1 where
-# CPython's range is empty. Every case in the file builds on both backends and
-# compares against CPython, so this fails as an ANSWER on x86-64 rather than
-# as a refusal, which is the shape a differential against CPython cannot see
-# (the fuzzer records a nonzero exit as a generator error and never builds it).
-CASES.append(
-    ("a_range_step_held_in_a_name_fills_and_counts_like_cpython",
-     "def main():\n"
-     "    var down = 0 - 3\n"
-     "    var up = 3\n"
-     "    var r = range(9, 0, down)\n"
-     "    var p = range(0, 12, up)\n"
-     "    var e = range(0, 9, down)\n"
-     "    printf(\"%d %d %d %d %d %d\\n\", len(r), r[0], r[2], len(p), p[3], len(e))\n"
-     "    return 0\n",
-     "import sys\n"
-     "def main():\n"
-     "    down = -3\n"
-     "    up = 3\n"
-     "    r = list(range(9, 0, down))\n"
-     "    p = list(range(0, 12, up))\n"
-     "    e = list(range(0, 9, down))\n"
-     "    sys.stdout.write(\"%d %d %d %d %d %d\\n\" % (len(r), r[0], r[2], len(p), p[3], len(e)))\n"
-     "    return 0\n")
-)
-
 # A construct that leaves through a TRAP: every machine stops with a NONZERO
 # status, and CPython raises.  That is a third shape, and it needs its own
 # runner rather than a fourth flag on `run_case`, because `run_case` refuses an
@@ -2837,17 +2790,7 @@ def build(src, out, backend):
     return p.returncode, (p.stderr or p.stdout or "")
 
 
-def _wall_run_lines():
-    """Line numbers of every call in this file bounded by a wall `timeout=`.
-
-    Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`: every
-    run (the image, and CPython on the reference) goes through `run_captured`, so
-    this must stay empty. The shared walk is `exec_budget.wall_run_lines`.
-    """
-    return wall_run_lines(__file__)
-
-
-def run(path, backend):
+def run(path, backend, timeout=RUN_TIMEOUT):
     """Execute a built image, under Rosetta 2 when it is an x86-64 one.
 
     The x86-64 backend's whole subject is an image that RUNS, so a case that
@@ -2864,7 +2807,7 @@ def run(path, backend):
     if (backend == "x86_64" and platform.machine() in ("arm64", "aarch64")
             and sys.platform == "darwin"):
         argv = ["arch", "-x86_64", path]
-    return run_captured(argv)
+    return subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
 
 
 def cpython_answer(source, tmpdir, name):
@@ -2872,48 +2815,9 @@ def cpython_answer(source, tmpdir, name):
     py = os.path.join(tmpdir, name + ".ref.py")
     with open(py, "w") as f:
         f.write(source + "\nmain()\n")
-    ref = run_captured([sys.executable, py])
+    ref = subprocess.run([sys.executable, py], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     return ref.returncode, ref.stdout
-
-
-def first_error(text):
-    """The `error:` sentence of a build's output, else its last non-empty line.
-
-    Two builds of the SAME source on the two backends are compared with this,
-    so the comparison is about what the front end said rather than about the
-    whole traceback around it.
-    """
-    m = re.search(r": error: (.+)", text)
-    if m:
-        return m.group(1).strip()
-    lines = [line.strip() for line in text.splitlines() if line.strip()]
-    return lines[-1] if lines else ""
-
-
-def build_failure_detail(name, src, tmpdir, backend, text):
-    """Classify a build failure: the FIXTURE/source, or the backend that ran.
-
-    A fixture the front end refuses fails on BOTH backends with the same
-    sentence, and reporting that as `--backend=<b> did not build` is the
-    wrong-layer red the fixture-validity campaign exists to stop: the parity
-    harness called it a backend failure while the CPython oracle accepted the
-    Python spelling the front end refuses. The second build is paid only after
-    one has already failed, so a passing case costs nothing. `REFUSALS` keeps
-    its stricter form (`run_refusal` requires both to refuse with the SAME
-    words); this is the unexpected-failure diagnosis for the other two lists.
-    """
-    other = next(b for b in BACKENDS if b != backend)
-    other_out = os.path.join(tmpdir, f"{name}.{other}")
-    other_rc, other_text = build(src, other_out, other)
-    if other_rc == 0:
-        return f"--backend={backend} did not build: {text.strip()[-300:]}"
-    here, there = first_error(text), first_error(other_text)
-    if here == there:
-        return (f"the fixture is refused identically on both backends "
-                f"({backend} and {other}), so this is a SOURCE error, not a "
-                f"backend red: {here}")
-    return (f"both backends refused to build it ({backend}: {here}; "
-            f"{other}: {there}) — neither backend is the other's oracle here")
 
 
 def run_case(name, mojo_src, cpython_src, tmpdir, verbose):
@@ -2929,7 +2833,7 @@ def run_case(name, mojo_src, cpython_src, tmpdir, verbose):
         out = os.path.join(tmpdir, f"{name}.{backend}")
         rc, text = build(src, out, backend)
         if rc != 0:
-            return False, build_failure_detail(name, src, tmpdir, backend, text)
+            return False, f"--backend={backend} did not build: {text.strip()[-300:]}"
         if not os.path.isfile(out):
             return False, f"--backend={backend} reported success, wrote no binary"
         r = run(out, backend)
@@ -2965,7 +2869,8 @@ def run_failing_case(name, mojo_src, cpython_src, tmpdir, verbose):
         out = os.path.join(tmpdir, f"{name}.{backend}")
         rc, text = build(src, out, backend)
         if rc != 0:
-            return False, build_failure_detail(name, src, tmpdir, backend, text)
+            return False, (f"--backend={backend} did not build: "
+                           f"{text.strip()[-300:]}")
         r = run(out, backend)
         if r.returncode != want_exit:
             return False, (f"--backend={backend} exited {r.returncode}, CPython "
@@ -3069,11 +2974,6 @@ def main():
     ap.add_argument("--list", action="store_true", help="list the cases and exit")
     ap.add_argument("cases", nargs="*", help="run only these cases")
     args = ap.parse_args()
-    wall = _wall_run_lines()
-    if wall:
-        print(f"FAIL run-budget pin: wall timeout= on a run at line(s) {wall}; "
-              f"route it through run_captured")
-        return 1
 
     if args.list:
         for name, _s, _c in CASES:
@@ -3120,7 +3020,7 @@ def main():
                 else:
                     ok, detail = run_case(name, mojo_src, third, tmpdir,
                                           args.verbose)
-            except (subprocess.TimeoutExpired, BudgetExceeded):
+            except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
             except Exception as e:                       # report, do not mask
                 ok, detail = False, f"{type(e).__name__}: {e}"

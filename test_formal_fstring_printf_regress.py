@@ -1,7 +1,6 @@
 import os
 import subprocess
 import tempfile
-from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
 
 
 def test_fstring_printf_transformed():
@@ -28,7 +27,7 @@ def test_fstring_printf_transformed():
                                '--no-prove', '-o', path + '.out', path],
                               cwd='/Users/mrs/net/chatgpt/claude/work-4588',
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              timeout=COMPILE_TIMEOUT_S)
+                              timeout=60)
             assert r.returncode == 0, (r.stdout, r.stderr)
             assert os.path.exists(path + '.out')
         finally:

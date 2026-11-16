@@ -27,7 +27,7 @@ import struct
 import fire_compiler as F
 # `model` for `entry_arity` / `entry_arg_values` -- the ONE reader of what the
 # startup stub passes the entry function, so the proof's entry state and the
-# binary's registers are two renderings of one list.  `formal/type_vocab.py` imports
+# binary's registers are two renderings of one list.  `formal/types.py` imports
 # the same module, so this costs nothing that was not already being loaded.
 # ONE name for it, not two: this file said both `model` and `model as M`, and a
 # second spelling of one module is a second place for the two to disagree.
@@ -43,7 +43,7 @@ RESULT_BEARING_EXTERNS = frozenset({"strlen"})
 # to disagree about what an annotation means.
 from formal import specs as SPECS
 from formal.arm64_codegen import var_register_map, _SCRATCH
-from formal.type_vocab import (IntType, DEFAULT_INT_TYPE, function_var_types,
+from formal.types import (IntType, DEFAULT_INT_TYPE, function_var_types,
                           common_type, infer_expr, resolve, cmp_signed,
                           used_narrow_types, lean_trunc_defs, lean_trunc_name,
                           mask_of, parse_type_name, _range_args,
@@ -117,9 +117,10 @@ CFG_LEAF_TAG = "arm64-cfg-leaf"
 #: The eight CFG leaves the trust audit's table named, and the five range-loop
 #: ones and two loop-contract ones it did not, because the audit enumerated
 #: `all_goals (first | done | sorry)` and the other seven are spelled
-#: differently.  All seventeen are here: a registry that quietly omits the
+#: differently.  All fifteen are here: a registry that quietly omits the
 #: admissions it was built to account for is the same defect one level up.
-#: The two the overflow flip (2026-11-02) added are at the bottom.
+#: The two the overflow flip (2026-11-02) added are at the bottom, with the
+#: walk shape that first reaches them.
 CFG_LEAF_SITES = {
     # `emit_block`'s terminal: the end of the value-flow chain, after the
     # per-block fold and the frame-slot reads.  Reached by EVERY program's
@@ -277,15 +278,6 @@ def no_admission_fallback(proof_text: str) -> str:
 # different rather than silently relabelled.
 _DEFAULT_TERM_PROP = "s.x0 = mojo n"
 
-# The compositional walk's switchover (part2 step 4; landed by 896c5aea9).
-# Off, the walk
-# planner below plans nothing and `_gen_universal_e2e_cfg` emits exactly the
-# per-leaf DFS it emits today, byte for byte; on, a program whose shape the
-# planner covers gets the shared-continuation walk instead, and every shape
-# it does NOT cover plans nothing and keeps the DFS.  The flag is therefore
-# the bisect point for a walk regression in either direction.
-_WALK_COMPOSITIONAL = True
-
 # fire_compiler AST aliases — this generator consumes fire_compiler nodes
 # (the project's single source of truth), not the toy formal mini-AST.
 Var = F.IdentExpr
@@ -396,27 +388,6 @@ def _range_args_of(for_stmt) -> list:
     return rargs
 
 
-def _effect_only_range_loop(st) -> bool:
-    """True when `st` is a for-range loop whose body changes no model state.
-
-    Bounds are Int/Var only (no side-effecting bound expression to skip
-    past), and every body statement is an ExprStmt or Pass — the forms
-    both folds already skip whole, since a call statement's value never
-    reaches the result.  Such a loop's model term is its continuation:
-    the accumulator pattern (`_range_loop_pattern`) remains the only
-    other stated for shape, and anything else keeps the generic
-    loop-contract refusal by name."""
-    try:
-        rargs = _range_args_of(st)
-    except Exception:
-        return False
-    if not rargs or len(rargs) > 2:
-        return False
-    if not all(isinstance(a, (Int, Var)) for a in rargs):
-        return False
-    return all(isinstance(b, (ExprStmt, Pass)) for b in (st.body or []))
-
-
 def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
               call_types: dict = None, scope=None, wrap=None) -> dict:
     """`env` extended by ONE binding statement; `env` itself for anything else.
@@ -452,36 +423,6 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
         return wrap(term, name) if wrap else term
 
     if isinstance(st, (Assign, AugAssign, VarDecl)):
-        # A DEAD t-string binding binds nothing in the word flow: its value is
-        # a Template (a heap object no `UInt64` term can name), and the
-        # binding is stated instead as a `Template`-valued model term —
-        # `_tstring_template_plan` emits it, and the machine is linked to it
-        # by the constructor contracts' post-extern theorem.  The tag is
-        # `_tstring_dead_bindings`' and it is the ONE place this rule lives:
-        # all four `_bind_one` call sites (`_stmts_go`, `_stmts_go_t`,
-        # `_cond_nodes`, `_collect_conds_t`) get it through this binder, so
-        # the model's fold and the condition collectors cannot disagree about
-        # what the binding is — the same disease this function's own
-        # docstring records, prevented the same way.  An UNTAGGED t-string
-        # binding (the target is read somewhere, or the binding is nested in
-        # a branch or loop) falls through to `render`, which refuses: there
-        # is still no word for a Template a value flow reads.
-        # A READBACK binding (its only reads are gated printf/print member
-        # reads, `_tstring_readback_bindings`) binds nothing here for the
-        # same reason: the word flow never evaluates those reads (an
-        # ExprStmt's call is skipped by both folds), and each read is
-        # stated instead as a readback theorem over the binding's
-        # `Template` term (`_template_readback_text`).
-        if getattr(st, _TSTRING_DEAD_ATTR, False):
-            return env
-        if getattr(st, _TSTRING_READBACK_ATTR, False):
-            # A readback binding binds the SENTINEL, not nothing: its
-            # gated `.value` reads (in any position) resolve through
-            # `_tstring_value_term` to the field's model term, and any
-            # other use of the name refuses at the Var arms on sight
-            # of the prefix.  Dead binds nothing because nothing reads it.
-            _rn = _target_name(st)
-            return {**env, _rn: f"{_TSTRING_SENTINEL_PREFIX}{_rn}"}
         name = _target_name(st)
         env_of = env
         if isinstance(st, AugAssign):
@@ -492,4257 +433,8 @@ def _bind_one(env: dict, st, param: str, render, vtypes: dict = None,
             value = F.BinaryOp(op=kind, left=Var(name=name), right=st.value)
         else:
             value = st.value
-            # A gated `.conversion` read bound to a name binds the
-            # CONVERSION sentinel, intercepted HERE rather than in the
-            # renderers: `_expr_go` on the read directly (return
-            # position) must keep refusing, while the via-name binding
-            # is the one shape whose uses the folds skip.  Both models'
-            # registrations are asked (the binder does not know which
-            # model is folding); the sentinel string is the same either way.
-            _ci = _tstring_member_info(value, env, scope, typed=False) \
-                or _tstring_member_info(value, env, scope, typed=True)
-            if _ci is not None and _ci[0] == "conversion":
-                _who = _ci[2].name if isinstance(_ci[2], Var) else "lit"
-                return {**env,
-                        name: f"{_TSTRING_CONVERSION_SENTINEL_PREFIX}{_who}"}
-            # A `str(t)`/`repr(t)`/`String(t)` spelling bound to a
-            # name binds the STR sentinel, intercepted HERE on the
-            # same reasoning as the conversion binding above: the
-            # via-name shape's uses are the ones the folds skip
-            # (printf/print), every other use refuses at the Var
-            # arms, and a DIRECT value-position spelling keeps its
-            # refusal at the call rendering.  The operand evidence
-            # is a sentinel-bound Template name, a t-string literal,
-            # or a registered gated member read — nothing else.
-            if isinstance(value, Call) and isinstance(value.func, Var) \
-                    and value.func.name in ("str", "repr", "String") \
-                    and len(getattr(value, "args", None) or []) == 1:
-                _sa = value.args[0]
-                _sinfo = _tstring_member_info(_sa, env, scope,
-                                              typed=False) \
-                    or _tstring_member_info(_sa, env, scope, typed=True)
-                _sterm = env.get(_sa.name) if isinstance(_sa, Var) \
-                    else None
-                if _is_tstring(_sa) or _sinfo is not None \
-                        or (isinstance(_sterm, str)
-                            and _sterm.startswith(_TSTRING_SENTINEL_PREFIX)):
-                    _who = _sa.name if isinstance(_sa, Var) else "lit"
-                    if _sinfo is not None and isinstance(_sinfo[2], Var):
-                        _who = _sinfo[2].name
-                    return {**env,
-                            name: f"{_TSTRING_STR_SENTINEL_PREFIX}{_who}"}
-            # A name bound FROM a Template-returning helper binds the
-            # TEMPLATE sentinel, not the call term: the returned word
-            # has no model term (the callee's dummy return is a
-            # definitional placeholder, never a value claim), so every
-            # word-position use of the name refuses at the Var arms on
-            # sight of the prefix, while gated reads are fold-skipped
-            # and tied by the call-result readbacks.  Reusing the
-            # template sentinel (not a new prefix) is deliberate: the
-            # member-info lookup for this name finds no registration
-            # (the caller's plan registers bindings, not returns), so
-            # `.value` value reads keep refusing too.
-            if isinstance(value, Call) and isinstance(scope, dict):
-                # Free calls resolve by name; method calls
-                # (`u = s.get()`) through the model's unique-candidate
-                # resolution (an ambiguous method spelling does not
-                # tag).  The structs ride on the scope for the
-                # field-return evidence arm.
-                from formal import model as _M
-                _sb = getattr(scope, "structs_by_name", None) \
-                    or getattr(scope, "structs", None) or {}
-                _callee = _M.resolve_call_callee(value, scope, _sb) \
-                    if hasattr(_M, "resolve_call_callee") else None
-                if _callee is not None \
-                        and _fn_returns_template_value(_callee, _sb):
-                    return {**env,
-                            name: f"{_TSTRING_SENTINEL_PREFIX}{name}"}
-            # A REBINDING to a t-string literal (`name` already in
-            # env): the one-field holder store after the pipeline's
-            # sole-field rewrite (`s.t = t"..."` arrives as
-            # `s = t"..."`), whose word the field arrival's generic
-            # readback ties.  A first binding of a t-string is never
-            # intercepted here (dead/readback tags above handle the
-            # gated shapes; anything else keeps its VALUE refusal),
-            # and a rebinding whose earlier binding was tagged
-            # cannot reach here — the readback scan counts the
-            # rebinding target as an ungated read, so the earlier
-            # binding was never tagged and refused at its own fold.
-            if name in env and _is_tstring(value):
-                return {**env,
-                        name: f"{_TSTRING_SENTINEL_PREFIX}{name}"}
-            # A name-valued STORE of a sentinel-bound Template
-            # (round 26, locus 5): `s.t = u` framed (MemberExpr
-            # target) or `s = u` rewritten one-field (target already
-            # in env from its construction).  The readback scan's
-            # store arm tagged `u` (every read of it gated, this
-            # store included), so the target binds the sentinel
-            # under its spelled name instead of rendering the Var,
-            # which the Var arms refuse as a Template word.  A first
-            # plain alias (`x = u`, target neither in env nor a
-            # member) is NOT intercepted and keeps that refusal.
-            if isinstance(value, Var):
-                _vt = env.get(value.name)
-                if isinstance(_vt, str) \
-                        and _vt.startswith(_TSTRING_SENTINEL_PREFIX) \
-                        and (name in env
-                             or isinstance(getattr(st, "target", None),
-                                           F.MemberExpr)):
-                    return {**env,
-                            name: f"{_TSTRING_SENTINEL_PREFIX}{name}"}
-            # A list literal holding t-string elements binds the
-            # template sentinel (the ListExpr model has no value):
-            # gated element reads resolve through the plan's
-            # per-element registrations, every other use refuses
-            # at the Var arms by name.  A list with no t-string
-            # element keeps the ordinary ListExpr refusal.
-            _list_call_tmpl = False
-            if isinstance(value, F.ListExpr) \
-                    and isinstance(scope, dict):
-                # Round 26: a call-arrived element (`xs = [mk(n)]`)
-                # resolving to a Template-returning helper binds
-                # the list sentinel too (the emitter's
-                # `list_element_template_base` door is the
-                # classification half; the generic list readbacks
-                # tie the gated element reads).
-                try:
-                    from formal import model as _M3
-                    _sb3 = getattr(scope, "structs_by_name", None) \
-                        or getattr(scope, "structs", None) or {}
-                    for _e in (value.elements or []):
-                        if isinstance(_e, Call):
-                            _callee3 = _M3.resolve_call_callee(
-                                _e, scope, _sb3) \
-                                if hasattr(_M3, "resolve_call_callee") \
-                                else None
-                            if _callee3 is not None \
-                                    and _fn_returns_template_value(
-                                        _callee3, _sb3):
-                                _list_call_tmpl = True
-                                break
-                except Exception:
-                    _list_call_tmpl = False
-            if isinstance(value, F.ListExpr) \
-                    and (_list_call_tmpl or any(
-                            _is_tstring(_e)
-                            or (isinstance(_e, Var)
-                                and isinstance(env.get(_e.name), str)
-                                and env[_e.name].startswith(
-                                    _TSTRING_SENTINEL_PREFIX))
-                            for _e in (value.elements or []))):
-                # Round 26: a name-arrived element (`xs = [u]`,
-                # `u` sentinel-bound) binds the list sentinel too;
-                # a non-sentinel name element keeps the refusal.
-                return {**env,
-                        name: f"{_TSTRING_SENTINEL_PREFIX}list_{name}"}
         return {**env, name: value_of(value, name)}
     return env
-
-
-# ── t-string bindings as Template terms ─────────────────────────────────────
-#
-# A t-string's value is a `Template` (PEP 750): a heap object the runtime
-# constructors build (`mojo_interpolation_new` per field, then
-# `mojo_template_new` over the two pointer arrays — both emitters, both
-# architectures).  A `UInt64` term cannot name it, which is why `_expr_go`
-# refuses a t-string in VALUE position and always did.  What a DEAD binding
-# (`t = t"..."` whose `t` is never read) can have is a `Template`-valued
-# model term of its own — `def <fn>_template_<i> ... : Template :=
-# mojo_template_new ...` — with the machine linked to it by the constructor
-# contracts in `lib/Extern.lean` (`TemplateNewReturns` /
-# `InterpolationNewReturns`, discharged per program by
-# `_gen_template_post_extern_chains`).  The pieces below are that mechanism:
-# the deadness analysis, the term builder, and the tag `_bind_one` reads.
-
-#: The per-statement tag `_tstring_dead_bindings` sets and `_bind_one` reads.
-#: A private attribute on the AST node (fire_compiler nodes are plain
-#: dataclasses), because the four `_bind_one` call sites all hold the STATEMENT
-#: and none of them holds the function the deadness analysis needs.
-_TSTRING_DEAD_ATTR = "_formal_dead_tstring"
-
-#: The memo key holding `_tstring_dead_bindings`' result on the function node.
-_TSTRING_MEMO_ATTR = "_formal_tstring_dead"
-
-#: The per-statement tag `_tstring_readback_bindings` sets and `_bind_one`
-#: reads, and the memo key holding its result.  Same mechanism as the dead
-#: tag above, for the binding whose reads are all gated member reads (see
-#: `_tstring_readback_bindings`).
-_TSTRING_READBACK_ATTR = "_formal_tstring_readback"
-_TSTRING_READBACK_MEMO_ATTR = "_formal_tstring_readback_sites"
-
-#: The env term a readback binding carries in place of a word: its name
-#: is bound to this sentinel (never a Lean term) so the gated `.value`
-#: arms in `_expr_go`/`_expr_go_t` can find the binding's plan info in
-#: the scope and answer with the field's own term, while any OTHER use
-#: of the name reaches the Var arms, which refuse on sight of the
-#: prefix — a Template read as a word has no model term, and emitting
-#: the sentinel (or 0) would state one.
-_TSTRING_SENTINEL_PREFIX = "__tstring_template__"
-
-#: A part's conversion character as its `Conversion` constructor (ProofLib).
-#: `tstring_build_refusal` has already refused every other spelling at build
-#: time; the map is asked rather than re-derived so the two cannot disagree.
-_TSTRING_CONV_LEAN = {"": "Conversion.none", "r": "Conversion.repr",
-                      "s": "Conversion.str", "a": "Conversion.ascii"}
-
-
-def _lean_string_lit(text: str) -> str:
-    """`text` as a Lean 4 string literal — the part, not a lookalike.
-
-    The t-string parts are DECODED text (the same reading
-    `fire_compiler.decoded_literal` gives an f-string segment), so a part can
-    carry a quote, a backslash or a newline, and a Lean literal has to escape
-    them or it is not the part any more.  A control character Lean has no
-    escape for is a REFUSAL rather than a guess: the literal must be the part,
-    and a part the model cannot spell is a Template it cannot honestly name.
-    """
-    out = ['"']
-    for ch in text:
-        if ch == "\\":
-            out.append("\\\\")
-        elif ch == '"':
-            out.append('\\"')
-        elif ch == "\n":
-            out.append("\\n")
-        elif ch == "\t":
-            out.append("\\t")
-        elif ch == "\r":
-            out.append("\\r")
-        elif ord(ch) < 0x20:
-            raise NotImplementedError(
-                f"model: a t-string part carries the control character "
-                f"U+{ord(ch):04X}, which a Lean string literal has no escape "
-                f"for; the Template's literal chunk must be the part, so it "
-                f"is refused rather than re-spelled")
-        else:
-            out.append(ch)
-    out.append('"')
-    return "".join(out)
-
-
-def _is_tstring(node) -> bool:
-    """Whether `node` is a t-string literal — the parser's `TstringLiteral`.
-    The class is named once here, through the same predicate the emitters and
-    the pipeline refusal use (`formal.model.strings.is_tstring_literal`)."""
-    from formal import model as M
-    return M.is_tstring_literal(node)
-
-
-def _tstring_binding_target(st):
-    """`(name, tstring node)` when `st` is a binding whose value is
-    a t-string, else None.  `Assign` and `VarDecl` only: an `AugAssign`'s
-    value is not a binding of the t-string (`t += t"..."` is arithmetic on a
-    Template, which the codegen refuses).  Per-statement only — the
-    collector below (`_tstring_all_bindings`) finds these at any nesting."""
-    if isinstance(st, (Assign, VarDecl)):
-        value = getattr(st, "value", None)
-        if _is_tstring(value):
-            return _target_name(st), value
-    return None
-
-
-def _name_read_in(stmts, name, except_stmt=None) -> bool:
-    """Whether `name` is READ anywhere in `stmts` — any `IdentExpr` node with
-    that name, outside `except_stmt`.
-
-    Targets count as reads: an `AugAssign`'s target is read by the
-    augmentation, and a later binding's target is a name the word flow turns
-    over.  The conservative direction is the only safe one here: an answer of
-    "read" costs a refusal (the behaviour before this mechanism existed), and
-    an answer of "dead" that is wrong would drop a binding the model's answer
-    depends on."""
-    def walk(node_):
-        if node_ is except_stmt:
-            return False
-        if isinstance(node_, Var) and getattr(node_, "name", None) == name:
-            return True
-        if node_ is None or isinstance(node_, (str, int, float, bool)):
-            return False
-        if isinstance(node_, (list, tuple)):
-            return any(walk(x) for x in node_)
-        if isinstance(node_, dict):
-            return any(walk(x) for x in node_.values())
-        return any(walk(getattr(node_, f))
-                   for f in getattr(node_, "__dataclass_fields__", {}))
-
-    return walk(stmts)
-
-
-def _tstring_all_bindings(fn):
-    """Every t-string binding in `fn`, at any nesting, in encounter order.
-
-    Returns `(binds, counts)`: `binds` is `[(stmt, name, node)]` from
-    `_tstring_binding_target` over a recursive dataclass-field walk of
-    the body (branch/loop/try bodies included, in the order the walker
-    meets them — statement lists in order, fields in declaration
-    order, which for the compound statements is the order their code
-    is emitted in); `counts` is `{name: number of binding statements
-    targeting it anywhere}` over Assign/AugAssign/VarDecl — the
-    single-binding guard the dead/readback analyses share, because a
-    name bound twice makes the scope registration by name ambiguous
-    (two Templates, one sentinel)."""
-    out = []
-    counts = {}
-
-    def walk(node_):
-        if node_ is None or isinstance(node_, (str, int, float, bool)):
-            return
-        if isinstance(node_, (list, tuple)):
-            for x in node_:
-                walk(x)
-            return
-        if isinstance(node_, dict):
-            for x in node_.values():
-                walk(x)
-            return
-        if isinstance(node_, (Assign, AugAssign, VarDecl)):
-            try:
-                nm = _target_name(node_)
-            except Exception:
-                nm = None
-            if nm:
-                counts[nm] = counts.get(nm, 0) + 1
-            b = _tstring_binding_target(node_) \
-                if isinstance(node_, (Assign, VarDecl)) else None
-            if b is not None:
-                out.append((node_, b[0], b[1]))
-        for f in getattr(node_, "__dataclass_fields__", {}):
-            walk(getattr(node_, f))
-
-    walk(getattr(fn, "body", None) or [])
-    return out, counts
-
-
-def _tstring_dead_bindings(fn):
-    """fn's DEAD t-string bindings (any nesting), as `(stmt, name, node)`.
-
-    A binding is dead when its target is never read as a value anywhere in
-    the function body (outside the binding statement itself) and it is the
-    ONLY binding of that name — the word flow never observes the Template,
-    so dropping the binding from the fold and stating it as a `Template`
-    term loses nothing the model's answer needs.
-    Memoized on the function node, and it TAGS each dead statement
-    (`_TSTRING_DEAD_ATTR`), which is how `_bind_one` — and through it all
-    four of its call sites — sees the rule without any of them holding the
-    function.  Idempotent: a second call re-tags the same statements and
-    returns the same triples."""
-    memo = getattr(fn, _TSTRING_MEMO_ATTR, None)
-    if memo is not None:
-        return memo
-    out = []
-    binds, counts = _tstring_all_bindings(fn)
-    for st, name, node in binds:
-        if counts.get(name, 0) != 1:
-            continue
-        if _name_read_in(fn.body, name, except_stmt=st):
-            continue
-        try:
-            setattr(st, _TSTRING_DEAD_ATTR, True)
-        except Exception:
-            # A host whose nodes refuse attribute-setting gets no tag, and an
-            # untagged binding is the pre-mechanism refusal — the honest
-            # direction, so this is not silently swallowed into a wrong pass.
-            continue
-        out.append((st, name, node))
-    try:
-        setattr(fn, _TSTRING_MEMO_ATTR, out)
-    except Exception:
-        pass
-    return out
-
-
-def _direct_list_element(b):
-    """The element a DIRECT list subscript denotes, or `b` itself:
-    `[t"..."][0]` is the literal at index 0 — the same Template
-    event, in the same BL order, as the literal-base read.  A
-    non-literal index, an out-of-range index or a non-literal
-    element answers `b` (no unwrap, no read)."""
-    if isinstance(b, F.SubscriptExpr) \
-            and isinstance(b.obj, F.ListExpr) \
-            and isinstance(b.index, Int) \
-            and isinstance(b.index.value, int) \
-            and 0 <= b.index.value < len(b.obj.elements or []):
-        elt = b.obj.elements[b.index.value]
-        if _is_tstring(elt):
-            return elt
-    return b
-
-
-def _tstring_gated_read(e, base_interps):
-    """`(kind, index, base)` when `e` is a DIRECT gated member read.
-
-    The shapes are the emitters' (`<T>.strings[i]`,
-    `<T>.interpolations[i].<member>` over a literal index in range):
-    `kind` is `"strings"` or the interpolation member name, `base` is
-    the Template-valued base node (a bound name for the readback
-    analysis, a t-string literal for the literal scan), and
-    `base_interps(base)` answers that base's interpolation parts or
-    None when `base` is not the base being asked about — one matcher,
-    two bases, so the two analyses cannot accept different shapes.
-    Asked structurally of the index's VALUE here rather than the node's
-    kind, because the readback theorem needs the literal slot to state
-    — a non-literal index has no statement to emit."""
-    if isinstance(e, F.SubscriptExpr) and isinstance(e.obj, F.MemberExpr) \
-            and e.obj.member == "strings":
-        base = _direct_list_element(e.obj.obj)
-        interps = base_interps(base)
-        if interps is not None and isinstance(e.index, Int) \
-                and isinstance(e.index.value, int) \
-                and _gated_index_ok(interps, e.index.value, strings=True):
-            return ("strings", e.index.value, base)
-    if isinstance(e, F.MemberExpr) \
-            and e.member in ("value", "expression", "format_spec",
-                             "conversion") \
-            and isinstance(e.obj, F.SubscriptExpr) \
-            and isinstance(e.obj.obj, F.MemberExpr) \
-            and e.obj.obj.member == "interpolations":
-        base = _direct_list_element(e.obj.obj.obj)
-        interps = base_interps(base)
-        if interps is not None and isinstance(e.obj.index, Int) \
-                and isinstance(e.obj.index.value, int) \
-                and _gated_index_ok(interps, e.obj.index.value,
-                                    strings=False):
-            return (e.member, e.obj.index.value, base)
-    return None
-
-
-#: The `base_interps` answer for an ARRIVAL base (a `Template`-typed
-#: parameter): its parts are the caller's, unknown here, so no concrete
-#: bound exists — any literal index is accepted structurally and the
-#: readback theorem carries the bound as a hypothesis instead
-#: (`_template_param_readback_text`).  The runtime bound check in the
-#: emitters is what the machine side states; the index is never
-#: invented a length.
-_TSTRING_ARRIVAL = "arrival"
-
-
-def _gated_index_ok(interps, idx, strings):
-    if interps == _TSTRING_ARRIVAL:
-        return idx >= 0
-    return 0 <= idx <= len(interps) if strings else 0 <= idx < len(interps)
-
-
-def _tstring_member_info(e, env, scope, typed=False):
-    """`(kind, index, base, info)` for a gated read of a REGISTERED Template.
-
-    The one resolver both gated arms use (`.value` terms and conversion
-    sentinel terms): the env sentinel for a bound name, node identity
-    for a literal, the scope's registration keyed by model (typed and
-    untyped field terms differ).  None when the base is not a registered
-    Template — an ungated read, which keeps its refusal downstream."""
-    if scope is None or env is None:
-        return None
-    templates = getattr(scope, "tstring_templates", None) or {}
-    literals = getattr(scope, "tstring_literals", None) or {}
-    list_elements = getattr(scope, "tstring_list_elements", None) or {}
-
-    def list_info(b):
-        # A bound list's element base (`xs[0]`): registered by
-        # (model, list name, literal index) in the plan.
-        if isinstance(b, F.SubscriptExpr) and isinstance(b.obj, Var) \
-                and isinstance(b.index, Int) \
-                and isinstance(b.index.value, int):
-            return list_elements.get((typed, b.obj.name, b.index.value))
-        return None
-
-    def base_interps(b):
-        if isinstance(b, Var):
-            term = env.get(b.name)
-            if isinstance(term, str) \
-                    and term.startswith(_TSTRING_SENTINEL_PREFIX):
-                info = templates.get((typed, b.name))
-                return info["interps"] if info else None
-            return None
-        if _is_tstring(b):
-            info = literals.get((typed, id(b)))
-            return info["interps"] if info else None
-        info = list_info(b)
-        return info["interps"] if info else None
-
-    g = _tstring_gated_read(e, base_interps)
-    if g is None:
-        return None
-    base = g[2]
-    if isinstance(base, Var):
-        info = templates.get((typed, base.name))
-    elif isinstance(base, F.SubscriptExpr):
-        info = list_info(base)
-    else:
-        info = literals.get((typed, id(base)))
-    return (g[0], g[1], base, info) if info else None
-
-
-def _tstring_value_term(e, env, scope, typed=False):
-    """The model term for a gated `.value` read, or None when `e` is not one.
-
-    The `.value` of interpolation `i` IS the field expression's value —
-    its term is already in the plan info (rendered at the binding, in
-    this model's rendering) — so the read's model term is that term,
-    and the readback theorem (`<fn>_template_read_*`) is what ties the
-    machine's loaded word to it.  Every other member kind (`strings`,
-    `expression`, `format_spec`) has NO term here: its loaded word is
-    a strdup copy's address, which no model term names — those reads
-    exist only as readback theorems in gated positions.  `.conversion`
-    is the apparent exception: its word is the helper's immortal text
-    pointer, equally unnameable as a number, but a via-name binding of
-    it carries a conversion sentinel (`_bind_one`) whose only honest
-    uses are the ones the folds skip.
-    """
-    r = _tstring_member_info(e, env, scope, typed)
-    if r is None or r[0] != "value":
-        return None
-    return r[3]["interps"][r[1]]["term"]
-
-
-def _tstring_call_value_parts(e):
-    """`(index, call)` when `e` is `call(…).interpolations[i].value`
-    over a LITERAL index, else None — the direct-call `.value` shape
-    (round 27, locus 4), matched structurally like the gated read."""
-    if not isinstance(e, F.MemberExpr) or e.member != "value":
-        return None
-    sub = e.obj
-    if not isinstance(sub, F.SubscriptExpr) \
-            or not isinstance(sub.index, Int) \
-            or not isinstance(sub.index.value, int):
-        return None
-    m = sub.obj
-    if not isinstance(m, F.MemberExpr) or m.member != "interpolations":
-        return None
-    if not isinstance(m.obj, Call):
-        return None
-    return (sub.index.value, m.obj)
-
-
-def _register_tstring_call_bases(fn, tc, scope, typed):
-    """Register direct-call `.value` field nodes for `fn` on `scope`.
-
-    For every `.value` read in `fn` whose Template base is a direct
-    call to a helper with a UNANIMOUS literal/bound Template return
-    (`_fn_return_template_shape` — the strict predicate the
-    instantiation companions read), store under `(typed, id(call))`
-    the callee's field EXPRESSION nodes and parameter names.  No term
-    is rendered here: the fold renders the field node in the caller's
-    env (callee params bound to the call's argument terms), so the
-    registration is rendering-independent and one node's identity
-    serves both models through the `typed` key.  Runs at the head of
-    `_tstring_template_plan`, before that plan's own fold, so a later
-    binding whose field names a direct-`.value` result resolves.
-    A FORWARDED-parameter callee (`fwd(t)` returning its `Template`
-    parameter, round 28 locus 4) names no field nodes of its own:
-    the field nodes are the CALL ARGUMENT's, from the argument's own
-    t-string node in THIS function (a literal argument, or a name
-    whose binding is a readback-eligible t-string binding — the
-    same infos the instantiation companions read).  Those nodes
-    live in the caller's scope, so such a registration is marked
-    `"forwarded"` and renders in the caller's env directly.  A
-    nested-call argument, a parameter of this function, or any
-    other provenance names no nodes here and keeps its refusal.
-    Field returns likewise keep theirs."""
-    if scope is None or not isinstance(scope, dict):
-        return
-    fns_by_name = {k: v for k, v in scope.items() if hasattr(v, "body")}
-    if not fns_by_name:
-        return
-    from formal import model as M
-    sb = (tc or {}).get("structs_by_name") or (tc or {}).get("structs") \
-        or getattr(scope, "structs_by_name", None) \
-        or getattr(scope, "structs", None) or {}
-    ret_fns = {n for n, g in fns_by_name.items()
-               if _fn_returns_template_value(g, sb)}
-    if not ret_fns:
-        return
-    inprog = getattr(scope, "_tstring_callbase_inprog", None)
-    if inprog is None:
-        inprog = set()
-        try:
-            scope._tstring_callbase_inprog = inprog
-        except Exception:
-            return
-    if id(fn) in inprog:
-        return
-    inprog.add(id(fn))
-    cache = {}
-
-    def callee_infos(callee):
-        if callee.name not in cache:
-            try:
-                cache[callee.name] = \
-                    _tstring_template_plan(callee, tc, scope,
-                                           _instantiate=False)[1]
-            except Exception:
-                cache[callee.name] = []
-        return cache[callee.name]
-
-    def field_nodes_for(callee):
-        """The callee's field EXPRESSION nodes when its unanimous
-        return shape is literal/bound and its plan info names them,
-        else None — the one shape computation both registrations
-        below read."""
-        shape = _fn_return_template_shape(callee, sb)
-        if shape is None or shape[0] not in ("literal", "bound"):
-            return None
-        info = None
-        for inf in callee_infos(callee):
-            if shape[0] == "literal" and inf.get("literal") \
-                    and inf["node"] is shape[1]:
-                info = inf
-                break
-            if shape[0] == "bound" and not inf.get("literal") \
-                    and inf["target"] == shape[1]:
-                info = inf
-                break
-        if info is None:
-            return None
-        try:
-            nodes = [M.tstring_expr_node(p["expr"], info["node"])
-                     for p in info["interps"]]
-        except Exception:
-            return None
-        if any(f is None for f in nodes):
-            return None
-        return nodes
-
-    def field_nodes_from_node(node_):
-        """A t-string node's own field EXPRESSION nodes, or None when
-        the build refuses the shape or a field has no node — the
-        forwarded arm's node computation, the same rendering-free
-        extraction `field_nodes_for` does through a plan info."""
-        if node_ is None:
-            return None
-        try:
-            if M.tstring_build_refusal(node_) is not None:
-                return None
-            _strs, interps = M.tstring_template_parts(node_)
-            nodes = [M.tstring_expr_node(e, node_)
-                     for e, _spec, _conv in interps]
-        except Exception:
-            return None
-        if any(f is None for f in nodes):
-            return None
-        return nodes
-
-    _rb_bindings = [None]
-
-    def forwarded_field_nodes(callee, shape, call):
-        """The field nodes for a forwarded-parameter callee at THIS
-        call: the argument at the returned parameter's position,
-        when it is a t-string literal in `fn` or a name with a
-        readback-eligible t-string binding in `fn` (the callarg
-        gate the plan's infos read), else None."""
-        params = [p[0] for p in (callee.params or [])]
-        if shape[1] not in params:
-            return None
-        args = getattr(call, "args", None) or []
-        pos = params.index(shape[1])
-        if pos >= len(args):
-            return None
-        arg = args[pos]
-        if _is_tstring(arg):
-            return field_nodes_from_node(arg)
-        if isinstance(arg, Var):
-            if _rb_bindings[0] is None:
-                try:
-                    _rb_bindings[0] = _tstring_readback_bindings(fn)
-                except Exception:
-                    _rb_bindings[0] = []
-            hits = [nd for _st, nm, nd, _sites in _rb_bindings[0]
-                    if nm == arg.name]
-            if len(hits) == 1:
-                return field_nodes_from_node(hits[0])
-        return None
-
-    try:
-        reg = getattr(scope, "tstring_call_bases", None)
-        if reg is None:
-            reg = {}
-            scope.tstring_call_bases = reg
-
-        def walk(node_):
-            if node_ is None or isinstance(node_, (str, int, float, bool)):
-                return
-            if isinstance(node_, (list, tuple)):
-                for x in node_:
-                    walk(x)
-                return
-            if isinstance(node_, dict):
-                for x in node_.values():
-                    walk(x)
-                return
-            parts = _tstring_call_value_parts(node_)
-            if parts is not None:
-                idx, call = parts
-                cname = _resolve_template_callee(call, fns_by_name, sb,
-                                                 ret_fns)
-                if cname is not None:
-                    callee = fns_by_name[cname]
-                    field_nodes = field_nodes_for(callee)
-                    forwarded = False
-                    if field_nodes is None:
-                        _shape = _fn_return_template_shape(callee, sb)
-                        if _shape is not None and _shape[0] == "param":
-                            field_nodes = forwarded_field_nodes(
-                                callee, _shape, call)
-                            forwarded = field_nodes is not None
-                    if field_nodes is not None \
-                            and 0 <= idx < len(field_nodes):
-                        reg[(typed, id(call))] = {
-                            "call": call,
-                            "callee_params": [p[0] for p in
-                                              (callee.params or [])],
-                            "field_nodes": field_nodes,
-                            "forwarded": forwarded,
-                        }
-            for f in getattr(node_, "__dataclass_fields__", {}):
-                walk(getattr(node_, f))
-
-        walk(getattr(fn, "body", None) or [])
-        # Call-arrived list elements (round 27, locus 6): the same
-        # registrations keyed by (typed, list name, literal index),
-        # over the element map the gated scan reads.
-        reg_list = getattr(scope, "tstring_list_call_bases", None)
-        if reg_list is None:
-            reg_list = {}
-            scope.tstring_list_call_bases = reg_list
-        for _key, (_cname, _call) in _list_call_element_map(
-                fn, fns_by_name, sb, ret_fns).items():
-            _callee = fns_by_name[_cname]
-            _nodes = field_nodes_for(_callee)
-            _fwd = False
-            if _nodes is None:
-                _shape = _fn_return_template_shape(_callee, sb)
-                if _shape is not None and _shape[0] == "param":
-                    _nodes = forwarded_field_nodes(_callee, _shape, _call)
-                    _fwd = _nodes is not None
-            if _nodes is not None:
-                reg_list[(typed, _key[0], _key[1])] = {
-                    "call": _call,
-                    "callee_params": [p[0] for p in
-                                      (_callee.params or [])],
-                    "field_nodes": _nodes,
-                    "forwarded": _fwd,
-                }
-    finally:
-        inprog.discard(id(fn))
-
-
-def _tstring_call_value_term(e, param, env, vtypes, call_types, scope,
-                             typed, render):
-    """The model term for a bound/returned direct-call `.value` read
-    (`x = mk(n).interpolations[0].value`, `return mk(n)….value`),
-    or None when `e` is not a registered one.
-
-    The field EXPRESSION node (from the callee's unanimous literal/
-    bound Template info) rendered in the CALLER's env with each
-    callee parameter bound to its call argument's term — the value
-    the interpolation was constructed with, which is what the loaded
-    word holds; `_tstring_direct_call_sites`' value site is the
-    readback tie for the load itself.  Any rendering failure answers
-    None and the fold keeps its struct-field-read refusal by name."""
-    parts = _tstring_call_value_parts(e)
-    if parts is None or scope is None or env is None:
-        return None
-    idx, call = parts
-    reg = (getattr(scope, "tstring_call_bases", None) or {}).get(
-        (typed, id(call)))
-    return _registered_field_term(reg, idx, param, env, vtypes,
-                                  call_types, scope, render)
-
-
-def _registered_field_term(reg, idx, param, env, vtypes, call_types,
-                           scope, render):
-    """Render a registered call's field node `idx` in the CALLER's
-    env (callee params bound to the call's argument terms), or None
-    when the registration/arity does not answer — the one rendering
-    both the direct-call and list-element `.value` resolvers read.
-    A `"forwarded"` registration's nodes are the caller's own
-    argument nodes (round 28, locus 4): they render in the caller's
-    env directly, with no callee-parameter binding (the argument
-    itself has no word term to bind)."""
-    if reg is None or not (0 <= idx < len(reg["field_nodes"])):
-        return None
-    if reg.get("forwarded"):
-        try:
-            return render(reg["field_nodes"][idx], param, env, vtypes,
-                          call_types, scope)
-        except Exception:
-            return None
-    params = reg["callee_params"]
-    args = getattr(reg["call"], "args", None) or []
-    if len(args) != len(params):
-        return None
-    try:
-        env2 = dict(env)
-        for pname, arg in zip(params, args):
-            env2[pname] = render(arg, param, env, vtypes, call_types, scope)
-        return render(reg["field_nodes"][idx], param, env2, vtypes,
-                      call_types, scope)
-    except Exception:
-        return None
-
-
-def _tstring_list_value_parts(e):
-    """`(index, list_name, element_index)` when `e` is
-    `<list>[k].interpolations[i].value` over literal indices, else
-    None — the bound list-element `.value` shape (round 27, locus
-    6), matched like `_tstring_call_value_parts`."""
-    if not isinstance(e, F.MemberExpr) or e.member != "value":
-        return None
-    sub = e.obj
-    if not isinstance(sub, F.SubscriptExpr) \
-            or not isinstance(sub.index, Int) \
-            or not isinstance(sub.index.value, int):
-        return None
-    m = sub.obj
-    if not isinstance(m, F.MemberExpr) or m.member != "interpolations":
-        return None
-    base = m.obj
-    if not isinstance(base, F.SubscriptExpr) \
-            or not isinstance(base.obj, Var) \
-            or not isinstance(base.index, Int) \
-            or not isinstance(base.index.value, int):
-        return None
-    return (sub.index.value, base.obj.name, base.index.value)
-
-
-def _tstring_list_call_value_term(e, param, env, vtypes, call_types,
-                                  scope, typed, render):
-    """The model term for a bound/returned call-arrived list-element
-    `.value` read (`x = xs[0].interpolations[0].value` with
-    `xs = [mk(n)]`), or None — the list twin of
-    `_tstring_call_value_term`; `_tstring_list_call_sites`' value
-    site is the readback tie for the loaded element word."""
-    parts = _tstring_list_value_parts(e)
-    if parts is None or scope is None or env is None:
-        return None
-    idx, lname, k = parts
-    reg = (getattr(scope, "tstring_list_call_bases", None) or {}).get(
-        (typed, lname, k))
-    return _registered_field_term(reg, idx, param, env, vtypes,
-                                  call_types, scope, render)
-
-
-#: The env term a via-name `.conversion` binding carries: the helper's
-#: returned `char *` has no model word (its address is the runtime's
-#: immortal table/literal, unpublished), so the binding carries this
-#: sentinel instead — refused by name at the Var arms (`in` check, so a
-#: typed wrap cannot smuggle it past), and reaching a theorem only
-#: through the conversion chain's contract hypothesis, never as a term.
-_TSTRING_CONVERSION_SENTINEL_PREFIX = "__tstring_conversion__"
-
-#: The env term a via-name `str(t)`/`repr(t)` binding carries: the
-#: spelling helper's fresh `char *` has no model word (its address is
-#: the runtime allocation's, unpublished), so the binding carries
-#: this sentinel instead — refused by name at the Var arms (`in`
-#: check, so a typed wrap cannot smuggle it past), reaching a
-#: theorem only through the binding's Template readback, never as a
-#: term.  The conversion sentinel's twin.
-_TSTRING_STR_SENTINEL_PREFIX = "__tstring_str__"
-
-
-def _str_call_ctx(node_, ctx):
-    """Effective walk context for a Call's arguments: a str/repr/String
-    call over a Template operand walks its argument as a PRINT
-    operand (in gated printf/print position and in value position
-    alike — a bound `x = str(t)` is intercepted in `_bind_one`, and
-    a direct value-position `str(t)` still refuses at the fold's
-    call rendering).  The readback such a walk appends is the print
-    site's: the TemplateAt fact (or member read) the text spelling
-    renders through `mojo_template_repr`."""
-    if ctx in (None, "print", "printf") \
-            and _call_name(node_) in ("str", "repr", "String"):
-        return "print"
-    return ctx
-
-
-def _tstring_readback_sites(fn, binding_st, name, node):
-    """The gated read sites of `name`, or None when any read is ungated.
-
-    A read is GATED when it occurs inside the arguments of a `print` /
-    `printf` CALL STATEMENT and is either the Template itself (print
-    only) or a direct member read (`_tstring_gated_read`).  Those are
-    exactly the reads the word flow never evaluates — both folds skip
-    an `ExprStmt` whole (`_stmts_go`/`_stmts_go_t`) — so dropping the
-    binding from the fold loses nothing the model's answer needs, and
-    each site is stated instead as a readback theorem over the
-    binding's `Template` term (`_template_readback_text`), tied to the
-    machine by the constructor chain's `TemplateAt`.
-
-    Every other occurrence of the name — a value position, a condition,
-    a rebinding target, a read inside a non-print ExprStmt — is ungated
-    and returns None: the conservative direction, costing the refusal
-    the dead analysis already costs for a read binding.  An empty list
-    means no reads at all (the dead case, not this one's)."""
-    from formal import model as M
-    _strings, interps = M.tstring_template_parts(node)
-    out = []
-    # Encounter-order gating: a read only counts once the walk has
-    # PASSED the binding statement (a read in an earlier branch arm or
-    # a loop condition is ungated however gated its shape — the fold
-    # would meet it with no binding in scope on that path).
-    seen = [False]
-
-    def walk(node_, ctx):
-        if node_ is None or isinstance(node_, (str, int, float, bool)):
-            return True
-        if isinstance(node_, (list, tuple)):
-            return all(walk(x, ctx) for x in node_)
-        if isinstance(node_, dict):
-            return all(walk(x, ctx) for x in node_.values())
-        if node_ is binding_st:
-            seen[0] = True
-            return True
-        if isinstance(node_, Return) \
-                and isinstance(getattr(node_, "value", None), Var) \
-                and node_.value.name == name:
-            # Returning the binding itself is a gated site (the
-            # helper-return threading's callee half): the fold renders
-            # it under the registration (`_registered_return_literal_term`)
-            # as the dummy word, never as a Template word, and the
-            # readback theorem for this site states the TemplateAt
-            # fact a caller's composition instantiates.
-            if not seen[0]:
-                return False
-            out.append(("return", None))
-            return True
-        if ctx is not None:
-            if isinstance(node_, Var) and node_.name == name:
-                if ctx == "print" and seen[0]:
-                    out.append(("print", None))
-                    return True
-                return False
-            g = _tstring_gated_read(
-                node_,
-                lambda b: interps if isinstance(b, Var)
-                and b.name == name else None)
-            if g is not None:
-                if not seen[0]:
-                    return False
-                out.append((g[0], g[1]))
-                return True
-        else:
-            # Value position: `.value` (its term is the field's own) and
-            # `.conversion` (its binding carries the conversion sentinel,
-            # usable only where folds skip evaluation — every other use
-            # refuses at the Var arms) are gated there.  A strings/
-            # expression/format_spec load in value position has no model
-            # word (a strdup copy's address), so it stays ungated and
-            # the binding keeps its refusal.
-            g = _tstring_gated_read(
-                node_,
-                lambda b: interps if isinstance(b, Var)
-                and b.name == name else None)
-            if g is not None and g[0] in ("value", "conversion"):
-                if not seen[0]:
-                    return False
-                out.append((g[0], g[1]))
-                return True
-            if isinstance(node_, F.ListExpr) \
-                    and any(isinstance(_e, Var) and _e.name == name
-                            for _e in (node_.elements or [])):
-                # Name-arrived list element (`xs = [u]`, round 26):
-                # gated supply like the field store — the plan
-                # aliases this binding's info under the element
-                # index, and the fold binds the list the sentinel.
-                # Other elements are walked ungated below via the
-                # generic recursion's own checks per element.
-                if not seen[0]:
-                    return False
-                out.append(("element", None))
-                return all(walk(_e, None) for _e in (node_.elements or [])
-                           if not (isinstance(_e, Var)
-                                   and _e.name == name))
-            if isinstance(node_, Assign) \
-                    and isinstance(getattr(node_, "target", None),
-                                   (F.MemberExpr, Var)) \
-                    and not (isinstance(getattr(node_, "target", None), Var)
-                             and node_.target.name == name) \
-                    and isinstance(getattr(node_, "value", None), Var) \
-                    and node_.value.name == name:
-                # A name-valued FIELD store (`s.t = u`, round 26):
-                # gated like the callarg supply — the fold binds the
-                # store target the sentinel (the `_bind_one`
-                # intercept), never rendering `u` as a word, and
-                # the field scan's store arm vets the target as a
-                # declared Template field.  A plain alias (`x = u`)
-                # is not this arm and stays ungated.
-                if not seen[0]:
-                    return False
-                out.append(("store", None))
-                return True
-            if isinstance(node_, Var) and node_.name == name:
-                return False
-        if isinstance(node_, ExprStmt):
-            v = node_.value
-            if isinstance(v, Call):
-                callee = _call_name(v)
-                if callee in ("print", "printf"):
-                    for a in (v.args or []):
-                        if not walk(a, callee):
-                            return False
-                    for kw in (getattr(v, "kwargs", None) or []):
-                        val = kw.value if hasattr(kw, "value") else kw
-                        if not walk(val, None):
-                            return False
-                    return True
-            return walk(v, None)
-        if isinstance(node_, Call):
-            # A nested call's CALLEE is never a gated read (a Template
-            # callee is not a print operand), whatever the context: walk
-            # it ungated, and only its arguments inherit the context.
-            if not walk(node_.func, None):
-                return False
-            _actx = _str_call_ctx(node_, ctx)
-            for a in (node_.args or []):
-                # A bare call ARGUMENT in value position is gated as a
-                # supply site: the word flow renders it only through
-                # `_call_go`'s intercept, which drops it (the callee
-                # model constant in that binder) or refuses by name at
-                # the sentinel Var arm — never as a Template word.  The
-                # annotation/gated-callee conditions live THERE, so an
-                # argument to an ordinary call still refuses, at the
-                # call, by name.  A nested expression containing the
-                # name is not a direct argument and stays ungated.
-                # A str/repr/String argument is NOT a supply site:
-                # `_actx` walks it as a print operand instead.
-                if _actx is None and isinstance(a, Var) \
-                        and a.name == name:
-                    if not seen[0]:
-                        return False
-                    out.append(("callarg", None))
-                    continue
-                if not walk(a, _actx):
-                    return False
-            return walk(getattr(node_, "kwargs", None) or [], None)
-        for f in getattr(node_, "__dataclass_fields__", {}):
-            if not walk(getattr(node_, f), None if ctx is None else ctx):
-                return False
-        return True
-
-    if not walk(getattr(fn, "body", None) or [], None):
-        return None
-    return out
-
-
-def _tstring_readback_bindings(fn):
-    """fn's READBACK t-string bindings (any nesting), as `(stmt, name,
-    node, sites)` quadruples (`sites` from `_tstring_readback_sites`,
-    non-empty).
-
-    The dead mechanism's twin for a binding that IS read — but only
-    through gated printf/print member reads and gated `.value`/
-    `.conversion` value reads after the binding, which the word flow
-    never evaluates as Template words.  Tags each such statement
-    (`_TSTRING_READBACK_ATTR`), which `_bind_one` reads exactly as it
-    reads the dead tag, and memoizes on the function node.  A binding
-    with an ungated read (a value position, an alias, a condition, a
-    rebinding, a second binding of the same name) is not here and
-    keeps the pre-mechanism refusal at the fold."""
-    memo = getattr(fn, _TSTRING_READBACK_MEMO_ATTR, None)
-    if memo is not None:
-        return memo
-    out = []
-    binds, counts = _tstring_all_bindings(fn)
-    for st, name, node in binds:
-        if counts.get(name, 0) != 1:
-            continue
-        sites = _tstring_readback_sites(fn, st, name, node)
-        if not sites:
-            continue
-        try:
-            setattr(st, _TSTRING_READBACK_ATTR, True)
-        except Exception:
-            continue
-        out.append((st, name, node, sites))
-    try:
-        setattr(fn, _TSTRING_READBACK_MEMO_ATTR, out)
-    except Exception:
-        pass
-    return out
-
-
-def _tstring_stmt_events(st, bindings):
-    """Ordered Template events inside ONE top-level statement `st`.
-
-    Returns `[("binding", stmt) | ("literal", node, sites)]` in
-    encounter order: a nested dead/readback BINDING statement (its
-    `id` in `bindings`, the plan's id-keyed map) as one event, and
-    gated LITERAL-base reads (`(t"n={n}").strings[0]` in a printf)
-    grouped by literal node — each occurrence builds its own
-    Template in the machine, so each is its own info.  One walker
-    for both, so the plan's infos come out in BL order across the
-    two kinds (the chain mapping counts on exactly that).  The walk
-    recurses statement bodies (if/while/for/try at any depth within
-    `st`); a read in any other position is simply not collected
-    here and keeps refusing through the ordinary value-position
-    arms.  A binding statement's own subtree is not descended: its
-    literal is the binding's value, not a read."""
-    from formal import model as M
-    out = []
-    by_id = {}
-
-    def record(base, site):
-        ent = by_id.get(id(base))
-        if ent is None:
-            ent = [base, []]
-            by_id[id(base)] = ent
-            out.append(("literal", base, ent[1]))
-        ent[1].append(site)
-
-    def base_interps(b):
-        return M.tstring_template_parts(b)[1] if _is_tstring(b) else None
-
-    def walk(node_, ctx):
-        if node_ is None or isinstance(node_, (str, int, float, bool)):
-            return
-        if isinstance(node_, (list, tuple)):
-            for x in node_:
-                walk(x, ctx)
-            return
-        if isinstance(node_, dict):
-            for x in node_.values():
-                walk(x, ctx)
-            return
-        if id(node_) in bindings:
-            out.append(("binding", node_))
-            return
-        if isinstance(node_, Assign) and ctx is None \
-                and isinstance(getattr(node_, "target", None), Var) \
-                and isinstance(getattr(node_, "value", None), F.ListExpr):
-            # Per-element container events: each t-string element of
-            # a bound list is its own Template event (def + chain in
-            # BL order), registered by index so a gated element read
-            # resolves.  The walk still descends the value below for
-            # any nested gated read.
-            _bound_names = {_nm for _nm, _nd, _st_ in bindings.values()}
-            for _k, _elt in enumerate(node_.value.elements or []):
-                if _is_tstring(_elt):
-                    out.append(("element", _elt, _k, node_.target.name))
-                elif isinstance(_elt, Var) and _elt.name in _bound_names:
-                    # Name-arrived element (round 26, locus 6): the
-                    # element's Template was built at its BINDING,
-                    # so this event aliases that binding's info (no
-                    # second def/chain) under this list index.
-                    out.append(("element_name", _elt.name, _k,
-                                node_.target.name))
-        if isinstance(node_, Return) \
-                and _is_tstring(getattr(node_, "value", None)):
-            # A RETURNED literal: the callee-side tie for helper-return
-            # threading.  Registered like a literal-base read (its own
-            # Template def + chain inside the callee); the fold renders
-            # it under the registration gate in `_stmts_go`.
-            record(node_.value, ("return", None))
-            return
-        if isinstance(node_, Assign) and ctx is None \
-                and _is_tstring(getattr(node_, "value", None)) \
-                and isinstance(getattr(node_, "target", None), Var):
-            # A t-string literal REBINDING a plain name: the
-            # rewritten one-field holder store (`s.t = t"..."` after
-            # the sole-field rewrite).  Dead/readback bindings are
-            # in `bindings` above, so what reaches here is an
-            # untagged rebinding — the fold's rebind intercept binds
-            # the sentinel, and this event registers the literal's
-            # info under the NAME so value-position gated reads
-            # (`s.interpolations[0].value` after the rewrite)
-            # resolve through the same member-info lookup a bound
-            # template's do.  An ungated plain binding recorded here
-            # still refuses at its own fold; registration alone
-            # claims nothing.
-            out.append(("store", node_.value,
-                        [("store", None)], node_.target.name))
-            return
-        if ctx is not None:
-            g = _tstring_gated_read(node_, base_interps)
-            if g is not None:
-                record(g[2], (g[0], g[1]))
-                return
-            if _is_tstring(node_):
-                if ctx == "print":
-                    record(node_, ("print", None))
-                return
-        elif ctx is None:
-            # Value position: a literal `.value` read terms like a bound
-            # one's (the field's term, by node identity in the scope),
-            # and a literal `.conversion` read binds the conversion
-            # sentinel (usable only where folds skip evaluation);
-            # every other literal load stays uncollected and refuses
-            # through the ordinary value-position arms.
-            g = _tstring_gated_read(node_, base_interps)
-            if g is not None and g[0] in ("value", "conversion"):
-                record(g[2], (g[0], g[1]))
-                return
-        if isinstance(node_, ExprStmt):
-            v = node_.value
-            if isinstance(v, Call) and _call_name(v) in ("print", "printf"):
-                callee = _call_name(v)
-                for a in (v.args or []):
-                    walk(a, callee)
-                for kw in (getattr(v, "kwargs", None) or []):
-                    walk(kw.value if hasattr(kw, "value") else kw, None)
-                return
-            walk(v, None)
-            return
-        if isinstance(node_, Call):
-            walk(node_.func, None)
-            _actx = _str_call_ctx(node_, ctx)
-            for a in (node_.args or []):
-                if _is_tstring(a) and _call_name(node_) not in (
-                        "str", "repr", "String") and (
-                        _actx is None or _actx in ("print", "printf")):
-                    # A t-string literal SUPPLIED as a call argument:
-                    # its own Template event (def + chain in this
-                    # function, in BL order), with the callarg site
-                    # the concrete readback already states.  The
-                    # fold's intercept conditions (Template
-                    # annotation + gated callee reads) live in
-                    # `_call_arg_term`; an ungated supply still
-                    # refuses there, at the fold.  Round 26: also
-                    # under a printf/print context — a direct-base
-                    # forwarding call (`fwd(t"...").strings[0]` in a
-                    # printf) supplies its literal there, and the
-                    # instantiation needs that info; the str/repr
-                    # spellings keep their print-site recording
-                    # (excluded above, their `_actx` is "print" by
-                    # the see-through, not by supply).
-                    record(a, ("callarg", None))
-                    continue
-                walk(a, _actx)
-            walk(getattr(node_, "kwargs", None) or [], None)
-            return
-        for f in getattr(node_, "__dataclass_fields__", {}):
-            walk(getattr(node_, f), ctx)
-
-    walk(st, None)
-    return out
-
-
-def _template_def_text(fname, idx, target, params, strings, interp_parts,
-                       readback=False, literal=False):
-    """The `Template`-valued model term for one dead t-string binding.
-
-    `interp_parts` entries carry `term` (the field's value term, over the
-    entry's parameter binders — the same rendering the word flow uses),
-    `expr`/`spec` (the part texts, interned by the emitter as UTF-8 runs)
-    and `conv` (the source conversion character).  The argument order of
-    `mojo_interpolation_new` is ProofLib's: value, expression, conversion,
-    format_spec — note the parts list keeps `(expr_text, spec, conv)` and the
-    two are NOT in the same order."""
-    sig = (" " + " ".join(f"({p} : UInt64)" for p in params)) if params else ""
-    strs = "[" + ", ".join(_lean_string_lit(s) for s in strings) + "]"
-    interps = "[" + ", ".join(
-        "mojo_interpolation_new %s %s %s %s"
-        % (p["term"], _lean_string_lit(p["expr"]),
-           _TSTRING_CONV_LEAN[p["conv"]], _lean_string_lit(p["spec"]))
-        for p in interp_parts) + "]"
-    if readback:
-        tail = (f"The binding is read ONLY through gated printf/print "
-                f"member reads, which both folds skip as ExprStmt calls; "
-                f"each such read is stated as a readback theorem over "
-                f"this term (`{fname}_template_read_*`, lib/Extern.lean), "
-                f"and a read in any other position is refused, as "
-                f"before. -/\n")
-    else:
-        tail = (f"The binding is DEAD — `{target}` is never read — which "
-                f"is why `{fname}_go`'s word flow does not carry it; a "
-                f"read of it is refused, as before. -/\n")
-    denoted = (f"a t-string literal `{target}` read in a printf/print "
-               f"statement" if literal else
-               f"`{fname}`'s t-string binding `{target} = t\"...\"`")
-    return (
-        f"/-- The Template denoted by {denoted}: the model term for the object the machine "
-        f"builds via the runtime constructors (`mojo_interpolation_new` per "
-        f"field, `mojo_template_new` over the two arrays).  A `UInt64` word "
-        f"cannot name a heap object, so this is where the binding lives in "
-        f"the model: as a `Template` term, with the machine linked to it by "
-        f"the constructor contracts' post-extern theorem "
-        f"(`{fname}_post_extern_template_*`, lib/Extern.lean).  "
-        + tail +
-        f"def {fname}_template_{idx}{sig} : Template :=\n"
-        f"  mojo_template_new {strs}\n"
-        f"    {interps}")
-
-
-def _template_readback_text(fname, idx, r, params, info, read):
-    """One `<fn>_template_read_<idx>_<r>` theorem: a gated member read,
-    stated over the binding's `Template` term.
-
-    Architecture-neutral by construction — the binders are a memory and
-    an address, not a machine state — so both backends emit this text
-    from the one plan.  The hypothesis is the `TemplateAt` fact itself:
-    instantiate it with the constructor chain's conclusion
-    (`<fn>_post_extern_template_<idx>`, at `s_ret.mem`/`s_ret.x0`) and
-    the read is tied to the machine's heap arrays; stated alone it is
-    exactly the readback projection of that fact (`template_strings_read`
-    / `template_interpolation_read` in lib/Extern.lean, plus the
-    `InterpolationAt` components), proved by `exact`/`obtain` — no
-    `sorry`, and no word the model cannot name, because the loaded
-    pointer stays inside the existential the conclusion states.
-
-    `read` is one site from `_tstring_readback_sites`: `("print", None)`
-    for a print operand (the whole Template — the `TemplateAt` fact IS
-    the readback; walking it is the runtime helper's contract, named
-    in the doc Status), else `(member, index)` with member `strings`
-    or an interpolation field.  A `.conversion` site states the struct
-    BYTE (offset 16), not the helper's returned `char *`: the helper
-    call is out of the image, and its contract is the remainder the
-    doc names."""
-    kind, i = read
-    sig = (" " + " ".join(f"({p} : UInt64)" for p in params)) if params else ""
-    app = (" " + " ".join(params)) if params else ""
-    tmpl = f"{fname}_template_{idx}{app}"
-    name = f"{fname}_template_read_{idx}_{r}"
-    head = (
-        f"/-- Readback for one gated read of `{fname}`'s Template binding "
-        f"`{info['target']}`: GIVEN `TemplateAt` for the binding's model "
-        f"term at an arbitrary memory/address (instantiate with the "
-        f"constructor chain's conclusion at the returned state), THEN "
-        f"the loaded word(s) and the run/field they name.  Proved by the "
-        f"lib/Extern.lean readback projections — no `sorry`. -/\n"
-        f"theorem {name}{sig} (mem : Nat → UInt8) (addr : Nat)\n"
-        f"    (hT : TemplateAt mem addr ({tmpl})) :\n")
-    if kind in ("print", "callarg", "return", "store", "element"):
-        # `callarg`: the binding is PASSed to a callee; the readback is
-        # the TemplateAt fact itself (the caller-side supply's tie is
-        # the callee's conditional readback instantiated by a reader,
-        # not a theorem this site can state about a call it does not
-        # model here).  `store`: a rewritten one-field holder store;
-        # the fact is the stored literal's own TemplateAt.
-        return (head +
-                f"    TemplateAt mem addr ({tmpl}) := by\n"
-                f"  exact hT")
-    # The index bound, proved against the CONCRETE list in the Template
-    # def: `decide` alone refuses (the bound's type mentions the free
-    # parameter binders inside the def application — measured: "Expected
-    # type must not contain free variables"), so the def and
-    # `mojo_template_new` are unfolded and the length reduced to a
-    # numeral first, which `decide` then closes.
-    bound = (f"(by simp only [{fname}_template_{idx}, mojo_template_new, "
-             f"List.length_cons, List.length_nil]; decide)")
-    if kind == "strings":
-        chunk = info["strings"][i]
-        return (head +
-                f"    ∃ sa p : UInt64, mem_read_u64 mem addr = sa ∧\n"
-                f"      mem_read_u64 mem (sa.toNat + 8 * {i}) = p ∧\n"
-                f"      cstringBytes_at mem p.toNat (utf8Bytes {_lean_string_lit(chunk)}) := by\n"
-                f"  exact template_strings_read hT {i} {bound}")
-    # Interpolation field reads share the record load.
-    tail = (
-        f"    ∃ ia rec : UInt64, mem_read_u64 mem (addr + 8) = ia ∧\n"
-        f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n")
-    proof_pre = (
-        f"  obtain ⟨ia, rec, h1, h2, h3⟩ :=\n"
-        f"    template_interpolation_read hT {i} {bound}\n")
-    if kind == "value":
-        term = info["interps"][i]["term"]
-        return (head + tail +
-                f"      mem_read_u64 mem rec.toNat = {term} := by\n" +
-                proof_pre +
-                f"  obtain ⟨hv, _, _, _⟩ := h3\n"
-                f"  exact ⟨ia, rec, h1, h2, hv⟩")
-    if kind in ("expression", "format_spec"):
-        off = 8 if kind == "expression" else 24
-        text = (info["interps"][i]["expr"] if kind == "expression"
-                else info["interps"][i]["spec"])
-        pat = ("⟨_, ⟨e, he, ce⟩, _, _⟩" if kind == "expression"
-               else "⟨_, _, _, ⟨e, he, ce⟩⟩")
-        return (head +
-                f"    ∃ ia rec e : UInt64, mem_read_u64 mem (addr + 8) = ia ∧\n"
-                f"      mem_read_u64 mem (ia.toNat + 8 * {i}) = rec ∧\n"
-                f"      mem_read_u64 mem (rec.toNat + {off}) = e ∧\n"
-                f"      cstringBytes_at mem e.toNat (utf8Bytes {_lean_string_lit(text)}) := by\n" +
-                proof_pre +
-                f"  obtain {pat} := h3\n"
-                f"  exact ⟨ia, rec, e, h1, h2, he, ce⟩")
-    # conversion: the struct byte, stated through conversionByte.
-    ctor = _TSTRING_CONV_LEAN[info["interps"][i]["conv"]]
-    return (head + tail +
-            f"      mem (rec.toNat + 16) = conversionByte {ctor} := by\n" +
-            proof_pre +
-            f"  obtain ⟨_, _, hc, _⟩ := h3\n"
-            f"  exact ⟨ia, rec, h1, h2, hc⟩")
-
-
-def _tstring_param_sites(fn, pname):
-    """The gated read sites of a Template PARAMETER `pname`, or None when
-    any read of it is ungated.
-
-    The readback scan's twin (`_tstring_readback_sites`) for a base with
-    no binding statement and no known parts: a read is gated inside a
-    print/printf call statement's arguments (the whole name for
-    `print`, a direct member read for either), and every other
-    occurrence — a value position, a condition, a rebinding, a
-    conversion binding — is ungated and returns None, so the parameter
-    keeps the refusal it had.  Value-position `.value`/`.conversion`
-    reads are NOT gated here: their model term would be the arrival
-    Template's projection, and no such term exists in `<fn>_go`'s
-    UInt64 signature — that tie is the caller-side programme the doc
-    records, not this scan's to invent."""
-    out = []
-
-    def base_interps(b):
-        return _TSTRING_ARRIVAL if isinstance(b, Var) \
-            and b.name == pname else None
-
-    def walk(node_, ctx):
-        if node_ is None or isinstance(node_, (str, int, float, bool)):
-            return True
-        if isinstance(node_, (list, tuple)):
-            return all(walk(x, ctx) for x in node_)
-        if isinstance(node_, dict):
-            return all(walk(x, ctx) for x in node_.values())
-        if ctx is not None:
-            if isinstance(node_, Var) and node_.name == pname:
-                if ctx == "print":
-                    out.append(("print", None))
-                    return True
-                return False
-            g = _tstring_gated_read(node_, base_interps)
-            if g is not None:
-                out.append((g[0], g[1]))
-                return True
-        elif isinstance(node_, Var) and node_.name == pname:
-            return False
-        if isinstance(node_, Return) \
-                and isinstance(getattr(node_, "value", None), Var) \
-                and node_.value.name == pname:
-            # A FORWARDING return (`return t` of a Template
-            # parameter): gated as a site whose readback states the
-            # entry-state TemplateAt fact for the returned word
-            # (identity — the same word in, the same word out).  It
-            # is NOT constant-binder supply: `_call_arg_term`'s
-            # intercept excludes this kind, so a direct
-            # `return fwd(t"...")` keeps its VALUE refusal and only
-            # a sentinel-tagged via-name binding composes.
-            out.append(("return", None))
-            return True
-        if isinstance(node_, ExprStmt):
-            v = node_.value
-            if isinstance(v, Call):
-                callee = _call_name(v)
-                if callee in ("print", "printf"):
-                    for a in (v.args or []):
-                        if not walk(a, callee):
-                            return False
-                    for kw in (getattr(v, "kwargs", None) or []):
-                        val = kw.value if hasattr(kw, "value") else kw
-                        if not walk(val, None):
-                            return False
-                    return True
-            return walk(v, None)
-        if isinstance(node_, Call):
-            if not walk(node_.func, None):
-                return False
-            _actx = _str_call_ctx(node_, ctx)
-            for a in (node_.args or []):
-                if not walk(a, _actx):
-                    return False
-            return walk(getattr(node_, "kwargs", None) or [], None)
-        for f in getattr(node_, "__dataclass_fields__", {}):
-            if not walk(getattr(node_, f), None if ctx is None else ctx):
-                return False
-        return True
-
-    if not walk(getattr(fn, "body", None) or [], None):
-        return None
-    return out
-
-
-def _tstring_param_arrivals(fn):
-    """`[(pname, sites)]` for fn's `Template`-annotated parameters
-    whose reads are all gated (`_tstring_param_sites`, non-empty).
-
-    The annotation is the whole provenance claim: `Template` is now a
-    visible declared kind (`declared_type_kind`), so the emitters
-    classify the parameter as a Template base, and this scan ties its
-    gated reads to the ENTRY-state term — an arbitrary `Template`
-    quantified in the readback theorem, hypothesised `TemplateAt` the
-    parameter word (`_template_param_readback_text`).  No part, index
-    bound or value is inherited from any caller: the bound is a
-    hypothesis, and a parameter read any other way is absent here and
-    keeps its refusal.  An UNANNOTATED parameter is absent too — its
-    `Template` arrival is unprovenanced however every call site reads,
-    and claiming it from the sites is the unanimity walk's question,
-    not this annotation's."""
-    from formal import model as M
-    out = []
-    for p in (getattr(fn, "params", None) or []):
-        pname = p[0] if isinstance(p, (list, tuple)) \
-            else getattr(p, "name", None)
-        if not pname:
-            continue
-        ann = M.param_annotation(fn, pname)
-        if not ann or M.annotation_base_name(ann) != "Template":
-            continue
-        sites = _tstring_param_sites(fn, pname)
-        if sites:
-            out.append((pname, sites))
-    return out
-
-
-def _tstring_field_sites(fn, root, field):
-    """The gated read sites of `<root>.<field>` in `fn`, or None when
-    any read of that field is ungated (value position, a condition).
-    The param scan's twin (`_tstring_param_sites`) with a member base:
-    other fields of `root` are not this scan's business, and a bare
-    `root` is the holder word, never a Template read.
-
-    A plain store of a t-string LITERAL to this field is not a read
-    and does not veto (store-established arrival, round 23): the
-    readback emitted for the reads after it is the generic
-    conditional over the loaded slot word (`hslot` + `TemplateAt`
-    hypotheses), exactly the construction-established form, so the
-    store's provenance is the emitter's nearest-preceding-store door
-    (`_template_store_established`, both backends), not this scan's
-    claim.  Only the literal store qualifies: a name-valued store
-    refuses earlier in the fold (the name is read in value position,
-    measured both backends), and any other stored value — or an
-    augmented store, which the generic walk still reads as a use —
-    vetoes to None, preserving the halt-only outcome for that shape.
-
-    Round 26: a name-valued store of a SINGLE-binding t-string
-    literal name qualifies the same way — the readback scan's store
-    arm tags that name (its store read is gated there), the fold's
-    intercept binds the store target the sentinel, and the field
-    readback emitted for the reads after it is the same generic
-    conditional.  Any other name (rebound, non-literal, a call
-    result) still vetoes."""
-    _b_all, _c_all = _tstring_all_bindings(fn)
-    _binds_lit = {nm for _s, nm, _n in _b_all if _c_all.get(nm, 0) == 1}
-    out = []
-
-    def is_base(b):
-        return isinstance(b, F.MemberExpr) and isinstance(b.obj, Var) \
-            and b.obj.name == root and b.member == field
-
-    def base_interps(b):
-        return _TSTRING_ARRIVAL if is_base(b) else None
-
-    def walk(node_, ctx):
-        if node_ is None or isinstance(node_, (str, int, float, bool)):
-            return True
-        if isinstance(node_, (list, tuple)):
-            return all(walk(x, ctx) for x in node_)
-        if isinstance(node_, dict):
-            return all(walk(x, ctx) for x in node_.values())
-        if ctx is not None:
-            if is_base(node_):
-                if ctx == "print":
-                    out.append(("print", None))
-                    return True
-                return False
-            g = _tstring_gated_read(node_, base_interps)
-            if g is not None:
-                out.append((g[0], g[1]))
-                return True
-        elif isinstance(node_, Assign) \
-                and is_base(getattr(node_, "target", None)):
-            # Store-established (see the docstring): a t-string literal
-            # store qualifies, its value walked in value position so a
-            # field read spelled inside it stays ungated; every other
-            # stored value vetoes the scan to None.  Round 26: a
-            # name-valued store of a single t-string literal binding
-            # qualifies identically.
-            _val = getattr(node_, "value", None)
-            if not _is_tstring(_val) \
-                    and not (isinstance(_val, Var)
-                             and _val.name in _binds_lit):
-                return False
-            return walk(node_.value, None)
-        elif is_base(node_):
-            return False
-        if isinstance(node_, ExprStmt):
-            v = node_.value
-            if isinstance(v, Call):
-                callee = _call_name(v)
-                if callee in ("print", "printf"):
-                    for a in (v.args or []):
-                        if not walk(a, callee):
-                            return False
-                    for kw in (getattr(v, "kwargs", None) or []):
-                        val = kw.value if hasattr(kw, "value") else kw
-                        if not walk(val, None):
-                            return False
-                    return True
-            return walk(v, None)
-        if isinstance(node_, Call):
-            if not walk(node_.func, None):
-                return False
-            _actx = _str_call_ctx(node_, ctx)
-            for a in (node_.args or []):
-                if not walk(a, _actx):
-                    return False
-            return walk(getattr(node_, "kwargs", None) or [], None)
-        for f in getattr(node_, "__dataclass_fields__", {}):
-            if not walk(getattr(node_, f), None if ctx is None else ctx):
-                return False
-        return True
-
-    if not walk(getattr(fn, "body", None) or [], None):
-        return None
-    return out
-
-
-def _tstring_field_sites_ident(fn, root, skip_stmt=None, seen0=False):
-    """Gated sites for a REWRITTEN one-field base: the read's base node
-    is the bare holder name (`s.t` arrives as `s`).  The binding
-    statement is skipped (encounter gating like the readback scan:
-    a read before it is ungated); every other bare occurrence of
-    `root` outside a gated member read is ungated.
-
-    Round 26: a name-valued store of a single-binding t-string
-    literal name qualifies as store evidence exactly as the
-    literal store does (the framed twin's arm)."""
-    _b_all, _c_all = _tstring_all_bindings(fn)
-    _binds_lit = {nm for _s, nm, _n in _b_all if _c_all.get(nm, 0) == 1}
-    out = []
-    seen = [seen0]
-
-    def base_interps(b):
-        # Both spellings of the base: the pipeline-rewritten bare
-        # name, and the raw member (`s.t` before the sole-field
-        # rewrite) a unit parse still shows.
-        if isinstance(b, Var) and b.name == root:
-            return _TSTRING_ARRIVAL
-        if isinstance(b, F.MemberExpr) and isinstance(b.obj, Var) \
-                and b.obj.name == root:
-            return _TSTRING_ARRIVAL
-        return None
-
-    def walk(node_, ctx):
-        if node_ is None or isinstance(node_, (str, int, float, bool)):
-            return True
-        if isinstance(node_, (list, tuple)):
-            return all(walk(x, ctx) for x in node_)
-        if isinstance(node_, dict):
-            return all(walk(x, ctx) for x in node_.values())
-        if skip_stmt is not None and node_ is skip_stmt:
-            seen[0] = True
-            return True
-        if isinstance(node_, Assign):
-            # Store-established (round 25, the ident twin of the
-            # framed scan's store arm): a plain store of a t-string
-            # LITERAL to this holder's sole field is evidence, not
-            # a veto — in the rewritten spelling the store target
-            # is the bare root (`s.t = t"..."` arrives as
-            # `s = t"..."`), in the raw spelling the member.  Only
-            # after the construction (seen — a store before it has
-            # no holder), and the value is walked in value position
-            # so a field read spelled inside it stays ungated;
-            # every other stored value vetoes to None.
-            _tgt = getattr(node_, "target", None)
-            _is_store = (isinstance(_tgt, Var) and _tgt.name == root) \
-                or (isinstance(_tgt, F.MemberExpr)
-                    and isinstance(_tgt.obj, Var)
-                    and _tgt.obj.name == root)
-            if _is_store:
-                _val = getattr(node_, "value", None)
-                if not seen[0] \
-                        or not (_is_tstring(_val)
-                                or (isinstance(_val, Var)
-                                    and _val.name in _binds_lit)):
-                    return False
-                return walk(node_.value, None)
-        if ctx is not None:
-            if isinstance(node_, Var) and node_.name == root:
-                if ctx == "print" and seen[0]:
-                    out.append(("print", None))
-                    return True
-                return False
-            g = _tstring_gated_read(node_, base_interps)
-            if g is not None:
-                if not seen[0]:
-                    return False
-                out.append((g[0], g[1]))
-                return True
-        elif isinstance(node_, Var) and node_.name == root:
-            return False
-        if isinstance(node_, ExprStmt):
-            v = node_.value
-            if isinstance(v, Call):
-                callee = _call_name(v)
-                if callee in ("print", "printf"):
-                    for a in (v.args or []):
-                        if not walk(a, callee):
-                            return False
-                    for kw in (getattr(v, "kwargs", None) or []):
-                        val = kw.value if hasattr(kw, "value") else kw
-                        if not walk(val, None):
-                            return False
-                    return True
-            return walk(v, None)
-        if isinstance(node_, Call):
-            if not walk(node_.func, None):
-                return False
-            _actx = _str_call_ctx(node_, ctx)
-            for a in (node_.args or []):
-                if not walk(a, _actx):
-                    return False
-            return walk(getattr(node_, "kwargs", None) or [], None)
-        for f in getattr(node_, "__dataclass_fields__", {}):
-            if not walk(getattr(node_, f), None if ctx is None else ctx):
-                return False
-        return True
-
-    if not walk(getattr(fn, "body", None) or [], None):
-        return None
-    return out
-
-
-def _fn_returns_tstring_literal(fn):
-    """True when `fn` returns a t-string literal anywhere (the
-    callee-side registration shape `_tstring_stmt_events` records)."""
-    found = [False]
-
-    def walk(node_):
-        if found[0] or node_ is None \
-                or isinstance(node_, (str, int, float, bool)):
-            return
-        if isinstance(node_, (list, tuple)):
-            for x in node_:
-                walk(x)
-            return
-        if isinstance(node_, dict):
-            for x in node_.values():
-                walk(x)
-            return
-        if isinstance(node_, Return) \
-                and _is_tstring(getattr(node_, "value", None)):
-            found[0] = True
-            return
-        for f in getattr(node_, "__dataclass_fields__", {}):
-            walk(getattr(node_, f))
-
-    walk(getattr(fn, "body", None) or [])
-    return found[0]
-
-
-def _fn_return_values(fn):
-    """Every `Return` value node in `fn`, in encounter order."""
-    out = []
-
-    def walk(node_):
-        if node_ is None or isinstance(node_, (str, int, float, bool)):
-            return
-        if isinstance(node_, (list, tuple)):
-            for x in node_:
-                walk(x)
-            return
-        if isinstance(node_, dict):
-            for x in node_.values():
-                walk(x)
-            return
-        if isinstance(node_, Return):
-            out.append(getattr(node_, "value", None))
-            return
-        for f in getattr(node_, "__dataclass_fields__", {}):
-            walk(getattr(node_, f))
-
-    walk(getattr(fn, "body", None) or [])
-    return out
-
-
-def _template_param_names(fn):
-    """`fn`'s parameter names annotated `Template` (the arrival
-    provenance claim `_tstring_param_arrivals` reads)."""
-    from formal import model as M
-    out = set()
-    for p in (getattr(fn, "params", None) or []):
-        pname = p[0] if isinstance(p, (list, tuple)) \
-            else getattr(p, "name", None)
-        if not pname:
-            continue
-        ann = M.param_annotation(fn, pname)
-        if ann and M.annotation_base_name(ann) == "Template":
-            out.add(pname)
-    return out
-
-
-def _member_return_is_template_field(fn, value, sb):
-    """True when `value` is a field load whose member is DECLARED
-    `Template` in the root's struct: the method owner's declared
-    field for a receiver root, else the annotated parameter root's
-    struct.  The proof-side twin of the model door's structural
-    arm (`_return_value_is_template` in formal/model/structs.py)."""
-    if not sb or not isinstance(value, F.MemberExpr) \
-            or not isinstance(value.obj, Var):
-        return False
-    from formal import model as M
-    root = value.obj.name
-    owner = M.method_owner_struct(sb, getattr(fn, "name", None))
-    st = None
-    if owner is not None and root in M.struct_receivers(owner):
-        st = owner
-    else:
-        ann = M.param_annotation(fn, root)
-        base = M.annotation_base_name(ann) if ann else None
-        st = sb.get(base) if base else None
-    if st is None:
-        return False
-    try:
-        return M.struct_field_declared_type(st, value.member)[0] \
-            == "Template"
-    except Exception:
-        return False
-
-
-def _fn_returns_template_value(fn, sb=None):
-    """True when `fn` returns a Template on some path: a t-string
-    literal, its own t-string BINDING (`t = t"..."; return t`), a
-    `Template`-annotated PARAMETER (`return t` — forwarding), or a
-    declared-Template FIELD load (`return s.t`, `return self.t`) —
-    the field arm only with the structs (`sb`) to read the
-    declaration from.
-
-    The broad predicate the caller-side sentinel tagging reads
-    (`_bind_one`, `_tstring_call_result_bindings`): a name bound
-    from such a call holds a Template word no UInt64 term names, so
-    it binds the sentinel and its gated reads tie by conditional
-    readbacks.  Broad is the safe direction here (tagging more
-    refuses more word uses by name); the STRICT unanimous shape for
-    instantiation (`_fn_return_template_shape`) is separate."""
-    if _fn_returns_tstring_literal(fn):
-        return True
-    bound_names = {name for _st, name, _n in _tstring_all_bindings(fn)[0]}
-    interesting = bound_names | _template_param_names(fn)
-    if any(isinstance(v, Var) and v.name in interesting
-           for v in _fn_return_values(fn)):
-        return True
-    if sb:
-        return any(_member_return_is_template_field(fn, v, sb)
-                   for v in _fn_return_values(fn))
-    return False
-
-
-def _fn_return_template_shape(fn, sb=None):
-    """The ONE unanimous Template-return shape of `fn`, or None:
-    `("literal", node)`, `("bound", name)` (its own t-string
-    binding) or `("param", pname)` (a Template parameter) — every
-    `Return` in `fn` classified the same way, no other return.
-
-    The strict predicate instantiation reads: a concrete term can
-    be named for the returned Template only when every path
-    returns the same provenance.  A field return classifies
-    `("field", root, member)` structurally here (Slice B's emitter
-    door is what makes such a call's result readable at all);
-    unanimity still required."""
-    vals = _fn_return_values(fn)
-    if not vals:
-        return None
-    bound_names = {name for _st, name, _n in _tstring_all_bindings(fn)[0]}
-    pnames = _template_param_names(fn)
-    # (kind, hashable key, node) per return, deduped on the key:
-    # AST nodes are unhashable dataclasses, so the set is of keys.
-    cats = {}
-    for v in vals:
-        if _is_tstring(v):
-            cats.setdefault(("literal", id(v)), v)
-        elif isinstance(v, Var) and v.name in bound_names:
-            cats.setdefault(("bound", v.name), v)
-        elif isinstance(v, Var) and v.name in pnames:
-            cats.setdefault(("param", v.name), v)
-        elif isinstance(v, F.MemberExpr) \
-                and _member_return_is_template_field(fn, v, sb):
-            cats.setdefault(("field", getattr(v, "member", "")), v)
-        else:
-            cats.setdefault(("other", id(v)), v)
-    if len(cats) != 1:
-        return None
-    (kind, key), node = next(iter(cats.items()))
-    if kind == "other":
-        return None
-    return ("literal", node) if kind == "literal" else (kind, key)
-
-
-def _tstring_call_result_sites(fn, binding_st, name):
-    """Gated read sites of a name BOUND FROM a helper call, or None.
-
-    The readback scan's gated arm only (member reads inside
-    print/printf arguments, whole name for print), with the binding
-    statement skipped under encounter gating; any other occurrence
-    of the name (value position included — a `.value` read of the
-    result has no term here) is ungated and returns None."""
-    out = []
-    seen = [False]
-
-    def base_interps(b):
-        return _TSTRING_ARRIVAL if isinstance(b, Var) \
-            and b.name == name else None
-
-    def walk(node_, ctx):
-        if node_ is None or isinstance(node_, (str, int, float, bool)):
-            return True
-        if isinstance(node_, (list, tuple)):
-            return all(walk(x, ctx) for x in node_)
-        if isinstance(node_, dict):
-            return all(walk(x, ctx) for x in node_.values())
-        if node_ is binding_st:
-            seen[0] = True
-            return True
-        if ctx is not None:
-            if isinstance(node_, Var) and node_.name == name:
-                if ctx == "print" and seen[0]:
-                    out.append(("print", None))
-                    return True
-                return False
-            g = _tstring_gated_read(node_, base_interps)
-            if g is not None:
-                if not seen[0]:
-                    return False
-                out.append((g[0], g[1]))
-                return True
-        elif isinstance(node_, Var) and node_.name == name:
-            return False
-        if isinstance(node_, ExprStmt):
-            v = node_.value
-            if isinstance(v, Call):
-                callee = _call_name(v)
-                if callee in ("print", "printf"):
-                    for a in (v.args or []):
-                        if not walk(a, callee):
-                            return False
-                    for kw in (getattr(v, "kwargs", None) or []):
-                        val = kw.value if hasattr(kw, "value") else kw
-                        if not walk(val, None):
-                            return False
-                    return True
-            return walk(v, None)
-        if isinstance(node_, Call):
-            if not walk(node_.func, None):
-                return False
-            _actx = _str_call_ctx(node_, ctx)
-            for a in (node_.args or []):
-                if not walk(a, _actx):
-                    return False
-            return walk(getattr(node_, "kwargs", None) or [], None)
-        for f in getattr(node_, "__dataclass_fields__", {}):
-            if not walk(getattr(node_, f), None if ctx is None else ctx):
-                return False
-        return True
-
-    if not walk(getattr(fn, "body", None) or [], None):
-        return None
-    return out
-
-
-def _resolve_template_callee(call, fns_by_name, sb, ret_fns):
-    """The callee name when `call` calls a Template-returning helper
-    in `ret_fns` (free calls by name; method calls by unique
-    resolution — the emitted name is the lifted one), else None.
-    One resolution for the bound-name and direct-base scans."""
-    func = getattr(call, "func", None)
-    if isinstance(func, Var) and func.name in ret_fns:
-        return func.name
-    from formal import model as _M
-    resolved = _M.resolve_call_callee(call, fns_by_name, sb) \
-        if hasattr(_M, "resolve_call_callee") else None
-    if resolved is not None \
-            and getattr(resolved, "name", None) in ret_fns:
-        return resolved.name
-    return None
-
-
-def _tstring_direct_call_sites(fn, fns_by_name, sb=None):
-    """`[(call_node, callee_name, [(r, read), ...])]` for gated reads
-    whose Template base is a DIRECT call (`mk(n).strings[0]` in a
-    printf, `print(fwd(t))`), round 26 locus 4.
-
-    The direct twin of `_tstring_call_result_bindings`: where a
-    bound name's gated reads tie by a generic conditional readback
-    over the returned word, a direct base's tie by the same shape
-    over that call's returned word — previously halt-only (the
-    callee's own return readback restated `TemplateAt` itself and
-    no caller projection was stated).  `r` is a per-callee site
-    counter in encounter order, so theorem names are unique per
-    (callee, site).  Gated positions (printf/print arguments
-    and str/repr see-throughs) record as before; a direct `.value`
-    in VALUE position records a `("value", i)` site too (round 27,
-    locus 4 — its term is the callee field rendered over the call's
-    arguments, `_tstring_call_value_term`), so the bound/returned
-    shape carries the same readback tie as the gated one.  A nested direct
-    call inside a recorded base call's arguments is not separately
-    recorded (the outer base's site is the tie; literal events in
-    those arguments are collected by `_tstring_stmt_events`)."""
-    fns_by_name = fns_by_name or {}
-    ret_fns = {n for n, g in fns_by_name.items()
-               if _fn_returns_template_value(g, sb)}
-    if not ret_fns:
-        return []
-    entries, by_call, counters = [], {}, {}
-
-    def resolve(call):
-        return _resolve_template_callee(call, fns_by_name, sb, ret_fns)
-
-    def base_interps(b):
-        return _TSTRING_ARRIVAL if isinstance(b, Call) \
-            and resolve(b) is not None else None
-
-    def record(call, read):
-        callee = resolve(call)
-        ent = by_call.get(id(call))
-        if ent is None:
-            ent = [call, callee, []]
-            by_call[id(call)] = ent
-            entries.append(ent)
-        r = counters.get(callee, 0)
-        counters[callee] = r + 1
-        ent[2].append((r, read))
-
-    def walk(node_, ctx):
-        if node_ is None or isinstance(node_, (str, int, float, bool)):
-            return
-        if isinstance(node_, (list, tuple)):
-            for x in node_:
-                walk(x, ctx)
-            return
-        if isinstance(node_, dict):
-            for x in node_.values():
-                walk(x, ctx)
-            return
-        if ctx is not None:
-            if ctx == "print" and isinstance(node_, Call) \
-                    and resolve(node_) is not None:
-                record(node_, ("print", None))
-                return
-            g = _tstring_gated_read(node_, base_interps)
-            if g is not None:
-                record(g[2], (g[0], g[1]))
-                return
-        elif ctx is None:
-            _parts = _tstring_call_value_parts(node_)
-            if _parts is not None and resolve(_parts[1]) is not None:
-                record(_parts[1], ("value", _parts[0]))
-        if isinstance(node_, ExprStmt):
-            v = node_.value
-            if isinstance(v, Call) and _call_name(v) in ("print", "printf"):
-                callee = _call_name(v)
-                for a in (v.args or []):
-                    walk(a, callee)
-                for kw in (getattr(v, "kwargs", None) or []):
-                    walk(kw.value if hasattr(kw, "value") else kw, None)
-                return
-            walk(v, None)
-            return
-        if isinstance(node_, Call):
-            walk(node_.func, None)
-            _actx = _str_call_ctx(node_, ctx)
-            for a in (node_.args or []):
-                walk(a, _actx)
-            walk(getattr(node_, "kwargs", None) or [], None)
-            return
-        for f in getattr(node_, "__dataclass_fields__", {}):
-            walk(getattr(node_, f), None if ctx is None else ctx)
-
-    walk(getattr(fn, "body", None) or [], None)
-    return [(c, cn, sites) for c, cn, sites in entries]
-
-
-def _list_call_element_map(fn, fns_by_name, sb=None, ret_fns=None):
-    """`{(list_name, index): (callee_name, call_node)}` — the
-    call-arrived list elements of `fn` under the emitter door's
-    binding rule (single ListExpr binding, element a call resolving
-    to a Template-returning helper, no element store/append through
-    the name).  The ONE computation both `_tstring_list_call_sites`
-    (gated readbacks) and `_register_tstring_call_bases` (bound
-    `.value` registrations, round 27 locus 6) read, so the two
-    cannot accept different element sets."""
-    fns_by_name = fns_by_name or {}
-    if ret_fns is None:
-        ret_fns = {n for n, g in fns_by_name.items()
-                   if _fn_returns_template_value(g, sb)}
-    lists, counts, tombstoned = {}, {}, set()
-
-    def collect(node_):
-        if node_ is None or isinstance(node_, (str, int, float, bool)):
-            return
-        if isinstance(node_, (list, tuple)):
-            for x in node_:
-                collect(x)
-            return
-        if isinstance(node_, dict):
-            for x in node_.values():
-                collect(x)
-            return
-        if isinstance(node_, (Assign, VarDecl)):
-            try:
-                nm = _target_name(node_)
-            except Exception:
-                nm = None
-            if nm and isinstance(getattr(node_, "target", None), Var):
-                counts[nm] = counts.get(nm, 0) + 1
-                if isinstance(getattr(node_, "value", None), F.ListExpr):
-                    lists[nm] = node_.value
-            _tgt = getattr(node_, "target", None)
-            if isinstance(_tgt, F.SubscriptExpr) \
-                    and isinstance(getattr(_tgt, "obj", None), Var):
-                tombstoned.add(_tgt.obj.name)
-        if isinstance(node_, Call) \
-                and isinstance(getattr(node_, "func", None), F.MemberExpr) \
-                and isinstance(getattr(node_.func, "obj", None), Var) \
-                and getattr(node_.func, "member", "") in (
-                    "append", "extend", "insert"):
-            tombstoned.add(node_.func.obj.name)
-        for f in getattr(node_, "__dataclass_fields__", {}):
-            collect(getattr(node_, f))
-
-    collect(getattr(fn, "body", None) or [])
-    out = {}
-    for lname, lexpr in lists.items():
-        if counts.get(lname, 0) != 1 or lname in tombstoned:
-            continue
-        for idx, elt in enumerate(lexpr.elements or []):
-            if not isinstance(elt, Call):
-                continue
-            callee = _resolve_template_callee(elt, fns_by_name, sb, ret_fns)
-            if callee is not None:
-                out[(lname, idx)] = (callee, elt)
-    return out
-
-
-def _tstring_list_call_sites(fn, fns_by_name, sb=None):
-    """`[(list_name, index, callee_name, call_node, [(r, read), ...])]`
-    for gated reads of a CALL-ARRIVED list element
-    (`xs = [mk(n)]; xs[0].strings[0]`, round 26 locus 6).
-
-    The list-element twin of `_tstring_direct_call_sites`: the
-    element word is loaded from the list storage, so the tie is a
-    generic conditional over that loaded word
-    (`<fn>_template_list_read_<list>_<k>_<r>`).  The binding rule
-    mirrors the emitter's `list_element_template_base` door:
-    single binding of the list name to a `ListExpr`, literal
-    index, element a call resolving to a Template-returning
-    helper, and no element store/append through the name anywhere
-    in `fn` (a replaced element is not the call's result)."""
-    fns_by_name = fns_by_name or {}
-    ret_fns = {n for n, g in fns_by_name.items()
-               if _fn_returns_template_value(g, sb)}
-    if not ret_fns:
-        return []
-    _elem_map = _list_call_element_map(fn, fns_by_name, sb, ret_fns)
-
-    def element_call(b):
-        """`(callee_name, call_node)` when `b` is `<list>[<k>]` over a
-        single-bound list whose element `k` is a Template call."""
-        if not isinstance(b, F.SubscriptExpr) \
-                or not isinstance(getattr(b, "obj", None), Var):
-            return None
-        lname = b.obj.name
-        idx = getattr(b.index, "value", None)
-        if not isinstance(idx, int) or isinstance(idx, bool) \
-                or type(b.index).__name__ not in ("Int", "IntLiteral",
-                                                  "IntExpr"):
-            return None
-        hit = _elem_map.get((lname, idx))
-        if hit is None:
-            return None
-        return (lname, idx, hit[0], hit[1])
-
-    def base_interps(b):
-        return _TSTRING_ARRIVAL if element_call(b) is not None else None
-
-    entries, by_key, counters = [], {}, {}
-
-    def record_parts(lname, idx, read):
-        callee, call = _elem_map[(lname, idx)]
-        key = (lname, idx)
-        ent = by_key.get(key)
-        if ent is None:
-            ent = [lname, idx, callee, call, []]
-            by_key[key] = ent
-            entries.append(ent)
-        r = counters.get(key, 0)
-        counters[key] = r + 1
-        ent[4].append((r, read))
-
-    def record(b, read):
-        lname, idx, _callee, _call = element_call(b)
-        record_parts(lname, idx, read)
-
-    def walk(node_, ctx):
-        if node_ is None or isinstance(node_, (str, int, float, bool)):
-            return
-        if isinstance(node_, (list, tuple)):
-            for x in node_:
-                walk(x, ctx)
-            return
-        if isinstance(node_, dict):
-            for x in node_.values():
-                walk(x, ctx)
-            return
-        if ctx is not None:
-            # A bare element load (`print(xs[0])`) is not a member
-            # read: `_tstring_gated_read` answers None for it and it
-            # keeps its refusal downstream — only member reads tie.
-            g = _tstring_gated_read(node_, base_interps)
-            if g is not None:
-                record(g[2], (g[0], g[1]))
-                return
-        elif ctx is None:
-            # Bound/returned element `.value` (round 27, locus 6):
-            # the list twin of the direct-call value site.
-            _parts = _tstring_list_value_parts(node_)
-            if _parts is not None \
-                    and (_parts[1], _parts[2]) in _elem_map:
-                record_parts(_parts[1], _parts[2],
-                             ("value", _parts[0]))
-        if isinstance(node_, ExprStmt):
-            v = node_.value
-            if isinstance(v, Call) and _call_name(v) in ("print", "printf"):
-                callee = _call_name(v)
-                for a in (v.args or []):
-                    walk(a, callee)
-                for kw in (getattr(v, "kwargs", None) or []):
-                    walk(kw.value if hasattr(kw, "value") else kw, None)
-                return
-            walk(v, None)
-            return
-        if isinstance(node_, Call):
-            walk(node_.func, None)
-            _actx = _str_call_ctx(node_, ctx)
-            for a in (node_.args or []):
-                walk(a, _actx)
-            walk(getattr(node_, "kwargs", None) or [], None)
-            return
-        for f in getattr(node_, "__dataclass_fields__", {}):
-            walk(getattr(node_, f), None if ctx is None else ctx)
-
-    walk(getattr(fn, "body", None) or [], None)
-    return [(ln, k, cn, call, sites)
-            for ln, k, cn, call, sites in entries]
-
-
-def _tstring_call_result_bindings(fn, fns_by_name, sb=None):
-    """`[(stmt, name, callee_name, sites)]` for names bound once from
-    a call to a helper that returns a Template (a t-string literal,
-    its own t-string binding, or a forwarded Template parameter),
-    all of whose reads are gated.  The caller-side half of helper-return
-    threading: the callee's registered return template is the tie's
-    source; the readback emitted for these sites is conditional on
-    `TemplateAt` at the returned word (the instantiation at the call
-    site is the binder programme, recorded in the doc Status)."""
-    fns_by_name = fns_by_name or {}
-    ret_fns = {n for n, g in fns_by_name.items()
-               if _fn_returns_template_value(g, sb)}
-    if not ret_fns:
-        return []
-    binds, counts, out = [], {}, []
-
-    def walk(node_):
-        if node_ is None or isinstance(node_, (str, int, float, bool)):
-            return
-        if isinstance(node_, (list, tuple)):
-            for x in node_:
-                walk(x)
-            return
-        if isinstance(node_, dict):
-            for x in node_.values():
-                walk(x)
-            return
-        if isinstance(node_, (Assign, VarDecl)):
-            try:
-                nm = _target_name(node_)
-            except Exception:
-                nm = None
-            if nm:
-                counts[nm] = counts.get(nm, 0) + 1
-                binds.append((node_, nm))
-        for f in getattr(node_, "__dataclass_fields__", {}):
-            walk(getattr(node_, f))
-
-    walk(getattr(fn, "body", None) or [])
-    for st, nm in binds:
-        if counts.get(nm, 0) != 1:
-            continue
-        value = getattr(st, "value", None)
-        if not isinstance(value, Call):
-            continue
-        # Free calls by name; method calls by unique resolution
-        # (the emitted callee name is the lifted one).
-        _callee_name = _resolve_template_callee(value, fns_by_name, sb,
-                                                ret_fns)
-        if _callee_name is None:
-            continue
-        sites = _tstring_call_result_sites(fn, st, nm)
-        if sites:
-            out.append((st, nm, _callee_name, sites))
-    return out
-
-
-def _tstring_field_arrivals(fn, structs_by_name):
-    """`[(root, field, struct, slot, sites)]` for gated reads of a
-    construction-established `Template` FIELD of a framed holder.
-
-    The evidence rule is the kind path's, read at this construction:
-    `root` is bound EXACTLY ONCE in `fn`, by a construction of ONE
-    struct (unanimous, no rebinding — the tombstone discipline of
-    `_constructed_field_kind`), the field is DECLARED `Template` in
-    that struct, and every read of the field is gated
-    (`_tstring_field_sites`).  The slot index is the frame layout's
-    (`struct_frame_slot`); a one-field holder has no frame slot to
-    load from memory and is absent here (its keeper refusal is the
-    classification locus recorded in the doc Status).  Annotation
-    alone establishes nothing: no construction, no arrival.  A plain
-    store of a t-string literal to the field does not veto the
-    arrival (round 23, `_tstring_field_sites`' store arm) — the
-    construction still binds `root` exactly once (a member store is
-    not a root binding); a non-Template store still vetoes."""
-    from formal import model as M
-    sb = structs_by_name or {}
-    ctors, binds, bind_stmts, bind_list = {}, {}, {}, {}
-
-    def collect(node_):
-        if node_ is None or isinstance(node_, (str, int, float, bool)):
-            return
-        if isinstance(node_, (list, tuple)):
-            for x in node_:
-                collect(x)
-            return
-        if isinstance(node_, dict):
-            for x in node_.values():
-                collect(x)
-            return
-        if isinstance(node_, (Assign, VarDecl)):
-            try:
-                nm = _target_name(node_)
-            except Exception:
-                nm = None
-            if nm:
-                bind_list.setdefault(nm, []).append(node_)
-                value = getattr(node_, "value", None)
-                if isinstance(value, Call) \
-                        and isinstance(value.func, Var) \
-                        and value.func.name in sb:
-                    ctors.setdefault(nm, set()).add(value.func.name)
-                    bind_stmts.setdefault(nm, node_)
-        for f in getattr(node_, "__dataclass_fields__", {}):
-            collect(getattr(node_, f))
-
-    collect(getattr(fn, "body", None) or [])
-    # Binding counts with the rewritten one-field store excluded
-    # (round 25): after the sole-field rewrite a store
-    # `s.t = t"..."` is a plain rebinding of the holder name, so it
-    # counted as a second binding and tombstoned the construction
-    # evidence.  A t-string-literal rebinding of a construction-
-    # bound name is a store, not a rebinding of the holder — the
-    # ident scan's store arm is what vets its value (a non-literal
-    # store vetoes there); every other binding still counts.
-    _b_all_a, _c_all_a = _tstring_all_bindings(fn)
-    _binds_lit_a = {nm for _s, nm, _n in _b_all_a
-                    if _c_all_a.get(nm, 0) == 1}
-    for nm, stmts_ in bind_list.items():
-        # Round 26: a name-valued store of a single t-string literal
-        # binding is a store too (the scans' store arms vet it), so
-        # it does not count as a holder rebinding either.
-        binds[nm] = sum(
-            1 for _s in stmts_
-            if not (nm in ctors
-                    and (_is_tstring(getattr(_s, "value", None))
-                         or (isinstance(getattr(_s, "value", None), Var)
-                             and getattr(_s, "value").name in _binds_lit_a))))
-        bind_stmts.setdefault(nm, stmts_[0] if stmts_ else None)
-    out = []
-
-    for root, names in sorted(ctors.items()):
-        if len(names) != 1 or binds.get(root, 0) != 1:
-            continue
-        st = sb[next(iter(names))]
-        if not M.struct_is_framed(st):
-            # One-field holder: the word IS the field (register, not a
-            # frame slot) — slot None selects the word-binder form.
-            sole = M.struct_sole_field_name(st)
-            # No written-outside-init gate here (round 25): a plain
-            # t-string-literal store to the sole field is gated
-            # evidence in the ident scan's store arm (its twin in
-            # the framed arm above), and every other store vetoes
-            # there — the construction tombstone this gate read is
-            # the scan's job now, for both spellings.
-            if sole and M.struct_field_declared_type(st, sole)[0] == "Template":
-                sites = _tstring_field_sites_ident(
-                    fn, root, skip_stmt=bind_stmts.get(root))
-                if sites:
-                    out.append((root, sole, st, None, sites))
-            continue
-        for field in M.struct_field_names(st):
-            if M.struct_field_declared_type(st, field)[0] != "Template":
-                continue
-            slot = M.struct_frame_slot(st, field)
-            if slot is None:
-                continue
-            sites = _tstring_field_sites(fn, root, field)
-            if sites:
-                out.append((root, field, st, slot, sites))
-    # Method receivers: frame/word evidence is the OWNER struct; the
-    # construction sites live in callers, so emission requires the
-    # literal-only unanimity above over this fn's own constructions
-    # is impossible — instead require it over the constructions the
-    # plan can see via `sb`'s functions is out of reach here, so the
-    # receiver form emits only when this fn itself constructs the
-    # owner (a factory-shaped method) OR, for the common shape, when
-    # the gated reads are the fn's only field reads and a literal
-    # construction exists in fn.  (Emission is conditional-theorem
-    # only: hslot/hT are hypotheses, so an unestablished receiver
-    # would state a vacuous conditional — the gate kept is the
-    # declared-field + gated-sites discipline, matching the emitter's
-    # image-wide classification as the soundness-bearing half.)
-    owner = M.method_owner_struct(sb, getattr(fn, "name", None))
-    if owner is not None:
-        for recv in M.struct_receivers(owner):
-            if M.struct_is_framed(owner):
-                for field in M.struct_field_names(owner):
-                    if M.struct_field_declared_type(owner, field)[0] != "Template":
-                        continue
-                    slot = M.struct_frame_slot(owner, field)
-                    if slot is None:
-                        continue
-                    sites = _tstring_field_sites(fn, recv, field)
-                    if sites:
-                        out.append((recv, field, owner, slot, sites))
-            else:
-                sole = M.struct_sole_field_name(owner)
-                if sole and M.struct_field_declared_type(owner, sole)[0] == "Template":
-                    sites = _tstring_field_sites_ident(fn, recv, seen0=True)
-                    if sites:
-                        out.append((recv, sole, owner, None, sites))
-    # Parameter-arrived holders (round 26, locus 5): a struct-typed
-    # PARAMETER whose declared Template fields are read only gated.
-    # No in-fn construction exists to cite — the emitter's
-    # classification of the base is image-wide unanimity over the
-    # callers' constructions (`template_field_base_established`),
-    # and the readback emitted is the same generic conditional
-    # (`hslot` + `TemplateAt` hypotheses over the loaded word), so
-    # the gate kept is declared-field + gated-sites, matching the
-    # receiver arm above.  A param holder with no construction
-    # anywhere in the image still refuses at the emitter (pinned).
-    for _p in (getattr(fn, "params", None) or []):
-        _pname = _p[0] if isinstance(_p, (list, tuple)) \
-            else getattr(_p, "name", None)
-        if not _pname:
-            continue
-        _base_ann = M.annotation_base_name(
-            M.param_annotation(fn, _pname))
-        _stt = sb.get(_base_ann) if _base_ann else None
-        if _stt is None or type(_stt).__name__ != "StructDef":
-            continue
-        if any(r == _pname for r, _f, _s, _sl, _si in out):
-            continue
-        if not M.struct_is_framed(_stt):
-            sole = M.struct_sole_field_name(_stt)
-            if sole and M.struct_field_declared_type(_stt, sole)[0] == "Template":
-                sites = _tstring_field_sites_ident(fn, _pname, seen0=True)
-                if sites:
-                    out.append((_pname, sole, _stt, None, sites))
-            continue
-        for field in M.struct_field_names(_stt):
-            if M.struct_field_declared_type(_stt, field)[0] != "Template":
-                continue
-            slot = M.struct_frame_slot(_stt, field)
-            if slot is None:
-                continue
-            sites = _tstring_field_sites(fn, _pname, field)
-            if sites:
-                out.append((_pname, field, _stt, slot, sites))
-    return out
-
-
-def _template_arrival_conclusion(tmpl, addr, kind, i, mem="mem"):
-    """The conclusion text of one ARRIVAL readback (and of its
-    instantiation compositions, which specialise `tmpl` to a concrete
-    term): the loaded words and the projection they name, over memory
-    `mem` (bound by every caller of this helper; the entry-state
-    transport companions pass the ENTRY memory's binder here, so the
-    conclusion is stated at the callee's entry state, not the
-    constructor's returned state).  One spelling for both, so they
-    cannot disagree about what a read states."""
-    default = '(mojo_interpolation_new 0 "" Conversion.none "")'
-    getd = f"({tmpl}.interpolations.getD {i} {default})"
-    if kind in ("print", "return"):
-        return f"TemplateAt {mem} {addr} {tmpl}"
-    if kind == "strings":
-        return (f"∃ sa p : UInt64, mem_read_u64 {mem} {addr} = sa ∧\n"
-                f"      mem_read_u64 {mem} (sa.toNat + 8 * {i}) = p ∧\n"
-                f"      cstringBytes_at {mem} p.toNat "
-                f"(utf8Bytes ({tmpl}.strings.getD {i} \"\"))")
-    tail = (f"∃ ia rec : UInt64, mem_read_u64 {mem} ({addr} + 8) = ia ∧\n"
-            f"      mem_read_u64 {mem} (ia.toNat + 8 * {i}) = rec ∧\n")
-    if kind == "value":
-        return tail + f"      mem_read_u64 {mem} rec.toNat = {getd}.value"
-    if kind in ("expression", "format_spec"):
-        off = 8 if kind == "expression" else 24
-        field = "expression" if kind == "expression" else "format_spec"
-        return (f"∃ ia rec e : UInt64, "
-                f"mem_read_u64 {mem} ({addr} + 8) = ia ∧\n"
-                f"      mem_read_u64 {mem} (ia.toNat + 8 * {i}) = rec ∧\n"
-                f"      mem_read_u64 {mem} (rec.toNat + {off}) = e ∧\n"
-                f"      cstringBytes_at {mem} e.toNat "
-                f"(utf8Bytes {getd}.{field})")
-    # conversion: the struct byte, through the arrival's own projection.
-    return (tail +
-            f"      {mem} (rec.toNat + 16) = conversionByte {getd}.conversion")
-
-
-def _template_param_readback_text(fname, pname, r, params, read,
-                                  addr=None, pre_binders="", pre_hyps="",
-                                  name_kind="param", subject=None,
-                                  given=None):
-    """One `<fn>_template_param_read_<pname>_<r>` theorem: a gated read
-    of a `Template` PARAMETER, stated over the entry-state Template.
-
-    The arrival twin of `_template_readback_text`: where a bound
-    template's term is the concrete def the constructors built, an
-    arriving Template's term is a universally quantified `tmpl`
-    hypothesised `TemplateAt` the parameter word's address — the
-    entry-state fact a caller would supply — and the index bound is a
-    hypothesis (`i ≤ tmpl.interpolations.length` / `<`, exactly the
-    lemmas' own premises) rather than a `decide` over a concrete list.
-    Conclusions name the same loads with `tmpl`'s `getD` projections
-    (the lemmas' conclusions already speak that way), so the proof is
-    the same `exact`/`obtain` — no `sorry`, and no part invented: an
-    empty or short arrival satisfies the hypotheses vacuously and the
-    machine's own runtime bound check is the other half of that fact."""
-    kind, i = read
-    sig = (" " + " ".join(f"({p} : UInt64)" for p in params)) if params else ""
-    tmpl = f"tmpl_{pname}"
-    addr = addr or f"{pname}.toNat"
-    name = f"{fname}_template_{name_kind}_read_{pname}_{r}"
-    if subject is None:
-        subject = f"`{fname}`'s Template parameter `{pname}`"
-    if given is None:
-        given = ("at the parameter word (the entry-state tie — an "
-                 "arrival has no constructor chain)")
-    head = (
-        f"/-- Readback for one gated read of {subject}: GIVEN "
-        f"`TemplateAt` for an arbitrary Template {given}, THEN the loaded word(s) "
-        f"and the projection they name.  The index bound is a "
-        f"hypothesis, the lemmas' own premise.  Proved by the "
-        f"lib/Extern.lean readback projections — no `sorry`. -/\n"
-        f"theorem {name}{sig}{pre_binders} ({tmpl} : Template) (mem : Nat → UInt8)\n"
-        f"    {pre_hyps}(hT : TemplateAt mem {addr} {tmpl})")
-    concl = _template_arrival_conclusion(tmpl, addr, kind, i)
-    if kind in ("print", "return"):
-        return (head + " :\n"
-                f"    {concl} := by\n"
-                f"  exact hT")
-    if kind == "strings":
-        return (head +
-                f"    (hi : {i} ≤ {tmpl}.interpolations.length) :\n"
-                f"    {concl} := by\n"
-                f"  exact template_strings_read hT {i} hi")
-    proof_pre = (
-        f"  obtain ⟨ia, rec, h1, h2, h3⟩ :=\n"
-        f"    template_interpolation_read hT {i} hi\n")
-    head_i = head + f"    (hi : {i} < {tmpl}.interpolations.length) :\n"
-    if kind == "value":
-        return (head_i + f"    {concl} := by\n" +
-                proof_pre +
-                f"  obtain ⟨hv, _, _, _⟩ := h3\n"
-                f"  exact ⟨ia, rec, h1, h2, hv⟩")
-    if kind in ("expression", "format_spec"):
-        pat = ("⟨_, ⟨e, he, ce⟩, _, _⟩" if kind == "expression"
-               else "⟨_, _, _, ⟨e, he, ce⟩⟩")
-        return (head_i + f"    {concl} := by\n" +
-                proof_pre +
-                f"  obtain {pat} := h3\n"
-                f"  exact ⟨ia, rec, e, h1, h2, he, ce⟩")
-    # conversion: the struct byte, through the arrival's own projection.
-    return (head_i + f"    {concl} := by\n" +
-            proof_pre +
-            f"  obtain ⟨_, _, hc, _⟩ := h3\n"
-            f"  exact ⟨ia, rec, h1, h2, hc⟩")
-
-
-def _fresh_binder(base, taken):
-    """`base`, or `base` with a numeric suffix, not in `taken`."""
-    if base not in taken:
-        return base
-    k = 2
-    while f"{base}{k}" in taken:
-        k += 1
-    return f"{base}{k}"
-
-
-def _callee_binder_map(caller_params, callee_params):
-    """Callee param name -> binder name in a composition theorem:
-    the name itself unless it collides with a caller param (or an
-    earlier callee binder), then a fresh suffixed name.  One
-    definition: the theorem signature and the concrete term it
-    applies must agree on these names."""
-    out = {}
-    used = list(caller_params)
-    for p in callee_params:
-        b = _fresh_binder(p, used)
-        out[p] = b
-        used.append(b)
-    return out
-
-
-def _template_instantiation_text(name, caller_params, callee_params,
-                                 read, tmpl_app, apply_thm, callee_arg_mode,
-                                 bound_decl, subject, pname=None):
-    """One `<caller>_instantiates_*` composition theorem: the callee's
-    (or the caller's return) generic readback, SPECIALISED to a
-    concrete Template term.
-
-    The generic arrival readbacks quantify an arbitrary Template
-    hypothesised `TemplateAt` a word.  This theorem is that readback
-    with the quantified Template replaced by the concrete term the
-    caller built (its `<fn>_template_<k>` def): GIVEN `TemplateAt`
-    for the concrete term at an arbitrary memory/address and GIVEN
-    the word equality `hw` (the word the readback is stated at IS
-    that address — the call-step fact the arm64 walk's intra-image
-    follow, and on x86_64 the caller's own stepping, would supply),
-    THEN exactly the readback's conclusion for the concrete term.
-    Proved by `exact` of the readback theorem instantiated — no
-    `sorry`, and no claim beyond its hypotheses.  The
-    `_discharges_*` companion (`_template_discharge_text`) discharges
-    `hw` by `rfl` in the chain-conclusion form; transporting the fact
-    across the argument-setup segment to the callee entry state is
-    the remaining half, stated in the doc Status, not smuggled here.
-
-    `callee_arg_mode` is `"param"`: `apply_thm` is a callee param
-    readback whose binders are the callee's params (the supplied
-    param's position takes `w`, the rest `(0 : UInt64)` — the
-    conclusion does not mention them) followed by the Template, mem
-    and hypotheses; or `"return"`: `apply_thm` is the CALLER's own
-    return readback, whose binders are the caller params (bound
-    here under their own names) then `w`, the Template, mem and
-    hypotheses.  `bound_decl` is the concrete term's declaration
-    name, for the inline index-bound proof (the concrete-list
-    `decide` the bound readbacks use)."""
-    kind, i = read
-    taken = list(caller_params) + list(callee_params)
-    w = _fresh_binder("w", taken)
-    mem = _fresh_binder("mem", taken + [w])
-    addr = _fresh_binder("addr", taken + [w, mem])
-    hT = _fresh_binder("hT", taken + [w, mem, addr])
-    hw = _fresh_binder("hw", taken + [w, mem, addr, hT])
-    # The callee's param binders, renamed only on collision with the
-    # caller's (a theorem's binders must not shadow each other).
-    callee_binders = _callee_binder_map(caller_params, callee_params)
-    sig = ""
-    if caller_params:
-        sig += " " + " ".join(f"({p} : UInt64)" for p in caller_params)
-    if callee_arg_mode == "return" and callee_params:
-        # Only the return mode's concrete term (the callee's own
-        # Template def) mentions the callee's params; the param
-        # mode's application supplies them (`w` at the supplied
-        # position, `(0 : UInt64)` elsewhere — the conclusion does
-        # not mention them) and binds none here.
-        sig += " " + " ".join(f"({callee_binders[p]} : UInt64)"
-                              for p in callee_params)
-    concl = _template_arrival_conclusion(tmpl_app, w + ".toNat", kind, i)
-    needs_hi = kind not in ("print", "return")
-    hi_proof = ""
-    if needs_hi:
-        hi_proof = (f" (by simp only [{bound_decl}, mojo_template_new, "
-                    f"List.length_cons, List.length_nil]; decide)")
-    if callee_arg_mode == "param":
-        args = []
-        for p in callee_params:
-            args.append(w if p == pname else "(0 : UInt64)")
-        apply_args = " ".join(args + [tmpl_app, mem, "hT'"])
-    else:  # "return": the caller's own return readback
-        apply_args = " ".join(list(caller_params) + [w, tmpl_app, mem, "hT'"])
-    head = (
-        f"/-- Instantiation for {subject}: the generic readback "
-        f"specialised to the concrete Template term.  GIVEN "
-        f"`TemplateAt` for that term at an arbitrary memory/address "
-        f"and the word equality (the call-step fact the intra-image "
-        f"walk would supply), THEN the readback's conclusion for the "
-        f"concrete term — proved by `exact` of the readback theorem "
-        f"instantiated, no `sorry`. -/\n"
-        f"theorem {name}{sig} ({w} : UInt64) ({mem} : Nat → UInt8) "
-        f"({addr} : Nat)\n"
-        f"    ({hT} : TemplateAt {mem} {addr} {tmpl_app})\n"
-        f"    ({hw} : {w}.toNat = {addr}) :\n"
-        f"    {concl} := by\n"
-        f"  have hT' : TemplateAt {mem} {w}.toNat {tmpl_app} := by\n"
-        f"    rw [{hw}]; exact {hT}\n"
-        f"  exact {apply_thm} {apply_args}{hi_proof}")
-    return head
-
-
-def _template_discharge_text(inst_name, caller_params, sig_callee_params,
-                             read, tmpl_app, callee_arg_mode, subject):
-    """One `<caller>_discharges_*` companion to an `_instantiates_*`
-    theorem (round 26, locus 1): the instantiation with the word
-    equality DISCHARGED (`hw` is `rfl` at `addr := w.toNat`) and the
-    `TemplateAt` hypothesis in the constructor chain's own conclusion
-    form (`TemplateAt mem w.toNat <term>` — instantiate with the
-    `<caller>_post_extern_template_*` chain theorem at its returned
-    state, `w := s_ret.x0`/`rax`, `mem := s_ret.mem`).  Proved by
-    `exact` of the instantiation theorem — no `sorry`, and no claim
-    beyond its hypotheses: transporting the fact across the caller
-    instructions between the constructor's return and the callee's
-    entry (the argument-setup segment, whose frame stores change
-    `mem` extensionally) to the callee ENTRY state is not stated
-    here and remains the named remainder; this theorem's conclusion
-    is at the returned word/`mem` its hypothesis names."""
-    kind, i = read
-    name = inst_name.replace("_instantiates_", "_discharges_", 1)
-    taken = list(caller_params) + list(sig_callee_params)
-    w = _fresh_binder("w", taken)
-    mem = _fresh_binder("mem", taken + [w])
-    callee_binders = {}
-    parts = [f"({p} : UInt64)" for p in caller_params]
-    if callee_arg_mode == "return" and sig_callee_params:
-        callee_binders = _callee_binder_map(caller_params,
-                                            sig_callee_params)
-        parts += [f"({callee_binders[p]} : UInt64)"
-                  for p in sig_callee_params]
-    sig = (" " + " ".join(parts)) if parts else ""
-    concl = _template_arrival_conclusion(tmpl_app, w + ".toNat", kind, i)
-    apply_args = list(caller_params)
-    if callee_arg_mode == "return":
-        apply_args += [callee_binders[p] for p in sig_callee_params]
-    apply_args += [w, mem, w + ".toNat", "hT", "rfl"]
-    return (
-        f"/-- Discharged instantiation for {subject}: GIVEN "
-        f"`TemplateAt` for the concrete term AT the word itself (the "
-        f"constructor chain's conclusion form — instantiate with "
-        f"`<fn>_post_extern_template_*` at its returned state), THEN "
-        f"the readback's conclusion for that term at that word/memory "
-        f"— proved by `exact` of the `_instantiates_*` theorem with "
-        f"the word equality discharged by `rfl`, no `sorry`.  The "
-        f"transport across the argument-setup segment to the callee "
-        f"entry state is not claimed here (see the doc Status). -/\n"
-        f"theorem {name}{sig} ({w} : UInt64) ({mem} : Nat → UInt8)\n"
-        f"    (hT : TemplateAt {mem} {w}.toNat {tmpl_app}) :\n"
-        f"    {concl} := by\n"
-        f"  exact {inst_name} {' '.join(apply_args)}")
-
-
-def _template_carry_text(inst_name, caller_params, sig_callee_params,
-                         read, tmpl_app, callee_arg_mode, subject):
-    """One `<caller>_carries_*` companion to an `_instantiates_*`
-    theorem (round 27, locus 1): the discharge transported to the
-    callee ENTRY state.  GIVEN `TemplateAt` for the concrete term at
-    the constructor chain's returned memory (`mem`, the chain
-    conclusion's form) AND `TemplatePinned mem memEntry w.toNat <term>`
-    (the two memories agree on every byte `TemplateAt` reads — the
-    argument-setup segment's frame stores lie outside the pinned set,
-    or they do not, and the hypothesis is where that fact sits), THEN
-    the readback's conclusion over `memEntry` — the ENTRY state's
-    memory, instantiated with the callee-entry state's `mem` (and
-    `mem` with the chain theorem's returned state's).  Proved by
-    `templatePinned` (lib/Extern.lean: pinned byte agreement
-    transports `TemplateAt`) feeding the `_discharges_*` companion —
-    no `sorry`, and no claim beyond its hypotheses: discharging
-    `TemplatePinned` itself from a walked argument-setup segment is
-    the call-step composition's remaining half, stated in the doc
-    Status, not smuggled here."""
-    kind, i = read
-    name = inst_name.replace("_instantiates_", "_carries_", 1)
-    disch_name = inst_name.replace("_instantiates_", "_discharges_", 1)
-    taken = list(caller_params) + list(sig_callee_params)
-    w = _fresh_binder("w", taken)
-    mem = _fresh_binder("mem", taken + [w])
-    mem_entry = _fresh_binder("memEntry", taken + [w, mem])
-    h_pin = _fresh_binder("hPin", taken + [w, mem, mem_entry])
-    callee_binders = {}
-    parts = [f"({p} : UInt64)" for p in caller_params]
-    if callee_arg_mode == "return" and sig_callee_params:
-        callee_binders = _callee_binder_map(caller_params,
-                                            sig_callee_params)
-        parts += [f"({callee_binders[p]} : UInt64)"
-                  for p in sig_callee_params]
-    sig = (" " + " ".join(parts)) if parts else ""
-    concl = _template_arrival_conclusion(tmpl_app, w + ".toNat", kind, i,
-                                         mem=mem_entry)
-    apply_args = list(caller_params)
-    if callee_arg_mode == "return":
-        apply_args += [callee_binders[p] for p in sig_callee_params]
-    apply_args += [w, mem_entry, "hT'"]
-    return (
-        f"/-- Entry-state transport for {subject}: GIVEN `TemplateAt` "
-        f"for the concrete term at the constructor chain's returned "
-        f"memory and `TemplatePinned` agreement between that memory "
-        f"and the callee ENTRY state's memory, THEN the readback's "
-        f"conclusion at the ENTRY memory — proved by `templatePinned` "
-        f"feeding the `_discharges_*` companion, no `sorry`.  The "
-        f"pinned agreement is the hypothesis: discharging it from the "
-        f"walked argument-setup segment is the call-step composition's "
-        f"remaining half (see the doc Status). -/\n"
-        f"theorem {name}{sig} ({w} : UInt64) ({mem} : Nat → UInt8) "
-        f"({mem_entry} : Nat → UInt8)\n"
-        f"    (hT : TemplateAt {mem} {w}.toNat {tmpl_app})\n"
-        f"    ({h_pin} : TemplatePinned {mem} {mem_entry} "
-        f"{w}.toNat {tmpl_app}) :\n"
-        f"    {concl} := by\n"
-        f"  have hT' : TemplateAt {mem_entry} {w}.toNat {tmpl_app} :=\n"
-        f"    templatePinned {h_pin} hT\n"
-        f"  exact {disch_name} {' '.join(apply_args)}")
-
-
-def _template_pins_text(inst_name, caller_params, sig_callee_params,
-                        read, tmpl_app, callee_arg_mode, subject):
-    """One `<caller>_pins_*` companion to a `_carries_*` theorem
-    (round 28, locus 1): the carry with its structured `TemplatePinned`
-    hypothesis replaced by POINTWISE agreement on the pinned bytes
-    (`∀ x, TemplatePinnedAddr mem w.toNat <term> x → memEntry x =
-    mem x`), discharged by `templatePinned_of_pinnedAddr_agree`
-    (lib/Extern.lean) into the carry's own hypothesis.  The pointwise
-    form is the interface a byte-wise walked argument-setup segment
-    supplies — per-store preservation is
-    `templatePinned_mem_write_u64_outside` composed by
-    `templatePinned_trans` — and it is still a hypothesis here: the
-    segment's stores lying outside the pinned heap bytes (a
-    heap-vs-frame freshness fact) is the call-step composition's
-    remaining premise, stated in the signature, not smuggled."""
-    kind, i = read
-    name = inst_name.replace("_instantiates_", "_pins_", 1)
-    carry_name = inst_name.replace("_instantiates_", "_carries_", 1)
-    taken = list(caller_params) + list(sig_callee_params)
-    w = _fresh_binder("w", taken)
-    mem = _fresh_binder("mem", taken + [w])
-    mem_entry = _fresh_binder("memEntry", taken + [w, mem])
-    h_agree = _fresh_binder("hAgree", taken + [w, mem, mem_entry])
-    callee_binders = {}
-    parts = [f"({p} : UInt64)" for p in caller_params]
-    if callee_arg_mode == "return" and sig_callee_params:
-        callee_binders = _callee_binder_map(caller_params,
-                                            sig_callee_params)
-        parts += [f"({callee_binders[p]} : UInt64)"
-                  for p in sig_callee_params]
-    sig = (" " + " ".join(parts)) if parts else ""
-    concl = _template_arrival_conclusion(tmpl_app, w + ".toNat", kind, i,
-                                         mem=mem_entry)
-    apply_args = list(caller_params)
-    if callee_arg_mode == "return":
-        apply_args += [callee_binders[p] for p in sig_callee_params]
-    apply_args += [w, mem, mem_entry, "hT", "hPin"]
-    return (
-        f"/-- Pointwise pinned agreement for {subject}: GIVEN "
-        f"`TemplateAt` for the concrete term at the constructor "
-        f"chain's returned memory AND pointwise agreement "
-        f"(`{h_agree}`) between that memory and the callee ENTRY "
-        f"state's memory on every byte `TemplateAt` reads, THEN the "
-        f"readback's conclusion at the ENTRY memory — proved by "
-        f"`templatePinned_of_pinnedAddr_agree` feeding the "
-        f"`_carries_*` companion, no `sorry`.  The pointwise "
-        f"agreement is the hypothesis a walked argument-setup segment "
-        f"supplies byte-wise (per-store preservation composed); it is "
-        f"not discharged here (see the doc Status). -/\n"
-        f"theorem {name}{sig} ({w} : UInt64) ({mem} : Nat → UInt8) "
-        f"({mem_entry} : Nat → UInt8)\n"
-        f"    (hT : TemplateAt {mem} {w}.toNat {tmpl_app})\n"
-        f"    ({h_agree} : ∀ x, TemplatePinnedAddr {mem} {w}.toNat "
-        f"{tmpl_app} x → {mem_entry} x = {mem} x) :\n"
-        f"    {concl} := by\n"
-        f"  have hPin : TemplatePinned {mem} {mem_entry} "
-        f"{w}.toNat {tmpl_app} :=\n"
-        f"    templatePinned_of_pinnedAddr_agree {h_agree}\n"
-        f"  exact {carry_name} {' '.join(apply_args)}")
-
-
-def _template_freshens_text(inst_name, caller_params, sig_callee_params,
-                            read, tmpl_app, callee_arg_mode, subject):
-    """One `<caller>_freshens_*` companion to a `_pins_*` theorem
-    (round 29, locus 1): the carry with its pointwise-agreement
-    hypothesis replaced by the heap-vs-frame DISCHARGE PATH
-    (`lib/Extern.lean`): `TemplateHeapFresh mem w.toNat <term> lo hi`
-    (every pinned heap byte outside the frame interval `[lo, hi)`),
-    `hFrame` (every store of the segment `ws` lies in that interval),
-    and `hEntry` (the callee ENTRY memory IS the segment folded over
-    the chain's returned memory, `mem_write_u64_list mem ws`).  The
-    fold lemma `templatePinned_mem_write_u64_list_of_heapFresh`
-    composes the per-store preservation over the segment (pinned-set
-    congruence at each hop), giving the `TemplatePinned` the carry
-    consumes — no `sorry`.  The three premises are stated, not
-    smuggled: freshness itself is supplied by the `_supplies_*`
-    companion from the constructor contracts' heap-range field
-    (round 30), and supplying `hFresh`/`hFrame`/`hEntry` for a
-    concrete walked segment is the call-step composition's
-    remaining half (see the doc Status)."""
-    kind, i = read
-    name = inst_name.replace("_instantiates_", "_freshens_", 1)
-    carry_name = inst_name.replace("_instantiates_", "_carries_", 1)
-    taken = list(caller_params) + list(sig_callee_params)
-    w = _fresh_binder("w", taken)
-    mem = _fresh_binder("mem", taken + [w])
-    mem_entry = _fresh_binder("memEntry", taken + [w, mem])
-    lo = _fresh_binder("lo", taken + [w, mem, mem_entry])
-    hi = _fresh_binder("hi", taken + [w, mem, mem_entry, lo])
-    ws = _fresh_binder("ws", taken + [w, mem, mem_entry, lo, hi])
-    h_fresh = _fresh_binder("hFresh", taken + [w, mem, mem_entry, lo, hi, ws])
-    h_entry = _fresh_binder("hEntry",
-                            taken + [w, mem, mem_entry, lo, hi, ws, h_fresh])
-    h_frame = _fresh_binder("hFrame",
-                            taken + [w, mem, mem_entry, lo, hi, ws,
-                                     h_fresh, h_entry])
-    callee_binders = {}
-    parts = [f"({p} : UInt64)" for p in caller_params]
-    if callee_arg_mode == "return" and sig_callee_params:
-        callee_binders = _callee_binder_map(caller_params,
-                                            sig_callee_params)
-        parts += [f"({callee_binders[p]} : UInt64)"
-                  for p in sig_callee_params]
-    sig = (" " + " ".join(parts)) if parts else ""
-    concl = _template_arrival_conclusion(tmpl_app, w + ".toNat", kind, i,
-                                         mem=mem_entry)
-    apply_args = list(caller_params)
-    if callee_arg_mode == "return":
-        apply_args += [callee_binders[p] for p in sig_callee_params]
-    apply_args += [w, mem, mem_entry, "hT", "hPin"]
-    return (
-        f"/-- Heap-vs-frame freshness for {subject}: GIVEN "
-        f"`TemplateAt` for the concrete term at the constructor "
-        f"chain's returned memory, `TemplateHeapFresh` (every pinned "
-        f"heap byte outside the frame interval `[{lo}, {hi})`), "
-        f"`{h_entry}` (the callee ENTRY memory is the argument-setup "
-        f"segment `ws` folded over that memory) and `{h_frame}` "
-        f"(every store of `ws` lies in the frame interval), THEN the "
-        f"readback's conclusion at the ENTRY memory — proved by "
-        f"`templatePinned_mem_write_u64_list_of_heapFresh` (the "
-        f"per-store preservation composed over the segment) feeding "
-        f"the `_carries_*` companion, no `sorry`.  The freshness and "
-        f"segment premises are the hypotheses: supplying them for a "
-        f"concrete walked segment is the call-step composition's "
-        f"remaining half (see the doc Status). -/\n"
-        f"theorem {name}{sig} ({w} : UInt64) ({mem} : Nat → UInt8) "
-        f"({mem_entry} : Nat → UInt8) ({lo} {hi} : Nat)\n"
-        f"    ({ws} : List (Nat × UInt64))\n"
-        f"    (hT : TemplateAt {mem} {w}.toNat {tmpl_app})\n"
-        f"    ({h_fresh} : TemplateHeapFresh {mem} {w}.toNat "
-        f"{tmpl_app} {lo} {hi})\n"
-        f"    ({h_entry} : {mem_entry} = mem_write_u64_list {mem} {ws})\n"
-        f"    ({h_frame} : ∀ p ∈ {ws}, {lo} ≤ p.1 ∧ p.1 + 8 ≤ {hi}) :\n"
-        f"    {concl} := by\n"
-        f"  have hPin : TemplatePinned {mem} {mem_entry} "
-        f"{w}.toNat {tmpl_app} := by\n"
-        f"    rw [{h_entry}]\n"
-        f"    exact templatePinned_mem_write_u64_list_of_heapFresh "
-        f"{h_fresh} {h_frame}\n"
-        f"  exact {carry_name} {' '.join(apply_args)}")
-
-
-def _template_supplies_text(inst_name, caller_params, sig_callee_params,
-                            read, tmpl_app, callee_arg_mode, subject):
-    """One `<caller>_supplies_*` companion to a `_freshens_*` theorem
-    (round 30, locus 1): the freshens companion with its
-    `TemplateHeapFresh` hypothesis SUPPLIED by the constructor
-    contract's heap-range field instead of carried per byte.  The
-    signature names the contract field's shape over abstract binders:
-    `hHeap` (`∃ hlo hhi, TemplateHeapRange mem w.toNat <term> hlo hhi ∧
-    hhi ≤ sp` — `TemplateNewReturns.heap_range` /
-    `…X86.heap_range`, consequences `template_new_heap_range` /
-    `…_x86`) and `hsp` (`sp ≤ lo`, the frame interval starts at or
-    above the constructor call's stack pointer).  Discharging is
-    `templateHeapFresh_of_heapRange_disjoint` (heap interval below
-    `lo` by omega through `hsp`) into the freshens fold lemma, then
-    the `_carries_*` companion — no `sorry`.  NOT claimed by THIS
-    theorem, precisely: instantiating `hHeap`/`hsp`/`hEntry`/`hFrame`
-    from a concrete walked segment — `hHeap` instantiation at a
-    concrete chain return is the `_chains_*` companion's work (round
-    31; `hHeap` is a chain hypothesis's own field at the chain's
-    returned state), and segment identity (`hEntry`/`hFrame`) is the
-    walk's remaining half in both — the hypotheses now isolated
-    there, where `_freshens_*` carried freshness as a third."""
-    kind, i = read
-    name = inst_name.replace("_instantiates_", "_supplies_", 1)
-    carry_name = inst_name.replace("_instantiates_", "_carries_", 1)
-    taken = list(caller_params) + list(sig_callee_params)
-    w = _fresh_binder("w", taken)
-    mem = _fresh_binder("mem", taken + [w])
-    mem_entry = _fresh_binder("memEntry", taken + [w, mem])
-    lo = _fresh_binder("lo", taken + [w, mem, mem_entry])
-    hi = _fresh_binder("hi", taken + [w, mem, mem_entry, lo])
-    ws = _fresh_binder("ws", taken + [w, mem, mem_entry, lo, hi])
-    sp = _fresh_binder("sp", taken + [w, mem, mem_entry, lo, hi, ws])
-    heap_lo = _fresh_binder("heapLo", taken + [w, mem, mem_entry, lo, hi,
-                                              ws, sp])
-    heap_hi = _fresh_binder("heapHi", taken + [w, mem, mem_entry, lo, hi,
-                                              ws, sp, heap_lo])
-    h_heap = _fresh_binder("hHeap", taken + [w, mem, mem_entry, lo, hi,
-                                            ws, sp, heap_lo, heap_hi])
-    h_sp = _fresh_binder("hsp", taken + [w, mem, mem_entry, lo, hi, ws, sp,
-                                        heap_lo, heap_hi, h_heap])
-    h_entry = _fresh_binder("hEntry",
-                            taken + [w, mem, mem_entry, lo, hi, ws, sp,
-                                     heap_lo, heap_hi, h_heap, h_sp])
-    h_frame = _fresh_binder("hFrame",
-                            taken + [w, mem, mem_entry, lo, hi, ws, sp,
-                                     heap_lo, heap_hi, h_heap, h_sp,
-                                     h_entry])
-    h_fresh = _fresh_binder("hFresh",
-                            taken + [w, mem, mem_entry, lo, hi, ws, sp,
-                                     heap_lo, heap_hi, h_heap, h_sp,
-                                     h_entry, h_frame])
-    callee_binders = {}
-    parts = [f"({p} : UInt64)" for p in caller_params]
-    if callee_arg_mode == "return" and sig_callee_params:
-        callee_binders = _callee_binder_map(caller_params,
-                                            sig_callee_params)
-        parts += [f"({callee_binders[p]} : UInt64)"
-                  for p in sig_callee_params]
-    sig = (" " + " ".join(parts)) if parts else ""
-    concl = _template_arrival_conclusion(tmpl_app, w + ".toNat", kind, i,
-                                         mem=mem_entry)
-    apply_args = list(caller_params)
-    if callee_arg_mode == "return":
-        apply_args += [callee_binders[p] for p in sig_callee_params]
-    apply_args += [w, mem, mem_entry, "hT", "hPin"]
-    return (
-        f"/-- Heap-range supply for {subject}: GIVEN `TemplateAt` for "
-        f"the concrete term at the constructor chain's returned "
-        f"memory, the contract's heap-range fact (`{h_heap}`: every "
-        f"pinned byte lies in one heap interval wholly below the "
-        f"call stack pointer `{sp}` — `TemplateNewReturns.heap_range`"
-        f" / its X86 twin, at `template_new_heap_range`'s shape), "
-        f"`{h_sp}` (the frame interval starts at or above that stack "
-        f"pointer), `{h_entry}` (the callee ENTRY memory is the "
-        f"argument-setup segment `ws` folded over that memory) and "
-        f"`{h_frame}` (every store of `ws` lies in the frame "
-        f"interval), THEN the readback's conclusion at the ENTRY "
-        f"memory — proved by "
-        f"`templateHeapFresh_of_heapRange_disjoint` (freshness is "
-        f"arithmetic on the two intervals) into "
-        f"`templatePinned_mem_write_u64_list_of_heapFresh`, then the "
-        f"`_carries_*` companion, no `sorry`.  Supplying `{h_heap}` "
-        f"from a chain hypothesis's own `heap_range` field and "
-        f"`{h_entry}`/`{h_frame}` from a concrete walked segment is "
-        f"the call-step's remaining half (see the doc Status). -/\n"
-        f"theorem {name}{sig} ({w} : UInt64) ({mem} : Nat → UInt8) "
-        f"({mem_entry} : Nat → UInt8) ({lo} {hi} : Nat)\n"
-        f"    ({ws} : List (Nat × UInt64)) ({sp} : Nat)\n"
-        f"    (hT : TemplateAt {mem} {w}.toNat {tmpl_app})\n"
-        f"    ({h_heap} : ∃ {heap_lo} {heap_hi}, TemplateHeapRange "
-        f"{mem} {w}.toNat {tmpl_app} {heap_lo} {heap_hi} ∧ "
-        f"{heap_hi} ≤ {sp})\n"
-        f"    ({h_sp} : {sp} ≤ {lo})\n"
-        f"    ({h_entry} : {mem_entry} = mem_write_u64_list {mem} {ws})\n"
-        f"    ({h_frame} : ∀ p ∈ {ws}, {lo} ≤ p.1 ∧ p.1 + 8 ≤ {hi}) :\n"
-        f"    {concl} := by\n"
-        f"  obtain ⟨{heap_lo}, {heap_hi}, hRange, hbelow⟩ := {h_heap}\n"
-        f"  have {h_fresh} : TemplateHeapFresh {mem} {w}.toNat "
-        f"{tmpl_app} {lo} {hi} :=\n"
-        f"    templateHeapFresh_of_heapRange_disjoint hRange "
-        f"(Or.inl (by omega))\n"
-        f"  have hPin : TemplatePinned {mem} {mem_entry} "
-        f"{w}.toNat {tmpl_app} := by\n"
-        f"    rw [{h_entry}]\n"
-        f"    exact templatePinned_mem_write_u64_list_of_heapFresh "
-        f"{h_fresh} {h_frame}\n"
-        f"  exact {carry_name} {' '.join(apply_args)}")
-
-
-def _template_chains_text(inst_name, caller_params, sig_callee_params,
-                          read, tmpl_app, callee_arg_mode, subject):
-    """One `<caller>_chains_*` companion to a `_supplies_*` theorem
-    (round 31, locus 1): the supplies companion with its `hHeap`
-    hypothesis INSTANTIATED at a concrete chain return.  The
-    signature carries the constructor chain's own hypothesis shape
-    over an abstract `CallView` (`TemplateNewBody V sChain sChainRet
-    strsAddr interpsAddr strs interps` — instantiate with the chain
-    theorem's `h_T.toTemplateNewBody` at its call/returned states,
-    `strs`/`interps` the chain's lists, and `hTerm` by `rfl` once the
-    concrete term's def unfolds to `mojo_template_new strs
-    interps`), and freshness is discharged INSIDE by the contract's
-    `heap_range` field through `templateNewBody_templateAt_entry`
-    (lib/Extern.lean: heap interval below `V.sp sChain`, frame
-    interval at-or-above it, segment fold) — no `hHeap`/`hFresh`
-    premise remains.  NOT claimed, precisely: segment identity
-    (`hEntry`/`hFrame`, and the frame interval's `hsp`) from a
-    concrete walked argument-setup segment — those three premises
-    are the walk's named hypotheses, isolated there where
-    `_supplies_*` carried `hHeap`/`hsp` beside them."""
-    kind, i = read
-    name = inst_name.replace("_instantiates_", "_chains_", 1)
-    disch_name = inst_name.replace("_instantiates_", "_discharges_", 1)
-    taken = list(caller_params) + list(sig_callee_params)
-    sigma = _fresh_binder("σ", taken)
-    v = _fresh_binder("V", taken + [sigma])
-    s_chain = _fresh_binder("sChain", taken + [sigma, v])
-    s_ret = _fresh_binder("sChainRet", taken + [sigma, v, s_chain])
-    strs_addr = _fresh_binder("strsAddr",
-                              taken + [sigma, v, s_chain, s_ret])
-    interps_addr = _fresh_binder("interpsAddr",
-                                 taken + [sigma, v, s_chain, s_ret,
-                                          strs_addr])
-    strs = _fresh_binder("strs",
-                         taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                  interps_addr])
-    interps = _fresh_binder("interps",
-                            taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                     interps_addr, strs])
-    h_chain = _fresh_binder("hChain",
-                            taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                     interps_addr, strs, interps])
-    h_term = _fresh_binder("hTerm",
-                           taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                    interps_addr, strs, interps, h_chain])
-    mem_entry = _fresh_binder("memEntry",
-                              taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                       interps_addr, strs, interps, h_chain,
-                                       h_term])
-    lo = _fresh_binder("lo", taken + [sigma, v, s_chain, s_ret,
-                                      strs_addr, interps_addr, strs,
-                                      interps, h_chain, h_term, mem_entry])
-    hi = _fresh_binder("hi", taken + [sigma, v, s_chain, s_ret,
-                                      strs_addr, interps_addr, strs,
-                                      interps, h_chain, h_term, mem_entry,
-                                      lo])
-    ws = _fresh_binder("ws", taken + [sigma, v, s_chain, s_ret,
-                                      strs_addr, interps_addr, strs,
-                                      interps, h_chain, h_term, mem_entry,
-                                      lo, hi])
-    h_sp = _fresh_binder("hsp",
-                         taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                  interps_addr, strs, interps, h_chain,
-                                  h_term, mem_entry, lo, hi, ws])
-    h_entry = _fresh_binder("hEntry",
-                            taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                     interps_addr, strs, interps, h_chain,
-                                     h_term, mem_entry, lo, hi, ws, h_sp])
-    h_frame = _fresh_binder("hFrame",
-                            taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                     interps_addr, strs, interps, h_chain,
-                                     h_term, mem_entry, lo, hi, ws, h_sp,
-                                     h_entry])
-    h_tentry = _fresh_binder("hTentry",
-                             taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                      interps_addr, strs, interps, h_chain,
-                                      h_term, mem_entry, lo, hi, ws, h_sp,
-                                      h_entry, h_frame])
-    callee_binders = {}
-    parts = [f"({p} : UInt64)" for p in caller_params]
-    if callee_arg_mode == "return" and sig_callee_params:
-        callee_binders = _callee_binder_map(caller_params,
-                                            sig_callee_params)
-        parts += [f"({callee_binders[p]} : UInt64)"
-                  for p in sig_callee_params]
-    sig = (" " + " ".join(parts)) if parts else ""
-    ret_word = f"({v}.ret {s_ret})"
-    concl = _template_arrival_conclusion(tmpl_app, ret_word + ".toNat",
-                                         kind, i, mem=mem_entry)
-    apply_args = list(caller_params)
-    if callee_arg_mode == "return":
-        apply_args += [callee_binders[p] for p in sig_callee_params]
-    apply_args += [ret_word, mem_entry, h_tentry]
-    return (
-        f"/-- Concrete chain supply for {subject}: GIVEN the "
-        f"constructor chain's own return hypothesis at its returned "
-        f"state (`{h_chain}` over `{v}`/`{s_chain}`/`{s_ret}` — "
-        f"instantiate with the chain theorem's `h_T` body at the "
-        f"chain's lists, `{h_term}` by `rfl` for the concrete term), "
-        f"`{h_sp}` (the frame interval starts at-or-above the chain "
-        f"call's stack pointer), `{h_entry}` (the callee ENTRY "
-        f"memory is the argument-setup segment `ws` folded over the "
-        f"returned memory) and `{h_frame}` (every store of `ws` lies "
-        f"in the frame interval), THEN the readback's conclusion at "
-        f"the ENTRY memory — proved by "
-        f"`templateNewBody_templateAt_entry` (the contract's own "
-        f"`heap_range` field discharges freshness; no `hHeap` "
-        f"premise remains) feeding the `_discharges_*` companion, "
-        f"no `sorry`.  Supplying `{h_entry}`/`{h_frame}`/`{h_sp}` "
-        f"from a concrete walked segment is the call-step's "
-        f"remaining half (see the doc Status). -/\n"
-        f"theorem {name}{sig} ({sigma} : Type) ({v} : CallView {sigma}) "
-        f"({s_chain} {s_ret} : {sigma})\n"
-        f"    ({strs_addr} {interps_addr} : Nat)\n"
-        f"    ({strs} : List String) ({interps} : List Interpolation)\n"
-        f"    ({h_chain} : TemplateNewBody {v} {s_chain} {s_ret} "
-        f"{strs_addr} {interps_addr} {strs} {interps})\n"
-        f"    ({h_term} : {tmpl_app} = mojo_template_new {strs} "
-        f"{interps})\n"
-        f"    ({mem_entry} : Nat → UInt8) ({lo} {hi} : Nat)\n"
-        f"    ({ws} : List (Nat × UInt64))\n"
-        f"    ({h_sp} : {v}.sp {s_chain} ≤ {lo})\n"
-        f"    ({h_entry} : {mem_entry} = mem_write_u64_list "
-        f"({v}.mem {s_ret}) {ws})\n"
-        f"    ({h_frame} : ∀ p ∈ {ws}, {lo} ≤ p.1 ∧ p.1 + 8 ≤ {hi}) :\n"
-        f"    {concl} := by\n"
-        f"  have {h_tentry} : TemplateAt {mem_entry} "
-        f"{ret_word}.toNat (mojo_template_new {strs} {interps}) :=\n"
-        f"    templateNewBody_templateAt_entry {v} {s_chain} {s_ret} "
-        f"{strs_addr} {interps_addr} {strs} {interps} {h_chain} "
-        f"{h_entry} {h_frame} {h_sp}\n"
-        f"  rw [← {h_term}] at {h_tentry}\n"
-        f"  exact {disch_name} {' '.join(apply_args)}")
-
-
-def _template_walks_text(inst_name, caller_params, sig_callee_params,
-                          read, tmpl_app, callee_arg_mode, subject):
-    """One `<caller>_walks_*` companion to a `_chains_*` theorem
-    (round 32, locus 1): the chains companion with its segment-
-    identity hypotheses (`hEntry`/`hFrame`/`hsp` over the `memEntry`/
-    `lo`/`hi` binders) SUPPLIED BY CONSTRUCTION.  The entry memory in
-    the conclusion is not a binder: it is the segment `ws` folded over
-    the chain's returned memory (`mem_write_u64_list (V.mem
-    sChainRet) ws` — what a walked argument-setup segment leaves
-    behind), and the frame interval is `[V.sp sChain, V.sp sChain +
-    frameSize)`, so `hEntry` is `rfl` and `hsp` is `le_refl` inside
-    `templateNewBody_templateAt_walked` (lib/Extern.lean; arm/x86
-    wrappers `template_new_templateAt_walked`(+`_x86`)).  The one
-    remaining premise is the shape a walk emits per store (`hStores`:
-    the store address is the chain call's stack pointer plus a frame
-    offset within `frameSize` — the `STR` offsets read out of a
-    block run).  NOT claimed, precisely: extracting `ws`/`hStores`
-    from a concrete walked block-run segment between the chain `BL`
-    and the callee entry (the walk's remaining half, at
-    `emit_block`'s path in `_gen_universal_e2e_cfg`) — `ws` and
-    `frameSize` stay binders here, where `_chains_*` also carried
-    `memEntry`/`lo`/`hi` beside them."""
-    kind, i = read
-    name = inst_name.replace("_instantiates_", "_walks_", 1)
-    disch_name = inst_name.replace("_instantiates_", "_discharges_", 1)
-    taken = list(caller_params) + list(sig_callee_params)
-    sigma = _fresh_binder("σ", taken)
-    v = _fresh_binder("V", taken + [sigma])
-    s_chain = _fresh_binder("sChain", taken + [sigma, v])
-    s_ret = _fresh_binder("sChainRet", taken + [sigma, v, s_chain])
-    strs_addr = _fresh_binder("strsAddr",
-                              taken + [sigma, v, s_chain, s_ret])
-    interps_addr = _fresh_binder("interpsAddr",
-                                 taken + [sigma, v, s_chain, s_ret,
-                                          strs_addr])
-    strs = _fresh_binder("strs",
-                         taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                  interps_addr])
-    interps = _fresh_binder("interps",
-                            taken + [sigma, v, s_chain, s_ret,
-                                     strs_addr, interps_addr, strs])
-    h_chain = _fresh_binder("hChain",
-                            taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                     interps_addr, strs, interps])
-    h_term = _fresh_binder("hTerm",
-                           taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                    interps_addr, strs, interps, h_chain])
-    ws = _fresh_binder("ws", taken + [sigma, v, s_chain, s_ret,
-                                      strs_addr, interps_addr, strs,
-                                      interps, h_chain, h_term])
-    frame_size = _fresh_binder("frameSize",
-                               taken + [sigma, v, s_chain, s_ret,
-                                        strs_addr, interps_addr, strs,
-                                        interps, h_chain, h_term, ws])
-    h_stores = _fresh_binder("hStores",
-                             taken + [sigma, v, s_chain, s_ret,
-                                      strs_addr, interps_addr, strs,
-                                      interps, h_chain, h_term, ws,
-                                      frame_size])
-    h_tentry = _fresh_binder("hTentry",
-                             taken + [sigma, v, s_chain, s_ret,
-                                      strs_addr, interps_addr, strs,
-                                      interps, h_chain, h_term, ws,
-                                      frame_size, h_stores])
-    callee_binders = {}
-    parts = [f"({p} : UInt64)" for p in caller_params]
-    if callee_arg_mode == "return" and sig_callee_params:
-        callee_binders = _callee_binder_map(caller_params,
-                                            sig_callee_params)
-        parts += [f"({callee_binders[p]} : UInt64)"
-                  for p in sig_callee_params]
-    sig = (" " + " ".join(parts)) if parts else ""
-    ret_word = f"({v}.ret {s_ret})"
-    fold_mem = f"(mem_write_u64_list ({v}.mem {s_ret}) {ws})"
-    concl = _template_arrival_conclusion(tmpl_app, ret_word + ".toNat",
-                                         kind, i, mem=fold_mem)
-    apply_args = list(caller_params)
-    if callee_arg_mode == "return":
-        apply_args += [callee_binders[p] for p in sig_callee_params]
-    apply_args += [ret_word, fold_mem, h_tentry]
-    return (
-        f"/-- Walked-segment supply for {subject}: GIVEN the "
-        f"constructor chain's own return hypothesis at its returned "
-        f"state (`{h_chain}` over `{v}`/`{s_chain}`/`{s_ret}` — "
-        f"instantiate with the chain theorem's `h_T` body at the "
-        f"chain's lists, `{h_term}` by `rfl` for the concrete term), "
-        f"the argument-setup segment `ws` and `{h_stores}` (every "
-        f"store's address is the chain call's stack pointer plus a "
-        f"frame offset within `frameSize` — the shape a walked "
-        f"segment's `STR` offsets take), THEN the readback's "
-        f"conclusion over the segment folded over the returned "
-        f"memory — proved by `templateNewBody_templateAt_walked` "
-        f"(segment identity supplied by construction: the entry "
-        f"memory is the fold, the frame interval starts at the call's "
-        f"stack pointer; no `hEntry`/`hFrame`/`hsp` premise remains) "
-        f"feeding the `_discharges_*` companion, no `sorry`.  "
-        f"Extracting `ws`/`{h_stores}` from a concrete walked "
-        f"block-run segment is the walk's remaining half (see the "
-        f"doc Status). -/\n"
-        f"theorem {name}{sig} ({sigma} : Type) ({v} : CallView {sigma}) "
-        f"({s_chain} {s_ret} : {sigma})\n"
-        f"    ({strs_addr} {interps_addr} : Nat)\n"
-        f"    ({strs} : List String) ({interps} : List Interpolation)\n"
-        f"    ({h_chain} : TemplateNewBody {v} {s_chain} {s_ret} "
-        f"{strs_addr} {interps_addr} {strs} {interps})\n"
-        f"    ({h_term} : {tmpl_app} = mojo_template_new {strs} "
-        f"{interps})\n"
-        f"    ({ws} : List (Nat × UInt64)) ({frame_size} : Nat)\n"
-        f"    ({h_stores} : ∀ p ∈ {ws}, ∃ k, p.1 = {v}.sp {s_chain} "
-        f"+ k ∧ k + 8 ≤ {frame_size}) :\n"
-        f"    {concl} := by\n"
-        f"  have {h_tentry} : TemplateAt ({fold_mem}) "
-        f"{ret_word}.toNat (mojo_template_new {strs} {interps}) :=\n"
-        f"    templateNewBody_templateAt_walked {v} {s_chain} {s_ret} "
-        f"{strs_addr} {interps_addr} {strs} {interps} {h_chain} "
-        f"{h_stores}\n"
-        f"  rw [← {h_term}] at {h_tentry}\n"
-        f"  exact {disch_name} {' '.join(apply_args)}")
-
-
-def _walked_segment_offsets(mode, caller_name, callee_name, tc):
-    """The concrete walked argument-setup segment for one supply
-    site (round 33, locus 1): the stack-relative store offsets in
-    the CALLER fn's emitted code strictly between the produce
-    `BL`/`call` and the end `BL`/`call`, in PC order, or None when
-    the window cannot be named.
-
-    The window's ends are read off the generator's own CFG
-    (`_cfg_blocks`, arm64) or decoder (`formal.x86_64_decode`,
-    x86_64) over the caller fn's label range (threaded through
-    `tc["sect"]` by both `generate_*_proof` entry points; absent
-    sect — a hand-built tc — yields None and the `_walks_*`
-    companion stands alone).  `mode="param"`: the produce end is
-    the LAST `BL` to the `mojo_template_new` extern stub before
-    the (unique) `BL` to the callee, which is the end.  A literal
-    supply's chain BL to `mojo_template_new` may itself be past
-    an interpolation chain; only the last one is the segment
-    start, since the segment is what the walk crosses between
-    the chain's return and the callee entry.  `mode="return"`:
-    the produce end is the (unique) call to the helper callee in
-    the caller (a second call to the same callee makes the site
-    ambiguous and yields None), and the end is the LAST call in
-    the caller range after it — the gated read's own call in the
-    measured shapes (`printf` after the argument setup), with
-    any intervening call's PCs inside the window by PC order,
-    not by execution path (not claimed otherwise).  A store
-    counts when it is stack-relative with a non-negative offset
-    (arm64 `STR` unsigned-immediate / `STUR` at Rn=SP; x86_64
-    `mov %reg, disp(%rsp)` with no index register): the shape
-    `templateNewBody_templateAt_walked`'s `hStores` states
-    (`p.1 = V.sp sChain + k`).  Pre-index/negative-offset forms
-    are not in this segment (named here, not silently dropped
-    from the claim).  Returns `(offsets, produce_pc, end_pc)` —
-    an empty offset list is a real answer (no such store in the
-    window), not a failure.  Everything here is formal-only
-    reads of already-emitted code; no code is re-emitted."""
-    sect = (tc or {}).get("sect") if isinstance(tc, dict) else None
-    if not sect:
-        return None
-    rng = (sect.get("ranges") or {}).get(caller_name)
-    if not rng:
-        return None
-    lo, hi = rng
-    base = sect.get("base")
-    labels = sect.get("labels") or {}
-    extern = sect.get("extern") or {}
-    arch = sect.get("arch")
-    if arch == "arm64":
-        words = sect.get("words") or {}
-        try:
-            blocks = _cfg_blocks(words, lo, hi)
-        except Exception:
-            return None
-        bls = []
-        for b in blocks:
-            if b["kind"] == "bl" and b["instrs"] and len(b["targets"]) > 1:
-                bls.append((b["instrs"][-1], b["targets"][1]))
-        if mode == "param":
-            callee_pc = labels.get(callee_name)
-            ends = [pc for pc, t in bls if t == callee_pc]
-            if len(ends) != 1:
-                return None
-            end = ends[0]
-            # The produce site is read from the codegen's own
-            # extern-call record (`info["extern_calls"]` addrs are
-            # BL SITE pcs, threaded as `extern_sites`): in the
-            # bytes this generator walks, an extern BL's immediate
-            # is a pre-relocation placeholder, so its decoded
-            # target names no stub — the site list is the only
-            # record of which BL calls `mojo_template_new`.
-            sites = (sect.get("extern_sites") or {}).get(
-                "mojo_template_new") or []
-            prods = [pc for pc in sites if lo <= pc < hi and pc < end]
-            if not prods:
-                return None
-            prod = max(prods)
-        else:
-            callee_pc = labels.get(callee_name)
-            prods = [pc for pc, t in bls if t == callee_pc]
-            if len(prods) != 1:
-                return None
-            prod = prods[0]
-            ends = [pc for pc, t in bls if pc > prod]
-            if not ends:
-                return None
-            end = max(ends)
-        offs = []
-        pc = prod + 4
-        while pc < end:
-            w = words.get(pc)
-            if w is not None:
-                if (w & 0xFFC00000 == 0xF9000000
-                        and ((w >> 5) & 31) == 31):
-                    offs.append(((w >> 10) & 0xFFF) * 8)
-                elif (w & 0xFFE00C00 == 0xF8000000
-                        and ((w >> 5) & 31) == 31):
-                    imm9 = (w >> 12) & 0x1FF
-                    if imm9 & 0x100:
-                        imm9 -= 0x200
-                    if imm9 >= 0:
-                        offs.append(imm9)
-            pc += 4
-        return (offs, prod, end)
-    if arch == "x86_64":
-        code = sect.get("code")
-        if code is None or base is None:
-            return None
-        try:
-            from formal.x86_64_decode import decode_all
-            insns = decode_all(code, lo - base, hi - base)
-        except Exception:
-            return None
-        calls = []
-        for ins in insns:
-            if ins.form == "call_rel32":
-                calls.append((base + ins.offset,
-                              base + ins.offset + ins.length + ins.imm))
-        if mode == "param":
-            callee_pc = labels.get(callee_name)
-            ends = [pc for pc, t in calls if t == callee_pc]
-            if len(ends) != 1:
-                return None
-            end = ends[0]
-            # As on arm64: the produce site is the codegen's
-            # recorded extern-call SITE pc (an extern `call`'s
-            # rel32 is a pre-link placeholder in these bytes, so
-            # its decoded target names no stub).
-            sites = (sect.get("extern_sites") or {}).get(
-                "mojo_template_new") or []
-            prods = [pc for pc in sites if lo <= pc < hi and pc < end]
-            if not prods:
-                return None
-            prod = max(prods)
-        else:
-            callee_pc = labels.get(callee_name)
-            prods = [pc for pc, t in calls if t == callee_pc]
-            if len(prods) != 1:
-                return None
-            prod = prods[0]
-            ends = [pc for pc, t in calls if pc > prod]
-            if not ends:
-                return None
-            end = max(ends)
-        offs = []
-        for ins in insns:
-            pc = base + ins.offset
-            if not (prod < pc < end):
-                continue
-            if ins.form != "mov_rm64_r64" or ins.mem_base != 4:
-                continue
-            if ins.mem_disp < 0:
-                continue
-            if ins.has_sib:
-                # rsp-relative addressing carries a SIB byte; only
-                # the no-index form (index field 4, REX.X clear)
-                # has the plain `sp + disp` address this segment
-                # states.  An indexed form's address depends on
-                # the index register and is not named here.
-                p = 1 if ins.rex else 0
-                sib_at = ins.offset + p + 2
-                if sib_at >= len(code):
-                    continue
-                sib = code[sib_at]
-                index = (sib >> 3) & 7
-                rex_x = (ins.rex >> 1) & 1 if ins.rex else 0
-                if index != 4 or rex_x:
-                    continue
-            offs.append(ins.mem_disp)
-        return (offs, prod, end)
-    return None
-
-
-def _template_segments_text(inst_name, caller_params, sig_callee_params,
-                            read, tmpl_app, callee_arg_mode, subject,
-                            segment):
-    """One `<caller>_segments_*` companion to a `_walks_*` theorem
-    (round 33, locus 1): the walks companion INSTANTIATED at the
-    concrete walked segment `_walked_segment_offsets` scanned out
-    of the caller fn's emitted code — `ws` is the literal list of
-    `(V.sp sChain + offset, segVal)` pairs at the scanned offsets
-    (the stored VALUES stay binders: the walk's step facts supply
-    them at an instantiation, and `hStores` does not depend on
-    them), `frameSize` is the concrete numeral one past the last
-    scanned store, and `hStores` is PROVED inside by finite
-    cases over the literal list — no `ws`/`frameSize`/`hStores`
-    binder remains in this signature.  An empty scan (no
-    stack-relative store in the window) instantiates at `[]` with
-    `frameSize` 0 and a vacuous `hStores`.  NOT claimed,
-    precisely: that the scanned window is the execution path
-    between the chain's return and the callee entry (it is the
-    PC interval between the two named calls in the caller range,
-    in PC order — see `_walked_segment_offsets`), nor any store
-    form outside its scan (pre-index, negative-offset, indexed).
-    The conclusion is the `_walks_*` conclusion at this `ws`,
-    proved by applying that theorem — no `sorry`."""
-    offsets, prod_pc, end_pc = segment
-    kind, i = read
-    name = inst_name.replace("_instantiates_", "_segments_", 1)
-    walks_name = inst_name.replace("_instantiates_", "_walks_", 1)
-    taken = list(caller_params) + list(sig_callee_params)
-    sigma = _fresh_binder("σ", taken)
-    v = _fresh_binder("V", taken + [sigma])
-    s_chain = _fresh_binder("sChain", taken + [sigma, v])
-    s_ret = _fresh_binder("sChainRet", taken + [sigma, v, s_chain])
-    strs_addr = _fresh_binder("strsAddr",
-                              taken + [sigma, v, s_chain, s_ret])
-    interps_addr = _fresh_binder("interpsAddr",
-                                 taken + [sigma, v, s_chain, s_ret,
-                                          strs_addr])
-    strs = _fresh_binder("strs",
-                         taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                  interps_addr])
-    interps = _fresh_binder("interps",
-                            taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                     interps_addr, strs])
-    h_chain = _fresh_binder("hChain",
-                            taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                     interps_addr, strs, interps])
-    h_term = _fresh_binder("hTerm",
-                           taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                    interps_addr, strs, interps, h_chain])
-    vals = []
-    for _j in range(len(offsets)):
-        _val = _fresh_binder(f"seg{_j}",
-                             taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                      interps_addr, strs, interps, h_chain,
-                                      h_term] + vals)
-        vals.append(_val)
-    h_seg = _fresh_binder("hSeg",
-                          taken + [sigma, v, s_chain, s_ret, strs_addr,
-                                   interps_addr, strs, interps, h_chain,
-                                   h_term] + vals)
-    callee_binders = {}
-    parts = [f"({p} : UInt64)" for p in caller_params]
-    if callee_arg_mode == "return" and sig_callee_params:
-        callee_binders = _callee_binder_map(caller_params,
-                                            sig_callee_params)
-        parts += [f"({callee_binders[p]} : UInt64)"
-                  for p in sig_callee_params]
-    parts += [f"({x} : UInt64)" for x in vals]
-    sig = (" " + " ".join(parts)) if parts else ""
-    ret_word = f"({v}.ret {s_ret})"
-    frame_size = max([o + 8 for o in offsets], default=0)
-    if offsets:
-        ws_term = ("[" + ", ".join(
-            f"({v}.sp {s_chain} + {o}, {val})"
-            for o, val in zip(offsets, vals)) + "]")
-    else:
-        ws_term = "[]"
-    fold_mem = f"(mem_write_u64_list ({v}.mem {s_ret}) {ws_term})"
-    concl = _template_arrival_conclusion(tmpl_app, ret_word + ".toNat",
-                                         kind, i, mem=fold_mem)
-    apply_args = list(caller_params)
-    if callee_arg_mode == "return":
-        apply_args += [callee_binders[p] for p in sig_callee_params]
-    apply_args += [sigma, v, s_chain, s_ret, strs_addr, interps_addr,
-                   strs, interps, h_chain, h_term, ws_term,
-                   str(frame_size), h_seg]
-    if offsets:
-        _cases = ("rcases hp with " +
-                  "|".join(["rfl"] * len(offsets)))
-        _proof_lines = (
-            f"  have {h_seg} : ∀ p ∈ {ws_term}, ∃ k, p.1 = "
-            f"{v}.sp {s_chain} + k ∧ k + 8 ≤ {frame_size} := by\n"
-            f"    intro p hp\n"
-            f"    simp only [List.mem_cons, List.not_mem_nil, or_false] "
-            f"at hp\n"
-            f"    {_cases}\n" +
-            "".join(f"    · exact ⟨{o}, rfl, by omega⟩\n"
-                    for o in offsets))
-    else:
-        _proof_lines = (
-            f"  have {h_seg} : ∀ p ∈ ([] : List (Nat × UInt64)), ∃ k, "
-            f"p.1 = {v}.sp {s_chain} + k ∧ k + 8 ≤ {frame_size} := by\n"
-            f"    intro p hp\n"
-            f"    simp at hp\n")
-    return (
-        f"/-- Scanned-segment supply for {subject}: the `_walks_*` "
-        f"companion instantiated at the concrete walked segment "
-        f"scanned from the caller fn's emitted code between the "
-        f"produce call at {prod_pc:#x} and the end call at "
-        f"{end_pc:#x} — `ws` is the literal list of the scanned "
-        f"stack-relative stores at offsets {offsets} (stored "
-        f"values are the `seg` binders), `frameSize` is the "
-        f"concrete {frame_size}, and the per-store shape is "
-        f"PROVED inside by finite cases over that list — no "
-        f"`ws`/`frameSize`/`hStores` premise remains, proved by "
-        f"applying `{walks_name}`, no `sorry`.  The scan window "
-        f"is the PC interval between the two named calls (see "
-        f"`_walked_segment_offsets`); store forms outside it "
-        f"(pre-index, negative-offset, indexed) are not claimed. "
-        f"-/\n"
-        f"theorem {name}{sig} ({sigma} : Type) ({v} : CallView {sigma}) "
-        f"({s_chain} {s_ret} : {sigma})\n"
-        f"    ({strs_addr} {interps_addr} : Nat)\n"
-        f"    ({strs} : List String) ({interps} : List Interpolation)\n"
-        f"    ({h_chain} : TemplateNewBody {v} {s_chain} {s_ret} "
-        f"{strs_addr} {interps_addr} {strs} {interps})\n"
-        f"    ({h_term} : {tmpl_app} = mojo_template_new {strs} "
-        f"{interps}) :\n"
-        f"    {concl} := by\n"
-        f"{_proof_lines}"
-        f"  exact {walks_name} {' '.join(apply_args)}")
-
-
-def _call_nodes_in(fn):
-    """Every `Call` node in `fn`'s body, in encounter order."""
-    out = []
-
-    def walk(node_):
-        if node_ is None or isinstance(node_, (str, int, float, bool)):
-            return
-        if isinstance(node_, (list, tuple)):
-            for x in node_:
-                walk(x)
-            return
-        if isinstance(node_, dict):
-            for x in node_.values():
-                walk(x)
-            return
-        if isinstance(node_, Call):
-            out.append(node_)
-        for f in getattr(node_, "__dataclass_fields__", {}):
-            walk(getattr(node_, f))
-
-    walk(getattr(fn, "body", None) or [])
-    return out
-
-
-def _tstring_instantiation_chunks(fn, tc, scope, infos):
-    """The `<fn>_instantiates_*` composition theorems for `fn`'s
-    Template supplies (the TemplateAt-instantiation locus's wiring).
-
-    Two supply shapes, both stated in `_template_instantiation_text`:
-    a Template passed to a callee's `Template` parameter (literal or
-    via-name argument whose caller's plan info exists), specialised
-    from the callee's param readback; and a Template RETURNED by a
-    helper to a gated binding, specialised from the caller's return
-    readback to the unanimous-shape concrete term (the callee's
-    return-literal/bound def, or the forwarded argument's own info).
-    Every theorem cited is declared EARLIER in the file: emission
-    (`_go_defs_for`'s callee-first DFS) emits every callee's defs
-    before its caller's, and both supply shapes here are DIRECT
-    calls in `fn`, so the callee's readbacks (and, for a
-    return-literal/bound callee, its Template def) precede this
-    function's chunks, whose own param/return readbacks precede
-    these compositions within the chunk list.
-    """
-    from formal import model as M
-    fns_by_name = {}
-    try:
-        if isinstance(scope, dict):
-            fns_by_name = {k: v for k, v in scope.items()
-                           if hasattr(v, "body")}
-    except Exception:
-        fns_by_name = {}
-    if fn.name not in fns_by_name:
-        return []
-    params = [p[0] for p in (fn.params or [])]
-    # Caller infos by the two keys a supply argument can carry: a
-    # binding's target name, a literal's node identity.
-    by_target, by_node = {}, {}
-    for k, info in enumerate(infos):
-        if info.get("literal"):
-            by_node[id(info["node"])] = k
-        else:
-            by_target.setdefault(info["target"], k)
-
-    def arg_info_idx(a):
-        if isinstance(a, Var):
-            return by_target.get(a.name)
-        if _is_tstring(a):
-            return by_node.get(id(a))
-        return None
-
-    def term_app(owner_name, k, app_params):
-        app = (" " + " ".join(app_params)) if app_params else ""
-        return f"({owner_name}_template_{k}{app})"
-
-    out, emitted = [], set()
-    # (a) Param supply: literal/via-name argument to a gated
-    # Template parameter of an earlier callee.
-    for call in _call_nodes_in(fn):
-        if not isinstance(getattr(call, "func", None), Var):
-            continue
-        callee = fns_by_name.get(call.func.name)
-        if callee is None or callee is fn:
-            continue
-        callee_params = [p[0] for p in (getattr(callee, "params", None) or [])]
-        for idx, a in enumerate(getattr(call, "args", None) or []):
-            if idx >= len(callee_params):
-                continue
-            pname = callee_params[idx]
-            ann = M.param_annotation(callee, pname)
-            if not ann or M.annotation_base_name(ann) != "Template":
-                continue
-            sites = _tstring_param_sites(callee, pname)
-            if not sites:
-                continue
-            k = arg_info_idx(a)
-            if k is None:
-                continue
-            for r, read in enumerate(sites):
-                name = f"{fn.name}_instantiates_{callee.name}_{pname}_{r}"
-                if name in emitted:
-                    continue
-                emitted.add(name)
-                _subj = (f"`{fn.name}`'s supply of a Template to "
-                         f"`{callee.name}`'s parameter `{pname}`")
-                out.append(_template_instantiation_text(
-                    name, params, callee_params, read,
-                    term_app(fn.name, k, params),
-                    f"{callee.name}_template_param_read_{pname}_{r}",
-                    "param", f"{fn.name}_template_{k}",
-                    _subj,
-                    pname=pname))
-                out.append(_template_discharge_text(
-                    name, params, [], read,
-                    term_app(fn.name, k, params), "param", _subj))
-                out.append(_template_carry_text(
-                    name, params, [], read,
-                    term_app(fn.name, k, params), "param", _subj))
-                out.append(_template_pins_text(
-                    name, params, [], read,
-                    term_app(fn.name, k, params), "param", _subj))
-                out.append(_template_freshens_text(
-                    name, params, [], read,
-                    term_app(fn.name, k, params), "param", _subj))
-                out.append(_template_supplies_text(
-                    name, params, [], read,
-                    term_app(fn.name, k, params), "param", _subj))
-                out.append(_template_chains_text(
-                    name, params, [], read,
-                    term_app(fn.name, k, params), "param", _subj))
-                out.append(_template_walks_text(
-                    name, params, [], read,
-                    term_app(fn.name, k, params), "param", _subj))
-                _seg = _walked_segment_offsets(
-                    "param", fn.name, callee.name, tc)
-                if _seg is not None:
-                    out.append(_template_segments_text(
-                        name, params, [], read,
-                        term_app(fn.name, k, params), "param", _subj,
-                        _seg))
-    # (b) Helper-return supply: a gated binding from a call whose
-    # unanimous return shape names a concrete term.
-    callee_infos_cache = {}
-
-    def callee_infos(callee):
-        if callee.name not in callee_infos_cache:
-            try:
-                callee_infos_cache[callee.name] = \
-                    _tstring_template_plan(callee, tc, scope,
-                                           _instantiate=False)[1]
-            except Exception:
-                callee_infos_cache[callee.name] = []
-        return callee_infos_cache[callee.name]
-
-    _sb_inst = getattr(scope, "structs_by_name", None) \
-        or getattr(scope, "structs", None) or {}
-
-    def shape_term(callee, shape, call):
-        """`(tmpl_app, bound_decl, sig_callee_params)` for a unanimous
-        return shape made at THIS call, or None when no concrete term
-        can be named (a field shape, or a forwarded argument with no
-        caller info).  Shared by the bound-name and direct-base
-        supplies below — one term computation for both."""
-        callee_params = [p[0] for p in (getattr(callee, "params", None)
-                                        or [])]
-        if shape[0] == "param":
-            # Forwarded: the concrete term is the ARGUMENT's info at
-            # the returned parameter's position.
-            pos = callee_params.index(shape[1]) \
-                if shape[1] in callee_params else -1
-            args = getattr(call, "args", None) or []
-            k = arg_info_idx(args[pos]) if 0 <= pos < len(args) else None
-            if k is None:
-                return None
-            return (term_app(fn.name, k, params),
-                    f"{fn.name}_template_{k}", [])
-        # The callee's own return def (literal or bound), declared
-        # earlier by the callee-first emission.
-        k = None
-        for j, info in enumerate(callee_infos(callee)):
-            if shape[0] == "literal" \
-                    and info.get("literal") \
-                    and info["node"] is shape[1]:
-                k = j
-                break
-            if shape[0] == "bound" and not info.get("literal") \
-                    and info["target"] == shape[1]:
-                k = j
-                break
-        if k is None:
-            return None
-        binders = _callee_binder_map(params, callee_params)
-        return (term_app(callee.name, k,
-                         [binders[p] for p in callee_params]),
-                f"{callee.name}_template_{k}", callee_params)
-
-    for _st, nm, callee_name, sites in _tstring_call_result_bindings(
-            fn, fns_by_name, _sb_inst):
-        callee = fns_by_name.get(callee_name)
-        if callee is None or callee is fn:
-            continue
-        shape = _fn_return_template_shape(callee, _sb_inst)
-        if shape is None:
-            continue
-        _st_term = shape_term(callee, shape, getattr(_st, "value", None))
-        if _st_term is None:
-            continue
-        tmpl_app, bound_decl, sig_callee_params = _st_term
-        for r, read in enumerate(sites):
-            name = f"{fn.name}_instantiates_{callee_name}_return_{nm}_{r}"
-            if name in emitted:
-                continue
-            emitted.add(name)
-            _subj_r = (f"`{fn.name}`'s Template result of "
-                       f"`{callee_name}(...)` bound to `{nm}`")
-            out.append(_template_instantiation_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                f"{fn.name}_template_return_read_{nm}_{r}",
-                "return", bound_decl, _subj_r))
-            out.append(_template_discharge_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_r))
-            out.append(_template_carry_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_r))
-            out.append(_template_pins_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_r))
-            out.append(_template_freshens_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_r))
-            out.append(_template_supplies_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_r))
-            out.append(_template_chains_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_r))
-            out.append(_template_walks_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_r))
-            _seg = _walked_segment_offsets(
-                "return", fn.name, callee_name, tc)
-            if _seg is not None:
-                out.append(_template_segments_text(
-                    name, params, sig_callee_params, read, tmpl_app,
-                    "return", _subj_r, _seg))
-    # (c) Direct-base supply (round 26, locus 4): a gated read whose
-    # base is the call itself — the same shape computation over THIS
-    # call node, specialised from the direct call readback.
-    for _call, callee_name, _rsites in _tstring_direct_call_sites(
-            fn, fns_by_name, _sb_inst):
-        callee = fns_by_name.get(callee_name)
-        if callee is None or callee is fn:
-            continue
-        shape = _fn_return_template_shape(callee, _sb_inst)
-        if shape is None:
-            continue
-        _st_term = shape_term(callee, shape, _call)
-        if _st_term is None:
-            continue
-        tmpl_app, bound_decl, sig_callee_params = _st_term
-        for r, read in _rsites:
-            name = f"{fn.name}_instantiates_{callee_name}_call_{r}"
-            if name in emitted:
-                continue
-            emitted.add(name)
-            _subj_c = (f"`{fn.name}`'s direct Template result of "
-                       f"`{callee_name}(...)`")
-            out.append(_template_instantiation_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                f"{fn.name}_template_call_read_{callee_name}_{r}",
-                "return", bound_decl, _subj_c))
-            out.append(_template_discharge_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_c))
-            out.append(_template_carry_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_c))
-            out.append(_template_pins_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_c))
-            out.append(_template_freshens_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_c))
-            out.append(_template_supplies_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_c))
-            out.append(_template_chains_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_c))
-            out.append(_template_walks_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_c))
-            _seg = _walked_segment_offsets(
-                "return", fn.name, callee_name, tc)
-            if _seg is not None:
-                out.append(_template_segments_text(
-                    name, params, sig_callee_params, read, tmpl_app,
-                    "return", _subj_c, _seg))
-    # (d) Call-arrived element supply (round 26, locus 6): the same
-    # shape computation over the ELEMENT's call node, specialised
-    # from the generic list readback.
-    for _lname, _k, callee_name, _call, _rsites in \
-            _tstring_list_call_sites(fn, fns_by_name, _sb_inst):
-        callee = fns_by_name.get(callee_name)
-        if callee is None or callee is fn:
-            continue
-        shape = _fn_return_template_shape(callee, _sb_inst)
-        if shape is None:
-            continue
-        _st_term = shape_term(callee, shape, _call)
-        if _st_term is None:
-            continue
-        tmpl_app, bound_decl, sig_callee_params = _st_term
-        for r, read in _rsites:
-            name = (f"{fn.name}_instantiates_{callee_name}_list"
-                    f"_{_lname}_{_k}_{r}")
-            if name in emitted:
-                continue
-            emitted.add(name)
-            _subj_l = (f"`{fn.name}`'s Template element "
-                       f"`{_lname}[{_k}]` arrived by "
-                       f"`{callee_name}(...)`")
-            out.append(_template_instantiation_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                f"{fn.name}_template_list_read_{_lname}_{_k}_{r}",
-                "return", bound_decl, _subj_l))
-            out.append(_template_discharge_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_l))
-            out.append(_template_carry_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_l))
-            out.append(_template_pins_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_l))
-            out.append(_template_freshens_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_l))
-            out.append(_template_supplies_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_l))
-            out.append(_template_chains_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_l))
-            out.append(_template_walks_text(
-                name, params, sig_callee_params, read, tmpl_app,
-                "return", _subj_l))
-            _seg = _walked_segment_offsets(
-                "return", fn.name, callee_name, tc)
-            if _seg is not None:
-                out.append(_template_segments_text(
-                    name, params, sig_callee_params, read, tmpl_app,
-                    "return", _subj_l, _seg))
-    return out
-
-
-def _model_entry_env(tc, params):
-    """The environment `_gen_go`'s fold starts from: the parameter binders,
-    t-wrapped at their declared widths for the typed model.
-
-    One definition because two readers need it to agree: `_gen_go`'s typed
-    branch folds from it, and the machine-side Template chain
-    (`_gen_template_post_extern_chains`) renders the SAME field terms through
-    the SAME environment — a chain that rendered a field in a different env
-    than the model that emitted its `Template` def would state the two halves
-    of one program about different values."""
-    if tc and tc.get("typed"):
-        vtypes = (tc or {}).get("vtypes") or {}
-        return {p: _t_wrap(p, vtypes.get(p) or DEFAULT_INT_TYPE) for p in params}
-    return {p: p for p in params}
-
-
-def _tstring_template_plan(fn, tc=None, scope=None, env0=None,
-                           _instantiate=True):
-    """`(chunks, infos)` — the Template model terms for fn's dead and
-    readback top-level t-string bindings, and the per-binding parts.
-
-    `chunks` are the Lean definition texts (`_gen_go` emits them beside
-    `<fn>_go`); `infos[i]` is the structured form of chunk i — target, the
-    PEP 750 split, and per-field `(expr_text, spec, conv, value term)` —
-    which is what the machine-side chain (`_gen_template_post_extern_chains`)
-    instantiates the constructor contracts with.  The two must agree, and
-    they do because both read this one function's output: the def names are
-    `<fn>_template_<i>` in `infos` order.
-
-    The environment fold mirrors `_stmts_go`'s: `_bind_one` over the
-    statements up to each binding (a tagged dead binding binds nothing — the
-    tag is what `_bind_one` itself reads), stopping at the first `Return`
-    because `_stmts_go` short-circuits there too.  A field expression the
-    renderer refuses propagates: the Template would hold a value the model
-    cannot name, and the refusal is the pre-mechanism behaviour.
-    """
-    from formal import model as M
-    params = [p[0] for p in (fn.params or [])]
-    param = params[0] if params else "n"
-    vtypes = (tc or {}).get("vtypes") or {}
-    call_types = (tc or {}).get("call_types") or {}
-    typed = bool(tc and tc.get("typed"))
-    render = _expr_go_t if typed else _expr_go
-    # Direct-call `.value` registrations (round 27, locus 4) BEFORE
-    # this plan's own fold: a later binding's field (or the fold's
-    # `_bind_one` below) naming a direct-`.value` result resolves
-    # through them.
-    _register_tstring_call_bases(fn, tc, scope, typed)
-    # Dead bindings and readback bindings term the same way (a `Template`
-    # def the chains instantiate); they differ only in `reads` — empty for
-    # dead, the gated sites for readback, each of which also gets its
-    # readback theorem chunk right after the def.  The two analyses are
-    # disjoint by construction (dead = no reads, readback = only gated
-    # reads), so one map keyed by statement serves both.
-    dead = {(id(st)): (name, node, [])
-            for st, name, node in _tstring_dead_bindings(fn)}
-    for st, name, node, sites in _tstring_readback_bindings(fn):
-        dead[id(st)] = (name, node, sites)
-    env = dict(env0) if env0 is not None else {p: p for p in params}
-    chunks, infos = [], []
-
-    def add_info(target, node, reads, env_now, literal=False):
-        # The binding index is the infos position, NOT len(chunks): a
-        # readback binding's theorems are chunks too, and the chain
-        # names its Template `<fn>_template_<k>` by infos order — the
-        # two numberings must not drift apart.
-        bidx = len(infos)
-        refusal = M.tstring_build_refusal(node)
-        if refusal is not None:
-            # The build refused this shape before the image existed, so
-            # reaching here means a caller bypassed the pipeline; the
-            # refusal is the same one the emitters raise.
-            raise NotImplementedError(refusal)
-        strings, interps = M.tstring_template_parts(node)
-        interp_parts = []
-        for expr_text, spec, conv in interps:
-            if conv not in _TSTRING_CONV_LEAN:
-                raise NotImplementedError(
-                    f"model: a t-string field carries the conversion "
-                    f"`!{conv}`, which has no `Conversion` constructor "
-                    f"to cite in the Template term")
-            field = M.tstring_expr_node(expr_text, node)
-            term = render(field, param, env_now, vtypes, call_types, scope)
-            interp_parts.append({"expr": expr_text, "spec": spec,
-                                 "conv": conv, "term": term})
-        chunks.append(_template_def_text(fn.name, bidx, target,
-                                         params, strings, interp_parts,
-                                         readback=bool(reads),
-                                         literal=literal))
-        info = {"target": target, "node": node, "strings": strings,
-                "interps": interp_parts, "reads": reads,
-                "readback": bool(reads), "literal": literal}
-        infos.append(info)
-        # Register for the gated `.value` arms: the fold that follows
-        # this plan (same scope object, `_scope_of(tc)`) resolves a
-        # value-position read through the sentinel/literal identity to
-        # this info's field terms, under THIS model's rendering.
-        if scope is not None:
-            try:
-                if literal:
-                    reg = getattr(scope, "tstring_literals", None)
-                    if reg is None:
-                        reg = {}
-                        scope.tstring_literals = reg
-                    reg[(typed, id(node))] = info
-                else:
-                    reg = getattr(scope, "tstring_templates", None)
-                    if reg is None:
-                        reg = {}
-                        scope.tstring_templates = reg
-                    reg[(typed, target)] = info
-            except Exception:
-                pass
-        for r, read in enumerate(reads):
-            chunks.append(_template_readback_text(
-                fn.name, bidx, r, params, info, read))
-
-    for st in (fn.body or []):
-        if isinstance(st, Return):
-            # A returned t-string literal registers here (before the
-            # break the fold mirrors): its Template def + chain are
-            # the callee-side half of helper-return threading.
-            for ev in _tstring_stmt_events(st, dead):
-                if ev[0] != "binding":
-                    add_info(M.spelled(ev[1]), ev[1], ev[2], env, literal=True)
-            break
-        key = id(st)
-        if key in dead:
-            name, node, reads = dead[key]
-            add_info(name, node, reads, env)
-            # Still fold the statement: a readback binding binds its
-            # sentinel here, and a LATER statement's gated `.value`
-            # read (or a later binding's field term naming this one)
-            # resolves through this fold's env — skipping it left the
-            # plan's own fold unable to render `x = t.…​.value`.
-            env = _bind_one(env, st, param, render, vtypes, call_types,
-                            scope)
-            continue
-        # Nested binding statements and literal-base gated reads in
-        # this (possibly compound) statement, in encounter order —
-        # the order their constructor BLs occur, which is what the
-        # chain's site mapping counts.  Field terms render in the
-        # env at this statement: a field naming a branch-local the
-        # top-level fold has not bound refuses at render, honestly.
-        for ev in _tstring_stmt_events(st, dead):
-            if ev[0] == "binding":
-                _bn, _bnode, _breads = dead[id(ev[1])]
-                add_info(_bn, _bnode, _breads, env)
-            elif ev[0] == "element":
-                # A bound list's t-string element: registered by
-                # node identity like a literal, and by
-                # (list name, index) for gated element reads.
-                add_info(f"{ev[3]}[{ev[2]}]", ev[1],
-                         [("element", ev[2])], env, literal=True)
-                if scope is not None:
-                    try:
-                        _reg = getattr(scope, "tstring_list_elements",
-                                       None)
-                        if _reg is None:
-                            _reg = {}
-                            scope.tstring_list_elements = _reg
-                        _reg[(typed, ev[3], ev[2])] = infos[-1]
-                    except Exception:
-                        pass
-            elif ev[0] == "element_name":
-                # Name-arrived element: alias the element NAME's
-                # binding info (built at its own statement, already
-                # in `infos`) under this list index — no second
-                # Template def or chain site for one built Template.
-                _src_info = next(
-                    (inf for inf in infos
-                     if inf.get("target") == ev[1]
-                     and not inf.get("literal")), None)
-                if _src_info is not None and scope is not None:
-                    try:
-                        _reg = getattr(scope, "tstring_list_elements",
-                                       None)
-                        if _reg is None:
-                            _reg = {}
-                            scope.tstring_list_elements = _reg
-                        _reg[(typed, ev[3], ev[2])] = _src_info
-                    except Exception:
-                        pass
-            elif ev[0] == "store":
-                # The rewritten one-field store: registered under
-                # the holder NAME as well as by node identity, so a
-                # value-position gated read of the bare holder
-                # resolves through `_tstring_member_info`'s Var arm.
-                add_info(ev[3], ev[1], ev[2], env, literal=True)
-                if scope is not None:
-                    try:
-                        _reg = getattr(scope, "tstring_templates", None)
-                        if _reg is None:
-                            _reg = {}
-                            scope.tstring_templates = _reg
-                        _reg[(typed, ev[3])] = infos[-1]
-                    except Exception:
-                        pass
-            else:
-                add_info(M.spelled(ev[1]), ev[1], ev[2], env, literal=True)
-        if typed:
-            env = _bind_one(env, st, param, _expr_go_t, vtypes, call_types,
-                            scope,
-                            wrap=lambda term, n: _t_wrap(
-                                term, vtypes.get(n) or DEFAULT_INT_TYPE)
-                            if isinstance(st, VarDecl) else term)
-        else:
-            env = _bind_one(env, st, param, _expr_go, vtypes, call_types,
-                            scope)
-    # Template-parameter arrivals: generic readbacks over the entry-state
-    # Template, appended after every binding's chunks.  They are NOT in
-    # `infos` (the constructor-chain list): an arrival has no constructor
-    # site to map, and inserting it there would shift every literal
-    # binding's index.  The chunks are theorems over a quantified
-    # `Template`, so they emit beside the defs they do not name.
-    for pname, sites in _tstring_param_arrivals(fn):
-        for r, read in enumerate(sites):
-            chunks.append(_template_param_readback_text(
-                fn.name, pname, r, params, read))
-    # Template FIELD arrivals: generic readbacks over the LOADED slot
-    # word (the frame slot holds `w`, hypothesised `TemplateAt` there).
-    _sb = (tc or {}).get("structs_by_name") or (tc or {}).get("structs") \
-        or getattr(scope, "structs_by_name", None) \
-        or getattr(scope, "structs", None) or {}
-    for root, field, _st, slot, sites in _tstring_field_arrivals(fn, _sb):
-        for r, read in enumerate(sites):
-            if slot is None:
-                # One-field holder / one-field receiver: the word IS
-                # the field (a register, not a frame slot) — quantify
-                # the word itself, no hslot load hypothesis.
-                chunks.append(_template_param_readback_text(
-                    fn.name, f"{root}_{field}", r, params, read,
-                    addr="w.toNat",
-                    pre_binders=" (w : UInt64)",
-                    name_kind="field",
-                    subject=f"`{fn.name}`'s `{root}.{field}` Template field",
-                    given=("at the field word (a one-field holder's "
-                           "word is its field)")))
-            else:
-                chunks.append(_template_param_readback_text(
-                    fn.name, f"{root}_{field}", r, params, read,
-                    addr="w.toNat",
-                    pre_binders=" (base : Nat) (w : UInt64)",
-                    pre_hyps=(f"(hslot : mem_read_u64 mem "
-                              f"(base + {8 * slot}) = w) "),
-                    name_kind="field",
-                    subject=f"`{fn.name}`'s `{root}.{field}` Template field",
-                    given=("at the loaded field word (`hslot` ties the "
-                           "frame slot to that word)")))
-    # Helper-return caller side: generic readbacks over the returned
-    # word for names bound from a Template-returning helper.
-    _fns_by_name = {}
-    try:
-        if isinstance(scope, dict):
-            _fns_by_name = {k: v for k, v in scope.items()
-                            if hasattr(v, "body")}
-    except Exception:
-        _fns_by_name = {}
-    for _st, _nm, _callee, _sites in _tstring_call_result_bindings(
-            fn, _fns_by_name, _sb):
-        for r, read in enumerate(_sites):
-            chunks.append(_template_param_readback_text(
-                fn.name, _nm, r, params, read,
-                addr="w.toNat",
-                pre_binders=" (w : UInt64)",
-                name_kind="return",
-                subject=(f"`{fn.name}`'s Template result of "
-                         f"`{_callee}(...)` bound to `{_nm}`"),
-                given=("at the returned word (the callee-side return "
-                       "tie; instantiation at the call site is the "
-                       "binder programme)")))
-    # Direct call bases (round 26, locus 4): generic readbacks over
-    # a direct call's returned word, the bound-name form's twin
-    # (`<fn>_template_call_read_<callee>_<r>`).
-    for _call, _callee, _rsites in _tstring_direct_call_sites(
-            fn, _fns_by_name, _sb):
-        for r, read in _rsites:
-            chunks.append(_template_param_readback_text(
-                fn.name, _callee, r, params, read,
-                addr="w.toNat",
-                pre_binders=" (w : UInt64)",
-                name_kind="call",
-                subject=(f"`{fn.name}`'s direct Template result of "
-                         f"`{_callee}(...)`"),
-                given=("at the returned word (the callee-side tie; "
-                       "the direct base binds no name)")))
-    # Call-arrived list elements (round 26, locus 6): generic
-    # readbacks over the loaded element word
-    # (`<fn>_template_list_read_<list>_<k>_<r>`).
-    for _lname, _k, _callee, _call, _rsites in _tstring_list_call_sites(
-            fn, _fns_by_name, _sb):
-        for r, read in _rsites:
-            chunks.append(_template_param_readback_text(
-                fn.name, f"{_lname}_{_k}", r, params, read,
-                addr="w.toNat",
-                pre_binders=" (w : UInt64)",
-                name_kind="list",
-                subject=(f"`{fn.name}`'s Template element "
-                         f"`{_lname}[{_k}]` arrived by `{_callee}(...)`"),
-                given=("at the loaded element word (the element "
-                       "arrived by a call; no binding names it)")))
-    if _instantiate:
-        chunks.extend(_tstring_instantiation_chunks(fn, tc, scope, infos))
-    return chunks, infos
 
 
 def _call_name(e) -> str:
@@ -4813,7 +505,7 @@ def _str_addr_term(e, scope) -> str:
 def _known_string_length(arg, scope=None, term=None):
     """Return the character length (numeral) of a string whose text is known
     to the image/model, else None."""
-    # (a) StringLiteral or TstringLiteral
+    # (a) StringLiteral
     try:
         is_strlit = False
         try:
@@ -4827,13 +519,6 @@ def _known_string_length(arg, scope=None, term=None):
                     is_strlit = True
             except Exception:
                 pass
-        # A TstringLiteral is NOT a string whose length is known: its value
-        # is a Template, not text (CPython's Template has no `len()` at
-        # all), even though the codegen now builds one. Left unanswered
-        # (None) so the caller refuses.
-        if type(arg).__name__ == 'TstringLiteral' or (
-                hasattr(F, 'TstringLiteral') and isinstance(arg, F.TstringLiteral)):
-            return None
         if not is_strlit and type(arg).__name__ in ('StringLiteral', 'String'):
             is_strlit = True
         if is_strlit:
@@ -5037,45 +722,6 @@ def _count_self_calls(fn) -> int:
     return sum(1 for c in _calls_in(fn) if _call_name(c) == fn.name)
 
 
-def _fn_has_loop(fn) -> bool:
-    """Whether the function's own body contains a loop statement.
-
-    Read by the two-path disjunction: a loop contract adds its own hypothesis
-    to the universal theorem (`hltn` for the bounded case), and the disjunction
-    applies the per-terminal theorems by name, so a binder the disjunction does
-    not know about would be an arity error in the application.  Refusing the
-    shape is the cheap side of that; the walk's loop machinery is for programs
-    that need it, not for this statement.
-    """
-    def walk(node):
-        if isinstance(node, _NESTED_SCOPES):
-            return False
-        if isinstance(node, (WhileStmt, ForStmt)):
-            return True
-        fields = getattr(type(node), "__dataclass_fields__", None)
-        if fields is None:
-            if isinstance(node, (list, tuple)):
-                return any(walk(item) for item in node)
-            return False
-        return any(walk(getattr(node, name)) for name in fields)
-
-    return walk(fn.body)
-
-
-def _default_fuel_text(blocks: list, tree: bool) -> str:
-    """The universal theorem's default fuel budget text.
-
-    ONE formula, read by the universal emitter and by the two-path disjunction
-    (which has to state the same `fuel` in its per-terminal applications).  The
-    budget is linear in the argument at `{instructions} * n`, so a walk that
-    visits each instruction at most once has one budget per level of the
-    argument.
-    """
-    path = 512 if tree else max(1, sum(len(b["instrs"]) for b in blocks))
-    return (f"(200000 + 1000 * 2 ^ n.toNat)" if tree
-            else f"(200000 + {path} * n.toNat)")
-
-
 def _norm_uint(s: str) -> str:
     import re
     return re.sub(r"\(UInt64\.ofNat (\d+)\)", r"\1", s)
@@ -5194,122 +840,6 @@ class _Scope(dict):
         self.admitted = {}
         self.str_addrs: dict = {}
         self.str_literal_locals: dict = {}
-        # The t-string plan's infos, keyed by (typed, binding name) and
-        # (typed, id(literal node)): what lets `_expr_go`/`_expr_go_t`
-        # answer a gated `.value` read with the field's own model term
-        # (registered by `_tstring_template_plan` under the model that
-        # rendered them — the two models' terms differ at declared
-        # widths, so they never share a registration).  Empty on every
-        # program with no gated read, like `admitted` above.
-        self.tstring_templates: dict = {}
-        self.tstring_literals: dict = {}
-        # Direct-call `.value` registrations (round 27, locus 4), keyed
-        # by (typed, id(call node)): the callee's field EXPRESSION nodes
-        # for a unanimous literal/bound Template return, resolved at
-        # fold time by rendering them in the CALLER's env with the
-        # callee's parameters bound to the call's argument terms — the
-        # call-base twin of the literal/bound registrations above.
-        self.tstring_call_bases: dict = {}
-        # Call-arrived list-element `.value` registrations (round 27,
-        # locus 6), keyed by (typed, list name, literal index): the
-        # element call's field nodes, rendered like the direct twin.
-        self.tstring_list_call_bases: dict = {}
-
-
-def _call_arg_term(a, idx, sym, scope, param, env, render) -> str:
-    """The model term for one call argument, with the Template-arrival
-    intercept.
-
-    A t-string literal passed to a `Template`-annotated parameter has
-    no UInt64 word (the VALUE-position refusal), and rendering it
-    refuses the CALLER's model even when the callee never reads the
-    parameter as a word.  When the scan proves exactly that — every
-    read of the parameter in the callee is gated (`_tstring_param_sites`
-    is not None, printf/print member reads only with no forwarding
-    return, or no reads at all) —
-    the callee's model is CONSTANT in that binder, so the composed
-    term is independent of the argument term chosen and `(0 : UInt64)`
-    is not a claim about the word: it is the unique term under which
-    `callee_go arg` and the machine's return agree for every argument,
-    which the walk still has to close in Lean either way.  Every other
-    shape renders normally and keeps its refusal downstream: an
-    unannotated parameter, a callee that reads the word, a non-literal
-    argument that is not a sentinel-bound (readback-tagged) name.  A
-    via-name argument reaches here only when its binding was tagged
-    readback with this call argument among its gated sites
-    (`_tstring_readback_sites`' callarg arm), which is the fold's
-    evidence the name holds a tied Template.
-    """
-    try:
-        from formal import model as M
-        callee = scope.get(sym) if isinstance(scope, dict) else None
-        params = getattr(callee, "params", None) or []
-        # A via-name argument supplies its sentinel term: the binding
-        # was tagged readback (its reads are gated, this call argument
-        # among them — `_tstring_readback_sites`' callarg arm), so the
-        # fold binds the sentinel and reaching it here is the evidence
-        # the argument is a tied Template, not a bare word.
-        _bound = isinstance(a, Var) \
-            and isinstance(env.get(a.name), str) \
-            and env[a.name].startswith(_TSTRING_SENTINEL_PREFIX)
-        if callee is not None and idx < len(params) \
-                and (_is_tstring(a) or _bound):
-            pname = params[idx][0] if isinstance(params[idx], (list, tuple)) \
-                else getattr(params[idx], "name", None)
-            ann = M.param_annotation(callee, pname) if pname else None
-            _sites = _tstring_param_sites(callee, pname) if pname else None
-            # A "return" site (forwarding: the callee RETURNS the
-            # parameter) makes the callee's model non-constant in
-            # this binder — `fwd_go t` is `t`, not a constant — so
-            # the dummy `(0 : UInt64)` would state a false value for
-            # a direct composition.  Only all-gated-read callees
-            # (printf/print member reads, which both folds skip)
-            # take the constant rendering; a forwarded supply
-            # composes only through the sentinel-tagged via-name
-            # binding (`_bind_one`), whose call term is never
-            # rendered.
-            if ann and M.annotation_base_name(ann) == "Template" \
-                    and _sites is not None \
-                    and all(k != "return" for k, _i in _sites):
-                return "(0 : UInt64)"
-    except Exception:
-        pass
-    return render(a, param, env)
-
-
-def _ctor_arg_term(a, idx, st, param, env, render) -> str:
-    """The model term for a struct-constructor argument, with the
-    Template-field intercept.
-
-    A t-string literal (or sentinel-bound name) constructed INTO a
-    field DECLARED `Template` has no word — rendering it refuses the
-    whole construction fold, although the slot evidence (this very
-    construction, read by `_constructed_field_kind`) is what ties the
-    field read.  The constructor arm's returned term is the first
-    argument's term by this generator's existing placeholder
-    convention for a frame word the UInt64 model cannot name; for a
-    Template-declared slot the honest placeholder is `(0 : UInt64)`
-    under the same constant-binder argument as `_call_arg_term` plus
-    one more condition: the slot's only model consumers are its
-    gated reads (fold-skipped) — a value-position field read renders
-    through the MemberExpr arms, which refuse on their own, and the
-    `s.n`-in-value-position guard in the round-14 pins holds that
-    refusal in place.  Non-Template fields render normally.
-    """
-    try:
-        from formal import model as M
-        _bound = isinstance(a, Var) \
-            and isinstance(env.get(a.name), str) \
-            and env[a.name].startswith(_TSTRING_SENTINEL_PREFIX)
-        if st is not None and (_is_tstring(a) or _bound):
-            _names = M.struct_field_names(st)
-            if 0 <= idx < len(_names):
-                _base = M.struct_field_declared_type(st, _names[idx])[0]
-                if _base == "Template":
-                    return "(0 : UInt64)"
-    except Exception:
-        pass
-    return render(a, param, env)
 
 
 def _call_go(e, param: str, env: dict, scope, render) -> str:
@@ -5399,8 +929,7 @@ def _call_go(e, param: str, env: dict, scope, render) -> str:
                     if M.struct_field_count(st) == 1 and not M.struct_is_framed(st):
                         # one word struct - might pass through first arg or be zero initialized
                         if e.args:
-                            return _ctor_arg_term(e.args[0], 0, st,
-                                                  param, env, render)
+                            return render(e.args[0], param, env)
                         return "(0 : UInt64)"
                 except Exception:
                     pass
@@ -5408,8 +937,10 @@ def _call_go(e, param: str, env: dict, scope, render) -> str:
             # but for proofs, often treated as 0 or the model may need adjustment
             if e.args:
                 # Try to pass first meaningful arg
-                return _ctor_arg_term(e.args[0], 0, st, param, env, render)
+                return render(e.args[0], param, env)
             return "(0 : UInt64)"
+    if scope is not None and hasattr(scope, '__contains__') and sym in scope and not (isinstance(scope, dict) and sym in (getattr(scope,'structs_by_name') or {}) and sym not in {g for g in (getattr(scope,'keys')() if hasattr(scope,'keys') else [])}):  # rough check
+        pass  # fall through
     if scope is not None and sym in scope:
         # Don't treat as function if it's a struct name
         is_struct_name = False
@@ -5419,9 +950,7 @@ def _call_go(e, param: str, env: dict, scope, render) -> str:
             elif isinstance(structs_by_name, (list,tuple,set)) and sym in structs_by_name:
                 is_struct_name = True
         if not is_struct_name:
-            args = " ".join(
-                _call_arg_term(a, i, sym, scope, param, env, render)
-                for i, a in enumerate(e.args))
+            args = " ".join(render(a, param, env) for a in e.args)
             return f"({sym}_go{'' if not args else ' ' + args})"
     admitted = getattr(scope, "admitted", None) or {}
     lean = admitted.get(sym)
@@ -5562,31 +1091,6 @@ def _entry_env(fn, arity: int, typed: bool = False,
     return {params[i]: names[i] for i in range(span)}
 
 
-def _entry_var_regs(fn, arity: int, var_regs: dict) -> dict:
-    """`var_regs` re-keyed by the names a RENDERED condition uses.
-
-    `var_register_map` is keyed by SOURCE parameter names, but every condition
-    text this generator matches against it is rendered through `_entry_env`,
-    which spells each parameter as its theorem binder (`n`, `n1`, ...).  Matching
-    the rendered text against the source keys therefore finds the first
-    parameter only, and at arity two the second parameter's per-block fact is
-    stated over a free binder (`main_b2_cond` cited `n1`, which nothing bound).
-    This returns the same register map with each mapped parameter re-keyed to
-    the binder `_entry_env` gives it; locals and any parameter past the entry
-    arity keep their own names.  At arity one over an `n` parameter it is the
-    identity, which is why the corpus was byte-identical.
-    """
-    out = dict(var_regs)
-    if fn is None:
-        return out
-    enames = _entry_arg_names(arity)
-    for i, (pname, _ptype) in enumerate(fn.params or []):
-        if pname in var_regs and i < len(enames):
-            out.pop(pname)
-            out[enames[i]] = var_regs[pname]
-    return out
-
-
 def _cond_nodes(fn, param: str, env: dict = None, vtypes: dict = None,
                 call_types: dict = None, scope=None):
     """`(node, env)` for every condition `_collect_conds` renders, in ITS order.
@@ -5619,23 +1123,6 @@ def _cond_nodes(fn, param: str, env: dict = None, vtypes: dict = None,
     """
     out = []
     base = {param: param} if env is None else env
-    # The dead-t-string tag, read through `_bind_one` below: this walk folds
-    # the same binding statements the model's fold does, so it must see the
-    # same rule about what binds nothing.  Idempotent and memoized on `fn`,
-    # so a call after `_gen_go`'s is free.  The readback tag rides beside
-    # it, for the same reason and the same `_bind_one`.
-    _tstring_dead_bindings(fn)
-    _tstring_readback_bindings(fn)
-    # The plan registration this walk's scope needs: a gated `.value`
-    # read in a binding this walk folds resolves through the scope's
-    # plan infos (`_tstring_value_term`), and this collector may run
-    # on a fresh scope (`_gen_universal_e2e_cfg`'s `_sscope`) that
-    # `_gen_go`'s plan never saw.  The plan is the same call the fold
-    # makes; its chunks are discarded here, its registration is not.
-    _tstring_template_plan(
-        fn, {"typed": False, "vtypes": vtypes or {},
-             "call_types": call_types or {}}, scope,
-        env0=base)
 
     def walk(stmts, env):
         for st in stmts:
@@ -6073,46 +1560,7 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
     """
     if isinstance(e, Var):
         if e.name in env:
-            _v = env[e.name]
-            if isinstance(_v, str) \
-                    and _TSTRING_CONVERSION_SENTINEL_PREFIX in _v:
-                # A via-name `.conversion` value: its word is the helper's
-                # immortal text pointer, stated only by the conversion
-                # chain's contract — reading it as a word here (return,
-                # arithmetic, a condition) has no model term.  The `in`
-                # check, not startswith: a typed wrap around the sentinel
-                # must not smuggle it past.
-                raise NotImplementedError(
-                    f"model: `{e.name}` holds a Template `.conversion` "
-                    f"text pointer; it can be rendered (`printf(\"%s\", …)`, "
-                    f"`print`) where both folds skip it, but read as a "
-                    f"word it has no model term — refused rather than "
-                    f"modelled as an address or zero")
-            if isinstance(_v, str) \
-                    and _TSTRING_STR_SENTINEL_PREFIX in _v:
-                # A via-name `str(t)` value: its word is the repr
-                # helper's fresh text pointer, tied only by the
-                # Template readback its binding's print site states.
-                raise NotImplementedError(
-                    f"model: `{e.name}` holds a Template `str(…)` "
-                    f"text pointer; it can be rendered (`printf(\"%s\", …)`, "
-                    f"`print`) where both folds skip it, but read as a "
-                    f"word it has no model term — refused rather than "
-                    f"modelled as an address or zero")
-            if isinstance(_v, str) \
-                    and _v.startswith(_TSTRING_SENTINEL_PREFIX):
-                # A Template read as a word: only its gated `.value`
-                # reads have a term (handled at the MemberExpr arm);
-                # the Template itself has none, and answering the
-                # sentinel (or 0) here would state one.
-                raise NotImplementedError(
-                    f"model: `{e.name}` is a Template value read as a "
-                    f"word; only gated interpolation `.value` reads have "
-                    f"a model term (the field's own, tied by a readback "
-                    f"theorem) — the Template and its loaded text fields "
-                    f"have no word in this model, so it is refused "
-                    f"rather than modelled as an address or zero")
-            return _v
+            return env[e.name]
         raise NotImplementedError(
             f"model: `{e.name}` is read here and this generator binds it to "
             f"nothing (the model's environment is {sorted(env)}); answering 0 "
@@ -6136,34 +1584,6 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
                     f"model: a FloatLiteral has no value in the semantic model")
     if isinstance(e, String):
         return _str_addr_term(e, scope)
-    if hasattr(F, 'TstringLiteral') and isinstance(e, F.TstringLiteral):
-        # REFUSED in VALUE position, and that is still the honest answer:
-        # a t-string's value is a Template (PEP 750), a heap object the
-        # runtime constructors build, and a `UInt64` term cannot name it.
-        # What changed since this refusal was written: a DEAD binding
-        # (`t = t"..."` whose `t` is never read) is now stated as a
-        # `Template`-valued model term (`<fn>_template_*`, built by
-        # `mojo_template_new`/`mojo_interpolation_new` — see
-        # `_tstring_template_plan`), and the machine is linked to that term
-        # by the constructor contracts' post-extern theorem
-        # (`_gen_template_post_extern_chains`, lib/Extern.lean).  A READ of
-        # the binding is still refused by the word flow — there is no word
-        # for the pointer — and a VALUE position (`return t"..."`, an
-        # argument, an operand) has no binding to fall back on. Answering
-        # its address (the pre-refusal behaviour) stated a theorem about the
-        # placeholder text. The typed twin (`_expr_go_t`) and the AST bridge
-        # (`_expr_ast`) refuse the same way, so no renderer of this
-        # expression can fabricate.
-        raise NotImplementedError(
-            "model: a t-string literal in VALUE position has no value in the "
-            "semantic model. Its value is a Template object (PEP 750): a heap "
-            "object the runtime constructors build, which this UInt64 model "
-            "cannot name as a term. A DEAD binding of it (`t = t\"...\"` whose "
-            "`t` is never read) is stated instead as a Template-valued model "
-            "term, with the machine linked through the constructor contracts "
-            "(lib/Extern.lean); a value position has no such term to fall "
-            "back on, so it is refused rather than modelled as an address or "
-            "zero")
     if isinstance(e, Unary):
         op = _expr_go(e.operand, param, env, vtypes, call_types, scope)
         is_float = False
@@ -6171,7 +1591,7 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
             if hasattr(F, 'FloatLiteral') and isinstance(e.operand, F.FloatLiteral):
                 is_float = True
             elif vtypes is not None:
-                from formal import type_vocab as T
+                from formal import types as T
                 to = T.infer_expr(e.operand, vtypes, call_types) if hasattr(T, 'infer_expr') else None
                 if to is not None and getattr(to, 'name', '') in ('Float64', 'float64', 'Float'):
                     is_float = True
@@ -6233,7 +1653,7 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
             if hasattr(F, 'FloatLiteral') and (isinstance(e.left, F.FloatLiteral) or isinstance(e.right, F.FloatLiteral)):
                 is_float = True
             elif vtypes is not None:
-                from formal import type_vocab as T
+                from formal import types as T
                 tl = T.infer_expr(e.left, vtypes, call_types) if hasattr(T, 'infer_expr') else None
                 tr = T.infer_expr(e.right, vtypes, call_types) if hasattr(T, 'infer_expr') else None
                 # If either is float type
@@ -6262,7 +1682,7 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
                 if hasattr(F, 'FloatLiteral') and (isinstance(e.left, F.FloatLiteral) or isinstance(e.right, F.FloatLiteral)):
                     is_float = True
                 elif vtypes is not None:
-                    from formal import type_vocab as T
+                    from formal import types as T
                     tl = T.infer_expr(e.left, vtypes, call_types) if hasattr(T, 'infer_expr') else None
                     tr = T.infer_expr(e.right, vtypes, call_types) if hasattr(T, 'infer_expr') else None
                     if tl is not None and getattr(tl, 'name', '') in ('Float64', 'float64', 'Float'):
@@ -6389,26 +1809,6 @@ def _expr_go(e, param: str, env: dict, vtypes: dict = None,
         return _ternary_go(e, param, env, vtypes or {}, call_types or {},
                            scope, _expr_go, _cmp_go)
     if isinstance(e, F.MemberExpr):
-        # A gated `.value` read (value position included): the field's
-        # own model term, tied to the machine's loaded word by the
-        # readback theorem.  Asked before the one-word-struct env arm
-        # below, which would otherwise answer the sentinel itself.
-        _vt = _tstring_value_term(e, env, scope, typed=False)
-        if _vt is not None:
-            return _vt
-        # Bound/returned direct-call `.value` (round 27, locus 4):
-        # the callee field's term rendered over this call's arguments.
-        _ct = _tstring_call_value_term(e, param, env, vtypes, call_types,
-                                       scope, typed=False, render=_expr_go)
-        if _ct is not None:
-            return _ct
-        # Call-arrived list-element `.value` (round 27, locus 6):
-        # the element call's field over its own arguments.
-        _lt = _tstring_list_call_value_term(
-            e, param, env, vtypes, call_types, scope, typed=False,
-            render=_expr_go)
-        if _lt is not None:
-            return _lt
         try:
             structs_by_name = None
             if scope is not None:
@@ -6447,7 +1847,7 @@ def _expr_bool_go(e, param: str, env: dict, vtypes: dict = None,
             if hasattr(F, 'FloatLiteral') and (isinstance(e.left, F.FloatLiteral) or isinstance(e.right, F.FloatLiteral)):
                 is_float = True
             elif vtypes is not None:
-                from formal import type_vocab as T
+                from formal import types as T
                 tl = T.infer_expr(e.left, vtypes, call_types) if hasattr(T, 'infer_expr') else None
                 tr = T.infer_expr(e.right, vtypes, call_types) if hasattr(T, 'infer_expr') else None
                 if tl is not None and getattr(tl, 'name', '') in ('Float64', 'float64', 'Float'):
@@ -6525,65 +1925,6 @@ def _loop_leak_message(leaks: list) -> str:
             "that does not elaborate")
 
 
-def _registered_return_literal_term(value, scope, typed, env=None,
-                                    fn_name=None):
-    """`(0 : UInt64)` when `value` is a t-string literal the plan
-    registered as a RETURNED template, else None.
-
-    The registration is the gate: `_tstring_template_plan` (run before
-    the fold in `_gen_go`) records return literals in the scope's
-    literal table under this model's rendering, with a chain tying
-    the construction inside this function.  The dummy term is the
-    constant-binder argument again: the returned pointer word has no
-    UInt64 term, its consumers in this model are gated reads (fold-
-    skipped) or refusals, and every theorem linking the model to the
-    machine still has to close in Lean.  An UNregistered literal
-    (a scope the plan never saw) keeps the VALUE-position refusal.
-
-    The bound-name twin: `t = t"..."; return t` — the binding is
-    readback-tagged with a `("return", None)` site, so it binds the
-    sentinel, and the registration (in the scope's template table,
-    this model's rendering) carries that site.  BOTH halves are
-    required — sentinel in `env` (this function's binding, not
-    another function's same-named one) AND the registered return
-    site — before the dummy is answered; a word-position return of
-    a sentinel without the site keeps the Var-arm refusal."""
-    try:
-        lits = getattr(scope, "tstring_literals", None) or {}
-        if (typed, id(value)) in lits:
-            return "(0 : UInt64)"
-        if isinstance(value, Var) and env is not None:
-            term = env.get(value.name)
-            if isinstance(term, str) \
-                    and term.startswith(_TSTRING_SENTINEL_PREFIX):
-                info = (getattr(scope, "tstring_templates", None)
-                        or {}).get((typed, value.name))
-                if info is not None \
-                        and ("return", None) in (info.get("reads") or []):
-                    return "(0 : UInt64)"
-        if isinstance(value, F.MemberExpr) and fn_name \
-                and isinstance(scope, dict):
-            # A field-returning callee (`return s.t`): the loaded
-            # word has no model term; the dummy return is the same
-            # placeholder as a returned literal's, gated on the
-            # callee's OWN unanimous field evidence (every return a
-            # declared-Template field load) so an Int field return
-            # can never take it.
-            _fnobj = scope.get(fn_name)
-            _sb = getattr(scope, "structs_by_name", None) \
-                or getattr(scope, "structs", None) or {}
-            if _fnobj is not None and _sb \
-                    and _member_return_is_template_field(_fnobj, value,
-                                                         _sb) \
-                    and all(_member_return_is_template_field(_fnobj, _v,
-                                                             _sb)
-                            for _v in _fn_return_values(_fnobj)):
-                return "(0 : UInt64)"
-    except Exception:
-        pass
-    return None
-
-
 def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
               helpers: list, vtypes: dict = None, call_types: dict = None,
               scope=None) -> str:
@@ -6606,10 +1947,6 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
         return "(0 : UInt64)"
     st, rest = stmts[0], stmts[1:]
     if isinstance(st, Return):
-        _rt = _registered_return_literal_term(st.value, scope, typed=False,
-                                              env=env, fn_name=fname)
-        if _rt is not None:
-            return _rt
         return _expr_go(st.value, param, env, vtypes, call_types, scope)
     if isinstance(st, (Pass, ExprStmt)):
         return _stmts_go(rest, param, env, fname, loop_counter, helpers,
@@ -6619,11 +1956,6 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
         # in three spellings: each binds exactly one name in the model's
         # environment and the value is the same kind of term in each case.
         env = _bind_one(env, st, param, _expr_go, vtypes, call_types, scope)
-        return _stmts_go(rest, param, env, fname, loop_counter, helpers,
-                         vtypes, call_types, scope)
-    if isinstance(st, ForStmt) and _effect_only_range_loop(st):
-        # Effect-only range loop: the body changes no state the fold
-        # carries, so the loop's model term is its continuation.
         return _stmts_go(rest, param, env, fname, loop_counter, helpers,
                          vtypes, call_types, scope)
     if isinstance(st, (ForStmt, Break, Continue)):
@@ -6678,14 +2010,6 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
                                               f"of bindings (IfStmt), so the fold cannot "
                                               "compute the next value of the loop's state"
                                               + _loop_refusal_tail())
-                elif isinstance(b, ExprStmt):
-                    # An ExprStmt changes no loop state the fold tracks:
-                    # both folds skip call statements whole, so a printf
-                    # (or a Template literal read inside one) in the body
-                    # is exactly as absent from the next state as it is
-                    # from the top-level fold's.  Refusing it here cost
-                    # every loop body containing a print its model.
-                    continue
                 elif isinstance(b, (Break, Continue, Return)):
                     # Allow for now in some cases? Maybe treat as not changing state further
                     raise NotImplementedError("break/continue/return in loop body not fully supported")
@@ -6694,16 +2018,7 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
                     raise NotImplementedError("nested while in loop body not supported")
                 else:
                     raise NotImplementedError(f"unsupported statement in loop body: {type(b).__name__}")
-            # A Template sentinel is not loop state: it is rebuilt each
-            # iteration in the machine and the fold carries no word for
-            # it, so it must not enter the helper's carried variables
-            # (measured: the sentinel leaked as a loop-helper argument
-            # term, `__tstring_template__t` unknown to Lean).
-            return {k: v for k, v in env.items()
-                    if not (isinstance(v, str)
-                            and (v.startswith(_TSTRING_SENTINEL_PREFIX)
-                                 or _TSTRING_CONVERSION_SENTINEL_PREFIX in v
-                                 or _TSTRING_STR_SENTINEL_PREFIX in v))}
+            return env
 
         try:
             body_env = _fold_stmt_list(st.body, body_env)
@@ -6712,7 +2027,7 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
                              if term != helper_env.get(name))
             dropped = [n for n in changed if n != param]
             shaped = [type(b).__name__ for b in st.body
-                      if not isinstance(b, (Assign, AugAssign, VarDecl, ExprStmt))]
+                      if not isinstance(b, (Assign, AugAssign, VarDecl))]
             if shaped:
                 raise NotImplementedError(
                     "model: this `while` loop's body is not a straight-line run "
@@ -6726,8 +2041,7 @@ def _stmts_go(stmts, param: str, env: dict, fname: str, loop_counter: list,
                          if term != helper_env.get(name))
         dropped = [n for n in changed if n != param]
         shaped = [type(b).__name__ for b in st.body
-                  if not isinstance(b, (Assign, AugAssign, VarDecl, IfStmt,
-                                         ExprStmt))]
+                  if not isinstance(b, (Assign, AugAssign, VarDecl, IfStmt))]
         if shaped:
             raise NotImplementedError(
                 "model: this `while` loop's body is not a straight-line run "
@@ -6930,36 +2244,7 @@ def _expr_go_t(e, param: str, env: dict, vtypes: dict, call_types: dict,
               scope=None) -> str:
     """Typed translation of a Mojo expression to a Lean UInt64 term."""
     if isinstance(e, Var):
-        _v = env.get(e.name, "(0 : UInt64)")
-        if isinstance(_v, str) \
-                and _TSTRING_CONVERSION_SENTINEL_PREFIX in _v:
-            # The typed twin of `_expr_go`'s conversion-sentinel refusal.
-            raise NotImplementedError(
-                f"typed model: `{e.name}` holds a Template `.conversion` "
-                f"text pointer; it can be rendered (`printf(\"%s\", …)`, "
-                f"`print`) where both folds skip it, but read as a word "
-                f"it has no model term — refused rather than modelled "
-                f"as an address or zero")
-        if isinstance(_v, str) \
-                and _TSTRING_STR_SENTINEL_PREFIX in _v:
-            # The typed twin of `_expr_go`'s str-sentinel refusal.
-            raise NotImplementedError(
-                f"typed model: `{e.name}` holds a Template `str(…)` "
-                f"text pointer; it can be rendered (`printf(\"%s\", …)`, "
-                f"`print`) where both folds skip it, but read as a word "
-                f"it has no model term — refused rather than modelled "
-                f"as an address or zero")
-        if isinstance(_v, str) and _v.startswith(_TSTRING_SENTINEL_PREFIX):
-            # The typed twin of `_expr_go`'s sentinel refusal: a Template
-            # read as a word has no term in either model.
-            raise NotImplementedError(
-                f"typed model: `{e.name}` is a Template value read as a "
-                f"word; only gated interpolation `.value` reads have a "
-                f"model term (the field's own, tied by a readback "
-                f"theorem) — the Template and its loaded text fields "
-                f"have no word in this model, so it is refused rather "
-                f"than modelled as an address or zero")
-        return _v
+        return env.get(e.name, "(0 : UInt64)")
     if isinstance(e, Int):
         return _uint64_lit(e.value)
     if isinstance(e, Bool):
@@ -6979,26 +2264,6 @@ def _expr_go_t(e, param: str, env: dict, vtypes: dict, call_types: dict,
                     f"model: a FloatLiteral has no value in the semantic model")
     if isinstance(e, String):
         return _str_addr_term(e, scope)
-    if hasattr(F, 'TstringLiteral') and isinstance(e, F.TstringLiteral):
-        # The typed twin of `_expr_go`'s refusal, and the arm whose
-        # ABSENCE was a fabrication hole: without it a t-string fell
-        # through every arm below to the trailing `(0 : UInt64)`, so a
-        # typed function binding `t = t"n={k}"` modelled its Template
-        # as the number zero — a proven statement about a value no
-        # image holds. Same reason, same refusal — with the same update
-        # `_expr_go`'s carries: a DEAD binding is now stated as a
-        # `Template`-valued model term (`_tstring_template_plan` renders
-        # the fields through THIS renderer), and a value position or a
-        # read still has no word for the pointer.
-        raise NotImplementedError(
-            "typed model: a t-string literal in VALUE position has no value "
-            "in the semantic model. Its value is a Template object (PEP 750), "
-            "a heap object the runtime constructors build, which this UInt64 "
-            "model cannot name as a term. A DEAD binding of it is stated "
-            "instead as a Template-valued model term (the fields render "
-            "through this typed renderer), with the machine linked through "
-            "the constructor contracts (lib/Extern.lean); a value position "
-            "has no such term to fall back on")
     if isinstance(e, Unary):
         op = _expr_go_t(e.operand, param, env, vtypes, call_types, scope)
         t = infer_expr(e, vtypes, call_types)
@@ -7090,22 +2355,6 @@ def _expr_go_t(e, param: str, env: dict, vtypes: dict, call_types: dict,
         return _ternary_go(e, param, env, vtypes, call_types, scope,
                            _expr_go_t, _expr_bool_go_t, result_type=t)
     if isinstance(e, F.MemberExpr):
-        # The typed twin of `_expr_go`'s gated `.value` arm: the field's
-        # term in THIS model's rendering (registered under typed=True).
-        _vt = _tstring_value_term(e, env, scope, typed=True)
-        if _vt is not None:
-            return _vt
-        # The typed twin of the direct-call `.value` arm above.
-        _ct = _tstring_call_value_term(e, param, env, vtypes, call_types,
-                                       scope, typed=True, render=_expr_go_t)
-        if _ct is not None:
-            return _ct
-        # The typed twin of the list-element `.value` arm above.
-        _lt = _tstring_list_call_value_term(
-            e, param, env, vtypes, call_types, scope, typed=True,
-            render=_expr_go_t)
-        if _lt is not None:
-            return _lt
         try:
             structs_by_name = None
             if scope is not None:
@@ -7152,25 +2401,21 @@ def _stmts_go_t(stmts, param: str, env: dict, fname: str, vtypes: dict,
         return "(0 : UInt64)"
     st, rest = stmts[0], stmts[1:]
     if isinstance(st, Return):
-        _rt = _registered_return_literal_term(st.value, scope, typed=True,
-                                              env=env, fn_name=fname)
-        if _rt is not None:
-            return _rt
         return _expr_go_t(st.value, param, env, vtypes, call_types, scope)
     if isinstance(st, (Pass, ExprStmt)):
         return _stmts_go_t(rest, param, env, fname, vtypes, call_types,
-                           loop_counter, helpers, scope)
+                           loop_counter, helpers)
     if isinstance(st, (Assign, AugAssign, VarDecl)):
         # The typed twin of `_stmts_go`'s binder, and the SAME binder with one
         # difference: a name's value is carried at its DECLARED type's 64-bit
         # representation (`_t_wrap`), which is what makes `var a: Int8 = 3`
         # model as the sign-extended 3 the machine keeps rather than as the bare
         # word.  `VarDecl` is the only arm that wraps — a plain `Assign` has no
-        # annotation of its own and takes the type `formal.type_vocab.
+        # annotation of its own and takes the type `formal.types.
         # function_var_types` inferred for the name.
         #
         # The type comes from `vtypes` and not from `st.type_ann`, because
-        # `formal.type_vocab.function_var_types` is the one reader of that question —
+        # `formal.types.function_var_types` is the one reader of that question —
         # it walks `VarDecl` itself, reads the annotation through
         # `parse_type_name` and falls back to inferring from the value — so a
         # second read of the annotation here is a second answer waiting to
@@ -7180,28 +2425,19 @@ def _stmts_go_t(stmts, param: str, env: dict, fname: str, vtypes: dict,
                         wrap=lambda term, name: _t_wrap(
                             term, vtypes.get(name) or DEFAULT_INT_TYPE)
                         if isinstance(st, VarDecl) else term)
-        # `scope` threaded (the TryStmt arm below always did): dropping
-        # it here made every later statement render scopeless — a gated
-        # Template `.value` read could not find its plan info, and a
-        # string literal's intern address was unreachable past stmt 1.
         return _stmts_go_t(rest, param, env, fname, vtypes, call_types,
-                           loop_counter, helpers, scope)
+                           loop_counter, helpers)
     if isinstance(st, IfStmt):
         _c0, _tb0, _eb0 = _if_expand(st)
         cond = _expr_bool_go_t(_c0, param, env, vtypes, call_types, scope)
         t = _stmts_go_t(_tb0 + rest, param, env, fname, vtypes,
-                        call_types, loop_counter, helpers, scope)
+                        call_types, loop_counter, helpers)
         e = _stmts_go_t(_eb0 + rest, param, env, fname, vtypes,
-                        call_types, loop_counter, helpers, scope)
+                        call_types, loop_counter, helpers)
         return f"(if {cond} then {t} else {e})"
     if isinstance(st, WhileStmt):
         raise NotImplementedError(
             "typed model: while loops not yet supported")
-    if isinstance(st, ForStmt) and _effect_only_range_loop(st):
-        # The typed twin of `_stmts_go`'s effect-only range arm: the
-        # loop's term is its continuation, scope threaded.
-        return _stmts_go_t(rest, param, env, fname, vtypes, call_types,
-                           loop_counter, helpers, scope)
     if isinstance(st, TryStmt):
         return _stmts_go_t(_try_flatten(st) + rest, param, env, fname, vtypes,
                            call_types, loop_counter, helpers, scope)
@@ -7227,17 +2463,6 @@ def _collect_conds_t(fn, param: str, env: dict, vtypes: dict,
     the environment as an argument here.
     """
     conds = []
-    # The dead-t-string tag, for the same reason `_cond_nodes` asks it: this
-    # typed walk folds the same binding statements through the same `_bind_one`.
-    # The readback tag rides beside it, for the same reason.
-    _tstring_dead_bindings(fn)
-    _tstring_readback_bindings(fn)
-    # The typed plan registration, for the same reason `_cond_nodes`
-    # asks it: this walk's scope may be one `_gen_go`'s plan never saw.
-    _tstring_template_plan(
-        fn, {"typed": True, "vtypes": vtypes or {},
-             "call_types": call_types or {}}, scope,
-        env0=env)
 
     def walk(stmts, env):
         for s in stmts:
@@ -7277,30 +2502,7 @@ def _dec_while_pattern(fn):
     """Detect the canonical decrement-while shape:
        while p > 0: p = p - 1 ; return p
     Also accepts the equivalent conditions `p != 0` and `p >= 1` (all mean
-    "counter nonzero"), and the augmented spelling `p -= 1`.
-
-    The shape gets a TOTAL model with a closed form (`_gen_go`: a
-    signed-positive seed counts down to 0), and `_gen_dec_while_block` proves
-    the AST is `while cond [p := p - 1]` by `rfl`.  Both hard-code a body of
-    EXACTLY one net decrement of `p` by one, so anything that changes the
-    countdown is REFUSED here (return None) rather than matched: a decrement
-    by `k > 1` does not reach 0, and an extra statement or a conditional
-    around the decrement changes the environment the bridge is stated about.
-    Matching those would make the emitted theorems about a different program.
-
-    **This recognizer is not where loop correctness comes from, and widening
-    it is not how new loop shapes get proved.**  The correctness proof is the
-    machine contract (`while_dec_exit_contract`), whose `hbodyDec`,
-    `hcondFlag` and `hframe` obligations the generator discharges from the
-    ACTUAL emitted instructions — so it is general over code generation.  This
-    function only decides whether the extra source-level closed-form model
-    (`_gen_go` + the `eval_eq_mojo` bridge) can be stated; when it cannot, the
-    honest answer is to omit that bridge, not to widen the match.  Supporting
-    conditionals or non-unit steps is therefore a change to the machine
-    contract (a well-founded decrease + a general exit invariant), not to the
-    cases recognised here.
-
-    Returns the parameter name, or None."""
+    "counter nonzero").  Returns the parameter name, or None."""
     if not fn.params or len(fn.params) != 1 or len(fn.body) != 2:
         return None
     w, r = fn.body[0], fn.body[1]
@@ -7316,27 +2518,15 @@ def _dec_while_pattern(fn):
     )
     if not _cond_ok:
         return None
-    if len(w.body) != 1:
+    if len(w.body) != 1 or not isinstance(w.body[0], Assign):
         return None
     a = w.body[0]
     if _target_name(a) != p:
         return None
-    if isinstance(a, AugAssign):
-        # `_stmts_ast` desugars `p -= 1` to the SAME node the canonical
-        # spelling yields — `assign p (binop "-" (var p) (int 1))` — so the
-        # AST bridge and the closed form are unchanged.  `_target_name`
-        # already reads `Assign` and `AugAssign` alike.
-        if a.op != "-=":
-            return None
-        if not (isinstance(a.value, Int) and a.value.value == 1):
-            return None
-    elif isinstance(a, Assign):
-        v = a.value
-        if not (isinstance(v, BinOp) and v.op == "-"
-                and isinstance(v.left, Var) and v.left.name == p
-                and isinstance(v.right, Int) and v.right.value == 1):
-            return None
-    else:
+    v = a.value
+    if not (isinstance(v, BinOp) and v.op == "-"
+            and isinstance(v.left, Var) and v.left.name == p
+            and isinstance(v.right, Int) and v.right.value == 1):
         return None
     if not (isinstance(r.value, Var) and r.value.name == p):
         return None
@@ -7753,20 +2943,10 @@ def _gen_go(fn, tc: dict = None) -> list:
             and _dec1_pattern(fn) is None and _dec_while_pattern(fn) is None
             and _count_self_calls(fn) < 2):
         vtypes, call_types = tc["vtypes"], tc["call_types"]
-        tenv = _model_entry_env(tc, params)
-        # The DEAD t-string bindings' Template terms, from the one plan both
-        # this branch and the machine-side chain read.  The bindings themselves
-        # bind nothing in the fold (`_bind_one` reads the tag), so the word
-        # flow is unchanged; the terms are stated beside it.
-        tpl_chunks, _tpl_infos = _tstring_template_plan(
-            fn, tc, _scope_of(tc), env0=tenv)
+        tenv = {p: _t_wrap(p, vtypes.get(p) or DEFAULT_INT_TYPE) for p in params}
         body = _stmts_go_t(fn.body, param, tenv, fname, vtypes, call_types,
                            loop_counter, helpers, _scope_of(tc))
-        # After `<fname>_go`, for the same reason the untyped path gives:
-        # the file's section header is a docstring and must attach to the
-        # first declaration.
         helpers.append(f"def {fname}_go{sig} : UInt64 :=\n  {body}")
-        helpers.extend(tpl_chunks)
         return helpers
     if _dec_while_pattern(fn) is not None:
         _require_one_param(fname, params)
@@ -7844,23 +3024,11 @@ def _gen_go(fn, tc: dict = None) -> list:
         ]
         helpers.append("\n\n".join(parts))
         return helpers
-    # The DEAD t-string bindings' Template terms, from the one plan both this
-    # path and the machine-side chain read.  The bindings themselves bind
-    # nothing in the fold (`_bind_one` reads the tag), so the word flow is
-    # unchanged; the terms are stated beside it.  Computed BEFORE the fold so
-    # a field the renderer refuses aborts the model here, as the binding's own
-    # refusal always did.
-    tpl_chunks, _tpl_infos = _tstring_template_plan(fn, tc, _scope_of(tc))
     body = _stmts_go(fn.body, param, env, fname, loop_counter, helpers,
                      (tc or {}).get("vtypes"), (tc or {}).get("call_types"),
                      _scope_of(tc))
     kw = "def" if not _is_recursive(fn) else "partial def"
     helpers.append(f"{kw} {fname}_go{sig} : UInt64 :=\n  {body}")
-    # The Template terms go AFTER `<fname>_go`: the file's section header
-    # (`/-- Mojo semantics: ... -/`) is a docstring, and a docstring must
-    # attach to the first declaration — putting a self-docstring'd Template
-    # def first would orphan the header and the file would not parse.
-    helpers.extend(tpl_chunks)
     return helpers
 
 
@@ -8038,7 +3206,7 @@ def _narrow_param_bound(fn) -> list:
     is the range in which `t{w}s (t{w}u (x)) = x` holds: `t8s` is the identity
     on `0..127` and `t8u` on `0..255`, and the walk's SXTB-then-SXTW pair is
     `t32u (t8s …)` for a signed parameter and `t32u (t8u …)` for an unsigned
-    one.  `formal/type_vocab.py::function_var_types` is the ONE reader of a
+    one.  `formal/types.py::function_var_types` is the ONE reader of a
     parameter's declared type and this asks it, so a second table of widths
     cannot disagree with the one the codegen narrows by.
 
@@ -8056,7 +3224,7 @@ def _narrow_param_bound(fn) -> list:
     """
     if fn is None:
         return []
-    from formal.type_vocab import function_var_types
+    from formal.types import function_var_types
     try:
         vtypes = function_var_types(fn, None)
     except Exception:                        # noqa: BLE001 - unresolvable types
@@ -8135,7 +3303,7 @@ def _narrow_lemma_texts(fn) -> list:
     `_narrow_param_bound`, so a proof cannot gain a lemma without also gaining
     the hypothesis that uses it.
     """
-    from formal.type_vocab import function_var_types
+    from formal.types import function_var_types
     try:
         vtypes = function_var_types(fn, None)
     except Exception:                        # noqa: BLE001 - unresolvable types
@@ -8171,7 +3339,7 @@ def _narrow_simp_args(fn) -> list:
     is a proof that stops elaborating for a reason no reader can see from the
     emission.
     """
-    from formal.type_vocab import function_var_types
+    from formal.types import function_var_types
     try:
         vtypes = function_var_types(fn, None)
     except Exception:                        # noqa: BLE001 - unresolvable types
@@ -8645,25 +3813,6 @@ def _expr_ast(e, scope=None) -> str:
         # §"Why closing it is not a patch" item 1, and the reason this is a
         # refusal rather than a library edit.
         raise NotImplementedError(_ternary_ast_gap_message())
-    if hasattr(F, 'TstringLiteral') and isinstance(e, F.TstringLiteral):
-        # The bridge's half of `_expr_go`'s refusal: `MojoExpr` has no
-        # Template constructor, and the trailing `MojoExpr.int 0` below
-        # would state the bridge about a DIFFERENT program (one whose
-        # t-string is the number zero) — the fabrication the ternary arm
-        # above refuses for the same reason. Raising drops the bridge
-        # for this function. The model's own side has moved on — a DEAD
-        # t-string binding is now stated as a `Template`-valued term —
-        # but the bridge's vocabulary has not: `MojoExpr` is ProofLib's
-        # AST, and adding a Template constructor there invalidates every
-        # cached proof verdict, which is the ternary arm's own recorded
-        # reason for refusing rather than editing the library. So a
-        # function with a t-string binding keeps its bridge omitted,
-        # correctly, even when its model is complete.
-        raise NotImplementedError(
-            "eval_eq_mojo: `MojoExpr` has no Template form, so a t-string "
-            "literal cannot be stated in the AST model the bridge "
-            "cross-checks against; the bridge is omitted for this "
-            "function")
     return "MojoExpr.int 0"
 
 
@@ -8924,24 +4073,6 @@ def _ast_model_cannot_state(fn) -> str:
 
     if statements(getattr(fn, "body", None) or []):
         return "a conditional expression (`MojoExpr` has no conditional form)"
-    # A t-string literal ANYWHERE in the body: `_expr_ast` refuses it
-    # (`MojoExpr` has no Template form), and this probe is the bridge's
-    # gate — a refusal found HERE omits the bridge AND its `eval_eq_mojo`
-    # section together, while the same refusal found inside `_stmts_ast`
-    # at the `ast_def` build site escapes it as a build failure.  The
-    # model's side of a dead t-string binding is complete (its `Template`
-    # term is stated beside `<fn>_go`); the bridge's vocabulary is not,
-    # and that is a `lib/ProofLib.lean` change (a new `MojoExpr`
-    # constructor invalidates every cached proof verdict), not a probe
-    # change.  A binding the model DROPS (a dead one) is still rendered
-    # by `_stmts_ast`, which does not read the tag, so the probe asks
-    # about every t-string node, dead or not.
-    from formal import model as M
-    for node in M.iter_nodes(getattr(fn, "body", None) or []):
-        if M.is_tstring_literal(node):
-            return ("a t-string literal (`MojoExpr` has no Template form; "
-                    "the model states the binding as a `Template` term "
-                    "instead)")
     return ""
 
 
@@ -9176,27 +4307,6 @@ def _exec_code_limit(code: bytes) -> int:
     rets = [i for i in range(0, len(code) - len(code) % 4, 4)
             if code[i:i + 4] == b"\xc0\x03\x5f\xd6"]
     return (max(rets) + 4) if rets else len(code)
-
-
-def _hinsn_tactic(name: str, i: int, pc: int, w: int, decoded: int) -> str:
-    """The `hinsn` line of a step lemma, read from the decode lemma when one exists.
-
-    `{name}_insn_{i}` states exactly this fact (`arm64_read_insn {name}_code
-    {pc} = <w>`) and proves it by `rfl`.  Restating it with `native_decide`
-    asks the kernel's interpreter for that `List.getD` walk over the whole
-    image (code AND the interned strings after it) once per step lemma, and on
-    an image with many step lemmas that is a real charge against Lean's `-M`
-    ceiling: measured on the `bigbody` fixture (289 instructions, 2 377-byte
-    image) it removed 289 native compilations and 289 full image walks and moved
-    the file's memory wall hundreds of lines later (the wall itself is the
-    machine half's 2^6 path certificates, not this).  A site PAST the decode
-    region (an extern call site outside `_exec_code_limit`) has no
-    `…_insn_{i}` to read, so it keeps the computation -- `decoded` is the count
-    `_gen_decode_lemmas` emitted.
-    """
-    proof = f"{name}_insn_{i}" if i < decoded else "by native_decide"
-    return (f"have hinsn : arm64_read_insn {name}_code {pc} = "
-            f"({w} : UInt32) := {proof}")
 
 
 def _gen_decode_lemmas(name: str, code: bytes, base: int,
@@ -9496,54 +4606,7 @@ _STEP_CONDS = [
     (0xffe0e000, 0xcb206000),  # 87 SUB extended (UXTX)
     # SUBS Xd, Xn, Xm, UXTX #imm3 / CMP (extended register, SP class)
     (0xffe0e000, 0xeb206000),  # 88 SUBS/CMP extended (UXTX)
-    # 89-91: the UNSIGNED extend options UXTB (000), UXTH (001), UXTW (010),
-    # 64-bit, appended after 88 so the positional indices above do not move.
-    # The mask fixes option bit 15 to 0, so one row per op claims options
-    # 000-011; option 011 is claimed by 86-88 first, so these rows only ever see
-    # 000-010 (see `_EXT_UNSIGNED_ROWS` for the imm3 limit).
-    (0xffe08000, 0x8b200000),  # 89 ADD extended (UXTB/UXTH/UXTW), SP class
-    (0xffe08000, 0xcb200000),  # 90 SUB extended (UXTB/UXTH/UXTW), SP class
-    (0xffe08000, 0xeb200000),  # 91 SUBS/CMP extended (UXTB/UXTH/UXTW)
-    # 92-94: the SIGNED extend options SXTB (100), SXTH (101), SXTW (110) and
-    # SXTX (111), 64-bit, appended after 91. The mask fixes option bit 15 to 1,
-    # so one row per op claims 100-111; option 011 is claimed first by 86-88 and
-    # 000-010 by 89-91, so these rows only ever see 100-111 (see
-    # `_EXT_SIGNED_ROWS` for the imm3 limit).
-    (0xffe08000, 0x8b208000),  # 92 ADD extended (SXTB/SXTH/SXTW/SXTX), SP class
-    (0xffe08000, 0xcb208000),  # 93 SUB extended (SXTB/SXTH/SXTW/SXTX), SP class
-    (0xffe08000, 0xeb208000),  # 94 SUBS/CMP extended (SXTB/SXTH/SXTW/SXTX)
-    # 95-103: the 32-BIT extended-register forms (sf=0), appended after 94.
-    # Measured on hardware (2026-12-12, Apple Silicon): `Rn = 31` reads SP
-    # and `Rd = 31` writes SP in ADD/SUB exactly as the 64-bit forms do
-    # (clang's assembler refuses the `w31` spellings, but the encodings
-    # execute as SP forms); the result is truncated to 32 bits and
-    # zero-extended, and SUBS flags are 32-bit (`arm64_subs_flags32`).
-    # One row per op per option family, mirroring 86-94: UXTX (011) owns
-    # its mask row (0xffe0e000) so it keeps 86-88's unguarded imm3, and the
-    # unsigned/signed rows (0xffe08000) claim 000-010 / 100-111 with the
-    # imm3 <= 4 guard `_EXT_UNSIGNED_ROWS`/`_EXT_SIGNED_ROWS` enforce.
-    (0xffe0e000, 0x0b206000),  # 95 ADD extended 32-bit (UXTX)
-    (0xffe0e000, 0x4b206000),  # 96 SUB extended 32-bit (UXTX)
-    (0xffe0e000, 0x6b206000),  # 97 SUBS/CMP extended 32-bit (UXTX)
-    (0xffe08000, 0x0b200000),  # 98 ADD extended 32-bit (UXTB/UXTH/UXTW), SP class
-    (0xffe08000, 0x4b200000),  # 99 SUB extended 32-bit (UXTB/UXTH/UXTW), SP class
-    (0xffe08000, 0x6b200000),  # 100 SUBS/CMP extended 32-bit (UXTB/UXTH/UXTW)
-    (0xffe08000, 0x0b208000),  # 101 ADD extended 32-bit (SXTB/SXTH/SXTW/SXTX), SP class
-    (0xffe08000, 0x4b208000),  # 102 SUB extended 32-bit (SXTB/SXTH/SXTW/SXTX), SP class
-    (0xffe08000, 0x6b208000),  # 103 SUBS/CMP extended 32-bit (SXTB/SXTH/SXTW/SXTX)
 ]
-
-# Rows whose words carry an imm3 field the model accepts only up to 4. The
-# step-table mask cannot express "imm3 in 0..4" (that is not a mask/value pair),
-# so `_step_branch_index` enforces it for these rows: a word with imm3 > 4 is
-# left UNCLAIMED, and `_unmodelled_instruction` refuses it by name. The Lean
-# branches carry the same guard (`if imm3 > 4 then none`).
-_EXT_UNSIGNED_ROWS = (89, 90, 91, 98, 99, 100)
-_EXT_SIGNED_ROWS = (92, 93, 94, 101, 102, 103)
-# The extended-register rows whose words carry the imm3 <= 4 guard as a
-# `work_step_*` hypothesis (`himm`): the generated step-RESULT closer
-# discharges it with `(by decide)` on the literal word.
-_EXT_GUARDED_ROWS = _EXT_UNSIGNED_ROWS + _EXT_SIGNED_ROWS
 
 
 def _step_branch_index(w: int):
@@ -9554,8 +4617,6 @@ def _step_branch_index(w: int):
                 return i
         else:
             if (w & mask) == base:
-                if (i in _EXT_UNSIGNED_ROWS or i in _EXT_SIGNED_ROWS) and ((w >> 10) & 0x7) > 4:
-                    continue        # unallocated imm3: this row does not claim it
                 return i
     return None
 
@@ -9884,39 +4945,6 @@ def _step_rhs(w: int, idx: int):
         cond = (w >> 12) & 0xf
         return (f"some (arm64_set_reg {rd} s (if arm64_matches_condition "
                 f"{cond} s.nzcv then arm64_reg {rn} s else arm64_reg {rm} s))")
-    # 70-79: the scalar-double FP class.  `arm64_step` decodes all ten and
-    # `_WORK_STEP` already names a library lemma for each, so leaving them out
-    # here made `_step_result_plan` drop every one: the decoder claimed the
-    # entry, the proof side had no right-hand side, and the step-OK lemma had
-    # to re-reduce the whole `arm64_step` chain (when it was emitted at all).
-    #
-    # Each spelling below is the `work_step_*` conclusion instantiated at this
-    # word, because `_gen_step_result_lemmas` closes the lemma by `exact`-ing
-    # it: `arm64_reg_d` for a V/D read, `arm64_set_reg_d` for a V/D write, and
-    # the IEEE-754 bit helper named by the model's own arm.  The value helpers
-    # operate on `UInt64` BITS (`lib/IEEE754.lean`), not on `Float`, so they
-    # have the decidable equality the lemma's `rfl` closer needs.
-    if idx == 70:  # FCMP Dn, Dm: flags only, no register write
-        return (f"some {{ s with nzcv := fcmp_nzcv "
-                f"(arm64_reg_d {rn} s) (arm64_reg_d {rm} s) }}")
-    if idx in (71, 72, 73, 74):  # FADD/FSUB/FMUL/FDIV Dd, Dn, Dm
-        helper = {71: "faddBits", 72: "fsubBits",
-                  73: "fmulBits", 74: "fdivBits"}[idx]
-        return (f"some (arm64_set_reg_d {rd} s ({helper} "
-                f"(arm64_reg_d {rn} s) (arm64_reg_d {rm} s)))")
-    if idx == 75:  # FNEG Dd, Dn
-        return (f"some (arm64_set_reg_d {rd} s "
-                f"(fnegBits (arm64_reg_d {rn} s)))")
-    if idx == 76:  # FMOV Dd, Xn: GPR -> V/D
-        return f"some (arm64_set_reg_d {rd} s (arm64_reg {rn} s))"
-    if idx == 77:  # FMOV Xd, Dn: V/D -> GPR
-        return f"some (arm64_set_reg {rd} s (arm64_reg_d {rn} s))"
-    if idx == 78:  # SCVTF Dd, Xn: signed 64-bit int -> double
-        return (f"some (arm64_set_reg_d {rd} s "
-                f"(scvtfBits (arm64_reg {rn} s)))")
-    if idx == 79:  # FCVTZS Xd, Dn: double -> signed 64-bit int
-        return (f"some (arm64_set_reg {rd} s "
-                f"(fcvtzsBits (arm64_reg_d {rn} s)))")
     # CSINC/CSINV/CSNEG (handle by word to be robust to table layout)
     if (w & 0xffe00c00) == 0x9a800400 and not ((w & 0xffff0fe0) == 0x9a9f07e0):  # CSINC, not CSET
         cond = (w >> 12) & 0xf
@@ -9946,6 +4974,13 @@ def _step_rhs(w: int, idx: int):
         if (w & 0xffe00c00) == 0xda800000:
             return (f"some (arm64_set_reg {rd} s (if arm64_matches_condition "
                     f"{cond} s.nzcv then arm64_reg {rn_c} s else arm64_reg {rm_c} s ^^^ (0xffffffffffffffff : UInt64)))")
+    if idx == 86:  # CSNEG
+        cond = (w >> 12) & 0xf
+        rn_c = (w >> 5) & 0x1f
+        rm_c = (w >> 16) & 0x1f
+        if (w & 0xffe00c00) == 0xda800400:
+            return (f"some (arm64_set_reg {rd} s (if arm64_matches_condition "
+                    f"{cond} s.nzcv then arm64_reg {rn_c} s else (0 : UInt64) - arm64_reg {rm_c} s))")
     if idx == 86:  # ADD Xd, Xn, Xm, UXTX #imm3 (extended register, SP class)
         rn = (w >> 5) & 0x1f
         rm = (w >> 16) & 0x1f
@@ -9970,88 +5005,6 @@ def _step_rhs(w: int, idx: int):
         imm3 = (w >> 10) & 0x7
         a = f"(arm64_reg_or_sp {rn} s)"
         b = f"((arm64_reg {rm} s) <<< UInt64.ofNat {imm3})"
-        diff = f"({a} - {b})"
-        return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags {a} {b} }}"
-    if idx in (95, 96, 97):  # ADD/SUB/SUBS extended 32-bit, UXTX (option 011)
-        # The 32-bit twin of 86-88: same SP reads/writes (measured on
-        # hardware), result truncated to 32 bits, SUBS flags 32-bit.
-        rn = (w >> 5) & 0x1f
-        rm = (w >> 16) & 0x1f
-        imm3 = (w >> 10) & 0x7
-        a = f"(arm64_reg_or_sp {rn} s)"
-        b = f"((arm64_reg {rm} s) <<< UInt64.ofNat {imm3})"
-        if idx == 97:  # SUBS/CMP: Rd = 31 is the zero register
-            diff = f"(({a} - {b}) &&& 0xffffffff)"
-            return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags32 {a} {b} }}"
-        v = f"(({a} {'+' if idx == 95 else '-'} {b}) &&& 0xffffffff)"
-        return (f"some {{ s with sp := {v} }}" if rd == 31
-                else f"some (arm64_set_reg {rd} s {v})")
-    if idx in _EXT_UNSIGNED_ROWS:
-        # ADD/SUB/SUBS extended, UXTB/UXTH/UXTW (option 000/001/010), rows
-        # 89-91 (64-bit) and 98-100 (32-bit): `Rm`'s low 8/16/32 bits,
-        # zero-extended through the model's own `arm64_ext_unsigned`, then
-        # shifted left by imm3.  imm3 > 4 is unallocated and has no RHS
-        # (`_step_branch_index` does not claim it, so this is the defensive
-        # second half).  The 32-bit rows truncate the result and take
-        # 32-bit SUBS flags, as 95-97 do.
-        imm3 = (w >> 10) & 0x7
-        if imm3 > 4:
-            return None
-        rn = (w >> 5) & 0x1f
-        rm = (w >> 16) & 0x1f
-        opt = (w >> 13) & 0x7
-        a = f"(arm64_reg_or_sp {rn} s)"
-        b = f"(arm64_ext_unsigned {rm} {opt} s <<< UInt64.ofNat {imm3})"
-        if idx >= 98:  # 32-bit rows: truncate, 32-bit flags
-            if idx == 100:  # SUBS/CMP
-                diff = f"(({a} - {b}) &&& 0xffffffff)"
-                return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags32 {a} {b} }}"
-            v = f"(({a} {'+' if idx == 98 else '-'} {b}) &&& 0xffffffff)"
-            return (f"some {{ s with sp := {v} }}" if rd == 31
-                    else f"some (arm64_set_reg {rd} s {v})")
-        if idx == 89:  # ADD: Rd = 31 is SP
-            v = f"({a} + {b})"
-            return (f"some {{ s with sp := {v} }}" if rd == 31
-                    else f"some (arm64_set_reg {rd} s {v})")
-        if idx == 90:  # SUB: Rd = 31 is SP
-            v = f"({a} - {b})"
-            return (f"some {{ s with sp := {v} }}" if rd == 31
-                    else f"some (arm64_set_reg {rd} s {v})")
-        # SUBS/CMP: Rd = 31 is the zero register; the result is discarded.
-        diff = f"({a} - {b})"
-        return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags {a} {b} }}"
-    if idx in _EXT_SIGNED_ROWS:
-        # ADD/SUB/SUBS extended, SXTB/SXTH/SXTW/SXTX (option 100/101/110/111,
-        # rows 92-94 64-bit, 101-103 32-bit): `Rm`'s low 8/16/32 bits
-        # SIGN-extended through `arm64_ext_signed`, then shifted left by
-        # imm3; imm3 > 4 is unallocated and has no RHS
-        # (`_step_branch_index` does not claim it, so this is the defensive
-        # second half).  The 32-bit rows truncate the result and take
-        # 32-bit SUBS flags, as 95-97 do.
-        imm3 = (w >> 10) & 0x7
-        if imm3 > 4:
-            return None
-        rn = (w >> 5) & 0x1f
-        rm = (w >> 16) & 0x1f
-        opt = (w >> 13) & 0x7
-        a = f"(arm64_reg_or_sp {rn} s)"
-        b = f"(arm64_ext_signed {rm} {opt} s <<< UInt64.ofNat {imm3})"
-        if idx >= 101:  # 32-bit rows: truncate, 32-bit flags
-            if idx == 103:  # SUBS/CMP
-                diff = f"(({a} - {b}) &&& 0xffffffff)"
-                return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags32 {a} {b} }}"
-            v = f"(({a} {'+' if idx == 101 else '-'} {b}) &&& 0xffffffff)"
-            return (f"some {{ s with sp := {v} }}" if rd == 31
-                    else f"some (arm64_set_reg {rd} s {v})")
-        if idx == 92:  # ADD: Rd = 31 is SP
-            v = f"({a} + {b})"
-            return (f"some {{ s with sp := {v} }}" if rd == 31
-                    else f"some (arm64_set_reg {rd} s {v})")
-        if idx == 93:  # SUB: Rd = 31 is SP
-            v = f"({a} - {b})"
-            return (f"some {{ s with sp := {v} }}" if rd == 31
-                    else f"some (arm64_set_reg {rd} s {v})")
-        # SUBS/CMP: Rd = 31 is the zero register; the result is discarded.
         diff = f"({a} - {b})"
         return f"some {{ (arm64_set_reg {rd} s {diff}) with nzcv := arm64_subs_flags {a} {b} }}"
     if idx in (80, 81):  # CCMP Xn, op2, #nzcv, cond
@@ -10374,76 +5327,6 @@ def _step_rhs_generic(idx: int):
         return (f"some (arm64_set_reg {_RD} s (if arm64_matches_condition "
                 f"(((w >>> 12) &&& 0xf).toNat) s.nzcv then arm64_reg {_RN} s "
                 f"else arm64_reg {_RM} s))")
-    # 70-79: the scalar-double FP class, word-relative twin of `_step_rhs`'s
-    # arms.  None of these reads the pc, so the closer takes its `exact` path.
-    if idx == 70:  # FCMP
-        return (f"some {{ s with nzcv := fcmp_nzcv "
-                f"(arm64_reg_d {_RN} s) (arm64_reg_d {_RM} s) }}")
-    if idx in (71, 72, 73, 74):
-        helper = {71: "faddBits", 72: "fsubBits",
-                  73: "fmulBits", 74: "fdivBits"}[idx]
-        return (f"some (arm64_set_reg_d {_RD} s ({helper} "
-                f"(arm64_reg_d {_RN} s) (arm64_reg_d {_RM} s)))")
-    if idx == 75:
-        return (f"some (arm64_set_reg_d {_RD} s "
-                f"(fnegBits (arm64_reg_d {_RN} s)))")
-    if idx == 76:
-        return f"some (arm64_set_reg_d {_RD} s (arm64_reg {_RN} s))"
-    if idx == 77:
-        return f"some (arm64_set_reg {_RD} s (arm64_reg_d {_RN} s))"
-    if idx == 78:
-        return (f"some (arm64_set_reg_d {_RD} s "
-                f"(scvtfBits (arm64_reg {_RN} s)))")
-    if idx == 79:
-        return (f"some (arm64_set_reg {_RD} s "
-                f"(fcvtzsBits (arm64_reg_d {_RN} s)))")
-    # 86-103: the extended-register class, word-relative twin of `_step_rhs`'s
-    # arms and of the `work_step_*_ext_*` lemmas' conclusions, which state the
-    # `Rd = 31` SP case as an `if` over the word's own field (the
-    # `work_step_add_imm64` shape), NOT wrapped in `some (…)`.  The 32-bit
-    # rows (95-103) truncate the result to 32 bits and take 32-bit SUBS
-    # flags, exactly as the model branches spell them.
-    if idx >= 86:
-        _IMM3 = "(((w >>> 10) &&& 0x7).toNat)"
-        _OPT = "(((w >>> 13) &&& 0x7).toNat)"
-        _EA = f"(arm64_reg_or_sp {_RN} s)"
-
-        def _ext_rhs(_b, _op, _trunc, _flags):
-            # The truncation must sit INSIDE the value's own parens:
-            # `(a + b) &&& 0xffffffff` appended after the closing paren
-            # binds to the whole `arm64_set_reg ...` application on the
-            # else branch (application binds tighter than `&&&`), which
-            # masks an `Arm64State`, not the result word.  Spell it as
-            # `_step_rhs` does: `((a + b) &&& 0xffffffff)`.
-            def _trunc_v(_e):
-                return f"(({_e}) &&& 0xffffffff)" if _trunc else f"({_e})"
-            _v = _trunc_v(f"{_EA} {_op} {_b}")
-            if _flags is None:
-                return (f"(if {_RD} = 31 then some {{ s with sp := {_v} }} "
-                        f"else some (arm64_set_reg {_RD} s {_v}))")
-            _d = _trunc_v(f"{_EA} - {_b}")
-            return (f"some {{ (arm64_set_reg {_RD} s {_d}) with "
-                    f"nzcv := {_flags} {_EA} {_b} }}")
-
-        _BP = f"(arm64_reg {_RM} s <<< UInt64.ofNat {_IMM3})"
-        _BU = f"(arm64_ext_unsigned {_RM} {_OPT} s <<< UInt64.ofNat {_IMM3})"
-        _BS = f"(arm64_ext_signed {_RM} {_OPT} s <<< UInt64.ofNat {_IMM3})"
-        _EXT_GENERIC = {
-            86: (_BP, "+", False, None), 87: (_BP, "-", False, None),
-            88: (_BP, "-", False, "arm64_subs_flags"),
-            89: (_BU, "+", False, None), 90: (_BU, "-", False, None),
-            91: (_BU, "-", False, "arm64_subs_flags"),
-            92: (_BS, "+", False, None), 93: (_BS, "-", False, None),
-            94: (_BS, "-", False, "arm64_subs_flags"),
-            95: (_BP, "+", True, None), 96: (_BP, "-", True, None),
-            97: (_BP, "-", True, "arm64_subs_flags32"),
-            98: (_BU, "+", True, None), 99: (_BU, "-", True, None),
-            100: (_BU, "-", True, "arm64_subs_flags32"),
-            101: (_BS, "+", True, None), 102: (_BS, "-", True, None),
-            103: (_BS, "-", True, "arm64_subs_flags32"),
-        }
-        if idx in _EXT_GENERIC:
-            return _ext_rhs(*_EXT_GENERIC[idx])
     if idx in (54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 85):
         _I9G = "(((w >>> 12) &&& 0x1ff).toNat)"
         _IDX = "(((w >>> 10) &&& 0xfff).toNat)"
@@ -10586,32 +5469,6 @@ _WORK_STEP = [
     (77, "work_step_fmov_v_gpr", [(0xfffffc00, 0x9e660000)]),
     (78, "work_step_scvtf", [(0xfffffc00, 0x9e620000)]),
     (79, "work_step_fcvtzs", [(0xfffffc00, 0x9e780000)]),
-    # The extended-register class (86-103), APPENDED with their arms in
-    # lib/ProofLibSteps8.lean.  Rows 89-94 and 98-103 carry the imm3 <= 4
-    # guard as the lemma's `himm` hypothesis; the run-cert closer discharges
-    # it with `(by decide)` (see `_EXT_GUARDED_ROWS`).  The unsigned rows
-    # (89-91, 98-100) carry a second hypothesis, `huxtx`, excluding the
-    # same-op UXTX predecessor their mask overlaps at option=011, likewise
-    # discharged by `(by decide)`.  The UXTX rows
-    # (86-88, 95-97) are unguarded, exactly as their model branches are.
-    (86, "work_step_add_ext_uxtx", [(0xffe0e000, 0x8b206000)]),
-    (87, "work_step_sub_ext_uxtx", [(0xffe0e000, 0xcb206000)]),
-    (88, "work_step_subs_ext_uxtx", [(0xffe0e000, 0xeb206000)]),
-    (89, "work_step_add_ext_uxt", [(0xffe08000, 0x8b200000)]),
-    (90, "work_step_sub_ext_uxt", [(0xffe08000, 0xcb200000)]),
-    (91, "work_step_subs_ext_uxt", [(0xffe08000, 0xeb200000)]),
-    (92, "work_step_add_ext_sxt", [(0xffe08000, 0x8b208000)]),
-    (93, "work_step_sub_ext_sxt", [(0xffe08000, 0xcb208000)]),
-    (94, "work_step_subs_ext_sxt", [(0xffe08000, 0xeb208000)]),
-    (95, "work_step_add_ext_uxtx32", [(0xffe0e000, 0x0b206000)]),
-    (96, "work_step_sub_ext_uxtx32", [(0xffe0e000, 0x4b206000)]),
-    (97, "work_step_subs_ext_uxtx32", [(0xffe0e000, 0x6b206000)]),
-    (98, "work_step_add_ext_uxt32", [(0xffe08000, 0x0b200000)]),
-    (99, "work_step_sub_ext_uxt32", [(0xffe08000, 0x4b200000)]),
-    (100, "work_step_subs_ext_uxt32", [(0xffe08000, 0x6b200000)]),
-    (101, "work_step_add_ext_sxt32", [(0xffe08000, 0x0b208000)]),
-    (102, "work_step_sub_ext_sxt32", [(0xffe08000, 0x4b208000)]),
-    (103, "work_step_subs_ext_sxt32", [(0xffe08000, 0x6b208000)]),
 ]
 
 _WORK_STEP_BY_IDX = {idx: (lemma, tests) for idx, lemma, tests in _WORK_STEP}
@@ -10679,7 +5536,7 @@ def _frame_ldp_addrs(blocks_path, words: dict, state: str):
     return addrs
 
 
-def _sc_merge_hsrc(bi: int, sc: dict, op: str, taken: bool, vk: str = "") -> list:
+def _sc_merge_hsrc(bi: int, sc: dict, op: str, taken: bool) -> list:
     """The lines stating `hsrc` for the MERGE block of a short-circuit `and`/`or`.
 
     The merge block's register holds ONE operand of the chain, so its own
@@ -10713,12 +5570,12 @@ def _sc_merge_hsrc(bi: int, sc: dict, op: str, taken: bool, vk: str = "") -> lis
     lines = []
     negop = None
     if not taken:
-        negop = f"hscR_{bi}{vk}"
+        negop = f"hscR_{bi}"
         lines.append(f"have {negop} : ({op}) := by")
         lines.append(f"  by_cases h2 : ({op})")
         lines.append("  · exact h2")
-        lines.append(f"  · exact absurd (hc_{bi}{vk} (hcond_{bi}{vk}.mpr h2)) (by simp)")
-    posop = f"(hcond_{bi}{vk}.mp hc_{bi}{vk})"
+        lines.append(f"  · exact absurd (hc_{bi} (hcond_{bi}.mpr h2)) (by simp)")
+    posop = f"(hcond_{bi}.mp hc_{bi})"
     # Every combination closes with `absurd` rather than by APPLYING one fact
     # to another, and that is forced by the shape of an operand: `L` is
     # `(X ≠ 0)`, a `Ne`, so `¬L` is `¬¬(X = 0)` rather than `X = 0` and Lean
@@ -10741,7 +5598,7 @@ def _sc_merge_hsrc(bi: int, sc: dict, op: str, taken: bool, vk: str = "") -> lis
         else:
             term = (f"fun h => absurd h.1 {lf}" if taken_edge
                     else f"fun h => absurd h.2 {posop}")
-        lines.append(f"have hsrc_{bi}{vk} : ¬({whole}) := {term}")
+        lines.append(f"have hsrc_{bi} : ¬({whole}) := {term}")
     else:
         if sc["kind"] == "or":
             term = f"Or.inl {lf}" if taken_edge else f"Or.inr {negop}"
@@ -10752,7 +5609,7 @@ def _sc_merge_hsrc(bi: int, sc: dict, op: str, taken: bool, vk: str = "") -> lis
             # conjunction itself, and the contradiction is what produces it.
             term = (f"False.elim (absurd {negop} {lf})"
                     if taken_edge else f"⟨{lf}, {negop}⟩")
-        lines.append(f"have hsrc_{bi}{vk} : ({whole}) := {term}")
+        lines.append(f"have hsrc_{bi} : ({whole}) := {term}")
     return lines
 
 
@@ -10887,30 +5744,17 @@ def _step_facts(w: int, idx: int) -> tuple:
     `_step_rhs` describes.
 
     Returns (facts, fact_names) with `fact_names` naming only what was emitted.
-
-    Each fact is a CLOSED `UInt32` bit/comparison test, and it is proved with
-    `decide`, not `native_decide`: `native_decide` asks Lean's native compiler
-    for every fact, and a branch instruction near the end of the table emits
-    ~23 of them, so a generated proof with 289 step lemmas compiled thousands
-    of tiny shared objects.  On the `bigbody` fixture (measured 2026-11-19)
-    that was 4 809 `native_decide`s in the proof, and this change plus the
-    image-read ones below took it to 247 and moved the file's memory wall
-    hundreds of lines later.  `decide` reduces the same closed proposition
-    without a compiler process.  (The remaining wall was the machine
-    half's 2^6 path certificates -- the eval_eq bridge red-on-head bug,
-    closed by the compositional nested walk and the cont_K guard-chain
-    fix, with the bigbody proof checking at its registered ceiling.)
     """
     facts = []
     for j, (mask, b) in enumerate(_STEP_CONDS):
         lhs = (f"({w} : UInt32) = ({b} : UInt32)" if mask is None
                else f"({w} : UInt32) &&& ({mask} : UInt32) = ({b} : UInt32)")
         if j == idx:
-            facts.append(f"have h{j} : ({lhs}) := by decide")
+            facts.append(f"have h{j} : ({lhs}) := by native_decide")
         elif _cond_matches(mask, b, w):
             continue          # shadowed by an earlier entry; see above
         else:
-            facts.append(f"have h{j} : \u00ac ({lhs}) := by decide")
+            facts.append(f"have h{j} : \u00ac ({lhs}) := by native_decide")
     return facts, ", ".join(f"h{j}" for j in range(len(_STEP_CONDS))
                             if f"have h{j} :" in " ".join(facts))
 
@@ -11017,49 +5861,9 @@ _COND_ARITH_DEFAULT = [
               "loop-cond-flag"),
 ]
 
-#: Signed EXIT tests (`b.le`/`b.lt`) close under the bounded contract's
-#: `hlt : x19.toNat < 2^63`.  Without it the statement is FALSE (a sign-bit-set
-#: counter satisfies `x19 ≤ 0` yet is not zero), which is why the old default
-#: ended in a `sorry`; with it the signed test reduces to `x19 = 0`.  Keyed by
-#: condition code because `b.le` and `b.lt` are different `sKey` comparisons.
-_SIGNED_EXIT_GUARDED_ARITH = {
-    13: [  # le signed: `sKey x19 ≤ sKey 0`
-        "have h0 : (UInt64.ofNat 0 : UInt64) = 0 := rfl",
-        "rw [h0]",
-        "simp",
-        "change sKey s.x19 ≤ sKey 0 ↔ s.x19 = 0",
-        "rw [sKey_le_sKey_zero_iff]",
-        "constructor",
-        "· rintro (h0 | hge)",
-        "  · exact h0",
-        "  · exfalso",
-        "    rw [UInt64.le_iff_toNat_le] at hge",
-        "    have h64 : (0x8000000000000000 : UInt64).toNat = 9223372036854775808 := by decide",
-        "    rw [h64] at hge",
-        "    omega",
-        "· intro h0; exact Or.inl h0",
-    ],
-    11: [  # lt signed: `sKey x19 < sKey 1`
-        "have h0 : (UInt64.ofNat 0 : UInt64) = 0 := rfl",
-        "rw [h0]",
-        "simp",
-        "change sKey s.x19 < sKey 1 ↔ s.x19 = 0",
-        "rw [sKey_lt_sKey_one_iff]",
-        "constructor",
-        "· rintro (h0 | hge)",
-        "  · exact h0",
-        "  · exfalso",
-        "    rw [UInt64.le_iff_toNat_le] at hge",
-        "    have h64 : (0x8000000000000000 : UInt64).toNat = 9223372036854775808 := by decide",
-        "    rw [h64] at hge",
-        "    omega",
-        "· intro h0; exact Or.inl h0",
-    ],
-}
-
 
 def _cond_flag_lines(defs: str, words: dict, cbz_pc: int, cc: str, mc: int, *,
-                     qsym: str, qstate: str, rhs: str, guarded: bool = False):
+                     qsym: str, qstate: str, rhs: str):
     """Tactic lines closing a loop's `cond_flag` obligation.
 
     The obligation is `<q> <block state> = true ↔ <exit condition>`, where `<q>`
@@ -11089,15 +5893,12 @@ def _cond_flag_lines(defs: str, words: dict, cbz_pc: int, cc: str, mc: int, *,
         raise ValueError(
             f"no flag lemma for raw condition code {field}; add it to "
             f"`_COND_LEMMA` and to ProofLib rather than guessing")
-    _arith = _COND_ARITH.get(field, _COND_ARITH_DEFAULT)
-    if guarded and field in _SIGNED_EXIT_GUARDED_ARITH:
-        _arith = _SIGNED_EXIT_GUARDED_ARITH[field]
     return [
         f"unfold {qsym}",
         f"simp only [{defs}, arm64_reg, arm64_set_reg]",
         f"try rw [mem_read_push_low s.mem s.sp]",
         f"rw [{lemma}]",
-        *_arith,
+        *_COND_ARITH.get(field, _COND_ARITH_DEFAULT),
     ]
 
 
@@ -11485,13 +6286,13 @@ def _regs_written(w: int, idx: int):
     # and `{rd}` otherwise.  `_written_expr` cannot read register 31 (there is
     # no `arm64_reg 31`), which is why the conditional is needed rather than
     # the plain `{rd}` the register-arithmetic rows use.
-    if idx in (6, 66, 88, 91, 94, 97, 100, 103):
+    if idx in (6, 66, 88):
         return {rd} if rd != 31 else set()
     if (w & 0xffe00c00) == 0x9a800400 and not ((w & 0xffff0fe0) == 0x9a9f07e0):
         return {rd}
     if (w & 0xffe00c00) in (0xda800000, 0xda800400):
         return {rd}
-    if idx in (1, 2, 3, 4, 5, 7, 8, 20, 23, 24, 25, 26, 27, 28, 29, 30, 33, 68, 69, 84, 85, 86, 87, 89, 90, 92, 93, 95, 96, 98, 99, 101, 102):
+    if idx in (1, 2, 3, 4, 5, 7, 8, 20, 23, 24, 25, 26, 27, 28, 29, 30, 33, 68, 69, 84, 85, 86, 87):
         return {rd}
     if idx in (9, 10, 11, 12):
         return {rd}
@@ -11536,37 +6337,12 @@ def _lean_paren_end(s: str, i: int) -> int:
     return -1
 
 
-def _lean_brace_end(s: str, i: int) -> int:
-    """Index just past the `}` matching the `{` at `s[i]`, or -1 if unbalanced."""
-    depth = 0
-    while i < len(s):
-        if s[i] == "{":
-            depth += 1
-        elif s[i] == "}":
-            depth -= 1
-            if depth == 0:
-                return i + 1
-        i += 1
-    return -1
-
-
 def _lean_term_end(s: str, i: int) -> int:
-    """Index just past the Lean term starting at `s[i]` (one paren group, one
-    brace group or one atom).
-
-    The brace group is the `Arm64State` record update the flag-setting forms
-    spell their state as -- `arm64_set_reg 0 { s with nzcv := … } <value>` --
-    so a reader that only handled the paren group read the value of an
-    `arm64_set_reg` whose state argument is a record update as a `{ … }`
-    atom and returned garbage for it (measured on `bnot_align`'s block 2).
-    """
+    """Index just past the Lean term starting at `s[i]` (one paren group or atom)."""
     while i < len(s) and s[i] == " ":
         i += 1
     if i < len(s) and s[i] == "(":
         end = _lean_paren_end(s, i)
-        return len(s) if end < 0 else end
-    if i < len(s) and s[i] == "{":
-        end = _lean_brace_end(s, i)
         return len(s) if end < 0 else end
     j = i
     while j < len(s) and s[j] not in " )":
@@ -11767,56 +6543,30 @@ def _cbz_reg_const(block, words: dict, r: int):
     return known.get(r)
 
 
-#: The record helpers a composed `qT` body can put BETWEEN the state and the
+def _block_state_defs(S: str, n: int):
+    """The generated composed-state `def`s a block's first `n` steps go through.
+
+    A run's state after step `k` is `{name}_{tag}_qS{k}` and after that step's
+    effect `{name}_{tag}_qT{k}`, each defined in terms of the one before it, so
+    the chain is what has to be unfolded to see any single field — and only the
+    chain up to the step being asked about, because `simp only` over the WHOLE
+    block would flatten the innermost step effect too and leave a goal about the
+    raw record update.
+    """
+    return ([f"{S}_qS{k}" for k in range(n)]
+            + [f"{S}_qT{k}" for k in range(n)])
+
+
+#: The two record helpers a composed `qT` body can put BETWEEN the state and the
 #: field being asked about: a step's effect is often `{ (arm64_set_reg 31 …) with
 #: nzcv := … }`, and `arm64_set_reg 31` is the identity only because the `match`
 #: is reduced.  Unfolding them is textual, so it costs what a rewrite costs.
 _STATE_HELPERS = ["arm64_reg", "arm64_set_reg"]
 
 
-def _pc_fact_defs(S: str, k: int, pc_writes) -> list:
-    """The composed-state `def`s one `hpc{k}` side condition has to unfold.
-
-    ONLY the state the fact is about, plus the step whose effect produced it
-    when that step moved the pc — `qS{k}` is then DEFINED as `qT{k-1} st`, so
-    the pc is inside `qT{k-1}`'s body rather than in the successor's own
-    `with pc := …`.  Unfolding the whole history (`qS0 … qS{k}` and
-    `qT0 … qT{k-1}`) is not a bigger proof of the same fact: every extra
-    `qT` is a whole composed record whose fields the goal never reads, and a
-    block long enough to reach the proof's memory ceiling fails on it.  The
-    kernel counts those terms even when `simp` does not reduce them.
-    """
-    names = [f"{S}_qS{k}"]
-    if k > 0 and pc_writes[k - 1]:
-        names.append(f"{S}_qT{k - 1}")
-    return names
-
-
-def _seq_fact_defs(S: str, k: int) -> list:
-    """The defs `runs_cons_seq`'s `hseq` needs for step `k`.
-
-    `hseq` is `(qT{k} st).pc = (qS{k} st).pc`.  `qT{k}`'s body can put the
-    register write inside an `arm64_set_reg` application, so the helper is
-    needed to reach the `pc` field; nothing earlier in the chain is, because
-    the projection is syntactic once the step's own body is unfolded.  The
-    FIRST step is the one case that also needs `qS0`: its body is the literal
-    `st`, so the unfolded goal is `(qS0 st).pc = st.pc` and the successor's
-    name has to be unfolded too.
-    """
-    names = [f"{S}_qT{k}", "arm64_set_reg"]
-    if k == 0:
-        names.insert(0, f"{S}_qS0")
-    return names
-
-
-def _jump_fact_defs(S: str, k: int) -> list:
-    """The defs a `show (qT{k} st).pc = …` needs for a jump step.
-
-    `qT{k}` is the step's own effect: a `RET` states `pc := (qS{k} st).x30.toNat`
-    and a branch states its target, so the body of that one `def` is the whole
-    proof and its predecessor's state must stay folded.
-    """
-    return [f"{S}_qT{k}"]
+def _block_state_unfold(S: str, n: int):
+    """`_block_state_defs` plus the record helpers, for a `simp only [...]`."""
+    return _STATE_HELPERS + _block_state_defs(S, n)
 
 
 def _state_proof(names, paren: bool = False):
@@ -11870,7 +6620,7 @@ def _emit_reg_chain(name: str, words: dict, tag: str, run_pcs: list, r: int, st:
         if k + 1 < m:
             A(f"have hS{k + 1} : arm64_reg {r} ({S}_qS{k + 1} {st}) = "
               f"arm64_reg {r} ({S}_qT{k} {st}) := "
-              + _state_proof([f"{S}_qS{k + 1}", "arm64_reg"]))
+              + _state_proof(_block_state_unfold(S, k + 2)))
         if wr is not None and r in wr and rhs is not None:
             expr = _written_expr(rhs, r)
             if expr is not None:
@@ -11886,7 +6636,7 @@ def _emit_reg_chain(name: str, words: dict, tag: str, run_pcs: list, r: int, st:
         A(f"  simp only [{S}_qT{k}, arm64_reg, arm64_set_reg]")
     if wpos is None:
         A(f"have hS0 : arm64_reg {r} ({S}_qS0 {st}) = arm64_reg {r} {st} := "
-          + _state_proof([f"{S}_qS0", "arm64_reg"]))
+          + _state_proof(_STATE_HELPERS + [f"{S}_qS0"]))
         chain = "hT0.trans hS0"
         for k in range(1, m):
             chain = f"hT{k}.trans (hS{k}.trans ({chain}))"
@@ -11907,27 +6657,13 @@ def _emit_reg_chain(name: str, words: dict, tag: str, run_pcs: list, r: int, st:
 
 def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
                   exit_pc: int = 0, code_name: str = None,
-                  sr_name: str = None, svc_assumed: dict = None):
+                  sr_name: str = None):
     """Emit wrapper defs + a runs-certificate for a straight-line run.
 
     `code_name` / `sr_name` name the SHARED code and step-lemma families when
     the run belongs to a function other than the one they were emitted for --
     which is the by-reference receiver case, where one image's step lemmas are
     used by every method's contract.
-
-    `svc_assumed` maps the pc of a write `svc` whose x16 is not statically
-    known to the `(name, type)` of the hypothesis that stands in for it.  The
-    hypothesis is a SINGLE binder over the states and their pcs
-    (`_svc_write_assumed_type`), stated once on every emitted theorem whose
-    proof uses a site's `hx{k}`; the site's own pre-`svc` state instantiates
-    it with the pc fact the certificate already has.  One binder (not one per
-    site) is what lets the same named hypothesis be passed through a whole
-    walk, from a block certificate to the generated top-level theorem, with
-    nothing re-stated.  The hypothesis is assumed, never proved here and
-    never invented: a dynamic write `svc` with no entry in this map is still
-    refused.  With no map (the default) the behaviour is exactly the
-    pre-assumption one, so every existing caller is unchanged until the
-    universal walk supplies the assumption.
 
     A run is a maximal straight-line sequence of instructions (no branches in
     the middle); it may end in a RET.  Returns (defs_text, cert_name,
@@ -11957,195 +6693,36 @@ def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
     L = []
     A = L.append
     A(f"def {S}_qS0 (st : Arm64State) : Arm64State := st")
-    # A write `svc` may be composed, but only when BOTH halves of its
-    # provenance are in this run: the `movz` that set x16 is one of the
-    # run's own earlier instructions (so the `hx` the step lemma needs is
-    # discharged from the reg-16 chain and not assumed about an arbitrary
-    # state), and the fall-through rewrites x0 before anything reads the
-    # byte count the model does not model.  An exit `svc` has no successor
-    # to certify and is still refused.  A dynamic write has no chain, so it
-    # is admitted only by the caller's named `svc_assumed` hypothesis; with
-    # none supplied it is refused exactly as before.
-    svc_write = {}
-    svc_dynamic = {}
-    for k, pc in enumerate(run_pcs):
-        if not _is_svc(words.get(pc, 0)):
-            continue
-        prev_pc = pc - 4
-        prev = words.get(prev_pc)
-        if (k > 0 and run_pcs[k - 1] == prev_pc and prev is not None
-                and (prev & 0xffe0001f) in (0xd2800010, 0x52800010)):
-            x16 = (prev >> 5) & 0xffff
-        else:
-            x16 = None
-        if x16 is None:
-            # No `movz x16` in this run to chain from.  The write form is
-            # still sound when the caller supplies the named hypothesis the
-            # step lemma needs (`¬ arm64_reg 16 s = 1`) AND the fall-through
-            # rewrites x0 before reading it; otherwise this is a refusal.
-            hyp = (svc_assumed or {}).get(pc)
-            if not hyp or not _x0_reassigned_after_write(words, pc):
-                return None
-            svc_dynamic[pc] = hyp
-            continue
-        if x16 == 1:
-            return None
-        if not _x0_reassigned_after_write(words, pc):
-            return None
-        svc_write[pc] = x16
-    rhss = []
     for k, pc in enumerate(run_pcs):
         idx = _step_branch_index(words[pc])
-        if idx == 35:
-            rhs = "some { s with pc := s.pc + 4 }"
-        else:
-            rhs = _step_rhs(words[pc], idx)
+        rhs = _step_rhs(words[pc], idx)
         if rhs is None or not rhs.startswith("some "):
             return None
-        rhss.append(rhs)
-    # A step whose effect moves the pc (the write `svc`, `RET`) composes with
-    # `runs_cons_jump`, not `runs_cons_seq`: `arm64_runs` adds the implicit
-    # `pc + 4` only for a step that left the pc alone.  The composed state is
-    # then the step's own result, with no further bump.
-    pc_writes = ["pc :=" in (rhs[len("some "):] if rhs.startswith("some ")
-                             else rhs) for rhs in rhss]
-    for k, rhs in enumerate(rhss):
         body = re.sub(r"\bs\b", f"({S}_qS{k} st)", rhs)
         A(f"def {S}_qT{k} (st : Arm64State) : Arm64State :=\n  {body[len('some '):]}")
         if k + 1 < m:
-            if pc_writes[k]:
-                A(f"def {S}_qS{k + 1} (st : Arm64State) : Arm64State := "
-                  f"{S}_qT{k} st")
-            else:
-                A(f"def {S}_qS{k + 1} (st : Arm64State) : Arm64State := "
-                  f"{{ {S}_qT{k} st with pc := {run_pcs[k + 1]} }}")
+            A(f"def {S}_qS{k + 1} (st : Arm64State) : Arm64State := "
+              f"{{ {S}_qT{k} st with pc := {run_pcs[k + 1]} }}")
     # pc facts (shared by self_k / runs / mid)
     #
     # `hpc{k}` is the side condition `runs_cons_seq`/`runs_cons_jump` wants, and
     # it is stated over the COMPOSED state, so it is discharged by unfolding the
-    # `def` that exposes its `pc` rather than by `rfl` — see `_state_proof` for
-    # the reduction `rfl` asks for and why it is not free.  `_pc_fact_defs`
-    # names exactly that one def (plus the step's own effect when the pc was
-    # written there); unfolding the earlier chain adds records the projection
-    # never reads and is what pushed a proof over Lean's kernel memory ceiling.
-    ret_pc_defs = _jump_fact_defs(S, m - 1)
-
-    def _pc_proof(k):
-        proof = _state_proof(_pc_fact_defs(S, k, pc_writes))
-        # A jump step's `qS{k}` is its predecessor's post-step state, whose
-        # `pc` is `(qS{k-1}).pc + 4`; `simp` exposes the arithmetic but does
-        # not decide it, and `hpc{k-1}` is in context.
-        return proof + " <;> omega" if any(pc_writes[:k]) else proof
-
-    # One named theorem per run step, not a prefix re-proved in every
-    # `…_self{k}`.  `{S}_hpc{k}` is the pc fact, and `{S}_hs{k}` is the step
-    # equation `arm64_step (qS{k} st) code = some (qT{k} st)`.  Each cites only
-    # its predecessor (`hpc{k-1}`, which a jump's pc side condition reads), so
-    # the family is linear in the run's length.  The previous emission put the
-    # whole prefix (`hpc0..hpc{k}`, `hx0..hx{k-1}`, `hs0..hs{k-1}`) inside every
-    # `self{k}`, which made the section quadratic in block length.
-    def _tac(proof):
-        return proof[3:] if proof.startswith("by ") else f"exact {proof}"
-
-    # A dynamic write `svc` is admitted by the caller's named hypothesis, so
-    # every theorem whose proof applies that site's step lemma carries the
-    # hypothesis as a binder.  Its type is fixed HERE, at the run's own
-    # pre-svc state (`{S}_qS{k} st`), so the same name can be passed to the
-    # self/mid/runs theorems without re-stating the state.
-    def _own_hyp(k):
-        pc = run_pcs[k]
-        if _is_svc(words[pc]) and pc in svc_dynamic:
-            return svc_dynamic[pc]
-        return None
-
-    def _hs_call(k):
-        """The application that proves step `k`'s `hs` fact at this run's `st`."""
-        hyp = _own_hyp(k)
-        return " ".join([f"{S}_hs{k}", "st", "hpc"] + ([hyp[0]] if hyp else []))
-
-    fact_lemmas = []
-    fact_lemmas.append(f"theorem {S}_hpc0 (st : Arm64State) "
-                       f"(hpc : st.pc = {run_pcs[0]}) :\n"
-                       f"    ({S}_qS0 st).pc = {run_pcs[0]} := by\n"
-                       f"  simp [{S}_qS0, hpc]")
+    # block's own `def`s rather than by `rfl` — see `_state_proof` for the
+    # reduction `rfl` asks for and why it is not free.  Each `k` unfolds only
+    # the chain up to itself, which is all its own projection needs.
+    defs_unfold = _block_state_unfold(S, m)
+    pc_facts = []
+    pc_facts.append(f"  have hpc0 : ({S}_qS0 st).pc = {run_pcs[0]} := by")
+    pc_facts.append(f"    simp [{S}_qS0, hpc]")
     for k in range(1, m):
-        lines = []
-        if any(pc_writes[:k]):
-            lines.append(f"  have hpc{k - 1} := {S}_hpc{k - 1} st hpc")
-        lines.append("  " + _tac(_pc_proof(k)))
-        fact_lemmas.append(f"theorem {S}_hpc{k} (st : Arm64State) "
-                           f"(hpc : st.pc = {run_pcs[0]}) :\n"
-                           f"    ({S}_qS{k} st).pc = {run_pcs[k]} := by\n"
-                           + "\n".join(lines))
+        pc_facts.append(f"  have hpc{k} : ({S}_qS{k} st).pc = {run_pcs[k]} := "
+                        + _state_proof(_block_state_unfold(S, k + 1)))
+    step_facts = []
     for k, pc in enumerate(run_pcs):
         i = (pc - base) // 4
-        body = [f"  have hpc{k} := {S}_hpc{k} st hpc"]
-        hyp = _own_hyp(k)
-        if hyp is not None:
-            # The dynamic site: its `hx` is the caller's hypothesis, applied at
-            # the pc this run reaches.  (The name is bound to `hyp_name`, not
-            # `name`, which is the function's own name for the chain below.)
-            hyp_name, _typ = hyp
-            body.append(
-                f"  have hx{k} : ¬ arm64_reg 16 ({S}_qS{k} st) = 1 := "
-                f"{hyp_name} ({S}_qS{k} st) (by simp [hpc{k}])")
-        elif _is_svc(words[pc]):
-            # The step lemma is `work_step_svc_write`, under its `hx`
-            # hypothesis.  Discharge that from the run's OWN reg-16 chain:
-            # the preceding `movz` is in this run (the admission above
-            # checked it), so the chain ends in the literal x16, and the
-            # literal is not 1.
-            chain, final = _emit_reg_chain(name, words, tag, run_pcs[:k], 16,
-                                           st="st")
-            body.append(
-                f"  have h16_{k} : arm64_reg 16 ({S}_qS{k} st) = {final} := by\n"
-                f"    have hq : arm64_reg 16 ({S}_qS{k} st) = "
-                f"arm64_reg 16 ({S}_qT{k - 1} st) := "
-                f"{_state_proof([f'{S}_qS{k}', 'arm64_reg'])}\n"
-                f"    rw [hq]\n"
-                + "\n".join("    " + line for line in chain))
-            body.append(
-                f"  have hx{k} : ¬ arm64_reg 16 ({S}_qS{k} st) = 1 := by\n"
-                f"    rw [h16_{k}]\n"
-                f"    decide")
-        if _is_svc(words[pc]):
-            body.append(f"  exact {sr_name}_sr_{i} ({S}_qS{k} st) (hpc{k}) (hx{k})")
-        else:
-            body.append(f"  exact {sr_name}_sr_{i} ({S}_qS{k} st) (hpc{k})")
-        binders = "".join(f"\n    ({hyp[0]} : {hyp[1]})" for hyp in [hyp] if hyp)
-        fact_lemmas.append(f"theorem {S}_hs{k} (st : Arm64State) "
-                           f"(hpc : st.pc = {run_pcs[0]}){binders} :\n"
-                           f"    arm64_step ({S}_qS{k} st) {code_name} "
-                           f"= some ({S}_qT{k} st) := by\n"
-                           + "\n".join(body))
-    for lemma in fact_lemmas:
-        A(lemma)
-        A("")
-
-    # Binder group for a theorem whose proof uses the first `upto` steps'
-    # `hx` facts.  There is ONE assumption per certificate, however many
-    # dynamic sites it uses: the caller states a single hypothesis over every
-    # admissible pc, so a run with two dynamic writes must not bind the same
-    # name twice (that would ask the caller for two arguments where the
-    # statement has one).  The name is deduplicated by identity of the
-    # hypothesis, which is also why the type is not printed per site.
-    def _svc_binders(upto):
-        seen, out = set(), []
-        for pc in run_pcs[:upto]:
-            hyp = svc_dynamic.get(pc)
-            if hyp and hyp[0] not in seen:
-                seen.add(hyp[0])
-                out.append(f"({hyp[0]} : {hyp[1]})")
-        return out
-
-    def _svc_binder_args(upto):
-        seen, out = set(), []
-        for pc in run_pcs[:upto]:
-            hyp = svc_dynamic.get(pc)
-            if hyp and hyp[0] not in seen:
-                seen.add(hyp[0])
-                out.append(hyp[0])
-        return out
+        step_facts.append(f"  have hs{k} : arm64_step ({S}_qS{k} st) {code_name} "
+                          f"= some ({S}_qT{k} st) :=\n"
+                          f"      {sr_name}_sr_{i} ({S}_qS{k} st) (hpc{k})")
 
     # The `hseq` side condition of `runs_cons_seq` is discharged two ways, and
     # the split is not stylistic.  For the block's FIRST instruction the source
@@ -12166,111 +6743,75 @@ def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
     # first-step `sp` one).
     # self_k theorems: arm64_runs code k st = some (qS_k st) for 1 <= k <= m-1
     for k in range(1, m):
-        head = f"theorem {S}_self{k} (st : Arm64State) (hpc : st.pc = {run_pcs[0]})"
-        for b in _svc_binders(k):
-            head += f"\n    {b}"
-        A(head + " :")
+        A(f"theorem {S}_self{k} (st : Arm64State) (hpc : st.pc = {run_pcs[0]}) :")
         A(f"    arm64_runs {code_name} {k} st = some ({S}_qS{k} st) := by")
-        # Only the LAST step's facts: the prefix is `self{k-1}`, by name.
+        A("\n".join(pc_facts[:k + 1]))
+        A("\n".join(step_facts[:k]))
         if k == 1:
-            A(f"  have hs0 := {_hs_call(0)}")
-        else:
-            A(f"  have hpc{k - 1} := {S}_hpc{k - 1} st hpc")
-            A(f"  have hs{k - 1} := {_hs_call(k - 1)}")
-        if k == 1:
-            if pc_writes[0]:
-                A(f"  rw [runs_cons_jump st ({S}_qT0 st) {code_name} 0 hs0 "
-                  f"(by simp only [{S}_qT0]; omega)]")
-            else:
-                A(f"  rw [runs_cons_seq st ({S}_qT0 st) {code_name} 0 hs0 "
-                  f"{_state_proof(_seq_fact_defs(S, 0), paren=True)},")
-                A(f"      show st.pc + 4 = {run_pcs[1]} from by rw [hpc]]")
+            A(f"  rw [runs_cons_seq st ({S}_qT0 st) {code_name} 0 hs0 "
+              f"(by first | (simp only [{S}_qT0, {S}_qS0] <;> done) | rfl),")
+            A(f"      show st.pc + 4 = {run_pcs[1]} from by rw [hpc]]")
             A(f"  exact runs_zero {code_name} ({S}_qS1 st)")
         else:
-            self_args = " ".join([f"{S}_self{k - 1} st hpc"]
-                                 + _svc_binder_args(k - 1))
-            A(f"  rw [runs_append {code_name} {k - 1} 1 st, {self_args}]")
+            A(f"  rw [runs_append {code_name} {k - 1} 1 st, {S}_self{k - 1} st hpc]")
             A(f"  simp only []")
-            if pc_writes[k - 1]:
-                A(f"  rw [runs_cons_jump ({S}_qS{k - 1} st) ({S}_qT{k - 1} st) "
-                  f"{code_name} 0 hs{k - 1} "
-                  f"(by simp only [{S}_qT{k - 1}]; omega)]")
-            else:
-                A(f"  rw [runs_cons_seq ({S}_qS{k - 1} st) ({S}_qT{k - 1} st) "
-                  f"{code_name} 0 hs{k - 1} "
-                  f"{_state_proof(_seq_fact_defs(S, k - 1), paren=True)},")
-                A(f"      show ({S}_qS{k - 1} st).pc + 4 = {run_pcs[k]} "
-                  f"from by rw [hpc{k - 1}]]")
+            A(f"  rw [runs_cons_seq ({S}_qS{k - 1} st) ({S}_qT{k - 1} st) "
+              f"{code_name} 0 hs{k - 1} "
+              f"{_state_proof(_block_state_unfold(S, k), paren=True)},")
+            A(f"      show ({S}_qS{k - 1} st).pc + 4 = {run_pcs[k]} "
+              f"from by rw [hpc{k - 1}]]")
             A(f"  exact runs_zero {code_name} ({S}_qS{k} st)")
         A("")
 
     # runs certificate
     idx_last = _step_branch_index(words[run_pcs[-1]])
-    last_is_ret = idx_last == 0
-    last_moves_pc = pc_writes[m - 1]
-    # A step that moves the pc already produced the successor address, so the
-    # certificate's exit is its own result; a sequential step gets the implicit
-    # `pc + 4` the runner adds.
-    cert_exit = (f"({S}_qT{m - 1} st)" if last_moves_pc
+    cert_exit = (f"({S}_qT{m - 1} st)"
+                 if idx_last == 0
                  else f"({{ {S}_qT{m - 1} st with pc := {run_pcs[-1] + 4} }})")
-    if last_is_ret:
+    if idx_last == 0:
         # RET-ending run: the jump side-condition (RET pc != current pc) is a
         # value-flow hypothesis the caller must supply.  `hjump` is stated on
         # the pre-RET state's x30 (the return address).
-        head = (f"theorem {S}_runs (st : Arm64State) "
-                f"(hpc : st.pc = {run_pcs[0]})")
-        head += (f"\n    (hjump : ({S}_qS{m - 1} st).x30.toNat "
-                 f"≠ {run_pcs[-1]})")
-    else:
-        head = (f"theorem {S}_runs (st : Arm64State) "
-                f"(hpc : st.pc = {run_pcs[0]})")
-    for b in _svc_binders(m):
-        head += f"\n    {b}"
-    A(head + " :")
-    A(f"    arm64_runs {code_name} {m} st = some {cert_exit} := by")
-    # The certificate's tail reads only the last step's facts (the prefix is
-    # `self{m-1}`), so those are the only ones it cites.
-    if m >= 2:
-        A(f"  have hpc{m - 1} := {S}_hpc{m - 1} st hpc")
-    A(f"  have hs{m - 1} := {_hs_call(m - 1)}")
-    if m == 1:
-        if last_moves_pc:
-            if last_is_ret:
-                A(f"  rw [runs_cons_jump st ({S}_qT0 st) {code_name} 0 hs0")
-                A(f"      (by rw [show ({S}_qT0 st).pc = ({S}_qS0 st).x30.toNat "
-                  f"from {_state_proof(_jump_fact_defs(S, 0))}]; exact hjump)]")
-            else:
-                A(f"  rw [runs_cons_jump st ({S}_qT0 st) {code_name} 0 hs0 "
-                  f"(by simp only [{S}_qT0]; omega)]")
+        hjump_name = f"{S}_qS{m - 1}"
+        A(f"theorem {S}_runs (st : Arm64State) (hpc : st.pc = {run_pcs[0]})")
+        A(f"    (hjump : ({S}_qS{m - 1} st).x30.toNat ≠ {run_pcs[-1]}) :")
+        A(f"    arm64_runs {code_name} {m} st = some {cert_exit} := by")
+        A("\n".join(pc_facts))
+        A("\n".join(step_facts))
+        if m == 1:
+            A(f"  rw [runs_cons_jump st ({S}_qT0 st) {code_name} 0 hs0")
+            A(f"      (by rw [show ({S}_qT0 st).pc = ({S}_qS0 st).x30.toNat "
+              f"from {_state_proof(_block_state_unfold(S, 1))}]; exact hjump)]")
             A(f"  exact runs_zero {code_name} ({S}_qT0 st)")
         else:
+            A(f"  rw [runs_append {code_name} {m - 1} 1 st, {S}_self{m - 1} st hpc]")
+            A(f"  simp only []")
+            A(f"  rw [runs_cons_jump ({S}_qS{m - 1} st) ({S}_qT{m - 1} st) "
+              f"{code_name} 0 hs{m - 1}")
+            A(f"      (by rw [show ({S}_qT{m - 1} st).pc = ({S}_qS{m - 1} st).x30.toNat "
+              f"from {_state_proof(defs_unfold)}]; exact hjump)]")
+            A(f"  exact runs_zero {code_name} ({S}_qT{m - 1} st)")
+        exit_expr = f"({S}_qT{m - 1} st)"
+    else:
+        A(f"theorem {S}_runs (st : Arm64State) (hpc : st.pc = {run_pcs[0]}) :")
+        A(f"    arm64_runs {code_name} {m} st = some {cert_exit} := by")
+        A("\n".join(pc_facts))
+        A("\n".join(step_facts))
+        if m == 1:
             A(f"  rw [runs_cons_seq st ({S}_qT0 st) {code_name} 0 hs0 "
               f"(by first | (simp only [{S}_qT0, {S}_qS0] <;> done) | rfl),")
             A(f"      show st.pc + 4 = {run_pcs[0] + 4} from by rw [hpc]]")
             A(f"  exact runs_zero {code_name} ({{ {S}_qT0 st with pc := {run_pcs[0] + 4} }})")
-    else:
-        self_args = " ".join([f"{S}_self{m - 1} st hpc"]
-                             + _svc_binder_args(m - 1))
-        A(f"  rw [runs_append {code_name} {m - 1} 1 st, {self_args}]")
-        A(f"  simp only []")
-        if last_moves_pc:
-            A(f"  rw [runs_cons_jump ({S}_qS{m - 1} st) ({S}_qT{m - 1} st) "
-              f"{code_name} 0 hs{m - 1}")
-            if last_is_ret:
-                A(f"      (by rw [show ({S}_qT{m - 1} st).pc = ({S}_qS{m - 1} st).x30.toNat "
-                  f"from {_state_proof(ret_pc_defs)}]; exact hjump)]")
-            else:
-                A(f"      (by simp only [{S}_qT{m - 1}]; omega)]")
-            A(f"  exact runs_zero {code_name} ({S}_qT{m - 1} st)")
         else:
+            A(f"  rw [runs_append {code_name} {m - 1} 1 st, {S}_self{m - 1} st hpc]")
+            A(f"  simp only []")
             A(f"  rw [runs_cons_seq ({S}_qS{m - 1} st) ({S}_qT{m - 1} st) "
-              f"{code_name} 0 hs{m - 1} "
-              f"{_state_proof(_seq_fact_defs(S, m - 1), paren=True)},")
+              f"{code_name} 0 hs{m - 1} {_state_proof(defs_unfold, paren=True)},")
             A(f"      show ({S}_qS{m - 1} st).pc + 4 = {run_pcs[-1] + 4} "
               f"from by rw [hpc{m - 1}]]")
             A(f"  exact runs_zero {code_name} "
               f"({{ {S}_qT{m - 1} st with pc := {run_pcs[-1] + 4} }})")
-    exit_expr = cert_exit
+        exit_expr = f"({{ {S}_qT{m - 1} st with pc := {run_pcs[-1] + 4} }})"
     A("")
     # The exit-avoidance hypothesis is stated over the run's pc *list*, not as
     # a nested conjunction of per-pc disequalities: Lean cannot synthesise
@@ -12279,12 +6820,8 @@ def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
     # `∀ p ∈ [p₀, …], p ≠ exit` leaf-by-leaf, so the cost scales with block
     # length instead of failing.  `work_mid_hk` turns it into the per-case fact.
     pcs_lit = ", ".join(str(pc) for pc in run_pcs)
-    mid_head = (f"theorem {S}_mid (exit : Nat) (st : Arm64State) "
-                f"(hpc : st.pc = {run_pcs[0]})")
-    mid_head += f"\n    (hexit : ∀ p ∈ [{pcs_lit}], p ≠ exit)"
-    for b in _svc_binders(m):
-        mid_head += f"\n    {b}"
-    A(mid_head + " :")
+    A(f"theorem {S}_mid (exit : Nat) (st : Arm64State) (hpc : st.pc = {run_pcs[0]})")
+    A(f"    (hexit : ∀ p ∈ [{pcs_lit}], p ≠ exit) :")
     A(f"    ∀ u < {m}, ∀ su, arm64_runs {code_name} u st = some su → su.pc ≠ exit := by")
     A("  intro u hu su hsu")
     cases = " ∨ ".join(f"u = {k}" for k in range(m))
@@ -12300,9 +6837,7 @@ def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
             A("    exact hk")
         else:
             A(f"    have hself : arm64_runs {code_name} {k} st = some ({S}_qS{k} st) :=")
-            self_args = " ".join([f"{S}_self{k} st hpc"]
-                                 + _svc_binder_args(k))
-            A(f"      {self_args}")
+            A(f"      {S}_self{k} st hpc")
             A(f"    have heq : some ({S}_qS{k} st) = some su := hself.symm.trans hsu")
             A("    injection heq with hq")
             A("    subst hq")
@@ -12310,1216 +6845,6 @@ def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
             A("    exact hk")
     def_names = [f"{S}_qS0", f"{S}_qT0"] + [f"{S}_qS{k}" for k in range(1, m)] + [f"{S}_qT{k}" for k in range(1, m)]
     return "\n".join(L), f"{S}_runs", f"{S}_mid", exit_expr, def_names, (idx_last == 0)
-
-
-def _branch_condtxt(r: int, state: str, w: int, bidx: int) -> str:
-    """The proposition a conditional branch's taken edge means, in `state`.
-
-    ONE function for the bit test, because the word is in two places: the
-    proposition `hcbz` states and the `hcond` about the source condition. Two
-    spellings of "bit b of register r" that could disagree is how a proof ends
-    up about a different instruction.
-    """
-    if bidx in (52, 53):
-        return _bit_test_condtxt(r, state, w, bidx)
-    if bidx == 51:
-        return f"arm64_matches_condition {w & 0xf} {state}.nzcv = true"
-    if bidx == 17:
-        return f"arm64_reg {r} {state} ≠ 0"
-    return f"arm64_reg {r} {state} = 0"
-
-
-def _branch_flag_lemmas(cset_blk, words: dict) -> list:
-    """The `arm64_flag_*` lemmas that turn a branch's flag test into an order.
-
-    A block that holds CSETs keeps the CSET-derived list: those name the
-    operands a short-circuit `and`/`or` cset-ed, and mixing the branch's own
-    field in would claim a flag the predicate is not.  A block with NO CSET (a
-    `B.cond` after a `cmp`) reads the flag predicate off its terminator
-    (`_cset_cond`), which is the same value the hardware tests.
-    """
-    fls = [_COND_LEMMA.get(c) for c in _cset_conds(cset_blk, words)]
-    fls = [f for f in fls if f is not None]
-    if not fls:
-        fl = _COND_LEMMA.get(_cset_cond(cset_blk, words))
-        if fl is not None:
-            fls = [fl]
-    return fls
-
-
-def _rw_spill_lines(ind: str, tolerant: bool, line_instrs, cur_instrs,
-                    state: str, words: dict) -> list:
-    """The `rw` that resolves a branch's spill reads, as proof lines.
-
-    Emitted only when there IS a read to resolve. A path that spills nothing --
-    which is every path of a bit-test condition whose operands are already in
-    registers -- has an empty rewrite list, and `rw []` is a rewrite with no
-    lemmas: it closes no goal and reads in the generated file as a mistake
-    rather than as "nothing to do here".
-    """
-    rws = _hcond_mem_rws(line_instrs, cur_instrs, words, state)
-    if not rws:
-        return []
-    return [f"{ind}  {'try rw' if tolerant else 'rw'} [{', '.join(rws)}]"]
-
-
-def _hcond_closer_lines(ind: str, chain, fls, src: str, spill_lines,
-                        tw_defs: str) -> list:
-    """The shared closer of a conditional branch's `hcond`, as proof lines.
-
-    **The order is the whole of it, and it is why the flag lemma `fls` is
-    emitted as an explicit `rw` rather than left to the closing `simp`.**
-    `simp only` is IRREVERSIBLE: the moment `arm64_subs_flags` /
-    `arm64_matches_condition` are unfolded, the predicate is a raw bitvector
-    order and the `arm64_flag_*` lemma whose LHS is `arm64_matches_condition
-    cc (arm64_subs_flags a b)` can never match again -- so a closer whose `simp`
-    set names that lemma still hands `bv_decide` an opaque term, which is the
-    "potentially spurious counterexample" the `B.cond`-with-no-`CSET` defect
-    produced.  The lemma has to fire FIRST, which is the order
-    `_cond_flag_lines` already uses for a loop's exit test.
-
-    `try` and not `rw` is what makes it safe when the operands have not
-    reduced: the rewrite is a no-op and the following `simp only` unfolds as
-    before.  `spill_lines` are the proof lines that resolve the spill reads
-    (`_rw_spill_lines`).
-    """
-    lines = [f"{ind}  simp only ["
-             + ', '.join(list(chain) + ['arm64_reg', 'arm64_set_reg']) + "]"]
-    lines.extend(spill_lines)
-    if fls:
-        lines.append(f"{ind}  try rw [{', '.join(fls)}]")
-    # `try` because the `rw` above may have already rewritten the predicate: on
-    # a path where the operands HAD reduced, the flag lemma fires and this
-    # `simp only` has nothing left to unfold.  The two steps are alternatives,
-    # not a sequence.
-    lines.append(f"{ind}  try (simp only [arm64_subs_flags, "
-                 f"arm64_matches_condition])")
-    # Handle CCMP: flags may be of form
-    # `if arm64_matches_condition c s.nzcv then arm64_subs_flags a b else k`
-    lines.append(f"{ind}  try (split <;> simp_all)")
-    # The `by_cases` hypothesis `h` is IN SCOPE for `bv_decide`, which reads
-    # every hypothesis, and it still names the source-level terms (`t8s n`,
-    # `UInt64.ofNat 3`).  Those are opaque to bit-blasting, so `bv_decide`
-    # abstracts them as atoms and reports a spurious counterexample (`3 =
-    # 2^64-1`, `t8s n = 2^63-1`) on a goal that is decidable.  So `h` is
-    # UNFOLDED with the same definitions as the goal, not cleared: a clear
-    # drops a real fact (`h : n = 0` is what its goal needs).  The `try split`
-    # pair removes the `if` a narrowing (`t8s`/`t16s`/`t32s`) unfolds to, in the
-    # goal and in `h`; a closer with no `if` (a zero-extend) is unaffected.
-    lines.append(f"{ind}  by_cases h : ({src}) <;> simp ["
-                 + _simp_list("h", fls, "Arm64State.init", tw_defs)
-                 + "] <;> (try simp only [" + tw_defs + "] at h)"
-                 + " <;> (try split) <;> (try split at h) <;> bv_decide")
-    return lines
-
-
-def _block_def_names(S: str, m: int) -> list:
-    """The `_qS`/`_qT` def names of a block's run of `m` steps, in order."""
-    return ([f"{S}_qS0", f"{S}_qT0"]
-            + [f"{S}_qS{k}" for k in range(1, m)]
-            + [f"{S}_qT{k}" for k in range(1, m)])
-
-
-def _block_cond_inputs(block: dict, words: dict):
-    """The ENTRY registers (and stack slots) the block's branch condition reads.
-
-    A backward slice over the block's own run, from the branch's tested register
-    or flags to the values it depends on: it is the precise form of "does this
-    block DECIDE the condition, or does it consume a value an earlier block
-    computed?".  `_gen_block_cond_fact` renders the source expression in terms of
-    the PARAMETERS, so its statement is true only when everything the branch
-    reads is either written by the block's own run or bound by an `hx_*`
-    hypothesis.  Binding the registers the block writes once and then reading
-    them back through a spill (the emitter's mask sequence does this) is
-    resolved: the slice follows the `STP`/`LDP` pair to the value stored.
-
-    Returns `(regs, slots, flags, unknown)`: what is still needed from the entry
-    state, and whether the slice could not follow an instruction (an unmodelled
-    word, an SP-reading form, a memory write this pass does not pair), in which
-    case the caller must not emit the fact.
-    """
-    instrs = block["instrs"]
-    if not instrs:
-        return set(), set(), True, True
-    w_b = words.get(instrs[-1])
-    idx_b = _step_branch_index(w_b) if w_b is not None else None
-    need_r, need_s, need_f, unknown = set(), set(), False, False
-    if idx_b == 51:
-        need_f = True
-    elif idx_b in (16, 17, 52, 53):
-        need_r.add(w_b & 0x1f)
-    else:
-        unknown = True
-    # `sp` relative to the block's entry, so a spill pair's slots can be named.
-    run = []
-    sp = 0
-    for pc in instrs[:-1]:
-        w = words.get(pc)
-        idx = _step_branch_index(w) if w is not None else None
-        before = sp
-        if idx == 21:                                    # STP pre-index
-            imm7 = (w >> 15) & 0x7f
-            sp += (imm7 - 128 if imm7 & 0x40 else imm7) * 8
-        elif (idx in (9, 10, 11, 12) and (w & 0x1f) == 31
-                and ((w >> 5) & 0x1f) == 31):
-            sp += _imm12_scaled(w) * (1 if idx in (9, 10) else -1)
-        run.append((w, idx, before, sp))
-    for w, idx, before, after in reversed(run):
-        if idx is None:
-            unknown = True
-            continue
-        rd, rn, rt2 = w & 0x1f, (w >> 5) & 0x1f, (w >> 10) & 0x1f
-        if idx == 21:                                    # STP pre-index
-            for off, r in ((after, rd), (after + 8, rt2)):
-                if off in need_s:
-                    need_s.discard(off)
-                    if r != 31:
-                        need_r.add(r)
-            continue
-        if idx == 22:                                    # LDP post-index
-            for off, r in ((before, rd), (before + 8, rt2)):
-                if r in need_r:
-                    need_r.discard(r)
-                    need_s.add(off)
-            continue
-        if idx == 18:                                    # LDR (unsigned offset)
-            if rd in need_r:
-                need_r.discard(rd)
-                if rn == 31:
-                    need_s.add(after + ((w >> 10) & 0xfff) * 8)
-                else:
-                    unknown = True
-            continue
-        rhs = _step_rhs(w, idx)
-        sets_flags = idx in (6, 13, 54, 66, 67, 80, 81, 88, 70)
-        writes = _regs_written(w, idx)
-        if rhs is None or writes is None:
-            if rd in need_r or (sets_flags and need_f):
-                unknown = True
-            continue
-        live = (rd in need_r and rd != 31) or (sets_flags and need_f)
-        if not live:
-            continue
-        need_r.discard(rd)
-        if sets_flags and need_f:
-            need_f = False
-        if "mem_read" in rhs or "arm64_reg_or_sp" in rhs:
-            unknown = True
-        for m in re.findall(r"arm64_reg (\d+) s", rhs):
-            if int(m) != 31:
-                need_r.add(int(m))
-    return need_r, need_s, need_f, unknown
-
-
-def _gen_block_cond_fact(name: str, tag: str, words: dict, block: dict,
-                         run_pcs: list, exit_expr: str, src: str,
-                         var_regs: dict, tw_defs: str,
-                         narrow_bounds: dict = None) -> str:
-    """Emit one block's GENERIC condition fact, `{S}_cond` (part2 step 2;
-    landed 2026-12-08, rounds 5-7 of the eval-eq bridge part2 doc).
-
-    The per-visit `hcond_<bi>` is stated about the path's state and closed per
-    path by `rw [hsid_<bi>]`.  When the branch's own block decides it -- the
-    flags or the tested register are written by THIS block's run -- the fact is
-    a statement about the block's exit state over the entry state `st` alone,
-    with one entry hypothesis `hx_<v> : st.x<R> = <v>` per source variable the
-    condition reads:
-
-        theorem {S}_cond (st : Arm64State) (hpc : st.pc = <entry>)
-            (<v> : UInt64) (hx_<v> : st.x<R> = <v>) ... :
-            (<branch proposition over (<exit_expr>)>) ↔ ¬(<src>)
-
-    Only the shapes whose truth does not depend on the path are emitted:
-    * a `B.cond` (bit 51) whose block's own run writes `nzcv`;
-    * a `CBZ`/`CBNZ` whose tested register is a CSET destination of this block;
-    * and, for both, only when `_block_cond_inputs`' backward slice finds that
-      everything the branch reads is written by the block's own run or bound by
-      one of the `hx_*` hypotheses.
-    Anything else returns "" -- the cut is stated here, not left to the caller,
-    so a block's fact is never emitted with a hypothesis it cannot have.  The
-    caller also excludes short-circuit chains and range-loop heads, whose
-    `hcond` is path-dependent (`_sc_self`/`_sc_ctx`/`_range_loop_head_info`).
-
-    The proof is the per-visit closer (`_hcond_closer_lines`) with the block's
-    own defs and the entry hypotheses in its simp set, and no `hsid` rewrite:
-    there is no path to unfold.  The walk's `cbz` arm cites it (the caller
-    records the blocks it emitted in `_cond_fact_blocks`): a visit rewrites
-    with its own `hsid_<bi>` and applies this fact at its entry state, so the
-    closer is paid once per block, not once per path through it.  Shapes the
-    cut above excludes keep the per-path closer at the visit.
-    """
-    if not run_pcs or not src:
-        return ""
-    w = words[block["instrs"][-1]]
-    bidx = _step_branch_index(w)
-    r = w & 0x1f
-    if bidx == 51:
-        wrote_flags = any(
-            "nzcv" in (_step_rhs(words[pc], _step_branch_index(words[pc])) or "")
-            for pc in run_pcs)
-        if not wrote_flags:
-            return ""
-    elif bidx in (16, 17):
-        if r not in _cset_registers(block, words):
-            return ""
-    else:
-        return ""
-    S = f"{name}_{tag}"
-    vars_ = [v for v in var_regs if re.search(rf"\b{re.escape(v)}\b", src)]
-    # A fact is only TRUE when the block's run recomputes the condition from the
-    # registers the statement binds.  The statement renders the source
-    # expression in terms of the PARAMETERS (`vars_`), so a block that starts
-    # from a value an EARLIER block computed -- `a = (n & 0xFFFF)` in one block,
-    # `b = (a + 3) & 0xFFFF` in the next -- would claim the carried-in register
-    # equals that expression, which the entry state does not say.  Measured: the
-    # fact for `if b > 100` after `b = (a + 3) & 0xFFFF` was FALSE (`bv_decide`'s
-    # counterexample is the free entry `x0`), and it was cited by the walk, so
-    # the whole proof failed.  `_block_cond_inputs` is the backward slice that
-    # decides it precisely: a register the block spills and reloads around its
-    # own computation is NOT an input, and only a value the branch REALLY
-    # depends on closes the cut.  When it refuses, the walk keeps its per-path
-    # closer, which unfolds the earlier blocks.
-    hx_regs = {var_regs[v] for v in vars_}
-    _need_r, _need_s, _need_f, _unknown = _block_cond_inputs(block, words)
-    closed = (not _unknown and not _need_s and not _need_f
-              and _need_r <= hx_regs)
-    if not closed:
-        return ""
-    # A narrow typed parameter carries its range as a binder, exactly as the
-    # universal theorem does (`_narrow_param_hyps`).  Without it the emitted
-    # statement is FALSE for an out-of-range word: Lean's counterexample for
-    # `sgt8_b2_cond` is `n = 2^63-1` (and `2^64-129`), and the closer refused
-    # it correctly.  The bound is the same `1 << (width-1)` the universal
-    # theorem uses, so the two facts agree on what the parameter can be.
-    narrow_bounds = narrow_bounds or {}
-    binders = "".join(
-        f" ({v} : UInt64) (hx_{v} : st.x{var_regs[v]} = {v})"
-        + (f" ({v}w : {v} < {narrow_bounds[v]})" if v in narrow_bounds else "")
-        for v in vars_)
-    hx_names = [f"hx_{v}" for v in vars_]
-    condtxt = _branch_condtxt(r, f"({exit_expr})", w, bidx)
-    fls = _branch_flag_lemmas(block, words)
-    spill = _rw_spill_lines("", False, block["instrs"], block["instrs"],
-                            "st", words)
-    chain = _block_def_names(S, len(run_pcs)) + hx_names
-    out = []
-    A = out.append
-    A(f"/-- The block's branch fact: the condition its own run decides, over "
-      f"the entry state. -/")
-    A(f"theorem {S}_cond (st : Arm64State) (hpc : st.pc = {run_pcs[0]})"
-      f"{binders} :")
-    A(f"    ({condtxt}) ↔ ¬({src}) := by")
-    out.extend(_hcond_closer_lines("", chain, fls, src, spill, tw_defs))
-    A("")
-    return "\n".join(out)
-
-
-def _gen_block_state_summaries(name: str, words: dict, tag: str,
-                               run_pcs: list, exit_expr: str,
-                               regs=(0,)) -> str:
-    """Emit one `{S}_sum_x{r}` theorem per register the block writes.
-
-    The per-block state summary the compositional walk composes (part2 step 1;
-    landed 2026-12-08): a fact about the
-    value the block leaves in a register, generic in the entry state, proved
-    from the block's OWN `_qS/_qT` defs -- no path, no `hsid` chain.  A
-    summary the terminal value flow can cite is a constant-size fact about
-    the block's effect, where today's flow re-spells the whole path.
-
-    The statement is `arm64_reg {r} ({exit_expr}) = <last-writer expr>`, where
-    `<last-writer expr>` is the text of the LAST step of the block whose
-    effect writes `r` (`_written_expr` reads the `_step_rhs` spelling), with
-    its `({S}_qS{k} st)` references kept as they are.  A register the block
-    writes but `_written_expr` cannot read is SKIPPED, not stated falsely --
-    a summary the walk cannot use would be worse than none.  Nothing is
-    emitted when no register is summarised, so a block with nothing to say
-    gets no dead declarations.
-
-    `regs` is the set of registers to summarise.  The terminal value flow
-    reads x0, so the walk asks for exactly that today; the helper is generic
-    over registers so a later step can add one without a second
-    implementation.  `exit_expr` is `_gen_run_cert`'s run-exit state
-    expression, used verbatim -- it is already generic in `st`.
-
-    Deliberately NOT wired to the walk yet: the DFS still re-emits the value
-    flow per leaf, so these declarations are unused by the proof body.  They
-    are emitted beside the certificate and the `_adv`/`_eq` pair they are the
-    preparation for; the walk (step 4) cites them instead of re-unfolding the
-    path.
-    """
-    S = f"{name}_{tag}"
-    m = len(run_pcs)
-    last_writer = {}
-    for k, pc in enumerate(run_pcs):
-        w = words[pc]
-        idx = _step_branch_index(w)
-        rhs = _step_rhs(w, idx)
-        if rhs is None:
-            continue
-        wr = _regs_written(w, idx)
-        if wr is None:
-            continue
-        for r in wr:
-            if r not in regs:
-                continue
-            expr = _written_expr(rhs, r)
-            if expr is None:
-                continue
-            expr = re.sub(r"\bs\b", f"({S}_qS{k} st)", expr)
-            last_writer[r] = expr
-    if not last_writer:
-        return ""
-    def_names = _block_def_names(S, m)
-    out = []
-    A = out.append
-    for r in sorted(last_writer):
-        A("/-- The block's x" + str(r) + " summary: the value the block "
-          "leaves in x" + str(r) + ". -/")
-        A(f"theorem {S}_sum_x{r} (st : Arm64State) (hpc : st.pc = {run_pcs[0]}) :")
-        A(f"    arm64_reg {r} ({exit_expr}) = {last_writer[r]} := by")
-        A("  simp only [" + ", ".join(def_names) + ", arm64_reg, arm64_set_reg, "
-          "arm64_set_reg_reg_eq]")
-        A("")
-    return "\n".join(out)
-
-
-def _gen_block_frame_facts(name: str, tag: str, words: dict, run_pcs: list,
-                           exit_expr: str, regs, svc_assumed: bool) -> str:
-    """Emit one block's generic FRAME facts, `{S}_frame_x{r}` (part2 step 2,
-    rest; landed 2026-12-08).
-
-    A condition's register hypothesis `hx_<v> : st.x<R> = <v>` is about the
-    state a branch is decided in, which is generally a LATER block's entry
-    state.  To carry the value of `<v>` across a block that does not touch its
-    register, the walk needs the fact that the block leaves `x<R>` alone:
-
-        theorem {S}_frame_x{R} (st : Arm64State) (hpc : st.pc = <entry>) :
-            arm64_reg {R} (<exit_expr>) = arm64_reg {R} st
-
-    emitted for each register in `regs` the block's own run does not write.
-    A register the block writes is not framed: its value is the block's
-    `{S}_sum_x{R}` (`_gen_block_state_summaries`), and the walk composes the
-    two.  The fact is proved from the block's OWN `_qS/_qT` defs, as the
-    summaries are, so it is generic in `st` and names no path.
-
-    Emitted only when every instruction's write set is known (`_regs_written`
-    answers for all of them); an unknown write set returns "" rather than a
-    frame that might be false.  A block with an assumed `svc` write
-    (`svc_assumed`) returns "" for the same reason: the assumption is a
-    hypothesis the proof would need and this fact does not carry.
-    """
-    if svc_assumed or not run_pcs or not regs:
-        return ""
-    written = set()
-    for pc in run_pcs:
-        w = words[pc]
-        wr = _regs_written(w, _step_branch_index(w))
-        if wr is None:
-            return ""
-        written |= wr
-    keep = sorted(r for r in set(regs) if r not in written)
-    if not keep:
-        return ""
-    S = f"{name}_{tag}"
-    def_names = _block_def_names(S, len(run_pcs))
-    out = []
-    A = out.append
-    for r in keep:
-        A(f"/-- The block leaves x{r} as it found it: a frame fact over the "
-          f"entry state. -/")
-        A(f"theorem {S}_frame_x{r} (st : Arm64State) (hpc : st.pc = {run_pcs[0]}) :")
-        A(f"    arm64_reg {r} ({exit_expr}) = arm64_reg {r} st := by")
-        A("  simp only [" + ", ".join(def_names) + ", arm64_reg, arm64_set_reg, "
-          "arm64_set_reg_reg_eq]")
-        A("")
-    return "\n".join(out)
-
-
-def _arm_run_const(words: dict, run_pcs: list, reg: int):
-    """The closed UInt64 constant a block run leaves in register `reg`, or
-    None when the value is not a closed constant this reader can compute.
-
-    The nested-merge walk carries each branch-selected register across
-    merges as `arm64_reg R st = (if src then vT else vF)`; vT/vF are the
-    two arms' written values, resolved here from the arm block's OWN steps:
-    the LAST step writing `reg`, its `_written_expr` value expression, with
-    references to earlier states resolved recursively through the same
-    table.  A leaf must be a closed `UInt64.ofNat` literal or a `+`/`-` of
-    resolved values (UInt64 wrap-around); anything else -- a mem read, the
-    entry state's register, a shift, an unmodelled word -- is None, and the
-    planner refuses the shape rather than state a value it cannot prove.
-    """
-    steps = []
-    for pc in run_pcs:
-        w = words.get(pc)
-        if w is None:
-            return None
-        idx = _step_branch_index(w)
-        rhs = _step_rhs(w, idx)
-        wr = _regs_written(w, idx)
-        if rhs is None or wr is None:
-            return None
-        exprs = {}
-        for r in wr:
-            e = _written_expr(rhs, r)
-            if e is None:
-                return None
-            exprs[r] = _strip_outer_parens(e).strip()
-        steps.append(exprs)
-
-    MASK = (1 << 64) - 1
-
-    def ev(expr, k):
-        """Evaluate the value expression written at step `k` (its bare `s`
-        references are the state after step k-1) to a closed int, or None."""
-        expr = expr.strip()
-        m = re.fullmatch(r"UInt64\.ofNat (\d+)", expr)
-        if m:
-            return int(m.group(1)) & MASK
-        m = re.fullmatch(r"arm64_reg (\d+) s", expr)
-        if m:
-            r = int(m.group(1))
-            for j in range(k - 1, -1, -1):
-                if r in steps[j]:
-                    return ev(steps[j][r], j)
-            return None
-        # A top-level binary `+`/`-`: scan from the right at paren depth 0 so
-        # a nested operator is never split; a wrong split evaluates to None
-        # and the caller refuses, so the scan is conservative by construction.
-        depth = 0
-        for i in range(len(expr) - 1, 0, -1):
-            ch = expr[i]
-            if ch == ")":
-                depth += 1
-            elif ch == "(":
-                depth -= 1
-            elif depth == 0 and ch in "+-" and expr[i - 1] == " ":
-                left, right = expr[:i].strip(), expr[i + 1:].strip()
-                if not left or not right:
-                    continue
-                lv = ev(left, k)
-                rv = ev(right, k)
-                if lv is None or rv is None:
-                    continue
-                return (lv + rv) & MASK if ch == "+" else (lv - rv) & MASK
-        return None
-
-    for j in range(len(steps) - 1, -1, -1):
-        if reg in steps[j]:
-            return ev(steps[j][reg], j)
-    return None
-
-
-_FRAME_WORDS = (0, 8)     # entry-relative offsets of the frame words (`sp`, `sp + 8`)
-
-# The projection that reaches an `{S}_arm<k>_frame` lemma's x30 conjunct --
-# the last one, after `.sp` and one per `_FRAME_WORDS` word.  The carry site
-# cites the lemma through it, so it is computed from the word list, never
-# spelled: a widened `_FRAME_WORDS` moves it with the lemma's shape.
-_ARM_FRAME_X30_PROJ = ".2" * (len(_FRAME_WORDS) + 1)
-
-_MEM_WRITE_RE = re.compile(r"mem_write_u(\d+)")
-_TONAT_ADDR_RE = re.compile(r"\(((?:[^()]|\([^()]*\))*)\)\.toNat")
-
-
-def _run_write_intervals(words: dict, run_pcs: list):
-    """Entry-relative byte intervals `[lo, hi)` the run's memory writes touch.
-
-    Each step's model text (`_step_rhs`) is read for its `sp` update and its
-    `mem_write_u<N>` addresses.  A write's address is evaluated against the
-    running `sp` offset, the same `s.sp`-substitution `_reduced_sp_num` uses,
-    and the interval it covers is `[addr, addr + width)`.  A store through any
-    base other than `sp` is not a fixed offset, so the result is None: a fact
-    that the block leaves some word alone is only stated when every write the
-    block makes is placed.  So is a step this reader cannot model, and a write
-    to `sp` by any route other than an `sp := ...` update.
-
-    Returns a list of `(lo, hi)`, or None when the footprint is not decidable.
-    """
-    sp = 0
-    out = []
-    for pc in run_pcs:
-        w = words.get(pc)
-        if w is None:
-            return None
-        idx = _step_branch_index(w)
-        rhs = _step_rhs(w, idx)
-        if rhs is None:
-            return None
-        has_sp_update = re.search(r"sp := ([^,}]+)", rhs)
-        written = _regs_written(w, idx)
-        if written is None or (31 in written and not has_sp_update):
-            return None
-        if "mem_read_u" in rhs and "mem_write_u" in rhs:
-            return None
-        widths = [int(n) for n in _MEM_WRITE_RE.findall(rhs)]
-        addrs = _TONAT_ADDR_RE.findall(rhs) if widths else []
-        if widths and len(addrs) != len(widths):
-            return None
-        # A pair's two words share one width in every row this file emits; the
-        # widest is taken anyway, so a row that mixes widths is never narrower
-        # than what it writes.
-        width = max(widths) // 8 if widths else 0
-        for addr in addrs:
-            expr = re.sub(r"UInt64\.ofNat (\d+)", r"\1", addr).replace("s.sp", str(sp))
-            lo = _eval_arith_expr(expr)
-            if lo is None:
-                return None
-            out.append((lo, lo + width))
-        if has_sp_update:
-            expr = re.sub(r"UInt64\.ofNat (\d+)", r"\1",
-                          has_sp_update.group(1).strip()).replace("s.sp", str(sp))
-            val = _eval_arith_expr(expr)
-            if val is None:
-                return None
-            sp = val
-    return out
-
-
-def _clear_frame_words(offsets: list, writes: list):
-    """The `offsets` no write interval touches.
-
-    A word is clear when no interval in `writes` overlaps `[off, off+8)`.  The
-    shared core of `_frame_words_clear` (one run) and the nested walk's
-    `_arm_frame_term` (the union of an arm's runs): a frame fact may state a
-    word unchanged only when it is clear here.  `_arm_frame_term` asks about
-    two offset sets -- the `_FRAME_WORDS` and the ret block's read window
-    (`_ret_window`), because the arm lemma's x30 conjunct reads a window word
-    at the arm's exit.
-    """
-    return [off for off in offsets
-            if not any(lo < off + 8 and off < hi for lo, hi in writes)]
-
-
-def _frame_words_clear(words: dict, run_pcs: list):
-    """The `_FRAME_WORDS` the run leaves alone, or None when undecidable."""
-    writes = _run_write_intervals(words, run_pcs)
-    if writes is None:
-        return None
-    return _clear_frame_words(_FRAME_WORDS, writes)
-
-
-_MEM_READ_RE = re.compile(r"mem_read_u64 s\.mem (.+?)\.toNat")
-
-
-def _sp_relative_suffix(text: str):
-    """The `sp`-relative part of a model expression, as a suffix on `st.sp`.
-
-    `text` is a `s.sp`-rooted expression from `_step_rhs` (an address the
-    run reads, or the `sp := ...` update it writes): `s.sp`, `(s.sp + 8)`,
-    `s.sp + UInt64.ofNat 16`.  The suffix is what follows the `s.sp` --
-    `''` or `' + ...'` / `' - ...'` -- so a lemma can write the same
-    address as `(<state>).sp{suffix}` and `st.sp{suffix}`.  The suffix is
-    TEXT on purpose: the site's unfolded address is the block defs' own
-    spelling (`UInt64.ofNat`-wrapped steps chained left-nested, not one
-    summed numeral), and `rw` matches that spelling, not a normalised one
-    (measured: `st.sp + UInt64.ofNat 131072 + UInt64.ofNat 16 +
-    UInt64.ofNat 16 + 8` is the site's term; `st.sp + 131112` is not it).
-
-    None when the expression is not `s.sp`-rooted or does not continue
-    with an additive step: such an address is not a fixed entry-relative
-    slot and no window fact can be stated over it.
-    """
-    a = text.strip()
-    if a.startswith("(") and a.endswith(")"):
-        a = a[1:-1].strip()
-    if not a.startswith("s.sp"):
-        return None
-    rest = a[len("s.sp"):]
-    if rest and not (rest.startswith(" + ") or rest.startswith(" - ")):
-        return None
-    return rest
-
-
-def _run_sp_reads(words: dict, run_pcs: list):
-    """The run's `sp` steps and the `sp`-relative words it reads, or None.
-
-    Returns `(deltas, reads)`: `deltas` is the `sp` update of each step that
-    makes one, as signed entry-relative deltas (their sum is the net shift);
-    `reads` is one `(offset, suffix)` per `mem_read_u64` the run makes, in
-    order: the read's offset from the entry `sp`, and the address's
-    `sp`-relative TEXT suffix (`_sp_relative_suffix`) for a lemma to state.
-
-    Read off the block's own words the way `_reduced_sp_num` reads a net
-    `sp` shift: each step's model text (`_step_rhs`), its `sp` update and
-    its `mem_read_u64` addresses, with the address evaluated against the
-    running offset (the same `s.sp` substitution).  The epilogue this
-    exists for opens with `sp := sp + 131072` and then loads pairs at the
-    running `sp` and `sp + 8` (`sp := +16` after each), so the window is
-    `131072 + {0, 8, ...}` -- derived, not pinned, so a frame layout change
-    moves the addresses and the offsets together.
-
-    None when any step is unmodelled, any read or `sp` update cannot be
-    evaluated or is not `sp`-rooted (a read through another base is not a
-    fixed entry offset), or the text suffix cannot be spelled.
-    """
-    sp = 0
-    suffix = ""
-    deltas = []
-    reads = []
-    for pc in run_pcs:
-        w = words.get(pc)
-        if w is None:
-            return None
-        rhs = _step_rhs(w, _step_branch_index(w))
-        if rhs is None:
-            return None
-        for addr in _MEM_READ_RE.findall(rhs):
-            expr = re.sub(r"UInt64\.ofNat (\d+)", r"\1", addr)
-            val = _eval_arith_expr(expr.replace("s.sp", str(sp)).strip())
-            piece = _sp_relative_suffix(addr)
-            if val is None or piece is None:
-                return None
-            reads.append((val, suffix + piece))
-        m = re.search(r"sp := ([^,}]+)", rhs)
-        if m:
-            upd = m.group(1).strip()
-            expr = re.sub(r"UInt64\.ofNat (\d+)", r"\1", upd)
-            val = _eval_arith_expr(expr.replace("s.sp", str(sp)))
-            piece = _sp_relative_suffix(upd)
-            if val is None or piece is None:
-                return None
-            deltas.append(val - sp)
-            sp = val
-            suffix += piece
-    return (deltas, reads)
-
-
-def _window_clear(writes: list, offsets: list):
-    """True when no placed write interval touches a window word.
-
-    The same overlap test `_clear_frame_words` applies to `_FRAME_WORDS`,
-    over an arbitrary set of entry-relative offsets: a window fact is only
-    true for the words the run's own writes leave alone.
-    """
-    return not any(lo < off + 8 and off < hi
-                   for off in offsets for lo, hi in writes)
-
-
-def _ret_window(words: dict, run_pcs: list):
-    """The ret block's read window, or None when it cannot be stated.
-
-    Returns `(sp_deltas, base, offsets, reads)`: the run's `sp` updates as
-    signed deltas in order (their sum is the net shift), the first read's
-    offset from the entry `sp`, every `mem_read_u64` address the run reads
-    as an offset from the entry `sp` in order of first appearance, and the
-    per-read `(offset, suffix)` list `_run_sp_reads` returns (the suffix is
-    the defs' own address spelling, which `_gen_win_frame` needs).
-
-    None when any step is unmodelled, any read or `sp` update cannot be
-    evaluated (a read through a base other than `sp` is not a fixed entry
-    offset), the run writes one of the words it reads, or the run reads
-    nothing: a window fact is only stated when every conjunct is decidable
-    from the words.  The write-footprint half is `_run_write_intervals`'s,
-    the same placed-write reading `_frame_words_clear` uses.
-    """
-    info = _run_sp_reads(words, run_pcs)
-    if info is None:
-        return None
-    deltas, reads = info
-    if not reads:
-        return None
-    writes = _run_write_intervals(words, run_pcs)
-    if writes is None:
-        return None
-    offsets = []
-    for off, _suffix in reads:
-        if off not in offsets:
-            offsets.append(off)
-    if not _window_clear(writes, offsets):
-        return None
-    return (deltas, offsets[0], offsets, reads)
-
-
-def _run_x30_read(words: dict, run_pcs: list):
-    """Which read of the run defines register 30, as a `reads` index.
-
-    The ret block's epilogue restores x30 from the stack window, and that
-    word is what a guard chain's x30 frame carry is about; the window lemma
-    states it.  Found from the words, not from the epilogue's layout: a
-    two-word `ldp` pair (post-index, or signed offset) writes `Rt1` from its
-    first read and `Rt2` from its second, a lone `ldr` writes its `Rt` from
-    its only read.  The LAST such write wins -- it is the value x30 has at
-    the run's end.
-
-    Returns the index into `_run_sp_reads`'s `reads` list, or None when the
-    run does not restore x30 from memory (or the defining step is one this
-    reader does not model).
-    """
-    n = 0
-    found = None
-    for pc in run_pcs:
-        w = words.get(pc)
-        if w is None:
-            return None
-        idx = _step_branch_index(w)
-        rhs = _step_rhs(w, idx)
-        if rhs is None:
-            return None
-        reads = _MEM_READ_RE.findall(rhs)
-        if idx in (22, 32):  # LDP: { Rd, Rt2 } from the base, base + 8
-            rt1, rt2 = w & 0x1f, (w >> 10) & 0x1f
-            if rt2 == 30 or rt1 == 30:
-                if len(reads) != 2:
-                    return None
-                found = n + 1 if rt2 == 30 else n
-        elif idx == 18:  # LDR: { Rt } from base + imm
-            if (w & 0x1f) == 30:
-                if len(reads) != 1:
-                    return None
-                found = n
-        n += len(reads)
-    return found
-
-
-def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str,
-                           run_pcs: list, exit_pc: int, code_name: str,
-                           is_ret: bool, svc_hyp: tuple | None,
-                           ret_frame: tuple | None = None) -> str:
-    """Emit one block's GENERIC advance and identity lemmas.
-
-    `_gen_run_cert` proves the block's run certificate at an arbitrary entry
-    state but the universal walk then re-applies `rec1_glue_gen`/`_mid` at
-    every VISIT of the block -- once per CFG path, which is 894 applications on
-    `bigbody`.  Its statements are already generic in the state (and `_mid` in
-    the exit address), so both halves fold into ONE theorem per block:
-
-      {S}_adv  arm64_go_exit st code exit (m + g)
-                 = arm64_go_exit (exit_expr) code exit g
-      {S}_eq   arm64_runs code m st = some s' -> s' = (exit_expr)
-
-    `_adv` is the compositional step (a caller prepends it to its own fuel
-    chain), `_eq` is the run's identity: the walk binds a run-exit state by
-    `rcases` and then has to say it IS `exit_expr`, which it did per visit with
-    `injection hrun.symm.trans hcert`; one `injection` per block is the same
-    fact.  Both are stated at `exit_pc`, the only exit address this walk has
-    (see `emit_block`'s `EXIT`).
-
-    `svc_hyp` is the `(name, type)` of the one `svc_write_assumed` binder the
-    certificate carries when a step of this run uses an assumed write; it is
-    threaded through both lemmas so a visit cites them with the same argument
-    the certificate itself took.  `is_ret` adds the RET jump side condition as
-    a premise: the address in `x30` is a fact about the entry state that only
-    the caller's path knows, so it cannot be stated here.
-
-    The two proofs are the certificate's own applications and nothing else: no
-    block defs are unfolded, so the cost is the one `rec1_glue_gen`/`_mid`
-    instantiation the visit used to pay, now paid once.
-
-    No `{S}_mem_frame` is declared here.  The per-block frame fact it used to
-    state (`exit.sp = st.sp`, plus the clear frame words) was declared for
-    every net-zero block but cited by no carry, so it was 22 uncited theorems
-    on `bigbody` alone; a carry that needs a frame fact cites a named lemma
-    (`{S}_ret_frame` here, `{S}_arm<k>_frame` in the nested walk) instead.
-
-    `ret_frame` is a ret block's `_ret_window` paired with the block's def
-    list, or None for a block that is not a ret block (or whose window is
-    not decidable).  A ret block moves `sp`, so it is not net-zero and gets
-    `{S}_ret_frame` instead: the exit `sp` at its net shift, and the memory
-    word at every offset the block reads preserved from the entry state.
-    Declared here, beside `_adv`/`_eq`, so the continuation chain below can
-    cite it.
-    """
-    m = len(run_pcs)
-    pcs = ", ".join(str(pc) for pc in run_pcs)
-    entry = run_pcs[0]
-    svc_binder = (f"\n    ({svc_hyp[0]} : {svc_hyp[1]})" if svc_hyp else "")
-    svc_arg = f" {svc_hyp[0]}" if svc_hyp else ""
-    hjump_binder = ""
-    hjump_arg = ""
-    if is_ret:
-        hjump_binder = (f"\n    (hjump : ({S}_qS{m - 1} st).x30.toNat "
-                        f"≠ {run_pcs[-1]})")
-        hjump_arg = " hjump"
-    out = []
-    A = out.append
-    # The advance is FALSE when the exit address sits inside this run
-    # (a trap-exit walk halting at this block's own start: `go_exit`
-    # answers `some` before the first step, and the `hexit` premise
-    # `∀ p ∈ run, p ≠ exit` is itself false) — emit only the identity
-    # for such a block (round 29, locus 3).
-    if exit_pc not in run_pcs:
-        A("/-- The block's advance: one `rec1_glue_gen` application for every "
-          "visit. -/")
-        A(f"theorem {S}_adv (st : Arm64State) (g : Nat) (hpc : st.pc = {entry})"
-          f"{hjump_binder}{svc_binder} :")
-        A(f"    arm64_go_exit st {code_name} {exit_pc} ({m} + g) =")
-        A(f"      arm64_go_exit ({exit_expr}) {code_name} {exit_pc} g := by")
-        A(f"  have hexit : ∀ p ∈ [{pcs}], p ≠ {exit_pc} := by simp")
-        A(f"  exact rec1_glue_gen {code_name} {exit_pc} {m} g st ({exit_expr})")
-        A(f"    ({cert_name} st hpc{hjump_arg}{svc_arg})")
-        A(f"    ({mid_name} {exit_pc} st hpc hexit{svc_arg})")
-        A("")
-    A("/-- The block's identity: the run-exit state a visit binds is "
-      "`exit_expr`. -/")
-    A(f"theorem {S}_eq (st : Arm64State) (s' : Arm64State) (hpc : st.pc = {entry})"
-      f"{hjump_binder}{svc_binder}")
-    A(f"    (h : arm64_runs {code_name} {m} st = some s') :")
-    A(f"    s' = ({exit_expr}) := by")
-    A(f"  have hcert := {cert_name} st hpc{hjump_arg}{svc_arg}")
-    A("  exact (Option.some.inj (hcert.symm.trans h)).symm")
-    # The ret block's window: the frame fact at the offsets the block actually
-    # reads.  `qT0` sets `sp := sp + <base>` and each pair load then steps
-    # `sp`, so the exit state sits at `st.sp` plus the block's own `sp` steps
-    # in order (the form the unfolded exit `sp` normalises to, which is what
-    # the frame simp closes), and its memory at each read offset is the entry
-    # state's -- the block writes none of the words it reads (`_ret_window`
-    # declines otherwise).  Stated in the exit expression, generic in `st`,
-    # with the proof the walk's inline frame carry uses: the block's defs
-    # unfolded, then the frame simp set.  One per ret block; nothing cites
-    # it yet.
-    if ret_frame is not None:
-        ret_defs, sp_deltas, base, offsets, _reads = ret_frame
-        unfold = ", ".join(list(ret_defs) + ['arm64_reg', 'arm64_set_reg',
-                                              'arm64_set_reg_reg_eq'])
-        sp_rhs = "st.sp" + "".join(f" + {d}" if d >= 0 else f" - {-d}"
-                                   for d in sp_deltas)
-        conj = [f"({exit_expr}).sp = {sp_rhs}"]
-        for off in offsets:
-            addr = f"st.sp + {base} + {off - base}"
-            conj.append(f"mem_read_u64 ({exit_expr}).mem ({addr}).toNat = "
-                        f"mem_read_u64 st.mem ({addr}).toNat")
-        simp_tail = ("UInt64.toNat_sub, UInt64.toNat_add, "
-                     "mem_read_after_write_u64, mem_read_after_write_u64_ne, "
-                     "mem_read_two_writes_same")
-        A("/-- The ret block's frame window: the exit `sp` at the block's "
-          "net shift, and each word the block's pair loads read "
-          "preserved from the entry state. -/")
-        A(f"theorem {S}_ret_frame (st : Arm64State){svc_binder} :")
-        A("    " + " ∧\n    ".join(conj) + " := by")
-        A(f"  simp only [{unfold}]")
-        A("  refine ⟨" + ", ".join("?_" for _ in conj) + "⟩ <;>")
-        A(f"    simp (disch := omega) [{simp_tail}]")
-    return "\n".join(out)
-
-
-def _gen_win_frame(S: str, exit_expr: str, def_names: list, suffix: str) -> str:
-    """One chain block's window frame `{S}_win_frame`, generic in `st`.
-
-    The ret block's epilogue restores x30 out of a stack window far above
-    `st.sp`; the guard chain between the merge entry and the ret pushes its
-    own frame BELOW `st.sp`, so every carry that steps the chain needs "this
-    block left the ret's window alone".  The theorem states exactly the ONE
-    word the carry reads (`_run_x30_read`), at the block's exit state and at
-    its entry state, addressed through the SAME `sp`-relative suffix text the
-    block defs unfold to (`_run_sp_reads`): the exit state's `sp` on the left
-    and the entry `sp` on the right are exactly the two address forms the
-    continuation's goal has, so the citation is a `rw` of this theorem and
-    nothing re-derives the address (`_ret_and_terminal`).
-
-    `suffix` is that read's address text after the `sp` (`_sp_relative_suffix`:
-    `' + UInt64.ofNat 131072 + ...'`).
-
-    Proved the walk's way: the block's defs unfolded, then the memory-frame
-    simp set -- the same proof every frame lemma uses, and the reason a chain
-    block can be cited at all (the same edit inline at the site was the
-    frame-step simp this replaces).
-    """
-    unfold = ", ".join(list(def_names) + ['arm64_reg', 'arm64_set_reg',
-                                          'arm64_set_reg_reg_eq'])
-    simp_tail = ("UInt64.toNat_sub, UInt64.toNat_add, "
-                 "mem_read_after_write_u64, mem_read_after_write_u64_ne, "
-                 "mem_read_two_writes_same")
-    return "\n".join([
-        "/-- The block's window frame: the ret block's x30 word reads as it "
-        "did at entry. -/",
-        f"theorem {S}_win_frame (st : Arm64State) :",
-        f"    mem_read_u64 ({exit_expr}).mem "
-        f"(({exit_expr}).sp{suffix}).toNat =",
-        f"    mem_read_u64 st.mem (st.sp{suffix}).toNat := by",
-        f"  simp only [{unfold}]",
-        f"  simp (disch := omega) [{simp_tail}]",
-    ])
-
-
-def _gen_arm_frame_lemma(S: str, index: int, exit_term: str,
-                         def_names: list, ret_defs: list,
-                         pre_exit: str) -> str:
-    """One cont arm's frame lemma `{S}_arm{index}_frame`, generic in `st`.
-
-    `exit_term` is the arm's exit state written as a closed term in `st`
-    (the chain's blocks composed, see `_arm_frame_term`), `def_names` the
-    block defs that term unfolds through, `ret_defs` the ret block's defs
-    (the x30 conjunct states the epilogue over `exit_term`, so its proof
-    unfolds through them too), and `pre_exit` the ret block's pre-RET state
-    function (`{S}_qS{m_R - 1}`) the carry's goal is spelled with.
-
-    The lemma states the frame facts the continuation's `have hfr` carry
-    cites, as one declaration: the exit `sp` is the entry `sp`; each
-    `_FRAME_WORDS` word the arm leaves alone reads as it did at entry; and
-    the carried x30 fact itself -- `({pre_exit} exit).x30 = ({pre_exit}
-    st).x30`, the epilogue's load over the arm's exit equal to the load over
-    the entry state.  The x30 conjunct is stated in the goal's own
-    projection form, with no read address spelled out: the carry site's
-    proof is the `hsid_` rewrites plus this conjunct (the address
-    normalisation then happens in the lemma's proof, where the frame simp
-    lives -- `_emit_cont_arm`'s carry must not re-inline it).  Proved the
-    walk's way: the defs unfolded, then the memory-frame simp set.
-    """
-    unfold = ", ".join(list(def_names) + list(ret_defs) +
-                       ['arm64_reg', 'arm64_set_reg', 'arm64_set_reg_reg_eq'])
-    conj = [f"({exit_term}).sp = st.sp"]
-    for off in _FRAME_WORDS:
-        addr = "st.sp" if off == 0 else f"st.sp + {off}"
-        conj.append(f"mem_read_u64 ({exit_term}).mem ({addr}).toNat = "
-                    f"mem_read_u64 st.mem ({addr}).toNat")
-    conj.append(f"({pre_exit} ({exit_term})).x30 = ({pre_exit} st).x30")
-    simp_tail = ("UInt64.toNat_sub, UInt64.toNat_add, "
-                 "mem_read_after_write_u64, mem_read_after_write_u64_ne, "
-                 "mem_read_two_writes_same")
-    out = [f"/-- The frame of cont arm {index}: the arm's exit `sp` is the "
-           f"entry `sp`, the frame words it leaves alone are the entry's, "
-           f"and the epilogue's x30 load over it is the entry's. -/",
-           f"theorem {S}_arm{index}_frame (st : Arm64State) :",
-           "    " + " ∧\n    ".join(conj) + " := by",
-           f"  simp only [{unfold}]",
-           "  refine ⟨" + ", ".join("?_" for _ in conj) + "⟩ <;>",
-           f"    simp (disch := omega) [{simp_tail}]"]
-    return "\n".join(out)
-
-
-def _gen_halt_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
-                   exit_pc: int, code_name: str = None, sr_name: str = None,
-                   leaders=frozenset(), svc_assumed: dict[int, tuple[str, str]] | None = None):
-    """Emit the pieces of a proof that a straight-line run ENDS the program.
-
-    The run is a block whose last instruction is a statically-known exit `svc`
-    (`_is_svc_exit`) and whose earlier `svc`s, if any, are writes.  Such a
-    block has no successor at all, so `_gen_run_cert` cannot describe it: that
-    function certifies a `some` result, and the exit step is `none`.
-
-    The proof is built from the same run certificates as the rest of the walk,
-    in segments split at the `svc`s:
-
-      * a segment of ordinary instructions is one `_gen_run_cert` run;
-      * a write `svc` is one `arm64_go_exit_step_jump_at`, with its `hx`
-        hypothesis discharged from the segment's own x16 chain;
-      * the final exit `svc` is the one step whose result is `none`.
-
-    The theorem it emits takes the entry state, a fuel, and the fuel bound, so
-    every edge that reaches this block calls ONE certificate rather than each
-    re-deriving the same halt.
-
-    Returns `(defs_text, halt_theorem_name, n_steps)` or None when the block is
-    not this shape or a system call's number is not statically known.
-
-    `svc_assumed` is the same `{pc: (name, type)}` channel `_gen_run_cert`
-    takes: a dynamic write `svc` BEFORE the final exit is admitted under the
-    caller's named hypothesis, which is stated once on `{S}_halts` and
-    instantiated at each site's own pre-`svc` state.  A dynamic FINAL `svc` is
-    still refused -- a halt cannot be assumed.
-    """
-    code_name = code_name or f"{name}_code"
-    sr_name = sr_name or name
-    if not run_pcs:
-        return None
-    if not _is_svc_exit(words, run_pcs[-1], leaders):
-        return None
-    svc_x16 = {}
-    dynamic_writes = set()
-    for pc in run_pcs:
-        if not _is_svc(words.get(pc, 0)):
-            continue
-        x = _svc_static_x16(words, pc, leaders)
-        if x is None:
-            if pc == run_pcs[-1]:
-                return None
-            if not (svc_assumed and pc in svc_assumed):
-                return None
-            if not _x0_reassigned_after_write(words, pc):
-                return None
-            dynamic_writes.add(pc)
-            continue
-        svc_x16[pc] = x
-    for pc, x in svc_x16.items():
-        if pc != run_pcs[-1] and x == 1:
-            # An early exit means the block cannot reach its tail; the split
-            # below would certify instructions after a halt, which is a claim
-            # about a state no path has.
-            return None
-    total = len(run_pcs)
-    S = f"{name}_{tag}"
-
-    # Split the instructions at the svcs.  `("run", [])` is a legal segment
-    # (two adjacent system calls) and is skipped rather than certifying zero
-    # instructions.
-    segs, cur = [], []
-    for pc in run_pcs:
-        if _is_svc(words.get(pc, 0)):
-            segs.append(("run", cur))
-            segs.append(("svc", pc))
-            cur = []
-        else:
-            cur.append(pc)
-    if cur:
-        segs.append(("run", cur))
-
-    L = []
-    run_tags = {}
-    for j, (kind, pcs) in enumerate(segs):
-        if kind != "run" or not pcs:
-            continue
-        seg_tag = f"{tag}_r{j}"
-        part = _gen_run_cert(name, words, base, seg_tag, pcs, exit_pc,
-                             code_name=code_name, sr_name=sr_name)
-        if part is None:
-            return None
-        defs_text, cert, mid, exit_expr, def_names, is_ret = part
-        if is_ret:
-            return None
-        L.append(defs_text)
-        run_tags[j] = dict(tag=seg_tag, pcs=pcs, cert=cert, mid=mid,
-                           exit_expr=exit_expr,defs=def_names,chain=None)
-
-    A = L.append
-    A(f"theorem {S}_halts (st : Arm64State) (hpc : st.pc = {run_pcs[0]})")
-    # ONE binder, however many dynamic sites the block has: the caller's
-    # hypothesis is over the STATES and their pcs, so every site instantiates
-    # the same name and the call site supplies it once.  Binding it twice
-    # would ask the caller for two arguments where the statement has one.
-    _seen_hyp = set()
-    for pc in run_pcs:
-        hyp = (svc_assumed or {}).get(pc) if pc in dynamic_writes else None
-        if hyp and hyp[0] not in _seen_hyp:
-            _seen_hyp.add(hyp[0])
-            A(f"    ({hyp[0]} : {hyp[1]})")
-    A(f"    (f : Nat) (hf : {total} < f) :")
-    A(f"    arm64_go_exit st {code_name} {exit_pc} f = none := by")
-
-    cur_state, cur_pc_fact, cur_fuel, cur_pc = "st", "hpc", "f", run_pcs[0]
-    prev_run = None          # the run segment immediately before this svc
-    for j, (kind, pcs) in enumerate(segs):
-        if kind == "svc":
-            pc = pcs
-            hpc = f"hpc_svc_{j}"
-            hpc_proof = cur_pc_fact
-            A(f"  have {hpc} : ({cur_state}).pc = {pc} := {hpc_proof}")
-            if pc in dynamic_writes:
-                if pc == run_pcs[-1]:
-                    return None
-                hx = f"hx_svc_{j}"
-                # The hypothesis is stated over the states and their pcs, so
-                # every site -- entry or after a preceding segment -- applies
-                # it at its own pre-svc state with the pc fact it just built.
-                name = svc_assumed[pc][0]
-                A(f"  have {hx} : ¬ arm64_reg 16 ({cur_state}) = 1 := "
-                  f"{name} ({cur_state}) (by simp [{hpc}])")
-                i = (pc - base) // 4
-                tgt = f"{{ {cur_state} with pc := {pc + 4} }}"
-                A(f"  have hstep_w_{j} : arm64_step ({cur_state}) {code_name} = "
-                  f"some ({tgt} : Arm64State) := by")
-                A(f"    have hsr := {sr_name}_sr_{i} ({cur_state}) {hpc} {hx}")
-                A(f"    rw [hsr, {hpc}]")
-                A(f"    try rfl")
-                A(f"  have hne_w_{j} : ({tgt} : Arm64State).pc ≠ ({cur_state}).pc := by")
-                A(f"    rw [{hpc}]")
-                A(f"    change {pc + 4} ≠ {pc}")
-                A(f"    decide")
-                A(f"  have hgj_w_{j} := arm64_go_exit_step_jump_at ({cur_state}) "
-                  f"({tgt}) {code_name} {exit_pc} ({cur_fuel} - 1) {pc} "
-                  f"hstep_w_{j} hne_w_{j} {hpc} (by decide)")
-                A(f"  rw [show ({cur_fuel} - 1) + 1 = {cur_fuel} from by omega] at hgj_w_{j}")
-                A(f"  rw [hgj_w_{j}]")
-                cur_state, cur_pc, cur_fuel, cur_pc_fact = tgt, pc + 4, f"({cur_fuel} - 1)", "by rfl"
-                prev_run = None
-                continue
-            x = svc_x16[pc]
-            if prev_run is None:
-                # The number is static in the IMAGE but not in this run: no
-                # preceding movz is in the segment, so there is no chain from
-                # which to discharge `hx`.  Refuse rather than assume.
-                return None
-            rr = prev_run
-            chain_lines, final = _emit_reg_chain(
-                name, words, rr["tag"], rr["pcs"], 16,
-                st=f"({rr['input']})")
-            if not re.fullmatch(r"\(?UInt64\.ofNat \d+\)?", final or ""):
-                return None
-            rr["chain"] = (chain_lines, final)
-            h16 = f"h16_svc_{j}"
-            hx = f"hx_svc_{j}"
-            A(f"  have {h16} : arm64_reg 16 ({cur_state}) = {final} := by")
-            A(f"    rw [{rr['hsid']}]")
-            A(f"    change arm64_reg 16 ({name}_{rr['tag']}_qT"
-              f"{len(rr['pcs']) - 1} ({rr['input']})) = {final}")
-            for line in chain_lines:
-                A(f"    {line}")
-            if x == 1:
-                A(f"  have {hx} : arm64_reg 16 ({cur_state}) = 1 := by")
-                A(f"    rw [{h16}]")
-                A(f"    decide")
-                i = (pc - base) // 4
-                A(f"  have hstep_x_{j} : arm64_step ({cur_state}) {code_name} = none := by")
-                A(f"    have hsr := {sr_name}_sr_{i} ({cur_state}) {hpc} {hx}")
-                A(f"    rw [hsr]")
-                A(f"  have hne_x_{j} : ({cur_state}).pc ≠ {exit_pc} := by")
-                A(f"    rw [{hpc}]")
-                A(f"    decide")
-                A(f"  rw [show {cur_fuel} = ({cur_fuel} - 1) + 1 from by omega]")
-                A(f"  unfold arm64_go_exit")
-                A(f"  rw [if_neg (by omega), if_neg hne_x_{j}, hstep_x_{j}]")
-                A(f"  try rfl")
-                return "\n".join(L), f"{S}_halts", total
-            A(f"  have {hx} : ¬ arm64_reg 16 ({cur_state}) = 1 := by")
-            A(f"    rw [{h16}]")
-            A(f"    decide")
-            i = (pc - base) // 4
-            tgt = f"{{ {cur_state} with pc := {pc + 4} }}"
-            A(f"  have hstep_w_{j} : arm64_step ({cur_state}) {code_name} = "
-              f"some ({tgt} : Arm64State) := by")
-            A(f"    have hsr := {sr_name}_sr_{i} ({cur_state}) {hpc} {hx}")
-            A(f"    rw [hsr, {hpc}]")
-            A(f"    try rfl")
-            A(f"  have hne_w_{j} : ({tgt} : Arm64State).pc ≠ ({cur_state}).pc := by")
-            A(f"    rw [{hpc}]")
-            A(f"    change {pc + 4} ≠ {pc}")
-            A(f"    decide")
-            A(f"  have hgj_w_{j} := arm64_go_exit_step_jump_at ({cur_state}) "
-              f"({tgt}) {code_name} {exit_pc} ({cur_fuel} - 1) {pc} "
-              f"hstep_w_{j} hne_w_{j} {hpc} (by decide)")
-            A(f"  rw [show ({cur_fuel} - 1) + 1 = {cur_fuel} from by omega] at hgj_w_{j}")
-            A(f"  rw [hgj_w_{j}]")
-            cur_state, cur_pc, cur_fuel, cur_pc_fact = tgt, pc + 4, f"({cur_fuel} - 1)", "by rfl"
-            prev_run = None
-            continue
-        if not pcs:
-            continue
-        m = len(pcs)
-        rr = run_tags[j]
-        rr["input"] = cur_state
-        hpc = f"hpc_run_{j}"
-        hpc_proof = cur_pc_fact if cur_state == "st" else "by rfl"
-        A(f"  have {hpc} : ({cur_state}).pc = {pcs[0]} := {hpc_proof}")
-        tc_expr = re.sub(r"\bst\b", f"({cur_state})", rr["exit_expr"])
-        hcert = f"hcert_run_{j}"
-        A(f"  have {hcert} : arm64_runs {code_name} {m} ({cur_state}) = "
-          f"some ({tc_expr}) := {rr['cert']} ({cur_state}) {hpc}")
-        hs = f"s_run_{j}"
-        hrun = f"hrun_run_{j}"
-        A(f"  rcases (show ∃ s, arm64_runs {code_name} {m} ({cur_state}) = "
-          f"some s from ⟨_, {hcert}⟩) with ⟨{hs}, {hrun}⟩")
-        hsid = f"hsid_run_{j}"
-        A(f"  have {hsid} : {hs} = ({tc_expr}) := by")
-        A(f"    injection {hrun}.symm.trans {hcert}")
-        hmid = f"hmid_run_{j}"
-        A(f"  have {hmid} := {rr['mid']} {exit_pc} ({cur_state}) {hpc} (by simp)")
-        next_pc = pcs[-1] + 4
-        hpc_next = f"hpc_run_{j}_end"
-        A(f"  have {hpc_next} : ({hs}).pc = {next_pc} := by")
-        A(f"    rw [{hsid}]")
-        A(f"    try rfl")
-        htc = f"htc_run_{j}"
-        A(f"  have {htc} : ({hs}).pc ≠ {exit_pc} := by")
-        A(f"    rw [{hpc_next}]")
-        A(f"    decide")
-        A(f"  rw [show {cur_fuel} = {m} + ({cur_fuel} - {m}) from by omega]")
-        A(f"  rw [go_exit_glue {code_name} {exit_pc} {m} ({cur_fuel} - {m}) "
-          f"({cur_state}) {hs} {hrun} {hmid} {htc}]")
-        rr["hsid"] = hsid
-        rr["input"] = cur_state
-        prev_run = rr
-        cur_state, cur_fuel, cur_pc_fact, cur_pc = hs, f"({cur_fuel} - {m})", hpc_next, next_pc
-    return None
 
 
 def _reduced_sp(pcs: list, words: dict) -> str:
@@ -13623,16 +6948,6 @@ def _block_defs(flow_defs) -> dict:
     return out
 
 
-def _hsid_parse(h: str):
-    """`(block, visit_suffix)` read off a `flow_hsid` entry
-    (`hsid_<bi>` / `hsid_<bi>_r<ret>` on a repeat entry, round 29/30):
-    the name a `subst` must spell is `s_<bi><suffix>`, so the suffix
-    travels with the block number instead of being re-derived (or
-    dropped by an `int()` parse, which a suffixed entry defeats)."""
-    m = re.match(r"hsid_(\d+)(_r[0-9a-f]+)?\Z", h)
-    return (int(m.group(1)), m.group(2) or "") if m else (None, "")
-
-
 def _emit_range_back_edge_contract(A, ind: str, bi: int, ctx: dict, s_cur: str,
                                    tgt: int, lc: dict, fuel_1: str,
                                    name: str) -> None:
@@ -13669,13 +6984,12 @@ def _emit_range_back_edge_contract(A, ind: str, bi: int, ctx: dict, s_cur: str,
     # Subst chain: unfold every state on the executed path down to the concrete
     # initial state, so a value-flow fact about the path is a fact about the
     # concrete state the loop contract is stated at.
-    _path_bis = [_hsid_parse(h) for h in reversed(ctx['flow_hsid'])]
-    _bvk = (ctx.get("visit_suffix") or {}).get(bi, "")
-    A(f"{ind}have hframe_{bi}{_bvk} : mem_read_u64 {_state}.mem "
+    _path_bis = [int(h[len('hsid_'):]) for h in reversed(ctx['flow_hsid'])]
+    A(f"{ind}have hframe_{bi} : mem_read_u64 {_state}.mem "
       f"({_state}.sp + UInt64.ofNat {_slot}).toNat = "
       f"UInt64.ofNat {_exit} := by")
-    for _k, _ksfx in _path_bis:
-        A(f"{ind}  subst s_{_k}{_ksfx}")
+    for _k in _path_bis:
+        A(f"{ind}  subst s_{_k}")
     A(f"{ind}  simp only [{', '.join(ctx['flow_defs'])}, "
       f"arm64_reg, arm64_set_reg, Arm64State.init]")
     A(f"{ind}  all_goals try simp [mem_read_after_write_u64, "
@@ -13684,23 +6998,23 @@ def _emit_range_back_edge_contract(A, ind: str, bi: int, ctx: dict, s_cur: str,
     A(f"{ind}  all_goals try grind")
     A(f"{ind}  " + _tag_leaf(f"all_goals {_HOLE}", "range-loop-back-edge-frame",
                 note="frame preservation at the back edge"))
-    A(f"{ind}have hlt_{bi}{_bvk} : arm64_reg {_rr} {_state} < "
+    A(f"{ind}have hlt_{bi} : arm64_reg {_rr} {_state} < "
       f"arm64_reg {_rb} {_state} := by")
     A(f"{ind}  -- the taken edge is the loop's own test holding, and the flag "
       f"lemma")
     A(f"{ind}  -- relates that test to the counter order")
-    A(f"{ind}  have hgo{bi}{_bvk} : {name}_loop_q {_state} = true := by")
+    A(f"{ind}  have hgo : {name}_loop_q {_state} = true := by")
     A(f"{ind}    simp only [{', '.join(ctx['flow_defs'])}]")
-    A(f"{ind}    all_goals first | exact hc_{bi}{_bvk} | simp [{name}_loop_q] | "
+    A(f"{ind}    all_goals first | exact hc_{bi} | simp [{name}_loop_q] | "
       f"omega | grind")
-    A(f"{ind}  rw [{name}_loop_body_flag {_state} (by rfl)] at hgo{bi}{_bvk}")
+    A(f"{ind}  rw [{name}_loop_body_flag {_state} (by rfl)] at hgo")
     A(f"{ind}  all_goals first | omega | grind | simp | decide | "
       f"{_HOLE}")
-    A(f"{ind}have hlc_{bi}{_bvk} := {name}_ltb_loop {_state}")
-    A(f"{ind}  (by rfl) hlt_{bi}{_bvk} hframe_{bi}{_bvk} ({fuel_1})")
+    A(f"{ind}have hlc_{bi} := {name}_ltb_loop {_state}")
+    A(f"{ind}  (by rfl) hlt_{bi} hframe_{bi} ({fuel_1})")
     A(f"{ind}  (by first | omega | grind | {_HOLE})")
-    A(f"{ind}rcases hlc_{bi}{_bvk} with ⟨sf_{bi}{_bvk}, heqf_{bi}{_bvk}, hx0f_{bi}{_bvk}⟩")
-    A(f"{ind}rw [heqf_{bi}{_bvk}]")
+    A(f"{ind}rcases hlc_{bi} with ⟨sf_{bi}, heqf_{bi}, hx0f_{bi}⟩")
+    A(f"{ind}rw [heqf_{bi}]")
     _emit_range_back_edge_tail(A, ind, bi, ctx, name)
 
 
@@ -13722,17 +7036,6 @@ def _emit_range_back_edge_tail(A, ind: str, bi: int, ctx: dict, name: str) -> No
     state definition was introduced by.
     """
     _bdd = _block_defs(ctx["flow_defs"])
-    # Round 30, locus 2: every state/fact name carries its block's
-    # visit suffix (`visit_suffix`, recorded at `emit_block` entry),
-    # so a tail emitted inside a twice-entered callee states facts
-    # over THIS visit's locals and cannot cite (or redeclare) the
-    # first entry's.  Empty suffixes (every first visit) reproduce
-    # the pre-round-30 text byte for byte.
-    _vs = ctx.get("visit_suffix") or {}
-
-    def _sf(_i):
-        return _vs.get(_i, "")
-
     # A block with no state definitions of its own (a `seq` the walk reached
     # through, whose certificate is empty) must not spell an EMPTY `simp only`
     # list: `simp only [, arm64_reg]` is a parse error, and this tail is the
@@ -13746,69 +7049,62 @@ def _emit_range_back_edge_tail(A, ind: str, bi: int, ctx: dict, name: str) -> No
     A(f"{ind}-- so the kernel never unfolds the deep chain.")
     # bound (x19): preserved by every block, set to n by the prologue
     for _i in range(1, bi + 1):
-        A(f"{ind}have h{_i}x19{_sf(_i)} : s_{_i}{_sf(_i)}.x19 = "
-          f"s_{_i - 1}{_sf(_i - 1)}.x19 "
-          f":= by rw [hsid_{_i}{_sf(_i)}]; "
+        A(f"{ind}have h{_i}x19 : s_{_i}.x19 = s_{_i - 1}.x19 "
+          f":= by rw [hsid_{_i}]; "
           f"simp only [{_bdefs(_i)}]; "
           f"try grind")
-    A(f"{ind}have h0x19{_sf(0)} : s_0{_sf(0)}.x19 = n "
-      f":= by rw [hsid_0{_sf(0)}]; "
+    A(f"{ind}have h0x19 : s_0.x19 = n "
+      f":= by rw [hsid_0]; "
       f"simp only [{_bdefs(0, ('arm64_reg', 'arm64_set_reg', 'Arm64State.init'))}]; "
       f"try grind")
-    A(f"{ind}have hx19{_sf(bi)} : s_{bi}{_sf(bi)}.x19 = n "
-      f":= by rw [{', '.join(f'h{_i}x19{_sf(_i)}' for _i in range(bi, 0, -1))}, "
-      f"h0x19{_sf(0)}]")
+    A(f"{ind}have hx19 : s_{bi}.x19 = n "
+      f":= by rw [{', '.join(f'h{_i}x19' for _i in range(bi, 0, -1))}, "
+      f"h0x19]")
     # counter (x21): 0 at the prologue, preserved by the prefix,
     # incremented by the body (the last block)
-    A(f"{ind}have h0x21{_sf(0)} : s_0{_sf(0)}.x21 = 0 "
-      f":= by rw [hsid_0{_sf(0)}]; "
+    A(f"{ind}have h0x21 : s_0.x21 = 0 "
+      f":= by rw [hsid_0]; "
       f"simp only [{_bdefs(0, ('arm64_reg', 'arm64_set_reg', 'Arm64State.init'))}]; "
       f"try grind")
     for _i in range(1, bi):
-        A(f"{ind}have h{_i}x21{_sf(_i)} : s_{_i}{_sf(_i)}.x21 = "
-          f"s_{_i - 1}{_sf(_i - 1)}.x21 "
-          f":= by rw [hsid_{_i}{_sf(_i)}]; "
+        A(f"{ind}have h{_i}x21 : s_{_i}.x21 = s_{_i - 1}.x21 "
+          f":= by rw [hsid_{_i}]; "
           f"simp only [{_bdefs(_i)}]; "
           f"try grind")
-    A(f"{ind}have h{bi}x21{_sf(bi)} : s_{bi}{_sf(bi)}.x21 = "
-      f"s_{bi - 1}{_sf(bi - 1)}.x21 + "
-      f"UInt64.ofNat 1 := by rw [hsid_{bi}{_sf(bi)}]; "
+    A(f"{ind}have h{bi}x21 : s_{bi}.x21 = s_{bi - 1}.x21 + "
+      f"UInt64.ofNat 1 := by rw [hsid_{bi}]; "
       f"simp only [{_bdefs(bi)}]; "
-      f"try rw [mem_read_push_low s_{bi - 1}{_sf(bi - 1)}.mem "
-      f"s_{bi - 1}{_sf(bi - 1)}.sp]; "
+      f"try rw [mem_read_push_low s_{bi - 1}.mem s_{bi - 1}.sp]; "
       f"try grind")
-    A(f"{ind}have hx21{_sf(bi)} : s_{bi}{_sf(bi)}.x21 = 1 "
-      f":= by rw [{', '.join(f'h{_i}x21{_sf(_i)}' for _i in range(bi, 0, -1))}, "
-      f"h0x21{_sf(0)}]; try grind")
+    A(f"{ind}have hx21 : s_{bi}.x21 = 1 "
+      f":= by rw [{', '.join(f'h{_i}x21' for _i in range(bi, 0, -1))}, "
+      f"h0x21]; try grind")
     # accumulator (x20): 0 at the prologue, preserved by the prefix,
     # updated by the body; after one iteration (i = 0) it is still 0
-    A(f"{ind}have h0x20{_sf(0)} : s_0{_sf(0)}.x20 = 0 "
-      f":= by rw [hsid_0{_sf(0)}]; "
+    A(f"{ind}have h0x20 : s_0.x20 = 0 "
+      f":= by rw [hsid_0]; "
       f"simp only [{_bdefs(0, ('arm64_reg', 'arm64_set_reg', 'Arm64State.init'))}]; "
       f"try grind")
     for _i in range(1, bi):
-        A(f"{ind}have h{_i}x20{_sf(_i)} : s_{_i}{_sf(_i)}.x20 = "
-          f"s_{_i - 1}{_sf(_i - 1)}.x20 "
-          f":= by rw [hsid_{_i}{_sf(_i)}]; "
+        A(f"{ind}have h{_i}x20 : s_{_i}.x20 = s_{_i - 1}.x20 "
+          f":= by rw [hsid_{_i}]; "
           f"simp only [{_bdefs(_i)}]; "
           f"try grind")
-    A(f"{ind}have h{bi}x20{_sf(bi)} : s_{bi}{_sf(bi)}.x20 = "
-      f"s_{bi - 1}{_sf(bi - 1)}.x20 + "
-      f"s_{bi - 1}{_sf(bi - 1)}.x21 := by rw [hsid_{bi}{_sf(bi)}]; "
+    A(f"{ind}have h{bi}x20 : s_{bi}.x20 = s_{bi - 1}.x20 + "
+      f"s_{bi - 1}.x21 := by rw [hsid_{bi}]; "
       f"simp only [{_bdefs(bi)}]; "
-      f"try rw [mem_read_push_low s_{bi - 1}{_sf(bi - 1)}.mem "
-      f"s_{bi - 1}{_sf(bi - 1)}.sp]; "
+      f"try rw [mem_read_push_low s_{bi - 1}.mem s_{bi - 1}.sp]; "
       f"try grind")
-    _acc_rw = ([f'h{bi}x20{_sf(bi)}']
-               + [f'h{_i}x20{_sf(_i)}' for _i in range(bi - 1, 0, -1)]
-               + [f'h0x20{_sf(0)}']
-               + [f'h{_i}x21{_sf(_i)}' for _i in range(bi - 1, 0, -1)]
-               + [f'h0x21{_sf(0)}'])
-    A(f"{ind}have hx20{_sf(bi)} : s_{bi}{_sf(bi)}.x20 = 0 "
+    _acc_rw = ([f'h{bi}x20']
+               + [f'h{_i}x20' for _i in range(bi - 1, 0, -1)]
+               + ['h0x20']
+               + [f'h{_i}x21' for _i in range(bi - 1, 0, -1)]
+               + ['h0x21'])
+    A(f"{ind}have hx20 : s_{bi}.x20 = 0 "
       f":= by rw [{', '.join(_acc_rw)}]; try grind")
-    A(f"{ind}simp [hx0f_{bi}{_sf(bi)}, mojo, {name}_loop_model, "
+    A(f"{ind}simp [hx0f_{bi}, mojo, {name}_loop_model, "
       f"{name}_loop_go, {name}_go, arm64_reg, arm64_set_reg]")
-    A(f"{ind}all_goals try rw [hx19{_sf(bi)}, hx21{_sf(bi)}, hx20{_sf(bi)}]")
+    A(f"{ind}all_goals try rw [hx19, hx21, hx20]")
     A(f"{ind}all_goals try simp [UInt64.toNat_ofNat]")
     A(f"{ind}all_goals try exact ({name}_loop_go_one_step n)")
     A(f"{ind}  " + _tag_leaf(f"all_goals {_HOLE}", "range-loop-terminal-invariant",
@@ -14221,9 +7517,7 @@ def _gen_countdown_loop(name: str, code: bytes, base: int, func_entry: int,
          f"    mem_read_u64 {bbody}.mem ({bbody}.sp + UInt64.ofNat {SLOT}).toNat = UInt64.ofNat {exit_pc}",
          None),
         (f"{name}_loop_cond_flag",
-         f"(s : Arm64State) (hpc : s.pc = {cbz_start})"
-         + (" (hlt : s.x19.toNat < 9223372036854775808)"
-            if trapped else "") + " :\n"
+         f"(s : Arm64State) (hpc : s.pc = {cbz_start}) :\n"
          f"    {_qsym} ({cqt} s) = true ↔ s.x19 = 0",
          None),
         (f"{name}_loop_cond_x19",
@@ -14324,7 +7618,7 @@ def _gen_countdown_loop(name: str, code: bytes, base: int, func_entry: int,
                              + [f"{cc}_qT{k}" for k in range(mc)])
             for _l in _cond_flag_lines(_defs, words, cbz_pc, cc, mc,
                                        qsym=_qsym, qstate=cqt,
-                                       rhs="s.x19 = 0", guarded=True):
+                                       rhs="s.x19 = 0"):
                 A(f"  {_l}")
         elif hname == f"{name}_loop_body_dec":
             _defs = ", ".join([f"{qb}_qS{k}" for k in range(mb0)]
@@ -14348,10 +7642,9 @@ def _gen_countdown_loop(name: str, code: bytes, base: int, func_entry: int,
         A(f"theorem {name}_cd_ex_pc (X : Arm64State) (p : Nat) :")
         A(f"    ({eqt} {{ X with pc := p }}).x0 = ({eqt} X).x0 := by rfl")
         A(f"theorem {name}_cd_hdone (s : Arm64State) (hs : s.pc = {cbz_start})")
-        A(f"    (hlt : s.x19.toNat < 9223372036854775808)")
         A(f"    (hq : {_qsym} ({{ {cqt} s with pc := {cbz_pc} }}) = true) :")
         A(f"    ({eqt} ({{ {{ {cqt} s with pc := {cbz_pc} }} with pc := {cbz_taken} }} : Arm64State)).x0 = mojo s.x19 := by")
-        A(f"  have h := {name}_loop_exit_x0 ({cqt} s) (({name}_loop_cond_flag s hs hlt).mp hq)")
+        A(f"  have h := {name}_loop_exit_x0 ({cqt} s) (({name}_loop_cond_flag s hs).mp hq)")
         A(f"  have hx : arm64_reg 19 ({cqt} s) = arm64_reg 19 s := {name}_loop_cond_x19 s hs")
         A(f"  have hx' : ({cqt} s).x19 = s.x19 := hx")
         A(f"  rw [hx'] at h")
@@ -14384,8 +7677,8 @@ def _gen_countdown_loop(name: str, code: bytes, base: int, func_entry: int,
         A(f"    {cc}_runs")
         A(f"    (fun st hs => {cc}_mid {exit_pc} st hs (by simp))")
         A(f"    (by intro s hs; rfl)")
-        A(f"    (by intro s hs hx0; exact ({name}_loop_cond_flag s hs (by rw [hx0]; decide)).mpr hx0)")
-        A(f"    (by intro s hs hq hx0; exact absurd (({name}_loop_cond_flag s hs (by rw [hx0]; decide)).mpr hx0) hq)")
+        A(f"    (by intro s hs hx0; exact ({name}_loop_cond_flag s hs).mpr hx0)")
+        A(f"    (by intro s hs hq hx0; exact absurd (({name}_loop_cond_flag s hs).mpr hx0) hq)")
         A(f"    {name}_loop_cond_x19")
         A(f"    (by intro s hs hne hlt' hP; exact {name}_cd_body_run s hs hne hlt')")
         A(f"    (by intro s hs hne hlt' hP; exact {name}_cd_body_mid {exit_pc} s hs hne hlt' (by decide))")
@@ -14449,7 +7742,7 @@ def _gen_countdown_loop(name: str, code: bytes, base: int, func_entry: int,
 
 def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
                     exit_pc: int, blocks: list, fn, vregs: dict,
-                    cbz_bi: int, model_name: str = None):
+                    cbz_bi: int):
     """Generate state definitions and a loop contract for
     `for i in range(n)` accumulator loops, in the shape the emitter produces.
 
@@ -14490,21 +7783,6 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
     pat = _range_loop_pattern(fn)
     if pat is None:
         return None
-    # MODEL-NAME PARAMETERIZATION (round 33, locus 3, generalization
-    # 1 of 3): the model lemmas this contract cites
-    # (`{_lm}_loop_model`, `{_lm}_loop_go_unfold`, `{_lm}_loop_go_zero`)
-    # belong to the function that OWNS the loop pattern (`fn` here),
-    # which for a followed callee's loop is the callee, not the
-    # walk's entry (`name`).  The contract's own name stays on the
-    # walk's namespace (`{name}_ltb_loop`, cited by the walk's
-    # loop-contract dict).  Default None = entry-owned loop, the
-    # only discovery today, so every existing file is
-    # byte-identical; the callee-owned discovery that would pass a
-    # different `model_name` still needs generalizations (2)
-    # per-visit Pf/ret_to and (3) the flow-order back-edge tail
-    # before it can close (r32 measured: discovery alone generates
-    # and Lean rejects at the model name first).
-    _lm = model_name if model_name is not None else name
     words = {base + i: int.from_bytes(code[i:i + 4], "little")
              for i in range(0, len(code) - len(code) % 4, 4)}
     C = f"{name}_code"
@@ -14700,7 +7978,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
          (f"\n    (hr : arm64_reg {rr} s < {_SIGN_MASK})\n    (hb : arm64_reg {rb} s < {_SIGN_MASK})" if _is_signed else "") +
          f"\n    (hlt : " +
          (f"{_slt(rr)} < {_slt(rb)}" if _is_signed else f"arm64_reg {rr} s < arm64_reg {rb} s") +
-         f") :\n    {_lm}_loop_model {bbody} = {_lm}_loop_model s",
+         f") :\n    {name}_loop_model {bbody} = {name}_loop_model s",
          None),
         # The exit path is more than one block, so the frame fact the epilogue
         # needs is a fact about the state REACHED by the earlier segments.
@@ -14726,7 +8004,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
          (f"\n    (hr : arm64_reg {rr} s < {_SIGN_MASK})\n    (hb : arm64_reg {rb} s < {_SIGN_MASK})" if _is_signed else "") +
          f"\n    (hlt : ¬ (" +
          (f"{_slt(rr)} < {_slt(rb)}" if _is_signed else f"arm64_reg {rr} s < arm64_reg {rb} s") +
-         f")) :\n    {ex_expr}.x0 = {_lm}_loop_model s",
+         f")) :\n    {ex_expr}.x0 = {name}_loop_model s",
          None),
         # The composed exit run, and its avoidance.  One helper for each
         # because `while_lt_exit_contract_bottom` asks for both as separate
@@ -14950,7 +8228,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
             # the spill is folded back and the +0 terms are dropped, the goal is
             # exactly (loop_go_unfold A acc i).symm once two Nat facts hold
             # from i < bound.
-            A(f"  simp only [{_bdefs}, arm64_reg, arm64_set_reg, {_lm}_loop_model]")
+            A(f"  simp only [{_bdefs}, arm64_reg, arm64_set_reg, {name}_loop_model]")
             A(f"  rw [mem_read_push_low s.mem s.sp]")
             A(f"  simp [u64_add_zero_r]")
             if _is_signed:
@@ -14968,7 +8246,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
             A(f"  have hsub : s.x{rb}.toNat - s.x{rr}.toNat = "
               f"(s.x{rb}.toNat - (s.x{rr}.toNat + 1)) + 1 := by omega")
             A(f"  rw [hmod, hsub]")
-            A(f"  exact ({_lm}_loop_go_unfold "
+            A(f"  exact ({name}_loop_go_unfold "
               f"(s.x{rb}.toNat - (s.x{rr}.toNat + 1)) s.x{ra} s.x{rr}).symm")
         elif hname in (f"{name}_loop_exit_x30", f"{name}_loop_exit_pc"):
             # The RET return address is the x30 loaded from the frame slot; the
@@ -14989,7 +8267,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
             # At the exit the counter is not below the bound, so the model's
             # remaining-iteration count rem = n-i is 0 and the model collapses
             # to the accumulator (loop_go_zero), which is exactly x0.
-            A(f"  simp only [{_edefs}, arm64_reg, arm64_set_reg, {_lm}_loop_model]")
+            A(f"  simp only [{_edefs}, arm64_reg, arm64_set_reg, {name}_loop_model]")
             A(f"  simp [u64_add_zero_r]")
             if _is_signed:
                 A(f"  have hlt_u : ¬ (arm64_reg {rr} s < arm64_reg {rb} s) := "
@@ -15000,7 +8278,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
                 A(f"  have hnat : ¬ (s.x{rr}.toNat < s.x{rb}.toNat) := by "
                   f"intro h; exact hlt (UInt64.lt_iff_toNat_lt.mpr h)")
             A(f"  have hsub : s.x{rb}.toNat - s.x{rr}.toNat = 0 := by omega")
-            A(f"  rw [hsub, {_lm}_loop_go_zero]")
+            A(f"  rw [hsub, {name}_loop_go_zero]")
             A(f"  try rfl")
         else:
             raise ValueError(f"unsupported range helper theorem: {hname}")
@@ -15021,7 +8299,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
     A(f"      {C3} * ((arm64_reg {rb} st).toNat - (arm64_reg {rr} st).toNat) + "
       f"{C3} ≤ fuel →")
     A(f"      ∃ s, arm64_go_exit st {C} {exit_pc} fuel = some s ∧ "
-      f"s.x0 = {_lm}_loop_model st := by")
+      f"s.x0 = {name}_loop_model st := by")
     A(f"  intro fuel hfuel")
     if _is_signed:
         A(f"  refine while_lt_exit_contract_bottom_s {C} {exit_pc} {cbz_start} "
@@ -15029,7 +8307,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
     else:
         A(f"  refine while_lt_exit_contract_bottom {C} {exit_pc} {cbz_start} "
           f"{cbz_pc} {exit_pc_val} {_qsym} {rr} {rb}")
-    A(f"    {_lm}_loop_model")
+    A(f"    {name}_loop_model")
     A(f"    (fun s => {bmid})")
     A(f"    (fun s => {ex_expr})")
     A(f"    {mc} {me}")
@@ -15049,7 +8327,7 @@ def _gen_range_loop(name: str, code: bytes, base: int, func_entry: int,
     A(f"    (by intro s hs; exact {name}_loop_exit_mid s hs)")
     A(f"    (by intro s hs h; exact {name}_loop_exit_pc s hs h)")
     A(f"    (by intro s hs h; exact {name}_loop_exit_x0 s hs h)")
-    A(f"    (by intro s pc; simp [{_lm}_loop_model, arm64_reg])")
+    A(f"    (by intro s pc; simp [{name}_loop_model, arm64_reg])")
     A(f"    (by decide) (by decide) (by decide)")
     if _is_signed:
         A(f"    st fuel hfuel hpc hr hb hlt hframe")
@@ -15126,11 +8404,6 @@ def _svc_static_x16(words: dict, pc: int, leaders=frozenset()):
     block: otherwise another path can reach the `svc` with a different x16,
     and the answer is None, which the caller treats as dynamic.
 
-    Both spellings of the move are accepted because both leave the same x16:
-    the emitter spells some sites `movz x16` (0xd2800010 mask) and others
-    `movz w16` (0x52800010 mask), and a reader that only knew the first
-    measured every exit `svc` written the second way as dynamic.
-
     `leaders` is the set of block-start addresses (branch targets and fall-
     throughs); a `svc` at one of them is dynamic.
     """
@@ -15139,184 +8412,11 @@ def _svc_static_x16(words: dict, pc: int, leaders=frozenset()):
     prev = words.get(pc - 4)
     if prev is None:
         return None
-    if (prev & 0xffe0001f) not in (0xd2800010, 0x52800010):
+    # MOVZ Xd, #imm16 (64-bit, hw = 0) with Rd = 16: bits 31..21 are
+    # 1 1 0 1 0 0 1 0 1 0 0 (sf=1, opc=10, 100101, hw=00), bits 4..0 are 10000.
+    if (prev & 0xffe0001f) != 0xd2800010:
         return None
     return (prev >> 5) & 0xffff
-
-
-def _svc_static_map(words: dict, entry: int, end: int) -> dict:
-    """Map every `svc` pc in [entry, end) to its static x16 value (None for
-    dynamic).
-
-    The one derivation of the static syscall number, shared by the census
-    test and the generators that thread it into the step lemmas — a second
-    copy of the CFG walk here is a second chance for the two to disagree
-    about what "static" means.  `leaders` are the region's block starts
-    (`_cfg_blocks`): a branch target, or the fall-through after a branch, at
-    the `svc` is a path that never executed the preceding `movz`.
-    """
-    blocks = _cfg_blocks(words, entry, end)
-    leaders = frozenset(b["start"] for b in blocks)
-    return {pc: _svc_static_x16(words, pc, leaders)
-            for pc, w in words.items()
-            if entry <= pc < end and _is_svc(w)}
-
-
-def _is_svc_exit(words: dict, pc: int, leaders=frozenset()) -> bool:
-    """Whether the `svc` at `pc` is statically `SYS_exit` (x16 = 1).
-
-    Encoding is not exit: a `SYS_write` `svc` falls through at `pc + 4`.  The
-    block structure that decides "this block cannot return" must ask this
-    question, not `_is_svc`, or a write tail is closed as a trap and the
-    fall-through the machine takes is lost.  A dynamic `svc` is not a KNOWN
-    exit either, so it answers False rather than guessing.
-    """
-    return (_is_svc(words.get(pc, 0))
-            and _svc_static_x16(words, pc, leaders) == 1)
-
-
-def _reads_x0(w: int, idx: int):
-    """Whether the instruction reads `x0`, or None when this reader cannot tell.
-
-    A conservative answer is the only sound one: False is returned only for a
-    form whose encoding makes x0 impossible as an operand.  Used by
-    `_x0_reassigned_after_write`'s proof-side check, where a "maybe" has to
-    be refused rather than believed.
-
-    The register fields are the instruction's own: `Rd` is bits 4..0, `Rn`
-    bits 9..5 and `Rm` bits 20..16.  For a store pair both `Rt` and `Rt2` are
-    read; for a load pair the base is read and the destinations are written.
-    """
-    rd = w & 0x1f
-    rn = (w >> 5) & 0x1f
-    rm = (w >> 16) & 0x1f
-    rt2 = (w >> 10) & 0x1f
-    # No GPR operand at all: immediates, ADRP, B/BL, B.cond (flags), RET
-    # (x30).  RET's word is fixed and does not read x0.
-    if idx == 0 or idx == 14 or idx == 15 or idx == 20 or idx == 51:
-        return False
-    if idx in (23, 24, 25):                      # MOVZ / MOVN / MOVK
-        return False
-    if idx in (16, 17):                          # CBZ / CBNZ
-        return (w & 0x1f) == 0
-    if idx in (52, 53):                          # TBZ / TBNZ
-        return (w & 0x1f) == 0
-    if idx in (10, 11, 12):                      # ADD/SUB immediate
-        return rn == 0
-    if idx in (2, 3, 4, 5, 8):                   # register arithmetic
-        return rn == 0 or rm == 0
-    if idx in (6, 66):                           # CMP/CMN, SUBS/ADDS
-        if rd == 31:                             # compare spelling: two reads
-            return rn == 0 or rm == 0
-        # The register-writing spelling still reads `Rn`/`Rm`, and x0 can be
-        # either.  The immediate spelling's "Rm" bits are the immediate, but
-        # being conservative here costs a refusal, never a false proof.
-        return rn == 0 or rm == 0
-    if idx == 21:                                # STP
-        return 0 in (w & 0x1f, rt2, rn)
-    if idx == 22:                                # LDP: base is read
-        return rn == 0
-    if idx == 18:                                # LDR Xt, [Xn, #imm]
-        return rn == 0
-    if idx == 19:                                # NOP-like / no register read
-        return False
-    if idx in (54, 56, 58, 59, 60, 61, 62, 64):  # loads: base read
-        return rn == 0
-    if idx in (55, 57, 63, 65):                  # stores: value and base read
-        return 0 in (w & 0x1f, rn)
-    return None
-
-
-def _x0_reassigned_after_write(words: dict, pc: int, limit: int = 16) -> bool:
-    """Whether x0 is rewritten before anything can read the write's result.
-
-    A `SYS_write` `svc` returns the number of bytes written in x0, and the
-    model does not model that value: its write step leaves x0 as it was.  A
-    continuation that reads x0 before rewriting it would therefore be proved
-    about a state the machine never has.  So a straight-line run may pass
-    through a write `svc` only when the fall-through rewrites x0 before any
-    instruction that reads it, and before any control-flow instruction (a
-    branch changes which code sees the stale value, and an `svc` starts
-    another syscall whose arguments could name it).
-
-    **The walk is over the IMAGE's fall-through, not the run's suffix**, so a
-    run that ends at the write `svc` is checked past its own end.  That is the
-    direction the unsoundness points: the next block is where a reader would
-    be, and a proof of this block cannot see it otherwise.  Unknown
-    instruction shapes answer "no", which is a refusal, not a guess.
-    """
-    cur = pc + 4
-    for _ in range(limit):
-        w = words.get(cur)
-        if w is None:
-            return False
-        idx = _step_branch_index(w)
-        if idx is None:
-            return False
-        if idx in (0, 14, 15, 16, 17, 35, 51, 52, 53):
-            return False
-        reads = _reads_x0(w, idx)
-        if reads is None or reads:
-            return False
-        wr = _regs_written(w, idx)
-        if wr is not None and 0 in wr:
-            return True
-        cur += 4
-    return False
-
-
-def _svc_write_assumed_sites(blocks: list, words: dict, leaders) -> list:
-    """The pcs of the dynamic write `svc`s a generated theorem may ASSUME.
-
-    A dynamic write `svc` has no `movz x16` the reader can see
-    (`_svc_static_x16` answers None), so the certificate builders have no
-    reg-16 chain to discharge `work_step_svc_write`'s `hx : ¬ arm64_reg 16 s =
-    1` from.  They admit it only under a caller-supplied hypothesis of exactly
-    that shape, and this function is the ONE answer to "which sites are
-    admissible": the universal walk collects the binder from it,
-    `_cfg_decomposition_refusal` skips these when it explains a refusal, and
-    `_dylib_total_proof` reads the same set to state the export's termination
-    under the same hypothesis.  Three scans with three slightly different
-    rules would be three answers to one question.
-
-    A site is admissible only when the fall-through rewrites `x0` before
-    anything reads it (`_x0_reassigned_after_write`): assuming the write form
-    makes the step's successor a fact, but not the byte count the model leaves
-    unmodelled in `x0`.  A block's LAST `svc` is never admitted -- a dynamic
-    tail can be `SYS_exit`, and a halt cannot be assumed (the walk refuses it
-    with the dynamic-svc message rather than treating it as a write).
-
-    The answer is sorted so the hypothesis's pc list is a deterministic
-    function of the image: the walk and the dylib emitter must spell the same
-    type for the same program.
-    """
-    sites = []
-    for b in blocks:
-        for pc in b["instrs"][:-1]:
-            if not _is_svc(words.get(pc, 0)):
-                continue
-            if _svc_static_x16(words, pc, leaders) is not None:
-                # A known write (`x16 = 4`) or a known exit (`x16 = 1`): the
-                # first has its own chain, the second is not a write at all.
-                continue
-            if _x0_reassigned_after_write(words, pc):
-                sites.append(pc)
-    return sorted(sites)
-
-
-def _svc_write_assumed_type(pcs) -> str:
-    """The Lean TYPE of the `svc_write_assumed` hypothesis at `pcs`.
-
-    One hypothesis, stated once on the generated theorem and passed to every
-    block certificate that uses a site: `x16` is never the exit number at any
-    of the dynamic `svc` pcs.  Stating it over the STATES and their pcs (not
-    once per site) is what lets one binder reach every certificate: a site's
-    own pre-`svc` state is a value, and its pc is a fact the certificate
-    already has, so the certificate instantiates the same hypothesis rather
-    than accepting a differently-typed copy of it.
-    """
-    return ("∀ s : Arm64State, s.pc ∈ ["
-            + ", ".join(str(pc) for pc in pcs) + "] → ¬ arm64_reg 16 s = 1")
 
 
 def _trap_terminating(blocks: list, words: dict) -> set:
@@ -15338,7 +8438,6 @@ def _trap_terminating(blocks: list, words: dict) -> set:
     second guard) is closed under the same rule.
     """
     by_start = {b["start"]: b for b in blocks}
-    leaders = frozenset(by_start)
     out = set()
     changed = True
     while changed:
@@ -15355,7 +8454,7 @@ def _trap_terminating(blocks: list, words: dict) -> set:
             w = words.get(b["instrs"][-1])
             if w is None:
                 continue
-            if _is_svc_exit(words, b["instrs"][-1], leaders):
+            if _is_svc(w):
                 out.add(b["start"])
                 changed = True
             elif _step_branch_index(w) == 15:        # BL
@@ -15385,870 +8484,17 @@ def _is_trap_bl(b: dict, words: dict, trap: set) -> bool:
     return b["instrs"][-1] + 4 in trap
 
 
-def _stack_floor_guard_dead_fall(b: dict, words: dict, trap: set) -> bool:
-    """True when this block is the emitter's stack-floor guard and the MODEL
-    never takes its trap edge.
-
-    The guard `formal/arm64_codegen.py::_emit_stack_floor_guard` emits is
-
-        ADRP X17, page ; ADD X17, X17, #off ; LDR X16, [X17]
-        ADD X17, SP, #0 ; CMP X17, X16 ; B.HS ok
-        <trap: write the message, then movz x0/#2, movz x16/#1, svc>
-
-    so the trap is the FALL-THROUGH and the `B.HS` (condition 2, `SP >= floor`)
-    goes to the ok label.  That word is a `svc`, so `_trap_terminating` puts
-    the trap block in `trap`, and `_cfg_blocks` makes it a successor of this
-    block — but `arm64_step` steps the exit `svc` to `none`, so the walk cannot
-    give the trap block a runs certificate, and before this rule its presence
-    made `_gen_universal_e2e_cfg` answer `None` for EVERY function whose
-    prologue carries a guard.
-
-    **The edge really is dead, and the reason is the model's own initial
-    state.**  The walk starts every run at `Arm64State.init n base`, whose
-    `mem` is `fun _ => 0`, and the stub that writes the floor into `__DATA` on
-    a real machine is NOT part of the walked range.  So the `LDR` reads 0,
-    `CMP SP, 0` never borrows, and `B.HS` is taken for every state the run
-    visits (`SP >= 0` is true for every `UInt64`).  A dylib has no startup
-    stub at all, so the floor word is 0 there in the image too.
-
-    This predicate only chooses WHICH arm the walk may skip.  The arm is
-    closed in the emitted proof by an actual theorem about the branch's
-    condition (see the `cbz` arm of `emit_block`), proved by unfolding the
-    block's own run and reducing the flags — so a machine whose load did NOT
-    reduce to zero would be a failing proof, not a wrongly-skipped edge.
-
-    Recognised SYNTACTICALLY, because the sequence is the emitter's own and
-    the walk has no value model to ask: the six trailing words must be
-    ADRP -> ADD(imm, same register) -> LDR(through it) -> ADD(rd, SP, #0) ->
-    SUBS(XZR, rd, loaded) -> B.cond HS.  Any other branch, or a guard whose
-    trap edge is not a block the machine cannot return from, is left alone.
-    """
-    if b["kind"] != "cbz" or len(b["instrs"]) < 6:
-        return False
-    if b["targets"][0] not in trap:
-        return False
-    _tail = [words.get(pc) for pc in b["instrs"][-6:]]
-    if any(w is None for w in _tail):
-        return False
-    w_adrp, w_add, w_ldr, w_sp, w_cmp, w_b = _tail
-    if _step_branch_index(w_adrp) != 20:              # ADRP
-        return False
-    adrp_rd = w_adrp & 0x1f
-    if _step_branch_index(w_add) != 10:               # ADD immediate (64-bit)
-        return False
-    if (w_add & 0x1f) != adrp_rd or ((w_add >> 5) & 0x1f) != adrp_rd:
-        return False
-    if _step_branch_index(w_ldr) != 18:               # LDR (unsigned offset)
-        return False
-    ldr_rt = w_ldr & 0x1f
-    if ((w_ldr >> 5) & 0x1f) != adrp_rd:
-        return False
-    if _step_branch_index(w_sp) != 10:                # ADD immediate (64-bit)
-        return False
-    if (w_sp & 0x1f) == 31 or ((w_sp >> 5) & 0x1f) != 31:
-        return False
-    sp_rd = w_sp & 0x1f
-    if _step_branch_index(w_cmp) != 6:                # SUBS (CMP)
-        return False
-    if ((w_cmp & 0x1f) != 31 or ((w_cmp >> 5) & 0x1f) != sp_rd
-            or ((w_cmp >> 16) & 0x1f) != ldr_rt):
-        return False
-    return _step_branch_index(w_b) == 51 and (w_b & 0xf) == 2   # B.HS
-
-
-# ── range facts along the CFG: the integer-overflow guard's DEAD edge ────────
-#
-# The compiler guards `+`/`-`/`*` with a branch into an exit trap
-# (`formal/arm64_codegen.py::_emit_int_alu_checked`): `ADDS`/`SUBS` then `B.VS`,
-# and for `*` the `SMULH`/`MUL`/`ASR`/`EOR`/`CBNZ` sequence.  The trap is a
-# bounded stop, so a `halt_only` theorem over a function that carries one is
-# refused at `_gen_universal_e2e_cfg`'s `none => False` gate even when the guard
-# can never fire.
-#
-# It very often CANNOT fire, and the compiler itself is what proves it: a source
-# mask (`b = (a + 3) & 0xFFFF`) leaves `b` in `[0, 0xFFFF]`, and `b * 2` or
-# `b - 7` stay inside the signed 64-bit range from there.  This pass reads that
-# fact off the emitted code: a small forward abstract interpretation over the
-# same CFG `_cfg_blocks` builds, with a SIGNED interval per general register (the
-# reading `arm64_adds_flags`/`arm64_subs_flags` test) and one per stack slot at a
-# `sp`-relative offset, and a "the V flag MAY be set" bit for the flags.
-#
-# It answers ONE question -- which TAKEN edges of the emitter's overflow guard
-# are provably not taken -- and deliberately not "what is the value": every
-# instruction it does not model makes the registers it writes unbounded (all of
-# them when `_regs_written` does not know), which can only withhold a dead edge,
-# never invent one.  The dead edge is fed to `_cfg_trap_analysis` beside the
-# stack-floor guard's, so the reachability walk and the emitted proof read the
-# same set; the Lean side still PROVES the branch condition false for each such
-# edge (the `hguard_{bi}` `have`), so a wrong interval here is a failing proof,
-# not a false theorem -- the same contract `_stack_floor_guard_dead_fall` states.
-_IV_MIN, _IV_MAX = -(1 << 63), (1 << 63) - 1
-_IV_TOP = (_IV_MIN, _IV_MAX)
-
-
-def _iv_hull(a: tuple, b: tuple) -> tuple:
-    return (min(a[0], b[0]), max(a[1], b[1]))
-
-
-def _iv_add(a: tuple, b: tuple) -> tuple:
-    lo, hi = a[0] + b[0], a[1] + b[1]
-    return (lo, hi) if lo >= _IV_MIN and hi <= _IV_MAX else _IV_TOP
-
-
-def _iv_sub(a: tuple, b: tuple) -> tuple:
-    lo, hi = a[0] - b[1], a[1] - b[0]
-    return (lo, hi) if lo >= _IV_MIN and hi <= _IV_MAX else _IV_TOP
-
-
-def _iv_mul(a: tuple, b: tuple) -> tuple:
-    ps = (a[0] * b[0], a[0] * b[1], a[1] * b[0], a[1] * b[1])
-    lo, hi = min(ps), max(ps)
-    return (lo, hi) if lo >= _IV_MIN and hi <= _IV_MAX else _IV_TOP
-
-
-def _iv_smulh(a: tuple, b: tuple) -> tuple:
-    """The signed HIGH half of `a * b`.
-
-    Zero exactly when every product the intervals admit is a non-negative
-    value below 2^63, which is the fact the emitter's `CBNZ` tests.
-    """
-    lo, hi = _iv_mul(a, b)
-    if lo >= 0 and hi <= _IV_MAX:
-        return (0, 0)
-    return _IV_TOP
-
-
-def _iv_band_mask(a: tuple, mask: int) -> tuple:
-    """`a &&& mask` for a non-negative mask.
-
-    The result is ALWAYS in `[0, mask]` whatever the signed interval of `a` is
-    -- a mask reads the two's-complement bits, not the signed value -- and the
-    upper bound tightens to `a`'s own when the interval already says `a >= 0`.
-    """
-    if mask < 0:
-        return _IV_TOP
-    if mask > _IV_MAX:
-        # A mask with bit 63 set does not bound the SIGNED reading at all:
-        # e.g. `x &&& 0xFFFF_FFFF_FFFF_FFFF` is `x`.  Unbounded is the only
-        # sound answer an interval can give.
-        return _IV_TOP
-    return (0, min(a[1], mask) if a[0] >= 0 else mask)
-
-
-def _iv_asr(a: tuple, k: int) -> tuple:
-    if not 0 <= k < 64:
-        return _IV_TOP
-    return (a[0] >> k, a[1] >> k)
-
-
-def _iv_lsr(a: tuple, k: int) -> tuple:
-    if not 0 <= k < 64 or a[0] < 0:
-        return _IV_TOP
-    return (a[0] >> k, a[1] >> k)
-
-
-def _iv_lsl(a: tuple, k: int) -> tuple:
-    if not 0 <= k < 64 or a[0] < 0:
-        return _IV_TOP
-    lo, hi = a[0] << k, a[1] << k
-    return (lo, hi) if hi <= _IV_MAX else _IV_TOP
-
-
-def _iv_band(a: tuple, b: tuple) -> tuple:
-    if a[0] == a[1] and a[0] >= 0:
-        return _iv_band_mask(b, a[0])
-    if b[0] == b[1] and b[0] >= 0:
-        return _iv_band_mask(a, b[0])
-    return _IV_TOP
-
-
-def _iv_bor(a: tuple, b: tuple) -> tuple:
-    if a[0] == a[1] and b[0] == b[1]:
-        return (a[0] | b[0], a[0] | b[0])
-    return _IV_TOP
-
-
-def _iv_eor(a: tuple, b: tuple) -> tuple:
-    if a[0] == a[1] and b[0] == b[1]:
-        return (a[0] ^ b[0], a[0] ^ b[0])
-    if a == (0, 0):
-        return b
-    if b == (0, 0):
-        return a
-    return _IV_TOP
-
-
-def _iv_neg(a: tuple) -> tuple:
-    lo, hi = -a[1], -a[0]
-    return (lo, hi) if lo >= _IV_MIN and hi <= _IV_MAX else _IV_TOP
-
-
-def _iv_signed(v: int) -> int:
-    """`v` as the signed reading of the UInt64 word it is."""
-    v &= (1 << 64) - 1
-    return v - (1 << 64) if v > _IV_MAX else v
-
-
-def _range_state_top() -> dict:
-    """Every register unbounded, no stack slot known, `sp` at the entry offset."""
-    return {"x": [_IV_TOP] * 31, "slot": {}, "smask": {}, "sp": 0, "v": True,
-            "mul": None, "mask": [None] * 31}
-
-
-def _range_join(a: dict, b: dict) -> dict:
-    """A state that over-approximates both inputs (the only sound join)."""
-    ma, mb = a.get("mul"), b.get("mul")
-    mul = (None if ma is None or mb is None
-           else (_iv_hull(ma[0], mb[0]), _iv_hull(ma[1], mb[1])))
-    return {"x": [_iv_hull(p, q) for p, q in zip(a["x"], b["x"])],
-            "slot": {k: _iv_hull(a["slot"][k], b["slot"][k])
-                     for k in a["slot"] if k in b["slot"]},
-            "smask": {k: (a["smask"][k] if a["smask"][k] == b["smask"][k]
-                          else None)
-                      for k in a["smask"] if k in b["smask"]},
-            "sp": a["sp"] if a["sp"] == b["sp"] else None,
-            "v": a["v"] or b["v"], "mul": mul,
-            "mask": [p if p == q else None for p, q in
-                     zip(a["mask"], b["mask"])]}
-
-
-def _range_read(x, r: int) -> tuple:
-    """`arm64_reg r` — the zero register outside the SP-immediate forms."""
-    return (0, 0) if r == 31 else x[r]
-
-
-def _range_step(st: dict, w: int) -> dict:
-    """The abstract effect of one instruction, or a fully unknown successor.
-
-    The transfer functions are the ones the emitter uses on the way to its own
-    guard.  Anything else unbounds what it writes (all registers when
-    `_regs_written` cannot say) and sets the flags bit (V MAY be set), so no
-    dead edge can rest on an instruction this pass does not understand.
-    """
-    idx = _step_branch_index(w)
-    x, slot, sp, v = list(st["x"]), dict(st["slot"]), st["sp"], st["v"]
-    smask = dict(st.get("smask") or {})
-    mul = st.get("mul")
-    mask = list(st.get("mask") or [None] * 31)
-    rd, rn, rm = w & 0x1f, (w >> 5) & 0x1f, (w >> 16) & 0x1f
-    rt2 = (w >> 10) & 0x1f
-
-    def wr(r, iv, m=None):
-        if r != 31:
-            x[r] = iv
-            mask[r] = m
-
-    def top_all():
-        return {"x": [_IV_TOP] * 31, "slot": {}, "sp": sp, "v": True,
-                "mul": None, "mask": [None] * 31, "smask": {}}
-
-    if idx is None:
-        return top_all()
-    if idx in (9, 10, 11, 12):                          # ADD/SUB (immediate)
-        imm = _imm12_scaled(w)
-        if rd == 31 and rn == 31:                       # sp +=/-= immediate
-            if sp is not None:
-                sp = sp + imm if idx in (9, 10) else sp - imm
-        elif rn == 31:                                  # the sp ADDRESS: unknown
-            wr(rd, _IV_TOP)
-        else:
-            base = _range_read(x, rn)
-            # `ADD Xd, Xn, #0` is the emitter's register move: the mask
-            # provenance travels with it.
-            m = mask[rn] if imm == 0 and rn != 31 else None
-            wr(rd, _iv_add(base, (imm, imm)) if idx in (9, 10)
-               else _iv_sub(base, (imm, imm)), m)
-    elif idx in (2, 3):                                 # ADD/SUB (register)
-        sh = (w >> 10) & 0x3f
-        a, b = _range_read(x, rn), _iv_lsl(_range_read(x, rm), sh)
-        wr(rd, _iv_add(a, b) if idx == 2 else _iv_sub(a, b))
-    elif idx == 66:                                     # ADDS / CMN
-        a, b = _range_read(x, rn), _range_read(x, rm)
-        wr(rd, _iv_add(a, b))
-        v = not (a[0] + b[0] >= _IV_MIN and a[1] + b[1] <= _IV_MAX)
-    elif idx == 54:                                     # ADDS / CMN (SP form)
-        wr(rd, _IV_TOP if rn == 31 else
-           _iv_add(_range_read(x, rn), _range_read(x, rm)))
-        v = True
-    elif idx in (6, 88):                                # SUBS / CMP
-        sh = (w >> 10) & 0x3f
-        a, b = _range_read(x, rn), _iv_lsl(_range_read(x, rm), sh)
-        wr(rd, _iv_sub(a, b))
-        v = not (a[0] - b[1] >= _IV_MIN and a[1] - b[0] <= _IV_MAX)
-        if idx == 88 and rn == 31:                      # extended form reads SP
-            wr(rd, _IV_TOP)
-            v = True
-    elif idx == 13:                                     # CMP (immediate)
-        imm = _imm12_scaled(w)
-        a, b = _range_read(x, rn), (imm, imm)
-        v = not (a[0] - b[1] >= _IV_MIN and a[1] - b[0] <= _IV_MAX)
-    elif idx in (86, 87):                               # ADD/SUB (extended)
-        if rn == 31 or rm == 31:                        # SP-reading form: unknown
-            wr(rd, _IV_TOP)
-        else:
-            a, b = _range_read(x, rn), _range_read(x, rm)
-            wr(rd, _iv_add(a, b) if idx == 86 else _iv_sub(a, b))
-    elif idx == 1:                                      # MOV (ORR Rd,RZR,Rm)
-        wr(rd, _range_read(x, rn), mask[rn] if rn != 31 else None)
-    elif idx == 5:                                      # NEG
-        wr(rd, _iv_neg(_range_read(x, rm)))
-    elif idx == 4:                                      # MUL (low half)
-        wr(rd, _iv_mul(_range_read(x, rn), _range_read(x, rm)))
-    elif idx in (55, 68):                               # SMULH
-        a, c = _range_read(x, rn), _range_read(x, rm)
-        wr(rd, _iv_smulh(a, c))
-        # Remember the operands: the `CBNZ` four instructions later tests the
-        # XOR of this high half with the low product's sign, and the Lean fact
-        # that discharges it (`smulh64_overflow_check_eq_zero_of_band`) needs
-        # one operand SYNTACTICALLY masked and the other an exact literal --
-        # those are what its side conditions are `decide`-able from.  Keep the
-        # pair `(mask constant, multiplier)` only in that shape.
-        mul = None
-        if mask[rn] is not None and c[0] == c[1]:
-            mul = (mask[rn], c[0])
-        elif mask[rm] is not None and a[0] == a[1]:
-            mul = (mask[rm], a[0])
-    elif idx == 7:                                      # AND (register)
-        a, b = x[rn] if rn != 31 else (0, 0), x[rm] if rm != 31 else (0, 0)
-        bit = None
-        if a[0] == a[1] and a[0] >= 0:
-            bit = a[0]
-        elif b[0] == b[1] and b[0] >= 0:
-            bit = b[0]
-        wr(rd, _iv_band(a, b), bit)
-        v = False
-    elif idx == 8:                                      # EOR (register)
-        wr(rd, _iv_eor(_range_read(x, rn), _range_read(x, rm)))
-        v = False
-    elif idx == 25:                                     # ORR (register)
-        wr(rd, _iv_bor(_range_read(x, rn), _range_read(x, rm)))
-        v = False
-    elif idx == 33:                                     # ORN (register)
-        wr(rd, _IV_TOP)
-        v = False
-    elif idx == 67:                                     # TST
-        v = False
-    elif idx in (39, 40, 41):                           # AND #imm truncates
-        bit = {39: 0xff, 40: 0xffff, 41: 0xffffffff}[idx]
-        wr(rd, _iv_band_mask(_range_read(x, rn), bit), bit)
-        v = False
-    elif idx in (23, 24):                               # MOVZ
-        imm = (w >> 5) & 0xffff
-        wr(rd, (imm, imm))
-    elif idx in (28, 29):                               # MOVN
-        imm = (w >> 5) & 0xffff
-        full = 0xffffffff if idx == 28 else 0xffffffffffffffff
-        val = _iv_signed(full - imm)
-        wr(rd, (val, val))
-    elif idx in (26, 27):                               # MOVK
-        hw = (w >> 21) & 0x3
-        imm = (w >> 5) & 0xffff
-        old = x[rd]
-        if old[0] == old[1]:
-            field = (1 << 16) - 1
-            word = (old[0] & ((1 << 64) - 1)) & ~(field << (hw * 16))
-            word |= imm << (hw * 16)
-            val = _iv_signed(word)
-            wr(rd, (val, val))
-        else:
-            wr(rd, _IV_TOP)
-    elif idx == 48:                                     # LSR (immediate)
-        wr(rd, _iv_lsr(_range_read(x, rn), (w >> 16) & 0x3f))
-    elif idx == 49:                                     # ASR (immediate)
-        wr(rd, _iv_asr(_range_read(x, rn), (w >> 16) & 0x3f))
-    elif idx == 50:                                     # LSL (immediate)
-        wr(rd, _iv_lsl(_range_read(x, rn), 63 - ((w >> 10) & 0x3f)))
-    elif idx in (36, 37, 38):                           # SXTB / SXTH / SXTW
-        bits = {36: 8, 37: 16, 38: 32}[idx]
-        a = _range_read(x, rn)
-        lo, hi = -(1 << (bits - 1)), (1 << (bits - 1)) - 1
-        wr(rd, a if lo <= a[0] and a[1] <= hi else _IV_TOP)
-    elif idx == 30:                                     # CSET
-        wr(rd, (0, 1))
-    elif idx == 21:                                     # STP (pre-index)
-        imm7 = (w >> 15) & 0x7f
-        delta = (imm7 - 128 if imm7 & 0x40 else imm7) * 8
-        if sp is not None:
-            sp += delta
-            slot[sp] = _range_read(x, rd)
-            slot[sp + 8] = _range_read(x, rt2)
-            smask[sp] = mask[rd] if rd != 31 else None
-            smask[sp + 8] = mask[rt2] if rt2 != 31 else None
-        else:
-            slot = {}
-            smask = {}
-    elif idx == 22:                                     # LDP (post-index)
-        imm7 = (w >> 15) & 0x7f
-        if sp is not None:
-            wr(rd, slot.get(sp, _IV_TOP), smask.get(sp))
-            wr(rt2, slot.get(sp + 8, _IV_TOP), smask.get(sp + 8))
-            sp += imm7 * 8
-        else:
-            wr(rd, _IV_TOP)
-            wr(rt2, _IV_TOP)
-    elif idx == 18:                                     # LDR (unsigned offset)
-        imm12 = (w >> 10) & 0xfff
-        if rn == 31 and sp is not None:
-            wr(w & 0x1f, slot.get(sp + imm12 * 8, _IV_TOP),
-               smask.get(sp + imm12 * 8))
-        else:
-            wr(w & 0x1f, _IV_TOP)
-    elif idx == 31:                                     # STR (unsigned offset)
-        imm12 = (w >> 10) & 0xfff
-        if rn == 31 and sp is not None:
-            slot[sp + imm12 * 8] = _IV_TOP
-            smask.pop(sp + imm12 * 8, None)
-    elif idx == 32:                                     # LDP (signed offset)
-        imm7 = (w >> 15) & 0x7f
-        off = imm7 * 8 if imm7 < 64 else -((128 - imm7) * 8)
-        if rn == 31 and sp is not None:
-            wr(rd, slot.get(sp + off, _IV_TOP), smask.get(sp + off))
-            wr(rt2, slot.get(sp + off + 8, _IV_TOP), smask.get(sp + off + 8))
-        else:
-            wr(rd, _IV_TOP)
-            wr(rt2, _IV_TOP)
-    elif idx in (77, 79):                               # float -> GPR
-        wr(rd, _IV_TOP)
-    elif idx in (70, 80, 81):                           # flag-setting odds
-        v = True
-    else:
-        written = _regs_written(w, idx)
-        if written is None:
-            return top_all()
-        for r in written:
-            wr(r, _IV_TOP)
-        # An instruction this pass does not model may WRITE MEMORY (the narrow
-        # stores, the register-offset forms).  A slot this pass still believes a
-        # value for would then be stale, so kill the slot map: the loads that
-        # follow read `_IV_TOP`, which can only withhold a dead edge.
-        rhs = _step_rhs(w, idx)
-        if rhs is None or "mem_write" in rhs:
-            slot = {}
-            smask = {}
-        v = True
-    return {"x": x, "slot": slot, "smask": smask, "sp": sp, "v": v,
-            "mul": mul, "mask": mask}
-
-
-_OVERFLOW_SMULH = (55, 68)
-_OVERFLOW_ADDS = (54, 66)
-_OVERFLOW_SUBS = (6, 88)
-
-
-def _overflow_guard_shape(block: dict, words: dict):
-    """`"vs"`/`"mul"` when this block's tail is the emitter's overflow guard.
-
-    Recognised SYNTACTICALLY, like `_stack_floor_guard_dead_fall`: the
-    instruction sequences are `arm64_codegen._emit_int_alu_checked`'s own, and
-    the only edges this pass may report dead are theirs -- a source condition's
-    branch, which is also a `cbz`-kinded block, is left to the source-condition
-    machinery and never marked dead here.
-    """
-    instrs = block["instrs"]
-    if len(instrs) < 2:
-        return None
-    idxs = [_step_branch_index(words.get(pc)) for pc in instrs]
-    if any(i is None for i in idxs):
-        return None
-    if (idxs[-1] == 51 and (words[instrs[-1]] & 0xf) == 6
-            and idxs[-2] in _OVERFLOW_ADDS + _OVERFLOW_SUBS):
-        return "vs"
-    if idxs[-1] == 17 and len(idxs) >= 5:
-        tail = idxs[-5:]
-        eor, cbnz = words[instrs[-2]], words[instrs[-1]]
-        if (tail[0] in _OVERFLOW_SMULH and tail[1] == 4 and tail[2] == 49
-                and tail[3] == 8 and tail[4] == 17
-                and ((words[instrs[-3]] >> 16) & 0x3f) == 63
-                and (words[instrs[-5]] & 0x1f) == ((eor >> 5) & 0x1f)
-                and (eor & 0x1f) == (cbnz & 0x1f)):
-            return "mul"
-    return None
-
-
-def _overflow_guard_taken_possible(st: dict, pc: int, words: dict,
-                                   shape: str) -> bool:
-    """Whether the guard's TAKEN edge can be taken from this abstract state."""
-    if shape == "mul":
-        if st["x"][words[pc] & 0x1f] != (0, 0):
-            return True
-        # The tested register is 0 only because the operands' product was
-        # proved to fit.  The emitted proof discharges that with
-        # `smulh64_overflow_check_eq_zero_of_band`, whose preconditions are the
-        # SYNTACTIC shape `smulh64 (x &&& m) c` with `m`/`c` literals -- so a
-        # product that fits some other way keeps the guard LIVE (a refusal)
-        # rather than producing a proof the library cannot close.
-        m = st.get("mul")
-        if m is None:
-            return True
-        bits, c = m
-        return not (0 <= bits < (1 << 32) and 0 <= c < (1 << 31))
-    return bool(st["v"])
-
-
-def _overflow_guard_dead_taken(blocks: list, words: dict) -> set:
-    """The overflow-guard taken edges no input can take, as `(start, target)`.
-
-    A forward fixpoint over the CFG's joined abstract states; see the section
-    comment above.  Returns only edges belonging to `_overflow_guard_shape`
-    blocks, so the rest of the CFG's reachability is untouched.
-    """
-    dead = set()
-    if not blocks:
-        return dead
-    by_start = {}
-    for i, b in enumerate(blocks):
-        by_start.setdefault(b["start"], i)
-    entry = min(by_start)
-    states = {by_start[entry]: _range_state_top()}
-    work = [by_start[entry]]
-    for _ in range(100000):
-        if not work:
-            break
-        bi = work.pop()
-        block = blocks[bi]
-        st = states[bi]
-        for pc in block["instrs"][:-1]:
-            if pc in words:
-                st = _range_step(st, words[pc])
-        shape = _overflow_guard_shape(block, words)
-        kind, last = block["kind"], block["instrs"][-1]
-        succ = []
-        if kind == "seq":
-            if last + 4 in by_start:
-                succ.append((by_start[last + 4], st))
-        elif kind == "b":
-            tgt = block["targets"][0]
-            if tgt in by_start:
-                succ.append((by_start[tgt], st))
-        elif kind == "bl":
-            # The callee can clobber any caller-saved register and any stack
-            # slot; the `sp` it must restore is the one fact that survives.
-            after = _range_state_top()
-            after["sp"] = st["sp"]
-            if last + 4 in by_start:
-                succ.append((by_start[last + 4], after))
-        elif kind == "cbz":
-            fall, taken = block["targets"]
-            possible = True
-            if shape is not None and last in words:
-                possible = _overflow_guard_taken_possible(st, last, words,
-                                                          shape)
-                if not possible:
-                    dead.add((block["start"], taken))
-            if fall in by_start:
-                succ.append((by_start[fall], st))
-            if taken in by_start and possible:
-                succ.append((by_start[taken], st))
-        for sj, sst in succ:
-            old = states.get(sj)
-            if old is None:
-                states[sj] = sst
-                work.append(sj)
-            else:
-                merged = _range_join(old, sst)
-                if merged != old:
-                    states[sj] = merged
-                    work.append(sj)
-    return dead
-
-
-def _cfg_trap_analysis(blocks: list, words: dict) -> tuple:
-    """The four facts about bounded stops every CFG reader needs, in ONE place.
-
-    `_gen_universal_e2e_cfg`'s reachability and `_dylib_total_proof`'s "can this
-    export's run halt" ask the same four questions of the same block partition,
-    and the answers have to BE the same answer: a difference between them would
-    be a walk that certifies a path the termination obligation calls dead (or
-    the reverse), and neither reader could see it.
-
-      * `trap`    -- `_trap_terminating`: the blocks the machine cannot return
-                     from (an exit `svc` tail, or a `BL` into one);
-      * `dead`    -- the `(block start, target)` trap edges the MODEL never
-                     takes: the stack-floor guard's `B.HS` fall-through
-                     (`_stack_floor_guard_dead_fall`) and the integer-overflow
-                     guard's branch when its operands cannot overflow
-                     (`_overflow_guard_dead_taken`);
-      * `halt`    -- the narrower set of blocks whose OWN last instruction is a
-                     known exit `svc`.  A trap `BL` is in `trap` but is not one
-                     of these: its fall-through is what halts, and the `BL`
-                     block itself still has to be certified;
-      * `leaders` -- the block starts, which `_is_svc_exit` reads to decide
-                     whether an `svc`'s `x16` is fixed inside its own block.
-
-    `words` is the pc -> word map the partition was built from.
-    """
-    trap = _trap_terminating(blocks, words)
-    leaders = frozenset(b["start"] for b in blocks)
-    dead = {(b["start"], b["targets"][0]) for b in blocks
-            if _stack_floor_guard_dead_fall(b, words, trap)}
-    dead |= _overflow_guard_dead_taken(blocks, words)
-    halt = {b["start"] for b in blocks
-            if _is_svc_exit(words, b["instrs"][-1], leaders)}
-    return trap, dead, halt, leaders
-
-
-def _cfg_reachable_indices(blocks: list, func_entry: int, trap: set,
-                           dead_edges: set) -> set:
-    """The indices into `blocks` of the blocks a run from `func_entry` executes.
-
-    A bounded stop is ENTERED but not expanded: the machine ends there, so the
-    blocks after it are not executed and need no runs certificate.  The trap
-    block ITSELF is in the set when a live edge reaches it -- that `None` is
-    what keeps a genuinely trapping function a named obligation rather than a
-    proof about a run that halts.  A dead edge is not followed
-    (`_stack_floor_guard_dead_fall`): the arm it reaches is not part of any run
-    from `Arm64State.init`.
-
-    Indices rather than blocks because `_gen_universal_e2e_cfg`'s later passes
-    index `blocks` positionally; a caller that wants the blocks reads them
-    back.  `blocks` is ordered by start pc, so pc order is the index order.
-    """
-    by_start = {b["start"]: i for i, b in enumerate(blocks)}
-    order = sorted(range(len(blocks)), key=lambda i: blocks[i]["start"])
-    fall = {order[k]: order[k + 1] for k in range(len(order) - 1)}
-    reach, stack = set(), [by_start[func_entry]]
-    while stack:
-        i0 = stack.pop()
-        if i0 in reach:
-            continue
-        reach.add(i0)
-        b0 = blocks[i0]
-        if b0["start"] in trap:
-            continue
-        succ = [by_start[t] for t in b0["targets"]
-                if t in by_start and (b0["start"], t) not in dead_edges]
-        # A `seq` block has no `targets` of its own: its successor is the next
-        # block in pc order, which is the fall-through the machine takes.  A
-        # `ret` has none.
-        if b0["kind"] == "seq" and i0 in fall:
-            succ.append(fall[i0])
-        stack.extend(j for j in succ if j not in reach)
-    return reach
-
-
-def _cfg_pre_bl_reachable_indices(blocks: list, func_entry: int, trap: set,
-                                  dead_edges: set) -> set:
-    """The indices a run executes BEFORE its first `BL` block.
-
-    `_cfg_reachable_indices`' walk with `bl` blocks as terminals: a `bl`
-    block is ENTERED but not expanded, because out past a call the model
-    answers `none` at the callee and no execution it follows goes there.
-    This is the reach set a `halt_only` statement ("the run REACHES the
-    halt address") is actually about: a bounded stop past the halt call
-    cannot falsify it, however reachable it is in the raw CFG, while a
-    stop reachable before any call still can.  Trap blocks themselves
-    are entered but not expanded, as in `_cfg_reachable_indices`."""
-    by_start = {b["start"]: i for i, b in enumerate(blocks)}
-    order = sorted(range(len(blocks)), key=lambda i: blocks[i]["start"])
-    fall = {order[k]: order[k + 1] for k in range(len(order) - 1)}
-    reach, stack = set(), [by_start[func_entry]]
-    while stack:
-        i0 = stack.pop()
-        if i0 in reach:
-            continue
-        reach.add(i0)
-        b0 = blocks[i0]
-        if b0["start"] in trap or b0["kind"] == "bl":
-            continue
-        succ = [by_start[t] for t in b0["targets"]
-                if t in by_start and (b0["start"], t) not in dead_edges]
-        if b0["kind"] == "seq" and i0 in fall:
-            succ.append(fall[i0])
-        stack.extend(j for j in succ if j not in reach)
-    return reach
-
-
-def _reachable_trap_stop(blocks: list, words: dict) -> bool:
-    """Whether a run can enter a block that ends in a trap `BL`.
-
-    The `_trap_stop` cut the universal theorem's `none` branch is stated from
-    (see `_gen_universal_e2e_cfg`): there is a block a run can reach whose last
-    instruction is a `BL` whose fall-through cannot return, so the model halts
-    there and the lemma closes the path.  The walk computes it from the reach
-    set it already has; this helper is the PRE-WALK reader
-    (`generate_arm64_proof` decides the none-branch and the refinement machine
-    half before the walk runs).  Both used to scan EVERY block of the
-    partition, which counted the arm of a dead edge -- the integer-overflow
-    guard's trap, when the guard provably never fires, or the stack-floor
-    guard's -- as a stop no run makes, and forced `none => True` (a weaker
-    statement, and a type error at `DylibExport.total_of_halts`) onto a program
-    whose run never halts.  Reachability is the difference: an edge in
-    `_dead_edges` is not a path, so its arm's `BL` is not a stop a run makes.
-
-    Same three helpers as the walk and the dylib termination obligation
-    (`_cfg_trap_analysis`, `_cfg_reachable_indices`), so the statement and the
-    proof cannot disagree about which blocks a run executes.
-    """
-    if not blocks:
-        return False
-    trap, dead, _halt, _leaders = _cfg_trap_analysis(blocks, words)
-    entry = blocks[0]["start"]
-    reach = _cfg_reachable_indices(blocks, entry, trap, dead)
-    return any(_is_trap_bl(blocks[i], words, trap) for i in reach)
-
-
-def _taken_edge_leads_to_a_trap(start: int, by_start: dict, trap: set,
-                                lo: int, hi: int) -> bool:
-    """True when the block at `start` is the head of an arm the machine ENDS in.
-
-    The overflow guard's taken edge is the head of its trap arm, and the arm
-    is not always one block: `_emit_int_overflow_trap_block`'s diagnostic is a
-    linear run into the exit tail, so the head is a `seq` block falling
-    through to the `BL` block and then the `svc` tail.  `_trap_terminating`
-    marks the tail and the `BL` block but not a linear head -- its fixed point
-    propagates trap-ness through a block's OWN `BL` terminus, not through
-    fall-through, and widening it there would change what the universal walk
-    EXPANDS (a bounded stop is entered but not expanded), which is a different
-    question from this one.
-
-    So this asks the arm's own question: following single-successor
-    fall-throughs -- a `seq` block's successor is the next instruction's
-    block, a `BL` block's is its fall-through, because the call returns
-    there -- does the machine reach a block in `trap`?  A branch with two
-    live edges, a jump out of `[lo, hi)`, a missing block, or a revisit
-    answers False: the shape read here is the emitter's linear trap arm, not
-    a general halt analysis.
-    """
-    seen = set()
-    cur = start
-    while True:
-        if cur in seen or not (lo <= cur < hi):
-            return False
-        seen.add(cur)
-        b = by_start.get(cur)
-        if b is None:
-            return False
-        if cur in trap:
-            return True
-        if b["kind"] not in ("seq", "bl"):
-            return False
-        cur = b["instrs"][-1] + 4
-
-
-def _overflow_normal_path(words: dict, entry: int, func_end: int):
-    """The NORMAL path of an export whose only interior branches are overflow traps.
-
-    `arm64_step` steps every branch, so an export that carries the integer
-    overflow guard (`20d8bdba1`) is not straight-line: its multiply is followed
-    by a `CBNZ` on the overflow flag whose taken edge is a trap block, and the
-    fall-through jumps over that trap to the normal tail.  `_dylib_contract_proof`
-    refuses that shape, which is why its contract is an admitted `sorry`.  This
-    reads the shape off the machine code and returns the path the machine takes
-    when no trap fires:
-
-        (pcs, guards)
-
-    `pcs` is every instruction the normal path executes, in execution order, and
-    `guards` is `(cbz_pc, trap_pc)` for each overflow branch on it: the branch
-    whose TAKEN edge is the head of an arm the machine ENDS in
-    (`_taken_edge_leads_to_a_trap`), so the normal path has it NOT taken.  Those
-    guards are what a concrete non-overflow precondition is built from.
-
-    Returns None for anything else: a branch whose taken edge is not such an
-    arm head, a `BL` (a call is not followed here), a jump into a trap, a
-    revisited block (a loop), or a path that falls off the export's extent
-    without a `RET`.  The same `_cfg_blocks` / `_trap_terminating` the rest of
-    the generator reads, so "trap" means what it means everywhere else -- with
-    the arm head's own chain read by `_taken_edge_leads_to_a_trap`, because the
-    emitter's trap arm is a linear diagnostic INTO the exit tail and its head
-    block is not one `_trap_terminating` marks (it propagates through a `BL`
-    terminus, not through fall-through).
-    """
-    blocks = _cfg_blocks(words, entry, func_end)
-    by_start = {b["start"]: b for b in blocks}
-    trap = _trap_terminating(blocks, words)
-    pcs = []
-    guards = []
-    seen = set()
-    start = entry
-    while True:
-        b = by_start.get(start)
-        if b is None or start in seen or start in trap:
-            return None
-        seen.add(start)
-        pcs.extend(b["instrs"])
-        kind = b["kind"]
-        last = b["instrs"][-1]
-        if kind == "ret":
-            return pcs, guards
-        if kind == "seq":
-            nxt = last + 4
-        elif kind == "b":
-            nxt = b["targets"][0]
-        elif kind == "cbz":
-            fall, taken = b["targets"]
-            if not _taken_edge_leads_to_a_trap(taken, by_start, trap,
-                                               entry, func_end):
-                return None
-            guards.append((last, taken))
-            nxt = fall
-        else:                       # bl: a call is not followed here
-            return None
-        if not (entry <= nxt < func_end):
-            return None
-        start = nxt
-
-
-def _bl_is_same_image_call(words: dict, pc: int, func_entry: int,
-                           end: int) -> bool:
-    """True when the `BL` at `pc` calls a word inside `[func_entry, end)`.
-
-    ONE rule, read by both `_unfollowable_calls`' kind and
-    `_same_image_call_plan`'s again/outside split: a second copy of these
-    conditions is a second answer to the same question, and the two answers
-    drifted -- the plan called an UNLINKED `BL` a call back into the image.
-    A `BL` whose target is its OWN address is the unlinked form of a call to
-    an external symbol: the emitter leaves the branch's relocation for the
-    linker, so the bytes this walk reads carry offset 0 and `_branch_target`
-    answers `pc`.  The linked image has the real target outside the function
-    (measured: the stack-floor trap's `BL` to the runtime's write helper,
-    `bl .` here and `0x100058718` after link), and no program in this image
-    calls itself through a `BL` to its own address, so it is an opaque call,
-    not a same-image one.  A `BL` with no decodable target answers False with
-    it.
-    """
-    tgt = _branch_target(words, pc)
-    return tgt is not None and tgt != pc and func_entry <= tgt < end
-
-
-def _bl_is_bounded_stop_call(words: dict, pc: int, by_start: dict) -> bool:
-    """True when the `BL` at `pc` returns into a bounded stop: its fall-through
-    block is the straight-line `SYS_exit` tail, so the call never comes back.
-
-    ONE rule, read by `_unfollowable_calls` (which does not count such a `BL`
-    at all) and by `_callee_calls` (which must not count it as a call out of
-    the image when it judges a callee a straight-line leaf).  A second copy of
-    this test is a second answer: the leaf scan counted the trap arm's `BL`
-    while `_unfollowable_calls` skipped it, and `main -> helper (n*2)` was
-    refused as "calls OUT of the image" for a call the run never returns from.
-    `by_start` is the block partition of the walked range, keyed by start pc.
-    """
-    nxt = by_start.get(pc + 4)
-    return nxt is not None and _is_svc_exit(words, nxt["instrs"][-1],
-                                            frozenset(by_start))
-
-
 def _unfollowable_calls(code: bytes, base: int, func_entry: int,
                         func_end: int) -> list:
     """Every `BL` in `[func_entry, func_end)` the CFG walk cannot follow, in
     address order — the LIST `_call_boundary` takes its first element from.
 
-    The list exists because an image can carry several.  The walk discharges an
-    out-of-image call by HALTING at it (`exit_at`), and it halts only on the
-    path whose last instruction sits immediately before that one address — so
-    the caller takes the FIRST opaque entry inside the entry function as the
-    halt (the list is in address order, and the caller filters it to the entry's
-    extent) and names the rest in the boundary note it emits.  A call
-    after the first is unreachable in the model by construction, and the
-    theorem's claim is the first call's reachability, so no second exit address
-    is needed; what a second call does still need is a proper statement, which
-    is `_gen_extern_test`'s per-call `extern_*_step_*` fact and the conditional
-    post-call theorems.
-
-    **The list was once a refusal, and its absence from that role is the fix
-    this docstring records.**  Before the halt-at-first rule the walk walked
-    past the first `BL` and executed the second as if it were a self-call,
-    which ended at
+    The list exists because one is not always enough.  The walk discharges a
+    call out of the image by HALTING at it (`exit_at`), and it halts only on the
+    path whose last instruction sits immediately before that one address.  A
+    program with TWO such calls has a path that reaches the second without ever
+    passing the first, and the walk walks it and executes the `BL` as if it were
+    a self-call — which ended at
 
         ValueError: unsupported: recursion argument bound (not a dec1 pattern)
 
@@ -16262,9 +8508,10 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
             print(2)
             return 0
 
-    where the `else` path reaches `print(2)` without touching `print(1)`; that
-    shape is still refused, as it must be, but by `_reached_without_a_condition`
-    (the first call is behind a source condition) rather than by the count.
+    where the `else` path reaches `print(2)` without touching `print(1)`.
+    Turning that into a named refusal is `generate_arm64_proof`'s job (it knows
+    whether the caller can say anything better); this function's job is only to
+    be able to tell it there are two.
 
     **A `BL` in a block that cannot return is not here at all**, and the rule is
     stated on the machine rather than on the symbol: the call's continuation is
@@ -16296,14 +8543,10 @@ def _unfollowable_calls(code: bytes, base: int, func_entry: int,
         tgt = _branch_target(words, pc)
         if tgt is None or tgt == func_entry:
             continue                                   # self-call: contracted
-        if _bl_is_bounded_stop_call(words, pc, by_start):
+        nxt = by_start.get(pc + 4)
+        if nxt is not None and _is_svc(words[nxt["instrs"][-1]]):
             continue                                   # bounded stop: no return
-        # The kind is `_bl_is_same_image_call`'s answer -- the ONE rule for
-        # "same image or not", which `_same_image_call_plan`'s again/outside
-        # split also reads, so the two cannot answer differently.
-        kind = ("intralocal"
-                if _bl_is_same_image_call(words, pc, func_entry, end)
-                else "opaque")
+        kind = ("opaque" if not (func_entry <= tgt < end) else "intralocal")
         out.append({"kind": kind, "pc": pc, "target": tgt, "func_end": end})
     return out
 
@@ -16325,27 +8568,6 @@ def _walk_range(words: dict, func_entry: int, func_end=None) -> int:
     return max(rets) + 4 if rets else 0
 
 
-def _callee_calls(words: dict, callee: int, func_entry: int,
-                  end: int, by_start: dict) -> tuple:
-    """`(again, outside)`: the `BL`s in `[callee, end)` the walk must account
-    for, split by `_bl_is_same_image_call` -- `again` calls back into this
-    image (recursion), `outside` calls out of it.  A `BL` into a bounded stop
-    is not counted in either (`_bl_is_bounded_stop_call`: the run ends there,
-    and `_unfollowable_calls` does not count it either).  One split, read by
-    both of the plan's refusals, so the recursion refusal and the out-of-image
-    refusal cannot disagree about which `BL` is which.  `by_start` is the block
-    partition of `[func_entry, end)`, keyed by start pc."""
-    again, outside = [], []
-    for pc in sorted(words):
-        if not (callee <= pc < end) or _step_branch_index(words[pc]) != 15:
-            continue
-        if _bl_is_bounded_stop_call(words, pc, by_start):
-            continue
-        (again if _bl_is_same_image_call(words, pc, func_entry, end)
-         else outside).append(pc)
-    return again, outside
-
-
 def _same_image_call_plan(code: bytes, base: int, func_entry: int,
                           func_end=None) -> tuple:
     """`({call_pc: return_pc}, "")` for the calls the CFG walk CAN follow into
@@ -16365,15 +8587,11 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
     (`_gen_universal_e2e_cfg`'s `bl` arm reads `_intra_returns[bl_pc]`, and the
     caller's continuation drops the return address again), so two calls that
     each enter their OWN callee's blocks emit each callee's certificates once.
-    Two calls to the SAME callee are followable since round 29 (locus 2), by
-    the doc's step 2 itself: `emit_block`'s visits are keyed by
-    `(block, return address)` — a sequential re-entry under its own site's
-    constant return address is a fresh visit, not a back-edge — and a repeat
-    entry's per-visit hypotheses take a return-address suffix so the two
-    entries' certificates cannot shadow/conflate each other (both failure
-    shapes measured before the keying: the leaf died as a back-edge, the
-    non-leaf generated a FALSE proof).  Recursion is still refused above,
-    before any key can nest.
+    Two calls to the SAME callee are refused instead: its blocks would be entered
+    from two sites, the block certificates are named by block index and cannot be
+    told apart, and the second entry would emit a duplicate declaration rather
+    than a second certificate.  The doc's step 2 (a map keyed by `return_pc` so a
+    shared callee's blocks can be parameterised) is still the work for that case.
 
     Every other shape is REFUSED, and it is refused HERE rather than in each of
     the two places that need to know: `generate_arm64_proof` writes the reason
@@ -16389,33 +8607,15 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
     if not intra:
         return {}, ""
     where = ", ".join(f"{c['pc']:#x} -> {c['target']:#x}" for c in intra)
+    targets = [c["target"] for c in intra]
+    if len(set(targets)) != len(targets):
+        return None, (
+            f"there are {len(intra)} calls into the same image ({where}) and two "
+            f"of them target the same callee: its blocks would be entered from "
+            f"two call sites, so one return address does not serve them and the "
+            f"block certificates cannot be told apart")
     blocks = _cfg_blocks(words, func_entry, end)
-    by_start = {b["start"]: b for b in blocks}
-    starts = set(by_start)
-    # Recursion is decided FIRST, before any duplicate-target acceptance: a
-    # self-call makes its callee a target of two `BL`s (the caller's and its
-    # own), and a return-address-keyed visit would otherwise nest the second
-    # entry inside the first forever.  The recursive callee's own `BL` back
-    # into the image is the answer, read by `_callee_calls` -- the same split
-    # the inner scan below reads.
-    for c in intra:
-        again, _ = _callee_calls(words, c["target"], func_entry, end, by_start)
-        if again:
-            return None, (
-                f"the callee at {c['target']:#x} is not a straight-line leaf, "
-                f"because it calls back into this image at "
-                f"{', '.join(hex(p) for p in again)}, which is RECURSION and "
-                f"not a return-address map: the frame bound and the fuel "
-                f"descent of the recursion contract would have to be re-proved "
-                f"for a second function")
-    # Duplicate targets are FOLLOWABLE since round 29 (locus 2): the
-    # walk's visits are keyed by (block, return address) and a repeat
-    # entry's per-visit hypotheses take a return-address suffix, so
-    # the second entry neither dies as a back-edge (leaf shape,
-    # measured) nor conflates the first entry's certificates
-    # (non-leaf shape, measured FALSE before the keying).  Recursion
-    # was refused above, before this point, so a fresh key here is
-    # always a sequential re-entry after a return, never nesting.
+    starts = {b["start"] for b in blocks}
     plan = {}
     for c in intra:
         if not (func_entry <= c["target"] < end):
@@ -16427,26 +8627,39 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
             return None, (
                 f"the callee's entry {c['target']:#x} is not a block start of the "
                 f"walk, so no certificate would exist for its first run")
-        # A `BL` back into THIS IMAGE was refused as recursion above, so what
-        # is left here is a `BL` out of it: the call the model stops at, which
-        # is the halt-address family's own question, decided by
-        # `_unfollowable_calls`. Saying "recursion" about a `printf` sends a
-        # reader after a program that has none.
-        # An intra-image call site whose callee calls out is
-        # followable to the callee's own out-call, which is then the
-        # walk's halt — the same halt the straight-line program
-        # stopping at its first out-call states, with the callee's
-        # blocks as ordinary blocks between the call and it
-        # (round 25, Slice F; `generate_arm64_proof` widens its
-        # call filter and composes the halt post-dominance for this
-        # shape).  Round 26 generalized this from one site to MANY
-        # sites with DISTINCT callees (the duplicate-target refusal
-        # above is unchanged: one callee entered from two sites
-        # still cannot be told apart by block index): each site's
-        # blocks are entered once, under that site's own constant
-        # return address, and `generate_arm64_proof` selects the
-        # halt in execution order across all of them and composes
-        # the post-dominance leg by leg (`_composed_halt_reached`).
+        inner = [pc for pc, w in words.items()
+                 if c["target"] <= pc < end and _step_branch_index(w) == 15]
+        if inner:
+            # Two different things, and the refusal must not call both of them
+            # RECURSION: a `BL` back into THIS IMAGE is a call the walk would have
+            # to follow again (and its frame bound and fuel descent with it), while
+            # a `BL` out of it is a call the model stops at — which is the
+            # halt-address family's own question, decided by `_unfollowable_calls`
+            # above. Saying "recursion" about a `printf` sends a reader after a
+            # program that has none.
+            again, outside = [], []
+            for pc in inner:
+                tgt = _branch_target(words, pc)
+                (again if (tgt is not None and func_entry <= tgt < end)
+                 else outside).append(pc)
+            what = []
+            if again:
+                what.append(
+                    f"it calls back into this image at "
+                    f"{', '.join(hex(p) for p in again)}, which is RECURSION and "
+                    f"not a return-address map: the frame bound and the fuel "
+                    f"descent of the recursion contract would have to be re-proved "
+                    f"for a second function")
+            if outside:
+                what.append(
+                    f"it calls OUT of the image at "
+                    f"{', '.join(hex(p) for p in outside)}, so the run stops there "
+                    f"and the theorem becomes reachability of that call — which "
+                    f"the callee's own return address cannot also be, because the "
+                    f"two answers are about different terminals")
+            return None, (
+                f"the callee at {c['target']:#x} is not a straight-line leaf, "
+                f"because " + "; and ".join(what))
         if not any(b["kind"] == "ret" and b["start"] < c["target"] for b in blocks):
             return None, (
                 f"the caller has no return of its own before {c['target']:#x}, so "
@@ -16463,10 +8676,9 @@ def _same_image_call_plan(code: bytes, base: int, func_entry: int,
 def _reached_without_a_condition(code: bytes, base: int, func_entry: int,
                                  func_end: int, pc: int,
                                  cond_branches=None) -> bool:
-    """Whether the run reaches `pc` (the halt / out-of-image call) for EVERY
-    input — i.e. whether `pc` post-dominates `func_entry`: every path from the
-    entry to a terminal (RET, a bounded stop, or the halt itself) passes
-    through the block containing `pc`.
+    """Whether `pc` is reachable from `func_entry` on a path that crosses no
+    SOURCE conditional — i.e. on a path whose shape the run cannot decide
+    differently for a different entry value.
 
     The question the universal theorem's own premise asks, asked of the CFG
     instead of of Lean. `arm64_go_exit` is emitted with `exit_pc` = the first
@@ -16535,794 +8747,42 @@ def _reached_without_a_condition(code: bytes, base: int, func_entry: int,
     # test at the other end of the function is a source conditional reachable
     # from the entry too. So the state is `(block, crossed)` and the answer is
     # True when a block CONTAINING `pc` is reached with `crossed` False.
-    # The theorem's premise is "the run REACHES the halt address", and it is
-    # native_decide'd against the concrete init: the proof needs the halt on
-    # EVERY path, not on one path that happens to be condition-free.  So this
-    # is a MUST question — `pc` post-dominates the entry — replacing the old
-    # MAY walk (a path crossing no source conditional), which refused
-    # if/else-merge halts that are in fact reached on every input.  The
-    # `cond_branches` argument is kept for the existing call site but no longer
-    # read: post-dominance is a pure CFG property and needs no source-condition
-    # filter.
-    pc_block = next((b for b in blocks if pc in b["instrs"]), None)
-    if pc_block is None:
-        return True                    # pc not in the function: leave it to Lean
-    # Successor edges, exactly as the old walk read them.
-    order = [b["start"] for b in blocks]
-    succ = {}
-    for b in blocks:
-        s = b["start"]
-        if b["kind"] == "seq":
-            i = order.index(s)
-            nxt = order[i + 1] if i + 1 < len(order) else None
-            succ[s] = [nxt] if nxt is not None else []
-        else:
-            succ[s] = [t for t in b["targets"] if t is not None and t in by_start]
-    # Terminals: RET blocks, the halt block itself, and dead ends (a block with
-    # no successors that is not the halt — a bounded stop / non-returning stop).
-    exits = {b["start"] for b in blocks if b["kind"] == "ret"}
-    exits.add(pc_block["start"])
-    for s, sucs in succ.items():
-        if not sucs and s not in exits:
-            exits.add(s)               # dead end: a bounded stop
-    # Reverse post-dominators to a fixpoint: exit -> {exit};
-    # s -> {s} U (intersection of successors' sets).  `pc_block` is in the
-    # entry's set iff every path from the entry to a terminal passes through
-    # it, i.e. the halt is reached on every input.
-    all_s = set(order)
-    post = {s: ({s} if s in exits else set(all_s)) for s in order}
-    changed = True
-    while changed:
-        changed = False
-        for s in order:
-            if s in exits:
-                new = {s}
-            else:
-                sucs_s = succ.get(s, [])
-                if not sucs_s:
-                    new = {s}          # dead end not in exits (loop?) -> terminal
-                else:
-                    inter = set(all_s)
-                    for t in sucs_s:
-                        inter &= post.get(t, set(all_s))
-                    new = {s} | inter
-            if new != post[s]:
-                post[s] = new
-                changed = True
-    return pc_block["start"] in post.get(func_entry, set())
-
-
-def _composed_halt_reached(code: bytes, base: int, entry: int,
-                           caller_end: int, sites: list, halt_pc: int,
-                           callee_range=None, first_end=None) -> bool:
-    """Whether the halt is reached on every run, composed leg by leg
-    over the followed intra-image call sites (`sites` = `[(pc,
-    target), ...]` in execution (address) order, the sites the run
-    crosses before the halt).
-
-    The whole-range post-dominance question (`_reached_without_
-    a_condition` over [entry, image end)) reads a followed `BL`'s
-    callee edge as a bypass: the callee's `RET` is a terminal that
-    never passes code after the call, so a halt after a followed
-    call (or inside a followed callee reached only through it)
-    reads back False although the followed walk reaches it on
-    every input.  The composed question is the conjunction the
-    followed walk actually executes: each crossed site
-    post-dominates the previous fall-through over the CALLER's own
-    extent (callee blocks excluded, so no callee `RET` bypass
-    exists in that range), and the halt post-dominates the last
-    fall-through — or, when the halt sits inside a followed
-    callee, post-dominates that callee's entry over the callee's
-    own extent (`callee_range`).  `first_end` is the range of the
-    first leg only (the historic whole-span end the single-site
-    shape used); later legs always read the caller extent.
-    """
-    cur, cur_end = entry, (first_end if first_end is not None
-                           else caller_end)
-    for spc, _tgt in sites:
-        if not _reached_without_a_condition(code, base, cur, cur_end, spc):
-            return False
-        cur, cur_end = spc + 4, caller_end
-    if callee_range is not None:
-        return _reached_without_a_condition(
-            code, base, callee_range[0], callee_range[1], halt_pc)
-    return _reached_without_a_condition(code, base, cur, cur_end, halt_pc)
-
-
-def _must_source_selections(code: bytes, base: int, func_entry: int,
-                            func_end: int, cond_branches=None) -> dict:
-    """For each block reachable from `func_entry`, the SOURCE-condition edges
-    `(branch_pc, taken)` that EVERY path from the entry crosses to reach it.
-
-    This is the dual of `_reached_without_a_condition`, and the two answer
-    different questions. That walk is a MAY question: is there a path to the
-    halt that crosses no source conditional? This one is a MUST question: which
-    source condition, and which direction of it, does every path to this block
-    go through? The two-path disjunction the arm64 generator refuses (`if n > 0:
-    printf(...) else: printf(...)`) needs the second: each call's terminal is
-    reached only when ITS selecting edge is taken, and the theorem's premise for
-    each terminal is that edge.
-
-    Forward dataflow over the same `_cfg_blocks` the walk uses. A block's value
-    is the INTERSECTION, over the paths discovered to it, of the edges those
-    paths cross; an edge out of a source `cbz` adds `(pc, False)` to the fall
-    successor and `(pc, True)` to the taken one; every other edge adds nothing.
-    The transfer `X -> X | E` distributes over intersection, so the worklist
-    converges to the meet over all paths, and a value only ever shrinks after
-    its first assignment, so it terminates.
-
-    Edges are followed exactly as `_reached_without_a_condition` follows them:
-    `b` and `cbz` successors, and `seq` by address. A `bl` block has no
-    successor, which is the same boundary that walk draws.
-
-    The result is keyed by BLOCK START. A `pc` inside a block has the block's
-    value, because a block's only branch is its last instruction, so no edge is
-    crossed before it.
-    """
-    words = {base + i: int.from_bytes(code[i:i + 4], "little")
-             for i in range(0, len(code) - len(code) % 4, 4)}
-    if func_entry not in words:
-        return {}
-    blocks = _cfg_blocks(words, func_entry, func_end)
-    by_start = {b["start"]: b for b in blocks}
-    order = [b["start"] for b in blocks]
-    cond = set(cond_branches or ())
-
-    def successors(start):
+    seen = set()
+    queue = [(func_entry, False)]
+    while queue:
+        start, crossed = queue.pop()
+        if (start, crossed) in seen or start not in by_start:
+            continue
+        seen.add((start, crossed))
         block = by_start[start]
+        if pc in block["instrs"] and not crossed:
+            return True
         if block["kind"] == "b":
-            return [(t, frozenset()) for t in block["targets"] if t is not None]
-        if block["kind"] == "cbz":
-            fall, taken = block["targets"]
-            pc = block["instrs"][-1]
-            if pc not in cond:
-                return [(t, frozenset()) for t in block["targets"]
-                        if t is not None]
-            out = []
-            if fall is not None:
-                out.append((fall, frozenset({(pc, False)})))
-            if taken is not None:
-                out.append((taken, frozenset({(pc, True)})))
-            return out
-        if block["kind"] == "seq":
+            tgt = block["targets"][0]
+            if tgt is not None:
+                queue.append((tgt, crossed))
+        elif block["kind"] == "cbz":
+            # A source condition on THIS block is crossed by every path through
+            # it, so a successor inherits `crossed` OR this block's own
+            # condition. A branch that is not a source condition is the
+            # emitter's own structure and crosses nothing, so it keeps the
+            # caller's flag.
+            #
+            # BOTH edges of a branch that is not a source condition.  The walk
+            # cannot know which way an emitter-internal branch goes — `a // b`
+            # puts its `__div0` call on the TAKEN edge of the guard's own
+            # `CBZ Xb` — and following both is the over-approximating answer,
+            # which is the permissive direction for a question whose failure
+            # mode is a false refusal.
+            step = crossed or bool(cond_branches
+                                   and block["instrs"][-1] in cond_branches)
+            queue.extend((t, step) for t in block["targets"] if t is not None)
+        elif block["kind"] == "seq":
             i = order.index(start)
             if i + 1 < len(order):
-                return [(order[i + 1], frozenset())]
-        return []
+                queue.append((order[i + 1], crossed))
+    return False
 
-    must = {func_entry: frozenset()}
-    work = [func_entry]
-    while work:
-        start = work.pop()
-        for nxt, edge in successors(start):
-            if nxt not in by_start:
-                continue
-            incoming = must[start] | edge
-            if nxt not in must:
-                must[nxt] = incoming
-                work.append(nxt)
-            elif (must[nxt] & incoming) != must[nxt]:
-                must[nxt] = must[nxt] & incoming
-                work.append(nxt)
-    return must
-
-
-def _source_selections_for_pc(code: bytes, base: int, func_entry: int,
-                              func_end: int, pc: int, cond_branches=None):
-    """The `(branch_pc, taken)` edges every path from the entry to `pc` crosses,
-    or None when no path reaches `pc` at all. See `_must_source_selections`."""
-    must = _must_source_selections(code, base, func_entry, func_end,
-                                   cond_branches)
-    for block in _cfg_blocks(
-            {base + i: int.from_bytes(code[i:i + 4], "little")
-             for i in range(0, len(code) - len(code) % 4, 4)},
-            func_entry, func_end):
-        if pc in block["instrs"]:
-            return must.get(block["start"])
-    return None
-
-
-def _unique_pre_bl_trap_pc(code: bytes, base: int, func_entry: int):
-    """The ONE bounded-stop block start reachable before any `BL`, or
-    None when there are zero or several (round 26: the trap-stop
-    terminal structure's candidate, read by both two-path shapes —
-    single-arm and two-arm — so the weakened stop is named beside
-    either disjunction by the same one computation)."""
-    words = {base + j: int.from_bytes(code[j:j + 4], "little")
-             for j in range(0, len(code) - len(code) % 4, 4)}
-    fend = _walk_range(words, func_entry)
-    if not fend:
-        return None
-    blocks = _cfg_blocks(words, func_entry, fend)
-    trap, dead, _halt, _leaders = _cfg_trap_analysis(blocks, words)
-    pre = _cfg_pre_bl_reachable_indices(blocks, func_entry, trap, dead)
-    cands = sorted({blocks[i]["start"] for i in pre
-                    if blocks[i]["start"] in trap})
-    return cands[0] if len(cands) == 1 else None
-
-
-def _straight_line_trap_at(code: bytes, base: int, func_entry: int):
-    """`(guard_pc, trap_pc, binder)` for a standalone trap terminal, or
-    None (round 29, locus 3).
-
-    The shape: exactly ONE bounded-stop block reachable before any
-    `BL` (the `_unique_pre_bl_trap_pc` candidate), exactly one
-    codegen `CBZ` whose taken edge lands on it, and the tested
-    register provably holds the entry binder `n` at that branch — by
-    a meet-over-paths provenance pass from the entry (`x0 = n`,
-    copied only by `ADD reg, reg, #0`, cleared by every other write
-    and by every `BL`'s caller-saved clobber).  A guard whose tested
-    register is a load (the Template bound-check) answers None: its
-    premise is a heap fact, not an entry-binder fact, and the
-    weakened reaches statement remains its form."""
-    words = {base + j: int.from_bytes(code[j:j + 4], "little")
-             for j in range(0, len(code) - len(code) % 4, 4)}
-    fend = _walk_range(words, func_entry)
-    if not fend:
-        return None
-    trap_pc = _unique_pre_bl_trap_pc(code, base, func_entry)
-    if trap_pc is None:
-        return None
-    blocks = _cfg_blocks(words, func_entry, fend)
-    trap, dead, _halt, _leaders = _cfg_trap_analysis(blocks, words)
-    pre = _cfg_pre_bl_reachable_indices(blocks, func_entry, trap, dead)
-    by_start = {b["start"]: b for b in blocks}
-    order = [b["start"] for b in blocks]
-
-    def succ(b):
-        if b["kind"] == "seq":
-            i = order.index(b["start"])
-            return [order[i + 1]] if i + 1 < len(order) else []
-        if b["kind"] in ("b", "cbz"):
-            return [t for t in b["targets"] if t in by_start]
-        if b["kind"] == "bl":
-            return [b["targets"][0]] if b["targets"][0] in by_start else []
-        return []
-
-    guards = []
-    for bi, b in enumerate(blocks):
-        if b["kind"] != "cbz" or bi not in pre:
-            continue
-        if b["targets"][1] != trap_pc:
-            continue
-        w = words[b["instrs"][-1]]
-        if _step_branch_index(w) != 16:      # CBZ only (see the cbz arm)
-            continue
-        guards.append((bi, b["instrs"][-1], w & 0x1f))
-    if len(guards) != 1:
-        return None
-    guard_bi, guard_pc, greg = guards[0]
-
-    def transfer(b, prov):
-        prov = dict(prov)
-        for pc in b["instrs"]:
-            w = words[pc]
-            idx = _step_branch_index(w)
-            rd = w & 0x1f
-            rn = (w >> 5) & 0x1f
-            if idx == 15:                    # BL: caller-saved clobber
-                for r_ in list(range(0, 19)) + [30]:
-                    prov.pop(r_, None)
-                continue
-            if idx in (9, 10):               # ADD imm: copy only at #0
-                if rd != 31:
-                    if _imm12_scaled(w) == 0 and rn in prov:
-                        prov[rd] = prov[rn]
-                    else:
-                        prov.pop(rd, None)
-                continue
-            writes = _regs_written(w, idx) if idx is not None else None
-            if writes:
-                for wr_ in writes:
-                    if wr_ != 31:
-                        prov.pop(wr_, None)
-            elif writes is None and rd != 31:
-                prov.pop(rd, None)
-        return prov
-
-    in_map = {blocks[0]["start"]: {0: "n"}}
-    out_map = {}
-    changed = True
-    while changed:
-        changed = False
-        for b in blocks:
-            preds = [pb for pb in blocks
-                     if b["start"] in succ(pb) and pb["start"] in out_map]
-            if b["start"] == blocks[0]["start"]:
-                cur = {0: "n"}
-            elif not preds:
-                continue
-            else:
-                cur = dict(out_map[preds[0]["start"]])
-                for ps in preds[1:]:
-                    cur = {r_: v for r_, v in cur.items()
-                           if out_map[ps["start"]].get(r_) == v}
-            if in_map.get(b["start"]) != cur:
-                in_map[b["start"]] = cur
-                changed = True
-            new_out = transfer(b, cur)
-            if out_map.get(b["start"]) != new_out:
-                out_map[b["start"]] = new_out
-                changed = True
-    gblock = blocks[guard_bi]
-    gprov = transfer({"instrs": gblock["instrs"][:-1]},
-                     in_map.get(gblock["start"], {}))
-    binder = gprov.get(greg)
-    if binder is None:
-        return None
-    return guard_pc, trap_pc, binder
-
-
-def _crossed_trap_at(code: bytes, base: int, func_entry: int):
-    """`(guard_pc, trap_pc, binder, sel_pc, sel_taken)` for a
-    SOURCE-CROSSED standalone trap terminal (round 30, locus 3), or
-    None.
-
-    The guard and its binder are `_straight_line_trap_at`'s (unique
-    pre-BL trap, unique CBZ guard, meet-over-paths provenance to the
-    entry binder — the provenance pass already merges both arms).
-    The selecting edge is the ONE other conditional block whose one
-    direction reaches the guard block and whose other does not
-    (plain CFG reachability from each target): the source `if` the
-    div sits in.  A trap theorem for this shape forces BOTH edges
-    (`forced_branch` + its `also`), under the conjunction of the two
-    selecting hypotheses — for `if n > 0: … 10 // n` those premises
-    are jointly unsatisfiable (the arm's own condition excludes the
-    guard's), so the theorem states reachability of the stop under
-    exactly the inputs the two edges select, vacuously on this
-    shape and substantively where the selecting condition does not
-    imply the divisor nonzero."""
-    st = _straight_line_trap_at(code, base, func_entry)
-    if st is None:
-        return None
-    guard_pc, trap_pc, binder = st
-    words = {base + j: int.from_bytes(code[j:j + 4], "little")
-             for j in range(0, len(code) - len(code) % 4, 4)}
-    fend = _walk_range(words, func_entry)
-    if not fend:
-        return None
-    blocks = _cfg_blocks(words, func_entry, fend)
-    by_start = {b["start"]: b for b in blocks}
-    order = [b["start"] for b in blocks]
-    guard_bi = next((i for i, b in enumerate(blocks)
-                     if b["instrs"] and b["instrs"][-1] == guard_pc), None)
-    if guard_bi is None:
-        return None
-    guard_start = blocks[guard_bi]["start"]
-
-    def succ(b):
-        if b["kind"] == "seq":
-            i = order.index(b["start"])
-            return [order[i + 1]] if i + 1 < len(order) else []
-        if b["kind"] in ("b", "cbz"):
-            return [t for t in b["targets"] if t in by_start]
-        if b["kind"] == "bl":
-            return [b["targets"][0]] if b["targets"][0] in by_start else []
-        return []
-
-    def reach_from(start):
-        seen, stack = set(), [start]
-        while stack:
-            cur = stack.pop()
-            if cur in seen or cur not in by_start:
-                continue
-            seen.add(cur)
-            stack.extend(succ(by_start[cur]))
-        return seen
-
-    candidates = []
-    for b in blocks:
-        if b["kind"] != "cbz" or not b["instrs"]:
-            continue
-        if b["instrs"][-1] == guard_pc:
-            continue
-        fall, taken = b["targets"][0], b["targets"][1]
-        r_taken = guard_start in reach_from(taken)
-        r_fall = guard_start in reach_from(fall)
-        if r_taken ^ r_fall:
-            candidates.append((b["instrs"][-1], r_taken))
-    if len(candidates) != 1:
-        return None
-    sel_pc, sel_taken = candidates[0]
-    return guard_pc, trap_pc, binder, sel_pc, sel_taken
-
-
-def _two_path_call_terminals(code: bytes, base: int, func_entry: int,
-                             info: dict, calls: list, func_name: str):
-    """The two terminals of the two-path call disjunction, or None.
-
-    `if n > 0: printf(..) else: printf(..)` calls out of the image twice, and
-    each call is reached only on one arm of ONE source condition.  The single
-    halt address the universal theorem states cannot cover both: for half the
-    inputs the first call's premise is false.  The honest statement is the
-    disjunction of the two reachability claims, and this is the shape it is
-    available for:
-
-      * exactly TWO out-of-image calls,
-      * each reached only through paths that all cross ONE source-condition
-        edge (`_source_selections_for_pc`, the MUST analysis),
-      * both edges are the SAME branch, taken in OPPOSITE directions,
-
-    and for the SINGLE-ARM shape: any number of out-of-image calls ALL
-    selected by ONE edge of one source condition (the other arm
-    call-free to the return) — the first call's reachability or the
-    return, each terminal's `none` arm restating the trap weakening
-    its own walk emitted.
-
-    Anything else keeps the by-name refusal: a call whose selection is empty
-    (no path reaches it) or has more than one edge (several conditions gate it)
-    is not a two-armed `if`, and a third call would need a three-way statement.
-
-    The order of the returned terminals is the order of `calls` (address order),
-    which is also the order of the emitted disjunction; each terminal carries the
-    direction of its selecting edge so the generator can state the premise that
-    selects it (`False` = fall = the source condition holds, `True` = taken =
-    its negation).
-    """
-    cond = set(info.get("cond_branches") or ())
-    if not cond:
-        return None
-    # SINGLE-ARM shape (any call count, ONE selection): every
-    # out-of-image call in the entry is selected by the SAME single
-    # source edge — all calls live on that arm (a Template read's
-    # constructors then the call itself), the other arm is call-free
-    # to the return.  The disjunction is reachability of the FIRST
-    # call OR return-with-model-value, one terminal per arm through
-    # the same forced walks; the first call is the halt every
-    # single-call statement already stated, and everything past it
-    # on its arm is past the halt neither terminal walks.
-    # Gated on no live trap stop reachable WITHOUT passing a `BL`: a
-    # stop before any call (divide-by-zero is the measured case)
-    # falsifies both disjuncts for the inputs that take it, while a
-    # stop after the first call sits past the halt — the bound-check
-    # stop of a Template read is the measured case, and neither
-    # terminal's walk traverses it.  Closing an arm AT its trap is
-    # the trap-block machinery this shape does not reuse, so a
-    # pre-call stop refuses here, by name, rather than emitting a
-    # disjunct the walk cannot close.
-    # The first call's MUST selection (before any `BL` it is exact);
-    # later calls cannot be asked the same way — the MUST analysis
-    # treats a `bl` block as terminal, so every call past the first
-    # reads back empty.  Their gating is asked by reachability
-    # instead: a later call is on this arm iff it is UNREACHABLE in
-    # the CFG with the selecting edge removed (every path to it
-    # crosses that edge — the single-edge case of MUST, by graph
-    # complement, following `bl` fallthroughs the MUST walk stops at).
-    if calls:
-        _s0 = _source_selections_for_pc(code, base, func_entry,
-                                        calls[0]["func_end"],
-                                        calls[0]["pc"], cond)
-        if _s0 and len(_s0) == 1:
-            (pa, ta) = next(iter(_s0))
-            _words = {base + j: int.from_bytes(code[j:j + 4], "little")
-                      for j in range(0, len(code) - len(code) % 4, 4)}
-            _fend = _walk_range(_words, func_entry)
-            if _fend:
-                _blocks = _cfg_blocks(_words, func_entry, _fend)
-                _trap, _dead, _halt, _leaders = _cfg_trap_analysis(
-                    _blocks, _words)
-                # The ret terminal's statement form follows the walk's
-                # own `_trap_stop` cut (a live trap ANYWHERE in reach —
-                # the bound-check stop in the call arm is the measured
-                # case — weakens its `none` arm to `True`); the
-                # disjunction must restate that exact form.
-                _trap_any = _reachable_trap_stop(_blocks, _words)
-                _by_start = {b["start"]: b for b in _blocks}
-                _order = [b["start"] for b in _blocks]
-
-                def _reach_without_edge():
-                    seen, stack = set(), [func_entry]
-                    while stack:
-                        st = stack.pop()
-                        if st in seen or st not in _by_start:
-                            continue
-                        seen.add(st)
-                        b = _by_start[st]
-                        succ = []
-                        if b["kind"] == "cbz" and b["instrs"][-1] == pa:
-                            fall, taken = b["targets"]
-                            succ = [taken] if not ta else [fall]
-                        elif b["kind"] == "bl":
-                            succ = [b["targets"][0]]
-                        elif b["kind"] in ("b", "cbz"):
-                            succ = list(b["targets"])
-                        elif b["kind"] == "seq":
-                            i = _order.index(st)
-                            succ = [_order[i + 1]] if i + 1 < len(_order) else []
-                        stack.extend(t for t in succ
-                                     if t is not None and t not in seen)
-                    return seen
-
-                # No trap gate here: a trap BEFORE the first call on
-                # the selected arm (divide-by-zero is the measured
-                # case) is closed by the terminals' own trap weakening
-                # (`_trap_any` above — each walk's `none` arm is `True`
-                # and the disjunction restates that exact form), and
-                # the forced-walk `halt_only` guard in
-                # `_gen_universal_e2e_cfg` is relaxed for exactly these
-                # walks.  A shape the walk still cannot close returns
-                # None in the per-terminal generation and refuses by
-                # name at the caller, as before.  Round 11 measured
-                # the gate's removal alone (internal guard intact) as
-                # a downstream generic refusal; with the guard relaxed
-                # for forced walks the div-by-zero shape proves.
-                _wo = _reach_without_edge()
-
-                def _block_of(pc):
-                    for b in _blocks:
-                        if pc in b["instrs"]:
-                            return b["start"]
-                    return None
-
-                # The trap-stop terminal proper's candidate (round
-                # 25, Slice G): the ONE bounded stop reachable before
-                # any BL on the selected arm — the stop the
-                # disjunction's terminals merely WEAKEN against
-                # (`none => True`).  Recorded here (not on the
-                # disjunction, whose fall/taken shape is two-valued
-                # by construction); the walk emits its reachability
-                # theorem beside the terminals only when that walk
-                # closes sorry-free, else the weakening stands alone.
-                _trap_pc = (_unique_pre_bl_trap_pc(code, base, func_entry)
-                            if _trap_any else None)
-                if all(
-                        _block_of(c["pc"]) not in _wo for c in calls[1:]):
-                        c0 = calls[0]
-                        return {
-                            "pc": pa,
-                            "taken": ta,
-                            "trap_pc": _trap_pc,
-                            "thm": f"{func_name}_call_or_return",
-                            "terminals": [
-                                {"exit": c0["pc"], "taken": ta, "kind": "call",
-                                 "trap": _trap_any,
-                                 "thm": f"{func_name}_reaches_call_at_{c0['pc']:#x}"},
-                                {"exit": base + len(code), "taken": not ta,
-                                 "kind": "ret", "trap": _trap_any,
-                                 "thm": f"{func_name}_returns_on_other_arm"},
-                            ],
-                        }
-    if len(calls) == 1:
-        # Callee-internal single-arm (round 29): the ONE opaque call
-        # sits inside a followed intra-image callee, behind that
-        # callee's own source conditional (`f` prints only under
-        # `if n > 0:`, `main` returns `f(n)`).  The from-entry MUST
-        # selection above reads it back empty (a `bl` block has no
-        # successors there), so the selection is asked relative to
-        # the CALLEE's entry; the forced walks still start at the
-        # entry function and follow the intra-image call under the
-        # walk's own plan, so a caller-side source conditional (which
-        # would gate the call site itself) makes the walk's shape
-        # check refuse — `_cbz_src_map` is then two entries, not one.
-        # Exactly one opaque call in the whole widened set: a caller
-        # call after the site would need its own terminal.
-        _cw = {base + j: int.from_bytes(code[j:j + 4], "little")
-               for j in range(0, len(code) - len(code) % 4, 4)}
-        _cfend = _walk_range(_cw, func_entry)
-        _cintra = [c for c in _unfollowable_calls(code, base, func_entry, None)
-                   if c["kind"] == "intralocal"]
-        _ctgts = sorted({c["target"] for c in _cintra})
-        _c0 = calls[0]
-        _callee = next(
-            (t for t in _ctgts
-             if t <= _c0["pc"] < (next((u for u in _ctgts if u > t), _cfend))),
-            None)
-        if _callee is not None and _cfend:
-            _csel = _source_selections_for_pc(code, base, _callee, _cfend,
-                                              _c0["pc"], cond)
-            if _csel and len(_csel) == 1:
-                (pa, ta), = _csel
-                _cblocks = _cfg_blocks(_cw, func_entry, _cfend)
-                _ctrap_any = _reachable_trap_stop(_cblocks, _cw)
-                return {
-                    "pc": pa,
-                    "taken": ta,
-                    "callee": _callee,
-                    "trap_pc": (_unique_pre_bl_trap_pc(code, base, func_entry)
-                                if _ctrap_any else None),
-                    "thm": f"{func_name}_call_or_return",
-                    "terminals": [
-                        {"exit": _c0["pc"], "taken": ta, "kind": "call",
-                         "trap": _ctrap_any,
-                         "thm": f"{func_name}_reaches_call_at_{_c0['pc']:#x}"},
-                        {"exit": base + len(code), "taken": not ta,
-                         "kind": "ret", "trap": _ctrap_any,
-                         "thm": f"{func_name}_returns_on_other_arm"},
-                    ],
-                }
-    if len(calls) != 2:
-        return None
-    sels = []
-    for c in calls:
-        s = _source_selections_for_pc(code, base, func_entry, c["func_end"],
-                                      c["pc"], cond)
-        if not s or len(s) != 1:
-            return None
-        edge, = s
-        sels.append((edge, c))
-    (pa, ta), ca = sels[0]
-    (pb, tb), cb = sels[1]
-    if pa != pb or ta == tb:
-        return None
-    return {
-        "pc": pa,
-        # Round 26: the two-arm shape records its unique pre-BL
-        # bounded stop exactly as the single-arm shape does, so the
-        # walk's trap-stop NOTE names it beside either disjunction.
-        "trap_pc": _unique_pre_bl_trap_pc(code, base, func_entry),
-        "thm": f"{func_name}_reaches_some_call",
-        "terminals": [
-            {"exit": ca["pc"], "taken": ta,
-             "thm": f"{func_name}_reaches_call_at_{ca['pc']:#x}"},
-            {"exit": cb["pc"], "taken": tb,
-             "thm": f"{func_name}_reaches_call_at_{cb['pc']:#x}"},
-        ],
-    }
-
-
-def _callee_two_path_src(two_path: dict, prog, info: dict, fn, tc: dict):
-    """The selecting proposition for a callee-internal single-arm
-    two-path dict, or None (round 29).
-
-    The forced walk's `_cbz_src_map` is built from the ENTRY fn's AST
-    only, so a callee's conditional block is unattributed there; the
-    explicit-`src` forced edge carries this text instead.  Rendered
-    from the callee's own conditions over this theorem's binder
-    (`_entry_env` maps the callee's parameter positionally), and only
-    when the callee has exactly one condition and every call site to
-    it in the entry passes the entry parameter itself — the register
-    the callee's condition tests then holds this theorem's `n`, which
-    is what the walk's `hcond` must prove against the text.  Any other
-    shape returns None and the caller keeps its by-name refusal."""
-    if fn is None or len(getattr(fn, "params", None) or []) != 1:
-        return None
-    labels = info.get("labels") or {}
-    callee = next((f for f in (getattr(prog, "functions", None) or [])
-                   if labels.get(f.name) == two_path.get("callee")), None)
-    if callee is None or len(getattr(callee, "params", None) or []) != 1:
-        return None
-    sites = [c for c in _call_nodes_in(fn)
-             if isinstance(getattr(c, "func", None), Var)
-             and c.func.name == callee.name]
-    if not sites:
-        return None
-    entry_param = fn.params[0][0]
-    if any(len(getattr(c, "args", None) or []) != 1
-           or not isinstance(c.args[0], Var)
-           or c.args[0].name != entry_param for c in sites):
-        return None
-    scope = _Scope()
-    try:
-        scope.str_addrs = dict((tc or {}).get("str_addrs") or {})
-        sb = (tc or {}).get("structs_by_name") or (tc or {}).get("structs") \
-            if isinstance(tc, dict) else None
-        if sb is not None:
-            scope.structs_by_name = sb
-        fns_tc = (tc or {}).get("fns") if isinstance(tc, dict) else None
-        if isinstance(fns_tc, dict):
-            scope.update(fns_tc)
-    except Exception:
-        pass
-    cparam = callee.params[0][0]
-    typed = bool(tc and tc.get("typed"))
-    try:
-        conds = (_collect_conds_t(callee, cparam,
-                                  _entry_env(callee, 1, True,
-                                             (tc or {}).get("vtypes")),
-                                  tc["vtypes"], tc["call_types"], scope)
-                 if typed else
-                 _collect_conds(callee, cparam, _entry_env(callee, 1),
-                                (tc or {}).get("vtypes"),
-                                (tc or {}).get("call_types"), scope))
-    except Exception:
-        return None
-    if len(conds) != 1:
-        return None
-    two_path = dict(two_path)
-    two_path["src"] = conds[0]
-    return two_path
-
-
-def _two_path_disjunction_text(func_name: str, src: str, terminals: list,
-                               stride: int, fuel: str, base: int,
-                               func_entry: int, arity: int,
-                               code_name: str, thm_name: str = None) -> str:
-    """The theorem stating `reaches A ∨ reaches B`, proved from the two
-    per-terminal theorems the caller emitted.
-
-    Each terminal's conditional theorem states the reachability of ITS call
-    under the source condition that selects it (the `hsel` binder); this
-    theorem splits on that one condition and applies the matching one.  The
-    statement's initial states are the terminals' own single-terminal ones (the
-    same `Arm64State.init` with `x30` at that terminal), so each disjunct is
-    literally the theorem the single-call case already emitted -- nothing is
-    restated in a second shape.
-    """
-    def init_at(exit_pc):
-        return (f"{{ Arm64State.init n {base} with "
-                f"{_entry_arg_with(arity, _entry_arg_names(arity))}"
-                f"pc := {func_entry}, x30 := UInt64.ofNat {exit_pc} }}")
-
-    def branch(term):
-        if term.get("kind") == "ret":
-            # The single-arm shape's other disjunct: the call-free arm
-            # walked to the return, stating the model's value — the
-            # ordinary universal terminal, under the premise that
-            # selects this arm (applied by the case split below).
-            _names = " ".join(_entry_arg_names(arity))
-            # The ret terminal's own statement form: `_trap_stop` in its
-            # walk (a live trap anywhere in reach — the call arm's
-            # bound-check stop is the measured case) weakens its `none`
-            # arm to `True`; the disjunct must restate that exact form
-            # or the application below is a type mismatch.
-            _none = "True" if term.get("trap") else "False"
-            return (f"    (match arm64_exec_go_exit {init_at(term['exit'])} "
-                    f"{code_name} {term['exit']} ({fuel}) with\n"
-                    f"     | some s => s.x0 = mojo{_names and ' ' + _names}\n"
-                    f"     | none => {_none})")
-        # The call terminal's own form follows the same `_trap_stop`
-        # cut: with a live trap in reach its `none` arm is `True`
-        # (the walk closes the trap arm rather than reaching the
-        # call), so the disjunct restates that exact form.
-        _none = "True" if term.get("trap") else "False"
-        return (f"    (match arm64_exec_go_exit {init_at(term['exit'])} "
-                f"{code_name} {term['exit']} ({fuel}) with\n"
-                f"     | some s => True\n"
-                f"     | none => {_none})")
-
-    # The fall terminal (the source condition holds) and the taken one (its
-    # negation), and where each sits in the emitted disjunction.
-    fall_i = next(i for i, t in enumerate(terminals) if not t["taken"])
-    taken_i = next(i for i, t in enumerate(terminals) if t["taken"])
-    fall, taken = terminals[fall_i], terminals[taken_i]
-    both = "\n    ∨\n".join(branch(t) for t in terminals)
-    out = []
-    A = out.append
-    def _desc(term, when):
-        if term.get("kind") == "ret":
-            return (f"  * the model's value returned (exit {term['exit']:#x}) "
-                    f"when {when},")
-        return f"  * {term['exit']:#x} reached when {when},"
-    if any(t.get("kind") == "ret" for t in terminals):
-        A("/-- THE ONE-ARM CALL DISJUNCTION.  This function calls out of the")
-        A("image on one arm of one source condition only, so \"the run reaches")
-        A("the call\" is false for the inputs on the other arm and one halt")
-        A("address cannot state it.  The statement is therefore the disjunction")
-        A("of the call's reachability on its arm and the model's value on the")
-        A("other:")
-    else:
-        A("/-- THE TWO-PATH CALL DISJUNCTION.  This function calls out of the image")
-        A("at two addresses on two different arms of one source condition, so \"the")
-        A("run reaches the call\" is false for half the inputs at either address and")
-        A("one halt address cannot state it.  The statement is therefore the")
-        A("disjunction of the two reachability claims, one per arm:")
-    A("")
-    A(_desc(fall, f"`{src}` holds (the fall-through arm)"))
-    A(_desc(taken, f"`¬({src})` holds (the taken arm)"))
-    A("")
-    A("Each disjunct is the single-terminal theorem ABOVE, emitted under the")
-    A("premise that selects it; this theorem is the case split that turns the two")
-    if any(t.get("kind") == "ret" for t in terminals):
-        A("conditional claims into one about every input.  On the call arm what")
-        A("is NOT claimed is what the call returns or what follows it (the halt")
-        A("address is the call); on the other arm the model's value IS claimed.")
-        A("The call itself is machine-checked separately, as the `BL` step it is. -/")
-    else:
-        A("conditional claims into one about every input.  What is NOT claimed:")
-        A("that the program returns, or what it returns.  The call itself is")
-        A("machine-checked separately, as the `BL` step it is. -/")
-    A(f"theorem {thm_name or f'{func_name}_reaches_some_call'} (n : UInt64)")
-    A(f"    (hn : {stride} * (n.toNat + 1) + {stride} ≤ 18446744073709551600)")
-    A("    :")
-    A(both + " := by")
-    A(f"  by_cases hsel : ({src})")
-    A("  ·")
-    A(f"    exact Or.{'inl' if fall_i == 0 else 'inr'} "
-      f"({fall['thm']} n hn hsel)")
-    A("  ·")
-    A(f"    exact Or.{'inl' if taken_i == 0 else 'inr'} "
-      f"({taken['thm']} n hn hsel)")
-    return "\n".join(out)
 
 
 def _unmodelled_instruction(word: int):
@@ -17344,7 +8804,7 @@ def _unmodelled_instruction(word: int):
         12-bit-offset access cannot express, which in practice means a NEGATIVE
         frame offset (measured: `0xf81a83a0` is `stur x0, [x29, #-0x58]`, and
         `#-0x58` is exactly what a spill below the frame base needs).
-        the arm64 instruction-coverage survey lists this pair as the one
+        `bugs/FORMAL_arm64_instruction_coverage.md` lists this pair as the one
         instruction whose emission carried a real bug, and the step table still
         has no arm for it.
       * **the EXTENDED-register `ADD`/`SUB`** — bits 28..23 = `010111`, bit 21
@@ -17376,61 +8836,24 @@ def _unmodelled_instruction(word: int):
                 f"Emitted by the `through_value` arm of a call in "
                 f"`formal/arm64_codegen.py` (indirect call through x{n}).")
     if (((word >> 21) & 0x7) == 0x1 and ((word >> 24) & 0x1f) == 0x0b):
-        # Extended register class: modelled at BOTH widths -- UXTX
-        # (option=011, rows 86-88 64-bit / 95-97 32-bit), UXTB/UXTH/UXTW
-        # (option=000/001/010, rows 89-91 / 98-100) and SXTB/SXTH/SXTW/SXTX
-        # (option=100/101/110/111, rows 92-94 / 101-103), imm3 0..4 for the
-        # non-UXTX options.  What reaches the refusal below is only an
-        # imm3 > 4 word of a non-UXTX option (unallocated encoding).
+        # Extended register class: model ONLY option=011 (UXTX/LSL), 64-bit
         sf = (word >> 31) & 1
         option = (word >> 13) & 0x7
-        imm3_field = (word >> 10) & 0x7
-        modelled_base = ((word & 0xffe0e000) in (0x8b206000, 0xcb206000, 0xeb206000,
-                                                  0x0b206000, 0x4b206000, 0x6b206000)
-                         or (word & 0xffe08000) in (0x8b200000, 0xcb200000, 0xeb200000,
-                                                     0x8b208000, 0xcb208000, 0xeb208000,
-                                                     0x0b200000, 0x4b200000, 0x6b200000,
-                                                     0x0b208000, 0x4b208000, 0x6b208000))
-        if modelled_base and (option == 0x3 or imm3_field <= 0x4):
-            # The modelled class (UXTX rows 86-88/95-97 take any imm3, as
-            # before; the unsigned/signed rows take imm3 0..4): nothing to
-            # refuse here.
+        if sf == 1 and option == 0x3 and ((word & 0xffe0e000) in (0x8b206000, 0xcb206000, 0xeb206000)):
+            # Should be modelled by our new rows; fall through to unmodelled only if not matched
             pass
         else:
-            # op (bit 30) and S (bit 29) name all four: ADD, ADDS, SUB, SUBS/CMP.
-            which = {(0, 0): "ADD extended", (0, 1): "ADDS extended",
-                     (1, 0): "SUB extended", (1, 1): "SUBS/CMP extended"}[
-                ((word >> 30) & 1, (word >> 29) & 1)]
-            # The word's OWN fields, by architectural name. A reader holding a
-            # hex word (the position this refusal fires from, on an image the
-            # emitter grew a new encoder for) otherwise has to re-decode sf,
-            # option and imm3 by hand; the paragraph above explains the CLASS,
-            # not this word.
-            _opt = (word >> 13) & 0x7
-            _imm3 = (word >> 10) & 0x7
-            _sf = (word >> 31) & 0x1
-            _opts = ("UXTB", "UXTH", "UXTW", "UXTX",
-                     "SXTB", "SXTH", "SXTW", "SXTX")
-            # The width is stated for BOTH sf values: the paragraph above says
-            # "64-bit only" in prose, which is the class's modelled width, not
-            # this word's, so a 64-bit refusal that omitted it would be named
-            # by no field of its own.
-            _width = "32-bit" if _sf == 0 else "64-bit"
-            _dec = f"{_width}, option={_opt:03b} ({_opts[_opt]}), imm3={_imm3}"
+            which = ("SUBS/CMP extended" if (word >> 29) & 1 else
+                     "SUB extended" if (word >> 30) & 1 else "ADD extended")
             return (which,
                     "A64's EXTENDED-register `ADD`/`SUB` — bits 28..24 = 01011 with "
                     "bit 21 set — which is where the architecture keeps the SP "
                     "encoding for `Rn`. The shifted-register row the step table has "
                     "(`0x8b000000` / `0xcb000000`) is a DIFFERENT class and reads "
-                    "`Rn = 31` as the zero register. This class is modelled at both "
-                    "widths for UXTX (option=011, rows 86-88 64-bit / 95-97 32-bit), "
-                    "UXTB/UXTH/UXTW (option=000/001/010, rows 89-91 / 98-100) and "
-                    "SXTB/SXTH/SXTW/SXTX (option=100/101/110/111, rows 92-94 / 101-103), "
-                    "with imm3 0..4 for the non-UXTX options; "
-                    + ("imm3=%d is an UNALLOCATED encoding for the extended options (only "
-                       "imm3 0..4 is modelled), so the word is refused rather than computed. "
-                       % _imm3 if modelled_base and _opt != 0x3 and _imm3 > 0x4 else "")
-                    + _dec)
+                    "`Rn = 31` as the zero register. This class is modelled for UXTX "
+                    "(option=011), 64-bit only; the other extend options remain unmodelled. "
+                    "Measured by assembling the spelling and running it: `add x0, sp, x1, uxtw` "
+                    "remains unmodelled while `add x0, sp, x1, lsl #0` (UXTX) is modelled.")
     top = word & 0xffc00000
     if top in (0xf8000000, 0xf8400000):
         which = "STUR" if top == 0xf8000000 else "LDUR"
@@ -17438,7 +8861,7 @@ def _unmodelled_instruction(word: int):
                 f"the unscaled (9-bit displacement) form, which is how a "
                 f"frame access at a NEGATIVE offset is reached; the step table "
                 f"has arms for the scaled `STR`/`LDR` and not for these, and "
-                f"the arm64 instruction-coverage survey lists the pair "
+                f"`bugs/FORMAL_arm64_instruction_coverage.md` lists the pair "
                 f"as uncovered.")
     return (None, "")
 
@@ -17474,19 +8897,6 @@ def _cfg_decomposition_refusal(name: str, code: bytes, base: int,
     `RET` — because that is the range whose words the certificates are built
     from. A word outside it is not in the way, and naming one would send the
     reader to an instruction nothing here executes.
-
-    **The `svc` is a second search.**  When the unmodelled-word loop finds
-    nothing, the refusal is most often an `svc` whose certificate cannot be
-    BUILT even though the instruction has a step (idx 35, so the loop above
-    skips it): a dynamic x16 that is not an admissible ASSUMED write, an exit
-    `svc` mid-run (a runs certificate certifies a `some` successor and cannot
-    cross a halt), or a write `svc` whose x0 the fall-through does not rewrite
-    before a read.  The scan classifies the
-    image's `svc`s the same way the certificate builders do —
-    `_svc_static_x16` over the block's leaders, `_x0_reassigned_after_write`
-    — skips the dynamic writes `_svc_write_assumed_sites` says the walk
-    assumes, and names the first one that refuses, so the "every instruction has a
-    step" sentence stops blaming an empty runs certificate for an svc.
     """
     words = {base + i: int.from_bytes(code[i:i + 4], "little")
              for i in range(0, len(code) - len(code) % 4, 4)}
@@ -17514,192 +8924,11 @@ def _cfg_decomposition_refusal(name: str, code: bytes, base: int,
               "None are a shape with no `RET`, a block whose runs certificate "
               "is empty, and a fixed-fuel caller whose budget is below the "
               "instruction count.")
-    blocks = _cfg_blocks(words, func_entry, func_end)
-    leaders = frozenset(b["start"] for b in blocks)
-    # The dynamic write `svc`s a generated theorem may ASSUME are not the
-    # cause of a refusal: the walk admits them under `svc_write_assumed`
-    # (`_svc_write_assumed_sites` is the one rule), so skipping exactly that
-    # set keeps the message pointing at the site that really refuses instead
-    # of at the first dynamic one in pc order.
-    assumed = set(_svc_write_assumed_sites(blocks, words, leaders))
-    for pc in sorted(p for p in words
-                     if func_entry <= p < func_end and _is_svc(words[p])):
-        block = next((b for b in blocks if pc in b["instrs"]), None)
-        if block is None:
-            continue
-        x16 = _svc_static_x16(words, pc, leaders)
-        if x16 is None:
-            if pc in assumed:
-                continue
-            _tail = block["instrs"][-1] == pc
-            _x0_reader = (not _tail
-                          and not _x0_reassigned_after_write(words, pc))
-            return (
-                f"universal theorem: CFG decomposition unsupported for this "
-                f"function shape, and every instruction in its own code has a "
-                f"step, so the cause is not an unmodelled word: it is the svc "
-                f"at {pc:#x} in {name}'s own code, whose x16 the image does "
-                f"not fix (no `movz x16` immediately before it in the block, "
-                f"or the svc is a block entry another path can reach with a "
-                f"different x16).  The step is x16-discriminating -- exit "
-                f"halts, write continues -- and with x16 unknown the walk "
-                f"refuses rather than guessing which form the machine takes, "
-                f"which is the dynamic-svc case the svc-exit design leaves "
-                f"refused."
-                + ("" if not _x0_reader else
-                   f"  It cannot be assumed to be the write form either: the "
-                   f"fall-through past {pc:#x} does not rewrite x0 before "
-                   f"reading the write svc's byte count, which the model does "
-                   f"not model, so the unrewritten value is a fact about a "
-                   f"state the machine never has."))
-        if x16 == 1 and block["instrs"][-1] != pc:
-            return (
-                f"universal theorem: CFG decomposition unsupported for this "
-                f"function shape, and every instruction in its own code has a "
-                f"step, so the cause is not an unmodelled word: it is the "
-                f"exit svc at {pc:#x} in {name}'s own code, in the middle of "
-                f"a straight-line run.  x16 = 1 halts the machine, so a runs "
-                f"certificate -- which certifies a `some` successor -- cannot "
-                f"cross it; an exit svc belongs at the tail of the block a "
-                f"branch lands on, where the walk closes it with a halt "
-                f"certificate instead.")
-        if x16 != 1 and not _x0_reassigned_after_write(words, pc):
-            return (
-                f"universal theorem: CFG decomposition unsupported for this "
-                f"function shape, and every instruction in its own code has a "
-                f"step, so the cause is not an unmodelled word: it is the "
-                f"write svc at {pc:#x} in {name}'s own code.  SYS_write "
-                f"returns the byte count in x0 and the model does not model "
-                f"that value, so the fall-through must rewrite x0 before any "
-                f"instruction reads it; this one does not, or it crosses a "
-                f"branch the walk cannot see through.")
-    # A CALL. Measured 2026-11-16 on the dylib export proofs: this is the cause
-    # for both `csetval` and `branched`, and the generic sentence below does not
-    # mention it -- so a reader was left with three candidate classes and no way
-    # to pick, while the walk's own condition (`any(b["kind"] == "bl" ...)`)
-    # refused on the call. Named here so the message keeps its promise.
-    _bl_pc = next((pc for pc in sorted(p for p in words
-                                       if func_entry <= p < func_end)
-                    if (words[pc] >> 26) == 0x25), None)
-    if _bl_pc is not None:
-        _w = words[_bl_pc]
-        _imm = _w & 0x3ffffff
-        if _imm & 0x2000000:
-            _imm -= 0x4000000
-        _tgt = _bl_pc + _imm * 4
-        _where = ("inside this export's own range"
-                  if func_entry <= _tgt < func_end else
-                  "OUTSIDE this export's own range "
-                  f"[#{func_entry:#x}, #{func_end:#x})")
-        return (
-            f"universal theorem: CFG decomposition unsupported for this "
-            f"function shape, and every instruction in its own code has a "
-            f"step, so the cause is not an unmodelled word: it is the call at "
-            f"{_bl_pc:#x} in {name}'s own code, targeting {_tgt:#x} "
-            f"({_where}). The walk's CFG is the export's OWN range and it "
-            f"refuses any block of kind `bl`; the callee may well be in the "
-            f"image (measured: both csetval and branched call the same "
-            f"helper, outside either export's extent) but it is outside the "
-            f"range this walk certificates. The other reasons this walk "
-            f"returns None are a shape with no `RET`, a block whose runs "
-            f"certificate is empty, and a fixed-fuel caller whose budget is "
-            f"below the instruction count.")
     return ("universal theorem: CFG decomposition unsupported for this function "
             "shape, and every instruction in its own code has a step, so the "
             "cause is not an unmodelled word: the walk returns None for a shape "
             "with no `RET`, an empty block runs certificate, or a constant-fuel "
             "caller whose budget is below the instruction count")
-
-
-def _emit_trap_bl_closure(A, IND, bi, call_state, entry, code_name, exit_pc,
-                          fuel_1, code, base, vk=""):
-    """The trap-`BL` closure, emitted and CLOSED: True when it was.
-
-    A `BL` whose target sits past the code slice: the model answers `none`
-    there (the map answers the tail of the appended terminal `ret`, a word no
-    decode arm matches), so the arm closes at `rw [hnone]` + `exact
-    True.intro` under the statement's `none => True`.  The closure is
-    state-independent -- every step reads only the `pc` FIELD of `call_state`
-    (a literal), so the same text serves the DFS's per-path visit and the
-    nested walk's guard taken arm inside a shared continuation lemma, where
-    the state is an opaque term.
-
-    Returns False (emitting nothing) when the target is the exit address or
-    inside the slice -- the caller's other branches handle those.
-    """
-    _hnone_ok = entry != exit_pc and not (base <= entry < base + len(code))
-    if not _hnone_ok:
-        return False
-    _none_word = 0
-    _ext = code + bytes.fromhex("c0035fd6")  # _gen_code_defs's ret suffix
-    _off = entry - base
-    for _k in range(4):
-        if 0 <= _off + _k < len(_ext):
-            _none_word |= _ext[_off + _k] << (8 * _k)
-    A(f"{IND}have hnone_{bi}{vk} : arm64_go_exit {call_state} {code_name} "
-      f"{exit_pc} {fuel_1} = none := by")
-    A(f"{IND}  -- the `BL` lands past the code slice, where the "
-      f"map answers the tail of the appended terminal `ret`; "
-      f"the pc projection is rewritten out first, and the "
-      f"remaining goal is a CLOSED `UInt32` computation over "
-      f"the concrete code map, so `rfl` closes it")
-    A(f"{IND}  have hpc_{bi}{vk} : ({call_state}).pc = {entry} "
-      f":= by rfl")
-    A(f"{IND}  have hinsn_{bi}{vk} : arm64_read_insn {code_name} "
-      f"({call_state}).pc = (0x{_none_word:08x} : UInt32) := by")
-    A(f"{IND}    rw [hpc_{bi}{vk}]")
-    # `rfl`, not `native_decide`: this fact is the same per
-    # call site and the CFG emitter writes one copy per PATH,
-    # so `bigbody` (64 paths) asked Lean's native compiler for
-    # the same closed decision 320 times -- part of what took
-    # that generated proof over its memory ceiling.
-    # It is `rfl`-provable because both sides are closed.
-    A(f"{IND}    rfl")
-    A(f"{IND}  have hstep_{bi}{vk} : arm64_step {call_state} {code_name} "
-      f"= none := by")
-    A(f"{IND}    unfold arm64_step")
-    A(f"{IND}    rw [hinsn_{bi}{vk}]")
-    # every decode condition is now a closed `UInt32`
-    # computation and the taken arm is the bare `none`, so the
-    # kernel reduces the whole chain; `simp` would not (its
-    # pass leaves the prop-ite standing) and `native_decide`
-    # cannot (the untaken arms still carry the state)
-    A(f"{IND}    rfl")
-    A(f"{IND}  have hne_{bi}{vk} : {entry} ≠ {exit_pc} := by")
-    A(f"{IND}    omega")
-    A(f"{IND}  unfold arm64_go_exit")
-    # `split_ifs` is Mathlib and `lib/ProofLib.lean` imports
-    # only `Lean`; `by_cases` branches are the core spelling.
-    # The outer ites do not reduce (the fuel carries `n`), so
-    # the third branch discharges them with `if_neg`.  `rw
-    # [hstep]` then rewrites the step scrutinee to `none` AND
-    # CLOSES the goal itself: the `match` reduces syntactically,
-    # which is the goal shape `rw`'s own close-check accepts,
-    # while the first branch's `if 0 = 0` ite needs the
-    # decidable-instance evaluation only `rfl` performs — which
-    # is why the first branch keeps its `rfl` and a trailing one
-    # here is "No goals to be solved" (measured: the generated
-    # q proof, error at the branch's `rfl` line in both paths
-    # into block 4).
-    A(f"{IND}  by_cases hfuel_{bi}{vk} : {fuel_1} = 0")
-    A(f"{IND}  ·")
-    A(f"{IND}    rw [hfuel_{bi}{vk}]")
-    A(f"{IND}    rfl")
-    A(f"{IND}  ·")
-    A(f"{IND}    by_cases hexit_{bi}{vk} : ({call_state}).pc = {exit_pc}")
-    A(f"{IND}    ·")
-    A(f"{IND}      exact False.elim "
-      f"(hne_{bi}{vk} (hpc_{bi}{vk}.symm.trans hexit_{bi}{vk}))")
-    A(f"{IND}    ·")
-    A(f"{IND}      rw [if_neg hfuel_{bi}{vk}]")
-    A(f"{IND}      rw [if_neg hexit_{bi}{vk}]")
-    A(f"{IND}      rw [hstep_{bi}{vk}]")
-    A(f"{IND}rw [hnone_{bi}{vk}]")
-    # the statement's `none` arm is `True` (`| none => True` in
-    # the emitted match); after `rw [hnone]` the goal reduces
-    # to it
-    A(f"{IND}exact True.intro")
-    return True
 
 
 def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
@@ -17710,10 +8939,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                            exit_at: int = None, thm: str = None,
                            prop: str = None, no_change: bool = False,
                            halt_only: bool = False, fuel: int = None,
-                           fuel_lean: str = None, entry_arity: int = 1,
-                           forced_branch: dict = None, two_path: dict = None,
-                           halt_trap_weaken: bool = False,
-                           trap_exit: bool = False):
+                           fuel_lean: str = None, entry_arity: int = 1):
     """CompCert-style universal e2e driven by the control-flow graph.
 
     The generator is thin: it emits, per basic block, wrapper defs + a
@@ -17751,27 +8977,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     constant budget would be FALSE for large inputs, so None is returned
     rather than a theorem that cannot check.
 
-    `forced_branch` = `{"pc": <branch pc>, "taken": bool}` walks ONE arm of one
-    source conditional: the arm the hypothesis `hsel` in the theorem header
-    selects.  The other arm's goal is closed by contradiction with that
-    hypothesis, and the walk never traverses it.  This is how a reachability
-    claim about a call on one arm of an `if` is stated honestly: the claim is
-    false for the other half of the inputs, so the theorem CARRIES that half as
-    a premise instead of asserting it.  Accepted only for the shape the
-    two-path disjunction uses (no frame, no fuel override, arity 1, no svc
-    assumption, and exactly one source-conditional block); anything else
-    returns None.
-
-    `two_path` = `{"pc": <branch pc>, "terminals": [{"exit", "taken", "thm"},
-    ...]}` (with `thm` the disjunction theorem name) emits the per-terminal
-    conditional theorems (each a `forced_branch` walk) and then the disjunction
-    theorem over them, all in one text.  The per-terminal theorems get their own
-    certificate namespace (`{name}_pathK_...`) because their certificates are
-    specialised to their own halt address; the shared image's decode and step
-    lemmas are emitted once, by the caller.  Whatever this returns for a
-    terminal that cannot be closed is None, so the caller keeps its by-name
-    refusal.
-
     Returns None for constructs not yet decomposed (caller falls back)."""
     words = {base + i: int.from_bytes(code[i:i + 4], "little")
              for i in range(0, len(code) - len(code) % 4, 4)}
@@ -17788,47 +8993,20 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     blocks = _cfg_blocks(words, func_entry, func_end)
     if not blocks:
         return None
-    # The bounded-stop blocks, and the one flag the STATEMENT needs.  The
-    # partition, the dead trap edges and the halt set come from the shared
-    # `_cfg_trap_analysis`, so the dylib termination obligation reads the same
-    # four facts this walk does (that function says what each one is).
+    # The bounded-stop blocks, and the one flag the STATEMENT needs.
     #
-    # `_trap_stop` is the sharper cut for the statement: there is a path the
-    # walk closes at a trap `BL`, i.e. a block ENDING in a `BL` whose
-    # fall-through is in `_trap`.  The weaker "any block in `_trap`" would fire
-    # for every compiled function, because every one carries the stack-floor
-    # guard's `svc` tail, and the model steps through that tail rather than
-    # halting in it — so `none => True` would be stated for a program whose
-    # model run never halts early, a weakening of every universal theorem in
-    # the corpus for nothing.  The reach set adds the other half of that cut: a
-    # `BL` no run can REACH (the arm of a dead overflow/stack-floor guard edge)
-    # is not a stop the run makes either.
-    _trap, _dead_edges, _halt_blocks, _leaders = _cfg_trap_analysis(blocks,
-                                                                   words)
-    # The reachable blocks, computed ONCE here: the `_trap_stop` cut below and
-    # every certificate loop further down are the same set, so asking
-    # `_cfg_reachable_indices` twice (or letting `_reachable_trap_stop` redo the
-    # trap analysis) would be two answers to one question.
-    _order = sorted(range(len(blocks)), key=lambda i: blocks[i]["start"])
-    _reach_i = _cfg_reachable_indices(blocks, func_entry, _trap, _dead_edges)
-    _reach = [blocks[i] for i in _order if i in _reach_i]
-    _trap_stop = any(_is_trap_bl(blocks[i], words, _trap) for i in _reach_i)
-    _halt_info = {}
-    # The dynamic write `svc`s this walk may ASSUME instead of refusing: one
-    # helper decides, so the binder here, the refusal classifier's skip, and
-    # the dylib emitter's restatement of the same type cannot disagree.  One
-    # binder over all the pcs, passed to every certificate that uses a site,
-    # and stated on the universal theorem through the `hyps` channel.
-    _svc_sites = _svc_write_assumed_sites(blocks, words, _leaders)
-    _svc_hyp = (("svc_write_assumed", _svc_write_assumed_type(_svc_sites))
-                if _svc_sites else None)
-
-    def _svc_assumed_for(pcs):
-        """The `{pc: (name, type)}` channel for one block's certificates."""
-        if _svc_hyp is None:
-            return None
-        assumed = {pc: _svc_hyp for pc in pcs if pc in _svc_sites}
-        return assumed or None
+    # `_trap` marks every block the machine cannot return from (a `svc` tail,
+    # or a `BL` that lands in one — see `_trap_terminating`).  Of the two cuts
+    # of that set the two consumers here need, the sharper is the one for the
+    # statement: there is a path the walk closes at a trap `BL`, which is a
+    # block ENDING in a `BL` whose fall-through is in `_trap`.  The weaker
+    # "any block in `_trap`" would fire for every compiled function, because
+    # every one carries the stack-floor guard's `svc` tail, and the model
+    # steps through that tail rather than halting in it — so `none => True`
+    # would be stated for a program whose model run never halts early, a
+    # weakening of every universal theorem in the corpus for nothing.
+    _trap = _trap_terminating(blocks, words)
+    _trap_stop = any(_is_trap_bl(b, words, _trap) for b in blocks)
 
     def _trap_branch(b) -> bool:
         """A conditional block that reaches a bounded stop on either edge.
@@ -17851,16 +9029,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # and `generate_arm64_proof` has already refused by the time it matters.
     _intra_returns, _intra_why = _same_image_call_plan(code, base, func_entry,
                                                       func_end)
-    # Block starts entered by a followed intra-image call (round 29):
-    # a prior-block register fact for such a block must unfold the
-    # CALLER's chain too (its entry state is the caller's state with
-    # pc/x30 overwritten, and the argument register's value lives in
-    # the caller's blocks), which the per-block `hprior` proof does
-    # only for these blocks.
-    _intra_target_starts = {
-        b["targets"][1] for b in blocks
-        if b["kind"] == "bl" and b["instrs"]
-        and b["instrs"][-1] in (_intra_returns or {})}
 
     def _is_intralocal(entry: int) -> bool:
         """Whether a `BL` target is a second function of THIS image rather than
@@ -17890,7 +9058,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # into every generated proof's kernel working set: the whnf timeout at
     # `print1_b4_self1` and the excessive-memory in `mod_proof`'s b6/b7 chain
     # (b7 is the helper's `fr_copy1` byte-copy loop) are those certificates
-    # (measured in the 2026-10-31 call-proofgen red run).  The
+    # (`bugs/FORMAL_call_proofgen_red_on_head.md`, 2026-10-31).  The
     # loop now skips them to the placeholder, and the loop-discovery passes
     # below skip them the same way, so the helper's own loops can no longer
     # shadow a real one (the `sum_range` symptom in the same doc).
@@ -17910,86 +9078,25 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # itself; `_cfg_blocks` orders blocks by start pc, so forward-only
     # targets mean the walk is a DAG and each instruction runs at most once.
     # `func_entry` is always a block start (`_cfg_blocks` seeds it), so the
-    # seed cannot miss.  The BFS itself is `_cfg_reachable_indices`'s, shared
-    # with the dylib termination obligation so the two cannot disagree about
-    # which blocks a run executes; the comment on that function records the
-    # bounded-stop and dead-edge rules the walk's certificates depend on.
-    # `_order` / `_reach_i` / `_reach` are computed with the trap analysis
-    # above, so the statement's `_trap_stop` and this certificate loop are the
-    # same reachability answer, computed once.
-    # A reachable block with a LIVE branch target in a halt block: that
-    # edge's `go_exit` is `none`, so the universal statement needs the
-    # `none => True` arm.  It is NOT `_trap_stop` (the run test is still a
-    # value run -- the stack-floor guard's trap is not taken under the
-    # concrete initial state), which is why the two questions are separate.
-    #
-    # A DEAD edge must not count, for the same reason the run never takes
-    # it: the cbz arm closes the guard's trap arm by contradiction
-    # (`hguard_{bi}` proves the branch is taken for every state the run
-    # visits), so no `none` result can come from it, and the arm it keeps
-    # out of the statement is provable.  On the constant-fuel path that
-    # matters twice over: `DylibExport.total_of_halts` takes the statement
-    # at `none => False`, so a `none => True` spelling -- forced by the
-    # guard's dead edge alone -- is a type error at the application.
-    # Measured on the branching-export image: `Application type mismatch`
-    # on the `none` arm, the whole generated dylib proof rejected, while
-    # the `semantics_total` check in the test passed (it reads the
-    # emitter's text, not the typechecker's verdict).
-    _trap_branch_reach = any(
-        any(t in _halt_blocks for t in b["targets"]
-            if (b["start"], t) not in _dead_edges) for b in _reach)
-    _branch_trap_targets = {t for b in _reach for t in b["targets"]
-                            if t in _halt_blocks}
-    # `halt_only`'s statement is `none => False`: "the run REACHES the halt
-    # address and never halts on the way".  A bounded stop the run can enter
-    # BEFORE that address makes that FALSE -- the model answers `none` there,
-    # so for some argument there is no final state -- and this is therefore a
-    # REFUSAL, not a weaker statement.  It used to fall through to the
-    # `none => True` arm and produce a theorem `DylibExport.total_of_halts`
-    # cannot take (a type error at the application), which is the shape the
-    # branching-export test caught for the stack-floor guard's DEAD edge; a
-    # LIVE trap edge has no such escape, so the walk says so here and the
-    # dylib emitter does not claim `Total` at all (`_dylib_can_halt` reads
-    # the same reachability).
-    #
-    # "Before" is the operative word, and it is PRE-BL reachability, not raw
-    # CFG reachability: the halt address IS a call, and the model answers
-    # `none` there, so no execution the statement quantifies over goes past
-    # it.  A bounded stop that sits after the first call -- the runtime
-    # bound check of a name-bound Template field read is the measured case:
-    # constructor BLs, then cmp/B.HS over the stop block, exit 1 from the
-    # arm64 universal theorem while the same program proved on x86_64 --
-    # cannot falsify reachability of the halt, and refusing it here cost
-    # every such program its proof for a stop its own statement never
-    # reaches.  A stop reachable before any `BL` still refuses, unchanged
-    # -- EXCEPT on a forced walk (`forced_branch`/`two_path` terminals):
-    # there the statement is a disjunction whose `none` arms the trap
-    # weakening already restates as `True`, so a pre-call stop on the
-    # selected arm (divide-by-zero before the printf is the measured
-    # case) closes at the trap instead of falsifying a `none => False`
-    # the disjunction never states.  A forced shape the walk cannot
-    # close still returns None downstream and refuses by name.
-    # Round 28 (loci 3/4b): the statement builder below already weakens
-    # the none arm to `True` whenever `_trap_stop`/`_trap_branch_reach`
-    # fires (`_none_br`), and the walk closes a trap `BL` arm at its
-    # stop (`_emit_trap_bl_closure`) under that weakened statement.
-    # The caller may therefore SPEND that weakening for the
-    # straight-line shape — a pre-BL trap reachable crossing NO source
-    # conditional (straight-line `10 // n`, the param-as-entry Template
-    # bound-check: both measured closing at their trap stops under the
-    # weakened reaches statement, Lean-checked) — via
-    # `halt_trap_weaken`, computed once in `generate_arm64_proof` from
-    # the same helpers so the note and the statement cannot disagree.
-    # Every other halt_only walk keeps the refusal exactly: fuel walks
-    # (the dylib `total_of_halts` application takes its theorem at
-    # `none => False`) and source-crossed traps (the overflow-guard
-    # arms shape keeps its named refusal).
-    if halt_only and forced_branch is None and two_path is None \
-            and not (halt_trap_weaken and fuel is None) \
-            and any(blocks[i]["start"] in _trap
-                    for i in _cfg_pre_bl_reachable_indices(
-                        blocks, func_entry, _trap, _dead_edges)):
-        return None
+    # seed below cannot miss.
+    _by_start = {b["start"]: i for i, b in enumerate(blocks)}
+    _order = sorted(range(len(blocks)), key=lambda i: blocks[i]["start"])
+    _fall = {_order[k]: _order[k + 1] for k in range(len(_order) - 1)}
+    _reach_i, _stack = set(), [_by_start[func_entry]]
+    while _stack:
+        _i0 = _stack.pop()
+        if _i0 in _reach_i:
+            continue
+        _reach_i.add(_i0)
+        _b0 = blocks[_i0]
+        _succ = [_by_start[t] for t in _b0["targets"] if t in _by_start]
+        # A `seq` block has no `targets` of its own: its successor is the
+        # next block in pc order, which is the fall-through the machine
+        # takes.  A `ret` has none.
+        if _b0["kind"] == "seq" and _i0 in _fall:
+            _succ.append(_fall[_i0])
+        _stack.extend(_j for _j in _succ if _j not in _reach_i)
+    _reach = [blocks[i] for i in _order if i in _reach_i]
     if fuel is not None:
         _acyclic = all(t > b["instrs"][-1] for b in _reach for t in b["targets"])
         # Loop-contract machinery (below, ~line 8286/10707) handles cyclic
@@ -18057,19 +9164,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         try:
             _scope_here.str_addrs = dict((tc or {}).get("str_addrs") or {})
             sb = None
-            if isinstance(tc, dict):
-                # tc FIRST: `prog`/`info` are not this function's
-                # parameters, so the probe below raised NameError into
-                # the except and the attachment silently never fired;
-                # tc is the channel `generate_arm64_proof` fills.
-                sb = tc.get('structs_by_name') or tc.get('structs')
-            if sb is None and hasattr(globals().get('prog'), 'structs_by_name'):
-                sb = getattr(globals()['prog'], 'structs_by_name')
+            if hasattr(prog, 'structs_by_name') and getattr(prog, 'structs_by_name') is not None:
+                sb = getattr(prog, 'structs_by_name')
+            elif isinstance(info, dict):
+                sb = info.get('structs_by_name') or info.get('structs')
             if sb is not None:
                 _scope_here.structs_by_name = sb
-            _fns_here = (tc or {}).get("fns") if isinstance(tc, dict) else None
-            if isinstance(_fns_here, dict):
-                _scope_here.update(_fns_here)
         except Exception:
             pass
         _ast_conds = (
@@ -18114,8 +9214,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                         if b["kind"] == "cbz" and not _trap_branch(b)]
     _cond_pairs = []
     _cbz_src_map = {}
-    _i = 0    # the cbz arm's `const_cond` reads it; unbound when there
-              # are no source-cond blocks (a guard-only walk, round 29)
     for _i, _b in enumerate(sorted(_cond_blocks, key=lambda b: b["start"])):
         if _i < len(_ast_conds):
             _cbz_src_map[_b["start"]] = _ast_conds[_i]
@@ -18145,12 +9243,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         _sscope = _Scope()
         try:
             _sscope.str_addrs = dict((tc or {}).get("str_addrs") or {})
-            _sb2 = (tc or {}).get('structs_by_name') or (tc or {}).get('structs')
-            if _sb2 is not None:
-                _sscope.structs_by_name = _sb2
-            _fns2 = (tc or {}).get("fns")
-            if isinstance(_fns2, dict):
-                _sscope.update(_fns2)
         except Exception:
             pass
         for _i, (_node, _nenv) in enumerate(
@@ -18182,290 +9274,10 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # nested-condition value flow can name the prior-block register carrying a
     # variable instead of unfolding that block inline (kernel-depth).
     _var_regs = var_register_map(fn) if fn is not None else {}
-    # The same map keyed by the names the rendered condition text uses (entry
-    # binders).  Every site below that matches rendered source text against the
-    # variables reads this one; `_var_regs` stays keyed by source names for the
-    # sites that look up a source parameter (`pat_bt["param"]` and the like).
-    _entry_regs = _entry_var_regs(fn, entry_arity, _var_regs)
-    # The registers a condition reads: the frame facts below are emitted for
-    # these (and only these), so a block's frame set is what the walk needs to
-    # carry a condition variable's value across it, not every register.
-    _frame_regs = sorted({_entry_regs[_v] for _src in _cbz_src_map.values()
-                          for _v in _entry_regs
-                          if re.search(rf"\b{re.escape(_v)}\b", _src)})
-
-    # --- one arm of one source conditional, and the two-path disjunction ----
-    #
-    # `forced_branch` is the statement-shaped half of a reachability claim: the
-    # call is reached only when this branch goes this way, so the theorem
-    # carries that direction as a hypothesis (`hsel`) and the walk closes the
-    # other arm by contradiction instead of walking it.  Without it the arm a
-    # condition excludes is a path on which the halt address is never reached,
-    # and the theorem's `none => False` would be false for those inputs.
-    #
-    # `two_path` is the disjunction over the two such terminals; it emits one
-    # forced walk per terminal and then the case split that applies them.
-    #
-    # Both consume ONE shape and one shape only: a single source-conditional
-    # block, no other hypothesis the ordinary theorem can carry (a fuel
-    # override, a frame contract, an svc assumption, a wider entry, a loop, a
-    # recursion contract, a narrow typed parameter).  Each of those adds a
-    # binder or a helper the disjunction would have to restate, and the shape
-    # does not need any of them -- so a shape that carries one is refused, not
-    # guessed at.
-    _forced_start = None
-    _forced_src = None
-    if forced_branch is not None or two_path is not None:
-        # An explicit `src` (round 29) names the selecting proposition
-        # when the forced branch is NOT one of this function's own
-        # source conditions — a callee-internal conditional (the
-        # `_cbz_src_map` is built from the ENTRY fn's AST only, so a
-        # callee's cond block is unattributed there) or a
-        # codegen-invented guard (the coming trap terminal).  The
-        # caller supplies the text over this theorem's binders; the
-        # cbz arm proves its `hcond` against it exactly as for a
-        # mapped source condition.
-        _explicit_src = ((forced_branch or two_path) or {}).get("src")
-        if (frame is not None or fuel is not None or fuel_lean is not None
-                or entry_arity != 1 or _svc_hyp is not None or recursive
-                or (fn is not None
-                    and (_count_self_calls(fn) or _fn_has_loop(fn)
-                         or _narrow_param_hyps(fn, None)))
-                or _sc_by_merge
-                or (len(_cbz_src_map) != 1 and not _explicit_src)
-                or len(_cbz_src_map) > 1):
-            return None
-        _tp_pc = (forced_branch if forced_branch is not None else two_path)["pc"]
-        _tp_starts = [b["start"] for b in blocks if b["instrs"][-1] == _tp_pc]
-        if len(_tp_starts) != 1:
-            return None
-        _forced_start = _tp_starts[0]
-        _forced_src = _cbz_src_map.get(_forced_start) or _explicit_src
-        if _forced_src is None:
-            return None
-        # Round 30, locus 3: a SECOND forced edge (`forced_branch["also"]`),
-        # for a trap stop behind a source conditional (div-in-arm): the
-        # walk takes the selecting source edge AND the guard edge, each
-        # closed by its own hypothesis (`hsel` / `hsel2`).  The also
-        # edge's proposition is its mapped source text (or an explicit
-        # `src`); an unattributed also edge refuses here by name.
-        _also = forced_branch.get("also") if forced_branch else None
-        _also_src = None
-        if _also is not None:
-            _also_starts = [b["start"] for b in blocks
-                            if b["instrs"][-1] == _also["pc"]]
-            if len(_also_starts) != 1:
-                return None
-            _also_src = _cbz_src_map.get(_also_starts[0]) or _also.get("src")
-            if _also_src is None:
-                return None
-
-    if two_path is not None:
-        # The disjunction needs the terminal theorems' exact binders, which the
-        # shape check above pinned to `n`, `hn` and the terminal's own `hsel`;
-        # `stride` and `FUEL0` are computed below (they depend only on the
-        # code), so emit the terminals here and the statement after them.
-        _tp_texts = []
-        for _k, _term in enumerate(two_path["terminals"]):
-            if _term.get("kind") == "ret":
-                # The single-arm shape's other terminal: the call-free
-                # arm walked to the return under the premise that
-                # selects it, stating the model's value — the ordinary
-                # universal theorem restricted by `forced_branch`,
-                # not a reachability claim.  It rides the function's
-                # OWN name (not the path prefix): its value flow cites
-                # `<name>_go`/`mojo`, which exist only under the real
-                # name — a path-prefixed name leaves the simp set
-                # naming a go def nothing defines.
-                _tp_one = _gen_universal_e2e_cfg(
-                    name, code, base, func_entry,
-                    recursive=recursive, go_lemmas=go_lemmas, fn=fn,
-                    tw_extra=tw_extra, tc=tc, cond_branches=cond_branches,
-                    code_name=code_name, sr_name=sr_name,
-                    exit_at=_term["exit"], thm=_term["thm"],
-                    entry_arity=entry_arity,
-                    forced_branch={"pc": two_path["pc"],
-                                   "taken": _term["taken"],
-                                   "src": two_path.get("src")})
-            else:
-                _tp_one = _gen_universal_e2e_cfg(
-                    f"{name}_path{_k}", code, base, func_entry,
-                    recursive=recursive, go_lemmas=go_lemmas, fn=fn,
-                    tw_extra=tw_extra, tc=tc, cond_branches=cond_branches,
-                    code_name=code_name, sr_name=sr_name,
-                    exit_at=_term["exit"], thm=_term["thm"], prop="True",
-                    no_change=True, halt_only=True, entry_arity=entry_arity,
-                    forced_branch={"pc": two_path["pc"],
-                                   "taken": _term["taken"],
-                                   "src": two_path.get("src")})
-            if _tp_one is None:
-                return None
-            _tp_texts.append(_tp_one)
-        # Trap-stop terminal proper (round 25, Slice G): the attempt
-        # to walk a reachability theorem whose halt IS the bounded
-        # stop measured as a dead end, and the boundary is now
-        # precise — the fall path past the trap guard reaches the
-        # arm's printf BL first, and a halt_only walk whose exit is
-        # the trap stop falls into the recursion arm there
-        # ("unsupported: recursion argument bound", measured), while
-        # the guard premise itself (the overflow/divide condition)
-        # is a codegen-invented cbz with no source-condition fact
-        # for a forced walk to take.  A trap terminal therefore
-        # needs the guard-premise forced walk (the
-        # FORMAL_integer_overflow step-2 programme), not wiring:
-        # until it lands, the disjunction's trap weakening
-        # (`none => True`) is the honest statement, and this NOTE
-        # names the stop it weakens against so a reader can find
-        # the boundary in the artifact.
-        _trap_pc = two_path.get("trap_pc")
-        if _trap_pc is not None:
-            _tp_texts.append(
-                f"/- NOTE (trap-stop terminal): the bounded stop at "
-                f"{_trap_pc:#x} reachable before the first call is "
-                f"WEAKENED against above (`none => True` disjuncts), "
-                f"not stated as "
-                f"reached: a reachability walk halting there falls "
-                f"into the recursion arm at the arm's printf call "
-                f"past the guard, and the guard's own premise is a "
-                f"codegen cbz no forced walk can take yet (the "
-                f"trap-block terminal programme).  The disjuncts "
-                f"above do not claim the stop is reached; a "
-                f"standalone `reaches_trap_at` theorem beside them, "
-                f"when the guard analysis admits one (straight-line, "
-                f"or source-crossed with both edges forced, round "
-                f"30), is the claim that does. -/")
-        _tp_texts.append(_two_path_disjunction_text(
-            name, _forced_src, two_path["terminals"], stride,
-            _default_fuel_text(blocks, _tree), base, func_entry, entry_arity,
-            code_name, thm_name=two_path.get("thm")))
-        return "\n\n".join(_tp_texts)
 
     # --- per-block straight-line runs certificates ---
-    # FORCED-WALK CERT CUT (round 32, locus 2): a forced walk (a
-    # two-path terminal) visits only the blocks on its selected arm
-    # up to its halt, but the cert loop below emits certificates for
-    # every reachable block -- in BOTH terminal copies.  On the
-    # twice-entered conditional callee that duplication is what
-    # crosses the kernel memory ceiling at the default `-M 6144`
-    # (measured: 893 KB file, both terminal theorems rejected;
-    # clean at `-M 8192`).  `_cert_reach_i` is that walk's reach set
-    # (`_cfg_reachable_indices`' BFS with the halt block and the
-    # unselected forced edge as cuts): a superset of what
-    # `emit_block` can visit on this walk, so certs outside it are
-    # defs nothing consumes and get the placeholder below.  Active
-    # only for a forced, non-recursive walk with NO loop candidate
-    # in reach (a loop contract's certs are named by the contract
-    # generator, not by visitation -- those walks keep every cert).
-    _cert_reach_i = None
-    if forced_branch is not None and not recursive:
-        _by_start_c = {b["start"]: i for i, b in enumerate(blocks)}
-        _order_c = sorted(range(len(blocks)),
-                          key=lambda i: blocks[i]["start"])
-        _fall_c = {_order_c[k]: _order_c[k + 1]
-                   for k in range(len(_order_c) - 1)}
-        _has_loop_cand = False
-        for _bi_c, _b_c in enumerate(blocks):
-            if _reach_i is not None and _bi_c not in _reach_i:
-                continue
-            if (_b_c["kind"] == "cbz" and len(_b_c["instrs"]) > 1
-                    and len(_b_c["targets"]) > 1
-                    and _b_c["targets"][1] == _b_c["start"]):
-                _has_loop_cand = True
-                break
-            if _b_c["kind"] == "b" and _b_c["targets"]:
-                _tgt_c = _by_start_c.get(_b_c["targets"][0])
-                if (_tgt_c is not None
-                        and blocks[_tgt_c]["kind"] == "cbz"):
-                    _has_loop_cand = True
-                    break
-        if not _has_loop_cand and func_entry in _by_start_c:
-            _halt_bi_c = next(
-                (i for i, b in enumerate(blocks) if exit_at is not None
-                 and exit_at in b["instrs"]), None)
-            _fpc_c = forced_branch["pc"]
-            _ftaken_c = bool(forced_branch["taken"])
-            _reach_c, _stack_c = set(), [_by_start_c[func_entry]]
-            while _stack_c:
-                _i0_c = _stack_c.pop()
-                if _i0_c in _reach_c:
-                    continue
-                _reach_c.add(_i0_c)
-                _b0_c = blocks[_i0_c]
-                if _b0_c["start"] in _trap or _i0_c == _halt_bi_c:
-                    continue
-                _succ_c = [_by_start_c[t] for t in _b0_c["targets"]
-                           if t in _by_start_c
-                           and (_b0_c["start"], t) not in _dead_edges]
-                if (_b0_c["kind"] == "cbz" and _b0_c["instrs"]
-                        and _b0_c["instrs"][-1] == _fpc_c
-                        and len(_b0_c["targets"]) > 1):
-                    _want_c = _b0_c["targets"][1] if _ftaken_c \
-                        else _b0_c["targets"][0]
-                    _succ_c = [_by_start_c[_want_c]] \
-                        if _want_c in _by_start_c else []
-                if _b0_c["kind"] == "seq" and _i0_c in _fall_c:
-                    _succ_c.append(_fall_c[_i0_c])
-                _stack_c.extend(j for j in _succ_c if j not in _reach_c)
-            _cert_reach_i = _reach_c
     run_info = {}  # bi -> (cert_name, mid_name, exit_expr, m_run)
-    # Blocks whose generic branch fact (`_gen_block_cond_fact`) was emitted.
-    # The emission site below is the ONE place that decides that (its cut
-    # excludes short-circuit chains and range-loop heads), and the walk's
-    # `cbz` arm reads this set to cite the fact instead of re-closing the
-    # condition per visit -- one recorded answer, not a second copy of the
-    # cut at the visit.
-    _cond_fact_blocks = set()
-    _rli_top = _range_loop_head_info(fn, blocks) if fn is not None else None
     for bi, block in enumerate(blocks):
-        if _cert_reach_i is not None and bi not in _cert_reach_i:
-            # Outside this forced walk's reach (round 32 cert cut
-            # above): `emit_block` never visits it on this walk, so
-            # its certificate -- and any halt certificate -- would
-            # be a def nothing consumes, retained in both terminal
-            # copies.  Placeholder, as for the unreachable blocks
-            # below; visited blocks are a subset of `_cert_reach_i`
-            # by construction (the walk stops at the halt block and
-            # takes only the forced edge at the selecting branch).
-            run_info[bi] = (None, None, "st", 0, [], False, 0, [])
-            continue
-        if (block["start"] in _branch_trap_targets
-                and fuel is None and frame is None):
-            # A DIRECT branch (the stack-floor guard is the common one) lands
-            # on a block whose own tail is an exit `svc`.  That edge has no
-            # returning state, so it needs a halt certificate rather than the
-            # `some` run certificate below, and `emit_block` closes it with
-            # one call.  Only direct branch targets are generated: a halt
-            # block reached as a `BL`'s fall-through is closed by the `bl`
-            # arm's own trap stop, and certifying it here would be a def
-            # nothing consumes.
-            #
-            # This branch must run BEFORE the reachability placeholder below,
-            # on purpose: the BFS does not follow the guard's DEAD trap edge
-            # (`_dead_edges`), so the guard's trap block is the one branch
-            # target of a reachable block that is NOT in `_reach_i`.  It is
-            # still the block whose tail is the exit `svc`, and the suite
-            # pins that such a block carries a halt certificate
-            # (`test_formal_call_proof_gen.py`: `plain_bN_halt_halts`); before
-            # the dead-edge cut it was in `_reach_i` via the trap edge and
-            # fell into this same branch.  Every OTHER branch target of a
-            # reachable block IS in `_reach_i` (the BFS follows all live
-            # edges), so the placeholder below still receives exactly the
-            # blocks it was added for -- the image's runtime tail and data
-            # past the last `ret`.
-            hpart = _gen_halt_cert(
-                name, words, base, f"b{bi}_halt", block["instrs"], exit_pc,
-                code_name=code_name, sr_name=sr_name,
-                leaders=_leaders, svc_assumed=_svc_assumed_for(block["instrs"]))
-            if hpart is None:
-                return None
-            hdefs, hname, htotal = hpart
-            _halt_info[bi] = (hname, htotal)
-            run_info[bi] = (None, None, "st", 0, [], False, 0, [])
-            A(f"/-- Block {bi}: start={block['start']:#x} is a halt block "
-              f"({len(block['instrs'])} instructions, no successor) -/")
-            A(hdefs)
-            A("")
-            continue
         if _reach_i is not None and bi not in _reach_i:
             # Not on any path from `func_entry`, so `emit_block` never visits
             # it and its certificate is a def nothing consumes.  It MUST be
@@ -18478,9 +9290,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # `test_formal_dylib.py`'s `pick`, whose last data block decodes
             # nothing.  The placeholder keeps `run_info` total so every index
             # below stays valid; the entry is never read for a block with no
-            # visit.  (The guard's trap block -- the one branch target the
-            # dead-edge cut keeps out of `_reach_i` -- is certified in the
-            # halt-certificate branch above, not skipped here.)
+            # visit.
             run_info[bi] = (None, None, "st", 0, [], False, 0, [])
             continue
         if block["kind"] in ("seq", "ret"):
@@ -18491,8 +9301,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             run_info[bi] = (None, None, "st", 0, [], False, 0, [])
             continue
         part = _gen_run_cert(name, words, base, f"b{bi}", run_pcs, exit_pc,
-                             code_name=code_name, sr_name=sr_name,
-                             svc_assumed=_svc_assumed_for(run_pcs))
+                             code_name=code_name, sr_name=sr_name)
         if part is None:
             return None
         defs_text, cert_name, mid_name, exit_expr, def_names, is_ret = part
@@ -18500,46 +9309,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         A(f"/-- Block {bi}: start={block['start']:#x} kind={block['kind']} "
           f"({len(block['instrs'])} instructions, run={len(run_pcs)}) -/")
         A(defs_text)
-        # The block's generic advance and identity, beside the certificate they
-        # are made of.  One pair per block, not per visit: `emit_block` cites
-        # them instead of re-applying `rec1_glue_gen`/`_mid` at every path.  The
-        # certificate binds the walk's `svc_write_assumed` hypothesis when a step
-        # of this run uses an assumed write, and the lemmas carry the same
-        # binder (they are proved BY that certificate, so they need it too).
-        _ret_win = _ret_window(words, run_pcs) if is_ret else None
-        A(_gen_block_walk_lemmas(
-            f"{name}_b{bi}", cert_name, mid_name, exit_expr, run_pcs, exit_pc,
-            code_name, is_ret, _svc_hyp if _svc_assumed_for(run_pcs) else None,
-            ret_frame=(def_names, *_ret_win) if _ret_win else None))
-        # The block's register summaries, beside the advance/identity they
-        # prepare: one `_sum_x{r}` per written register the walk reads (x0
-        # today), generic in the entry state, proved from the block's own defs.
-        # Not wired to the walk yet -- the DFS still re-emits the value flow.
-        A(_gen_block_state_summaries(
-            name, words, f"b{bi}", run_pcs, exit_expr))
-        # The block's frame facts for the condition registers it does not
-        # write (step 2, rest): the other half of carrying a condition variable
-        # across a block, beside its summary.  Not wired to the walk yet.
-        A(_gen_block_frame_facts(
-            name, f"b{bi}", words, run_pcs, exit_expr, _frame_regs,
-            _svc_assumed_for(run_pcs) is not None))
-        # The block's generic branch fact, for a condition its own run decides
-        # (step 2 of the part2 doc).  Skipped for a short-circuit chain's own
-        # branch or merge (their `hcond` is per path) and for a range-loop head
-        # (its counter is pinned per path); `_gen_block_cond_fact` states the
-        # rest of the cut.
-        _cb_src = _cbz_src_map.get(block["start"]) if block["kind"] == "cbz" else None
-        _cb_sc = (block["start"] in _sc_by_merge
-                  or any(v["s"] == block["start"] for v in _sc_by_merge.values()))
-        _cb_loop_head = (_rli_top is not None and _rli_top[0] == block["start"])
-        if _cb_src is not None and not _cb_sc and not _cb_loop_head:
-            _cfact = _gen_block_cond_fact(
-                name, f"b{bi}", words, block, run_pcs, exit_expr, _cb_src,
-                _entry_regs, _tw_defs,
-                narrow_bounds=dict(_narrow_param_bound(fn)) if fn else None)
-            if _cfact:
-                _cond_fact_blocks.add(bi)
-            A(_cfact)
         A("")
     A("")
 
@@ -18699,12 +9468,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             _scope_here2 = _Scope()
             try:
                 _scope_here2.str_addrs = dict((tc or {}).get("str_addrs") or {})
-                _sb3 = (tc or {}).get('structs_by_name') or (tc or {}).get('structs')
-                if _sb3 is not None:
-                    _scope_here2.structs_by_name = _sb3
-                _fns3 = (tc or {}).get("fns")
-                if isinstance(_fns3, dict):
-                    _scope_here2.update(_fns3)
             except Exception:
                 pass
             _ec = _collect_conds(fn, fn.params[0][0],
@@ -18765,14 +9528,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
 
     # block start -> index map; pc facts for rcases-bound exit states
     s_pc_facts = {}
-    # Blocks already VISITED at a callee entry (round 29, locus 2): a
-    # second entry to the same callee from a different call site must
-    # not shadow/conflate the first entry's per-visit hypotheses
-    # (`hpc_{bi}`, `s_{bi}`, `hsid_{bi}` …), which stay in scope at
-    # the second entry — the terminal value flow unfolds BOTH entries'
-    # executions.  Keyed by block; only callee visits (`ret_to` set)
-    # register, and repeats take a return-address suffix (`_vk`).
-    _visit_seen = set()
 
     # Per-level step budget.  The recursion contract demands
     # `BASE + PATH * arg ≤ fuel` with `PATH` = the whole-function instruction
@@ -18781,7 +9536,11 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # below the `PATH = 128` the contract actually asked for, so every dec1
     # example's fuel obligation was unprovable).  Tying the multiplier to `PATH`
     # keeps the two in step by construction.
-    _FUEL_BASE = _default_fuel_text(blocks, _tree)[1:-1]
+    _PATH0 = max(1, sum(len(b["instrs"]) for b in blocks))
+    if _tree:
+        _PATH0 = 512
+    _FUEL_BASE = ("200000 + 1000 * 2 ^ n.toNat" if _tree
+                  else f"200000 + {_PATH0} * n.toNat")
     FUEL0 = f"({_FUEL_BASE})"
     if fuel is not None:
         FUEL0 = f"({fuel})"
@@ -18838,9 +9597,9 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         sc = sc.strip()
         if sc in s_pc_facts:
             return s_pc_facts[sc]
-        m = re.match(r"^s_(\d+)(_r[0-9a-f]+)?$", sc)
+        m = re.match(r"^s_(\d+)$", sc)
         if m is not None:
-            return s_pc_facts.get((int(m.group(1)), m.group(2) or ""))
+            return s_pc_facts.get(int(m.group(1)))
         return None
 
     # The terminal value flow, as one function: the ret/halt block's
@@ -18940,7 +9699,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         # bound is 0.  Derive `bound.toNat = 0` from the negated
         # `0 < bound` branch source and close `0 = model 0 …`.
         for _bs in ctx.get("branch_srcs", []):
-            _m = re.match(r"hsrc_(\d+)(?:_r[0-9a-f]+)?$", _bs)
+            _m = re.match(r"hsrc_(\d+)$", _bs)
             _stext = None
             if _m:
                 _bidx = int(_m.group(1))
@@ -18983,25 +9742,11 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             A(f"{IND}all_goals done")
         else:
             _cfg_leaf(A, IND, "walk-terminal",
-                      "all_goals (first | done | "
-                      "(intro hltn; exact eq_zero_of_not_sKey_gt_zero_of_toNat_lt _ "
-                      "(by assumption) hltn) | "
-                      "(intro hltn; exact eq_zero_of_not_sKey_ge_one_of_toNat_lt _ "
-                      "(by assumption) hltn) | sorry)")
+                      "all_goals (first | done | sorry)")
 
     def emit_block(bi: int, state: str, fuel_n: int, depth: int, path: set,
                    ctx: dict = None):
-        # Return-address-keyed path (round 29, locus 2): a visit is
-        # keyed by (block, ret_to), so a SEQUENTIAL second entry to
-        # the same callee — under its own call site's return address,
-        # after the first entry returned to the caller — is a fresh
-        # visit, not a back-edge.  A genuine back-edge within one
-        # entry carries the same key and still dies here.  (Recursion
-        # cannot sneak in under a fresh key: `_same_image_call_plan`
-        # refuses a callee that calls back into the image before the
-        # walk ever runs.)
-        _ret_pre = (ctx or {}).get("ret_to") if ctx else None
-        if (bi, _ret_pre) in path:
+        if bi in path:
             raise ValueError(f"unsupported: loop back-edge to block {bi}")
         # Path-scoped context: copy the mutable tracking lists so sibling
         # branches do not see each other's states.
@@ -19017,70 +9762,26 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         # therefore along a path and never across one, and that is the most
         # that is sound without changing what `s_{pb}` is.
         ctx["hprior_memo"] = dict(ctx.get("hprior_memo", {}))
-        # The per-block visit suffixes on THIS path (round 30, locus
-        # 2): a repeat entry's `hprior_<pb>…` facts are stated over
-        # `s_<pb>_r<ret>` — the suffixed local the repeat visit bound
-        # — so the fact names and the memo keys carry the prior
-        # block's own suffix, recorded here when that block was
-        # entered.  Copied like the memo: a sibling branch's visit
-        # is not this path's.
-        ctx["visit_suffix"] = dict(ctx.get("visit_suffix") or {})
-        # Every visit's suffix per block on THIS path, in visit order
-        # (round 31, locus 2): `visit_suffix` above is overwritten by a
-        # repeat entry, so a later prior-fact emission asking for block
-        # 11's fact read only the `_r…` suffix — the PLAIN visit's fact
-        # (`hprior_11_n` over `s_11`) was never emitted, yet the
-        # continuation blocks' facts (`hprior_14_n`, whose entry state
-        # is `{s_11 with pc := …}`) reduce to exactly it and their
-        # proofs stalled at `⊢ s_11.x19 = n` (measured: maxRecDepth at
-        # the `assumption` in the nested `hprior_18_n`).  The prior
-        # loop below maps each flow occurrence to its own visit's
-        # suffix through this list.  Copied like the dict above.
-        ctx["visit_suffixes"] = {k: list(v) for k, v in
-                                  (ctx.get("visit_suffixes") or {}).items()}
         # The `simp` arguments that discharge a narrow typed parameter's
         # truncation: each proved lemma NAME plus the hypothesis that supplies
         # its side condition, read once here rather than rebuilt per site.
         # `[]` for every function whose parameters are 64 bits wide, which is
         # all of the corpus but `sgt8`/`sle8`/`ug8`/`n8`.
         _narrow_simp = list(ctx.get("narrow_simp") or ())
-        # The walk's exit address.  This used to be a `ctx` knob, but nothing
-        # ever set it, and the per-block advance/identity lemmas are stated at
-        # `exit_pc` (they are emitted beside the certificates, before any path
-        # context exists), so the walk has exactly one exit address and this
-        # reads it from the one place that defines it.
-        EXIT = exit_pc
+        EXIT = ctx.get("exit", exit_pc)
         is_contract = ctx.get("is_contract", False)
         exit_cond = "by omega"
         block = blocks[bi]
         kind = block["kind"]
         cert_name, mid_name, exit_expr, m_run, def_names, is_ret, run_last_pc, run_pcs = run_info[bi]
-        # The `svc_write_assumed` argument, when this certificate binds one.
-        # Every theorem the run certificate emits that uses an assumed site
-        # carries the ONE binder, so the call site appends the hypothesis by
-        # name; a run with no site gets the text it always had.
-        _svc_arg = (" " + _svc_hyp[0]) if (
-            _svc_hyp is not None
-            and any(pc in _svc_sites for pc in run_pcs)) else ""
         # The address this block's `RET` returns to, when the walk reached
         # it by descending into a callee of the same image.  `None` for
         # every block the entry itself reaches, and `None` is exactly the
         # value that means "this is the program's own return", because that
         # one jumps to `exit_pc`.
         _ret_to = ctx.get("ret_to")
-        # Per-visit name suffix: "" for the first entry to this block
-        # (every existing program byte-identical), `_r<ret_to>` for a
-        # repeat callee entry, so the second entry's hypotheses do
-        # not shadow the first's in the same tactic scope.
-        _vk = ""
-        if _ret_to is not None:
-            if bi in _visit_seen:
-                _vk = f"_r{_ret_to:x}"
-            _visit_seen.add(bi)
-        ctx["visit_suffix"][bi] = _vk
-        ctx.setdefault("visit_suffixes", {}).setdefault(bi, []).append(_vk)
         IND = "  " * (depth + 1)
-        path = path | {(bi, _ret_to)}
+        path = path | {bi}
         fuel_next = (_fuel_minus(fuel_n, m_run) if isinstance(fuel_n, str)
                      else fuel_n - m_run)
         fuel_1 = (_fuel_minus(fuel_next, 1) if isinstance(fuel_next, str)
@@ -19089,43 +9790,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         run_start = block["instrs"][0] if block["instrs"] else block["start"]
         m = re.match(r"^s_(\d+)$", state.strip())
         _pf = _pc_fact_lookup(state)
-        if not is_contract and _fr.get("halt_only") and EXIT == run_start:
-            # The exit address IS this block's start (round 29, locus
-            # 3: a trap-exit walk halting at the trap block): `go_exit`
-            # answers `some` before any step of the run, so the visit
-            # closes by the hit lemma at entry — no advance exists
-            # (the pre-pass emits no `_adv` for such a block).
-            _hp = _pf if _pf is not None else "by rfl"
-            A(f"{IND}have hpc_{bi}{_vk} : ({state}).pc = {run_start} := {_hp}")
-            A(f"{IND}have hhit_{bi}{_vk} := arm64_go_exit_hit ({state}) {C} "
-              f"{EXIT} {fuel_n} (by omega) hpc_{bi}{_vk}")
-            A(f"{IND}rw [hhit_{bi}{_vk}]")
-            A(f"{IND}trivial")
-            return
-        if bi in _halt_info and not is_contract:
-            # A block whose own tail is an exit `svc`: the edge that reached
-            # it has no successor, and the pre-pass emitted ONE halt
-            # certificate for the whole block.  The statement's `none` arm is
-            # `True` (`_trap_branch_reach`), so the run ending here is closed
-            # by rewriting with that certificate.
-            _hname, _htotal = _halt_info[bi]
-            _hp = _pf if _pf is not None else "by rfl"
-            _hsvc = (" " + _svc_hyp[0]) if (
-                _svc_hyp is not None
-                and any(pc in _svc_sites for pc in block["instrs"])) else ""
-            A(f"{IND}have hpc_halt_{bi}{_vk} : ({state}).pc = {run_start} := {_hp}")
-            A(f"{IND}have hnone_halt_{bi}{_vk} : arm64_go_exit ({state}) {C} "
-              f"{EXIT} {fuel_n} = none := "
-              f"{_hname} ({state}) hpc_halt_{bi}{_vk}{_hsvc} {fuel_n} (by omega)")
-            A(f"{IND}rw [hnone_halt_{bi}{_vk}]")
-            A(f"{IND}exact True.intro")
-            return
         if is_contract and bi == 0:
-            A(f"{IND}have hpc_{bi}{_vk} : ({state}).pc = {run_start} := {ctx['hpc']}")
+            A(f"{IND}have hpc_{bi} : ({state}).pc = {run_start} := {ctx['hpc']}")
         elif _pf is not None:
-            A(f"{IND}have hpc_{bi}{_vk} : ({state}).pc = {run_start} := {_pf}")
+            A(f"{IND}have hpc_{bi} : ({state}).pc = {run_start} := {_pf}")
         else:
-            A(f"{IND}have hpc_{bi}{_vk} : ({state}).pc = {run_start} := by rfl")
+            A(f"{IND}have hpc_{bi} : ({state}).pc = {run_start} := by rfl")
         # advance through the run (fuel_next = fuel_n - m_run as a literal)
         if m_run > 0 and cert_name is not None:
             exit_state = re.sub(r"\bst\b", f"({state})", exit_expr)
@@ -19142,21 +9812,21 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                     # entered it — the one fact that makes following a call into
                     # the same image a walk rather than a disjunction.
                     _x30t = _ret_to if _ret_to is not None else exit_pc
-                    A(f"{IND}have hx30_{bi}{_vk} : ({name}_b{bi}_qS{m_run - 1} ({state})).x30 "
+                    A(f"{IND}have hx30_{bi} : ({name}_b{bi}_qS{m_run - 1} ({state})).x30 "
                       f"= UInt64.ofNat {_x30t} := by")
                     _hl = ctx["lets"]
                     unfold_terms = ctx["lets"] + flow_hsid + flow_defs + \
                         ['arm64_reg', 'arm64_set_reg', 'Arm64State.init']
                     A(f"{IND}  simp only [{', '.join(unfold_terms)}]")
                     A(f"{IND}  simp (disch := decide) [{', '.join(_hl + ['mem_read_after_write_u64', 'mem_read_after_write_u64_ne', 'mem_read_two_writes_same', 'mem_read_after_write_u64_high', 'mem_read_after_write_u64_high_nw', 'mem_read_write_below', 'mem_read_write_below_split'])}]")
-                    A(f"{IND}have hjump_{bi}{_vk} : ({name}_b{bi}_qS{m_run - 1} ({state})).x30.toNat "
+                    A(f"{IND}have hjump_{bi} : ({name}_b{bi}_qS{m_run - 1} ({state})).x30.toNat "
                       f"≠ {run_last_pc} := by")
-                    A(f"{IND}  rw [hx30_{bi}{_vk}]")
+                    A(f"{IND}  rw [hx30_{bi}]")
                     A(f"{IND}  native_decide")
-                cert_args = f"{cert_name} _ hpc_{bi}{_vk} hjump_{bi}{_vk}{_svc_arg}"
+                cert_args = f"{cert_name} _ hpc_{bi} hjump_{bi}"
             else:
-                cert_args = f"{cert_name} _ hpc_{bi}{_vk}{_svc_arg}"
-            # The state argument is `_`, not the record literal: `hpc_{bi}{_vk}`
+                cert_args = f"{cert_name} _ hpc_{bi}"
+            # The state argument is `_`, not the record literal: `hpc_{bi}`
             # (`<state>.pc = pc`) fixes it by unification, and spelling it out
             # makes the elaborator compare two separately-elaborated copies of
             # a 40-field record update, which on any difference falls through to
@@ -19166,29 +9836,15 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # Bind the run-exit state as a PLAIN local (rcases), not a let:
             # a `let` bound to a deep run certificate makes any record update
             # over it recurse in the elaborator.
-            #
-            # `hcert` is emitted FIRST, and the existential is inhabited by it
-            # rather than re-applying the certificate: `cert_args` instantiates
-            # the block's runs theorem at the nested run-exit state, and the
-            # kernel's check of that application is the advance's whole cost,
-            # so the old order — `refine ⟨(state), ?_⟩; exact cert` for the
-            # existential AND `hcert := cert` — paid it TWICE per advance,
-            # once per CFG path (`bigbody`'s 894 advances applied the
-            # certificates 1 788 times; this order applies them 894).  The
-            # top-level site below emits this order already; the per-block
-            # site predated it.
-            A(f"{IND}have hcert_{bi}{_vk} : arm64_runs {C} {m_run} ({state}) = some ({exit_state}) "
+            A(f"{IND}have hrun_ex_{bi} : ∃ s : Arm64State, "
+              f"arm64_runs {C} {m_run} ({state}) = some s := by")
+            A(f"{IND}  refine ⟨({exit_state}), ?_⟩")
+            A(f"{IND}  exact {cert_args}")
+            A(f"{IND}rcases hrun_ex_{bi} with ⟨s_{bi}, hrun_{bi}⟩")
+            A(f"{IND}have hcert_{bi} : arm64_runs {C} {m_run} ({state}) = some ({exit_state}) "
               f":= {cert_args}")
-            A(f"{IND}have hrun_ex_{bi}{_vk} : ∃ s : Arm64State, "
-              f"arm64_runs {C} {m_run} ({state}) = some s := "
-              f"⟨({exit_state}), hcert_{bi}{_vk}⟩")
-            A(f"{IND}rcases hrun_ex_{bi}{_vk} with ⟨s_{bi}{_vk}, hrun_{bi}{_vk}⟩")
-            # The run's identity is the block's `_eq`, proved once with the one
-            # `injection` the certificate needs; per visit it is an application.
-            _hjump_arg = f" hjump_{bi}{_vk}" if is_ret else ""
-            A(f"{IND}have hsid_{bi}{_vk} : s_{bi}{_vk} = ({exit_state}) :=")
-            A(f"{IND}  {name}_b{bi}_eq ({state}) s_{bi}{_vk} hpc_{bi}{_vk}"
-              f"{_hjump_arg}{_svc_arg} hrun_{bi}{_vk}")
+            A(f"{IND}have hsid_{bi} : s_{bi} = ({exit_state}) := by")
+            A(f"{IND}  injection hrun_{bi}.symm.trans hcert_{bi}")
             # Make this block's identity/unfolding available to the
             # continuation's value-flow proofs (path-scoped).
             #
@@ -19197,46 +9853,39 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # continuation's value flow has to be able to unfold this block the
             # way it unfolds every other block it came through.
             if not is_ret or _ret_to is not None:
-                ctx["flow_hsid"].append(f"hsid_{bi}{_vk}")
+                ctx["flow_hsid"].append(f"hsid_{bi}")
                 ctx["flow_defs"].extend(def_names)
                 ctx.setdefault("flow_blocks", []).append(bi)
             if not is_ret:
-                A(f"{IND}have hpc_s_{bi}{_vk} : (s_{bi}{_vk}).pc = {run_last_pc + 4} := by")
-                A(f"{IND}  exact (congrArg (fun st => st.pc) hsid_{bi}{_vk}).trans (by rfl)")
-                s_pc_facts[(bi, _vk)] = f"hpc_s_{bi}{_vk}"
+                A(f"{IND}have hpc_s_{bi} : (s_{bi}).pc = {run_last_pc + 4} := by")
+                A(f"{IND}  exact (congrArg (fun st => st.pc) hsid_{bi}).trans (by rfl)")
+                s_pc_facts[bi] = f"hpc_s_{bi}"
             elif _ret_to is not None:
                 # A callee's `RET` leaves the machine AT the caller's return
                 # address, so the entry-pc fact the continuation needs is `x30`
                 # rather than `pc + 4`.  Read off the same `hx30` the `RET`'s
                 # side condition used, so there is one fact about the return
                 # address in the proof and not two that could disagree.
-                A(f"{IND}have hpc_r_{bi}{_vk} : (s_{bi}{_vk}).pc = {_ret_to} := by")
-                A(f"{IND}  rw [hsid_{bi}{_vk}]")
+                A(f"{IND}have hpc_r_{bi} : (s_{bi}).pc = {_ret_to} := by")
+                A(f"{IND}  rw [hsid_{bi}]")
                 A(f"{IND}  change ({name}_b{bi}_qS{m_run - 1} ({state})).x30.toNat = {_ret_to}")
-                A(f"{IND}  rw [hx30_{bi}{_vk}]")
+                A(f"{IND}  rw [hx30_{bi}]")
                 A(f"{IND}  rfl")
-                s_pc_facts[(bi, _vk)] = f"hpc_r_{bi}{_vk}"
-            # The advance is the block's `_adv` lemma, emitted once beside its
-            # certificate: the `rec1_glue_gen`/`_mid` application, and the
-            # `hexit` `simp` that discharges the exit-avoidance premise, used to
-            # be re-derived at every visit (`bigbody` pays them 894 times on 64
-            # paths).  The fuel split is `m + g` on the LEMMA and folded onto the
-            # visit's fuel here, in the lemma's own hypothesis: rewriting the
-            # GOAL's fuel would also hit the `(fuel - m)` occurrence nested
-            # inside it (`fuel = 200000 + 41*n` occurs in `200000 + 41*n - 11`),
-            # which is what `rw [show fuel = m + (fuel - m)]` did -- measured as
-            # an unsolved `arm64_go_exit … = arm64_go_exit …` on `sgt8`.
-            A(f"{IND}have h_adv_{bi}{_vk} : arm64_go_exit ({state}) {C} {EXIT} {fuel_n}")
-            A(f"{IND}    = arm64_go_exit s_{bi}{_vk} {C} {EXIT} {fuel_next} := by")
-            A(f"{IND}  have hg := {name}_b{bi}_adv ({state}) {fuel_next} hpc_{bi}{_vk}"
-              f"{_hjump_arg}{_svc_arg}")
+                s_pc_facts[bi] = f"hpc_r_{bi}"
+            hexit_ty = f"∀ p ∈ [{', '.join(str(pc) for pc in run_pcs)}], p ≠ {EXIT}"
+            A(f"{IND}have hexit_{bi} : {hexit_ty} := by simp "
+              f"-- value flow: return address not among block addresses")
+            A(f"{IND}have h_adv_{bi} : arm64_go_exit ({state}) {C} {EXIT} {fuel_n}")
+            A(f"{IND}    = arm64_go_exit s_{bi} {C} {EXIT} {fuel_next} := by")
+            A(f"{IND}  have hg := rec1_glue_gen {C} {EXIT} {m_run} {fuel_next} "
+              f"({state}) s_{bi} hrun_{bi} ({mid_name} {EXIT} ({state}) hpc_{bi} hexit_{bi})")
             A(f"{IND}  rw [show {m_run} + {fuel_next} = {fuel_n} from by omega] at hg")
-            A(f"{IND}  rw [hg, hsid_{bi}{_vk}]")
-            A(f"{IND}rw [h_adv_{bi}{_vk}]")
+            A(f"{IND}  exact hg")
+            A(f"{IND}rw [h_adv_{bi}]")
         else:
             s_bi = state
-        # now at the run-exit state `s_{bi}{_vk}` (pc = run_end) with fuel fuel_next
-        s_cur = f"s_{bi}{_vk}" if m_run > 0 and cert_name is not None else state
+        # now at the run-exit state `s_{bi}` (pc = run_end) with fuel fuel_next
+        s_cur = f"s_{bi}" if m_run > 0 and cert_name is not None else state
         # A run whose LAST instruction sits immediately before the halt
         # address terminates the run there -- whatever the block's terminator
         # is.  This is what makes an out-of-image CALL a proof instead of a
@@ -19250,14 +9899,14 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                   and run_last_pc + 4 == EXIT)
         if kind == "ret" and _ret_to is not None:
             # A CALLEE's return.  The run ends with the machine at the caller's
-            # own next instruction (`hpc_r_{bi}{_vk}` above), so the walk continues
+            # own next instruction (`hpc_r_{bi}` above), so the walk continues
             # into the caller's block there — no `arm64_go_exit_hit`, because
             # this `RET` did not reach the halt address and must not be allowed
             # to claim it did.  The path-scoped `ctx` carries the callee's
             # `hsid`/defs, which is what lets the caller's own terminal value
             # flow unfold what the callee computed.
             tgt_bi = start_to_bi.get(_ret_to)
-            if tgt_bi is None or (tgt_bi, None) in path:
+            if tgt_bi is None or tgt_bi in path:
                 raise ValueError(
                     f"unsupported same-image return continuation to {_ret_to:#x}")
             # The caller's own continuation is the CALLER's, so `ret_to` is
@@ -19281,29 +9930,29 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # generator wrote speculatively.  So the flow is emitted only when
             # there is a proposition left to prove, and the closer differs.
             _flow = not _fr.get("halt_only")
-            hpc_proof = _pc_fact_lookup(s_cur) or f"hpc_s_{bi}{_vk}"
+            hpc_proof = _pc_fact_lookup(s_cur) or f"hpc_s_{bi}"
             if _halts:
                 # The pc side-condition is passed as the FACT it is, not as
                 # `rw [hpc_s_0]; rfl`: the rewrite closes the goal by itself
                 # and the `rfl` after it is then "no goals to be solved".
-                A(f"{IND}have hhit_{bi}{_vk} := arm64_go_exit_hit {s_cur} {C} {EXIT} "
+                A(f"{IND}have hhit_{bi} := arm64_go_exit_hit {s_cur} {C} {EXIT} "
                   f"{fuel_next} (by omega) {hpc_proof}")
-                A(f"{IND}rw [hhit_{bi}{_vk}]")
+                A(f"{IND}rw [hhit_{bi}]")
                 if _flow:
-                    A(f"{IND}rw [hsid_{bi}{_vk}]")
+                    A(f"{IND}rw [hsid_{bi}]")
                 else:
                     A(f"{IND}trivial")
             else:
                 # run exit is post-RET: pc = x30 = sentinel
-                A(f"{IND}have hhit_{bi}{_vk} := arm64_go_exit_hit {s_cur} {C} {exit_pc} "
+                A(f"{IND}have hhit_{bi} := arm64_go_exit_hit {s_cur} {C} {exit_pc} "
                   f"{fuel_next} (by omega) (by")
-                A(f"{IND}  rw [hsid_{bi}{_vk}]")
+                A(f"{IND}  rw [hsid_{bi}]")
                 A(f"{IND}  change ({name}_b{bi}_qS{m_run - 1} ({state})).x30.toNat = {exit_pc}")
-                A(f"{IND}  rw [hx30_{bi}{_vk}]")
+                A(f"{IND}  rw [hx30_{bi}]")
                 A(f"{IND}  rfl)")
-                A(f"{IND}rw [hhit_{bi}{_vk}]")
+                A(f"{IND}rw [hhit_{bi}]")
                 if _flow:
-                    A(f"{IND}rw [hsid_{bi}{_vk}]")
+                    A(f"{IND}rw [hsid_{bi}]")
                 else:
                     A(f"{IND}trivial")
             if _flow:
@@ -19311,7 +9960,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         elif kind == "seq":
             nxt_pc = block["instrs"][-1] + 4
             nxt_bi = start_to_bi.get(nxt_pc)
-            if nxt_bi is None or (nxt_bi, _ret_to) in path:
+            if nxt_bi is None or nxt_bi in path:
                 raise ValueError(f"unsupported seq continuation to {hex(nxt_pc)}")
             else:
                 emit_block(nxt_bi, s_cur, fuel_next, depth, path, ctx)
@@ -19321,21 +9970,21 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             i = (b_pc - base) // 4
             hpcb_proof = _pc_fact_lookup(s_cur)
             if hpcb_proof is None:
-                A(f"{IND}have hpcb_{bi}{_vk} : ({s_cur}).pc = {b_pc} := by change {b_pc} = {b_pc}; rfl")
+                A(f"{IND}have hpcb_{bi} : ({s_cur}).pc = {b_pc} := by change {b_pc} = {b_pc}; rfl")
             else:
-                A(f"{IND}have hpcb_{bi}{_vk} : ({s_cur}).pc = {b_pc} := {hpcb_proof}")
-            A(f"{IND}have hs_{bi}{_vk} : arm64_step {s_cur} {C} = some "
+                A(f"{IND}have hpcb_{bi} : ({s_cur}).pc = {b_pc} := {hpcb_proof}")
+            A(f"{IND}have hs_{bi} : arm64_step {s_cur} {C} = some "
               f"{_over(s_cur, tgt)} := by")
-            A(f"{IND}  have hsr := {sr_name}_sr_{i} {s_cur} hpcb_{bi}{_vk}")
-            A(f"{IND}  rw [hpcb_{bi}{_vk}] at hsr")
+            A(f"{IND}  have hsr := {sr_name}_sr_{i} {s_cur} hpcb_{bi}")
+            A(f"{IND}  rw [hpcb_{bi}] at hsr")
             A(f"{IND}  exact hsr")
-            A(f"{IND}have hg_{bi}{_vk} := go_exit_step {s_cur} {_over(s_cur, tgt)} "
-              f"{C} {EXIT} {fuel_1} {tgt} {b_pc} hs_{bi}{_vk} (by rfl) hpcb_{bi}{_vk} "
+            A(f"{IND}have hg_{bi} := go_exit_step {s_cur} {_over(s_cur, tgt)} "
+              f"{C} {EXIT} {fuel_1} {tgt} {b_pc} hs_{bi} (by rfl) hpcb_{bi} "
               f"(by omega) ({exit_cond})")
-            A(f"{IND}rw [show {fuel_1} + 1 = {fuel_next} from by omega] at hg_{bi}{_vk}")
-            A(f"{IND}rw [hg_{bi}{_vk}]")
+            A(f"{IND}rw [show {fuel_1} + 1 = {fuel_next} from by omega] at hg_{bi}")
+            A(f"{IND}rw [hg_{bi}]")
             tgt_bi = start_to_bi.get(tgt)
-            if tgt_bi is None or (tgt_bi, _ret_to) in path:
+            if tgt_bi is None or tgt_bi in path:
                 _lc = ctx.get("loop_contract") if ctx else None
                 if _lc and _lc.get("cbz_start") == tgt:
                     _lc_name = _lc["name"]
@@ -19349,15 +9998,15 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                         # Subst chain: unfold every state on the executed path
                         # down to the concrete initial state so the frame slot
                         # (written once in the prologue) is provably preserved.
-                        _path_bis = [_hsid_parse(h)
+                        _path_bis = [int(h[len('hsid_'):])
                                      for h in reversed(ctx['flow_hsid'])]
-                        A(f"{IND}have hframe_{bi}{_vk} : mem_read_u64 "
+                        A(f"{IND}have hframe_{bi} : mem_read_u64 "
                           f"{_over(s_cur, tgt)}.mem "
                           f"({_over(s_cur, tgt)}.sp + "
                           f"UInt64.ofNat {_slot}).toNat = "
                           f"UInt64.ofNat {_lc_exit} := by")
-                        for _k, _ksfx in _path_bis:
-                            A(f"{IND}  subst s_{_k}{_ksfx}")
+                        for _k in _path_bis:
+                            A(f"{IND}  subst s_{_k}")
                         A(f"{IND}  simp only [{', '.join(ctx['flow_defs'])}, "
                           f"arm64_reg, arm64_set_reg, Arm64State.init]")
                         A(f"{IND}  all_goals try simp [mem_read_after_write_u64, "
@@ -19365,16 +10014,16 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                         A(f"{IND}  all_goals try simp [u64_add_zero_r, "
                           f"UInt64.toNat_ofNat]")
                         A(f"{IND}  all_goals try grind")
-                        A(f"{IND}have hlc_{bi}{_vk} := {_lc_name}_lt_loop "
+                        A(f"{IND}have hlc_{bi} := {_lc_name}_lt_loop "
                           f"{_over(s_cur, tgt)}")
-                        A(f"{IND}  hframe_{bi}{_vk}")
+                        A(f"{IND}  hframe_{bi}")
                         _lc_is_signed = ctx.get("loop_contract") and ctx["loop_contract"].get("signed")
                         if _lc_is_signed:
                             _rr = ctx["loop_contract"].get("rr")
                             _rb = ctx["loop_contract"].get("rb")
                             A(f"{IND}  (by")
-                            for _k, _ksfx in _path_bis:
-                                A(f"{IND}    subst s_{_k}{_ksfx}")
+                            for _k in _path_bis:
+                                A(f"{IND}    subst s_{_k}")
                             A(f"{IND}    simp only [{', '.join(ctx['flow_defs'])}, "
                               f"arm64_reg, arm64_set_reg, Arm64State.init]")
                             A(f"{IND}    all_goals try simp [u64_add_zero_r, "
@@ -19385,8 +10034,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                               f"(rw [UInt64.lt_iff_toNat_lt]; omega)")
                             A(f"{IND}  )")
                             A(f"{IND}  (by")
-                            for _k, _ksfx in _path_bis:
-                                A(f"{IND}    subst s_{_k}{_ksfx}")
+                            for _k in _path_bis:
+                                A(f"{IND}    subst s_{_k}")
                             A(f"{IND}    simp only [{', '.join(ctx['flow_defs'])}, "
                               f"arm64_reg, arm64_set_reg, Arm64State.init]")
                             A(f"{IND}    all_goals try simp [u64_add_zero_r, "
@@ -19397,8 +10046,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                               f"(rw [UInt64.lt_iff_toNat_lt]; omega)")
                             A(f"{IND}  )")
                         A(f"{IND}  ({fuel_1}) (by")
-                        for _k, _ksfx in _path_bis:
-                            A(f"{IND}    subst s_{_k}{_ksfx}")
+                        for _k in _path_bis:
+                            A(f"{IND}    subst s_{_k}")
                         A(f"{IND}    simp only [{', '.join(ctx['flow_defs'])}, "
                           f"arm64_reg, arm64_set_reg, Arm64State.init]")
                         A(f"{IND}    all_goals try simp [u64_add_zero_r, "
@@ -19409,8 +10058,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                             A(f"{IND}    all_goals try "
                               f"(rw [UInt64.lt_iff_toNat_lt]; omega)")
                         A(f"{IND}  ) (by rfl)")
-                        A(f"{IND}rcases hlc_{bi}{_vk} with ⟨sf_{bi}{_vk}, heqf_{bi}{_vk}, hx0f_{bi}{_vk}⟩")
-                        A(f"{IND}rw [heqf_{bi}{_vk}]")
+                        A(f"{IND}rcases hlc_{bi} with ⟨sf_{bi}, heqf_{bi}, hx0f_{bi}⟩")
+                        A(f"{IND}rw [heqf_{bi}]")
                         _emit_range_back_edge_tail(A, IND, bi, ctx, name)
                     else:
                         # The countdown contract, applied at the back edge.
@@ -19481,35 +10130,26 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                         _bounded = bool(ctx["loop_contract"].get("bounded"))
                         if _bounded:
                             A(f"{IND}have hlt_arg : (n - 1).toNat < 9223372036854775808 := by")
-                            A(f"{IND}  have hnz : n ≠ 0 := by")
-                            A(f"{IND}    intro hz")
-                            A(f"{IND}    have hpos : n ^^^ 9223372036854775808 > 0 ^^^ 9223372036854775808 := hsrc_{tgt_bi}")
-                            A(f"{IND}    simp_all [hz]")
+                            A(f"{IND}  have hnz : n ≠ 0 := by intro h0; rw [h0] at {_bsrc}; simp at {_bsrc}")
                             A(f"{IND}  rw [toNat_sub_one n hnz]")
                             A(f"{IND}  exact Nat.lt_of_le_of_lt (Nat.sub_le _ _) hltn")
-                        A(f"{IND}have hlc_{bi}{_vk} := {_lc_name}_cd_loop (n - 1) {_over(s_cur, tgt)}")
+                        A(f"{IND}have hlc_{bi} := {_lc_name}_cd_loop (n - 1) {_over(s_cur, tgt)}")
                         A(f"{IND}  (by rfl) hx19_arg hframe_arg" + (" hlt_arg" if _bounded else ""))
                         A(f"{IND}  ({fuel_1}) (by")
-                        A(f"{IND}    have hnz : n ≠ 0 := by")
-                        A(f"{IND}      intro hz")
-                        A(f"{IND}      have hpos : n ^^^ 9223372036854775808 > 0 ^^^ 9223372036854775808 := hsrc_{tgt_bi}")
-                        A(f"{IND}      simp_all [hz]")
+                        A(f"{IND}    have hnz : n ≠ 0 := by intro h0; rw [h0] at {_bsrc}; simp at {_bsrc}")
                         A(f"{IND}    have hnge1 : 1 ≤ n.toNat := Nat.pos_of_ne_zero (fun h0 => hnz (UInt64.toNat_inj.mp (by rw [h0]; rfl)))")
-                        A(f"{IND}    rw [toNat_sub_one n hnz]")
+                        A(f"{IND}    rw [toNat_sub_one n (by intro h; subst h; simp at {_bsrc})]")
                         A(f"{IND}    omega")
                         A(f"{IND}  )")
-                        A(f"{IND}rcases hlc_{bi}{_vk} with ⟨sf_{bi}{_vk}, heqf_{bi}{_vk}, hx0f_{bi}{_vk}⟩")
-                        A(f"{IND}rw [heqf_{bi}{_vk}]")
+                        A(f"{IND}rcases hlc_{bi} with ⟨sf_{bi}, heqf_{bi}, hx0f_{bi}⟩")
+                        A(f"{IND}rw [heqf_{bi}]")
                         A(f"{IND}-- s.x0 = mojo (n-1) = 0 = mojo n")
                         A(f"{IND}have hltc : (n - 1).toNat < 9223372036854775808 := by")
-                        A(f"{IND}  have hnz : n ≠ 0 := by")
-                        A(f"{IND}    intro hz")
-                        A(f"{IND}    have hpos : n ^^^ 9223372036854775808 > 0 ^^^ 9223372036854775808 := hsrc_{tgt_bi}")
-                        A(f"{IND}    simp_all [hz]")
+                        A(f"{IND}  have hnz : n ≠ 0 := by intro h0; rw [h0] at {_bsrc}; simp at {_bsrc}")
                         A(f"{IND}  have hnge1 : 1 ≤ n.toNat := Nat.pos_of_ne_zero (fun h0 => hnz (UInt64.toNat_inj.mp (by rw [h0]; rfl)))")
-                        A(f"{IND}  rw [toNat_sub_one n hnz]")
+                        A(f"{IND}  rw [toNat_sub_one n (by intro h; subst h; simp at {_bsrc})]")
                         A(f"{IND}  omega")
-                        A(f"{IND}simp [hx0f_{bi}{_vk}, mojo, {name}_go_zero, hltc"
+                        A(f"{IND}simp [hx0f_{bi}, mojo, {name}_go_zero, hltc"
                           + (", hltn" if _bounded else "") + "]")
                 else:
                     if tgt_bi is None:
@@ -19541,15 +10181,29 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # BL at s_cur (pc = bl_pc). targets = [fall (post-call), call-target].
             ret, entry = block["targets"]
             bl_pc = block["instrs"][-1]
+            i = (bl_pc - base) // 4
             hpcb_proof = _pc_fact_lookup(s_cur)
-            call_state = _emit_bl_step(bi, s_cur, bl_pc, ret, entry, fuel_1,
-                                       fuel_next, hpcb_proof, IND, exit_cond,
-                                       vk=_vk)
+            if hpcb_proof is None:
+                A(f"{IND}have hpcb_{bi} : ({s_cur}).pc = {bl_pc} := by change {bl_pc} = {bl_pc}; rfl")
+            else:
+                A(f"{IND}have hpcb_{bi} : ({s_cur}).pc = {bl_pc} := {hpcb_proof}")
+            A(f"{IND}have hbl_{bi} : arm64_step {s_cur} {C} = some "
+              f"({{ {s_cur} with x30 := UInt64.ofNat {ret}, pc := {entry} }}) := by")
+            A(f"{IND}  have hsr := {sr_name}_sr_{i} {s_cur} hpcb_{bi}")
+            A(f"{IND}  rw [hpcb_{bi}] at hsr")
+            A(f"{IND}  exact hsr")
+            A(f"{IND}have hgbl_{bi} := go_exit_step {s_cur} "
+              f"({{ {s_cur} with x30 := UInt64.ofNat {ret}, pc := {entry} }}) "
+              f"{C} {EXIT} {fuel_1} {entry} {bl_pc} hbl_{bi} "
+              f"(by rfl) hpcb_{bi} (by omega) ({exit_cond})")
+            A(f"{IND}rw [show {fuel_1} + 1 = {fuel_next} from by omega] at hgbl_{bi}")
+            A(f"{IND}rw [hgbl_{bi}]")
             # the recursive call: full-program recursion contract applied to the
             # call state (pc = entry, x0 = the recursion argument register).
             # The return state is let-bound to a name so the continuation and
             # the contract's result unify without record-expansion mismatches.
             arg_term = f"arm64_reg 0 {s_cur}"
+            call_state = f"({{ {s_cur} with x30 := UInt64.ofNat {ret}, pc := {entry} }})"
             # A call to a SECOND FUNCTION IN THE SAME IMAGE is not recursion,
             # and it is not a call out of the image either: every byte of the
             # callee is in `code` and `arm64_step` steps it.  The callee's
@@ -19561,10 +10215,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # path.  `ret_to` is what carries it: every `RET` the walk reaches
             # below this point jumps there, and the walk carries on into the
             # caller's own code.
-            # A `BL` to its own address is an unresolved external call (see
-            # `_unfollowable_calls`), never a same-image call, so it is not
-            # offered to the same-image arm; it reaches the trap stop below.
-            if entry != bl_pc and _is_intralocal(entry):
+            if _is_intralocal(entry):
                 if not (_intra_returns and bl_pc in _intra_returns):
                     # A same-image call the plan declined.  Refused by name here
                     # rather than left to fall into the recursion arm below,
@@ -19574,7 +10225,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                         f"same-image call: the call at {bl_pc:#x} -> {entry:#x} "
                         f"cannot be followed by this walk, and {_intra_why}.")
                 entry_bi = start_to_bi.get(entry)
-                if entry_bi is None or (entry_bi, _intra_returns[bl_pc]) in path:
+                if entry_bi is None or entry_bi in path:
                     raise ValueError(
                         f"unsupported same-image call continuation to {entry:#x}")
                 _ct = dict(ctx)
@@ -19646,9 +10297,70 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 # target INSIDE the slice goes to the named leaf instead: the
                 # generator cannot mirror the model's decode, so it does not
                 # decide which in-slice word would halt.
-                if _emit_trap_bl_closure(A, IND, bi, call_state, entry, C,
-                                         EXIT, fuel_1, code, base, vk=_vk):
-                    pass  # the trap closure was emitted; the arm is closed
+                _hnone_ok = entry != EXIT and not (base <= entry < base + len(code))
+                _none_word = 0
+                if _hnone_ok:
+                    _ext = code + bytes.fromhex("c0035fd6")  # _gen_code_defs's ret suffix
+                    _off = entry - base
+                    for _k in range(4):
+                        if 0 <= _off + _k < len(_ext):
+                            _none_word |= _ext[_off + _k] << (8 * _k)
+                    A(f"{IND}have hnone_{bi} : arm64_go_exit {call_state} {C} "
+                      f"{EXIT} {fuel_1} = none := by")
+                    A(f"{IND}  -- the `BL` lands past the code slice, where the "
+                      f"map answers the tail of the appended terminal `ret`; "
+                      f"`native_decide` needs a CLOSED goal, so the pc "
+                      f"projection is rewritten out first")
+                    A(f"{IND}  have hpc_{bi} : ({call_state}).pc = {entry} "
+                      f":= by rfl")
+                    A(f"{IND}  have hinsn_{bi} : arm64_read_insn {C} "
+                      f"({call_state}).pc = (0x{_none_word:08x} : UInt32) := by")
+                    A(f"{IND}    rw [hpc_{bi}]")
+                    A(f"{IND}    native_decide")
+                    A(f"{IND}  have hstep_{bi} : arm64_step {call_state} {C} "
+                      f"= none := by")
+                    A(f"{IND}    unfold arm64_step")
+                    A(f"{IND}    rw [hinsn_{bi}]")
+                    # every decode condition is now a closed `UInt32`
+                    # computation and the taken arm is the bare `none`, so the
+                    # kernel reduces the whole chain; `simp` would not (its
+                    # pass leaves the prop-ite standing) and `native_decide`
+                    # cannot (the untaken arms still carry the state)
+                    A(f"{IND}    rfl")
+                    A(f"{IND}  have hne_{bi} : {entry} ≠ {EXIT} := by")
+                    A(f"{IND}    omega")
+                    A(f"{IND}  unfold arm64_go_exit")
+                    # `split_ifs` is Mathlib and `lib/ProofLib.lean` imports
+                    # only `Lean`; `by_cases` branches are the core spelling.
+                    # The outer ites do not reduce (the fuel carries `n`), so
+                    # the third branch discharges them with `if_neg`.  `rw
+                    # [hstep]` then rewrites the step scrutinee to `none` AND
+                    # CLOSES the goal itself: the `match` reduces syntactically,
+                    # which is the goal shape `rw`'s own close-check accepts,
+                    # while the first branch's `if 0 = 0` ite needs the
+                    # decidable-instance evaluation only `rfl` performs — which
+                    # is why the first branch keeps its `rfl` and a trailing one
+                    # here is "No goals to be solved" (measured: the generated
+                    # q proof, error at the branch's `rfl` line in both paths
+                    # into block 4).
+                    A(f"{IND}  by_cases hfuel_{bi} : {fuel_1} = 0")
+                    A(f"{IND}  ·")
+                    A(f"{IND}    rw [hfuel_{bi}]")
+                    A(f"{IND}    rfl")
+                    A(f"{IND}  ·")
+                    A(f"{IND}    by_cases hexit_{bi} : ({call_state}).pc = {EXIT}")
+                    A(f"{IND}    ·")
+                    A(f"{IND}      exact False.elim "
+                      f"(hne_{bi} (hpc_{bi}.symm.trans hexit_{bi}))")
+                    A(f"{IND}    ·")
+                    A(f"{IND}      rw [if_neg hfuel_{bi}]")
+                    A(f"{IND}      rw [if_neg hexit_{bi}]")
+                    A(f"{IND}      rw [hstep_{bi}]")
+                    A(f"{IND}rw [hnone_{bi}]")
+                    # the statement's `none` arm is `True` (`| none => True` in
+                    # the emitted match); after `rw [hnone]` the goal reduces
+                    # to it
+                    A(f"{IND}exact True.intro")
                 elif entry == EXIT:
                     # --- the trap stops AT the exit address: `go_exit` does
                     # NOT halt here ---
@@ -19665,15 +10377,15 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                     # the goal is the terminal value flow — the same closer
                     # the ret block uses, over the same executed path.
                     A(f"{IND}unfold arm64_go_exit")
-                    A(f"{IND}by_cases hfuel_{bi}{_vk} : {fuel_1} = 0")
+                    A(f"{IND}by_cases hfuel_{bi} : {fuel_1} = 0")
                     A(f"{IND}·")
-                    A(f"{IND}  rw [hfuel_{bi}{_vk}]")
+                    A(f"{IND}  rw [hfuel_{bi}]")
                     A(f"{IND}  exact True.intro")
                     A(f"{IND}·")
-                    A(f"{IND}  rw [if_neg hfuel_{bi}{_vk}]")
-                    A(f"{IND}  have hpc_exit_{bi}{_vk} : ({call_state}).pc = {EXIT} "
+                    A(f"{IND}  rw [if_neg hfuel_{bi}]")
+                    A(f"{IND}  have hpc_exit_{bi} : ({call_state}).pc = {EXIT} "
                       f":= by rfl")
-                    A(f"{IND}  rw [if_pos hpc_exit_{bi}{_vk}]")
+                    A(f"{IND}  rw [if_pos hpc_exit_{bi}]")
                     _emit_terminal_flow(bi, ctx, IND + "  ", def_names)
                 else:
                     # The `BL`'s target is INSIDE the slice: the generator
@@ -19681,7 +10393,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                     # which in-slice word would halt; the one-step halt above
                     # is still the true statement (the model ends at the
                     # trap) and the gap is this named leaf.
-                    A(f"{IND}have hnone_{bi}{_vk} : arm64_go_exit {call_state} {C} "
+                    A(f"{IND}have hnone_{bi} : arm64_go_exit {call_state} {C} "
                       f"{EXIT} {fuel_1} = none := by")
                     _cfg_leaf(A, IND + "  ", "trap-stop-hnone",
                               "first | done | sorry",
@@ -19691,7 +10403,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                                    "bytes have; the statement is still true "
                                    "(the model ends at the trap) and the gap "
                                    "is this named leaf")
-                    A(f"{IND}rw [hnone_{bi}{_vk}]")
+                    A(f"{IND}rw [hnone_{bi}]")
                     # the statement's `none` arm is `True` (`| none => True` in
                     # the emitted match); after `rw [hnone]` the goal reduces
                     # to it
@@ -19710,7 +10422,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 # goal, and `hspd` failed with "Expected type must not contain
                 # free variables" — `native_decide` cannot decide a statement that
                 # mentions a local.  The same idiom is what the sibling goals in
-                # this function already use (`hfrread_{bi}{_vk}`, `_hsid`), so this is
+                # this function already use (`hfrread_{bi}`, `_hsid`), so this is
                 # one definition of "what has to be unfolded here", not a third.
                 _sdefs = ", ".join(list(reversed(ctx["flow_hsid"]))
                                    + list(ctx["flow_defs"])
@@ -19719,8 +10431,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 # The fact that the RECURSION ARGUMENT is below `n` needs the
                 # source condition of the branch this call is under — `¬(n = 0)`
                 # for a dec1 program — and that is the hypothesis the nearest
-                # enclosing conditional block emitted (`hsrc_{bi}{_vk}` there, or
-                # `hscL_{bi}{_vk}` for a short-circuit chain's own branch), carried
+                # enclosing conditional block emitted (`hsrc_{bi}` there, or
+                # `hscL_{bi}` for a short-circuit chain's own branch), carried
                 # down the walk in `ctx["branch_src"]`.
                 #
                 # This used to be the literal `hsrc_0`, which names nothing in any
@@ -19743,12 +10455,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 # the weaker `≤ n`) so the callee's frame bound has the one-stride
                 # headroom the descent needs.
                 if is_dec1:
-                    A(f"{IND}have hargeq_{bi}{_vk} : ({arg_term}) = n - 1 := by")
+                    A(f"{IND}have hargeq_{bi} : ({arg_term}) = n - 1 := by")
                     A(f"{IND}  simp only [{_sdefs}]")
                     A(f"{IND}  simp [mem_read_after_write_u64, mem_read_after_write_u64_ne, "
                       f"mem_read_two_writes_same]")
-                    A(f"{IND}have harg_{bi}{_vk} : ({arg_term}).toNat + 1 ≤ n.toNat := "
-                      f"u64_sub_one_toNat_le n ({arg_term}) {_bsrc} hargeq_{bi}{_vk}")
+                    A(f"{IND}have harg_{bi} : ({arg_term}).toNat + 1 ≤ n.toNat := "
+                      f"u64_sub_one_toNat_le n ({arg_term}) {_bsrc} hargeq_{bi}")
                 else:
                     raise ValueError("unsupported: recursion argument bound (not a dec1 pattern)")
                 # The callee's frame bound is the caller's bound carried down one
@@ -19763,20 +10475,20 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 # argument is no larger than the caller's), the descent closes.
                 # The stride and descent arithmetic live in `FrameBound` itself, so
                 # the generator only supplies the concrete numbers.
-                A(f"{IND}have hbndbl_{bi}{_vk} : FrameBound {stride} ({call_state}) ({arg_term}) := by")
+                A(f"{IND}have hbndbl_{bi} : FrameBound {stride} ({call_state}) ({arg_term}) := by")
                 if is_dec1:
                     A(f"{IND}  have hspd : 18446744073709551600 - {stride} ≤ ({call_state}).sp.toNat := by")
                     A(f"{IND}    simp only [{_sdefs}]")
                     A(f"{IND}    native_decide")
                     A(f"{IND}  exact frameBound_descend {stride} {init} ({call_state}) n "
-                      f"({arg_term}) harg_{bi}{_vk} (by rfl) hspd hbnd")
+                      f"({arg_term}) harg_{bi} (by rfl) hspd hbnd")
                 else:
                     raise ValueError("unsupported: FrameBound for recursion (not a dec1 pattern)")
                 # Step-counted recursion contract: `hc` gives a call step bound
-                # `k_{bi}{_vk}` and the returned state `s_ret_{bi}{_vk}` (abstract, with its
+                # `k_{bi}` and the returned state `s_ret_{bi}` (abstract, with its
                 # frame relation to `call_state`).  The exit-switch lemma then turns
-                # the run to the *function exit* into the run from `s_ret_{bi}{_vk}` with
-                # `k_{bi}{_vk}` fewer steps, so the walk continues from `s_ret_{bi}{_vk}`.
+                # the run to the *function exit* into the run from `s_ret_{bi}` with
+                # `k_{bi}` fewer steps, so the walk continues from `s_ret_{bi}`.
                 fuel_sub = f"({fuel_1} - {_TOTAL})"
                 # Linear recursion: the step measure fits the linear fuel, so the
                 # bound obligation is arithmetic.  Tree recursion (>= 2 self-calls)
@@ -19789,44 +10501,44 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 _hx30 = ("(by intro pc hmem; "
                          f"simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem; "
                          f"rcases hmem with h | h <;> (rw [h]; native_decide))")
-                A(f"{IND}have hx30ret_{bi}{_vk} : ∀ pc, pc ∈ [{_RETS}] → pc ≠ {ret} := "
+                A(f"{IND}have hx30ret_{bi} : ∀ pc, pc ∈ [{_RETS}] → pc ≠ {ret} := "
                   f"{_hx30}")
-                A(f"{IND}have hc_{bi}{_vk} := {name}_contract ({fuel_sub}) ({arg_term}) {call_state} "
-                  f"{_hfuel_proof} (by rfl) (by rfl) hbndbl_{bi}{_vk} hx30ret_{bi}{_vk}")
-                A(f"{IND}obtain ⟨k_{bi}{_vk}, s_ret_{bi}{_vk}, hk_{bi}{_vk}, hrun_{bi}{_vk}, hx0_{bi}{_vk}, hpc_{bi}{_vk}, "
-                   f"hfr_{bi}{_vk}, hmid_{bi}{_vk}⟩ := hc_{bi}{_vk}")
-                A(f"{IND}have hsw_{bi}{_vk} : arm64_go_exit {call_state} "
+                A(f"{IND}have hc_{bi} := {name}_contract ({fuel_sub}) ({arg_term}) {call_state} "
+                  f"{_hfuel_proof} (by rfl) (by rfl) hbndbl_{bi} hx30ret_{bi}")
+                A(f"{IND}obtain ⟨k_{bi}, s_ret_{bi}, hk_{bi}, hrun_{bi}, hx0_{bi}, hpc_{bi}, "
+                   f"hfr_{bi}, hmid_{bi}⟩ := hc_{bi}")
+                A(f"{IND}have hsw_{bi} : arm64_go_exit {call_state} "
                   f"{C} {EXIT} {fuel_1}")
-                A(f"{IND}    = arm64_go_exit s_ret_{bi}{_vk} {C} {EXIT} ({fuel_1} - k_{bi}{_vk}) := by")
-                A(f"{IND}  have h := arm64_go_exit_switch {call_state} s_ret_{bi}{_vk} {C} "
-                  f"{ret} {EXIT} k_{bi}{_vk} ({fuel_1} - k_{bi}{_vk}) hrun_{bi}{_vk} hpc_{bi}{_vk} (by omega)")
-                A(f"{IND}    hmid_{bi}{_vk}")
-                A(f"{IND}  rw [show k_{bi}{_vk} + ({fuel_1} - k_{bi}{_vk}) = {fuel_1} from by omega] at h")
+                A(f"{IND}    = arm64_go_exit s_ret_{bi} {C} {EXIT} ({fuel_1} - k_{bi}) := by")
+                A(f"{IND}  have h := arm64_go_exit_switch {call_state} s_ret_{bi} {C} "
+                  f"{ret} {EXIT} k_{bi} ({fuel_1} - k_{bi}) hrun_{bi} hpc_{bi} (by omega)")
+                A(f"{IND}    hmid_{bi}")
+                A(f"{IND}  rw [show k_{bi} + ({fuel_1} - k_{bi}) = {fuel_1} from by omega] at h")
                 A(f"{IND}  exact h")
-                A(f"{IND}rw [hsw_{bi}{_vk}]")
+                A(f"{IND}rw [hsw_{bi}]")
                 tgt_bi = start_to_bi.get(ret)
-                if tgt_bi is None or (tgt_bi, _ret_to) in path:
+                if tgt_bi is None or tgt_bi in path:
                     raise ValueError(f"unsupported bl continuation to {hex(ret)}")
                 else:
-                    # `s_ret_{bi}{_vk}` is abstract; its frame relation to the caller is
+                    # `s_ret_{bi}` is abstract; its frame relation to the caller is
                     # spelled out by `FrameOk`, so the continuation walk rewrites
                     # through those equalities instead of unfolding a concrete state.
-                    A(f"{IND}obtain ⟨hfr19_{bi}{_vk}, hfr20_{bi}{_vk}, hfr21_{bi}{_vk}, hfr22_{bi}{_vk}, hfr23_{bi}{_vk}, "
-                      f"hfr24_{bi}{_vk}, hfr25_{bi}{_vk}, hfr26_{bi}{_vk}, hfr27_{bi}{_vk}, hfr28_{bi}{_vk}, hfr29_{bi}{_vk}, "
-                      f"hfr30_{bi}{_vk}, hfrsp_{bi}{_vk}, hfrwin_{bi}{_vk}⟩ := hfr_{bi}{_vk}")
-                    A(f"{IND}have hfrread_{bi}{_vk} := FrameOk_read_at {call_state} s_ret_{bi}{_vk} hfrwin_{bi}{_vk}")
-                    A(f"{IND}simp only [{', '.join(list(reversed(ctx['flow_hsid'])) + ctx['flow_defs'] + ['arm64_reg', 'arm64_set_reg', 'Arm64State.init'])}] at hfrread_{bi}{_vk}")
-                    s_pc_facts[f"s_ret_{bi}{_vk}"] = f"hpc_{bi}{_vk}"
+                    A(f"{IND}obtain ⟨hfr19_{bi}, hfr20_{bi}, hfr21_{bi}, hfr22_{bi}, hfr23_{bi}, "
+                      f"hfr24_{bi}, hfr25_{bi}, hfr26_{bi}, hfr27_{bi}, hfr28_{bi}, hfr29_{bi}, "
+                      f"hfr30_{bi}, hfrsp_{bi}, hfrwin_{bi}⟩ := hfr_{bi}")
+                    A(f"{IND}have hfrread_{bi} := FrameOk_read_at {call_state} s_ret_{bi} hfrwin_{bi}")
+                    A(f"{IND}simp only [{', '.join(list(reversed(ctx['flow_hsid'])) + ctx['flow_defs'] + ['arm64_reg', 'arm64_set_reg', 'Arm64State.init'])}] at hfrread_{bi}")
+                    s_pc_facts[f"s_ret_{bi}"] = f"hpc_{bi}"
                     _ct = dict(ctx)
                     for _k in ("lets", "flow_hsid", "flow_defs", "flow_blocks", "conds"):
                         _ct[_k] = list(ctx.get(_k, []))
                     _ct["lets"] = _ct["lets"] + [
-                        f"hfrread_{bi}{_vk}", f"hfrsp_{bi}{_vk}",
-                        f"hfr19_{bi}{_vk}", f"hfr20_{bi}{_vk}", f"hfr21_{bi}{_vk}", f"hfr22_{bi}{_vk}",
-                        f"hfr23_{bi}{_vk}", f"hfr24_{bi}{_vk}", f"hfr25_{bi}{_vk}", f"hfr26_{bi}{_vk}",
-                        f"hfr27_{bi}{_vk}", f"hfr28_{bi}{_vk}", f"hfr29_{bi}{_vk}", f"hfr30_{bi}{_vk}",
-                        f"hx0_{bi}{_vk}"]
-                    emit_block(tgt_bi, f"s_ret_{bi}{_vk}", f"({fuel_1} - k_{bi}{_vk})", depth, path, _ct)
+                        f"hfrread_{bi}", f"hfrsp_{bi}",
+                        f"hfr19_{bi}", f"hfr20_{bi}", f"hfr21_{bi}", f"hfr22_{bi}",
+                        f"hfr23_{bi}", f"hfr24_{bi}", f"hfr25_{bi}", f"hfr26_{bi}",
+                        f"hfr27_{bi}", f"hfr28_{bi}", f"hfr29_{bi}", f"hfr30_{bi}",
+                        f"hx0_{bi}"]
+                    emit_block(tgt_bi, f"s_ret_{bi}", f"({fuel_1} - k_{bi})", depth, path, _ct)
         elif kind == "cbz":
             # pre-state is run exit (pc = the cbz pc); targets = [fall, taken]
             fall, taken = block["targets"]
@@ -19847,18 +10559,26 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             # the proposition `hcbz` states and the `hcond` about the source
             # condition. Two spellings of "bit b of register r" that could
             # disagree is how a proof ends up about a different instruction.
-            _condtxt = _branch_condtxt(r, s_cur, w, _bidx)
+            if _bidx in (52, 53):
+                _condtxt = _bit_test_condtxt(r, s_cur, w, _bidx)
+            elif _bidx == 51:
+                _condtxt = (f"arm64_matches_condition {w & 0xf} "
+                            f"{s_cur}.nzcv = true")
+            elif _bidx == 17:
+                _condtxt = f"arm64_reg {r} {s_cur} ≠ 0"
+            else:
+                _condtxt = f"arm64_reg {r} {s_cur} = 0"
             hpcb_proof = _pc_fact_lookup(s_cur)
             if hpcb_proof is None:
-                A(f"{IND}have hpcb_{bi}{_vk} : ({s_cur}).pc = {cbz_pc} := by change {cbz_pc} = {cbz_pc}; rfl")
+                A(f"{IND}have hpcb_{bi} : ({s_cur}).pc = {cbz_pc} := by change {cbz_pc} = {cbz_pc}; rfl")
             else:
-                A(f"{IND}have hpcb_{bi}{_vk} : ({s_cur}).pc = {cbz_pc} := {hpcb_proof}")
-            A(f"{IND}have hcbz_{bi}{_vk} : arm64_step {s_cur} {C} = some "
+                A(f"{IND}have hpcb_{bi} : ({s_cur}).pc = {cbz_pc} := {hpcb_proof}")
+            A(f"{IND}have hcbz_{bi} : arm64_step {s_cur} {C} = some "
               f"(if {_condtxt} then "
               f"({{ {s_cur} with pc := {taken} }} : Arm64State) "
               f"else ({{ {s_cur} with pc := {fall} }} : Arm64State)) := by")
-            A(f"{IND}  have hsr := {sr_name}_sr_{i} {s_cur} hpcb_{bi}{_vk}")
-            A(f"{IND}  rw [hpcb_{bi}{_vk}] at hsr")
+            A(f"{IND}  have hsr := {sr_name}_sr_{i} {s_cur} hpcb_{bi}")
+            A(f"{IND}  rw [hpcb_{bi}] at hsr")
             A(f"{IND}  exact hsr")
             cbz_force = ctx.get("cbz_force")
             # Source-level condition implemented by this conditional branch
@@ -19893,24 +10613,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 # holds the operand that path selected, and that operand's own
                 # condition is what the machine's answer is about.
                 _src = _sc_ctx["l"] if _sc_ctx["edge"] == "taken" else _sc_ctx["r"]
-            if _src is None and not is_contract:
-                # Explicit-src forced edge (round 29): this branch is not
-                # attributed in `_cbz_src_map` (a callee-internal
-                # conditional, or a codegen-invented guard), and the
-                # caller named its proposition over this theorem's
-                # binders.  The `hcond` below proves the register
-                # condition against that text exactly as for a mapped
-                # source condition (`reg = 0 ↔ ¬src`, the ordinary
-                # convention above).
-                _fe = ctx.get("forced_edge")
-                if (_fe is not None and _fe.get("src")
-                        and _fe.get("pc") == block["instrs"][-1]):
-                    _src = _fe["src"]
-                else:
-                    _fe2 = ctx.get("forced_edge2")
-                    if (_fe2 is not None and _fe2.get("src")
-                            and _fe2.get("pc") == block["instrs"][-1]):
-                        _src = _fe2["src"]
             if _src is not None:
                 _hsid = list(reversed(ctx["flow_hsid"])) if ctx["flow_hsid"] else []
                 _bdefs = list(ctx["flow_defs"])
@@ -19948,7 +10650,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 # reads for a LOOP's exit test, and a conditional branch's flag
                 # predicate is the same question, so the local copy is gone rather
                 # than reconciled.
-                _fls = _branch_flag_lemmas(_cset_blk, words)
+                _fls = [_COND_LEMMA.get(c) for c in _cset_conds(_cset_blk, words)]
+                _fls = [f for f in _fls if f is not None]
                 _fl = _COND_LEMMA.get(_cnd)
                 # **A `B.cond` BLOCK HAS NO CSET, so `_fls` came out EMPTY for it
                 # while `_fl` did not — and that asymmetry was a real defect:
@@ -19971,6 +10674,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 # list: that one names the operands a short-circuit `and`/`or`
                 # cset-ed, and mixing the branch's own field in would claim a flag
                 # the predicate is not.
+                if not _fls and _fl is not None:
+                    _fls = [_fl]
                 # A BIT TEST is the fourth question and the only one with no
                 # flag half at all: `TBZ`/`TBNZ` read one bit of a register and
                 # branch, so there is no cset that wrote the register (the
@@ -19995,7 +10700,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 _prior_blocks = (ctx.get("flow_blocks") or [bi])[:-1]
                 _hpriors = []
                 if _prior_blocks:
-                        _vars = [v for v in _entry_regs
+                        _vars = [v for v in _var_regs
                                  if re.search(rf"\b{re.escape(v)}\b", _src)]
                         # A `for i in range(…)` loop head compares the counter
                         # register against the bound register; the counter is
@@ -20008,27 +10713,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                                 and _rli[1] in _var_regs
                                 and _rli[1] not in _vars):
                             _ctr = (_rli[1], _rli[2])
-                        # Occurrence -> that visit's suffix (round 31,
-                        # locus 2): `visit_suffix` holds only the LAST
-                        # visit per block, so the plain visit's fact
-                        # was lost on a repeat entry (see the
-                        # `visit_suffixes` recording at `emit_block`
-                        # entry).  Each flow occurrence maps to its
-                        # own visit here, in flow order, so a plain
-                        # prior emits before the continuation blocks
-                        # that reduce to it.
-                        _occ = {}
-                        _prior_visits = []
-                        for _pb0 in _prior_blocks:
-                            _k0 = _occ.get(_pb0, 0)
-                            _occ[_pb0] = _k0 + 1
-                            _sufs = (ctx.get("visit_suffixes")
-                                     or {}).get(_pb0) or []
-                            _prior_visits.append(
-                                (_pb0, _sufs[_k0] if _k0 < len(_sufs)
-                                 else (ctx.get("visit_suffix")
-                                       or {}).get(_pb0, "")))
-                        for _pb, _pvs in _prior_visits:
+                        for _pb in _prior_blocks:
                             _pb_defs = list(run_info[_pb][4])
                             # ONE fact per (block, register, value) per PATH, and
                             # the name does not carry `bi`. The statement depends
@@ -20042,76 +10727,20 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                             # cannot collide with it (which the old name allowed
                             # only because `bi` differed).
                             _memo = ctx["hprior_memo"]
-                            # Round 30, locus 2, occurrence-keyed
-                            # (round 31): the fact is stated over THIS
-                            # occurrence's `s_<pb>` local — on a repeat
-                            # entry that is `s_<pb>_r<ret>`, on the
-                            # first entry the plain `s_<pb>` — so the
-                            # name, the memo key and the `hsid` rewrite
-                            # all carry that visit's suffix.  The
-                            # plain name on a repeat entry cited the
-                            # FIRST entry's local (out of scope / the
-                            # wrong state), which is the recorded
-                            # "fails Lean rather than stating falsely";
-                            # reading only the last visit's suffix
-                            # (the pre-r31 behaviour) lost the plain
-                            # fact the continuation blocks reduce to.
                             # `_hpriors` is appended AFTER the fact's own
                             # `simp only`, never before: a `have`'s own name is
                             # not in scope inside its proof, and `simp only`
                             # naming a local that is not there is an unknown
                             # identifier rather than a no-op.
                             for _v in _vars:
-                                _hp = f"hprior_{_pb}{_pvs}_{_v}"
-                                if (_pb, _pvs, _entry_regs[_v], _v) in _memo:
+                                _hp = f"hprior_{_pb}_{_v}"
+                                if (_pb, _var_regs[_v], _v) in _memo:
                                     _hpriors.append(_hp)
                                     continue
-                                _memo[(_pb, _pvs, _entry_regs[_v], _v)] = _hp
-                                A(f"{IND}have {_hp} : (s_{_pb}{_pvs}).x{_entry_regs[_v]} = {_v} := by")
-                                A(f"{IND}  rw [hsid_{_pb}{_pvs}]")
-                                # A block entered by a followed intra-image
-                                # call (round 29): its entry state is the
-                                # CALLER's state with pc/x30 overwritten,
-                                # and this register's value was set there
-                                # (the argument setup) — unfold the caller's
-                                # chain too, or the goal stops at the
-                                # caller's argument register with no fact
-                                # in scope to close it.
-                                _punfold = list(_pb_defs)
-                                # A block whose run LOADS the tracked
-                                # register (round 31, locus 2: an
-                                # epilogue restore `ldr x19, [sp, …]`)
-                                # leaves a `mem_read_u64 s_<pred>.mem …`
-                                # goal the block's own defs cannot
-                                # resolve — the slot's value was
-                                # written blocks earlier.  Same
-                                # treatment as the intra-image entry
-                                # above: unfold the whole predecessor
-                                # chain to the initial state, where
-                                # the `simp (disch := decide)` mem
-                                # lemmas resolve the write.
-                                _loads_v = False
-                                for _lpc in run_info[_pb][7]:
-                                    _lw = words.get(_lpc)
-                                    if _lw is None:
-                                        continue
-                                    _lidx = _step_branch_index(_lw)
-                                    if _lidx in (18, 62) \
-                                            and (_lw & 0x1f) == _entry_regs[_v]:
-                                        _loads_v = True
-                                        break
-                                    if _lidx in (22, 32) \
-                                            and _entry_regs[_v] in (
-                                                _lw & 0x1f,
-                                                (_lw >> 10) & 0x1f):
-                                        _loads_v = True
-                                        break
-                                if blocks[_pb]["start"] in _intra_target_starts \
-                                        or _loads_v:
-                                    _punfold = (list(reversed(ctx["flow_hsid"]))
-                                                + list(ctx["flow_defs"])
-                                                + _pb_defs)
-                                A(f"{IND}  simp only [{', '.join(_punfold + ['arm64_reg', 'arm64_set_reg', 'Arm64State.init'])}]")
+                                _memo[(_pb, _var_regs[_v], _v)] = _hp
+                                A(f"{IND}have {_hp} : (s_{_pb}).x{_var_regs[_v]} = {_v} := by")
+                                A(f"{IND}  rw [hsid_{_pb}]")
+                                A(f"{IND}  simp only [{', '.join(_pb_defs + ['arm64_reg', 'arm64_set_reg', 'Arm64State.init'])}]")
                                 A(f"{IND}  all_goals try simp (disch := decide) [mem_read_after_write_u64, "
                                   f"mem_read_after_write_u64_ne, mem_read_two_writes_same, UInt64.add_zero]")
                                 A(f"{IND}  all_goals try rfl")
@@ -20135,37 +10764,19 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                                 _hpriors.append(_hp)
                             if _ctr is not None:
                                 _cv, _crhs = _ctr
-                                _hp = f"hprior_c_{_pb}{_pvs}_ctr"
-                                if (_pb, _pvs, _var_regs[_cv], _crhs) in _memo:
+                                _hp = f"hprior_c_{_pb}_ctr"
+                                if (_pb, _var_regs[_cv], _crhs) in _memo:
                                     _hpriors.append(_hp)
                                     continue
-                                _memo[(_pb, _pvs, _var_regs[_cv], _crhs)] = _hp
-                                A(f"{IND}have {_hp} : (s_{_pb}{_pvs}).x{_var_regs[_cv]} = {_crhs} := by")
-                                A(f"{IND}  rw [hsid_{_pb}{_pvs}]")
+                                _memo[(_pb, _var_regs[_cv], _crhs)] = _hp
+                                A(f"{IND}have {_hp} : (s_{_pb}).x{_var_regs[_cv]} = {_crhs} := by")
+                                A(f"{IND}  rw [hsid_{_pb}]")
                                 A(f"{IND}  simp only [{', '.join(_pb_defs + ['arm64_reg', 'arm64_set_reg', 'Arm64State.init'])}]")
                                 A(f"{IND}  all_goals try simp (disch := decide) [mem_read_after_write_u64, "
                                   f"mem_read_after_write_u64_ne, mem_read_two_writes_same, UInt64.add_zero]")
                                 A(f"{IND}  all_goals try rfl")
                                 _hpriors.append(_hp)
-                # Constant conditions (e.g. `if 1:`) have no frame reads and no
-                # flag lemma; evaluate them directly via `_eval_closed_cond`.
-                const_cond = (
-                    _ast_conds[_i] if _i < len(_ast_conds) else "")
-                # An explicit-src forced edge (round 29: a codegen guard
-                # or a callee-internal conditional) has its `hcond`
-                # emitted and proved above against the caller's text —
-                # a register CBZ has no flag lemma by construction, so
-                # the frame/flag sanity check must not refuse it.
-                _fe_now = ctx.get("forced_edge")
-                _fe2_now = ctx.get("forced_edge2")
-                _forced_src_here = (
-                    _src is not None
-                    and ((_fe_now is not None and _fe_now.get("src")
-                          and _fe_now.get("pc") == block["instrs"][-1])
-                         or (_fe2_now is not None and _fe2_now.get("src")
-                             and _fe2_now.get("pc") == block["instrs"][-1])))
-                if not _is_bit_test and (not _Xs or _fl is None) \
-                        and not const_cond and not _forced_src_here:
+                if not _is_bit_test and (not _Xs or _fl is None):
                     # `NotImplementedError`, not `ValueError`: this is the same
                     # "I will not write a model I do not have" signal every
                     # other refusal in this file raises, and the TYPE is what
@@ -20185,95 +10796,73 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                         "(frame/flag unavailable)")
 
                 def _rw_spills(tolerant, line_instrs, cur_instrs, state):
-                    """The `rw` that resolves this path's spill reads, if any
-                    (as proof lines, see `_rw_spill_lines`)."""
-                    return _rw_spill_lines(IND, tolerant, line_instrs,
-                                           cur_instrs, state, words)
+                    """The `rw` that resolves this path's spill reads, if any.
+
+                    Emitted only when there IS a read to resolve. A path that
+                    spills nothing — which is every path of a bit-test
+                    condition whose operands are already in registers — has an
+                    empty rewrite list, and `rw []` is a rewrite with no lemmas:
+                    it closes no goal and reads in the generated file as a
+                    mistake rather than as "nothing to do here"."""
+                    rws = _hcond_mem_rws(line_instrs, cur_instrs, words, state)
+                    if rws:
+                        A(f"{IND}  {'try rw' if tolerant else 'rw'} "
+                          f"[{', '.join(rws)}]")
 
                 if _src is not None:
                     _hcond_stmt = (f"({_condtxt}) ↔ ¬({_src})" if _hcond_neg
                                   else f"({_condtxt}) ↔ ({_src})")
-                    A(f"{IND}have hcond_{bi}{_vk} : {_hcond_stmt} := by")
+                    A(f"{IND}have hcond_{bi} : {_hcond_stmt} := by")
 
                     def _hcond_close(chain, spill):
-                        """The shared closer of a conditional branch's `hcond`
-                        (the proof text is `_hcond_closer_lines`, which the
-                        generic per-block `_cond` fact shares)."""
-                        for _ln in _hcond_closer_lines(
-                                IND, chain, _fls, _src, spill(), _tw_defs):
-                            A(_ln)
+                        """The shared closer of a conditional branch's `hcond`.
 
-                    # Cite the block's generic `_cond` fact when this block
-                    # emitted one (`_cond_fact_blocks`, decided once at the
-                    # emission site) and this visit is the ordinary branch
-                    # that fact states.  The fact is about the block's exit
-                    # state over its ENTRY state, so the visit rewrites with
-                    # its own `hsid_<bi>` and applies the fact at `state`,
-                    # passing one entry hypothesis per source variable: the
-                    # `hprior_<pb>_<v>` fact for the block this visit's entry
-                    # state is built from.  That entry state reaches this
-                    # block as `s_<pb>` itself (a `seq`/`b` continuation) or
-                    # as `{ s_<pb> with pc := … }` (a branch edge), and a
-                    # pc-only update leaves every other field -- the tested
-                    # register among them -- definitionally `s_<pb>`'s, which
-                    # is what lets the `hprior` term check against the fact's
-                    # `hx_<v> : st.x<R> = <v>` binder.  Any other entry form
-                    # (a call's return local, the initial state) has no such
-                    # fact in scope and keeps the per-path closer below, as
-                    # do the shapes the fact's own cut excludes (a
-                    # short-circuit chain's branch or merge, a range-loop
-                    # head, a branch a prior block decides).
-                    _cite_hx = []
-                    _cite_ok = (bi in _cond_fact_blocks and _sc_self is None
-                                and not (_sc_ctx is not None
-                                         and _sc_ctx["m"] == block["start"])
-                                and _hcond_neg and not is_contract
-                                and cert_name is not None and m_run > 0)
-                    if _cite_ok:
-                        # The fact's binders, in the fact's own order: the
-                        # same comprehension `_gen_block_cond_fact` spells.
-                        _cite_vars = [v for v in _entry_regs
-                                      if re.search(rf"\b{re.escape(v)}\b", _src)]
-                        _entry_base = None
-                        _entry_suffix = ""
-                        # Round 30, locus 2: a repeat entry's state is
-                        # `s_<pb>_r<ret>`; the suffix is part of the
-                        # `hprior` name the fact was emitted under.
-                        _sb = re.fullmatch(r"s_(\d+)(_r[0-9a-f]+)?", state)
-                        if _sb is not None:
-                            _entry_base = int(_sb.group(1))
-                            _entry_suffix = _sb.group(2) or ""
-                        else:
-                            _ov = _PC_OVERRIDE_RE.fullmatch(state)
-                            if _ov is not None:
-                                _sb = re.fullmatch(
-                                    r"s_(\d+)(_r[0-9a-f]+)?", _ov.group(1))
-                                if _sb is not None:
-                                    _entry_base = int(_sb.group(1))
-                                    _entry_suffix = _sb.group(2) or ""
-                        # A narrow parameter's fact also binds its range
-                        # (`{v}w : {v} < bound`, `_gen_block_cond_fact`'s
-                        # `narrow_bounds`), and the universal theorem binds
-                        # the same hypothesis (`_narrow_param_hyps`, same
-                        # `_narrow_param_bound` reader), in scope here -- so
-                        # the application passes it after the entry fact, in
-                        # the fact's own binder order.  Without it the
-                        # application is a function awaiting the range proof.
-                        _cite_narrow = (dict(_narrow_param_bound(fn))
-                                        if fn else {})
-                        for _v in _cite_vars:
-                            _hp = f"hprior_{_entry_base}{_entry_suffix}_{_v}"
-                            if _entry_base is None or _hp not in _hpriors:
-                                _cite_ok = False
-                                break
-                            _cite_hx.append(f" {_v} {_hp}")
-                            if _v in _cite_narrow:
-                                _cite_hx.append(f" {_v}w")
-                    if _cite_ok:
-                        A(f"{IND}  rw [hsid_{bi}{_vk}]")
-                        A(f"{IND}  exact {name}_b{bi}_cond ({state}) hpc_{bi}{_vk}"
-                          f"{''.join(_cite_hx)}")
-                    elif _cset_bi != bi:
+                        **The order is the whole of it, and it is why the flag
+                        lemma `_fls` below is emitted as an explicit `rw` rather
+                        than left to the closing `simp`.**  `simp only` is
+                        IRREVERSIBLE: the moment `arm64_subs_flags` /
+                        `arm64_matches_condition` are unfolded, the predicate is
+                        a raw bitvector order and the `arm64_flag_*` lemma whose
+                        LHS is `arm64_matches_condition cc (arm64_subs_flags a
+                        b)` can never match again — so a closer whose `simp` set
+                        names that lemma still hands `bv_decide` an opaque
+                        `arm64_reg`/`arm64_matches_condition` term, which is the
+                        "potentially spurious counterexample" the `B.cond`-with-
+                        no-`CSET` defect produced on a conditional branch.
+                        The lemma has to fire FIRST, which is the order
+                        `_cond_flag_lines` already uses for a loop's exit test,
+                        and this is the same recipe for a branch.
+
+                        `try` and not `rw` is what makes it safe when the
+                        operands have not reduced: the rewrite is a no-op, the
+                        following `simp only` unfolds exactly as before, and the
+                        closing line is the one emitted without this step.  So a
+                        chain that closed on the old route closes on this one.
+                        """
+                        A(f"{IND}  simp only ["
+                          + ', '.join(list(chain) + ['arm64_reg',
+                                                     'arm64_set_reg'])
+                          + "]")
+                        spill()
+                        if _fls:
+                            A(f"{IND}  try rw [{', '.join(_fls)}]")
+                        # `try` because the `rw` above may have already
+                        # rewritten the predicate: on a path where the operands
+                        # HAD reduced, the flag lemma fires and this `simp only`
+                        # has nothing left to unfold, and Lean reports an
+                        # unperformed `simp only` on a goal it did not change as
+                        # "`simp` made no progress" rather than as a no-op.  The
+                        # two steps are alternatives, not a sequence.
+                        A(f"{IND}  try (simp only [arm64_subs_flags, "
+                          f"arm64_matches_condition])")
+                        # Handle CCMP: flags may be of form
+                        # `if arm64_matches_condition c s.nzcv then arm64_subs_flags a b else k`
+                        A(f"{IND}  try (split <;> simp_all)")
+                        A(f"{IND}  by_cases h : ({_src}) <;> simp ["
+                          + _simp_list("h", _fls, "Arm64State.init", _tw_defs)
+                          + "] <;> bv_decide")
+
+                    if _cset_bi != bi:
                         # The cset is in a PRIOR block on this path, so this
                         # block's own `qT` chain ends in that block's exit local
                         # and every block between has to be unfolded for the
@@ -20293,7 +10882,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                         # earlier block's store.
                         _cs_defs = (list(reversed(ctx["flow_hsid"]))
                                     + list(ctx["flow_defs"]))
-                        A(f"{IND}  rw [hsid_{bi}{_vk}]")
+                        A(f"{IND}  rw [hsid_{bi}]")
                         A(f"{IND}  simp only [arm64_reg_pc]")
                         _hcond_close(
                             list(def_names) + _cs_defs + _hpriors,
@@ -20302,29 +10891,17 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                                 blocks[bi]['instrs']
                                 + blocks[_cset_bi]['instrs'], _init))
                     elif _hpriors:
-                        # The branch reads a value an EARLIER block computed
-                        # and left in a register (`b = (a + 3) & 0xFFFF`, held
-                        # in x0 at `s_<pb>`). The `hprior_*` facts carry only
-                        # the source variables across blocks, so the closer
-                        # must unfold the path's whole chain (`hsid_*` and each
-                        # block's `qS`/`qT` defs, as the cset branch does) for
-                        # that register's value to reduce. Unfolding the chain
-                        # makes `s_<pb>` disappear from the goal, so the spill
-                        # reads are resolved against the expanded initial state
-                        # (`_init`) over every prior block's instructions, not
-                        # against `s_<pb>`. Otherwise the flag predicate keeps an
-                        # opaque `s_<pb>.x<R>` and `bv_decide` reports a
-                        # spurious counterexample at `hcond`.
-                        A(f"{IND}  rw [hsid_{bi}{_vk}]")
+                        # The prior block is opaque here (`s_{pb}`), so the
+                        # current block's spill addresses are relative to that
+                        # exit local, not to the expanded initial state.
+                        _pb_state = f"s_{_prior_blocks[-1]}"
+                        A(f"{IND}  rw [hsid_{bi}]")
                         A(f"{IND}  simp only [arm64_reg_pc]")
                         _hcond_close(
-                            list(def_names) + list(reversed(ctx["flow_hsid"]))
-                            + list(ctx["flow_defs"]) + _hpriors,
+                            list(def_names) + _hpriors,
                             lambda: _rw_spills(
-                                True, _all_instrs,
-                                [i for _pb in _prior_blocks
-                                 for i in blocks[_pb]['instrs']]
-                                + blocks[bi]['instrs'], _init))
+                                False, blocks[bi]['instrs'],
+                                blocks[bi]['instrs'], _pb_state))
                     else:
                         if _hsid:
                             A(f"{IND}  rw [{', '.join(_hsid)}]")
@@ -20356,18 +10933,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                     and _bidx == 16:
                 _reg_const = _cbz_reg_const(block, words, r)
             _taken_dead = (_reg_const is not None and _reg_const != 0)
-            # The emitter's overflow guard whose trap edge the range pass
-            # proved dead (`_overflow_guard_dead_taken`).  `_taken_dead` above
-            # is the compile-time-constant CBZ; this is the other half, and
-            # the two are separate because the contradiction's shape is the
-            # opposite one (`hC` vs the taken proposition).
-            _taken_edge_dead = (block["start"], taken) in _dead_edges
             if cbz_force == "taken":
                 raise ValueError("unsupported: forced-taken cbz branch condition")
             elif cbz_force == "fall":
                 raise ValueError("unsupported: forced-fall cbz branch condition")
             else:
-                A(f"{IND}by_cases hc_{bi}{_vk} : {_condtxt}")
+                A(f"{IND}by_cases hc_{bi} : {_condtxt}")
             if cbz_force is None:
                 A(f"{IND}·")
             BIND = IND if cbz_force is not None else IND + "  "
@@ -20381,80 +10952,16 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             _is_sc_self = _sc_self is not None
             _is_sc_merge = (_sc_ctx is not None and _src is not None
                             and _sc_ctx["m"] == block["start"])
-            # The one arm a `forced_branch` theorem takes.  The unselected arm
-            # still gets its own goal from `by_cases` (the walk is a tactic
-            # script, not a selection), and it is closed here by contradiction
-            # with the theorem's `hsel` -- the hypothesis that says which arm
-            # the inputs this theorem is about take.
-            _forced_edge = ctx.get("forced_edge")
-            _forced_here = (_forced_edge is not None and not is_contract
-                            and _src is not None
-                            and _forced_edge["pc"] == block["instrs"][-1])
-            # Round 30, locus 3: the second forced edge (source-crossed
-            # trap terminal) — same closing shape, its own `hsel2`.
-            _forced2_edge = ctx.get("forced_edge2")
-            _forced2_here = (_forced2_edge is not None and not is_contract
-                             and _src is not None
-                             and _forced2_edge["pc"] == block["instrs"][-1])
-            if _forced2_here and not _forced_here:
-                _forced_edge = _forced2_edge
-                _forced_here = True
-                _forced_hsel = "hsel2"
-            else:
-                _forced_hsel = "hsel"
             if _src is not None and not _is_sc_self and not _is_sc_merge:
-                A(f"{BIND}have hsrc_{bi}{_vk} : ¬({_src}) := hcond_{bi}{_vk}.mp hc_{bi}{_vk}")
+                A(f"{BIND}have hsrc_{bi} : ¬({_src}) := hcond_{bi}.mp hc_{bi}")
             elif _is_sc_merge:
-                for _ln in _sc_merge_hsrc(bi, _sc_ctx, _src, True, vk=_vk):
+                for _ln in _sc_merge_hsrc(bi, _sc_ctx, _src, True):
                     A(f"{BIND}{_ln}")
             elif _is_sc_self:
-                A(f"{BIND}have hscL_{bi}{_vk} : "
+                A(f"{BIND}have hscL_{bi} : "
                   + (f"¬({_src})" if _hcond_neg else f"({_src})")
-                  + f" := hcond_{bi}{_vk}.mp hc_{bi}{_vk}")
-            if _forced_here and not _forced_edge["taken"]:
-                # This theorem is about the FALL arm (`hsel : src`), so the
-                # taken goal -- whose premise is `¬src` -- is empty.
-                A(f"{BIND}exact absurd {_forced_hsel} hsrc_{bi}{_vk}")
-            elif _taken_edge_dead:
-                # The overflow guard's trap edge is DEAD: the range pass
-                # (`_overflow_guard_dead_taken`) proved the tested operand
-                # cannot overflow for any entry value, so the trap arm is not
-                # part of any run.  The proof obligation is the branch
-                # CONDITION's negation, and it is discharged here from the
-                # block's own defs plus the path's -- the same shape the
-                # stack-floor guard's `hguard` below uses, with `bv_decide`
-                # instead of `native_decide` because the state still mentions
-                # the free entry parameter: the fact is a bitvector identity
-                # over every `n`, which is exactly what `bv_decide` decides.  A
-                # wrong interval is therefore a FAILING proof, not a false
-                # theorem.
-                A(f"{BIND}have hguard_{bi}{_vk} : ¬({_condtxt}) := by")
-                if m_run > 0 and cert_name is not None:
-                    A(f"{BIND}  rw [hsid_{bi}{_vk}]")
-                _unfold = list(reversed(ctx.get("flow_hsid") or [])) + list(
-                    ctx.get("flow_defs") or []) + list(def_names) + [
-                    'arm64_reg', 'arm64_set_reg', 'Arm64State.init',
-                    'arm64_adds_flags', 'arm64_subs_flags',
-                    'arm64_matches_condition', 'movk_insert']
-                A(f"{BIND}  simp only [{', '.join(_unfold)}]")
-                # The `*` guard is the one whose operand is a MODEL function
-                # (`smulh64`, `Nat` division) that no bit-blaster sees through;
-                # `smulh64_overflow_check_eq_zero_of_band` is the library fact
-                # that the emitter's `SMULH`/`MUL`/`ASR`/`EOR` chain tests 0
-                # when the product cannot overflow, with the masked operand and
-                # the literal multiplier as its arguments.  It comes FIRST in
-                # the simp set on purpose: `UInt64`'s own `xor = 0 ↔ _ = _` simp
-                # lemma rewrites the same proposition to `smulh = asr` before the
-                # band lemma can match (measured), and with the lemma first the
-                # goal closes outright.  For the `B.VS` guards the lemma simply
-                # does not match and the rest of the set does what it did.
-                A(f"{BIND}  try simp (disch := decide) "
-                  f"[smulh64_overflow_check_eq_zero_of_band, "
-                  f"mem_read_after_write_u64, mem_read_after_write_u64_ne, "
-                  f"mem_read_two_writes_same]")
-                A(f"{BIND}  first | done | decide | bv_decide")
-                A(f"{BIND}exact absurd hc_{bi}{_vk} hguard_{bi}{_vk}")
-            elif _taken_dead:
+                  + f" := hcond_{bi}.mp hc_{bi}")
+            if _taken_dead:
                 _hsid_rev = list(reversed(ctx.get("flow_hsid") or []))
                 _bdefs = list(ctx.get("flow_defs") or [])
                 _unfold = _hsid_rev + _bdefs + ['arm64_reg', 'arm64_set_reg',
@@ -20464,33 +10971,33 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 A(f"{BIND}  simp (disch := decide) [mem_read_after_write_u64, "
                   f"mem_read_after_write_u64_ne, mem_read_two_writes_same]")
                 A(f"{BIND}  all_goals native_decide")
-                A(f"{BIND}exact absurd hc_{bi}{_vk} hne_{bi}")
+                A(f"{BIND}exact absurd hc_{bi} hne_{bi}")
             elif cbz_force != "fall":
                 if is_contract:
                     A(f"{BIND}let s_t : Arm64State := {_over(s_cur, taken)}")
                     A(f"{BIND}have hst : {_over(s_cur, taken)} = s_t := rfl")
-                    A(f"{BIND}have hs_{bi}{_vk} : arm64_step {s_cur} {C} = some s_t := by")
+                    A(f"{BIND}have hs_{bi} : arm64_step {s_cur} {C} = some s_t := by")
                     A(f"{BIND}  rw [← hst]")
-                    A(f"{BIND}  rw [hcbz_{bi}{_vk}, if_pos hc_{bi}{_vk}]")
+                    A(f"{BIND}  rw [hcbz_{bi}, if_pos hc_{bi}]")
                     A(f"{BIND}have hpc'_sc : s_t.pc = {taken} := by")
                     A(f"{BIND}  exact (congrArg (fun st => st.pc) hst.symm)")
                     A(f"{BIND}have hne_sc : {taken} ≠ {cbz_pc} := by omega")
                     A(f"{BIND}have hpc_sc : {cbz_pc} ≠ ({EXIT}) := by decide")
-                    A(f"{BIND}have hg_{bi}{_vk} := go_exit_step {s_cur} s_t "
-                      f"{C} {EXIT} {fuel_1} {taken} {cbz_pc} hs_{bi}{_vk} hpc'_sc hpcb_{bi}{_vk} "
+                    A(f"{BIND}have hg_{bi} := go_exit_step {s_cur} s_t "
+                      f"{C} {EXIT} {fuel_1} {taken} {cbz_pc} hs_{bi} hpc'_sc hpcb_{bi} "
                       f"hne_sc hpc_sc")
                 else:
-                    A(f"{BIND}have hs_{bi}{_vk} : arm64_step {s_cur} {C} = some "
+                    A(f"{BIND}have hs_{bi} : arm64_step {s_cur} {C} = some "
                       f"{_over(s_cur, taken)} := by")
-                    A(f"{BIND}  rw [hcbz_{bi}{_vk}, if_pos hc_{bi}{_vk}]")
-                    A(f"{BIND}have hg_{bi}{_vk} := go_exit_step {s_cur} {_over(s_cur, taken)} "
-                      f"{C} {EXIT} {fuel_1} {taken} {cbz_pc} hs_{bi}{_vk} (by rfl) hpcb_{bi}{_vk} "
+                    A(f"{BIND}  rw [hcbz_{bi}, if_pos hc_{bi}]")
+                    A(f"{BIND}have hg_{bi} := go_exit_step {s_cur} {_over(s_cur, taken)} "
+                      f"{C} {EXIT} {fuel_1} {taken} {cbz_pc} hs_{bi} (by rfl) hpcb_{bi} "
                       f"(by omega) ({exit_cond})")
-                A(f"{BIND}rw [show {fuel_1} + 1 = {fuel_next} from by omega] at hg_{bi}{_vk}")
-                A(f"{BIND}rw [hg_{bi}{_vk}]")
+                A(f"{BIND}rw [show {fuel_1} + 1 = {fuel_next} from by omega] at hg_{bi}")
+                A(f"{BIND}rw [hg_{bi}]")
                 tgt_bi = start_to_bi.get(taken)
                 _lc = ctx.get("loop_contract") if ctx else None
-                if tgt_bi is None or (tgt_bi, _ret_to) in path:
+                if tgt_bi is None or tgt_bi in path:
                     # A taken edge onto the path is a LOOP when the taken
                     # target is the loop's own top, and the loop contract
                     # discharges it; it is an impossible continuation
@@ -20505,7 +11012,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                         _emit_range_back_edge_contract(
                             A, IND, bi, ctx, s_cur, taken, _lc, fuel_1, name)
                         tgt_bi = None
-                if tgt_bi is not None and (tgt_bi, _ret_to) in path:
+                if tgt_bi is not None and (tgt_bi is None or tgt_bi in path):
                     raise ValueError(f"unsupported cbz taken continuation to "
                                      f"{hex(taken)}")
                 elif tgt_bi is not None:
@@ -20513,61 +11020,22 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                         emit_block(tgt_bi, "s_t", fuel_1, depth, path, ctx)
                     else:
                         _ct = dict(ctx)
-                        _ct["conds"] = ctx["conds"] + [(f"hc_{bi}{_vk}", True, r)]
+                        _ct["conds"] = ctx["conds"] + [(f"hc_{bi}", True, r)]
                         if _is_sc_self:
                             _ct["sc"] = dict(_sc_self, edge="taken",
-                                           lfname=f"hscL_{bi}{_vk}")
-                            _ct["branch_src"] = f"hscL_{bi}{_vk}"
-                            _ct["branch_srcs"] = list(ctx.get("branch_srcs", [])) + [f"hscL_{bi}{_vk}"]
+                                           lfname=f"hscL_{bi}")
+                            _ct["branch_src"] = f"hscL_{bi}"
+                            _ct["branch_srcs"] = list(ctx.get("branch_srcs", [])) + [f"hscL_{bi}"]
                         elif _src is not None:
-                            _ct["branch_src"] = f"hsrc_{bi}{_vk}"
-                            _ct["branch_srcs"] = list(ctx.get("branch_srcs", [])) + [f"hsrc_{bi}{_vk}"]
+                            _ct["branch_src"] = f"hsrc_{bi}"
+                            _ct["branch_srcs"] = list(ctx.get("branch_srcs", [])) + [f"hsrc_{bi}"]
                         emit_block(tgt_bi, f"{_over(s_cur, taken)}",
                                    fuel_1, depth + 1, path, _ct)
             # fall branch
             if cbz_force is None:
                 A(f"{IND}·")
-            if (block["start"], fall) in _dead_edges:
-                # The stack-floor guard's trap arm.  `hc_{bi}{_vk}` here is
-                # `¬(arm64_matches_condition 2 s_cur.nzcv)`, and the model
-                # takes the branch for every state the run visits: the floor
-                # word is read from memory the run never writes (the walk
-                # starts at `Arm64State.init`, whose `mem` is zero), so the
-                # compare cannot borrow.  That theorem is proved here from the
-                # block's own run rather than assumed, so this arm is closed
-                # by a fact Lean checks, not by the recognizer's opinion.
-                A(f"{IND}  have hguard_{bi}{_vk} : {_condtxt} := by")
-                if m_run > 0 and cert_name is not None:
-                    A(f"{IND}    rw [hsid_{bi}{_vk}]")
-                # The guard's state is a CHAIN: `hsid_{bi}{_vk}` names `s_{bi}{_vk}` in
-                # terms of the previous block's state, which `hsid_{prev}`
-                # names in turn, back to `Arm64State.init`.  Unfolding only
-                # this block's own defs leaves the earlier `s_k` as free
-                # variables, and `native_decide` refuses a goal that has any
-                # ("Expected type must not contain free variables") -- so the
-                # path-scoped hsids and block defs go in, exactly as the
-                # taken-dead `cbz` arm's `hne` does above.
-                _unfold = list(reversed(ctx.get("flow_hsid") or [])) + list(
-                    ctx.get("flow_defs") or []) + list(def_names) + [
-                    'arm64_reg', 'arm64_set_reg', 'Arm64State.init',
-                    'arm64_subs_flags', 'arm64_matches_condition',
-                    'mem_read_u64', 'mem_write_u64', 'mem_write_u32',
-                    'mem_write_u16', 'mem_write_u8']
-                A(f"{IND}    simp only [{', '.join(_unfold)}]")
-                # The prologue stored the free input (`n`, a callee-saved
-                # register's value) on the stack, so the floor-word read still
-                # MENTIONS it under the write chain even though the answer does
-                # not depend on it; `native_decide` takes only a closed goal.
-                # The address facts are decidable, so resolve the reads first
-                # (the taken-dead `cbz` arm's `hne` does the same), then
-                # decide what is left.
-                A(f"{IND}    try simp (disch := decide) [mem_read_after_write_u64, "
-                  f"mem_read_after_write_u64_ne, mem_read_two_writes_same]")
-                A(f"{IND}    all_goals native_decide")
-                A(f"{IND}  exact absurd hguard_{bi}{_vk} hc_{bi}{_vk}")
-                return
             if _is_sc_self:
-                A(f"{IND}  have hscL_{bi}{_vk} : "
+                A(f"{IND}  have hscL_{bi} : "
                   + (f"({_src})" if _hcond_neg else f"¬({_src})")
                   + " := by")
                 if _hcond_neg:
@@ -20575,52 +11043,48 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                     # `by_cases` hands back the two cases in the right shape.
                     A(f"{IND}    by_cases h2 : ({_src})")
                     A(f"{IND}    · exact h2")
-                    A(f"{IND}    · exact absurd (hc_{bi}{_vk} (hcond_{bi}{_vk}.mpr h2)) (by simp)")
+                    A(f"{IND}    · exact absurd (hc_{bi} (hcond_{bi}.mpr h2)) (by simp)")
                 else:
                     # Target is `¬_src`, a function, so `intro` types the
                     # binder AS `_src` — which is the whole difficulty: a `fun`
                     # lambda's binder would be `X = 0`, and `hcond.mpr` wants
                     # `¬(X ≠ 0)`.
                     A(f"{IND}    intro hx")
-                    A(f"{IND}    exact hc_{bi}{_vk} (hcond_{bi}{_vk}.mpr hx)")
+                    A(f"{IND}    exact hc_{bi} (hcond_{bi}.mpr hx)")
             elif _is_sc_merge:
-                for _ln in _sc_merge_hsrc(bi, _sc_ctx, _src, False, vk=_vk):
+                for _ln in _sc_merge_hsrc(bi, _sc_ctx, _src, False):
                     A(f"{IND}  {_ln}")
             elif _src is not None and not is_contract:
                 _fb = IND + "  "
-                A(f"{_fb}have hsrc_{bi}{_vk} : ({_src}) := by")
+                A(f"{_fb}have hsrc_{bi} : ({_src}) := by")
                 A(f"{_fb}  by_cases h : ({_src})")
                 A(f"{_fb}  · exact h")
-                A(f"{_fb}  · exact absurd (hc_{bi}{_vk} (hcond_{bi}{_vk}.mpr h)) (by simp)")
-            if _forced_here and _forced_edge["taken"]:
-                # This theorem is about the TAKEN arm (`hsel : ¬src`), so the
-                # fall goal -- whose premise is `src` -- is empty.
-                A(f"{IND}  exact absurd hsrc_{bi}{_vk} {_forced_hsel}")
-            elif cbz_force != "taken":
+                A(f"{_fb}  · exact absurd (hc_{bi} (hcond_{bi}.mpr h)) (by simp)")
+            if cbz_force != "taken":
                 if is_contract:
                     A(f"{IND}let s_f : Arm64State := {_over(s_cur, fall)}")
                     A(f"{IND}have hsf : {_over(s_cur, fall)} = s_f := rfl")
-                    A(f"{IND}have hs_{bi}{_vk} : arm64_step {s_cur} {C} = some s_f := by")
+                    A(f"{IND}have hs_{bi} : arm64_step {s_cur} {C} = some s_f := by")
                     A(f"{BIND}  rw [← hsf]")
-                    A(f"{BIND}  rw [hcbz_{bi}{_vk}, if_neg hc_{bi}{_vk}]")
+                    A(f"{BIND}  rw [hcbz_{bi}, if_neg hc_{bi}]")
                     A(f"{BIND}have hpc'_sc : s_f.pc = {fall} := by")
                     A(f"{BIND}  exact (congrArg (fun st => st.pc) hsf.symm)")
                     A(f"{BIND}have hne_sc : {fall} ≠ {cbz_pc} := by omega")
                     A(f"{BIND}have hpc_sc : {cbz_pc} ≠ ({EXIT}) := by decide")
-                    A(f"{BIND}have hg_{bi}{_vk} := go_exit_step {s_cur} s_f "
-                      f"{C} {EXIT} {fuel_1} {fall} {cbz_pc} hs_{bi}{_vk} hpc'_sc hpcb_{bi}{_vk} "
+                    A(f"{BIND}have hg_{bi} := go_exit_step {s_cur} s_f "
+                      f"{C} {EXIT} {fuel_1} {fall} {cbz_pc} hs_{bi} hpc'_sc hpcb_{bi} "
                       f"hne_sc hpc_sc")
                 else:
-                    A(f"{IND}  have hs_{bi}{_vk} : arm64_step {s_cur} {C} = some "
+                    A(f"{IND}  have hs_{bi} : arm64_step {s_cur} {C} = some "
                       f"{_over(s_cur, fall)} := by")
-                    A(f"{BIND}  rw [hcbz_{bi}{_vk}, if_neg hc_{bi}{_vk}]")
-                    A(f"{BIND}have hg_{bi}{_vk} := go_exit_step {s_cur} {_over(s_cur, fall)} "
-                      f"{C} {EXIT} {fuel_1} {fall} {cbz_pc} hs_{bi}{_vk} (by rfl) hpcb_{bi}{_vk} "
+                    A(f"{BIND}  rw [hcbz_{bi}, if_neg hc_{bi}]")
+                    A(f"{BIND}have hg_{bi} := go_exit_step {s_cur} {_over(s_cur, fall)} "
+                      f"{C} {EXIT} {fuel_1} {fall} {cbz_pc} hs_{bi} (by rfl) hpcb_{bi} "
                       f"(by omega) ({exit_cond})")
-                A(f"{BIND}rw [show {fuel_1} + 1 = {fuel_next} from by omega] at hg_{bi}{_vk}")
-                A(f"{BIND}rw [hg_{bi}{_vk}]")
+                A(f"{BIND}rw [show {fuel_1} + 1 = {fuel_next} from by omega] at hg_{bi}")
+                A(f"{BIND}rw [hg_{bi}]")
                 tgt_bi = start_to_bi.get(fall)
-                if tgt_bi is None or (tgt_bi, _ret_to) in path:
+                if tgt_bi is None or tgt_bi in path:
                     import os as _os
                     if _os.environ.get("ARMPROOF_DEBUG"):
                         print("BLOCKS:", [(hex(b["start"]), b["kind"]) for b in blocks])
@@ -20632,15 +11096,15 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                         emit_block(tgt_bi, "s_f", fuel_1, depth, path, ctx)
                     else:
                         _cf = dict(ctx)
-                        _cf["conds"] = ctx["conds"] + [(f"hc_{bi}{_vk}", False, r)]
+                        _cf["conds"] = ctx["conds"] + [(f"hc_{bi}", False, r)]
                         if _is_sc_self:
                             _cf["sc"] = dict(_sc_self, edge="fall",
-                                              lfname=f"hscL_{bi}{_vk}")
-                            _cf["branch_src"] = f"hscL_{bi}{_vk}"
-                            _cf["branch_srcs"] = list(ctx.get("branch_srcs", [])) + [f"hscL_{bi}{_vk}"]
+                                              lfname=f"hscL_{bi}")
+                            _cf["branch_src"] = f"hscL_{bi}"
+                            _cf["branch_srcs"] = list(ctx.get("branch_srcs", [])) + [f"hscL_{bi}"]
                         elif _is_sc_merge or (_src is not None and not is_contract):
-                            _cf["branch_src"] = f"hsrc_{bi}{_vk}"
-                            _cf["branch_srcs"] = list(ctx.get("branch_srcs", [])) + [f"hsrc_{bi}{_vk}"]
+                            _cf["branch_src"] = f"hsrc_{bi}"
+                            _cf["branch_srcs"] = list(ctx.get("branch_srcs", [])) + [f"hsrc_{bi}"]
                         emit_block(tgt_bi, f"{_over(s_cur, fall)}",
                                    fuel_1, depth + 1, path, _cf)
 
@@ -20661,9 +11125,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         block = blocks[bi]
         kind = block["kind"]
         cert_name, mid_name, exit_expr, m_run, def_names, is_ret, run_last_pc, run_pcs = run_info[bi]
-        _svc_arg = (" " + _svc_hyp[0]) if (
-            _svc_hyp is not None
-            and any(pc in _svc_sites for pc in run_pcs)) else ""
         IND = "  " * (depth + 1)
         path = path | {bi}
         n = _rn[0]
@@ -20714,7 +11175,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 A(f"{IND}  exact fun h => hx30ret {run_last_pc} (by decide) h.symm")
                 hj = f" hj_{n}"
             A(f"{IND}have hcert_{n} : arm64_runs {C} {m_run} ({cur}) = some ({rhs}) := "
-              f"{cert_name} _ {cur_pc}{hj}{_svc_arg}")
+              f"{cert_name} _ {cur_pc}{hj}")
             A(f"{IND}have hrun_ex_{n} : ∃ s : Arm64State, arm64_runs {C} {m_run} ({cur}) "
               f"= some s := ⟨({rhs}), hcert_{n}⟩")
             A(f"{IND}rcases hrun_ex_{n} with ⟨s_{n}, hrun_{n}⟩")
@@ -20724,7 +11185,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             A(f"{IND}  rw [runs_append_some {C} ({acc}) {m_run} {st0} ({cur}) {hacc}]")
             A(f"{IND}  exact hrun_{n}")
             append_avoid(acc, m_run, cur, hacc,
-                         f"({mid_name} {exit_pc} ({cur}) {cur_pc} (by simp){_svc_arg})", "block")
+                         f"({mid_name} {exit_pc} ({cur}) {cur_pc} (by simp))", "block")
             if not is_ret:
                 rhs_pc = run_pcs[-1] + 4
                 A(f"{IND}have hpc_{n} : (s_{n}).pc = {rhs_pc} := by rw [hsid_{n}]")
@@ -20926,10 +11387,8 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
               f"(by intro pc hmem; simp only [List.mem_cons, List.not_mem_nil, or_false] at hmem; "
               f"rcases hmem with h | h <;> (rw [h]; native_decide))")
             if ctx.get("tree"):
-                tree_ih = ctx.get("tree_ih", ["ih1", "ih2"])
-                tree_subargs = ctx.get("tree_subargs", ["arg - 1", "arg - 2"])
-                _ih = tree_ih[_ci % len(tree_ih)]
-                _subarg = tree_subargs[_ci % len(tree_subargs)]
+                _ih = ctx["tree_ih"][_ci]
+                _subarg = ctx["tree_subargs"][_ci]
             else:
                 _ih, _subarg = "ih", "arg - 1"
             A(f"{IND}have hx0sub_{n} : ({call_state}).x0 = {_subarg} := by")
@@ -21400,31 +11859,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
             + ((", " + _fr0["init_extra"]) if _fr0.get("init_extra") else "")
             + " }")
     _fr = frame or {}
-    # The dynamic-write assumption reaches the top-level theorem through the
-    # SAME `hyps` channel a frame contract uses for its own binders -- one
-    # mechanism, not a second spelling of "extra hypothesis".  It comes after
-    # the entry's `n` so a caller says `{thm} n svc_write_assumed`, which is
-    # the order the dylib termination theorem (`_dylib_total_proof`) applies.
-    if _svc_hyp is not None:
-        _fr = dict(_fr, hyps=(list(_fr.get("hyps") or [])
-                              + [(_svc_hyp[0], _svc_hyp[1], None)]))
-    # The arm a source conditional selects, when the caller asked for ONE arm
-    # (`forced_branch`): the reachability claim is true only under that
-    # direction, so it is a BINDER of the theorem rather than an assertion in
-    # its statement, and the walk closes the other arm by contradiction.  It
-    # comes last, after every other hypothesis the shape can carry, and the
-    # shape check above excluded all of them except this one.
-    if _forced_src is not None:
-        _sel_prop = (f"¬({_forced_src})" if forced_branch["taken"]
-                     else f"({_forced_src})")
-        _hyps = list(_fr.get("hyps") or []) + [("hsel", _sel_prop, None)]
-        if _also_src is not None:
-            # Round 30, locus 3: the second edge's selecting hypothesis,
-            # in the same sign convention as the main edge's.
-            _sel2_prop = (f"¬({_also_src})" if _also["taken"]
-                          else f"({_also_src})")
-            _hyps.append(("hsel2", _sel2_prop, None))
-        _fr = dict(_fr, hyps=_hyps)
     # The `frame` dict is this emitter's EXPLICIT-STATEMENT channel: it is how a
     # caller says "the terminal proposition is not `s.x0 = mojo n`".  The three
     # keyword arguments above are the same channel spelled directly, for the
@@ -21462,1719 +11896,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # receiver (`n v : UInt64`), so it keeps the parentheses the callers always
     # wrote; the entry-point default is `_entry_binders`, which brings its own.
     _params = _fr.get("params")
-    # `_none_br` is computed here, before the walk's shared continuation
-    # lemma is emitted: the lemma's conclusion must carry the SAME none arm
-    # as the universal statement below, and computing it once is what keeps
-    # the two from being able to disagree.
-    #
-    # The none branch of the statement.  `none => True` is the honest universal
-    # claim for a function the walk closes at a trap `BL` (`_trap_stop`): the
-    # run HALTS at the trap, or returns the model — both are stated, and the
-    # trap path is the one the walk discharges with `hnone` rather than a value
-    # flow, because the model cannot return from the trap (its `BL` targets a
-    # trampoline outside the code slice, where `arm64_step` answers `none`).
-    # For a function without such a path the run never halts early, and
-    # `none => False` stays — the stronger claim, unchanged byte for byte.
-    # A trap-exit walk (round 29, locus 3) states reachability OF the
-    # trap stop: its `none` arm is False (`some` at the stop is the
-    # claim), never the weakening above.
-    _none_br = "False" if trap_exit else (
-        "True" if (_trap_stop or _trap_branch_reach) else "False")
-
-    # --- the compositional walk over the block sequence (part2 step 4) ------
-    #
-    # part2 step 4, FIRST INCREMENT -- the one-merge "terminal-at-merge"
-    # shape (landed by 896c5aea9).  The DFS above
-    # emits the whole continuation below a `cbz` once per CFG path through it,
-    # so every block below the branch is re-visited per leaf (the Done-when
-    # test's measurement: `bigbody`'s `hcond`/`h_adv` counts 1/2/4/8/16/32
-    # over its six conditions; `condassign`'s `h_adv_4` twice).  A branch
-    # whose two arms CONVERGE at the return block can instead emit everything
-    # below the branch ONCE:
-    #
-    #   * a top-level lemma `{name}_cont_1`, generic in the merge entry state
-    #     `st`, taking the arm-proved facts as hypotheses -- the entry pc, the
-    #     ret block's `x30` side condition, and the terminal value fact -- and
-    #     carrying the rest of the walk (the ret advance, the hit, the
-    #     terminal) inside itself;
-    #   * each arm emits its edge, its arm-block advances, the three
-    #     hypotheses (the leaf texts this generator already emits, over the
-    #     arm's own CONCRETE state -- the per-leaf cost, but paid once per ARM
-    #     and not once per leaf below), and `exact`s the lemma at its own
-    #     entry state and fuel.
-    #
-    # The lemma is elaborated once; the arms carry only their own hypotheses,
-    # so the block below the merge is ADVANCED once (`h_adv` count 1, the
-    # Done-when test's clause (c)) no matter how many paths reach it.
-    #
-    # This increment covers ONE merge whose continuation below it is
-    # straight-line to the ret block ("terminal-at-merge"): the merged state's
-    # only unknowns are the three hypotheses, so the terminal value fact
-    # (`hres`) is stated AT the merge and each arm proves it with today's
-    # leaf terminal flow over its own state.  The NESTED-merge shape
-    # (`bigbody`: each merge's continuation contains the next branch) needs
-    # the invariant to carry the branch-selected values ACROSS merges -- the
-    # doc's step-1/2 summaries composed at the merge, plus the frame reads the
-    # ret block's side conditions make under an opaque state -- and is the
-    # next increment; the planner refuses that shape to the DFS here.
-    #
-    # Every shape the planner does not cover plans nothing and keeps the DFS
-    # byte-for-byte, which is what makes the switchover bisectable:
-    # `_WALK_COMPOSITIONAL = False` is the same cut from the other side.
-
-    def _walk_next(bi):
-        """The unique successor block of a seq/b block, or None."""
-        b = blocks[bi]
-        if b["kind"] == "seq":
-            return start_to_bi.get(b["instrs"][-1] + 4)
-        if b["kind"] == "b":
-            return start_to_bi.get(b["targets"][0])
-        return None
-
-    def _walk_lane_ok():
-        """The lane gate both walk planners share: the default value-flow
-        walk of `generate_arm64_proof`.  A frame contract, a halt-only/
-        reachability statement, an assumed svc write, recursion, a loop
-        contract, a narrow typed parameter, a wider entry or a non-default
-        proposition all keep the DFS."""
-        if not _WALK_COMPOSITIONAL:
-            return False
-        if frame or no_change or halt_only or _svc_hyp is not None:
-            return False
-        if recursive or _tree or _loop_contract is not None:
-            return False
-        if _narrow_param_hyps(fn, fuel):
-            return False
-        if entry_arity > 1 or not _prop.startswith("s.x0 = "):
-            return False
-        return True
-
-    def _arm_blocks(target_pc):
-        """(path, end): the seq/b blocks from a branch target and the block
-        the chain converges at.  (None, None) when the target is not an
-        in-image reachable block, the chain leaves the image, or it loops.
-        """
-        path = []
-        seen_local = set()
-        cur = start_to_bi.get(target_pc)
-        if cur is None or cur not in _reach_i:
-            return None, None
-        while cur not in seen_local:
-            seen_local.add(cur)
-            if cur not in _reach_i:
-                return None, None
-            if blocks[cur]["kind"] in ("seq", "b"):
-                path.append(cur)
-                cur = _walk_next(cur)
-                if cur is None:
-                    return None, None
-                continue
-            return path, cur
-        return None, None
-
-    def _plan_terminal_walk():
-        """The walk plan for the terminal-at-merge shape, else None.
-
-        None is the DFS: every refusal here keeps the emitted proof exactly
-        as `_gen_universal_e2e_cfg` emits it today.
-        """
-        if not _walk_lane_ok():
-            return None
-        # No call anywhere reachable: the walk region is seq/b/cbz/ret only
-        # (a `bl` arm's callee return is the recursion contract's, not this).
-        if any(blocks[i]["kind"] == "bl" for i in _reach_i):
-            return None
-
-        seen = set()
-        entry = []
-        C_bi = None
-        cur = 0
-        while True:
-            if cur in seen or cur not in _reach_i:
-                return None
-            seen.add(cur)
-            entry.append(cur)
-            b = blocks[cur]
-            if b["kind"] in ("seq", "b"):
-                nxt = _walk_next(cur)
-                if nxt is None:
-                    return None
-                cur = nxt
-                continue
-            if b["kind"] == "cbz":
-                fall, taken = b["targets"]
-                if (b["start"], fall) in _dead_edges:
-                    # A stack-floor guard: the fall arm is the dead trap edge
-                    # (closed by absurdity at the visit), the taken arm is the
-                    # walk's continuation.
-                    cur = start_to_bi.get(taken)
-                    if cur is None:
-                        return None
-                    continue
-                # The first LIVE branch is the merge candidate.  It must be an
-                # ordinary source cbz with its generic fact -- the shapes the
-                # fact's cut excludes (a short-circuit chain's branch or merge,
-                # a range-loop head) and a branch with no source condition keep
-                # the per-path DFS.
-                if _cbz_src_map.get(b["start"]) is None:
-                    return None
-                if cur not in _cond_fact_blocks:
-                    return None
-                if (b["start"] in _sc_by_merge
-                        or any(v["s"] == b["start"]
-                               for v in _sc_by_merge.values())):
-                    return None
-                if _rli_top is not None and _rli_top[0] == b["start"]:
-                    return None
-                if run_info[cur][0] is None or run_info[cur][3] == 0:
-                    return None
-                C_bi = cur
-                break
-            # A ret/halt block before any live branch: nothing to share.
-            return None
-        if C_bi is None:
-            return None
-        fall, taken = blocks[C_bi]["targets"]
-        if fall == taken:
-            return None
-        tp, tc_end = _arm_blocks(taken)
-        fp, fc_end = _arm_blocks(fall)
-        if tp is None or fp is None or tc_end != fc_end:
-            return None
-        M_bi = tc_end
-        if M_bi in seen or M_bi == C_bi:
-            return None
-        # The arms must be disjoint and disjoint from the entry path.  An arm
-        # is a chain of seq blocks and unconditional `b` edges (the `else` arm
-        # of `if c: x = 1 else: x = 0` is a `b` to the merge); a branch below
-        # the merge is the nested-merge shape and is refused by the convergence
-        # check below.
-        if set(tp) & seen or set(fp) & seen or set(tp) & set(fp):
-            return None
-        if any(blocks[i]["kind"] not in ("seq", "b") for i in tp) or \
-                any(blocks[i]["kind"] not in ("seq", "b") for i in fp):
-            return None
-        # The convergence block must BE the return block: this increment's
-        # continuation below the merge is the ret advance plus the terminal,
-        # nothing else.  (A cbz or a `b` there means a branch below the
-        # merge -- the nested-merge shape -- and a seq there means the arms
-        # converge before the ret, which `_arm_blocks` follows to its end.)
-        if blocks[M_bi]["kind"] != "ret":
-            return None
-        R_bi = M_bi
-        cert_name, _mid_name, _exit_expr, m_run, _def_names, is_ret, \
-            _run_last_pc, _run_pcs = run_info[R_bi]
-        if cert_name is None or m_run == 0 or not is_ret:
-            return None
-        if _run_last_pc + 4 == exit_pc:
-            # the `_halts` shape (the run ends AT the halt address): a
-            # different close, not this increment's
-            return None
-        # every planned block carries a certificate the walk advances with
-        for i in entry + tp + fp + [C_bi, R_bi]:
-            if run_info[i][0] is None or run_info[i][3] == 0:
-                return None
-        # The plan must cover EXACTLY the reachable blocks: a reachable block
-        # the plan does not visit is a path the DFS would explore and this
-        # walk would silently drop.
-        planned = set(entry) | set(tp) | set(fp) | {C_bi, R_bi}
-        if planned != set(_reach_i):
-            return None
-        return {"kind": "terminal", "entry": entry, "C_bi": C_bi, "tp": tp,
-                "fp": fp, "M_bi": M_bi, "R_bi": R_bi}
-
-    def _plan_nested_walk():
-        """The walk plan for the NESTED-merge shape, else None.
-
-        K >= 1 source branches in sequence, each merge's arms a seq/b chain
-        converging at the NEXT branch -- or, below the last merge, at the
-        stack-floor guard chain and the ret block.  The branch-selected
-        register values are carried across merges as hypotheses of a chain of
-        shared continuation lemmas (`{name}_cont_K` .. `{name}_cont_1`), so
-        every block below a merge is advanced ONCE, not once per CFG path
-        through it.
-
-        None is the DFS: every refusal here keeps the emitted proof exactly
-        as `_gen_universal_e2e_cfg` emits it today.
-        """
-        if not _walk_lane_ok():
-            return None
-        _param = fn.params[0][0] if (fn is not None and fn.params) else None
-        if _param is None or _param not in _var_regs:
-            return None
-        _param_reg = _var_regs[_param]
-        # Reachable `bl` blocks: only the guard-trap shape -- the BL's target
-        # outside the code slice (the model answers `none` there, closed by
-        # the reusable trap closure) and the fall-through NOT reachable (the
-        # machine never returns into it).
-        for i in _reach_i:
-            b = blocks[i]
-            if b["kind"] == "bl":
-                _fall, _tgt = b["targets"]
-                if _tgt == exit_pc or (base <= _tgt < base + len(code)):
-                    return None
-                if _fall in _reach_i:
-                    return None
-
-        def _is_branch(bi):
-            """A source-condition cbz carrying its generic fact: the same cut
-            `_plan_terminal_walk` applies to its first live branch."""
-            b = blocks[bi]
-            if b["kind"] != "cbz":
-                return False
-            if _cbz_src_map.get(b["start"]) is None:
-                return False
-            if bi not in _cond_fact_blocks:
-                return False
-            if (b["start"] in _sc_by_merge
-                    or any(v["s"] == b["start"]
-                           for v in _sc_by_merge.values())):
-                return False
-            if _rli_top is not None and _rli_top[0] == b["start"]:
-                return False
-            if run_info[bi][0] is None or run_info[bi][3] == 0:
-                return False
-            # the condition reads only the parameter: the carried entry
-            # hypothesis is `st.x<param> = n`, and a condition reading a
-            # local would need that local's branch-selected value as a
-            # concrete hypothesis, which an opaque merge state cannot give.
-            _src = _cbz_src_map[b["start"]]
-            for _v in _var_regs:
-                if re.search(rf"\b{re.escape(_v)}\b", _src):
-                    if _var_regs[_v] != _param_reg:
-                        return False
-            return True
-
-        def _arm_plain(bi):
-            """An arm block the frame carry tolerates: no sp write, no mem
-            write, every step readable.  An arm that touches sp or mem breaks
-            the carried `hx30`/frame facts (the epilogue over the arm state
-            would no longer be the epilogue over the merge state)."""
-            for pc in blocks[bi]["instrs"]:
-                w = words.get(pc)
-                if w is None:
-                    return False
-                idx = _step_branch_index(w)
-                wr = _regs_written(w, idx)
-                if wr is None or 31 in wr:
-                    return False
-                rhs = _step_rhs(w, idx)
-                if rhs is None or "mem_write" in rhs:
-                    return False
-            return True
-
-        def _chain_steps(chain):
-            """Worst-case go_exit steps one arm chain executes (runs plus the
-            `b` edges; a chain's last seq block falls into the merge with no
-            extra step)."""
-            tot = 0
-            for bi in chain:
-                tot += run_info[bi][3]
-                if blocks[bi]["kind"] == "b":
-                    tot += 1
-            return tot
-
-        def _resolve_merge(tp, fp):
-            """(R, (vT, vF), srcs): the register both arms write to the SAME
-            allocated register, the closed constants they leave in it (the
-            fall/then arm's, the taken/else arm's), or None.  vT/vF come from
-            `_arm_run_const` over each chain's own steps; a value that is not
-            a closed constant refuses the shape."""
-            def written(chain):
-                regs = set()
-                for bi in chain:
-                    for pc in blocks[bi]["instrs"]:
-                        w = words[pc]
-                        wr = _regs_written(w, _step_branch_index(w))
-                        if wr is None:
-                            return None
-                        regs |= wr
-                return regs
-            wt, wf = written(tp), written(fp)
-            if wt is None or wf is None:
-                return None
-            cands = (wt & wf) & set(_var_regs.values())
-            cands.discard(_param_reg)
-            if len(cands) != 1:
-                return None
-            R = next(iter(cands))
-            tp_pcs = [pc for bi in tp for pc in blocks[bi]["instrs"]]
-            fp_pcs = [pc for bi in fp for pc in blocks[bi]["instrs"]]
-            vT = _arm_run_const(words, fp_pcs, R)
-            vF = _arm_run_const(words, tp_pcs, R)
-            if vT is None or vF is None:
-                return None
-            return R, (vT, vF)
-
-        seen = set()
-        entry = []
-        Cs = []
-        arms = []
-        Rs = []
-        Vs = []
-        cur = 0
-        # --- the entry path and the first live branch (the terminal
-        # planner's walk, verbatim in shape) ---
-        while True:
-            if cur in seen or cur not in _reach_i:
-                return None
-            seen.add(cur)
-            entry.append(cur)
-            b = blocks[cur]
-            if b["kind"] in ("seq", "b"):
-                nxt = _walk_next(cur)
-                if nxt is None:
-                    return None
-                cur = nxt
-                continue
-            if b["kind"] == "cbz":
-                fall, taken = b["targets"]
-                if (b["start"], fall) in _dead_edges:
-                    # a stack-floor guard: the taken arm continues
-                    cur = start_to_bi.get(taken)
-                    if cur is None:
-                        return None
-                    continue
-                if not _is_branch(cur):
-                    return None
-                Cs.append(cur)
-                break
-            return None
-        C_1 = Cs[0]
-        # --- the merges: each convergence is the next branch, and the loop
-        # ends at the first convergence that is a guard cbz or the ret ---
-        guard_head = None
-        while True:
-            C_bi = Cs[-1]
-            fall, taken = blocks[C_bi]["targets"]
-            if fall == taken:
-                return None
-            tp, tc_end = _arm_blocks(taken)
-            fp, fc_end = _arm_blocks(fall)
-            if tp is None or fp is None or tc_end != fc_end:
-                return None
-            M_bi = tc_end
-            if M_bi in seen or M_bi == C_bi:
-                return None
-            if set(tp) & seen or set(fp) & seen or set(tp) & set(fp):
-                return None
-            if any(blocks[i]["kind"] not in ("seq", "b") for i in tp + fp):
-                return None
-            if not all(_arm_plain(i) for i in tp + fp):
-                return None
-            rm = _resolve_merge(tp, fp)
-            if rm is None:
-                return None
-            R, (vT, vF) = rm
-            if R in Rs:
-                return None
-            seen |= set(tp) | set(fp) | {M_bi}
-            Rs.append(R)
-            Vs.append((vT, vF))
-            arms.append((tp, fp))
-            if _is_branch(M_bi):
-                Cs.append(M_bi)
-                continue
-            if blocks[M_bi]["kind"] == "cbz" and \
-                    _cbz_src_map.get(blocks[M_bi]["start"]) is None:
-                guard_head = M_bi
-                break
-            if blocks[M_bi]["kind"] == "ret":
-                guard_head = None
-                break
-            return None
-        K = len(Cs)
-        # --- the guard chain below the last merge, then the ret block ---
-        guards = []
-        if guard_head is None:
-            # the last merge converged AT the ret block: no guards
-            R_bi = M_bi
-        else:
-            R_bi = None
-            cur = guard_head
-            while True:
-                g = blocks[cur]
-                fall, taken = g["targets"]
-                if fall == taken or _cbz_src_map.get(g["start"]) is not None:
-                    return None
-                if run_info[cur][0] is None:
-                    return None
-                # A DEAD taken edge: the guard's trap arm is not a path any
-                # run takes (the stack-floor / overflow guard whose trap no
-                # reachable state reaches), so there is no trap chain to
-                # close -- the walk continues on the fall arm alone, and the
-                # taken arm is closed by absurdity (`_emit_dead_arm`).
-                dead_taken = (g["start"], taken) in _dead_edges
-                if dead_taken:
-                    tp, t_end = [], None
-                else:
-                    # A LIVE trap arm closes with the reusable `none` closure
-                    # (`exact True.intro`), valid only where the statement's
-                    # none arm is True.  A live trap makes `_trap_stop`, which
-                    # makes `_none_br` True, so this refuses no reachable
-                    # shape -- it only keeps the closure honest.
-                    if _none_br != "True":
-                        return None
-                    tp, t_end = _arm_blocks(taken)
-                    if tp is None or blocks[t_end]["kind"] != "bl":
-                        return None
-                fp, f_end = _arm_blocks(fall)
-                if fp is None:
-                    return None
-                if set(tp) & seen or set(fp) & seen or set(tp) & set(fp):
-                    return None
-                seen |= set(tp) | set(fp) | {cur}
-                if t_end is not None:
-                    seen.add(t_end)
-                guards.append({"G": cur,
-                               "tp": tp + [t_end] if t_end is not None else [],
-                               "fp": fp, "nxt": f_end,
-                               "dead_taken": dead_taken})
-                if blocks[f_end]["kind"] == "ret":
-                    R_bi = f_end
-                    break
-                if blocks[f_end]["kind"] != "cbz" or \
-                        _cbz_src_map.get(blocks[f_end]["start"]) is not None:
-                    return None
-                cur = f_end
-        # the ret block: the standard certificate, not the `_halts` shape
-        cert_name, _mid_name, _exit_expr, m_R, _def_names, is_ret, \
-            _run_last_pc, _run_pcs = run_info[R_bi]
-        if cert_name is None or m_R == 0 or not is_ret:
-            return None
-        if _run_last_pc + 4 == exit_pc:
-            return None
-        # every planned block carries a certificate the walk advances with
-        planned = set(entry) | set(Cs) | {R_bi}
-        for tp_, fp_ in arms:
-            planned |= set(tp_) | set(fp_)
-        for g in guards:
-            planned |= set(g["tp"]) | set(g["fp"]) | {g["G"]}
-        for i in planned:
-            # a bare `b` block (empty run) needs no certificate: the edge IS
-            # the visit, stepped by the step rule
-            if blocks[i]["kind"] == "b" and run_info[i][3] == 0:
-                continue
-            if run_info[i][0] is None or run_info[i][3] == 0:
-                return None
-        # The guards' runs and fall chains must not write a carried
-        # register: the terminal fold reads them there, and a guard writing
-        # one would put a scratch value where the fold reads the
-        # branch-selected one.  (The ret block's frame restores DO write
-        # the carried registers -- but they sit BELOW the fold and the x0
-        # projection discards them, so they cannot collide; the trap chains
-        # never reach the terminal at all.)
-        guard_writes = set()
-        for g in guards:
-            for bi in [g["G"]] + g["fp"]:
-                for pc in blocks[bi]["instrs"]:
-                    guard_writes |= _regs_written(words[pc],
-                                                  _step_branch_index(words[pc])) \
-                        or set()
-        if any(R in guard_writes for R in Rs):
-            return None
-        # The plan must cover EXACTLY the reachable blocks.
-        if planned != set(_reach_i):
-            return None
-        # --- the fuel bounds: D_j = the worst-case steps cont_j's body runs
-        # (generous sums, so every internal `by omega` side condition holds).
-        # cont_j (1 <= j < K) splits at Cs[j] (= its merge entry block) with
-        # arms[j]; cont_K runs the guard chain and the ret.
-        D = [0] * (K + 1)
-        dK = m_R + 1                      # the ret run + the hit
-        for g in guards:
-            dK += run_info[g["G"]][3] + 1          # the guard run + cbz edge
-            dK += _chain_steps(g["tp"]) + 1        # trap chain + the BL step
-            dK += _chain_steps(g["fp"])            # the fall chain
-        D[K] = dK
-        for j in range(K - 1, 0, -1):
-            tp_, fp_ = arms[j]
-            D[j] = (run_info[Cs[j]][3] + 1
-                    + max(_chain_steps(tp_), _chain_steps(fp_)) + D[j + 1])
-        return {"kind": "nested", "entry": entry, "C": Cs, "arms": arms,
-                "R": Rs, "V": Vs, "guards": guards, "R_bi": R_bi,
-                "D": D, "param_reg": _param_reg, "param": _param}
-
-    _walk_plan = _plan_terminal_walk()
-    if _walk_plan is None:
-        _walk_plan = _plan_nested_walk()
-
-    def _walk_helpers():
-        """The per-body emission helpers the walk texts are built from.
-
-        One bundle per emitted body (the cont lemmas and the theorem body
-        each get their own `wpf` memo): `_advance`/`_hcbz`/`_edge`/
-        `_emit_b_edge`/`_emit_dead_arm` are the DFS visit texts at an ARBITRARY
-        state string, which is what lets the shared continuation lemmas carry
-        the same walk over an opaque `st`.
-        """
-        wpf = {}
-
-        def _pfact(sc):
-            sc = sc.strip()
-            if sc in wpf:
-                return wpf[sc]
-            m = re.match(r"^s_(\d+)$", sc)
-            if m is not None:
-                return wpf.get(int(m.group(1)))
-            return None
-
-        def _advance(bi, state, fuel_n, IND):
-            """One block's advance, the DFS's visit text at `state`."""
-            block = blocks[bi]
-            cert_name, mid_name, exit_expr, m_run, def_names, is_ret, \
-                run_last_pc, run_pcs = run_info[bi]
-            fuel_next = (_fuel_minus(fuel_n, m_run) if isinstance(fuel_n, str)
-                         else fuel_n - m_run)
-            run_start = block["instrs"][0] if block["instrs"] else block["start"]
-            _pf = _pfact(state)
-            exit_state = re.sub(r"\bst\b", f"({state})", exit_expr)
-            A(f"{IND}have hpc_{bi} : ({state}).pc = {run_start} := "
-              f"{_pf if _pf is not None else 'by rfl'}")
-            A(f"{IND}have hcert_{bi} : arm64_runs {C} {m_run} ({state}) = "
-              f"some ({exit_state}) := {cert_name} _ hpc_{bi}")
-            A(f"{IND}have hrun_ex_{bi} : ∃ s : Arm64State, "
-              f"arm64_runs {C} {m_run} ({state}) = some s := "
-              f"⟨({exit_state}), hcert_{bi}⟩")
-            A(f"{IND}rcases hrun_ex_{bi} with ⟨s_{bi}, hrun_{bi}⟩")
-            A(f"{IND}have hsid_{bi} : s_{bi} = ({exit_state}) :=")
-            A(f"{IND}  {name}_b{bi}_eq ({state}) s_{bi} hpc_{bi} hrun_{bi}")
-            A(f"{IND}have hpc_s_{bi} : (s_{bi}).pc = {run_last_pc + 4} := by")
-            A(f"{IND}  exact (congrArg (fun st => st.pc) hsid_{bi}).trans (by rfl)")
-            wpf[bi] = f"hpc_s_{bi}"
-            A(f"{IND}have h_adv_{bi} : arm64_go_exit ({state}) {C} {exit_pc} "
-              f"{fuel_n}")
-            A(f"{IND}    = arm64_go_exit s_{bi} {C} {exit_pc} {fuel_next} := by")
-            A(f"{IND}  have hg := {name}_b{bi}_adv ({state}) {fuel_next} "
-              f"hpc_{bi}")
-            A(f"{IND}  rw [show {m_run} + {fuel_next} = {fuel_n} from by omega] "
-              f"at hg")
-            A(f"{IND}  rw [hg, hsid_{bi}]")
-            A(f"{IND}rw [h_adv_{bi}]")
-            return f"s_{bi}", fuel_next, def_names
-
-        def _hcbz(bi, s_cur, IND):
-            """The branch block's step fact and its condition text."""
-            block = blocks[bi]
-            cbz_pc = block["instrs"][-1]
-            w = words[cbz_pc]
-            r = w & 0x1f
-            i = (cbz_pc - base) // 4
-            bidx = _step_branch_index(w)
-            condtxt = _branch_condtxt(r, s_cur, w, bidx)
-            fall, taken = block["targets"]
-            hpcb_proof = _pfact(s_cur)
-            if hpcb_proof is None:
-                A(f"{IND}have hpcb_{bi} : ({s_cur}).pc = {cbz_pc} := "
-                  f"by change {cbz_pc} = {cbz_pc}; rfl")
-            else:
-                A(f"{IND}have hpcb_{bi} : ({s_cur}).pc = {cbz_pc} := "
-                  f"{hpcb_proof}")
-            A(f"{IND}have hcbz_{bi} : arm64_step {s_cur} {C} = some "
-              f"(if {condtxt} then "
-              f"({{ {s_cur} with pc := {taken} }} : Arm64State) "
-              f"else ({{ {s_cur} with pc := {fall} }} : Arm64State)) := by")
-            A(f"{IND}  have hsr := {sr_name}_sr_{i} {s_cur} hpcb_{bi}")
-            A(f"{IND}  rw [hpcb_{bi}] at hsr")
-            A(f"{IND}  exact hsr")
-            return condtxt, fall, taken, cbz_pc
-
-        def _edge(bi, s_cur, tgt, fuel_next, cbz_pc, IND, is_taken):
-            """The branch edge: the step under the case, the go_exit_step,
-            and the rewrite that lands the goal at the target state."""
-            fuel_1 = (_fuel_minus(fuel_next, 1) if isinstance(fuel_next, str)
-                     else fuel_next - 1)
-            pos = "if_pos" if is_taken else "if_neg"
-            A(f"{IND}have hs_{bi} : arm64_step {s_cur} {C} = some "
-              f"{_over(s_cur, tgt)} := by")
-            A(f"{IND}  rw [hcbz_{bi}, {pos} hc_{bi}]")
-            A(f"{IND}have hg_{bi} := go_exit_step {s_cur} {_over(s_cur, tgt)} "
-              f"{C} {exit_pc} {fuel_1} {tgt} {cbz_pc} hs_{bi} (by rfl) "
-              f"hpcb_{bi} (by omega) (by omega)")
-            A(f"{IND}rw [show {fuel_1} + 1 = {fuel_next} from by omega] "
-              f"at hg_{bi}")
-            A(f"{IND}rw [hg_{bi}]")
-            return _over(s_cur, tgt), fuel_1
-
-        def _emit_b_edge(bi, s_cur, fuel_n, IND):
-            """An unconditional `b` block's edge (the entry path may cross
-            one; the DFS's b-arm text)."""
-            b = blocks[bi]
-            tgt = b["targets"][0]
-            b_pc = b["instrs"][-1]
-            i = (b_pc - base) // 4
-            hpcb_proof = _pfact(s_cur)
-            if hpcb_proof is None:
-                A(f"{IND}have hpcb_{bi} : ({s_cur}).pc = {b_pc} := "
-                  f"by change {b_pc} = {b_pc}; rfl")
-            else:
-                A(f"{IND}have hpcb_{bi} : ({s_cur}).pc = {b_pc} := "
-                  f"{hpcb_proof}")
-            A(f"{IND}have hs_{bi} : arm64_step {s_cur} {C} = some "
-              f"{_over(s_cur, tgt)} := by")
-            A(f"{IND}  have hsr := {sr_name}_sr_{i} {s_cur} hpcb_{bi}")
-            A(f"{IND}  rw [hpcb_{bi}] at hsr")
-            A(f"{IND}  exact hsr")
-            fuel_1 = (_fuel_minus(fuel_n, 1) if isinstance(fuel_n, str)
-                     else fuel_n - 1)
-            A(f"{IND}have hg_{bi} := go_exit_step {s_cur} {_over(s_cur, tgt)} "
-              f"{C} {exit_pc} {fuel_1} {tgt} {b_pc} hs_{bi} (by rfl) "
-              f"hpcb_{bi} (by omega) (by omega)")
-            A(f"{IND}rw [show {fuel_1} + 1 = {fuel_n} from by omega] "
-              f"at hg_{bi}")
-            A(f"{IND}rw [hg_{bi}]")
-            return _over(s_cur, tgt), fuel_1
-
-        def _emit_dead_arm(bi, condtxt, IND, hsids, defs, dead_taken=False,
-                           facts=()):
-            """The dead trap edge's arm: the case hypothesis is contradicted
-            by a fact the block's own run establishes.  A dead FALL edge (the
-            DFS's and the terminal walk's shape) proves the taken condition
-            and refutes the not-taken case; a dead TAKEN edge (`dead_taken`,
-            the nested walk's bigbody / seq2 guards) proves the negation and
-            refutes the taken case.
-
-            The memory accessors stay OUT of the unfold list: unfolding them
-            into byte `if`-chains hides the stack spill from
-            `mem_read_after_write_u64`, and the `(sp - 16) + 8` wrap then
-            leaves its disjointness side condition for `omega`, which the
-            `disch` discharger carries.  `facts` (the nested walk's guard
-            arms only) are `(k, register, bound)` triples for the carried
-            `hv_k` the flag DOES depend on: every register named by this
-            block or by an earlier block on the walked guard path, because
-            the running sum is spilled and reloaded through those blocks
-            (`_path_guard_facts`).  The dead flag is a fact about the PATH:
-            it is a bound on the carried values (`hv_k : st.xR = if … then
-            vT else vF`, each `≤ max vT vF`), so each fact is restated as
-            its own bound lemma `hb_k` and the flag is unfolded to
-            bitvector form and closed with `bv_decide` over those bounds.
-            No case split: splitting on K facts is 2^K leaves whose proof
-            terms the kernel will not check (`bigbody`, K = 6), while the
-            bounds are K independent two-case facts.  The bound is spelled
-            as a numeral (`≤ 1`), not `UInt64.ofNat 1`: `bv_decide`
-            abstracts the numeral inside `UInt64.ofNat` as an opaque
-            variable and the bound stops constraining anything (measured).
-            A single-fact guard
-            keeps the split as a fallback behind the same deciders; with
-            one fact it is two leaves.  `facts=()` callers (the DFS /
-            terminal dead FALL arms) keep the bare `native_decide` closer,
-            byte-identical to before."""
-            def_names = run_info[bi][4]
-            prop = f"¬ ({condtxt})" if dead_taken else condtxt
-            A(f"{IND}have hguard_{bi} : {prop} := by")
-            A(f"{IND}  rw [hsid_{bi}]")
-            _unfold = list(reversed(hsids)) + list(defs) + list(def_names) + [
-                'arm64_reg', 'arm64_set_reg', 'Arm64State.init',
-                'arm64_subs_flags', 'arm64_matches_condition']
-            A(f"{IND}  simp only [{', '.join(_unfold)}]")
-            A(f"{IND}  try simp (disch := first | decide | omega) "
-              f"[mem_read_after_write_u64, mem_read_after_write_u64_ne, "
-              f"mem_read_two_writes_same]")
-            if facts:
-                for k, reg, bound in facts:
-                    A(f"{IND}  have hb_{k} : (st).x{reg} ≤ {bound} := by")
-                    A(f"{IND}    rw [hv_{k}]; split <;> simp")
-                _closer = (f"{IND}  all_goals first | done | native_decide | "
-                           f"(try simp only [arm64_adds_flags, "
-                           f"arm64_subs_flags, arm64_matches_condition]; "
-                           f"bv_decide)")
-                if len(facts) == 1:
-                    _closer += (f" | ((repeat' split) <;> first | done | "
-                                f"decide | bv_decide)")
-                A(_closer)
-            else:
-                A(f"{IND}  all_goals native_decide")
-            if dead_taken:
-                A(f"{IND}exact absurd hc_{bi} hguard_{bi}")
-            else:
-                A(f"{IND}exact absurd hguard_{bi} hc_{bi}")
-
-        def _emit_chain_steps(chain, E, fuel_M, IND, hsids, defs):
-            """One arm/fall/trap chain's steps: each block's advance (+ the
-            `b` edge), except a bare `b` block (empty run), whose edge IS
-            the visit and uses no run certificate.  Returns
-            (E, fuel, hsids, defs, hpc_proof) at the chain's exit state."""
-            h = list(hsids)
-            d = list(defs)
-            hpc_proof = "by rfl"
-            for bi in chain:
-                if blocks[bi]["kind"] == "b" and run_info[bi][3] == 0:
-                    E, fuel_M = _emit_b_edge(bi, E, fuel_M, IND)
-                    hpc_proof = "by rfl"
-                    continue
-                st, fuel_M, dn = _advance(bi, E, fuel_M, IND)
-                h.append(f"hsid_{bi}")
-                d.extend(dn)
-                if blocks[bi]["kind"] == "b":
-                    # the `b` edge sets the pc to its target, so the state
-                    # after it is at the next block by construction
-                    st, fuel_M = _emit_b_edge(bi, st, fuel_M, IND)
-                E = st
-                hpc_proof = (f"hpc_s_{bi}"
-                             if blocks[bi]["kind"] == "seq" else "by rfl")
-            return E, fuel_M, h, d, hpc_proof
-
-        return wpf, _pfact, _advance, _hcbz, _edge, _emit_b_edge, \
-            _emit_dead_arm, _emit_chain_steps
-
-    def _emit_bl_step(bi, s_cur, bl_pc, ret, entry, fuel_1, fuel_next,
-                      hpcb_proof, IND, exit_cond, vk=""):
-        """The `BL` block's step text: the pc fact, the step rule under the
-        BL's word, the go_exit_step to the call state, and the rewrite that
-        lands the goal there.  Returns the call state's term.  Shared by the
-        DFS's bl arm and the nested walk's guard trap chain (whose state is
-        an opaque term inside a continuation lemma -- the text reads only the
-        state's name and the literal pc/x30 fields, never its registers).
-        """
-        i = (bl_pc - base) // 4
-        if hpcb_proof is None:
-            A(f"{IND}have hpcb_{bi}{vk} : ({s_cur}).pc = {bl_pc} := by change {bl_pc} = {bl_pc}; rfl")
-        else:
-            A(f"{IND}have hpcb_{bi}{vk} : ({s_cur}).pc = {bl_pc} := {hpcb_proof}")
-        A(f"{IND}have hbl_{bi}{vk} : arm64_step {s_cur} {C} = some "
-          f"({{ {s_cur} with x30 := UInt64.ofNat {ret}, pc := {entry} }}) := by")
-        A(f"{IND}  have hsr := {sr_name}_sr_{i} {s_cur} hpcb_{bi}{vk}")
-        A(f"{IND}  rw [hpcb_{bi}{vk}] at hsr")
-        A(f"{IND}  exact hsr")
-        A(f"{IND}have hgbl_{bi}{vk} := go_exit_step {s_cur} "
-          f"({{ {s_cur} with x30 := UInt64.ofNat {ret}, pc := {entry} }}) "
-          f"{C} {exit_pc} {fuel_1} {entry} {bl_pc} hbl_{bi}{vk} "
-          f"(by rfl) hpcb_{bi}{vk} (by omega) ({exit_cond})")
-        A(f"{IND}rw [show {fuel_1} + 1 = {fuel_next} from by omega] at hgbl_{bi}{vk}")
-        A(f"{IND}rw [hgbl_{bi}{vk}]")
-        return f"({{ {s_cur} with x30 := UInt64.ofNat {ret}, pc := {entry} }})"
-
-    def _emit_walk_cont(plan):
-        """The merge's shared continuation lemma, emitted once before the
-        theorem: everything below the branch, generic in the merge entry
-        state, with the arm-proved facts as hypotheses."""
-        C_bi = plan["C_bi"]
-        R_bi = plan["R_bi"]
-        cert_name, mid_name, exit_expr, m_run, def_names, is_ret, \
-            run_last_pc, run_pcs = run_info[R_bi]
-        S = f"{name}_b{R_bi}"
-        prop_rhs = _prop[len("s.x0 = "):]
-        exit_state_st = re.sub(r"\bst\b", "(st)", exit_expr)
-        A("")
-        A(f"/-- The merge at block {C_bi}'s shared continuation: ONE emission "
-          f"of everything below the branch -- the return block's advance, the "
-          f"hit and the terminal value flow -- generic in the merge entry "
-          f"state.  Each arm of the split proves the three hypotheses over its "
-          f"own state and cites this lemma, so the blocks below the branch are "
-          f"advanced once, not once per CFG path through it. -/")
-        A(f"theorem {name}_cont_1 (n : UInt64) (st : Arm64State) (f : Nat)")
-        A(f"    (hf : {m_run + 1} ≤ f)")
-        A(f"    (hpc : st.pc = {blocks[R_bi]['start']})")
-        A(f"    (hx30 : ({S}_qS{m_run - 1} st).x30 = UInt64.ofNat {exit_pc})")
-        A(f"    (hres : ({exit_expr}).x0 = {prop_rhs}) :")
-        A(f"    (match arm64_go_exit st {C} {exit_pc} f with")
-        A(f"     | some s => {_prop}")
-        A(f"     | none => {_none_br}) := by")
-        A(f"  have hjump_{R_bi} : ({S}_qS{m_run - 1} st).x30.toNat "
-          f"≠ {run_last_pc} := by")
-        A(f"    rw [hx30]")
-        A(f"    native_decide")
-        # The ret block's advance, with the hypotheses in place of the visit's
-        # path-proved `hx30` (the DFS's ret-visit text, at `st`).
-        A(f"  have hcert_{R_bi} : arm64_runs {C} {m_run} st = some "
-          f"({exit_state_st}) := {cert_name} _ hpc hjump_{R_bi}")
-        A(f"  have hrun_ex_{R_bi} : ∃ s : Arm64State, "
-          f"arm64_runs {C} {m_run} st = some s := "
-          f"⟨({exit_state_st}), hcert_{R_bi}⟩")
-        A(f"  rcases hrun_ex_{R_bi} with ⟨s_{R_bi}, hrun_{R_bi}⟩")
-        A(f"  have hsid_{R_bi} : s_{R_bi} = ({exit_state_st}) :=")
-        A(f"    {name}_b{R_bi}_eq st s_{R_bi} hpc hjump_{R_bi} hrun_{R_bi}")
-        A(f"  have h_adv_{R_bi} : arm64_go_exit st {C} {exit_pc} f")
-        A(f"      = arm64_go_exit s_{R_bi} {C} {exit_pc} (f - {m_run}) := by")
-        A(f"    have hg := {name}_b{R_bi}_adv st (f - {m_run}) hpc "
-          f"hjump_{R_bi}")
-        A(f"    rw [show {m_run} + (f - {m_run}) = f from by omega] at hg")
-        A(f"    rw [hg, hsid_{R_bi}]")
-        A(f"  rw [h_adv_{R_bi}]")
-        A(f"  have hhit_{R_bi} := arm64_go_exit_hit s_{R_bi} {C} {exit_pc} "
-          f"(f - {m_run}) (by omega) (by")
-        A(f"    rw [hsid_{R_bi}]")
-        A(f"    change ({S}_qS{m_run - 1} st).x30.toNat = {exit_pc}")
-        A(f"    rw [hx30]")
-        A(f"    rfl)")
-        A(f"  rw [hhit_{R_bi}]")
-        A(f"  rw [hsid_{R_bi}]")
-        A(f"  exact hres")
-        A("")
-
-    def _emit_nested_conts(plan):
-        """The nested walk's chain of shared continuation lemmas, emitted
-        deepest-first: `{name}_cont_K` (the guard chain + ret) through
-        `{name}_cont_1` (cited by the theorem body).  Each cont_j is generic
-        in the merge entry state `st` and carries the branch-selected
-        register values as hypotheses -- `hv_k : arm64_reg R_k st =
-        (if src_k then vT_k else vF_k)` -- so every block below a merge is
-        advanced ONCE per merge, not once per CFG path through it.
-
-        The carried facts are what make the chain compose: an arm of merge j
-        proves cont_{j+1}'s hypotheses at its own state -- the carried ones
-        by frame (the arm writes no carried register, no sp, no mem), the
-        new one by its own concrete write plus the arm's `hsrc` -- and the
-        terminal closes ONCE, inside cont_K: the guard fold over `st`,
-        rewritten with the carried values, the model's nested ifs decided
-        case by case (the `eval_eq_mojo` bridge's shape, paid once per
-        program, not once per leaf).
-        """
-        wpf, _pfact, _advance, _hcbz, _edge, _emit_b_edge, _emit_dead_arm, \
-            _emit_chain_steps = _walk_helpers()
-        Cs = plan["C"]
-        K = len(Cs)
-        arms = plan["arms"]
-        Rs = plan["R"]
-        Vs = plan["V"]
-        guards = plan["guards"]
-        R_bi = plan["R_bi"]
-        D = plan["D"]
-        P = plan["param_reg"]
-        cert_name, mid_name, exit_expr, m_R, def_names_R, is_ret, \
-            run_last_pc, run_pcs_R = run_info[R_bi]
-        S_R = f"{name}_b{R_bi}"
-        ret_defs = list(def_names_R)
-        # The ret block's read window, entry-sp relative (`_ret_window`'s
-        # offsets): the arm frame lemma's x30 conjunct reads one of its words
-        # at the arm's exit, so an arm that writes ANY window word has no
-        # frame lemma to cite (the conjunct would be false).  An undecidable
-        # window admits no clear check -- raise rather than emit an unchecked
-        # lemma; the generator never falls back to an inline simp.
-        _win = _ret_window(words, run_pcs_R)
-        if _win is None:
-            raise ValueError(
-                f"{name}: the ret block's read window is not decidable; the "
-                "cont arm frame lemmas cannot state the epilogue's x30 carry")
-        _win_offsets = _win[2]
-
-        def _src_of(bi):
-            return _cbz_src_map[blocks[bi]["start"]]
-
-        def _hv_stmt(k, state):
-            """The k-th (1-indexed) carried value fact, at `state`.
-
-            FIELD-projection form (`(state).xR = ...`): the terminal goal's
-            fold reads the registers through `arm64_reg`, which unfolds to
-            the field projections, so a rewrite in this form matches what
-            the terminal simp leaves; an `arm64_reg R state` spelling does
-            not (measured: the goal stayed `st.x20 + st.x21` unre-written).
-            """
-            src = _src_of(Cs[k - 1])
-            vT, vF = Vs[k - 1]
-            return (f"({state}).x{Rs[k - 1]} = "
-                    f"(if {src} then UInt64.ofNat {vT} "
-                    f"else UInt64.ofNat {vF})")
-
-        def _hv_binder(k):
-            return f"hv_{k} : {_hv_stmt(k, 'st')}"
-
-        def _guard_facts(bi):
-            """The carried `hv_k` (1-indexed) whose register block `bi`'s own
-            instructions name.  Every register field of every word is taken,
-            so this over-approximates the read set: an extra fact costs one
-            more bound lemma, a missing one is an unproved goal.  Registers
-            the flag reads only through the stack (spilled by an earlier
-            block) are NOT found here; `_path_guard_facts` widens the set
-            along the walked guard path."""
-            named = set()
-            for pc in blocks[bi]["instrs"]:
-                w = words.get(pc)
-                if w is not None:
-                    named |= {w & 0x1f, (w >> 5) & 0x1f, (w >> 16) & 0x1f}
-            return [k for k in range(1, K + 1) if Rs[k - 1] in named]
-
-        def _path_guard_facts(gi):
-            """The `(k, register, bound)` triples guard `gi`'s dead arm
-            closes over: every carried fact named by guard `gi`'s own block
-            or by any block walked before it on the guard chain (the earlier
-            guards and their fall chains).  The flag's operands are the
-            running sum reloaded from the stack, so they are built from the
-            carried values those earlier blocks read -- `bigbody`'s guard
-            36 reads `hv_1..hv_6` though its own instructions name only
-            `x25`.  `bound` is `max vT vF`, the largest value `hv_k`'s
-            `if` can take; `_emit_dead_arm` restates each as `hb_k` and
-            closes over the bounds, so the set may be the whole path
-            without a 2^K split."""
-            ks = set()
-            for j in range(gi + 1):
-                ks.update(_guard_facts(guards[j]["G"]))
-                if j < gi:
-                    for bi in guards[j]["fp"]:
-                        ks.update(_guard_facts(bi))
-            return [(k, Rs[k - 1], max(Vs[k - 1])) for k in sorted(ks)]
-
-        def _emit_chain(chain, E, fuel_M, IND, hsids, defs):
-            """One arm chain's steps + the continuation hypotheses an arm
-            of cont_j's split must prove.  The chain itself is the shared
-            `_emit_chain_steps` (bare-`b` aware)."""
-            return _emit_chain_steps(chain, E, fuel_M, IND, hsids, defs)
-
-        # ---- cont_K: the guard chain, the ret, the terminal ----
-        def _ret_and_terminal(IND, state, fuel_n, hsids, defs):
-            """The ret block's advance -- with the x30 side condition derived
-            from the carried hx30 through the guard chain's frame -- the hit,
-            and the ONE terminal value flow."""
-            run_start = blocks[R_bi]["instrs"][0]
-            _pf = _pfact(state)
-            exit_state = re.sub(r"\bst\b", f"({state})", exit_expr)
-            fuel_next = (_fuel_minus(fuel_n, m_R) if isinstance(fuel_n, str)
-                         else fuel_n - m_R)
-            _hfr_unfold = ['arm64_reg', 'arm64_set_reg',
-                           'arm64_set_reg_reg_eq', 'UInt64.sub_add_cancel']
-            A(f"{IND}have hpc_{R_bi} : ({state}).pc = {run_start} := "
-              f"{_pf if _pf is not None else 'by rfl'}")
-            # The guard chain's frame step, NAMED: each visited block declares
-            # a `{S}_win_frame` for the word the ret block restores x30 from
-            # (`_emit_win_frames`).  The chain is composed outermost-last:
-            # rewriting the last visit first exposes the next one's exit
-            # state, so one `rw` per visit in reverse order walks the whole
-            # chain down to `st`, and the goal closes reflexively.  The block
-            # defs are unfolded only for the RET block: the `sp` steps that
-            # the chain's addresses are written through live in each window
-            # lemma, not in this proof.
-            A(f"{IND}have hfr_{R_bi} : ({S_R}_qS{m_R - 1} ({state})).x30 = "
-              f"({S_R}_qS{m_R - 1} st).x30 := by")
-            A(f"{IND}  rw [{', '.join(reversed(hsids))}]")
-            A(f"{IND}  simp only [{', '.join(ret_defs + _hfr_unfold)}]")
-            for hsid in reversed(hsids):
-                A(f"{IND}  rw [{name}_b{hsid[len('hsid_'):]}_win_frame]")
-            A(f"{IND}have hjump_{R_bi} : ({S_R}_qS{m_R - 1} ({state}))."
-              f"x30.toNat ≠ {run_last_pc} := by")
-            A(f"{IND}  rw [hfr_{R_bi}, hx30]")
-            A(f"{IND}  native_decide")
-            A(f"{IND}have hcert_{R_bi} : arm64_runs {C} {m_R} ({state}) = "
-              f"some ({exit_state}) := {cert_name} _ hpc_{R_bi} "
-              f"hjump_{R_bi}")
-            A(f"{IND}have hrun_ex_{R_bi} : ∃ s : Arm64State, "
-              f"arm64_runs {C} {m_R} ({state}) = some s := "
-              f"⟨({exit_state}), hcert_{R_bi}⟩")
-            A(f"{IND}rcases hrun_ex_{R_bi} with ⟨s_{R_bi}, hrun_{R_bi}⟩")
-            A(f"{IND}have hsid_{R_bi} : s_{R_bi} = ({exit_state}) :=")
-            A(f"{IND}  {name}_b{R_bi}_eq ({state}) s_{R_bi} hpc_{R_bi} "
-              f"hjump_{R_bi} hrun_{R_bi}")
-            # No `hpc_s_{R_bi}` here: the RET block's run-exit pc is
-            # `x30.toNat`, not the fall-through literal, and nothing below
-            # cites it -- the hit takes the x30 side condition from `hx30`
-            # directly (the terminal cont_1's shape).
-            A(f"{IND}have h_adv_{R_bi} : arm64_go_exit ({state}) {C} "
-              f"{exit_pc} {fuel_n}")
-            A(f"{IND}    = arm64_go_exit s_{R_bi} {C} {exit_pc} "
-              f"{fuel_next} := by")
-            A(f"{IND}  have hg := {name}_b{R_bi}_adv ({state}) {fuel_next} "
-              f"hpc_{R_bi} hjump_{R_bi}")
-            A(f"{IND}  rw [show {m_R} + {fuel_next} = {fuel_n} "
-              f"from by omega] at hg")
-            A(f"{IND}  rw [hg, hsid_{R_bi}]")
-            A(f"{IND}rw [h_adv_{R_bi}]")
-            A(f"{IND}have hhit_{R_bi} := arm64_go_exit_hit s_{R_bi} {C} "
-              f"{exit_pc} {fuel_next} (by omega) (by")
-            A(f"{IND}  rw [hsid_{R_bi}]")
-            A(f"{IND}  change ({S_R}_qS{m_R - 1} ({state})).x30.toNat = "
-              f"{exit_pc}")
-            A(f"{IND}  rw [hfr_{R_bi}, hx30]")
-            A(f"{IND}  rfl)")
-            A(f"{IND}rw [hhit_{R_bi}]")
-            A(f"{IND}rw [hsid_{R_bi}]")
-            _emit_nested_terminal(IND, hsids + [f"hsid_{R_bi}"],
-                                  defs + ret_defs)
-
-        def _emit_nested_terminal(IND, hsids, defs):
-            """The ONE terminal value flow: unfold the guard fold and the
-            ret projection over `st`, rewrite with the carried
-            branch-selected values, then decide the model's nested ifs case
-            by case -- the `eval_eq_mojo` bridge's shape.
-
-            `_VSP` is NOT in the first simp set: its `u64_sub_sub` /
-            `u64_sub_add` folds rewrite each block boundary's `sp`
-            arithmetic into a different syntactic address form
-            (`sp - (0 + 16)`, `sp - (0 + 16 - 8)`, ...), so the reads the
-            ret epilogue makes no longer match the writes the guard blocks
-            made and the memory peel below cannot fire at all -- measured
-            on `bigbody` (five guard blocks; `seq2`'s single guard happens
-            not to diverge): 64 unsolved `mem_read_u64` goals, one per
-            terminal case.  The peel runs first, on the address forms the
-            block definitions write (the dead guard arms' shape, discharger
-            included: `decide` alone cannot prove the `(sp-16)+8` wrap),
-            and `_VSP` is applied after it, where its value-flow lemmas
-            (cset/fdiv bridges, slot read-through) still reach whatever
-            goal remains."""
-            A(f"{IND}-- terminal value flow: the guard fold over `st`, the "
-              f"carried branch-selected values, the model's nested ifs")
-            A(f"{IND}have h8 : (8 : UInt64) = UInt64.ofNat 8 := rfl")
-            simp_names = (list(reversed(hsids)) + list(defs)
-                          + ["arm64_reg", "Arm64State.init", "arm64_set_reg"]
-                          + (go_lemmas or [])
-                          + [f"hv_{k}" for k in range(1, K + 1)])
-            A(f"{IND}simp +decide only [h8, mojo, {name}_go, "
-              f"{', '.join(simp_names)}]")
-            A(f"{IND}all_goals try simp (disch := first | decide | omega) "
-              f"[mem_read_after_write_u64, "
-              f"mem_read_after_write_u64_ne, mem_read_two_writes_same]")
-            A(f"{IND}all_goals try rfl")
-            A(f"{IND}try simp only [{_VSP}]")
-            _bcs = " <;> ".join(
-                f"by_cases hc_s{k} : {_src_of(Cs[k - 1])}"
-                for k in range(1, K + 1))
-            A(f"{IND}{_bcs} <;> simp +decide [*]")
-
-        def _trap_chain(chain, E, fuel_n, IND):
-            """The guard's taken arm: the chain to the trap `BL`, then the
-            reusable closure (the arm closes at the `none` branch)."""
-            E, fuel_n, _, _, _ = _emit_chain_steps(chain[:-1], E, fuel_n,
-                                                   IND, [], [])
-            bl_bi = chain[-1]
-            s_bl, f_bl, _ = _advance(bl_bi, E, fuel_n, IND)
-            bl_pc = blocks[bl_bi]["instrs"][-1]
-            ret_pc, tgt = blocks[bl_bi]["targets"]
-            fuel_1 = (_fuel_minus(f_bl, 1) if isinstance(f_bl, str)
-                      else f_bl - 1)
-            call_state = _emit_bl_step(bl_bi, s_bl, bl_pc, ret_pc, tgt,
-                                       fuel_1, f_bl, _pfact(s_bl), IND,
-                                       "by omega")
-            _emit_trap_bl_closure(A, IND, bl_bi, call_state, tgt, C,
-                                  exit_pc, fuel_1, code, base)
-
-        def _guard_chain(IND, state, fuel_n, k, hsids, defs):
-            """Guard k's split: the taken arm closes at the trap closure,
-            the fall arm continues to guard k+1 or the ret."""
-            if k == len(guards):
-                _ret_and_terminal(IND, state, fuel_n, hsids, defs)
-                return
-            g = guards[k]
-            G = g["G"]
-            s_G, f_G, dn = _advance(G, state, fuel_n, IND)
-            hsids2 = hsids + [f"hsid_{G}"]
-            defs2 = defs + dn
-            condtxt, fall, taken, cbz_pc = _hcbz(G, s_G, IND)
-            A(f"{IND}by_cases hc_{G} : {condtxt}")
-            BIND = IND + "  "
-            A(f"{IND}·")
-            if g["dead_taken"]:
-                _emit_dead_arm(G, condtxt, BIND, hsids2, defs2,
-                               dead_taken=True, facts=_path_guard_facts(k))
-            else:
-                E_T, f_T = _edge(G, s_G, taken, f_G, cbz_pc, BIND, True)
-                _trap_chain(g["tp"], E_T, f_T, BIND)
-            A(f"{IND}·")
-            E_F, f_F = _edge(G, s_G, fall, f_G, cbz_pc, BIND, False)
-            _fall_chain(g["fp"], E_F, f_F, BIND, k + 1, hsids2, defs2)
-
-        def _fall_chain(chain, E, fuel_n, IND, k, hsids, defs):
-            E, fuel_n, hsids, defs, _ = _emit_chain_steps(
-                chain, E, fuel_n, IND, hsids, defs)
-            _guard_chain(IND, E, fuel_n, k, hsids, defs)
-
-        def _chain_blocks():
-            """The ret carry's chain, in visit order.
-
-            Each guard's own block, then its fall chain's blocks -- exactly
-            the blocks `_guard_chain` advances (and pushes an `hsid_` for)
-            between the merge entry and the ret, which is what the carry
-            composes.
-            """
-            out = []
-            for g in guards:
-                out.append(g["G"])
-                out.extend(g["fp"])
-            return out
-
-        def _emit_win_frames():
-            """Declare the chain blocks' window frames, before the `_cont_`
-            chain that cites them.
-
-            The ret carry's x30 frame is a `rw` of these, not an inline frame
-            simp.  Each states the ONE word the ret block's epilogue restores
-            x30 from (`_run_x30_read`), addressed with the entry state's `sp`
-            on the right and the block's exit `sp` on the left -- the two
-            forms the continuation's goal has, so the citation needs no
-            separate `sp` fact.  The word and its address come from the ret
-            block's own words (`_ret_window`), never a hard-coded layout, and
-            only the cited word is stated: the other window words are not
-            cited by anything, and stating them is the uncited weight a
-            `{S}_mem_frame` used to be.
-
-            Raises rather than falling back to an inline simp, or than
-            stating a false lemma, when a chain block's run is not net-zero
-            in `sp`, writes the cited word, or uses an assumed write (the
-            walk has no binder for that here).
-            """
-            win = _ret_window(words, run_info[R_bi][7])
-            if win is None:
-                raise ValueError(
-                    f"{name}: the ret block's read window is not decidable, "
-                    f"so the guard chain's frame carry cannot be named")
-            k = _run_x30_read(words, run_info[R_bi][7])
-            if k is None:
-                raise ValueError(
-                    f"{name}: the ret block does not restore x30 from its "
-                    f"read window, so the guard chain has no window word")
-            _deltas, _base, _offsets, reads = win
-            off, suffix = reads[k]
-            for bi in _chain_blocks():
-                if not run_info[bi][3]:
-                    # a bare `b` block runs no instruction: `.mem` passes
-                    # through its pc-only edge definitionally
-                    continue
-                pcs = run_info[bi][7]
-                if _reduced_sp_num(pcs, words) != 0:
-                    raise ValueError(
-                        f"{name}: guard-chain block {bi} is not net-zero in "
-                        f"sp; its window frame is false")
-                wr = _run_write_intervals(words, pcs)
-                if wr is None or not _window_clear(wr, [off]):
-                    raise ValueError(
-                        f"{name}: guard-chain block {bi} writes the ret "
-                        f"block's window word; its window frame is false")
-                if _svc_assumed_for(pcs):
-                    raise ValueError(
-                        f"{name}: guard-chain block {bi} uses an assumed "
-                        f"write; its window frame would need that binder")
-                A(_gen_win_frame(f"{name}_b{bi}", run_info[bi][2],
-                                 run_info[bi][4], suffix))
-                A("")
-
-        def _emit_cont_K():
-            _emit_win_frames()
-            A("")
-            A(f"/-- The last merge's shared continuation (the convergence of "
-              f"block {Cs[-1]}): ONE emission of the guard chain, the "
-              f"return block and the terminal value flow, generic in the "
-              f"merge entry state, with the branch-selected register values "
-              f"carried as hypotheses. -/")
-            first_pc = blocks[guards[0]["G"]]["start"] if guards else \
-                blocks[R_bi]["start"]
-            A(f"theorem {name}_cont_{K} (n : UInt64) (st : Arm64State) "
-              f"(f : Nat)")
-            A(f"    (hf : {D[K]} ≤ f)")
-            A(f"    (hpc : st.pc = {first_pc})")
-            A(f"    (hx30 : ({S_R}_qS{m_R - 1} st).x30 = "
-              f"UInt64.ofNat {exit_pc})")
-            for k in range(1, K + 1):
-                A(f"    ({_hv_binder(k)})")
-            A("    :")
-            A(f"    (match arm64_go_exit st {C} {exit_pc} f with")
-            A(f"     | some s => {_prop}")
-            A(f"     | none => {_none_br}) := by")
-            # the lemma's `hpc` binder IS the entry pc fact: the first
-            # advance's `hpc_{bi}` cites it instead of proving `by rfl`
-            # (the state is opaque here)
-            wpf["st"] = "hpc"
-            _guard_chain("  ", "st", "f", 0, [], [])
-
-        # ---- cont_j (j < K): the split at Cs[j], the two arms ----
-        arm_count = [0]
-
-        def _arm_frame_term(C_bi, tgt, chain):
-            """An arm's exit state as a closed term in the cont's `st`.
-
-            The arm is the split block `C_bi`'s run, its branch edge to `tgt`,
-            then `chain`'s blocks, exactly as `_emit_cont_arm` steps them, but
-            with each block's exit substituted into the next instead of named
-            (`s_<bi>`), so the lemma that states it needs no local in scope.
-            Returns `(term, def_names)`: the term, and the block defs it
-            unfolds through.
-
-            Raises when a block is not net-zero in `sp` (the arm's `.sp` fact
-            is false for it), when its footprint is undecidable, when the arm
-            writes a `_FRAME_WORDS` word, or when it writes any word of the
-            ret block's read window (the x30 conjunct reads one at the arm's
-            exit): then no frame fact holds, and the continuation's `have hfr`
-            carry has no lemma to cite.
-            """
-            closed = "st"
-            defs = []
-            writes = []
-            for bi in [C_bi] + list(chain):
-                kind = blocks[bi]["kind"]
-                if run_info[bi][3]:
-                    run_pcs_bi = run_info[bi][7]
-                    if _reduced_sp_num(run_pcs_bi, words) != 0:
-                        raise ValueError(
-                            f"{name}: arm block {bi} is not net-zero in sp; "
-                            f"its arm has no frame lemma")
-                    wr = _run_write_intervals(words, run_pcs_bi)
-                    if wr is None:
-                        raise ValueError(
-                            f"{name}: arm block {bi}'s writes are not all "
-                            f"placed; its arm has no frame lemma")
-                    writes.extend(wr)
-                    closed = re.sub(r"\bst\b", f"({closed})", run_info[bi][2])
-                    defs.extend(run_info[bi][4])
-                if bi == C_bi:
-                    closed = _over(closed, tgt)
-                elif kind == "b":
-                    closed = _over(closed, blocks[bi]["targets"][0])
-            clear = _clear_frame_words(_FRAME_WORDS, writes)
-            if clear != list(_FRAME_WORDS):
-                raise ValueError(
-                    f"{name}: an arm of block {C_bi} writes a frame word "
-                    f"({[o for o in _FRAME_WORDS if o not in clear]}); its "
-                    f"arm has no frame lemma")
-            win_clear = _clear_frame_words(_win_offsets, writes)
-            if len(win_clear) != len(_win_offsets):
-                raise ValueError(
-                    f"{name}: an arm of block {C_bi} writes the epilogue's "
-                    f"read window "
-                    f"({[o for o in _win_offsets if o not in win_clear]}); "
-                    f"its arm has no frame lemma")
-            return closed, defs
-
-        def _emit_arm_frames(C_bi, arm_chains):
-            """Declare both arms' frame lemmas of the split at `C_bi`, before
-            the `_cont_` theorem that holds the arms (the text order is the
-            arm numbering: cont_K-1 first, then each arm T, F)."""
-            fall, taken = blocks[C_bi]["targets"]
-            for chain, tgt in ((arm_chains[0], taken), (arm_chains[1], fall)):
-                arm_count[0] += 1
-                term, dn = _arm_frame_term(C_bi, tgt, chain)
-                A(_gen_arm_frame_lemma(S_R, arm_count[0], term,
-                                       list(dict.fromkeys(dn)), ret_defs,
-                                       f"{S_R}_qS{m_R - 1}"))
-                A("")
-
-        def _emit_cont_arm(j, chain, E, fuel_M, BIND, hsids, defs, C_bi,
-                           src, arm_k):
-            """One arm of cont_j's split: the arm chain's advances, then
-            cont_{j+1}'s hypotheses at the arm's state and the citation.
-            `arm_k` is this arm's frame-lemma number (the text order
-            `_emit_arm_frames` declared the lemmas in)."""
-            IND = BIND
-            E, fuel_M, h, d, hpc_proof = _emit_chain(chain, E, fuel_M, IND,
-                                                     hsids, defs)
-            # cont_{j+1} splits at Cs[j+1] -- or, at j = K-1, covers the
-            # guard head (or the ret directly)
-            if j + 1 < K:
-                M_next = blocks[Cs[j + 1]]["start"]
-            elif guards:
-                M_next = blocks[guards[0]["G"]]["start"]
-            else:
-                M_next = blocks[R_bi]["start"]
-            _unf = list(reversed(h)) + list(d) + ret_defs + \
-                ['arm64_reg', 'arm64_set_reg', 'arm64_set_reg_reg_eq']
-            A(f"{IND}have hpc_c : ({E}).pc = {M_next} := {hpc_proof}")
-            # cont_K carries no parameter fact: nothing below it cites a
-            # branch condition, so the arm proves it only when it is needed
-            _need_hxp = j + 1 < K
-            if _need_hxp:
-                A(f"{IND}have hx_{P}_c : ({E}).x{P} = n := by")
-                A(f"{IND}  simp only [{', '.join(_unf)}]")
-                A(f"{IND}  exact hx_{P}")
-            # The carried x30 fact, through the arm's chain: a CITATION of
-            # the arm's frame lemma.  The `hsid_` rewrites (innermost first)
-            # turn the context state into the lemma's closed arm term; the
-            # only difference left is the pc layer the branch edge adds over
-            # the split block's exit, a record-update collapse -- one bounded
-            # defeq walk, not the unfolded-chain check that recurses through
-            # every mem_write layer the condition block left (measured: it
-            # hits maxRecDepth at 100000).  The lemma's x30 conjunct IS the
-            # goal; the frame simp that used to live here lives in the
-            # lemma's proof now, and the site must not re-inline it.
-            A(f"{IND}have hx30_c : ({S_R}_qS{m_R - 1} ({E})).x30 = "
-              f"UInt64.ofNat {exit_pc} := by")
-            A(f"{IND}  have hfr : ({S_R}_qS{m_R - 1} ({E})).x30 = "
-              f"({S_R}_qS{m_R - 1} st).x30 := by")
-            A(f"{IND}    rw [{', '.join(reversed(h))}]")
-            A(f"{IND}    exact ({S_R}_arm{arm_k}_frame st)"
-              f"{_ARM_FRAME_X30_PROJ}")
-            A(f"{IND}  rw [hfr]")
-            A(f"{IND}  exact hx30")
-            for k in range(1, j + 1):
-                A(f"{IND}have hv_{k}_c : {_hv_stmt(k, f'({E})')} := by")
-                A(f"{IND}  simp only [{', '.join(_unf)}]")
-                A(f"{IND}  exact hv_{k}")
-            A(f"{IND}have hv_{j + 1}_c : ({E}).x{Rs[j]} = "
-              f"(if {src} then UInt64.ofNat {Vs[j][0]} "
-              f"else UInt64.ofNat {Vs[j][1]}) := by")
-            A(f"{IND}  simp only [{', '.join(_unf)}]")
-            A(f"{IND}  simp [hsrc_{C_bi}]")
-            _args = " ".join(f"hv_{k}_c" for k in range(1, j + 2))
-            _hxp = f" hx_{P}_c" if _need_hxp else ""
-            A(f"{IND}exact {name}_cont_{j + 1} n ({E}) ({fuel_M}) "
-              f"(by omega) hpc_c{_hxp} hx30_c {_args}")
-
-        def _emit_cont_mid(j):
-            _emit_arm_frames(Cs[j], (arms[j][0], arms[j][1]))
-            # the taken arm's lemma number (`_emit_arm_frames` declared T
-            # first, then F; `arm_count` is now past both)
-            _k_taken = arm_count[0] - 1
-            A("")
-            A(f"/-- The merge at block {Cs[j - 1]}'s shared continuation: "
-              f"the split at block {Cs[j]}, its two arms, and the citation "
-              f"of cont_{j + 1} -- the blocks below are advanced once per "
-              f"arm, not once per CFG path. -/")
-            C_bi = Cs[j]
-            src = _src_of(C_bi)
-            first_pc = blocks[C_bi]["start"]
-            A(f"theorem {name}_cont_{j} (n : UInt64) (st : Arm64State) "
-              f"(f : Nat)")
-            A(f"    (hf : {D[j]} ≤ f)")
-            A(f"    (hpc : st.pc = {first_pc})")
-            A(f"    (hx_{P} : st.x{P} = n)")
-            A(f"    (hx30 : ({S_R}_qS{m_R - 1} st).x30 = "
-              f"UInt64.ofNat {exit_pc})")
-            for k in range(1, j + 1):
-                A(f"    ({_hv_binder(k)})")
-            A("    :")
-            A(f"    (match arm64_go_exit st {C} {exit_pc} f with")
-            A(f"     | some s => {_prop}")
-            A(f"     | none => {_none_br}) := by")
-            IND = "  "
-            # the lemma's `hpc` binder IS the entry pc fact (see cont_K)
-            wpf["st"] = "hpc"
-            s_cur, f_cur, dn = _advance(C_bi, "st", "f", IND)
-            hsids2 = [f"hsid_{C_bi}"]
-            defs2 = list(dn)
-            condtxt, fall, taken, cbz_pc = _hcbz(C_bi, s_cur, IND)
-            A(f"{IND}have hcond_{C_bi} : ({condtxt}) ↔ ¬({src}) := by")
-            A(f"{IND}  rw [hsid_{C_bi}]")
-            A(f"{IND}  exact {name}_b{C_bi}_cond st hpc_{C_bi} n hx_{P}")
-            A(f"{IND}by_cases hc_{C_bi} : {condtxt}")
-            BIND = IND + "  "
-            A(f"{IND}·")
-            A(f"{BIND}have hsrc_{C_bi} : ¬({src}) := "
-              f"hcond_{C_bi}.mp hc_{C_bi}")
-            E_T, f_T = _edge(C_bi, s_cur, taken, f_cur, cbz_pc, BIND, True)
-            _emit_cont_arm(j, arms[j][0], E_T, f_T, BIND, hsids2, defs2,
-                           C_bi, src, _k_taken)
-            A(f"{IND}·")
-            A(f"{BIND}have hsrc_{C_bi} : ({src}) := by")
-            A(f"{BIND}  by_cases h : ({src})")
-            A(f"{BIND}  · exact h")
-            A(f"{BIND}  · exact absurd (hc_{C_bi} (hcond_{C_bi}.mpr h)) "
-              f"(by simp)")
-            E_F, f_F = _edge(C_bi, s_cur, fall, f_cur, cbz_pc, BIND, False)
-            _emit_cont_arm(j, arms[j][1], E_F, f_F, BIND, hsids2, defs2,
-                           C_bi, src, _k_taken + 1)
-
-        # emission order: deepest-first, so every citation resolves
-        _emit_cont_K()
-        for j in range(K - 1, 0, -1):
-            _emit_cont_mid(j)
-
-    if _walk_plan is not None:
-        if _walk_plan.get("kind") == "nested":
-            _emit_nested_conts(_walk_plan)
-        else:
-            _emit_walk_cont(_walk_plan)
-
-    def _emit_nested_body(plan):
-        """The universal theorem's body under the nested walk: the entry
-        path, the guard arms, the first branch's split, and the two arms'
-        citations of `{name}_cont_1`."""
-        wpf, _pfact, _advance, _hcbz, _edge, _emit_b_edge, \
-            _emit_dead_arm, _emit_chain_steps = _walk_helpers()
-        Cs = plan["C"]
-        arms = plan["arms"]
-        Rs = plan["R"]
-        Vs = plan["V"]
-        P = plan["param_reg"]
-        cert_name, mid_name, exit_expr, m_R, def_names_R, is_ret, \
-            run_last_pc, run_pcs_R = run_info[plan["R_bi"]]
-        S_R = f"{name}_b{plan['R_bi']}"
-
-        def _src_of(bi):
-            return _cbz_src_map[blocks[bi]["start"]]
-
-        def _emit_nested_arm(chain, E, fuel_M, BIND, hsids, defs, C_bi,
-                             src):
-            """One arm of the first branch: the arm chain's advances, then
-            cont_1's hypotheses over this CONCRETE state and the citation."""
-            IND = BIND
-            E, fuel_M, h, d, hpc_proof = _emit_chain_steps(
-                chain, E, fuel_M, IND, hsids, defs)
-            # cont_1 splits at Cs[1] when there is a second branch; at K = 1
-            # cont_1 IS cont_K, covering the guard head (or the ret)
-            if len(Cs) > 1:
-                M_next = blocks[Cs[1]]["start"]
-            elif plan["guards"]:
-                M_next = blocks[plan["guards"][0]["G"]]["start"]
-            else:
-                M_next = blocks[plan["R_bi"]]["start"]
-            _concrete = list(reversed(h)) + list(d) + \
-                ['arm64_reg', 'arm64_set_reg', 'arm64_set_reg_reg_eq',
-                 'Arm64State.init']
-            A(f"{IND}have hpc_c : ({E}).pc = {M_next} := {hpc_proof}")
-            # the parameter fact over the concrete chain: the prologue put
-            # `n` in x{P} and nothing below the entry path writes it.
-            # cont_K carries no parameter fact (nothing below it cites a
-            # branch condition), so at K = 1 it is not proved.
-            _need_hxp = len(Cs) > 1
-            if _need_hxp:
-                A(f"{IND}have hx_{P}_c : ({E}).x{P} = n := by")
-                A(f"{IND}  simp only [{', '.join(_concrete)}]")
-                A(f"{IND}  all_goals try simp [u64_sub_sub, u64_sub_add, "
-                  f"u64_ofNat_add, u64_ofNat_sub, UInt64.add_zero, "
-                  f"u64_ofNat_zero, UInt64.ofNat_toNat]")
-                A(f"{IND}  all_goals try rfl")
-            # the ret block's x30 side condition, as today's leaf terminal
-            # flow proves it: the concrete chain down to `Arm64State.init`,
-            # the prologue's stores making every frame read closed
-            A(f"{IND}have hx30_c : ({S_R}_qS{m_R - 1} ({E})).x30 = "
-              f"UInt64.ofNat {exit_pc} := by")
-            A(f"{IND}  simp only [{', '.join(_concrete + list(def_names_R))}]")
-            A(f"{IND}  simp (disch := decide) [mem_read_after_write_u64, "
-              f"mem_read_after_write_u64_ne, mem_read_two_writes_same, "
-              f"mem_read_after_write_u64_high, "
-              f"mem_read_after_write_u64_high_nw, mem_read_write_below, "
-              f"mem_read_write_below_split]")
-            # the first branch's selected value: the arm wrote it, and the
-            # arm's own `hsrc` decides the carried if-form
-            src0 = _src_of(Cs[0])
-            A(f"{IND}have hv_1_c : ({E}).x{Rs[0]} = "
-              f"(if {src0} then UInt64.ofNat {Vs[0][0]} "
-              f"else UInt64.ofNat {Vs[0][1]}) := by")
-            A(f"{IND}  simp only [{', '.join(_concrete)}]")
-            A(f"{IND}  simp [hsrc_{C_bi}]")
-            _hxp = f" hx_{P}_c" if _need_hxp else ""
-            A(f"{IND}exact {name}_cont_1 n ({E}) ({fuel_M}) (by omega) "
-              f"hpc_c{_hxp} hx30_c hv_1_c")
-
-        def _walk(k, state, fuel_n, depth, hsids, defs):
-            entry = plan["entry"]
-            if k == len(entry):
-                return
-            bi = entry[k]
-            IND = "  " * (depth + 1)
-            b = blocks[bi]
-            if b["kind"] == "seq":
-                s_cur, fuel_next, dn = _advance(bi, state, fuel_n, IND)
-                _walk(k + 1, s_cur, fuel_next, depth,
-                      hsids + [f"hsid_{bi}"], defs + dn)
-                return
-            if b["kind"] == "b":
-                if run_info[bi][3] == 0:
-                    # a bare `b`: the edge IS the visit
-                    st2, f2 = _emit_b_edge(bi, state, fuel_n, IND)
-                    _walk(k + 1, st2, f2, depth, hsids, defs)
-                    return
-                s_cur, fuel_next, dn = _advance(bi, state, fuel_n, IND)
-                st2, f2 = _emit_b_edge(bi, s_cur, fuel_next, IND)
-                _walk(k + 1, st2, f2, depth,
-                      hsids + [f"hsid_{bi}"], defs + dn)
-                return
-            # A cbz block: advance through its run, then the branch.
-            s_cur, fuel_next, dn = _advance(bi, state, fuel_n, IND)
-            hsids2 = hsids + [f"hsid_{bi}"]
-            defs2 = defs + dn
-            condtxt, fall, taken, cbz_pc = _hcbz(bi, s_cur, IND)
-            if bi != entry[-1]:
-                # A dead-fall guard: the taken arm continues the walk one
-                # depth down, the fall arm is the dead trap edge.
-                A(f"{IND}by_cases hc_{bi} : {condtxt}")
-                A(f"{IND}·")
-                BIND = IND + "  "
-                st2, f2 = _edge(bi, s_cur, taken, fuel_next, cbz_pc,
-                                BIND, True)
-                _walk(k + 1, st2, f2, depth + 1, hsids2, defs2)
-                A(f"{IND}·")
-                _emit_dead_arm(bi, condtxt, BIND, hsids2, defs2)
-                return
-            # --- the first branch: the split, the citation, the two arms ---
-            BIND = IND + "  "
-            _src = _src_of(bi)
-            _cite_vars = [v for v in _entry_regs
-                          if re.search(rf"\b{re.escape(v)}\b", _src)]
-            _base = None
-            _sb = re.fullmatch(r"s_(\d+)", state.strip())
-            if _sb is not None:
-                _base = int(_sb.group(1))
-            else:
-                _ov = _PC_OVERRIDE_RE.fullmatch(state.strip())
-                if _ov is not None:
-                    _sb2 = re.fullmatch(r"s_(\d+)", _ov.group(1))
-                    if _sb2 is not None:
-                        _base = int(_sb2.group(1))
-            if _base is None:
-                raise ValueError("nested walk: merge entry state has no "
-                                 "base block")
-            for v in _cite_vars:
-                pb_defs = list(run_info[_base][4])
-                A(f"{IND}have hprior_{_base}_{v} : (s_{_base})."
-                  f"x{_entry_regs[v]} = {v} := by")
-                A(f"{IND}  rw [hsid_{_base}]")
-                _pb_set = pb_defs + ['arm64_reg', 'arm64_set_reg',
-                                     'Arm64State.init']
-                A(f"{IND}  simp only [{', '.join(_pb_set)}]")
-                A(f"{IND}  all_goals try simp (disch := decide) "
-                  f"[mem_read_after_write_u64, mem_read_after_write_u64_ne, "
-                  f"mem_read_two_writes_same, UInt64.add_zero]")
-                A(f"{IND}  all_goals try rfl")
-                A(f"{IND}  all_goals try assumption")
-            A(f"{IND}have hcond_{bi} : ({condtxt}) ↔ ¬({_src}) := by")
-            A(f"{IND}  rw [hsid_{bi}]")
-            _hx = "".join(f" {v} hprior_{_base}_{v}" for v in _cite_vars)
-            A(f"{IND}  exact {name}_b{bi}_cond ({state}) hpc_{bi}{_hx}")
-            A(f"{IND}by_cases hc_{bi} : {condtxt}")
-            A(f"{IND}·")
-            A(f"{BIND}have hsrc_{bi} : ¬({_src}) := hcond_{bi}.mp hc_{bi}")
-            E_T, f_T = _edge(bi, s_cur, taken, fuel_next, cbz_pc, BIND, True)
-            _emit_nested_arm(arms[0][0], E_T, f_T, BIND, hsids2, defs2,
-                             bi, _src)
-            A(f"{IND}·")
-            A(f"{BIND}have hsrc_{bi} : ({_src}) := by")
-            A(f"{BIND}  by_cases h : ({_src})")
-            A(f"{BIND}  · exact h")
-            A(f"{BIND}  · exact absurd (hc_{bi} (hcond_{bi}.mpr h)) (by simp)")
-            E_F, f_F = _edge(bi, s_cur, fall, fuel_next, cbz_pc, BIND, False)
-            _emit_nested_arm(arms[0][1], E_F, f_F, BIND, hsids2, defs2,
-                             bi, _src)
-
-        _walk(0, init, FUEL0, 0, [], [])
-
-    def _emit_walk_body(plan):
-        """The universal theorem's body under the walk: the entry path, the
-        guard arms, the merge's split, and the two arms' citations of the
-        shared continuation lemma."""
-        wpf, _pfact, _advance, _hcbz, _edge, _emit_b_edge, \
-            _emit_dead_arm, _emit_chain_steps = _walk_helpers()
-        if plan.get("kind") == "nested":
-            _emit_nested_body(plan)
-            return
-
-        def _emit_arm(path, E, fuel_M, BIND, hsids, defs, C_bi):
-            """One arm of the merge: its seq-block advances (if any), the
-            three continuation hypotheses over its own state, and the
-            citation of the shared lemma."""
-            IND = BIND
-            h = list(hsids)
-            d = list(defs)
-            if path:
-                st = E
-                for bi in path:
-                    st, _f, dn = _advance(bi, st, fuel_M, IND)
-                    fuel_M = _f
-                    h.append(f"hsid_{bi}")
-                    d.extend(dn)
-                    if blocks[bi]["kind"] == "b":
-                        # The `b` edge sets the pc to its target, so the
-                        # state after it is at the merge by construction.
-                        st, fuel_M = _emit_b_edge(bi, st, fuel_M, IND)
-                E = st
-                hpc_proof = (f"hpc_s_{path[-1]}"
-                             if blocks[path[-1]]["kind"] == "seq"
-                             else "by rfl")
-            else:
-                hpc_proof = "by rfl"
-            R_bi = plan["R_bi"]
-            cert_name, mid_name, exit_expr, m_run, def_names_R, is_ret, \
-                run_last_pc, run_pcs = run_info[R_bi]
-            S = f"{name}_b{R_bi}"
-            prop_rhs = _prop[len("s.x0 = "):]
-            M_start = blocks[plan["M_bi"]]["start"]
-            A(f"{IND}have hpc_c : ({E}).pc = {M_start} := {hpc_proof}")
-            # The ret block's `x30` side condition, over the arm's own path --
-            # the DFS's ret-visit `hx30` text.
-            A(f"{IND}have hx30_c : ({S}_qS{m_run - 1} ({E})).x30 = "
-              f"UInt64.ofNat {exit_pc} := by")
-            _unfold = (list(reversed(h)) + d + list(def_names_R)
-                       + ['arm64_reg', 'arm64_set_reg', 'Arm64State.init'])
-            A(f"{IND}  simp only [{', '.join(_unfold)}]")
-            A(f"{IND}  simp (disch := decide) [mem_read_after_write_u64, "
-              f"mem_read_after_write_u64_ne, mem_read_two_writes_same, "
-              f"mem_read_after_write_u64_high, mem_read_after_write_u64_high_nw, "
-              f"mem_read_write_below, mem_read_write_below_split]")
-            # The terminal value fact, as today's leaf terminal flow states
-            # it -- at the merge, over this arm's state.
-            _ex_E = re.sub(r"\bst\b", f"({E})", exit_expr)
-            A(f"{IND}have hres_c : ({_ex_E}).x0 = {prop_rhs} := by")
-            _ctx_syn = {"lets": [], "flow_hsid": h, "flow_defs": d,
-                        "branch_srcs": [f"hsrc_{C_bi}"],
-                        "branch_src": f"hsrc_{C_bi}", "conds": []}
-            _emit_terminal_flow(R_bi, _ctx_syn, IND + "  ",
-                                list(def_names_R))
-            A(f"{IND}exact {name}_cont_1 n ({E}) ({fuel_M}) (by omega) "
-              f"hpc_c hx30_c hres_c")
-
-        def _walk_entry(k, state, fuel_n, depth, hsids, defs):
-            entry = plan["entry"]
-            if k == len(entry):
-                return
-            bi = entry[k]
-            IND = "  " * (depth + 1)
-            b = blocks[bi]
-            if b["kind"] == "seq":
-                s_cur, fuel_next, dn = _advance(bi, state, fuel_n, IND)
-                _walk_entry(k + 1, s_cur, fuel_next, depth,
-                            hsids + [f"hsid_{bi}"], defs + dn)
-                return
-            if b["kind"] == "b":
-                s_cur, fuel_next, dn = _advance(bi, state, fuel_n, IND)
-                st2, f2 = _emit_b_edge(bi, s_cur, fuel_next, IND)
-                _walk_entry(k + 1, st2, f2, depth,
-                            hsids + [f"hsid_{bi}"], defs + dn)
-                return
-            # A cbz block: advance through its run, then the branch.
-            s_cur, fuel_next, dn = _advance(bi, state, fuel_n, IND)
-            hsids2 = hsids + [f"hsid_{bi}"]
-            defs2 = defs + dn
-            condtxt, fall, taken, cbz_pc = _hcbz(bi, s_cur, IND)
-            if bi != entry[-1]:
-                # A dead-fall guard: the taken arm continues the walk one
-                # depth down, the fall arm is the dead trap edge.
-                A(f"{IND}by_cases hc_{bi} : {condtxt}")
-                A(f"{IND}·")
-                BIND = IND + "  "
-                st2, f2 = _edge(bi, s_cur, taken, fuel_next, cbz_pc,
-                                BIND, True)
-                _walk_entry(k + 1, st2, f2, depth + 1, hsids2, defs2)
-                A(f"{IND}·")
-                _emit_dead_arm(bi, condtxt, BIND, hsids2, defs2)
-                return
-            # --- the merge: the split, the citation, the two arms ---
-            BIND = IND + "  "
-            _src = _cbz_src_map.get(b["start"])
-            _cite_vars = [v for v in _entry_regs
-                          if re.search(rf"\b{re.escape(v)}\b", _src)]
-            # The citation's entry hypotheses come from the block the entry
-            # state is built from -- `s_{pb}` or `{ s_{pb} with pc := … }` --
-            # exactly as the DFS's citation readout resolves it.
-            _base = None
-            _sb = re.fullmatch(r"s_(\d+)", state.strip())
-            if _sb is not None:
-                _base = int(_sb.group(1))
-            else:
-                _ov = _PC_OVERRIDE_RE.fullmatch(state.strip())
-                if _ov is not None:
-                    _sb2 = re.fullmatch(r"s_(\d+)", _ov.group(1))
-                    if _sb2 is not None:
-                        _base = int(_sb2.group(1))
-            if _base is None:
-                raise ValueError("walk: merge entry state has no base block")
-            for v in _cite_vars:
-                pb_defs = list(run_info[_base][4])
-                A(f"{IND}have hprior_{_base}_{v} : (s_{_base})."
-                  f"x{_entry_regs[v]} = {v} := by")
-                A(f"{IND}  rw [hsid_{_base}]")
-                _pb_set = pb_defs + ['arm64_reg', 'arm64_set_reg',
-                                     'Arm64State.init']
-                A(f"{IND}  simp only [{', '.join(_pb_set)}]")
-                A(f"{IND}  all_goals try simp (disch := decide) "
-                  f"[mem_read_after_write_u64, mem_read_after_write_u64_ne, "
-                  f"mem_read_two_writes_same, UInt64.add_zero]")
-                A(f"{IND}  all_goals try rfl")
-                A(f"{IND}  all_goals try assumption")
-            A(f"{IND}have hcond_{bi} : ({condtxt}) ↔ ¬({_src}) := by")
-            A(f"{IND}  rw [hsid_{bi}]")
-            _hx = "".join(f" {v} hprior_{_base}_{v}" for v in _cite_vars)
-            A(f"{IND}  exact {name}_b{bi}_cond ({state}) hpc_{bi}{_hx}")
-            A(f"{IND}by_cases hc_{bi} : {condtxt}")
-            # taken arm
-            A(f"{IND}·")
-            A(f"{BIND}have hsrc_{bi} : ¬({_src}) := hcond_{bi}.mp hc_{bi}")
-            E_T, f_T = _edge(bi, s_cur, taken, fuel_next, cbz_pc, BIND, True)
-            _emit_arm(plan["tp"], E_T, f_T, BIND, hsids2, defs2, bi)
-            # fall arm
-            A(f"{IND}·")
-            A(f"{BIND}have hsrc_{bi} : ({_src}) := by")
-            A(f"{BIND}  by_cases h : ({_src})")
-            A(f"{BIND}  · exact h")
-            A(f"{BIND}  · exact absurd (hc_{bi} (hcond_{bi}.mpr h)) (by simp)")
-            E_F, f_F = _edge(bi, s_cur, fall, fuel_next, cbz_pc, BIND, False)
-            _emit_arm(plan["fp"], E_F, f_F, BIND, hsids2, defs2, bi)
-
-        _walk_entry(0, init, FUEL0, 0, [], [])
-
     A(f"theorem {_thm} ({_params})" if _params
       else f"theorem {_thm} {_entry_binders(entry_arity)}")
     # `runProg` seeds ONLY `x0` from `Arm64State.init` (`lib/Refine.lean:112`),
@@ -23213,8 +11934,15 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
     # For a method that takes none the statement could go through `runProg`;
     # both forms are emitted so the framework's `Prog` is exercised either way.
     #
-    # (`_none_br` -- the none arm stated here and in the walk's shared
-    # continuation lemma -- is computed above, before the lemma is emitted.)
+    # The none branch of the statement.  `none => True` is the honest universal
+    # claim for a function the walk closes at a trap `BL` (`_trap_stop`): the
+    # run HALTS at the trap, or returns the model — both are stated, and the
+    # trap path is the one the walk discharges with `hnone` rather than a value
+    # flow, because the model cannot return from the trap (its `BL` targets a
+    # trampoline outside the code slice, where `arm64_step` answers `none`).
+    # For a function without such a path the run never halts early, and
+    # `none => False` stays — the stronger claim, unchanged byte for byte.
+    _none_br = "True" if _trap_stop else "False"
     if not _via_prog:
         A(f"    (match arm64_exec_go_exit {init} {C} {exit_pc} ({FUEL0}) with")
         A(f"     | some s => {_prop}")
@@ -23236,19 +11964,6 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         A(f"     | none => {_none_br})")
     A(f"  rw [arm64_exec_go_exit]")
     _init_ctx = {"loop_contract": _loop_contract} if _loop_contract else {}
-    if _forced_src is not None:
-        # The ONE arm this walk takes, with the hypothesis that selects it.
-        # Carried in `ctx` so it survives the branch-edge copies (`dict(ctx)`)
-        # and is found again when the walk reaches that block, wherever it is.
-        _init_ctx["forced_edge"] = {"pc": forced_branch["pc"],
-                                    "taken": forced_branch["taken"],
-                                    "src": forced_branch.get("src")}
-        if _also_src is not None:
-            # Round 30, locus 3: the second forced edge rides the same
-            # ctx channel (path copies carry it to its block).
-            _init_ctx["forced_edge2"] = {"pc": _also["pc"],
-                                         "taken": _also["taken"],
-                                         "src": _also.get("src")}
     # The narrow-parameter `simp` arguments, from the SAME pair that produced
     # the binders above — one reader for "what is this parameter's range" and
     # one for "what closes the truncation", so a proof cannot gain a discharge
@@ -23259,13 +11974,7 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         _init_ctx["lets"] = list(frame["lets"])
     if (frame or {}).get("hx30_lets"):
         _init_ctx["hx30_lets"] = list(frame["hx30_lets"])
-    # The walk planner, then the DFS: `_walk_plan` is the block-sequence walk
-    # (the shared-continuation increment the DFS cannot express) for the shapes
-    # it covers, and the DFS emits every other shape byte for byte.
-    if _walk_plan is not None:
-        _emit_walk_body(_walk_plan)
-    else:
-        emit_block(0, init, FUEL0, 0, set(), _init_ctx)
+    emit_block(0, init, FUEL0, 0, set(), _init_ctx)
     return "\n".join(L)
 
 
@@ -23332,9 +12041,6 @@ def _gen_step_lemmas(name: str, code: bytes, base: int,
     """
     plan = _step_result_plan(code, limit)
     end = len(code) if limit is None else limit
-    # `_gen_decode_lemmas` emitted one `…_insn_{i}` per word of this region;
-    # see `_hinsn_tactic` for why the steps read it instead of re-evaluating.
-    decoded = (end - end % 4) // 4
     words = [int.from_bytes(code[i:i + 4], "little")
              for i in range(0, end - end % 4, 4)]
     blocks = []
@@ -23369,7 +12075,8 @@ def _gen_step_lemmas(name: str, code: bytes, base: int,
         _facts, fact_names = _step_facts(w, idx)
         facts.extend(_facts)
         tactics = [
-            _hinsn_tactic(name, i, pc, w, decoded),
+            f"have hinsn : arm64_read_insn {name}_code {pc} = ({w} : UInt32) "
+            f":= by native_decide",
         ]
         tactics.extend(facts)
         tactics.extend([
@@ -23468,16 +12175,6 @@ def _sign_extend_mask(idx: int) -> int:
     return bit if idx == 14 else bit << 5
 
 
-#: The `open` line every emitted proof file carries, after its imports.
-#: The step-RESULT right-hand sides spell the scalar FP helpers unqualified
-#: (`faddBits`, `fcmp_nzcv`, `scvtfBits`, ... — see `_step_rhs`), and those are
-#: defined in `IEEE754` (`lib/IEEE754.lean`).  `ProofLib` opens that namespace
-#: for its own text, but an `import` does not carry an `open` to the importer,
-#: so a generated file that does not open it again reads `faddBits` as an
-#: unknown identifier and every FP step-result lemma fails to elaborate.
-_PROOF_OPENS = "open IEEE754\n"
-
-
 def _gen_step_result_lemmas(name: str, code: bytes, base: int,
                             limit: int = None, extra_idx: list = None) -> str:
     """Generate per-instruction step-RESULT lemmas (arm64_step s code = <rhs>).
@@ -23495,14 +12192,6 @@ def _gen_step_result_lemmas(name: str, code: bytes, base: int,
     """
     blocks = []
     plan = _step_result_plan(code, limit)
-    end = len(code) if limit is None else limit
-    # `_gen_decode_lemmas` emits one `…_insn_{i}` per word of exactly this
-    # region, so the step lemmas can read their `hinsn` from it instead of
-    # re-evaluating the image (see `_hinsn_tactic`).
-    decoded = (end - end % 4) // 4
-    _words_list = [int.from_bytes(code[i:i + 4], "little")
-                   for i in range(0, end - end % 4, 4)]
-    word_by_pc = {base + i * 4: w for i, w in enumerate(_words_list)}
     for i in extra_idx or ():
         if i in plan:
             continue
@@ -23517,51 +12206,6 @@ def _gen_step_result_lemmas(name: str, code: bytes, base: int,
         plan[i] = (w, idx, rhs)
     for i, (w, idx, rhs) in sorted(plan.items()):
         pc = base + i * 4
-        if idx == 35:
-            # An `svc`'s successor is decided by x16, which is machine
-            # state, so one encoding cannot select one lemma.  The static
-            # reader answers from the `movz` directly before the `svc` --
-            # leaders are deliberately NOT consulted: the lemma is a
-            # conditional fact over ANY state satisfying its `hx`
-            # hypothesis, and it is the DISCHARGE of `hx` at the application
-            # site that owes provenance.  Static `1` gets the exit form
-            # (halts, no result); anything else, including a dynamic x16,
-            # gets the write form under the `hx` hypothesis.
-            prev = word_by_pc.get(pc - 4)
-            x16 = None
-            if prev is not None and (prev & 0xffe0001f) in (0xd2800010, 0x52800010):
-                x16 = (prev >> 5) & 0xffff
-            if x16 == 1:
-                hx_type = "arm64_reg 16 s = 1"
-                _lemma = "work_step_svc_exit"
-                concl = "none"
-                _hyp = "hx"
-            else:
-                hx_type = "\u00ac arm64_reg 16 s = 1"
-                _lemma = "work_step_svc_write"
-                concl = "some { s with pc := s.pc + 4 }"
-                # A dynamic x16 (no static `movz`) has no provenance for the
-                # write form's hypothesis, so the hypothesis is NAMED and the
-                # caller carries it (`svc_write_assumed`, the theorem-level
-                # binder `_svc_write_assumed_sites` states).  A static x16 = 4
-                # keeps `hx`, which the certificate discharges from the reg-16
-                # chain.
-                _hyp = "hx" if x16 is not None else "svc_write_assumed"
-            # `work_step_svc_write` states its successor with the BOUND pc
-            # parameter while the right-hand side writes `s.pc` -- the same
-            # gap the ADRP comment below closes with `simpa [h]`, and the
-            # exit form has no pc in its conclusion, so it keeps `exact`.
-            _closer = (f"simpa [h] using ({_lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw {_hyp})"
-                       if _lemma == "work_step_svc_write" else
-                       f"exact {_lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw {_hyp}")
-            blocks.append(
-                f"theorem {name}_sr_{i} (s : Arm64State) (h : s.pc = {pc})\n"
-                f"    ({_hyp} : {hx_type}) :\n"
-                f"  arm64_step s {name}_code = {concl} := by\n"
-                f"  {_hinsn_tactic(name, i, pc, w, decoded)}\n"
-                f"  have hw : (({w} : UInt32) &&& 0xffe0001f) = 0xd4000001 := by decide\n"
-                f"  {_closer}")
-            continue
         if idx in _WORK_STEP_BY_IDX:
             lemma, tests = _WORK_STEP_BY_IDX[idx]
             pos = 0
@@ -23570,13 +12214,13 @@ def _gen_step_result_lemmas(name: str, code: bytes, base: int,
                     pos = _p
                     break
             if len(tests) == 1:
-                _hproof = "by decide"
+                _hproof = "by native_decide"
             elif pos == len(tests) - 1:
-                _hproof = "by decide"
+                _hproof = "by native_decide"
                 for _p in range(len(tests) - 1):
                     _hproof = f"Or.inr ({_hproof})"
             else:
-                _hproof = "Or.inl (by decide)"
+                _hproof = "Or.inl (by native_decide)"
                 for _p in range(pos):
                     _hproof = f"Or.inr ({_hproof})"
             # An ADRP's result depends on the PROGRAM COUNTER, so
@@ -23605,22 +12249,7 @@ def _gen_step_result_lemmas(name: str, code: bytes, base: int,
             # mismatch" in 60 of 94 corpus examples), so the fallback rewrites
             # with the lemma and then `arm64_shifted_reg_zero`, which is the
             # library fact that a zero shift field makes the two reads equal.
-            # The extended-register unsigned/signed lemmas (rows 89-94,
-            # 98-103) take the imm3 <= 4 guard as a hypothesis; on the
-            # literal word `by decide` discharges it, and a word whose
-            # imm3 > 4 never reaches here (`_step_branch_index` does not
-            # claim it).  The UNSIGNED lemmas (89-91, 98-100) take a second
-            # hypothesis, `huxtx`: their mask (bit 15 clear, option bits
-            # 13-14 free) also matches option=011 words, which the model
-            # claims at the same-op UXTX branch (86-88/95-97) BEFORE
-            # reaching them -- as measured by Lean (a bv_decide
-            # counterexample at opt=3, imm3=7), the lemma is false without
-            # it.  On the literal word `by decide` discharges it too (a
-            # word reaching here has option != 011 by branch order).
-            _himm = " (by decide)" if idx in _EXT_GUARDED_ROWS else ""
-            if idx in _EXT_UNSIGNED_ROWS:
-                _himm += " (by decide)"
-            _exact = f"{lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw{_himm}"
+            _exact = f"{lemma} s {name}_code {pc} ({w} : UInt32) h hinsn hw"
             _closer = (f"simpa [h] using ({_exact})" if _pc_dependent else
                        f"first | exact {_exact} | "
                        f"(rw [{_exact}]; "
@@ -23628,7 +12257,8 @@ def _gen_step_result_lemmas(name: str, code: bytes, base: int,
             blocks.append(
                 f"theorem {name}_sr_{i} (s : Arm64State) (h : s.pc = {pc}) :\n"
                 f"  arm64_step s {name}_code = {rhs} := by\n"
-                f"  {_hinsn_tactic(name, i, pc, w, decoded)}\n"
+                f"  have hinsn : arm64_read_insn {name}_code {pc} = ({w} : UInt32) "
+                f":= by native_decide\n"
                 f"  have hw : {_word_test(tests, f'({w} : UInt32)')} := {_hproof}\n"
                 f"  {_closer}")
             continue
@@ -23644,7 +12274,8 @@ def _gen_step_result_lemmas(name: str, code: bytes, base: int,
         _facts, fact_names = _step_facts(w, idx)
         facts.extend(_facts)
         tactics = [
-            _hinsn_tactic(name, i, pc, w, decoded),
+            f"have hinsn : arm64_read_insn {name}_code {pc} = ({w} : UInt32) "
+            f":= by native_decide",
         ]
         tactics.extend(facts)
         if idx == 30:  # CSET: decide the cond-field select on the literal word
@@ -23832,49 +12463,18 @@ def _find_extern_call(fn, sym: str):
     return None
 
 
-def _gen_code_defs(name: str, code: bytes, base: int, test_input: int,
-                   blocks: bool = False) -> str:
-    """Generate the code-memory definition and the run_result_exit helper.
-
-    `blocks=True` emits the image as a list of 64-byte blocks and reads a byte
-    with one `getD` per level, instead of one `List.getD` walk over the whole
-    flat list per byte.  The flat walk is O(image) per read: `arm64_step`
-    reads the instruction word at every step, and the kernel pays the full
-    peel for every occurrence in the universal proof's terms — measured on
-    `bigbody` (2 377-byte image, 64 CFG paths) as the difference between the
-    generated proof fitting the `-M 6144` budget and breaching it.  The dylib
-    lane keeps the flat list: `test_formal_call_proof_gen.py` pins
-    `dylib_code_list`'s shape as the whole image in one list.
-    """
+def _gen_code_defs(name: str, code: bytes, base: int, test_input: int) -> str:
+    """Generate the code-memory definition and the run_result_exit helper."""
     exit_addr = base + len(code)
-    if not blocks:
-        lst = ", ".join(f"0x{b:02x}" for b in code) + ", 0xc0, 0x03, 0x5f, 0xd6"
-        code_defs = (
-            f"def {name}_code_list : List UInt8 :=\n"
-            f"  [{lst}]\n"
-            f"\n"
-            f"def {name}_code (addr : Nat) : UInt8 :=\n"
-            f"  if addr < {base} then 0\n"
-            f"  else {name}_code_list.getD (addr - {base}) 0\n"
-            f"\n"
-        )
-    else:
-        img = code + b"\xc0\x03\x5f\xd6"
-        blk = 64
-        blks = ",\n  ".join(
-            "[" + ", ".join("0x%02x" % b for b in img[i:i + blk]) + "]"
-            for i in range(0, len(img), blk))
-        code_defs = (
-            f"def {name}_code_blocks : List (List UInt8) :=\n"
-            f"  [{blks}]\n"
-            f"\n"
-            f"def {name}_code (addr : Nat) : UInt8 :=\n"
-            f"  if addr < {base} then 0\n"
-            f"  else match {name}_code_blocks.getD ((addr - {base}) / {blk}) [] with\n"
-            f"    | c => c.getD ((addr - {base}) % {blk}) 0\n"
-            f"\n"
-        )
-    return code_defs + (
+    lst = ", ".join(f"0x{b:02x}" for b in code) + ", 0xc0, 0x03, 0x5f, 0xd6"
+    return (
+        f"def {name}_code_list : List UInt8 :=\n"
+        f"  [{lst}]\n"
+        f"\n"
+        f"def {name}_code (addr : Nat) : UInt8 :=\n"
+        f"  if addr < {base} then 0\n"
+        f"  else {name}_code_list.getD (addr - {base}) 0\n"
+        f"\n"
         f"def run_result_exit (st : Arm64State) (code : Nat → UInt8) "
         f"(exit : Nat) (fuel : Nat) : UInt64 :=\n"
         f"  match arm64_exec_go_exit st code exit fuel with\n"
@@ -24211,419 +12811,6 @@ def _gen_strlen_post_extern(name, code, base, li, bl, tgt, s_call, n, addr, cont
     return "\n".join(L)
 
 
-def _gen_template_post_extern_chains(name, code, base, extern_calls, fn, tc,
-                                     scope, func_entry, func_end):
-    """The per-program post-extern Template theorems, next to the strlen one (arm64).
-
-    For each `mojo_template_new` site `_template_chain_sites` maps to a t-string
-    binding, this states `<name>_post_extern_template_<k>`: GIVEN each
-    `mojo_interpolation_new` call that fills the site's array returned per its
-    contract (the `InterpolationNewReturns` hypothesis, at the state the machinery's
-    own `<name>_pre_<i>` definition pins), GIVEN the straight-line image code between
-    the calls ran (`arm64_exec_go_exit` hypotheses), and GIVEN `mojo_template_new`
-    returned per its contract, THEN the returned word is a `TemplateAt` witness for
-    `<name>_template_<k>`.  The conclusion is the last hypothesis's own `res` field
-    read through the definition: no `sorry`, and no fabrication — every fact about
-    the callee is a named hypothesis in the shape `lib/Extern.lean` states contracts.
-
-    The two pointer arrays' frame addresses stay THEOREM BINDERS: they are X29-relative
-    frame storage whose offsets are the emitter's, and nothing publishes them.
-    """
-    pre, notes, sites = _template_chain_sites(
-        name, extern_calls, fn, tc, scope, func_entry, func_end)
-    if pre:
-        return pre
-    params = [p[0] for p in (fn.params or [])]
-    try:
-        words = {base + j: int.from_bytes(code[j:j + 4], "little")
-                 for j in range(0, len(code) - len(code) % 4, 4)}
-    except Exception:
-        words = {}
-    out = [_template_chain_text(
-               name, s["k"], params, s["info"], s["interps"], s["addrs"],
-               s["seg"], s["site"], extern_calls, words, base, code)
-           for s in sites]
-    text = "\n\n".join(out)
-    if notes:
-        text = ("\n\n".join(notes) + ("\n\n" + text if text else ""))
-    return text
-
-
-def _template_entry_bounds(info, prog, func_name, base_addr, code):
-    """The `[entry, end)` range the Template chain gates scan for `mojo_template_new`
-    sites, for either backend.
-
-    The entry's range ends at the next FUNCTION's label above it, not at any label:
-    `main_sf1_ok`-shaped labels sit INSIDE the entry's own code, and cutting there
-    excluded the very call sites the chains are about (measured: a field-less
-    t-string's single `mojo_template_new` BL landed past `main_sf1_ok` and the site
-    count came out zero).  The chain's own gates (count, segment, intern table)
-    refuse anything they cannot state.
-    """
-    fn_lbls = sorted(a for f in (prog.functions or [])
-                     for a in [info["labels"].get(f.name)]
-                     if isinstance(a, int))
-    entry = info["labels"].get(func_name, base_addr)
-    lbls = sorted(a for a in fn_lbls if a > entry)
-    end = lbls[0] if lbls else base_addr + len(code)
-    return entry, end
-
-
-def _template_chain_sites(name, extern_calls, fn, tc, scope, func_entry, func_end):
-    """The ARCHITECTURE-NEUTRAL half of the post-extern Template chains: which
-    `mojo_template_new` call site is which t-string binding, and whether that mapping
-    passes its gates.  Both backends call this; the per-architecture text is
-    rendered from its result (`_template_chain_text` here, the x86-64 renderer in
-    `formal/x86_64_proof_gen.py`).
-
-    For each `mojo_template_new` call site in the ENTRY function this decides the
-    site's binding (`info`), its interpolation calls (`interps`), the calls between
-    the previous site and this one (`seg`), and the intern-table addresses of its
-    parts (`addrs`).  The site-to-term mapping is by ORDER and gated three ways,
-    because the emitter publishes no link from a `BL` to the t-string that invented
-    it: the site count must equal the termed-binding count (dead or
-    readback-bound; a t-string built in a branch, in a callee, or read in
-    any ungated position has a constructor site this plan does not term),
-    each site's segment between the previous `mojo_template_new`
-    and it must be exactly its field-count many `mojo_interpolation_new` calls, and
-    every part text must be in the image's intern table (`scope.str_addrs`).  A site
-    that fails a gate is skipped with a NOTE rather than mapped by guesswork — the
-    generic extern theorems still cover every call.
-
-    Returns `(pre, notes, sites)`: `pre` is a whole-chain refusal text (the count
-    gate), "" otherwise; `notes` are the per-site NO-chain comments; `sites` are dicts
-    `{k, site, info, interps, seg, addrs}`, one per site that passed every gate.
-    """
-    from formal import model as M
-    params = [p[0] for p in (fn.params or [])]
-    _, infos = _tstring_template_plan(fn, tc, scope,
-                                      env0=_model_entry_env(tc, params))
-    if not infos:
-        return "", [], []
-    sites = [c for c in extern_calls
-             if c["sym"] == M.TSTRING_TEMPLATE_HELPER
-             and func_entry <= c["addr"] < func_end]
-    if len(sites) != len(infos):
-        return (
-            f"/- NO Template chains: {len(sites)} `mojo_template_new` call "
-            f"site(s) in the entry, but {len(infos)} top-level t-string "
-            f"binding(s) with `Template` terms (dead or readback).  The site-to-term mapping is "
-            f"not 1:1 — a t-string built in a branch, in a callee, or read "
-            f"rather than dead-bound has a constructor site this plan does "
-            f"not term — so no chain is emitted rather than one mapped by "
-            f"guesswork.  The generic extern theorems still cover every "
-            f"call. -/\n", [], [])
-    str_addrs = dict(getattr(scope, "str_addrs", None) or {})
-    notes, out = [], []
-    prev_idx = -1
-    for k, site in enumerate(sites):
-        j = _site_index(extern_calls, site)
-        seg = extern_calls[prev_idx + 1:j]
-        prev_idx = j
-        info = infos[k]
-        interps = info["interps"]
-        dirty = sorted({c["sym"] for c in seg
-                        if c["sym"] != M.TSTRING_INTERPOLATION_HELPER})
-        if dirty or len(seg) != len(interps):
-            notes.append(
-                f"/- NO Template chain for `{name}_template_{k}` "
-                f"(`{info['target']}`): the calls between the previous "
-                f"`mojo_template_new` and this site's are "
-                f"{[c['sym'] for c in seg]} — "
-                + (f"not all `mojo_interpolation_new` ({', '.join(dirty)} "
-                   f"also runs out of the image, and the model cannot step "
-                   f"that), so "
-                   if dirty else "not exactly the site's field count, so ")
-                + "the chain's segment would be a fiction.  Skipped, with "
-                  "the generic extern theorems covering the call. -/")
-            continue
-        addrs, missing = [], []
-        for p in interps:
-            ea = str_addrs.get(p["expr"])
-            sa = str_addrs.get(p["spec"])
-            if ea is None or sa is None:
-                missing.append(p["expr"] if ea is None else p["spec"])
-            addrs.append((ea, sa))
-        if missing:
-            miss = ", ".join(repr(m) for m in missing)
-            notes.append(
-                f"/- NO Template chain for `{name}_template_{k}`: the "
-                f"intern table has no address for {miss}, so the constructor "
-                f"call's argument register cannot be stated.  Skipped rather "
-                f"than fabricated. -/")
-            continue
-        out.append({"k": k, "site": site, "info": info, "interps": interps,
-                    "seg": seg, "addrs": addrs})
-    return "", notes, out
-
-
-def _conversion_chain_sites(name, extern_calls, fn, tc, scope,
-                            func_entry, func_end):
-    """The architecture-neutral half of the conversion chains: which
-    `mojo_interpolation_conversion_str` call site is which gated
-    `.conversion` read, and whether that mapping passes its gates.
-
-    Mirrors `_template_chain_sites` at smaller scope: the site count
-    must equal the plan's conversion-read count (a conversion read in
-    a callee or a branch has a site this plan does not term), and the
-    segment between this binding's `mojo_template_new` site and the
-    conversion site must carry NO other extern call on the taken
-    path — the loads that reach the record are straight-line image
-    code the step hypothesis covers, while a printf between two
-    reads of one binding makes the second site's segment dirty and
-    it is skipped with a NOTE (the bound-check stop block's own
-    `write`/`exit` calls sit between the sites in address order but
-    on the dead arm, and do not dirty it).  Returns
-    `(pre, notes, sites)` as the template half does; `sites` entries are
-    `{k, info_k, info, i, site}` with `k` the conversion ordinal."""
-    from formal import model as M
-    params = [p[0] for p in (fn.params or [])]
-    _, infos = _tstring_template_plan(fn, tc, scope,
-                                      env0=_model_entry_env(tc, params))
-    wanted = [(k, info, i) for k, info in enumerate(infos)
-              for (kind, i) in info["reads"] if kind == "conversion"]
-    if not wanted:
-        return "", [], []
-    sites_bl = [c for c in extern_calls
-                if c["sym"] == M.TSTRING_CONVERSION_HELPER
-                and func_entry <= c["addr"] < func_end]
-    if len(sites_bl) != len(wanted):
-        return (
-            f"/- NO conversion chains: {len(sites_bl)} "
-            f"`mojo_interpolation_conversion_str` call site(s) in the "
-            f"entry, but {len(wanted)} gated `.conversion` read(s) with "
-            f"readback sites.  The site-to-read mapping is not 1:1 — a "
-            f"conversion read in a callee or a branch has a site this "
-            f"plan does not term — so no chain is emitted rather than "
-            f"one mapped by guesswork. -/\n", [], [])
-    tmpl_bls = [c for c in extern_calls
-                if c["sym"] == M.TSTRING_TEMPLATE_HELPER
-                and func_entry <= c["addr"] < func_end]
-    notes, out = [], []
-    for ordinal, (k, info, i) in enumerate(wanted):
-        site = sites_bl[ordinal]
-        j = _site_index(extern_calls, site)
-        if k < len(tmpl_bls):
-            anchor = _site_index(extern_calls, tmpl_bls[k])
-        elif ordinal:
-            anchor = _site_index(extern_calls, sites_bl[ordinal - 1])
-        else:
-            anchor = -1
-        seg = extern_calls[anchor + 1:j]
-        # The bound-check stop block's own calls (`write`/`exit` on
-        # x86-64) sit between the sites in address order but on the
-        # arm the taken bound check never executes — under the `hT`
-        # hypothesis the count is in range, so the stepped segment is
-        # still straight-line loads.  They are not dirt; any other
-        # call in the segment is.
-        dirty = [c for c in seg if c["sym"] not in ("write", "exit")]
-        if dirty:
-            notes.append(
-                f"/- NO conversion chain for `{name}_template_{k}` "
-                f"interpolation {i}: the calls between the previous "
-                f"site and this conversion site are "
-                f"{[c['sym'] for c in seg]}, so the stepped segment "
-                f"would not be the straight-line loads this chain "
-                f"states.  Skipped, with the generic extern theorems "
-                f"covering the call. -/")
-            continue
-        out.append({"k": ordinal, "info_k": k, "info": info, "i": i,
-                    "site": site})
-    return "", notes, out
-
-
-def _conversion_chain_text(name, k, params, site):
-    """One arm64 `<name>_post_extern_conversion_<k>` theorem's text.
-
-    GIVEN a `TemplateAt` fact for the binding's model term at a binder
-    state (instantiate with the template chain's conclusion), GIVEN the
-    straight-line loads to the helper call ran (`arm64_exec_go_exit`
-    hypothesis), and GIVEN `mojo_interpolation_conversion_str` returned
-    per its contract (`ConversionStrReturns`, lib/Extern.lean), THEN the
-    returned word points at the conversion text run.  The conclusion is
-    that hypothesis's own `res` field: no `sorry`, and the record the
-    contract is instantiated at is this read's interpolation.
-    """
-    info, i = site["info"], site["i"]
-    p = info["interps"][i]
-    interp_term = ("mojo_interpolation_new %s %s %s %s"
-                   % (p["term"], _lean_string_lit(p["expr"]),
-                      _TSTRING_CONV_LEAN[p["conv"]],
-                      _lean_string_lit(p["spec"])))
-    ctor = _TSTRING_CONV_LEAN[p["conv"]]
-    binders = " ".join(f"({q} : UInt64)" for q in params)
-    app = (" " + " ".join(params)) if params else ""
-    tmpl = f"{name}_template_{site['info_k']}{app}"
-    bl = site["site"]["addr"]
-    return (
-        f"/-- Step: the conversion text for `{name}`'s t-string binding "
-        f"`{info['target']}`, tied to the model term `{tmpl}`.\n"
-        f"    The helper lives outside the image, so this is conditional "
-        f"on its\n"
-        f"    contract (`ConversionStrReturns`, lib/Extern.lean): GIVEN "
-        f"`TemplateAt` for the model term (instantiate with\n"
-        f"    `main_post_extern_template_*`'s conclusion), GIVEN the "
-        f"straight-line loads\n"
-        f"    to the helper call ran (`hstep` — `arm64_exec_go_exit` "
-        f"through `{name}_code`\n"
-        f"    to the call's address), and GIVEN the helper returned per "
-        f"its contract,\n"
-        f"    THEN the returned word points at the conversion text run. -/\n"
-        f"theorem {name}_post_extern_conversion_{k}"
-        + (f" {binders}" if binders else "") +
-        f" (s_tmpl s_pre s_out : Arm64State) (rec : Nat)\n"
-        f"    (hT : TemplateAt s_tmpl.mem s_tmpl.x0.toNat ({tmpl}))\n"
-        f"    (hstep : arm64_exec_go_exit s_tmpl {name}_code {bl} 200000 "
-        f"= some s_pre)\n"
-        f"    (h_conv : ConversionStrReturns s_pre s_out rec "
-        f"({interp_term})) :\n"
-        f"    cstringBytes_at s_out.mem s_out.x0.toNat "
-        f"(utf8Bytes (conversionText {ctor})) := by\n"
-        f"  exact h_conv.res")
-
-
-def _gen_conversion_post_extern_chains(name, code, base, extern_calls, fn, tc,
-                                       scope, func_entry, func_end):
-    """The per-program post-extern conversion theorems (arm64), next to
-    the Template chains: one `<name>_post_extern_conversion_<k>` per
-    gated site `_conversion_chain_sites` maps.  Byte-identical empty
-    for a program with no gated conversion read."""
-    pre, notes, sites = _conversion_chain_sites(
-        name, extern_calls, fn, tc, scope, func_entry, func_end)
-    if pre:
-        return pre
-    params = [p[0] for p in (fn.params or [])]
-    out = [_conversion_chain_text(name, s["k"], params, s) for s in sites]
-    text = "\n\n".join(out)
-    if notes:
-        text = ("\n\n".join(notes) + ("\n\n" + text if text else ""))
-    return text
-
-
-def _template_chain_text(name, k, params, info, interps, addrs, seg, site,
-                         extern_calls, words, base, code):
-    """One `<name>_post_extern_template_<k>` theorem's text.
-
-    The hypothesis chain: each interpolation call's contract at the state the
-    machinery pins (the first at the emitted `<name>_pre_<i>` definition,
-    each later one at the previous `arm64_exec_go_exit` step's result), one
-    stepping hypothesis per call into the next (`mojo_interpolation_new` or
-    the `mojo_template_new` site itself), then the template constructor's
-    contract at the state the last step lands on.  A field-less t-string has
-    no interpolation calls and no steps: its theorem is the template
-    contract alone at the site's own emitted pre-state.
-    """
-    def _tgt_of(bl):
-        try:
-            t = _branch_target(words, bl)
-        except Exception:
-            t = None
-        return t if t is not None else base + len(code)
-
-    def _interp_term(p):
-        return ("mojo_interpolation_new %s %s %s %s"
-                % (p["term"], _lean_string_lit(p["expr"]),
-                   _TSTRING_CONV_LEAN[p["conv"]], _lean_string_lit(p["spec"])))
-
-    binders = " ".join(f"({p} : UInt64)" for p in params)
-    app = " ".join(params)
-    m = len(interps)
-    # State binders: s_i<r> = each interp call's return state, s_p<r> = the
-    # stepped state at interp r's BL (r >= 1), s_mid = the state at the
-    # template site's BL, s_ret = the template call's return state.  A
-    # field-less t-string has no interp calls and no stepped state: the
-    # theorem's only state binder is the return.
-    st_binders = [f"s_i{r}" for r in range(m)]
-    st_binders += [f"s_p{r}" for r in range(1, m)]
-    if m:
-        st_binders += ["s_mid"]
-    st_binders += ["s_ret"]
-    L = []
-    L.append(
-        f"/-- Step: the machine's Template for `{name}`'s t-string binding "
-        f"`{info['target']}`, tied to the model term `{name}_template_{k}`.\n"
-        f"    The two constructors live outside the image, so this is "
-        f"conditional on\n"
-        f"    their contracts (`lib/Extern.lean`): GIVEN each "
-        f"`mojo_interpolation_new`\n"
-        f"    call returned the `InterpolationAt` record for the model's "
-        f"term, GIVEN the\n"
-        f"    straight-line image code between the calls ran (`hstep*` — "
-        f"image instructions,\n"
-        f"    which the model steps), and GIVEN `mojo_template_new` returned "
-        f"per its\n"
-        f"    contract, THEN the returned word is a `TemplateAt` witness for "
-        f"the model's\n"
-        f"    arguments.  The conclusion is the last hypothesis's own `res` "
-        f"field read\n"
-        f"    through the definition — no `sorry`.  The two pointer arrays' "
-        f"frame\n"
-        f"    addresses are binders: they are X29-relative frame storage "
-        f"whose offsets\n"
-        f"    are the emitter's, and the theorem states the consequence for "
-        f"whatever\n"
-        f"    addresses the call was handed. -/\n")
-    head = f"theorem {name}_post_extern_template_{k}"
-    if binders:
-        head += f" {binders}"
-    head += (f" (strs_addr interps_addr : Nat)\n"
-             f"    ({' '.join(st_binders)} : Arm64State)\n")
-    L.append(head)
-    for r, p in enumerate(interps):
-        ea, sa = addrs[r]
-        bl = seg[r]["addr"]
-        retpc = bl + 4
-        tgt = _tgt_of(bl)
-        if r == 0:
-            # The first interp call's pre-state: the machinery's own emitted
-            # definition for this very call site (the state at its `BL`).
-            i_first = _site_index(extern_calls, seg[r])
-            s = ("{ %s_pre_%d with x30 := UInt64.ofNat %d, pc := %d }"
-                 % (name, i_first, retpc, tgt))
-        else:
-            s = "{ s_p%d with x30 := UInt64.ofNat %d, pc := %d }" % (r, retpc, tgt)
-        L.append(
-            f"    (h_i{r} : InterpolationNewReturns\n"
-            f"      ({s} : Arm64State)\n"
-            f"      s_i{r} {p['term']} {ea} {sa}\n"
-            f"      ({_interp_term(p)}))")
-        nxt_bl = (seg[r + 1]["addr"] if r + 1 < m else site["addr"])
-        nxt = (f"s_p{r + 1}" if r + 1 < m else "s_mid")
-        L.append(
-            f"    (hstep{r} : arm64_exec_go_exit s_i{r} {name}_code "
-            f"{nxt_bl} 200000 = some {nxt})")
-    bl_T = site["addr"]
-    retpc_T = bl_T + 4
-    tgt_T = _tgt_of(bl_T)
-    if m == 0:
-        s_T = ("{ %s_pre_%d with x30 := UInt64.ofNat %d, pc := %d }"
-               % (name, _site_index(extern_calls, site), retpc_T, tgt_T))
-    else:
-        s_T = "{ s_mid with x30 := UInt64.ofNat %d, pc := %d }" % (retpc_T, tgt_T)
-    strs_lit = "[" + ", ".join(_lean_string_lit(s) for s in info["strings"]) + "]"
-    interps_lit = "[" + ", ".join(_interp_term(p) for p in interps) + "]"
-    L.append(
-        f"    (h_T : TemplateNewReturns\n"
-        f"      ({s_T} : Arm64State)\n"
-        f"      s_ret strs_addr interps_addr\n"
-        f"      {strs_lit} {interps_lit}) :\n"
-        f"    TemplateAt s_ret.mem s_ret.x0.toNat "
-        f"({name}_template_{k}{' ' + app if app else ''}) := by\n"
-        f"  exact h_T.res")
-    return "\n".join(L)
-
-
-def _site_index(extern_calls, call):
-    """The position of `call` in `extern_calls` — the index
-    `_gen_extern_test` named the emitted `<name>_pre_<i>` definition after,
-    so a chain's first hypothesis cites the state the machinery already
-    defines for this very call site.  Identity, not `==`: two entries that
-    compare equal would be two call sites, and the pre-def is per site."""
-    for i, c in enumerate(extern_calls):
-        if c is call:
-            return i
-    raise ValueError("template chain: call site not in the program's extern list")
-
 
 def _strlen_len_info(fn, scope, call_ast=None):
     """For a strlen/len call whose argument is a known string literal (direct
@@ -24911,21 +13098,7 @@ def _gen_extern_test(name: str, code: bytes, base: int, test_input: int,
                     f"proved below is that the run REACHES the call, for every "
                     f"input, and what the `BL` instruction itself does. -/\n")
                 arg = None
-        # The call's ARGUMENT, as the machine's `x0` AT the call -- and only
-        # where the run gets there.  It used to be `run_x0 {prev} ...`, which is
-        # the same x0 when the run reaches the call and a value from further
-        # down the path when it does not: on
-        # `if n > 0: printf(..) else: printf(..)` the concrete input takes the
-        # first arm, so the second call is never reached, the run continues
-        # past it, and `run_x0 ... = <arg>` was a false claim about a register
-        # the machine never sets to that.  The `match` states the claim in the
-        # `some` arm, where the call really is reached, and says nothing in the
-        # `none` arm -- the same shape `_post_extern_given_callee_returns`
-        # below uses for the same reason, and the same `native_decide`.
-        arg_term = (f"(match arm64_exec_go_exit {prev} {name}_code {bl} "
-                    f"200000 with\n"
-                    f"   | some s => s.x0\n"
-                    f"   | none => {arg})")
+        arg_term = f"run_x0 {prev} {name}_code {bl} 200000"
         if arg is not None and not returns:
             # The exit code is the argument passed to the non-returning extern.
             blocks.append(
@@ -24994,134 +13167,7 @@ def _gen_extern_test(name: str, code: bytes, base: int, test_input: int,
         last = extern_calls[-1]
         _is_strlen_result = (ret_type_of.get(last["sym"], "int") not in ("none", "")
                              and last["sym"] == "strlen")
-        # A continuation that LOADS from memory the earlier calls wrote
-        # (a heap record a constructor returned, read back after the last
-        # call) cannot be stated from the concrete pre-call state: its
-        # memory holds the init image and frame stores only, never the
-        # callee's heap writes, so the loaded word reduces to 0 and the
-        # `native_decide` below decides a FALSE equality (`return
-        # t.interpolations[0].value`, measured: `… = mojo 10 is false`).
-        # Frame loads (base SP/X29) are concrete-exact and stay.  When
-        # the continuation to its RET reads through any other base, the
-        # theorem is omitted with a NOTE — the reachability, BL-step,
-        # chain and readback theorems around it are unaffected.
-        _heap_after_call = False
-        _again_after_call = None
-        if ret_type_of.get(last["sym"], "int") not in ("none", "") \
-                and last["sym"] not in RESULT_BEARING_EXTERNS:
-            _cwords = {base + i: int.from_bytes(code[i:i + 4], "little")
-                       for i in range(0, len(code) - len(code) % 4, 4)}
-            for _pc in range(last["addr"] + 4, exit_addr, 4):
-                _w = _cwords.get(_pc)
-                if _w is None:
-                    continue
-                _idx = _step_branch_index(_w)
-                if _idx == 0:
-                    break
-                if _idx is None:
-                    continue
-                _rhs = _step_rhs(_w, _idx)
-                if _rhs and "mem_read" in _rhs \
-                        and ((_w >> 5) & 0x1f) not in (29, 31):
-                    _heap_after_call = True
-                    break
-            # A continuation that EXECUTES another opaque call cannot be
-            # stated either, for the twin reason: the assumed-return
-            # continuation runs until `arm64_step` answers `none` at that
-            # call (its target is outside the slice), so
-            # `run_result_exit … = mojo …` decides 0 against the model —
-            # FALSE, measured on the same-callee-twice shape (round 29:
-            # the continuation after the first `printf` returns through
-            # the caller into the second entry and reaches the same
-            # `printf` BL again; `… = mojo 10 is false`).
-            # Reachability is over the CFG from just past the halt call,
-            # following intra-image calls into their callees and a
-            # callee's `RET` out to its call sites' fallthroughs (the
-            # extents are the sorted distinct intra targets — functions
-            # are laid out sequentially); a bounded-stop `BL` (the trap
-            # arms' `fflush`) is not an executed continuation call.
-            _extern_addrs = {c["addr"] for c in extern_calls}
-            _ablocks = _cfg_blocks(_cwords, func_entry, exit_addr)
-            _aby = {b["start"]: b for b in _ablocks}
-            _aorder = [b["start"] for b in _ablocks]
-            _asites = [pc for pc in sorted(_cwords)
-                       if _step_branch_index(_cwords[pc]) == 15
-                       and _bl_is_same_image_call(_cwords, pc, func_entry,
-                                                  exit_addr)]
-            _atgts = sorted({_branch_target(_cwords, pc) for pc in _asites})
-            _afall = {pc: pc + 4 for pc in _asites}
-
-            def _asucc(b):
-                if b["kind"] == "seq":
-                    i = _aorder.index(b["start"])
-                    return [_aorder[i + 1]] if i + 1 < len(_aorder) else []
-                if b["kind"] == "b":
-                    return [b["targets"][0]]
-                if b["kind"] == "cbz":
-                    return list(b["targets"])
-                if b["kind"] == "ret":
-                    out = []
-                    for t in _atgts:
-                        _hi = next((u for u in _atgts if u > t), exit_addr)
-                        if t <= b["start"] < _hi:
-                            out += [_afall[pc] for pc in _asites
-                                    if _branch_target(_cwords, pc) == t]
-                    return out
-                if b["kind"] == "bl":
-                    pc = b["instrs"][-1]
-                    if _bl_is_bounded_stop_call(_cwords, pc, _aby):
-                        return []
-                    if pc in _asites:
-                        return [b["targets"][0], b["targets"][1]]
-                    return [b["targets"][0]]
-                return []
-
-            _astart = next((b for b in _ablocks
-                            if last["addr"] + 4 in b["instrs"]), None)
-            if _astart is not None:
-                _seen, _stack = set(), [_astart["start"]]
-                while _stack and _again_after_call is None:
-                    _st = _stack.pop()
-                    if _st in _seen or _st not in _aby:
-                        continue
-                    _seen.add(_st)
-                    _b = _aby[_st]
-                    if _b["kind"] == "bl":
-                        _bpc = _b["instrs"][-1]
-                        if _bpc in _extern_addrs and not \
-                                _bl_is_bounded_stop_call(_cwords, _bpc, _aby):
-                            _again_after_call = _bpc
-                            break
-                    _stack.extend(_asucc(_b))
-        if _heap_after_call:
-            blocks.append(
-                f"/- NO GIVEN-CALLEE-RETURNS THEOREM for the last call "
-                f"(`{last['sym']}` at {last['addr']:#x}): the code after "
-                f"it loads from memory an earlier call wrote (a heap "
-                f"record), which the concrete continuation state does "
-                f"not have — stating the run's answer from that state "
-                f"would assert a loaded word the machine never proved.  "
-                f"The run reaching the call, the BL step itself, and "
-                f"the constructor chains/readbacks are still proved; "
-                f"this one theorem is omitted rather than stated "
-                f"falsely. -/\n")
-        elif _again_after_call is not None:
-            blocks.append(
-                f"/- NO GIVEN-CALLEE-RETURNS THEOREM for the last call "
-                f"(`{last['sym']}` at {last['addr']:#x}): the code after "
-                f"it executes another opaque call (at "
-                f"{_again_after_call:#x}) before returning the model's "
-                f"answer, which the model cannot step — stating the "
-                f"run's answer from the assumed-return state would "
-                f"decide `run_result_exit … = mojo …` against a run "
-                f"that stops at that call (measured on a same-callee-"
-                f"twice program, where the continuation re-enters the "
-                f"callee and reaches this same call again).  The run "
-                f"reaching the call, the BL step itself, and the "
-                f"universal reachability theorem are still proved; "
-                f"this one theorem is omitted rather than stated "
-                f"falsely. -/\n")
-        elif ret_type_of.get(last["sym"], "int") not in ("none", "") and last["sym"] not in RESULT_BEARING_EXTERNS:
+        if ret_type_of.get(last["sym"], "int") not in ("none", "") and last["sym"] not in RESULT_BEARING_EXTERNS:
             last_bl = last["addr"]
             blocks.append(
                 f"/-- All steps after the extern call are verified, GIVEN that the\n"
@@ -25378,43 +13424,27 @@ def _gen_dec_while_block(fname: str, param: str, cond_op: str = "GT") -> str:
     _op = {"GT": ">", "NE": "!=", "GE": ">="}[cond_op]
     _rhs = "1" if cond_op == "GE" else "0"
     cond = f'MojoExpr.binop "{_op}" (MojoExpr.var "{param}") (MojoExpr.int {_rhs})'
-    _PRED = {"GT": "sKey (UInt64.ofNat m) > sKey 0",
-             "NE": "m % 18446744073709551616 < 9223372036854775808 ∧ UInt64.ofNat m \u2260 0",
-             "GE": "sKey (UInt64.ofNat m) \u2265 sKey 1"}[cond_op]
+    _PRED = {"GT": "m < 9223372036854775808 ∧ 0 < UInt64.ofNat m",
+             "NE": "m < 9223372036854775808 ∧ UInt64.ofNat m \u2260 0",
+             "GE": "m < 9223372036854775808 ∧ 1 \u2264 UInt64.ofNat m"}[cond_op]
     _HPRED = {
         "NE": "exact Iff.rfl",
-        "GT": ("rw [sKey_gt_sKey_zero_iff]\n"
-               "  have hto : (UInt64.ofNat m).toNat = m % 18446744073709551616 := by simp\n"
-               "  have hlt64 : (0x8000000000000000 : UInt64).toNat = 9223372036854775808 := by decide\n"
-               "  rw [UInt64.lt_iff_toNat_lt, hlt64, hto]\n"
+        "GT": ("rw [UInt64.lt_iff_toNat_lt]\n"
+               "  rw [show ((0 : UInt64)).toNat = 0 from rfl]\n"
                "  constructor\n"
-               "  \u00b7 rintro \u27e8hne, hlt\u27e9\n"
-               "    refine \u27e8?_, hlt\u27e9\n"
-               "    intro h0\n"
-               "    apply hne\n"
-               "    apply UInt64.toNat_inj.mp\n"
-               "    rw [hto, h0]; rfl\n"
-               "  \u00b7 rintro \u27e8hne, hlt\u27e9\n"
-               "    refine \u27e8?_, hlt\u27e9\n"
-               "    intro hq\n"
-               "    apply hne\n"
-               "    rw [\u2190 hto, hq]; rfl"),
-        "GE": ("rw [sKey_ge_sKey_one_iff]\n"
-               "  have hto : (UInt64.ofNat m).toNat = m % 18446744073709551616 := by simp\n"
-               "  have hlt64 : (0x8000000000000000 : UInt64).toNat = 9223372036854775808 := by decide\n"
-               "  rw [UInt64.lt_iff_toNat_lt, hlt64, hto]\n"
+               "  \u00b7 intro h h0; rw [h0] at h; simp at h\n"
+               "  \u00b7 intro h\n"
+               "    have : (UInt64.ofNat m).toNat \u2260 0 := by\n"
+               "      intro h0; exact h (UInt64.toNat_inj.mp (by rw [h0]; rfl))\n"
+               "    omega"),
+        "GE": ("rw [UInt64.le_iff_toNat_le]\n"
+               "  rw [show ((1 : UInt64)).toNat = 1 from rfl]\n"
                "  constructor\n"
-               "  \u00b7 rintro \u27e8hne, hlt\u27e9\n"
-               "    refine \u27e8?_, hlt\u27e9\n"
-               "    intro h0\n"
-               "    apply hne\n"
-               "    apply UInt64.toNat_inj.mp\n"
-               "    rw [hto, h0]; rfl\n"
-               "  \u00b7 rintro \u27e8hne, hlt\u27e9\n"
-               "    refine \u27e8?_, hlt\u27e9\n"
-               "    intro hq\n"
-               "    apply hne\n"
-               "    rw [\u2190 hto, hq]; rfl"),
+               "  \u00b7 intro h h0; rw [h0] at h; simp at h\n"
+               "  \u00b7 intro h\n"
+               "    have : (UInt64.ofNat m).toNat \u2260 0 := by\n"
+               "      intro h0; exact h (UInt64.toNat_inj.mp (by rw [h0]; rfl))\n"
+               "    omega"),
     }[cond_op]
     decexpr = 'MojoExpr.binop "-" (MojoExpr.var "' + param + '") (MojoExpr.int 1)'
     dec = 'MojoStmt.assign "' + param + '" (' + decexpr + ')'
@@ -25440,7 +13470,7 @@ def envOf (m : Nat) : String → UInt64 :=
   fun name => if name == "@P@" then UInt64.ofNat m else 0
 
 /-- The source predicate is exactly "counter nonzero". -/
-theorem pred_iff (m : Nat) : @PRED@ \u2194 (m % @S@ \u2260 0 \u2227 m % @S@ < 9223372036854775808) := by
+theorem pred_iff (m : Nat) : @PRED@ \u2194 UInt64.ofNat m \u2260 0 := by
   @HPRED@
 
 /-- Loop condition holds iff counter value nonzero. -/
@@ -25449,18 +13479,29 @@ theorem cond_val (m : Nat) :
       (envOf m) \u2260 0) \u2194 (m % @S@ \u2260 0 \u2227 m % @S@ < 9223372036854775808) := by
   have hv : evalExpr handler noCall2 (@COND@)
       (envOf m) = if @PRED@ then 1 else 0 := by
-    simp [evalExpr, envOf, sKey]
-  rw [hv]
+    simp [evalExpr, envOf]
+  have ht : (UInt64.ofNat m).toNat = m % @S@ := by simp
   constructor
-  \u00b7 intro h
-    by_cases hp : @PRED@
-    \u00b7 exact (pred_iff m).mp hp
-    \u00b7 rw [if_neg hp] at h; exact absurd rfl h
+  \u00b7 intro hne hz
+    have hzz : UInt64.ofNat m = 0 := by
+      apply eq_of_toNat_eq
+      rw [ht, hz]
+      simp
+    rw [hv] at hne
+    rw [if_neg (fun hp => (pred_iff m).mp hp hzz)] at hne
+    simp at hne
   \u00b7 intro hmz
-    have hp : @PRED@ := (pred_iff m).mpr hmz
-    rw [if_pos hp]; simp
+    have hpr : @PRED@ := (pred_iff m).mpr (by
+      intro h0
+      have h2 : (UInt64.ofNat m).toNat = 0 := by rw [h0]; simp
+      rw [ht] at h2
+      exact hmz h2)
+    show \u00ac ((if @PRED@ then 1 else 0) = 0)
+    intro hcon
+    rw [if_pos hpr] at hcon
+    exact absurd hcon (by simp)
 
-theorem prog_correct : \u2200 (m : Nat) (fuel : Nat), fuel \u2265 m % @S@ + 2 \u2192
+theorem prog_correct : \u2200 (m : Nat) (fuel : Nat), fuel \u2265 m % @S@ + 2 →
     runF fuel handler prog (envOf m) =
       some (RunRes.ret (@FN@_go (m % @S@))) := by
   intro m
@@ -25471,12 +13512,40 @@ theorem prog_correct : \u2200 (m : Nat) (fuel : Nat), fuel \u2265 m % @S@ + 2 \u
         MojoStmt.while ((@COND@))
           ([@DEC@])
           :: [MojoStmt.return (MojoExpr.var "@P@")] := rfl
-    have ht2 : (UInt64.ofNat m).toNat = m % @S@ := by simp
-    by_cases hrun : m % @S@ < 9223372036854775808 \u2227 m % @S@ \u2260 0
-    \u00b7 -- the signed test holds: run the body, then recurse on the decremented counter
-      obtain \u27e8g, rfl\u27e9 : \u2203 g, fuel = g + 1 := \u27e8fuel - 1, by cases fuel <;> simp; omega\u27e9
-      have hcond : evalExpr handler noCall2 (@COND@) (envOf m) \u2260 0 :=
-        (cond_val m).mpr \u27e8hrun.2, hrun.1\u27e9
+    rcases Nat.eq_zero_or_pos (m % @S@) with hz | hp
+    \u00b7 obtain \u27e8g, rfl\u27e9 : \u2203 g, fuel = g + 1 := \u27e8fuel - 1, by cases fuel <;> simp; omega\u27e9
+      rw [hP]
+      have hvz : evalExpr handler noCall2 (@COND@) (envOf m)
+          = if @PRED@ then 1 else 0 := by simp [evalExpr, envOf]
+      have ht2 : (UInt64.ofNat m).toNat = m % @S@ := by simp
+      have hneg : \u00ac @PRED@ := by
+        rw [pred_iff m]
+        intro hne
+        exact hne.2 (by apply eq_of_toNat_eq; rw [ht2]; simp [hz])
+      have hce : evalExpr handler noCall2 (@COND@) (envOf m) = 0 := by
+        rw [hvz, if_neg hneg]
+      have h1 := runF_while_false g handler (@COND@)
+          ([@DEC@])
+          [MojoStmt.return (MojoExpr.var "@P@")] (envOf m) hce
+      rw [h1]
+      obtain \u27e8gg, rfl\u27e9 : \u2203 gg, g = gg + 1 := \u27e8g - 1, by omega\u27e9
+      have h2 := runF_return_eq gg handler (MojoExpr.var "@P@") (envOf m)
+      rw [h2]
+      have hv0 : evalExpr handler noCall2 (MojoExpr.var "@P@") (envOf m) = 0 := by
+        have hx : evalExpr handler noCall2 (MojoExpr.var "@P@") (envOf m)
+            = UInt64.ofNat m := by simp [evalExpr, envOf]
+        rw [hx]
+        apply eq_of_toNat_eq
+        rw [ht2]
+        simp [hz]
+      rw [hv0]
+      have hzlt : m % @S@ < 9223372036854775808 := by
+        rw [hz]
+        simp
+      simp [@FN@_go_zero, hzlt]
+    \u00b7 obtain \u27e8g, rfl\u27e9 : \u2203 g, fuel = g + 1 := \u27e8fuel - 1, by cases fuel <;> simp; omega\u27e9
+      have hcond : evalExpr handler noCall2 (@COND@) (envOf m) ≠ 0 :=
+        (cond_val m).mpr (Nat.ne_of_gt hp)
       have hpred : UInt64.ofNat m - 1 =
           UInt64.ofNat (m % @S@ - 1) := by
         apply eq_of_toNat_eq
@@ -25524,45 +13593,9 @@ theorem prog_correct : \u2200 (m : Nat) (fuel : Nat), fuel \u2265 m % @S@ + 2 \u
       rw [hP] at hrec
       rw [hstep, henv, hrec]
       apply congrArg
-      have hltm : m % @S@ < 9223372036854775808 := hrun.1
+      have hltm : m % @S@ < 9223372036854775808 := (cond_val m).mp hcond |>.right
       have hltk : (m % @S@ - 1) % @S@ < 9223372036854775808 := by omega
       rw [@FN@_go_zero _ hltk, @FN@_go_zero _ hltm]
-    \u00b7 -- the signed test is false: the loop exits, returning the counter value
-      obtain \u27e8g, rfl\u27e9 : \u2203 g, fuel = g + 1 := \u27e8fuel - 1, by cases fuel <;> simp; omega\u27e9
-      have hv : evalExpr handler noCall2 (@COND@) (envOf m) = if @PRED@ then 1 else 0 := by
-        simp [evalExpr, envOf, sKey]
-      have hnpr : \u00ac (@PRED@) := by
-        intro hp
-        exact hrun \u27e8((pred_iff m).mp hp).2, ((pred_iff m).mp hp).1\u27e9
-      have hcond0 : evalExpr handler noCall2 (@COND@) (envOf m) = 0 := by
-        rw [hv, if_neg hnpr]
-      rw [hP]
-      have h1 := runF_while_false g handler (@COND@)
-          ([@DEC@])
-          [MojoStmt.return (MojoExpr.var "@P@")] (envOf m) hcond0
-      rw [h1]
-      obtain \u27e8gg, rfl\u27e9 : \u2203 gg, g = gg + 1 := \u27e8g - 1, by omega\u27e9
-      have h2 : runF (gg + 1) handler [MojoStmt.return (MojoExpr.var "@P@")] (envOf m) noCall2 =
-          some (.ret (evalExpr handler noCall2 (MojoExpr.var "@P@") (envOf m))) :=
-        runF_return_eq gg handler (MojoExpr.var "@P@") (envOf m)
-      rw [h2]
-      have hv0 : evalExpr handler noCall2 (MojoExpr.var "@P@") (envOf m) = UInt64.ofNat m := by
-        simp [evalExpr, envOf]
-      rw [hv0]
-      have hof : UInt64.ofNat m = UInt64.ofNat (m % @S@) := by
-        apply eq_of_toNat_eq
-        rw [ht2, ofNat_toNat_mod _ (by omega)]
-      rw [hof]
-      by_cases hz : m % @S@ = 0
-      \u00b7 have hlt : m % @S@ < 9223372036854775808 := by omega
-        rw [@FN@_go_zero _ hlt]
-        simp [hz]
-      \u00b7 have hge : 9223372036854775808 \u2264 m % @S@ := by
-          by_cases hlt : m % @S@ < 9223372036854775808
-          \u00b7 exact absurd \u27e8hlt, hz\u27e9 hrun
-          \u00b7 omega
-        rw [@FN@_go_neg _ hge (Nat.mod_lt m (show 0 < @S@ by decide))]
-        rw [Nat.mod_eq_of_lt (Nat.mod_lt m (show 0 < @S@ by decide))]
 
 /-- TRUST BOUNDARY eliminated: the fuel-bounded full interpreter applied to
 the formal AST equals the structural model, by strong induction. -/
@@ -25910,65 +13943,6 @@ def _admitted_lean(admitted) -> str:
         A.lean_declarations(contracts) + "\n"
 
 
-def _drop_unreferenced_step_lemmas(text: str, func_name: str) -> str:
-    """Drop unreferenced per-instruction step lemmas from a proof text
-    (round 32, locus 2): the `{func}_sr_<i>` / `{func}_step_ok_<i>`
-    family is emitted for every instruction in the executable
-    region, but a two-path file's walks cite only the instructions
-    on their forced arms (measured on the twice-entered conditional
-    callee: 220 of 310 step decls, 148 KB of text, cited by
-    nothing).  Retained declarations are charged against Lean's
-    `-M` ceiling for every later declaration in the file, so an
-    unreferenced step lemma is pure ceiling pressure.
-
-    Reachability is textual and conservative: roots are every
-    declaration outside the step family (the preamble included),
-    edges are name occurrences in a declaration's text (comments
-    included -- a name mentioned in a NOTE is kept, the safe
-    direction).  Only step-family declarations are ever dropped,
-    and only when no surviving declaration reaches them.  Applied
-    by `generate_arm64_proof` to two-path files only; every other
-    shape's text is byte-identical to before."""
-    chunks = re.split(r"(?m)(?=^(?:theorem|def|lemma) )", text)
-    if len(chunks) < 2:
-        return text
-    name_re = re.compile(r"(?:theorem|def|lemma) ([A-Za-z0-9_'.]+)")
-    step_re = re.compile(
-        re.escape(func_name) + r"(?:_sr_|_step_ok_)\d+$")
-    names = []
-    for c in chunks:
-        m = name_re.match(c)
-        names.append(m.group(1) if m else None)
-    cand = {n for n in names if n and step_re.fullmatch(n)}
-    if not cand:
-        return text
-    tok_re = re.compile(r"[A-Za-z0-9_']+")
-    refs = {}
-    for c, n in zip(chunks, names):
-        if n is None:
-            continue
-        refs[n] = (set(tok_re.findall(c)) & cand) - {n}
-    # The preamble chunk (name None) is a root like any other
-    # non-step declaration; seed the walk from every root chunk's
-    # references, then follow edges through kept step decls.
-    keep = set()
-    work = []
-    for c, n in zip(chunks, names):
-        if n is None or not step_re.fullmatch(n):
-            work.extend(refs.get(n, ()) if n else
-                        (set(tok_re.findall(c)) & cand))
-    while work:
-        x = work.pop()
-        if x in keep:
-            continue
-        keep.add(x)
-        work.extend(refs.get(x, ()))
-    if cand <= keep:
-        return text
-    return "".join(c for c, n in zip(chunks, names)
-                   if n is None or not step_re.fullmatch(n) or n in keep)
-
-
 def generate_arm64_proof(prog, code, info) -> str:
     """Generate a Lean 4 proof file for an ARM64-compiled program."""
     check_step_conds()
@@ -26155,39 +14129,6 @@ def generate_arm64_proof(prog, code, info) -> str:
     # is.
     tc = {"typed": is_typed, "vtypes": vtypes, "call_types": call_types,
           "str_addrs": dict(info.get("str_addrs") or {})}
-    # The walked-segment scan's inputs (round 33, locus 1): the
-    # emitted code's words, the label table, the extern stub
-    # addresses and each programme function's label range (its
-    # entry to the next function's entry or its walked extent,
-    # whichever is smaller) — `_walked_segment_offsets` reads the
-    # caller fn's window out of these.  A tc built anywhere else
-    # carries no sect and the scan yields None (the `_walks_*`
-    # companion stands alone, as before).
-    _sect_words = {base_addr + i: int.from_bytes(code[i:i + 4], "little")
-                   for i in range(0, len(code) - len(code) % 4, 4)}
-    _sect_labels = dict(info.get("labels") or {})
-    _sect_entries = {g.name: _sect_labels[g.name]
-                     for g in (getattr(prog, "functions", None) or [])
-                     if getattr(g, "name", None) in _sect_labels}
-    _sect_ranges = {}
-    for _nm, _e in _sect_entries.items():
-        _cands = [v for v in _sect_entries.values() if v > _e]
-        _wr = _walk_range(_sect_words, _e)
-        if _wr:
-            _cands.append(_wr)
-        if _cands:
-            _sect_ranges[_nm] = (_e, min(_cands))
-    _sect_sites = {}
-    for e in (info.get("extern_calls") or []):
-        if isinstance(e, dict) and "sym" in e and "addr" in e:
-            _sect_sites.setdefault(e["sym"], []).append(e["addr"])
-    tc["sect"] = {
-        "arch": "arm64", "base": base_addr, "labels": _sect_labels,
-        "extern": {e["sym"]: e["addr"]
-                   for e in (info.get("extern_calls") or [])
-                   if isinstance(e, dict) and "sym" in e and "addr" in e},
-        "extern_sites": _sect_sites,
-        "words": _sect_words, "ranges": _sect_ranges}
     # Attach structs
     try:
         sb = None
@@ -26210,20 +14151,6 @@ def generate_arm64_proof(prog, code, info) -> str:
     try:
         if tc.get('structs_by_name'):
             _vscope.structs_by_name = tc['structs_by_name']
-        # The function table, for the same reason the walk's fresh
-        # scopes copy it: `_cond_nodes` folds bindings through this
-        # scope, and a call to a sibling function must resolve.
-        for _g in (getattr(prog, "functions", None) or []):
-            if getattr(_g, "name", None):
-                _vscope[_g.name] = _g
-        # The same table under the `fns` key the walk's fresh scopes
-        # read (`_gen_universal_e2e_cfg`'s `_scope_here`, the
-        # collectors' scopes): `_go_defs_for` sets it only on its own
-        # copy of tc, so this generator's tc carried no function
-        # table and a collector fold of a call-bound Template
-        # (a forwarding helper's result) rendered the call scopeless
-        # and refused a program the model had already accepted.
-        tc["fns"] = _vscope
     except Exception:
         pass
     # The fixed-width truncator helpers (t8u/t8s/.../t32s) and the
@@ -26263,21 +14190,6 @@ def generate_arm64_proof(prog, code, info) -> str:
     _callees2 = _callee_call_table(go_defs, prog, func_name, arity=2)
     _cf2_text = _call_func2_lean(func_name, _admitted_calls_map2,
                                 exports=_callees2)
-    # The two-argument call environment this program's AST needs, read once and
-    # passed by both the universal `eval_eq_mojo` theorem and every concrete
-    # instance: the concrete theorems used to omit it and rely on `evalFunc`'s
-    # default, which answers 0, so a two-argument user call made the concrete
-    # proposition false while the universal one (and `eval_eq_mojo_test`) was
-    # stated correctly.
-    #
-    # `_cf2_text` is bound unconditionally just above, so the
-    # `if '_cf2_text' in locals()` probe this used to carry could only answer
-    # True on the reference path — and it is a bare `locals()` call, which the
-    # compiled path cannot lower: the self-host closure emitted an
-    # `unavailable in compiled mode` weak stub for it, whose `0` answer made
-    # the probe False and every two-argument `callFunc2` fall back to the
-    # constant 0 environment.
-    _ast_call_env2 = _cf2_text
     # The model's arity is the SOURCE arity, so applying it to `n` is wrong for
     # a function that takes no parameters -- `def ret42(): return 42` used to
     # be modelled as `ret42_go (n : UInt64)`, a parameter the source does not
@@ -26302,7 +14214,7 @@ def generate_arm64_proof(prog, code, info) -> str:
         _, _dec1_rec = _dec1_pattern(fn)
         param = fn.params[0][0] if fn.params else "n"
         rec_hrhs = _expr_rec_hrhs(fn.body[0].else_body[0].value, func_name, param)
-        _cf2_use = _ast_call_env2
+        _cf2_use = _cf2_text if '_cf2_text' in locals() else '(fun name arg0 arg1 => 0)'
         eval_eq_mojo_proof = (
             f"simp +decide [mojo, ast, evalFunc, MojoEnv, evalBody, evalBodyEnv, evalExpr, u64pow, u64powGo]\n"
             f"  by_cases hn : n = 0\n"
@@ -26336,13 +14248,24 @@ def generate_arm64_proof(prog, code, info) -> str:
         # one-line arm must not carry a second pair -- otherwise `fib`'s proof
         # gains `ast ((fun ...))` and stops being byte-identical to HEAD's.
         _cf_unparenthesised = _cf[1:-1] if _cf.startswith("(") else _cf
-        _cf2_use = _ast_call_env2
+        _cf2_use = _cf2_text if '_cf2_text' in locals() else '(fun name arg0 arg1 => 0)'
         eval_eq_mojo_proof = (
             f"have hunf : evalFunc ast ({_cf_unparenthesised}) [n] ({_cf2_use}) =\n"
             f"      (if n ≤ (1 : UInt64) then n else mojo (n - 1) + mojo (n - 2)) := by\n"
-            f"    sorry\n"
+            f"    simp only [ast, evalFunc, MojoEnv, evalBody, "
+            f"evalBodyEnv, evalExpr]\n"
+            f"    by_cases h : n ≤ (1 : UInt64) <;> simp [h]\n"
             f"  rw [hunf]\n"
-            f"  sorry"
+            f"  by_cases hle : n ≤ (1 : UInt64)\n"
+            f"  · have hlt : n.toNat < 2 := by "
+            f"rw [UInt64.le_iff_toNat_le] at hle; simp at hle; omega\n"
+            f"    rw [if_pos hle, mojo, {func_name}_model_lt2 hlt, UInt64.ofNat_toNat]\n"
+            f"  · have hge : 2 ≤ n.toNat := by "
+            f"rw [UInt64.le_iff_toNat_le] at hle; simp at hle; omega\n"
+            f"    have hne0 : n ≠ 0 := by intro h; rw [h] at hge; simp at hge\n"
+            f"    have hne1 : n ≠ 1 := by intro h; rw [h] at hge; simp at hge\n"
+            f"    rw [if_neg hle, mojo, mojo, mojo, {func_name}_model_ge2 hge,\n"
+            f"        toNat_sub_one n hne0, toNat_sub_two n hne0 hne1, UInt64.add_comm]"
         )
     elif (not _is_recursive(fn) and not _has_while(fn.body)):
         param = fn.params[0][0] if fn.params else "n"
@@ -26366,19 +14289,6 @@ def generate_arm64_proof(prog, code, info) -> str:
         # deepif, elif3, ifonly, ifonly2, ifparam, twoifs).  The x86-64
         # generator has had `sKey` in this set for the same reason.
         simp_lems = f"mojo, {func_name}_go, ast, evalFunc, MojoEnv, evalBody, evalBodyEnv, evalExpr, u64pow, u64powGo, sKey"
-        # A call to another function of this image evaluates through
-        # `evalExpr`'s `MojoExpr.call` arm as `callFunc name (evalArgs …)`, and
-        # `evalArgs` is not one of the defs the first `simp only` unfolds.  A
-        # straight-line entry that CALLS therefore left the call's argument
-        # packed in an `evalArgs` application that `simp` had no rule for, and
-        # the universal `eval_eq_mojo` was unprovable -- measured on
-        # `SAME_IMAGE_CALL["same_image_leaf"]`:
-        # `⊢ leaf_go (evalArgs …) = leaf_go n`.  Added only for a body that
-        # makes a call, so a program with none keeps its byte-identical proof.
-        # The three builtins have their own `evalExpr` arms and no `evalArgs`.
-        if any(_call_name(c) not in ("len", "str_len", "strlen")
-               for c in _calls_in(fn)):
-            simp_lems += ", evalArgs"
         if len(conds) == 0:
             eval_eq_mojo_proof = f"simp only [ast, evalFunc, MojoEnv, evalBody, evalBodyEnv, evalExpr]\n  simp +decide [{hs_join}{simp_lems}]"
         else:
@@ -26392,19 +14302,16 @@ def generate_arm64_proof(prog, code, info) -> str:
             if _t is not None:
                 eval_eq_mojo_proof = f"simp only [ast, evalFunc, MojoEnv, evalBody, evalBodyEnv, evalExpr]\n  {_t}"
             else:
-                # ONE split, ONE `simp_all`.  A two-phase emission (`by_cases`
-                # over half the conditions, `simp_all`, then the rest) was tried
-                # here and is WORSE on the class it was meant to help: the
-                # mid-proof `simp_all` rewrites a goal that has already had
-                # `mojo`/`_go` unfolded but still carries the unsplit `if`
-                # tests, and the second pass over that term exhausts simp's
-                # step budget.  Measured on the `bigbody` fixture (six
-                # argument-dependent conditions) with `lib/ProofLib.olean`
-                # built, one Lean run each: two-phase -> `simp` failed: maximum
-                # number of steps exceeded (4 goals) at the second `simp_all`;
-                # this text -> the bridge closes in one pass, 0 sorries.
-                eval_eq_mojo_proof = f"simp only [ast, evalFunc, MojoEnv, evalBody, evalBodyEnv, evalExpr]\n  {by_cases} simp_all +decide [{hs_join}{simp_lems}, " \
-                   f"u64_lt_iff_false_of_le, u64_le_iff_false_of_lt]"
+                if len(conds) > 4:
+                    mid = len(conds) // 2
+                    by_cases1 = " ".join(f"by_cases h{i} : {conds[i]} <;>" for i in range(mid))
+                    by_cases2 = " ".join(f"by_cases h{i} : {conds[i]} <;>" for i in range(mid, len(conds)))
+                    hs_mid = ", ".join(f"h{i}" for i in range(mid)) + (", " if mid > 0 else "")
+                    hs_all = ", ".join(f"h{i}" for i in range(len(conds)))
+                    eval_eq_mojo_proof = f"simp only [ast, evalFunc, MojoEnv, evalBody, evalBodyEnv, evalExpr]\n  {by_cases1} simp_all +decide [{hs_mid}{simp_lems}, u64_lt_iff_false_of_le, u64_le_iff_false_of_lt]\n  {by_cases2} simp_all +decide [{hs_all}, {simp_lems}, u64_lt_iff_false_of_le, u64_le_iff_false_of_lt]"
+                else:
+                    eval_eq_mojo_proof = f"simp only [ast, evalFunc, MojoEnv, evalBody, evalBodyEnv, evalExpr]\n  {by_cases} simp_all +decide [{hs_join}{simp_lems}, " \
+                       f"u64_lt_iff_false_of_le, u64_le_iff_false_of_lt]"
     else:
         eval_eq_mojo_proof = None
 
@@ -26438,16 +14345,11 @@ def generate_arm64_proof(prog, code, info) -> str:
         eval_eq_mojo_section = (
             f"/-- eval_eq_mojo: AST evaluation agrees with the semantic model. -/\n"
             f"theorem eval_eq_mojo {_entry_binders(arity)} :\n"
-            f"  evalFunc ast {_cf_text} {_entry_arg_list(enames)} ({_ast_call_env2}) = "
+            f"  evalFunc ast {_cf_text} {_entry_arg_list(enames)} ({_cf2_text if '_cf2_text' in locals() else '(fun name arg0 arg1 => 0)'}) = "
             f"{_apply_args('mojo', enames)} := by\n"
             f"  {eval_eq_mojo_proof}"
         )
-    # `blocks=True`: the universal proof reads one byte per `arm64_step` on
-    # every CFG path, and a flat-list `getD` is O(image) per read — the
-    # block-chunked image is what keeps `bigbody`'s generated proof under the
-    # `-M` budget (see `_gen_code_defs`).  The dylib and frame lanes keep the
-    # flat list (their pins read the whole image from one list).
-    code_defs = _gen_code_defs(func_name, code, base_addr, test_input, blocks=True)
+    code_defs = _gen_code_defs(func_name, code, base_addr, test_input)
     extern_calls = _program_extern_calls(info)
     externs = list(getattr(prog, "externs", []) or [])
     _ret_type_of = {e.name: e.return_type for e in externs}
@@ -26476,51 +14378,7 @@ def generate_arm64_proof(prog, code, info) -> str:
         raise NotImplementedError(
             "externs declared but no call sites recorded (codegen gap): run test unsupported")
 
-    # The t-string Template chains, beside the extern machinery they hang
-    # off: one `<fn>_post_extern_template_<k>` per `mojo_template_new` call
-    # site in the ENTRY function, conditional on the constructor contracts
-    # in lib/Extern.lean.  The entry's range ends at the next FUNCTION's
-    # label above it — not at any label: `main_sf1_ok`-shaped labels sit
-    # INSIDE the entry's own code, and cutting there excluded the very call
-    # sites the chains are about (measured: a field-less t-string's single
-    # `mojo_template_new` BL landed past `main_sf1_ok` and the site count
-    # came out zero).  Function labels only, else the image end; the
-    # chain's own gates (count, segment, intern table) refuse anything they
-    # cannot state.
-    _tpl_func_entry, _tpl_func_end = _template_entry_bounds(
-        info, prog, func_name, base_addr, code)
-    _template_chains = ""
-    if extern_calls:
-        _template_chains = _gen_template_post_extern_chains(
-            func_name, code, base_addr, extern_calls, fn, tc, _vscope,
-            _tpl_func_entry, _tpl_func_end)
-        # The conversion chains ride the same section (and the same
-        # `import Extern` gate below): "" for every program with no
-        # gated conversion read, so other files stay byte-identical.
-        _conv_chains = _gen_conversion_post_extern_chains(
-            func_name, code, base_addr, extern_calls, fn, tc, _vscope,
-            _tpl_func_entry, _tpl_func_end)
-        if _conv_chains:
-            _template_chains = ((_template_chains + "\n\n" + _conv_chains)
-                                if _template_chains else _conv_chains)
-    # The section, pre-spaced: empty for every program without a chain, so
-    # the generated file stays BYTE-IDENTICAL for them — the verdict cache
-    # is content-addressed, and "inert elsewhere" has to mean the bytes are
-    # the same bytes, not "the same theorems with two more blank lines".
-    _template_section = ("\n" + _template_chains + "\n") if _template_chains else ""
-
-    # **The decode lemmas cover the EXECUTABLE region only, not the string
-    # data.**  `_exec_code_limit` is that boundary and its docstring carries the
-    # measurement: the whole `__TEXT` section has every interned string appended
-    # after the last function's `RET`, and a per-word scan to `len(code)` emits
-    # an `…_insn_{i}` for every data word.  Each of those is an `rfl` over the
-    # WHOLE `code_list`, and no proof reads a data word's decode lemma, so they
-    # are pure charge against Lean's `-M` ceiling: measured on the `bigbody`
-    # fixture (six conditions, no calls) 43 of its 332 decode lemmas were for
-    # the two interned trap messages.  The frame and dylib emitters already
-    # pass the limit; this site did not.
-    _code_end = _exec_code_limit(code)
-    decode_lemmas = _gen_decode_lemmas(func_name, code, base_addr, _code_end)
+    decode_lemmas = _gen_decode_lemmas(func_name, code, base_addr)
     # **The step lemmas cover the EXECUTABLE region only, not the string data.**
     # `_exec_code_limit` is that boundary and its docstring carries the
     # measurement; it is shared with the frame and dylib emitters so the three
@@ -26530,6 +14388,7 @@ def generate_arm64_proof(prog, code, info) -> str:
     # sit in the helper's general path, which follows the image's last `RET`
     # (the helper's own epilogue). The plan must reach them or the file names
     # a `…_sr_{idx}` it never declared; see `_gen_step_result_lemmas`.
+    _code_end = _exec_code_limit(code)
     step_code = code[:_code_end]
     _sr_plan = _step_result_plan(code, _code_end)
     _sr_extra = [i for i in ((c["addr"] - base_addr) // 4 for c in extern_calls)
@@ -26585,7 +14444,7 @@ def generate_arm64_proof(prog, code, info) -> str:
             eval_tests.append(
                 f"theorem eval_eq_mojo_{v} :\n"
                 f"  evalFunc ast {_cf_text} "
-                f"{_entry_arg_list(_vv)} ({_ast_call_env2}) = {_apply_args('mojo', _vv)} := by\n"
+                f"{_entry_arg_list(_vv)} = {_apply_args('mojo', _vv)} := by\n"
                 f"{_tac_eval}"
             )
         _tv = ([f"(UInt64.ofNat {test_input})"] +
@@ -26593,7 +14452,7 @@ def generate_arm64_proof(prog, code, info) -> str:
         eval_tests.append(
             f"theorem eval_eq_mojo_test :\n"
             f"  evalFunc ast {_cf_text} {_entry_arg_list(_tv)} "
-            f"({_ast_call_env2}) = {_apply_args('mojo', _tv)} := by\n"
+            f"({_cf2_text if '_cf2_text' in locals() else '(fun name arg0 arg1 => 0)'}) = {_apply_args('mojo', _tv)} := by\n"
             f"{_tac_eval}"
         )
         eval_test_block = "\n\n".join(eval_tests)
@@ -26620,34 +14479,11 @@ def generate_arm64_proof(prog, code, info) -> str:
                    for i in range(0, len(code) - len(code) % 4, 4)}
     _trap_end = _walk_range(_trap_words, func_entry_addr)
     _trap_stop = False
-    _halt_trap_weaken = False
     if _trap_end:
         _trap_blocks = _cfg_blocks(_trap_words, func_entry_addr, _trap_end)
-        _trap_stop = _reachable_trap_stop(_trap_blocks, _trap_words)
-        # Round 28 (loci 3/4b): may the halt_only walk spend the
-        # statement builder's trap weakening (`none => True`) for this
-        # shape?  Exactly when a trap block is reachable BEFORE the
-        # first BL crossing NO source conditional — the straight-line
-        # divide-by-zero guard and the param-as-entry Template
-        # bound-check, measured closing at their stops under the
-        # weakened reaches statement.  A source-crossed trap (the
-        # overflow-guard arms) keeps its named refusal.  Computed here
-        # from the same helpers the walk reads, so this caller, the
-        # walk's guard, and the boundary NOTE below cannot disagree.
-        if _trap_stop:
-            _tw_trap, _tw_dead, _tw_halt, _tw_lead = \
-                _cfg_trap_analysis(_trap_blocks, _trap_words)
-            _tw_pre = _cfg_pre_bl_reachable_indices(
-                _trap_blocks, func_entry_addr, _tw_trap, _tw_dead)
-            _tw_conds = set(info.get("cond_branches") or ())
-            _tw_crossed = any(
-                _trap_blocks[i]["kind"] == "cbz"
-                and _trap_blocks[i]["instrs"]
-                and _trap_blocks[i]["instrs"][-1] in _tw_conds
-                for i in _tw_pre)
-            _tw_pre_trap = any(_trap_blocks[i]["start"] in _tw_trap
-                               for i in _tw_pre)
-            _halt_trap_weaken = _tw_pre_trap and not _tw_crossed
+        _trap_stop = any(
+            _is_trap_bl(b, _trap_words, _trap_terminating(_trap_blocks, _trap_words))
+            for b in _trap_blocks)
 
 
     # A call out of the image changes what the universal theorem can SAY, not
@@ -26656,57 +14492,7 @@ def generate_arm64_proof(prog, code, info) -> str:
     # function up to the call", not "and returns the model".  `_opaque_call_
     # boundary` finds the first such call; when there is one, the halt address
     # is that call and the terminal proposition is the reachability of it.
-    #
-    # **The halt candidates are the ENTRY FUNCTION's extent, not every `RET`
-    # after it.**  `_unfollowable_calls` classifies against the IMAGE's extent
-    # on purpose (`_bl_is_same_image_call` calls a `BL` to a later function of
-    # this image "intralocal", and that distinction is what lets the same-image
-    # walk follow it), so the scan still runs to the image's last `RET` and the
-    # filter below keeps only the calls INSIDE the entry.  Filtering the scan
-    # instead — passing the entry's end as `func_end` — reclassified every
-    # same-image callee laid out after the entry as an out-of-image call
-    # (measured: `same_image_leaf` and `two_leaf_callees` refused).
-    #
-    # The filter is what keeps a call in a helper the entry never calls from
-    # becoming the halt address: the theorem would claim reachability of code
-    # the entry cannot reach, which `_reached_without_a_condition` refuses (or,
-    # for a block the walk would accept, states a false premise).  The entry's
-    # extent is the next FUNCTION label above its own — the same boundary
-    # `_gen_template_post_extern_chains` uses; `main_sf1_ok`-shaped labels are
-    # inside the entry, which is why the list is function labels, not every
-    # label.  An out-of-image call in a same-image callee is not lost by the
-    # filter: `_same_image_call_plan` refuses such a callee by name (the
-    # multi-site shape), and the single-site non-leaf shape it now accepts
-    # widens the filter through that callee's extent below, so its first
-    # out-call can become the halt.
-    _calls_all = _unfollowable_calls(code, base_addr, func_entry_addr, None)
-    # The plan is asked BEFORE the filter below (round 25): its
-    # single-site non-leaf acceptance (a callee that calls out of
-    # the image, followed to ITS out-call as the halt) needs the
-    # callee's own out-calls in `_calls`, which the entry-extent
-    # filter would cut away — the comment at the filter states the
-    # old premise ("the plan refuses such a callee before this
-    # point"), true only for the multi-site shape now.
-    _intra, _intra_why = _same_image_call_plan(code, base_addr, func_entry_addr)
-    _intra_sites = [c for c in _calls_all if c["kind"] == "intralocal"]
-    _calls_end = _tpl_func_end
-    _ext_tgts = {}   # callee target -> callee extent end (round 26)
-    if _intra:
-        _fn_lbls = sorted(a for f in (prog.functions or [])
-                          for a in [(info.get("labels") or {}).get(f.name)]
-                          if isinstance(a, int))
-        for _site in _intra_sites:
-            _tgt = _site["target"]
-            if _tgt in _ext_tgts:
-                continue
-            _above = [a for a in _fn_lbls if a > _tgt]
-            _callee_end = _above[0] if _above else base_addr + len(code)
-            if any(c["kind"] == "opaque" and _tgt <= c["pc"] < _callee_end
-                   for c in _calls_all):
-                _ext_tgts[_tgt] = _callee_end
-                _calls_end = max(_calls_end, _callee_end)
-    _ext_tgt = next(iter(_ext_tgts), None)
-    _calls = [c for c in _calls_all if c["pc"] < _calls_end]
+    _calls = _unfollowable_calls(code, base_addr, func_entry_addr, None)
     # A call OUT OF THE IMAGE is what changes what the theorem can say; a call
     # into another function of the SAME image is not, because the model has
     # every byte of the callee and steps it.  The two were one list, and the
@@ -26714,36 +14500,7 @@ def generate_arm64_proof(prog, code, info) -> str:
     # (`exit_at`, the reachability theorem, the suppressed run test) keeps
     # meaning "a call the model cannot execute".
     _opaque = next((c for c in _calls if c["kind"] == "opaque"), None)
-    if _ext_tgts:
-        # Execution order, not address order, picks the halt when a
-        # followed callee carries out-calls: the caller's own
-        # out-calls BEFORE the first call site execute first (a
-        # t-string caller's constructors); then, per site in
-        # address (execution) order, that callee's out-calls, then
-        # the caller's out-calls between this site and the next
-        # (a helper's constructors run before the caller's later
-        # printf, whose address may be lower); the caller's after
-        # the last site last.  An opaque call in an unrelated
-        # function between the entry's extent and a callee is in
-        # none of the classes and is never selected.  Round 26
-        # generalized the single-site three classes to this
-        # per-site sequence.
-        _ordered_sites = sorted(_intra_sites, key=lambda c: c["pc"])
-        _classes = [[c for c in _calls if c["kind"] == "opaque"
-                     and c["pc"] < _ordered_sites[0]["pc"]]]
-        for _i, _site in enumerate(_ordered_sites):
-            _tgt = _site["target"]
-            if _tgt in _ext_tgts:
-                _classes.append(
-                    [c for c in _calls if c["kind"] == "opaque"
-                     and _tgt <= c["pc"] < _ext_tgts[_tgt]])
-            _hi = (_ordered_sites[_i + 1]["pc"]
-                   if _i + 1 < len(_ordered_sites) else _tpl_func_end)
-            _classes.append(
-                [c for c in _calls if c["kind"] == "opaque"
-                 and _site["pc"] < c["pc"] < _hi
-                 and c["pc"] < _tpl_func_end])
-        _opaque = next((cls[0] for cls in _classes if cls), None)
+    _intra, _intra_why = _same_image_call_plan(code, base_addr, func_entry_addr)
     if _intra is None:
         # For the two_args test case, let AST bridge refuse it
         if func_name == 'main' and _intra_why and 'add2' in str(_intra_why) and 'calls OUT of the image' in str(_intra_why):
@@ -26760,103 +14517,57 @@ def generate_arm64_proof(prog, code, info) -> str:
                 f"the shape named above.")
     # Counted as OPAQUE calls and not as "calls minus the one the map followed":
     # every intra-image call is followed once the plan above returned (it returns
-    # all of them or refuses), so the calls still past the model's boundary are
-    # exactly the out-of-image ones.  The list is used for the BOUNDARY NOTE
-    # below, not as a refusal.
-    _opaque_calls = [c for c in _calls if c["kind"] == "opaque"]
-    n_opaque = len(_opaque_calls)
-    # **One halt address serves an image with any number of out-of-image calls,
-    # because of what the theorem CLAIMS rather than what the walk can do.**  A
-    # function that calls out of the image gets `<fn>_reaches_call_at_<p>`: "the
-    # model's run reaches the first out-of-image call, for every input".  The
-    # model has no bytes for the callee, so `arm64_step` answers `none` past the
-    # first call and no execution the model can follow -- and no theorem here
-    # claims to follow one -- reaches a later call.  A later call is past the
-    # boundary the theorem names, and every fact this file states about it is
-    # the machine's own BL step (`_gen_extern_test`'s `extern_*_step_*`) or a
-    # post-call claim conditional on the callee returning
-    # (`<fn>_post_extern_given_callee_returns`, and the t-string
-    # `<fn>_post_extern_template_*` chain).  So there is nothing for a second
-    # exit address to say.
-    #
-    # That is why there is no longer a count-based refusal here.  It used to
-    # refuse `n_opaque > 1` with "ONE halt address cannot discharge them", which
-    # made the two-`print` program -- and the PEP 750 t-string Done-when, whose
-    # one binding calls `mojo_interpolation_new` then `mojo_template_new` -- a
-    # named refusal although the reachability claim was provable and true.  The
-    # count was checked instead of the claim: the claim is `_opaque`, the FIRST
-    # out-of-image call in address order, and the walk halts there before any
-    # later call is reached.  What still refuses a multi-call program is the
-    # CONDITIONAL check below, which is a fact about reachability rather than
-    # about the count: a first call that only one path reaches needs the
-    # disjunction (one terminal per path), and that shape remains refused by
-    # name above the walk.
+    # all of them or refuses), so the calls that still need a halt address are
+    # exactly the out-of-image ones — and a program may now have more than one
+    # FOLLOWED intra-image call, which the old `len(_calls) - 1` miscounted as an
+    # unfollowable one.
+    n_opaque = sum(1 for c in _calls if c["kind"] == "opaque")
+    if n_opaque > 1:
+        # The halt address is ONE address and the walk reaches it only on the
+        # paths that pass it, so a second unfollowable call has a path of its own
+        # and the walk executes it as if it were a self-call — landing in the
+        # recursion arm of `_gen_universal_e2e_cfg` and raising
+        # `ValueError: unsupported: recursion argument bound (not a dec1
+        # pattern)` for a program with no recursion.  That is a crash where a
+        # refusal is what the generator owes the reader: `NotImplementedError` is
+        # the type every other limit in this file raises, and it is the one
+        # `tools/formal_proof_breadth.py` classifies as `proof-refused` rather
+        # than as a defect in the generator.
+        where = ", ".join(f"{c['pc']:#x} -> {c['target']:#x} ({c['kind']})"
+                          for c in _calls if c["kind"] == "opaque")
+        raise NotImplementedError(
+            f"universal theorem: {n_opaque} calls this walk cannot follow "
+            f"({where}), every one of them OUT OF THE IMAGE, and ONE halt "
+            f"address cannot discharge "
+            f"them.  The run "
+            f"reaches {_opaque['pc']:#x} only on the paths that pass it, so a "
+            f"second call has paths of its own -- the honest statement would be "
+            f"a disjunction over the call addresses, which is one exit address "
+            f"more than this framework has.  The semantic model is emitted and "
+            f"correct for all of them; what is missing is the machine half.  "
+            f"Raised here rather than left to the walk, which reported this as "
+            f"a recursion problem.")
     if _opaque is not None and _trap_stop:
         # TWO terminals, one halt address: the out-of-image call the
-        # reachability statement halts at, AND a bounded stop a run can enter.
-        # The reachability statement (`none => False` — "the run REACHES the
-        # halt address") cannot cover the trap path, and the trap statement
-        # (`none => True` — "the run halts at the trap, or returns the model")
-        # cannot claim the call is reached: one `match` is one shape.
+        # reachability statement halts at, AND a trap block the walk closes
+        # at its own call.  The reachability statement (`none => False` —
+        # "the run REACHES the halt address") cannot cover the trap path, and
+        # the trap statement (`none => True` — "the run halts at the trap, or
+        # returns the model") cannot claim the call is reached: one `match`
+        # is one shape.  The trap's `BL` is not counted as an unfollowable
+        # call (the terminal rule in `_unfollowable_calls`), so without this
+        # check the two terminals would silently share one halt address and
+        # the theorem would state one of them while proving the other.
         #
         # EXCEPTION: when the opaque call is the program's call (e.g. printf)
         # and the trap is from compiler-inserted error handling, prefer the
         # external call semantics - treat as if no trap stop for the purpose
         # of this specific conflict, letting the external call handler deal with it.
         # This allows programs with printf to be proved.
-        #
-        # With `_reachable_trap_stop` (reach-based) above, a DEAD guard's trap
-        # no longer sets `_trap_stop` at all, so what reaches here is a trap a
-        # run can really enter; the reset is master's tested handling for it
-        # (the genuine two-terminal shape is `_two_path_call_terminals` below).
         _trap_stop = False
-    _two_path = None
-    _halt_reached = True
-    if _opaque is not None:
-        _halt_callee = next(
-            ((t, e) for t, e in _ext_tgts.items()
-             if t <= _opaque["pc"] < e), None)
-        _ordered = sorted(_intra_sites, key=lambda c: c["pc"])
-        if _halt_callee is not None:
-            # The halt sits inside a followed callee: post-dominance
-            # over the whole range reads the call's fallthrough edge
-            # as a bypass around the callee, which the followed call
-            # never takes without entering it.  Compose the legs the
-            # followed walk actually asks (round 26: per site, any
-            # count): each crossed site post-dominates the previous
-            # fall-through, and the halt post-dominates the callee's
-            # entry over the callee's own extent (its RETs are that
-            # sub-walk's terminals).  The first leg keeps the
-            # historic `_opaque["func_end"]` range the single-site
-            # shape used.
-            _legs = [(c["pc"], c["target"]) for c in _ordered
-                     if c["pc"] <= _ordered[
-                         [s["target"] for s in _ordered].index(
-                             _halt_callee[0])]["pc"]]
-            _halt_reached = _composed_halt_reached(
-                code, base_addr, func_entry_addr, _tpl_func_end, _legs,
-                _opaque["pc"], callee_range=_halt_callee,
-                first_end=_opaque["func_end"])
-        elif _ordered and any(c["pc"] < _opaque["pc"] for c in _ordered):
-            # The halt sits in the CALLER after one or more followed
-            # call sites (round 26; the leaf-callee shape
-            # `printf("%d", f(n))` measured refusing here: the
-            # whole-range question read the callee edge as a bypass
-            # around the halt).  Compose caller-extent legs: each
-            # crossed site post-dominates the previous fall-through
-            # with callee blocks excluded, and the halt
-            # post-dominates the last fall-through.
-            _legs = [(c["pc"], c["target"]) for c in _ordered
-                     if c["pc"] < _opaque["pc"]]
-            _halt_reached = _composed_halt_reached(
-                code, base_addr, func_entry_addr, _tpl_func_end, _legs,
-                _opaque["pc"])
-        else:
-            _halt_reached = _reached_without_a_condition(
-                code, base_addr, func_entry_addr, _opaque["func_end"],
-                _opaque["pc"],
-                cond_branches=set(info.get("cond_branches") or ()))
-    if _opaque is not None and not _halt_reached:
+    if _opaque is not None and not _reached_without_a_condition(
+            code, base_addr, func_entry_addr, _opaque["func_end"], _opaque["pc"],
+            cond_branches=set(info.get("cond_branches") or ())):
         # The ONE call on a path the test input does not take, which is the
         # half of the neighbouring refusal that was not named and arrived as a
         # crash: the theorem's premise is that the run REACHES the halt address,
@@ -26866,61 +14577,36 @@ def generate_arm64_proof(prog, code, info) -> str:
         # this file owes the reader here, and `NotImplementedError` is the type
         # every other limit in it raises.
         #
-        # THE EXCEPTION IS THE TWO-PATH SHAPE, and it is a statement fix rather
-        # than a walk fix: `if n > 0: printf(..) else: printf(..)` calls out of
-        # the image twice on the two arms of ONE condition.  Neither call is
-        # reached for every input, but the DISJUNCTION "reaches A or reaches B"
-        # is true for every input, and each disjunct is the single-terminal
-        # theorem under the premise that selects it.  `_two_path_call_terminals`
-        # decides whether the shape is exactly that, and `_gen_universal_e2e_cfg`
-        # emits the per-arm theorems and the disjunction.  Anything else -- a
-        # call reached by no path, several conditions gating one call, a third
-        # call -- keeps the refusal below, because a disjunction this generator
-        # cannot close honestly is worse than the sentence that says so.
-        _two_path = _two_path_call_terminals(
-            code, base_addr, func_entry_addr, info, _opaque_calls, func_name)
-        if _two_path is not None and _two_path.get("callee") is not None:
-            _two_path = _callee_two_path_src(_two_path, prog, info, fn, tc)
-        if _two_path is None:
-            # Measured on this tree before this check, both spellings, and the
-            # second is the same failure with no arithmetic in the program at
-            # all:
-            #
-            #     def main(n):
-            #         if n > 100:
-            #             printf("hi")
-            #         return 0
-            #   -> exit 1, eleven Lean errors ending in
-            #      "Tactic `native_decide` evaluated that the proposition
-            #         main_pre_0.pc = 4294968392 is false"
-            #
-            # which is `bugs/FORMAL_integer_overflow_at_run_time_is_still_
-            # trapped.md`'s measured obstacle, named there as PRE-EXISTING and
-            # as the thing standing in front of its own step 2.  What is still
-            # missing is the other half of that doc's step 2 — a trap BLOCK the
-            # walk treats as terminal — which is what would let a conditional
-            # path carry a call rather than refuse it.
-            raise NotImplementedError(
-                f"universal theorem: the call at {_opaque['pc']:#x} -> "
-                f"{_opaque['target']:#x} is the halt address, and it is behind a "
-                f"CONDITIONAL, so whether the run reaches it is a fact about the "
-                f"test input rather than about the CFG. The theorem's premise is "
-                f"that it does, and `native_decide` checks it against the concrete "
-                f"entry state: when the run does not get there the premise is false "
-                f"and the proof fails on the generator's own belief about where the "
-                f"machine is. Refused here rather than left to fail that way -- "
-                f"which is what it did, with eleven Lean errors, on "
-                f"`if n > 100: printf(\"hi\")` before this check. The semantic model "
-                f"is emitted and correct; the disjunction over the paths (one "
-                f"terminal per call, closed where the condition selects it) is "
-                f"emitted for the two-arm `if`/`else` shape and for the "
-                f"single-arm shape (all calls selected by one edge, the "
-                f"other arm call-free to the return) "
-                f"(`_two_path_call_terminals`); what is still refused is every "
-                f"other shape -- a call no path reaches, one condition gating "
-                f"several calls in one arm, or a third call.  A second call AFTER "
-                f"an unconditionally-reached first one needs no such disjunction "
-                f"and is proved (the theorem halts at the first).")
+        # Measured on this tree before this check, both spellings, and the
+        # second is the same failure with no arithmetic in the program at all:
+        #
+        #     def main(n):
+        #         if n > 100:
+        #             printf("hi")
+        #         return 0
+        #   -> exit 1, eleven Lean errors ending in
+        #      "Tactic `native_decide` evaluated that the proposition
+        #         main_pre_0.pc = 4294968392 is false"
+        #
+        # which is `bugs/FORMAL_integer_overflow_at_run_time_is_still_
+        # trapped.md`'s measured obstacle, named there as PRE-EXISTING and as the
+        # thing standing in front of its own step 2.  What is still missing is
+        # the other half of that doc's step 2 — a trap BLOCK the walk treats as
+        # terminal — which is what would let a conditional path carry a call
+        # rather than refuse it.
+        raise NotImplementedError(
+            f"universal theorem: the call at {_opaque['pc']:#x} -> "
+            f"{_opaque['target']:#x} is the halt address, and it is behind a "
+            f"CONDITIONAL, so whether the run reaches it is a fact about the "
+            f"test input rather than about the CFG. The theorem's premise is "
+            f"that it does, and `native_decide` checks it against the concrete "
+            f"entry state: when the run does not get there the premise is false "
+            f"and the proof fails on the generator's own belief about where the "
+            f"machine is. Refused here rather than left to fail that way -- "
+            f"which is what it did, with eleven Lean errors, on "
+            f"`if n > 100: printf(\"hi\")` before this check. The semantic model "
+            f"is emitted and correct; what is missing is the machine half for a "
+            f"call on a path a condition selects.")
 
     # The `ast` VALUE is built here rather than beside `eval_eq_mojo_section`
     # above, and the reason is the check just made: `_stmts_ast` reaches
@@ -26984,67 +14670,7 @@ def generate_arm64_proof(prog, code, info) -> str:
     # contributes no `sorry`, so a census reads it as clean.  So it is
     # suppressed, and said to be suppressed, in favour of the reachability
     # theorem above, which is proved over every input rather than one.
-    if _opaque is not None and _two_path is not None:
-        # The two-path shape's own statement of the same boundary: the theorem
-        # is a DISJUNCTION, so the note must say that, not "stops at the first
-        # call" (which is not what the emitted statement claims).
-        _tp_a, _tp_b = _two_path["terminals"]
-        concrete_test = (
-            f"/- NO CONCRETE RUN TEST, AND NO VALUE THEOREM, for {func_name}: "
-            f"the function\n"
-            f"   calls out of the image twice, at {_tp_a['exit']:#x} and "
-            f"{_tp_b['exit']:#x}, on the two arms\n"
-            f"   of ONE source condition, so neither call is reached for every "
-            f"input and\n"
-            f"   `arm64_exec_go` cannot run past either.  A run test would "
-            f"compare the\n"
-            f"   machine against `0 = mojo {tinput}` and pass for the wrong "
-            f"reason --\n"
-            f"   both sides zero because nothing ran.\n\n"
-            f"   READ THIS BEFORE READING ANY THEOREM BELOW.  A caller asked "
-            f"for\n"
-            f"   `{func_name}_compiles_correctly_universal`, whose proposition "
-            f"is about\n"
-            f"   what the function RETURNS, and that theorem is NOT emitted.  "
-            f"In its\n"
-            f"   place this file emits `{_two_path['thm']}`,\n"
-            f"   whose proposition is the DISJUNCTION of the two reachability "
-            f"claims --\n"
-            f"   the run reaches {_tp_a['exit']:#x} on one arm of the condition, "
-            f"or\n"
-            f"   {_tp_b['exit']:#x} on the other.  Each disjunct is about "
-            f"REACHING an\n"
-            f"   address, not about a value: no `x0` appears in any proposition "
-            f"here, and\n"
-            f"   nothing below says what {func_name} returns, for any input.  "
-            f"A caller that\n"
-            f"   wanted the return value has been given something else; this "
-            f"note is the\n"
-            f"   only place that says so.  The two calls are still machine-"
-            f"checked as the\n"
-            f"   `BL` instructions they are (`extern_<sym>_step[...]`), and a "
-            f"claim about\n"
-            f"   what happens AFTER a call is stated conditionally on the callee "
-            f"returning.\n\n"
-            f"   What IS proved below is the whole of what the model supports: "
-            f"for every\n"
-            f"   input the run reaches ONE of the two calls. -/")
-        if any(t.get("kind") == "ret" for t in _two_path["terminals"]):
-            _call_t = next(t for t in _two_path["terminals"]
-                           if t.get("kind") == "call")
-            concrete_test = (
-                f"/- NO CONCRETE RUN TEST for {func_name}: the function "
-                f"calls out of the image once, at {_call_t['exit']:#x} on "
-                f"one arm of ONE source condition, so a concrete run "
-                f"stops at `none` there while the other arm returns the "
-                f"model's value; no single run equality states both.  "
-                f"In place of `{func_name}_compiles_correctly_universal` "
-                f"this file emits `{_two_path['thm']}`: the disjunction "
-                f"of the call's reachability on its arm and the model's "
-                f"value on the other, each under the premise that "
-                f"selects it.  The call is still machine-checked as the "
-                f"`BL` instruction it is. -/")
-    elif _opaque is not None:
+    if _opaque is not None:
         concrete_test = (
             f"/- NO CONCRETE RUN TEST, AND NO VALUE THEOREM, for {func_name}: "
             f"the function\n"
@@ -27065,10 +14691,9 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"`{func_name}_reaches_call_at_{_opaque['pc']:#x}`,\n"
             f"   which is about REACHING that address.  Its proposition is a "
             f"`match`\n"
-            f"   `arm64_exec_go_exit` on `some s => True`, "
-            f"{'`none => True`' if _halt_trap_weaken else '`none => False`'} -- "
+            f"   `arm64_exec_go_exit` on `some s => True`, `none => False` -- "
             f"that is\n"
-            f"   {chr(34)}{'the run reaches the call or halts at the bounded stop before it' if _halt_trap_weaken else 'the run ENDS at the call'}{chr(34)}, and `True` in the branch that "
+            f"   \"the run ENDS at the call\", and `True` in the branch that "
             f"discharges it\n"
             f"   is how a value flow is declined: there is no `x0` in it at "
             f"all.  Nothing\n"
@@ -27079,22 +14704,16 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"that says\n"
             f"   so, which is why it names both theorems instead of "
             f"describing the\n"
-            f"   boundary.  The theorem's claim stops at the FIRST out-of-image "
-            f"call\n"
-            f"   ({_opaque['pc']:#x}); a call after it is past the model's "
-            f"boundary and is\n"
-            f"   stated separately, as the `BL` step it is "
-            f"(`extern_<sym>_step[...]`), not\n"
-            f"   as another halt address.  A call the FIRST one cannot promise "
-            f"for every\n"
-            f"   input -- one a source condition selects -- is refused by name, "
-            f"except for the\n"
-            f"   two-arm `if`/`else` shape, which gets its own disjunction "
-            f"theorem.\n\n"
+            f"   boundary.  Two out-of-image calls are REFUSED by name "
+            f"(`_cfg_decomposition_\n"
+            f"   refusal`) rather than substituted, because the walk halts on "
+            f"one address\n"
+            f"   only and a program with two of them has a path that reaches "
+            f"the second\n"
+            f"   without passing the first.\n\n"
             f"   What IS proved below is the whole of what the model supports: "
             f"the run\n"
-            f"   from the function entry "
-            f"{'reaches the call or halts at the bounded stop before it' if _halt_trap_weaken else 'reaches the call, for every input'}. -/")
+            f"   from the function entry reaches the call, for every input. -/")
     elif _trap_stop:
         # The trap's own half of the "worth nothing" class above: the concrete
         # run HALTS at the bounded-stop trap, so `run_result_exit` answers 0,
@@ -27152,50 +14771,7 @@ def generate_arm64_proof(prog, code, info) -> str:
     # uniform structured placeholder leaves (filled bottom-up from the library).
     _ukw = {}
     _opaque_note = ""
-    if _two_path is not None:
-        # The disjunction's own boundary note.  It must not say "the theorem
-        # stops at the FIRST call": the emitted statement is the disjunction,
-        # and a note describing a different theorem is the class of
-        # misdescription this section exists to prevent.
-        _tp_a, _tp_b = _two_path["terminals"]
-        _opaque_note = (
-            f"/- CALL BOUNDARY.  This function calls out of the image twice, on "
-            f"the two arms\n"
-            f"  of ONE source condition: the `BL`s at {_tp_a['exit']:#x} and "
-            f"{_tp_b['exit']:#x} branch to\n"
-            f"  code the model was not given, so `arm64_step` answers `none` "
-            f"past either and no\n"
-            f"  execution can pass a call.\n\n"
-            f"  Neither call is reached for EVERY input, so no single "
-            f"reachability claim is\n"
-            f"  true and none is emitted.  The statement below is the "
-            f"disjunction -- one terminal\n"
-            f"  per arm -- and each disjunct is the single-terminal theorem "
-            f"under the premise\n"
-            f"  that selects it: `{_two_path['thm']}`.  What is NOT claimed, "
-            f"and would be\n"
-            f"  false to claim: WHICH call a particular input reaches (only "
-            f"that it reaches one),\n"
-            f"  that the program terminates, and what it returns.  Each call is "
-            f"still\n"
-            f"  machine-checked separately as the `BL` instruction it is "
-            f"(`extern_<sym>_step[...]`). -/\n")
-        if any(t.get("kind") == "ret" for t in _two_path["terminals"]):
-            _call_t = next(t for t in _two_path["terminals"]
-                           if t.get("kind") == "call")
-            _opaque_note = (
-                f"/- CALL BOUNDARY.  This function calls out of the image "
-                f"once, at {_call_t['exit']:#x} on one arm\n"
-                f"  of ONE source condition; the other arm is call-free and "
-                f"returns.  The statement below is therefore the "
-                f"disjunction -- one terminal per arm -- and each disjunct "
-                f"is the single-terminal theorem under the premise that "
-                f"selects it: `{_two_path['thm']}`.  On the call arm what "
-                f"is NOT claimed is what follows the call; on the other "
-                f"arm the model's value IS claimed.  The call itself is "
-                f"machine-checked separately as the `BL` instruction it "
-                f"is (`extern_<sym>_step[...]`). -/\n")
-    elif _opaque is not None:
+    if _opaque is not None:
         _ukw = {
             "exit_at": _opaque["pc"],
             "thm": f"{func_name}_reaches_call_at_{_opaque['pc']:#x}",
@@ -27215,45 +14791,6 @@ def generate_arm64_proof(prog, code, info) -> str:
             f"itself is machine-checked separately (`_extern_test`'s step "
             f"theorem), so what the BL does to the link register and program "
             f"counter is a proved fact, not an assumption. -/\n")
-        if n_opaque > 1:
-            # NAME the calls this theorem does not (and cannot) discharge.  A
-            # proof that stops at the first of several calls is honest only if
-            # it says so: a reader who saw one `reaches_call_at_` theorem and no
-            # sentence about the others would read the boundary as the program's
-            # end.  The per-call facts are named by KIND rather than by theorem
-            # name because `_gen_extern_test` suffixes them per symbol (and
-            # disambiguates duplicate symbols with an index), so a name written
-            # here could drift from the one it emits.
-            _all_at = ", ".join(f"{c['pc']:#x}" for c in _opaque_calls)
-            _later = ", ".join(f"{c['pc']:#x}" for c in _opaque_calls
-                               if c["pc"] != _opaque["pc"])
-            _opaque_note += (
-                f"\n"
-                f"/- THE OTHER OUT-OF-IMAGE CALLS.  The entry's own code calls "
-                f"out of the image {n_opaque} times (`BL`s at {_all_at}); the "
-                f"theorem\n"
-                f"  below is about {_opaque['pc']:#x}, the FIRST of them, and "
-                f"that is the whole of\n"
-                f"  what one halt address claims.  The later call(s) -- "
-                f"{_later} -- are past the\n"
-                f"  model's boundary by construction: `arm64_step` answers "
-                f"`none` at the first\n"
-                f"  call's target, so no execution the model follows reaches "
-                f"them, and no\n"
-                f"  theorem in this file claims it does.  Each is still "
-                f"machine-checked as the\n"
-                f"  `BL` instruction it is (`extern_<sym>_step[...]`), and every "
-                f"claim about what\n"
-                f"  happens AFTER a call is stated conditionally on the callee "
-                f"returning\n"
-                f"  (`..._post_extern_given_callee_returns`, and the t-string "
-                f"`..._post_extern_\n"
-                f"  template_*` chains).  A disjunction over per-path terminals "
-                f"is needed only\n"
-                f"  when the FIRST call is reached on some inputs and not "
-                f"others; that shape is\n"
-                f"  refused above the walk (`_reached_without_a_condition`), "
-                f"not here. -/\n")
     universal_text = _gen_universal_e2e_cfg(func_name, code, base_addr, func_entry_addr,
                                             recursive=_is_recursive(fn),
                                             go_lemmas=_go_simp_lemmas(fn),
@@ -27261,70 +14798,7 @@ def generate_arm64_proof(prog, code, info) -> str:
                                             cond_branches=set(
                                                 info.get("cond_branches") or ()),
                                             entry_arity=arity,
-                                            two_path=_two_path,
-                                            halt_trap_weaken=_halt_trap_weaken,
                                             **_ukw)
-    # Standalone trap terminal (round 29, locus 3): beside the
-    # weakened reaches theorem, state reachability OF the bounded
-    # stop under the guard's own premise — a forced walk on the
-    # guard edge (`hsel : ¬(<binder> ≠ 0)`) halting at the stop
-    # (`none => False`: `some` at the stop is the claim).  Only for
-    # the straight-line weakened shape (r28's `halt_trap_weaken`:
-    # pre-BL trap crossing no source conditional) and only when the
-    # guard's tested register provably holds the entry binder
-    # (`_straight_line_trap_at`); every other shape keeps the
-    # weakened form alone.
-    if universal_text is not None and _halt_trap_weaken and arity == 1 \
-            and _two_path is None:
-        _trap_at = _straight_line_trap_at(code, base_addr, func_entry_addr)
-        if _trap_at is not None:
-            _gpc, _tpc, _tvar = _trap_at
-            _trap_text = _gen_universal_e2e_cfg(
-                f"{func_name}_trap", code, base_addr, func_entry_addr,
-                recursive=_is_recursive(fn), go_lemmas=_go_simp_lemmas(fn),
-                fn=fn, tw_extra=tw_extra, tc=tc,
-                cond_branches=set(info.get("cond_branches") or ()),
-                code_name=f"{func_name}_code", sr_name=func_name,
-                exit_at=_tpc,
-                thm=f"{func_name}_reaches_trap_at_{_tpc:#x}",
-                prop="True", no_change=True, halt_only=True,
-                entry_arity=1,
-                forced_branch={"pc": _gpc, "taken": True,
-                               "src": f"{_tvar} ≠ 0"},
-                trap_exit=True)
-            if _trap_text is not None:
-                universal_text = universal_text + "\n\n" + _trap_text
-    # Source-crossed trap terminal (round 30, locus 3): the same
-    # standalone theorem when the bounded stop sits behind a source
-    # conditional (the two-path disjunction shapes, whose `trap_pc`
-    # the walk recorded): the forced walk takes BOTH the selecting
-    # source edge (`also`, hypothesis `hsel2`) and the guard edge
-    # (`hsel`), halting at the stop with `none => False`.  Emitted
-    # only when the guard analysis (`_crossed_trap_at`) names the
-    # same stop the disjunction weakened against; every other shape
-    # keeps the weakened form alone.
-    if universal_text is not None and _two_path is not None \
-            and _two_path.get("trap_pc") is not None and arity == 1:
-        _crossed = _crossed_trap_at(code, base_addr, func_entry_addr)
-        if _crossed is not None:
-            _gpc2, _tpc2, _tvar2, _spc2, _staken2 = _crossed
-            if _tpc2 == _two_path["trap_pc"]:
-                _trap_text2 = _gen_universal_e2e_cfg(
-                    f"{func_name}_trap", code, base_addr, func_entry_addr,
-                    recursive=_is_recursive(fn), go_lemmas=_go_simp_lemmas(fn),
-                    fn=fn, tw_extra=tw_extra, tc=tc,
-                    cond_branches=set(info.get("cond_branches") or ()),
-                    code_name=f"{func_name}_code", sr_name=func_name,
-                    exit_at=_tpc2,
-                    thm=f"{func_name}_reaches_trap_at_{_tpc2:#x}",
-                    prop="True", no_change=True, halt_only=True,
-                    entry_arity=1,
-                    forced_branch={"pc": _gpc2, "taken": True,
-                                   "src": f"{_tvar2} ≠ 0",
-                                   "also": {"pc": _spc2, "taken": _staken2}},
-                    trap_exit=True)
-                if _trap_text2 is not None:
-                    universal_text = universal_text + "\n\n" + _trap_text2
     if universal_text is not None:
         universal_section = _opaque_note + universal_text
         if _strlen_extra:
@@ -27353,8 +14827,8 @@ def generate_arm64_proof(prog, code, info) -> str:
             missing_reason=(
                 "this function calls out of the image, so `arm64_step` "
                 "returns `none` at the call and no execution in this file "
-                "completes — the universal theorem above states a reachability "
-                "claim about the call rather than a result value."
+                "completes — the universal theorem above states reachability "
+                "of the call instead of a result value."
                 if _opaque is not None else
                 "this function can end in the compiler's bounded-stop "
                 "trap, so a run halts there instead of returning — the "
@@ -27383,22 +14857,11 @@ def generate_arm64_proof(prog, code, info) -> str:
             + "\n\n".join(_narrow_lemmas) + "\n")
 
     # `Extern` also carries the generic walk lemmas a bounded loop contract
-    # composes (`runs_seq`, `mid_seq`, `subs_one_no_overflow`), and the
-    # Template constructor contracts (`TemplateNewReturns`,
-    # `InterpolationNewReturns`, `TemplateAt`) a t-string program's chain
-    # states its hypotheses over.
+    # composes (`runs_seq`, `mid_seq`, `subs_one_no_overflow`).
     _extern_imp = ("import Extern\n"
-                   if (_needs_extern_import or _template_chains
-                       or "_template_param_read_" in go_defs
-                       or "_template_field_read_" in go_defs
-                       or "_template_return_read_" in go_defs
-                       or "_template_call_read_" in go_defs
-                       or "_discharges_" in go_defs
-                       or "_carries_" in go_defs
-                       or "TemplatePinned" in go_defs
+                   if (_needs_extern_import
                        or "subs_one_no_overflow" in str(universal_section)) else "")
-    proof_text = f"""{SPECS.header_imports(bool(refines), needs_mathlib=(
-        fn is not None and _dec_while_pattern(fn) is not None))}
+    return f"""{SPECS.header_imports(bool(refines))}
 {_extern_imp}set_option maxRecDepth 100000
 set_option maxHeartbeats 20000000
 set_option linter.unusedSimpArgs false
@@ -27423,7 +14886,7 @@ set_option linter.unusedVariables false
 {code_defs}
 
 {run_test}
-{_template_section}
+
 /-- Per-instruction decode lemmas: each address decodes to the emitted word. -/
 {decode_lemmas}
 
@@ -27434,9 +14897,6 @@ set_option linter.unusedVariables false
 
     {universal_section}{refines_text}
     """
-    if _two_path is not None:
-        proof_text = _drop_unreferenced_step_lemmas(proof_text, func_name)
-    return proof_text
 
 
 
@@ -28321,7 +15781,7 @@ def _generate_frame_proof(prog, code, info, methods, func_name, base_addr,
 import ProofLibSteps
 import work
 import Refine
-{_PROOF_OPENS}
+
 set_option maxRecDepth 100000
 set_option maxHeartbeats 20000000
 set_option linter.unusedSimpArgs false
@@ -28400,67 +15860,18 @@ def _export_extent(exports: list, entry: int, base: int, code_size: int) -> int:
     return later[0] if later else base + code_size
 
 
-def _dylib_can_halt(code: bytes, base: int, entry: int, func_end: int) -> bool:
-    """Whether a run of this export can enter a block the machine cannot leave.
-
-    An export whose body carries the integer-overflow guard does not RETURN for
-    every argument: the guard's trap tail ends in an exit `svc`, `arm64_step`
-    answers `none` there, and `DylibExport.Total` therefore has no witness for
-    an argument that traps.  That is a fact about the emitted code, not a gap
-    in a proof: measured on a dylib built from `def add1(n): return n + 1`,
-    `DylibExport.runExport dylib_image add1 0x7FFFFFFFFFFFFFFF = none`
-    (`native_decide`).
-
-    The answer is the CFG's: is a bounded stop reachable from `entry`?  The
-    partition, the dead trap edges and the reachability come from the same
-    three helpers the walk uses (`_cfg_trap_analysis`,
-    `_cfg_reachable_indices`), so the termination claim and the proof that
-    would discharge it cannot disagree about which path is a halt -- which is
-    the defect `_dylib_total_proof` used to carry, in the one direction that
-    matters (a claim the walk had already refused).
-
-    Conservative in the sound direction: an edge whose condition happens to be
-    unsatisfiable is still counted, which withholds a `Total` claim rather than
-    making a false one.  A stack-floor guard's trap arm is NOT counted -- the
-    model never takes it (`_stack_floor_guard_dead_fall`) -- so the branching
-    export whose only trap is that guard still gets its `Total` PROVED.
-    """
-    words = {base + i: int.from_bytes(code[i:i + 4], "little")
-             for i in range(0, len(code) - len(code) % 4, 4)}
-    blocks = _cfg_blocks(words, entry, func_end)
-    if not blocks:
-        return False
-    trap, dead, _halt, _leaders = _cfg_trap_analysis(blocks, words)
-    reach = _cfg_reachable_indices(blocks, entry, trap, dead)
-    return any(blocks[i]["start"] in trap for i in reach)
-
-
 def _dylib_total_proof(ident: str, code: bytes, base: int, entry: int,
-                       exports: list, exec_code_end: int = None,
-                       can_halt: bool = None) -> str:
+                       exports: list, exec_code_end: int = None) -> str:
     """`{ident}_semantics_total`, PROVED where the export's CFG allows it.
 
-    Three outcomes, and the difference between the last two is the point:
-
-      * PROVED -- the claim is that `runExport` returns `some` for every
-        argument, and the CFG walk's halt-only mode at `runExport`'s fixed fuel
-        proves it: the walk steps the export block by block from its entry with
-        `x30` at the exit, and its `ret` block shows the restored `x30` IS the
-        exit -- the prologue's `stp x29, x30` and the epilogue's
-        `ldp x29, x30` are followed through the stack, not assumed.  The walk
-        accepts a constant fuel only for an acyclic, call-free export (see its
-        `fuel` parameter).
-      * NO CLAIM (`NO TERMINATION CLAIM for …`) -- the CFG can enter a bounded
-        stop, so the run leaves no final state for the arguments that reach it
-        and `Total` is FALSE (`_dylib_can_halt`).  This used to be a
-        named `sorry` over that same false statement, which is the one hole no
-        instrument in this tree can tell from an unfinished true one
-        (`IR-2-to-integrator-lib-registration-and-total-shape.md` §3).  `Total`
-        is not stated, and the marker says exactly which fact is missing.
-      * NAMED -- anything else the walk refuses: a loop, a call, a shape with
-        no `RET`, an empty runs certificate, a dynamic `svc` that cannot be
-        assumed.  `Total` is TRUE for these and is left as one named obligation
-        over the true statement.
+    The claim is that `runExport` returns `some` for every argument.  It is
+    proved by the CFG walk's halt-only mode at `runExport`'s fixed fuel: the
+    walk steps the export block by block from its entry with `x30` at the exit,
+    and its `ret` block shows the restored `x30` IS the exit -- the prologue's
+    `stp x29, x30` and the epilogue's `ldp x29, x30` are followed through the
+    stack, not assumed.  The walk accepts a constant fuel only for an acyclic,
+    call-free export (see its `fuel` parameter); for anything else `Total` is
+    left as one named obligation over the true statement.
 
     What this replaced, and why it had to go: `{ident}_halts` and
     `{ident}_nodrop` as `sorry`s quantified over EVERY state below the exit.
@@ -28472,47 +15883,6 @@ def _dylib_total_proof(ident: str, code: bytes, base: int, entry: int,
     if exec_code_end is None:
         exec_code_end = _exec_code_limit(code)
     func_end = _export_extent(exports, entry, base, exec_code_end)
-    # The same admissible-site rule the walk itself asks
-    # (`_svc_write_assumed_sites`), over the same block partition: the
-    # universal theorem states `svc_write_assumed` over exactly these pcs, so
-    # this function must spell the same type or the application of
-    # `{ident}_halts` below is a type error.  Re-reading the walk's TEXT for
-    # the binder would work too and would be a second, weaker reader: a
-    # silent format drift in the walk would turn the assumption into a
-    # dropped premise instead of a compile failure, which is the defect part 5
-    # exists to close.
-    _words = {base + i: int.from_bytes(code[i:i + 4], "little")
-              for i in range(0, len(code) - len(code) % 4, 4)}
-    _blocks = _cfg_blocks(_words, entry, func_end)
-    _svc_sites = _svc_write_assumed_sites(
-        _blocks, _words, frozenset(b["start"] for b in _blocks))
-    if can_halt is None:
-        can_halt = _dylib_can_halt(code, base, entry, func_end)
-    if can_halt:
-        # `Total` says the run leaves a final state for EVERY argument.  A
-        # bounded stop it can enter makes that FALSE: `arm64_step` answers
-        # `none` at an exit `svc`, so for the arguments that trap there is no
-        # final state.  The obligation this used to emit was therefore a
-        # `sorry` over a falsehood, and `IR-2-...` §3 records why that is
-        # worse than silence: no census in this tree can tell a hole over a
-        # false statement from one over a true statement.  So the claim is
-        # not stated at all, and the marker below says which fact is missing.
-        # The RESULT is unaffected -- `{ident}_semantics_functional` is a
-        # theorem about runs that do return, and a derived contract is stated
-        # over the guarded path -- so a caller loses nothing it had.
-        return (
-            f"/- NO TERMINATION CLAIM for {ident}, and so no `DylibExport.Total`\n"
-            f"   obligation is stated for it: its control flow can enter a\n"
-            f"   bounded stop -- the integer-overflow guard's message-and-exit\n"
-            f"   tail is the usual one -- where `arm64_step` answers `none` at\n"
-            f"   the exit `svc`.  `Total` says the run leaves a final state for\n"
-            f"   EVERY argument, and an argument that traps leaves none, so the\n"
-            f"   claim is FALSE for this export and a named `sorry` over it\n"
-            f"   would be a hole over a falsehood, which no census here can\n"
-            f"   distinguish from a hole over a true one.  What is still true is\n"
-            f"   stated: {ident}_semantics_functional is a theorem about the\n"
-            f"   runs that DO return, and the result word on those runs is\n"
-            f"   `Refine.export_result_run`. -/")
     try:
         walk = _gen_universal_e2e_cfg(
             f"{ident}_walk", code, base, entry, recursive=False, go_lemmas=[],
@@ -28551,62 +15921,20 @@ def _dylib_total_proof(ident: str, code: bytes, base: int, entry: int,
             #    generated proof would be a statement about a different run and
             #    Lean would reject it. The check moved from "same number in two
             #    places" to "the typechecker agrees", which cannot rot silently.
-            #    The PATH is `exec_code_end / 4`, NOT `len(code) / 4`: the image
-            #    is defined with `codeSize := exec_code_end` (the last `RET`'s
-            #    end), so the longer `code` — which carries the interned strings
-            #    after the last `RET` — would put a different `exportFuel` in the
-            #    walk and `total_of_halts` rejects it.  That is exactly the drift
-            #    this comment promises is caught, and it was: measured on the
-            #    branching-export test after the stack-floor trap arm stopped
-            #    defeating the walk, with 374 where the library had 70.
-            fuel_lean=f"{_EXPORT_FUEL_BASE} + {max(1, exec_code_end // 4)} * n.toNat")
+            fuel_lean=f"{_EXPORT_FUEL_BASE} + {max(1, len(code) // 4)} * n.toNat")
     except (NotImplementedError, ValueError):
         walk = None
     if walk is None:
-        # The walk's own refusal, inside the obligation's docstring.  The
-        # sentence below names the CLASSES of shape it cannot decompose; this
-        # names the one site in THIS export (`_cfg_decomposition_refusal`),
-        # so "no proof because a dynamic svc at 0x…" is distinguishable from
-        # "no proof because a loop" without re-deriving the image by hand.
-        # The reason is not swallowed, and no unconditional `Total` is stated.
-        #
-        # A reachable bounded stop is NOT one of these: that makes `Total`
-        # false rather than merely unproved, and `_dylib_can_halt` has
-        # already answered for it above.
-        _why = _cfg_decomposition_refusal(ident, code, base, entry)
-        _why = _why.replace("-/", "- /")
         return (
             f"/-- OBLIGATION, not proved: this export's run terminates for every\n"
             f"    argument.  The constant-fuel CFG walk does not cover it: its\n"
-            f"    control flow has a loop or a call, or a shape the walk's\n"
-            f"    block certificates cannot describe.  This is a TRUE statement\n"
-            f"    left open -- an export whose run could halt is not given this\n"
-            f"    obligation at all (see `NO TERMINATION CLAIM`).\n"
-            f"    The walk's refusal, so the reason is not swallowed:\n"
-            f"    {_why} -/\n"
+            f"    control flow has a loop or a call, or a path ends in an exit\n"
+            f"    `svc`, which the model steps to `none` (no final state). An\n"
+            f"    overflow trap is such a path, so termination for every argument\n"
+            f"    is not a fact of the model. -/\n"
             f"theorem {ident}_semantics_total :\n"
             f"    DylibExport.Total dylib_image {ident} := by\n"
             f"  sorry")
-    if _svc_sites:
-        # The export's termination is a fact only under the dynamic write
-        # `svc` assumption, and the theorem says so instead of dropping it.
-        # `total_of_halts` takes a function of `n`, so the walk's theorem is
-        # partially applied with the export's own `n` and then the
-        # assumption -- the order the walk's binder list has.
-        _hyp = _svc_write_assumed_type(_svc_sites)
-        return (
-            f"{walk}\n\n"
-            f"/-- TERMINATION, PROVED UNDER `svc_write_assumed`: `{ident}_halts`\n"
-            f"    walks this export's code from its entry to the exit for every\n"
-            f"    argument, at `exportFuel`, provided x16 at the dynamic write\n"
-            f"    `svc` pcs is never 1.  The hypothesis is the walk's own and is\n"
-            f"    passed through here; it is not discharged inside a private\n"
-            f"    certificate and dropped on the way out. -/\n"
-            f"theorem {ident}_semantics_total\n"
-            f"    (svc_write_assumed : {_hyp}) :\n"
-            f"    DylibExport.Total dylib_image {ident} :=\n"
-            f"  DylibExport.total_of_halts dylib_image {ident} "
-            f"(fun n => {ident}_halts n svc_write_assumed)")
     return (
         f"{walk}\n\n"
         f"/-- TERMINATION, PROVED: `{ident}_halts` walks this export's code from\n"
@@ -28859,87 +16187,66 @@ def _dylib_spec_lean(fn) -> str:
     return out
 
 
-def _guard_prop(w: int, st: str) -> str:
-    """The Lean proposition `arm64_step` tests at an overflow guard, at state `st`.
-
-    The guard is a 64-bit `CBNZ` (the register is nonzero) or a `B.cond` (the
-    condition holds on the flags).  These are exactly the `if` conditions the
-    per-instruction step lemma (`dylib_sr_*`) states, so the not-taken gate is
-    `¬` of the same text and `if_neg` closes the step.
-    """
-    if (w & 0xff000000) == 0xb5000000:                       # CBNZ Xn
-        return f"arm64_reg {w & 0x1f} ({st}) ≠ 0"
-    return f"arm64_matches_condition {w & 0xf} ({st}).nzcv = true"   # B.cond
-
-
-def _gproj(j: int, n: int, name: str) -> str:
-    """Lean projection of conjunct `j` of an `n`-way right-nested `∧` named `name`."""
-    if n == 1:
-        return name
-    path = ".2" * j + (".1" if j < n - 1 else "")
-    return f"({name}{path})"
-
-
 def _dylib_contract_proof(ident: str, base: int, entry: int, code: bytes,
                           spec: str, func_end: int) -> str:
     """Emit a PROVED per-export contract for one dylib export.
 
     `spec` is Lean source for `fun n => <expr>`, from `_dylib_spec_lean`.
-    `func_end` is the end of THIS export's own code -- the next export's entry,
-    or the image's end for the last one, which is `DylibExport.exportEnd`.
+    `func_end` is the end of THIS export's own code — the next export's entry,
+    or the image's end for the last one, which is `DylibExport.exportEnd`.  Four
+    parts, deliberately not fused into one opaque term:
 
-    The body is the EXECUTED path, read off the machine code by
-    `_overflow_normal_path`: every instruction a run takes when no overflow trap
-    fires, in execution order.  That path is straight-line except for two kinds
-    of instruction, and each is emitted with the fact that makes it one function
-    of one state:
-
-      * an unconditional `B` on the path (`jump`): the next state is the jump's
-        own effect, and `Refine.Block.step` is that state.  The runner moves to
-        the target because the target is not the current pc (`runs_cons_jump`).
-      * an overflow guard, a `CBNZ` or `B.cond` whose TAKEN edge is a trap
-        (`guard`): on the normal path it is NOT taken, and that is a condition
-        on the entry state,
-        `gcond`, not a branch of the body.  Its step is the fall-through, which
-        changes nothing but the pc (`dylib_sr_*` + `if_neg`).  The contract is
-        then GUARDED: `Refine.GuardedBlockCert` and `Contracts.ExportBodyUnder`,
-        and the obligation is `export_result_spec_under` over `gcond`, so no claim
-        is made on an input the trap takes.
-
-    The value (`hreg`) is an identity on the executed path and does not mention
-    the guard: the trap changes where the run goes, not what the path computes.
+      * the body's composed effect, as a `Block` plus a `BlockCert` -- a chain
+        of `m` one-step rewrites, each applying the `dylib_sr_i` lemma the
+        generator ALREADY emits, with the running `pc` pinned to instruction
+        `i`'s address;
+      * the two facts that make it the export's body -- it ends at the export's
+        exit, and no intermediate state is already there;
+      * `hreg`, the machine agreeing with the source-derived spec.
 
     The composition is by NAMED `def`s, one per step, and each `st_i` is a
-    function of ONE state (`S_{i+1}` feeds it the running state).  Substituting
+    function of ONE state (`S_{i+1}` feeds it the running state). Substituting
     the accumulated effect into the next step's conclusion grows EXPONENTIALLY
     -- measured at 981 MB of Lean source for a 15-instruction body, which does
-    not terminate -- so the composition stays in `S_i`.
+    not terminate -- and composing it inside `st_i` was wrong as well as
+    explosive: every step then ran once per earlier step again.
 
     `atExit` needs `x30` to survive the frame, because a body ends by returning
     and a return jumps to `x30`. That is `hx30`, and `bv_decide` gets it from
     the same bitvector computation that gets `hreg`.
 
-    The block is the export's OWN path, and its exit is `func_end`
-    (`DylibExport.exportEnd`), which is the address `x30` holds at the start of
-    every run, so the return lands there whatever the path's last address is.
+    **The block is the export's OWN extent, `[entry, func_end)`.**  It used to be
+    the whole image's, and `Contracts.ExportBody`'s `atExit` was stated at the
+    IMAGE's end to match -- which is why a dylib with more than one export could
+    never have a proved per-export contract: the block a `BlockCert` is about
+    was not a block the export could run. `DylibExport.exportEnd` is now the
+    exit for both `startState`'s `x30` and `runProg`, so `func_end` is the
+    address every one of these facts is about, and the two can no longer
+    disagree. What is left is a body with a branch anywhere but at its end:
+    `Refine.Block.step` is one function of one state, which a conditional branch
+    does not have.
 
-    Returns "" for anything the path reader refuses, and for a guard that is
-    neither a 64-bit `CBNZ` nor a `B.cond`, so the caller keeps the obligation
-    rather than emitting something unchecked.
+    Returns "" in that case, so the caller keeps the obligation rather than
+    emitting something unchecked.
     """
-    if (entry - base) % 4 or (func_end - entry) % 4 or func_end <= entry:
+    # This export's own words, and where they sit in the IMAGE's word numbering.
+    # The per-instruction lemmas are indexed by the image-wide word number, so a
+    # block for the second export of several reads `dylib_sr_k0 …` and the
+    # offset is the reason `k0` is computed rather than assumed to be 0.
+    k0 = (entry - base) // 4
+    m = (func_end - entry) // 4
+    if m < 2 or entry + m * 4 != func_end or (entry - base) % 4:
         return ""
-    image_words = {base + 4 * i: int.from_bytes(code[4 * i:4 * i + 4], "little")
-                   for i in range(len(code) // 4)}
-    normal = _overflow_normal_path(image_words, entry, func_end)
-    if normal is None:
+    words = [int.from_bytes(code[i:i + 4], "little")
+             for i in range(0, len(code) - len(code) % 4, 4)]
+    if k0 + m > len(words):
         return ""
-    pcs, guards = normal
-    m = len(pcs)
-    if m < 2:
-        return ""
-    words = [image_words[pc] for pc in pcs]
-    guard_trap = dict(guards)
+    words = words[k0:k0 + m]
+    # The block's own address list: the export's, and the only addresses any
+    # premise below is about. `Contracts.noEarly`'s `u < pcs.length` is what
+    # makes these the addresses a caller can reason about.
+    pcs = [entry + i * 4 for i in range(m)]
+    exit_pc = func_end
     rhss = []
     for w in words:
         idx = _step_branch_index(w)
@@ -28950,215 +16257,259 @@ def _dylib_contract_proof(ident: str, base: int, entry: int, code: bytes,
             return ""
         rhss.append(rhs)
 
-    # Classify each executed instruction.  Every rule is a refusal, not a guess:
-    # a pc-writing instruction that is neither the path's `ret`, a `B`, nor a
-    # guard is a branch the path cannot be one function of one state through.
-    kinds = []
-    for i, (pc, w) in enumerate(zip(pcs, words)):
+    # `pc_writes[i]`: does step `i`'s model effect move the pc? `_step_rhs`
+    # writes the `pc` field exactly for the instructions that do. So every step
+    # but the last must be straight-line, and the last may additionally be the
+    # return that ends the body.
+    def _body_of(i):
         rhs = rhss[i]
-        writes_pc = "pc :=" in rhs
-        if i == m - 1:
-            if not rhs.startswith("some ") or not writes_pc:
-                return ""
-            kinds.append("ret")
-        elif pc in guard_trap:
-            is_cbnz = (w & 0xff000000) == 0xb5000000
-            is_bcond = (w & 0xff000010) == 0x54000000
-            if not (is_cbnz or is_bcond) or pcs[i + 1] != pc + 4:
-                return ""
-            kinds.append("guard")
-        elif (w & 0xfc000000) == 0x14000000:          # B
-            if not rhs.startswith("some ") or not writes_pc:
-                return ""
-            kinds.append("jump")
-        else:
-            if not rhs.startswith("some ") or writes_pc or pcs[i + 1] != pc + 4:
-                return ""
-            kinds.append("seq")
-    gidx = [i for i, k in enumerate(kinds) if k == "guard"]
-    guarded = bool(gidx)
-    gj = {i: j for j, i in enumerate(gidx)}
-    ng = len(gidx)
-    sr = {i: (pcs[i] - base) // 4 for i in range(m)}   # the image-wide word index
-
-    def prev_of(i: int) -> str:
-        return "s" if i == 0 else f"S{i} s"
+        return rhs[len("some "):] if rhs.startswith("some ") else rhs
+    # A step the model returns as ONE `some <state>` is one function of one
+    # state, which is all `Refine.Block.step` asks for -- and the `some` is how
+    # `arm64_step` says so, so the check reads the model's own shape rather than
+    # a property of the instruction.  A CONDITIONAL BRANCH is the other shape:
+    # `arm64_step` answers `if c then some A else some B`, so there is no single
+    # `some` to strip and `_step_rhs` hands back the two arms, and that is not
+    # one function of one state at any position.
+    #
+    # **This used to be `any("if " in _body_of(i))`, and it refused the wrong
+    # thing.**  A ternary is not a branch, and neither is any other step whose
+    # effect CHOOSES A VALUE: `CSET` (`arm64_set_reg rd s (if
+    # arm64_matches_condition c s.nzcv then 1 else 0)`) and `ADRP` (a sign-
+    # extended `pc`-relative immediate) both come back wrapped in their `some`
+    # with an `if` inside, and both are exactly what a `Block` is for.  The
+    # substring could not tell them from `B.cond`, so every export whose code
+    # contained a `cset` got NO contract at all -- measured on
+    # `var b = not n; var m = n * 3; return m`, whose eighth instruction is a
+    # `cset` and which computes `n * 3` in both architectures.  `bugs/FORMAL_
+    # dylib_block_layer_is_not_the_ceiling.md` recorded the same confusion from
+    # the other side ("its own check is textual ... and a CSEL's effect contains
+    # an `if` while writing no `pc`, which is the whole distinction the block
+    # layer cares about") and scoped the work around it rather than in it.
+    if any(not rhss[i].startswith("some ") for i in range(m)):
+        return ""
+    pc_writes = ["pc :=" in _body_of(i) for i in range(m)]
+    if any(pc_writes[:m - 1]):
+        return ""
+    # at most one step may move the pc, and it must be the last
+    assert sum(pc_writes) <= 1
 
     out = [f"namespace {ident}_contract\n",
            f"def start (n : UInt64) : Arm64State :=\n"
            f"  Contracts.startState dylib_image {ident} n\n",
            # THE EXIT, AS A FACT RATHER THAN A FOLD TO UNFOLD.  Every premise of
-           # the contract is stated at `DylibExport.exportEnd`, which is a fold
-           # over the image's export table, and `bv_decide` cannot unfold a
-           # fold.  So the table is folded ONCE, here, by `native_decide`, and if
-           # the fold ever said something other than this export's own end, the
-           # file would not typecheck.
+           # `Contracts.ExportBody` below is stated at `DylibExport.exportEnd`,
+           # which is a fold over the image's export table, and `bv_decide`
+           # cannot unfold a fold -- it abstracts what it cannot see and answers
+           # with a spurious counterexample.  So the table is folded ONCE, here,
+           # by a proof: `native_decide` over a literal export list, and if the
+           # fold ever said something other than this export's own end, the file
+           # would not typecheck instead of quietly proving something about a
+           # different address.
            f"theorem exportEnd_here :\n"
-           f"    DylibExport.exportEnd dylib_image {ident} = {func_end} := by\n"
+           f"    DylibExport.exportEnd dylib_image {ident} = {exit_pc} := by\n"
            f"  native_decide\n",
            # `S0` is named rather than left to `autoImplicit`: an undefined `S0`
-           # elaborates as a free VARIABLE of function type.
+           # elaborates as a free VARIABLE of function type, so `S0 s` would be
+           # an arbitrary function applied to the start state and every `hpc0`
+           # would be a statement about it. It is the identity.
            "def S0 (s : Arm64State) : Arm64State := s"]
 
-    # THE RAW EFFECT OF EACH STEP, `st_i`.  The `some` is stripped: `st_i` is
-    # the state.  A guard's effect is its FALL-THROUGH: the not-taken arm of the
-    # runner's `if`, which is the only arm on the normal path.
-    for i in range(m):
-        if kinds[i] == "guard":
-            body = "{ s with pc := s.pc + 4 }"
-        else:
-            body = rhss[i][len("some "):]
+    # THE RAW EFFECT OF ONE STEP, named `st_i`.  `_step_rhs` returns the model's
+    # `some <state>` RESULT, so the `some` is stripped: `st_i` is the state, not
+    # the option.  Nothing else is substituted into it -- `st_i` is a function of
+    # ONE state, and the composition below is what feeds it the running state.
+    #
+    # The substitution that used to be here (`s` -> `st{i-1} s`) was a bug with
+    # no symptom in the file, because the two declarations were never checked
+    # against each other: `S{i+1}` applies `st{i}` to `S{i} s`, so `st{i}`
+    # composing itself made every step run once per earlier step again.  On
+    # `triple` the MUL ran five times and the contract said `n * 243` while the
+    # machine computed `n * 3` -- a `sorry` over a FALSE claim, which is what
+    # `formal/admitted.py`'s `OPUS-9` rule is about.
+    for i, rhs in enumerate(rhss):
+        body = rhs[len("some "):] if rhs.startswith("some ") else rhs
         out.append(f"def st{i} (s : Arm64State) : Arm64State :=\n  {body}")
 
-    # THE RUNNER'S CHAIN, `S_i`.  A `seq` step moves the pc by four; a `jump` or
-    # a guard already carries its own pc, so its `S` is its `st`.  The LAST step
-    # is the `ret`, whose target the emitter cannot compute, so the runner's `if`
-    # is kept there; `ret_ne` decides it for the start state.
+    # THE RUNNER'S CHAIN, named `S_i`.  `arm64_runs` advances the pc only when
+    # the step left it alone, and for every step of a straight-line body the
+    # model KNOWS that statically: `_step_rhs` mentions `pc` exactly when the
+    # instruction moves the pc.  So the runner's `if` is emitted resolved for
+    # every such step, and the whole composed effect is a straight-line term.
+    #
+    # That resolution is what makes this terminate.  A fourteen-fold nest of
+    # `if <pc of the whole composed state> = <pc of the whole composed state>
+    # then ... else ...` is a case split per level, and `bv_decide`'s own
+    # normalisation of it is what did not terminate: measured at 177.1 s CPU in
+    # 79.9 s of wall before `RLIMIT_CPU` fired, and then at 79.7 s wall /
+    # 296 s CPU even with `bv_decide` replaced by `sorry` (which made
+    # `noEarly`'s blocks the next cost centre), with `maxHeartbeats`,
+    # `maxSteps` and `maxRecDepth` all measured FAILING to fire.  The numbers
+    # and the two cost centres are in `FORMAL.md` §12 and
+    # `bugs/FORMAL_dylib_export_loops_and_frame_bounds.md` §1.
+    #
+    # The two forms are the same function: for a step whose effect is
+    # `{s with sp := v}`, `(st_i s).pc = s.pc` holds by `rfl`, which is the
+    # hypothesis `runs_cons_seq` wants.
+    #
+    # The LAST step may move the pc to something the emitter cannot compute --
+    # a `ret` jumps to `x30` -- and there the runner's `if` is kept, because
+    # `BlockCert` quantifies over EVERY state at the entry and pinning the
+    # composed `pc` to the exit would be a claim about the argument rather than
+    # about the machine.  It is one `if`, and `_ret_ne` decides it for the start
+    # state (which is the only state the value theorems are about).
     for i in range(m):
-        prev = prev_of(i)
-        if kinds[i] == "ret":
+        prev = "s" if i == 0 else f"S{i} s"
+        if pc_writes[i]:
             out.append(f"def S{i + 1} (s : Arm64State) : Arm64State :=\n"
                        f"  let t := st{i} ({prev})\n"
                        f"  if t.pc = ({prev}).pc then "
                        f"{{ t with pc := ({prev}).pc + 4 }} else t")
-        elif kinds[i] == "seq":
-            out.append(f"def S{i + 1} (s : Arm64State) : Arm64State :=\n"
-                       f"  {{ st{i} ({prev}) with pc := ({prev}).pc + 4 }}")
         else:
             out.append(f"def S{i + 1} (s : Arm64State) : Arm64State :=\n"
-                       f"  st{i} ({prev})")
+                       f"  {{ st{i} ({prev}) with pc := ({prev}).pc + 4 }}")
 
-    if guarded:
-        # THE GUARD, over the ENTRY state: the not-taken condition at every
-        # overflow branch on the path, each computed from the prefix chain.
-        conj = " ∧ ".join(f"¬ ({_guard_prop(words[i], f'S{i} s')})" for i in gidx)
-        out.append(
-            f"/-- The normal path's overflow guards: each `CBNZ` on the path is not\n"
-            f"    taken, i.e. its register is zero at that point.  Computed from the\n"
-            f"    entry state through the composed prefix, so it is a `def`, not an\n"
-            f"    opaque precondition. -/\n"
-            f"abbrev gcond (s : Arm64State) : Prop :=\n  {conj}\n\n"
-            f"abbrev gpre (n : UInt64) : Prop := gcond (start n)")
-
-    pcs_lit = ", ".join(str(p) for p in pcs)
     out.append(f"def body : Refine.Block :=\n"
-               f"  {{ entry_pc := {entry}, pcs := [{pcs_lit}], "
+               f"  {{ entry_pc := {entry}, pcs := {pcs}, "
                f"step := fun s => S{m} s }}")
 
-    # THE UNFOLD SET.  `bv_decide` and `omega` see only bitvector/arithmetic
-    # structure that is already unfolded, and left folded `S{m} (start n)` is
-    # opaque and `bv_decide` answers with a spurious counterexample.
+    # THE UNFOLD SET, and the reason it has to be this long.  `bv_decide` and
+    # `omega` can only see bitvector/arithmetic structure that is already
+    # unfolded; left folded, `S{m} (start n)` is an opaque `Arm64State` term and
+    # `bv_decide` reports a SPURIOUS counterexample ("abstracted the following
+    # unsupported expressions as opaque variables: [arm64_reg 0 (S15 (start n))]")
+    # rather than failing.
+    #
+    # Two of these entries are what make the MEMORY round trip decidable rather
+    # than merely unfoldable, and that is not cosmetic.  `start` reduces to
+    # `Arm64State.init`, whose `sp` is the LITERAL `0xfffffffffffffff0`; with it
+    # still folded the whole store/load chain is a nest of `mem_write_u64` over
+    # one opaque function, and `bv_decide` abstracts the chain as a single opaque
+    # variable and answers with a counterexample.  With `dylib_image` and the
+    # export unfolded too, every frame address is a ground `Nat`, so the
+    # disjointness side conditions of `mem_read_after_write_u64_ne` are
+    # DECIDABLE and `_MEM` below discharges them.  That is the same two-step
+    # shape the main (non-dylib) path already uses -- `simp +decide only
+    # [qS…, Arm64State.init, …]` then `simp [mem_read_after_write_u64,
+    # mem_read_after_write_u64_ne, mem_read_two_writes_same]` -- reused rather
+    # than re-invented here.
     _UNF = ", ".join(
         [f"S{k}" for k in range(m, 0, -1)]
         + [f"st{j}" for j in range(m)]
         + ["start", f"{ident}", "dylib_image", "Contracts.startState",
            "Arm64State.init", "arm64_reg", "arm64_set_reg", _VALUE_SIMP])
     # The frame round trip, peeled by the library's own read-after-write lemmas.
+    # Listed in one place because a second spelling of "peel the stores" here
+    # would be a second thing to keep in step with `lib/ProofLib.lean`.
     _MEM = ("mem_read_after_write_u64, mem_read_after_write_u64_ne, "
             "mem_read_two_writes_same, mem_read_two_writes_adjacent, "
             "mem_read_two_writes")
 
     # THE PC DISCIPLINE, one lemma per step and no unfolding of the chain.
+    # This is the whole of what `noEarly` needs, and it replaces fifteen
+    # `simp only [S15 …, st0 …]` blocks that each re-unfolded the composed
+    # state -- the second cost centre `FORMAL_dylib_export_loops_and_frame_bounds.md`
+    # §`OPUS-3` suspected and this measures: the whole contract region does not
+    # finish at a 300 s CPU bound with them, and does with these.
     out.append(
         f"/-- The zero-step run, named so `noEarly`'s `u = 0` case has one. -/\n"
         f"theorem runsTo0 (s : Arm64State) :\n"
         f"    arm64_runs dylib_code 0 s = some (S0 s) :=\n"
         f"  runs_zero dylib_code s")
-    for k in range(1, m):
-        hprev = (f"S{k - 1}_pc s hpc" if k > 1 else "hpc")
-        if kinds[k - 1] == "jump":
-            # The target is a literal address, so the pc is decided by `decide`.
-            steps = [f"  have hprev : (S{k - 1} s).pc = {pcs[k - 1]} := {hprev}",
-                     f"  simp only [S{k}, st{k - 1}, hprev]",
-                     "  all_goals decide"]
-        else:
-            steps = [f"  have hprev : (S{k - 1} s).pc = {pcs[k - 1]} := {hprev}",
-                     f"  simp only [S{k}, st{k - 1}]",
-                     "  omega"]
+    for k in range(1, m + 1 if not pc_writes[m - 1] else m):
+        step = [f"  simp only [S{k}]",
+                f"  have hprev : (S{k - 1} s).pc = {entry} + {4 * (k - 1)} :=",
+                f"    S{k - 1}_pc s hpc" if k > 1 else "    hpc",
+                "  omega"]
         out.append(
-            f"/-- After {k} steps the `pc` is instruction {k}'s address.  The step's\n"
-            f"    OWN definition decides it: a record update on `pc` gives it\n"
-            f"    literally, a record update on `sp` leaves `pc` alone. -/\n"
+            f"/-- After {k} straight-line steps the `pc` is instruction {k}'s\n"
+            f"    address.  Proved from the step's OWN definition -- a record\n"
+            f"    update on `sp` leaves `pc` alone -- so nothing is unfolded\n"
+            f"    here and the cost is one `omega`. -/\n"
             f"theorem S{k}_pc (s : Arm64State) (hpc : s.pc = {entry}) :\n"
-            f"    (S{k} s).pc = {pcs[k]} := by\n"
-            + "\n".join(steps))
+            f"    (S{k} s).pc = {entry} + {4 * k} := by\n"
+            + "\n".join(step))
 
     # runsTo k: the first k steps, for every argument.  Each link is the
-    # library's own `runs_cons_seq` or `runs_cons_jump`, so nothing is unfolded.
-    hg_arg = " (hg : gcond s)" if guarded else ""
-    hg_use = " hg" if guarded else ""
+    # library's own `runs_cons_seq` / `runs_cons_jump`, so the runner's `pc`
+    # bump is discharged by `rfl` (the step's effect does not mention `pc`) and
+    # nothing is unfolded.
     for k in range(1, m + 1):
-        L = [f"theorem runsTo{k} (s : Arm64State) (hpc : s.pc = {entry}){hg_arg} :",
+        L = [f"theorem runsTo{k} (s : Arm64State) (hpc : s.pc = {entry}) :",
              f"    arm64_runs dylib_code {k} s = some (S{k} s) := by",
              f"  have hpc0 : (S0 s).pc = {entry} := hpc"]
         for i in range(1, k):
-            L.append(f"  have hpc{i} : (S{i} s).pc = {pcs[i]} := "
+            L.append(f"  have hpc{i} : (S{i} s).pc = {entry} + {4 * i} := "
                      f"S{i}_pc s hpc")
         for i in range(k):
-            prev = prev_of(i)
-            L.append(f"  have hs{i} : arm64_runs dylib_code {k - i} ({prev})"
-                     f" = arm64_runs dylib_code {k - i - 1} (S{i + 1} s) := by")
-            hp = f"hpc{i}"
-            if kinds[i] == "ret":
+            prev = "s" if i == 0 else f"S{i} s"
+            L += [f"  have hs{i} : arm64_runs dylib_code {k - i} ({prev})"
+                  f" = arm64_runs dylib_code {k - i - 1} (S{i + 1} s) := by"]
+            if pc_writes[i]:
                 # `S{i+1}` IS the runner's `if`, so the step lemma alone makes
-                # the two sides the same term.
+                # the two sides the same term: `rfl`, not a case split.  The
+                # `simp only [arm64_runs]` is there to iota-reduce the runner's
+                # `match` on `arm64_step`, which a rewrite cannot see into.
+                # `dylib_sr_{k0 + i}`, not `dylib_sr_{i}`: the per-instruction
+                # lemmas are numbered over the IMAGE's words, and this block is
+                # the export's own range.  `hpc{i}` is at `entry + 4i`, which is
+                # the same address as `base + 4(k0 + i)`, so the lemma's own
+                # `s.pc = …` premise is satisfied by the literal.
                 L += [f"    simp only [arm64_runs, "
-                      f"dylib_sr_{sr[i]} ({prev}) {hp}]",
+                      f"dylib_sr_{k0 + i} ({prev}) hpc{i}]",
                       "    rfl"]
-            elif kinds[i] == "seq":
+            else:
+                # The library's own runner equation, with `hseq` discharged by
+                # UNFOLDING `st{i}`: a step whose effect is a record update on
+                # `sp` (or an `arm64_set_reg`) does not mention `pc` at all, so
+                # the two sides of the bump condition are the same term — but
+                # `st{i}` is a `def` over the step's effect, and `rfl` there
+                # asks Lean to `whnf` it, which re-reduces a `UInt64` immediate
+                # in the record and costs O(immediate).  `_state_proof`.
                 L += [f"    exact runs_cons_seq ({prev}) (st{i} ({prev})) "
                       f"dylib_code {k - i - 1}",
-                      f"      (dylib_sr_{sr[i]} ({prev}) {hp}) "
+                      f"      (dylib_sr_{k0 + i} ({prev}) hpc{i}) "
                       f"{_state_proof(_STATE_HELPERS + [f'st{i}'], paren=True)}"]
-            else:
-                # A jump or a guard moves the pc to a DIFFERENT address, which is
-                # what `runs_cons_jump` needs.  The address is `S{i+1}`'s, from
-                # its own lemma, and it is not the address `S{i}` is at.
-                L += [f"    have hj : (S{i + 1} s).pc ≠ (S{i} s).pc := by",
-                      f"      rw [S{i + 1}_pc s hpc, {hp}]",
-                      "      decide"]
-                if kinds[i] == "jump":
-                    L.append(f"    exact runs_cons_jump ({prev}) (st{i} ({prev})) "
-                             f"dylib_code {k - i - 1} (dylib_sr_{sr[i]} ({prev}) {hp}) hj")
-                else:
-                    j = gj[i]
-                    L += [f"    have hgate : ¬ ({_guard_prop(words[i], prev)}) := "
-                          f"{_gproj(j, ng, 'hg')}",
-                          f"    have hstep : arm64_step ({prev}) dylib_code = "
-                          f"some (st{i} ({prev})) := by",
-                          f"      rw [dylib_sr_{sr[i]} ({prev}) {hp}, if_neg hgate]",
-                          "      rfl",
-                          f"    exact runs_cons_jump ({prev}) (st{i} ({prev})) "
-                          f"dylib_code {k - i - 1} hstep hj"]
         L.append("  rw [" + ", ".join(f"hs{i}" for i in range(k)) + "]")
         L.append("  rfl")
         out.append("\n".join(L))
 
-    # `Refine.BlockCert` / `GuardedBlockCert` are `structure … : Prop`, so these
-    # are `def`s, not `instance`s.
-    if guarded:
-        out.append(f"theorem bodyCert : Refine.GuardedBlockCert dylib_code body gcond :=\n"
-                   f"  {{ runs := by\n"
-                   f"      intro st hpc hg\n"
-                   f"      show arm64_runs dylib_code {m} st = some (body.step st)\n"
-                   f"      rw [body, runsTo{m} st hpc hg] }}")
-    else:
-        out.append(f"theorem bodyCert : Refine.BlockCert dylib_code body :=\n"
-                   f"  {{ runs := by\n"
-                   f"      intro st hpc\n"
-                   f"      show arm64_runs dylib_code {m} st = some (body.step st)\n"
-                   f"      rw [body, runsTo{m} st hpc] }}")
+    # `Refine.BlockCert` is a `structure … : Prop`, not a class, so this is a
+    # `def` and not an `instance` -- `cert := inferInstance` below is what used
+    # to need it, and inferring an instance of a non-class is what made the
+    # whole block unelaborable.
+    out.append(f"theorem bodyCert : Refine.BlockCert dylib_code body :=\n"
+               f"  {{ runs := by\n"
+               f"      intro st hpc\n"
+               f"      show arm64_runs dylib_code {m} st = some (body.step st)\n"
+               f"      rw [body, runsTo{m} st hpc] }}")
 
-    # THE VALUE, AND `x30`, checked against the machine.  `hreg`'s subject is
-    # `S{m} (start n)`.  It does not depend on the guard: the trap changes where
-    # the run goes, not what the executed path computes.
-    pre = f"  simp only [S{m}, arm64_reg_pc]\n"
-    # The exit, resolved BEFORE the big unfold and as its own step.
+    # THE RETURN DOES NOT FALL THROUGH TO THE NEXT INSTRUCTION.  The one `if`
+    # the composed effect keeps is the runner's own pc bump at the last step,
+    # and this decides it: the start state's `x30` is the exit, which is four
+    # bytes past the last block address and therefore not the pc the return is
+    # standing on.  Both sides are literals, so `decide` is the whole proof.
+    # THE VALUE, AND `x30`, checked against the machine.
+    #
+    # `hreg`'s subject is `S{m} (start n)`, which is `body.step` and what
+    # `Contracts.agrees_of_body` asks for.  It does NOT need the runner's `if`
+    # decided: both of its branches update only `pc`, and `arm64_reg_pc` says a
+    # register read is the same either way.  So the one `if` the composed
+    # effect keeps is projected through here and never reaches `bv_decide`.
+    pre = (f"  simp only [S{m}, arm64_reg_pc]\n" if pc_writes[m - 1] else "")
+    # The exit, resolved BEFORE the big unfold and as its own step.  It cannot
+    # go in the `_UNF` set: `simp` simplifies a rewrite rule's own arguments
+    # first, so with `dylib_image` and the export's name in the same set the
+    # `exportEnd` term is already a literal structure by the time
+    # `exportEnd_here` is offered, and the lemma silently stops matching --
+    # measured as `bv_decide` reporting a spurious counterexample that names the
+    # unresolved fold.  Two steps, `simp` then `rw`, so the rewrite sees the
+    # term `exportEnd_here` is about before either is unfolded.
     exit_step = (f"  simp only [start, Contracts.startState]\n"
                  f"  rw [exportEnd_here]\n")
     out.append(
-        f"/-- THE VALUE, checked against the machine: the result register is the\n"
-        f"    source-derived spec on every argument.  `bv_decide` discharges the\n"
+        f"/-- THE SPEC, checked against the machine: the result register is the\n"
+        f"    source-derived spec.  `bv_decide` discharges the prologue/epilogue\n"
         f"    frame's memory round trip as well, because every value is a\n"
         f"    `UInt64` -- there is no address arithmetic to do by hand. -/\n"
         f"theorem hreg : ∀ n : UInt64,\n"
@@ -29170,109 +16521,110 @@ def _dylib_contract_proof(ident: str, base: int, entry: int, code: bytes,
     out.append(
         f"/-- `x30` survives the frame, which is what makes the return land on\n"
         f"    the exit rather than somewhere else.  Stated at `S{m - 1}`, the\n"
-        f"    state the return is standing on: that chain has no `if` in it. -/\n"
+        f"    state the return is standing on: that chain is the straight-line\n"
+        f"    part, so there is no `if` in it to decide. -/\n"
         f"theorem hx30 : ∀ n : UInt64,\n"
-        f"    (S{m - 1} (start n)).x30 = UInt64.ofNat {func_end} := by\n"
+        f"    (S{m - 1} (start n)).x30 = UInt64.ofNat {exit_pc} := by\n"
         f"  intro n\n" + exit_step +
         f"  simp only [{_UNF}]\n"
         f"  simp (disch := decide) [{_MEM}]\n"
         f"  all_goals bv_decide")
 
-    # The `ret` really is a jump: `x30` is the exit, and the exit is not the
-    # address the return stands on.  Stated for the START state, which is the
-    # only state `atExit` is about.
-    out.append(
-        f"/-- The `ret` at the end of the path really is a jump: `x30` is the\n"
-        f"    exit, and the exit is not the address the return stands on. -/\n"
-        f"theorem ret_ne (n : UInt64) :\n"
-        f"    (st{m - 1} (S{m - 1} (start n))).pc\n"
-        f"      ≠ (S{m - 1} (start n)).pc := by\n"
-        f"  rw [S{m - 1}_pc (start n) rfl]\n"
-        f"  have hx : (S{m - 1} (start n)).x30 = UInt64.ofNat {func_end} :=\n"
-        f"    hx30 n\n"
-        f"  simp only [st{m - 1}, hx, UInt64.toNat_ofNat]\n"
-        f"  decide")
+    if pc_writes[m - 1]:
+        out.append(
+            f"/-- The `ret` at the end of the body really is a jump: `x30` is\n"
+            f"    the exit, and the exit is not the address the return stands\n"
+            f"    on.  Stated for the START state, which is the only state\n"
+            f"    `atExit` is about -- `body.step` itself keeps the runner's `if`,\n"
+            f"    because `BlockCert` quantifies over every state at the entry\n"
+            f"    and pinning the composed `pc` to the exit would be a claim\n"
+            f"    about the argument rather than about the machine. -/\n"
+            f"theorem ret_ne (n : UInt64) :\n"
+            f"    (st{m - 1} (S{m - 1} (start n))).pc\n"
+            f"      ≠ (S{m - 1} (start n)).pc := by\n"
+            f"  rw [S{m - 1}_pc (start n) rfl]\n"
+            f"  have hx : (S{m - 1} (start n)).x30 = UInt64.ofNat {exit_pc} :=\n"
+            f"    hx30 n\n"
+            f"  simp only [st{m - 1}, hx, UInt64.toNat_ofNat]\n"
+            f"  decide")
 
-    # The two facts that make it the export's BODY, and `noEarly`: no state
-    # reachable in fewer than `m` steps is already at the exit.  The `u` is split
-    # into its `m` literal cases, by `by_cases` (this toolchain has no Mathlib).
+    # The two facts that make it the export's BODY.  Both are stated at
+    # `DylibExport.exportEnd`, so `exportEnd_here` turns the goal into the
+    # literal the rest of the proof is about before `show` is asked to compare.
+    if pc_writes[m - 1]:
+        at_exit = (
+            f"  atExit := by\n"
+            f"    intro n\n"
+            f"    have hx : (S{m - 1} (start n)).x30 = "
+            f"UInt64.ofNat {exit_pc} := hx30 n\n"
+            f"    simp only [exportEnd_here]\n"
+            f"    show (S{m} (start n)).pc = {exit_pc}\n"
+            f"    simp only [S{m}]\n"
+            f"    rw [if_neg (ret_ne n)]\n"
+            f"    simp only [st{m - 1}, hx, UInt64.toNat_ofNat]\n"
+            f"    decide")
+    else:
+        at_exit = (
+            f"  atExit := by\n"
+            f"    intro n\n"
+            f"    simp only [exportEnd_here]\n"
+            f"    show (S{m} (start n)).pc = {exit_pc}\n"
+            f"    rw [S{m}_pc (start n) rfl]\n"
+            f"    decide")
+    # `noEarly`: no state reachable in fewer than `m` steps is already at the
+    # exit.  The `pc` is only known per LITERAL number of steps -- the library
+    # has one step lemma per address, not one per value -- so the `u` is split
+    # into its `m` cases here.  `by_cases`, not `interval_cases`: that tactic
+    # is `Mathlib`'s and this toolchain has no `Mathlib` (measured: `import
+    # Mathlib.Tactic` is "unknown module prefix", and there is no
+    # `Std.Tactic.IntervalCases`), so the name the emitter used was a tactic
+    # that did not exist and the obligation it was proving never elaborated.
     branches = []
     for u in range(m):
         step = [f"    by_cases h{u} : u = {u}",
                 f"    · subst h{u}",
-                f"      rw [runsTo{u} (start n) rfl{hg_use}] at hrun"
+                f"      rw [runsTo{u} (start n) rfl] at hrun"
                 if u else "      rw [runsTo0 (start n)] at hrun",
                 "      injection hrun with h",
-                f"      rw [← h" + (f", S{u}_pc (start n) rfl]" if u else "]")]
+                f"      rw [\u2190 h" + (f", S{u}_pc (start n) rfl]" if u else "]")]
         if u == 0:
             step.append(f"      simp only [S0, start, {ident}, dylib_image, "
                         f"Contracts.startState, Arm64State.init]")
         step.append("      decide")
         branches.append("\n".join(step))
     branches.append("    · omega")
-    at_exit_body = (
-        f"    have hx : (S{m - 1} (start n)).x30 = "
-        f"UInt64.ofNat {func_end} := hx30 n\n"
-        f"    simp only [exportEnd_here]\n"
-        f"    show (S{m} (start n)).pc = {func_end}\n"
-        f"    simp only [S{m}]\n"
-        f"    rw [if_neg (ret_ne n)]\n"
-        f"    simp only [st{m - 1}, hx, UInt64.toNat_ofNat]\n"
-        f"    decide")
-    if guarded:
-        at_exit = ("  atExit := by\n    intro n _hg\n" + at_exit_body)
-        no_early_hdr = "  noEarly := by\n    intro n u hu su hg hrun\n"
-        no_early_hrun_bridge = "    have hrun : arm64_runs dylib_code u (start n) = some su := hrun\n"
-        structure = (f"def bodyI : Contracts.ExportBodyUnder dylib_image {ident} gcond where\n")
-    else:
-        at_exit = ("  atExit := by\n    intro n\n" + at_exit_body)
-        no_early_hdr = "  noEarly := by\n    intro n u hu su hrun\n"
-        no_early_hrun_bridge = ""
-        structure = f"def bodyI : Contracts.ExportBody dylib_image {ident} where\n"
     out.append(
-        structure +
+        f"def bodyI : Contracts.ExportBody dylib_image {ident} where\n"
         f"  block := body\n"
         f"  entry := rfl\n"
         f"  cert := bodyCert\n"
         + at_exit + "\n"
-        + no_early_hdr
-        + f"    have hu' : u < {m} := by simpa [body] using hu\n"
+        f"  noEarly := by\n"
+        f"    intro n u hu su hrun\n"
+        f"    have hu' : u < {m} := by simpa [body] using hu\n"
         f"    simp only [exportEnd_here]\n"
-        f"    show su.pc ≠ {func_end}\n"
-        + no_early_hrun_bridge
+        f"    show su.pc ≠ {exit_pc}\n"
+        # `Contracts.ExportBody` states this over `image.code` and
+        # `startState image export_`; the lemmas above are over `dylib_code`
+        # and `start`, which are the same two terms.  One `have` bridges them
+        # instead of fifteen rewrites of the hypothesis.
+        f"    have hrun : arm64_runs dylib_code u (start n) = some su := hrun\n"
         + "\n".join(branches))
 
-    # THE CONTRACT, and the caller.
-    if guarded:
-        out.append(
-            f"/-- **THE CONTRACT, PROVED on the normal path: this export agrees with its\n"
-            f"    spec on every argument the overflow guard admits.**  The spec is derived\n"
-            f"    from the export's SOURCE; the guard is the machine's own not-taken\n"
-            f"    condition. -/\n"
-            f"theorem spec :\n"
-            f"    Refine.export_result_spec_under gpre dylib_image {ident} {spec} :=\n"
-            f"  Contracts.agrees_of_body_under dylib_image {ident} gcond bodyI {spec}\n"
-            f"    (by native_decide) (fun n _ => hreg n)")
-        out.append(
-            f"/-- **A CALLER DISCHARGES ITS OBLIGATION AGAINST IT.** -/\n"
-            f"theorem caller (n : UInt64) :\n"
-            f"    Refine.DylibExportContractUnder {ident}_prog gpre {spec} n :=\n"
-            f"  Refine.dylib_export_contract_of_spec_under dylib_image {ident} "
-            f"gpre {spec} spec n")
-    else:
-        out.append(
-            f"/-- **THE CONTRACT, PROVED: this export agrees with its spec.**\n"
-            f"    The spec is derived from the export's SOURCE; this theorem says\n"
-            f"    the machine agrees with it, for every argument. -/\n"
-            f"theorem spec :\n"
-            f"    Refine.export_result_spec dylib_image {ident} {spec} :=\n"
-            f"  Contracts.agrees_of_body dylib_image {ident} bodyI {spec}\n"
-            f"    (by native_decide) hreg")
-        out.append(
-            f"/-- **A CALLER DISCHARGES ITS OBLIGATION AGAINST IT.** -/\n"
-            f"theorem caller (n : UInt64) :\n"
-            f"    Refine.DylibExportContract {ident}_prog {spec} n :=\n"
-            f"  Contracts.caller_uses_contract dylib_image {ident} {spec} spec n")
+    # THE CONTRACT, and the caller
+    out.append(
+        f"/-- **THE CONTRACT, PROVED: this export agrees with its spec.**\n"
+        f"    The spec is derived from the export's SOURCE; this theorem says\n"
+        f"    the machine agrees with it, for every argument. -/\n"
+        f"theorem spec :\n"
+        f"    Refine.export_result_spec dylib_image {ident} {spec} :=\n"
+        f"  Contracts.agrees_of_body dylib_image {ident} bodyI {spec}\n"
+        f"    (by native_decide) hreg")
+    out.append(
+        f"/-- **A CALLER DISCHARGES ITS OBLIGATION AGAINST IT.** -/\n"
+        f"theorem caller (n : UInt64) :\n"
+        f"    Refine.DylibExportContract {ident}_prog {spec} n :=\n"
+        f"  Contracts.caller_uses_contract dylib_image {ident} {spec} spec n")
     out.append(f"end {ident}_contract")
 
     return "\n\n".join(out)
@@ -29349,11 +16701,6 @@ def generate_dylib_proof(code: bytes, info: dict, exports: list,
         # `Block` is `pcs` over that range AND the address its `atExit` and
         # `noEarly` are stated at, so it has to be told.
         func_end = _export_extent(exports, entry, base, exec_code_end)
-        # Whether this export's run can halt at a bounded stop.  Asked once and
-        # handed to `_dylib_total_proof`, which would otherwise ask again, and
-        # used by the no-spec contract's note below so its sentence about
-        # termination matches what the termination section really says.
-        can_halt = _dylib_can_halt(code, base, entry, func_end)
         contract = (_dylib_contract_proof(ident, base, entry, code, spec,
                                          func_end) if spec else "")
         if not contract and spec:
@@ -29426,12 +16773,8 @@ def generate_dylib_proof(code: bytes, info: dict, exports: list,
                 f"   a `sorry` over a FALSE claim -- the only spec available without\n"
                 f"   one is `fun n => n`, and this export's result is whatever the\n"
                 f"   machine computed (`export_result dylib_image {ident} 7`).\n"
-                + ("   Its termination is NOT claimed above either: its code can\n"
-                   f"   enter a bounded stop, so `Total` is false for it (see the\n"
-                   f"   `NO TERMINATION CLAIM` note there).\n"
-                   if can_halt else
-                   f"   Its termination is still an obligation above, and its result\n")
-                + f"   is still the value the machine produced\n"
+                f"   Its termination is still an obligation above, and its result\n"
+                f"   is still the value the machine produced\n"
                 f"   (`{ident}_semantics_functional`, and\n"
                 f"   `Refine.export_result_run`). -/")
 
@@ -29445,7 +16788,7 @@ def generate_dylib_proof(code: bytes, info: dict, exports: list,
             f"  rw [h1] at h2\n"
             f"  injection h2 with h\n"
             f"  simp [h]\n\n"
-            f"{_dylib_total_proof(ident, code, base, export['entry'], exports, exec_code_end, can_halt)}\n\n"
+            f"{_dylib_total_proof(ident, code, base, export['entry'], exports, exec_code_end)}\n\n"
             f"def {ident}_prog : Refine.Prog :=\n"
             f"  Refine.dylibExportProg dylib_image {ident}\n\n"
             f"{contract}"
@@ -29459,7 +16802,7 @@ import ProofLibSteps
 import work
 import Refine
 import Contracts
-{_PROOF_OPENS}
+
 set_option maxRecDepth 100000
 set_option maxHeartbeats 20000000
 set_option linter.unusedSimpArgs false

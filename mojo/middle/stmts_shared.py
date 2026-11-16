@@ -28,8 +28,6 @@ from mojo.middle.solvers import *  # noqa: F401,F403
 # `import X` survives where `from X import NAME` cannot, is in
 # `mojo/middle/methods_shared.py`'s header comment.
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name
-from mojo.middle.types import _elem_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 
@@ -37,15 +35,6 @@ import mojo.middle.exprtypes as gimple_exprtypes
 # (formal imports that directly; this file re-exports so emit_stmts'
 # `from mojo.middle.stmts_shared import _with_item_alias_name` keeps working).
 from mojo.middle.boundnames import _with_item_alias_name
-
-# The fixed-width integer dtypes whose elements travel as plain int64
-# words. Mirrors `_FW_INT_DTYPE_ANN` in mojo/backend_gimple/emit_exprs.py
-# (the middle tier cannot import the backend tier; keep the two in step).
-# A plain `Int` is deliberately absent: unbounded.
-_FW_INT_DTYPE_ANN_MID = frozenset({
-    'Int8', 'Int16', 'Int32', 'Int64',
-    'UInt8', 'UInt16', 'UInt32', 'UInt64',
-})
 
 def _annotation_container_elem_type(gen, ann, ctype: str) -> str | None:
     """`list[T]` / `List[T]` / `set[T]` / `Set[T]` / `tuple[T, ...]`
@@ -57,16 +46,9 @@ def _annotation_container_elem_type(gen, ann, ctype: str) -> str | None:
     resolved `ctype` really is a list or a set, so a `Dict[K, V]` can never
     be read as "elements are K".
 
-    `int64_t` is never returned for a generic annotation that resolves to
-    it: it is the fallback every element read already assumes, so such an
-    annotation carries no information and must not overwrite a real
-    answer. The exception is a fixed-width integer dtype (`List[Int64]`):
-    it resolves to `int64_t` too, but RECORDING it matters -- an
-    unrecorded element type routes the subscript to the untyped boxed
-    read (dyn-marked, bignum helpers downstream), while the recording
-    routes it to the checked int accessor under the annotation's
-    contract. A plain `Int` element still declines: unbounded elements
-    may be 'I' boxes.
+    `int64_t` is never returned: it is the fallback every element read
+    already assumes, so an annotation that resolves to it carries no
+    information and must not overwrite a real answer.
 
     This is the ONE place the `List[String]`-shaped annotation is turned
     into an element ctype, and there are FOUR paths that can consume a
@@ -91,7 +73,7 @@ def _annotation_container_elem_type(gen, ann, ctype: str) -> str | None:
     inline copies had also drifted — the no-initializer one tested
     `ctype == 'MojoList *'` and so answered for a list but not a set.
     """
-    if not (gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_list(ctype)):
+    if ctype not in ('MojoList *', 'MojoSet *'):
         return None
     # A typed `str` view before any string operation: `ann` arrives
     # unannotated (a str, None or an AST node), and on a bare word the
@@ -111,11 +93,7 @@ def _annotation_container_elem_type(gen, ann, ctype: str) -> str | None:
         _et = gen._resolve_type(_parts[0].strip())
     except Exception:
         return None
-    if _et and not gimple_ctypes.TypeLattice.is_word(_et):
-        return _et
-    if _et and _parts[0].strip() in _FW_INT_DTYPE_ANN_MID:
-        return _et
-    return None
+    return _et if _et and _et != 'int64_t' else None
 
 def _bracket_inner(s: str) -> str:
     """The text between `s`'s FIRST `[` and its final `]`. Not
@@ -172,7 +150,7 @@ def _annotation_dict_nested_val_type(gen, ann) -> str | None:
                         _bracket_inner(v))
                     if len(eparts) == 1 and eparts[0].strip():
                         _e = gen._resolve_type(eparts[0].strip())
-                        return _e if _e and not gimple_ctypes.TypeLattice.is_word(_e) else None
+                        return _e if _e and _e != 'int64_t' else None
     return None
 
 def _iter_ast(n):
@@ -302,213 +280,10 @@ def _note_rtobj_binding(gen, name, vtype, val):
     (`gen._rtobj_kinds`); any other value rebinding the name drops it, because the name is no
     longer known to hold one."""
     kind = gen._rtobj_kinds.get(('v', val))
-    if kind is not None and gimple_ctypes.TypeLattice.is_word(vtype):
+    if kind is not None and vtype == 'int64_t':
         gen._rtobj_kinds[('l', name)] = kind
     else:
         gen._rtobj_kinds.pop(('l', name), None)
-
-def _dict_record_keys(gen, name):
-    """The keys a per-name dict record for `name` must live under: the name
-    itself AND the word a read of the name currently presents
-    (`gen._c_names`' redirect -- `_cname`'s own one-line rule).
-
-    The consumers key their lookup by the OPERAND WORD (`_as_str(lv)` in the
-    `==` twin, `_ensure_bool_cond`'s truthiness arm), which for a plain local
-    IS the name -- one key suffices there. Under a redirect the presented
-    word is a different string: a parameter named `int` is declared under
-    `_kw_int` (`_param_safe_name`), so `int = d["f"]; if int:` stored its
-    record under `'int'` while consumers presented `_kw_int` -- the
-    truthiness arm missed and read the stored False's box as truthy
-    (measured 2026-12-13, reference-compiled vs CPython; the repr answered
-    correctly through its name second-stage lookup, which hid the gap).
-    An `except ... as e:` handler binds through a fresh temp the same
-    way; its consumers are word-keyed too, and the handler-forced `char *`
-    name's dict-read truthiness now consults the record through an arm that
-    precedes the cstr/pointer arms (fixed 2026-12-15; pinned by
-    test_dict_read_source_propagation.py test 24).
-    Storing under both keys makes the record reachable in both spellings;
-    the word-keyed entry simply orphans when a redirect ends (temps are
-    never re-presented). Without a redirect the two keys are equal and
-    every store/pop below is idempotent."""
-    _n = _as_str(name)
-    _cn = getattr(gen, '_c_names', None)
-    _w = _as_str(_cn.get(_n, _n)) if _cn is not None else _n
-    return (_n, _w)
-
-def _dict_record_carried(gen, keys):
-    """True when `keys` (from `_dict_record_keys`) names a live entry in
-    either per-name dict record -- the name currently holds a recorded
-    `d[k]` read's value under one of its spellings."""
-    _drsrc = getattr(gen, '_dict_read_src', None)
-    if _drsrc is not None and (keys[0] in _drsrc or keys[1] in _drsrc):
-        return True
-    _dsr = getattr(gen, '_dict_slot_reads', None)
-    return _dsr is not None and (keys[0] in _dsr or keys[1] in _dsr)
-
-def _mark_dict_word_unknown(gen, name):
-    """Mark `name`'s word as a runtime kind for the consumers that ask
-    (`_word_is_maybe_none` for the `is None` / `== None` gate,
-    `_dyn_word_locals` for the truthiness arm): the marks a name gets when
-    a binding CLEARS a record it carried. Without them the cleared name's
-    consumers fall to the plain word compare against the None word `0`,
-    so a rebind to the plain word `0` answered `is None` yes (measured
-    2026-12-12: `n = d["n"]; n = 0; if n is None:` -- and the call-result
-    and augassign spellings of the same rebind). The runtime answers both
-    questions by kind (`mojo_word_is_none` / `mojo_truthy_word`), which
-    is correct for a plain element word and for the box a carried read
-    left behind alike.
-
-    The marks are keyed by every word a read of the name presents
-    (`_dict_record_keys`) -- the same pair the RECORDS live under. A
-    name-only mark was unreachable for the consumers when the name is
-    redirected (`_c_names`): they ask by the presented word. Measured
-    2026-12-13 (reference-compiled vs CPython): `def probes(int): int =
-    d["n"]; if (int := 0) is None:` printed yes (the plain `0` vs `0`
-    word compare -- the walrus operand is not an IdentExpr, so the
-    untyped-parameter arm does not cover it), and `int = d["f"]; for int
-    in []: pass; if int:` printed truthy (the stale box's address read
-    by the raw `!= 0`). The runtime answers both correctly once the
-    presented word is marked."""
-    _keys = _dict_record_keys(gen, name)
-    gen._word_mark_maybe_none(_keys[0])
-    gen._dyn_word_locals.add(_keys[0])
-    if _keys[1] != _keys[0]:
-        gen._word_mark_maybe_none(_keys[1])
-        gen._dyn_word_locals.add(_keys[1])
-
-def _note_dict_read_src(gen, name, val):
-    """`name` is being bound to the lowered value word `val`: BOTH per-name
-    dict records travel with the copy, and a binding that is NOT a recorded
-    read CLEARS them, so a stale record can never re-read an entry the name
-    has moved off.
-
-    The two records are the subscript reads' pair of facts about the same
-    read. `_dict_read_src` (`_record_dict_read_src`'s (dict, key, key
-    ctype) pair) is the GATE the consumers -- the None-identity and
-    double-equality arms (`_lbt_boxed_none_compare`, the `==` twin), the
-    `not` arm and `_ensure_bool_cond`'s truthiness arm -- test to know the
-    word is a `d[k]` read of runtime kind; they then ask the runtime about
-    the word the read ALREADY produced (`mojo_word_is_none` / `mojo_box_eq` /
-    `mojo_truthy_word`), which carries the value's kind, rather than re-reading
-    the entry (a re-read answers the entry's CURRENT value, so a mutation
-    between the read and the consumption changed the answer -- measured
-    2026-12-14).
-    `_dict_slot_reads` (`_mark_unknown_dict_value`'s (dict, key, key kind))
-    is the same gate for repr/stringify, which likewise render the word by its
-    own kind (`mojo_repr_word` / `mojo_repr_boxed`) instead of re-reading the
-    slot. Unpropagated, the read-source record stayed on the subscript's own
-    temp -- correct for the direct shape (`if d[k]:`, the containers/18
-    family) and wrong for every name the read was bound to: the boxed
-    accessor answers a kind-1/3/4 slot (double, bool, None) with a BOX,
-    whose address is non-zero, so `x = d[k]; if x:` read a stored False as
-    truthy and `x = d[k]; if x is None:` read a stored None as "not None"
-    (measured 2026-12-12, reference-compiled vs CPython; the tuple-unpack
-    binding via `_assign_target` was the same gap). The sibling
-    `_dict_slot_reads` record was propagated by an inline block next to this
-    call for the same reason -- which is why the repr of the same read was
-    always correct; the two blocks are now this one implementation, each
-    table propagating or clearing on its own membership test (the tables
-    are recorded at slightly different subscript sites, so one read can be
-    in one and not the other). One implementation, every binding site.
-    Both records are keyed by the name AND by the word a read of it
-    presents (`_dict_record_keys`): under an `_c_names` redirect (a
-    C-keyword parameter's `_kw_` spelling) the consumers present the
-    redirect, not the name, and a name-only key was unreachable there
-    (measured 2026-12-13: `def probes(int): int = d["f"]; if int:` read
-    the box's address as truthy while the repr -- which has a name
-    second-stage lookup -- answered correctly).
-
-    A binding that CLEARS a record the name carried also marks the name's
-    word unknown (`_mark_dict_word_unknown`): the clear alone left the
-    `is None` consumer on its plain word compare against the `0` None
-    word, so `n = d["n"]; n = 0; if n is None:` (likewise a call-result
-    rebind, an augassign to `0`, and a `with ... as n` binding `0`)
-    answered yes where CPython says no -- measured 2026-12-12. A binding
-    that PROPAGATES a fresh read needs no mark (the read-source arm answers
-    those consumers off the word the read produced, which carries its kind)."""
-    _keys = _dict_record_keys(gen, name)
-    _drsrc = getattr(gen, '_dict_read_src', None)
-    _carried = _dict_record_carried(gen, _keys)
-    _propagated_src = _drsrc is not None and _as_str(val) in _drsrc
-    if _drsrc is not None:
-        _k = _as_str(val)
-        if _k in _drsrc:
-            for _key in _keys:
-                _drsrc[_key] = _drsrc[_k]
-        else:
-            for _key in _keys:
-                _drsrc.pop(_key, None)
-    _dsr = getattr(gen, '_dict_slot_reads', None)
-    if _dsr is not None:
-        if val in _dsr:
-            for _key in _keys:
-                _dsr[_key] = _dsr[val]
-        else:
-            for _key in _keys:
-                _dsr.pop(_key, None)
-    if _carried and not _propagated_src:
-        _mark_dict_word_unknown(gen, name)
-
-def _note_dict_rebind(gen, name):
-    """`name` is being rebound by a site whose value is not a lowered
-    expression word -- a for-loop target (or a comptime-for target, or a
-    `with ... as` starred slot), bound to iteration elements / a fresh
-    remainder list the binding machinery reads inside the loop. Neither
-    record can survive the rebind: the name's value from the loop on is an
-    element of whatever the iterable holds, never a copy of a recorded
-    `d[k]` read, so both are CLEARED here -- the one point in
-    `_gen_stmt_ForStmt` before any path binds, which covers every for path
-    and leaves any record the path itself makes for element reads (made
-    after this) standing; `_gen_stmt_ComptimeForStmt`'s entry is the same
-    one point for its arms. The consumers then answer off the name's own
-    word through the marks the loop machinery already sets for a target
-    (`_dyn_word_locals`, the boxed/slot-kinds marks) -- the same arms an
-    unrecorded for-target takes. Both records are cleared under the name
-    AND under the word a read of it presents (`_dict_record_keys`) -- a
-    rebind inside an `except ... as e:` handler presents the bound temp.
-
-    Measured 2026-12-12 (reference-compiled vs CPython, this worktree):
-    the un-cleared record made `x = d["f"]; for x in [1, 2]: pass; if x:`
-    print the re-read entry (falsy) where CPython prints the element's
-    answer (truthy), and `print(x)` after the loop printed the entry
-    instead of the element; the same staleness broke `not`, `==` and
-    `is None` after the loop, and every consumer plus the repr after an
-    augmented-assignment rebind (`z = d["f"]; z += 1` printed False for 1,
-    the `mojo_add_words` result being correct on the word).
-
-    A name that CARRIED a record gets the MAYBE_NONE mark before the clear:
-    its current word may be a box (the recorded read's value -- a kind-1/3/4
-    slot answers with a BOX) that a loop which never runs leaves in place,
-    and the `is None` / `== None` consumers must ask that box's kind. The
-    dyn marks the loop machinery sets for a target are deliberately excluded
-    from the None-identity gate (an erased pointer's NULL IS None while a
-    container slot's None is the shared box -- see
-    `_lbt_boxed_none_compare`'s NOTE), so without the mark the stale box
-    word-compared "not None" (measured: `n = d["n"]; for n in []; if n is
-    None:` printed no where CPython says yes). MAYBE_NONE is the narrow mark
-    for exactly that question, and `mojo_word_is_none` answers a plain
-    element word "not None", so the mark is correct for a loop that runs and
-    one that does not."""
-    _keys = _dict_record_keys(gen, name)
-    _drsrc = getattr(gen, '_dict_read_src', None)
-    _dsr = getattr(gen, '_dict_slot_reads', None)
-    if _dict_record_carried(gen, _keys):
-        # The generic for path already declares its target a word of unknown
-        # kind (`_dyn_word_locals`, so the truthiness arm asks
-        # `mojo_truthy_word`); the range/zip paths do not, and their raw
-        # `!= 0` read the stale box as truthy (measured: `x = d["f"]; for x
-        # in range(0): pass; if x:` printed truthy for the stored False).
-        # A recorded name gets the same marks the generic path gives every
-        # target -- the name's value from here on is an element or the old
-        # box, a runtime kind in both cases (see `_mark_dict_word_unknown`,
-        # which marks the name AND the word a read of it presents).
-        _mark_dict_word_unknown(gen, name)
-    if _drsrc is not None:
-        for _key in _keys:
-            _drsrc.pop(_key, None)
-    if _dsr is not None:
-        for _key in _keys:
-            _dsr.pop(_key, None)
 
 def _assign_target(gen, tgt, et, ev):
     """Assign a lowered value (et, ev) to one unpack target, which may be a
@@ -521,8 +296,7 @@ def _assign_target(gen, tgt, et, ev):
             # module GLOBALS: `_write_dest` routes the store to the globals
             # struct, and a `_toplevel` local of the same name would only
             # shadow nothing. The value is coerced to the field's own C type.
-            # The owner-first destination type (one rule for every store; see gimple_codegen).
-            _gdt = gen._global_dst_ctype(tgt.name)
+            _gdt = gen._global_c_decl_types.get(tgt.name) or gen._global_var_types[tgt.name]
             gen._safe_coerce_emit(et, _gdt, ev, gen._write_dest(tgt.name))
             return
         if tgt.name not in gen.var_types:
@@ -544,7 +318,7 @@ def _assign_target(gen, tgt, et, ev):
             # compiler error: in build2, at tree.cc:5208"). The hint's own
             # purpose is upgrading a target off the int64_t default, so it
             # must yield to any type that is not the default itself.
-            _decl_t = et if et and not gimple_ctypes.TypeLattice.is_int_word(et) else (hint or et or 'int64_t')
+            _decl_t = et if et and et not in ('int64_t', 'int') else (hint or et or 'int64_t')
             gen._declare_var(tgt.name, _decl_t)
         # A `None` / `False` / `True` / NULL-string slot read out of a
         # kind-mixed tuple is a BOX, a non-zero heap cell, but the local that
@@ -556,58 +330,29 @@ def _assign_target(gen, tgt, et, ev):
         # parsed was a generator; `for pn, pt in params: self._param_ctype(pn,
         # pt, s)` handed an unannotated parameter's None annotation to
         # `strdup` as a "type".
-        #
-        # `_word_bind_box`, not `_word_may_be_box`: the unbox is this NAME's
-        # representation decision, and a box that arrived through a plain copy
-        # does not make it (see `mojo/middle/valueinfo.py`'s bind/read split).
-        _keep_none_box = (_as_str(tgt.name) in getattr(gen, '_tuple_none_targets', ()))
-        if _keep_none_box and gimple_ctypes.TypeLattice.is_word(et):
-            # An unpack slot whose kind is `none` IS the shared None box; the
-            # generic `mojo_unbox_plain` below would flatten it to 0.
-            gen._word_mark_tagged(_as_str(tgt.name))
-            gen._word_mark_boxed(_as_str(tgt.name))
-            gen._dyn_word_locals.add(_as_str(tgt.name))
-        elif gimple_ctypes.TypeLattice.is_word(et) and gen._word_bind_box(ev):
+        if et == 'int64_t' and ev in getattr(gen, '_boxed_vals', ()):
             _un = gen._new_temp('int64_t')
-            # A boxed element read out of a kind-carrying container keeps its
-            # None as the shared None box (`_tuple_elem_value` flags those
-            # reads); every other bind flattens as before. See
-            # `mojo_unbox_keep_none`.
-            _unbox_fn = ('mojo_unbox_keep_none'
-                         if _as_str(ev) in getattr(gen, '_keep_none_unbox_vals', ())
-                         else 'mojo_unbox_plain')
-            gen._rt_into(_un, _unbox_fn, [f"{ev}"])
-            if gen._word_is_dyn(ev):
-                gen._word_mark_dyn(_un)
-            gen._word_mark_boxed(_un)
-            # A tagged word stays tagged through the bind: the local holds the
-            # same box, and the arithmetic/comparison selectors key off
-            # `_tagged_word_vals` to read it by kind. Without this a call
-            # result bound to a name (`l = eval_const(x)`) was boxed for
-            # printing but read as a plain integer by `l + r`. The NAME is
-            # recorded too, not just the temp: a later read of a plain local
-            # lowers to the name itself, so a temp-only marker never reached
-            # the operand (`a = f(0); print(a * 2)` printed the box address).
-            if gen._word_is_tagged(ev):
-                gen._word_mark_tagged(_un)
-                if (isinstance(tgt, IdentExpr)
-                        and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, _as_str(tgt.name), 'int64_t'))):
-                    _tn = _as_str(tgt.name)
-                    gen._word_mark_tagged(_tn)
-                    gen._word_mark_boxed(_tn)
+            gen._emit(f"  {_un} = mojo_unbox_plain ({ev});")
+            if ev in gen._dyn_word_vals:
+                gen._dyn_word_vals.add(_un)
+            gen._boxed_vals.add(_un)
             ev = _un
-        gen._track_pointer_actual_type(tgt.name, _elem_name(gen.var_types[tgt.name]), ev, et)
-        gen._safe_coerce_emit(et, _elem_name(gen.var_types[tgt.name]), ev, gen._write_dest(tgt.name))
+        gen._track_pointer_actual_type(tgt.name, gen.var_types[tgt.name], ev, et)
+        gen._safe_coerce_emit(et, gen.var_types[tgt.name], ev, gen._write_dest(tgt.name))
         # A word of unknown kind landing in an int64_t local: the local is
         # that word now (see `_dyn_word_locals`).
-        if gen._word_is_dyn(ev) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, tgt.name)):
+        if ev in gen._dyn_word_vals and gen.var_types[tgt.name] == 'int64_t':
             gen._dyn_word_locals.add(tgt.name)
         else:
             gen._dyn_word_locals.discard(tgt.name)
-        # Both per-name dict records (the slot-read mapping and the
-        # read-source pair) propagate-or-clear at this binding: see the
-        # helper's docstring.
-        _note_dict_read_src(gen, tgt.name, ev)
+        # A `d[k]` read whose value kind lives on the slot: keep the mapping
+        # only when this assignment forwards that exact temp/word.
+        _dsr = getattr(gen, '_dict_slot_reads', None)
+        if _dsr is not None:
+            if ev in _dsr:
+                _dsr[tgt.name] = _dsr[ev]
+            else:
+                _dsr.pop(tgt.name, None)
         _note_rtobj_binding(gen, tgt.name, et, ev)
         # A `MojoBoundMethod *` value stored into a local whose declared C
         # type is NOT `MojoBoundMethod *` (a var-type-inference join with
@@ -616,7 +361,7 @@ def _assign_target(gen, tgt, et, ev):
         # self.tell`). A later `f()` must dispatch dynamically: a bound
         # method needs `self` re-supplied, a plain fnptr must not. Record
         # the name so _lower_call routes it through mojo_maybe_bound_call_N.
-        if gimple_ctypes.TypeLattice.is_bound_method(et) and not gimple_ctypes.TypeLattice.is_bound_method(gimple_ctypes._var_of(gen, tgt.name)):
+        if et == 'MojoBoundMethod *' and gen.var_types.get(tgt.name) != 'MojoBoundMethod *':
             gen._bm_tainted_locals.add(tgt.name)
             _brt = gen._bound_method_ret_types.get(ev)
             if _brt:
@@ -632,18 +377,18 @@ def _assign_target(gen, tgt, et, ev):
         # (unpacks the dict's keys), not just an ambiguous boxed handle.
         lp = gen._materialize_as_list(et, ev)
         for i, sub in enumerate(tgt.elements):
-            idx64 = gen._cast('int64_t', f"{i}")
+            idx64 = gen._new_val('int64_t', f"(int64_t){i}")
             elem_type = gen._elem_of(lp)
-            suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, lp))
+            suf = gimple_ctypes.TypeLattice.list_suffix(elem_type)
             set_et = elem_type if elem_type != 'unknown' else 'int64_t'
-            sev = gen._rt_call(set_et, f"mojo_list_get_{suf}", [lp, f"{idx64}"])
+            sev = gen._new_val(set_et, f"mojo_list_get_{suf} ({lp}, {idx64})")
             # No element record for the unpacked value at all: each slot is a
             # word whose kind only the runtime knows (`r, p, m = TABLE[k]`
             # over a dict of tuples, `m` a str or None).
-            if (gimple_ctypes.TypeLattice.is_word(set_et) and gen._elem_types.get(lp) is None
+            if (set_et == 'int64_t' and gen._elem_types.get(lp) is None
                     and lp not in gen._tuple_slot_types
                     and lp not in gen._nested_elem_types):
-                gen._word_mark_dyn(sev)
+                gen._dyn_word_vals.add(sev)
             gen._assign_target(sub, set_et, sev)
     elif isinstance(tgt, (gimple_ctypes.MemberExpr, gimple_ctypes.SubscriptExpr)):
         # `obj.a, obj.b = t` / `d[k], x = t`: an attribute or item slot as an
@@ -667,11 +412,11 @@ def _assign_target(gen, tgt, et, ev):
         _tmp = f"_unpk{gen._shadow_seq_box[0]}"
         _tt = et if et else 'int64_t'
         gen._declare_var(_tmp, _tt)
-        gen._safe_coerce_emit(et, _elem_name(gen.var_types[_tmp]), ev, gen._write_dest(_tmp))
-        if gen._word_is_dyn(ev) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, _tmp)):
+        gen._safe_coerce_emit(et, gen.var_types[_tmp], ev, gen._write_dest(_tmp))
+        if ev in gen._dyn_word_vals and gen.var_types[_tmp] == 'int64_t':
             gen._dyn_word_locals.add(_tmp)
         if ev in gen._elem_types:
-            _elem_put(gen, _tmp, gen._elem_types[ev])
+            gen._elem_types[_tmp] = gen._elem_types[ev]
         gen._gen_stmt_AssignStmt(gimple_ctypes.AssignStmt(
             target=tgt,
             value=gimple_ctypes.IdentExpr(name=_tmp, line=getattr(tgt, 'line', 0)),
@@ -732,12 +477,7 @@ def _collect_isinstance_narrowings(gen, cond, out: list) -> None:
         key = gen._narrow_key_for_expr(cond.args[0])
         sn = gen._isinstance_narrow_struct(cond.args[1])
         if key and sn:
-            # `_MojoFloat8Value` is a float8 box word, not a struct pointer: the
-            # narrowed value is the word (emit_calls._lower_float8_value_box).
-            if sn == '_MojoFloat8Value':
-                out.append((key, 'int64_t', cond.args[0]))
-            else:
-                out.append((key, sn + ' *', cond.args[0]))
+            out.append((key, sn + ' *', cond.args[0]))
 
 def _handler_exc_name(gen, h) -> str:
     if h.exc_type is None:
@@ -786,17 +526,9 @@ def _handler_exc_name(gen, h) -> str:
         return h.exc_type
     return None
 
-def _handler_name_text(x) -> str:
-    """`x` (an `ExceptHandler.name`) as text, '' for an absent name. The `isinstance`
-    is the only None test that holds on the compiled path (see `_handler_bind_name`)."""
-    if isinstance(x, str):
-        return x
-    return ''
-
-
 def _handler_bind_name(gen, h) -> str:
     """The real local variable name this handler's body should bind the
-    caught exception to, or '' if it doesn't bind one at all. Usually
+    caught exception to, or None if it doesn't bind one at all. Usually
     just `h.name` (an explicit `except ... as e:`) — but Mojo's `except
     e:` idiom (a bare identifier, no `as`) parses the name into
     `h.exc_type` instead (fire_compiler.py has no symbol table at parse
@@ -805,20 +537,11 @@ def _handler_bind_name(gen, h) -> str:
     `h.name` is empty but `h.exc_type` is a string _handler_exc_name
     does NOT recognize as a real exception type, THAT string is the
     intended bind name instead."""
-    # `_handler_name_text`, not `if h.name:`: a nameless handler stores None in the
-    # `str` field, which the self-hosted compiler holds as the None BOX behind a
-    # non-null `char *` -- truthy, so every nameless handler took the named-binding
-    # branch and lost its `mojo_exc_free` (flow/14, 15, 18, funcs/20, min/try_except).
-    _nm: str = _handler_name_text(h.name)
-    if _nm:
-        return _nm
+    if h.name:
+        return h.name
     if isinstance(h.exc_type, str) and gen._handler_exc_name(h) is None:
         return h.exc_type
-    # '' (not None): `-> str` returning None self-hosts as a non-null garbage
-    # `char *`, so the caller's `if bind_name:` took the named-binding branch
-    # for a nameless handler and skipped the nameless-handler `mojo_exc_free`
-    # (params/08, funcs/20).
-    return ''
+    return None
 
 
 # ---------------------------------------------------------------------------

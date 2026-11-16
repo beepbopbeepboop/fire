@@ -6,7 +6,7 @@ All ARM64 instructions are 4 bytes (32 bits), little-endian encoded.
 
 import struct
 
-from formal.diagnostics import CodegenError
+from formal.model import CodegenError
 
 # ARM64 register numbers
 # X0-X30: general purpose 64-bit registers
@@ -912,7 +912,6 @@ class Assembler:
         self.relocs: list[tuple[str, str, int]] = []
         self.extern_refs: list[tuple[str, int, int, str]] = []
         self._org = 0
-        self.skip_adrp_resolution: bool = False  # For object file emission
 
     def org(self, addr: int):
         """Set the base virtual address."""
@@ -985,9 +984,6 @@ class Assembler:
             idx = pos - self._org
 
             if kind == "adrp":
-                if self.skip_adrp_resolution:
-                    # Leave ADRP/ADD as placeholders for linker to resolve via Mach-O relocations
-                    continue
                 # ADRP Xd, #page (21-bit signed page delta) + ADD Xd, Xd, #off12
                 adrp = struct.unpack_from('<I', self.sections["text"], idx)[0]
                 xd = adrp & 0x1f
@@ -1051,26 +1047,14 @@ class Assembler:
                 # loop, and `test_arm64_encoders.py` was 424/424 green
                 # throughout because it compares the encoder's four bytes and
                 # says nothing about a relocation. That is the lesson in
-                # the arm64 instruction-census survey §"Comparing
+                # `bugs/FORMAL_arm64_instruction_coverage.md` §"Comparing
                 # instruction bytes is not comparing instructions", and
                 # `test_arm64_emission.py`'s self-branch check is what caught it
                 # here.
                 insn = (insn & 0xfff8001f) | ((offset & 0x3fff) << 5)
 
             struct.pack_into('<I', self.sections["text"], idx, insn)
-        if self.skip_adrp_resolution:
-            # Keep adrp relocs for Mach-O object file emission, and the `rel`
-            # ones too: a branch to a label in THIS object needs a real
-            # BRANCH26 relocation, or `-dead_strip` deletes the callee it
-            # cannot see a reference to and the baked delta points into
-            # whatever moved into its place (`arm64_codegen._build_object_file`
-            # zeroes the addend and emits the relocation).
-            # (`rel` sites are kept, but only `bl` ones are turned into
-            # object relocations -- see `arm64_codegen._build_object_file`.)
-            self.relocs = [(k, l, p) for k, l, p in self.relocs
-                           if k in ("adrp", "rel")]
-        else:
-            self.relocs.clear()
+        self.relocs.clear()
 
     def resolve_extern(self, target_addrs: dict[str, int]):
         """Patch extern BL instructions to branch to a target address.

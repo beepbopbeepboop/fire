@@ -2591,19 +2591,6 @@ def printf_arg_text_evidence(expr, vk, is_text=None, one_word_text=None,
         inner = identity_conversion_operand(arg)
         if inner is None:
             break
-        if vk is not None and isinstance(arg, F.CallExpr) \
-                and isinstance(arg.func, F.IdentExpr) \
-                and arg.func.name == "String" \
-                and vk.kind_of(inner) == TEMPLATE_KIND:
-            # `String(t)` over a Template is NOT the identity this loop
-            # exists to unwrap: the emitters lower it through the runtime
-            # repr helper (the `print(t)` spelling), so the call's word is
-            # fresh text while its operand's is a struct pointer — and
-            # unwrapping here handed the TEMPLATE evidence arm below the
-            # operand and refused a call that builds. `String(x)` over any
-            # other kind keeps the identity reading exactly as before
-            # (`%s` of `String(42)` still refuses through the operand).
-            break
         arg = inner
     if isinstance(arg, F.StringLiteral):
         return True
@@ -2627,18 +2614,6 @@ def printf_arg_text_evidence(expr, vk, is_text=None, one_word_text=None,
         return ("a CONTAINER — its one word is the address of its blob, and the "
                 "blob's first word is its count, so it is not a `char *` for "
                 "`%s` to walk")
-    # **A TEMPLATE is positive evidence of the same shape, one step
-    # further out.** Its word is the address of a `MojoTStrTemplate`
-    # struct whose first field is a POINTER (the strings array), so
-    # `%s` walking it dumps struct bytes until a zero byte happens by —
-    # output that depends on a heap layout, from a green build. Asked
-    # beside the container arm, from the KIND, because a literal and a
-    # name bound to one are one answer; an unannotated parameter still
-    # classifies as an integer and is untouched.
-    if vk is not None and vk.kind_of(arg) == TEMPLATE_KIND:
-        return ("a Template value (a PEP 750 t-string) — its one word is "
-                "the address of a `MojoTStrTemplate` struct, not a "
-                "`char *` for `%s` to walk")
     if isinstance(arg, F.IdentExpr):
         if vk is not None and vk.own_shape_kind(arg.name) == INT_KIND:
             return ("a value this function bound to an integer on that "
@@ -3004,25 +2979,6 @@ def printf_container_conversion_refusal(callee: str, fmt_text, args: list,
         if j >= len(args) or conv == "s":
             continue
         kind = kind_of(args[j])
-        if kind == TEMPLATE_KIND:
-            # The container arm's twin, for a value that is neither a
-            # container nor a number: every non-`s` conversion reads the
-            # word as a number/text/float, and a Template's word is a
-            # struct ADDRESS, so `%d` of a Template prints that address
-            # as a decimal — the same defect this function names for a
-            # blob, with a struct behind it. `%s` never reaches here:
-            # `printf_text_conversion_refusal` owns it, ahead of this
-            # function in `printf_format_refusal`'s order.
-            return (
-                f"the `%{conv}` conversion in {callee}'s format string reads "
-                f"`{spelled(args[j])}` as a number, and `{spelled(args[j])}` "
-                f"is a Template (a PEP 750 t-string) — its one word is the "
-                f"address of its runtime struct, so the C library renders "
-                f"the heap address rather than a value. Refused rather than "
-                f"emitted, because an address is not the number the source "
-                f"asked for: pass one of its interpolation values, or a "
-                f"literal chunk, instead"
-            )
         if kind is None or not is_list_kind(kind):
             continue
         return (
@@ -3068,29 +3024,8 @@ def word_annotation_is_int(ann, int_names=None) -> bool:
     return text in names or text in BOOL_TYPE_NAMES
 
 
-def word_annotation_is_float(ann, float_names=None) -> bool:
-    """Whether a type ANNOTATION says the word it names is a float.
-
-    The mirror of `word_annotation_is_int`, over the float vocabulary the
-    backends hand `ValueKinds` as `float_names`
-    (`formal.type_vocab.FLOAT_TYPE_NAMES` — `Float64`, `float64`, and
-    `Float32` as a widened value). Like its sibling it answers only about
-    the annotation's own spelling: `List[Float64]` is a subscript and
-    arrives as a whole string that is in no vocabulary, so a container
-    parameter is never claimed here.
-    """
-    if not isinstance(ann, str):
-        return False
-    text = ann.strip()
-    if not text:
-        return False
-    names = FLOAT_TYPE_NAMES if float_names is None else frozenset(float_names)
-    return text in names
-
-
 def call_argument_kind_refusal(callee: str, args: list, declared_params,
-                               class_of, int_names=None,
-                               float_names=None) -> str | None:
+                               class_of, int_names=None) -> str | None:
     """Why an ARGUMENT's kind disagrees with the callee's own parameter type.
 
     `printf_kind_conversion_refusal`'s twin, and it is the second of the two
@@ -3155,46 +3090,11 @@ def call_argument_kind_refusal(callee: str, args: list, declared_params,
             f"`Int(x)` truncates toward zero and `float(x)` rounds to the "
             f"nearest double"
         )
-    # The mirror, and it is not symmetric in its history: a double into an
-    # integer parameter was refused above from the day the check landed, but
-    # an integer into a FLOAT parameter was passed through as the word
-    # itself — and the callee reads it as a bit pattern. Measured on BOTH
-    # architectures: `def f(x: Float64)` called `f(2)` and printed with
-    # `%.17g` answered 9.8813129168249309e-324, the integer 2 read as a
-    # denormal double, where the interpreter answers 2.0. Green build, exit
-    # 0. The same evidence discipline governs: `class_of` is the printf
-    # evidence, `None` (a call, an unannotated parameter's name) never
-    # refuses, and only a literal/name the source itself bound to an
-    # integer contradicts the callee's own float annotation.
-    for j, ann in enumerate(declared_params or ()):
-        if j >= len(args):
-            continue
-        if not word_annotation_is_float(ann, float_names):
-            continue
-        if class_of(args[j]) != "int":
-            continue
-        return (
-            f"`{callee}` declares its parameter {j} a "
-            f"{ann.strip()}, and `{spelled(args[j])}` is an integer — one "
-            f"64-bit word holding a value, passed where the callee's own "
-            f"source says it will be read as an IEEE double. There is no "
-            f"implicit conversion between them here, and there is no place "
-            f"for one: a call's parameter list is a WORD position, so the "
-            f"integer's VALUE arrives as a bit pattern and the callee reads "
-            f"an exponent field where a number was meant. Measured on BOTH "
-            f"architectures, `f(2)` for `def f(x: Float64)` printed with "
-            f"`%.17g` answered 9.8813129168249309e-324 — the integer 2 read "
-            f"as a denormal double — where the interpreter answers 2.0. "
-            f"Refused rather than passed, because converting is the source's "
-            f"decision and this path already has it: `{ann.strip()}(n)` / "
-            f"`float(n)` rounds the integer to the nearest double"
-        )
     return None
 
 
 def return_annotation_kind_refusal(func_name: str, declared_return, value,
-                                   class_of, int_names=None,
-                                   float_names=None) -> str | None:
+                                   class_of, int_names=None) -> str | None:
     """Why a returned value's kind disagrees with the function's OWN annotation.
 
     The second consumer, and the reason it is a separate function rather than a
@@ -3231,40 +3131,12 @@ def return_annotation_kind_refusal(func_name: str, declared_return, value,
     **The annotation is the only evidence, and `None` never refuses** — the same
     asymmetry as `call_argument_kind_refusal` and for the same reason: an
     unannotated `return h()` may well be returning an integer this build cannot
-    see, so a call-shaped return is never refused on either annotation. The
-    check fires only where the source contradicts itself — a value the
-    evidence classes as the other numeric kind.
-
-    **The mirror is below it, and the sentence just quoted was the reason it
-    was missing for so long.** `def f() -> Float64: return 2` measured on
-    BOTH architectures printed 9.8813129168249309e-324 through a `%.17g`
-    caller — the integer 2 handed back as a bit pattern a caller reads as a
-    denormal — where the interpreter answers 2.0. The mirror refuses it on
-    the same evidence (`class_of(value) == "int"`), so the two annotations
-    now disagree with a returned integer exactly as they disagree with a
-    returned double.
+    see, and a function declared `-> Float64` whose body returns an integer is a
+    correct program that this must not refuse. So the check fires only where the
+    source contradicts itself.
     """
     if class_of is None or value is None:
         return None
-    if word_annotation_is_float(declared_return, float_names):
-        if class_of(value) != "int":
-            return None
-        return (
-            f"`{func_name}` is declared to return "
-            f"{declared_return.strip()} and returns `{spelled(value)}`, "
-            f"which is an integer — one 64-bit word holding a value, handed "
-            f"back where this function's own source said it would produce a "
-            f"double. The annotation is what a CALLER asks about: every "
-            f"consumer of this call is right to believe it produces a double "
-            f"and wrong about what it is holding. Measured on BOTH "
-            f"architectures, a `-> Float64` function returning the integer "
-            f"literal 2 printed through `%.17g` answered "
-            f"9.8813129168249309e-324 — the integer read as a denormal "
-            f"double — where the interpreter answers 2.0. Refused rather "
-            f"than passed, because the conversion is the source's decision "
-            f"and this path already has it: `float(x)` rounds an integer to "
-            f"the nearest double"
-        )
     if not word_annotation_is_int(declared_return, int_names):
         return None
     if class_of(value) != "float":
@@ -3460,50 +3332,13 @@ def printf_missing_operand_refusal(callee: str, fmt_text, nargs: int):
     )
 
 
-def printf_conversion_value_refusal(callee: str, fmt_text, args: list,
-                                    conversion_of=None):
-    """Why a non-`%s` conversion of a Template `.conversion` is refused.
-
-    A `.conversion` read answers TEXT on this path (see
-    `template_conversion_refusal`): the `char *` its runtime helper
-    spells `None` or the one character. `%s` is the one conversion that
-    rendering is correct for — it is what CPython writes for the same
-    two values — and the one this function lets through. Every other
-    conversion reads the word as a number or a double and would render
-    the text pointer's low bits, so it is refused by name, with the
-    question spelled (`being read with `%d``), ahead of the class checks
-    whose evidence cannot see this shape at all (its kind is `str`, and
-    a kind is a claim about the WORD, which is exactly the text).
-
-    `conversion_of` is the emitter's own structural test (a direct
-    `.conversion` read, or a name this function bound to one), and
-    `None` — no backend hook — is the permissive direction every
-    sibling hook takes: it never refuses.
-    """
-    if conversion_of is None:
-        return None
-    convs = printf_conversion_specifiers(fmt_text)
-    if convs is None:
-        return None
-    for j, conv in enumerate(convs):
-        if j >= len(args) or conv == "s":
-            continue
-        if conversion_of(args[j]):
-            return template_conversion_refusal(
-                args[j], f"read with `%{conv}` in {callee}'s format string")
-    return None
-
-
 def printf_format_refusal(callee: str, fmt_text, args: list, text_of,
-                         text_of_arg=None, class_of=None, container_of=None,
-                         conversion_of=None):
+                         text_of_arg=None, class_of=None, container_of=None):
     """Any reason `callee`'s FORMAT cannot be used, or None if it can.
 
     **The one entry point both backends ask**, and the reason it exists rather
-    than two: there are now six ways a format string fails here — a non-`%s`
-    conversion of a Template `.conversion`
-    (`printf_conversion_value_refusal`), a `%s` handed something that is not
-    text (`printf_text_conversion_refusal`), a
+    than two: there are now five ways a format string fails here — a `%s`
+    handed something that is not text (`printf_text_conversion_refusal`), a
     conversion with no argument behind it
     (`printf_missing_operand_refusal`), a WIDTH on a `%s` whose argument is
     text that is not ASCII (`printf_text_width_refusal`), a conversion whose
@@ -3536,8 +3371,6 @@ def printf_format_refusal(callee: str, fmt_text, args: list, text_of,
     caller with no `ValueKinds` passes None.
     """
     return (printf_missing_operand_refusal(callee, fmt_text, len(args))
-            or printf_conversion_value_refusal(callee, fmt_text, args,
-                                               conversion_of)
             or printf_text_conversion_refusal(callee, fmt_text, args, text_of,
                                              text_of_arg)
             or printf_container_conversion_refusal(callee, fmt_text, args,
@@ -3879,44 +3712,22 @@ def string_concat_refusal(op: str, left_kind, right_kind) -> str | None:
     and prints a plausible wrong STRING, and this one prints a plausible wrong
     STRING on one architecture and crashes on the other, so the two backends
     do not even agree on whether the program works.
-
-    That measurement is why the binary `+` is refused BY SHAPE rather than
-    by need: the runtime string buffer now exists (`STRING_BUFFER_ALLOCATOR`
-    is `strdup`, under `upper`/`lower`/`strip`/`rstrip`), and the binary
-    `+` on two non-pointer strings is LOWERED onto it (`strdup` + `strcat`)
-    in both `_emit_binop`s — so this function answers None for exactly that
-    shape and keeps refusing the spellings with no lowering: `-`/`-=` (no
-    CPython meaning on strings at all), `+=` (the augmented emitters are a
-    separate code path), and `+` with a `POINTER_KIND` operand (C pointer
-    arithmetic, not concatenation). The transcript above is kept because it
-    is the measurement those refusals still stand on.
     """
     if op not in STRING_TWO_STRING_ARITHMETIC_OPS:
         return None
     if not (string_operand_is_string(left_kind)
             and string_operand_is_string(right_kind)):
         return None
-    if op == "+" and is_non_pointer_string(left_kind) \
-            and is_non_pointer_string(right_kind):
-        return None                   # lowered onto the runtime buffer
-    if op in ("-", "-="):
-        why = ("CPython defines no subtraction on strings at all")
-    elif op == "+=":
-        why = ("the augmented emitter has no string arm yet — write the "
-               "binary form, `s = s + t`, which is lowered")
-    else:
-        why = ("an operand is a C pointer here, whose `+` is pointer "
-               "arithmetic rather than concatenation")
     return (
         f"{op!r} on two strings is refused on this path. A string here is a "
         f"bare `char *`, so `{op}` is integer arithmetic on two addresses, and "
         f"what it produced was measured: `print(\"ab\" + \"cd\")` printed `[]` "
-        f"on arm64 and segfaulted on x86-64. The runtime string buffer exists "
-        f"(`{STRING_BUFFER_ALLOCATOR}` + `strcat`) and the binary `+` on two "
-        f"strings is lowered onto it by both backends; this spelling is not "
-        f"lowered, because {why}. Refused rather than emitting the address "
-        f"arithmetic, which builds, runs, and returns a number — or a "
-        f"crash — the source never wrote")
+        f"on arm64 and segfaulted on x86-64. Concatenation needs a buffer whose "
+        f"size is a function of both operands, and this path has no heap to "
+        f"allocate one in and no writable copy of the receiver's bytes to lay it "
+        f"down in — a string literal is interned into __TEXT,__text, which is "
+        f"mapped read+execute. This is the same missing buffer that keeps "
+        f"`upper`, `replace` and `join` refused; see LENGTH_DEPENDENT_METHODS")
 
 
 # `+`/`+=` and `-`/`-=`: the operators whose refusal is about TWO strings and
@@ -4077,320 +3888,6 @@ def is_interpolated_literal(node) -> bool:
     """
     return isinstance(node, F.StringLiteral) and bool(
         getattr(node, "is_interpolated", False))
-
-
-def is_tstring_literal(node) -> bool:
-    """Whether `node` is a t-string literal — the parser's `TstringLiteral`.
-
-    A t-string does not arrive as the interpolated `StringLiteral` an
-    f-string does (`is_interpolated_literal` above): `fire_compiler` parses
-    it into structured `parts` on its own node class, so every reader that
-    asks only about `StringLiteral` — the fold, the printf rewrite and,
-    for a long time, the refusal — has no t-string in its world at all.
-    Naming the class here, in the one place the family is spelled, is what
-    keeps the next reader from repeating that: a reader that means "an
-    interpolated literal" asks both predicates, and one that means only
-    the f-string shape says so by asking only the one above.
-    """
-    return isinstance(node, F.TstringLiteral)
-
-
-def tstring_template_parts(node):
-    """`(strings, interpolations)` for a `TstringLiteral` — PEP 750's own split.
-
-    `strings` is the literal text BETWEEN the fields (`len(strings)` is
-    always `len(interpolations) + 1`, the invariant the runtime struct
-    and `lib/ProofLib.lean`'s `Template` both carry), and each
-    interpolation is `(expression_text, format_spec, conversion)` with
-    the conversion as the SOURCE character (`""`, `"r"`, `"s"` or `"a"`).
-
-    THE one normaliser both backends and the proof generator ask, because
-    the parser's `parts` are not in this shape: it emits a `lit` part only
-    where text was written, so `t"{n}"` arrives as ONE `expr` part with
-    no leading or trailing empty literal, and a reader that took `parts`
-    at face value would build a Template with `strings == []` for it —
-    violating the `+1` invariant the C constructor copies `count + 1`
-    strings under. The self-documenting `=` conversion (`t"{n=}"`) is
-    folded HERE, the way CPython folds it: the expression's own text plus
-    `=` joins the PRECEDING literal chunk and the conversion becomes
-    `r` (`{n=}` means `n=` as literal text and `repr(n)` as the value).
-
-    A nested replacement field inside a format spec (`t"{n:>{w}}"`) is
-    NOT normalised away: `tstring_build_refusal` refuses it, because
-    CPython EVALUATES the spec's own fields and the runtime struct holds
-    only the resulting string.
-    """
-    strings = []
-    interpolations = []
-    pending = ""
-    for kind, text, spec, conv in (getattr(node, "parts", None) or []):
-        if kind == "lit":
-            pending += text
-            continue
-        if conv == "=":
-            pending += text + "="
-            conv = "r"
-        strings.append(pending)
-        pending = ""
-        interpolations.append((text, spec, conv))
-    strings.append(pending)
-    return strings, interpolations
-
-
-def tstring_build_refusal(node) -> str | None:
-    """Why a `TstringLiteral` cannot be BUILT as a Template here, or None.
-
-    Asked by the shared pipeline (`refuse_interpolated_literals`) and by
-    each emitter's own arm, so a t-string is refused in the same words
-    whichever route reached it — the same one-message discipline as
-    `interpolated_literal_refusal` for its f-string sibling.
-
-    The one shape refused today is a format spec carrying its own nested
-    replacement field (`t"{n:>{w}}"`): CPython substitutes `w` into the
-    spec BEFORE the Interpolation is constructed, so the spec the struct
-    would hold is a run-time string this lowering cannot spell as the
-    source text — storing the raw `>{w}` would build a Template whose
-    `format_spec` field is not the one the source means. A conversion
-    character outside the language's set is refused the same way rather
-    than passed to the C constructor, whose coercion to `0` (none) would
-    silently change the field's meaning.
-    """
-    _strings, interpolations = tstring_template_parts(node)
-    for expr_text, spec, conv in interpolations:
-        if "{" in (spec or "") or "}" in (spec or ""):
-            return (
-                f"a t-string literal carries a FORMAT SPEC with its own "
-                f"nested field (`{{{expr_text}:{spec}}}`), and a nested "
-                f"field is EVALUATED by CPython before the Interpolation "
-                f"is built — the spec the Template holds is the "
-                f"substituted text, not the source spelling. This path "
-                f"builds a Template by calling the runtime constructors "
-                f"with the parts as written (`mojo_template_new` / "
-                f"`mojo_interpolation_new`), which has nowhere to put "
-                f"the substitution, so storing the raw spec would build "
-                f"a Template whose `format_spec` is not the one the "
-                f"source means. Bind the width to a name and use it "
-                f"outside the spec, or compute the spec into a variable "
-                f"the field reads")
-        if conv not in ("", "r", "s", "a"):
-            return (
-                f"a t-string literal carries the conversion `!{conv}` on "
-                f"`{{{expr_text}}}`, which is not a conversion the "
-                f"language defines (`!r`, `!s`, `!a`, and the "
-                f"self-documenting `=`). The runtime constructor coerces "
-                f"an unrecognised conversion byte to none, which would "
-                f"build a Template whose conversion field is not the "
-                f"one the source wrote, so it is refused rather than "
-                f"coerced")
-    return None
-
-
-# The runtime entry points a t-string build calls, named once here so the
-# link-line scan (`formal/build.py::_runtime_word_calls`) and both emitters
-# cannot disagree about which symbols a Template needs. A field-less
-# t-string calls only the template constructor; `mojo_interpolation_new`
-# is per-field.
-TSTRING_TEMPLATE_HELPER = "mojo_template_new"
-TSTRING_INTERPOLATION_HELPER = "mojo_interpolation_new"
-# The runtime entry point a `.conversion` READ calls: the struct field is one
-# bare char byte (0 = none) with no `char *` behind it, so the emitters hand
-# the interpolation record to this helper and take its `char *` answer — the
-# one-character string, or the literal text `None` — exactly as the compiled
-# (gimple) lowering already routes the same member read
-# (`mojo/backend_gimple/emit_exprs.py`, `Interpolation.conversion`).
-TSTRING_CONVERSION_HELPER = "mojo_interpolation_conversion_str"
-# The runtime entry point a `print(<template>)` operand calls: the
-# helper walks the struct the constructors built and answers its
-# `Template(strings=(...), interpolations=(...))` spelling as a fresh
-# `char *` — the spelling the interpreter and the compiled path both
-# print byte-for-byte (`test_tstring_gimple.py`), trailing
-# `self_documenting=False` included. Named once here so the link-line
-# scan (`formal/build.py::_runtime_word_calls`) and both emitters'
-# `TemplatePrintOperand` arms cannot disagree about the symbol.
-TSTRING_REPR_HELPER = "mojo_template_repr"
-
-
-def tstring_runtime_helpers(node) -> tuple:
-    """The runtime symbols building THIS t-string literal calls.
-
-    Asked by `_runtime_word_calls`, the pre-pass that puts the runtime
-    library on a formal image's link line: the calls these names spell
-    are invented by the emitters (no `CallExpr` in the source names
-    them), exactly like `PRINTF_RUNTIME_WIDTH_HELPERS`, so the scan has
-    to know about the construct that invents them or the image links
-    with two dangling symbols and the audit refuses it — measured: a
-    program binding `t = t"n={n}"` with the scan unaware built on both
-    architectures and died with "the image would bind 2 symbol(s) that
-    nothing provides"."""
-    _strings, interpolations = tstring_template_parts(node)
-    if interpolations:
-        return (TSTRING_INTERPOLATION_HELPER, TSTRING_TEMPLATE_HELPER)
-    return (TSTRING_TEMPLATE_HELPER,)
-
-
-def tstring_expr_node(expr_text: str, node=None):
-    """The AST of one interpolation's expression text.
-
-    `TstringLiteral.parts` carries the field as TEXT (the parser's
-    split, the same shape an f-string's segments keep), so building the
-    Template means parsing that text back into the expression the
-    emitters evaluate — `Parser(py_tokenize(...))._parse_expr(0)`, the
-    one reader the gimple lowering also uses
-    (`mojo/backend_gimple/emit_exprs.py::_lower_TstringLiteral`). A text
-    that does not parse is a `CodegenError` naming the t-string: the
-    alternative, evaluating an invented identifier, would build a
-    Template holding a value the source never wrote.
-    """
-    from fire_compiler import Parser, py_tokenize
-    try:
-        return Parser(py_tokenize(expr_text))._parse_expr(0)
-    except Exception:
-        where = (f" on line {node.line}" if node is not None
-                 and getattr(node, "line", 0) else "")
-        raise CodegenError(
-            f"a t-string literal{where} carries the field "
-            f"`{{{expr_text}}}`, whose text is not an expression this "
-            f"parser accepts, so there is no value to store in its "
-            f"Interpolation. The field text is kept verbatim as the "
-            f"Interpolation's `expression` by CPython, but its VALUE is "
-            f"the evaluated expression, and a value that cannot be "
-            f"parsed cannot be evaluated")
-
-
-def template_member_refusal(expr) -> str:
-    """Why `<template>.<member>` cannot be answered on this path, yet.
-
-    A Template value IS built here now (both emitters call the runtime
-    constructors), and the subscripted reads ARE lowered (`strings[i]`,
-    `interpolations[i].value`/`.expression`/`.format_spec`, and
-    `.conversion` as its helper-spelled text), so this is not the old
-    "no Template exists" refusal: it is the narrower, honest remainder —
-    the BARE fields. The C struct's fields (`strings` array,
-    `interpolations` array, `count`) are heap arrays, while every
-    sequence this path reads — a list, a tuple, a string — is a frame
-    blob or a `char *`, so answering bare `.strings` needs a conversion
-    (array → blob, with a run-time count the frame cannot reserve for)
-    that has no lowering yet. Reading the struct as though a field were
-    a frame slot would answer with the array POINTER or the count word
-    dressed as the field, so it is refused by name instead.
-
-    `expr` is the whole read the emitters refused: usually a MemberExpr
-    (`t.interpolations`, `t.interpolations[0].conversion`), but a bare
-    element (`t.interpolations[0]`, refused in `_emit_template_field` with
-    no member read after the subscript) arrives as a SubscriptExpr, which
-    has no `.member` — asking for it crashed the refusal itself with an
-    AttributeError instead of speaking. The field named is then the
-    subscript's own member node's, so the sentence names the whole read
-    and the field it reads (`t.interpolations[0]` ... `interpolations`)
-    whichever shape the caller passes, from the one shared text both
-    emitters use.
-    """
-    field = getattr(expr, "member", None)
-    if field is None and isinstance(expr, F.SubscriptExpr) \
-            and isinstance(expr.obj, F.MemberExpr):
-        field = expr.obj.member
-    if field is None:
-        field = "?"
-    return (
-        f"{spelled(expr)} reads the field `{field}` of a Template "
-        f"value (a PEP 750 t-string), and this path builds the Template "
-        f"and lowers its subscripted reads (`strings[i]`, "
-        f"`interpolations[i].value`, `.expression`, `.format_spec`, and "
-        f"`.conversion` as text) but has no lowering for the bare field "
-        f"itself: the runtime struct "
-        f"holds heap arrays (`strings`, `interpolations`) and a count, "
-        f"while every sequence read here is a frame blob with a "
-        f"compile-time reservation, so there is no blob to convert the "
-        f"array into without a run-time sizing this lowering does not "
-        f"have. Reading the struct's first word as the field would "
-        f"answer with an array address, so it is refused rather than "
-        f"read. What can be done with the Template today: bind it, pass "
-        f"it, test it (`if t:`, `t == t`), read its subscripted fields, "
-        f"and let the interpolation expressions evaluate")
-
-
-def template_conversion_refusal(expr, question: str) -> str:
-    """Why a Template interpolation's `conversion` cannot be asked `question`.
-
-    The semantics decision this refusal records, measured against every
-    engine this tree has: CPython's `Interpolation.conversion` is `None`
-    or a one-character string; the struct here holds ONE char byte at
-    offset 16 (0 = none) with no `char *` behind it; and the compiled
-    (gimple) lowering already answered the read by routing it through
-    `mojo_interpolation_conversion_str`, which spells the byte as its
-    one-character string or the literal text `None` and types the read
-    `char *` (`mojo/backend_gimple/emit_exprs.py`,
-    `runtime/fire_runtime.c`). The formal emitters take that same
-    decision — the read IS the text — because it is exactly right for
-    the contexts that RENDER text (`%s`, `print`, `==` against a string
-    literal), where CPython writes `None`/`r` for the same two values.
-
-    But the text is not the value, and the contexts that ask the
-    None-or-character question of it would answer from its characters:
-    truthiness of the four-character string `"None"`, identity against
-    `None` (a pointer is never the None word), a length of 4, a
-    subscript of the text (`"None"[0]` is `'N'` where CPython's `None`
-    raises). Those are
-    refused by name — `question` spells which one was asked — rather
-    than answered from the spelling. The word flow carries no
-    None-or-`str` kind to answer them with; that is the remainder this
-    refusal names, not a hole in it.
-    """
-    return (
-        f"{spelled(expr)} is a Template interpolation's `conversion` "
-        f"(a PEP 750 t-string) and is being {question}, but this path "
-        f"answers a `.conversion` read as TEXT: the runtime helper "
-        f"`mojo_interpolation_conversion_str` spells the byte `None` or "
-        f"its one character (`'r'`/`'s'`/`'a'`), exactly as the compiled "
-        f"path reads it, so the word in hand is a `char *` to that text "
-        f"and not the None-or-single-character value CPython holds. "
-        f"Asking the None-or-character question of the text would answer "
-        f"from its characters (the truthiness of `\"None\"`, a length of "
-        f"4, an identity that never compares equal to `None`), so it is "
-        f"refused rather than misanswered. What can be done with it "
-        f"today: render it (`printf(\"%s\", …)`, `print`), and compare "
-        f"it with a string (`== \"r\"`)"
-    )
-
-
-def template_subscript_refusal(expr) -> str:
-    """Why `<template>[i]` cannot be answered: a Template is not a sequence."""
-    return (
-        f"{spelled(expr)} subscripts a Template value (a PEP 750 "
-        f"t-string), and a Template is not subscriptable — CPython "
-        f"raises `TypeError: 'string.templatelib.Template' object is "
-        f"not subscriptable`. Its word here is the runtime struct's "
-        f"address, whose first field is the strings array pointer, so "
-        f"a blob-shaped subscript would read that pointer as a count "
-        f"and index into the struct. Refused rather than read; the "
-        f"parts of a Template are reached through its fields in the "
-        f"source language (`t.strings[i]`, "
-        f"`t.interpolations[i].value`/`.expression`/`.format_spec`/"
-        f"`.conversion`), which this path lowers for those members; "
-        f"the members it does not lower (a bare `.strings`) are "
-        f"refused by name there (`template_member_refusal`)")
-
-
-def template_index_refusal(expr, field: str, index: int, limit: int) -> str:
-    """Why `<template>.<field>[index]` is past the end, when the index is a literal.
-
-    Asked only where the Template is a LITERAL, because its parts are then
-    known at compile time: a t-string's `strings` has `interpolations + 1`
-    entries and its `interpolations` has `interpolations` entries, and the
-    literal's own split (`model.tstring_template_parts`) is the count. A
-    Template bound to a name has no such fact on this path (the name may be
-    rebound on another branch), so its literal index is checked at run time
-    against the struct's own count word instead, and stops like every other
-    out-of-range subscript rather than being refused here.
-    """
-    return (
-        f"{spelled(expr)} reads element {index} of the `{field}` field of a "
-        f"Template literal (a PEP 750 t-string) that has only {limit} of them, "
-        f"so the index is past the end: CPython raises `IndexError`, and this "
-        f"path refuses the read rather than read the next word of the array. "
-        f"The Template's fields are the literal's own parts, so the bound is "
-        f"known here (`strings` has the fields plus one, `interpolations` has "
-        f"the fields)")
 
 
 def _is_string_prefix_letter(c: str) -> bool:
@@ -4785,7 +4282,7 @@ def integer_text_width(bits: int) -> int:
 
 # The four widths this path actually declares. Keyed on the bit width rather
 # than on a type name, because a name is a spelling the two backends share as
-# vocabularies (`formal/type_vocab.py`) and a width is arithmetic — and because a
+# vocabularies (`formal/types.py`) and a width is arithmetic — and because a
 # `Int` alias or a `SIMD[UInt8, 4]` element is the same question asked of a
 # different spelling.
 INTEGER_TEXT_WIDTHS = {8: 4, 16: 6, 32: 11, 64: 20}
@@ -4795,17 +4292,6 @@ INTEGER_TEXT_WIDTHS = {8: 4, 16: 6, 32: 11, 64: 20}
 #: never names it at all (ABSENT). Both are `reflect.EXCL_*`-shaped strings.
 EXPORT_RULE_DECLARED = "declared"
 EXPORT_RULE_ABSENT = "absent"
-
-#: The sixth answer, beside DECLARED/ABSENT above: the defining module's own
-#: source names the name only by RE-EXPORTING it (`from .sub import name` in
-#: a package `__init__.mojo`, which defines no function or struct of that name
-#: itself). `export_rule_for` read that source as ABSENT, and the refusal
-#: then claimed the module "declares no function or struct named `name` at
-#: all" about `std.pwd`/`getpwnam` and `std.memory`/`Pointer` -- both
-#: re-exported, both falsely denied. REEXPORTED is the answer that says the
-#: name is bound in the module but DEFINED in the submodule it re-exports
-#: from, so no export rule stated in the package's own source applies to it.
-EXPORT_RULE_REEXPORTED = "re-exported"
 
 # What an f-string's FIELD has to be for a buffer's bound to be known before
 # the program runs. Read out of the corpus by
@@ -4948,262 +4434,6 @@ def interpolated_literal_bound(spelled: str, field_width=None):
 
 
 
-def rewrite_interpolated_literals_to_printf(stmts) -> int:
-    """Rewrite f-string/t-string literals with fields to printf calls.
-
-    This is the PRIMARY lowering for interpolated strings on the formal path.
-    The formal value model has no buffer for run-time string composition, so
-    instead of building an interpolated string, we lower it to a `printf` call
-    with the format string and arguments. This is what the error message in
-    `interpolated_literal_refusal` already recommends.
-
-    Example:
-        f"n={n}"  ->  printf("n=%d", n)
-        f"hello {name}"  ->  printf("hello %s", name)
-        print(f"n={n}")  ->  printf("n=%d\\n", n)  (handled specially)
-        raise ValueError(f"error: {x}")  ->  printf("error: %d\\n", x); exit(1)
-
-    Returns the number of literals rewritten.
-    """
-    import fire_compiler as F
-    from fire_compiler import Parser, py_tokenize
-    rewritten = 0
-    
-    def _parse_expression(expr_text: str):
-        """Parse an expression string into an AST node."""
-        try:
-            tokens = py_tokenize(expr_text)
-            parsed = Parser(tokens).parse_module()
-            if parsed and isinstance(parsed[0], F.ExprStmt):
-                return parsed[0].value
-        except Exception:
-            pass
-        return None
-    
-    def _try_rewrite_fstring_to_printf(fstring_node, add_newline=True):
-        """Try to rewrite a single f-string node to printf. Returns (fmt_str, printf_args) or None."""
-        spelled = getattr(fstring_node, "value", "")
-        if not isinstance(spelled, str):
-            return None
-        try:
-            segs = interpolated_literal_segments(spelled)
-        except CodegenError:
-            return None
-        fields = [s for s in segs if s[0] == 'field']
-        if not fields:
-            return None
-        
-        # Check if all fields have computable printf formats
-        all_computable = True
-        for _kind, expr, spec, conv in fields:
-            # Conversions (!r, !s, !a) - map to %s for now
-            # Note: !r (repr) and !a (ascii) don't have direct printf equivalents
-            if conv and conv not in ('r', 's', 'a'):
-                all_computable = False
-                break
-            shape = interpolated_field_shape(expr)
-            if shape not in ("int-literal", "name", "attribute", "call", "subscript"):
-                all_computable = False
-                break
-        if not all_computable:
-            return None
-        
-        # Build printf format string and arguments
-        fmt_parts = []
-        printf_args = []
-        for seg in segs:
-            if seg[0] == 'lit':
-                lit_text = seg[1]
-                lit_text = lit_text.replace("%", "%%")
-                fmt_parts.append(lit_text)
-            else:
-                _kind, expr_text, spec, conv = seg
-                shape = interpolated_field_shape(expr_text)
-                # Handle format specifiers: convert f-string spec to printf spec
-                if spec:
-                    # Basic conversion: f-string spec to printf spec
-                    # Common cases: #x -> %#x, x -> %x, d -> %d, etc.
-                    fmt_spec = "%" + spec
-                elif conv:
-                    # Conversions: !r, !s, !a -> use %s for string representation
-                    fmt_spec = "%s"
-                elif shape == "int-literal":
-                    fmt_spec = "%d"
-                else:
-                    fmt_spec = "%d"
-                fmt_parts.append(fmt_spec)
-                # Parse the expression text into an AST node
-                parsed_expr = _parse_expression(expr_text)
-                if parsed_expr is not None:
-                    printf_args.append(parsed_expr)
-                else:
-                    # Fallback: use the text as identifier (for simple names)
-                    printf_args.append(F.IdentExpr(name=expr_text, line=0, col=0))
-        
-        if not printf_args:
-            return None
-        
-        if add_newline:
-            fmt_parts.append("\\n")
-        fmt_str = ''.join(fmt_parts)
-        
-        return fmt_str, printf_args
-    
-    def _build_printf_call(fmt_str, printf_args, line=0, col=0):
-        """Build a printf CallExpr from format string and arguments."""
-        args = [F.StringLiteral(value=fmt_str, line=0, col=0)]
-        for arg_expr in printf_args:
-            # Use the original expression directly as the printf argument
-            # This works for identifiers, calls, subscripts, etc.
-            args.append(arg_expr)
-        return F.CallExpr(
-            func=F.IdentExpr(name="printf", line=0, col=0),
-            args=args,
-            line=line,
-            col=col
-        )
-    
-    # First pass: rewrite print(f"...") calls to printf(...) directly
-    for node in iter_nodes(stmts):
-        if not isinstance(node, F.CallExpr):
-            continue
-        func = getattr(node, "func", None)
-        if not isinstance(func, F.IdentExpr) or func.name != "print":
-            continue
-        # Check if any argument is an f-string with fields
-        has_fstring_arg = False
-        fstring_arg_idx = -1
-        for i, arg in enumerate(getattr(node, "args", []) or []):
-            if is_interpolated_literal(arg) and not fold_interpolated_literal(arg):
-                has_fstring_arg = True
-                fstring_arg_idx = i
-                break
-        if not has_fstring_arg:
-            continue
-        
-        # Rewrite the entire print(f"...") call to printf(...)
-        fstring_node = node.args[fstring_arg_idx]
-        result = _try_rewrite_fstring_to_printf(fstring_node, add_newline=True)
-        if result is None:
-            continue
-        fmt_str, printf_args = result
-        printf_call = _build_printf_call(fmt_str, printf_args, 
-                                          getattr(node, "line", 0), getattr(node, "col", 0))
-        if printf_call is None:
-            continue
-        # Replace the entire print call with printf call
-        node.__class__ = printf_call.__class__
-        node.__dict__.update(printf_call.__dict__)
-        rewritten += 1
-    
-    # Second pass: rewrite raise Exception(f"...") to printf + exit
-    # We need to replace the RaiseStmt with an ExprStmt containing printf
-    # Since we can't easily insert statements, we replace the RaiseStmt's value
-    # with the printf call and change the RaiseStmt to an ExprStmt
-    for node in iter_nodes(stmts):
-        if not isinstance(node, F.RaiseStmt):
-            continue
-        value = getattr(node, "value", None)
-        if value is None:
-            continue  # bare raise
-        # Check if value is a CallExpr with f-string argument
-        if not isinstance(value, F.CallExpr):
-            continue
-        # Check each argument for f-string
-        for i, arg in enumerate(getattr(value, "args", []) or []):
-            if is_interpolated_literal(arg) and not fold_interpolated_literal(arg):
-                result = _try_rewrite_fstring_to_printf(arg, add_newline=True)
-                if result is None:
-                    continue
-                fmt_str, printf_args = result
-                printf_call = _build_printf_call(fmt_str, printf_args,
-                                                  getattr(node, "line", 0), getattr(node, "col", 0))
-                if printf_call is None:
-                    continue
-                # Replace the RaiseStmt with an ExprStmt containing the printf call
-                expr_stmt = F.ExprStmt(value=printf_call, line=getattr(node, "line", 0), col=getattr(node, "col", 0))
-                node.__class__ = expr_stmt.__class__
-                node.__dict__.update(expr_stmt.__dict__)
-                rewritten += 1
-                break
-    
-    # Third pass: rewrite expression statement f-strings (standalone f-strings)
-    # These are often used in raise contexts or as no-op expressions
-    for node in iter_nodes(stmts):
-        if not isinstance(node, F.ExprStmt):
-            continue
-        expr = getattr(node, "expr", None)
-        if not (is_interpolated_literal(expr) and not fold_interpolated_literal(expr)):
-            continue
-        result = _try_rewrite_fstring_to_printf(expr, add_newline=True)
-        if result is None:
-            continue
-        fmt_str, printf_args = result
-        printf_call = _build_printf_call(fmt_str, printf_args,
-                                          getattr(node, "line", 0), getattr(node, "col", 0))
-        if printf_call is None:
-            continue
-        # Replace the ExprStmt with a printf call expression statement
-        node.expr = printf_call
-        rewritten += 1
-    
-    # Fourth pass: rewrite ReturnStmt with f-string value
-    for node in iter_nodes(stmts):
-        if not isinstance(node, F.ReturnStmt):
-            continue
-        value = getattr(node, "value", None)
-        if value is None:
-            continue
-        if not (is_interpolated_literal(value) and not fold_interpolated_literal(value)):
-            continue
-        result = _try_rewrite_fstring_to_printf(value, add_newline=True)
-        if result is None:
-            continue
-        fmt_str, printf_args = result
-        printf_call = _build_printf_call(fmt_str, printf_args,
-                                          getattr(node, "line", 0), getattr(node, "col", 0))
-        if printf_call is None:
-            continue
-        # Replace the ReturnStmt value with printf call, then return the result
-        # For simplicity, we change it to: printf(...); return 0
-        # But we can't easily insert statements, so we replace the return value
-        # with a printf call and add a return 0 after
-        node.value = printf_call
-        rewritten += 1
-    
-    # Fifth pass: rewrite string concatenation ("a" + "b") to printf
-    # This handles simple constant string concatenation by folding at compile time
-    for node in iter_nodes(stmts):
-        if not isinstance(node, F.BinaryOp) or node.op != "+":
-            continue
-        left = getattr(node, "left", None)
-        right = getattr(node, "right", None)
-        if not (isinstance(left, F.StringLiteral) and isinstance(right, F.StringLiteral)):
-            continue
-        if getattr(left, "is_interpolated", False) or getattr(right, "is_interpolated", False):
-            continue  # interpolated literals handled elsewhere
-        # Fold the concatenation at compile time
-        folded_value = left.value + right.value
-        # Replace the BinaryOp with a single StringLiteral
-        folded_literal = F.StringLiteral(value=folded_value, line=getattr(node, "line", 0), col=getattr(node, "col", 0))
-        # Find parent and replace - we'll convert this node to the folded literal
-        node.__class__ = folded_literal.__class__
-        node.__dict__.update(folded_literal.__dict__)
-        rewritten += 1
-    
-    # There is deliberately NO pass here rewriting `sorted(x)` to a qsort
-    # hostmod call. That rewrite ran before `not_lowered_builtin_refusal`
-    # (`formal/model/builtins.py`), so it hid the `sorted` call from the
-    # pre-pass that names it, replaced every one-argument `sorted(...)` —
-    # integers included — with a call to `qsort_strings_return`, a symbol
-    # nothing in the image provides, and left `len(sorted(xs))` classified
-    # as an `int`. `sorted` is refused by name (that pre-pass, and each
-    # emitter's own refusal arm for direct emitter use); sorting a list
-    # needs a comparison call per element, which this path cannot express.
-
-    return rewritten
-
-
 def refuse_interpolated_literals(stmts) -> None:
     """Fold a field-less f-string, and raise `CodegenError` on the first one WITH a field.
 
@@ -5222,34 +4452,8 @@ def refuse_interpolated_literals(stmts) -> None:
     A module-level statement the walker does not descend into is not a hole:
     `iter_nodes` recurses through dataclass fields, and a `FunctionDef`'s body
     is one of them.
-
-    A `TstringLiteral` is asked HERE too, and it is the half this loop used
-    to miss in BOTH directions: the parser does not spell a t-string as an
-    interpolated `StringLiteral` (the token-as-value shape an f-string
-    keeps) but as a `TstringLiteral` node with parsed `parts`, so
-    `is_interpolated_literal` is False for it. When the loop walked past
-    it, both emitters lowered it to a synthetic plain literal — the
-    literal parts with each `{expr}` re-spelled as text — so
-    `t = t"n={k}"` BUILT and printed `n={k}` where the value CPython
-    gives that source is a Template (measured on both architectures,
-    exit 0). When the loop then refused every t-string outright, a
-    Template in VALUE position was refused with the f-string's
-    composition message, although building one needs no buffer: the
-    emitters now evaluate each field and call the runtime constructors
-    (`mojo_template_new`/`mojo_interpolation_new`, linked into formal
-    images), so the only t-strings refused HERE are the ones
-    `tstring_build_refusal` names — a nested format-spec field, whose
-    substituted text the constructors cannot be handed as written. A
-    field-less t-string still builds as a Template with zero
-    interpolations; it is never folded into the plain literal a
-    field-less f-string becomes, because that fold is the placeholder
-    miscompile in its smallest form.
     """
     for node in iter_nodes(stmts):
-        if is_tstring_literal(node):
-            refusal = tstring_build_refusal(node)
-            if refusal is not None:
-                raise CodegenError(refusal)
         if is_interpolated_literal(node) and not fold_interpolated_literal(node):
             raise CodegenError(interpolated_literal_refusal(
                 node, getattr(node, "line", "")))

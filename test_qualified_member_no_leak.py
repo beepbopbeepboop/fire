@@ -7,8 +7,8 @@ package) is NOT a member of `mod`; resolving `other.shared_fn` /
 `other.helpers` through the enclosing package is the deprecated intra-package
 fallback modular rejects (import_qualified_member_no_leak.mojo).
 
-Umbrella: the diagnostics missing-validation work (fixed 2026-12-13;
-category A, imports).
+Umbrella: bugs/hard/DIAGNOSTICS_missing_validation_modular.md (category A,
+imports).
 """
 
 import os

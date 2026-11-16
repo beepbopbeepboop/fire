@@ -30,12 +30,13 @@ Anything not eligible is left untouched and falls through to the existing
 gimple_cpp_* C++20-coroutine path -- incremental cutover.
 """
 from __future__ import annotations
+import contextlib
 import dataclasses
 
 import os
 
 import fire_compiler as N
-from fire_compiler import _ast_field_names, for_target_names, for_target_is_tuple, method_receiver_kind, _as_set, _as_list
+from fire_compiler import for_target_names, for_target_is_tuple, method_receiver_kind, _as_set
 
 
 def _cm_as_str(x) -> str:
@@ -66,14 +67,22 @@ def _cm_as_str(x) -> str:
 from mojo.middle.exprtypes import _is_asyncio_sleep_call, _is_asyncio_sock_recv_call, _walk_ast_invalidate, _gmi_nested_struct_defs
 import mojo.middle.types as gimple_ctypes
 import mojo.middle.exprtypes as gimple_exprtypes
-from mojo.middle.loops_shared import _single_loop_target_name
-from mojo.middle.exprtypes import module_qualifier
+try:
+    from mojo.middle.exprtypes import module_qualifier
+except Exception:
+    try:
+        from mojo.middle.module_shared import module_qualifier
+    except Exception:
+        def module_qualifier(q):  # type: ignore
+            if not q:
+                return ''
+            return q.replace('.', '_')
 # `module_qualifier` is a module-level name here (the import above binds it), so
 # `coro.module_qualifier` already exists as an attribute. It used to be attached
 # again through `sys.modules[__name__]`, which the compiled compiler has no
 # `modules` attribute for: every compile in the self-hosted binary died with
 # `AttributeError: modules` before emitting anything.
-from mojo.middle.literal_bindings import binding_index, scope_index, scoped_calls, unique_literal_value
+from mojo.middle.literal_bindings import binding_index, unique_literal_value
 _ENV = 'MOJO_CORO'
 _MODE = 'stackswitch'
 _OLD_MODE = 'cpp'
@@ -87,11 +96,9 @@ SETRET_SHIM  = '__mojo_gen_set_return'
 # value the callee returned rather than its truncated integer.
 _ASYNC_SETRET_SHIM = {'i': SETRET_SHIM, 'b': SETRET_SHIM,
                       'd': '__mojo_gen_set_return_d', 'p': '__mojo_gen_set_return_p',
-                      'tuple': '__mojo_gen_set_return_p', 'dict': '__mojo_gen_set_return_p',
-                      'list': '__mojo_gen_set_return_p'}
+                      'tuple': '__mojo_gen_set_return_p'}
 _ASYNC_BITS_SHIM = {'b': '__mojo_bits_b', 'd': '__mojo_bits_d', 'p': '__mojo_bits_p',
-                    'tuple': '__mojo_bits_p', 'dict': '__mojo_bits_p',
-                    'list': '__mojo_bits_p'}
+                    'tuple': '__mojo_bits_p'}
 # The value-slot lattice. 'b' is NOT redundant with 'i': the slot's C type IS
 # the type the consumer's loop target / tuple slot / `next()` result is
 # declared with, and `print` dispatches on it (`emit_infra`'s `_Bool` branch
@@ -105,7 +112,7 @@ _ASYNC_BITS_SHIM = {'b': '__mojo_bits_b', 'd': '__mojo_bits_d', 'p': '__mojo_bit
 # the ABI needed a fifth channel -- it does not: see `_yield_shim`, a `_Bool`
 # is already a lossless int64_t 0/1 on the wire, exactly like 'i'.
 _KIND_CTYPE  = {'w': 'int64_t', 'i': 'int64_t', 'b': '_Bool', 'p': 'char *', 'd': 'double',
-                'tuple': 'MojoList *', 'dict': 'MojoDict *', 'list': 'MojoList *'}
+                'tuple': 'MojoList *'}
 
 
 def _yield_shim(kind: str) -> str:
@@ -132,50 +139,35 @@ def enabled() -> bool:
     return os.environ.get(_ENV, _MODE) != _OLD_MODE
 
 
-class pinned:
+@contextlib.contextmanager
+def pinned(mode: str):
     """Select the coroutine backend (`'cpp'` or `'stackswitch'`) for the
-    duration of one `with` block, then restore whatever `MOJO_CORO` was before.
+    duration of one block, then restore whatever `MOJO_CORO` was before.
 
     `enabled()` reads the env var at each compile, so a test that needs one
     backend must say so around its own compile calls. A module-level
     `os.environ[...] = ...` is process-wide: whichever test file is imported
     last wins for every other file sharing the process. Scoped, it can't
-    leak into anything else.
-
-    A class rather than a `@contextlib.contextmanager` generator: this module
-    is compiled by the compiler itself (`test_selfhost.py::coro_module_compiles_to_c`),
-    and the compiled path refuses a generator function with no coroutine
-    companion. The enter/restore behaviour is identical."""
-
-    def __init__(self, mode: str):
-        if mode not in (_OLD_MODE, _MODE):
-            raise ValueError(f"unknown coroutine backend {mode!r}")
-        self._mode = mode
-        self._prev = None
-
-    def __enter__(self):
-        self._prev = os.environ.get(_ENV)
-        os.environ[_ENV] = self._mode
-        return None
-
-    def __exit__(self, exc_type, exc, tb):
-        if self._prev is None:
+    leak into anything else."""
+    if mode not in (_OLD_MODE, _MODE):
+        raise ValueError(f"unknown coroutine backend {mode!r}")
+    _prev = os.environ.get(_ENV)
+    os.environ[_ENV] = mode
+    try:
+        yield
+    finally:
+        if _prev is None:
             os.environ.pop(_ENV, None)
         else:
-            os.environ[_ENV] = self._prev
-        return False
+            os.environ[_ENV] = _prev
 
 
 # ── eligibility ─────────────────────────────────────────────────────────
 
-def _walk(node, stop_at_defs=False):
+def _walk(node):
     """Return node and every AST descendant (attributes + list attributes),
     as a list, in the same pre-order sequence a recursive `yield`/`yield
     from` walk would produce.
-
-    `stop_at_defs=True` walks one SCOPE: a nested `FunctionDef` below `node`
-    is returned (so a caller can recurse into it as its own scope) but its
-    body is not descended into. `node` itself is always descended into.
 
     Deliberately NOT a generator (it used to be): a `yield`/`yield from`
     function compiles to a REAL stack-switching coroutine in this
@@ -202,24 +194,20 @@ def _walk(node, stop_at_defs=False):
     while stack:
         cur = stack.pop()
         result.append(cur)
-        if stop_at_defs and cur is not node and isinstance(cur, N.FunctionDef):
+        d = getattr(cur, '__dict__', None)
+        if not d:
             continue
-        fnames = _ast_field_names(cur)
-        if not fnames:
-            continue
-        # Children go straight onto the stack, last field and last element first, so they still pop
-        # (and visit their own full subtrees) in original left-to-right order. A per-node
-        # `children` list plus its `reversed(...)` copy was two allocations per visited node, and
-        # the self-hosted binary never frees them.
-        for _fi in range(len(fnames) - 1, -1, -1):
-            v = getattr(cur, fnames[_fi], None)
+        children = []
+        for v in d.values():
             if isinstance(v, list):
-                for _xi in range(len(v) - 1, -1, -1):
-                    x = v[_xi]
+                for x in v:
                     if hasattr(x, '__dict__'):
-                        stack.append(x)
+                        children.append(x)
             elif hasattr(v, '__dict__'):
-                stack.append(v)
+                children.append(v)
+        # Push in reverse so children still pop (and thus visit their
+        # own full subtrees) in original left-to-right order.
+        stack.extend(reversed(children))
     return result
 
 
@@ -229,13 +217,6 @@ _SCALARISH = {'Int', 'Int64', 'Int32', 'Bool', 'String', 'StringLiteral', '', No
 
 _FLOAT_ANNS  = {'Float64', 'Float32', 'Float16', 'Float', 'float', 'Float64Literal'}
 _STRING_ANNS = {'String', 'StringLiteral', 'StringSlice', 'str'}
-# The spellings that SAY bool, for the moved-generator capture evidence in
-# `_is_bool_capture` alone. This set does not change `_ann_kind`'s policy
-# below (`bool` annotations stay kind 'i' there -- see the comment at
-# `_INT_ANNS`): it answers a different question, which annotation the moved
-# generator's leading capture parameter should carry so the backend's
-# `_param_ctype` declares it `_Bool` and `print` renders True/False.
-_BOOL_ANNS = {'Bool', 'bool'}
 _INT_ANNS    = {'Int', 'Int64', 'Int32', 'Int16', 'Int8', 'UInt', 'UInt64', 'UInt32',
                 'Bool', 'int', 'bool'}
 
@@ -385,47 +366,6 @@ def _pointer_return_kind(name: str):
     return r
 
 
-_GEN_SLOT_KINDS: dict = {}
-
-
-def _generator_slot_kinds(name: str):
-    """The per-slot kinds of the tuples a same-module generator yields, as a list
-    of env kind codes ('i' int, 'd' double, 'p' str, None unknown), or None when
-    it yields no tuple or its tuple shapes disagree.
-
-    A `for a, b in gen(...)` loop binds `a` and `b` from these (see the
-    tuple-target branch of `_static_env`), so a string slot the loop reads is
-    known to be a string when the loop body yields it on. Memoised per module,
-    the same way `_pointer_return_kind` is; a recursive generator reads the
-    unknown answer it set first, so the recursion stops there.
-    """
-    if name in _GEN_SLOT_KINDS:
-        return _GEN_SLOT_KINDS[name]
-    _GEN_SLOT_KINDS[name] = None
-    fd = None
-    for st in _MODULE_STMTS:
-        if isinstance(st, N.FunctionDef) and st.name == name \
-                and getattr(st, 'is_generator', False):
-            fd = st
-    if fd is None:
-        return None
-    env = _static_env(fd)
-    slots = None
-    for n in _walk(fd):
-        if not (isinstance(n, N.YieldExpr) and isinstance(n.value, N.TupleExpr)):
-            continue
-        ks = [_yield_kind(e, env) for e in n.value.elements]
-        if slots is None:
-            slots = ks
-        elif len(slots) == len(ks):
-            slots = [a if a == b else None for a, b in zip(slots, ks)]
-        else:
-            slots = None
-            break
-    _GEN_SLOT_KINDS[name] = slots
-    return slots
-
-
 def _callee_return_kind(expr, env: dict | None = None) -> str | None:
     """Scalar kind of `expr`'s value when `expr` is a call to a BARE name whose
     return type this module knows: a lambda-bound local of the enclosing
@@ -561,15 +501,7 @@ def _literal_kind(expr) -> str | None:
         return 'b'
     if isinstance(expr, N.IntLiteral):
         return 'i'
-    if isinstance(expr, (N.ListExpr, N.TupleExpr)):
-        # A tuple display is the same MojoList* container a list display
-        # builds, with the same homogeneous-literal element evidence — the
-        # call-site scan typed a tuple-site container parameter `MojoList *`
-        # (via `_container_facts_of`) but left its ELEMENT kind a hole, so a
-        # coro body's `.index(needle)` on it took the int needle compare
-        # and missed every string (measured 2026-12-13). `_yield_kind`
-        # answers 'tuple' for a TupleExpr before ever reaching here, so a
-        # yielded tuple keeps its tuple shape.
+    if isinstance(expr, N.ListExpr):
         eks = {_literal_kind(e) for e in expr.elements}
         eks.discard(None)
         if len(eks) == 1:
@@ -582,78 +514,6 @@ def _literal_kind(expr) -> str | None:
             if (isinstance(k, tuple) and len(k) == 2 and k[0] == 'list'
                     and isinstance(k[1], str)):
                 return ('list', k)
-    return None
-
-
-def _dict_literal_kind(expr) -> tuple | None:
-    """`('dict', <key kind>, <value kind>)` for a dict LITERAL whose keys —
-    and separately whose values — are all literals of ONE scalar kind, else
-    None.
-
-    A dict is a container whose ELEMENT (the key a `for` yields or a `sorted`
-    sorts) is a string in every dict this codebase's sources build from
-    literals, and that is a purely syntactic fact — the same standing as
-    `_literal_kind`'s `('list', kind)`. Nothing infers it from VALUES, so it
-    cannot be wrong about a type; the only way to get None is a dict whose
-    key (or value) spellings disagree (`{1: 'a', 'b': 2}`), which is
-    genuinely mixed and is left untyped, exactly as before this existed.
-
-    The one consumer is the coroutine pre-pass's parameter evidence
-    (`_mark_coro_param_elem_kinds`), which needs to know a captured dict is a
-    `MojoDict *` so a lifted genexp's `texts[p]` is a dict subscript rather
-    than a list read of a dict header, and needs the VALUE kind so that read
-    uses `mojo_dict_get_str` rather than falling back to a repr. It
-    deliberately does NOT reach `_argkind` or `_yield_kind`: a dict has no
-    scalar yield kind.
-    """
-    if not isinstance(expr, N.DictExpr):
-        return None
-    pairs = getattr(expr, 'pairs', None) or []
-    if not pairs:
-        return None
-    key_kinds = set()
-    val_kinds = set()
-    for _dk, _dv in pairs:
-        lk = _literal_kind(_dk)
-        if not isinstance(lk, str):
-            return None
-        key_kinds.add(lk)
-        vk = _literal_kind(_dv)
-        if not isinstance(vk, str):
-            return None
-        val_kinds.add(vk)
-    if len(key_kinds) == 1 and len(val_kinds) == 1:
-        return ('dict', list(key_kinds)[0], list(val_kinds)[0])
-    return None
-
-
-def _iter_elem_kind(expr, env: dict | None = None) -> str | tuple | None:
-    """The element kind of an ITERABLE expression, as `_static_env`'s
-    for-target branch needs it: the scalar kind of each element, or a
-    `('list', <inner>)` tuple when the elements are themselves lists.
-
-    `_argkind` is the same question asked of a call ARGUMENT, and it already
-    answers a homogeneous list literal and a bare name the caller's env types
-    as a list; those are exactly the two shapes a `for` iterates here (and
-    the two the env-lookup this replaces could see). A plain string is
-    answered character-by-character (`'p'`), and a `bytes`-kinded word (`'w'`)
-    is deliberately NOT answered: iterating bytes yields its INTEGERS, not its
-    words, so inheriting `'w'` would type a byte as a pointer.
-    """
-    k = _argkind(expr, env)
-    if isinstance(k, (tuple, list)) and len(k) == 2 and k[0] == 'list':
-        # A `('list', None)` answer (a list narrowed by an `isinstance` guard
-        # with no element evidence) is no kind at all.
-        return k[1] if isinstance(k[1], (str, tuple)) else None
-    if k == 'p':
-        return 'p'
-    # A dict: iterating it yields its KEYS, and every dict this runtime has
-    # is string-keyed. `_argkind` deliberately has no dict answer (no scalar
-    # kind), so read the `('dict', key_kind)` entry here.
-    if isinstance(expr, N.IdentExpr) and env is not None:
-        v = env.get(expr.name)
-        if isinstance(v, tuple) and len(v) >= 2 and v[0] == 'dict':
-            return v[1]
     return None
 
 
@@ -704,28 +564,6 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
         env.setdefault(pname, k)
     for pname, k in _PLAIN_CALLSITE_PARAM_KINDS.get(_fname, {}).items():
         env.setdefault(pname, k)
-    # A DICT parameter's key kind, from the container half of the same
-    # contract (`_CALLSITE_PARAM_CONTAINERS`). `_argkind` has no dict answer
-    # (a dict has no scalar kind), so this is the only route by which a
-    # synthesized genexp body learns that its captured `d` is a dict: the
-    # iteration/sort of `d` yields its KEYS, which are strings. Without it
-    # `for p in sorted(d): yield p` typed `p` int64_t and `list(<genexp>)`
-    # printed the keys' pointer words. The parameter stays in
-    # `_CALLSITE_PARAM_CONFLICTS` (it is untypable as a VALUE), so a `yield`
-    # of the dict itself is still refused by `_ambiguous_yielded_params`.
-    # The call-site SCALAR table above may already have bound this name to the
-    # bare kind `'dict'` (a dict's pointer word, which `_yield_kind` answers for
-    # a dict-typed value). That string carries no key kind, so it must not
-    # shadow the container fact: `for p in sorted(d)` then types `p` by the
-    # container's key kind. The tuple answers `_yield_kind` the same way
-    # (`'dict'`), so the replacement cannot change a yielded dict's slot.
-    _pct_env = _CALLSITE_PARAM_CONTAINERS.get(_fname, {})
-    for _cpn in _pct_env:
-        _cpp = _pct_env[_cpn]
-        if isinstance(_cpp, tuple) and len(_cpp) >= 2 \
-                and gimple_ctypes.TypeLattice.is_dict(_cpp[0]):
-            if env.get(_cpn, 'dict') == 'dict':
-                env[_cpn] = ('dict', 'p')
     # Lambda-bound locals: `f = lambda: <body>` makes `f()` answer the body's
     # kind, so `r = f()` / `yield f()` are typed the way `r = h()` for a named
     # `def h` already is (`_callee_return_kind`). Recorded BEFORE the walk
@@ -791,11 +629,6 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
             k = _ann_kind(ann)
             if k is None:
                 k = _literal_kind(val)
-            if k is None:
-                # A dict LITERAL local is a container with a key kind (see
-                # `_dict_literal_kind`); its only consumer is the coroutine
-                # pre-pass's parameter-container evidence below.
-                k = _dict_literal_kind(val)
             if k is None and val is not None:
                 k = _yield_kind(val, env)     # BinaryOp / literal / str-method fallthrough
                 # A bare call to a same-module `def` that states its return
@@ -805,23 +638,6 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
                 # drifted.
                 if k is None:
                     k = _callee_return_kind(val, env)
-            # `x = <str>.split(...)` / `.rsplit(...)` / `.splitlines()` binds a
-            # LIST OF STRINGS by Python's own typing (`_LIST_RETURNING_METHODS`,
-            # the list-returning twin of `_STR_RETURNING_METHODS`). `_yield_kind`
-            # has no list answer for a str-method call, so the local stayed
-            # untyped and a later `for item in x:` could not type `item` — a
-            # tuple yield of it then defaulted its slot to int64_t, a pointer
-            # word the consumer cannot use as a string. Recorded here rather
-            # than in `_yield_kind` so a direct `yield x.split()` keeps its
-            # existing value-kind answer. Real: c_common/strutil.py's
-            # `parse_entries` (`subentries = entry.strip().replace(',', ' ').
-            # split()`, then `for item in subentries: yield item, None`), whose
-            # slots c_common/tables.py's `parse_table` unpacks.
-            if (k is None and isinstance(val, N.CallExpr)
-                    and isinstance(val.func, N.MemberExpr)
-                    and val.func.member in gimple_ctypes._LIST_RETURNING_METHODS):
-                _rk = _yield_kind(val.func.obj, env)
-                k = ('list', 'w' if _rk == 'w' else 'p')
             # `var b = bytes([...])` / `bytearray(...)` / `memoryview(...)`:
             # a byte container, so its element kind is 'i' BY DEFINITION --
             # not an inference, so it is safe to record even though the
@@ -848,21 +664,6 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
                     k = ('list', list(list_elem[_src])[0])
             if isinstance(k, tuple) and k[0] == 'list':
                 list_elem.setdefault(tgt, set()).add(k[1])
-            elif (k == 'tuple' and isinstance(val, N.IdentExpr)
-                    and isinstance(env.get(val.name), tuple) and len(env[val.name]) >= 2
-                    and env[val.name][0] == 'tuple'):
-                # `y = item` where `item` is a tuple-valued loop variable
-                # (see the ('tuple', slots) marker in the for-loop branch
-                # below): the copy carries the sibling generator's slot
-                # kinds, so a later `yield y` is a tuple yield of that
-                # shape, not an untyped hole beside a tuple literal.
-                env.setdefault(tgt, env[val.name])
-            elif isinstance(k, tuple) and k[0] == 'dict':
-                # A dict local: recorded directly (there is no per-slot
-                # refinement pass for one). Read only by the coroutine
-                # parameter-container evidence; `_yield_kind` answers None for
-                # it, as it always did.
-                env.setdefault(tgt, k)
             elif isinstance(k, str):
                 # Record EVERY kind the name is bound to, not just the first
                 # (`env.setdefault` kept the first binding's kind and silently
@@ -958,10 +759,6 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
                 v = env.get('*' + it.name)
             if isinstance(v, tuple) and v[0] == 'list':
                 ek = v[1]
-            elif isinstance(v, tuple) and v[0] == 'dict':
-                # Iterating a dict yields its KEYS (Python's own rule), and a
-                # dict literal's key kind is the only kind it can have.
-                ek = v[1]
             elif v == 'p':
                 # Iterating a string yields its 1-character strings, which
                 # are string values ('p'). Without this a `for it in s:`
@@ -971,23 +768,14 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
                 # yields_nothing).
                 ek = 'p'
         elif (isinstance(it, N.CallExpr) and isinstance(it.func, N.IdentExpr)
-                and it.func.name in ('reversed', 'sorted', 'list', 'tuple')
-                and len(it.args) == 1 and not it.kwargs):
+                and it.func.name in ('reversed', 'sorted', 'list')
+                and len(it.args) == 1 and not it.kwargs
+                and isinstance(it.args[0], N.IdentExpr)
+                and isinstance(env.get(it.args[0].name), tuple)
+                and env[it.args[0].name][0] == 'list'):
             # `reversed(xs)` / `sorted(xs)` / `list(xs)` reorder or copy a
-            # sequence and never change its element kind. The operand has
-            # always been read through the caller's env, which only knows a
-            # BARE NAME, so `for p in sorted(["b", "a"]): yield p` left `p`
-            # untyped and the generator's value slot became int64_t — the
-            # string was yielded as its pointer bits (`list(g())` printed
-            # addresses, and `cat(*(... for p in sorted(texts)))` handed `cat`
-            # pointer words as `char *`). `_argkind` answers the same question
-            # for a literal and for any expression whose list kind is known,
-            # so ask it first and keep the bare-name answer as the fallback.
-            ek = _iter_elem_kind(it.args[0], env)
-            if ek is None and isinstance(it.args[0], N.IdentExpr) \
-                    and isinstance(env.get(it.args[0].name), tuple) \
-                    and env[it.args[0].name][0] == 'list':
-                ek = env[it.args[0].name][1]
+            # list and never change its element kind.
+            ek = env[it.args[0].name][1]
         elif isinstance(it, N.CallExpr):
             # A sibling generator's call — the consuming twin of `yield
             # from`. See `_sibling_gen_kind`, which is where the recursion
@@ -996,29 +784,6 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
             # and literal paths keep their exact previous reach: a call can
             # never be a list literal, so the two cannot both apply.
             ek = _sibling_gen_kind(it, fn)
-            if ek is None and isinstance(it.func, N.IdentExpr):
-                # A single-target loop over a TUPLE-yielding sibling binds
-                # the whole tuple, not one slot: `for item in helper():
-                # yield item` beside a `yield (a, b)` site is a relay of
-                # helper's tuples (Tools/gdb/libpython.py's
-                # `PyDictObjectPtr.iteritems` over
-                # `items_from_keys_and_values`). `_sibling_gen_kind`
-                # deliberately answers None for 'tuple' (its caller wants
-                # a scalar slot kind), which left `item` untyped, so the
-                # relay read as a mixed tuple/non-tuple yield and the
-                # enclosing generator fell off the stack-switch backend
-                # onto the C++ companion, which refuses its str-keyed
-                # subscripts. Record the sibling's per-slot kinds as a
-                # ('tuple', slots) marker instead: `_yield_kind` answers
-                # 'tuple' for it and `_generator_tuple_shapes` expands it
-                # to the sibling's shape. Direct sibling calls only --
-                # the higher-order-parameter form `_sibling_gen_kind`
-                # resolves stays scalar-only, as before.
-                _tn = _cm_as_str(it.func.name)
-                if _tn in _GEN_DEFS and _resolve_gen_kind(_tn)[0] == 'tuple':
-                    _slots = _generator_slot_kinds(_tn)
-                    if _slots:
-                        ek = ('tuple', tuple(_slots))
             if (ek is None and isinstance(it.func, N.IdentExpr)
                     and it.func.name == getattr(fn, 'name', None)
                     and it.func.name in _GEN_REC_ASSUME):
@@ -1040,11 +805,6 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
             # An element of a list of lists IS a list: `for row in rows:`
             # binds `row` to ('list', <inner kind>), so the inner
             # `for cell in row:` (visited after this one) is typed too.
-            env[tname] = ek
-        elif (isinstance(ek, tuple) and len(ek) == 2 and ek[0] == 'tuple'):
-            # `for item in <tuple-yielding sibling>():` binds the whole
-            # tuple: ('tuple', <sibling slot kinds>) -- see the branch
-            # that produced it above.
             env[tname] = ek
     # `for i, x in enumerate(<xs>)`: the two-slot target the loop above
     # skips. Slot 0 is the index, an int by construction, and slot 1 is one
@@ -1074,55 +834,15 @@ def _static_env(fn: N.FunctionDef, struct_def=None) -> dict:
             continue
         env[tnames[0]] = 'i'
         env[tnames[1]] = elem
-    # `for a, b in gen(...):` where `gen` is a same-module tuple-yielding
-    # generator: each target takes its slot's kind (see _generator_slot_kinds),
-    # so a string slot is a 'p' name and a yield that re-yields it boxes it as a
-    # string. Unbound names only, the same rule as the enumerate case above.
-    for n in _fn_nodes:
-        if not isinstance(n, N.ForStmt):
-            continue
-        it = n.iterable
-        if not (isinstance(it, N.CallExpr) and isinstance(it.func, N.IdentExpr)):
-            continue
-        tnames = for_target_names(n.target)
-        if len(tnames) < 2 or any(t in env for t in tnames):
-            continue
-        slots = _generator_slot_kinds(it.func.name)
-        if not slots or len(slots) != len(tnames):
-            continue
-        for tn, k in zip(tnames, slots):
-            if k is not None:
-                env[tn] = k
-    # `y = item` copies of a tuple-marker loop variable carry the marker:
-    # the assignment walk above runs BEFORE the for-loop bindings exist,
-    # so its copy case cannot see them. This pass runs after both, over
-    # the same nodes, and only adds a name the walk left unbound.
-    for n in _fn_nodes:
-        if not (isinstance(n, N.AssignStmt)
-                and isinstance(n.target, N.IdentExpr)
-                and isinstance(n.value, N.IdentExpr)
-                and n.target.name not in env):
-            continue
-        v = env.get(n.value.name)
-        if isinstance(v, tuple) and len(v) >= 2 and v[0] == 'tuple':
-            env[n.target.name] = v
     if struct_def is not None:
         for f in getattr(struct_def, 'fields', []):
             if isinstance(f, N.VarDecl):
                 k = _ann_kind(getattr(f, 'type_ann', None))
                 if k is not None:
                     env[f'self.{f.name}'] = k
-        # An explicit loop + flag, not `next(<genexp>, None)`: the compiled
-        # compiler raised `'init'` while compiling this module (mojoc88), and
-        # a word-0 None never satisfies `is not None` anyway.
-        init = None
-        _have_init: bool = False
-        for _m in getattr(struct_def, 'methods', []):
-            if isinstance(_m, N.FunctionDef) and _m.name == '__init__':
-                init = _m
-                _have_init = True
-                break
-        if _have_init:
+        init = next((m for m in getattr(struct_def, 'methods', [])
+                     if isinstance(m, N.FunctionDef) and m.name == '__init__'), None)
+        if init is not None:
             # Plain unpack loop, NOT `{p: a for p, a in init.params}` —
             # same comprehension-target-unpack trap as elsewhere in this
             # file.
@@ -1175,19 +895,8 @@ def _yield_kind(expr, env: dict | None = None) -> str | None:
         v = env.get(expr.name)
         if isinstance(v, str):
             return v
-        if isinstance(v, tuple) and len(v) >= 1 and v[0] == 'tuple':
-            # A loop variable bound from a tuple-yielding sibling
-            # generator (`for item in helper(): yield item`): the value
-            # IS a tuple, of the sibling's shape (see `_static_env`).
-            return 'tuple'
         if isinstance(v, tuple) and v[0] == 'list':
             return v[1]
-        # A dict local yields its POINTER word, typed as the dict: the
-        # consumer declares `MojoDict *`, so `print(v)` names the dict's own
-        # repr instead of spelling the address (bugs/CODEGEN_generator_
-        # container_yield_value_prints_address.md, the scalar DICT case).
-        if isinstance(v, tuple) and v[0] == 'dict':
-            return 'dict'
         return None
     # `entry.name` / `entry.path` after the DirEntry lowering
     # (`cpp_core._cpp_dirent_rewrite`) are these runtime calls. The runtime
@@ -1327,7 +1036,7 @@ def _yield_kind(expr, env: dict | None = None) -> str | None:
 
 
 _KIND_TO_SLOT_CTYPE = {'w': 'int64_t', 'i': 'int64_t', 'b': '_Bool', 'p': 'char *', 'd': 'double',
-                       'dict': 'MojoDict *', 'list': 'MojoList *', None: 'int64_t'}
+                       None: 'int64_t'}
 
 
 def _tuple_slot_kind(expr, env: dict | None = None) -> str | None:
@@ -1347,63 +1056,33 @@ def _tuple_slot_kind(expr, env: dict | None = None) -> str | None:
 
 def _generator_tuple_shapes(fn: N.FunctionDef, env: dict | None = None):
     """Per-yield-site slot-KIND tuples, or None for a non-tuple yield."""
-    env = env or {}
     shapes = []
     for n in _walk(fn):
         if isinstance(n, N.YieldExpr):
-            if isinstance(n.value, N.TupleExpr):
-                shapes.append(tuple(_tuple_slot_kind(e, env) for e in n.value.elements))
-            elif isinstance(n.value, N.IdentExpr):
-                # `yield item` where `item` was bound by a single-target
-                # loop over a tuple-yielding sibling: the site's shape is
-                # the sibling's slot kinds, carried on the env marker
-                # (see `_static_env`). Any other bare name is not provably
-                # a tuple, so the yield keeps refusing as a non-tuple.
-                v = env.get(n.value.name)
-                if isinstance(v, tuple) and len(v) >= 2 and v[0] == 'tuple':
-                    shapes.append(tuple(v[1]))
-                else:
-                    return None
-            else:
+            if not isinstance(n.value, N.TupleExpr):
                 return None
+            shapes.append(tuple(_tuple_slot_kind(e, env) for e in n.value.elements))
     return shapes or None
 
 
 def _generator_tuple_unify(shapes):
-    """Return the max-width compatible slot-KIND list, or None.
-
-    One `str` per slot, '' for a slot whose kind is unknown (every yield site
-    gave it None). A list of plain `str`s and typed reads (`x: str = row[i]`)
-    on purpose: a slot kind is a `str` or None, a kind-mixed tuple/list hands
-    its str slots back as BOXES, and a boxed kind used as a dict key
-    (`_KIND_TO_SLOT_CTYPE[<box>]`) was a KeyError('\x01') self-hosted, which
-    dropped every module with a generator yielding `('tag', x, None)` tuples
-    (fire_compiler's `_mlir_child_scopes`, elaborate.py)."""
+    """Return the max-width compatible slot-KIND list, or None."""
     if not shapes:
         return None
     ar = 0
     for s in shapes:
         if len(s) > ar:
             ar = len(s)
-    out: list = []
+    out = []
     for i in range(ar):
-        kinds: list[str] = []
+        kinds = set()
         for s in shapes:
             if i < len(s):
-                if isinstance(s[i], str):
-                    _kk: str = s[i]
-                    _have = False
-                    for _seen in kinds:
-                        if _seen == _kk:
-                            _have = True
-                    if not _have:
-                        kinds.append(_kk)
+                kinds.add(s[i])
+        kinds.discard(None)
         if len(kinds) > 1:
             return None
-        _slot: str = ''
-        if len(kinds) == 1:
-            _slot = kinds[0]
-        out.append(_slot)
+        out.append(list(kinds)[0] if kinds else None)
     return out
 
 
@@ -1416,34 +1095,27 @@ def _generator_tuple_slots(fn: N.FunctionDef, env: dict | None = None):
     if kinds is None:
         return None
     slots = []
-    for _ki in range(len(kinds)):
-        # Typed read of the slot kind (see `_generator_tuple_unify`): '' is the
-        # unknown kind. The compares are on a TYPED `str`, since an untyped
-        # `k == 'tuple'` compares addresses.
-        _ks: str = kinds[_ki]
-        if _ks.startswith('list:'):
+    for k in kinds:
+        if isinstance(k, str) and k.startswith('list:'):
             # A list-valued element: its MojoList * pointer bits, read back
             # as the list itself (`_emit_generator_tuple_unpack`).
             slots.append('MojoList *')
             continue
-        if _ks == 'tuple':
+        if k == 'tuple':
             # A nested tuple literal in a slot (Lib/modulefinder.py's
             # `yield "store", (name,)` / `yield "relative_import", (level,
-            # fromlist, name)`): boxed as its own `[tag, word, ...]` pair
-            # list, carrying a runtime TYPE TAG per element (see
-            # `_tagged_nested_box` / runtime/fire_coro_gen.c's MOJO_TAG_*).
-            # `_generator_nested_slots` records which slots are tagged, and
-            # `_emit_generator_tuple_unpack` converts the box ONCE into an
-            # ordinary tuple value (`mojo_tagged_tuple_unbox`), so every
-            # consumer of the slot sees a plain Python tuple. The inner arity
-            # MAY differ across sites (`(name,)` vs `(level, fromlist,
+            # fromlist, name)`): boxed RECURSIVELY as its own MojoList *, but
+            # carrying a runtime TYPE TAG per element (see
+            # `_tagged_nested_box` / runtime/fire_coro_gen.c's MOJO_TAG_*),
+            # so the consumer can recover each inner element's real type
+            # (`_generator_nested_slots` records which slots are tagged, and
+            # `_emit_generator_tuple_unpack` + the tagged unpack path in
+            # `_assign_target` read them back via `mojo_tagged_*`). The inner
+            # arity MAY differ across sites (`(name,)` vs `(level, fromlist,
             # name)`) -- the tag is what makes that safe.
             slots.append('MojoList *')
             continue
-        if len(_ks) == 0:
-            slots.append('int64_t')
-        else:
-            slots.append(_cm_as_str(_KIND_TO_SLOT_CTYPE[_ks]))
+        slots.append(_KIND_TO_SLOT_CTYPE[k])
     return slots
 
 
@@ -1458,20 +1130,9 @@ def _generator_tuple_slot_elems(fn: N.FunctionDef, env: dict | None = None):
     kinds = _generator_tuple_unify(shapes)
     if kinds is None:
         return None
-    out: list = []
-    for _ki in range(len(kinds)):
-        _ks: str = kinds[_ki]
-        _picked = False
-        if _ks.startswith('list:'):
-            _inner: str = _ks[len('list:'):]
-            _ct: str = 'int64_t'
-            if _inner and _inner in _KIND_TO_SLOT_CTYPE:
-                _ct = _cm_as_str(_KIND_TO_SLOT_CTYPE[_inner])
-            out.append(_ct)
-            _picked = True
-        if not _picked:
-            out.append(None)
-    return out
+    return [_KIND_TO_SLOT_CTYPE.get(k[len('list:'):] or None, 'int64_t')
+            if isinstance(k, str) and k.startswith('list:') else None
+            for k in kinds]
 
 
 def _generator_nested_slots(fn: N.FunctionDef, env: dict | None = None):
@@ -1485,274 +1146,7 @@ def _generator_nested_slots(fn: N.FunctionDef, env: dict | None = None):
     kinds = _generator_tuple_unify(shapes)
     if kinds is None:
         return None
-    out: list = []
-    for _ki in range(len(kinds)):
-        _ks: str = kinds[_ki]
-        out.append(_ks == 'tuple')
-    return out
-
-
-def _yield_nodes_of(fn: N.FunctionDef) -> list:
-    """Every `YieldExpr`/`YieldFromExpr` lexically inside `fn`, not inside a
-    nested `def`/`lambda`/comprehension — a yield there belongs to a different
-    scope, exactly the nesting rule `fire_compiler._scan_yield_bearing` uses for
-    `is_generator`. Own stack-based walk (the shared `_walk` cannot express "skip
-    this subtree, keep the rest").
-
-    An EAGER list, not a generator: this module is in the self-host closure and
-    the compiler's own generators must be ones the A3 pass (this very module)
-    claims, and a module that holds one it cannot lower is refused whole
-    (`test_selfhost.py::closure_coroutines_are_lowerable`; the same fix as
-    `_walk_lists`)."""
-    found = []
-    stack = list(getattr(fn, 'body', None) or [])
-    while stack:
-        cur = stack.pop()
-        if isinstance(cur, (N.FunctionDef, N.LambdaExpr, N.Comprehension)):
-            # A different scope: whatever yields live there do not belong to
-            # `fn`. (A comprehension nested in `fn` containing a yield is a
-            # SyntaxError in real Python anyway; either way it is not
-            # `fn`'s yield.)
-            continue
-        if isinstance(cur, (N.YieldExpr, N.YieldFromExpr)):
-            found.append(cur)
-            continue
-        d = getattr(cur, '__dict__', None)
-        if not d:
-            continue
-        for v in d.values():
-            if isinstance(v, list):
-                stack.extend(x for x in v if hasattr(x, '__dict__'))
-            elif hasattr(v, '__dict__'):
-                stack.append(v)
-    return found
-
-
-def _yields_provably_nontuple(fn: N.FunctionDef, defs_by_name: dict | None = None) -> bool:
-    """True iff every `yield` DIRECTLY in `fn` yields a provably NON-tuple
-    value and there is no `yield from` at all.
-
-    The one generator fact the pipeline's own multi-slot refusal needs
-    before codegen (and therefore `_generator_value_kind` /
-    `tuple_slot_ctypes`) exists to answer it. This is deliberately a NARROW
-    and conservative predicate, never an approximation of the full
-    tuple-shape analysis: anything this does not prove non-tuple — a tuple
-    literal anywhere, any `yield from` — returns False and the caller defers
-    to codegen's own, better-informed refusal. A `True` here is the exact
-    condition under which codegen's `tuple_slot_ctypes` is None for every
-    binding of this function (the value slot cannot be tuple-shaped because
-    no yield is tuple-shaped), so a caller can refuse on it without ever
-    refusing a program codegen would have accepted.
-
-    A `yield` of a name bound by a single-target loop over a sibling
-    generator that itself yields a tuple literal is NOT provably
-    non-tuple: relaying the loop variable re-yields the sibling's tuples
-    (`for item in helper(): yield item`), which codegen types from the
-    sibling's shape (see the ('tuple', slots) marker in `_static_env`).
-    `defs_by_name` is the module census the caller already built; without
-    it the relay shape is not recognised and the predicate keeps its
-    previous answer."""
-    tuple_bound: set = set()
-    if defs_by_name:
-        for n in _walk(fn):
-            if not (isinstance(n, N.ForStmt)
-                    and isinstance(n.iterable, N.CallExpr)
-                    and isinstance(n.iterable.func, N.IdentExpr)):
-                continue
-            tnames = for_target_names(n.target)
-            if len(tnames) != 1:
-                continue
-            for cand in defs_by_name.get(n.iterable.func.name, ()):
-                if not (getattr(cand, 'is_generator', False)
-                        and not getattr(cand, 'is_async', False)):
-                    continue
-                if any(isinstance(y, N.YieldExpr)
-                       and isinstance(y.value, N.TupleExpr)
-                       for y in _yield_nodes_of(cand)):
-                    tuple_bound.add(tnames[0])
-                    break
-        # A plain copy of a tuple-bound name (`y = item`) carries the
-        # tuple to the copy; grow to a fixpoint over the body's assigns.
-        changed = True
-        while changed:
-            changed = False
-            for n in _walk(fn):
-                if (isinstance(n, N.AssignStmt)
-                        and isinstance(n.target, N.IdentExpr)
-                        and isinstance(n.value, N.IdentExpr)
-                        and n.value.name in tuple_bound
-                        and n.target.name not in tuple_bound):
-                    tuple_bound.add(n.target.name)
-                    changed = True
-    saw_yield = False
-    for n in _yield_nodes_of(fn):
-        if isinstance(n, N.YieldFromExpr):
-            return False
-        saw_yield = True
-        if isinstance(n.value, N.TupleExpr):
-            return False
-        if (isinstance(n.value, N.IdentExpr)
-                and n.value.name in tuple_bound):
-            return False
-    return saw_yield
-
-
-def multi_slot_comprehension_refusal(target: str, callee: str) -> RuntimeError:
-    """The RuntimeError `_compr_generator_loop` raises for a multi-slot
-    comprehension target over a generator whose yield arity is not a tuple,
-    built in ONE place so the pipeline pre-pass
-    (`refuse_multi_slot_target_over_nontuple_generator`) and the codegen
-    raise the IDENTICAL diagnostic — which of the two noticed first must not
-    change the message a program receives (a stage lowering happening to
-    preempt another is not a reason for a user to see two different errors
-    for one program)."""
-    return RuntimeError(
-        "cannot compile a multi-slot comprehension target over a "
-        f"generator whose yield arity is not a tuple (`{target} "
-        f"for {target} in {callee}(...)`): the generator "
-        "yields one value per resume, and unpacking that value needs a "
-        "runtime iterator protocol this scalar generator model does "
-        "not have")
-
-
-def multi_slot_for_refusal(target: str, callee: str) -> RuntimeError:
-    """The `for`-statement twin of `multi_slot_comprehension_refusal`, and
-    built in one place for the same reason: `_gen_for_generator_iter` raises
-    it in codegen and the pipeline pre-pass
-    (`refuse_multi_slot_target_over_nontuple_generator`) raises it earlier,
-    before a body reading an undeclared name can preempt it with
-    `unknown_decl_check`'s own, less specific message."""
-    return RuntimeError(
-        "cannot compile a multi-slot `for` target over a generator "
-        f"whose yield arity is not a tuple (`for {target} in "
-        f"{callee}(...)`): the generator yields one value per resume, and "
-        "unpacking that value needs a runtime iterator protocol this scalar "
-        "generator model does not have")
-
-
-def _nontuple_generator_callee(defs_by_name: dict, target, iterable,
-                               shadowed=frozenset()):
-    """The bare callee name when `iterable` calls a module-level generator of
-    THIS module and `target` is a real multi-slot tuple target over it — the
-    shape whose lowering this scalar generator model does not have, and which
-    both consumers (`Comprehension` and `ForStmt`) refuse by name. None when
-    the shape is not provable, so the caller defers to codegen's own refusal.
-
-    The three provisos are what make a refusal here safe rather than an
-    approximation of codegen's `tuple_slot_ctypes`:
-
-      * the callee's name is not `shadowed` — bound by an enclosing FUNCTION
-        scope (`_scope_bound_names`), so the call does not necessarily reach
-        a module-level def at all (a nested `def`, a parameter, a local). A
-        superset set is the safe direction: a name wrongly counted as
-        shadowed only loses the refusal and leaves it to codegen;
-      * the target is a REAL multi-slot tuple target (the `(a,)` / `a,`
-        1-tuple spelling binds ONE name and is not it);
-      * every candidate under the callee's name is a generator whose yields
-        are all provably non-tuple (`_yields_provably_nontuple`). An imported
-        generator, a method, a `yield from` chain, or one tuple-shaped yield
-        anywhere defers to codegen — the same behavior as before this pass
-        existed."""
-    if not isinstance(target, str):
-        return None
-    stripped = target.strip()
-    if not for_target_is_tuple(stripped):
-        return None
-    if _single_loop_target_name(stripped) is not None:
-        # The `(a,)` / `a,` 1-tuple spelling binds ONE name.
-        return None
-    if not (isinstance(iterable, N.CallExpr)
-            and isinstance(iterable.func, N.IdentExpr)):
-        return None
-    if iterable.func.name in shadowed:
-        return None
-    candidates = [c for c in defs_by_name.get(iterable.func.name, ())
-                  if getattr(c, 'is_generator', False)
-                  and not getattr(c, 'is_async', False)]
-    if candidates and all(_yields_provably_nontuple(c, defs_by_name) for c in candidates):
-        return iterable.func.name
-    return None
-
-
-def _scoped_nodes(node, shadowed: frozenset, out: list) -> list:
-    """`(node, shadowed_names)` for `node` and every AST descendant, one SCOPE
-    at a time. A `FunctionDef`'s body is walked with the names ITS scope binds
-    (`_scope_bound_names`) added to `shadowed`, so a call through a name the
-    enclosing function rebinds — a nested `def` of the same name, a parameter,
-    a local — is never read as a call of the module-level def of that name.
-
-    An eager list, not a generator, for the self-host reason
-    `_yield_nodes_of` records (this module is in the compiler's own closure
-    and must be lowerable by its own A3 pass)."""
-    own = (frozenset(_scope_bound_names(node))
-           if isinstance(node, N.FunctionDef) else frozenset())
-    inner = shadowed | own
-    for n in _walk(node, stop_at_defs=True):
-        if n is not node and isinstance(n, N.FunctionDef):
-            _scoped_nodes(n, inner, out)
-            continue
-        out.append((n, inner))
-    return out
-
-
-def refuse_multi_slot_target_over_nontuple_generator(stmts: list) -> None:
-    """Refuse, BEFORE the unknown-declaration pass can report a derived
-    symptom, the multi-slot generator shapes codegen refuses by name: a
-    comprehension clause target or a `for` statement target that unpacks over
-    a generator of THIS module whose every yield is provably one non-tuple
-    value per resume.
-
-    `unknown_decl_check.check_module` runs earlier in the pipeline than the
-    codegen that owns these refusals, so an expression reading an undeclared
-    name — `print([x for a, b in g()])`, or `for a, b in g(): print(x)` —
-    used to reach that pass first and die with its own, less specific `use of
-    unknown declaration 'x'`, never reaching the arity refusal the shape
-    deserves. This pass answers the arity question at the stage where it can
-    still answer it, and only for shapes `_nontuple_generator_callee` can
-    prove.
-
-    A comprehension raises the shared `multi_slot_comprehension_refusal`, a
-    `for` statement the shared `multi_slot_for_refusal`; returns None when
-    nothing matches. `async for` is skipped: it is lowered through
-    `cpp_async`, not `_gen_for_generator_iter`, so this pass has no proven
-    refusal to share with it."""
-    defs_by_name: dict = {}
-    for st in stmts or []:
-        if isinstance(st, N.FunctionDef):
-            defs_by_name.setdefault(str(st.name), []).append(st)
-    if not defs_by_name:
-        return
-    nodes: list = []
-    root_shadowed: frozenset = frozenset()
-    for st in stmts or []:
-        _scoped_nodes(st, root_shadowed, nodes)
-    for node, shadowed in nodes:
-        if isinstance(node, N.Comprehension):
-            for clause in getattr(node, 'generators', None) or []:
-                target = getattr(clause, 'target', None)
-                callee = _nontuple_generator_callee(
-                    defs_by_name, target, getattr(clause, 'iterable', None),
-                    shadowed)
-                # Truthiness, not `is not None`: this helper's declined
-                # answer is the bare word 0 in the compiled compiler (its
-                # return is `str | None` spelled as one word), which
-                # `is not None` reads as PRESENT -- measured: every
-                # function-scope `for` in a module with any def raised the
-                # refusal here while the reference declined it. A callee
-                # name is never empty, so truthiness is the same test in
-                # the reference and the right one compiled.
-                if callee:
-                    raise multi_slot_comprehension_refusal(target, callee)
-        elif (isinstance(node, N.ForStmt)
-              and not getattr(node, 'is_async', False)):
-            target = node.target
-            callee = _nontuple_generator_callee(
-                defs_by_name, target, getattr(node, 'iterable', None),
-                shadowed)
-            # Truthiness for the same erased-None reason as the
-            # comprehension twin above.
-            if callee:
-                raise multi_slot_for_refusal(target, callee)
+    return [k == 'tuple' for k in kinds]
 
 
 def _conflicting_names_in(expr, env: dict | None) -> list:
@@ -1851,26 +1245,18 @@ class _ParamFlow:
         elif isinstance(n, N.IdentExpr):
             self.refs[n.name] = self.refs.get(n.name, 0) + 1
 
-    def _has_plain(self, fname: str) -> bool:
-        # An explicit flag: `_plain`'s `None` is an erased word self-hosted, so
-        # `_plain(..) is None` cannot be trusted there.
-        return len(self.defs.get(fname) or []) == 1
-
     def _plain(self, fname: str):
         """The one plain module-level def named `fname`, or None (absent,
         duplicated, or a generator/async def)."""
         ds = self.defs.get(fname) or []
         return ds[0] if len(ds) == 1 else None
 
-    def _sites_of(self, fname: str) -> list:
-        """Every call of `fname`, or [] when `fname` is also referenced
-        other than as the func of a call (passed as a value, rebound). Typed
-        `list`: an untyped None is an erased word self-hosted, and callers test
-        truthiness only."""
-        calls: list = self.sites[fname] if fname in self.sites else []
-        nrefs: int = self.refs[fname] if fname in self.refs else 0
-        if nrefs != len(calls):
-            return []
+    def _sites_of(self, fname: str):
+        """Every call of `fname`, or None when `fname` is also referenced
+        other than as the func of a call (passed as a value, rebound)."""
+        calls = self.sites.get(fname, [])
+        if self.refs.get(fname, 0) != len(calls):
+            return None
         return calls
 
     @staticmethod
@@ -1881,48 +1267,21 @@ class _ParamFlow:
                     return True
         return False
 
-    def source_ok(self, fd: N.FunctionDef, pidx: int, visiting: set) -> bool:
+    def source_ok(self, fd, pidx: int, visiting: set) -> bool:
         """True when parameter `pidx` of plain def `fd` is the tagged generator
         at every call site of `fd`, and is consumed boxed inside `fd`."""
-        return self.sources_ok(fd, pidx, visiting, consumed=True) == 'fed'
+        return self.sources_ok(fd, pidx, visiting, consumed=True)
 
-    def boxed_consumer_ok(self, fd: N.FunctionDef, pidx: int, visiting: set) -> bool:
-        """True when `fd`'s parameter `pidx` is never fed a non-generator value
-        and is consumed boxed. Unlike `source_ok` this does not require a real
-        `g(...)` to reach it: inside `use_ok`, a pass-through whose only way
-        back is a cycle already on the path (`'cycle'`) is no obstacle, because
-        the cycle's own sources are decided at the top of the chain. Requiring
-        'fed' here made `inner(it)` inside `use(it)` look unconsumable whenever
-        `use` was reached from `inner`'s own check, refusing
-        `use(g())` -> `inner(it)` (test_gimple_generator_runner.py)."""
-        return self.sources_ok(fd, pidx, visiting, consumed=True) is not False
-
-    def sources_ok(self, fd: N.FunctionDef, pidx: int, visiting: set, consumed: bool):
+    def sources_ok(self, fd, pidx: int, visiting: set, consumed: bool) -> bool:
         """The source half of `source_ok`: the tagged generator at every call
         site of `fd`. With `consumed` it also requires the boxed-consumer check
         in `fd`'s body (`use_ok`). The per-kind split asks the source half alone:
         a callee that is not yet split can fail the consumer check only through
-        a call site the split is about to separate.
-
-        Returns False when some call site is not the generator, else one of:
-          'fed'    a call site reaches a real `g(...)` through the pass-throughs;
-          'cycle'  every site is a pass-through and the only way back is a
-                   cycle already on the path, so no site hands in the generator.
-        Only 'fed' makes `source_ok` true. `visiting` is the path of
-        `(callee, parameter, consumed)` keys being answered right now: a key
-        met again on that path is a cycle, and it is popped when its answer is
-        returned, so the same callee reached by two sibling paths is answered
-        from each path rather than from whichever ran first."""
+        a call site the split is about to separate."""
         key = (fd.name, pidx, consumed)
         if key in visiting:
-            return 'cycle'
+            return True     # a pass-through cycle contributes no other value
         visiting.add(key)
-        try:
-            return self._sources_ok(fd, pidx, visiting, consumed)
-        finally:
-            visiting.discard(key)
-
-    def _sources_ok(self, fd: N.FunctionDef, pidx: int, visiting: set, consumed: bool):
         if (fd.comptime_params or fd.kwonly or pidx >= len(fd.params)
                 or fd.params[pidx][0].startswith('*')):
             return False
@@ -1930,7 +1289,6 @@ class _ParamFlow:
         sites = self._sites_of(fd.name)
         if not sites:
             return False
-        fed = False
         for c in sites:
             if any(isinstance(a, N.UnaryOp) and a.op in ('*', '**') for a in c.args) \
                     or c.kwargs or pidx >= len(c.args):
@@ -1938,25 +1296,20 @@ class _ParamFlow:
             a = c.args[pidx]
             if (isinstance(a, N.CallExpr) and isinstance(a.func, N.IdentExpr)
                     and a.func.name == self.name):
-                fed = True
                 continue
             if isinstance(a, N.IdentExpr):
-                r = self.passed_from_source(c, a.name, visiting, consumed)
-                if not r:
+                if not self.passed_from_source(c, a.name, visiting, consumed):
                     return False
-                fed = fed or r == 'fed'
                 continue
             return False
-        if consumed and not self.use_ok(fd, pname, visiting):
-            return False
-        return 'fed' if fed else 'cycle'
+        return (not consumed) or self.use_ok(fd, pname, visiting)
 
     def passed_from_source(self, call, aname: str, visiting: set,
-                           consumed: bool = True):
-        """False when the argument `aname` of `call` is not a pass-through: the
+                           consumed: bool = True) -> bool:
+        """True when the argument `aname` of `call` is a pass-through: the
         caller hands on ITS OWN parameter `aname`, and that parameter is itself
-        the tagged generator at every call site of the caller. Otherwise the
-        `sources_ok` answer for that parameter: 'fed' or 'cycle' (see there)."""
+        the tagged generator at every call site of the caller (`source_ok`, or
+        its source half alone with `consumed=False`)."""
         caller = self.caller.get(id(call))
         if (caller is None or id(caller) in self._nested
                 or caller.comptime_params
@@ -1967,7 +1320,7 @@ class _ParamFlow:
         q = [i for i, p in enumerate(caller.params) if p[0] == aname]
         return len(q) == 1 and self.sources_ok(caller, q[0], visiting, consumed)
 
-    def use_ok(self, fd: N.FunctionDef, pname: str, visiting: set) -> bool:
+    def use_ok(self, fd, pname: str, visiting: set) -> bool:
         if self._rebinds(fd, pname):
             return False
         ok_ids = set()
@@ -1989,15 +1342,12 @@ class _ParamFlow:
                 ok_ids.add(id(n.args[0]))
             elif isinstance(n, N.CallExpr) and isinstance(n.func, N.IdentExpr) \
                     and n.func.name != pname:
-                # Typed view (not the untyped `_plain` word): `h.params` below
-                # went through `_mojo_dispatch_getattr` and raised
-                # AttributeError self-hosted (funcs/22_gen_with_args).
-                if not self._has_plain(n.func.name):
+                h = self._plain(n.func.name)
+                if h is None:
                     continue
-                h: N.FunctionDef = N._as_funcdef_node(self._plain(n.func.name))
                 for q, a in enumerate(n.args):
                     if _is_name(a, pname) and q < len(h.params) \
-                            and self.boxed_consumer_ok(h, q, visiting):
+                            and self.source_ok(h, q, visiting):
                         ok_ids.add(id(a))
         for n in _walk(fd):
             if isinstance(n, N.IdentExpr) and n.name == pname and id(n) not in ok_ids:
@@ -2009,9 +1359,9 @@ class _ParamFlow:
         AND reach a boxed-consumer parameter of their callee. Empty when none."""
         if not isinstance(call.func, N.IdentExpr):
             return []
-        if call.kwargs or not self._has_plain(call.func.name):
+        h = self._plain(call.func.name)
+        if h is None or call.kwargs:
             return []
-        h: N.FunctionDef = N._as_funcdef_node(self._plain(call.func.name))
         out = []
         for i, a in enumerate(call.args):
             if (isinstance(a, N.CallExpr) and isinstance(a.func, N.IdentExpr)
@@ -2024,174 +1374,6 @@ class _ParamFlow:
 
 def _ca_binding_names(node) -> set:
     return gimple_exprtypes._binding_node_names(node)
-
-
-def _struct_tagged_consumers_ok(name: str, module_stmts=None) -> bool:
-    """True when every reference to the module-level generator `name` is the
-    iterable of a `for` loop (`for item in name(...)`), and nothing else.
-
-    The struct-tagged value slot (see cpp_async._cpp_tag_struct_yield_sites) is
-    a box a `for` loop binds and a `match` class pattern reads. `list()`,
-    `next()`, a comprehension, `yield from` and a bound handle would each read
-    the box's address as if it were the value, so a generator reached any other
-    way keeps its refusal. Stricter than `_tagged_consumers_ok`, which accepts
-    those boxed-word consumers because scalar boxes render themselves.
-
-    A generator that ESCAPED as a value (a MOVED escaping generator's
-    `_ESC_MOVED` trampoline `def inner(*__esc_a, **__esc_kw)`, or a nested
-    generator that stayed nested because it reads sibling helpers) additionally
-    accepts: references to the moved name inside that trampoline
-    (plumbing), and bare value references to the generator/trampoline name
-    that flow -- constructor argument -> `__init__` parameter ->
-    `self.<attr>` -- into an attribute whose every read in the module is
-    the callable of a `for` loop's iterable (`for part in
-    obj.part_iter(...)`, summarize_stats' shape). Anything else keeps the
-    refusal."""
-    mod = _MODULE_STMTS if module_stmts is None else module_stmts
-    nodes = [n for st in mod for n in _walk(st)]
-    ok_refs = set()
-    for n in nodes:
-        if (isinstance(n, N.ForStmt) and isinstance(n.iterable, N.CallExpr)
-                and isinstance(n.iterable.func, N.IdentExpr)
-                and n.iterable.func.name == name):
-            ok_refs.add(id(n.iterable.func))
-    if all(id(n) in ok_refs for n in nodes
-           if isinstance(n, N.IdentExpr) and n.name == name):
-        return True
-    moved = _ESC_MOVED.get(name)
-    if moved is not None:
-        outer_id, outer_name, inner_name = moved
-    else:
-        # Not moved (a nested generator the escaping lowering left in place,
-        # e.g. one reading sibling helpers as values): its own name is the
-        # value consumers store, so the flow check below runs on it with no
-        # enclosing-def constraint.
-        outer_id, outer_name, inner_name = None, None, name
-    # Scoped walk: (node, enclosing FunctionDef tuple).
-    scoped: list = []
-
-    def _is_node(v) -> bool:
-        return getattr(type(v), '__dataclass_fields__', None) is not None
-
-    def _visit(node, scope):
-        if not _is_node(node):
-            return
-        scoped.append((node, scope))
-        if isinstance(node, N.FunctionDef):
-            scope = scope + (node,)
-        for v in vars(node).values():
-            if isinstance(v, list):
-                for e in v:
-                    if _is_node(e):
-                        _visit(e, scope)
-            elif _is_node(v):
-                _visit(v, scope)
-
-    for st in mod:
-        _visit(st, ())
-
-    def _is_trampoline(fn) -> bool:
-        return [pn for pn, _ in (fn.params or [])] == ['*__esc_a', '**__esc_kw']
-
-    for_ok_funcs = set()
-    for n, _sc in scoped:
-        if (isinstance(n, N.ForStmt) and isinstance(n.iterable, N.CallExpr)
-                and isinstance(n.iterable.func, (N.IdentExpr, N.MemberExpr))):
-            for_ok_funcs.add(id(n.iterable.func))
-    # Constructor flow: struct -> {param name: attr} for `self.<attr> = <param>`.
-    struct_attr_of_param: dict = {}
-    for st in mod:
-        if not isinstance(st, N.StructDef):
-            continue
-        amap: dict = {}
-        for m in (st.methods or []):
-            if not isinstance(m, N.FunctionDef):
-                continue
-            pnames = [pn.lstrip('*') for pn, _ in (m.params or [])]
-            selfname = pnames[0] if pnames else 'self'
-            for n2, _sc2 in scoped:
-                if (isinstance(n2, N.AssignStmt)
-                        and isinstance(n2.target, N.MemberExpr)
-                        and isinstance(n2.target.obj, N.IdentExpr)
-                        and n2.target.obj.name == selfname
-                        and isinstance(n2.value, N.IdentExpr)
-                        and n2.value.name in pnames[1:]):
-                    amap.setdefault(n2.value.name, set()).add(n2.target.member)
-        if amap:
-            struct_attr_of_param[st.name] = amap
-    # Enclosing-def identity of the trampoline binding: the `outer` node
-    # (None for a non-moved generator, whose name binds at module level).
-    def _in_outer(scope) -> bool:
-        if outer_id is None:
-            return True
-        return any(id(d) == outer_id for d in scope)
-
-    def _shadowed(scope) -> bool:
-        # A def nested inside `outer` (after it in the scope tuple) that
-        # binds the trampoline name as a parameter shadows it; with no
-        # recorded outer, any enclosing def binding it as a parameter does.
-        seen_outer = outer_id is None
-        for d in scope:
-            if outer_id is not None and id(d) == outer_id:
-                seen_outer = True
-                continue
-            if seen_outer and inner_name in [pn.lstrip('*') for pn, _ in (d.params or [])]:
-                return True
-        return False
-
-    flow_refs = set()
-    flow_attrs = set()
-    for n, sc in scoped:
-        if not (isinstance(n, N.CallExpr) and isinstance(n.func, N.IdentExpr)
-                and n.func.name in struct_attr_of_param):
-            continue
-        amap = struct_attr_of_param[n.func.name]
-        # Method parameters in declaration order (self first for methods).
-        _mparams = []
-        for _st in mod:
-            if isinstance(_st, N.StructDef) and _st.name == n.func.name:
-                for _m in (_st.methods or []):
-                    if isinstance(_m, N.FunctionDef) and _m.name == '__init__':
-                        _mparams = [pn.lstrip('*') for pn, _ in (_m.params or [])]
-        for _ai, _arg in enumerate(n.args or []):
-            if _ai + 1 >= len(_mparams):
-                break
-            _pn = _mparams[_ai + 1]
-            if (_pn in amap and isinstance(_arg, N.IdentExpr)
-                    and _arg.name == inner_name and _in_outer(sc)):
-                flow_refs.add(id(_arg))
-                flow_attrs |= amap[_pn]
-        for _kn, _kv in (getattr(n, 'kwargs', None) or []):
-            if (_kn in amap and isinstance(_kv, N.IdentExpr)
-                    and _kv.name == inner_name and _in_outer(sc)):
-                flow_refs.add(id(_kv))
-                flow_attrs |= amap[_kn]
-    if not flow_attrs:
-        return False
-    assign_targets = set()
-    for n, _sc in scoped:
-        if isinstance(n, N.AssignStmt) and isinstance(n.target, N.MemberExpr):
-            assign_targets.add(id(n.target))
-    for n, sc in scoped:
-        if isinstance(n, N.MemberExpr) and n.member in flow_attrs:
-            if id(n) in assign_targets or id(n) in for_ok_funcs:
-                continue
-            return False
-        if isinstance(n, N.IdentExpr) and n.name == name:
-            if sc and _is_trampoline(sc[-1]):
-                continue
-            if id(n) in ok_refs or id(n) in for_ok_funcs:
-                continue
-            if id(n) in flow_refs and not _shadowed(sc):
-                continue
-            return False
-        if isinstance(n, N.IdentExpr) and n.name == inner_name and _in_outer(sc):
-            if _shadowed(sc):
-                return False
-            if id(n) in for_ok_funcs or id(n) in flow_refs:
-                continue
-            return False
-    return True
 
 
 def _tagged_consumers_ok(name: str, module_stmts=None) -> bool:
@@ -2214,10 +1396,9 @@ def _tagged_consumers_ok(name: str, module_stmts=None) -> bool:
                 and x.func.name == name)
     # a handle bound ONCE to the generator call (`it = g(..)`) INSIDE one
     # function, every other use of that name in the same function being
-    # `list(it)`, `for x in it`, a comprehension over it, `it.close()`, or
-    # `with it` as a @contextlib.contextmanager handle: followed as if it were
-    # the call. Scoped per function -- an unrelated `it` in another function
-    # must not poison (or be mistaken for) this one.
+    # `list(it)`, `for x in it`, a comprehension over it, or `it.close()`:
+    # followed as if it were the call. Scoped per function -- an unrelated `it`
+    # in another function must not poison (or be mistaken for) this one.
     for fd in _scope_defs(mod):
         handles = {}
         for n in _walk(fd):
@@ -2246,11 +1427,6 @@ def _tagged_consumers_ok(name: str, module_stmts=None) -> bool:
                     and n.func.name == 'next' and len(n.args) >= 1
                     and isinstance(n.args[0], N.IdentExpr) and n.args[0].name in handles):
                 ok_uses.add(id(n.args[0]))
-            elif isinstance(n, N.WithStmt):
-                for _wi in n.items:
-                    if (isinstance(_wi.expr, N.IdentExpr)
-                            and _wi.expr.name in handles):
-                        ok_uses.add(id(_wi.expr))
             elif (isinstance(n, N.MemberExpr) and isinstance(n.obj, N.IdentExpr)
                     and n.obj.name in handles
                     and n.member in ('gi_frame', 'gi_running', 'gi_code', 'gi_suspended')):
@@ -2336,13 +1512,6 @@ def _tagged_consumers_ok(name: str, module_stmts=None) -> bool:
                 # `yield from g()` forwards the words; the delegating generator
                 # is itself tagged (its delegated kind is 'w')
                 for_iters.add(id(n.value))
-            elif isinstance(n, N.WithStmt):
-                # `with g()` / `with g() as x:` drives a @contextlib.contextmanager
-                # generator through the context-manager protocol (enter/yield
-                # value/exit), not by iterating yielded values as data.
-                for _wi in n.items:
-                    if _is_gcall(_wi.expr):
-                        for_iters.add(id(_wi.expr))
             if isinstance(n, N.CallExpr) and isinstance(n.func, N.IdentExpr) \
                     and n.func.name == name:
                 refs.append(id(n))
@@ -2384,23 +1553,21 @@ def _mixed_generator_callee(stmts: list, g: str):
     flow = _ParamFlow(g, stmts)
     for fd in stmts:
         if (not isinstance(fd, N.FunctionDef) or fd.comptime_params or fd.kwonly
-                or not flow._has_plain(fd.name)):
+                or flow._plain(fd.name) is not fd):
             continue
-        sites: list = flow._sites_of(fd.name)
+        sites = flow._sites_of(fd.name)
         if not sites or any(
                 c.kwargs or any(isinstance(a, N.UnaryOp) and a.op in ('*', '**')
                                 for a in c.args) for c in sites):
             continue
-        params: list = fd.params
-        for pidx in range(len(params)):
-            pname: str = params[pidx][0]
+        for pidx, (pname, _t) in enumerate(fd.params):
             if pname.startswith('*') or any(pidx >= len(c.args) for c in sites):
                 continue
             gen = [c for c in sites
                    if _is_gen_call_of(c.args[pidx], g)
                    or (isinstance(c.args[pidx], N.IdentExpr)
                        and flow.passed_from_source(c, c.args[pidx].name, set(),
-                                                   consumed=False) == 'fed')]
+                                                   consumed=False))]
             if not gen or len(gen) == len(sites):
                 continue
             return fd, pidx, gen
@@ -2469,16 +1636,7 @@ def _specialize_mixed_generator_callers(stmts: list) -> list:
                 nf.name = clone_name
                 c.func = nf
                 _walk_ast_invalidate(c)
-            # An explicit loop, not `next(<genexp>)`: the compiled compiler
-            # raised `'pos'` here (the desugared generator's result slot) while
-            # compiling mojo.middle.coro itself (mojoc87).
-            pos: int = -1
-            for _ti in range(len(trial)):
-                if trial[_ti] is fd:
-                    pos = _ti
-                    break
-            if pos < 0:
-                raise StopIteration
+            pos = next(i for i, s in enumerate(trial) if s is fd)
             trial.insert(pos + 1, clone)
             _walk_ast_invalidate(trial)
             added.append(clone)
@@ -2499,11 +1657,6 @@ NONE_YIELD_CPP_REFUSAL = ("a None yield (bare `yield` / `yield None`) has no val
                           "slot the C++ coroutine path can carry (it would print 0); refused")
 
 
-def _is_none_slot(e) -> bool:
-    """A tuple element that is the literal None (the parser spells it as an IdentExpr)."""
-    return isinstance(e, N.NoneLiteral) or (isinstance(e, N.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(e.name))
-
-
 def _is_none_yield(y) -> bool:
     """A bare `yield` or an explicit `yield None` -- the yield whose value is
     None. Its slot kind in `kinds` is the int64_t fallback (`'i'`), so it
@@ -2513,7 +1666,7 @@ def _is_none_yield(y) -> bool:
     # so the NoneLiteral arm is for any producer that builds the literal node.
     return isinstance(y, N.YieldExpr) and (
         y.value is None or isinstance(y.value, N.NoneLiteral)
-        or (isinstance(y.value, N.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(y.value.name)))
+        or (isinstance(y.value, N.IdentExpr) and y.value.name == 'None'))
 
 
 def _generator_value_kind(fn: N.FunctionDef,
@@ -2535,15 +1688,6 @@ def _generator_value_kind(fn: N.FunctionDef,
             if _is_none_yield(n):
                 has_none = True
                 k = 'i'
-            elif isinstance(n.value, N.IdentExpr) \
-                    and isinstance((env or {}).get(n.value.name), tuple) \
-                    and (env or {}).get(n.value.name, ('',))[0] == 'list':
-                # A BARE list name yields the list itself, not its element:
-                # `_yield_kind`'s IdentExpr arm answers the ELEMENT kind
-                # (for `yield xs[i]` shapes), which typed a bare-list slot
-                # `char *` and printed the header bytes as text. The dict
-                # twin below owns the same shape for dicts.
-                k = 'list'
             else:
                 k = _yield_kind(n.value, env)
             kinds.add(k)
@@ -2567,14 +1711,6 @@ def _generator_value_kind(fn: N.FunctionDef,
             # exactly as a direct sibling delegation does -- fsutil's
             # `iter_files_by_suffix`, see
             # the (since-fixed) c_common/fsutil.py compile failure.
-            if _is_self_delegation(n.value, fn):
-                # `yield from <fn itself>(...)` re-yields what THIS generator
-                # yields; it is not a new source of kind. The fixpoint of a
-                # self-cycle is the kind of the direct yields, so the
-                # delegation contributes nothing rather than the None hole
-                # that `_resolve_gen_kind`'s cycle rule answers (which read
-                # a recursive tuple walk as "mixed tuple / non-tuple").
-                continue
             dk = delegated(n.value, fn) if delegated is not None else None
             kinds.add(dk)
             if dk == 'tuple':
@@ -2636,7 +1772,7 @@ def _generator_value_kind(fn: N.FunctionDef,
     if has_none:
         _tag_kinds = _tag_kinds | {'n'}
     if (None not in kinds
-            and (_as_set(_tag_kinds) <= {'i', 'p', 'd', 'b', 'w', 'n', 'list'})
+            and (_as_set(_tag_kinds) <= {'i', 'p', 'd', 'b', 'w', 'n'})
             and ('w' in _tag_kinds or (len(_tag_kinds) >= 2 and _tag_kinds != {'i', 'b'}))
             and not any(isinstance(x, N.YieldFromExpr) and delegated is not None
                         and delegated(x.value, fn) in ('d', 'b')
@@ -2657,22 +1793,6 @@ def _generator_value_kind(fn: N.FunctionDef,
         return None, f'mixed float / non-float yields (v0)'
     if 'd' in kinds:
         return 'd', ''
-    # A dict yield is its pointer word, typed `MojoDict *` by the consumer.
-    # One kind only: a dict beside any other value has no single slot type
-    # (the int64_t fall-through would print that dict's address).
-    if 'dict' in kinds and (kinds - {'dict'}):
-        return None, 'mixed dict / non-dict yields (v0)'
-    if 'dict' in kinds:
-        return 'dict', ''
-    # A bare list yield is its pointer word, typed `MojoList *` by the
-    # consumer — the dict twin above. One kind only, for the same reason:
-    # beside any other value the int64_t fall-through would print the
-    # list's address, and beside a str the elem-kind answer would print
-    # its header bytes as text (measured).
-    if 'list' in kinds and (kinds - {'list'}):
-        return None, 'mixed list / non-list yields (v0)'
-    if 'list' in kinds:
-        return 'list', ''
     # The int/string sibling of the two checks above. The value slot carries
     # ONE kind and `<base>_value`'s accessor is chosen from it, so a
     # generator that yields an int on one path and a string on another sends
@@ -2954,20 +2074,8 @@ def _compute_pointer_evidence(stmts: list) -> None:
                             changed = True
     # Carried on the node as well: the table is per lower() call, and an imported
     # module's functions are inferred after the importing module's lower() has run.
-    # `_ptr_evidence` is the DURABLE copy of this pass's own answer: a nested
-    # module compile (the importing module's own `_compile_imported_module`
-    # recursion) calls `lower()` too, and its `_compute_pointer_evidence`
-    # clears/refills these bare-name tables -- so a reader that runs AFTER
-    # that recursion (the cpp C++20-coroutine path typing a generator
-    # parameter, `cpp_async._gen_cpp_generator_unit`) saw the LAST module's
-    # evidence, not this one's. Real: `c_common/tables.py` imported by a
-    # consumer, `read_table`'s `infile` was typed `char *` (from string call
-    # sites) instead of the word `isinstance(infile, str)` needs, and the
-    # imported module's generated .cpp failed to compile (the failure
-    # surfaced only as undefined `_mojogen_*` symbols at link).
     for nm, fd in fds.items():
         fd._ptr_forwarded = frozenset(_PTR_FORWARDED.get(nm, ()))
-        fd._ptr_evidence = frozenset(_PTR_EVIDENCE.get(nm, ()))
 
 
 def _index_generator_defs(stmts: list) -> None:
@@ -3024,7 +2132,6 @@ def _register_generator_defs(stmts: list) -> None:
     _index_generator_defs(stmts)
     _GEN_VALUE_KINDS.clear()
     _GEN_RESOLVING.clear()
-    _GEN_SLOT_KINDS.clear()
     _LIST_RET_KINDS.clear()
     _PTR_RET_KINDS.clear()
     _MODULE_STMTS[:] = list(stmts)
@@ -3064,12 +2171,9 @@ def _resolve_gen_kind(name):
 # The kinds a for-loop target can carry in `_static_env`: the scalar
 # yield kinds only. A 'tuple' generator packs its value as a `MojoList *`
 # box that the consumer unpacks into SEVERAL targets, so a single loop
-# variable's SCALAR kind is not 'tuple' — the tuple-unpacking machinery
-# has its own per-slot types (`_generator_tuple_slots`). A single-target
-# loop over a tuple sibling is nevertheless bound, separately in
-# `_static_env`, as a ('tuple', slots) marker so re-yielding that target
-# is a tuple yield of the sibling's shape rather than an untyped hole
-# beside a tuple literal. 'b' IS in here: a `for v in <bool-
+# variable's kind is not 'tuple' — the tuple-unpacking machinery has its
+# own per-slot types (`_generator_tuple_slots`) and is not what a for-loop
+# target's scalar kind is about. 'b' IS in here: a `for v in <bool-
 # yielding sibling>():` target is a `_Bool`, and `_sibling_gen_kind`
 # returning 'b' is what lets the re-yielding generator's own value slot
 # keep the bool rather than widening to int64_t.
@@ -3141,39 +2245,8 @@ def _register_generator_value_kinds(stmts: list) -> None:
     memoizing into `_GEN_VALUE_KINDS` for `_generator_value_kind` to
     consult. See `_resolve_gen_kind` for the recursion and the cycle rule.
     """
-    # Drop any slot-kind memo an earlier pass (the call-site scan, which
-    # reaches `_static_env` before its own tables are complete) computed
-    # too early: a sibling's slot kinds read from a half-built env are
-    # holes where the finished env knows char* slots, and a relayed
-    # tuple typed from those holes mismatches the sibling's own slots.
-    # The resolution below runs after the scan, so a fresh memo is sound.
-    _GEN_SLOT_KINDS.clear()
     for _n in _GEN_DEFS:
         _resolve_gen_kind(_n)
-
-
-def _is_self_delegation(value, fn: N.FunctionDef | None) -> bool:
-    """True for `yield from fn(...)` / `yield from fn` where `fn` is the
-    generator whose kind is being computed (a recursive generator's own
-    delegation). Matched by name, the same resolution `_delegated` uses.
-
-    The method-recursion spelling counts too: `yield from self._find_body(...)`
-    (Lib/email/message.py) re-yields exactly this generator's own yields, so
-    it contributes no second kind — but `_delegated` answers None for a
-    member call, which read as a non-tuple delegation beside tuple yields
-    and refused the whole generator as "mixed tuple / non-tuple". Restricted
-    to a `self`/`cls` receiver: a same-named method on another receiver is a
-    DIFFERENT generator whose kind must still be contributed."""
-    if fn is None:
-        return False
-    target = value.func if isinstance(value, N.CallExpr) else value
-    if isinstance(target, N.IdentExpr):
-        return _cm_as_str(target.name) == _cm_as_str(fn.name)
-    if isinstance(target, N.MemberExpr):
-        return (_cm_as_str(target.member) == _cm_as_str(fn.name)
-                and isinstance(target.obj, N.IdentExpr)
-                and _cm_as_str(target.obj.name) in ('self', 'cls'))
-    return False
 
 
 def _delegated(value, fn: N.FunctionDef = None):
@@ -3359,8 +2432,7 @@ def _async_return_kinds(fn: N.FunctionDef) -> set:
         d = getattr(node, '__dict__', None)
         if not d:
             return
-        for _key in _ast_field_names(node):
-            v = getattr(node, _key, None)
+        for _key, v in vars(node).items():
             if not (isinstance(v, list) and v and _looks_like_stmt_list(v)):
                 continue
             for child in v:
@@ -3441,9 +2513,7 @@ def _register_async_result_kinds(stmts: list, closure_stmts: list = ()) -> None:
     all_stmts = list(stmts)
     for sub in closure_stmts:
         if isinstance(sub, (list, tuple)):
-            # A module with no async def anywhere records nothing below (see `_cm_facts`).
-            if _cm_has_async(sub):
-                all_stmts.extend(sub)
+            all_stmts.extend(sub)
         else:
             all_stmts.append(sub)
     # Track nesting to avoid conflating nested async functions with same names
@@ -3481,10 +2551,9 @@ def _register_async_result_kinds(stmts: list, closure_stmts: list = ()) -> None:
                                              _async_result_kind(m))
                         _walk_async_funcs(getattr(m, 'body', []) or [], inside_ordinary_func=False, inside_async_func=is_async)
                 continue
-            for k in _ast_field_names(n):
-                if k == 'line' or k == 'col':
+            for k, v in list(getattr(n, '__dict__', {}).items()):
+                if k in ('line', 'col'):
                     continue
-                v = getattr(n, k, None)
                 if isinstance(v, list):
                     _walk_async_funcs(v, inside_ordinary_func, inside_async_func)
                 elif hasattr(v, '__dict__') and v is not n:
@@ -3528,8 +2597,7 @@ def _register_async_result_kinds(stmts: list, closure_stmts: list = ()) -> None:
                                 _ASYNC_HANDLE_KIND_BY_FUNC.setdefault(func_name, {})
                                 _note_async_kind(_ASYNC_HANDLE_KIND_BY_FUNC[func_name], _cm_as_str(var), kind)
                     # recurse into nested structures
-                    for k in _ast_field_names(n):
-                        v = getattr(n, k, None)
+                    for k, v in list(vars(n).items()):
                         if k in ('line', 'col'):
                             continue
                         if isinstance(v, list) and v and _looks_like_stmt_list(v):
@@ -3537,8 +2605,7 @@ def _register_async_result_kinds(stmts: list, closure_stmts: list = ()) -> None:
                         elif hasattr(v, '__dict__') and not isinstance(v, N.FunctionDef):
                             _walk_with_func([v], func_name)
                 else:
-                    for k in _ast_field_names(n):
-                        v = getattr(n, k, None)
+                    for k, v in list(vars(n).items()):
                         if k in ('line', 'col'):
                             continue
                         if isinstance(v, list) and v and _looks_like_stmt_list(v):
@@ -3666,21 +2733,12 @@ def cpp_value_slot_refusal(fn: N.FunctionDef, slot_ctype: str, struct_def=None) 
     return None
 
 
-# The most argument slots (a method's receiver included) the runtime's
-# `__mojo_gen_new_<n>` constructors cover (runtime/fire_coro_gen.c). A generator
-# with more used to lower fine and then reference `__mojo_gen_new_9`, which does
-# not exist, at LINK (the compiler's own `_trait_method_requirements`).
-MAX_GEN_SLOTS = 12
-
-
 def _eligible(fn: N.FunctionDef, struct_name: str | None = None,
               struct_def=None, prop_names: dict | None = None) -> tuple[bool, str]:
     if fn.is_async:
         return False, 'async'
     if getattr(fn, 'comptime_params', None):
         return False, 'comptime params'
-    if len(getattr(fn, 'params', None) or []) > MAX_GEN_SLOTS:
-        return False, f'too many parameters (the runtime constructs at most {MAX_GEN_SLOTS} slots)'
     _decos = getattr(fn, 'decorators', None) or []
     # `@contextlib.contextmanager` (dotted or bare) is the ONE decorator a
     # generator may carry without changing what this backend has to emit, so
@@ -3787,17 +2845,10 @@ def _eligible(fn: N.FunctionDef, struct_name: str | None = None,
         # method outright.
         _rcv = method_receiver_kind(fn)
         _is_cm = (_rcv == 'cls')
-        _has_sm = False
-        for _d in _decos:
-            if _cm_as_str(_d) == 'staticmethod':
-                _has_sm = True
-        _is_static = (_rcv == '' and bool(_decos) and _has_sm)
+        _is_static = (_rcv == '' and bool(_decos)
+                      and 'staticmethod' in [d for d in _decos])
         if not _is_static:
-            # `_cm_as_str`: the first parameter's name is an erased tuple slot in the compiled compiler,
-            # and `slot != 'self'` compares handles, so every generator METHOD was refused here
-            # (bootstrap-stage2-dumps:myinterpreter.py, `Template.__iter__`).
-            _p0 = params[0] if params else None
-            if not params or _cm_as_str(_p0[0]) != ('cls' if _is_cm else 'self'):
+            if not params or params[0][0] != ('cls' if _is_cm else 'self'):
                 return False, (f'generator method without a plain '
                                f'{"cls" if _is_cm else "self"} first param (v0)')
             params = params[1:]   # self/cls is handled by the codegen
@@ -3902,24 +2953,12 @@ def _ambiguous_yielded_params(fn: N.FunctionDef,
     agree on a statically-known kind was already resolved by
     `_scan_callsite_param_kinds` into `_CALLSITE_PARAM_KINDS` and typed
     correctly by `_static_env`. Only the genuinely ambiguous remainder — a
-    provable disagreement OR a single untypable call site — is reported.
-
-    Two appearances inside a yield value never set the slot's kind and are
-    not reported: an ident that is only the RECEIVER of a member access
-    (`preferencelist.index(subtype)` — the call's result kind is the slot's,
-    measured on Lib/email/message.py's `_find_body`), and a bare tuple
-    ELEMENT whose param is hole-only (`_CALLSITE_PARAM_HOLE_ONLY`: no call
-    site proved any kind, so the element crosses in the pointer-bits word
-    slot `_generator_tuple_slots` gives an unknown-kind element — the same
-    slot a `'list:<elem>'` element crosses in — and there is no proven
-    scalar kind for it to misread). A direct yield of the same param, and
-    any appearance of a param with a PROVEN disagreement, stay refused."""
+    provable disagreement OR a single untypable call site — is reported."""
     bad = _CALLSITE_PARAM_CONFLICTS.get(getattr(fn, 'name', None)) or set()
     if not bad:
         return set()
-    hole_only = _CALLSITE_PARAM_HOLE_ONLY.get(getattr(fn, 'name', None)) or set()
     params = fn.params
-    if struct_name is not None and params and _cm_as_str(params[0][0]) in ('self', 'cls'):
+    if struct_name is not None and params and params[0][0] in ('self', 'cls'):
         params = params[1:]
     names = {p[0] for p in params}
     # A `for` loop over a conflicted parameter yields that parameter's
@@ -3950,60 +2989,26 @@ def _ambiguous_yielded_params(fn: N.FunctionDef,
     for n in _walk(fn):
         if not isinstance(n, N.YieldExpr):
             continue
-        # A parameter that only reaches the yield as an ARGUMENT of a call whose result
-        # kind, not the argument kind, sets the slot does not set the slot's kind. That
-        # includes calls to this module's own functions (the callee's return kind) and
-        # str methods whose result is always `str` regardless of the argument kinds, such
-        # as `sep.join(xs)` and `fmt.format(...)`.
+        # A parameter that only reaches the yield as an ARGUMENT of a call to one of this
+        # module's own functions does not set the slot's kind: the call's result does (the
+        # callee's return kind). `yield _mojo_next(iterator)` is a yield of whatever
+        # `_mojo_next` returns, not of `iterator`.
         passed_through = set()
         for c in _walk(n.value):
-            if not isinstance(c, N.CallExpr):
-                continue
-            skip_args = False
-            if isinstance(c.func, N.IdentExpr) and c.func.name in _MODULE_FUNC_NAMES:
-                skip_args = True
-            elif isinstance(c.func, N.MemberExpr) and c.func.member in ('join', 'format'):
-                skip_args = True
-            if skip_args:
+            if (isinstance(c, N.CallExpr) and isinstance(c.func, N.IdentExpr)
+                    and c.func.name in _MODULE_FUNC_NAMES):
                 for a in c.args:
                     for sub in _walk(a):
                         passed_through.add(id(sub))
-        # Receivers: the `obj` at the root of a member-access chain inside
-        # the yield value (`preferencelist` in `preferencelist.index(x)`).
-        # The slot takes the ACCESS's result kind, never the receiver's, so
-        # a conflicted receiver param is not an ambiguous slot.
-        recv_ids = set()
-        for m in _walk(n.value):
-            if not isinstance(m, N.MemberExpr):
-                continue
-            _o = m.obj
-            while isinstance(_o, N.MemberExpr):
-                _o = _o.obj
-            if isinstance(_o, N.IdentExpr):
-                recv_ids.add(id(_o))
-        # Bare tuple elements: a direct `yield (k, part)` element crosses in
-        # its tuple slot, not the scalar value slot. Admitted only for a
-        # hole-only param (see the docstring); a proven disagreement there
-        # is exactly the misread this gate refuses.
-        bare_elem_ids = set()
-        if isinstance(n.value, N.TupleExpr):
-            for _e in n.value.elements:
-                if isinstance(_e, N.IdentExpr):
-                    bare_elem_ids.add(id(_e))
         for ident in _walk(n.value):
             if not isinstance(ident, N.IdentExpr):
                 continue
-            if id(ident) in passed_through or id(ident) in recv_ids:
+            if id(ident) in passed_through:
                 continue
             if ident.name in bad and ident.name in names:
-                _resolved = ident.name
+                out.add(ident.name)
             elif ident.name in via:
-                _resolved = via[ident.name]
-            else:
-                continue
-            if id(ident) in bare_elem_ids and _resolved in hole_only:
-                continue
-            out.add(_resolved)
+                out.add(via[ident.name])
     return out
 
 
@@ -4068,42 +3073,6 @@ _PLAIN_CALLSITE_PARAM_KINDS: dict[str, dict[str, str]] = {}
 # only for its two narrower contributing causes and its stdlib measurements.
 _CALLSITE_PARAM_CONFLICTS: dict[str, set] = {}
 
-# Generator name -> set of unannotated param names whose call-site evidence
-# is HOLES ONLY: every observing call site contributed `None` (the static
-# scan could not type the argument at all) and NO site proved any scalar or
-# container kind. The hole-vs-disagreement distinction `_classify` already
-# computes when it records a conflict: a param in BOTH registries had no
-# proven kind anywhere, while a param only in `_CALLSITE_PARAM_CONFLICTS`
-# had at least one site prove a kind the others contradict (or a hole beside
-# a proven kind). `_ambiguous_yielded_params` admits exactly one shape for
-# the hole-only half — a bare tuple element, whose slot is the pointer-bits
-# word slot (`''` -> `int64_t` in `_generator_tuple_slots`, the same slot a
-# `'list:<elem>'` element crosses in) — because no proven scalar kind exists
-# for the slot to misread; a direct yield or a proven disagreement stays
-# refused. Lib/email/message.py's `_find_body(part, preferencelist)` (every
-# site passes `self` / a subpart / a candidate the scalar scan cannot type)
-# is the measured shape. Populated fresh by `_classify`, like its twin.
-_CALLSITE_PARAM_HOLE_ONLY: dict[str, set] = {}
-
-# Generator/async-def name -> {unannotated-param-name: (container C type,
-# dict value C type or None)} (`MojoList *` / `MojoDict *`), from the same
-# whole-module call-site walk and the same verdict rule as
-# `_CALLSITE_PARAM_KINDS`: record the slot only when every observing call
-# site agrees. This is the CONTAINER half of the parameter evidence a
-# synthesized coroutine body needs; the second slot is a dict's VALUE type,
-# which a `d[k]` read needs and the container type alone does not give.
-#
-# It is deliberately a separate table rather than a third tuple kind in
-# `_CALLSITE_PARAM_KINDS`: those kinds are the generator's fixed-VALUE-slot
-# contract, and a dict has no scalar yield kind at all. Folding `('dict', k)`
-# into that table would resolve a slot that used to be a HOLE (a refusal) and
-# let `def g(x): yield x` called with a dict compile into an int64_t slot
-# holding a dict pointer — the exact silent miscompile the hole rule refuses.
-# A container is a fact about how the parameter is CONSUMED (`for`, `sorted`,
-# `d[k]`), not about what it yields, so it gets its own table and its own
-# reader: `_mark_coro_param_elem_kinds`.
-_CALLSITE_PARAM_CONTAINERS: dict[str, dict[str, str]] = {}
-
 # Local/param names bound from create_task/create_raising_task in the async
 # def CURRENTLY being lowered -- set by _lower_one_async(_gen) before it
 # calls _rewrite_async_stmts, so _await_drive_stmts can tell an `await
@@ -4111,35 +3080,6 @@ _CALLSITE_PARAM_CONTAINERS: dict[str, dict[str, str]] = {}
 # handle>` (Awaitable-protocol waiter-list park). Same per-lower() lifetime
 # and single-threaded rationale as _PARAM_NAMES.
 _TASK_VARS: set = set()
-
-# Local/param names bound to a CALLABLE VALUE in the async def currently
-# being lowered -- parameters (the shim's `_run_word(w)` shape), locals
-# aliased from one (`f = w`), and locals bound from a bare async-def name
-# (`w = mul`). Set by _lower_one_async(_gen) beside _TASK_VARS, same
-# lifetime and rationale. `_await_drive_stmts`/`_async_for_drive_stmts`
-# consult it to tell a fresh `await f(args)` on a DEFINED async def
-# (construct via f's own `{base}_start`) from `await w(args)` on a
-# callable word, whose only correct construction is the ordinary call
-# through the word -- the emitter's fnptr/dyn dispatch
-# (`mojo_fnptr_call_N` / `mojo_dyn_call`, the same runtime dispatch
-# `_cpp_dyn_call_expr` packs for on the cpp backend). Building
-# `{base}_start` for a word manufactured a weak stub
-# (`__mgco_<module>_<param>_start: unavailable in compiled mode`) and
-# drove a no-op: the one stub left in the stage-1 closure dump
-# (`__mgco_contextlib_w_start`). Scope-blind like `_TASK_VARS`: evidence
-# is collected over the whole function tree (nested defs included) by
-# name, which is the same approximation `_scan_task_vars` already makes.
-_CALLABLE_WORD_VARS: set = set()
-
-# Parameter annotations that cannot hold a callable value, so a param
-# carrying one is never callable-word evidence. Unannotated params (the
-# shim shape, and every probe shape) are evidence; a struct-typed param
-# is excluded via `_STRUCT_NAMES` at scan time.
-_NONCALLABLE_PARAM_ANNS = frozenset((
-    'Int', 'Int8', 'Int16', 'Int32', 'Int64', 'Int128',
-    'UInt', 'UInt8', 'UInt16', 'UInt32', 'UInt64', 'UInt128',
-    'Bool', 'Float16', 'Float32', 'Float64', 'str', 'String',
-))
 
 # The result kind of the async unit `_rewrite_async_stmts` is lowering right
 # now (a one-cell box, like `_CVAR`'s single-threaded per-unit state; set by
@@ -4178,51 +3118,6 @@ _ASYNC_METHOD_NAMES: set = set()
 # same-module only -- a cross-module `async def` callee is not visible to
 # this pass, so a var bound from one is still refused rather than guessed.
 _ASYNC_FN_NAMES: set = set()
-
-# Bare names of EVERY top-level `async def` in the module currently being
-# lowered, eligible or not -- populated fresh at the top of each lower()
-# call next to _MODULE_FUNC_NAMES. The await-eligibility coherence check
-# (`_bare_await_callee_refused`) asks of a bare-name await callee in this
-# module: claimed by the stack-switch lowering (_ASYNC_FN_NAMES) or not?
-# An unclaimed module callee was refused the stack-switch path and falls
-# to the C++ backend, whose `_mojoasync_*_start` the A3 drive loop cannot
-# drive -- addressing it as `__mgco_<module>_<name>_start` emits a weak
-# stub. Same-module only, exactly like _ASYNC_FN_NAMES: an imported
-# callee is not judged here (its defining module's own lower() decided
-# its backend when it was compiled).
-_MODULE_ASYNC_NAMES: set = set()
-
-# This module's OWN top-level `async def` FunctionsDefs by bare name --
-# plain async defs and async GENERATORS in twin tables, filled fresh at
-# the top of each lower() call (before the method fixpoint, so eligibility
-# can consult them in any source order). The evidence `_await_stmt_ok`'s
-# bare-name arm needs: `await f(...)` drives a coroutine constructed by
-# calling `__mgco_<f>_start`, which exists ONLY when `f` is one of these
-# defs AND that def itself passes `_eligible_async*`. Anything else the
-# old rule waved through by spelling alone -- a local bound to a nested
-# closure returned from a factory (`inner = Deco()(work); await inner()`),
-# an imported async function, `await anext(g)`, a parameter callee --
-# emitted a call to a `_start` symbol no backend defines, which the
-# ordinary lowering stubbed as "unavailable in compiled mode" returning
-# 0 (measured: prints the stub message + 0 where CPython prints 42).
-# Refusing those shapes HERE makes the containing function
-# stack-switch-INELIGIBLE instead of silently wrong: it falls to the
-# C++20 backend, which either lowers it correctly (its param-callee /
-# anext arms) or refuses it by name at generation. Deliberately
-# same-module only, like `_ASYNC_FN_NAMES`: a cross-module bare-name
-# await measured as the same stub (`__mgco_afn_start`), so no working
-# shape is lost by refusing it on this backend.
-_TOP_ASYNC_FNS: dict = {}
-_TOP_ASYNC_GEN_FNS: dict = {}
-
-# Names whose eligibility `_bare_async_callable_ok` is currently
-# recomputing, up-stack: async defs that await EACH OTHER (a cycle) are
-# judged optimistically at the back-edge -- if either passes every other
-# check the main lower loop lowers both and both `_start` symbols exist;
-# if one fails another check it is refused there and its caller is
-# refused at drive time by the ordinary eligibility re-check in the
-# main loop. Cleared at the top of each lower() call.
-_ELIG_CHECKING: set = set()
 
 # Names of every StructDef in the module currently being lowered --
 # populated fresh at the top of each lower() call. Lets a struct-typed
@@ -4341,8 +3236,7 @@ def _rewrite_native_future_refs(stmts: list) -> list:
             node.args = []
             if hasattr(node, 'kwargs'):
                 node.kwargs = []
-        for k in _ast_field_names(node):
-            v = getattr(node, k, None)
+        for k, v in list(vars(node).items()):
             if k in ('line', 'col'):
                 continue
             if k in ('type_ann', 'return_type') and v in _NATIVE_FUTURE_CLASSES:
@@ -4362,7 +3256,7 @@ def _rewrite_native_future_refs(stmts: list) -> list:
             if not (isinstance(s, N.StructDef) and s.name in _NATIVE_FUTURE_CLASSES)]
 
 
-def _resolve_call_args(name: str, node: gimple_ctypes.CallExpr, cvar: str) -> list:
+def _resolve_call_args(name: str, node, cvar: str) -> list:
     """Positional args, in order, for a call to `name(...)` -- resolving
     any keyword arguments via _PARAM_NAMES when known. Falls back to
     positional-only (kwargs dropped) if `name` wasn't seen -- the emitted
@@ -4437,103 +3331,6 @@ def _await_target_name(node) -> str | None:
     return None
 
 
-def _bare_async_callable_ok(name, nested_names, shadow_names) -> bool:
-    """True iff a bare-name `await name(...)` in the body being judged
-    constructs its coroutine from a `_start` symbol THIS backend will
-    actually emit: a nested `async def` of this very body (hoisted and
-    qualified by `_drive_callee_base`), or this module's own top-level
-    plain `async def` that itself passes `_eligible_async`. A name the
-    body binds itself (parameter, local) shadows any top-level def of
-    the same spelling -- the drive loop is name-based, so accepting it
-    would call the top-level function instead of the bound value.
-    Everything else (a returned nested closure, an import, anext, a
-    parameter callee, an async GENERATOR) is refused here so the caller
-    falls to the C++ backend instead of stubbing -- see
-    `_TOP_ASYNC_FNS`'s comment for the measurements."""
-    if name in nested_names:
-        return True
-    if name in shadow_names:
-        return False
-    fn = _TOP_ASYNC_FNS.get(name)
-    if fn is None:
-        return False
-    if name in _ELIG_CHECKING:
-        return True
-    _ELIG_CHECKING.add(name)
-    try:
-        return _eligible_async(fn)[0]
-    finally:
-        _ELIG_CHECKING.discard(name)
-
-
-def _bare_async_gen_ok(name, nested_names, shadow_names) -> bool:
-    """The `_async_for_drive_stmts` twin of `_bare_async_callable_ok`:
-    `async for x in name(...):` only ever drives a compiled async
-    GENERATOR, so the whitelist is this body's nested async defs plus
-    this module's own top-level async generators that pass
-    `_eligible_async_gen`."""
-    if name in nested_names:
-        return True
-    if name in shadow_names:
-        return False
-    fn = _TOP_ASYNC_GEN_FNS.get(name)
-    if fn is None:
-        return False
-    if name in _ELIG_CHECKING:
-        return True
-    _ELIG_CHECKING.add(name)
-    try:
-        return _eligible_async_gen(fn)[0]
-    finally:
-        _ELIG_CHECKING.discard(name)
-
-
-def _dyn_arg_ok(a, double_names) -> bool:
-    """One argument of an await-through-value call: a literal (packed
-    kinded by the drive arm), or a name whose static kind is not double
-    (a double name packed as an int word would silently truncate; a
-    double LITERAL travels kinded and the runtime refuses it loudly
-    for callees that cannot take a float register)."""
-    if isinstance(a, (N.StringLiteral, N.TstringLiteral, N.FloatLiteral,
-                      N.BoolLiteral, N.IntLiteral)):
-        return True
-    if isinstance(a, N.IdentExpr):
-        return _cm_as_str(a.name) not in double_names
-    return False
-
-
-def _dyn_args_ok(inner, double_names) -> bool:
-    """The argument half of `_dyn_value_call_ok`: every positional is a
-    literal or a non-double name (no star spreads -- the composition
-    arm packs positionally only) and every keyword value likewise."""
-    for _a in (getattr(inner, 'args', None) or []):
-        if isinstance(_a, N.UnaryOp):
-            return False
-        if not _dyn_arg_ok(_a, double_names):
-            return False
-    for _kn, _kv in (getattr(inner, 'kwargs', None) or []):
-        if not _dyn_arg_ok(_kv, double_names):
-            return False
-    return True
-
-
-def _dyn_value_call_ok(inner, name, shadow_names, call_bound_names,
-                       double_names) -> bool:
-    """True iff `await name(...)` is the composition shape: `name` is a
-    local this body bound FROM A CALL (`f = make()`, `inner =
-    Deco()(work)`), so the value it holds at run time is a callable
-    word the runtime composition helper (`__mojo_async_run_dyn_value`)
-    can call and drive on either backend's registry. A parameter (no
-    call binding in this body) or a name bound from a non-call keeps
-    the round-2 loud refusal -- its provenance, and therefore whether
-    the word is callable at all, is not established here. Star spreads
-    keep the refusal too: the composition arm packs positionally only
-    (the C++ param-callee arm remains the fallback for those)."""
-    if name not in shadow_names or name not in call_bound_names:
-        return False
-    return _dyn_args_ok(inner, double_names)
-
-
 def _await_held_handle(node):
     """`await task^` / `await task` -- awaiting an ALREADY-CONSTRUCTED
     coroutine handle (e.g. one held from create_task/create_raising_task),
@@ -4558,50 +3355,18 @@ def _is_async_method_call(node) -> bool:
     drive loop constructs the coroutine by leaving the `<obj>.<method>(...)`
     call in place -- the ordinary type-aware codegen lowers it to
     `__mgco_<Struct>_<method>_start(obj, args...)` via _generator_method_api
-    -- then drives it exactly like a top-level `await f(args)`.
-
-    Keyword arguments ride along unchanged: the parser records keyword-only
-    parameters in `fn.params` itself, so `<base>_start` carries their slots
-    and the ordinary call lowering binds them by name (with defaults from
-    `param_defaults`), exactly as for a top-level awaited function. The old
-    blanket `not kwargs` refusal pushed `await obj.m(commands=X)` shapes
-    (Lib/pdb.py's `set_trace_async`) off the stack-switch path entirely,
-    where the ctor call beside them then refused in the cpp emitter."""
+    -- then drives it exactly like a top-level `await f(args)`."""
     return (isinstance(node, N.CallExpr) and isinstance(node.func, N.MemberExpr)
-            and node.func.member in _ASYNC_METHOD_NAMES)
+            and node.func.member in _ASYNC_METHOD_NAMES
+            and not getattr(node, 'kwargs', None))
 
 
-def _await_stmt_ok(s, task_vars: set, nested_names=frozenset(),
-                   shadow_names=frozenset(), call_bound_names=frozenset(),
-                   double_names=frozenset(), callable_words=frozenset(),
-                   capturing_nested=frozenset()) -> bool:
+def _await_stmt_ok(s, task_vars: set) -> bool:
     inner = s.value.value
     if _is_asyncio_sleep_call(inner) or _is_asyncio_sock_recv_call(inner):
         return True
-    _tn = _await_target_name(inner)
-    if _tn is not None:
-        # A DIRECT await of a capturing nested def of this (async)
-        # body: the callee materializes as the C++ nested closure
-        # (see `_nested_def_captures`), so the SS drive addresses it
-        # through the dyn-value helper, not a `__mgco_` `_start` --
-        # admitted only under the dyn arm's argument discipline
-        # (no spreads, no double names). Capture-free nested defs
-        # keep the defined-callee whitelist below (SS-hoisted).
-        if _cm_as_str(_tn) in capturing_nested:
-            return _dyn_args_ok(inner, double_names)
-        if _bare_async_callable_ok(_tn, nested_names, shadow_names):
-            return True
-        # A callable WORD -- a parameter/alias proven by
-        # `_scan_callable_word_vars` to hold a callable value. The
-        # stack-switch lowering (`_await_drive_stmts`) leaves this call as
-        # an ordinary dyn call through the word, so it is eligible here,
-        # exactly as `_bare_await_callee_refused` exempts it. Without this
-        # the whitelist refuses `await w()` (a param callee), the C++ twin
-        # refuses it too, and the module falls back to source.
-        if _cm_as_str(_tn) in callable_words:
-            return True
-        return _dyn_value_call_ok(inner, _tn, shadow_names,
-                                  call_bound_names, double_names)
+    if _await_target_name(inner) is not None:
+        return True
     if _is_future_wait_call(inner):
         return True
     if _is_async_method_call(inner):
@@ -4638,119 +3403,6 @@ def _scan_task_vars(fn: N.FunctionDef) -> set:
             if name:
                 tv.add(name)
     return tv
-
-
-def _nested_def_captures(fn: N.FunctionDef, nested_def) -> bool:
-    """True iff the `async def` directly nested in `fn`'s body reads a
-    name `fn` binds (parameter or local) without binding it itself --
-    a closure capture. This is the split the stack-switch hoist
-    itself makes: a capture-free nested def of an async body is
-    hoisted to a `__mgco_` unit the SS drive loop can resume, while a
-    capturing one is left to the C++ nested-closure pass (measured:
-    its word is a cpp `{base}_make_closure` bound method whose
-    `_start` returns a `MojoAsync *` the SS resume loop dereferences
-    as a `MojoGenerator *` -- rc138 crash, where CPython answers the
-    captured sum). Capturing nested defs therefore route through
-    the cross-backend dyn-value drive (`__mojo_async_run_dyn_value`)
-    at both eligibility (`_async_awaits_ok`) and lowering
-    (`_lower_one_async`'s value-name set), never the SS loop."""
-    _enc = _await_bound_names(fn)
-    _own = _scope_bound_names(nested_def)
-    for _n in _walk(nested_def):
-        if isinstance(_n, N.IdentExpr):
-            _nm = _cm_as_str(_n.name)
-            if _nm in _enc and _nm not in _own:
-                return True
-    return False
-
-
-def _capturing_nested_names(fn: N.FunctionDef) -> set:
-    """Names of the `async def`s directly in `fn`'s body that capture
-    `fn`'s names (`_nested_def_captures`)."""
-    _out = set()
-    for _s in (getattr(fn, 'body', None) or []):
-        if (isinstance(_s, N.FunctionDef)
-                and getattr(_s, 'is_async', False)
-                and _nested_def_captures(fn, _s)):
-            _out.add(_cm_as_str(_s.name))
-    return _out
-
-
-def _scan_callable_word_vars(fn: N.FunctionDef) -> set:
-    """Names in `fn`'s tree bound to a callable VALUE -- the evidence
-    `_await_drive_stmts` needs to leave a fresh `await w(args)` as an
-    ordinary call through the word instead of building a nonexistent
-    `{base}_start` for it.
-
-    Three provenances, matching the cpp backend's dynamic-word gate
-    (`_cpp_callee_is_dynamic_word`'s param/word-local proofs) as far as
-    this middle tier can prove them statically:
-
-      * a parameter of `fn` or of any nested def in its tree (the
-        `async def _run_word(w)` shim shape -- a word the CALLER filled
-        with a compiled async function's `_start` pointer or a closure
-        word), excluding `self`/`cls` and params annotated with a
-        scalar or struct type, which cannot hold a callable;
-      * a local bound from such a name (`f = w`), transitively;
-      * a local bound from a bare async-def name (`w = mul`, a nested
-        `async def`'s name included -- its value materializes as the
-        hoisted unit's `_start` word; a CAPTURING nested def's name
-        is excluded here and admitted as dyn-value provenance
-        instead, see `_nested_def_captures`).
-
-    A name bound from anything else (a literal, a call result, an
-    arithmetic expression) is deliberately NOT evidence: `n = 1;
-    await n(2)` then keeps the defined-callee construction (and, on
-    the cpp backend, its honest whole-module refusal) instead of a
-    dynamic call through an integer. Pinned by
-    `test_await_callable_param_gimple.py`."""
-    cv = set()
-    async_sources = set(_ASYNC_FN_NAMES)
-    for node in _walk(fn):
-        if not isinstance(node, N.FunctionDef):
-            continue
-        if getattr(node, 'is_async', False):
-            async_sources.add(_cm_as_str(node.name))
-        for pn, pa in (getattr(node, 'params', None) or []):
-            pname = _cm_as_str(pn).lstrip('*')
-            if not pname or pname in ('self', 'cls'):
-                continue
-            if pa is not None:
-                pann = _cm_as_str(pa)
-                if pann in _NONCALLABLE_PARAM_ANNS or pann in _STRUCT_NAMES:
-                    continue
-            cv.add(pname)
-    # A local bound from a CAPTURING nested async def of this body
-    # (`f = inner` where inner closes over this body's names) is
-    # deliberately NOT callable-word evidence: its word materializes
-    # as the C++ nested closure's bound method, whose handle the SS
-    # resume loop cannot drive (see `_nested_def_captures`). Those
-    # locals are admitted instead as dyn-value provenance
-    # (`_async_awaits_ok`'s widened call-bound set), which packs the
-    # arguments and drives either backend's handle. Capture-free
-    # nested defs keep the evidence below (SS-hoisted `_start` word).
-    _cap_nested = _capturing_nested_names(fn)
-    binds = []
-    for s in _walk(fn):
-        if not isinstance(s, (N.AssignStmt, N.VarDecl)):
-            continue
-        val = getattr(s, 'value', None)
-        if not isinstance(val, N.IdentExpr):
-            continue
-        tname = _cm_as_str(s.name) if isinstance(s, N.VarDecl) else (
-            _cm_as_str(s.target.name)
-            if isinstance(s.target, N.IdentExpr) else None)
-        if tname:
-            binds.append((tname, _cm_as_str(val.name)))
-    changed = True
-    while changed:
-        changed = False
-        for tname, src in binds:
-            if tname not in cv and (src in cv or (src in async_sources
-                                                  and src not in _cap_nested)):
-                cv.add(tname)
-                changed = True
-    return cv
 
 
 def _scan_handle_vars(fn: N.FunctionDef, coro_names: set) -> set:
@@ -4830,22 +3482,12 @@ def _sole_await_arg(call):
     is the call's SOLE argument (positional or keyword), else None. Two
     arguments where one is an await is deliberately not matched: hoisting
     the second would jump it ahead of the first's evaluation."""
-    # Index loops over typed list views, not a comprehension and a `for _kn, kv in
-    # kwargs` unpack: on the self-hosted path the pair target is a boxed word and
-    # `mojo_list_get_int` read a keyword pair's slot through a non-list (SIGSEGV in
-    # stage2's `hoist_awaits_from_call_args` for any call).
-    _args = _as_list(call.args)
-    _found: list = []
-    for _ai in range(len(_args)):
-        if isinstance(_args[_ai], gimple_ctypes.AwaitExpr):
-            _found.append(_args[_ai])
-    if len(_args) > 0 and len(_args) != 1:
+    _found = [a for a in call.args if isinstance(a, gimple_ctypes.AwaitExpr)]
+    if call.args and len(call.args) != 1:
         return None
-    _kws = _as_list(call.kwargs)
-    for _ki in range(len(_kws)):
-        _kv = _kws[_ki][1]
-        if isinstance(_kv, gimple_ctypes.AwaitExpr):
-            _found.append(_kv)
+    for _kn, kv in (getattr(call, 'kwargs', None) or []):
+        if isinstance(kv, gimple_ctypes.AwaitExpr):
+            _found.append(kv)
     return _found[0] if len(_found) == 1 else None
 
 
@@ -5096,238 +3738,18 @@ def hoist_awaits_from_call_args(fn: N.FunctionDef) -> None:
     _walk_ast_invalidate(fn)
 
 
-def _await_bound_names(fn: N.FunctionDef) -> set:
-    """Names `fn` binds itself (parameters and locals), minus the nested
-    `async def`s lexically in its body: those the hoist lifts and the drive
-    loop addresses by qualified base, so their names are callees the
-    stack-switch lowering CAN construct. Star prefixes are stripped --
-    the parser keeps `*args`' star in the parameter name, but a callee
-    is spelled bare."""
-    _bound = {_cm_as_str(_b).lstrip('*') for _b in _scope_bound_names(fn)}
-    _bound -= _nested_async_names(fn.body)
-    return _bound
-
-
-def _bare_await_callee_refused(fn: N.FunctionDef, name, bound: set, cword=frozenset()) -> bool:
-    """Is bare-name await callee `name` one the stack-switch drive loop
-    cannot construct a coroutine from? Two shapes, both of which used to
-    emit a weak `__mgco_<module>_<name>_start` stub and read the stub's 0
-    as the awaited result:
-
-    - `name` is bound by `fn` itself (parameter/local) WITHOUT
-      callable-word evidence (`_scan_callable_word_vars`): a callable
-      VALUE the drive loop cannot construct. With evidence the drive
-      loop dyn-constructs through the word instead (below); without it
-      the C++ backend is the honest owner (`_cpp_dyn_call_expr`), so
-      refuse stack-switch here.
-    - `name` is a top-level `async def` of THIS module that the
-      stack-switch eligibility fixpoint did not claim
-      (`_MODULE_ASYNC_NAMES` minus `_ASYNC_FN_NAMES`): it fell to the
-      C++ backend, whose `_mojoasync_*_start` returns a MojoAsync frame
-      the A3 `__mojo_gen_*` drive loop cannot resume. Backend coherence
-      is a fixpoint property (a caller is only A3-eligible once every
-      module callee it awaits is), which is why lower() claims names
-      through the same fixpoint that judges methods. Self-recursion is
-      exempt: a function claiming itself is the fixpoint's own fixed
-      point, not a missing callee.
-    """
-    _nm = _cm_as_str(name)
-    if _nm in bound and _nm not in cword:
-        # Callable-WORD evidence (a parameter/local proven to hold a
-        # callable value -- _scan_callable_word_vars) keeps the
-        # stack-switch lowering: _await_drive_stmts then constructs the
-        # handle through the ordinary dyn call instead of a _start name
-        # (the a20bu2 mechanism; without this exemption the refusal
-        # routes those shapes to the C++ backend and single-.ci builds
-        # link-fail on the companion externs). Evidence-less bound
-        # callees keep the refusal.
-        return True
-    return (_nm in _MODULE_ASYNC_NAMES
-            and _nm != _cm_as_str(fn.name)
-            and _nm not in _ASYNC_FN_NAMES)
-
-
-def _async_cm_sibling_eligible(sdef, m: N.FunctionDef) -> bool:
-    """Pair coherence for `__aenter__`/`__aexit__`: `async with` drives
-    BOTH halves through one backend's registry (`__mgco_*` trampolines
-    here, `_async_api` units in the C++ backend), so claiming one half
-    stack-switch while the other falls to C++ strands every caller --
-    the A3 drive stubs the C++ half's start, and the C++ async-with
-    lookup misses the A3-claimed half (which the lowering loop removes
-    from the struct's methods). A half is claimable only when its
-    sibling is itself eligible right now; the sibling's own claim
-    carries the symmetric condition, so the pair lands together or
-    goes to C++ together. Non-pair methods are trivially satisfied."""
-    _nm = _cm_as_str(m.name)
-    if _nm not in ('__aenter__', '__aexit__'):
-        return True
-    _sib_name = '__aexit__' if _nm == '__aenter__' else '__aenter__'
-    for _sm in (getattr(sdef, 'methods', None) or []):
-        if (isinstance(_sm, N.FunctionDef)
-                and getattr(_sm, 'is_async', False)
-                and _cm_as_str(_sm.name) == _sib_name):
-            _isg = any(isinstance(n, N.YieldExpr) for n in _walk(_sm))
-            return (_eligible_async_gen(_sm, is_method=True)[0] if _isg
-                    else _eligible_async(_sm, is_method=True)[0])
-    return False
-
-
-def _async_awaits_ok(fn: N.FunctionDef, nested: bool = False) -> bool:
+def _async_awaits_ok(fn: N.FunctionDef) -> bool:
     """Every AwaitExpr must be a bare ExprStmt's value, or directly an
     Assign/VarDecl's value, with a recognized inner shape -- the only
     forms _rewrite_async_stmts desugars. Anything else (nested inside a
-    larger expression, or an unrecognized callee shape) => ineligible.
-
-    A bare-name callee that `fn` itself BINDS (a parameter or a local) is a
-    callable VALUE, not a module-level `async def`: `_drive_callee_base`
-    would address it as `__mgco_<module>_<name>_start`, a weak
-    "unavailable in compiled mode" stub, because the stack-switch drive
-    loop has no dyn-dispatch arm. The C++ backend dyn-dispatches exactly
-    those callees (`_cpp_dyn_call_expr`; test_await_callable_param), so
-    refuse the stack-switch lowering here and let module_gen's C++
-    pre-pass claim the function. Nested `async def`s are exempt: the hoist
-    lifts them and the drive loop addresses them by qualified base."""
-    _bound = _await_bound_names(fn)
-    _cword = _scan_callable_word_vars(fn)
-    # The bare-name whitelist's two name sets (see
-    # `_bare_async_callable_ok`): this body's own nested async defs, and
-    # every name the body binds itself (parameters, `var` locals, plain
-    # assignments -- walked with nested defs pruned, since a nested
-    # def's locals are its own scope, not this body's shadows).
-    # Computed here, before the first loop, so that loop can defer a
-    # call-bound callee to `_dyn_value_call_ok` (below) instead of
-    # refusing it outright.
-    nested_names = _nested_async_names(fn.body)
-    # Capturing nested defs of this body route through the dyn-value
-    # arm (see `_nested_def_captures`): direct awaits of them are
-    # admitted under `_dyn_args_ok` only, and locals bound FROM them
-    # (`f = inner`) join the dyn-value provenance set below instead
-    # of the callable-word evidence. A `nested=True` fn is itself
-    # hoisted from a sync body, so ITS nested defs are SS-hoisted in
-    # turn and keep the defined-callee arm -- no capturing set.
-    capturing_nested = set() if nested else _capturing_nested_names(fn)
-    shadow_names = set()
-    call_bound_names = set()
-    for _pn, _pa in (fn.params or []):
-        shadow_names.add(_cm_as_str(_pn).lstrip('*'))
-    for _bs in (fn.body or []):
-        for _bn in _walk(_bs, True):
-            _bv = getattr(_bn, 'value', None)
-            # Dyn-value provenance, widened past the plain call-bound
-            # shape (`f = make()`): a name bound from an AWAIT of a
-            # call (`f = await factory(...)` -- the async-factory
-            # twin of the sync call-bound shape, its result word
-            # produced by this body's own drive loop) or from a
-            # capturing nested def's name (`f = inner`, whose value
-            # materializes as that unit's closure word in this body)
-            # holds a callable word by the same construction. The
-            # dyn-value helper refuses a non-callable word loudly at
-            # run time, exactly as for call-bound names.
-            _bval = (isinstance(_bv, N.CallExpr)
-                     or (isinstance(_bv, N.AwaitExpr)
-                         and isinstance(getattr(_bv, 'value', None),
-                                        N.CallExpr))
-                     or (isinstance(_bv, N.IdentExpr)
-                         and _cm_as_str(_bv.name) in capturing_nested))
-            if isinstance(_bn, N.VarDecl):
-                shadow_names.add(_cm_as_str(_bn.name))
-                if _bval:
-                    call_bound_names.add(_cm_as_str(_bn.name))
-            elif isinstance(_bn, N.AssignStmt) \
-                    and isinstance(_bn.target, N.IdentExpr):
-                shadow_names.add(_cm_as_str(_bn.target.name))
-                if _bval:
-                    call_bound_names.add(_cm_as_str(_bn.target.name))
-    # Names this body statically knows are doubles (see `_dyn_arg_ok`).
-    _env = _static_env(fn)
-    double_names = set()
-    for _ek, _ev in _env.items():
-        if _ev == 'd':
-            double_names.add(_cm_as_str(_ek))
-    # This body's own statements (nested defs pruned): the deferral
-    # below is sound only for an await in THIS scope, where
-    # `shadow_names`/`call_bound_names` are the sets the scoped loop
-    # re-judges it against. An await inside a nested def that merely
-    # spells an outer call-bound name (`f = make()` in `outer`, then
-    # `await f(1)` inside a nested async def capturing `f`) would
-    # defer on the outer sets, but the nested def's own judgement
-    # refuses that await -- and the outer drive loop then constructs
-    # the nested def through its unavailable stub (measured: prints
-    # the stub text and 0 instead of the CPython answer). Nested
-    # awaits therefore keep the refusal below, exactly as before.
-    _own_scope = {id(_n) for _n in _walk(fn, True)}
-    for s in _walk(fn):
-        if isinstance(s, (N.ExprStmt, N.AssignStmt, N.VarDecl, N.ReturnStmt)) \
-                and isinstance(getattr(s, 'value', None), N.AwaitExpr):
-            _nm = _await_target_name(s.value.value)
-            if _nm is not None and _bare_await_callee_refused(fn, _nm, _bound, _cword):
-                # A call-bound callee (`f = make(); await f(1, 2, k=3)`)
-                # is admitted by the dyn-value arm further below
-                # (`_dyn_value_call_ok`, driven by
-                # `_await_drive_stmts`'s `__mojo_async_run_dyn_value`
-                # arm): defer to that judgement for this call instead
-                # of refusing here, which short-circuited the dyn arm
-                # for every call-bound shape -- the capture-free
-                # variadic nested closure included. Every other
-                # refusal stands: a bound callee that arm cannot admit
-                # (a parameter or non-call-bound local, a star spread,
-                # a double-typed argument) still refuses here.
-                if id(s) not in _own_scope or not _dyn_value_call_ok(
-                        s.value.value, _nm, shadow_names,
-                        call_bound_names, double_names):
-                    return False
-    # `async with <manager>:` drives the manager's compiled
-    # `__aenter__`/`__aexit__` (or an async-generator's handles) through
-    # the same `__mgco_*` drive loop, so the manager must be claimed by
-    # the same fixpoints -- an unclaimed manager used to surface only
-    # later, as _async_with_check_struct_manager's RuntimeError out of
-    # the middle of lowering a function already judged eligible. Refuse
-    # here instead, so the C++ backend (which drives its own
-    # `__aenter__`/`__aexit__` units) claims the function. The struct
-    # arm mirrors _async_with_check_struct_manager's name-level test
-    # (`__aenter__`/`__aexit__` claimed as methods); its per-struct
-    # registry (_ASYNC_CM_STRUCTS) is computed from the same fixpoint
-    # and still gates at lowering time.
-    #
-    # One shape must NOT defer: a constructor call of a struct THIS module
-    # defines that carries no async `__aenter__`/`__aexit__` pair at all
-    # (`_struct_without_async_cm_pair`). The C++ backend's `_cpw_async_with`
-    # lookup needs both units exactly as this backend does, so no backend
-    # can claim the function -- deferring only trades the by-name refusal
-    # _async_with_check_struct_manager raises at lowering time for the
-    # generic module refusal carrying the C++ suffix. Admit it here and
-    # let that check refuse it by name. A struct that DOES define the
-    # async pair but that this backend's fixpoint left unclaimed (the
-    # contextlib shim shapes the arm above exists for) still defers.
-    for s in _walk(fn):
-        if isinstance(s, N.WithStmt) and getattr(s, 'is_async', False):
-            for _item in (s.items or []):
-                _expr = getattr(_item, 'expr', None)
-                _nm = ''
-                if isinstance(_expr, N.CallExpr) and isinstance(_expr.func, N.IdentExpr):
-                    _nm = _cm_as_str(_expr.func.name)
-                if _nm and _nm in _MODULE_ASYNC_NAMES:
-                    if _nm not in _ASYNC_FN_NAMES:
-                        return False
-                elif ('__aenter__' not in _ASYNC_METHOD_NAMES
-                        or '__aexit__' not in _ASYNC_METHOD_NAMES):
-                    if not (_nm and _struct_without_async_cm_pair(_nm)):
-                        return False
+    larger expression, or an unrecognized callee shape) => ineligible."""
     task_vars = _scan_task_vars(fn)
-    # Scoped walk (nested defs pruned): an await inside a nested def is
-    # judged by THAT def's own lowering (`_hoist_nested_async` re-runs
-    # eligibility on it), not against this body's name sets -- walking
-    # into `outer`'s body here refused `main` for outer's `async for`
-    # over outer's own nested generator, which outer's judgement passes.
-    total = sum(1 for n in _walk(fn, True) if isinstance(n, N.AwaitExpr))
-    callable_words = _scan_callable_word_vars(fn)
+    total = sum(1 for n in _walk(fn) if isinstance(n, N.AwaitExpr))
     ok = 0
-    for s in _walk(fn, True):
+    for s in _walk(fn):
         if isinstance(s, (N.ExprStmt, N.AssignStmt, N.VarDecl, N.ReturnStmt)) \
                 and isinstance(getattr(s, 'value', None), N.AwaitExpr) \
-                and _await_stmt_ok(s, task_vars, nested_names, shadow_names,
-                                   call_bound_names, double_names,
-                                   callable_words, capturing_nested):
+                and _await_stmt_ok(s, task_vars):
             ok += 1
     return ok == total
 
@@ -5365,178 +3787,11 @@ def _lock_withs_ok(fn: N.FunctionDef) -> bool:
     return True
 
 
-# `async with` (see `_async_with_stmts`). Both sets are filled by `lower()`
-# on the stack-switch path only, before any coroutine body is rewritten:
-#   _ASYNC_GEN_FN_NAMES -- bare names of module-level async generators that
-#       passed eligibility (`async with gen() as v` drives one of these).
-#   _ASYNC_CM_STRUCTS   -- struct names whose OWN compiled `__aenter__` and
-#       `__aexit__` both passed async-method eligibility.
-_ASYNC_GEN_FN_NAMES: set = set()
-_ASYNC_CM_STRUCTS: set = set()
-
-
-def _is_async_gen_manager(expr) -> bool:
-    """`async with gen(args) as v` where `gen` is a compiled async generator."""
-    return (isinstance(expr, N.CallExpr) and isinstance(expr.func, N.IdentExpr)
-            and expr.func.name in _ASYNC_GEN_FN_NAMES)
-
-
-def _struct_without_async_cm_pair(name) -> bool:
-    """True iff `name` is a struct DEFINED in the module being lowered
-    (`_MODULE_STMTS`) whose own methods carry no async `__aenter__`/
-    `__aexit__` pair -- the same own-methods test `_ASYNC_CM_STRUCTS` is
-    built from in `lower()`. A struct this module does not define (an
-    imported manager) answers False: its protocol units may still be
-    registered by the C++ backend's import passes, so an unknown manager
-    must not be refused stack-switch on this module's evidence alone."""
-    for _s in _MODULE_STMTS:
-        if not (isinstance(_s, N.StructDef)
-                and _cm_as_str(_s.name) == _cm_as_str(name)):
-            continue
-        _have = set()
-        for _m in (_s.methods or []):
-            if (isinstance(_m, N.FunctionDef)
-                    and getattr(_m, 'is_async', False)):
-                _have.add(_cm_as_str(_m.name))
-        return not ('__aenter__' in _have and '__aexit__' in _have)
-    return False
-
-
-def _async_with_check_struct_manager(expr) -> None:
-    """Refuse, by name, a struct manager with no compiled `__aenter__`/
-    `__aexit__` pair. A constructor manager (`CM(...)`) is judged against
-    its own struct; any other expression is judged against the bare-name
-    registry (its static type is not known to this pass)."""
-    if (isinstance(expr, N.CallExpr) and isinstance(expr.func, N.IdentExpr)
-            and expr.func.name in _STRUCT_NAMES):
-        ok = expr.func.name in _ASYNC_CM_STRUCTS
-        what = f"struct {expr.func.name!r}"
-    else:
-        ok = '__aenter__' in _ASYNC_METHOD_NAMES and '__aexit__' in _ASYNC_METHOD_NAMES
-        what = 'the manager'
-    if not ok:
-        raise RuntimeError(
-            "cannot compile module: async with requires compiled async "
-            f"__aenter__ and __aexit__ on {what} (stack-switch lowering) -- "
-            "falling back to interpreting this module from source instead")
-
-
-def _async_with_stmts(items, body, cvar: str, scope, nested, rewrite, forward) -> list:
-    """Lower `async with I1 as a, I2 as b: BODY` to the await protocol this
-    pass already drives, and return the REWRITTEN statements.
-
-    Each item nests left to right, exactly as the language nests them:
-
-        __acmN = <manager>                    # evaluated once
-        a = await __acmN.__aenter__()         # or a bare await when no `as`
-        try:
-            <rest of the items, then BODY>
-        finally:
-            await __acmN.__aexit__(0, 0, 0)
-
-    The `try/finally` is what makes `return`, `break`, `continue` and a raised
-    exception inside BODY still run `__aexit__`, as Python does. Two things
-    are NOT modelled, and are stated rather than silently dropped: the
-    `__aexit__` arguments are the 0s the cpp backend passes (not the exception
-    triple), and an `__aexit__` that returns True does not suppress an
-    exception.
-
-    An async-generator manager (`async with gen() as v`) drives its handle
-    directly: resume to the first real value (the enter value), run the body,
-    then resume to completion and destroy it. Wait descriptors met on the way
-    are forwarded upward, as every other await drive does."""
-    if not items:
-        return rewrite(list(body), cvar, scope, nested)
-    item = items[0]
-    alias = item.alias
-    alias_name = alias if isinstance(alias, str) else (
-        alias.name if isinstance(alias, N.IdentExpr) else None)
-    _AW_COUNTER[0] += 1
-    if _is_async_gen_manager(item.expr):
-        return _async_gen_with_stmts(item, alias_name, items[1:], body, cvar,
-                                     scope, nested, rewrite, forward)
-    _async_with_check_struct_manager(item.expr)
-    m = f'__acm{_AW_COUNTER[0]}'
-    out = [N.VarDecl(name=m, type_ann=None, value=item.expr)]
-    enter = N.AwaitExpr(value=N.CallExpr(
-        func=N.MemberExpr(obj=_c_ident(m), member='__aenter__'), args=[]))
-    enter_stmt = (N.VarDecl(name=alias_name, type_ann=None, value=enter)
-                  if alias_name is not None else N.ExprStmt(value=enter))
-    out.extend(rewrite([enter_stmt], cvar, scope, nested))
-    exit_await = N.AwaitExpr(value=N.CallExpr(
-        func=N.MemberExpr(obj=_c_ident(m), member='__aexit__'),
-        args=[N.IntLiteral(value=0) for _ in range(3)]))
-    out.append(N.TryStmt(
-        body=_async_with_stmts(items[1:], body, cvar, scope, nested, rewrite, forward),
-        handlers=[], else_body=None,
-        finally_body=rewrite([N.ExprStmt(value=exit_await)], cvar, scope, nested)))
-    return out
-
-
-def _async_gen_with_stmts(item, alias_name, rest_items, body, cvar: str, scope,
-                          nested, rewrite, forward) -> list:
-    """`async with gen(args) as v:` over a compiled async generator (see
-    `_async_with_stmts`). Its own handle `h` is driven by the same runtime
-    primitives `_async_for_drive_stmts` uses."""
-    name = item.expr.func.name
-    args = _resolve_call_args(name, item.expr, cvar)
-    _AW_COUNTER[0] += 1
-    h = f'__agh{_AW_COUNTER[0]}'
-    out = [N.VarDecl(name=h, type_ann=None,
-                     value=_call(f'{_drive_callee_base(name, scope, nested)}_start', args))]
-    # Enter: resume until the generator yields a real value (its first yield
-    # is the `__aenter__` value). Wait descriptors on the way are forwarded.
-    enter_wd = N.IfStmt(
-        condition=_call('__mojo_gen_last_yield_was_wd', [_c_ident(h)]),
-        then_body=[forward(cvar, _call('__mojo_gen_value', [_c_ident(h)])),
-                   N.ContinueStmt()],
-        elifs=[], else_body=None)
-    out.append(N.WhileStmt(
-        condition=_call('__mojo_gen_resume', [_c_ident(h), _call('mojo_box_none', [])]),
-        body=[enter_wd, N.BreakStmt()], else_body=None))
-    if alias_name is not None:
-        out.append(N.VarDecl(name=alias_name, type_ann=None,
-                             value=_call('__mojo_gen_value', [_c_ident(h)])))
-    # Exit: resume the generator to completion, forwarding wait descriptors,
-    # then destroy it -- on the normal path AND on return/break/raise.
-    exit_wd = N.IfStmt(
-        condition=_call('__mojo_gen_last_yield_was_wd', [_c_ident(h)]),
-        then_body=[forward(cvar, _call('__mojo_gen_value', [_c_ident(h)])),
-                   N.ContinueStmt()],
-        elifs=[], else_body=None)
-    exit_loop = N.WhileStmt(
-        condition=_call('__mojo_gen_resume', [_c_ident(h), _call('mojo_box_none', [])]),
-        body=[exit_wd], else_body=None)
-    out.append(N.TryStmt(
-        body=_async_with_stmts(rest_items, body, cvar, scope, nested, rewrite, forward),
-        handlers=[], else_body=None,
-        finally_body=[exit_loop, N.ExprStmt(value=_call('__mojo_gen_destroy', [_c_ident(h)]))]))
-    return out
-
-
 def _async_for_ok(fn: N.FunctionDef) -> bool:
     """Every `async for x in <iter>:` must target a plain single name and
     iterate a plain call to a bare top-level name -- the only shape
-    _async_for_drive_stmts desugars. The bare callee goes through the same
-    bound-name / backend-coherence refusal as an await's
-    (`_bare_await_callee_refused`): the async-for drive loop constructs
-    its iterable with the same `_drive_callee_base` name."""
-    _bound = _await_bound_names(fn)
-    _cword = _scan_callable_word_vars(fn)
-    nested_names = _nested_async_names(fn.body)
-    shadow_names = set()
-    for _pn, _pa in (fn.params or []):
-        shadow_names.add(_cm_as_str(_pn).lstrip('*'))
-    for _bs in (fn.body or []):
-        for _bn in _walk(_bs, True):
-            if isinstance(_bn, N.VarDecl):
-                shadow_names.add(_cm_as_str(_bn.name))
-            elif isinstance(_bn, N.AssignStmt) \
-                    and isinstance(_bn.target, N.IdentExpr):
-                shadow_names.add(_cm_as_str(_bn.target.name))
-    # Scoped walk, as in `_async_awaits_ok`: a nested def's `async for`
-    # is judged by that def's own lowering against its own nested names.
-    for n in _walk(fn, True):
+    _async_for_drive_stmts desugars."""
+    for n in _walk(fn):
         if isinstance(n, N.ForStmt) and getattr(n, 'is_async', False):
             # `for_target_is_tuple`, so the 1-tuple `async for (x,) in ...` is
             # refused here for the reason it is un-desugarable (one name, but
@@ -5544,56 +3799,32 @@ def _async_for_ok(fn: N.FunctionDef) -> bool:
             # the parser used to make unanswerable.
             if not isinstance(n.target, str) or for_target_is_tuple(n.target):
                 return False
-            _an = _await_target_name(n.iterable)
-            if _an is None:
-                return False
-            if _bare_await_callee_refused(fn, _an, _bound, _cword):
-                return False
-            # Same bare-name whitelist as `_await_stmt_ok`, twin table:
-            # the drive loop constructs `__mgco_<name>_start`, which only
-            # exists for this body's nested async defs and this module's
-            # own eligible async generators.
-            if not _bare_async_gen_ok(_an, nested_names, shadow_names):
+            if _await_target_name(n.iterable) is None:
                 return False
     return True
 
 
 def _eligible_async_common(fn: N.FunctionDef, nested: bool = False,
-                           is_method: bool = False,
-                           allow_asynccontextmanager: bool = False) -> tuple[bool, str]:
+                           is_method: bool = False) -> tuple[bool, str]:
     """Checks shared by a plain `async def` and an async GENERATOR.
     `nested=True` (a `@parameter async def` local to an ordinary function,
     e.g. create_task's wrapper idiom) allows the `@parameter` decorator
     specifically -- it's a compile-time-only marker in this codegen, not
     a runtime behavior change -- while a top-level def stays refused for
-    ANY decorator.
-
-    `allow_asynccontextmanager=True` (passed only by `_eligible_async_gen`):
-    a sole `@contextlib.asynccontextmanager` / `@asynccontextmanager`
-    decorator is accepted, mirroring the sync `_eligible` exception for
-    `@contextlib.contextmanager`. Sound for the same reason: the decorator
-    is a no-op on the emitted async-generator handle once the `async with`
-    lowering drives it (first resume = `__aenter__`, second resume =
-    `__aexit__`, `<base>_value` is what `as` binds), and that lowering asks
-    what the handle IS, never what decorated it. A plain `async def` (no
-    yield) never passes this flag, so the decorator -- meaningless without
-    a yield -- stays refused there, as does every other decorator shape."""
+    ANY decorator."""
     if not fn.is_async:
         return False, 'not async'
     if getattr(fn, 'comptime_params', None):
         return False, 'comptime params'
     decorators = getattr(fn, 'decorators', None) or []
-    _only_deco = _cm_as_str(decorators[0]) if len(decorators) == 1 else ''
     if nested:
         if any(d != 'parameter' for d in decorators):
             return False, 'decorated (v0 allows only @parameter on a nested async def)'
-    elif decorators and not (allow_asynccontextmanager
-                             and (_only_deco == 'contextlib.asynccontextmanager'
-                                  or _only_deco == 'asynccontextmanager')):
+    elif decorators:
         return False, 'decorated'
     _params = fn.params
     if is_method:
-        if not _params or _cm_as_str(_params[0][0]) != 'self':
+        if not _params or _params[0][0] != 'self':
             return False, 'async method without a plain `self` first param (v0)'
         _params = _params[1:]   # self is typed by the codegen from the struct
     for pname, pann in _params:
@@ -5615,7 +3846,7 @@ def _eligible_async_common(fn: N.FunctionDef, nested: bool = False,
     # gets the same normalization rather than re-implementing or missing
     # it.
     hoist_awaits_from_call_args(fn)
-    if not _async_awaits_ok(fn, nested=nested):
+    if not _async_awaits_ok(fn):
         return False, 'await in an unhandled shape (v0)'
     if not _async_for_ok(fn):
         return False, 'async for in an unhandled shape (v0)'
@@ -5649,8 +3880,7 @@ def _eligible_async_gen(fn: N.FunctionDef, nested: bool = False,
             return False, '`x = yield ...` in an async generator (v0)'
         if isinstance(s, N.VarDecl) and isinstance(s.value, N.YieldExpr):
             return False, '`var x = yield ...` in an async generator (v0)'
-    return _eligible_async_common(fn, nested=nested, is_method=is_method,
-                                  allow_asynccontextmanager=True)
+    return _eligible_async_common(fn, nested=nested, is_method=is_method)
 
 
 def _rewrite_async_expr(node, cvar: str):
@@ -5717,8 +3947,7 @@ def _rewrite_async_expr(node, cvar: str):
             return _call('__mojo_future_new', [])
         if node.func.name == 'Event':
             return _call('__mojo_event_new', [])
-    for k in _ast_field_names(node):
-        v = getattr(node, k, None)
+    for k, v in list(vars(node).items()):
         if k in ('line', 'col'):
             continue
         if isinstance(v, list):
@@ -5931,69 +4160,7 @@ def _base_is_channel_free(base: str) -> bool:
     return base[len('__mgco_'):] in _NO_WD_FORWARD
 
 
-def _drive_callee_base(name: str, scope: str | None, nested) -> str:
-    """The symbol stem for the `_start` trampoline a fresh `await f(...)` /
-    `async for x in f(...)` lowers to.
-
-    `_hoist_nested_async` lifts an async def lexically nested in the body
-    being lowered out to module level under `__mgco_<enclosing>_<name>`,
-    where <enclosing> is the LOWERED function's own name (the `_body`
-    FunctionDef), not the source name. A drive loop desugared BEFORE that
-    hoist runs must therefore address a nested callee by its QUALIFIED
-    base: the emitted `__mgco_<name>_start` resolves to nothing (a weak
-    "unavailable in compiled mode" stub returning 0), and the await/loop
-    then consumes a coroutine that never ran. Names that are not nested in
-    this body keep the module-level rule (`generator_base_name`, which
-    carries the module qualifier for a sibling module's own async defs)."""
-    if scope and name in nested:
-        return f'__mgco_{scope}_{name}'
-    return generator_base_name(name, _MODULE_QUALIFIER)
-
-
-def _dyn_value_drive_stmts(cvar: str, inner, name: str):
-    """`await name(args)` where `name` is a callable VALUE bound from a
-    call in this body (eligibility: `_dyn_value_call_ok`): pack the
-    arguments kinded exactly as the C++ param-callee arm packs them
-    (string/double literals kinded, everything else word bits), call
-    the runtime composition helper with the word, and bind its int64
-    result word. The helper drives whichever backend's handle the call
-    returns and refuses non-int result kinds loudly -- see
-    `__mojo_async_run_dyn_value` in fire_async_runtime.cpp."""
-    _AW_COUNTER[0] += 1
-    _av = f'__av{_AW_COUNTER[0]}'
-    _kw = f'__aw{_AW_COUNTER[0]}'
-    _rv = f'__ar{_AW_COUNTER[0]}'
-    stmts = [N.VarDecl(name=_av, type_ann=None, value=_call('mojo_list_new', []))]
-    for _a in (getattr(inner, 'args', None) or []):
-        _ra = _rewrite_async_expr(_a, cvar)
-        if isinstance(_a, (N.StringLiteral, N.TstringLiteral)):
-            _app = 'mojo_list_append_str'
-        elif isinstance(_a, N.FloatLiteral):
-            _app = 'mojo_list_append_double'
-        else:
-            _app = 'mojo_list_append_int'
-        stmts.append(N.ExprStmt(value=_call(_app, [_c_ident(_av), _ra])))
-    stmts.append(N.VarDecl(name=_kw, type_ann=None, value=_call('mojo_dict_new', [])))
-    for _kn, _kv in (getattr(inner, 'kwargs', None) or []):
-        _rk = _rewrite_async_expr(_kv, cvar)
-        _key = N.StringLiteral(value=_cm_as_str(_kn))
-        if isinstance(_kv, (N.StringLiteral, N.TstringLiteral)):
-            _setter = 'mojo_dict_set_str'
-        elif isinstance(_kv, N.FloatLiteral):
-            _setter = 'mojo_dict_set_double'
-        else:
-            _setter = 'mojo_dict_set_int'
-        stmts.append(N.ExprStmt(value=_call(_setter, [_c_ident(_kw), _key, _rk])))
-    stmts.append(N.VarDecl(name=_rv, type_ann=None, value=_call(
-        '__mojo_async_run_dyn_value',
-        [_c_ident(cvar), _rewrite_async_expr(inner.func, cvar),
-         _c_ident(_av), _c_ident(_kw)])))
-    return stmts, _c_ident(_rv)
-
-
-def _await_drive_stmts(cvar: str, inner, forward=_forward_plain,
-                       scope: str | None = None, nested=(),
-                       value_names=frozenset()) -> tuple[list, object]:
+def _await_drive_stmts(cvar: str, inner, forward=_forward_plain) -> tuple[list, object]:
     """The statement sequence driving one `await <inner>` to completion.
     Returns (stmts, result_expr). `forward` builds the ExprStmt that
     forwards one wait-descriptor upward (plain or tagged channel)."""
@@ -6018,30 +4185,24 @@ def _await_drive_stmts(cvar: str, inner, forward=_forward_plain,
                            value=_call('__mojo_async_await_event_wait', [_c_ident(cvar), obj]))]
         return stmts, _c_ident(rv)
     # Awaitable protocol: `await <expr>.<field>` -- a Future/Event handle
-    # held in a struct field; park on its waiter list. Dispatched at
-    # run time (`__mojo_async_await_held`): a field can hold a task
-    # handle just as well, and the static future/task choice cannot
-    # tell (a20n490).
+    # held in a struct field; park on its waiter list.
     _mem = _unwrap_transfer(inner)
     if isinstance(_mem, N.MemberExpr):
         obj = _rewrite_async_expr(_mem, cvar)
         _AW_COUNTER[0] += 1
         rv = f'__ar{_AW_COUNTER[0]}'
         stmts = [N.VarDecl(name=rv, type_ann=None,
-                           value=_call('__mojo_async_await_held', [_c_ident(cvar), obj]))]
+                           value=_call('__mojo_async_await_future', [_c_ident(cvar), obj]))]
         return stmts, _c_ident(rv)
-    # Awaitable protocol: `await <held handle>` -- a bare local/param name
-    # that is NOT a create_task handle: a Future, or a task handle bound
-    # any other way (returned from a closure factory, rebound). The
-    # runtime dispatch decides by positive proof (future magic, then
-    # SS handle proof) instead of misreading a task word as a future.
+    # Awaitable protocol: `await <future handle>` -- a bare local/param name
+    # that is NOT a create_task handle is a Future; park on its waiter list.
     _hh = _await_held_handle(inner)
     if (_hh is not None and _await_target_name(inner) is None
             and _hh.name not in _TASK_VARS):
         _AW_COUNTER[0] += 1
         rv = f'__ar{_AW_COUNTER[0]}'
         stmts = [N.VarDecl(name=rv, type_ann=None,
-                           value=_call('__mojo_async_await_held',
+                           value=_call('__mojo_async_await_future',
                                        [_c_ident(cvar), _c_ident(_hh.name)]))]
         return stmts, _c_ident(rv)
     # Awaitable protocol: `await <task>` / `await task^` where `task` came
@@ -6060,42 +4221,12 @@ def _await_drive_stmts(cvar: str, inner, forward=_forward_plain,
                                _call('__mojo_async_await_task',
                                      [_c_ident(cvar), _c_ident(_hh.name)])))]
         return stmts, _c_ident(rv)
-    # Await-through-value: `await name(args)` where `name` is this
-    # body's own value-bound local (eligibility already gated the
-    # shape via `_dyn_value_call_ok`), or -- when `_lower_one_async`
-    # threaded the capturing nested defs' names into `value_names`
-    # -- a direct await of a capturing nested def, whose word this
-    # body materializes as the C++ closure (never a `__mgco_`
-    # `_start`). Checked before the bare-name arm: value_names
-    # membership IS the eligibility/drive agreement (see
-    # `_value_bound_names`), so a nested name present here takes
-    # this arm and an SS-hoisted nested name (absent) keeps the
-    # defined-callee arm below.
-    _vn = _await_target_name(inner)
-    if _vn is not None and _vn in value_names:
-        return _dyn_value_drive_stmts(cvar, inner, _vn)
     name = _await_target_name(inner)
-    if name is not None and name in _CALLABLE_WORD_VARS:
-        # Fresh `await w(args)` through a callable WORD (parameter or a
-        # local bound from one / from a bare async-def name): there is no
-        # `{base}_start` for `w` -- `_drive_callee_base` would manufacture
-        # `__mgco_<module>_w_start`, a weak stub returning 0. Leave the
-        # call itself as the handle construction: the ordinary call path
-        # lowers a call through a callable word to the runtime's fnptr /
-        # dyn dispatch (`mojo_fnptr_call_N`, and `mojo_dyn_call` packing
-        # for spreads/kwargs -- the same dispatch the cpp backend's
-        # `_cpp_dyn_call_expr` packs for), which invokes the word's
-        # `_start` (a defined async fn's value IS its `_start` pointer)
-        # and hands back a `MojoGenerator *` the generic loop below
-        # drives unchanged. Evidence is `_CALLABLE_WORD_VARS` (params,
-        # their aliases, bare-async-name bindings); a name with no such
-        # evidence keeps the defined-callee construction.
-        h_expr = _rewrite_async_expr(inner, cvar)
-    elif name is not None:
+    if name is not None:
         # fresh `await f(args)` -- construct via f's own _start (the only
         # name-specific step; everything after is generic).
         args = _resolve_call_args(name, inner, cvar)
-        h_expr = _call(f'{_drive_callee_base(name, scope, nested)}_start', args)
+        h_expr = _call(f'__mgco_{name}_start', args)
     else:
         # `await task^` / `await task` -- an already-constructed handle
         # (e.g. held from create_task/create_raising_task); ownership
@@ -6115,8 +4246,7 @@ def _await_drive_stmts(cvar: str, inner, forward=_forward_plain,
     return stmts, _c_ident(rv)
 
 
-def _async_for_drive_stmts(cvar: str, target: str, iterable, body, forward=_forward_plain,
-                           scope: str | None = None, nested=()) -> list:
+def _async_for_drive_stmts(cvar: str, target: str, iterable, body, forward=_forward_plain) -> list:
     """`async for x in f(args): <body>` -- f is a compiled async-generator
     coroutine. Drives it exactly like _await_drive_stmts, except each
     resume may produce EITHER a wait-descriptor (forward upward, loop
@@ -6124,17 +4254,10 @@ def _async_for_drive_stmts(cvar: str, target: str, iterable, body, forward=_forw
     which may `break`/`continue` the very same while loop, matching real
     Python `async for` semantics)."""
     name = _await_target_name(iterable)
+    args = _resolve_call_args(name, iterable, cvar) if iterable else []
     _AW_COUNTER[0] += 1
     h = f'__afh{_AW_COUNTER[0]}'
-    if name is not None and name in _CALLABLE_WORD_VARS:
-        # `async for x in w(args)` through a callable word: same dyn
-        # construction as `_await_drive_stmts` -- leave the ordinary
-        # call through the word to build the handle.
-        h_expr = _rewrite_async_expr(iterable, cvar)
-    else:
-        args = _resolve_call_args(name, iterable, cvar) if iterable else []
-        h_expr = _call(f'{_drive_callee_base(name, scope, nested)}_start', args)
-    stmts = [N.VarDecl(name=h, type_ann=None, value=h_expr)]
+    stmts = [N.VarDecl(name=h, type_ann=None, value=_call(f'__mgco_{name}_start', args))]
     inner_body = [
         forward(cvar, _call('__mojo_gen_value', [_c_ident(h)])),
         N.ContinueStmt(),
@@ -6151,82 +4274,11 @@ def _async_for_drive_stmts(cvar: str, target: str, iterable, body, forward=_forw
     return stmts
 
 
-def _nested_async_names(stmts: list) -> set:
-    """The names of the `async def`s lexically nested directly in `stmts`
-    -- exactly the set `_hoist_nested_async` will lift out of the lowered
-    body and qualify with that body's own name. Computed once per body
-    rewrite (not per recursion level), matching the hoist's direct-
-    children scan."""
-    out = set()
-    for s in stmts:
-        if isinstance(s, N.FunctionDef) and getattr(s, 'is_async', False):
-            out.add(_cm_as_str(s.name))
-    return out
-
-
-def _value_bound_names(stmts: list, capturing_nested=frozenset()) -> set:
-    """Names `stmts` binds to a callable VALUE this body constructed,
-    walked one scope deep. The provenance set the await-through-value
-    drive arm keys on (see `_dyn_value_call_ok`); eligibility admits
-    exactly this set (`_async_awaits_ok`'s widened call-bound set), so
-    drive and eligibility cannot drift apart. Three constructions,
-    each producing a callable word by construction in this body:
-
-      * a CALL value (`f = make()`, `inner = Deco()(work)`);
-      * an AWAIT of a call (`f = await factory(...)` -- the result
-        word this body's own drive loop produced);
-      * a CAPTURING nested def's name (`f = inner` where `inner`
-        closes over this body's names -- the read materializes that
-        unit's closure word here; `capturing_nested` is the caller's
-        `_capturing_nested_names(fn)` set, empty on paths that do
-        not thread it)."""
-    out = set()
-    for _bs in (stmts or []):
-        for _bn in _walk(_bs, True):
-            _bv = getattr(_bn, 'value', None)
-            if not (isinstance(_bv, N.CallExpr)
-                    or (isinstance(_bv, N.AwaitExpr)
-                        and isinstance(getattr(_bv, 'value', None),
-                                       N.CallExpr))
-                    or (isinstance(_bv, N.IdentExpr)
-                        and _cm_as_str(_bv.name) in capturing_nested)):
-                continue
-            if isinstance(_bn, N.VarDecl):
-                out.add(_cm_as_str(_bn.name))
-            elif isinstance(_bn, N.AssignStmt) \
-                    and isinstance(_bn.target, N.IdentExpr):
-                out.add(_cm_as_str(_bn.target.name))
-    return out
-
-
-def _async_value_names_for(fn: N.FunctionDef, hoisted_nested: bool) -> set:
-    """The dyn-value provenance set for one async body's lowering
-    (`_lower_one_async`/`_lower_one_async_gen`): `_value_bound_names`
-    over the body, threaded with the body's capturing nested defs.
-    A hoisted nested fn (`base` passed in by `_hoist_nested_async`)
-    keeps the empty capturing set -- its own nested defs hoist in
-    turn. Any other async fn (top-level or method) adds its
-    CAPTURING nested defs' own names too, so a direct
-    `await inner(...)` takes the dyn-value arm with the closure
-    word this body materializes (see `_nested_def_captures`)."""
-    _cap = set() if hoisted_nested else _capturing_nested_names(fn)
-    _out = _value_bound_names(fn.body, _cap)
-    for _nn in _cap:
-        _out.add(_nn)
-    return _out
-
-
-def _rewrite_async_stmts(stmts: list, cvar: str,
-                         scope: str | None = None, nested: set | None = None,
-                         value_names=None) -> list:
-    if nested is None:
-        nested = _nested_async_names(stmts)
-    if value_names is None:
-        value_names = _value_bound_names(stmts)
+def _rewrite_async_stmts(stmts: list, cvar: str) -> list:
     out = []
     for s in stmts:
         if isinstance(s, N.ReturnStmt) and isinstance(s.value, N.AwaitExpr):
-            drive, rv = _await_drive_stmts(cvar, s.value.value, scope=scope, nested=nested, value_names=value_names)
+            drive, rv = _await_drive_stmts(cvar, s.value.value)
             out.extend(drive)
             out.append(N.ExprStmt(value=_call(_ASYNC_SETRET_SHIM[_ASYNC_RET_KIND[0]], [_c_ident(cvar), rv])))
             out.append(N.ReturnStmt(value=None))
@@ -6238,49 +4290,44 @@ def _rewrite_async_stmts(stmts: list, cvar: str,
             out.append(N.ReturnStmt(value=None))
             continue
         if isinstance(s, N.ExprStmt) and isinstance(s.value, N.AwaitExpr):
-            drive, _rv = _await_drive_stmts(cvar, s.value.value, scope=scope, nested=nested, value_names=value_names)
+            drive, _rv = _await_drive_stmts(cvar, s.value.value)
             out.extend(drive)
             continue
         if isinstance(s, N.AssignStmt) and isinstance(s.value, N.AwaitExpr):
-            drive, rv = _await_drive_stmts(cvar, s.value.value, scope=scope, nested=nested, value_names=value_names)
+            drive, rv = _await_drive_stmts(cvar, s.value.value)
             out.extend(drive)
             out.append(N.AssignStmt(target=s.target, value=rv))
             continue
         if isinstance(s, N.VarDecl) and isinstance(s.value, N.AwaitExpr):
-            drive, rv = _await_drive_stmts(cvar, s.value.value, scope=scope, nested=nested, value_names=value_names)
+            drive, rv = _await_drive_stmts(cvar, s.value.value)
             out.extend(drive)
             out.append(N.VarDecl(name=s.name, type_ann=None, value=rv))
             continue
         if (isinstance(s, N.ForStmt) and getattr(s, 'is_async', False)
                 and _await_target_name(s.iterable) is not None):
-            body = _rewrite_async_stmts([_deep_copy_stmt(b) for b in s.body], cvar, scope, nested, value_names)
-            out.extend(_async_for_drive_stmts(cvar, s.target, s.iterable, body, scope=scope, nested=nested))
-            continue
-        if isinstance(s, N.WithStmt) and getattr(s, 'is_async', False):
-            out.extend(_async_with_stmts(s.items, s.body, cvar, scope, nested,
-                                         _rewrite_async_stmts, _forward_plain))
+            body = _rewrite_async_stmts([_deep_copy_stmt(b) for b in s.body], cvar)
+            out.extend(_async_for_drive_stmts(cvar, s.target, s.iterable, body))
             continue
         if _is_lock_with(s):
             # provable no-op in this strictly single-threaded/cooperative
             # runtime (gated by _lock_withs_ok at eligibility) -- elide
             # the guard, keep the body.
-            out.extend(_rewrite_async_stmts([_deep_copy_stmt(b) for b in s.body], cvar, scope, nested, value_names))
+            out.extend(_rewrite_async_stmts([_deep_copy_stmt(b) for b in s.body], cvar))
             continue
         if isinstance(s, N.TryStmt):
             for h in (s.handlers or []):
-                h.body = _rewrite_async_stmts(h.body, cvar, scope, nested, value_names)
+                h.body = _rewrite_async_stmts(h.body, cvar)
         if _declares_its_own_scope(s):
             # A nested `def` / `class` is its own function scope: pass it
             # through rather than rewriting its body with THIS coroutine's
             # context variable. See `_declares_its_own_scope`.
             out.append(s)
             continue
-        for k in _ast_field_names(s):
-            v = getattr(s, k, None)
+        for k, v in list(vars(s).items()):
             if k in ('line', 'col'):
                 continue
             if isinstance(v, list) and v and _looks_like_stmt_list(v):
-                setattr(s, k, _rewrite_async_stmts(v, cvar, scope, nested, value_names))
+                setattr(s, k, _rewrite_async_stmts(v, cvar))
             elif isinstance(v, list):
                 setattr(s, k, [_rewrite_async_expr(x, cvar) if hasattr(x, '__dict__') else x for x in v])
             elif hasattr(v, '__dict__'):
@@ -6289,24 +4336,14 @@ def _rewrite_async_stmts(stmts: list, cvar: str,
     return out
 
 
-def _rewrite_async_gen_stmts(stmts: list, cvar: str,
-                             scope: str | None = None, nested: set | None = None,
-                             value_names=None) -> list:
-    if nested is None:
-        nested = _nested_async_names(stmts)
-    if value_names is None:
-        value_names = _value_bound_names(stmts)
+def _rewrite_async_gen_stmts(stmts: list, cvar: str) -> list:
     """Like _rewrite_async_stmts, but for an ASYNC GENERATOR body: real
     `yield e` goes out on the TAGGED channel with is_wd=0, and every
     await-forward on the SAME channel with is_wd=1 -- see mojo_coro.h."""
     out = []
     for s in stmts:
-        if isinstance(s, N.WithStmt) and getattr(s, 'is_async', False):
-            out.extend(_async_with_stmts(s.items, s.body, cvar, scope, nested,
-                                         _rewrite_async_gen_stmts, _forward_tagged))
-            continue
         if isinstance(s, N.ReturnStmt) and isinstance(s.value, N.AwaitExpr):
-            drive, rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged, scope=scope, nested=nested, value_names=value_names)
+            drive, rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged)
             out.extend(drive)
             out.append(N.ExprStmt(value=_call(SETRET_SHIM, [_c_ident(cvar), rv])))
             out.append(N.ReturnStmt(value=None))
@@ -6324,43 +4361,41 @@ def _rewrite_async_gen_stmts(stmts: list, cvar: str,
                                               [_c_ident(cvar), val, N.IntLiteral(value=0)])))
             continue
         if isinstance(s, N.ExprStmt) and isinstance(s.value, N.AwaitExpr):
-            drive, _rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged, scope=scope, nested=nested, value_names=value_names)
+            drive, _rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged)
             out.extend(drive)
             continue
         if isinstance(s, N.AssignStmt) and isinstance(s.value, N.AwaitExpr):
-            drive, rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged, scope=scope, nested=nested, value_names=value_names)
+            drive, rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged)
             out.extend(drive)
             out.append(N.AssignStmt(target=s.target, value=rv))
             continue
         if isinstance(s, N.VarDecl) and isinstance(s.value, N.AwaitExpr):
-            drive, rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged, scope=scope, nested=nested, value_names=value_names)
+            drive, rv = _await_drive_stmts(cvar, s.value.value, forward=_forward_tagged)
             out.extend(drive)
             out.append(N.VarDecl(name=s.name, type_ann=None, value=rv))
             continue
         if (isinstance(s, N.ForStmt) and getattr(s, 'is_async', False)
                 and _await_target_name(s.iterable) is not None):
-            body = _rewrite_async_gen_stmts([_deep_copy_stmt(b) for b in s.body], cvar, scope, nested, value_names)
-            out.extend(_async_for_drive_stmts(cvar, s.target, s.iterable, body, forward=_forward_tagged,
-                                    scope=scope, nested=nested))
+            body = _rewrite_async_gen_stmts([_deep_copy_stmt(b) for b in s.body], cvar)
+            out.extend(_async_for_drive_stmts(cvar, s.target, s.iterable, body, forward=_forward_tagged))
             continue
         if _is_lock_with(s):
-            out.extend(_rewrite_async_gen_stmts([_deep_copy_stmt(b) for b in s.body], cvar, scope, nested, value_names))
+            out.extend(_rewrite_async_gen_stmts([_deep_copy_stmt(b) for b in s.body], cvar))
             continue
         if isinstance(s, N.TryStmt):
             for h in (s.handlers or []):
-                h.body = _rewrite_async_gen_stmts(h.body, cvar, scope, nested, value_names)
+                h.body = _rewrite_async_gen_stmts(h.body, cvar)
         if _declares_its_own_scope(s):
             # A nested `def` / `class` is its own function scope: pass it
             # through rather than rewriting its body with THIS coroutine's
             # context variable. See `_declares_its_own_scope`.
             out.append(s)
             continue
-        for k in _ast_field_names(s):
-            v = getattr(s, k, None)
+        for k, v in list(vars(s).items()):
             if k in ('line', 'col'):
                 continue
             if isinstance(v, list) and v and _looks_like_stmt_list(v):
-                setattr(s, k, _rewrite_async_gen_stmts(v, cvar, scope, nested, value_names))
+                setattr(s, k, _rewrite_async_gen_stmts(v, cvar))
             elif isinstance(v, list):
                 setattr(s, k, [_rewrite_async_expr(x, cvar) if hasattr(x, '__dict__') else x for x in v])
             elif hasattr(v, '__dict__'):
@@ -6435,32 +4470,6 @@ def generator_base_name(fn_name, module_qualifier_str: str) -> str:
     return f'__mgco_{_cm_as_str(fn_name)}'
 
 
-def _attribute_to_def(prologue: list, fn) -> list:
-    """Attribute a synthesized generator-body prologue to the generator's `def`.
-
-    The `var p = __mojo_gen_arg(__c, i)` statements are built here, so they
-    have no source line of their own. gen_stmt stamps every C line it emits
-    with its statement's `#line`, and a line-less statement emits none, which
-    left the first lines of every `__mgco_<name>_body` numbered from whatever
-    directive preceded the function. They take the generator's own line.
-
-    The stamp is an in-place AST write, so each statement's entry is dropped
-    from the shared `_walk_ast` memo as it is written — the same contract
-    every other write site in this file upholds (test_gimple.py's census
-    `every_ast_mutation_site_invalidates_the_walk_memo` polices this site;
-    `attribute_to_def_write_invalidates_the_walk_memo` is its behavioural
-    pin).
-    """
-    for stmt in prologue:
-        stmt.line = fn.line
-        stmt.col = fn.col
-        # The walk memo records scalar field values as it descends, so a
-        # memoised walk of this statement would still answer with the old
-        # line/col. Drop it (and any containing entry) at the write.
-        _walk_ast_invalidate(stmt)
-    return prologue
-
-
 def _async_method_setup(fn, base, struct_name):
     """Shared prologue/param plumbing for a plain `async def` and an async
     generator, top-level OR a struct method. For a method: arg 0 is the
@@ -6489,7 +4498,6 @@ def _async_method_setup(fn, base, struct_name):
             prologue.append(N.VarDecl(name=_local_param_name(pname), type_ann=pann, value=val))
         else:
             prologue.append(N.VarDecl(name=_local_param_name(pname), type_ann=None, value=slot))
-    _attribute_to_def(prologue, fn)
     body_params = [(_CVAR, 'Int')]
     if is_method:
         body_params.append(('self', struct_name))
@@ -6555,7 +4563,7 @@ def _mark_coro_callable_param_fns(body_fd, fn):
         body_fd._mojo_coro_callable_param_fns = _fns
 
 
-def _mark_coro_param_elem_kinds(body_fd, real_params, env, extra_containers=None):
+def _mark_coro_param_elem_kinds(body_fd, real_params, env):
     """Attach the C element ctype of every LIST-typed parameter to a
     synthesized coroutine body, as `body_fd._mojo_coro_param_elem_kinds`
     ({param name: element C type}).
@@ -6594,37 +4602,22 @@ def _mark_coro_param_elem_kinds(body_fd, real_params, env, extra_containers=None
     Part of the same contract as `_mark_coro_body` and marked the same way
     (an attribute, not a name-suffix guess) for the same reason: the backend
     must be able to ask "is this a coroutine body, and what did its params
-    look like" without a parallel naming convention to keep in sync.
-
-    The same walk also records the params' CONTAINER KINDS, as
-    `body_fd._mojo_coro_param_container_kinds` ({param: `MojoList *` /
-    `MojoDict *`}), for the question the element type does not answer: WHICH
-    container the box holds. A genexp's captured dict reached its body as an
-    untyped word, so `(f"{p}={texts[p]};" for p in sorted(texts))` sorted a
-    runtime-probed key list by address and then read `texts[p]` as a
-    `mojo_list_get_int` of a MojoDict header — exit -10. The kind is
-    syntactic evidence here (`('list', k)` / `('dict', k)` in `env`), and it
-    reaches `_actual_types` through `module_gen`'s `_param_container_types`
-    fold -> `emit_funcs.gen_func`, the same route the element type takes."""
+    look like" without a parallel naming convention to keep in sync."""
     kinds: dict = {}
     nested: dict = {}
-    containers: dict = {}
-    dict_vals: dict = {}
     str_params: list = []
     int_lists: list = []
     for pname, _pann in real_params:
         v = env.get(_cm_as_str(pname))
-        _ln = _local_param_name(pname)
         # Keyed by the BODY's local name (`_local_param_name`): a `*args`
         # parameter's raw name carries its star, and the body never does.
         if isinstance(v, tuple) and len(v) == 2 and v[0] == 'list' \
                 and isinstance(v[1], str) and v[1] in _KIND_CTYPE:
-            containers[_ln] = 'MojoList *'
             ct = _KIND_CTYPE[v[1]]
-            if gimple_ctypes.TypeLattice.is_word(ct):
-                int_lists.append(_ln)
+            if ct == 'int64_t':
+                int_lists.append(_local_param_name(pname))
             else:
-                kinds[_ln] = ct
+                kinds[_local_param_name(pname)] = ct
         elif (isinstance(v, tuple) and len(v) == 2 and v[0] == 'list'
                 and isinstance(v[1], tuple) and len(v[1]) == 2
                 and v[1][0] == 'list' and v[1][1] in _KIND_CTYPE):
@@ -6632,39 +4625,14 @@ def _mark_coro_param_elem_kinds(body_fd, real_params, env, extra_containers=None
             # inner element kind rides in the nested slot (the same
             # (elem, nested) pair `_param_elem_types` carries for an
             # ordinary function's list-of-lists parameter).
-            containers[_ln] = 'MojoList *'
-            kinds[_ln] = 'MojoList *'
-            nested[_ln] = _KIND_CTYPE[v[1][1]]
-        elif isinstance(v, tuple) and len(v) >= 2 and v[0] == 'dict':
-            # A dict parameter: its iteration yields keys, and its subscripts
-            # are dict reads. No ELEMENT slot (a dict is not a list), and the
-            # key kind is not needed here; the VALUE kind is, in its own
-            # attribute — `_dict_val_types` is the backend table a subscript
-            # consults to pick `mojo_dict_get_str` over a repr fallback.
-            containers[_ln] = 'MojoDict *'
-            if len(v) >= 3 and isinstance(v[2], str) and v[2] in _KIND_CTYPE:
-                dict_vals[_ln] = _KIND_CTYPE[v[2]]
+            kinds[_local_param_name(pname)] = 'MojoList *'
+            nested[_local_param_name(pname)] = _KIND_CTYPE[v[1][1]]
         elif v == 'p':
-            str_params.append(_ln)
-    # ...and the container table the call-site scan resolved (a dict local
-    # reaches `env` only through `_dict_literal_kind`, but a dict handed in
-    # from a caller's own local may not be in this function's env at all).
-    for _ecn in (extra_containers or {}):
-        _ecpn = _local_param_name(_cm_as_str(_ecn))
-        _epair = extra_containers[_ecn]
-        _ect = _cm_as_str(_epair[0])
-        if (gimple_ctypes.TypeLattice.is_set(_ect) or gimple_ctypes.TypeLattice.is_dict(_ect) or gimple_ctypes.TypeLattice.is_list(_ect)):
-            containers[_ecpn] = _ect
-        if _epair[1] is not None:
-            dict_vals[_ecpn] = _cm_as_str(_epair[1])
+            str_params.append(_local_param_name(pname))
     if nested:
         body_fd._mojo_coro_param_nested_kinds = nested
     if kinds:
         body_fd._mojo_coro_param_elem_kinds = kinds
-    if containers:
-        body_fd._mojo_coro_param_container_kinds = containers
-    if dict_vals:
-        body_fd._mojo_coro_param_dict_val_kinds = dict_vals
     if int_lists:
         body_fd._mojo_coro_param_int_lists = int_lists
     if str_params:
@@ -6675,20 +4643,15 @@ def _mark_coro_param_elem_kinds(body_fd, real_params, env, extra_containers=None
 def _lower_one_async_gen(fn: N.FunctionDef, meta: list, base: str | None = None,
                          struct_name: str | None = None, struct_def=None) -> N.FunctionDef:
     global _ASYNC_CUR_FUNC
-    _hoisted_nested = base is not None
     base, is_method, real_params, prologue, body_params, c_params = \
         _async_method_setup(fn, base, struct_name)
     body_name = f'{base}_body'
     _TASK_VARS.clear()
     _TASK_VARS.update(_scan_task_vars(fn))
-    _CALLABLE_WORD_VARS.clear()
-    _CALLABLE_WORD_VARS.update(_scan_callable_word_vars(fn))
-    _vnames = _async_value_names_for(fn, _hoisted_nested)
     old_cur = _ASYNC_CUR_FUNC
     try:
         _ASYNC_CUR_FUNC = _cm_as_str(fn.name)
-        new_body = prologue + _rewrite_async_gen_stmts([_deep_copy_stmt(s) for s in fn.body], _CVAR,
-                                             scope=body_name, value_names=_vnames)
+        new_body = prologue + _rewrite_async_gen_stmts([_deep_copy_stmt(s) for s in fn.body], _CVAR)
     finally:
         _ASYNC_CUR_FUNC = old_cur
     body_fd = N.FunctionDef(name=body_name, params=body_params, return_type=None, body=new_body)
@@ -6706,18 +4669,6 @@ def _lower_one_async_gen(fn: N.FunctionDef, meta: list, base: str | None = None,
         'tuple_slot_ctypes': None,
         'no_wd_forward': _base_is_channel_free(base),
         'defaults': list((getattr(fn, 'param_defaults', None) or {}).items()),
-        # SOURCE parameter names in C-slot order -- see `_lower_one`'s
-        # identical entry for why the call site's keyword padding needs them.
-        'param_names': [_cm_as_str(pn)
-                        for pn, _pn_ann in (getattr(fn, 'params', None) or [])],
-        # The ORIGINAL `FunctionDef`. The lowered body carries only its
-        # `__c` frame handle, so the source parameters' own evidence (a body
-        # that tests `x is None`, an annotation its body contradicts) is
-        # unreachable from `all_functions` once `lower` has replaced this
-        # def. `register` keeps the node on the api so the CALL SITE can
-        # compute `infra_infer.param_boxed_names` for it (see
-        # `emit_calls._box_generator_start_args`).
-        'func_node': fn,
     })
     return body_fd
 
@@ -6729,21 +4680,16 @@ def _lower_one_async(fn: N.FunctionDef, meta: list, base: str | None = None,
     if _refusal is not None:
         raise RuntimeError(f'cannot compile module: {_refusal}')
     kind = _async_result_kind(fn)
-    _hoisted_nested = base is not None
     base, is_method, real_params, prologue, body_params, c_params = \
         _async_method_setup(fn, base, struct_name)
     body_name = f'{base}_body'
     _TASK_VARS.clear()
     _TASK_VARS.update(_scan_task_vars(fn))
-    _CALLABLE_WORD_VARS.clear()
-    _CALLABLE_WORD_VARS.update(_scan_callable_word_vars(fn))
-    _vnames = _async_value_names_for(fn, _hoisted_nested)
     _ASYNC_RET_KIND[0] = kind
     old_cur = _ASYNC_CUR_FUNC
     try:
         _ASYNC_CUR_FUNC = _cm_as_str(fn.name)
-        new_body = prologue + _rewrite_async_stmts([_deep_copy_stmt(s) for s in fn.body], _CVAR,
-                                            scope=body_name, value_names=_vnames)
+        new_body = prologue + _rewrite_async_stmts([_deep_copy_stmt(s) for s in fn.body], _CVAR)
     finally:
         _ASYNC_CUR_FUNC = old_cur
     body_fd = N.FunctionDef(name=body_name, params=body_params, return_type=None, body=new_body)
@@ -6754,9 +4700,7 @@ def _lower_one_async(fn: N.FunctionDef, meta: list, base: str | None = None,
     # `_lower_one`): an `async def` reads its list params through the same
     # untyped int64_t slots, so without it `for x in xs:` over an int list
     # param declared the loop variable through the dict-or-list dispatch.
-    body_fd = _mark_coro_param_elem_kinds(
-        body_fd, real_params, _static_env(fn, struct_def),
-        _CALLSITE_PARAM_CONTAINERS.get(_cm_as_str(fn.name), {}))
+    body_fd = _mark_coro_param_elem_kinds(body_fd, real_params, _static_env(fn, struct_def))
     meta.append({
         'name': _cm_as_str(fn.name), 'struct': struct_name, 'is_method': is_method, 'is_async': True,
         'receiver': _async_receiver_kind(fn, is_method),
@@ -6768,18 +4712,6 @@ def _lower_one_async(fn: N.FunctionDef, meta: list, base: str | None = None,
         'tuple_slot_ctypes': None,
         'no_wd_forward': _base_is_channel_free(base),
         'defaults': list((getattr(fn, 'param_defaults', None) or {}).items()),
-        # SOURCE parameter names in C-slot order -- see `_lower_one`'s
-        # identical entry for why the call site's keyword padding needs them.
-        'param_names': [_cm_as_str(pn)
-                        for pn, _pn_ann in (getattr(fn, 'params', None) or [])],
-        # The ORIGINAL `FunctionDef`. The lowered body carries only its
-        # `__c` frame handle, so the source parameters' own evidence (a body
-        # that tests `x is None`, an annotation its body contradicts) is
-        # unreachable from `all_functions` once `lower` has replaced this
-        # def. `register` keeps the node on the api so the CALL SITE can
-        # compute `infra_infer.param_boxed_names` for it (see
-        # `emit_calls._box_generator_start_args`).
-        'func_node': fn,
     })
     return body_fd
 
@@ -6832,8 +4764,7 @@ def _rewrite_asyncio_run(node, cvar: str | None, task_vars: set, local_map: dict
                  for a in node.args]
         return _call(f'{local_map[node.func.name]}_start', args), []
     pre = []
-    for k in _ast_field_names(node):
-        v = getattr(node, k, None)
+    for k, v in list(vars(node).items()):
         if k in ('line', 'col'):
             continue
         if isinstance(v, list):
@@ -6901,22 +4832,14 @@ def _rewrite_asyncio_run(node, cvar: str | None, task_vars: set, local_map: dict
                 call_expr, cpre = _rewrite_asyncio_run(_arg, cvar, task_vars, local_map,
                                                        handle_vars)
                 pre.extend(cpre)
-                # An AssignStmt, not a VarDecl: at module scope the
-                # module-global pre-scan records a plain assignment's name
-                # as a `_root_globals` field and types it from the value,
-                # while a VarDecl is declared as a `_toplevel` local. The
-                # store then went to the field and the read to the local,
-                # so `asyncio.run(main())` read an uninitialised pointer
-                # ("a coroutine was expected"). Inside a function the
-                # assignment binds a local exactly as before.
-                pre.append(N.AssignStmt(target=_c_ident(h), value=call_expr))
+                pre.append(N.VarDecl(name=h, type_ann=None, value=call_expr))
                 pre.append(N.ExprStmt(value=_call('__mojo_async_run_gen', [_c_ident(h)])))
             elif isinstance(_arg, N.IdentExpr) and _arg.name in (handle_vars or ()):
                 # The name IS the handle: no `_start` call to emit, so
                 # introduce the temp the way the `.wait()` branch below does
                 # (reuse the already-live var rather than a redundant copy's
                 # worth of a second binding).
-                pre.append(N.AssignStmt(target=_c_ident(h), value=_c_ident(_arg.name)))
+                pre.append(N.VarDecl(name=h, type_ann=None, value=_c_ident(_arg.name)))
                 pre.append(N.ExprStmt(value=_call('__mojo_async_run_gen', [_c_ident(h)])))
             else:
                 raise RuntimeError(
@@ -6931,13 +4854,13 @@ def _rewrite_asyncio_run(node, cvar: str | None, task_vars: set, local_map: dict
             # var create_task's passthrough left it bound to); reuse it
             # directly instead of introducing a redundant copy.
             task_expr = _unwrap_transfer(node.func.obj)
-            pre.append(N.AssignStmt(target=_c_ident(h), value=task_expr))
+            pre.append(N.VarDecl(name=h, type_ann=None, value=task_expr))
             pre.append(N.ExprStmt(value=_call('__mojo_async_run_gen', [_c_ident(h)])))
         _driven = node.args[0] if _is_asyncio_run_call(node) else node.func.obj
-        pre.append(N.AssignStmt(target=_c_ident(rv),
-                                value=_async_result_read(
-                                    _result_kind_of(_driven),
-                                    _call('__mojo_gen_retval', [_c_ident(h)]))))
+        pre.append(N.VarDecl(name=rv, type_ann=None,
+                             value=_async_result_read(
+                                 _result_kind_of(_driven),
+                                 _call('__mojo_gen_retval', [_c_ident(h)]))))
         return _c_ident(rv), pre
     return node, pre
 
@@ -7046,8 +4969,7 @@ def _rewrite_asyncio_run_stmts(stmts: list, cvar: str | None, task_vars: set | N
                                                         lmaps, hv)
             out.append(s)
             continue
-        for k in _ast_field_names(s):
-            v = getattr(s, k, None)
+        for k, v in list(vars(s).items()):
             if k in ('line', 'col'):
                 continue
             if isinstance(v, list) and v and _looks_like_stmt_list(v):
@@ -7063,15 +4985,9 @@ def _rewrite_asyncio_run_stmts(stmts: list, cvar: str | None, task_vars: set | N
                         newv.append(x)
                 setattr(s, k, newv)
             elif hasattr(v, '__dict__'):
-                # Index the pair and keep `v` when the rewrite answers nothing: in the compiled
-                # compiler `nv, pre = f(...)` produced the None box for `nv` on a node the rewrite
-                # leaves alone, so EVERY module-level `v = 7` lost its value (`TODO: unknown expr
-                # NoneType`).
-                _rw = _rewrite_asyncio_run(v, cvar, tv, lm, handle_vars=hv)
-                nv = _rw[0]
-                out.extend(_rw[1])
-                if nv:
-                    setattr(s, k, nv)
+                nv, pre = _rewrite_asyncio_run(v, cvar, tv, lm, handle_vars=hv)
+                out.extend(pre)
+                setattr(s, k, nv)
         out.append(s)
     return out
 
@@ -7128,7 +5044,7 @@ def _box_tag(e, env) -> int:
         return 2
     if isinstance(e, N.NoneLiteral):
         return 4
-    if isinstance(e, N.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(e.name):
+    if isinstance(e, N.IdentExpr) and e.name == 'None':
         return 4
     if isinstance(e, (N.TupleExpr, N.ListExpr, N.DictExpr, N.SetExpr)):
         return 3
@@ -7171,7 +5087,7 @@ def _tagged_nested_box(inner, cvar: str, kind: str, env) -> N.CallExpr:
     return _call(f'__mojo_tuple_box_tag_{len(inner.elements)}', args)
 
 
-def _rewrite_expr(node, cvar: str, kind: str, env: dict = None):
+def _rewrite_expr(node, cvar: str, kind: str, env=None):
     """Recursively replace YieldExpr with a call to the kind-specific yield
     shim. Returns the (possibly new) node."""
     env = env or {}
@@ -7183,24 +5099,8 @@ def _rewrite_expr(node, cvar: str, kind: str, env: dict = None):
             for e in node.value.elements:
                 if isinstance(e, N.TupleExpr):
                     els.append(_tagged_nested_box(e, cvar, kind, env))
-                elif _is_none_slot(e):
-                    # A None slot is boxed, not stored as 0: the tuple's list
-                    # records the slot as kind 'n' (mojo_list_append_word), so a
-                    # consumer reads None back and `== None` holds.
-                    els.append(_call('mojo_box_none', []))
                 else:
-                    # A string or double slot is boxed by its kind, so the tuple
-                    # records it (mojo_list_append_word reads the box's kind). A raw
-                    # pointer or raw double bits were recorded as an int, and a
-                    # consumer printed a string as its address.
-                    _t = _box_tag(e, env)
-                    _rev = _rewrite_expr(e, cvar, kind, env)
-                    if _t == 1:
-                        els.append(_call('mojo_box_from_str', [_rev]))
-                    elif _t == 2:
-                        els.append(_call('mojo_box_from_double', [_rev]))
-                    else:
-                        els.append(_rev)
+                    els.append(_rewrite_expr(e, cvar, kind, env))
             boxed = _call(f'__mojo_tuple_box_{len(els)}', els)
             return _call('__mojo_coro_yield_i', [_c_ident(cvar), boxed])
         val = (_rewrite_expr(node.value, cvar, kind, env) if node.value is not None
@@ -7225,8 +5125,7 @@ def _rewrite_expr(node, cvar: str, kind: str, env: dict = None):
             # `g.send(3.0)` making the body compute on 9.2e+18.
             return _call('__mojo_gen_send_d', [call])
         return call
-    for k in _ast_field_names(node):
-        v = getattr(node, k, None)
+    for k, v in list(vars(node).items()):
         if k in ('line', 'col'):
             continue
         if isinstance(v, list):
@@ -7274,8 +5173,7 @@ def _rewrite_stmts(stmts: list, cvar: str, kind: str, env=None) -> list:
             # context variable. See `_declares_its_own_scope`.
             out.append(s)
             continue
-        for k in _ast_field_names(s):
-            v = getattr(s, k, None)
+        for k, v in list(vars(s).items()):
             if k in ('line', 'col'):
                 continue
             if isinstance(v, list) and v and all(hasattr(x, '__dict__') for x in v) \
@@ -7428,443 +5326,6 @@ def _argkind(expr, caller_env: dict | None = None) -> str | tuple | None:
     return _yield_kind(expr, caller_env)
 
 
-def _container_facts_of(expr, env: dict | None = None):
-    """`(container C type, dict VALUE C type or None)` an argument expression
-    provably holds, or None.
-
-    The CONTAINER half of `_argkind`, for `_CALLSITE_PARAM_CONTAINERS`: a
-    `list`/`tuple`/`set`/`dict` display is decidable on its own syntax, and a
-    bare name defers to the caller's `_static_env` (which types list and dict
-    literals). `_argkind`'s `('list', k)` answer is the last fallback, so this
-    cannot be narrower than the element contract it rides beside.
-
-    The second slot is the dict's VALUE ctype (`char *` for the string-keyed
-    literal maps this tree builds by hand), which is the separate answer a
-    `d[k]` read needs: without it the dict subscript falls back to a boxed /
-    repr slot and an f-string prints `'1'` for `1`.
-    """
-    if isinstance(expr, (N.ListExpr, N.TupleExpr)):
-        return ('MojoList *', None)
-    if isinstance(expr, N.SetExpr):
-        return ('MojoSet *', None)
-    if isinstance(expr, N.DictExpr):
-        dk = _dict_literal_kind(expr)
-        vct = None
-        if isinstance(dk, tuple) and len(dk) == 3 and dk[2] in _KIND_CTYPE:
-            vct = _KIND_CTYPE[dk[2]]
-        return ('MojoDict *', vct)
-    if isinstance(expr, N.IdentExpr) and env is not None:
-        v = env.get(expr.name)
-        if isinstance(v, tuple) and len(v) >= 2:
-            if v[0] == 'list':
-                return ('MojoList *', None)
-            if v[0] == 'dict':
-                vct = None
-                if len(v) >= 3 and isinstance(v[2], str) and v[2] in _KIND_CTYPE:
-                    vct = _KIND_CTYPE[v[2]]
-                return ('MojoDict *', vct)
-    k = _argkind(expr, env)
-    if isinstance(k, (tuple, list)) and len(k) == 2 and k[0] == 'list':
-        return ('MojoList *', None)
-    return None
-
-
-def _forwarded_param_arg_ids(fn: N.FunctionDef) -> set:
-    """ids of the bare-identifier arguments of `fn`'s OWN recursive calls
-    that forward one of `fn`'s own parameters UNCHANGED into the same
-    parameter slot (`yield from self._find_body(subpart, preferencelist)`).
-
-    Such an argument's kind IS the parameter's kind — a fixpoint, not
-    evidence about it. Recorded as an observation it is a permanent hole:
-    the caller's env types the parameter from the very contract being
-    computed, so the hole survives every pass and poisons the unanimous
-    evidence from the real call sites (`_find_body`'s `preferencelist`
-    stayed unresolved though every external site passes a tuple of
-    strings). The scan skips these arguments entirely; the parameter's
-    kind is decided by the non-recursive sites, exactly as if the
-    recursive call were not there."""
-    out = set()
-    params = getattr(fn, 'params', None) or []
-    _drop = 1 if params and _cm_as_str(params[0][0]) in ('self', 'cls') else 0
-    callee_params = params[_drop:]
-    _fnname = _cm_as_str(getattr(fn, 'name', ''))
-    for n in _walk(fn):
-        if not isinstance(n, N.CallExpr):
-            continue
-        f = n.func
-        _self_call = (
-            (isinstance(f, N.IdentExpr) and _cm_as_str(f.name) == _fnname)
-            or (isinstance(f, N.MemberExpr)
-                and _cm_as_str(f.member) == _fnname
-                and isinstance(f.obj, N.IdentExpr)
-                and _cm_as_str(f.obj.name) in ('self', 'cls')))
-        if not _self_call:
-            continue
-        for i, a in enumerate(getattr(n, 'args', []) or []):
-            if i >= len(callee_params):
-                break
-            if isinstance(a, N.IdentExpr) \
-                    and _cm_as_str(a.name) == _cm_as_str(callee_params[i][0]):
-                out.add(id(a))
-        for _kn, _a in (getattr(n, 'kwargs', None) or []):
-            if isinstance(_a, N.IdentExpr) and _cm_as_str(_a.name) == _cm_as_str(_kn):
-                out.add(id(_a))
-    return out
-
-
-def _list_narrowed_recursive_args(fn: N.FunctionDef) -> set:
-    """ids of the bare-identifier arguments of `fn`'s OWN recursive calls that
-    a dominating `if isinstance(NAME, list):` proves are lists.
-
-    The recursive call `walk(sub)` inside `if isinstance(sub, list):` is the
-    shape that used to refuse: `sub` is bound from `getattr(st, f, None)`, so
-    the static scan cannot type it, and the untypable argument recorded a
-    hole that made the generator's yielded parameter `xs` ambiguous -- even
-    though the guard proves the argument is a list, the same container kind as
-    the non-recursive call sites that pass `xs` a list literal. The narrowing
-    is only sound when the guarded branch never rebinds NAME, so a branch
-    that does (an assignment or a `for` target) proves nothing and is
-    skipped. Only the name's own type is established here: the element kind
-    stays unknown, which is why the caller records `('list', None)`, not a
-    concrete element kind."""
-    out = set()
-    for n in _walk(fn):
-        if not isinstance(n, N.IfStmt):
-            continue
-        c = n.condition
-        if not (isinstance(c, N.CallExpr) and isinstance(c.func, N.IdentExpr)
-                and c.func.name == 'isinstance' and len(c.args) == 2
-                and isinstance(c.args[0], N.IdentExpr)
-                and isinstance(c.args[1], N.IdentExpr)
-                and c.args[1].name == 'list'):
-            continue
-        guarded = c.args[0].name
-        body_nodes = []
-        for s in n.then_body:
-            body_nodes.extend(_walk(s))
-        rebound = False
-        for m in body_nodes:
-            if isinstance(m, N.AssignStmt) and isinstance(m.target, N.IdentExpr) \
-                    and m.target.name == guarded:
-                rebound = True
-            elif isinstance(m, N.ForStmt) and guarded in for_target_names(m.target):
-                rebound = True
-        if rebound:
-            continue
-        for m in body_nodes:
-            if not (isinstance(m, N.CallExpr) and isinstance(m.func, N.IdentExpr)
-                    and m.func.name == fn.name):
-                continue
-            for a in m.args:
-                if isinstance(a, N.IdentExpr) and a.name == guarded:
-                    out.add(id(a))
-    return out
-
-
-def _merge_list_holes(kinds: set) -> set:
-    """Fold a `('list', None)` observation (a list of unknown element kind,
-    from `_list_narrowed_recursive_args`) into a concrete `('list', k)` that
-    the same parameter's other call sites pass: both are the same container
-    word, and the concrete element kind is the one the parameter's body is
-    typed by. With no concrete list observation the `('list', None)` stays
-    and the slot is refused as before."""
-    concrete = False
-    for k in kinds:
-        if isinstance(k, tuple) and k[0] == 'list' and k[1] is not None:
-            concrete = True
-    if not concrete:
-        return kinds
-    out = set()
-    for k in kinds:
-        if isinstance(k, tuple) and k[0] == 'list' and k[1] is None:
-            continue
-        out.add(k)
-    return out
-
-
-def _add_target_names(t, names: set) -> None:
-    """Collect the names a binding target assigns (`x`, `a, (b, c)`)."""
-    if isinstance(t, str):
-        names.add(t)
-    elif isinstance(t, N.IdentExpr):
-        names.add(t.name)
-    elif isinstance(t, N.TupleExpr):
-        for e in t.elements:
-            _add_target_names(e, names)
-
-
-def _scope_bound_names(fn: N.FunctionDef) -> set:
-    """Every name `fn`'s own scope binds: its parameters, and every target of
-    an assignment, `for`, `with ... as`, `except ... as`, walrus, comprehension
-    or nested `def` in its body. A superset is the safe direction: a name
-    wrongly counted as bound loses its outer kind, which is a hole (a refusal),
-    never a wrong kind. (Imports inside a nested def are not counted.)"""
-    names: set = set()
-    for pp in getattr(fn, 'params', []):
-        names.add(pp[0] if isinstance(pp, (tuple, list)) else pp)
-    for n in _walk(fn):
-        if n is fn:
-            continue
-        if isinstance(n, N.FunctionDef):
-            names.add(n.name)
-        elif isinstance(n, N.VarDecl):
-            names.add(n.name)
-        elif isinstance(n, N.WalrusExpr):
-            names.add(n.name)
-        elif isinstance(n, N.ExceptHandler) and n.name:
-            names.add(n.name)
-        elif isinstance(n, N.WithItem) and n.alias is not None:
-            _add_target_names(n.alias, names)
-        elif isinstance(n, N.MultiAssignStmt):
-            for t in n.targets:
-                _add_target_names(t, names)
-        if hasattr(n, 'target') and not isinstance(n, N.FunctionDef):
-            _add_target_names(n.target, names)
-    return names
-
-
-def _nested_scope_env(parent_env: dict, fn: N.FunctionDef, sdef=None) -> dict:
-    """The env for the body of a nested def `fn`: the enclosing scope's env
-    (its captured names keep their kinds), minus every name `fn` rebinds,
-    overlaid with `fn`'s own `_static_env` (its params' call-site kinds and
-    its own annotated/literal locals). A name `fn` rebinds with no kind of
-    its own is therefore absent, not the outer scope's kind."""
-    bound = _scope_bound_names(fn)
-    env = {k: v for k, v in parent_env.items() if k not in bound}
-    env.update(_static_env(fn, sdef))
-    return env
-
-
-def _nested_plain_defs_for_scan(stmts: list) -> list:
-    """The nested ORDINARY defs (not generators, not async) whose call sites
-    the call-site scan may record, by bare name. A nested def is registered
-    only when its name can be told apart by that name alone:
-
-      * it is the ONLY def of that name in the module (the call-site tables
-        are keyed by bare name, so two defs sharing one would merge their
-        evidence);
-      * the name is never used as a VALUE (`return inner`, `g = inner`) and
-        never as a member (`obj.inner`), since a call through any other
-        spelling is not an observation this scan can see -- a value that
-        escapes and is called later would otherwise be ignored and its
-        param typed from the direct calls alone.
-    """
-    all_defs: list = []
-    top_ids: set = set()
-    call_funcs: set = set()
-    for s in stmts:
-        if isinstance(s, N.FunctionDef):
-            top_ids.add(id(s))
-        elif isinstance(s, N.StructDef):
-            for m in s.methods:
-                if isinstance(m, N.FunctionDef):
-                    top_ids.add(id(m))
-        for n in _walk(s):
-            if isinstance(n, N.FunctionDef):
-                all_defs.append(n)
-            elif isinstance(n, N.CallExpr) and isinstance(n.func, N.IdentExpr):
-                call_funcs.add(id(n.func))
-    counts: dict = {}
-    for d in all_defs:
-        counts[d.name] = counts.get(d.name, 0) + 1
-    used_otherwise: set = set()
-    for s in stmts:
-        for n in _walk(s):
-            if isinstance(n, N.IdentExpr):
-                if id(n) not in call_funcs:
-                    used_otherwise.add(n.name)
-            elif isinstance(n, N.MemberExpr):
-                used_otherwise.add(n.member)
-    out: list = []
-    for d in all_defs:
-        if id(d) in top_ids or getattr(d, 'is_generator', False) \
-                or getattr(d, 'is_async', False):
-            continue
-        if counts.get(d.name, 0) != 1 or d.name in used_otherwise:
-            continue
-        out.append(d)
-    return out
-
-
-def _statically_false(cond) -> bool:
-    """A condition that is a literal false value, so its branch never runs."""
-    if isinstance(cond, N.BoolLiteral):
-        return not bool(getattr(cond, 'value', False))
-    if isinstance(cond, N.IntLiteral):
-        return getattr(cond, 'value', 1) == 0
-    if isinstance(cond, N.NoneLiteral):
-        return True
-    if isinstance(cond, N.StringLiteral):
-        return getattr(cond, 'value', 'x') == ''
-    return False
-
-
-def _dead_branch_calls(stmts, out: set) -> None:
-    """Call nodes under a statically-false branch, collected by identity.
-
-    A call in `if False:` is never executed, so it is not evidence for the
-    generator's fixed C value slot. Counting it turned `two_step(None)` in
-    funcs/21's dead branch into an untypable hole and REFUSED the whole
-    module, though every live call site passed an int.
-    """
-    for st in (stmts or []):
-        # A dead ternary can sit inside any expression statement, not just a
-        # branch: `print(f(...) if False else "x")` is the funcs/21 shape. One walk of each
-        # top-level statement's whole subtree finds every such ternary under it, so the recursion in
-        # `_dead_branch_walk` does not repeat it per nested statement (that re-walked a statement's
-        # subtree once per nesting level, building a full node list each time).
-        _dead_ternary_calls(st, out)
-    _dead_branch_walk(stmts, out)
-
-
-def _dead_branch_walk(stmts, out: set) -> None:
-    """The branch-structure half of `_dead_branch_calls`: calls under a statically-false `if`/`while`."""
-    for st in (stmts or []):
-        if isinstance(st, N.IfStmt):
-            if _statically_false(st.condition):
-                _collect_call_ids(st.then_body, out)
-            else:
-                _dead_branch_walk(st.then_body, out)
-            for _cond, _body in (getattr(st, 'elifs', None) or []):
-                if _statically_false(_cond):
-                    _collect_call_ids(_body, out)
-                else:
-                    # An `elif` body is a (cond, body) TUPLE in `elifs`, which `_walk` does not
-                    # descend into, so the ternary scan of the enclosing statement never saw it:
-                    # take the full entry point, which scans each of its statements.
-                    _dead_branch_calls(_body, out)
-            _dead_branch_walk(getattr(st, 'else_body', None), out)
-        elif isinstance(st, N.WhileStmt):
-            if _statically_false(st.condition):
-                _collect_call_ids(getattr(st, 'body', None), out)
-            else:
-                _dead_branch_walk(getattr(st, 'body', None), out)
-        elif isinstance(st, N.ForStmt):
-            _dead_branch_walk(getattr(st, 'body', None), out)
-        elif isinstance(st, N.FunctionDef):
-            continue
-        else:
-            for _attr in ('body', 'then_body', 'else_body', 'finalbody'):
-                _sub = getattr(st, _attr, None)
-                if isinstance(_sub, list):
-                    _dead_branch_walk(_sub, out)
-
-
-def _dead_ternary_calls(node, out: set) -> None:
-    """Calls in the dead arm of `A if False else B` anywhere under `node`."""
-    for n in _walk(node):
-        if isinstance(n, N.TernaryExpr) and _statically_false(n.condition):
-            for _c in _walk(getattr(n, 'then_val', None)):
-                if isinstance(_c, N.CallExpr):
-                    out.add(id(_c))
-
-
-def _collect_call_ids(stmts, out: set) -> None:
-    """Every CallExpr id in `stmts`, including nested control flow.
-
-    The dead arm of `A if False else B` is collected too: funcs/21 spells
-    its untypable call site that way, not as an `if False:` statement.
-    """
-    for _st in (stmts or []):
-        for n in _walk(_st):
-            if isinstance(n, N.TernaryExpr) and _statically_false(n.condition):
-                for _c in _walk(getattr(n, 'then_val', None)):
-                    if isinstance(_c, N.CallExpr):
-                        out.add(id(_c))
-            elif isinstance(n, N.CallExpr):
-                out.add(id(n))
-
-
-def _kind_is_pointer_word(kind) -> bool:
-    """A call-site kind whose VALUE is pointer bits, whatever it points at."""
-    if kind in ('p', 'w'):
-        return True
-    return isinstance(kind, tuple) and kind and kind[0] in (
-        'list', 'dict', 'set', 'tuple')
-
-
-# What a module of the import closure can contribute to ANOTHER module's coroutine scans, taken once per
-# module instead of once per module that lowers after it. `lower` is called for every module of a
-# whole-program compile with every module compiled before it as `closure_stmts`, and
-# `_scan_callsite_param_kinds` / `_register_async_result_kinds` each walked ALL of them: quadratic in the
-# closure (a 184-module compile walked ~5M nodes per module late in the order, none of it ever freed).
-# The two facts below are everything those walks look for in a module that is not the one being lowered.
-# Keyed by the list's identity, which `_CM_HOLD` keeps from being reused; the length guards a list that
-# grew since (a lifted def appended in place).
-_CM_HOLD: dict = {}
-_CM_LEN: dict = {}
-_CM_ASYNC: dict = {}
-_CM_CALLED: dict = {}
-
-
-def _cm_facts(sub) -> str:
-    key = str(id(sub))
-    if key in _CM_HOLD and _CM_LEN.get(key, -1) == len(sub):
-        return key
-    has_async = 0
-    called: set = set()
-    for _s in sub:
-        for _n in _walk(_s):
-            if isinstance(_n, N.FunctionDef):
-                if getattr(_n, 'is_async', False):
-                    has_async = 1
-            elif isinstance(_n, N.CallExpr):
-                _f = _n.func
-                if isinstance(_f, N.MemberExpr):
-                    called.add(_cm_as_str(_f.member))
-    _CM_HOLD[key] = sub
-    _CM_LEN[key] = len(sub)
-    _CM_ASYNC[key] = has_async
-    _CM_CALLED[key] = ',' + ','.join(sorted(called)) + ','
-    return key
-
-
-def _cm_has_async(sub) -> bool:
-    return _CM_ASYNC[_cm_facts(sub)] == 1
-
-
-def _cm_calls_member_in(sub, names) -> bool:
-    called: str = _cm_as_str(_CM_CALLED[_cm_facts(sub)])
-    for _nm in names:
-        if (',' + _cm_as_str(_nm) + ',') in called:
-            return True
-    return False
-
-
-def _scan_facts(env, key: str) -> dict:
-    """The callable-facts dict `env` carries under `key`, or an empty dict.
-
-    `in` + an indexed read, never `env.get(key)`: a `.get()` miss is a truthy
-    BOX in the self-hosted compiler, which the callers then took for the facts
-    dict and indexed (a SIGSEGV in `_visit_call`'s `dict_slot_boxed`)."""
-    facts: dict = {}
-    if isinstance(env, dict):
-        if key in env:
-            facts = env[key]
-    return facts
-
-
-def _scan_fnref(env, key: str, name: str) -> str:
-    """The registered callee the facts in `env` resolve the local/parameter
-    `name` to, or '' when they resolve it to none."""
-    facts = _scan_facts(env, key)
-    if 'fnref' in facts:
-        refs: dict = facts['fnref']
-        if name in refs:
-            _hit: str = _cm_as_str(refs[name])
-            return _hit
-    return ''
-
-
-def _scan_var_facts(env, key: str) -> dict:
-    """The `var` half of `_scan_facts` (`*`/`**` parameter names -> entries)."""
-    facts = _scan_facts(env, key)
-    out: dict = {}
-    if 'var' in facts:
-        out = facts['var']
-    return out
-
-
 def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                                module_name: str | None = None) -> None:
     """Populate `_CALLSITE_PARAM_KINDS` (generators / async defs),
@@ -7922,52 +5383,11 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             for m in s.methods:
                 if not isinstance(m, N.FunctionDef):
                     continue
-                _drop = bool(m.params) and _cm_as_str(m.params[0][0]) in ('self', 'cls')
+                _drop = bool(m.params) and m.params[0][0] in ('self', 'cls')
                 if getattr(m, 'is_generator', False) or getattr(m, 'is_async', False):
                     _record(m, drop_self=_drop)
                 else:
                     _record_plain(m, drop_self=_drop)
-    # Nested ordinary defs whose name is unambiguous and only ever called:
-    # `def outer(...): def inner(fn): return walk(fn)` needs `inner`'s own
-    # call sites recorded, or `fn` -- and so `walk`'s slot -- is a hole.
-    for _nd in _nested_plain_defs_for_scan(stmts):
-        _record_plain(_nd, drop_self=False)
-    # Classes THIS module defines, name -> method names. The closure walk
-    # below uses it to recognise a call on an INSTANCE of one of them
-    # (`stack.push_async_callback(...)` where `stack` was bound to
-    # `AsyncExitStack()` in the importing module): the receiver is a local
-    # variable, not the module, so the module-qualified spelling check in
-    # `_closure_callee` cannot see it, and without it the evidence that call
-    # carries -- a callable value and its literal arguments, forwarded by
-    # the method into the callable -- never reaches the callable's own
-    # parameters when the defining module is reached through an import.
-    _own_class_methods: dict = {}
-    for _s in stmts:
-        if isinstance(_s, N.StructDef):
-            _cm_names: set = set()
-            for _m in _s.methods:
-                if isinstance(_m, N.FunctionDef):
-                    _cm_names.add(_cm_as_str(_m.name))
-            _own_class_methods[_cm_as_str(_s.name)] = _cm_names
-    # Callees DEFINED in a closure module (an importer), by bare name:
-    # top-level defs only, and only names this module does not itself
-    # define (its own def wins, as everywhere in this scan). A callable
-    # value handed INTO this module (`push_async_callback(on_exit, ...)`)
-    # and called back through a parameter (`await callback(*args)`)
-    # can then be typed from the closure call site that supplied it,
-    # exactly as the same-module `_param_callables` flow types it. Bare
-    # names are the registry's existing keying (see `_CALLSITE_PARAM_KINDS`),
-    # collisions included; the singleton rule on `_param_callables` is
-    # what keeps two different callees for one parameter unresolved.
-    # Populated further below, once `_module_aliases` exists; the empty
-    # dicts are created here so every reader sees every name.
-    _foreign_gen_params: dict = {}
-    _foreign_plain_params: dict = {}
-    _foreign_fdefs: dict = {}
-    # Closure-module local name -> this module's class it is bound to
-    # (`stack` above), filled by the same population block. A name bound
-    # to two different such classes reads '' here and matches nothing.
-    _closure_instances: dict = {}
     if not gen_params and not plain_params:
         return
 
@@ -7992,55 +5412,6 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         describe themselves in terms of UNANNOTATED params."""
         return pann is None or pann == ''
 
-    # Facts about calls THROUGH callable values (`await callback(...)` where
-    # `callback` is a parameter, `w(...)` where `w = on_exit`), which the
-    # literal-name resolution below cannot see -- so a string passed that way
-    # typed the callee's parameter `int64_t` and printed the pointer as a
-    # number (`await callback("exited", 7)` -> `4335942120 7`).
-    #   * `_param_callables[(gname, pname)]`: callee names observed bound to
-    #     that parameter at `gname`'s call sites. Only a SINGLETON is ever
-    #     used to resolve an inner call: two different callees observed for
-    #     one parameter stay unresolved (a hole, the pre-existing answer).
-    #   * `_star_elem_kinds[(gname, '*args')]`: positional index -> kinds
-    #     observed for that `*args` element at `gname`'s call sites;
-    #     `_kw_elem_kinds` the same by keyword name for a `**kwargs` slot.
-    #     "Known" (in *_clean and not in *_spread) means at least one call
-    #     site fed the slot only explicit values -- its contents are then
-    #     EXACTLY the observed elements (possibly none) -- and no call site
-    #     ever spread an opaque iterable/dict into it. A covered spread of
-    #     a known slot at an inner call records those per-position kinds
-    #     into the resolved callee instead of the generic spread hole.
-    # All four are monotonic unions across the fixpoint passes (like the
-    # registries pass 2 reads), never reset per pass.
-    _FNFACT_KEY = '\x00callable-facts'
-    _param_callables: dict = {}
-    _star_elem_kinds: dict = {}
-    _kw_elem_kinds: dict = {}
-    _star_clean: set = set()
-    _star_spread: set = set()
-    _kw_clean: set = set()
-    _kw_spread: set = set()
-
-    def _resolve_callee_expr(a, cenv):
-        """The registered callee name an ARGUMENT expression resolves to as
-        a callable value: a bare registered function/method name, or a
-        local/parameter the caller scope's facts (`_FNFACT_KEY` in its env)
-        resolve to one. None when it cannot be told."""
-        if isinstance(a, N.IdentExpr):
-            _nm = a.name
-            if _nm in gen_names or _nm in plain_names:
-                return _nm
-            if _nm in _foreign_gen_params or _nm in _foreign_plain_params:
-                return _nm
-            _rn = _scan_fnref(cenv, _FNFACT_KEY, _cm_as_str(_nm))
-            if _rn:
-                return _rn
-            return None
-        if isinstance(a, N.MemberExpr):
-            if a.member in gen_names or a.member in plain_names:
-                return a.member
-        return None
-
     def _visit_call(node, caller_env, callee=None):
         # `callee` is the name the call resolves to in THIS module, given by a
         # closure caller whose spelling is an alias (`from m import gen as g`
@@ -8049,69 +5420,18 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         gname = callee if callee is not None else (
             fn.name if isinstance(fn, N.IdentExpr) else
             (fn.member if isinstance(fn, N.MemberExpr) else None))
-        # `_have_*` flags, not `x is None` on a local initialised `= None`: an
-        # untyped None is the word 0 in the self-hosted compiler, which
-        # `is None` (compared against the shared None box) never matches, so
-        # the 'callee is not a registered def' early return below was taken
-        # never and `_star_slot(0, 0)` iterated the integer 0 (`object is not
-        # iterable` while compiling mojo.ir.instr, mojoc87).
         fd = None
-        _have_fd: bool = False
-        pinfo: list = []
-        _have_pinfo: bool = False
-        if callee is None and isinstance(fn, N.IdentExpr):
-            # A call through a callable VALUE (`callback(...)`, `w(...)`):
-            # resolve through the caller scope's facts, when they name
-            # exactly one registered callee for that local/parameter.
-            # The fact is consulted BEFORE the spelling lookup below, not
-            # only when that lookup misses: a parameter or local shadows a
-            # same-spelled module-level def in the language itself, and
-            # this module may well DEFINE a `callback` method (the
-            # contextlib shim does, twice) while a nested closure calls
-            # its captured `callback` PARAMETER. The old order resolved
-            # that call to the method's parameter list, the forwarding
-            # evidence went to the wrong slot, and the real callee's
-            # parameters kept the `int64_t` default -- the string printed
-            # as its decimal address.
-            _r = _scan_fnref(caller_env, _FNFACT_KEY, _cm_as_str(fn.name))
-            if _r:
-                gname = _r
+        pinfo = None
         if gname in gen_names:
             pinfo = gen_params[gname]
-            _have_pinfo = True
-            if gname in gen_fdefs:
-                fd = gen_fdefs[gname]
-                _have_fd = True
+            fd = gen_fdefs.get(gname)
         elif gname in plain_names:
             pinfo = plain_params[gname]
-            _have_pinfo = True
-            if gname in plain_fdefs:
-                fd = plain_fdefs[gname]
-                _have_fd = True
-        if not _have_pinfo and gname in _foreign_gen_params:
-            # The callee was resolved through a callable VALUE to a def in
-            # an importing module (`await callback(*args)` where `callback`
-            # was handed this module's `on_exit`): its parameters are the
-            # foreign ones, and the covered-spread evidence below records
-            # into `seen[gname]` under the bare name, where `_classify`
-            # publishes it to `_CALLSITE_PARAM_KINDS` for the defining
-            # module's own `_param_ctype`.
-            pinfo = _foreign_gen_params[gname]
-            _have_pinfo = True
-            if gname in _foreign_fdefs:
-                fd = _foreign_fdefs[gname]
-                _have_fd = True
-        elif not _have_pinfo and gname in _foreign_plain_params:
-            pinfo = _foreign_plain_params[gname]
-            _have_pinfo = True
-            if gname in _foreign_fdefs:
-                fd = _foreign_fdefs[gname]
-                _have_fd = True
-        if not _have_pinfo:
+            fd = plain_fdefs.get(gname)
+        if pinfo is None:
             return
         cenv = caller_env
         slot = seen[gname]
-        cslot = cseen.setdefault(gname, {})
         # A `*expr` / `**expr` call argument is a UnaryOp (fire_compiler.py's
         # UnaryOp(op='*') / op='**') sitting in the SAME `args`/`kwargs` lists
         # as every other argument, so mapping `node.args` onto the callee's
@@ -8137,12 +5457,12 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         #     is why the explicit-keyword observations must be KEPT below:
         #     they are real evidence for the parameters they bind.
         _n_positional = len(pinfo)
-        if _have_fd:
+        if fd is not None:
             _n_positional = len(pinfo) - len(getattr(fd, 'kwonly', []) or [])
         _kw_names = set()
         for _p, _a in getattr(node, 'kwargs', []) or []:
             _kw_names.add(_p)
-        _star_i: int = -1
+        _star_i = None
         _has_kwargs_spread = False
         # The `*args` parameter's index, if any. Every positional argument
         # from there on is one ELEMENT of that list, not a parameter of its
@@ -8151,47 +5471,9 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # so the body's loop target and yield slot are typed from the
         # unanimous element kind. A container element, or one whose kind is
         # not statically known, poisons the slot (a refusal, not a guess).
-        # Int sentinels (-1 = none), not `int | None`/`= None` locals compared
-        # with `is None`: see the `_have_pinfo` note at the top of this function.
-        _star_pi: int = -1
-        for _spi in range(len(pinfo)):
-            _spn: str = _cm_as_str(pinfo[_spi][0])
-            if _spn.startswith('*') and not _spn.startswith('**'):
-                _star_pi = _spi
-                break
-        # Covered spreads: a `*<name>` / `**<name>` argument whose operand is
-        # a `*args` / `**kwargs` PARAMETER of the enclosing scope (recorded
-        # in the caller env's facts) whose contents this scan knows exactly
-        # (see the fact tables above). At most one of each is covered: a
-        # second spread's offset in the callee's parameter list is not
-        # statically known. An uncovered spread keeps the hole behaviour
-        # below, unchanged.
-        _star_cov = None   # (arg index, (fnname, star pname)) when covered
-        _kw_cov = None     # (fnname, kw pname) when covered
-        _have_star_cov: bool = False   # flags: `x is None` on a word-0 None never matches
-        _have_kw_cov: bool = False
-        _varfacts = _scan_var_facts(caller_env, _FNFACT_KEY)
-        for _ci, _ca in enumerate(node.args):
-            if not (isinstance(_ca, N.UnaryOp) and _ca.op in ('*', '**')):
-                continue
-            _cop = getattr(_ca, 'operand', None)
-            if not isinstance(_cop, N.IdentExpr):
-                continue
-            _vname = _cm_as_str(_cop.name)
-            if _vname not in _varfacts:
-                continue
-            _vent = _varfacts[_vname]
-            _vkey = (_vent[0], _vent[1])
-            if _ca.op == '*' and _vent[2] == 'star' and not _have_star_cov \
-                    and _vkey in _star_clean and _vkey not in _star_spread:
-                _star_cov = (_ci, _vkey)
-                _have_star_cov = True
-            elif _ca.op == '**' and _vent[2] == 'kw' and not _have_kw_cov \
-                    and _vkey in _kw_clean and _vkey not in _kw_spread:
-                _kw_cov = _vkey
-                _have_kw_cov = True
+        _star_pi = _star_slot(pinfo, 0)
         for i, a in enumerate(node.args):
-            if _star_pi >= 0 and i >= _star_pi:
+            if _star_pi is not None and i >= _star_pi:
                 pname, pann = pinfo[_star_pi]
                 if not _unannotated(pann):
                     break
@@ -8204,10 +5486,6 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 _ek = _argkind(a, cenv)
                 slot.setdefault(pname, set()).add(
                     ('list', _ek) if isinstance(_ek, str) else None)
-                # Per-position element kind, for a covered `*that *args`
-                # spread at an inner call through a callable value.
-                _star_elem_kinds.setdefault((gname, pname), {}).setdefault(
-                    i - _star_pi, set()).add(_ek)
                 continue
             if i >= len(pinfo):
                 break
@@ -8220,48 +5498,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 else:
                     _has_kwargs_spread = True
                 continue
-            if id(a) not in _forward_args[0]:
-                slot.setdefault(pname, set()).add(_call_observation(a, cenv))
-                _cf = _container_facts_of(a, cenv)
-                if _cf is not None:
-                    cslot.setdefault(pname, set()).add(_cf)
-            _rc = _resolve_callee_expr(a, cenv)
-            if _rc is not None:
-                _param_callables.setdefault((gname, pname), set()).add(_rc)
-        if _have_star_cov:
-            # A covered `*args` spread: each positional parameter from the
-            # spread's index takes the per-position element kinds observed
-            # at the definer's call sites (the headline shape:
-            # `make(on_exit, "exited", 7)` feeding `callback(*args)` ->
-            # on_exit.tag 'p', on_exit.n 'i'). A position never observed is
-            # a hole, exactly as the generic rule below records it.
-            _cov_i, _cov_key = _star_cov
-            _cov_elems: dict = {}
-            if _cov_key in _star_elem_kinds:
-                _cov_elems = _star_elem_kinds[_cov_key]
-            for _j in range(_cov_i, _n_positional):
-                if _j >= len(pinfo):
-                    break
-                _pn, _pa = pinfo[_j]
-                if not _unannotated(_pa):
-                    continue
-                _jj = _j - _cov_i
-                _ek_ok = False
-                if _jj in _cov_elems:
-                    _ekinds = _cov_elems[_jj]
-                    if _ekinds:
-                        _ek_ok = True
-                        for _k in _ekinds:
-                            if _j == _star_pi:
-                                # The callee's own `*args` slot: the covered
-                                # elements ARE its elements, in list form.
-                                slot.setdefault(_pn, set()).add(
-                                    ('list', _k) if isinstance(_k, str) else None)
-                            else:
-                                slot.setdefault(_pn, set()).add(_k)
-                if not _ek_ok:
-                    slot.setdefault(_pn, set()).add(None)
-        elif _star_i >= 0:
+            slot.setdefault(pname, set()).add(_argkind(a, cenv))
+        if _star_i is not None:
             # From the spread's own index to the end of the POSITIONAL
             # parameters, every one is now untypable.
             for _j in range(_star_i, _n_positional):
@@ -8272,122 +5510,18 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     slot.setdefault(_pn, set()).add(None)
         kw = {p: a for p, a in getattr(node, 'kwargs', []) or []}
         by_name = {p: pa for p, pa in pinfo}
-        _kw_pi: int = -1
-        for _kpi in range(len(pinfo)):
-            if _cm_as_str(pinfo[_kpi][0]).startswith('**'):
-                _kw_pi = _kpi
-                break
         for pname, a in kw.items():
-            if pname in by_name and _unannotated(by_name[pname]):
-                if id(a) not in _forward_args[0]:
-                    slot.setdefault(pname, set()).add(_call_observation(a, cenv))
-                    _cf = _container_facts_of(a, cenv)
-                    if _cf is not None:
-                        cslot.setdefault(pname, set()).add(_cf)
-                _rc = _resolve_callee_expr(a, cenv)
-                if _rc is not None:
-                    _param_callables.setdefault((gname, pname), set()).add(_rc)
-            elif pname not in by_name and _kw_pi >= 0 \
-                    and pname not in ('**', '*'):
-                # An explicit keyword no named parameter binds: one entry
-                # of the callee's `**kwargs` dict, by name -- the fact a
-                # covered `**that **kwargs` spread at an inner call
-                # through a callable value records from.
-                _kw_elem_kinds.setdefault(
-                    (gname, pinfo[_kw_pi][0]), {}).setdefault(
-                        pname, set()).add(_call_observation(a, cenv))
-        if _have_kw_cov:
-            # A covered `**kwargs` spread: parameters the known dict
-            # provably does not carry are NOT holes (the generic rule's
-            # whole point is an opaque spread's unknown contents); each
-            # observed entry records its kinds by name.
-            _kw_cov_elems: dict = {}
-            if _kw_cov in _kw_elem_kinds:
-                _kw_cov_elems = _kw_elem_kinds[_kw_cov]
-            for _kwn, _kinds in _kw_cov_elems.items():
-                if _kwn in by_name and _unannotated(by_name[_kwn]):
-                    for _k in _kinds:
-                        slot.setdefault(_kwn, set()).add(_k)
-        elif _has_kwargs_spread:
+            if pname not in by_name or not _unannotated(by_name[pname]):
+                continue
+            slot.setdefault(pname, set()).add(_argkind(a, cenv))
+        if _has_kwargs_spread:
             for _pn, _pa in pinfo:
                 if not _unannotated(_pa) or _pn in _kw_names:
                     continue
                 slot.setdefault(_pn, set()).add(None)
-        # An OMITTED argument contributes its DEFAULT's evidence. A call
-        # that binds fewer parameters than the callee declares (`m.get()`
-        # against `def get(self, prefs=('a', 'ax'))`) left the parameter
-        # with NO observation at all, so the callee env never learned it is
-        # a list of strings and a forwarded `self.find('a', prefs)` recorded
-        # a hole for the generator's own parameter (measured on
-        # Lib/email/message.py's get_body/_find_body pair). Only a
-        # spread-free, uncovered call: a spread could have supplied the
-        # parameter, and its hole rules above already recorded that. Only
-        # literal-kind evidence (`_argkind` with no caller env): a default
-        # is evaluated in the CALLEE's scope, so an identifier default must
-        # not resolve through the caller's names. A site that DOES pass the
-        # parameter records its own evidence beside this one, so a default
-        # contradicted anywhere still classifies as a conflict.
-        if _star_i is None and not _has_kwargs_spread \
-                and _star_cov is None and _kw_cov is None and fd is not None:
-            _bound = set()
-            for _bi in range(min(len(node.args), _n_positional)):
-                if _bi < len(pinfo):
-                    _bound.add(pinfo[_bi][0])
-            for _bk in kw:
-                _bound.add(_bk)
-            _defs = getattr(fd, 'param_defaults', None) or {}
-            for _pn, _pa in pinfo:
-                if _pn in _bound or not _unannotated(_pa) or _pn not in _defs:
-                    continue
-                _dk = _argkind(_defs[_pn], None)
-                if _dk is not None:
-                    slot.setdefault(_pn, set()).add(_dk)
-                _cf = _container_facts_of(_defs[_pn], None)
-                if _cf is not None:
-                    cslot.setdefault(_pn, set()).add(_cf)
-        # Known-slot bookkeeping for THIS call site (see the fact tables
-        # above): any `*`/`**` spread anywhere in the call makes the
-        # corresponding slot's contents opaque at this site, whatever the
-        # explicit arguments recorded; only a spread-free call can prove
-        # a slot's contents are exactly its observed elements.
-        _any_star = any(isinstance(_a, N.UnaryOp) and _a.op == '*'
-                        for _a in node.args)
-        _any_kwsp = any(isinstance(_a, N.UnaryOp) and _a.op == '**'
-                        for _a in node.args) or any(
-            _p in ('**', '*') for _p, _v in (getattr(node, 'kwargs', []) or []))
-        if _star_pi >= 0:
-            (_star_spread if _any_star else _star_clean).add(
-                (gname, pinfo[_star_pi][0]))
-        if _kw_pi >= 0:
-            (_kw_spread if _any_kwsp else _kw_clean).add(
-                (gname, pinfo[_kw_pi][0]))
 
     # per callee: param name -> set of kinds seen (a None poisons the slot)
     seen: dict = {}
-    # callee -> param -> {container C types observed at its call sites}, the
-    # container half of `seen` (see `_CALLSITE_PARAM_CONTAINERS`). Filled by
-    # the same `_visit_call`, resolved by the same `_classify`.
-    cseen: dict = {}
-    # ids of the recursive-call arguments that the enclosing `isinstance(_,
-    # list)` guard proves are lists, for the generator whose body is being
-    # walked (see `_list_narrowed_recursive_args`). A one-element holder
-    # because `_collect_from` rebinds it per function, and `_visit_call`
-    # reads it through the closure.
-    _narrowed_args: list = [set()]
-    # ids of identity-forwarded arguments of the function currently being
-    # walked (see `_forwarded_param_arg_ids`): skipped as observations, for
-    # the same per-function-lifetime reason as `_narrowed_args`.
-    _forward_args: list = [set()]
-
-    def _call_observation(a, cenv):
-        """The kind one call argument contributes to its parameter's evidence:
-        `_argkind`, except that a bare identifier the caller's own
-        `isinstance(_, list)` guard narrows to a list at a recursive call is a
-        list of unknown element kind, not a hole."""
-        k = _argkind(a, cenv)
-        if k is None and id(a) in _narrowed_args[0]:
-            return ('list', None)
-        return k
 
     def _one_pass():
         """Collect every call's argument kinds. Split out of the driver
@@ -8395,11 +5529,8 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         state must not leak between runs. Deliberately does NOT clear the
         registries: pass 2 has to READ what pass 1 classified, which is the
         entire reason it exists."""
-        for _n in (list(gen_params.keys()) + list(plain_params.keys())
-                   + list(_foreign_gen_params.keys())
-                   + list(_foreign_plain_params.keys())):
+        for _n in list(gen_params.keys()) + list(plain_params.keys()):
             seen[_n] = {}
-            cseen[_n] = {}
         _collect()
 
     # What the closure module currently being walked binds to THIS module's
@@ -8422,18 +5553,6 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             if (fn.member in gen_names and module_name is not None
                     and (_obj == module_name or _obj in _alias_here)):
                 _callee = fn.member
-            elif isinstance(fn.obj, N.IdentExpr):
-                # `stack.push_async_callback(...)`: the receiver is a local
-                # bound to an instance of a class THIS module defines (see
-                # `_closure_instances`), and the member is a method of that
-                # class. Counting the call by member name alone would charge
-                # some other object's same-named method to this module; the
-                # instance binding is what makes the attribution sound.
-                _cls = _closure_instances.get(_cm_as_str(fn.obj.name))
-                if (_cls is not None
-                        and _cm_as_str(fn.member)
-                        in _own_class_methods.get(_cls, ())):
-                    _callee = fn.member
         elif isinstance(fn, N.IdentExpr):
             _local = _cm_as_str(fn.name)
             if _local in _bound_here:
@@ -8452,154 +5571,16 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         if _callee is not None:
             _visit_call(node, caller_env, _callee)
 
-    def _wants_call(closure, node, cands=()):
+    def _wants_call(closure, node):
         # Whether the visitor would do anything with `node`: the same two tests the
         # visitors make before they touch the caller's env, so `_collect_from` can
         # skip building that env (see there) without changing what is recorded.
-        # `cands` are the scope's callable-value names (its parameters and
-        # locally bound names): a call through one is wanted too, because
-        # `_visit_call` may resolve it through the scope's callable facts --
-        # building the env for such a scope is the price, paid only there.
         if closure:
             return _closure_callee(node) is not None
         fn = node.func
-        if isinstance(fn, N.IdentExpr) and fn.name in cands:
-            return True
         gname = (fn.name if isinstance(fn, N.IdentExpr) else
                  (fn.member if isinstance(fn, N.MemberExpr) else None))
         return gname in gen_names or gname in plain_names
-
-    def _scan_scope(fn, sdef, parent_env, visit, closure):
-        """Visit each call in `fn`'s OWN scope with that scope's env, then
-        recurse into each def nested directly in it with the nested def's own
-        env (`_nested_scope_env`). `parent_env` is None for a top-level
-        function or method, whose env is its own `_static_env`.
-
-        Before this, `_walk(fn)` descended into nested defs too, so a call in
-        `inner`'s body was typed with `outer`'s env: `inner`'s own parameter,
-        which holds the value, was unknown there, and the call was a hole."""
-        calls: list = []
-        nested: list = []
-        _dead_ids: set = set()
-        _dead_branch_calls(getattr(fn, 'body', None), _dead_ids)
-        # Callable-value candidates and local bindings of THIS scope,
-        # collected in the same one-scope walk: parameters (called through
-        # a value) and every name bound here (an alias `w = on_exit` is
-        # resolved from its bindings below).
-        _cands: set = set()
-        _binds: dict = {}
-        # Names captured from the enclosing scope arrive through the
-        # parent env's facts (`callback`/`args`/`kwds` inside a nested def
-        # are neither its parameters nor its locals) -- a call through one
-        # is wanted exactly as one through an own parameter is.
-        if isinstance(parent_env, dict):
-            _pf0 = _scan_facts(parent_env, _FNFACT_KEY)
-            if 'fnref' in _pf0:
-                _cands.update(_pf0['fnref'])
-            if 'var' in _pf0:
-                _cands.update(_pf0['var'])
-        for _pp in (getattr(fn, 'params', []) or []):
-            _pn = _pp[0] if isinstance(_pp, (tuple, list)) else _pp
-            _cands.add(_pn)
-            _cands.add(_pn.lstrip('*') if isinstance(_pn, str) else _pn)
-        _nodes = _walk(fn, True)
-        for n in _nodes:
-            if n is fn:
-                continue
-            if isinstance(n, N.FunctionDef):
-                nested.append(n)
-            elif isinstance(n, N.AssignStmt) and isinstance(n.target, N.IdentExpr):
-                _cands.add(n.target.name)
-                _binds.setdefault(n.target.name, []).append(n.value)
-            elif isinstance(n, N.VarDecl):
-                _cands.add(n.name)
-                _binds.setdefault(n.name, []).append(n.value)
-        for n in _nodes:
-            if (isinstance(n, N.CallExpr) and _wants_call(closure, n, _cands)
-                    and id(n) not in _dead_ids):
-                calls.append(n)
-        if not calls and not nested:
-            return
-        if parent_env is None:
-            env = _static_env(fn, sdef)
-        else:
-            env = _nested_scope_env(parent_env, fn, sdef)
-        # This scope's callable facts, carried in its env under a key no
-        # identifier can collide with: inherited entries for names this
-        # scope does not rebind, overlaid with this function's own --
-        # parameter callables observed at its call sites so far (singleton
-        # only), unanimous local aliases, and its `*`/`**` parameters by
-        # their in-code names. A nested def inherits the enclosing scope's
-        # facts for the names it captures (`callback`, `args`, `kwds`).
-        _bound = _scope_bound_names(fn)
-        _pfacts = _scan_facts(env, _FNFACT_KEY)
-        _pfref: dict = {}
-        if 'fnref' in _pfacts:
-            _pfref = _pfacts['fnref']
-        _pfvar: dict = {}
-        if 'var' in _pfacts:
-            _pfvar = _pfacts['var']
-        _fnref = {_k: _v for _k, _v in _pfref.items()
-                  if _k not in _bound}
-        _varf = {_k: _v for _k, _v in _pfvar.items()
-                 if _k not in _bound}
-        _own_params: set = set()
-        for _pp in (getattr(fn, 'params', []) or []):
-            _pn = _pp[0] if isinstance(_pp, (tuple, list)) else _pp
-            if not isinstance(_pn, str):
-                continue
-            _own_params.add(_pn)
-            _pck = (fn.name, _pn)
-            if _pck in _param_callables:
-                _pcs = _param_callables[_pck]
-                if len(_pcs) == 1:
-                    _fnref[_pn] = list(_pcs)[0]
-            if _pn.startswith('**'):
-                _varf[_pn[2:]] = (fn.name, _pn, 'kw')
-            elif _pn.startswith('*'):
-                _varf[_pn[1:]] = (fn.name, _pn, 'star')
-        # Unanimous local aliases: every binding of the name resolves to
-        # the SAME registered callee (directly, or through a fact already
-        # carried: `w = callback` where `callback` is a resolved
-        # parameter). A name rebound to anything unresolvable, or to two
-        # callees, gets no fact -- the call stays a hole, as before.
-        # Two rounds so an alias of an alias defined later in the body
-        # still resolves through the earlier round's fact.
-        for _round in range(2):
-            for _nm, _vals in _binds.items():
-                if _nm in _own_params or _nm in _fnref:
-                    continue
-                _targets: set = set()
-                _ok = True
-                for _v in _vals:
-                    if isinstance(_v, N.IdentExpr) and (
-                            _v.name in gen_names or _v.name in plain_names):
-                        _targets.add(_v.name)
-                    elif isinstance(_v, N.IdentExpr) and _v.name in _fnref:
-                        _targets.add(_fnref[_v.name])
-                    elif isinstance(_v, N.MemberExpr) and (
-                            _v.member in gen_names
-                            or _v.member in plain_names):
-                        _targets.add(_v.member)
-                    else:
-                        _ok = False
-                        break
-                if _ok and len(_targets) == 1:
-                    _fnref[_nm] = list(_targets)[0]
-        env[_FNFACT_KEY] = {'fnref': _fnref, 'var': _varf}
-        for c in calls:
-            visit(c, env)
-        for d in nested:
-            # `_list_narrowed_recursive_args` is per generator, not per nested
-            # def: a nested def's calls are narrowed by nothing. The identity
-            # forwarding set is the same per-function scope.
-            _saved = _narrowed_args[0]
-            _saved_f = _forward_args[0]
-            _narrowed_args[0] = set()
-            _forward_args[0] = set()
-            _scan_scope(d, sdef, env, visit, closure)
-            _narrowed_args[0] = _saved
-            _forward_args[0] = _saved_f
 
     def _from_bound_names(src):
         names: dict = {}
@@ -8630,106 +5611,6 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     aliases.add(_cm_as_str(_al))
         return aliases
 
-    # Populate the foreign-callee and instance tables (declared beside
-    # `_record_plain` above) from every closure module. Runs ONCE per scan,
-    # before the fixpoint driver: `_visit_call`/`_closure_callee` read the
-    # tables through the enclosing scope at call time.
-    _known_inst_cache: dict = {}
-
-    def _ctor_class(_call, _aliases):
-        # The class a constructor call constructs, when it is one of THIS
-        # module's classes spelled bare (`AsyncExitStack()`, bound by a
-        # from-import) or module-qualified (`contextlib.AsyncExitStack()`).
-        if not isinstance(_call, N.CallExpr):
-            return None
-        _f = _call.func
-        if isinstance(_f, N.IdentExpr) and _cm_as_str(_f.name) in _own_class_methods:
-            return _cm_as_str(_f.name)
-        if isinstance(_f, N.MemberExpr) and _cm_as_str(_f.member) in _own_class_methods:
-            _o = _dotted_name(_f.obj)
-            if _o == module_name or _o in _aliases:
-                return _cm_as_str(_f.member)
-        return None
-
-    def _note_instance(_nm, _cls):
-        if _nm is None or _cls is None:
-            return
-        _prev = _closure_instances.get(_nm)
-        if _prev is not None and _prev != _cls:
-            # Bound to two different classes of this module somewhere in
-            # the closure: no call through it is attributed ('' is in no
-            # `_own_class_methods` table, so it simply never matches).
-            _closure_instances[_nm] = ''
-        else:
-            _closure_instances[_nm] = _cls
-
-    if module_name is not None:
-        for _csrc in closure_stmts:
-            for _s in _csrc:
-                if isinstance(_s, N.FunctionDef):
-                    _nm = _cm_as_str(_s.name)
-                    if _nm in gen_names or _nm in plain_names:
-                        continue
-                    if getattr(_s, 'is_generator', False) or getattr(_s, 'is_async', False):
-                        if _nm not in _foreign_gen_params and _nm not in _foreign_plain_params:
-                            _foreign_gen_params[_nm] = list(_s.params or [])
-                            _foreign_fdefs[_nm] = _s
-                    elif _nm not in _foreign_plain_params and _nm not in _foreign_gen_params:
-                        _foreign_plain_params[_nm] = list(_s.params or [])
-                        _foreign_fdefs[_nm] = _s
-            _aliases = _module_aliases(_csrc)
-            for _s in _csrc:
-                for _n in _walk(_s):
-                    if isinstance(_n, N.AssignStmt) and isinstance(_n.target, N.IdentExpr):
-                        _note_instance(_cm_as_str(_n.target.name),
-                                       _ctor_class(_n.value, _aliases))
-                    elif isinstance(_n, N.VarDecl):
-                        _note_instance(_n.name, _ctor_class(_n.value, _aliases))
-                    elif isinstance(_n, N.WithStmt):
-                        for _item in (_n.items or []):
-                            _al = getattr(_item, 'alias', None)
-                            _an = None
-                            if isinstance(_al, N.IdentExpr):
-                                _an = _cm_as_str(_al.name)
-                            elif isinstance(_al, str):
-                                _an = _al
-                            if (isinstance(_an, str) and _an and ',' not in _an
-                                    and '.' not in _an and '[' not in _an):
-                                _note_instance(_an, _ctor_class(_item.expr, _aliases))
-                    elif isinstance(_n, N.FunctionDef):
-                        for _pp in (_n.params or []):
-                            _pn = _pp[0] if isinstance(_pp, (tuple, list)) else _pp
-                            _pa = _pp[1] if isinstance(_pp, (tuple, list)) and len(_pp) > 1 else None
-                            if isinstance(_pa, str) and _pa in _own_class_methods and isinstance(_pn, str):
-                                _note_instance(_pn.lstrip('*'), _pa)
-
-    def _closure_calls_known_instance(src) -> bool:
-        # Whether `src` calls a method on a local bound to an instance of
-        # one of this module's classes -- the `_collect` gate's instance
-        # twin of `_cm_calls_member_in`. Cached by identity: `_collect`
-        # runs once per fixpoint pass and must not re-walk per pass.
-        _key = id(src)
-        _hit = _known_inst_cache.get(_key)
-        if _hit is not None:
-            return _hit
-        _hit = False
-        if _closure_instances:
-            for _s in src:
-                for _n in _walk(_s):
-                    if (isinstance(_n, N.CallExpr)
-                            and isinstance(_n.func, N.MemberExpr)
-                            and isinstance(_n.func.obj, N.IdentExpr)):
-                        _cls = _closure_instances.get(_cm_as_str(_n.func.obj.name))
-                        if (_cls is not None
-                                and _cm_as_str(_n.func.member)
-                                in _own_class_methods.get(_cls, ())):
-                            _hit = True
-                            break
-                if _hit:
-                    break
-        _known_inst_cache[_key] = _hit
-        return _hit
-
     def _collect_from(src, visit, closure):
         # The module-level caller env, built on the first module-level call
         # (see the module-level branch below).
@@ -8743,15 +5624,6 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     if isinstance(m, N.FunctionDef):
                         fns.append((m, s))
             for fn, sdef in fns:
-                # Only this module's own generators can have a recursive call
-                # whose argument the guard narrows (the closure walk's
-                # functions belong to other modules, so none is "this" generator).
-                if not closure and fn.name in gen_names:
-                    _narrowed_args[0] = _list_narrowed_recursive_args(fn)
-                    _forward_args[0] = _forwarded_param_arg_ids(fn)
-                else:
-                    _narrowed_args[0] = set()
-                    _forward_args[0] = set()
                 # The `struct_def` is load-bearing, not decoration:
                 # `_static_env` populates its `self.<field>` keys ONLY when it
                 # is handed the enclosing struct (see its `if struct_def is
@@ -8775,7 +5647,14 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 # from a helper lost its element type in the self-hosted build
                 # (the loop variable became a boxed word and `node.func` read
                 # garbage -- every program with a `def` crashed the binary).
-                _scan_scope(fn, sdef, None, visit, closure)
+                cenv = None
+                have_env = False
+                for n in _walk(fn):
+                    if isinstance(n, N.CallExpr) and _wants_call(closure, n):
+                        if not have_env:
+                            cenv = _static_env(fn, sdef)
+                            have_env = True
+                        visit(n, cenv)
             # module-level calls (rare, e.g. a bare generator call in a stmt).
             # Their caller env is the module's own single-literal bindings, so
             # an identifier argument (`walk(s)` with `s = "r"`) is typed the way
@@ -8794,12 +5673,6 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
             _bound_here.update(_from_bound_names(_cs))
             _alias_here.clear()
             _alias_here.update(_module_aliases(_cs))
-            # `_closure_callee` accepts a bare call only through `_bound_here` and a member call only when
-            # its member is one of this module's generator names: a module with neither cannot add a
-            # single observation, and walking it was the quadratic part (see `_cm_facts`).
-            if (len(_bound_here) == 0 and not _cm_calls_member_in(_cs, gen_names)
-                    and not _closure_calls_known_instance(_cs)):
-                continue
             _collect_from(_cs, _visit_closure_call, True)
 
     def _classify():
@@ -8808,9 +5681,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         # resolved by the later pass stays refused by the earlier one.
         _CALLSITE_PARAM_KINDS.clear()
         _CALLSITE_PARAM_CONFLICTS.clear()
-        _CALLSITE_PARAM_HOLE_ONLY.clear()
         _PLAIN_CALLSITE_PARAM_KINDS.clear()
-        _CALLSITE_PARAM_CONTAINERS.clear()
         # The generator-kind memo (`_GEN_VALUE_KINDS`) is a function of these
         # tables: a generator's kind reads its unannotated params' call-site
         # kinds through `_static_env`. The scan itself reaches the memo
@@ -8824,9 +5695,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
         for gname, slot in seen.items():
             resolved = {}
             conflicted = set()
-            hole_only = set()
             for pname, kinds in slot.items():
-                kinds = _merge_list_holes(kinds)
                 # A `None` in the evidence is a HOLE, not a kind: `_argkind`
                 # could not type that one argument syntactically, so the
                 # slot's real kind is simply unknown. The stack-switch ABI
@@ -8856,13 +5725,6 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     continue
                 if None in kinds:
                     conflicted.add(pname)
-                    if len(kinds) == 1:
-                        # Holes only: no observing site proved ANY kind (a
-                        # lone `None` after `_merge_list_holes`), so there is
-                        # no proven scalar kind for a word slot to misread --
-                        # the admission `_ambiguous_yielded_params` grants a
-                        # bare tuple element of such a param.
-                        hole_only.add(pname)
                     continue
                 # avoid `next(iter(...))` -- a known self-host miscompile
                 # trigger (see _generator_tuple_slots' identical note /
@@ -8870,15 +5732,10 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 # undefined-symbol regression")
                 if len(kinds) == 1:
                     resolved[pname] = list(kinds)[0]
-                elif (kinds == {'p', 'w'}
-                      or all(_kind_is_pointer_word(k) for k in kinds)):
-                    # A string at one call site and a pointer-shaped value at
-                    # another (a pointer word from `os.fspath`, or a container
-                    # such as `windows(seq, n)` called with both a list and a
-                    # str): every arm is POINTER BITS, so the generator's
-                    # single C slot is the pointer word. The runtime registry
-                    # still says which representation the yielded value has;
-                    # a fixed char*/list slot would silently misread one arm.
+                elif kinds == {'p', 'w'}:
+                    # a string at one call site and a pointer word (a str OR a
+                    # bytes -- `os.fspath(x)`) at another: both are pointers, so
+                    # the parameter is a pointer word
                     resolved[pname] = 'w'
                 elif len(kinds) > 1:
                     # Genuinely ambiguous: two call sites pass provably
@@ -8888,7 +5745,7 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                     # and silently truncating a float / printing a pointer as
                     # an address.
                     conflicted.add(pname)
-            if gname in plain_names or gname in _foreign_plain_params:
+            if gname in plain_names:
                 # An ordinary function's parameter types are decided later, by
                 # GimpleGen's own inference -- there is no fixed-slot hazard
                 # here, so a conflict is just a non-answer. Record the
@@ -8902,22 +5759,6 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
                 _CALLSITE_PARAM_KINDS[gname] = resolved
             if conflicted:
                 _CALLSITE_PARAM_CONFLICTS[gname] = conflicted
-            if hole_only:
-                _CALLSITE_PARAM_HOLE_ONLY[gname] = hole_only
-        # The container half: a slot is recorded only when every OBSERVING
-        # call site agrees. A site that contributed no container (an
-        # untracked local, a result) is silence, not dissent — the same rule
-        # `_PLAIN_CALLSITE_PARAM_KINDS` uses, and the reason this cannot make
-        # a parameter a dict that some caller passes a list to.
-        for _cgname in cseen:
-            _cslots = cseen[_cgname]
-            _cres = {}
-            for _cpn in _cslots:
-                _cks = _cslots[_cpn]
-                if len(_cks) == 1:
-                    _cres[_cpn] = list(_cks)[0]
-            if _cres:
-                _CALLSITE_PARAM_CONTAINERS[_cgname] = _cres
 
     # TWO passes, not one, and the reason is the ordinary-function half:
     # typing the call `__genexp_0(k)` inside `def scaled(k)` needs `k`'s kind,
@@ -8926,50 +5767,25 @@ def _scan_callsite_param_kinds(stmts: list, closure_stmts: list = (),
     # been seen yet. One pass therefore leaves the synthesized generator's
     # only argument a hole, which under the rule above is a refusal.
     #
-    # ITERATED to a fixpoint, not a fixed two: each pass reads the registries
-    # the previous classification left, so every link of a call chain adds one
-    # pass -- `main -> outer(body) -> inner(fn) -> walk(fn)` needs three, since
-    # `outer`'s param is learned from `main`, `inner`'s from `outer`'s, and
-    # `walk`'s from `inner`'s. A later pass can also SHRINK a registry entry
-    # (new evidence disagreeing with what an earlier pass resolved turns that
-    # param into a conflict), so the iteration is not monotone; it therefore
-    # stops only when a pass reproduces the previous one exactly, and is capped.
-    # Hitting the cap is not trusted: every unannotated generator param is
-    # recorded as a conflict instead, so a yielded one is refused, the safe
-    # direction. A stable pass is the only answer that is used as is.
-    _CALLSITE_MAX_PASSES = 6
-    _prev_tables = None
-    _converged = False
-    for _pass in range(_CALLSITE_MAX_PASSES):
-        _one_pass()
-        _classify()
-        # the return-kind memos were computed against the kinds known BEFORE
-        # this classification; recompute them against what it resolved
-        _PTR_RET_KINDS.clear()
-        _LIST_RET_KINDS.clear()
-        _tables = (
-            {k: dict(v) for k, v in _CALLSITE_PARAM_KINDS.items()},
-            {k: set(v) for k, v in _CALLSITE_PARAM_CONFLICTS.items()},
-            {k: set(v) for k, v in _CALLSITE_PARAM_HOLE_ONLY.items()},
-            {k: dict(v) for k, v in _PLAIN_CALLSITE_PARAM_KINDS.items()},
-        )
-        if _prev_tables is not None and _tables == _prev_tables:
-            _converged = True
-            break
-        _prev_tables = _tables
-    if not _converged:
-        _CALLSITE_PARAM_KINDS.clear()
-        _PLAIN_CALLSITE_PARAM_KINDS.clear()
-        _CALLSITE_PARAM_CONFLICTS.clear()
-        _CALLSITE_PARAM_HOLE_ONLY.clear()
-        for _gname, _params in gen_params.items():
-            _unann = {_pn for _pn, _pa in _params if _unannotated(_pa)}
-            if _unann:
-                _CALLSITE_PARAM_CONFLICTS[_gname] = _unann
-        _GEN_VALUE_KINDS.clear()
-        _GEN_RESOLVING.clear()
-        _PTR_RET_KINDS.clear()
-        _LIST_RET_KINDS.clear()
+    # Two, and not "until stable": a later pass can also SHRINK a registry
+    # entry (new evidence that disagrees with what an earlier pass resolved
+    # turns that param into a conflict instead), so the iteration is not
+    # monotone and a `while changed` loop has no termination argument. What a
+    # third pass would add is a call chain three deep -- an ordinary function
+    # whose param types come only from a generator's param types, which come
+    # only from another ordinary function's -- and the residue of stopping at
+    # two is a HOLE, i.e. an honest refusal, never a miscompile. That is the
+    # direction to be wrong in.
+    _one_pass()
+    _classify()
+    # the return-kind memos were computed against the kinds known BEFORE this
+    # classification; recompute them against what it resolved
+    _PTR_RET_KINDS.clear()
+    _LIST_RET_KINDS.clear()
+    _one_pass()
+    _classify()
+    _PTR_RET_KINDS.clear()
+    _LIST_RET_KINDS.clear()
 
 
 # Names of this module's top-level functions referenced as VALUES (an
@@ -9106,30 +5922,20 @@ def _lower_callable_choices(stmts: list) -> None:
             return
 
         def _walk_lists(body):
-            # An eager list of `(statement-list, index)` pairs, NOT a
-            # recursive generator. The caller materializes the walk with
-            # `list(...)` before it mutates anything, so the order and the
-            # positions are identical either way; as a plain function its
-            # dynamic `getattr` is lowered by the ordinary codegen, while a
-            # generator of this shape is refused by the C++ coroutine
-            # companion (and `compile_to_gimple`, which builds the
-            # self-host binary, cannot link that companion at all).
-            out = []
             for i, st in enumerate(list(body)):
-                out.append((body, i))
+                yield body, i
                 for fld in ('body', 'then_body', 'else_body', 'finally_body'):
                     sub = getattr(st, fld, None)
                     if isinstance(sub, list):
-                        out.extend(_walk_lists(sub))
+                        yield from _walk_lists(sub)
                 for el in (getattr(st, 'elifs', None) or []):
                     if isinstance(el, (list, tuple)) and len(el) > 1 and isinstance(el[1], list):
-                        out.extend(_walk_lists(el[1]))
+                        yield from _walk_lists(el[1])
                 for h in (getattr(st, 'handlers', None) or []):
                     if isinstance(getattr(h, 'body', None), list):
-                        out.extend(_walk_lists(h.body))
-            return out
+                        yield from _walk_lists(h.body)
 
-        for body, i in _walk_lists(fd.body):
+        for body, i in list(_walk_lists(fd.body)):
             st = body[i]
             if (isinstance(st, N.AssignStmt) and isinstance(st.target, N.IdentExpr)
                     and st.target.name in good and isinstance(st.value, N.IdentExpr)):
@@ -9146,7 +5952,7 @@ def _lower_callable_choices(stmts: list) -> None:
                 fs = good[nm]
                 branches = []
                 for k, fname in enumerate(fs):
-                    loop = _deep_copy_stmt(st)
+                    loop = _copy.deepcopy(st)
                     loop.iterable.func = N.IdentExpr(name=fname, line=st.line, col=st.col)
                     branches.append(loop)
                 chain = branches[-1:]
@@ -9165,310 +5971,6 @@ def _lower_callable_choices(stmts: list) -> None:
         elif isinstance(st, N.StructDef):
             for m in (getattr(st, 'methods', None) or []):
                 _rewrite_fn(m)
-
-
-def _str_param_callsites(outer, sources, names) -> set:
-    """The subset of unannotated parameter `names` of `outer` whose EVERY
-    visible call in `sources` passes a provably-str literal argument
-    (`_argkind(arg, None) == 'p'` or an omitted-to-str-literal default, via
-    `_callsite_arg_expr`), with at least one such call. The str twin of
-    `_bool_param_callsites`, recomputed here for the same reason (the lift
-    runs before the call-site scan). A spread, an unprovable argument, or
-    no visible call disqualifies: typing the capture `str` on thinner
-    evidence would render a non-string word through the str helpers."""
-    positions = {}
-    for _i in range(len(outer.params)):
-        _pn = outer.params[_i][0]
-        if not _pn.startswith('*') and _pn.lstrip('*') in names:
-            positions[_pn.lstrip('*')] = _i
-    if not positions:
-        return set()
-    seen = set()
-    bad = set()
-    for _src in sources:
-        if not _src:
-            continue
-        for _call, _enc in scoped_calls(_src):
-            _fn = _call.func
-            _matches = (isinstance(_fn, N.IdentExpr) and _fn.name == outer.name) or \
-                (isinstance(_fn, N.MemberExpr) and _fn.member == outer.name)
-            if not _matches:
-                continue
-            for _nm, _pi in positions.items():
-                _e = _callsite_arg_expr(_call, _nm, _pi, outer)
-                if _e is None or _argkind(_e, None) != 'p':
-                    bad.add(_nm)
-                else:
-                    seen.add(_nm)
-    return seen - bad
-
-
-def _container_param_callsites(outer, sources, names) -> dict:
-    """{name: 'MojoList *'/'MojoDict *'} for unannotated parameters `names`
-    of `outer` whose EVERY visible call in `sources` passes a syntactic
-    container literal (or omits to a container-literal default, answered by
-    `_callsite_arg_expr`), all agreeing on one container C type, with at
-    least one such call. The container twin of `_bool_param_callsites`:
-    recomputed here because `_lower_escaping_generators` runs before the
-    call-site scan populates `_CALLSITE_PARAM_CONTAINERS`. A spread, an
-    unprovable argument, a disagreeing container, or no visible call
-    disqualifies the name — an unseen caller could still pass a scalar."""
-    positions = {}
-    for _i in range(len(outer.params)):
-        _pn = outer.params[_i][0]
-        if not _pn.startswith('*') and _pn.lstrip('*') in names:
-            positions[_pn.lstrip('*')] = _i
-    if not positions:
-        return {}
-    seen = set()
-    bad = set()
-    agreed: dict = {}
-    for _src in sources:
-        if not _src:
-            continue
-        for _call, _enc in scoped_calls(_src):
-            _fn = _call.func
-            _matches = (isinstance(_fn, N.IdentExpr) and _fn.name == outer.name) or \
-                (isinstance(_fn, N.MemberExpr) and _fn.member == outer.name)
-            if not _matches:
-                continue
-            for _nm, _pi in positions.items():
-                _e = _callsite_arg_expr(_call, _nm, _pi, outer)
-                _cf = _container_facts_of(_e, None) if _e is not None else None
-                if _cf is None or _cf[0] not in ('MojoList *', 'MojoDict *'):
-                    bad.add(_nm)
-                else:
-                    seen.add(_nm)
-                    if _nm in agreed and agreed[_nm] != _cf[0]:
-                        bad.add(_nm)
-                    agreed[_nm] = _cf[0]
-    return {_nm: _ct for _nm, _ct in agreed.items()
-            if _nm in seen and _nm not in bad}
-
-
-def _container_capture_kind(name: str, outer, outer_idx: dict,
-                            param_container_ok: dict) -> str | None:
-    """'list'/'dict' when the enclosing name `name` provably holds that
-    container, so a moved generator must take it as a `list`/`dict`
-    parameter instead of the dynamic `object` word (which dispatched
-    `.index`/`.count` through the runtime getattr table and missed). The
-    container twin of `_is_str_capture`: an annotated container parameter
-    of `outer`, call-site-proven container parameter
-    (`_container_param_callsites`), or a local whose ONE binder is a
-    list/tuple/dict display. Anything else keeps `object`."""
-    for _pn, _pa in outer.params:
-        if _pn.lstrip('*') == name and isinstance(_pa, str):
-            if _pa == 'list' or _pa.startswith('list[') \
-                    or _pa == 'List' or _pa.startswith('List['):
-                return 'list'
-            if _pa == 'dict' or _pa.startswith('dict[') \
-                    or _pa == 'Dict' or _pa.startswith('Dict['):
-                return 'dict'
-            return None
-    _ok = (param_container_ok or {}).get(name)
-    if _ok == 'MojoList *':
-        return 'list'
-    if _ok == 'MojoDict *':
-        return 'dict'
-    _val = unique_literal_value(name, outer_idx, {})
-    if isinstance(_val, (N.ListExpr, N.TupleExpr)):
-        return 'list'
-    if isinstance(_val, N.DictExpr):
-        return 'dict'
-    return None
-
-
-def _is_str_capture(name: str, outer, outer_idx: dict) -> bool:
-    """Is the enclosing name `name` a str, so that a moved generator must take
-    it as a `str` parameter? Either an annotated `str` parameter of `outer`, or
-    a local whose ONE binder in `outer`'s scope is a string literal
-    (`label = "L"` / `var label = "L"`, the same single-binder rule
-    `literal_bindings.unique_literal_value` applies everywhere else). Any
-    other capture keeps the `object` parameter it always had: typing a str
-    capture as `object` made the caller pass the raw pointer and the moved
-    body read it as an integer (a silent garbage print)."""
-    for _pn, _pa in outer.params:
-        if _pn.lstrip('*') == name:
-            return _pa in _STRING_ANNS
-    val = unique_literal_value(name, outer_idx, {})
-    return isinstance(val, N.StringLiteral) and not val.is_bytes
-
-
-def _ann_is_bool(ann) -> bool:
-    """Does this annotation SPELL bool (`bool` / `Bool`, as a bare string or
-    as a type node carrying that name)? The capture-evidence counterpart of
-    `_pa in _STRING_ANNS` in `_is_str_capture`, widened for the local-binder
-    arm where an annotation may still be a node (see `_ann_kind`)."""
-    if isinstance(ann, str):
-        return ann in _BOOL_ANNS
-    return getattr(ann, 'name', None) in _BOOL_ANNS
-
-
-def _provably_bool_expr(expr, enc, mod_index, enc_idx_cache) -> bool:
-    """Is `expr` syntactically guaranteed to evaluate to a bool (not merely
-    to a 0/1 int)? The evidence `_bool_param_callsites` accepts for one
-    argument passed to an unannotated parameter:
-
-      * a `True`/`False` literal, a comparison (`a == b`, ...), a `not x` --
-        the shapes whose Python result TYPE is bool by syntax, the same
-        ones `_literal_kind`/`_yield_kind` score 'b';
-      * a `bool(x)` / `Bool(x)` constructor call, which normalises any
-        argument to 0/1 (`_NUMERIC_CTORS` scores it 'b' too);
-      * a bare name whose ONE binder in its enclosing scope (`enc`, or the
-        module when `enc` is None) is a bool literal, or which is `enc`'s
-        own `bool`-annotated parameter with no second binder -- the
-        single-binder rule of `literal_bindings`, which is also what keeps
-        a rebind (`x = 5` after `x: bool`) from counting.
-
-    Anything else (a call result, a parameter of unknown annotation, a
-    name with two binders) is not evidence, and the caller keeps the
-    `object` capture it had."""
-    if isinstance(expr, N.BoolLiteral):
-        return True
-    if isinstance(expr, N.UnaryOp) and expr.op == 'not':
-        return True
-    if isinstance(expr, N.BinaryOp) and expr.op in _YIELD_CMP_OPS:
-        return True
-    if (isinstance(expr, N.CallExpr) and isinstance(expr.func, N.IdentExpr)
-            and _NUMERIC_CTORS.get(expr.func.name) == 'b'):
-        return True
-    if not isinstance(expr, N.IdentExpr):
-        return False
-    if enc is not None:
-        _idx = enc_idx_cache.get(id(enc))
-        if _idx is None:
-            _idx = scope_index(enc)
-            enc_idx_cache[id(enc)] = _idx
-        if len(_idx.get(expr.name, [])) == 1 and _idx[expr.name][0] is enc:
-            for _pn, _pa in enc.params:
-                if _pn.lstrip('*') == expr.name:
-                    return _ann_is_bool(_pa)
-            return False
-        _val = unique_literal_value(expr.name, _idx, mod_index)
-        return isinstance(_val, N.BoolLiteral)
-    _val = unique_literal_value(expr.name, {}, mod_index)
-    return isinstance(_val, N.BoolLiteral)
-
-
-def _callsite_arg_expr(node, pname: str, pi: int, outer):
-    """The expression `node` (a call to `outer`) passes for the parameter at
-    position `pi` named `pname`, or None when this call site cannot say:
-    a `*` spread reaches the position, a `**` spread stands where a keyword
-    would, or the argument is omitted and the parameter has no default.
-    An omitted argument WITH a default answers the default expression --
-    that is the value the callee receives. Mirrors the hole rules
-    `_scan_callsite_param_kinds` applies to the same spreads."""
-    _kw_expr = None
-    _kw_spread = False
-    for _kn, _kv in getattr(node, 'kwargs', []) or []:
-        if _kn == pname:
-            _kw_expr = _kv
-        elif _kn in ('*', '**'):
-            _kw_spread = True
-    _pos = []
-    _star_at = None
-    for _a in node.args or []:
-        if isinstance(_a, N.UnaryOp) and _a.op == '*':
-            _star_at = len(_pos)
-            break
-        if isinstance(_a, N.UnaryOp) and _a.op == '**':
-            _kw_spread = True
-            continue
-        _pos.append(_a)
-    if _kw_expr is not None:
-        return _kw_expr
-    if _kw_spread:
-        return None
-    if pi < len(_pos):
-        return _pos[pi]
-    if _star_at is not None:
-        return None
-    _defaults = getattr(outer, 'param_defaults', None) or {}
-    if pname in _defaults:
-        return _defaults[pname]
-    return None
-
-
-def _bool_param_callsites(outer, sources, names) -> set:
-    """The subset of the unannotated parameter `names` of `outer` for which
-    EVERY call to `outer` visible in `sources` (this module's statements
-    plus the import-closure statements `lower` was handed) passes a
-    provably-bool argument (`_provably_bool_expr`), with at least one such
-    call. A call through a spread, a call passing anything unprovable, or
-    no visible call at all disqualifies the name: an unseen caller could
-    still pass an int, and typing the capture `bool` would then render
-    that int as True/False. This is the same whole-module call-site
-    evidence `_scan_callsite_param_kinds` records into
-    `_PLAIN_CALLSITE_PARAM_KINDS` for ordinary defs -- recomputed here,
-    narrowly, because `_lower_escaping_generators` runs BEFORE that scan
-    populates the registry (and the registry at this point holds the
-    PREVIOUS module's tables, never this one's)."""
-    positions = {}
-    for _i in range(len(outer.params)):
-        _pn = outer.params[_i][0]
-        if not _pn.startswith('*') and _pn.lstrip('*') in names:
-            positions[_pn.lstrip('*')] = _i
-    if not positions:
-        return set()
-    seen = set()
-    bad = set()
-    enc_idx_cache = {}
-    for _src in sources:
-        if not _src:
-            continue
-        mod_index = binding_index(_src)
-        for _call, _enc in scoped_calls(_src):
-            _fn = _call.func
-            _matches = (isinstance(_fn, N.IdentExpr) and _fn.name == outer.name) or \
-                (isinstance(_fn, N.MemberExpr) and _fn.member == outer.name)
-            if not _matches:
-                continue
-            for _nm, _pi in positions.items():
-                _e = _callsite_arg_expr(_call, _nm, _pi, outer)
-                if _e is None:
-                    bad.add(_nm)
-                else:
-                    seen.add(_nm)
-                    if not _provably_bool_expr(_e, _enc, mod_index, enc_idx_cache):
-                        bad.add(_nm)
-    return seen - bad
-
-
-def _is_bool_capture(name: str, outer, outer_idx: dict, param_bool_ok: set) -> bool:
-    """Is the enclosing name `name` a bool, so that a moved generator must
-    take it as a `bool` parameter? The bool twin of `_is_str_capture`:
-
-      * `outer`'s own `bool`-annotated parameter -- but only with its
-        parameter binder as the name's ONE binder in `outer` (`_lower_escaping_
-        generators` already refuses to move a generator when the name is
-        rebound after the `def`; a rebind BEFORE it could store a non-bool,
-        so it disqualifies here too);
-      * an unannotated parameter every visible call site of `outer` passes
-        a provably-bool value for (`param_bool_ok`, from
-        `_bool_param_callsites`) -- the `def outer(showtb): ... outer(False)`
-        repro, where the binder is the parameter and the bool-ness lives at
-        the call sites;
-      * a local whose ONE binder in `outer`'s scope is a bool literal
-        (`showtb = False`), or carries a `bool` annotation.
-
-    Typing such a capture `object` made the caller hand the moved body a
-    plain 0/1 int64 word, and `print` rendered it `0`/`1` -- a silently
-    wrong result at exit 0. Any other capture keeps the `object` parameter
-    it always had."""
-    for _pn, _pa in outer.params:
-        if _pn.lstrip('*') == name:
-            if len(outer_idx.get(name, [])) != 1:
-                return False
-            if _ann_is_bool(_pa):
-                return True
-            return name in param_bool_ok
-    val = unique_literal_value(name, outer_idx, {})
-    if isinstance(val, N.BoolLiteral):
-        return True
-    _sites = outer_idx.get(name, [])
-    if len(_sites) == 1:
-        return _ann_is_bool(getattr(_sites[0], 'type_ann', None))
-    return False
 
 
 def _evidently_int_name(name: str, body: list) -> bool:
@@ -9540,42 +6042,7 @@ def _desugar_attr_tuple_assign(stmts: list) -> None:
                         _walk_ast_invalidate(n)
 
 
-def _collect_scoped_inner_gens(body: list) -> list:
-    """Every sync generator `def` in `body`'s OWN scope, at any block depth
-    (inside `if`/`for`/`try`/`with`/`match` statement lists, but not inside
-    another `def`), as `(container_list, index, node, path)` where `path`
-    is the list of `(list, index)` pairs from `body` itself down to the
-    containing list -- the "statements after this def" a rebound check
-    needs at every level. summarize_stats' `iter_parts` (`def` inside
-    `if isinstance(part_iter, list):` in `Section.__init__`) is the shape
-    the direct-statements-only scan missed."""
-    out: list = []
-
-    def _is_node(v) -> bool:
-        return getattr(type(v), '__dataclass_fields__', None) is not None
-
-    def _visit_list(lst, path):
-        for ix, e in enumerate(lst):
-            if isinstance(e, N.FunctionDef):
-                if getattr(e, 'is_generator', False) and not getattr(e, 'is_async', False):
-                    out.append((lst, ix, e, path + [(lst, ix)]))
-                continue
-            if _is_node(e):
-                _visit_node(e, path + [(lst, ix)])
-
-    def _visit_node(node, path):
-        for v in vars(node).values():
-            if isinstance(v, list):
-                if v and all(_is_node(e) for e in v):
-                    _visit_list(v, path)
-            elif _is_node(v):
-                _visit_node(v, path)
-
-    _visit_list(body, [])
-    return out
-
-
-def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
+def _lower_escaping_generators(stmts: list) -> None:
     """A SYNC generator defined inside a plain function or method that reads the
     enclosing scope and cannot stay nested -- it ESCAPES as a value
     (`def make(k): def gen(n): yield n * k; return gen`), or the stack-switch
@@ -9615,7 +6082,10 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             _structs[_st.name] = _st
 
     def _has_nested_gen(_fn):
-        return bool(_collect_scoped_inner_gens(_fn.body))
+        for _x in _fn.body:
+            if isinstance(_x, N.FunctionDef) and getattr(_x, 'is_generator', False):
+                return True
+        return False
 
     def _descendants(_base_name):
         out = []
@@ -9633,7 +6103,7 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             for _d in _descendants(_st.name):
                 if any(getattr(_dm, 'name', None) == _m.name for _dm in (_d.methods or [])):
                     continue
-                _d.methods.append(_deep_copy_stmt(_m))
+                _d.methods.append(_copy.deepcopy(_m))
     for _st in stmts:
         if isinstance(_st, N.FunctionDef):
             owners.append((_st, None))
@@ -9657,14 +6127,12 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
         for _d in outer.body:
             if isinstance(_d, N.FunctionDef):
                 sibling_defs[_d.name] = _d
-        # name -> {'node', 'ix', 'container', 'path', 'escapes', 'caps'}
-        # Generators in `outer`'s own scope at any block depth (a `def`
-        # inside an `if` in a method, summarize_stats' `iter_parts`), not
-        # only direct statements: the trampoline replaces the def in its
-        # containing statement list, and the rebound check walks every
-        # level of `path`.
+        # name -> {'node', 'ix', 'escapes', 'caps'}
         allgens = {}
-        for _cont, ix, inner, _path in _collect_scoped_inner_gens(outer.body):
+        for ix, inner in enumerate(list(outer.body)):
+            if not (isinstance(inner, N.FunctionDef) and getattr(inner, 'is_generator', False)
+                    and not getattr(inner, 'is_async', False)):
+                continue
             _starred = False
             for _pn, _pa in inner.params:
                 if _pn.startswith('*'):
@@ -9683,55 +6151,8 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             for _b in _capture_scan_body(inner.body):
                 _used |= gimple_ctypes._used_idents_node(_b)
             caps = set(((_used | _fs) - _own) & _bound)
-            allgens[inner.name] = {'node': inner, 'ix': ix, 'container': _cont,
-                                   'path': _path, 'escapes': escapes,
+            allgens[inner.name] = {'node': inner, 'ix': ix, 'escapes': escapes,
                                    'caps': caps, 'own': _own}
-        # Bool evidence for this owner's captures, computed once (the
-        # call-site scan walks the whole module, so only when a capture is
-        # an unannotated parameter that could need it). `outer_idx` is
-        # computed here rather than at the typing loop below because the
-        # move decision itself needs it: a generator capturing a provably
-        # bool name must move even when the stack-switch hoist would take
-        # it, because the hoist boxes the capture through the i64 cell
-        # (`_BOX_SHIMS['i']`, the one home for int-or-bool) and the moved
-        # body's read of that cell is a plain int64_t -- `print(flag)`
-        # rendered `0`/`1`. The moved form instead hands the generator a
-        # `bool` parameter (see the capture typing below).
-        outer_idx = scope_index(outer)
-        _bool_needed = set()
-        for _nm2, _c2 in allgens.items():
-            for _cn2 in _c2['caps']:
-                for _pn2, _pa2 in outer.params:
-                    if (_pn2.lstrip('*') == _cn2 and not _pn2.startswith('*')
-                            and not _ann_is_bool(_pa2)
-                            and len(outer_idx.get(_cn2, [])) == 1):
-                        _bool_needed.add(_cn2)
-        _bool_param_ok = _bool_param_callsites(
-            outer, [stmts] + list(closure_stmts), _bool_needed) \
-            if _bool_needed else set()
-        # Container evidence for captures, same recomputation reason: a
-        # list/dict capture typed `object` dispatches its methods through
-        # the runtime getattr table and misses (AttributeError: index).
-        _container_needed = set()
-        for _nm2, _c2 in allgens.items():
-            for _cn2 in _c2['caps']:
-                for _pn2, _pa2 in outer.params:
-                    if (_pn2.lstrip('*') == _cn2 and not _pn2.startswith('*')
-                            and _pa2 is None):
-                        _container_needed.add(_cn2)
-        _container_param_ok = _container_param_callsites(
-            outer, [stmts] + list(closure_stmts), _container_needed) \
-            if _container_needed else {}
-        _str_needed = set()
-        for _nm2, _c2 in allgens.items():
-            for _cn2 in _c2['caps']:
-                for _pn2, _pa2 in outer.params:
-                    if (_pn2.lstrip('*') == _cn2 and not _pn2.startswith('*')
-                            and _pa2 is None):
-                        _str_needed.add(_cn2)
-        _str_param_ok = _str_param_callsites(
-            outer, [stmts] + list(closure_stmts), _str_needed) \
-            if _str_needed else set()
         # Which of them move: every escaping one, and a non-escaping one the
         # stack-switch hoist does not take (`_hoist_nested_sync_generator`'s own
         # conditions) or that a moved generator calls.
@@ -9747,12 +6168,7 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             a3 = (plan is not None and (plan or uses_self)
                   and not (uses_self and (_generator_result_escapes(outer, nm)
                                           or _calls_in_nested_defs(outer, inner))))
-            _bool_cap = False
-            for _cn3 in c['caps']:
-                if _is_bool_capture(_cn3, outer, outer_idx, _bool_param_ok):
-                    _bool_cap = True
-                    break
-            if (_bool_cap or not a3) and not (uses_self and _generator_result_escapes(outer, nm)):
+            if not a3 and not (uses_self and _generator_result_escapes(outer, nm)):
                 # (a generator handed OUT of the method while holding `self`
                 # would outlive the receiver: that stays refused)
                 cand[nm] = c
@@ -9798,24 +6214,12 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
         for nm in list(cand):
             c = cand[nm]
             caps = sorted(c['caps'])
-            # Statements after the def at EVERY level of its containing
-            # path (a block-nested def's later siblings, then whatever
-            # follows the enclosing blocks in `outer`): a rebinding at any
-            # of them would make the trampoline's snapshot stale.
-            after = [s for _lst, _ix in c['path'] for s in _lst[_ix + 1:]]
+            after = outer.body[c['ix'] + 1:]
             rebound = False
             for cn in caps:
                 if any(cn in gimple_exprtypes._binding_node_names(n) for n in gimple_exprtypes._walk_ast(after)):
                     rebound = True
-            # A capture-free generator that ESCAPES as a value still moves:
-            # the variadic trampoline left at its def site is the callable
-            # value callers dispatch through (`mojo_gen_call_with`), and
-            # without the move the nested def was lifted as an ordinary
-            # closure whose call returned a handle no consumer could drive
-            # (summarize_stats' `iter_optimization_tables`, stored as
-            # `Section.part_iter`). A non-escaping capture-free candidate
-            # stays with the hoist/nested-claim machinery, as before.
-            if rebound or (not caps and not c['escapes']):
+            if not caps or rebound:
                 del cand[nm]
                 continue
             c['caps'] = caps
@@ -9835,47 +6239,6 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             continue
         for nm, c in cand.items():
             c['base'] = (f'{owner_struct}__' if owner_struct else '') + f'{outer.name}__{nm}__esc'
-            _ESC_MOVED[c['base']] = (id(outer), outer.name, nm)
-            # The moved generator's OWN parameters take proven literal
-            # kinds from its direct calls in `outer` (computed before the
-            # rewrite below prepends captures): unanimous str/container
-            # evidence types the parameter instead of the dynamic word,
-            # so a needle parameter reaches the typed dispatch arms.
-            _pk_seen = {}
-            _pk_bad = set()
-            for _n in _walk(outer):
-                if not (isinstance(_n, N.CallExpr)
-                        and isinstance(_n.func, N.IdentExpr)
-                        and _n.func.name == nm):
-                    continue
-                _pairs = []
-                for _i2, _a2 in enumerate(getattr(_n, 'args', []) or []):
-                    if _i2 < len(c['node'].params):
-                        _pairs.append((c['node'].params[_i2][0], _a2))
-                for _kn2, _a2 in (getattr(_n, 'kwargs', None) or []):
-                    _pairs.append((_kn2, _a2))
-                for _pn2, _a2 in _pairs:
-                    if _pn2.startswith('*'):
-                        continue
-                    if isinstance(_a2, N.UnaryOp) and _a2.op in ('*', '**'):
-                        _pk_bad.add(_pn2)
-                        continue
-                    _cf2 = _container_facts_of(_a2, None)
-                    _ann2 = None
-                    if _cf2 is not None and _cf2[0] == 'MojoList *':
-                        _ann2 = 'list'
-                    elif _cf2 is not None and _cf2[0] == 'MojoDict *':
-                        _ann2 = 'dict'
-                    elif _argkind(_a2, None) == 'p':
-                        _ann2 = 'str'
-                    if _ann2 is None:
-                        _pk_bad.add(_pn2)
-                    elif _pn2 in _pk_seen and _pk_seen[_pn2] != _ann2:
-                        _pk_bad.add(_pn2)
-                    else:
-                        _pk_seen[_pn2] = _ann2
-            c['param_kinds'] = {_p3: _a3 for _p3, _a3 in _pk_seen.items()
-                                if _p3 not in _pk_bad}
 
         def _mk(nm0, ln0, col0):
             return N.IdentExpr(name=nm0, line=ln0, col=col0)
@@ -9913,10 +6276,7 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             tramp_params = list(inner.params)
             _dyn = []
             for _pn, _pa in tramp_params:
-                if _pa is None and not _pn.startswith('*') \
-                        and _pn in (c.get('param_kinds') or {}):
-                    _dyn.append((_pn, c['param_kinds'][_pn]))
-                elif _pa is None and not _pn.startswith('*') and not _evidently_int_name(_pn, inner.body):
+                if _pa is None and not _pn.startswith('*') and not _evidently_int_name(_pn, inner.body):
                     _dyn.append((_pn, 'object'))
                 else:
                     _dyn.append((_pn, _pa))
@@ -9928,54 +6288,19 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
                         _sn.name = '__esc_self'
                 _walk_ast_invalidate(inner)
             gen_def.params = []
-            _bool_caps_for_def = set()
             for cn in caps:
                 # A method's `self` keeps its struct type: the moved generator
                 # reads the object's fields through it.
                 if cn == 'self' and owner_struct:
                     gen_def.params.append(('__esc_self', owner_struct))
-                elif _is_bool_capture(cn, outer, outer_idx, _bool_param_ok):
-                    # Before `_evidently_int_name`: syntactic bool evidence
-                    # is proof, where evidently-int is a guess from use --
-                    # and a `_Bool` parameter still promotes correctly in
-                    # the arithmetic that guess was protecting, exactly as
-                    # a Python bool does. The `bool` annotation types the
-                    # trampoline (and the C++ companion's parameter); the
-                    # evidence set hung on the def below is what tells
-                    # `_lower_one` this parameter's body local and yield
-                    # kind are 'b' even on the escaping shape, where no
-                    # direct call site remains for the call-site scan to
-                    # learn the kind from.
-                    gen_def.params.append((cn, 'bool'))
-                    _bool_caps_for_def.add(cn)
                 elif _evidently_int_name(cn, inner.body):
                     gen_def.params.append((cn, None))
-                elif _is_str_capture(cn, outer, outer_idx):
-                    gen_def.params.append((cn, 'str'))
-                elif cn in _str_param_ok:
-                    gen_def.params.append((cn, 'str'))
-                elif _container_capture_kind(
-                        cn, outer, outer_idx, _container_param_ok) is not None:
-                    gen_def.params.append(
-                        (cn, _container_capture_kind(
-                            cn, outer, outer_idx, _container_param_ok)))
                 else:
                     gen_def.params.append((cn, 'object'))
             gen_def.params.extend(_dyn)
-            if _bool_caps_for_def:
-                gen_def._mojo_bool_capture_params = _bool_caps_for_def
-            # Every parameter typed `object` here is a DYNAMIC word the caller
-            # hands over boxed (an escaping closure's capture, or an unannotated
-            # parameter no call-site kind describes). Stamped on the def so the
-            # caller keeps the box (`infra_infer.param_boxed_names`) and the C++
-            # companion prints it by its tag (`cpp_async`), without widening
-            # that to every user-annotated `object` parameter.
-            _dyn_word_params = {_pn for _pn, _pa in gen_def.params if _pa == 'object'}
-            if _dyn_word_params:
-                gen_def._mojo_dynamic_params = _dyn_word_params
             moved.append(gen_def)
             if not c['escapes']:
-                c['container'][c['ix']] = N.PassStmt(line=ln, col=col)
+                outer.body[c['ix']] = N.PassStmt(line=ln, col=col)
                 continue
 
             def _id(nm0):
@@ -9996,7 +6321,7 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
             body.append(N.ReturnStmt(value=_call('mojo_gen_call_with', _id('__esc_start'),
                                                  _id('__esc_pre'), _id('__esc_a'), _id('__esc_kw')),
                                      line=ln, col=col))
-            c['container'][c['ix']] = N.FunctionDef(
+            outer.body[c['ix']] = N.FunctionDef(
                 name=orig,
                 params=[('*__esc_a', None), ('**__esc_kw', None)],
                 return_type=None,
@@ -10008,41 +6333,6 @@ def _lower_escaping_generators(stmts: list, closure_stmts: list = ()) -> None:
 
 # True while lowering a module read from a `.py` file (see `_nested_async_free_vars`).
 _PY_SRC: list = [False]
-
-# Names of lifted defs that are closure FACTORIES (their body returns a
-# nested def by name). The C++ generator emitter reads this at a
-# call-of-call site (`f(1)(2)` in a generator body): a lifted factory's
-# result is a `MojoBoundMethod *`, not a C++ callable, so the call must
-# dispatch through `mojo_fnptr_call_N` rather than `(result)(args)`.
-# Cleared per module in `lower()`, beside the other registries there.
-_LIFTED_CLOSURE_FACTORIES: set = set()
-
-# Moved escaping generators: moved base name -> (outer def name, inner
-# (trampoline) name). `_struct_tagged_consumers_ok` reads it to follow a
-# mixed-struct generator that escaped as a VALUE: references to the moved
-# name inside its `def inner(*__esc_a, **__esc_kw)` trampoline are plumbing,
-# and references to the trampoline name are consumers of the moved
-# generator. Cleared per module in `lower()`, beside the registries there.
-_ESC_MOVED: dict = {}
-
-
-def _is_literal_default(node) -> bool:
-    """True when a parameter default is a scope-independent literal: a
-    number, bool, None or string literal, optionally signed, or the same
-    None/True/False spelled as a bare `IdentExpr` (the parser leaves
-    `den: str | None = None`'s default in that shape, and the ordinary
-    lowerer reads it as the constant). A mutable literal (`[]`, `{}`) is
-    evaluated afresh on each enclosing-def execution, and a name reads an
-    enclosing local; neither can be reproduced at a lifted call site from
-    another scope, so both stay unlifted (the cpp nested-helper path keeps
-    its honest refusal for them)."""
-    if isinstance(node, N.UnaryOp) and node.op in ('-', '+'):
-        node = node.operand
-    if isinstance(node, (N.IntLiteral, N.FloatLiteral, N.BoolLiteral,
-                         N.NoneLiteral, N.StringLiteral)):
-        return True
-    return (isinstance(node, N.IdentExpr)
-            and node.name in ('None', 'True', 'False'))
 
 
 def _contains_generator_scope(fn) -> bool:
@@ -10115,16 +6405,7 @@ def _lift_capture_free_nested_scopes(stmts: list) -> None:
                     continue
                 if any(pn.startswith('*') for pn, _pa in h.params):
                     continue
-                # Literal defaults lift with `h`: a call site that omits the
-                # slot pads the same constant from `_func_param_defaults`
-                # (summarize_stats.py's `calc_histogram_table(key, den=None)`,
-                # whose `str | None` default is the `IdentExpr('None')`
-                # spelling `_is_literal_default` accepts; the docstring's
-                # "non-literal defaults" was the intent all along, the code
-                # excluded every default). Mutable or enclosing-name
-                # defaults stay nested.
-                if any(not _is_literal_default(_dv)
-                       for _dv in (getattr(h, 'param_defaults', None) or {}).values()):
+                if getattr(h, 'param_defaults', None):
                     continue
                 # A closure that does `nonlocal` assignment needs shared cells and
                 # is outside the factory model; never lift in that case.
@@ -10133,20 +6414,9 @@ def _lift_capture_free_nested_scopes(stmts: list) -> None:
                         continue
                 except Exception:
                     pass
-                # names `m` binds — including its comptime bracket params
-                # (`def f[func: def() ...]`): a nested scope that references
-                # one of those closes over a value only `m`'s call sites
-                # supply, so lifting it to module level would leave the name
-                # bound to nothing there (the "unresolved callee 'func(...)'"
-                # refusal for __lift_<owner>_<m>_wrapper). It must stay
-                # nested, where the nested-async-closure path captures the
-                # callable as a declared callable-value local.
+                # names `m` binds
                 m_bound = set()
                 for pn, _pa in m.params:
-                    m_bound.add(pn)
-                for pn in getattr(m, 'comptime_params', None) or []:
-                    m_bound.add(pn)
-                for pn in getattr(m, 'variadic_bracket_params', None) or []:
                     m_bound.add(pn)
                 for bn in gimple_exprtypes._walk_own_body(m.body):
                     m_bound |= _ca_binding_names(bn)
@@ -10185,13 +6455,6 @@ def _lift_capture_free_nested_scopes(stmts: list) -> None:
                 if value_use:
                     continue
                 new_name = '__lift_' + (sname + '_' if sname else '') + m.name + '_' + h.name
-                _nested_def_names = {d.name for d in h.body
-                                     if isinstance(d, N.FunctionDef)}
-                if any(isinstance(r, N.ReturnStmt)
-                       and isinstance(r.value, N.IdentExpr)
-                       and r.value.name in _nested_def_names
-                       for r in gimple_exprtypes._walk_own_body(h.body)):
-                    _LIFTED_CLOSURE_FACTORIES.add(new_name)
                 for c in calls:
                     c.func.name = new_name
                     _walk_ast_invalidate(c)
@@ -10227,18 +6490,8 @@ def lower(stmts: list, closure_stmts: list = (),
     global _MODULE_QUALIFIER
     _MODULE_QUALIFIER = module_qualifier(module_name or '')
     _PARAM_NAMES.clear()
-    _CALLABLE_WORD_VARS.clear()
-    _LIFTED_CLOSURE_FACTORIES.clear()
-    _ESC_MOVED.clear()
     _ASYNC_METHOD_NAMES.clear()
     _ASYNC_FN_NAMES.clear()
-    _MODULE_ASYNC_NAMES.clear()
-    _MODULE_ASYNC_NAMES.update(
-        _cm_as_str(s.name) for s in stmts
-        if isinstance(s, N.FunctionDef) and getattr(s, 'is_async', False))
-    _TOP_ASYNC_FNS.clear()
-    _TOP_ASYNC_GEN_FNS.clear()
-    _ELIG_CHECKING.clear()
     _STRUCT_NAMES.clear()
     _UNTHREADABLE_NESTED_ASYNC_GENS.clear()
     _STRUCT_NAMES.update(s.name for s in stmts if isinstance(s, N.StructDef))
@@ -10250,7 +6503,7 @@ def lower(stmts: list, closure_stmts: list = (),
     _desugar_attr_tuple_assign(stmts)
     _lower_closing_withs(stmts)
     _lower_callable_choices(stmts)
-    _lower_escaping_generators(stmts, closure_stmts)
+    _lower_escaping_generators(stmts)
     _scan_value_used_functions(stmts)
     if not enabled():
         # The C++ backend (`MOJO_CORO=cpp`, the escape hatch) lowers nested
@@ -10299,7 +6552,6 @@ def lower(stmts: list, closure_stmts: list = (),
         _compute_pointer_evidence(stmts)
         _GEN_VALUE_KINDS.clear()
         _GEN_RESOLVING.clear()
-        _GEN_SLOT_KINDS.clear()
         _LIST_RET_KINDS.clear()
         _PTR_RET_KINDS.clear()
         _scan_unthreadable_nested_async_gens(stmts)
@@ -10333,18 +6585,6 @@ def lower(stmts: list, closure_stmts: list = (),
                 _MODULE_FUNC_NAMES.add(_cm_as_str(_m.name))
         elif isinstance(_s, N.FunctionDef):
             _MODULE_FUNC_NAMES.add(_cm_as_str(_s.name))
-    # This module's own top-level async defs by bare name, split plain vs
-    # generator -- the bare-name await whitelist's evidence (see
-    # `_TOP_ASYNC_FNS`). Filled here, before the method fixpoint below
-    # judges anything, so a forward reference (`await` of a def later in
-    # the file) resolves by name exactly as the main loop's lowering
-    # order does not depend on.
-    for _s in stmts:
-        if isinstance(_s, N.FunctionDef) and getattr(_s, 'is_async', False):
-            if any(isinstance(_n, N.YieldExpr) for _n in _walk(_s)):
-                _TOP_ASYNC_GEN_FNS[_cm_as_str(_s.name)] = _s
-            else:
-                _TOP_ASYNC_FNS[_cm_as_str(_s.name)] = _s
     # Before `_scan_callsite_param_kinds`, which reaches the table through
     # `_argkind` to type a call argument that is itself a call.
     _scan_func_ret_kinds(stmts)
@@ -10361,47 +6601,15 @@ def lower(stmts: list, closure_stmts: list = (),
             for _pn, _pa in s.params:
                 _pn_list.append(_pn)
             _PARAM_NAMES[s.name] = _pn_list
-    # A FIXPOINT, not one pass: whether an async method is eligible depends on
-    # `_ASYNC_METHOD_NAMES` itself (`await self.thing.aclose()` is only an
-    # accepted shape once `aclose` is known to be a compiled async method), so
-    # a single source-order pass judged a method against only the methods
-    # DEFINED BEFORE it. Lib/contextlib.py's `AsyncClosing.__aexit__` awaits
-    # `.aclose()`, which `AsyncExitStack` defines later in the file: it was
-    # refused although the very same shape compiles when the callee comes
-    # first. Names only ever get added, so this terminates in at most
-    # (number of async methods) rounds.
-    #
-    # The same fixpoint claims top-level async functions into
-    # `_ASYNC_FN_NAMES`: a bare-name await drive constructs
-    # `__mgco_<module>_<callee>_start`, which exists only for a claimed
-    # (stack-switch-lowered) callee, so a caller is eligible only once
-    # every module callee it awaits is claimed
-    # (`_bare_await_callee_refused`). Before this pass the claim happened
-    # in source order during the lowering loop below, so a caller defined
-    # BEFORE its callee was judged against an empty registry and the
-    # drive emitted the stub name anyway. Methods and functions share
-    # one loop because each can await the other kind.
-    _am_changed = True
-    while _am_changed:
-        _am_changed = False
-        for s in stmts:
-            if not isinstance(s, N.StructDef):
-                continue
+        if isinstance(s, N.StructDef):
             for m in s.methods:
                 if not (isinstance(m, N.FunctionDef) and getattr(m, 'is_async', False)):
-                    continue
-                if _cm_as_str(m.name) in _ASYNC_METHOD_NAMES:
                     continue
                 _isg = any(isinstance(n, N.YieldExpr) for n in _walk(m))
                 _mok = (_eligible_async_gen(m, is_method=True)[0] if _isg
                         else _eligible_async(m, is_method=True)[0])
-                # Pair coherence for __aenter__/__aexit__ halves (see
-                # _async_cm_sibling_eligible): claim both or neither.
-                if _mok:
-                    _mok = _async_cm_sibling_eligible(s, m)
                 if _mok:
                     _ASYNC_METHOD_NAMES.add(m.name)
-                    _am_changed = True
                     # Plain unpack loop, NOT `[p for p, _a in
                     # m.params[1:]]` — same comprehension-target-unpack
                     # trap as elsewhere in this file.
@@ -10409,36 +6617,6 @@ def lower(stmts: list, closure_stmts: list = (),
                     for _pn, _pa in m.params[1:]:
                         _mpn_list.append(_pn)
                     _PARAM_NAMES.setdefault(m.name, _mpn_list)
-        for s in stmts:
-            if not (isinstance(s, N.FunctionDef) and getattr(s, 'is_async', False)):
-                continue
-            if _cm_as_str(s.name) in _ASYNC_FN_NAMES:
-                continue
-            _isg = any(isinstance(n, N.YieldExpr) for n in _walk(s))
-            _fok = (_eligible_async_gen(s)[0] if _isg
-                    else _eligible_async(s)[0])
-            if _fok:
-                _ASYNC_FN_NAMES.add(_cm_as_str(s.name))
-                _am_changed = True
-    # The `async with` targets (see `_async_with_stmts`), read once the method
-    # fixpoint above has settled: a struct whose own compiled `__aenter__` AND
-    # `__aexit__` both passed, and each module-level async generator that is
-    # eligible to be driven as an `async with` manager.
-    _ASYNC_CM_STRUCTS.clear()
-    _ASYNC_GEN_FN_NAMES.clear()
-    for s in stmts:
-        if isinstance(s, N.StructDef):
-            _cm_have = set()
-            for m in s.methods:
-                if (isinstance(m, N.FunctionDef) and getattr(m, 'is_async', False)
-                        and _cm_as_str(m.name) in _ASYNC_METHOD_NAMES):
-                    _cm_have.add(_cm_as_str(m.name))
-            if '__aenter__' in _cm_have and '__aexit__' in _cm_have:
-                _ASYNC_CM_STRUCTS.add(_cm_as_str(s.name))
-        elif (isinstance(s, N.FunctionDef) and getattr(s, 'is_async', False)
-                and any(isinstance(n, N.YieldExpr) for n in _walk(s))
-                and _eligible_async_gen(s)[0]):
-            _ASYNC_GEN_FN_NAMES.add(_cm_as_str(s.name))
     out = []
     meta = []
     method_bodies = []
@@ -10473,53 +6651,37 @@ def lower(stmts: list, closure_stmts: list = (),
                 out.append(_lower_one_async(s, meta))
                 continue
         if isinstance(s, N.StructDef):
-            _sdv: N.StructDef = N._as_structdef_node(s)
             _kept = []
-            for _m0 in _sdv.methods:
-                # Typed view of the list element: `getattr(m, 'is_generator', False)` on the erased element
-                # answers the default in the compiled compiler, so no generator METHOD was ever lowered
-                # to the stack-switch path and fell to the C++ companion instead
-                # (bootstrap-stage2-dumps:myinterpreter.py, `Template.__iter__`).
-                if not isinstance(_m0, N.FunctionDef):
-                    _kept.append(_m0)
-                    continue
-                m: N.FunctionDef = N._as_funcdef_node(_m0)
-                if (m.is_generator and not m.is_async
-                        and _eligible(m, struct_name=_sdv.name, struct_def=_sdv,
+            for m in s.methods:
+                if (isinstance(m, N.FunctionDef) and getattr(m, 'is_generator', False)
+                        and not getattr(m, 'is_async', False)
+                        and _eligible(m, struct_name=s.name, struct_def=s,
                                       prop_names=_prop_names)[0]):
-                    method_bodies.append(_lower_one(m, meta, struct_name=_sdv.name,
-                                                   struct_def=_sdv))
+                    method_bodies.append(_lower_one(m, meta, struct_name=s.name,
+                                                   struct_def=s))
                     # drop the generator method from the struct: gen_module's
                     # Phase 2a skips _supported_generator_methods anyway, and
                     # the body now lives as a top-level function
                     continue
-                if m.is_async:
+                if isinstance(m, N.FunctionDef) and getattr(m, 'is_async', False):
                     _isg = any(isinstance(n, N.YieldExpr) for n in _walk(m))
-                    # The lowering loop re-judges eligibility per method,
-                    # so the __aenter__/__aexit__ pair condition must be
-                    # re-asked here too: the fixpoint's verdict alone
-                    # does not stop this loop claiming a lone half the
-                    # fixpoint refused (see _async_cm_sibling_eligible).
-                    _pair_ok = _async_cm_sibling_eligible(_sdv, m)
-                    if _isg and _pair_ok and _eligible_async_gen(m, is_method=True)[0]:
+                    if _isg and _eligible_async_gen(m, is_method=True)[0]:
                         method_bodies.append(_lower_one_async_gen(
-                            m, meta, struct_name=_sdv.name, struct_def=_sdv))
+                            m, meta, struct_name=s.name, struct_def=s))
                         continue
-                    if not _isg and _pair_ok and _eligible_async(m, is_method=True)[0]:
+                    if not _isg and _eligible_async(m, is_method=True)[0]:
                         method_bodies.append(_lower_one_async(
-                            m, meta, struct_name=_sdv.name, struct_def=_sdv))
+                            m, meta, struct_name=s.name, struct_def=s))
                         continue
                 _kept.append(m)
-            _sdv.methods = _kept
+            s.methods = _kept
             # A method that stays a method may still define a nested sync
             # generator that captures something (its own locals, or `self`);
             # hoist those out to top-level generators, as for a plain def.
-            for _k0 in _kept:
-                if not isinstance(_k0, N.FunctionDef):
-                    continue
-                _kf: N.FunctionDef = N._as_funcdef_node(_k0)
-                if not _kf.is_generator and not _kf.is_async:
-                    method_bodies.extend(_hoist_method_nested_generators(_kf, _sdv.name, meta))
+            for m in _kept:
+                if (isinstance(m, N.FunctionDef) and not getattr(m, 'is_generator', False)
+                        and not getattr(m, 'is_async', False)):
+                    method_bodies.extend(_hoist_method_nested_generators(m, s.name, meta))
         out.append(s)
     out = out + method_bodies
     out, nested_bodies, local_maps = _hoist_nested_async(out, meta)
@@ -10679,8 +6841,7 @@ def _literal_return_kind(fn: N.FunctionDef) -> str | None:
         d = getattr(node, '__dict__', None)
         if not d:
             return True
-        for _key in _ast_field_names(node):
-            v = getattr(node, _key, None)
+        for _key, v in vars(node).items():
             if not (isinstance(v, list) and v and _looks_like_stmt_list(v)):
                 continue
             for child in v:
@@ -10934,8 +7095,7 @@ def _capture_scan_body(stmts: list) -> list:
             out.extend(_capture_scan_body(s.body))
             continue
         out.append(s)
-        for k in _ast_field_names(s):
-            v = getattr(s, k, None)
+        for k, v in vars(s).items():
             if k in ('line', 'col'):
                 continue
             if isinstance(v, list) and v and _looks_like_stmt_list(v):
@@ -11170,8 +7330,7 @@ def _cap_rewrite_expr(node, box_names: dict):
     if isinstance(node, N.IdentExpr) and node.name in box_names:
         _ci, _k = box_names[node.name]
         return _box_get_call(_ci, _k)
-    for k in _ast_field_names(node):
-        v = getattr(node, k, None)
+    for k, v in list(vars(node).items()):
         if k in ('line', 'col'):
             continue
         if isinstance(v, list):
@@ -11224,8 +7383,7 @@ def _cap_rewrite_stmts(stmts: list, box_names: dict) -> list:
             # context variable. See `_declares_its_own_scope`.
             out.append(s)
             continue
-        for k in _ast_field_names(s):
-            v = getattr(s, k, None)
+        for k, v in list(vars(s).items()):
             if k in ('line', 'col'):
                 continue
             if isinstance(v, list) and v and _looks_like_stmt_list(v):
@@ -11248,8 +7406,7 @@ def _find_calls_to(node, name: str, out: list):
         return
     if isinstance(node, N.CallExpr) and isinstance(node.func, N.IdentExpr) and node.func.name == name:
         out.append(node)
-    for _fk in _ast_field_names(node):
-        v = getattr(node, _fk, None)
+    for v in vars(node).values():
         if isinstance(v, list):
             for x in v:
                 if hasattr(x, '__dict__'):
@@ -11269,8 +7426,7 @@ def _collect_nested_ordinary_funcs(stmts: list, out: dict) -> None:
                 out[s.name] = s
                 _collect_nested_ordinary_funcs(s.body, out)
             continue
-        for k in _ast_field_names(s):
-            v = getattr(s, k, None)
+        for k, v in vars(s).items():
             if k in ('line', 'col'):
                 continue
             if isinstance(v, list) and v and _looks_like_stmt_list(v):
@@ -11307,7 +7463,7 @@ def _append_box_args(call, cap_map: dict) -> None:
         _append_box_arg(call, _hidden_box_name(n))
 
 
-def _append_box_arg(call: gimple_ctypes.CallExpr, argname: str) -> None:
+def _append_box_arg(call, argname: str) -> None:
     """Append `argname` as a trailing IdentExpr argument, unless the call
     already carries it. Two nested `async def`s capturing the same
     enclosing local both thread the SAME box handle into a shared sibling
@@ -11691,7 +7847,6 @@ def _hoist_nested_sync_generator(s: N.FunctionDef, inner: N.FunctionDef,
         _capture_self_into_generator(inner, s, struct_name)
     body = _lower_one(inner, meta, base=base)
     meta[-1]['nested'] = True
-    meta[-1]['captures'] = list(cap_map.keys()) + (['self'] if uses_self else [])
     return body
 
 
@@ -11755,18 +7910,7 @@ def _hoist_nested_async(stmts: list, meta: list):
     hoisted = []
     local_maps: dict[str, dict[str, str]] = {}
     _scan_func_ret_kinds(stmts)
-    # Worklist, not a single pass: a hoisted body (an async def that was
-    # itself nested in an async def) can carry nested defs of ITS own, and
-    # a one-level scan would leave those inline with every desugared drive
-    # loop in them pointing at a trampoline nobody emits. Each produced
-    # body is appended to `items` and gets the same direct-children scan
-    # the module-level functions get; nesting depth is finite, so the loop
-    # terminates.
-    items = list(stmts)
-    _work = 0
-    while _work < len(items):
-        s = items[_work]
-        _work += 1
+    for s in stmts:
         if not (isinstance(s, N.FunctionDef) and not getattr(s, 'is_generator', False)
                 and not getattr(s, 'is_async', False)):
             continue
@@ -11798,7 +7942,6 @@ def _hoist_nested_async(stmts: list, meta: list):
                 body = _hoist_nested_sync_generator(s, inner, meta, base, None)
                 if body is not None:
                     hoisted.append(body)
-                    items.append(body)
                     sync_rename[inner.name] = base
                 continue
             if isinstance(inner, N.FunctionDef) and getattr(inner, 'is_async', False):
@@ -11837,11 +7980,8 @@ def _hoist_nested_async(stmts: list, meta: list):
                             continue
                         if cap_map:
                             _apply_nested_async_capture(inner, s, cap_map)
-                        body = _lower_one_async_gen(inner, meta, base=base)
-                        hoisted.append(body)
-                        items.append(body)
+                        hoisted.append(_lower_one_async_gen(inner, meta, base=base))
                         meta[-1]['nested'] = True
-                        meta[-1]['captures'] = list(cap_map.keys())
                         rename[inner.name] = base
                         continue
                 else:
@@ -11851,11 +7991,8 @@ def _hoist_nested_async(stmts: list, meta: list):
                         if ok:
                             if cap_map:
                                 _apply_nested_async_capture(inner, s, cap_map)
-                            body = _lower_one_async(inner, meta, base=base)
-                            hoisted.append(body)
-                            items.append(body)
+                            hoisted.append(_lower_one_async(inner, meta, base=base))
                             meta[-1]['nested'] = True
-                            meta[-1]['captures'] = list(cap_map.keys())
                             rename[inner.name] = base
                             continue
         _finish_sync_hoist(s, sync_rename)
@@ -11910,20 +8047,6 @@ def _lower_one(fn: N.FunctionDef, meta: list,
                 else f'__mgco_{_cm_as_str(fn.name)}')
     body_name = f'{base}_body'
     env = _static_env(fn, struct_def)
-    # Captures a moved nested generator took as `bool` parameters
-    # (`_lower_escaping_generators`' `_mojo_bool_capture_params`): their
-    # bool-ness is syntactic evidence about the CAPTURE, recorded on the
-    # def because by the time this lowering runs the originating binder
-    # (a bool literal local of the enclosing def, or an unannotated
-    # parameter every call site passes a bool to) is nowhere reachable --
-    # and on the escaping shape no direct call site remains either. Seed
-    # the env with kind 'b' so a yielded capture takes the `_Bool` slot
-    # and the prologue below declares the parameter `_Bool`, instead of
-    # the `_ann_kind` answer for a `bool` annotation ('i': see the policy
-    # comment at `_INT_ANNS`), which renders `print(capture)` as 0/1.
-    _bool_caps = getattr(fn, '_mojo_bool_capture_params', None) or ()
-    for _bcn in _bool_caps:
-        env[_bcn] = 'b'
     kind, _ = _generator_value_kind(fn, env, _delegated_yield_kind)
     kind = kind or 'i'
 
@@ -11940,21 +8063,10 @@ def _lower_one(fn: N.FunctionDef, meta: list,
     # __mojo_gen_arg_d reader here.
     param_kinds = []
     for pname, pann in real_params:
-        if _ann_is_bool(pann) or pname in _bool_caps:
-            # A `bool` ANNOTATION spells kind 'b' here, overriding
-            # `_ann_kind`'s 'i' for the same spelling: that mapping feeds
-            # the shared `_static_env` yield kinds and the capture boxes,
-            # where 'i' is the load-bearing answer (see `_INT_ANNS`), but
-            # the parameter's own BODY local is this function's business
-            # alone, and a `_Bool` local is what makes `print(param)`
-            # render True/False. The yield slot still reads `env` above,
-            # so `def g(x: bool): yield x` keeps its established slot.
-            k = 'b'
-        else:
-            k = _ann_kind(pann)
-            if k is None:
-                v = env.get(pname)
-                k = v if isinstance(v, str) else None
+        k = _ann_kind(pann)
+        if k is None:
+            v = env.get(pname)
+            k = v if isinstance(v, str) else None
         param_kinds.append(k)
     prologue = []
     for i, (pname, _pann) in enumerate(real_params):
@@ -11963,24 +8075,11 @@ def _lower_one(fn: N.FunctionDef, meta: list,
                                       value=_call('__mojo_gen_arg_d',
                                                   [_c_ident(_CVAR),
                                                    N.IntLiteral(value=arg_base + i)])))
-        elif param_kinds[i] == 'b':
-            # The bool twin of the 'd' arm: without it the parameter reads
-            # back from `__mojo_gen_arg` as a plain int64_t local (the
-            # inferred type of that call), and every use that renders the
-            # value -- `print(b)` above all -- prints 0/1 for a bool the
-            # call site provably passed. `_Bool` converts the 0/1 word
-            # losslessly, and promotes back to int in arithmetic exactly
-            # as a Python bool does.
-            prologue.append(N.VarDecl(name=_local_param_name(pname), type_ann='Bool',
-                                      value=_call(ARG_SHIM,
-                                                  [_c_ident(_CVAR),
-                                                   N.IntLiteral(value=arg_base + i)])))
         else:
             prologue.append(N.VarDecl(name=_local_param_name(pname), type_ann=None,
                                       value=_call(ARG_SHIM, [_c_ident(_CVAR),
                                                              N.IntLiteral(value=arg_base + i)])))
 
-    _attribute_to_def(prologue, fn)
     new_body = prologue + _rewrite_stmts([_deep_copy_stmt(s) for s in fn.body], _CVAR, kind, env)
     body_params = [(_CVAR, 'Int')]
     if has_self:
@@ -11994,8 +8093,7 @@ def _lower_one(fn: N.FunctionDef, meta: list,
     body_fd.is_generator = False
     body_fd.is_async = False
     body_fd = _mark_coro_body(body_fd)
-    _mark_coro_param_elem_kinds(body_fd, real_params, env,
-                                _CALLSITE_PARAM_CONTAINERS.get(_cm_as_str(fn.name), {}))
+    _mark_coro_param_elem_kinds(body_fd, real_params, env)
     _mark_coro_callable_param_fns(body_fd, fn)
 
     _lead = ([f'{struct_name} *'] if has_self else
@@ -12003,23 +8101,10 @@ def _lower_one(fn: N.FunctionDef, meta: list,
     _real_ct = []
     for (_n, a), pk in zip(real_params, param_kinds):
         ct = _mojo_to_c_type(a)
-        if gimple_ctypes.TypeLattice.is_word(ct) and pk == 'd':
+        if ct == 'int64_t' and pk == 'd':
             ct = 'double'          # unannotated param, kind from call sites
-        if gimple_ctypes.TypeLattice.is_word(ct) and pk == 'b':
-            ct = '_Bool'           # the 'b' twin of the arm above
         _real_ct.append(ct)
     c_params = _lead + _real_ct
-    # Source parameter names, one per `c_params` slot in the same order (a
-    # kind-method receiver placeholder first, then the real parameters). Read
-    # by `cpp_core._cpp_generator_call_slot_pairs` to bind a delegated call's
-    # keyword arguments to their slots BY NAME — appending them positionally
-    # mis-slots `f(n - step, bump=bump, step=step)` as soon as the keywords
-    # are not written in declaration order.
-    _lead_pnames = []
-    if _lead:
-        _lead_pnames.append(_cm_as_str(fn.params[0][0]))
-    for _pmn, _pma in real_params:
-        _lead_pnames.append(_cm_as_str(_pmn))
     meta.append({
         'name': _cm_as_str(fn.name),
         'struct': struct_name,
@@ -12030,30 +8115,9 @@ def _lower_one(fn: N.FunctionDef, meta: list,
         'base': base,
         'body_name': body_name,
         'params': c_params,
-        'param_names': _lead_pnames,
         'star_slot': _star_slot(real_params, len(_lead)),
         'kwargs_slot': _kwargs_slot(real_params, len(_lead)),
         'nargs': len(real_params),
-        # The SOURCE parameter names, in C-slot order (the receiver slot
-        # first for a method, `*`/`**` names included). `c_params` above is
-        # the same order with the names stripped, and the lowered body
-        # (`__mgco_<g>_body`) carries only its `__c` handle, so this is the
-        # one record of the names that survives the rewrite. The call site's
-        # padding (`_emit_generator_start_call`) needs them to bind a
-        # keyword argument to the slot of its own NAME instead of popping it
-        # into the next free slot in sequence -- without them,
-        # `tokenize(src, filename=filename)` against
-        # `def tokenize(src, line=1, filename="")` packed the filename word
-        # into the `line` slot and padded `filename` with its `""` default
-        # (COMPILE_FAIL_Tools_cases_generator_analyzer-part3-part2, doc deleted with the fix,
-        # the "class b" garbage line numbers: `line` WAS the filename
-        # pointer, incremented once per newline, reading the bytes of
-        # whatever static data sat next to that string).
-        'param_names': [_cm_as_str(pn)
-                        for pn, _pn_ann in (getattr(fn, 'params', None) or [])],
-        # The ORIGINAL `FunctionDef`; see the identical entry in
-        # `_lower_one_async_gen` for why the call site needs it.
-        'func_node': fn,
         'value_ctype': _KIND_CTYPE[kind],
         'value_kind': kind,
         'tuple_slot_ctypes': _generator_tuple_slots(fn, env) if kind == 'tuple' else None,
@@ -12180,8 +8244,6 @@ def _deep_copy_stmt(node):
 _C_TRAMPOLINE_TMPL = """
 /* --- stack-switch coroutine trampolines for generator {name!r} --- */
 extern int64_t {new_fn} ({new_params});
-extern void    __mojo_gen_set_kind (int64_t, int64_t);
-extern void    __mojo_gen_dyn_register (int64_t, int64_t);
 extern int64_t __mojo_gen_resume (int64_t, int64_t);
 extern int64_t __mojo_gen_value (int64_t);
 extern void    __mojo_gen_destroy (int64_t);
@@ -12191,8 +8253,6 @@ extern void    {body_name} (int64_t{body_extra});
 
 MojoGenerator *{base}_start ({start_params}) {{
   int64_t __g = {new_fn} ((int64_t)(&{body_name}){arg_fwd});
-  __mojo_gen_set_kind (__g, '{kind_char}');
-  __mojo_gen_dyn_register (__g, '{kind_char}');
   return (MojoGenerator *)__g;
 }}
 _Bool {base}_resume (MojoGenerator *__g) {{
@@ -12230,7 +8290,7 @@ def emit_c(meta_entry: dict) -> str:
     # __mojo_gen_arg_d); every other slot is an int64_t / pointer that a
     # plain cast carries losslessly.
     def _fwd(i):
-        if gimple_ctypes.TypeLattice.is_double(params[i].strip()):
+        if params[i].strip() == 'double':
             return (f', ({{ int64_t __t{i}; double __s{i} = __a{i}; '
                     f'__builtin_memcpy(&__t{i}, &__s{i}, sizeof __t{i}); __t{i}; }})')
         return f', (int64_t)__a{i}'
@@ -12249,13 +8309,6 @@ def emit_c(meta_entry: dict) -> str:
         # no new runtime shim, and symmetric with `_yield_shim` sending a
         # bool as its own lossless 0/1.
         value_unbox = f'({vct})__mojo_gen_value ((int64_t)__g)'
-    elif kind == 'dict':
-        # The dict's pointer word, re-typed exactly as `vct` (`MojoDict *`).
-        value_unbox = '(MojoDict *)__mojo_gen_value ((int64_t)__g)'
-    elif kind == 'list':
-        # A bare list yield: the pointer word re-typed `MojoList *`, the
-        # dict arm's twin above (and the tuple arm's, below).
-        value_unbox = '(MojoList *)__mojo_gen_value ((int64_t)__g)'
     elif kind == 'tuple':
         # DESIGN.html R3 exception, NOT routed through gen._coerce_to_type:
         # this whole function builds a raw C-source TEMPLATE STRING with no
@@ -12282,66 +8335,13 @@ def emit_c(meta_entry: dict) -> str:
     # kinds keep 0: their receive slot is a pointer / double / bool, to which a
     # box word would be a wild value.
     resume_word = 'mojo_box_none ()'
-    # The registry kind recorded on every handle this trampoline mints
-    # (see __mojo_gen_set_kind in fire_coro_gen.c): the async-generator
-    # marker 'g' when this unit is one, else the first char of its
-    # statically-known value kind. The await-through-value helper
-    # refuses every kind but 'i' loudly, so a multi-char kind ('dict',
-    # 'tuple') only needs to differ from 'i' here.
-    kind_char = 'g' if meta_entry.get('is_async_gen') else kind[:1]
-    _out = _C_TRAMPOLINE_TMPL.format(
+    return _C_TRAMPOLINE_TMPL.format(
         name=meta_entry['name'], base=meta_entry['base'], last_yield_fn=last_yield_fn,
         body_name=meta_entry['body_name'], new_fn=new_fn, value_kind=kind,
-        kind_char=kind_char,
         value_ctype=vct, value_unbox=value_unbox, body_extra=body_extra,
         resume_word=resume_word,
         start_params=start_params, arg_fwd=arg_fwd, new_params=new_params,
     )
-    # Capturing nested def used AS A VALUE (`return inner`): the bare
-    # `<base>_start` takes trailing box handles no call through the
-    # value can supply, so emit the closure constructor the value
-    # materialization (`calls_shared._callable_value_symbol`) calls:
-    # an env struct of int64 box handles + a trampoline with the
-    # bound-method shape `(env, own...)` forwarding to `_start`, and
-    # `{base}_make_closure(caps...)` building the bound method (or
-    # the MojoVarargFn wrap for a variadic own signature, mirroring
-    # the C++ backend's make_closure). Capture-free units emit
-    # nothing here -- their `_start` address IS the value.
-    _caps = meta_entry.get('captures') or []
-    if _caps and len(params) >= len(_caps):
-        _base = meta_entry['base']
-        _own_cts = params[:len(params) - len(_caps)]
-        _own_sig = ', '.join([f'{ct} __a{_i}' for _i, ct in enumerate(_own_cts)])
-        _tramp_sig = 'void *_env' + (f', {_own_sig}' if _own_sig else '')
-        _fwd_parts = [f'__a{_i}' for _i in range(len(_own_cts))]
-        for _ci in range(len(_caps)):
-            _fwd_parts.append(f'_e->__cf{_ci}')
-        _env_fields = '\n'.join(f'    int64_t __cf{_ci};' for _ci in range(len(_caps)))
-        _cap_sig = ', '.join(f'int64_t __c{_ci}' for _ci in range(len(_caps)))
-        _cap_assign = '\n'.join(
-            f'  _e->__cf{_ci} = __c{_ci};' for _ci in range(len(_caps)))
-        _own_names = list(meta_entry.get('param_names') or [])[:len(_own_cts)]
-        from mojo.middle.calls_shared import _variadic_param_shape
-        _nf, _vkind = _variadic_param_shape(_own_names)
-        if _vkind >= 0 and _nf <= 4:
-            _mk_ret = (f'mojo_vararg_fn_new ((void *){_base}_tramp, '
-                       f'(void *)_e, {_nf}, {_vkind}, 1)')
-        else:
-            _mk_ret = (f'mojo_bound_method_new ((void *){_base}_tramp, '
-                       f'(void *)_e)')
-        _out += (
-            f'\ntypedef struct {_base}_closure_env {{\n{_env_fields}\n}} {_base}_closure_env;\n'
-            f'static MojoGenerator *{_base}_tramp ({_tramp_sig}) {{\n'
-            f'  {_base}_closure_env *_e = ({_base}_closure_env *)_env;\n'
-            f'  return {_base}_start ({", ".join(_fwd_parts)});\n'
-            f'}}\n'
-            f'void *{_base}_make_closure ({_cap_sig}) {{\n'
-            f'  {_base}_closure_env *_e = ({_base}_closure_env *)calloc (1, sizeof ({_base}_closure_env));\n'
-            f'{_cap_assign}\n'
-            f'  return {_mk_ret};\n'
-            f'}}\n'
-        )
-    return _out
 
 
 def register_abi_externs(gen) -> None:
@@ -12363,8 +8363,6 @@ def register_abi_externs(gen) -> None:
         gen.func_return_types.setdefault(f'__mojo_tuple_box_tag_{_k}', 'int64_t')
     gen.func_param_types.setdefault('mojo_double_bits', ['double'])
     gen.func_return_types.setdefault('mojo_double_bits', 'int64_t')
-    gen.func_param_types.setdefault('mojo_tagged_tuple_unbox', ['int64_t'])
-    gen.func_return_types.setdefault('mojo_tagged_tuple_unbox', 'int64_t')
     gen.func_param_types.setdefault('mojo_tagged_int', ['int64_t', 'int64_t'])
     gen.func_return_types.setdefault('mojo_tagged_int', 'int64_t')
     gen.func_param_types.setdefault('mojo_tagged_word_dyn', ['int64_t', 'int64_t'])
@@ -12464,8 +8462,6 @@ def register(gen, meta: list) -> None:
     gen.func_return_types.setdefault('mojo_box_from_double', 'int64_t')
     gen.func_param_types.setdefault('mojo_box_from_bool', ['int64_t'])
     gen.func_return_types.setdefault('mojo_box_from_bool', 'int64_t')
-    gen.func_param_types.setdefault('mojo_box_from_str', ['char *'])
-    gen.func_return_types.setdefault('mojo_box_from_str', 'int64_t')
     gen.func_param_types.setdefault('mojo_box_none', [])
     gen.func_return_types.setdefault('mojo_box_none', 'int64_t')
     gen.func_param_types.setdefault(_BOX_NEW, ['int64_t'])
@@ -12493,13 +8489,6 @@ def register(gen, meta: list) -> None:
     gen.func_return_types.setdefault('__mojo_gen_yield_tagged', 'int64_t')
     gen.func_param_types.setdefault('__mojo_async_run_gen', ['int64_t'])
     gen.func_return_types.setdefault('__mojo_async_run_gen', 'void')
-    # Await-through-value (fire_async_runtime.cpp): call a callable VALUE
-    # through mojo_dyn_call and drive the handle it returns, on the
-    # caller's wait-descriptor channel `cvar`. Registered unconditionally
-    # like its siblings so a body using it never falls to a stub extern.
-    gen.func_param_types.setdefault(
-        '__mojo_async_run_dyn_value', ['int64_t', 'int64_t', 'MojoList *', 'MojoDict *'])
-    gen.func_return_types.setdefault('__mojo_async_run_dyn_value', 'int64_t')
     # The predicate half of the same registry (`asyncio.iscoroutine` /
     # `isawaitable`). Registering it here is what stops the call lowering from
     # emitting the generic "unavailable in compiled mode" weak stub, whose
@@ -12537,8 +8526,6 @@ def register(gen, meta: list) -> None:
     gen.func_return_types.setdefault('__mojo_future_remove_done_callback', 'int64_t')
     gen.func_param_types.setdefault('__mojo_async_await_future', ['int64_t', 'int64_t'])
     gen.func_return_types.setdefault('__mojo_async_await_future', 'int64_t')
-    gen.func_param_types.setdefault('__mojo_async_await_held', ['int64_t', 'int64_t'])
-    gen.func_return_types.setdefault('__mojo_async_await_held', 'int64_t')
     gen.func_param_types.setdefault('__mojo_event_new', [])
     gen.func_return_types.setdefault('__mojo_event_new', 'int64_t')
     gen.func_param_types.setdefault('__mojo_event_set', ['int64_t'])
@@ -12553,11 +8540,6 @@ def register(gen, meta: list) -> None:
         api = {
             'base': m['base'],
             'value_ctype': m['value_ctype'],
-            # Source parameter names, one per `params` slot (see
-            # `_lower_one`'s meta key). Consumed by the cpp coroutine body
-            # emitter's shared argument-to-slot binder so a delegated call's
-            # keywords land in their own slots.
-            'param_names': m.get('param_names') or [],
             # a TAGGED-word generator: the consumer binds the value as a boxed
             # word (`gen._boxed_vals`, rendered by `mojo_repr_boxed`)
             'mixed_slots': m.get('value_kind') == 'w',
@@ -12577,14 +8559,6 @@ def register(gen, meta: list) -> None:
             # MojoList * -- see _star_slot.
             'star_slot': m.get('star_slot'),
             'kwargs_slot': m.get('kwargs_slot'),
-            # Enclosing-scope captures threaded as trailing hidden
-            # parameters (nested hoists only; recorded at the hoist
-            # sites). The value-materialization arm in calls_shared
-            # reads it to hand out the bare `_start` address ONLY for
-            # capture-free nested defs -- a capturing one's bare
-            # `_start` cannot be called through a value, because no
-            # trampoline supplies the trailing box handles.
-            'captures': m.get('captures') or [],
             'tuple_slot_ctypes': m.get('tuple_slot_ctypes'),
             'tuple_slot_nested': m.get('tuple_slot_nested'),
             'tuple_slot_elems': m.get('tuple_slot_elems'),
@@ -12599,13 +8573,6 @@ def register(gen, meta: list) -> None:
             # loop variable, which is a silent garbage value.
             'no_wd_forward': m.get('no_wd_forward', False),
         }
-        # The ORIGINAL `FunctionDef` of this generator (see the meta entries
-        # in `_lower_one`): the body was replaced by `__mgco_<g>_body`, so
-        # this is the only record of the source parameters' own evidence.
-        # Read by `emit_calls._box_generator_start_args`, which boxes the
-        # construction's arguments exactly as an ordinary call's are.
-        if m.get('func_node') is not None:
-            api['func_node'] = m['func_node']
         if m.get('defaults'):
             api['defaults'] = m['defaults']
             # `_emit_generator_start_call` (gimple_gen_calls.py) pads a
@@ -12619,14 +8586,6 @@ def register(gen, meta: list) -> None:
             # padded the missing slot with a typed zero instead of the
             # real default, silently miscompiling every such call.
             gen._func_param_defaults[f"{m['base']}_start"] = m['defaults']
-        if m.get('param_names'):
-            # The padding's name-based keyword binding (`_emit_generator_
-            # start_call`'s `_gen_pnames` fallback) reads THIS off the api,
-            # because the module-level `_func_param_names` table is keyed by
-            # the function name as it was when the gen_module pass ran --
-            # `__mgco_<g>_body` for a lowered generator, whose params are
-            # just `__c` -- so the ORIGINAL name is never in that table.
-            api['param_names'] = list(m['param_names'])
         if m.get('is_method'):
             gen._generator_method_api[(m['struct'], m['name'])] = api
             gen._supported_generator_methods[(m['struct'], m['name'])] = None
@@ -12642,24 +8601,6 @@ def register(gen, meta: list) -> None:
             # these trampolines. There is no top-level def with this bare
             # name to skip emitting, so _supported_generators is untouched.
             gen._generator_api[m['base']] = api
-            # A variadic nested def handed out AS A VALUE goes through
-            # the MojoVarargFn wrap in _callable_value_symbol, keyed by
-            # the `_start` target -- register its shape under that key
-            # (own params only: trailing capture handles are not part
-            # of the caller's arity). Capture-free variadic only: a
-            # capturing variadic's value word comes from
-            # `{base}_make_closure` (emit_c), which wraps itself.
-            if (m.get('star_slot') is not None
-                    or m.get('kwargs_slot') is not None) \
-                    and not (m.get('captures') or []):
-                from mojo.middle.calls_shared import _variadic_param_shape
-                _own_names = list(m.get('param_names') or [])
-                _snf, _skind = _variadic_param_shape(_own_names)
-                if _skind >= 0 and _snf <= 4:
-                    _vs = getattr(gen, '_variadic_func_shape', None)
-                    if _vs is None:
-                        _vs = gen._variadic_func_shape = {}
-                    _vs[f"{m['base']}_start"] = (_snf, _skind)
         else:
             gen._generator_api[m['name']] = api
             # skip ordinary emission for the bare name + emit the extern block

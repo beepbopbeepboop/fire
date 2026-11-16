@@ -14,17 +14,12 @@ engine is AST-driven and hooks the existing whole-program analysis in
 `DispatchSolver` (gimple_codegen.py); the *cache contract* it relies on is this
 module's `instantiate()`.
 """
-import hashlib
-import json
 import os
-import platform
 import re
 import tempfile
 import subprocess
-import sys
 
 import cas
-import target_arch
 from build_config import find_gcc, find_gxx
 from gimple_codegen import GimpleGen
 from fire_compiler import py_tokenize, Parser
@@ -167,144 +162,6 @@ def safe_suffix(s: str) -> str:
     return ''.join(out)
 
 
-def _decode_safe_suffix(s: str) -> str:
-    """Decode a safe_suffix-encoded string back to its original form."""
-    out = []
-    i = 0
-    while i < len(s):
-        if s[i] == '_' and i + 1 < len(s):
-            if s[i + 1] == 'x' and i + 5 < len(s):
-                # _xXXXX format (4 hex digits)
-                try:
-                    code = int(s[i + 2:i + 6], 16)
-                    out.append(chr(code))
-                    i += 6
-                    continue
-                except ValueError:
-                    pass
-            elif s[i + 1] == 'X' and i + 9 < len(s):
-                # _XXXXXXXX format (8 hex digits)
-                try:
-                    code = int(s[i + 2:i + 10], 16)
-                    out.append(chr(code))
-                    i += 10
-                    continue
-                except ValueError:
-                    pass
-        out.append(s[i])
-        i += 1
-    return ''.join(out)
-
-
-def _extract_type_args_from_mangled(mangled: str) -> dict[str, str]:
-    """Extract type argument key-value pairs from a mangled struct name.
-    
-    Mangled format: BaseName_lenKey_key_lenVal_val_lenKey_key_lenVal_val...
-    where key and val are safe_suffix-encoded strings.
-    
-    Returns a dict mapping decoded key -> decoded value.
-    """
-    # Parse from left to right after the base name.
-    # The base name is everything before the first _<digits>_ pattern that starts the encoding.
-    # We find the base name by scanning for the first occurrence of _<digits>_ where
-    # the digits are followed by exactly that many characters then _<digits>_<digits>chars...
-    
-    # Simpler: split by _ and parse sequentially from the left, using length prefixes
-    # to know how many parts to consume for each key/val.
-    
-    parts = mangled.split('_')
-    type_args = {}
-    
-    # Find where the base name ends (first numeric part that starts a valid encoding)
-    # The base name can contain _, so we need to find the first index where
-    # parts[i] is all digits and the encoding structure is valid from there.
-    
-    # Try each possible base name end position
-    for base_end in range(len(parts)):
-        # Check if parts[base_end] is a valid lenKey (all digits)
-        if not parts[base_end].isdigit():
-            continue
-        
-        # Try to parse from this position
-        test_args = {}
-        i = base_end
-        valid = True
-        
-        while i < len(parts):
-            # Need at least 4 parts: lenKey, key..., lenVal, val...
-            if i + 3 >= len(parts):
-                valid = False
-                break
-            
-            # Parse lenKey
-            try:
-                len_key = int(parts[i])
-            except ValueError:
-                valid = False
-                break
-            
-            # Reconstruct key: consume parts until total length (with _) == len_key
-            key_parts = []
-            key_len = 0
-            j = i + 1
-            while j < len(parts) and key_len < len_key:
-                key_parts.append(parts[j])
-                key_len = len('_'.join(key_parts))
-                j += 1
-                if key_len == len_key:
-                    break
-            
-            if key_len != len_key:
-                valid = False
-                break
-            
-            key_encoded = '_'.join(key_parts)
-            key_end = j  # Index after last key part
-            
-            # Parse lenVal
-            if key_end >= len(parts):
-                valid = False
-                break
-            
-            try:
-                len_val = int(parts[key_end])
-            except ValueError:
-                valid = False
-                break
-            
-            # Reconstruct val
-            val_parts = []
-            val_len = 0
-            j = key_end + 1
-            while j < len(parts) and val_len < len_val:
-                val_parts.append(parts[j])
-                val_len = len('_'.join(val_parts))
-                j += 1
-                if val_len == len_val:
-                    break
-            
-            if val_len != len_val:
-                valid = False
-                break
-            
-            val_encoded = '_'.join(val_parts)
-            val_end = j  # Index after last val part
-            
-            # Decode and store
-            key = _decode_safe_suffix(key_encoded)
-            val = _decode_safe_suffix(val_encoded)
-            test_args[key] = val
-            
-            # Move to next pair
-            i = val_end
-        
-        # If we successfully parsed all parts and ended exactly at the end
-        if valid and i == len(parts):
-            return test_args
-    
-    return type_args
-
-
 def _fields(pairs) -> str:
     """Length-prefixed concatenation of (name, value) pairs — injective on the
     ordered sequence.
@@ -378,17 +235,12 @@ def _check_no_value_shadow(src: str, type_params) -> None:
         # by `=`, `in`, or end-of-line, never `.`.
         var_for_binding = re.search(rf'\b(?:var|for)\s+{e}\b(?!\s*\.)', src)
         assignment_binding = re.search(rf'(?m)^\s*{e}\s*=(?!=)', src)
-        # An `identifier = ...` line inside ANY open bracket — a braced
-        # constructor/call literal (`length = end - start,` in `return {...}`)
-        # or a `[...]`/`(...)` argument list (std's `Span` passes
-        # `address_space=Self.address_space` inside `Pointer[...]`) — is a
-        # keyword-argument label, not a binding; the substitution pass skips
-        # labels. Depth must count all three bracket kinds, or a label inside
-        # a bracket reads as an assignment to the type parameter.
+        # An `identifier = ...` line inside a braced constructor/call literal
+        # (e.g. `length = end - start,` in `return { ... }`) is a keyword-
+        # argument label, not a binding; the substitution pass skips labels.
         if assignment_binding is not None:
-            prefix = src[:assignment_binding.start()]
-            depth = sum(prefix.count(o) - prefix.count(c)
-                        for o, c in (('{', '}'), ('[', ']'), ('(', ')')))
+            pos = assignment_binding.start()
+            depth = src[:pos].count('{') - src[:pos].count('}')
             if depth > 0:
                 assignment_binding = None
         if var_for_binding or assignment_binding:
@@ -1002,10 +854,6 @@ def monomorphize_source(template_src: str, type_args: dict,
             ]
         src = _sub_outside_spans(rf'\bSelf\.{re.escape(tp)}\b', str(concrete),
                                  src, spans)
-
-    # Note: reflect[Type].name() inside t-strings is now handled in the codegen
-    # (mojo/backend_gimple/emit_exprs.py:_lower_TstringLiteral) by folding
-    # the expression at comptime when possible, or deferring to runtime otherwise.
         # `(?<!\.)`: a MEMBER NAME of a dotted access is not a reference to
         # this template's parameter. `struct BitSet[size: Int]` spells
         # `comptime if resized_from.size < Self.size:` in its cross-size
@@ -1050,162 +898,7 @@ def monomorphize_source(template_src: str, type_args: dict,
         src = _sub_outside_spans(
             rf'(?<!\.)\b{re.escape(tp)}\b(?![ \t]*=(?!=))', str(concrete),
             src, spans)
-
-    # Handle reflect[Self.T].name() and reflect[Self.T].base_name() inside t-strings
-    # specifically for get_type_name() methods in OptionalReg and similar structs.
-    # Pattern: return String(t"OptionalReg[{reflect[Self.T].name()}]")
-    # After Self.T substitution with DevT: return String(t"OptionalReg[{reflect[DevT].name()}]")
-    # We replace the entire t-string with a plain string: "OptionalReg[DevT]"
-    # Use simple string replacement for reliability
-    for tp, concrete in type_args.items():
-        concrete_str = str(concrete)
-        base_name = concrete_str.split('[')[0] if '[' in concrete_str else concrete_str
-        
-        # Only handle simple type arguments
-        if (re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]*', concrete_str)
-                and concrete_str not in {'Int', 'Float64', 'Float32', 'Bool', 'Int8', 'Int16', 'Int32', 'Int64',
-                                       'UInt8', 'UInt16', 'UInt32', 'UInt64', 'NoneType', 'String', 'StaticString',
-                                       'DType', 'dtype', 'CompilationTarget'}):
-            # Exact t-string patterns to replace
-            # Original: t"OptionalReg[{reflect[DevT].name()}]"
-            # Replacement: "OptionalReg[DevT]"
-            tstring_name = f't"OptionalReg[{{reflect[{concrete_str}].name()}}]"'
-            replacement_name = f'"OptionalReg[{concrete_str}]"'
-            src = src.replace(tstring_name, replacement_name)
-            
-            # Also handle base_name
-            tstring_base = f't"OptionalReg[{{reflect[{concrete_str}].base_name()}}]"'
-            replacement_base = f'"OptionalReg[{base_name}]"'
-            src = src.replace(tstring_base, replacement_base)
-
-    # General handler for structs with t-string get_type_name() methods
-    # This replaces t-strings that can't be evaluated at C compile time
-    src = _handle_tstring_get_type_name(mangled, src, type_args)
-    
-    # Workaround for Coord.write_repr_to method
-    src = _handle_coord_write_repr_to(mangled, src)
-    
-    # Workaround for ComptimeInt.write_repr_to method
-    src = _handle_comptime_int_write_repr_to(mangled, src)
-
     return mangled, src
-
-
-def _handle_tstring_get_type_name(mangled: str, src: str, type_args: dict) -> str:
-    """Handle t-string get_type_name methods for known structs.
-    
-    For concrete instantiations, replace t-string with concrete string.
-    For generic instantiations, replace with plain string concatenation.
-    """
-    # Extract type arguments from mangled name
-    mangled_type_args = _extract_type_args_from_mangled(mangled)
-    if not mangled_type_args:
-        return src
-    
-    # Define handlers for each struct type
-    struct_handlers = {
-        'SIMD': {
-            'prefix': 'SIMD_',
-            'params': ['dtype', 'length'],
-            'template': 'SIMD[{dtype}, {length}]',
-            'generic_template': 'SIMD[{dtype}, {length}]',  # Same format, but values may be generic
-        },
-        'IndexList': {
-            'prefix': 'IndexList_',
-            'params': ['size', 'element_type'],
-            'template': 'IndexList[{size}, {element_type}]',
-            'generic_template': 'IndexList[{size}, {element_type}]',
-        },
-        'ComptimeConditional': {
-            'prefix': '_ComptimeConditional_',
-            'params': ['T', 'engaged'],
-            'template': 'ComptimeConditional[{T}]',
-            'generic_template': 'ComptimeConditional[{T}]',
-            'source_name': 'ComptimeConditional',  # Name as it appears in source
-        },
-        'Optional': {
-            'prefix': 'Optional_',
-            'params': ['T'],
-            'template': 'Optional[{T}]',
-            'generic_template': 'Optional[{T}]',
-        },
-        'OptionalReg': {
-            'prefix': 'OptionalReg_',
-            'params': ['T'],
-            'template': 'OptionalReg[{T}]',
-            'generic_template': 'OptionalReg[{T}]',
-        },
-    }
-    
-    # Find matching struct handler
-    handler = None
-    for name, h in struct_handlers.items():
-        if mangled.startswith(h['prefix']):
-            handler = h
-            break
-    
-    if not handler:
-        return src
-    
-    # Build the format values from mangled type args
-    format_values = {}
-    is_concrete = True
-    for param in handler['params']:
-        val = mangled_type_args.get(param)
-        if val is None:
-            # Try to get from type_args dict (original type_args passed to monomorphize)
-            val = str(type_args.get(param, ''))
-        if val:
-            format_values[param] = val
-            # Check if value is generic (contains . or starts with lowercase)
-            if '.' in val or (val and val[0].islower()):
-                is_concrete = False
-        else:
-            format_values[param] = f'<{param}>'
-            is_concrete = False
-    
-    # Generate replacement string
-    if is_concrete:
-        replacement_str = handler['template'].format(**format_values)
-    else:
-        # For generic, escape dots to avoid issues in generated code
-        escaped_values = {k: v.replace('.', r'\.') for k, v in format_values.items()}
-        replacement_str = handler['generic_template'].format(**escaped_values)
-    
-    # Replace the get_type_name method
-    struct_name = handler.get('source_name', handler['prefix'].rstrip('_'))
-    # Pattern captures up to the newline after docstring, NOT the indentation before return
-    pattern = rf'(    @staticmethod\n    def get_type_name\(\) -> String:\n        """.*?"""\n)        return String\(t"{re.escape(struct_name)}\[[^"]*"\)'
-    replacement_body = f'        return String("{replacement_str}")\n'
-    src = re.sub(pattern, r'\1' + replacement_body, src, flags=re.DOTALL)
-    
-    return src
-
-
-def _handle_coord_write_repr_to(mangled: str, src: str) -> str:
-    """Workaround for Coord.write_repr_to t-string with self interpolation."""
-    if mangled.startswith('Coord_'):
-        # Pattern: t"Coord({self})".write_to(writer)
-        # Replace with a simple String constructor
-        src = re.sub(
-            r't"Coord\(\{self\}\)"\.write_to\(writer\)',
-            'String("Coord").write_to(writer)',
-            src
-        )
-    return src
-
-
-def _handle_comptime_int_write_repr_to(mangled: str, src: str) -> str:
-    """Workaround for ComptimeInt.write_repr_to t-string with self.value() interpolation."""
-    if mangled.startswith('ComptimeInt_'):
-        # Pattern: t"ComptimeInt[{self.value()}]()".write_to(writer)
-        # Replace with a simple String constructor
-        src = re.sub(
-            r't"ComptimeInt\[\{self\.value\(\)\}\]\(\)"\.write_to\(writer\)',
-            'String("ComptimeInt").write_to(writer)',
-            src
-        )
-    return src
 
 
 # Receiver-convention spellings a type parameter may be named after (the
@@ -1219,125 +912,25 @@ _RECEIVER_MODS = frozenset(
      'borrowed', 'borrow', 'delete'})
 
 
-def _instance_target(arch) -> str:
-    """The canonical FOREIGN arch `arch` names, or '' for the host / unset.
-
-    Returning '' for the host is what keeps the host path byte-identical: the
-    toolchain and object verification below are no-ops for it, so `compile_fn`
-    and `instantiate` compute exactly the keys and run exactly the compiles they
-    did before a target existed. Every artifact check compares in ONE spelling
-    (`target_arch.normalize_arch`, which folds `aarch64`/`arm64` and
-    `amd64`/`x86_64`)."""
-    if not arch:
-        return ''
-    want = target_arch.normalize_arch(arch)
-    return '' if want == target_arch.normalize_arch(None) else want
-
-
-def _object_toolchain(gcc, arch=None) -> tuple:
-    """(driver, object flags, C++ flags) for an elaborated instance built for `arch`.
-
-    The host answer is `(gcc, _OBJ_FLAGS, _CPP_FLAGS)` — exactly what every call
-    used before this existed — so host CAS keys and argv do not move. A foreign
-    target goes through `build_stdlib_dylib._module_toolchain_for`, the same
-    seam `build()` uses for module objects, so an instance object and the
-    module objects around it are compiled by the same MEASURED driver for the
-    target arch:
-
-    * gimple path — the seam's module flags carry `-fgimple`, which is what
-      makes them the gimple path's flags by definition: the answer is
-      today's, this module's `_OBJ_FLAGS`/`_CPP_FLAGS` plus the target flags
-      under the driver `gimple_driver_for` measured for `arch`.
-    * clang fallback — no `-fgimple` in the seam's flags: on this host
-      `gcc-mp-15` accepts `-arch x86_64` and emits an arm64 object while
-      `/usr/bin/gcc` rejects `-fgimple`, so the seam measured Apple clang
-      instead. The C side takes `build_stdlib_dylib.clang_module_flags` —
-      the ONE clang flag definition — minus `-D__MOJO_STDLIB_MODE__`, the
-      one flag this module's tuples have never carried (an instance unit is
-      not a stdlib-mode unit; its host flags say so). The C++ side keeps
-      `_CPP_FLAGS` plus the target flags: C++ never carried `-fgimple`, and
-      its driver was already the measured `toolchain_for` one at the compile
-      site in `instantiate`.
-
-    Either way a wrong-arch object is never published under a foreign key:
-    the seam refuses naming the target when nothing can target it,
-    `_target_extra_flags` keeps its own refusal off Darwin, and
-    `_verify_object_target` reads the arch back out of every object before
-    publication. `build_stdlib_dylib` is imported INSIDE the function: it
-    imports `gimple_codegen`, which imports this module, so a module-level
-    import would be a cycle."""
-    extra = _target_extra_flags(arch)
-    if not extra:
-        return gcc, _OBJ_FLAGS, _CPP_FLAGS
-    import build_stdlib_dylib as _bsd
-    driver, module_flags = _bsd._module_toolchain_for(
-        _instance_target(arch), gcc)
-    if '-fgimple' in module_flags:
-        return driver, _OBJ_FLAGS + extra, _CPP_FLAGS + extra
-    clang_flags = tuple(
-        f for f in _bsd.clang_module_flags(_instance_target(arch))
-        if f != '-D__MOJO_STDLIB_MODE__')
-    return driver, clang_flags, _CPP_FLAGS + extra
-
-
-def _verify_object_target(path: str, arch=None) -> None:
-    """Refuse an instance object that came out for the wrong architecture.
-
-    The compile says which `-arch` it was given; the artifact is what decides.
-    `build_stdlib_dylib._arch_or_die` reads the arch back out of the file (the
-    same check module objects get), so a driver that silently ignored the flag
-    cannot put a host object on a foreign link line — and this runs inside the
-    CAS `build()` closure, before the bytes are returned for publication, so the
-    wrong-arch object never reaches the CAS under the foreign key. The host path
-    is a no-op: the host is what the driver emits."""
-    tgt = _instance_target(arch)
-    if not tgt:
-        return
-    import build_stdlib_dylib as _bsd
-    _bsd._arch_or_die(path, tgt, 'generic-instance object')
-
-
-def compile_fn(fn_src: str, gcc: str = None, prelude_text: str = '',
-               arch: str = None) -> tuple:
+def compile_fn(fn_src: str, gcc: str = None) -> tuple:
     """Compile a concrete (non-generic) single-`fn` source to a CAS-cached object,
     keyed by its content. Used for overload instances (slice 4). Returns
-    (object_path, hit).
-
-    `prelude_text` is source placed ahead of the function, the same kind of
-    preamble an elaborated generic instance gets (see `instantiate`): an
-    overload's body can read a module-level `comptime` constant exactly as a
-    generic's can, and this unit carries it otherwise (measured: an overload
-    body reading `comptime BIAS = 3` emitted `x + 0`). Folded into the key
-    only when it is non-empty, so every overload whose home module supplies
-    nothing keeps its exact key and cached object.
-
-    `arch` is the target the object is FOR (None/unset = the host), exactly as
-    for `instantiate`: an overload instance is a real object on the dylib's link
-    line, so a foreign build must not link a host-arch one. The host path keeps
-    the same driver, flags and key."""
+    (object_path, hit)."""
     gcc = gcc or find_gcc()
-    gcc, objflags, _cppflags = _object_toolchain(gcc, arch)
     m = re.search(r'\b(?:fn|def)\s+(\w+)', fn_src)
     name = m.group(1) if m else 'fn'
-    key = cas.instantiation_key(
-        fn_src, {'__fn__': name}, None, gcc, objflags,
-        extra=(('comptime_v1', prelude_text) if prelude_text else None))
-    unit = prelude_text + fn_src
+    key = cas.instantiation_key(fn_src, {'__fn__': name}, None, gcc, _OBJ_FLAGS)
 
     def build():
-        # The unit exports exactly `name` (the overload's own symbol): no module
-        # qualifier and no overload suffix are added on top of it.
-        gen = GimpleGen(emit_entry_points=False, module_name=name, no_mangle=(name,),
-                        arch=arch)
-        c = gen.gen_module(Parser(py_tokenize(unit)).parse_module())
-        with cas.StagingDir('mojo_ovl_') as wd:
-            cf, of = os.path.join(wd, name + '.c'), os.path.join(wd, name + '.o')
-            with open(cf, 'w') as f:
-                f.write(c)
-            subprocess.run([gcc, *objflags, '-c', '-o', of, cf], check=True)
-            _verify_object_target(of, arch)
-            with open(of, 'rb') as f:
-                return f.read()
+        gen = GimpleGen(emit_entry_points=False, module_name=name)
+        c = gen.gen_module(Parser(py_tokenize(fn_src)).parse_module())
+        wd = tempfile.mkdtemp(prefix='mojo_ovl_')
+        cf, of = os.path.join(wd, name + '.c'), os.path.join(wd, name + '.o')
+        with open(cf, 'w') as f:
+            f.write(c)
+        subprocess.run([gcc, *_OBJ_FLAGS, '-c', '-o', of, cf], check=True)
+        with open(of, 'rb') as f:
+            return f.read()
 
     return cas.get_or_build(key, '.o', build)
 
@@ -1350,189 +943,9 @@ _IN_PROGRESS: set = set()
 ELAB_DEPTH: list = [0]
 
 
-#: `module name -> CAS object path` for the modules an ISOLATED instance unit
-#: imports (or '' when the module could not be built). Keyed by
-#: `cas.instantiation_key`, so a compiler change or a module change busts it.
-_INSTANCE_MODULE_OBJECTS: dict = {}
-
-
-def _instance_import_modules(import_text: str) -> list:
-    """The modules an instance unit's import text names, in order, deduped."""
-    out = []
-    for _m in re.finditer(r'(?m)^from\s+([\w.]+)\s+import\b', import_text or ''):
-        _mod = _m.group(1)
-        if _mod not in out:
-            out.append(_mod)
-    return out
-
-
-def _target_extra_flags(arch) -> tuple:
-    """The flags that move an object compile to `arch`, beyond the host's.
-
-    `()` for `arch=None` and for the host's own arch, so every key and argv
-    that has no foreign target is exactly the one it was before the target
-    existed. A foreign arch on Darwin adds `-arch <arch>` (the same rule
-    `build_stdlib_dylib` uses for the dylib). A foreign arch OFF Darwin is
-    refused: `arch_flags` is empty there, and an empty tuple would build the
-    HOST's object under a key that claims the foreign target.
-    """
-    if arch is None:
-        return ()
-    want = target_arch.normalize_arch(arch)
-    if want == target_arch.normalize_arch(None):
-        return ()
-    if platform.system() != 'Darwin':
-        raise ValueError(
-            f"monomorphize: cannot build generic instances for {want!r} on "
-            f"{platform.system()}: only the host architecture is supported "
-            f"off Darwin")
-    return target_arch.arch_flags(arch)
-
-
-def _instance_module_object(gen, module: str, gcc: str, flags: tuple,
-                            arch=None):
-    """The CAS object for `module` compiled STANDALONE, or None.
-
-    An isolated instantiation unit carries only its home module's import LINES,
-    so a plain call to an imported function binds to that module's own symbol —
-    and nothing in the program defines it, because the only importer is a module
-    whose code exists nowhere but inside this instance unit (measured: the
-    `Sort` chain's Span instance calls `std_bit_mask_splat_5a67e9` /
-    `debug_assert` / `unsafe_memcpy`, none of which any translation unit
-    defined). Compiling the module on its own and linking that object is the
-    same answer the root's own inline import gives, one level down.
-
-    Deliberately narrow: only the modules the unit's (already narrowed) import
-    text names, one object each, memoised in `_INSTANCE_MODULE_OBJECTS` and in
-    the CAS by module path + compiler fingerprint. A module that does not
-    compile yields None and the caller keeps today's behaviour (a dangling
-    extern) rather than failing the instantiation.
-
-    `build_stdlib_dylib` is imported INSIDE the builder: it imports
-    `gimple_codegen`, which imports this module, so a module-level import would
-    be a cycle.
-
-    `arch` is the target this object is FOR, exactly as for the instance object
-    that links it: the caller passes the same measured driver and flags, and
-    the object is read back the same way, so a host-arch module object cannot
-    reach a foreign link line either."""
-    src_path = ''
-    src_text = ''
-    try:
-        src_path, src_text, _mn = gen._parsed_import(module)
-    except Exception:
-        return None
-    if not src_path or not src_text:
-        return None
-    try:
-        key = cas.instantiation_key(
-            'instance-module-object\x1f' + module + '\x1f' + str(src_path),
-            {}, None, gcc, flags)
-    except Exception:
-        return None
-    if key in _INSTANCE_MODULE_OBJECTS:
-        _memo = _INSTANCE_MODULE_OBJECTS[key]
-        if not _memo:
-            return None
-        # The memoised module object's OWN dependencies ride along on
-        # every call: a different unit gen may link this object next, and
-        # its `_link_objects` is where the caller records link needs.
-        for _d in _memo[1]:
-            if _d and _d != _memo[0] and _d not in gen._link_objects:
-                gen._link_objects.append(_d)
-        return _memo[0]
-
-    _deps_box: dict = {}
-
-    def build():
-        import build_stdlib_dylib as _bsd
-        _c = _bsd.compile_module_to_c(src_text, src_path,
-                                      module.replace('.', '_'),
-                                      arch=getattr(gen, '_target_arch', None))
-        # The objects THIS module's elaborated generic calls produced
-        # (`compile_module_to_c` records its gen's `_link_objects` in
-        # `_LAST_INSTANCE_OBJECTS`): the module object only DECLARES those
-        # callees (`std.sys._build`'s `is_defined["DEBUG"]()` instance and
-        # kin), so without recording them here the object links against
-        # symbols nothing on the caller's link line defines — measured:
-        # `_is_defined_4_name_17__...DEBUG...` undefined from
-        # `_std_sys__build_is_debug_build` in the prelude-`sort` program,
-        # one level below the instance whose TU recorded the module
-        # object. Recorded as a `.links` sidecar under the same key,
-        # exactly as `instantiate` records a unit's own dependencies, so
-        # a cache hit can hand them back without recompiling.
-        _deps_box['links'] = json.dumps(
-            list(_bsd._LAST_INSTANCE_OBJECTS or [])).encode()
-        with cas.StagingDir('mojo_modobj_') as _wd:
-            _cf = os.path.join(_wd, 'm.c')
-            _of = os.path.join(_wd, 'm.o')
-            with open(_cf, 'w') as _f:
-                _f.write(_c)
-            subprocess.run([gcc, *flags, '-c', '-o', _of, _cf], check=True)
-            _verify_object_target(_of, arch)
-            with open(_of, 'rb') as _f:
-                return _f.read()
-
-    try:
-        _path, _hit = cas.get_or_build(key, '.o', build)
-    except Exception:
-        _INSTANCE_MODULE_OBJECTS[key] = ''
-        return None
-    if _hit and cas.lookup(key, '.links') is None:
-        # Built before the sidecar existed (or a crash between the two
-        # publishes): rebuild once to learn the dependency list, leaving
-        # the object itself published by the same build.
-        _path = cas.publish(key, '.o', build())
-    if 'links' in _deps_box:
-        cas.publish(key, '.links', _deps_box['links'])
-    _deps: tuple = ()
-    _lpath = cas.lookup(key, '.links')
-    if _lpath is not None:
-        try:
-            with open(_lpath, 'rb') as _f:
-                _deps = tuple(str(x) for x in json.loads(_f.read().decode()))
-        except Exception:
-            _deps = ()
-    for _d in _deps:
-        if _d and _d != _path and _d not in gen._link_objects:
-            gen._link_objects.append(_d)
-    _INSTANCE_MODULE_OBJECTS[key] = (_path, _deps)
-    return _path
-
-
-def _sibling_fingerprints(template_src: str, generic_paths) -> list:
-    """(name, source digest) for each generic FUNCTION in `generic_paths` that
-    `template_src` calls — bracketed (`ident[7](x)`) or bare (`ident(x)`) —
-    sorted by name.
-
-    Such a call compiles to an extern call to that callee's own instantiation,
-    so the template's object depends on the callee's source. Both spellings
-    count, because both are resolved from `generic_paths` (see
-    emit_resolve._elaborate_generic_call): a bare `ident(x)` may name a
-    non-generic overload, in which case the digest folded here buys nothing
-    but a rebuild — key hygiene, not a behaviour change. A name that is merely
-    mentioned (an attribute `obj.ident(`, a string) is not a call; the
-    template's OWN definition (`def ident[...]`) is not either, which the
-    `(?<!def )` lookbehind excludes — without it every template would depend
-    on itself."""
-    if not generic_paths:
-        return []
-    out = []
-    for name in sorted(generic_paths):
-        pat = (r'(?<![\w.])(?<!def )(?<!fn )' + re.escape(name)
-               + r'(?=\[|\s*\()')
-        if re.search(pat, template_src):
-            out.append((name, cas.file_digest(generic_paths[name])))
-    return out
-
-
 def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
                 gcc: str = None, nested_defs: list = None,
-                renames: list = None, conformance_bases: dict = None,
-                origin_module: str = None, generic_paths: dict = None,
-                links_out: list = None, import_text: str = '',
-                generic_struct_paths: dict = None,
-                arch: str = None) -> tuple:
+                renames: list = None) -> tuple:
     """Instantiate template_src for type_args, via the shared CAS.
     Returns (mangled_name, object_path_or_None, hit, cpp_object_path_or_None)
     — both object results are PATHS into the CAS (cas.get_or_build's own
@@ -1547,47 +960,6 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
     nested field resolves to the real layout. Both fold into the CAS key, so
     a nested instantiation never collides with the plain one of the same
     (template, type_args).
-
-    `conformance_bases` is an optional {name: [base names/exprs]} map of
-    struct/trait declarations visible to the instantiation, used to fold
-    `conforms_to(...)` in comptime conditions inside the instantiated body.
-
-    `origin_module` (optional) is the name of the module that declares the
-    template's structs; it names them in diagnostics only and is not part of
-    the CAS key, since a diagnostic never produces an artifact.
-
-    `generic_paths` is the {name: source path} map of the generic functions
-    visible to the CALLER. A template that calls one of them cannot be built
-    without it: the isolated translation unit has no definition of the callee,
-    so the nested call would stub to 0. With it, that call is elaborated in the
-    isolated unit, and the callee's own object (which it links against) is
-    reported through `links_out`, which the caller must link in. Each such
-    callee's source digest is folded into the key (`_sibling_fingerprints`);
-    a template with no such call keeps its exact key and builds exactly as
-    before, with nothing reported.
-
-    `generic_struct_paths` ({base name: source path}) are the GENERIC STRUCTS
-    the template's own PARAMETER annotations mention, so the isolated unit can
-    materialize them instead of erasing each mention to its builtin C type (an
-    erased `Span[Int, MutOrigin]` parameter kept the unqualified
-    `Span_unsafe_ptr` call and nothing defined it; part 5 of
-    the prelude-`sort` instance-chain work). Registered on the unit's generator
-    before it compiles, and folded into the CAS key with their source digests —
-    the same reasoning as `_sibling_fingerprints`, because a changed struct
-    source changes the unit's meaning without changing its text.
-
-    `arch` is the TARGET architecture the instance's objects are built for
-    (`target_arch.normalize_arch` spelling; None means the host). The host arch
-    and None produce exactly the flags and key they always did. A foreign arch
-    selects the driver `build_stdlib_dylib._module_toolchain_for` MEASURED
-    for that arch (`_object_toolchain`: the gimple driver where one can
-    target it, else the measured clang fallback with its flag set), adds the
-    target flags to every object compile this call makes (the unit's object,
-    its `.cpp.o`, and each sibling-module object it links), reads each emitted
-    object's arch back (`_verify_object_target`) before it can be published,
-    and is folded into the CAS key, so a foreign object never shares an entry
-    with the host's and a host object can never be served for a foreign
-    target.
 
     `cpp_object_path` is non-None exactly when the instantiated template
     contains a nested `async def`/generator this codegen compiles to a real
@@ -1616,13 +988,6 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
     see bugs/CODEGEN_comptime_bracket_parametrized_function_calls_
     silently_wrong.md's test_tracing.mojo analysis)."""
     gcc = gcc or find_gcc()
-    # The target: `_object_toolchain` returns exactly `(gcc, _OBJ_FLAGS,
-    # _CPP_FLAGS)` for the host/None (so the key and argv are unchanged), and
-    # for a foreign arch the driver `_module_toolchain_for` measured (gimple
-    # where one targets it, else the clang fallback) plus the matching flag
-    # set. `_instance_target`/`_verify_object_target` read the target back
-    # out of the object before it can be published under the foreign key.
-    gcc, _obj_flags, _cpp_flags = _object_toolchain(gcc, arch)
     # Check where clause constraints before instantiation
     try:
         import elaborate as _elab
@@ -1675,48 +1040,8 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
             _defs.append(_d)
         concrete = '\n'.join(_defs) + '\n' + concrete
         _nested_extra = (tuple(renames or []), tuple(_defs), _recv_guard)
-    # A `conforms_to` condition in an instantiation's comptime checks is
-    # decided from declared bases that live outside the instantiated fragment;
-    # the bases must therefore be part of the content key so a fix that makes
-    # a previously-undecidable condition decidable cannot be served a stale
-    # cached artifact.
-    _conf_extra = None
-    if conformance_bases and 'conforms_to' in template_src:
-        try:
-            _conf_items = tuple(sorted(
-                (k, tuple(v) if isinstance(v, list) else v)
-                for k, v in conformance_bases.items()))
-            _conf_extra = ('conforms_to_v1', _conf_items)
-        except Exception:
-            _conf_extra = ('conforms_to_v1',)
-    if _conf_extra is not None:
-        _nested_extra = (_nested_extra, _conf_extra) if _nested_extra is not None else _conf_extra
-    # The sibling generics this template calls (see `_sibling_fingerprints`).
-    # Folded only when there ARE such calls, so every other instantiation keeps
-    # its exact key and its cached object.
-    _sib = _sibling_fingerprints(template_src, generic_paths)
-    if _sib:
-        _sib_extra = ('siblings_v1', tuple(_sib))
-        _nested_extra = ((_nested_extra, _sib_extra) if _nested_extra is not None
-                         else _sib_extra)
-    # The generic STRUCTS this template's parameter annotations mention: their
-    # NAMES are registered on the unit's generator (the unit's text does not
-    # change — the annotation text is already in it), so the key must cover them
-    # and their sources or a changed struct source would replay a stale object.
-    _gs_paths = dict(generic_struct_paths or {})
-    if _gs_paths:
-        _gs_items = tuple(sorted(
-            (str(_k), cas.file_digest(_v)) for _k, _v in _gs_paths.items()))
-        _gs_extra = ('generic_structs_v1', _gs_items)
-        _nested_extra = ((_nested_extra, _gs_extra) if _nested_extra is not None
-                         else _gs_extra)
-    if import_text:
-        # The unit's imports are part of its text, so they are part of its key, and
-        # they lead the unit: a call to an imported name binds to the real import.
-        _nested_extra = (_nested_extra, ('imports', import_text))
-        concrete = import_text + concrete
     key = cas.instantiation_key(template_src, type_args, comptime_args, gcc,
-                                _obj_flags, extra=_nested_extra)
+                                _OBJ_FLAGS, extra=_nested_extra)
 
     _log = os.environ.get('MOJO_ELAB_LOG')
     if _log:
@@ -1739,325 +1064,139 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
     # rather than teaching cas.get_or_build a multi-artifact return shape
     # for this one caller).
     _cpp_bytes: dict = {}
-    _ret_bytes: dict = {}
-    _links_data: dict = {}
-    _asserts_bytes: dict = {}
 
     def build():
         # The instantiated function is already uniquely named (mangled); don't
         # overload-suffix it, or the caller's reference (info['symbol'] = mangled)
         # won't match the definition.
-        with cas.StagingDir('mojo_inst_') as wd:
-            # Several of gen_module's own passes (notably the "Async closures/
-            # functions NESTED INSIDE A TOP-LEVEL FUNCTION" pass — a nested
-            # `async def` with its OWN comptime bracket params, test_tracing.
-            # mojo's real `test_tracing_add[enabled, lhs](...)`/`test_tracing_
-            # add_two_of_them[enabled](...)` shape) are gated on `self.
-            # _current_filename` being a REAL, readable path (`if _gsrc:` after
-            # `open(self._current_filename).read()`) — they re-read the source
-            # textually (for a bracket-parameter type-annotation scan
-            # `monomorphize_source` doesn't preserve in the AST). Previously
-            # never set here at all, so EVERY such pass silently no-opped for
-            # an elaborated fragment specifically (never for an ordinary
-            # top-level module compile, which always sets this) — a nested
-            # async-with-comptime-params inside a generic fell all the way
-            # through to gen_module's own final "still unsupported" whole-
-            # module refusal, honest but wrong (the mechanism to actually
-            # compile it already existed, it just never saw this source at
-            # all). Write the CONCRETE (already-monomorphized) source to a
-            # real file and point `_current_filename` at it — the exact same
-            # convention module_may_have_supported_generator/build_executable
-            # use for the top-level module's own file.
-            # The mangled SYMBOL is the function's C name and may be arbitrarily
-            # long — a comptime LIST argument mangles by value, e.g.
-            # `polynomial_evaluate[...459 chars of coefficients...]` from
-            # `std.math._exp_taylor`. The scratch FILES here are not the symbol:
-            # cap their names (a >255-byte component is ENAMETOOLONG, which the
-            # caller's broad elaboration decline swallowed into a silent stub —
-            # measured on `exp(1.0)` -> 1.0). The hash keeps distinct long names
-            # on distinct files; the symbol itself is untouched.
-            _fname = mangled if len(mangled) <= 200 else (
-                'inst_' + hashlib.sha256(mangled.encode()).hexdigest()[:32])
-            mfile = os.path.join(wd, _fname + '.mojo')
-            with open(mfile, 'w') as f:
-                f.write(concrete)
-            # `module_name=''`, NOT `module_name=mangled`. This is load-bearing and
-            # was a real defect (measured 2026-10-02): a struct method's C symbol
-            # is composed as `{home-module}_{Struct}_{method}{overload_suffix}`
-            # (`mojo/middle/funcs_shared.py::_struct_method_qualifier`), and
-            # passing `mangled` as the module name made the instantiation TU emit
-            #
-            #     MoveOnly_Int64_MoveOnly_Int64___init__      <- what the TU defined
-            #
-            # while the CALLER — `_register_generic_struct`, which declares
-            # `extern void MoveOnly_Int___init__ (MoveOnly_Int *, int64_t);` and
-            # keys `func_return_types` on the same bare name, because a
-            # materialized generic struct has no entry in `_imported_struct_home`
-            # and therefore no qualifier — declared
-            #
-            #     MoveOnly_Int___init__                        <- what the caller wants
-            #
-            # Two names, one link. Verified by linking `test/collections/
-            # test_array.mojo`'s generated C against its own CAS instantiation
-            # object: `ld: undefined _MoveOnly_Int___init__`. So every generic
-            # struct this elaborator had ever materialized produced an artifact
-            # that could not link, and `compile_stdlib.py` (`gcc -fsyntax-only`)
-            # cannot see it. The top-level function needs no qualifier either and
-            # is protected by `no_mangle` below, so `''` changes nothing about it
-            # (`empty_Int` measures identical before and after).
-            gen = GimpleGen(emit_entry_points=False, module_name='', no_mangle={mangled},
-                            arch=arch)
-            gen._current_filename = mfile
-            # Compiling a monomorphized instantiation elaborates every method body
-            # in the concrete struct, including `@__allow_legacy_custom_self_type`
-            # overloads whose `self` type specializes on a different instantiation
-            # than this one. Those overloads often carry `comptime assert(False)`
-            # / `constrained[False]` poison-pill guards that are correct when the
-            # overload is selected but false-positive hard errors when compiled
-            # out of context here (diagnostics missing-validation work).
-            # Mark the gen so the backend can suppress such inapplicable-overload
-            # diagnostics without hiding real diagnostics in normal compilation.
-            gen._is_elaborated_instantiation = True
-            if conformance_bases:
-                gen._conformance_bases_extra = dict(conformance_bases)
-            # Diagnostics only (never the artifact or its CAS key): the module that
-            # declares the template's structs, so a diagnostic names `mod::Struct`
-            # rather than the instantiation's own mangled file name.
-            gen._diag_module_name = origin_module
-            if _sib:
-                # The caller's generic templates, so a bracketed call to one of them
-                # inside this body is elaborated here rather than stubbed to 0.
-                gen._sibling_generic_paths = dict(generic_paths)
-            if _gs_paths:
-                # The generic STRUCTS the template's own PARAMETER annotations name,
-                # so this unit can materialize a mention instead of erasing it to the
-                # builtin C type. Registered on the unit's generator, not spliced
-                # into its text: the annotation is already written in the text, and
-                # what was missing was the SOURCE that makes `Span[...]` an
-                # elaborable struct here (an erased `Span` parameter left the
-                # unqualified `Span_unsafe_ptr` call with nothing defining it).
-                gen._imported_generic_structs.update(_gs_paths)
-            c = gen.gen_module(Parser(py_tokenize(concrete)).with_filename(mfile).parse_module())
-            # The defining unit's OWN return decision for the instantiated
-            # function (an annotation, or the body's inferred type when the
-            # template has none). Recorded so the caller declares the call site
-            # with the same type the definition has — see `defined_return_ctype`.
-            _ret_bytes['data'] = (gen.func_return_types.get(mangled) or '').encode()
-            # A method whose `comptime assert` is false for THIS instance was built as a trap
-            # instead of failing the instance (see emit_stmts._comptime_assert_fail); the
-            # diagnostics travel with the object so a caller that calls the method can raise.
-            _asserts_bytes['data'] = json.dumps(
-                dict(getattr(gen, '_deferred_method_asserts', None) or {}), sort_keys=True).encode()
-            # Every object this body's nested instantiations produced: the caller
-            # links them, because this `.o` only declares the callees. Recorded for
-            # EVERY unit, EMPTY list included, so a missing `.links` sidecar means
-            # "never recorded" rather than "no dependencies" — the hit path below
-            # rebuilds such an entry once, which is what keeps a unit that
-            # materialized a generic STRUCT (a `Span[X, o]` parameter annotation,
-            # part 5's step 4) from silently losing its dependency object (measured:
-            # 0 Span symbols defined, three undefined).
-            # The imported MODULES this unit calls into (see
-            # `_instance_module_object`): their own objects define the externs the
-            # unit declares. Appended here, before the `.links` sidecar is written,
-            # so the caller links them transitively like any other dependency.
-            for _imod in _instance_import_modules(import_text):
-                _iobj = _instance_module_object(gen, _imod, gcc, _obj_flags, arch)
-                if _iobj and _iobj not in gen._link_objects:
-                    gen._link_objects.append(_iobj)
-            _links_data['links'] = json.dumps(list(gen._link_objects)).encode()
-            # `MOJO_LINKS_DEBUG=1` traces what each unit says it must link: the
-            # identity of the generator that produced the list and its contents, so
-            # a dependency that never reaches a caller can be followed from the unit
-            # that was supposed to record it (part 5 of
-            # the prelude-`sort` link chain). Inert without the variable.
-            if os.environ.get('MOJO_LINKS_DEBUG'):
-                sys.stderr.write('BUILD %s gen=%s nobj=%d links=%r\n' % (
-                    mangled[:36], hex(id(gen)), len(gen._link_objects),
-                    [str(x).split('/')[-1][:10] for x in gen._link_objects]))
-            cfile, ofile = os.path.join(wd, _fname + '.c'), os.path.join(wd, _fname + '.o')
-            with open(cfile, 'w') as f:
-                f.write(c)
-            # The gcc stderr travels in the exception. `check=True` raises
-            # CalledProcessError, which carries no output, so a build that failed
-            # here reported only "Command ... returned non-zero exit status 1" —
-            # and the caller that most needs it (`_ensure_generic_struct`, which
-            # elaborates a struct into a constructor call) turned it into a
-            # silently different program. See that function's own comment.
-            #
-            # ...and a gcc killed by a signal is RETRIED, because this one step is
-            # the only impure thing in `elaborate_generic_struct` and it is impure
-            # in a way that has produced a one-off: on an 18-worker sweep every
-            # worker spawns gcc for every instantiation it needs, and a `gcc -c`
-            # killed by the OS is not the same failure as a `gcc -c` that rejected
-            # the source. The build is CONTENT-KEYED and DETERMINISTIC
-            # (`cas.instantiation_key` covers the template source, the type args,
-            # the gcc and the flags), so a rejection repeats exactly and a retry
-            # cannot turn a red into a green; it can only catch a transient. The
-            # loop below therefore stops at once on a positive exit.
-            #
-            # Only a transient is retried: a child killed by a signal (negative
-            # returncode on POSIX). A positive exit is gcc REJECTING the source,
-            # which is deterministic — the retry reproduces the same stderr, so
-            # it only tripled the diagnostics ("attempt 2 of 3 ... error: ...")
-            # without catching anything (three `error:` lines on stderr for one
-            # defect, each followed by a build that still exited 0). Such a
-            # rejection is raised on the first attempt.
-            # Every failed attempt's stderr is kept and printed with the final
-            # exception, so a retried transient is still visible.
-            _OBJ_ATTEMPTS = 3
-            _cc = None
-            _seen_err: list = []
-            for _attempt in range(_OBJ_ATTEMPTS):
-                _cc = subprocess.run([gcc, *_obj_flags, '-c', '-o', ofile, cfile],
-                                     capture_output=True, text=True)
-                if _cc.returncode == 0:
-                    break
-                _seen_err.append(f"attempt {_attempt + 1}: "
-                                 + (_cc.stderr or _cc.stdout or '<no output>')[-1200:])
-                if _cc.returncode > 0:
-                    break
-            if _cc.returncode != 0:
-                _tries = len(_seen_err)
-                raise RuntimeError(
-                    f"gcc -c failed for the monomorphized {mangled} "
-                    f"(exit {_cc.returncode}, {_tries} attempt"
-                    f"{'s' if _tries != 1 else ''}); generated C "
-                    f"is at {cfile}\n" + '\n---\n'.join(_seen_err))
-            # Inside the build closure: a wrong-arch object must never be returned
-            # for publication under the foreign key.
-            _verify_object_target(ofile, arch)
-            if gen.generated_cpp:
-                # The C++20 companion is a real link input too, so it follows the
-                # same target as the `.c` side: a foreign build needs a C++ driver
-                # that targets it, or the dylib carries a host-arch companion.
-                gxx = find_gxx()
-                _tgt = _instance_target(arch)
-                if _tgt:
-                    import build_stdlib_dylib as _bsd
-                    gxx = _bsd.toolchain_for(_tgt)[1]
-                cppfile = os.path.join(wd, _fname + '_async.cpp')
-                cppofile = os.path.join(wd, _fname + '_async.o')
-                with open(cppfile, 'w') as f:
-                    f.write(gen.generated_cpp)
-                subprocess.run([gxx, *_cpp_flags, '-c', '-o', cppofile, cppfile], check=True)
-                _verify_object_target(cppofile, arch)
-                with open(cppofile, 'rb') as f:
-                    _cpp_bytes['data'] = f.read()
-            with open(ofile, 'rb') as f:
-                return f.read()
+        wd = tempfile.mkdtemp(prefix='mojo_inst_')
+        # Several of gen_module's own passes (notably the "Async closures/
+        # functions NESTED INSIDE A TOP-LEVEL FUNCTION" pass — a nested
+        # `async def` with its OWN comptime bracket params, test_tracing.
+        # mojo's real `test_tracing_add[enabled, lhs](...)`/`test_tracing_
+        # add_two_of_them[enabled](...)` shape) are gated on `self.
+        # _current_filename` being a REAL, readable path (`if _gsrc:` after
+        # `open(self._current_filename).read()`) — they re-read the source
+        # textually (for a bracket-parameter type-annotation scan
+        # `monomorphize_source` doesn't preserve in the AST). Previously
+        # never set here at all, so EVERY such pass silently no-opped for
+        # an elaborated fragment specifically (never for an ordinary
+        # top-level module compile, which always sets this) — a nested
+        # async-with-comptime-params inside a generic fell all the way
+        # through to gen_module's own final "still unsupported" whole-
+        # module refusal, honest but wrong (the mechanism to actually
+        # compile it already existed, it just never saw this source at
+        # all). Write the CONCRETE (already-monomorphized) source to a
+        # real file and point `_current_filename` at it — the exact same
+        # convention module_may_have_supported_generator/build_executable
+        # use for the top-level module's own file.
+        mfile = os.path.join(wd, mangled + '.mojo')
+        with open(mfile, 'w') as f:
+            f.write(concrete)
+        # `module_name=''`, NOT `module_name=mangled`. This is load-bearing and
+        # was a real defect (measured 2026-10-02): a struct method's C symbol
+        # is composed as `{home-module}_{Struct}_{method}{overload_suffix}`
+        # (`mojo/middle/funcs_shared.py::_struct_method_qualifier`), and
+        # passing `mangled` as the module name made the instantiation TU emit
+        #
+        #     MoveOnly_Int64_MoveOnly_Int64___init__      <- what the TU defined
+        #
+        # while the CALLER — `_register_generic_struct`, which declares
+        # `extern void MoveOnly_Int___init__ (MoveOnly_Int *, int64_t);` and
+        # keys `func_return_types` on the same bare name, because a
+        # materialized generic struct has no entry in `_imported_struct_home`
+        # and therefore no qualifier — declared
+        #
+        #     MoveOnly_Int___init__                        <- what the caller wants
+        #
+        # Two names, one link. Verified by linking `test/collections/
+        # test_array.mojo`'s generated C against its own CAS instantiation
+        # object: `ld: undefined _MoveOnly_Int___init__`. So every generic
+        # struct this elaborator had ever materialized produced an artifact
+        # that could not link, and `compile_stdlib.py` (`gcc -fsyntax-only`)
+        # cannot see it. The top-level function needs no qualifier either and
+        # is protected by `no_mangle` below, so `''` changes nothing about it
+        # (`empty_Int` measures identical before and after).
+        gen = GimpleGen(emit_entry_points=False, module_name='', no_mangle={mangled})
+        gen._current_filename = mfile
+        # Compiling a monomorphized instantiation elaborates every method body
+        # in the concrete struct, including `@__allow_legacy_custom_self_type`
+        # overloads whose `self` type specializes on a different instantiation
+        # than this one. Those overloads often carry `comptime assert(False)`
+        # / `constrained[False]` poison-pill guards that are correct when the
+        # overload is selected but false-positive hard errors when compiled
+        # out of context here (bugs/hard/DIAGNOSTICS_missing_validation_modular.md).
+        # Mark the gen so the backend can suppress such inapplicable-overload
+        # diagnostics without hiding real diagnostics in normal compilation.
+        gen._is_elaborated_instantiation = True
+        c = gen.gen_module(Parser(py_tokenize(concrete)).with_filename(mfile).parse_module())
+        cfile, ofile = os.path.join(wd, mangled + '.c'), os.path.join(wd, mangled + '.o')
+        with open(cfile, 'w') as f:
+            f.write(c)
+        # The gcc stderr travels in the exception. `check=True` raises
+        # CalledProcessError, which carries no output, so a build that failed
+        # here reported only "Command ... returned non-zero exit status 1" —
+        # and the caller that most needs it (`_ensure_generic_struct`, which
+        # elaborates a struct into a constructor call) turned it into a
+        # silently different program. See that function's own comment.
+        #
+        # …and it is RETRIED, because this one step is the only impure thing
+        # in `elaborate_generic_struct` and it is impure in a way that has
+        # produced a one-off: on an 18-worker sweep every worker spawns gcc for
+        # every instantiation it needs, and a `gcc -c` that loses its output
+        # file to the OS is not the same failure as a `gcc -c` that rejected
+        # the source. A retry is defensible here precisely because the build is
+        # CONTENT-KEYED and DETERMINISTIC (`cas.instantiation_key` covers the
+        # template source, the type args, the gcc and the flags): a second
+        # attempt either succeeds — which is the transient, caught — or fails
+        # with the SAME stderr, which is a real defect and still raised. So the
+        # retry cannot turn a red into a green; it can only catch a signal.
+        #
+        # Every failed attempt's stderr is kept and printed with the final
+        # exception, so "it worked on the third try" is visible to whoever
+        # reads the next occurrence rather than being silently smoothed over.
+        _OBJ_ATTEMPTS = 3
+        _cc = None
+        _seen_err: list = []
+        for _attempt in range(_OBJ_ATTEMPTS):
+            _cc = subprocess.run([gcc, *_OBJ_FLAGS, '-c', '-o', ofile, cfile],
+                                 capture_output=True, text=True)
+            if _cc.returncode == 0:
+                break
+            _seen_err.append(f"attempt {_attempt + 1} of {_OBJ_ATTEMPTS}: "
+                             + (_cc.stderr or _cc.stdout or '<no output>')[-1200:])
+        if _cc.returncode != 0:
+            raise RuntimeError(
+                f"gcc -c failed for the monomorphized {mangled} "
+                f"(exit {_cc.returncode}, {_OBJ_ATTEMPTS} attempts); generated C "
+                f"is at {cfile}\n" + '\n---\n'.join(_seen_err))
+        if gen.generated_cpp:
+            gxx = find_gxx()
+            cppfile = os.path.join(wd, mangled + '_async.cpp')
+            cppofile = os.path.join(wd, mangled + '_async.o')
+            with open(cppfile, 'w') as f:
+                f.write(gen.generated_cpp)
+            subprocess.run([gxx, *_CPP_FLAGS, '-c', '-o', cppofile, cppfile], check=True)
+            with open(cppofile, 'rb') as f:
+                _cpp_bytes['data'] = f.read()
+        with open(ofile, 'rb') as f:
+            return f.read()
 
     _IN_PROGRESS.add(key)
     ELAB_DEPTH[0] += 1
     try:
-        # A hard guard on nested elaboration depth. Deep-but-finite concrete
-        # cascades are fine; an uninstantiable recursive generic must fail in
-        # bounded work rather than loop. Mirrors modular's
-        # --elaboration-max-depth (default 128).
-        _ELAB_MAX_DEPTH = 128
-        if ELAB_DEPTH[0] > _ELAB_MAX_DEPTH:
-            raise RuntimeError(
-                f'elaborator expansion is {ELAB_DEPTH[0]} levels deep - '
-                f'infinite recursion?')
         obj, hit = cas.get_or_build(key, '.o', build)
-        if hit and cas.lookup(key, '.links') is None:
-            # A `.o` with no link record (a crash between the two publishes, or an
-            # entry from before the record existed): the object alone cannot say
-            # what it must link against, so build it again. Every entry built from
-            # now on carries the sidecar, empty included, so this costs one
-            # rebuild per object once.
-            obj = cas.publish(key, '.o', build())
-        if 'links' in _links_data:
-            cas.publish(key, '.links', _links_data['links'])
-        if links_out is not None:
-            _links_path = cas.lookup(key, '.links')
-            if _links_path is not None:
-                # The TRANSITIVE closure, not just this unit's own list: a
-                # dependency's own `.links` names what IT needs, and nothing
-                # else flattens that (the caller adds one level). Without the
-                # closure a materialized struct's object stayed one hop away
-                # from the root's link line — measured: the Span instance object
-                # was reachable only through `sort`'s dependency list, so the
-                # program defined 0 Span symbols and left three undefined.
-                with open(_links_path, 'rb') as f:
-                    _roots = json.loads(f.read().decode())
-                _seen_links = set()
-                _queue = [str(x) for x in _roots]
-                while _queue:
-                    _lo = _queue.pop(0)
-                    _lkey = os.path.splitext(os.path.basename(_lo))[0]
-                    if _lkey in _seen_links:
-                        continue
-                    _seen_links.add(_lkey)
-                    if _lo not in links_out:
-                        links_out.append(_lo)
-                    _ldep = cas.lookup(_lkey, '.links')
-                    if _ldep is None:
-                        continue
-                    try:
-                        with open(_ldep, 'rb') as f:
-                            _queue.extend(str(x) for x in json.loads(f.read().decode()))
-                    except Exception:
-                        continue
-        if not hit:
+        if not hit and 'data' in _cpp_bytes:
             # First build of this instantiation, and it genuinely needed a
             # coroutine unit: publish it now (build() already ran above).
-            if 'data' in _cpp_bytes:
-                cas.publish(key, '.cpp.o', _cpp_bytes['data'])
-            cas.publish(key, '.ret', _ret_bytes['data'])
-            cas.publish(key, '.asserts', _asserts_bytes['data'])
-        elif cas.lookup(key, '.ret') is None:
-            # An entry built before the `.ret` sidecar existed: its object is
-            # still the right one, but nothing records the return type. Build
-            # once more to learn it, and publish only the missing artifacts,
-            # leaving the existing `.o` untouched.
-            build()
-            if 'data' in _cpp_bytes and cas.lookup(key, '.cpp.o') is None:
-                cas.publish(key, '.cpp.o', _cpp_bytes['data'])
-            cas.publish(key, '.ret', _ret_bytes['data'])
-            cas.publish(key, '.asserts', _asserts_bytes['data'])
+            cas.publish(key, '.cpp.o', _cpp_bytes['data'])
         # A PATH (cas.lookup's own return convention), not bytes — matches
         # `obj` above exactly, so callers can treat both uniformly (e.g.
         # gimple_codegen.py's `_link_objects`, ultimately passed straight
         # to a linker command line / cas.file_digest(path), never read as
         # in-memory bytes anywhere on that path).
         cpp_obj = cas.lookup(key, '.cpp.o')
-        with open(cas.lookup(key, '.ret')) as _f:
-            _DEFINED_RET[mangled] = _f.read() or None
-        _ap = cas.lookup(key, '.asserts')
-        if _ap is not None:
-            with open(_ap) as _f:
-                _DEFERRED_ASSERTS[mangled] = json.loads(_f.read() or '{}')
-        else:
-            _DEFERRED_ASSERTS[mangled] = {}
     finally:
         ELAB_DEPTH[0] -= 1
         _IN_PROGRESS.discard(key)
     return mangled, obj, hit, cpp_obj
-
-
-# mangled name -> the C return type its defining unit gave it, recorded by
-# `instantiate` in this process (the CAS keeps it as the `.ret` sidecar).
-_DEFINED_RET: dict = {}
-
-# mangled instantiation name -> {method C symbol: diagnostic} for each method whose
-# `comptime assert` is false for that instance and was built as a trap, recorded by
-# `instantiate` (the CAS keeps it as the `.asserts` sidecar).
-_DEFERRED_ASSERTS: dict = {}
-
-
-def deferred_asserts(mangled: str) -> dict:
-    """{method C symbol: diagnostic} of the instance `mangled`'s methods that were
-    built as traps because their `comptime assert` is false for it (see
-    `_DEFERRED_ASSERTS`); empty when there are none."""
-    return dict(_DEFERRED_ASSERTS.get(mangled) or {})
-
-
-def defined_return_ctype(mangled: str):
-    """The C return type the defining unit gave the instantiation `mangled`
-    (`'int64_t'`, `'void'`, ...), as recorded by the most recent `instantiate`
-    of that name in this process; None if there is none (a re-entrant cycle).
-
-    The defining unit is the authority. A template with no return annotation
-    gets its return type from its body (gen_func's inference), so reading the
-    annotation alone declared the call site `void` and dropped the value."""
-    return _DEFINED_RET.get(mangled)
