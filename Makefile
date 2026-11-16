@@ -8,14 +8,14 @@
 # test is in, which driver runs it, which memory ceiling applies, and what it
 # depends on. `python3 tools/suite.py --dry-run <bucket>` prints the plan.
 
-.PHONY: run demo mathlib check gate native check-gimple check-runner check-gimple-runner \
+.PHONY: run demo check gate native check-gimple check-runner check-gimple-runner \
         check-modcache check-selfhost check-runtimediff check-linkmode \
         check-no-new-casts check-coro check-stdlib check-stdlib-interp \
         check-examples-parse \
         check-stdlib-jit check-ab-native check-native-dumpfull \
         check-formal check-formal-dylib check-formal-run check-formal-x86 \
         check-formal-x86-model check-formal-x86-endtoend check-formal-imports \
-        check-formal-sweep check-orchestrator check-suite check-list check-plan \
+        check-formal-sweep check-suite check-list check-plan \
         wholeprogram-help \
         clean clean-bootstrap stdlib bootstrap preflight suite-help \
         stage1 stage2 stage3 verify validate-all dump-all-stage1 \
@@ -179,21 +179,6 @@ endef
 demo:
 	echo "3 + 42 + 0xFF" | python3 fire_compiler.py
 
-# Fetch and build Mathlib for the formal proofs (ONCE per checkout).
-#
-# `lake update` reads lakefile.toml, whose `rev` is Mathlib's `v4.32.2` tag —
-# the same Lean as lean-toolchain, which is why it loads.  Its post-update hook
-# then runs `cache get`: the prebuilt oleans come from ~/.cache/mathlib when it
-# has them (measured here: 8638 files, no download) and are only fetched over
-# the network on a cold cache.  Idempotent: a second run is a no-op.
-#
-# `.lake/` is gitignored (7.4 GB here, and it is a build artifact), so this
-# target is what a fresh clone runs before any proof that imports Mathlib or
-# uses `aesop`/`norm_num`.  `formal/lean.py::mathlib_lean_path` finds the
-# result automatically; nothing else needs configuring.
-mathlib:
-	python3 tools/fetch_mathlib.py
-
 suite-help:
 	@$(SUITE) --list
 
@@ -263,12 +248,6 @@ check-list:
 # to know not to run two at once.
 check:
 	@$(SUITE) $(SUITE_J) check
-
-# The orchestrator's own tests (swarm/registry/reclass/landing). Not part of
-# `check`: they exercise git-facing fleet passes, and the everyday loop must
-# not spawn git or need a git binary at all.
-check-orchestrator:
-	@$(SUITE) $(SUITE_J) orchestrator
 
 gate:
 	@$(SUITE) $(SUITE_J) gate
@@ -427,7 +406,7 @@ dump-all-stage3:
 # MEMLIMIT_GB=96 raises it; MEMLIMIT_GB=0 removes the wrapper.
 mojoc: $(SELFHOST_INPUTS) $(CORO_RUNTIME_SRC)
 	@echo "=== Building mojoc from $(MOJO_MAIN) ($(MOJO_OPT)) ==="
-	@$(call memslot,mojoc,module) $(PYTHON) fire.py build fire.py $(MOJO_OPT) -o mojoc
+	@$(call memslot,mojoc,small) $(PYTHON) fire.py build fire.py $(MOJO_OPT) -o mojoc
 	@echo "✓ mojoc ready"
 
 # stage1/fire.ci is written by the runner's stage1 steps (a whole-closure
@@ -463,7 +442,7 @@ stage1/fire.ci:
 stage2/mojo: stage1/fire.ci $(RUNTIME_SRC) $(RUNTIME_HDR) $(CORO_RUNTIME_SRC)
 	@mkdir -p stage2
 	@echo "=== Compiling stage2/mojo from stage1/fire.ci ==="
-	$(call memslot,stage2/mojo,small) $(BOOTSTRAP_CC) $(BOOTSTRAP_OPT) -fgimple -ftrivial-auto-var-init=zero -I runtime \
+	$(call memslot,stage2/mojo,tiny) $(BOOTSTRAP_CC) $(BOOTSTRAP_OPT) -fgimple -ftrivial-auto-var-init=zero -I runtime \
 	    $(BIG_STACK_LDFLAGS) \
 	    -o stage2/mojo \
 	    -x c stage1/fire.ci \

@@ -1,16 +1,11 @@
 {
-  "default_slot": "qwen4-local",
-  "mode": "build",
-  "mode_note": "build: high-volume campaign - no batch cap, land everything fast. drain: work the backlog down - finishing and gate-repair work starts first, batches of 8. Both gate with the cheap landing gate (tools/gates.json `landing`). `control.py mode build|drain` flips it; everything that used to guess the campaign reads this.",
+  "default_slot": "qwen-local",
   "slots": [
     {
       "name": "openrouter-free",
       "model": "openrouter/openrouter/free",
       "count": 1,
       "kind": "opencode",
-      "instructions": [
-        "Do not use git config to change configuration data for git."
-      ],
       "recover_hours": 24,
       "class": "easy",
       "replenish": {
@@ -33,14 +28,12 @@
       }
     },
     {
-      "name": "qwen4-local",
-      "model": "omlx/Qwen4-35B-A3B-oQ4e-mtp",
+      "name": "qwen-local",
+      "model": "omlx/Qwen3.8-27B-oQ4e-mtp",
       "count": 1,
       "kind": "opencode",
       "recover_hours": 0,
-      "class": "mid",
-      "also": ["easy"],
-      "note": "Local oMLX server at http://127.0.0.1:8000 — Qwen4-35B-A3B (-oQ4e-mtp), the model the owner is running. MID tier on the owner's word (2026-12-08), taking BOTH bugs/mid/ and the easy queue (also: [easy], the owner's same day) — the haiku pattern with the tiers the other way round. Renamed from inkling-local the same day (\"inkling becomes qwen4\"); oMLX still lists Inkling-2-Mini-oQ4e-mtp and Qwen3.8-27B-oQ4e-mtp. The pool's default_slot (a manual spawn pins it whatever the doc's class)."
+      "class": "easy"
     },
     {
       "name": "llama-work",
@@ -51,33 +44,12 @@
       "class": "easy"
     },
     {
-      "name": "nemotron-ultra",
-      "model": "openrouter/nvidia/nemotron-3-ultra-550b-a55b:free",
-      "count": 1,
-      "kind": "opencode",
-      "recover_hours": 24,
-      "class": "easy",
-      "probe_backoff": {
-        "base_s": 20,
-        "cap_s": 43200
-      },
-      "replenish": {
-        "tz": "UTC",
-        "at": "00:00",
-        "margin_min": 1
-      },
-      "note": "Nemotron 3 Ultra 550B A55B on OpenRouter's FREE tokens — the owner: free tokens there and only there (the nvidia/ provider's same-named model is not the free path); NVIDIA's tokens, independent of opencode's tiers. FREE-TOKENS-GO-FIRST placement (owner, 2026-12-08): the LAST free model — every other free/local slot runs before it and the paid slots after, so the free tokens are always exhausted before any paid one; within free, last, so the established free slots take work first and this is the free reserve before paid. The exponential probe backoff (20 s doubling to a 12 h cap) is UNIQUE to this slot for now — every other daily tier keeps the flat 12 h probe cadence. Mirrors openrouter-free's daily replenish (00:00 UTC). Added 2026-12-08."
-    },
-    {
       "name": "haiku",
       "model": "claude-haiku-5-5",
-      "count": 10,
+      "count": 0,
       "kind": "claude",
       "recover_hours": 4.23,
-      "class": "easy",
-      "also": [
-        "mid"
-      ]
+      "class": "easy"
     },
     {
       "name": "opencode-paid",
@@ -97,20 +69,23 @@
       "recover_hours": 4.23
     },
     {
+      "name": "iceman",
+      "model": "opencode-go/iceman-contributor-free",
+      "count": 1,
+      "kind": "opencode",
+      "recover_hours": 2.5,
+      "class": "mid",
+      "also": [
+        "easy"
+      ]
+    },
+    {
       "name": "opus",
       "model": "claude-opus-5-5",
       "count": 0,
       "kind": "claude",
       "class": "hard",
       "recover_hours": 4.23
-    },
-    {
-      "name": "sonnet-orch",
-      "model": "claude-sonnet-5-5",
-      "count": 1,
-      "kind": "claude",
-      "recover_hours": 4.23,
-      "class": "orch"
     }
   ],
   "feed": [
@@ -121,17 +96,13 @@
   ],
   "skip": [
     "OPEN_WORK",
-    "README",
-    "ORCH_REVIEW"
+    "README"
   ],
   "classes": {
-    "easy": "bugs/*.md, everything not in mid/ or hard/ (haiku, the free slots, and qwen4-local)",
-    "mid": "bugs/mid/*.md (Haiku, qwen4-local)",
+    "easy": "bugs/*.md, everything not in mid/ or hard/ (haiku and the free/local slots)",
+    "mid": "bugs/mid/*.md (Sonnet 5.5)",
     "hard": "bugs/hard/*.md (Opus 5.5)",
     "escalate_after": 2,
-    "unserved_policy": {
-      "hard": "replan"
-    },
-    "note": "Every doc starts easy. A no-commit attempt (a limit kill excluded) boosts it one class; the top class keeps its docs. Work stays in its class. A class with no slot but an accepted unserved_policy is handled by that policy instead of warned about. Class `orch` is not a doc class: the `sonnet-orch` slot takes only the orchestration reviews a depth cap queues (pinned with --only), and their docs (bugs/ORCH_REVIEW_*.md) are skipped by the feed."
+    "note": "Every doc starts easy. A no-commit attempt (a limit kill excluded) boosts it one class; the top class keeps its docs. Work stays in its class."
   }
 }

@@ -2248,9 +2248,7 @@ def read_before_store(fn, params: set = None, placed: set = None,
                 # its name" would be better than two, but the two live in
                 # different halves of this module and the guard is a sentence
                 # either way -- see `_cfg_block_defs`'s docstring.
-                # HOWEVER: the emitter now zero-initializes uninitialized
-                # declarations, so we DO count them as a store.
-                if isinstance(n, str):
+                if isinstance(n, str) and getattr(s, "value", None) is not None:
                     live.add(n)
                 continue
             if kind == "MultiAssignStmt":
@@ -2970,22 +2968,6 @@ INT_KIND = "int"
 STR_KIND = "str"
 LIST_PREFIX = "list"
 
-# A TEMPLATE, as a kind rather than as prose: the value of a PEP 750
-# t-string literal, whose one word is the address of a
-# `MojoTStrTemplate` struct (`strings`/`interpolations`/`count`, built by
-# the runtime constructors `mojo_template_new`/`mojo_interpolation_new`).
-# It is a kind because it answers the string questions WRONGLY if it is
-# classified as one: `len(t)` is not a `strlen` over struct bytes, `%s`
-# must not walk the struct as text, `t + 1` is not an address arithmetic,
-# and reading offset 0 of the struct gives its STRINGS ARRAY POINTER, not
-# a count. Classified as a template, each of those rows names the value
-# it was asked about; classified as `str`/int/`None`, each would silently
-# answer from the struct's bytes. Its truthiness, by contrast, IS the
-# identity test (a Template has neither `__len__` nor `__bool__`, so it
-# is always truthy — see `truthy_lowering`'s default row, which this kind
-# deliberately does not override).
-TEMPLATE_KIND = "template"
-
 # A FRAME ADDRESS, as a kind rather than as prose.  It is the kind of a slot
 # whose agreed declared type is a struct of this module whose receiver is the
 # address of a frame of 8-byte slots (`struct_is_framed`), and it is a kind
@@ -3024,14 +3006,6 @@ TEMPLATE_KIND = "template"
 # and not one language.  `frame_container_operand_refusal` below is the
 # decision; the kind is the documentation of it.
 FRAME_KIND = "frame"
-
-# A HEAP-ALLOCATED CONTAINER, as a KIND.  Unlike FRAME_KIND which lives in the
-# caller's frame, a HEAP_KIND container is allocated on the heap (via malloc)
-# and its lifetime is managed by the caller (or by explicit free).  The
-# representation is the same [count][elements...] blob layout, but the
-# difference is LIFETIME: a heap blob outlives the function that created it,
-# so it can be returned from a function or stored in a global.
-HEAP_KIND = "heap"
 
 # A TYPE, read as a VALUE.  It is a kind for the same reason `FRAME_KIND` is: the
 # construct landed (a type is one 64-bit tag on this path — `type_tag` below, and
@@ -3076,7 +3050,7 @@ TYPE_KIND = "type"
 # **Scope: binary64 only.**  A `Float32` is four bytes with a different
 # exponent bias, and its bits are NOT a sub-pattern of a double's, so a word
 # holding one cannot be a `FLOAT_KIND` here: `Float32` is deliberately not in
-# `formal.type_vocab.FLOAT_TYPE_NAMES` and is refused by name rather than accepted
+# `formal.types.FLOAT_TYPE_NAMES` and is refused by name rather than accepted
 # and misread.  `float16`/`bfloat16` and the `float8_*` family are the same
 # story.  See `bugs/FORMAL_float_binary64_only.md`.
 FLOAT_KIND = "float64"
@@ -3146,22 +3120,6 @@ def is_foreign_bytes_kind(kind) -> bool:
     return kind == FOREIGN_BYTES_KIND
 
 
-def is_opaque_handle_kind(kind) -> bool:
-    """True when `kind` names an opaque C handle (void* to opaque struct).
-
-    One predicate so both backends and the build passes agree on what counts
-    as an opaque handle. The key distinction from POINTER_KIND:
-    - POINTER_KIND: points to text (char*), string ops work, truthiness = strlen != 0
-    - OPAQUE_HANDLE_KIND: points to opaque struct, NO string/container ops, truthiness = addr != 0
-    """
-    return kind == OPAQUE_HANDLE_KIND
-
-
-def is_function_ptr_kind(kind) -> bool:
-    """True when `kind` names a raw function pointer (non-capturing function reference)."""
-    return kind == FUNCTION_PTR_KIND
-
-
 #: A C POINTER a declared return type established — the `char *getenv(const char
 #: *)` an `external_call[…]` whose return type names a pointer to a byte hands
 #: back.  It is a kind for the one reason `FOREIGN_BYTES_KIND` is: the value's
@@ -3184,79 +3142,6 @@ def is_function_ptr_kind(kind) -> bool:
 #: refused by `len_operand_lowering`, whose strlen answer would be a BYTE count
 #: on a value whose CPython length is characters.
 POINTER_KIND = "ptr"
-
-# ── OPAQUE HANDLE KIND ──────────────────────────────────────────────────────
-#:
-#: A C `void*` RETURN VALUE that points to an opaque C struct — a handle that
-#: this path cannot dereference or inspect.  The value is a bare 64-bit address
-#: (same representation as POINTER_KIND), but with different SEMANTICS:
-#:
-#:   * POINTER_KIND = `char *getenv(const char *)` — a pointer to TEXT.  Its
-#:     truthiness is NULL-check, and string operations work on the bytes.
-#:   * OPAQUE_HANDLE_KIND = `sqlite3* sqlite3_open(const char *)` — a pointer
-#:     to a C struct we cannot see inside.  Its truthiness is NULL-check,
-#:     but NO string/container operations are valid on it.
-#:
-#: This kind exists because the formal backend has no representation for C
-#: struct layouts. A `void*` return from an external C function could be either
-#: a text pointer (POINTER_KIND) or an opaque handle (OPAQUE_HANDLE_KIND), and
-#: the two must NOT be confused:
-#:
-#:   - If `getenv` returns OPAQUE_HANDLE_KIND, `if not ptr:` becomes a
-#:     NULL-check (correct), but `print(ptr)` would fail because there's no
-#:     text to print.
-#:   - If `sqlite3_open` returns POINTER_KIND, `len(ptr)` would attempt
-#:     `strlen` on an opaque struct pointer — a SIGSEGV at runtime.
-#:
-#: The kind is assigned by the external call return type:
-#:   - `external_call["sym", "char *"]` → POINTER_KIND (text)
-#:   - `external_call["sym", "void *"]` → OPAQUE_HANDLE_KIND (opaque handle)
-#:
-#: Operations on OPAQUE_HANDLE_KIND:
-#:   - NULL comparison: `if ptr:`, `ptr is None` → compare address against 0
-#:   - Pass to other C functions: `sqlite3_close(ptr)` → pass the word as-is
-#:   - Store in containers: allowed (it's just a word)
-#:   - len(), string methods, container ops → REFUSED with clear message
-#:
-#: This is NOT a heap pointer — the formal backend does not manage its lifetime.
-#: The C library owns the memory; we only hold the address.
-OPAQUE_HANDLE_KIND = "ohandle"
-
-# ── CLOSURE KIND ─────────────────────────────────────────────────────────────
-#:
-#: A FIRST-CLASS FUNCTION VALUE — a callable that can be passed around,
-#: stored, and invoked. A closure consists of:
-#:   - A code pointer (the function to call)
-#:   - An environment pointer (captured variables)
-#:
-#: On the formal backend, a closure is a HEAP-ALLOCATED STRUCT with layout:
-#:   [code_ptr: Pointer[UInt8]][env_ptr: Pointer[UInt8]]
-#: This is represented as a single 64-bit word (the heap pointer to the closure struct).
-#:
-#: The kind distinguishes closures from:
-#:   - INT_KIND: plain integers
-#:   - POINTER_KIND: pointers to text (char*)
-#:   - OPAQUE_HANDLE_KIND: opaque C handles (void*)
-#:   - HEAP_KIND: heap-allocated containers (list/blob)
-#:
-#: Operations on CLOSURE_KIND:
-#:   - Call: `closure(args...)` → indirect call through code_ptr with env_ptr
-#:   - NULL comparison: `if closure:` → compare address against 0
-#:   - Store in containers: allowed
-#:   - Equality: pointer equality (same closure object)
-#:
-#: Closures are created by:
-#:   - Lambda expressions: `lambda x: x + 1`
-#:   - Function references: `my_func` (when used as a value)
-#:   - Partial application: `functools.partial(func, arg)`
-#:
-#: The environment layout is determined by the captured variables.
-#: Each captured variable gets a slot in the environment struct.
-CLOSURE_KIND = "closure"
-
-#: A raw function pointer — the code address of a non-capturing function.
-#: Distinct from CLOSURE_KIND which is a heap-allocated closure struct [code_ptr, env_ptr].
-FUNCTION_PTR_KIND = "fnptr"
 
 
 # ── A FOREIGN-BYTE VALUE THROUGH A CALL BOUNDARY ────────────────────────────
@@ -4662,24 +4547,6 @@ def len_refusal(kind, spelled: str, slot_ann: str = None,
             f"purpose, ask for it as bytes: `os.str_len({spelled})` is the "
             f"`strlen` this path would otherwise have emitted, spelled so that "
             f"the reader knows it is bytes")
-    if kind == TEMPLATE_KIND:
-        # A Template has no `__len__` in CPython (`len(t)` raises
-        # TypeError there), and its struct's offset 0 is the strings
-        # ARRAY POINTER — reading it as a count is the plausible wrong
-        # number this table refuses everywhere else, here with the
-        # additional lie that the number would be an address.
-        return (
-            f"len({spelled}) is len() of a Template — a PEP 750 t-string "
-            f"value — and a Template has no length: CPython raises "
-            f"`TypeError: object of type 'string.templatelib.Template' "
-            f"has no len()`. On this path the Template's word is the "
-            f"address of its runtime struct, whose first field is the "
-            f"strings array pointer, so neither a `strlen` nor a blob "
-            f"count field answers the question. The counts a Template "
-            f"does carry are `len(...strings)` and "
-            f"`len(...interpolations)` in the source language; member "
-            f"access on a Template is refused by name on this path for "
-            f"now (see `template_member_refusal`)")
     if kind == TYPE_KIND:
         # Its own row rather than the `None` one above, and this is the whole of
         # what the TYPE_KIND kind is for. The source DOES say what the operand

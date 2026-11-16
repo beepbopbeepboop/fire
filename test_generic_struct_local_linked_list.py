@@ -4,7 +4,6 @@
 `var l = LinkedList[Int](1, 2, 3)` must lower to a real elaborated struct, not
 `int64_t l; l = 0;` with `__iter__()`/`__next__()` stubbed out."""
 import os
-import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -28,16 +27,6 @@ def _compile():
 def _main_body(c):
     i = c.index('_ll_probe_main (void)')
     return c[i:c.index('\n}\n', i)]
-
-
-def _fn_definition(c, name):
-    """The full text of the DEFINITION of `name` (its signature line followed
-    by the opening brace). The `__GIMPLE` tag is optional: a top-level function
-    is emitted untagged by design (`gen._emitting_plain_func`), a method is
-    tagged, and the body is what this pin is about."""
-    m = re.search(r'^[^\n;]*\b' + re.escape(name) + r' \([^\n]*\)\n\{', c, re.M)
-    assert m, f'no definition of {name} in the generated C'
-    return c[m.start():c.index('\n}\n', m.start())]
 
 
 def test_linked_list_local_is_a_struct():
@@ -192,10 +181,12 @@ def test_owning_iter_is_real_and_names_the_owned_iterator():
     mention under a `where` clause) lowers to a real `_LinkedListIterOwned`
     allocation, and the owned iterator's `__next__` has no stub at all."""
     c = _compile()
-    body = _fn_definition(c, 'LinkedList_11_ElementType_3_Int___iter___0120be')
+    i = c.index('__GIMPLE LinkedList_11_ElementType_3_Int___iter___0120be (')
+    body = c[i:c.index('\n}\n', i)]
     assert 'stubbed' not in body, body
     assert '_alloc__LinkedListIterOwned_1_T_3_Int ()' in body
-    nxt = _fn_definition(c, '_LinkedListIterOwned_1_T_3_Int___next__')
+    j = c.index('__GIMPLE _LinkedListIterOwned_1_T_3_Int___next__ (')
+    nxt = c[j:c.index('\n}\n', j)]
     assert 'stubbed' not in nxt, 'owned iterator __next__ is stubbed'
 
 

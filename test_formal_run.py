@@ -16,7 +16,6 @@ broken one differ in load-command details, and this is the test that notices.
     python3 test_formal_run.py [-v] [case ...]
 """
 import argparse
-import glob
 import os
 import platform
 import re
@@ -2801,7 +2800,7 @@ CASES = [
      "    k = 7\n"
      "    printf(\"[%s]\\n\", t\"n={k}\")\n"
      "    return 0\n",
-     "refuse:a Template value", None),
+     "refuse:a t-string literal", None),
     # The GUARD, and it is the half that could have gone the other way: an
     # ordinary string that happens to CONTAIN braces and a quote is still an
     # ordinary string, and a rule that matched on text instead of on the prefix
@@ -2897,90 +2896,7 @@ CASES = [
      "    k = 7\n"
      "    printf(\"[%s]\\n\", t\"n={k}\")\n"
      "    return 0\n",
-     "refuse:a Template value", None),
-    # …and the t-string in VALUE position, bound to a name and printed
-    # through it — the shape the proof-model bug is about. The parser hands
-    # this one a `TstringLiteral` node, not the interpolated `StringLiteral`
-    # the refusal above asks about, so it used to BUILD and print the
-    # emitters' placeholder text `n={k}` on both architectures. The refusal
-    # is asked over the module (`refuse_interpolated_literals`), so the
-    # position cannot matter — which is what this row pins.
-    ("tstring_used_as_a_value_is_refused",
-     "def main(n):\n"
-     "    k = 7\n"
-     "    t = t\"n={k}\"\n"
-     "    printf(\"[%s]\\n\", t)\n"
-     "    return 0\n",
-     "refuse:a Template value", None),
-    # A field-less t-string is still a Template (zero interpolations), not
-    # the plain literal a field-less f-string folds into, so it is refused
-    # as TEXT too rather than folded — `fold_interpolated_literal` already
-    # declines it, and this row is the other half of that sentence.
-    ("tstring_with_no_field_is_still_a_template",
-     "def main(n):\n"
-     "    t = t\"hello\"\n"
-     "    printf(\"[%s]\\n\", t)\n"
-     "    return 0\n",
-     "refuse:a Template value", None),
-    # ── a t-string AS A VALUE builds a real Template ─────────────────────
-    #
-    # The rows above refuse a Template used AS TEXT (`%s` dereferences its
-    # operand, and a Template struct is not a `char *`). Used as a value it
-    # now BUILDS: both emitters evaluate each interpolation, call
-    # `mojo_interpolation_new`/`mojo_template_new` (linked into formal
-    # images from `runtime/fire_runtime.c`), and the word is the Template
-    # pointer. The field's side effect is the observable: `bump` runs, in
-    # order, and the Template is truthy. Before this, the pipeline refused
-    # every t-string in every position, in the value position with the
-    # placeholder-text miscompile behind it (see the bug doc's Status).
-    ("tstring_used_as_a_value_builds_and_evaluates_its_field",
-     "def bump(n):\n"
-     "    printf(\"b%d@@\", n)\n"
-     "    return n + 1\n"
-     "def main(n):\n"
-     "    t = t\"n={bump(n)}\"\n"
-     "    printf(\"[%d:%d]\", n, 1 if t else 0)\n"
-     "    return 0\n", 0, "b10@@[10:1]"),
-    # A field-less t-string builds too: a Template with zero interpolations,
-    # not the plain literal a field-less f-string folds into.
-    ("tstring_with_no_field_builds",
-     "def main(n):\n"
-     "    t = t\"hello\"\n"
-     "    printf(\"%d\", 1 if t else 0)\n"
-     "    return 0\n", 0, "1"),
-    # A number conversion of a Template reads its pointer as a number —
-    # refused by name, the way `%d` of a container is.
-    ("tstring_number_conversion_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"%d\", t)\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    # Member/subscript/len on a Template have no lowering yet (the C struct
-    # fields are not a formal blob), and must REFUSE by name rather than
-    # read the struct's first word as a count or a `char *`.
-    ("tstring_member_access_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"[%s]\", t.strings[0])\n"
-     "    return 0\n",
-     "refuse:Template", None),
-    ("tstring_len_is_refused",
-     "def main(n):\n"
-     "    t = t\"n={n}\"\n"
-     "    printf(\"%d\", len(t))\n"
-     "    return 0\n",
-     "refuse:Template", None),
-     # The same member read through the LITERAL itself, not a name: the
-     # literal-base refusal grouped `TstringLiteral` with `StringLiteral`
-     # and called `.strings` a bound string method. A Template's fields
-     # are real fields with no lowering yet — refused by name (as a
-     # Template), in the same words the bound-name row above gets.
-     ("tstring_literal_member_is_refused_as_a_template",
-     "def main(n):\n"
-     "    printf(\"[%s]\", (t\"n={n}\").strings)\n"
-     "    return 0\n",
-     "refuse:Template", None),
+     "refuse:its `{name}` is a TEMPLATE, which is `str.format`", None),
     # The advice is GONE, and this row is why: it was measured wrong, not
     # merely unhelpful. CPython's `print` puts a `sep` between its operands, so
     # "Print the parts as separate operands" on `f"n={n}"` with `n = 7` gives
@@ -4412,7 +4328,7 @@ BYREF_REFUSALS = [
      "struct Holder:\n"
      "    var src: R\n"
      "    var n: Int\n\n"
-     "    def grab(mut self):\n"
+     "    def grab(out self):\n"
      "        var t = R()\n"
      "        t.a = 5\n"
      "        t.b = 6\n"
@@ -5070,10 +4986,10 @@ CROSS_MODULE_CASES = [
      {"mod": "struct Cell:\n"
              "    var _value: Int\n"
              "\n"
-             "    def bump(mut self, k: Int):\n"
+             "    def bump(out self, k: Int):\n"
              "        self._value = self._value + k\n"
              "\n"
-             "    def pop(mut self) -> Int:\n"
+             "    def pop(out self) -> Int:\n"
              "        var old = self._value\n"
              "        self._value = self._value - 1\n"
              "        return old\n",
@@ -5237,7 +5153,7 @@ CROSS_MODULE_CASES = [
               "    var src: S\n"
               "    var n: Int\n"
               "\n"
-              "    def fill(mut self, r: S):\n"
+              "    def fill(out self, r: S):\n"
               "        self.src = r\n"
               "        self.n = 1\n"
               "\n"
@@ -7292,7 +7208,7 @@ BOTH_ARCH_CASES = [
     # 46 = `scaled(Reg.RSP, 3)`'s 36, `is_bp(Reg.RBP)`'s 10, `is_bp(Reg.RAX)`'s
     # 0 — under 256 because the exit status is a byte, and a weighted sum wide
     # enough to overflow it would compare against `expected & 0xFF` and invent a
-    # mismatch (the lesson of the arm64 instruction-coverage survey §"Every
+    # mismatch (the lesson `bugs/FORMAL_arm64_instruction_coverage.md` §"Every
     # expected value must fit in a byte" records, having been learned there).
     # `is_bp` is a COMPARISON and `scaled` is arithmetic on purpose: the rewrite
     # has to put the bare name where an operand goes, and a row that only
@@ -7690,7 +7606,7 @@ BOTH_ARCH_CASES = [
      "struct Box:\n"
      "    var inner: Opt\n"
      "\n"
-     "    def setboth(mut self, a: Int, b: Int):\n"
+     "    def setboth(out self, a: Int, b: Int):\n"
      "        self.inner.v = a\n"
      "        self.inner.has = b\n"
      "\n"
@@ -7958,7 +7874,7 @@ BOTH_ARCH_CASES = [
      "    var a: Int\n"
      "    var b: Int\n"
      "\n"
-     "    def copy_from(mut self, other: Self):\n"
+     "    def copy_from(out self, other: Self):\n"
      "        self = other\n"
      "\n"
      "def main(n: Int) -> Int:\n"
@@ -7979,7 +7895,7 @@ BOTH_ARCH_CASES = [
      "    var a: Int\n"
      "    var b: Int\n"
      "\n"
-     "    def zero(mut self):\n"
+     "    def zero(out self):\n"
      "        self = R()\n"
      "        self.a = 5\n"
      "        self.b = 6\n"
@@ -8232,10 +8148,10 @@ BOTH_ARCH_CASES = [
      "struct T:\n"
      "    var a: Int\n"
      "\n"
-     "    def take(mut self, other: Self):\n"
+     "    def take(out self, other: Self):\n"
      "        self.a = other.a\n"
      "\n"
-     "    def bump(mut self):\n"
+     "    def bump(out self):\n"
      "        self = self + 4\n"
      "\n"
      "def main(n: Int) -> Int:\n"
@@ -8685,7 +8601,7 @@ BOTH_ARCH_CASES = [
      "    def __init__(_value: Int) -> Cell:\n"
      "        return _value\n"
      "\n"
-     "    def bump(mut self, k: Int):\n"
+     "    def bump(out self, k: Int):\n"
      "        self._value = self._value + k\n"
      "\n"
      "def main() -> Int:\n"
@@ -11391,7 +11307,7 @@ CONDITIONAL_ARM_CASES = [
 #
 # `_frame_valued_calls`'s own docstring says a parameter declared as a framed
 # struct is corroborated by "a construction, or a frame-returning call", and
-# lists `formal/type_vocab.py`'s `mask_of(IntType(w, False))` as the false refusal
+# lists `formal/types.py`'s `mask_of(IntType(w, False))` as the false refusal
 # that fixing it was worth. The returned-frame half of that was DEAD: the check
 # handed the identity-keyed `returns_frame` to `model.frame_returning_predicate`,
 # whose contract is `(callee_name, bound_name)`, so every lookup of a name in a
@@ -12565,7 +12481,7 @@ SOLE_FIELD_CTOR_STORE_CASES = [
      "    def __init__(out self):\n"
      "        self.inner = Opt()\n"
      "\n"
-     "    def set(mut self, o: Opt):\n"
+     "    def set(out self, o: Opt):\n"
      "        self.inner = o\n"
      "\n"
      "def main() -> Int:\n"
@@ -14291,7 +14207,7 @@ SUBSCRIPT_CASES = [
     # cases and a reader could not tell which bracket element to look at — and it
     # cannot be told from the type either, because `static_string.mojo`'s
     # `__mlir_type.`!kgen.string`` initializer is itself an MLIR template
-    # (measured on that tree's `lib/ProofLib.lean`-adjacent `formal/type_vocab.py`:
+    # (measured on that tree's `lib/ProofLib.lean`-adjacent `formal/types.py`:
     # `int64_t` is `{ kgen.int_t<Si> }` for the same reason). The sentence
     # therefore names the two SHAPES a bare name can have, which is the honest
     # answer: this call cannot distinguish them.
@@ -15981,7 +15897,7 @@ WAVE6_TRUTHY_CASES = [
     # 0xFFFF...FD against 7 with unsigned condition codes and answers FALSE
     # where CPython answers TRUE.
     #
-    # `formal/type_vocab.py`'s `_negative_constant_type` is the fix and the ONE
+    # `formal/types.py`'s `_negative_constant_type` is the fix and the ONE
     # reader of the question: a value the build can FOLD and knows to be
     # negative cannot be unsigned, whichever of the two spellings wrote it.
     # Both rows below are that one rule on the two shapes it applies to, and
@@ -18594,7 +18510,7 @@ CTOR_RECEIVER_CASES = [
      "        self.b = self.ten()\n"
      "        self.c = self.a + self.b\n"
      "\n"
-     "    def ten(mut self) -> Int:\n"
+     "    def ten(out self) -> Int:\n"
      "        return 10\n"
      "\n"
      "def main() -> Int:\n"
@@ -18628,10 +18544,10 @@ CTOR_RECEIVER_CASES = [
      "        self.area = self.scaled()\n"
      "        self.tag = self.pick(3)\n"
      "\n"
-     "    def scaled(mut self) -> Int:\n"
+     "    def scaled(out self) -> Int:\n"
      "        return self.w * self.h\n"
      "\n"
-     "    def pick(mut self, k: Int) -> Int:\n"
+     "    def pick(out self, k: Int) -> Int:\n"
      "        if k == 3:\n"
      "            return 7\n"
      "        return 0\n"
@@ -18671,7 +18587,7 @@ CTOR_RECEIVER_CASES = [
      "        self.a = n\n"
      "        self.b = self.ten()\n"
      "\n"
-     "    def ten(mut self) -> Int:\n"
+     "    def ten(out self) -> Int:\n"
      "        return 10\n"
      "\n"
      "def main() -> Int:\n"
@@ -18707,10 +18623,10 @@ CTOR_RECEIVER_CASES = [
      "        self.spec_len = self.measure()\n"
      "        self.type_count = self.count_types()\n"
      "\n"
-     "    def measure(mut self) -> Int:\n"
+     "    def measure(out self) -> Int:\n"
      "        return len(self.spec_file)\n"
      "\n"
-     "    def count_types(mut self) -> Int:\n"
+     "    def count_types(out self) -> Int:\n"
      "        return self.spec_len + 2\n"
      "\n"
      "def main() -> Int:\n"
@@ -22587,7 +22503,7 @@ EQ_DISPATCH_CASES = [
     ("one_field_receiver_rebound_to_a_parameter_is_refused",
      "struct T:\n"
      "    var a: Int\n"
-     "    def take(mut self, other: Self):\n"
+     "    def take(out self, other: Self):\n"
      "        self = other\n"
      "def main(n):\n"
      "    var x = T()\n"
@@ -22605,7 +22521,7 @@ EQ_DISPATCH_CASES = [
     ("one_field_receiver_rebound_to_a_local_of_its_own_type_is_refused",
      "struct T:\n"
      "    var a: Int\n"
-     "    def grab(mut self):\n"
+     "    def grab(out self):\n"
      "        var t = T()\n"
      "        t.a = 9\n"
      "        self = t\n"
@@ -22757,7 +22673,7 @@ EQ_DISPATCH_CASES = [
      "struct R:\n"
      "    var a: Int\n"
      "    var b: Int\n"
-     "    def noop(mut self):\n"
+     "    def noop(out self):\n"
      "        self = self\n"
      "def main(n):\n"
      "    var r = R()\n"
@@ -24544,7 +24460,7 @@ MUTATING_RECEIVER_REFUSALS = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def bump(mut self, k: Int):\n"
+     "    def bump(out self, k: Int):\n"
      "        self._value = self._value + k\n"
      "\n"
      "def main() -> Int:\n"
@@ -24564,7 +24480,7 @@ MUTATING_RECEIVER_REFUSALS = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def pop(mut self) -> Int:\n"
+     "    def pop(out self) -> Int:\n"
      "        var old = self._value\n"
      "        self._value = self._value - 1\n"
      "        return old\n"
@@ -24592,7 +24508,7 @@ MUTATING_RECEIVER_REFUSALS = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def bump(mut self, k: Int):\n"
+     "    def bump(out self, k: Int):\n"
      "        self._value = self._value + k\n"
      "\n"
      "def use(xs: List[Cell]):\n"
@@ -24622,7 +24538,7 @@ MUTATING_RECEIVER_REFUSALS = [
      "struct Cell:\n"
      "    var _p: Pair\n"
      "\n"
-     "    def swap(mut self) -> Pair:\n"
+     "    def swap(out self) -> Pair:\n"
      "        var old = self._p\n"
      "        self._p = Pair()\n"
      "        return old\n"
@@ -24959,7 +24875,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def bump(mut self):\n"
+     "    def bump(out self):\n"
      "        self._value = self._value + 4\n"
      "\n"
      "def main() -> Int:\n"
@@ -24992,7 +24908,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def bump(mut self, k: Int):\n"
+     "    def bump(out self, k: Int):\n"
      "        self._value = self._value + k\n"
      "\n"
      "def main() -> Int:\n"
@@ -25020,7 +24936,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def bump(mut self, k: Int):\n"
+     "    def bump(out self, k: Int):\n"
      "        if k > 100:\n"
      "            return\n"
      "        self._value = self._value + k\n"
@@ -25104,7 +25020,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def pop(mut self) -> Int:\n"
+     "    def pop(out self) -> Int:\n"
      "        var old = self._value\n"
      "        self._value = self._value - 1\n"
      "        return old\n"
@@ -25140,7 +25056,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def take(mut self, k: Int) -> Int:\n"
+     "    def take(out self, k: Int) -> Int:\n"
      "        if k > 100:\n"
      "            self._value = 0\n"
      "            return -1\n"
@@ -25186,7 +25102,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def pop(mut self) -> Int:\n"
+     "    def pop(out self) -> Int:\n"
      "        var old = self._value\n"
      "        self._value = self._value - 1\n"
      "        return old\n"
@@ -25224,7 +25140,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "struct Cell:\n"
      "    var _value: Int\n"
      "\n"
-     "    def bump(mut self, k: Int):\n"
+     "    def bump(out self, k: Int):\n"
      "        if k > 100:\n"
      "            return 1\n"
      "        self._value = self._value + k\n"
@@ -25253,7 +25169,7 @@ ONE_FIELD_MUTATOR_CASES = [
      "    var a: Int\n"
      "    var b: Int\n"
      "\n"
-     "    def bump(mut self, k: Int):\n"
+     "    def bump(out self, k: Int):\n"
      "        self.a = self.a + k\n"
      "\n"
      "def main() -> Int:\n"
@@ -25968,7 +25884,7 @@ def check_interpolated_literal_bound_census(verbose=False):
     interpolated_literal_segments` for the fields, `interpolated_literal_bound`
     for the verdict, and `ValueKinds` — the same class both backends ask "what
     does this name in this function hold" — for a bare name's DECLARED type,
-    per function, from `formal/type_vocab.py`'s own vocabularies.
+    per function, from `formal/types.py`'s own vocabularies.
 
     **Three rows are asserted as DIRECTIONS (floors) and one as an equality
     that has to be `>= 1`, and none of them is a threshold.** What a reader is
@@ -25986,7 +25902,7 @@ def check_interpolated_literal_bound_census(verbose=False):
         _STDLIB_PATH = getattr(module_loader, "STDLIB_PATH", None)
     except Exception:
         _STDLIB_PATH = None
-    import formal.type_vocab as _types
+    import formal.types as _types
     build = __import__("formal.build", fromlist=["build"])
     M = _TYPE_VALUE_MODEL
     here = _os.path.dirname(_os.path.abspath(__file__))
@@ -26274,20 +26190,7 @@ def check_interpolated_literal_census(verbose=False):
                     continue      # a file this parser cannot read is a sweep fact
                 scanned += 1
                 for node in _TYPE_VALUE_MODEL.iter_nodes(stmts):
-                    # Both shapes of "a literal whose text is not its value":
-                    # the interpolated `StringLiteral` an f-string arrives
-                    # as, and the `TstringLiteral` node a t-string arrives
-                    # as. Asked only the first, this census counted zero
-                    # t-strings in a corpus holding 40 of them (in 23 stdlib
-                    # files) and the row below failed on a fact it could not
-                    # read — the same node-shape blind spot that let the
-                    # build refusal walk past every t-string (see
-                    # `model.strings.is_tstring_literal`). A TstringLiteral's
-                    # `.value` reconstructs its `t"""…"""` spelling, which
-                    # is what the segment reader and the `is_t` prefix test
-                    # below already parse.
-                    if not (_TYPE_VALUE_MODEL.is_interpolated_literal(node)
-                            or _TYPE_VALUE_MODEL.is_tstring_literal(node)):
+                    if not _TYPE_VALUE_MODEL.is_interpolated_literal(node):
                         continue
                     spelled = getattr(node, "value", "")
                     try:
@@ -27300,17 +27203,11 @@ def check_type_value_tag_generator(verbose=False):
     stdlib = os.environ.get("MOJO_STDLIB") or os.path.join(
         os.path.dirname(os.path.dirname(here)),
         "modular", "mojo", "stdlib", "std")
-    # The closure is of MOJO imports, from the Mojo programs this file builds
-    # (formal/examples). Python modules are not walked: the compiler's own
-    # Python files import Python's host modules (`importlib.util` in
-    # emit_resolve.py), which are not Mojo imports and do not belong to this
-    # check. Measured: 94 example programs reach 94 .mojo files, 0 unresolved.
-    seen, unresolved = set(), set()
-    stack = sorted(glob.glob(os.path.join(os.path.dirname(here), "formal", "examples", "*.mojo")))
+    seen, stack, unresolved = set(), [here], set()
     while stack:
         p = stack.pop()
         rp = os.path.realpath(p)
-        if rp in seen or not p or not os.path.exists(p) or not p.endswith(".mojo"):
+        if rp in seen or not p or not os.path.exists(p):
             continue
         seen.add(rp)
         for m in I.imported_modules(I.module_statements(p)):

@@ -56,22 +56,12 @@ from __future__ import annotations
 
 import mojo.middle.types as gimple_ctypes
 import mojo.middle.exprtypes as gimple_exprtypes
-from fire_compiler import _as_str, _as_dict
+from fire_compiler import _as_str
 
 
 def cursor_for(gen, cname):
-    """The cursor record for a C name, or None when it is not a cursor local.
-
-    The record is handed back through `_as_dict`: a `dict.get(k)` with no default
-    on an untyped value domain is the BOXED read in the compiled compiler, and
-    `remaining`/`read_at` subscript the record as a dict. Handed on boxed, the
-    box's magic word was read as the dict header (`mojo_dict_subscript_boxed`
-    crashed on 0x4d4a424f58311b01 compiling `len(it)`)."""
-    _all = _as_dict(getattr(gen, '_list_iter_cursor', None) or {})
-    _rec = _all.get(cname)
-    if _rec is None:
-        return None
-    return _as_dict(_rec)
+    """The cursor record for a C name, or None when it is not a cursor local."""
+    return getattr(gen, '_list_iter_cursor', {}).get(cname)
 
 
 def slot_ctype(elem):
@@ -81,16 +71,16 @@ def slot_ctype(elem):
     reads as `int64_t` per element, exactly the reading `_lower_subscript`'s
     struct-pointer arm has always given such a span. The split between the
     representations lives in `read_at`, not here."""
-    if gimple_ctypes.TypeLattice.is_double(elem):
+    if elem == 'double':
         return 'double'
-    if gimple_ctypes.TypeLattice.is_cstr(elem):
+    if elem == 'char *':
         return 'char *'
     # Container elements (pair-lists from enumerate/zip, nested lists/dicts)
     # store their pointer as an int64_t word; the cursor must present them
     # typed as the container, not as a bare integer.
     if elem and ('MojoList *' in elem or 'MojoDict *' in elem or
                  'MojoSet *' in elem or 'MojoBytes *' in elem or
-                 'MojoStr *' in elem or gimple_ctypes.TypeLattice.ends_in_star(elem)):
+                 'MojoStr *' in elem or elem.endswith(' *')):
         return elem
     return 'int64_t'
 
@@ -125,13 +115,14 @@ def read_at(gen, rec, idx):
         _src = _as_str(rec['src'])
         _idx = _as_str(idx)
         elem = rec.get('elem') or gimple_ctypes._elem_type(_data[1])
-        if gimple_ctypes.TypeLattice.is_void(elem):
+        if elem == 'void':
             elem = 'char'
         gen._ptr_helpers_needed.add(elem)
         et_ptr = elem + ' *'
         cn = gimple_ctypes._c_id(elem)
         idx64 = _as_str(gen._new_val('int64_t', f"(int64_t) {_idx}"))
-        addr = gen._rt_call(et_ptr, f"_mojo_at_{cn}", [f"({et_ptr}){_src}->{_data[0]}", idx64])
+        addr = gen._new_val(
+            et_ptr, f"_mojo_at_{cn} (({et_ptr}){_src}->{_data[0]}, {idx64})")
         # No cast to `vct` here: for a struct-typed element that cast is not C,
         # and for a scalar one the dereference already has the element type.
         return vct, gen._new_val(vct, f"(*{_as_str(addr)})")
@@ -159,10 +150,10 @@ def read_at(gen, rec, idx):
     # return below). Every container the branch was written for (MojoList *,
     # MojoDict *, MojoSet *, MojoBytes *, MojoStr *, struct pointers) has
     # `suf == 'int'`, so this changes nothing for them.
-    if elem and gimple_ctypes.TypeLattice.ends_in_star(elem) and gimple_ctypes.TypeLattice.is_c_int(suf):
-        raw = gen._rt_call('int64_t', f"mojo_list_get_{suf}", [_src2, _idx2])
-        return elem, gen._cast(elem, raw)
-    return vct, gen._rt_call(vct, f"mojo_list_get_{suf}", [_src2, _idx2])
+    if elem and elem.endswith(' *') and suf == 'int':
+        raw = gen._new_val('int64_t', f"mojo_list_get_{suf} ({_src2}, {_idx2})")
+        return elem, gen._new_val(elem, f"({elem}){raw}")
+    return vct, gen._new_val(vct, f"mojo_list_get_{suf} ({_src2}, {_idx2})")
 
 
 def remaining(gen, rec):
@@ -179,21 +170,21 @@ def remaining(gen, rec):
     _full = _as_str(rec['full'])
     _cur = _as_str(rec['cursor'])
     total = gen._new_temp('int64_t')
-    gen._copy(total, _full)
+    gen._emit(f"  {total} = {_full};")
     left = gen._new_temp('int64_t')
-    gen._binop_into(left, total, '-', _cur)
+    gen._emit(f"  {left} = {total} - {_cur};")
     zero = gen._new_val('int64_t', "(int64_t)0")
     over = gen._new_temp('_Bool')
-    gen._binop_into(over, left, '<', zero)
+    gen._emit(f"  {over} = {left} < {zero};")
     out = gen._new_temp('int64_t')
     bb_neg = gen._new_bb(); bb_ok = gen._new_bb(); bb_merge = gen._new_bb()
-    gen._cond_goto(over, bb_neg, bb_ok)
+    gen._emit(f"  if ({over}) goto {bb_neg}; else goto {bb_ok};")
     gen._emit_label(bb_neg)
-    gen._copy(out, zero)
-    gen._goto(bb_merge)
+    gen._emit(f"  {out} = {zero};")
+    gen._emit(f"  goto {bb_merge};")
     gen._emit_label(bb_ok)
-    gen._copy(out, left)
-    gen._goto(bb_merge)
+    gen._emit(f"  {out} = {left};")
+    gen._emit(f"  goto {bb_merge};")
     gen._emit_label(bb_merge)
     return out
 
@@ -220,32 +211,10 @@ ITER_NON_ESCAPING_CALLS = frozenset((
 _ESCAPING_ITER_CACHE: dict = {}
 
 
-# Builtins whose result is a single-pass iterator in Python, though this
-# codegen materializes them to a list. `next()` over a name bound from one of
-# these is a real iterator step; `next()` over any other list is a TypeError in
-# CPython and must not be answered as the first element.
-SINGLE_PASS_BUILDERS = frozenset(('map', 'filter', 'filterfalse'))
-
-
-def single_pass_names(body) -> set:
-    """Names bound by `name = map(...)` / `filter(...)` / `filterfalse(...)`
-    (bare, or as a `module.filterfalse(...)` member call) anywhere in `body`."""
-    out: set = set()
-    for _n in gimple_exprtypes._walk_ast(body or []):
-        if (type(_n).__name__ == 'AssignStmt' and type(_n.target).__name__ == 'IdentExpr'
-                and type(_n.value).__name__ == 'CallExpr'):
-            _f = _n.value.func
-            _fn = (_as_str(_f.name) if type(_f).__name__ == 'IdentExpr'
-                   else _as_str(_f.member) if type(_f).__name__ == 'MemberExpr' else '')
-            if _fn in SINGLE_PASS_BUILDERS:
-                out.add(_as_str(_n.target.name))
-    return out
-
-
 def escaping_iter_names(body) -> set:
     """Names bound by `name = iter(...)` in `body` that also appear as a bare
     argument of a call to a function other than the builtins above."""
-    key = gimple_exprtypes._nid(body)    # not the bare list address (see `exprtypes._nid`)
+    key = id(body)
     hit = _ESCAPING_ITER_CACHE.get(key)
     if hit is not None and hit[0] is body:
         return hit[1]
