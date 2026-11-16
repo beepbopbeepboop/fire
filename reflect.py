@@ -13,11 +13,10 @@ codegen uses, so the declared signature matches the emitted symbol exactly.
 import re
 
 import hashlib
-from fire_compiler import py_tokenize, Parser, FunctionDef, StructDef, VarDecl, IdentExpr, _ann_absent
+from fire_compiler import py_tokenize, Parser, FunctionDef, StructDef, VarDecl, IdentExpr
 from gimple_codegen import _mojo_type, _safe_name, GimpleGen
 from mojo.backend_gimple.emit_funcs import dup_def_signature_key
-from mojo.middle.types import (_c_field_name, is_bare_string_param_annotation,
-                               param_annotation_ctype)
+from mojo.middle.types import _c_field_name
 
 # Free functions whose C symbol the codegen does NOT overload-mangle (must match
 # GimpleGen._NO_OVERLOAD_MANGLE).
@@ -76,27 +75,6 @@ SYM_GLOBAL = 2
 SYM_TYPE = 3
 
 
-def _param_mt(ann, struct_names) -> str:
-    """C type of a function/method PARAMETER annotated `ann`.
-
-    `_mt` is the field/return resolver; a parameter additionally has the
-    string-wrapper rule (`StringSlice` bare -> `char *`, bracketed
-    `StringSlice[_]`/`Span[...]` -> `Span *`), which is the SAME rule the
-    defining module's `_signature_ctypes` applies. Using `_mt`/`_mojo_type`
-    here resolved a bare `StringSlice` parameter to `int64_t`, so
-    `_func_export_csym` hashed a different overload suffix than the emitted
-    definition — the reflection table then advertised a `_std_*_<hex>` symbol
-    nothing defines (the stdlib-dylib undefined-reference red). One rule, in
-    `mojo/middle/types.param_annotation_ctype`.
-
-    The bare-string test comes FIRST, matching `funcs_shared._param_ctype`,
-    where the string rule is applied after `_resolve_type` and therefore wins
-    even if a module defines a struct of one of those names."""
-    if ann in struct_names and not is_bare_string_param_annotation(ann):
-        return f"{ann} *"
-    return param_annotation_ctype(ann)
-
-
 def _c_signature(name: str, return_type, params, struct_names=frozenset()) -> str:
     """Build the C signature string for an exported function, per ABI.md.
 
@@ -113,7 +91,7 @@ def _c_signature(name: str, return_type, params, struct_names=frozenset()) -> st
     expected symbol and drops the export as "stale", even though the real
     compiled function IS present under its own (differently-hashed) name."""
     cret = _mt(return_type, struct_names) if return_type else 'void'
-    cparams = ', '.join(_param_mt(t, struct_names) for _, t in params) if params else 'void'
+    cparams = ', '.join(_mt(t, struct_names) for _, t in params) if params else 'void'
     return f"{cret} {name} ({cparams})"
 
 
@@ -175,7 +153,7 @@ def _struct_layout_sig(s, struct_names) -> str:
     for f in getattr(s, 'fields', []):
         ann = getattr(f, 'type_ann', None)
         name = _struct_field_declared_name(f)
-        if _ann_absent(ann) or not name:
+        if ann is None or not name:
             continue
         fields.append(f"{_mt(ann, struct_names)} {name};")
     return f"struct {s.name} {{ {' '.join(fields)} }}"
@@ -301,7 +279,7 @@ def collect_exports(stmts, module_prefix: str = '', known_structs=None) -> list:
                 msym = GimpleGen._struct_method_csym_static(module_prefix, s.name, m.name, _oid)
                 cret = _mt(m.return_type, struct_names) if m.return_type else 'void'
                 cparams = [f"{s.name} *"] + [
-                    _param_mt(t, struct_names) for n, t in m.params if n != 'self']
+                    _mt(t, struct_names) for n, t in m.params if n != 'self']
                 exports.append({
                     'name': f"{s.name}.{m.name}",   # lookup key (method)
                     'signature': f"{cret} {msym} ({', '.join(cparams)})",
@@ -376,7 +354,7 @@ def collect_exports(stmts, module_prefix: str = '', known_structs=None) -> list:
 # C stdlib symbols that may appear in Mojo modules but are already available
 # via dlsym from the system dylibs — no need to advertise them.
 _CLIB_SYMS = frozenset({
-    'abort', 'puts', 'printf', 'fprintf', 'sprintf', 'snprintf',
+    'exit', 'abort', 'puts', 'printf', 'fprintf', 'sprintf', 'snprintf',
     'malloc', 'free', 'calloc', 'realloc', 'memcpy', 'memset', 'memmove',
     'strlen', 'strcmp', 'strncmp', 'strcpy', 'strncpy', 'strcat', 'strncat',
     'strdup', 'strtol', 'strtod', 'atoi', 'atof', 'rand', 'srand', 'time',
@@ -689,27 +667,8 @@ def emit_table_c(exports: list) -> str:
 # contributed a garbage export. A bare call statement (`mojo_foo(l, x());`)
 # cannot match either — it has ONE identifier before the `(`, a declaration has
 # two.
-#
-# A GNU attribute group is part of a DECLARATION and must be skipped before the
-# return type is read. `runtime/fire_runtime.h` declares the formal backend's
-# allocator as
-#
-#     __attribute__((used)) void *heap_malloc(int64_t size);
-#
-# and without this prefix the base type read as `__attribute__`, `((used))`
-# sat where a declarator name belongs, and the match failed — so the ONE
-# runtime entry point the formal codegen emits itself was the one name the ABI
-# table did not contain. `test_formal_runtime_link.py` then reported it as an
-# "exported with no header declaration" name and a reader could not tell a
-# scanner gap from a header gap. Attributes are only stripped at the start of
-# a line, which is where the headers write them; a trailing
-# `void *f(int) __attribute__((...));` is a different shape and does not exist
-# in these headers (the scanner would drop it, and a test that adds one should
-# fail rather than silently lose the prototype).
-_ATTRIBUTE_PREFIX = r'(?:__attribute__[ \t]*\(\((?:[^()]|\([^()]*\))*\)\)[ \t]*)*'
 _PROTO_RE = re.compile(
-    r'^[ \t]*' + _ATTRIBUTE_PREFIX +
-    r'(?P<base>[A-Za-z_]\w*(?:[ \t]+[A-Za-z_]\w*)*)'
+    r'^[ \t]*(?P<base>[A-Za-z_]\w*(?:[ \t]+[A-Za-z_]\w*)*)'
     r'(?:[ \t]*(?P<ptr>\*+)[ \t]*|[ \t]+)'
     r'(?P<name>[A-Za-z_]\w*)[ \t]*\((?P<params>[^;{}]*)\)[ \t]*;', re.MULTILINE)
 

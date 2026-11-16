@@ -123,15 +123,6 @@ def _is_selfhost_source_file(path: str) -> bool:
     # module level, because that edge IS the middle-tier import cycle.
     import gimple_codegen
     _rp = _cached_realpath(os.path.abspath(path))
-    # A virtual filename (a label passed to compile_to_gimple, not a real
-    # source file on disk) must not be classified as compiler source just
-    # because its abspath lands inside the compiler root. Tests pass names
-    # like `inherit.py` to select Python-mode scoping; resolving that against
-    # a CWD that is the compiler root would make _is_compiler_root(_dir) True
-    # and emit selfhost-only forward decls (e.g. WordFacts *) into a normal
-    # program, which then fails to compile. Real selfhost files exist.
-    if not os.path.isfile(_rp):
-        return False
     _sd = gimple_codegen._SELFHOST_DIR
     _rsd = _cached_realpath(_sd)
     _dir = os.path.dirname(_rp)
@@ -197,7 +188,7 @@ def _is_selfhost_sibling_alias(gen, module_name: str) -> bool:
     cf = getattr(gen, '_current_filename', None)
     if not cf or not cf.endswith('.py'):
         return False
-    cur_abs = os.path.abspath(cf)
+    cur_abs = gimple_ctypes.os.path.abspath(cf)
     import gimple_codegen          # function-local; see the header comment
     sd = gimple_codegen._SELFHOST_DIR
     # Path-INDEPENDENT sibling signal (`fire_compiler.py` at the tree root),
@@ -214,8 +205,8 @@ def _is_selfhost_sibling_alias(gen, module_name: str) -> bool:
     # for the self-hosted resolution gap that forces the duplication).
     _rcur = _cached_realpath(cur_abs)
     _rsd = _cached_realpath(sd)
-    _in_shtree = (cur_abs == sd or cur_abs.startswith(sd + os.sep)
-                  or _rcur == _rsd or _rcur.startswith(_rsd + os.sep))
+    _in_shtree = (cur_abs == sd or cur_abs.startswith(sd + gimple_ctypes.os.sep)
+                  or _rcur == _rsd or _rcur.startswith(_rsd + gimple_ctypes.os.sep))
     if not _in_shtree:
         # Walk up to the tree root: a genuine compiler-source tree is the
         # one holding a `fire_compiler.py` next to the file or at any
@@ -226,71 +217,23 @@ def _is_selfhost_sibling_alias(gen, module_name: str) -> bool:
         # `_is_selfhost_source_file` above — and unlike that one, which asks
         # the file-level question and so needs no walk at all, this question
         # is genuinely about the tree, hence the walk.
-        _rparts = _rcur.split(os.sep)
+        _rparts = _rcur.split(gimple_ctypes.os.sep)
         for _p in range(len(_rparts), 0, -1):
-            _cand = os.sep.join(_rparts[:_p])
-            if os.path.isfile(os.path.join(
+            _cand = gimple_ctypes.os.sep.join(_rparts[:_p])
+            if gimple_ctypes.os.path.isfile(gimple_ctypes.os.path.join(
                     _cand, 'fire_compiler.py')):
                 _in_shtree = True
                 break
     if not _in_shtree:
         return False
-    # A LOCAL or parameter whose name happens to match a module is not that
-    # module. `fire_compiler.py`'s `_check_mlir_type_argument_calls` has a local
-    # dict named `mlir`, and its `mlir.items()` was re-dispatched as a call to
-    # the `mlir` sibling module's `items`, which has no definition — a weak
-    # `items: unavailable in compiled mode` stub in the whole-closure dump.
-    # Module aliases are tracked in `_module_alias_names`, NOT in `var_types`,
-    # so this cannot shadow a real one.
-    try:
-        # A function-LOCAL `import X as Y` declares `Y` as the int64_t module
-        # marker in `var_types` (`_gen_stmt_ImportStmt`), so that entry alone is
-        # not a shadowing local: the marker of a registered alias is the module
-        # itself. Without this every `Y.f(...)` in such a function was stubbed
-        # (`int64_t.f() stubbed`, e.g. `_pv_ein.collect_param_value_obs`: the
-        # whole stage-5c value-class pass never ran in the compiled compiler).
-        _vts = getattr(gen, 'var_types', {})
-        if module_name in _vts:
-            _is_marker = (module_name in getattr(gen, '_module_alias_names', ())
-                          and gimple_ctypes.TypeLattice.is_word(_vts[module_name]))
-            if not _is_marker:
-                return False
-        if module_name in (getattr(gen, '_cur_func_params', None) or ()):
-            return False
-    except Exception:
-        pass
     if module_name in getattr(gen, '_module_alias_names', ()):
         _info = (getattr(gen, 'imported_symbols', {}) or {}).get(module_name) or {}
         _mod = _info.get('module') or module_name
-        return _is_selfhost_module_name(_mod)
+        return _mod.startswith(_SELFHOST_SIBLING_MODULE_PREFIXES)
     # A bare sibling-module base name (`regex_compile`, `ast_rewriter`,
     # `mlir`) reached without a local `import` of its own. Safe here: we
     # are already inside this compiler's own backend source.
-    return _is_selfhost_module_name(module_name)
-
-
-def _is_selfhost_module_name(name: str) -> bool:
-    """Whether `name` names one of this compiler's own sibling modules.
-
-    The tuple mixes PACKAGE prefixes (`mojo.`, `gimple_`, which really are
-    prefixes of longer module names) with MODULE BASE NAMES (`cas`,
-    `comptime`, `driver`, ...), which only name a module when they are the
-    whole name or the head of a dotted one. A bare `startswith` over the
-    whole tuple made every local beginning with a base name a module:
-    `cases`/`casted` matched `cas`, `comptime_bindings`/`comptime_members`
-    matched `comptime`, and each of their method calls (`cases.append(x)`,
-    `comptime_bindings.items()`) was re-dispatched as a call to a module
-    function that does not exist — a weak "unavailable in compiled mode"
-    stub that answered 0 (the whole-closure dump's `append`/`items`/`update`
-    stubs).
-    """
-    for p in _SELFHOST_SIBLING_MODULE_PREFIXES:
-        if p.endswith(('.', '_')):
-            if name.startswith(p):
-                return True
-        elif name == p or name.startswith(p + '.'):
-            return True
-    return False
+    return module_name.startswith(_SELFHOST_SIBLING_MODULE_PREFIXES)
 
 
 # ---------------------------------------------------------------------------
@@ -300,8 +243,7 @@ def _is_selfhost_module_name(name: str) -> bool:
 # --- dependency _SELFHOST_SIBLING_MODULE_PREFIXES (from gimple_gen_methods.py) ---
 _SELFHOST_SIBLING_MODULE_PREFIXES = (
     'gimple_', 'mojo.', 'ast_rewriter', 'mlir', 'regex_compile',
-    'module_loader', 'ownership_destruct', 'ownership_check',
-    'unknown_decl_check', 'fire_compiler',
+    'module_loader', 'ownership_destruct', 'fire_compiler',
     'determinism_trace', 'imports', 'elaborate', 'monomorphize', 'comptime',
     'cas', 'build_stdlib_dylib', 'driver')
 
@@ -382,7 +324,7 @@ def poly_dispatch_plan(self):
             eligible = True
             for S in defining:
                 extra_n, ret = shapes[S]
-                if extra_n or not gimple_ctypes.TypeLattice.is_word(ret):
+                if extra_n or ret != 'int64_t':
                     eligible = False
                     break
             if not eligible:

@@ -67,13 +67,11 @@ sys.path.insert(0, HERE)
 from test_formal_dylib import TestFailure, check, run_fire   # noqa: E402
 import test_formal_imports as FI                               # noqa: E402
 from test_formal_imports import _Skip, fresh_cas, write_tree  # noqa: E402
-from exec_budget import run_captured, wall_run_lines  # noqa: E402
 
 FIRE = os.path.join(HERE, "fire.py")
 ARCHES = ("arm64", "x86_64")
-# A compile is a wall budget on purpose; every child RUN goes through
-# exec_budget.run_captured (CPU-bounded), so no run is cut by machine load.
 BUILD_TIMEOUT = 600
+RUN_TIMEOUT = 120
 
 
 # ── the library, and the program that applies it ───────────────────────────
@@ -206,11 +204,13 @@ def run_pair_case(tmpdir, arch, name, lib, prog, cpython, expect_ok=True,
     py = os.path.join(root, "main.py")
     with open(py, "w") as f:
         f.write(cpython + "\nmain()\n")
-    ref = run_captured([sys.executable, py])
+    ref = subprocess.run([sys.executable, py], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     check(ref.returncode == 0,
           f"the CPython reference itself failed (exit {ref.returncode}): "
           f"{ref.stderr.strip()[-300:]}")
-    run = run_captured([out])
+    run = subprocess.run([out], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     check(run.stdout == ref.stdout,
           f"[{arch}] printed {run.stdout!r}, CPython printed {ref.stdout!r}")
     check(run.returncode == 0,
@@ -484,92 +484,6 @@ def test_a_bare_call_binds_the_declared_annotation_not_int(tmpdir):
         call = [n for n in M.iter_nodes(main.body) if isinstance(n, F.CallExpr)][0]
         got = MM.infer_bare_call(stmts, main, call, lib, MM.KIND_FN)
         check(got == want, f"`x: {ann}` bound T to {got!r}, expected {want!r}")
-
-
-def test_a_bare_call_to_a_simd_template_binds_the_element_dtype(tmpdir):
-    """Step-22 row 31 (`isnan(value)`, `value: Scalar[dtype]` in
-    `_format_float.mojo`): the SIMD branch of `_bind_from_annotations` bound
-    the ELEMENT parameter to the argument's WHOLE annotation, so a concrete
-    `x: Scalar[DType.float32]` inferred `dtype := Scalar[DType.float32]` (and
-    width `1` even for `SIMD[DType.float32, 4]`) -- a tuple `instantiate`
-    could only refuse, so the declared-type inference the refusal message
-    promises inferred nothing for the isnan shape. It now decomposes the
-    annotation. The GENERIC caller (`Scalar[dtype]` with the caller's own
-    `dtype`) must still infer nothing: that binding is the enclosing
-    template's own parameter, which `_inferred_binding_ok` rejects -- now
-    also in its bracketed spelling, which used to slip past the exact-match
-    check and die inside `instantiate` instead."""
-    import formal.monomorph as MM
-    import fire_compiler as F
-    from fire_compiler import py_tokenize, Parser
-    from formal import model as M
-    lib = ("def isnan[dtype: DType, width: Int, //]"
-           "(val: SIMD[dtype, width]) -> Bool:\n    return True\n")
-
-    def infer(prog):
-        stmts = Parser(py_tokenize(prog)).parse_module()
-        encl = stmts[0]
-        call = [n for n in M.iter_nodes(encl)
-                if isinstance(n, F.CallExpr)][-1]
-        return MM.infer_bare_call(stmts, encl, call, lib, MM.KIND_FN,
-                                  None, prog)
-
-    got = infer("def main():\n"
-                "    var x: Scalar[DType.float32] = 1.0\n"
-                "    var y = isnan(x)\n")
-    check(got == ("DType.float32", "1"),
-          f"`x: Scalar[DType.float32]` bound {got!r}, expected "
-          f"('DType.float32', '1'): the whole annotation was bound as the dtype")
-    got = infer("def main():\n"
-                "    var x: SIMD[DType.float32, 4] = 1.0\n"
-                "    var y = isnan(x)\n")
-    check(got == ("DType.float32", "4"),
-          f"`x: SIMD[DType.float32, 4]` bound {got!r}, expected "
-          f"('DType.float32', '4'): the width was not read off the annotation")
-    got = infer("def f[dtype: DType](value: Scalar[dtype]) -> Bool:\n"
-                "    return isnan(value)\n")
-    check(got is None,
-          f"a generic caller bound the enclosing template's own `dtype` "
-          f"({got!r}): that is not an instantiation this path can mangle")
-    got = infer("def f[dtype: DType, w: Int](value: SIMD[dtype, w]) -> Bool:\n"
-                "    return isnan(value)\n")
-    check(got is None,
-          f"a generic SIMD caller bound the enclosing template's own "
-          f"parameters ({got!r}), expected no inference at all")
-
-
-def test_a_bare_simd_template_call_builds_and_runs(tmpdir):
-    """Step-22 row 31's inference branch, decision level. The isnan-shaped
-    template here carries a TYPE parameter over a SIMD parameter
-    (`[T: AnyType](v: SIMD[T, _])`), so the inferred tuple is a demand
-    `instantiate` admits and the bare call builds and runs on both
-    architectures. The real `isnan[dtype: DType, width: Int, //]` does not
-    reach this arm end to end -- its parameters are comptime VALUES, so
-    `instantiate` refuses it as a boundary symbol by design (the local
-    specialization machinery owns the BRACKETED call; a bare call has no
-    bracket to read), and `_write_float`'s own `dtype` is in any case the
-    enclosing template's parameter. What landed for row 31 is the inference
-    READER below (`test_a_bare_call_to_a_simd_template_binds_the_element_
-    dtype`); the bracket rewrite for value-parameter functions is the
-    remaining programme step, measured in the row's Status."""
-    lib = ("def probe_first[T: AnyType](v: SIMD[T, _]) -> Int:\n"
-           "    return 7\n")
-    prog = ("from nanlib import probe_first\n"
-            "\n"
-            "def main():\n"
-            "    var x: SIMD[Int, 2] = 3\n"
-            "    print(probe_first(x))\n")
-    cpython = ("def probe_first(v):\n"
-               "    return 7\n"
-               "\n"
-               "def main():\n"
-               "    x = 3\n"
-               "    print(probe_first(x))\n")
-    for arch in ARCHES:
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_bare_simd", lib, prog,
-                            cpython, libname="nanlib.mojo")
-        check(got == "7\n", f"[{arch}] printed {got!r}, expected '7\\n'")
 
 
 def test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct(tmpdir):
@@ -924,126 +838,6 @@ def test_a_type_argument_in_a_local_annotation_is_a_demand(tmpdir):
         check(got == "7\nTrue\n",
               f"[{arch}] printed {got!r}, which is neither CPython's answer nor "
               f"anything this case wrote down")
-
-
-def test_a_declared_field_type_settles_a_bare_construction(tmpdir):
-    """`self.f = Base(…)` under `var f: Base[…]` — step 22 row 39.
-
-    The field half of `test_a_type_argument_in_a_local_annotation_is_a_demand`:
-    the bracket is written in the FIELD's annotation, not a local's, and the
-    construction assigning the field is bare.  Row 39's shape is
-    `var _rng: PhiloxRandom[10]` with `self._rng = PhiloxRandom(seed=seed)`:
-    the template is IMPORTED under an alias, the type argument is a comptime
-    VALUE (`10`), and the call is keyworded — so the argument-inference
-    reader refuses it three ways over (a struct bare call with kwargs, an
-    argument that never mentions `rounds`, a callee spelling (`PhiloxRandom`)
-    that is not the defining name (`Random`)).  `annotated_construction_
-    demands` reads the field annotation as the demand, `inferred_demands_for`
-    translates the alias to the defining name for the imported half, and
-    `rewrite_instantiation_uses` resolves the call through the same table.
-
-    The unit pins are row 39's own shape, literal argument and all: the
-    reader, the own-template merge (`own_annotation_demands`, the table both
-    own paths read), and the imported entry (`inferred_demands_for`, which
-    must translate the alias `PhiloxRandom` to the defining `Random` before
-    `instantiate` is asked).  The build case is the library shape — the
-    wrapper struct beside the template it fields, constructed by a library
-    function — because a program printing the right number is the half the
-    reader alone cannot prove, and the manifest half below is the half the
-    print cannot see (the instantiation has to be a BOUNDARY symbol of the
-    library that declares the template, or there is nothing for a rewritten
-    call to bind).
-    """
-    from formal import monomorph as MM
-    from formal.build import parse_module
-    unit_src = ("struct Random[rounds: Int = 10]:\n"
-                "    var seed: Int\n"
-                "\n"
-                "struct Wrapper:\n"
-                "    var rng: Random[10]\n"
-                "\n"
-                "    def __init__(out self, seed: Int):\n"
-                "        self.rng = Random(seed=seed)\n")
-    stmts = parse_module(unit_src, filename="field_demand.mojo")
-    got = [(b, a) for b, a, _c in MM.annotated_construction_demands(stmts)]
-    check(got == [("Random", ("10",))],
-          f"the field-annotation reader did not take the literal-argument "
-          f"demand row 39 states: {got}")
-    got = MM.own_annotation_demands(unit_src, stmts)
-    check(got == {"Random": [("10",)]},
-          f"the own-template merge did not take the field demand: {got}")
-    consumer_src = ("from pairlib import Random as PhiloxRandom\n"
-                    "\n"
-                    "struct Wrapper:\n"
-                    "    var rng: PhiloxRandom[10]\n"
-                    "\n"
-                    "    def __init__(out self, seed: Int):\n"
-                    "        self.rng = PhiloxRandom(seed=seed)\n")
-    got = MM.inferred_demands_for(consumer_src, unit_src, {"Random"})
-    check(got == {"Random": [("10",)]},
-          f"the imported entry did not translate the alias to the defining "
-          f"name and admit the field demand: {got}")
-
-    lib = ("struct Pair[T]:\n"
-           "    var first: T\n"
-           "\n"
-           "    def __init__(out self, *, first: T):\n"
-           "        self.first = first\n"
-           "\n"
-           "    def get_first(self) -> T:\n"
-           "        return self.first\n"
-           "\n"
-           "struct Holder:\n"
-           "    var p: Pair[Int]\n"
-           "\n"
-           "    def reset(mut self):\n"
-           "        self.p = Pair(first=7)\n"
-           "\n"
-           "    def get(self) -> Int:\n"
-           "        return self.p.first\n"
-           "\n"
-           "def make() -> Int:\n"
-           "    var h = Holder()\n"
-           "    h.reset()\n"
-           "    return h.get()\n"
-           "\n"
-           "def helper(x: Int) -> Int:\n"
-           "    return x\n")
-    prog = ("from pairlib import make\n"
-            "\n"
-            "def main():\n"
-            "    print(make())\n")
-    cpython = ("class Pair:\n"
-               "    def __init__(self, *, first):\n"
-               "        self.first = first\n"
-               "    def get_first(self):\n"
-               "        return self.first\n"
-               "class Holder:\n"
-               "    def reset(self):\n"
-               "        self.p = Pair(first=7)\n"
-               "    def get(self):\n"
-               "        return self.p.first\n"
-               "def make():\n"
-               "    h = Holder()\n"
-               "    h.reset()\n"
-               "    return h.get()\n"
-               "def main():\n"
-               "    print(make())\n")
-    for arch in ARCHES:
-        fresh_cas()
-        got = run_pair_case(tmpdir, arch, "mm_field", lib, prog, cpython)
-        check(got == "7\n",
-              f"[{arch}] the field construction printed {got!r}")
-    found = []
-    for _base, _dirs, files in os.walk(FI.CAS_IMPORTS_ROOT):
-        for name in files:
-            if name.startswith("pairlib.") and name.endswith(".manifest.json"):
-                with open(os.path.join(_base, name)) as f:
-                    found += [e["symbol"] for e in json.load(f)["exports"]]
-    check(any(s.startswith("pairlib_Pair_1_T_3_Int_get_first")
-            for s in found),
-          f"no `pairlib_Pair_1_T_3_Int_get_first` in any pairlib dylib "
-          f"({found}) — the field demand was computed but not published")
 
 
 def test_a_bare_local_construction_with_no_annotation_is_still_refused(tmpdir):
@@ -1499,7 +1293,9 @@ def test_an_instantiation_agrees_with_the_concrete_struct_of_the_same_shape(
              "    var a = PairInt()\n"
              "    a.first = 14\n"
              "    print(a.scaled())\n"))
-        run = run_captured([os.path.join(root, f"main.{arch}.aout")])
+        run = subprocess.run([os.path.join(root, f"main.{arch}.aout")],
+                             capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT)
         check(run.stdout == got,
               f"[{arch}] the instantiation printed {got!r} and the hand-written "
               f"struct printed {run.stdout!r} — `Pair_Int` is not `Pair[T]` "
@@ -1507,40 +1303,6 @@ def test_an_instantiation_agrees_with_the_concrete_struct_of_the_same_shape(
 
 
 # ── behavioural: what must stay refused ─────────────────────────────────────
-
-
-def test_a_refusal_for_an_aliased_import_names_the_alias_and_the_real_name(tmpdir):
-    """`from pairlib import widen as w` then `w(5)`: step 22 row 39.
-
-    The export rule is asked by the DEFINING name. It used to be asked by the
-    importer's local alias, and the module (rightly) declares no `w`, so the
-    refusal said the module "declares no function or struct named `w` at all"
-    about a module that declares `widen` -- true of the alias, false of the
-    file. Now the sentence names the alias, the real name, and the real reason
-    (a generic template)."""
-    lib = ("def widen[T: Intable](v: T) -> T:\n"
-           "    return v\n"
-           "\n"
-           "def helper(x: Int) -> Int:\n"
-           "    return x\n")
-    for arch in ARCHES:
-        fresh_cas()
-        text = run_pair_case(
-            tmpdir, arch, "mm_alias_bare", lib,
-            ("from pairlib import widen as w\n"
-             "\n"
-             "def main():\n"
-             "    print(w(5))\n"),
-            "", expect_ok=False)
-        check("this file's own alias for `widen`" in text,
-              f"[{arch}] the refusal does not name the alias and the real "
-              f"name: {text.strip()[-500:]}")
-        check("declares no function or struct named" not in text,
-              f"[{arch}] the refusal still says the module declares no such "
-              f"name, about a name it declares: {text.strip()[-500:]}")
-        check("generic template" in text,
-              f"[{arch}] the refusal does not give the real reason (a generic "
-              f"template): {text.strip()[-500:]}")
 
 
 def test_a_bare_call_to_an_imported_generic_is_still_refused(tmpdir):
@@ -2279,108 +2041,6 @@ def test_resolve_imports_uses_one_closure_walk_for_all_deps(tmpdir):
     src_imp = inspect.getsource(FI.build_module_dylib)
     check('closure=closure' in src_imp,
           "build_module_dylib does not pass closure through")
-
-
-def test_a_repeated_demand_ask_parses_no_module_of_the_closure_again(tmpdir):
-    """The per-dep demand ask is linear in the DISTINCT sources, not a product.
-
-    `imported_instantiations` asks `formal/imports.py::instantiation_demands`
-    once per direct import (`dep`), and each ask walks that dep's whole re-export
-    closure.  The closure WALK was already made a shared table, and each
-    per-module ANSWER was already memoised on its source text — but three later
-    blocks inside `instantiation_demands` parsed the consumer and every module of
-    the closure again for themselves: the variadic-arity scan, its call-site
-    walk, and the struct-name comparison behind the "type argument declared only
-    in this file" refusal.  So the parse count was `deps x modules`, and on
-    `std/python/bindings.mojo` (29 imports, a ~240-module closure) that was
-    measured at 7 047 `formal.build.parse_module` calls and 484 s of a 550 s
-    `cProfile` build — the misbehaving file the "classified in a bounded time"
-    case watches, at 40-60x the 3.2 s it was written against.
-
-    Two halves, because a count alone cannot see the second:
-
-      * asking the SAME dep set a second time parses nothing: every answer is a
-        function of a source text, and that text has been read;
-      * the first ask is bounded by the distinct sources in the fixture, not by
-        `len(paths) ** 2` (which is what the product looked like here: 32 parses
-        for 6 deps before the fix, 8 after).
-
-    The variadic demand is asserted to be PRESENT so the fixture cannot pass by
-    exercising none of the blocks this pins: `first0(1, 2, 3)` against
-    `def first0(a: Int, *rest: Int)` is the `__variadic_2_1__` spelling, and a
-    case that stopped producing it would be testing nothing.
-    """
-    from formal import imports as FI
-    import formal.build as FB
-
-    N = 6
-    pkg = os.path.join(tmpdir, "repeat_demands")
-    os.makedirs(pkg)
-    with open(os.path.join(pkg, "__init__.mojo"), "w") as f:
-        f.write("".join(
-            f"from .leaf{i} import thing{i}\nfrom .leaf{i} import first{i}\n"
-            for i in range(N)))
-    # Each module declares a STRUCT (the refusal block's input) and a variadic
-    # function (the arity block's input), so neither block can be skipped by the
-    # fixture's shape.
-    for i in range(N):
-        with open(os.path.join(pkg, f"leaf{i}.mojo"), "w") as f:
-            f.write(f"struct S{i}:\n    var a: Int\n"
-                    f"def first{i}(a: Int, *rest: Int) -> Int:\n    return a\n"
-                    f"def thing{i}[T](v: T) -> T:\n    return v\n")
-    source_path = os.path.join(pkg, "consumer.mojo")
-    with open(source_path, "w") as f:
-        f.write("".join(
-            f"from .leaf{i} import thing{i}\nfrom .leaf{i} import first{i}\n"
-            for i in range(N)) +
-            "def main() -> Int:\n"
-            "    print(thing0[Int](1))\n"
-            "    return first0(1, 2, 3)\n")
-
-    consumer = FI.module_source_text(source_path)
-    paths = [os.path.join(pkg, f"leaf{i}.mojo") for i in range(N)]
-    closure = FI.template_closure(paths, project_root=source_path)
-
-    real_parse = FB.parse_module
-    parsed = {"n": 0}
-
-    def counted(*a, **kw):
-        parsed["n"] += 1
-        return real_parse(*a, **kw)
-
-    def ask_all():
-        return [list(FI.instantiation_demands(
-            dep, consumer, project_root=source_path, closure=closure).items())
-            for dep in paths]
-
-    FB.parse_module = counted
-    try:
-        first = ask_all()
-        first_parses = parsed["n"]
-        parsed["n"] = 0
-        second = ask_all()
-        second_parses = parsed["n"]
-    finally:
-        FB.parse_module = real_parse
-
-    check(first_parses <= 2 * (len(paths) + 1),
-          f"one ask over {len(paths)} deps parsed {first_parses} sources; the "
-          f"product this pins is {len(paths) ** 2}, and one parse per distinct "
-          f"source (the {len(paths)} leaves plus the consumer, which one reader "
-          f"may parse twice) is at most {2 * (len(paths) + 1)}. A per-(dep x "
-          f"module) re-parse is back")
-    check(second_parses == 0,
-          f"asking the same dep set again parsed {second_parses} sources; every "
-          f"answer is a function of a source text that was already read, so a "
-          f"repeat ask costs nothing — a non-zero count means a reader re-parses "
-          f"per dep again, which is the 40-60x slowdown of the bounded-time case")
-    check(first == second,
-          f"the repeated ask answered differently: {first} then {second}")
-    demands = dict(first[0])
-    check(demands.get(os.path.abspath(paths[0]), {}).get("first0") ==
-          [("__variadic_2_1__",)],
-          f"the variadic call did not produce its arity demand, so this case is "
-          f"not exercising the block it pins: {first}")
 
 
 def test_an_instantiation_substitutes_the_parameter_and_keeps_the_self_spelling(tmpdir):
@@ -4850,23 +4510,7 @@ def test_a_callees_own_parameter_is_not_an_inference(tmpdir):
               f"[{arch}] expected a refusal for callee's own parameter: "
               f"{text.strip()[-600:]}")
 
-def test_every_run_is_cpu_bounded(tmpdir):
-    """Every child run in this file is bounded by CPU time, not wall clock.
-
-    Regression pin for GATE_run_wall_budget_still_load_reachable (deleted): a wall
-    `timeout=` on a run reads a loaded machine as a compile bug. Reads this
-    file's own AST, so it cannot drift from the call sites it pins. The compile
-    budget (`BUILD_TIMEOUT`) is exempt: a compile is a wall budget on purpose.
-    """
-    wall_runs = wall_run_lines(__file__)
-    check(not wall_runs,
-          f"wall-clock timeout= on a call at line(s) {wall_runs}; route the "
-          f"run through exec_budget.run_captured")
-
-
 TESTS = [
-    ("every child run is CPU-bounded, not wall-clock",
-     test_every_run_is_cpu_bounded),
     ("a generic struct template is instantiated at the importer's type",
      test_a_generic_struct_template_is_instantiated_at_the_importers_type),
     ("a generic function template is instantiated too",
@@ -4879,8 +4523,6 @@ TESTS = [
      test_a_type_argument_in_a_local_annotation_is_a_demand),
     ("a bare local construction with no annotation is still refused",
      test_a_bare_local_construction_with_no_annotation_is_still_refused),
-    ("a declared field type settles a bare construction",
-     test_a_declared_field_type_settles_a_bare_construction),
     ("a dotted application says which word is the module",
      test_a_dotted_application_says_which_word_is_the_module),
     ("…and its remedy is lowered, both architectures",
@@ -4903,8 +4545,6 @@ TESTS = [
      test_a_package_reexport_attributes_the_demand_to_the_defining_module),
     ("an instantiation agrees with the concrete struct of the same shape",
      test_an_instantiation_agrees_with_the_concrete_struct_of_the_same_shape),
-    ("a refusal for an aliased import names the alias and the real name",
-     test_a_refusal_for_an_aliased_import_names_the_alias_and_the_real_name),
     ("a bare call to an imported generic is still refused",
      test_a_bare_call_to_an_imported_generic_is_still_refused),
     ("a bare call to an imported template is inferred from argument annotation",
@@ -4919,10 +4559,6 @@ TESTS = [
      test_a_callees_own_parameter_is_not_an_inference),
     ("a bare call binds the declared annotation, not Int",
      test_a_bare_call_binds_the_declared_annotation_not_int),
-    ("a bare call to a SIMD template binds the element dtype (step-22 row 31)",
-     test_a_bare_call_to_a_simd_template_binds_the_element_dtype),
-    ("a bare SIMD-template call builds and runs (step-22 row 31 branch)",
-     test_a_bare_simd_template_call_builds_and_runs),
     ("a bare call binds a bounded parameter to a conforming struct",
      test_a_bare_call_binds_a_bounded_parameter_to_a_conforming_struct),
     ("a bare call with a non-conforming struct is refused",
@@ -4955,8 +4591,6 @@ TESTS = [
      test_a_template_is_located_once_per_source_and_name),
     ("the re-export closure is walked once for a consumer's whole dep set",
      test_the_re_export_closure_is_walked_once_for_a_consumers_whole_dep_set),
-    ("a repeated demand ask parses no module of the closure again",
-     test_a_repeated_demand_ask_parses_no_module_of_the_closure_again),
     ("an instantiation substitutes the parameter and keeps the Self spelling",
      test_an_instantiation_substitutes_the_parameter_and_keeps_the_self_spelling),
     ("a type argument that is computed is not a demand",

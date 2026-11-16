@@ -28,8 +28,6 @@ from mojo.middle.solvers import *  # noqa: F401,F403
 # `import X` survives where `from X import NAME` cannot, is in
 # `mojo/middle/methods_shared.py`'s header comment.
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name
-from mojo.middle.types import _elem_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 
@@ -37,15 +35,6 @@ import mojo.middle.exprtypes as gimple_exprtypes
 # (formal imports that directly; this file re-exports so emit_stmts'
 # `from mojo.middle.stmts_shared import _with_item_alias_name` keeps working).
 from mojo.middle.boundnames import _with_item_alias_name
-
-# The fixed-width integer dtypes whose elements travel as plain int64
-# words. Mirrors `_FW_INT_DTYPE_ANN` in mojo/backend_gimple/emit_exprs.py
-# (the middle tier cannot import the backend tier; keep the two in step).
-# A plain `Int` is deliberately absent: unbounded.
-_FW_INT_DTYPE_ANN_MID = frozenset({
-    'Int8', 'Int16', 'Int32', 'Int64',
-    'UInt8', 'UInt16', 'UInt32', 'UInt64',
-})
 
 def _annotation_container_elem_type(gen, ann, ctype: str) -> str | None:
     """`list[T]` / `List[T]` / `set[T]` / `Set[T]` / `tuple[T, ...]`
@@ -57,16 +46,9 @@ def _annotation_container_elem_type(gen, ann, ctype: str) -> str | None:
     resolved `ctype` really is a list or a set, so a `Dict[K, V]` can never
     be read as "elements are K".
 
-    `int64_t` is never returned for a generic annotation that resolves to
-    it: it is the fallback every element read already assumes, so such an
-    annotation carries no information and must not overwrite a real
-    answer. The exception is a fixed-width integer dtype (`List[Int64]`):
-    it resolves to `int64_t` too, but RECORDING it matters -- an
-    unrecorded element type routes the subscript to the untyped boxed
-    read (dyn-marked, bignum helpers downstream), while the recording
-    routes it to the checked int accessor under the annotation's
-    contract. A plain `Int` element still declines: unbounded elements
-    may be 'I' boxes.
+    `int64_t` is never returned: it is the fallback every element read
+    already assumes, so an annotation that resolves to it carries no
+    information and must not overwrite a real answer.
 
     This is the ONE place the `List[String]`-shaped annotation is turned
     into an element ctype, and there are FOUR paths that can consume a
@@ -91,7 +73,7 @@ def _annotation_container_elem_type(gen, ann, ctype: str) -> str | None:
     inline copies had also drifted — the no-initializer one tested
     `ctype == 'MojoList *'` and so answered for a list but not a set.
     """
-    if not (gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_list(ctype)):
+    if ctype not in ('MojoList *', 'MojoSet *'):
         return None
     # A typed `str` view before any string operation: `ann` arrives
     # unannotated (a str, None or an AST node), and on a bare word the
@@ -111,11 +93,7 @@ def _annotation_container_elem_type(gen, ann, ctype: str) -> str | None:
         _et = gen._resolve_type(_parts[0].strip())
     except Exception:
         return None
-    if _et and not gimple_ctypes.TypeLattice.is_word(_et):
-        return _et
-    if _et and _parts[0].strip() in _FW_INT_DTYPE_ANN_MID:
-        return _et
-    return None
+    return _et if _et and _et != 'int64_t' else None
 
 def _bracket_inner(s: str) -> str:
     """The text between `s`'s FIRST `[` and its final `]`. Not
@@ -172,7 +150,7 @@ def _annotation_dict_nested_val_type(gen, ann) -> str | None:
                         _bracket_inner(v))
                     if len(eparts) == 1 and eparts[0].strip():
                         _e = gen._resolve_type(eparts[0].strip())
-                        return _e if _e and not gimple_ctypes.TypeLattice.is_word(_e) else None
+                        return _e if _e and _e != 'int64_t' else None
     return None
 
 def _iter_ast(n):
@@ -302,7 +280,7 @@ def _note_rtobj_binding(gen, name, vtype, val):
     (`gen._rtobj_kinds`); any other value rebinding the name drops it, because the name is no
     longer known to hold one."""
     kind = gen._rtobj_kinds.get(('v', val))
-    if kind is not None and gimple_ctypes.TypeLattice.is_word(vtype):
+    if kind is not None and vtype == 'int64_t':
         gen._rtobj_kinds[('l', name)] = kind
     else:
         gen._rtobj_kinds.pop(('l', name), None)
@@ -318,8 +296,7 @@ def _assign_target(gen, tgt, et, ev):
             # module GLOBALS: `_write_dest` routes the store to the globals
             # struct, and a `_toplevel` local of the same name would only
             # shadow nothing. The value is coerced to the field's own C type.
-            # The owner-first destination type (one rule for every store; see gimple_codegen).
-            _gdt = gen._global_dst_ctype(tgt.name)
+            _gdt = gen._global_c_decl_types.get(tgt.name) or gen._global_var_types[tgt.name]
             gen._safe_coerce_emit(et, _gdt, ev, gen._write_dest(tgt.name))
             return
         if tgt.name not in gen.var_types:
@@ -341,7 +318,7 @@ def _assign_target(gen, tgt, et, ev):
             # compiler error: in build2, at tree.cc:5208"). The hint's own
             # purpose is upgrading a target off the int64_t default, so it
             # must yield to any type that is not the default itself.
-            _decl_t = et if et and not gimple_ctypes.TypeLattice.is_int_word(et) else (hint or et or 'int64_t')
+            _decl_t = et if et and et not in ('int64_t', 'int') else (hint or et or 'int64_t')
             gen._declare_var(tgt.name, _decl_t)
         # A `None` / `False` / `True` / NULL-string slot read out of a
         # kind-mixed tuple is a BOX, a non-zero heap cell, but the local that
@@ -353,62 +330,19 @@ def _assign_target(gen, tgt, et, ev):
         # parsed was a generator; `for pn, pt in params: self._param_ctype(pn,
         # pt, s)` handed an unannotated parameter's None annotation to
         # `strdup` as a "type".
-        #
-        # `_word_bind_box`, not `_word_may_be_box`: the unbox is this NAME's
-        # representation decision, and a box that arrived through a plain copy
-        # does not make it (see `mojo/middle/valueinfo.py`'s bind/read split).
-        _keep_none_box = (_as_str(tgt.name) in getattr(gen, '_tuple_none_targets', ()))
-        if _keep_none_box and gimple_ctypes.TypeLattice.is_word(et):
-            # An unpack slot whose kind is `none` IS the shared None box; the
-            # generic `mojo_unbox_plain` below would flatten it to 0.
-            gen._word_mark_tagged(_as_str(tgt.name))
-            gen._word_mark_boxed(_as_str(tgt.name))
-            gen._dyn_word_locals.add(_as_str(tgt.name))
-        elif gimple_ctypes.TypeLattice.is_word(et) and gen._word_bind_box(ev):
+        if et == 'int64_t' and ev in getattr(gen, '_boxed_vals', ()):
             _un = gen._new_temp('int64_t')
-            # A boxed element read out of a kind-carrying container keeps its
-            # None as the shared None box (`_tuple_elem_value` flags those
-            # reads); every other bind flattens as before. See
-            # `mojo_unbox_keep_none`.
-            _unbox_fn = ('mojo_unbox_keep_none'
-                         if _as_str(ev) in getattr(gen, '_keep_none_unbox_vals', ())
-                         else 'mojo_unbox_plain')
-            gen._rt_into(_un, _unbox_fn, [f"{ev}"])
-            if gen._word_is_dyn(ev):
-                gen._word_mark_dyn(_un)
-            gen._word_mark_boxed(_un)
-            # A tagged word stays tagged through the bind: the local holds the
-            # same box, and the arithmetic/comparison selectors key off
-            # `_tagged_word_vals` to read it by kind. Without this a call
-            # result bound to a name (`l = eval_const(x)`) was boxed for
-            # printing but read as a plain integer by `l + r`. The NAME is
-            # recorded too, not just the temp: a later read of a plain local
-            # lowers to the name itself, so a temp-only marker never reached
-            # the operand (`a = f(0); print(a * 2)` printed the box address).
-            if gen._word_is_tagged(ev):
-                gen._word_mark_tagged(_un)
-                if (isinstance(tgt, IdentExpr)
-                        and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, _as_str(tgt.name), 'int64_t'))):
-                    _tn = _as_str(tgt.name)
-                    gen._word_mark_tagged(_tn)
-                    gen._word_mark_boxed(_tn)
+            gen._emit(f"  {_un} = mojo_unbox_plain ({ev});")
+            if ev in gen._dyn_word_vals:
+                gen._dyn_word_vals.add(_un)
+            gen._boxed_vals.add(_un)
             ev = _un
-        gen._track_pointer_actual_type(tgt.name, _elem_name(gen.var_types[tgt.name]), ev, et)
-        gen._safe_coerce_emit(et, _elem_name(gen.var_types[tgt.name]), ev, gen._write_dest(tgt.name))
+        gen._track_pointer_actual_type(tgt.name, gen.var_types[tgt.name], ev, et)
+        gen._safe_coerce_emit(et, gen.var_types[tgt.name], ev, gen._write_dest(tgt.name))
         # A word of unknown kind landing in an int64_t local: the local is
         # that word now (see `_dyn_word_locals`).
-        if gen._word_is_dyn(ev) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, tgt.name)):
+        if ev in gen._dyn_word_vals and gen.var_types[tgt.name] == 'int64_t':
             gen._dyn_word_locals.add(tgt.name)
-        else:
-            gen._dyn_word_locals.discard(tgt.name)
-        # A `d[k]` read whose value kind lives on the slot: keep the mapping
-        # only when this assignment forwards that exact temp/word.
-        _dsr = getattr(gen, '_dict_slot_reads', None)
-        if _dsr is not None:
-            if ev in _dsr:
-                _dsr[tgt.name] = _dsr[ev]
-            else:
-                _dsr.pop(tgt.name, None)
         _note_rtobj_binding(gen, tgt.name, et, ev)
         # A `MojoBoundMethod *` value stored into a local whose declared C
         # type is NOT `MojoBoundMethod *` (a var-type-inference join with
@@ -417,7 +351,7 @@ def _assign_target(gen, tgt, et, ev):
         # self.tell`). A later `f()` must dispatch dynamically: a bound
         # method needs `self` re-supplied, a plain fnptr must not. Record
         # the name so _lower_call routes it through mojo_maybe_bound_call_N.
-        if gimple_ctypes.TypeLattice.is_bound_method(et) and not gimple_ctypes.TypeLattice.is_bound_method(gimple_ctypes._var_of(gen, tgt.name)):
+        if et == 'MojoBoundMethod *' and gen.var_types.get(tgt.name) != 'MojoBoundMethod *':
             gen._bm_tainted_locals.add(tgt.name)
             _brt = gen._bound_method_ret_types.get(ev)
             if _brt:
@@ -433,18 +367,18 @@ def _assign_target(gen, tgt, et, ev):
         # (unpacks the dict's keys), not just an ambiguous boxed handle.
         lp = gen._materialize_as_list(et, ev)
         for i, sub in enumerate(tgt.elements):
-            idx64 = gen._cast('int64_t', f"{i}")
+            idx64 = gen._new_val('int64_t', f"(int64_t){i}")
             elem_type = gen._elem_of(lp)
-            suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, lp))
+            suf = gimple_ctypes.TypeLattice.list_suffix(elem_type)
             set_et = elem_type if elem_type != 'unknown' else 'int64_t'
-            sev = gen._rt_call(set_et, f"mojo_list_get_{suf}", [lp, f"{idx64}"])
+            sev = gen._new_val(set_et, f"mojo_list_get_{suf} ({lp}, {idx64})")
             # No element record for the unpacked value at all: each slot is a
             # word whose kind only the runtime knows (`r, p, m = TABLE[k]`
             # over a dict of tuples, `m` a str or None).
-            if (gimple_ctypes.TypeLattice.is_word(set_et) and gen._elem_types.get(lp) is None
+            if (set_et == 'int64_t' and gen._elem_types.get(lp) is None
                     and lp not in gen._tuple_slot_types
                     and lp not in gen._nested_elem_types):
-                gen._word_mark_dyn(sev)
+                gen._dyn_word_vals.add(sev)
             gen._assign_target(sub, set_et, sev)
     elif isinstance(tgt, (gimple_ctypes.MemberExpr, gimple_ctypes.SubscriptExpr)):
         # `obj.a, obj.b = t` / `d[k], x = t`: an attribute or item slot as an
@@ -468,11 +402,11 @@ def _assign_target(gen, tgt, et, ev):
         _tmp = f"_unpk{gen._shadow_seq_box[0]}"
         _tt = et if et else 'int64_t'
         gen._declare_var(_tmp, _tt)
-        gen._safe_coerce_emit(et, _elem_name(gen.var_types[_tmp]), ev, gen._write_dest(_tmp))
-        if gen._word_is_dyn(ev) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, _tmp)):
+        gen._safe_coerce_emit(et, gen.var_types[_tmp], ev, gen._write_dest(_tmp))
+        if ev in gen._dyn_word_vals and gen.var_types[_tmp] == 'int64_t':
             gen._dyn_word_locals.add(_tmp)
         if ev in gen._elem_types:
-            _elem_put(gen, _tmp, gen._elem_types[ev])
+            gen._elem_types[_tmp] = gen._elem_types[ev]
         gen._gen_stmt_AssignStmt(gimple_ctypes.AssignStmt(
             target=tgt,
             value=gimple_ctypes.IdentExpr(name=_tmp, line=getattr(tgt, 'line', 0)),
@@ -533,12 +467,7 @@ def _collect_isinstance_narrowings(gen, cond, out: list) -> None:
         key = gen._narrow_key_for_expr(cond.args[0])
         sn = gen._isinstance_narrow_struct(cond.args[1])
         if key and sn:
-            # `_MojoFloat8Value` is a float8 box word, not a struct pointer: the
-            # narrowed value is the word (emit_calls._lower_float8_value_box).
-            if sn == '_MojoFloat8Value':
-                out.append((key, 'int64_t', cond.args[0]))
-            else:
-                out.append((key, sn + ' *', cond.args[0]))
+            out.append((key, sn + ' *', cond.args[0]))
 
 def _handler_exc_name(gen, h) -> str:
     if h.exc_type is None:
@@ -587,17 +516,9 @@ def _handler_exc_name(gen, h) -> str:
         return h.exc_type
     return None
 
-def _handler_name_text(x) -> str:
-    """`x` (an `ExceptHandler.name`) as text, '' for an absent name. The `isinstance`
-    is the only None test that holds on the compiled path (see `_handler_bind_name`)."""
-    if isinstance(x, str):
-        return x
-    return ''
-
-
 def _handler_bind_name(gen, h) -> str:
     """The real local variable name this handler's body should bind the
-    caught exception to, or '' if it doesn't bind one at all. Usually
+    caught exception to, or None if it doesn't bind one at all. Usually
     just `h.name` (an explicit `except ... as e:`) — but Mojo's `except
     e:` idiom (a bare identifier, no `as`) parses the name into
     `h.exc_type` instead (fire_compiler.py has no symbol table at parse
@@ -606,20 +527,11 @@ def _handler_bind_name(gen, h) -> str:
     `h.name` is empty but `h.exc_type` is a string _handler_exc_name
     does NOT recognize as a real exception type, THAT string is the
     intended bind name instead."""
-    # `_handler_name_text`, not `if h.name:`: a nameless handler stores None in the
-    # `str` field, which the self-hosted compiler holds as the None BOX behind a
-    # non-null `char *` -- truthy, so every nameless handler took the named-binding
-    # branch and lost its `mojo_exc_free` (flow/14, 15, 18, funcs/20, min/try_except).
-    _nm: str = _handler_name_text(h.name)
-    if _nm:
-        return _nm
+    if h.name:
+        return h.name
     if isinstance(h.exc_type, str) and gen._handler_exc_name(h) is None:
         return h.exc_type
-    # '' (not None): `-> str` returning None self-hosts as a non-null garbage
-    # `char *`, so the caller's `if bind_name:` took the named-binding branch
-    # for a nameless handler and skipped the nameless-handler `mojo_exc_free`
-    # (params/08, funcs/20).
-    return ''
+    return None
 
 
 # ---------------------------------------------------------------------------

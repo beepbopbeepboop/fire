@@ -39,8 +39,6 @@ import sys
 HERE = os.path.dirname(os.path.abspath(os.path.dirname(__file__)))
 sys.path.insert(0, HERE)
 
-from exec_budget import COMPILE_TIMEOUT_S
-
 # The one private-scratch helper in the tree, rather than a second
 # mkdtemp-and-rmtree here: `tools/tu_grind.py` and the two x86-64 model scripts
 # want the same three properties (unique, inside `TMPDIR`, removed on the way
@@ -89,18 +87,8 @@ def _run(cmd, cwd, timeout, env=None):
         return -99, b'', b'TIMEOUT'
 
 
-def classify(src, scratch):
-    """Returns (status, detail). `src` is a path relative to the repo root.
-
-    All three children are compiles (the stage2 dump, the gcc syntax check and
-    the `fire.py --dump` reference), so each is bounded by the named compile
-    budget rather than a `timeout` parameter threaded through this helper: a
-    parameter on the `[sys.executable, ...]` reference argv is classified as
-    a run site by `exec_budget.run_budget_sites`, which is not what a dump
-    is. The bound is COMPILE_TIMEOUT_S (600 s) where the parameter defaulted
-    to 180 s; this tool's only caller used that default, and 180 had no
-    measurement behind it.
-    """
+def classify(src, scratch, timeout=180):
+    """Returns (status, detail). `src` is a path relative to the repo root."""
     base = os.path.basename(src).rsplit('.', 1)[0]
     nat_dir = os.path.join(scratch, 'nat')
     py_dir = os.path.join(scratch, 'py')
@@ -116,8 +104,7 @@ def classify(src, scratch):
 
     # Native. `--dump` writes <basename>.ci into CWD, so give it its own dir
     # but keep MOJO_HOME/PYTHONPATH pointed at the repo so imports resolve.
-    rc, out, err = _run([STAGE2, '--dump', abs_src], cwd=nat_dir,
-                        timeout=COMPILE_TIMEOUT_S,
+    rc, out, err = _run([STAGE2, '--dump', abs_src], cwd=nat_dir, timeout=timeout,
                         env={'MOJO_HOME': HERE, 'PYTHONPATH': HERE})
     if rc < 0 or rc >= 128 or rc not in (0,):
         return 'CRASH', 'rc=%d %s' % (rc, err.decode('utf8', 'replace')[-300:])
@@ -127,7 +114,7 @@ def classify(src, scratch):
     # gcc syntax check on the native output
     rc2, _, err2 = _run([GCC, '-fgimple', '-fsyntax-only', '-I',
                          os.path.join(HERE, 'runtime'), '-x', 'c', nat_ci],
-                        cwd=HERE, timeout=COMPILE_TIMEOUT_S)
+                        cwd=HERE, timeout=timeout)
     if rc2 != 0:
         n = err2.decode('utf8', 'replace').count('error:')
         first = [l for l in err2.decode('utf8', 'replace').splitlines()
@@ -136,8 +123,7 @@ def classify(src, scratch):
 
     # Reference
     rc3, _, err3 = _run([sys.executable, os.path.join(HERE, 'fire.py'),
-                         '--dump', abs_src], cwd=py_dir,
-                        timeout=COMPILE_TIMEOUT_S,
+                         '--dump', abs_src], cwd=py_dir, timeout=timeout,
                         env={'MOJO_HOME': HERE, 'PYTHONPATH': HERE})
     if rc3 != 0 or not os.path.exists(py_ci):
         return 'PYFAIL', 'python side rc=%d' % rc3

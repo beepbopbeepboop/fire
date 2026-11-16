@@ -9,12 +9,10 @@ struct/bracket-parameter annotation utilities. Bodies, comments, and
 module-level constants are byte-identical to their originals.
 """
 from __future__ import annotations
-from fire_compiler import _ann_absent
 import re
-from mojo.middle.types import TypeLattice, _LIBM_FN_RETVALS,_C_RESERVED_FUNCS, _FORCE_RENAME_RESERVED, _split_top_level_commas, _used_idents_node, _elem_name, _CPP_CALLABLE_CTYPE, _CPP_CALLABLE_CTYPE_1ARG, _CPP_CALLABLE_CTYPE_STARARGS, _CPP_CALLABLE_CTYPE_KWARGS, _CPP_CALLABLE_CTYPE_STAR_KW, _FLOAT_TYPES, _SIGNED_INT_TRUE_DIV_TYPES
-from mojo.middle.types import _base_ctype
+from mojo.middle.types import _C_RESERVED_FUNCS, _FORCE_RENAME_RESERVED, _split_top_level_commas, _used_idents_node, _CPP_CALLABLE_CTYPE, _CPP_CALLABLE_CTYPE_1ARG, _CPP_CALLABLE_CTYPE_STARARGS, _CPP_CALLABLE_CTYPE_KWARGS, _CPP_CALLABLE_CTYPE_STAR_KW, _FLOAT_TYPES, _SIGNED_INT_TRUE_DIV_TYPES
 import dataclasses
-from fire_compiler import is_fstring_literal, for_target_names, AugAssignStmt, MultiAssignStmt, WalrusExpr, VarDecl, WithStmt, TryStmt, IntLiteral, FloatLiteral, StringLiteral, BoolLiteral, IdentExpr, NoneLiteral, BinaryOp, UnaryOp, CompareChain, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, FunctionDef, ReturnStmt, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _as_set, _as_list, _signed_int64, ForStmt, IfStmt, MatchStmt, StructDef, AssignStmt
+from fire_compiler import is_fstring_literal, for_target_names, AugAssignStmt, MultiAssignStmt, WalrusExpr, VarDecl, WithStmt, TryStmt, IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, IdentExpr, BinaryOp, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, FunctionDef, ReturnStmt, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _as_set, _signed_int64, ForStmt, IfStmt, MatchStmt, StructDef, AssignStmt
 _WALK_FIELD_NAMES_CACHE: dict[type, tuple] = {}
 # Whether a node's CLASS is a dataclass, cached beside the field names for
 # the same reason and on the same key. `dataclasses.is_dataclass` is a pure
@@ -68,44 +66,6 @@ _WALK_AST_MAX_DEPTH = 900
 # at each module boundary as well (baseline: 19,480,348).
 _WALK_AST_MEMO: dict = {}
 _WALK_AST_PARENTS: dict = {}
-_NO_EDGES: list = []   # the shared, never-mutated default of the `.get` reads on these tables
-# A sibling of the walk memo for WHOLE-TREE DERIVED indices: a census or
-# table built from walking a statement list, keyed the same way (id of the
-# list, the list itself held so the address cannot be reused, e.g.
-# `literal_bindings.binding_index`'s binder census). It shares the walk
-# memo's two lifecycle points rather than inventing its own: a node mutated
-# after the index was built invalidates EVERY entry that contains it through
-# the same parent-edge walk (`_walk_ast_invalidate` drops both memos' entries
-# in one loop), and the compile boundary drops both. That is exactly the
-# safety contract the binder census needs: the import-closure scan re-asks
-# "who binds what in module C" once per module per pass per module compiled,
-# and without the memo the per-level re-derivation of the cumulative tree is
-# what took the `do_imports` compile of a snippet importing `build_config`
-# past the sqliteruntime suite's timeout (bugs/MIDDLE_coro_import_compile_
-# hangs_on_large_modules).
-_WALK_INDEX_MEMO: dict = {}
-
-# How many node-list ELEMENTS the walk memo holds, and the most it is allowed to hold before it is dropped
-# whole (see `_walk_ast`). `_WALK_BUILD_DEPTH` is non-zero while a derived index is being built, during
-# which the memo must not be dropped (the index's own entry is written after its build returns and is
-# found for invalidation only through edges the build's walks recorded).
-_WALK_MEMO_ELEMS: list[int] = [0]
-_WALK_MEMO_MAX_ELEMS = 6000000
-_WALK_BUILD_DEPTH: list[int] = [0]
-
-
-def _nid(node) -> int:
-    """The memo key of `node`: `id(node) * 2 + 1`.
-
-    Not the bare address. The self-hosted runtime classifies a raw integer dict
-    key by looking its VALUE up among the live containers (`mojo_dict_key_for`),
-    so `memo[id(some_list)]` raised "unhashable type: 'list'" -- the integer
-    equalled a registered list's address -- and the compiled compiler died in
-    `_walk_ast_invalidate` on the first struct it registered. An address is
-    16-aligned, so an odd number can never equal one; doubling keeps distinct
-    nodes distinct."""
-    return id(node) * 2 + 1
-
 
 
 def _walk_ast_invalidate(node) -> None:
@@ -129,21 +89,20 @@ def _walk_ast_invalidate(node) -> None:
 
     Cycles are possible in a walked graph (the walk itself is depth-capped,
     so it survives one), hence the `seen` set rather than a plain loop."""
-    stack: list = [_nid(node)]
-    seen: set = set()
+    stack = [id(node)]
+    seen = set()
     while stack:
-        k: int = stack.pop()
+        k = stack.pop()
         if k in seen:
             continue
         seen.add(k)
         if k in _WALK_AST_MEMO:
             del _WALK_AST_MEMO[k]
-        if k in _WALK_INDEX_MEMO:
-            del _WALK_INDEX_MEMO[k]
-        par: list = _as_list(_WALK_AST_PARENTS.get(k, []))
-        for p in par:
-            if p not in seen:
-                stack.append(p)
+        par = _WALK_AST_PARENTS.get(k)
+        if par is not None:
+            for p in par:
+                if p not in seen:
+                    stack.append(p)
 
 
 def _walk_ast_reset() -> None:
@@ -158,9 +117,7 @@ def _walk_ast_reset() -> None:
     (`compile_stdlib.py`, the test runners) would retain every AST it ever
     walked."""
     _WALK_AST_MEMO.clear()
-    _WALK_INDEX_MEMO.clear()
     _WALK_AST_PARENTS.clear()
-    _WALK_MEMO_ELEMS[0] = 0
     # The field-names / dataclass caches are also keyed on node types and
     # retain (type -> tuple/bool) entries for every node type ever walked;
     # drop them at the same compile boundary so they do not accumulate
@@ -201,33 +158,23 @@ def _walk_ast_into(node, out, _depth=0, _from=0):
     if node is None:
         return
     if _from:
-        _nk = _nid(node)
-        # Membership, not `.get(_nk, [])`: the default list was allocated on EVERY visit,
-        # hit or miss, and a compiled list is never freed.
-        if _nk in _WALK_AST_PARENTS:
-            # `.get(_nk, _NO_EDGES)`, not `_WALK_AST_PARENTS[_nk]`: compiled, an Int-keyed SUBSCRIPT
-            # read formats the key as a decimal in a pooled block and never releases it (the record
-            # kept for a later escape re-reads the key text), one leaked block per node per walk
-            # (9.3M live in a whole-closure compile). The `.get` read releases it. The default is
-            # never mutated: the append below runs only when the list has an element.
-            _par: list = _as_list(_WALK_AST_PARENTS.get(_nk, _NO_EDGES))
-            if len(_par) == 0:
-                _WALK_AST_PARENTS[_nk] = [_from]
-            elif _par[-1] != _from:
-                # One dict write per descended node, which the memo is what makes
-                # affordable: a descent only happens on a cache MISS, so this is
-                # once per node per compile and not once per visit.
-                _par.append(_from)
-        else:
+        _nk = id(node)
+        _par = _WALK_AST_PARENTS.get(_nk)
+        if _par is None:
             _WALK_AST_PARENTS[_nk] = [_from]
+        elif _par[-1] != _from:
+            # One dict write per descended node, which the memo is what makes
+            # affordable: a descent only happens on a cache MISS, so this is
+            # once per node per compile and not once per visit.
+            _par.append(_from)
     if _depth > _WALK_AST_MAX_DEPTH:
         return
     if isinstance(node, list) or isinstance(node, tuple):
-        _lk = _nid(node)
+        _lk = id(node)
         for item in node:
             _walk_ast_into(item, out, _depth + 1, _lk)
         return
-    _self_id = _nid(node)
+    _self_id = id(node)
     out.append(node)
     if isinstance(node, type):
         return
@@ -298,65 +245,14 @@ def _walk_ast(node):
 
     A one-node result is not memoized: it is a leaf, so there is nothing to
     reuse, and caching it would pin every distinct scalar ever walked."""
-    key = _nid(node)
-    if key in _WALK_AST_MEMO:
-        hit: list = _as_list(_WALK_AST_MEMO.get(key, _NO_EDGES))    # `.get`: see `_walk_ast_into`
-        if len(hit) == 2:
-            return _as_list(hit[1])
+    key = id(node)
+    hit = _WALK_AST_MEMO.get(key)
+    if hit is not None:
+        return hit[1]
     out = []
     _walk_ast_into(node, out)
     if len(out) > 1:
         _WALK_AST_MEMO[key] = (node, out)
-        # Every module of a whole-closure compile walks its own tree and every enclosing statement
-        # list, so the memo's node lists hold each node once per enclosing root (measured: 36M
-        # elements over 5.5M distinct nodes four minutes in) and, in the self-hosted binary, are
-        # never freed. Past the cap the whole memo is dropped, as at a compile boundary: it is only a
-        # cache, and the next ask re-walks. Not while a derived index is mid-build.
-        _WALK_MEMO_ELEMS[0] = _WALK_MEMO_ELEMS[0] + len(out)
-        if _WALK_MEMO_ELEMS[0] > _WALK_MEMO_MAX_ELEMS and _WALK_BUILD_DEPTH[0] == 0:
-            _walk_ast_reset()
-    return out
-
-def _walk_derived_index(stmts: list, build) -> object:
-    """A whole-tree DERIVED index over the statement list `stmts`, memoized
-    with the walk memo's own lifecycle.
-
-    `build(stmts)` is called exactly once per (list, mutation): the first
-    call builds and pins the answer under `id(stmts)`, and every later call
-    for the SAME list object returns that pinned answer without touching the
-    tree. The one consumer is the binder census in
-    `literal_bindings.binding_index`, and that census is the per-level
-    re-ask the memo exists to kill: the import-closure scan calls it once
-    per OTHER module in the closure, twice per pass, for EVERY module it
-    compiles (`coro._scan_callsite_param_kinds` -> `_module_literal_env`,
-    `module_gen`'s call-site evidence passes) — O(N^2) re-derivation of the
-    cumulative tree before, one build per module after.
-
-    Safety is inherited, not re-argued. The answer is stale exactly when the
-    tree it was built from is mutated, and a mutation is never silent in this
-    compiler: every write site calls `_walk_ast_invalidate(<the node it
-    wrote>)`, whose parent-edge walk drops every entry that CONTAINS the node
-    — including this one, because the walk that `build` ran (a `_walk_ast`)
-    recorded the edge from the list down to each node it reached. So a
-    mutation inside `stmts` drops the entry at `id(stmts)` and the next call
-    rebuilds; `_walk_ast_reset` drops it whole at the compile boundary. The
-    entry holds `stmts` itself (a strong reference), so its address cannot be
-    handed to a different list while the entry lives — hazard 2, closed the
-    same way the walk memo closes it.
-
-    `build` must run a `_walk_ast` over `stmts` before returning, so the
-    parent edges that make invalidation findable are recorded in the same
-    call that produces the answer — the memo entry is written AFTER `build`
-    returns, and a write-site invalidation can only find it through edges the
-    walk already recorded."""
-    key = _nid(stmts)
-    hit: list = _as_list(_WALK_INDEX_MEMO.get(key, _NO_EDGES))
-    if len(hit) == 2:
-        return hit[1]
-    _WALK_BUILD_DEPTH[0] = _WALK_BUILD_DEPTH[0] + 1
-    out = build(stmts)
-    _WALK_BUILD_DEPTH[0] = _WALK_BUILD_DEPTH[0] - 1
-    _WALK_INDEX_MEMO[key] = (stmts, out)
     return out
 
 class _UnsupportedGeneratorShape(Exception):
@@ -481,25 +377,7 @@ def _async_quick_eligible(fn: FunctionDef, known_async_names=frozenset()) -> boo
                 continue
             if isinstance(v, IdentExpr):
                 continue
-            if isinstance(v, MemberExpr):
-                # `await self.c` / `await obj.c`: awaiting a stored
-                # handle held in a field -- the dynamic-await shape
-                # `_cpx_await_expr`'s non-call branch lowers through
-                # the type-erased `_mojoasync_DynAwaiter` (the handle
-                # word's producing unit is not statically known here).
-                continue
-            if isinstance(v, CallExpr) and isinstance(v.func, MemberExpr) and (v.func.member in known_async_names) and (not getattr(v, 'kwargs', None)):
-                continue
             if isinstance(v, CallExpr) and isinstance(v.func, MemberExpr) and (v.func.member == 'wait') and (not v.args) and (not getattr(v, 'kwargs', None)):
-                continue
-            if isinstance(v, CallExpr) and isinstance(v.func, (IdentExpr, MemberExpr)):
-                # Allow awaiting a callable value passed with variable arity,
-                # e.g. contextlib's _exit_wrapper/callback(*args, **kwds),
-                # inner/func(*args, **kwds), or a plain call like
-                # `await cb(exc_type, exc, tb)`. The arity/delegation
-                # decision is deferred to runtime in _gen_cpp_async_unit
-                # and _cpp_try_unpack_call / _cpp_dyn_call_expr.
-                # (Bare `await <ident>` was already accepted here.)
                 continue
             return False
     return True
@@ -568,7 +446,7 @@ def _async_gen_quick_eligible(fn: FunctionDef, known_async_names=frozenset()) ->
     both true).
 
     Parameters ARE supported (see bugs/hard/
-    CODEGEN_async_gen_params_silent_regression for the full history).
+    CODEGEN_async_gen_params_silent_regression.md for the full history).
     Phase 7 (commit 1b736d7) first taught `_gen_cpp_async_generator_unit`
     to emit a real parametrized C++ signature, but the ONLY real
     consumption path -- `_cpp_async_for_stmt` (`async for x in f(<args>):`)
@@ -609,102 +487,10 @@ def _async_gen_quick_eligible(fn: FunctionDef, known_async_names=frozenset()) ->
                 continue
             if _is_asyncio_sock_recv_call(n.value):
                 continue
-            if isinstance(n.value, (IdentExpr, MemberExpr)):
-                # `await c` / `await self.c` inside an async generator:
-                # the same stored-handle dynamic await plain async
-                # functions use (see _async_quick_eligible).
-                continue
             return False
     return True
 
-def async_method_key(struct_name: str, method_name: str) -> str:
-    """The `_async_api` key a compiled struct's `async def` METHOD is
-    registered under: `<Struct>.<method>`. A dot cannot occur in a Mojo
-    identifier, so a qualified key can never collide with a top-level
-    function's bare name, and two classes that each define `m` get two
-    keys (and two units, `_mojoasync_<Struct>_<m>`) instead of one slot
-    that the second definition silently overwrites. Written by module_gen's
-    async pass 2, read by `resolve_async_method_api` and cpp_core's await
-    arm -- the one place the spelling lives."""
-    return f"{struct_name}.{method_name}"
-
-def async_callee_first_order(items: list) -> list:
-    """Reorder `(key, FunctionDef)` pairs so every async callee is lowered
-    before the async function that awaits it.
-
-    Module_gen's async pass 2 registers each compiled unit in `_async_api`
-    as it goes, and an `await <call>` / `await <recv>.<method>(...)` site
-    resolves only against units already registered (the callee's typed
-    awaiter/impl must exist earlier in the TU). Pass 2 used to visit the
-    functions in plain name order, so `__aexit__` (which sorts before
-    `athrow`) was lowered before `Gen.athrow` existed and its
-    `await self.gen.athrow(...)` was refused as an unsupported shape.
-
-    The input order is kept wherever no dependency forces a change (a
-    depth-first post-order over the input sequence), so output is
-    deterministic. Dependencies are over-approximated by callee NAME: any
-    call target `f(...)` or `x.f(...)` in a body counts as a dependency on
-    every pending item named `f`. That can only reorder, never drop or
-    duplicate an item, and an extra edge between two same-named units is
-    harmless. A cycle (mutual recursion) is broken at the back edge, which
-    is the same position the unordered walk would have used."""
-    by_name: dict[str, list[int]] = {}
-    for _idx, (_key, _fn) in enumerate(items):
-        by_name.setdefault(str(getattr(_fn, 'name', '')), []).append(_idx)
-    deps: list[list[int]] = []
-    for _idx, (_key, _fn) in enumerate(items):
-        _called: set[str] = set()
-        for _n in _walk_ast(getattr(_fn, 'body', None) or []):
-            if isinstance(_n, CallExpr):
-                if isinstance(_n.func, IdentExpr):
-                    _called.add(str(_n.func.name))
-                elif isinstance(_n.func, MemberExpr):
-                    _called.add(str(_n.func.member))
-        deps.append(sorted({_j for _nm in _called for _j in by_name.get(_nm, ())
-                            if _j != _idx}))
-    _state = [0] * len(items)  # 0 unvisited, 1 on the stack, 2 emitted
-    _order: list = []
-
-    def _visit(_i: int) -> None:
-        if _state[_i]:
-            return
-        _state[_i] = 1
-        for _j in deps[_i]:
-            _visit(_j)
-        _state[_i] = 2
-        _order.append(items[_i])
-
-    for _i in range(len(items)):
-        _visit(_i)
-    return _order
-
-
-def resolve_async_method_api(async_api: dict, method_name: str, recv_ctype: str | None) -> dict | None:
-    """The `_async_api` entry an `await <recv>.<method>(...)` dispatches to,
-    or None (the caller refuses the shape, it never guesses).
-
-    - Receiver's static type is a struct pointer (`A *`): only that struct's
-      own `<A>.<method>` entry can answer. A miss is None, NOT the entry of
-      some other class's `async def` of the same name -- that is the
-      wrong-unit dispatch this key scheme exists to prevent. A non-pointer
-      type (an int, a str...) can never be a struct method receiver, and its
-      `<T>.<method>` key cannot be registered, so it misses the same way.
-    - Receiver type unknown (None): answer only when exactly one registered
-      method unit carries that name, however many keys alias it (an
-      inherited method is registered under every subclass's key and is still
-      one unit). Two different units share the name -> None, which the
-      caller reports as an unsupported shape instead of emitting either.
-    """
-    if recv_ctype is not None:
-        if not TypeLattice.ends_in_star(recv_ctype):
-            return None
-        return async_api.get(async_method_key(_base_ctype(recv_ctype), method_name))
-    suffix = '.' + method_name
-    units = {id(v): v for k, v in async_api.items() if k.endswith(suffix)}
-    return next(iter(units.values())) if len(units) == 1 else None
-
-def _await_call_ctype(e: 'AwaitExpr', async_api: dict | None, closure_api: dict | None=None,
-                      known: dict | None=None, recv_ctype: str | None=None) -> str | None:
+def _await_call_ctype(e: 'AwaitExpr', async_api: dict | None, closure_api: dict | None=None) -> str | None:
     """Resolves `await <call>`'s contributed scalar type when `<call>` is a
     bare, no-argument call to ANOTHER async function this same module
     compile has already itself lowered to the C++20-coroutine path
@@ -717,39 +503,13 @@ def _await_call_ctype(e: 'AwaitExpr', async_api: dict | None, closure_api: dict 
     statement via GimpleGen._cpp_stmt's own AwaitExpr case, never as a
     value-producing sub-expression — so a caller that reaches this helper
     with a sleep-shaped `e.value` still correctly falls through to None
-    (unsupported) below, exactly like any other unresolvable shape.
-
-    `known` (the unit's declared name -> ctype map, threaded by
-    _infer_simple_expr_ctype) widens this one more shape: `await <call>`
-    through a WORD-typed callable PARAMETER/local whose callee is NOT a
-    compiled async function this module knows. That dynamic call lowers
-    through the generic `_mojoasync_DynAwaiter` (see _cpx_await_expr's
-    parameter-callee fallback), whose `await_resume` yields ONE int64_t
-    word, so the awaited value contributes int64_t exactly like the
-    stored-handle shapes below. Real shape: Lib/contextlib.py's
-    `return await func(*args, **kwds)` in AsyncContextDecorator's `inner`.
-    A callee that is not such a word stays None — the honest refusal."""
+    (unsupported) below, exactly like any other unresolvable shape."""
     call = e.value
     if _is_asyncio_sock_recv_call(call):
         return 'int64_t'
-    # `await anext(g)`: an async generator VALUE's yielded word (only int64_t
-    # yields have one -- see _gen_cpp_async_generator_unit's agen_word gate).
-    if (isinstance(call, CallExpr) and isinstance(call.func, IdentExpr)
-            and call.func.name == 'anext' and len(call.args) == 1
-            and not getattr(call, 'kwargs', None)):
-        return 'int64_t'
     if isinstance(call, IdentExpr):
         return 'int64_t'
-    if isinstance(call, MemberExpr):
-        # `await self.c` / `await obj.c` -- a stored handle awaited
-        # through the type-erased dynamic awaiter, which returns one
-        # int64_t word (see `_cpx_await_expr`'s non-call branch).
-        return 'int64_t'
     if isinstance(call, CallExpr) and isinstance(call.func, MemberExpr) and (call.func.member == 'wait') and (not call.args) and (not getattr(call, 'kwargs', None)):
-        return 'int64_t'
-    # `await g.athrow(exc)`: the next yielded word of the async generator
-    # VALUE (only int64_t yields have one -- the same gate as `anext` above).
-    if isinstance(call, CallExpr) and isinstance(call.func, MemberExpr) and (call.func.member == 'athrow') and (len(call.args) == 1) and (not getattr(call, 'kwargs', None)):
         return 'int64_t'
     if isinstance(call, CallExpr) and isinstance(call.func, IdentExpr) and (call.func.name in ('create_task', 'create_raising_task')) and (len(call.args) == 1) and (not getattr(call, 'kwargs', None)):
         call = call.args[0]
@@ -758,30 +518,9 @@ def _await_call_ctype(e: 'AwaitExpr', async_api: dict | None, closure_api: dict 
     if getattr(call, 'kwargs', None):
         return None
     if isinstance(call.func, IdentExpr):
-        api = async_api.get(call.func.name) if async_api is not None else None
-        if api is not None:
-            return api.get('value_ctype')
-        # A word-typed callable parameter/local -- a DYNAMIC awaitable call,
-        # not a compiled async function this module knows by name. The
-        # lowering drives it through the generic `_mojoasync_DynAwaiter`
-        # (see _cpx_await_expr's parameter-callee fallback), whose
-        # `await_resume` yields ONE int64_t word, so the awaited value
-        # contributes int64_t exactly like the stored-handle shapes above.
-        # `known` is the same name -> ctype map `_cpp_dyn_call_expr`'s gate
-        # reads (`gen._cpp_declared`); a word/cstr entry is that gate's
-        # word test. When the callee is not such a word (truly unknown), this
-        # stays None and the honest refusal stands -- and if the emission side
-        # does not in fact produce a DynAwaiter for it, that emission refuses
-        # first (body lowering runs before this value-ctype walk), so the
-        # looser inference here can never yield a wrong-but-compiled module.
-        if known is not None and TypeLattice.is_word_or_cstr(known.get(call.func.name)):
-            return 'int64_t'
-        return None
-    # Step J: `await <recv>.<method>(...)` -- a compiled async METHOD, resolved
-    # through its receiver's static type exactly as _cpx_await_expr's
-    # MemberExpr arm resolves it (see resolve_async_method_api).
-    if isinstance(call.func, MemberExpr) and (async_api is not None):
-        api = resolve_async_method_api(async_api, call.func.member, recv_ctype)
+        if async_api is None:
+            return None
+        api = async_api.get(call.func.name)
         return api.get('value_ctype') if api else None
     if isinstance(call.func, SubscriptExpr) and isinstance(call.func.obj, IdentExpr) and (closure_api is not None):
         api = closure_api.get(call.func.obj.name)
@@ -931,17 +670,7 @@ def record_bool_params(gen, node) -> None:
         _pn = _as_str(_p[0])
         if not _pn or _pn.startswith('*'):
             continue
-        if not _ann_absent(_p[1]) and TypeLattice.is_cpp_bool(_as_str(_p[1]).strip()):
-            _names.add(_pn)
-            continue
-        # An UNANNOTATED parameter whose DEFAULT is a bool literal
-        # (`def configure(..., verbose=False)`) is bool-valued for the same
-        # reason and with the same evidence: the default IS a Python bool, so
-        # every value bound to it comes from a `True`/`False` argument (or
-        # that default). Without this `print(verbose)` formatted the C `int`
-        # as `0` where CPython prints `False` (params/30).
-        _dfl = (getattr(node, 'param_defaults', None) or {}).get(_pn)
-        if isinstance(_dfl, BoolLiteral):
+        if _p[1] is not None and _as_str(_p[1]).strip() == 'bool':
             _names.add(_pn)
 
 
@@ -971,56 +700,6 @@ def bool_param_in_scope(gen, name: str) -> bool:
         if _names is not None and name in _names:
             return True
     return False
-
-
-def bool_default_param_in_scope(gen, name: str) -> bool:
-    """Is `name` a parameter of the function being lowered whose DECLARED
-    DEFAULT is a bool literal (`def configure(*, verbose=False)`)?
-
-    The fourth source of bool evidence, beside the `bool` annotation
-    (`bool_param_in_scope`), a field's annotation and a recorded local. A
-    parameter is the one binding whose value the codegen may never see: an
-    omitted argument is padded with the declared default, and when that
-    default is `False` the value IS a Python bool — but the parameter's C slot
-    is the plain `int64_t` word (defaults are not type evidence for
-    `_param_ctype`'s bool case, because a call site may pass an int), so
-    `print(verbose)` printed `0` where CPython prints `False` (params/30).
-
-    Only an UNANNOTATED parameter is asked: an annotation is stronger evidence
-    and `bool_param_in_scope` already answers it, and a parameter annotated
-    `Int` beside a `False` default is genuinely an int.
-
-    The function is resolved through `_analysis_funcs`, the same
-    plain-uniquely-named-def table the return-type proofs use, so an overload
-    set or a method simply answers False and keeps its previous formatting.
-    """
-    _cf = _as_str(getattr(gen, 'current_func_name', '') or '')
-    if not _cf or not name:
-        return False
-    _fd = (getattr(gen, '_analysis_funcs', None) or {}).get(_cf)
-    if _fd is None:
-        return False
-    _dflts = getattr(_fd, 'param_defaults', None) or {}
-    _d = _dflts.get(name)
-    if not isinstance(_d, BoolLiteral):
-        return False
-    for _p in (getattr(_fd, 'params', None) or []):
-        if isinstance(_p, (tuple, list)) and len(_p) > 1 and _as_str(_p[0]) == name:
-            return _ann_absent(_p[1])
-    return False
-
-
-def is_none_literal_expr(e) -> bool:
-    """Is this AST expression the literal `None`?
-
-    The parser spells `None` as a bare `IdentExpr('None')`; a `NoneLiteral`
-    node is accepted too (fire_compiler defines it, and a producer that builds
-    one must not be missed). This is the one definition: the GIR backend's
-    list-literal slot kinds (`emit_exprs`), its node predicate (`emit_infra`),
-    and the resolver's literal-shape checks (`resolve_shared`) all import it.
-    """
-    return isinstance(e, NoneLiteral) or (
-        isinstance(e, IdentExpr) and TypeLattice.is_none_type(_as_str(e.name)))
 
 
 def is_python_bool_expr(gen, node) -> bool:
@@ -1067,80 +746,25 @@ def is_python_bool_expr(gen, node) -> bool:
 
     Best-effort by contract: a node nothing can type simply answers False,
     which is the pre-existing behaviour of every caller."""
-    # `and`/`or` return one of their OPERANDS, not a bool. When only one
-    # operand is bool-valued, the result can be a string/None/list, and
-    # formatting it as a bool printed the pointer's truthiness ("True")
-    # instead of the selected value (`off or 'fallback'` -> "fallback").
-    _op = getattr(node, 'op', None)
-    if _op in ('and', 'or') and hasattr(node, 'left') and hasattr(node, 'right'):
-        return (is_python_bool_expr(gen, node.left)
-                and is_python_bool_expr(gen, node.right))
     if isinstance(node, BoolLiteral):
         return True
-    if isinstance(node, IdentExpr) and _name_set_has(getattr(gen, '_bool_valued', None), node.name):
+    if isinstance(node, IdentExpr) and node.name in getattr(gen, '_bool_valued', ()):
         return True
     if isinstance(node, IdentExpr) and bool_param_in_scope(gen, _as_str(node.name)):
-        return True
-    if isinstance(node, IdentExpr) and bool_default_param_in_scope(gen, _as_str(node.name)):
-        # `def f(*, verbose=False)` + `print(verbose)`: the padded default IS
-        # a bool, though the parameter's slot is a plain word. See the
-        # predicate's own docstring.
-        return True
-    # A bare-imported module global whose defining value is a Python bool
-    # (`from helper import FLAG` with `FLAG = True`). Its accessor is a C
-    # `int`, so the bool-ness is recorded beside it. A same-named LOCAL
-    # shadows the import exactly as `_lower_IdentExpr` decides, so the local
-    # wins here too.
-    if (isinstance(node, IdentExpr)
-            and _as_str(node.name) in getattr(gen, '_imported_global_bool', ())
-            and _as_str(node.name) not in getattr(gen, 'var_types', {})):
-        return True
-    # A module-alias-qualified global whose defining value is a Python bool
-    # (`import helper as h`, `h.FLAG` with `FLAG = True`): the same accessor
-    # and the same bool-ness record as the bare `from` spelling above, keyed
-    # by the alias. A local of the same name shadows the alias, as it does
-    # in `_lower_MemberExpr`.
-    if (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)
-            and (_as_str(node.obj.name), _as_str(node.member))
-            in getattr(gen, '_imported_alias_global_bool', ())
-            and _as_str(node.obj.name) not in getattr(gen, 'var_types', {})):
         return True
     if isinstance(node, MemberExpr):
         return _is_python_bool_field(gen, node)
     if isinstance(node, CallExpr):
-        # `bool(x)` IS a Python bool value, whatever x is: `print(bool(-1))`
-        # must say `True`, not the integer 1 the C `int` result otherwise
-        # prints as (params/33's `bool(get_count(3))`). The builtin is
-        # checked before the recorded-return arm below because its own
-        # symbol returns the plain `int` this predicate exists to see
-        # through; a module that shadows the name with its own `def bool`
-        # keeps whatever that definition's return says.
-        if (isinstance(node.func, IdentExpr)
-                and TypeLattice.is_cpp_bool(_as_str(node.func.name))
-                and not gen._locally_binds_name('bool')
-                and 'bool' not in getattr(gen, 'imported_symbols', ())):
-            return True
         # The read of a boxed (nested-def captured) local: `__mojo_box_get_i64(n)`
         # holds the bool iff `n` was bound to one (`_record_bool_valued` looks
         # through the `__mojo_box_new_i64(...)` of the first binding).
-        if (isinstance(node.func, IdentExpr) and _as_str(node.func.name) == '__mojo_box_get_i64'
+        if (isinstance(node.func, IdentExpr) and node.func.name == '__mojo_box_get_i64'
                 and len(node.args) == 1 and isinstance(node.args[0], IdentExpr)
-                and _name_set_has(getattr(gen, '_bool_valued', None), node.args[0].name)):
+                and node.args[0].name in getattr(gen, '_bool_valued', ())):
             return True
-        # A call to a plain function whose return type is `_Bool`
-        # (`def is_pos(n): return n > 0`): its result is a bool VALUE, so
-        # `[is_pos(1)]`, `{'k': is_pos(3)}` and `(True, is_pos(0))` print
-        # True/False, not 1/0. A name with several same-named definitions has
-        # no single return type to read, so it is left alone.
-        if isinstance(node.func, IdentExpr):
-            _fname = _as_str(node.func.name)
-            _ov = (getattr(gen, '_local_def_overloads', None) or {}).get(_fname)
-            if (not (_ov and len(_ov) >= 2)
-                    and TypeLattice.is_bool(_as_str(gen.func_return_types.get(_fname, '')))):
-                return True
         return _is_python_bool_method(gen, node)
     try:
-        return TypeLattice.is_bool(gen._quick_type(node))
+        return gen._quick_type(node) == '_Bool'
     except Exception:
         return False
 
@@ -1197,7 +821,7 @@ def _is_python_bool_field(gen, node) -> bool:
         if _sn and _name_set_has(_bf.get(_sn), _member):
             return True
     for _rt in _receiver_ctypes(gen, _recv):
-        if not _rt or not TypeLattice.ends_in_star(_rt):
+        if not _rt or not _rt.endswith(' *'):
             continue
         _rsn = _struct_name_of(_rt)
         if _rsn and _name_set_has(_bf.get(_rsn), _member):
@@ -1217,7 +841,7 @@ def _is_python_bool_method(gen, node) -> bool:
     Note that `b.get() == True` was ALREADY right, because the comparison
     produces a `_Bool`; a test that only checked the equality would pass
     while every printing spelling was wrong, which is the same trap
-    `CODEGEN_repr_of_a_bool_prints_1` documents for print vs repr.
+    `CODEGEN_repr_of_a_bool_prints_1.md` documents for print vs repr.
 
     `struct_bool_methods` records only methods whose EVERY `return` hands
     back a bool field (see module_gen.py's second per-method loop), so a
@@ -1237,7 +861,7 @@ def _is_python_bool_method(gen, node) -> bool:
     if not _bm:
         return False
     for _rt in _receiver_ctypes(gen, _f.obj):
-        if not _rt or not TypeLattice.ends_in_star(_rt):
+        if not _rt or not _rt.endswith(' *'):
             continue
         if _name_set_has(_bm.get(_struct_name_of(_rt)), _as_str_node(_f.member)):
             return True
@@ -1278,18 +902,11 @@ def _is_known_struct_ptr_ctype(ctype, known_structs) -> bool:
     arbitrary/unvalidated pointer-ish string — `known_structs` (a set of
     struct names this compile actually has a layout for, e.g.
     `self.struct_field_types.keys()`) is the single source of truth this
-    checks against. THE one definition of "is this really a struct
-    pointer": the yield join in `_generator_value_ctype`, the struct-yield
-    site marking in the cpp emitter (`_cps_expr_stmt`, cpp_core.py), and
-    the gimple_codegen/resolve_shared checks all ask it here rather than
-    re-deriving a second notion (the ratchet's `endswith(' *')` spelling
-    it replaced answered only the one `' *'` shape)."""
-    return known_structs is not None and isinstance(ctype, str) and TypeLattice.ends_in_star(ctype) and (_base_ctype(ctype) in known_structs)
-
-# Single-link comparison operators a BinaryOp node can carry (the chained form is
-# a CompareChain). Every one of them is a truth value, whatever its operands are.
-_COMPARISON_OPS = ('==', '!=', '<', '<=', '>', '>=', 'in', 'not in', 'is', 'is not')
-
+    checks against, mirroring `_gen_cpp_generator_unit`'s own identical
+    `ctype.endswith(' *') and ctype[:-2] in self.struct_field_types` check
+    for a struct-typed generator PARAMETER — reused here rather than
+    re-deriving a second notion of "is this really a struct pointer"."""
+    return known_structs is not None and isinstance(ctype, str) and ctype.endswith(' *') and (ctype[:-2] in known_structs)
 
 def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | None=None, async_api: dict | None=None, closure_api: dict | None=None, known_structs: frozenset | None=None, dict_val_types: dict | None=None, method_return_types: dict | None=None, fn_return_types: dict | None=None, self_struct_ctype: str | None=None, module_global_types: dict | None=None) -> str | None:
     """Best-effort scalar C++ type of a narrow-generator-body expression —
@@ -1326,7 +943,7 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
     like every other compiled struct-method call site already resolves it)
     is one. Reuses this codegen's ALREADY-established per-struct dict-value-
     type/method-return-type registries rather than inventing new tracking —
-    see CODEGEN_enum_runtime_class_creation's 2026-08-20 update.
+    see CODEGEN_enum_runtime_class_creation.md's 2026-08-20 update.
 
     `module_global_types` (optional, default None — every existing caller
     that doesn't pass it keeps this function's original behaviour) is a
@@ -1351,47 +968,18 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         return '_Bool'
     if isinstance(e, StringLiteral):
         return 'char *'
-    # `self.<field>` is resolved from the receiver's own field table, and
-    # must be decided HERE, before the module-global arm below: that arm
-    # matches ANY `<name>.<attr>` read, so with `module_global_types` threaded
-    # (every cpp unit passes it) it answered None for `self.thing` before
-    # self_fields was ever consulted, refusing `async def __aenter__(self):
-    # return self.thing` (Lib/contextlib.py's aclosing/nullcontext) even
-    # though the field's type was known.
+    if isinstance(e, MemberExpr) and module_global_types is not None \
+            and isinstance(e.obj, IdentExpr):
+        return module_global_types.get(f"{e.obj.name}.{e.member}")
     if isinstance(e, MemberExpr) and isinstance(e.obj, IdentExpr) and (e.obj.name == 'self'):
         if self_fields is None:
             return None
         ft = self_fields.get(e.member)
-        if TypeLattice.is_py_scalar(ft):
+        if ft in ('int64_t', 'double', '_Bool', 'char *'):
             return ft
         if _is_known_struct_ptr_ctype(ft, known_structs):
             return ft
         return None
-    if isinstance(e, MemberExpr) and module_global_types is not None \
-            and isinstance(e.obj, IdentExpr):
-        _mg_t = module_global_types.get(f"{e.obj.name}.{e.member}")
-        if _mg_t is not None:
-            return _mg_t
-        # Absent from the module-global map is NOT an answer of None:
-        # fall through to the member arms below (`<local>.name` /
-        # `<match>.lastgroup` / `.lastindex`), which the unconditional
-        # `return ...get(...)` used to preempt whenever a caller
-        # threaded `module_global_types` (every cpp unit does) --
-        # `mo.lastgroup` beside `yield ''` then typed int64_t vs
-        # char * and refused the generator (Lib/gettext.py's
-        # `_tokenize` shape, `yield mo.lastgroup`). A genuinely unknown
-        # module attribute still falls to the final `return None`.
-    # An exception-attribute read on a handler-bound exc var (`char *`
-    # message word in `known`): the None word, mirroring cpp_core's
-    # emission arm — a message carries no cause/context (contextlib
-    # inner part14: Lib/contextlib.py's `exc.__cause__ is value`).
-    if isinstance(e, MemberExpr) and e.member in ('__cause__', '__context__', '__traceback__'):
-        _eroot = e
-        while isinstance(_eroot, MemberExpr):
-            _eroot = _eroot.obj
-        if (isinstance(_eroot, IdentExpr) and known is not None
-                and TypeLattice.is_cstr(known.get(_eroot.name))):
-            return 'int64_t'
     if isinstance(e, IdentExpr):
         if e.name in ('None', 'True', 'False'):
             return 'int64_t'
@@ -1411,14 +999,6 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         if et is not None:
             return et
         return 'int64_t'
-    if isinstance(e, BinaryOp) and e.op in _COMPARISON_OPS:
-        # A comparison answers a truth value whatever its operands are: `exc is
-        # not value` is a `_Bool` even when `exc` is a `char *` handler binding
-        # and `value` an int64_t. Typing it by its left operand (below) made
-        # `return exc is not value` beside `return False` disagree (`char *` vs
-        # `_Bool`), so the coroutine was refused as having no consistent return
-        # type (Lib/contextlib.py's __aexit__ shape).
-        return '_Bool'
     if isinstance(e, BinaryOp):
         lt = _infer_simple_expr_ctype(e.left, known, self_fields, async_api, closure_api, fn_return_types=fn_return_types, module_global_types=module_global_types)
         rt = _infer_simple_expr_ctype(e.right, known, self_fields, async_api, closure_api, fn_return_types=fn_return_types, module_global_types=module_global_types)
@@ -1457,8 +1037,8 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
             else:
                 recv_ctype = _infer_simple_expr_ctype(_next_arg, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype=self_struct_ctype, module_global_types=module_global_types)
             if _is_known_struct_ptr_ctype(recv_ctype, known_structs):
-                rt = method_return_types.get(f'{_base_ctype(recv_ctype)}___next__')
-                if TypeLattice.is_boxable(rt):
+                rt = method_return_types.get(f'{recv_ctype[:-2]}___next__')
+                if rt in ('int64_t', 'double', '_Bool', 'char *', 'MojoList *', 'MojoDict *', 'MojoSet *'):
                     return rt
                 if _is_known_struct_ptr_ctype(rt, known_structs):
                     return rt
@@ -1478,27 +1058,10 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
                 # function — an undecodable C declaration, refused only as
                 # a g++ syntax error).
                 return 'int64_t'
-            _ct = known[e.func.name]
-            if _is_known_struct_ptr_ctype(_ct, known_structs):
-                # An INSTANCE call (`d(foo)` on a `Dec *` local): the
-                # value is `__call__`'s return, exactly as the
-                # MemberExpr-method branch below types `d.__call__(foo)`
-                # and the SubscriptExpr branch types `obj[k]` by
-                # `__getitem__` — never the receiver's own type, which
-                # typed `decorated = d(foo)` as `Dec *` and refused the
-                # later await of the returned closure. Unresolvable
-                # here (no method-return registry, or no `__call__`
-                # return recorded): None, the conservative answer this
-                # function documents, not a guess.
-                if method_return_types is not None:
-                    _rt = method_return_types.get(f'{_base_ctype(_ct)}___call__')
-                    if TypeLattice.is_py_scalar(_rt) or _is_known_struct_ptr_ctype(_rt, known_structs):
-                        return _rt
-                return None
-            return _ct
+            return known[e.func.name]
         if fn_return_types is not None:
             _frt = fn_return_types.get(e.func.name)
-            if isinstance(_frt, str) and (TypeLattice.is_boxable(_frt) or (TypeLattice.ends_in_star(_frt) and known_structs is not None and (_base_ctype(_frt) in known_structs))):
+            if isinstance(_frt, str) and (_frt in ('char *', 'MojoList *', 'MojoDict *', 'MojoSet *', 'double', 'int64_t', '_Bool') or (_frt.endswith(' *') and known_structs is not None and (_frt[:-2] in known_structs))):
                 return _frt
     if isinstance(e, CallExpr) and isinstance(e.func, MemberExpr):
         if isinstance(e.func.obj, MemberExpr) and isinstance(e.func.obj.obj, IdentExpr) and (e.func.obj.obj.name == 'os') and (e.func.obj.member == 'path'):
@@ -1509,11 +1072,7 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         if isinstance(e.func.obj, IdentExpr) and e.func.obj.name == 'math':
             if e.func.member in ('isnan', 'isinf', 'isfinite', 'isclose'):
                 return '_Bool'
-            # Every 1:1 libm member answers with the table that names its C
-            # return type (`_LIBM_FN_RETVALS`), not a shorter copy of it: the
-            # copy missed `pow`, `hypot` and `copysign`, so `print(math.copysign(3, -1))`
-            # typed the call as an int and printed `-3` for `-3.0`.
-            if e.func.member == 'fsum' or TypeLattice.is_double(_LIBM_FN_RETVALS.get(_as_str(e.func.member))):
+            if e.func.member in ('floor', 'ceil', 'fabs', 'sqrt', 'log', 'log10', 'exp', 'sin', 'cos', 'tan', 'fsum'):
                 return 'double'
         if e.func.member == 'format':
             return 'char *'
@@ -1524,75 +1083,27 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         if e.func.member in ('lower', 'upper') and len(e.args) == 0:
             return 'char *'
         if e.func.member == 'join' and len(e.args) == 1:
-            # A bytes receiver joins to bytes, not text (mirrors
-            # resolve_shared._quick_type's row): answering char* here
-            # declared bytes-join locals/returns as strings.
-            _jrecv = _infer_simple_expr_ctype(e.func.obj, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype=self_struct_ctype, module_global_types=module_global_types)
-            if TypeLattice.is_bytes(_jrecv):
-                return 'MojoBytes *'
             return 'char *'
         if e.func.member in ('split', 'rsplit', 'splitlines') and len(e.args) <= 1:
             return 'MojoList *'
         if e.func.member in ('startswith', 'endswith') and len(e.args) == 1:
             return '_Bool'
-        if e.func.member == 'read' and not e.args and not getattr(e, 'kwargs', None):
-            # File-handle .read() returns the content as char * (see
-            # int_read / cpp generator file-handle lowering).
-            return 'char *'
         if e.func.member == 'get' and len(e.args) in (1, 2) and (dict_val_types is not None):
             key = _receiver_key(e.func.obj)
             if key is not None and key in dict_val_types:
                 vt = dict_val_types[key]
-                if TypeLattice.is_py_scalar(vt):
+                if vt in ('int64_t', 'double', '_Bool', 'char *'):
                     return vt
                 if _is_known_struct_ptr_ctype(vt, known_structs):
                     return vt
         if method_return_types is not None and (not getattr(e, 'kwargs', None)) and (e.func.member != 'get'):
             recv_ctype = _infer_simple_expr_ctype(e.func.obj, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, module_global_types=module_global_types)
             if _is_known_struct_ptr_ctype(recv_ctype, known_structs):
-                rt = method_return_types.get(f'{_base_ctype(recv_ctype)}_{e.func.member}')
-                if TypeLattice.is_py_scalar(rt):
+                rt = method_return_types.get(f'{recv_ctype[:-2]}_{e.func.member}')
+                if rt in ('int64_t', 'double', '_Bool', 'char *'):
                     return rt
                 if _is_known_struct_ptr_ctype(rt, known_structs):
                     return rt
-                # A container/string return recorded for the method is the
-                # call's type too (summarize_stats' `get_opcode_names ->
-                # KeysView[str]`, a MojoList* materialization): without it a
-                # generator's `for k in obj.get_names():` inferred no type
-                # for the iterable and fell to a range-for over a pointer.
-                if (TypeLattice.is_list(rt) or TypeLattice.is_dict(rt)
-                        or TypeLattice.is_set(rt) or TypeLattice.is_cstr(rt)):
-                    return rt
-        if e.func.member == 'group' and len(e.args or []) <= 1 and not getattr(e, 'kwargs', None):
-            # `m.group(...)` on a regex match answers the captured text --
-            # a str for a str subject (the runtime records a bytes subject
-            # separately, but a generator's yield slot is decided by the
-            # sibling sites, and a bytes group beside a str yield is
-            # already a kind conflict there). A receiver whose static type
-            # is a KNOWN STRUCT was resolved through `method_return_types`
-            # just above and its own `group` must never be typed by this
-            # name; anything else (a match word from a dynamic
-            # `finditer`, an unknown receiver) takes the str answer, the
-            # same name-based rule `format`/`replace` above already use.
-            # Real: Lib/gettext.py's `_tokenize` yielding
-            # `value = mo.group(kind)` beside `yield ''`.
-            _group_recv_ct = _infer_simple_expr_ctype(e.func.obj, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype=self_struct_ctype, module_global_types=module_global_types)
-            if not _is_known_struct_ptr_ctype(_group_recv_ct, known_structs):
-                return 'char *'
-    if isinstance(e, MemberExpr) and e.member in ('name', 'path', 'lastgroup') \
-            and not (isinstance(e.obj, IdentExpr) and e.obj.name in ('os', 'sys')):
-        # DirEntry.name/path (and most .name/.path attrs in compiled code) are
-        # string pointer words. `lastgroup` joins them: a match's lastgroup
-        # is a group NAME (a str, or None -- the runtime's None box in a
-        # `char *` slot, exactly the spelling the compile-time-pattern
-        # loop's `mojo_regex_lastgroup` NULL takes). Real:
-        # Lib/gettext.py's `_tokenize` binding `kind = mo.lastgroup`.
-        return 'char *'
-    if isinstance(e, MemberExpr) and e.member == 'lastindex' \
-            and not (isinstance(e.obj, IdentExpr) and e.obj.name in ('os', 'sys')):
-        # Match.lastindex: the 1-based index behind `lastgroup` above, an
-        # int (or the runtime's None box) in the same word slot.
-        return 'int64_t'
     if isinstance(e, (ListExpr, DictExpr, SetExpr)):
         return 'MojoList *' if isinstance(e, ListExpr) else 'MojoDict *' if isinstance(e, DictExpr) else 'MojoSet *'
     if isinstance(e, Comprehension):
@@ -1600,47 +1111,11 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
     if isinstance(e, SliceExpr):
         return 'char *'
     if isinstance(e, SubscriptExpr):
-        if known is not None and isinstance(e.obj, IdentExpr) and ((TypeLattice.is_dict(known.get(e.obj.name)) or TypeLattice.is_list(known.get(e.obj.name)))):
-            # A dict whose stored VALUE type the caller knows (a struct
-            # pointer, `dict_val_types[name]`) reads back as that type, not the
-            # boxed int64 word the dict stores it as. Only a dict is consulted:
-            # a list's element type is not in this registry.
-            if TypeLattice.is_dict(known.get(e.obj.name)) and dict_val_types is not None:
-                _vt = dict_val_types.get(e.obj.name)
-                if _vt is not None:
-                    return _vt
-            return 'int64_t'
-        # `obj[key]` on a local/parameter whose type is a USER STRUCT that
-        # defines `__getitem__` is the dunder protocol (the same dispatch
-        # `_cpx_subscript_expr` emits as a direct `Struct___getitem__(obj,
-        # key)` call): the subscript's static type is the method's declared
-        # return type, not the str-key convention below. Typing it `char *`
-        # put an int64_t call into a `yield_value(char *)` slot (g++ error).
-        if method_return_types is not None and known is not None and isinstance(e.obj, IdentExpr):
-            _recv_ct = known.get(e.obj.name)
-            if _is_known_struct_ptr_ctype(_recv_ct, known_structs):
-                _gi_rt = method_return_types.get(f'{_base_ctype(_recv_ct)}___getitem__')
-                if TypeLattice.is_py_scalar(_gi_rt) or _is_known_struct_ptr_ctype(_gi_rt, known_structs):
-                    return _gi_rt
-        # `obj[<str>]`: the emitter dispatches through
-        # `mojo_word_subscript_str` (`_cpp_str_key_subscript_ex`), an
-        # int64_t word read — a dict value box or a run-time TypeError
-        # (a str key on a string is a TypeError in CPython, which the
-        # dispatch raises). Typing it by the string convention below
-        # put that int64_t word into a `yield_value(char *)` slot
-        # (g++ invalid-conversion error), the same failure the
-        # __getitem__ arm above fixed for its dispatch. No
-        # subject-type gate: this model's `char *` subscript-result
-        # convention makes most subjects look string-typed here.
-        _idx_ct = _infer_simple_expr_ctype(e.index, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype, module_global_types)
-        if isinstance(e.index, StringLiteral) or TypeLattice.is_cstr(_idx_ct):
+        if known is not None and isinstance(e.obj, IdentExpr) and (known.get(e.obj.name) in ('MojoList *', 'MojoDict *')):
             return 'int64_t'
         return 'char *'
     if isinstance(e, AwaitExpr):
-        _recv_ct = None
-        if isinstance(e.value, CallExpr) and isinstance(e.value.func, MemberExpr):
-            _recv_ct = _infer_simple_expr_ctype(e.value.func.obj, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype, module_global_types)
-        return _await_call_ctype(e, async_api, closure_api, known, recv_ctype=_recv_ct)
+        return _await_call_ctype(e, async_api, closure_api)
     return None
 
 def _c_to_cpp_scalar_type(ctype: str) -> str:
@@ -1653,13 +1128,13 @@ def _c_to_cpp_scalar_type(ctype: str) -> str:
     emission — since that side genuinely is C and bool/_Bool are ABI-
     identical there (1-byte, same representation), only the SPELLING needs
     to differ per language."""
-    if TypeLattice.is_bool(ctype):
+    if ctype == '_Bool':
         return 'bool'
-    if TypeLattice.is_cstr(ctype):
+    if ctype == 'char *':
         return 'char *'
     return ctype
 
-def _yield_from_delegate_ctype(n: 'YieldFromExpr', generator_api: dict | None, field_elem_types: dict | None=None, local_elem_types: dict | None=None, generator_method_api: dict | None=None, self_struct_name: str | None=None, nested_generator_api: dict | None=None, outer_fn_name: str | None=None, known: dict | None=None, home_generator_api: dict | None=None, imported_symbols: dict | None=None, module_alias_names=None, known_structs: frozenset | None=None) -> str | None:
+def _yield_from_delegate_ctype(n: 'YieldFromExpr', generator_api: dict | None, field_elem_types: dict | None=None, local_elem_types: dict | None=None, generator_method_api: dict | None=None, self_struct_name: str | None=None) -> str | None:
     """The C type a `yield from <expr>` site contributes to its enclosing
     generator's overall yield-value type, for _generator_yield_ctype's
     same-type-everywhere check — None if `<expr>` isn't a bare call to a
@@ -1685,13 +1160,8 @@ def _yield_from_delegate_ctype(n: 'YieldFromExpr', generator_api: dict | None, f
     if isinstance(call, CallExpr) and isinstance(call.func, IdentExpr) and (call.func.name == 'sorted') and call.args:
         _inner = call.args[0]
         _inner_yf = YieldFromExpr(value=_inner) if not isinstance(_inner, YieldFromExpr) else _inner
-        _inner_ctype = _yield_from_delegate_ctype(_inner_yf, generator_api,
-                                                  nested_generator_api=nested_generator_api,
-                                                  outer_fn_name=outer_fn_name,
-                                                  known=known,
-                                                  known_structs=known_structs)
-        return (_inner_ctype if _inner_ctype is not None
-            and not TypeLattice.is_cstr(_inner_ctype) else 'int64_t')
+        _inner_ctype = _yield_from_delegate_ctype(_inner_yf, generator_api)
+        return _inner_ctype if _inner_ctype not in (None, 'char *') else 'int64_t'
     # `yield from cls.<generator>(...)` -- a @classmethod generator
     # delegating to a SIBLING generator method of the same class. Resolved
     # from the same `generator_method_api` the body-emission side reads
@@ -1717,33 +1187,12 @@ def _yield_from_delegate_ctype(n: 'YieldFromExpr', generator_api: dict | None, f
         _mapi = generator_method_api.get((self_struct_name, _mname))
         if _mapi is not None:
             return _mapi.get('value_ctype')
-    # `yield from module.gen(...)` where `module.gen` resolves to a compiled
-    # generator in another module of the same whole-program build. The
-    # emission side resolves this via `_cpp_resolve_generator_call_api`;
-    # mirror that here so tuple/ctype inference does not refuse a
-    # delegatable yield-from. Real: c_common/scriptutil.py's
-    # `_iter_filenames` doing `yield from fsutil.process_filenames(...)`
-    # beside a 4-tuple yield site.
-    if (home_generator_api is not None and isinstance(call, CallExpr)
-            and isinstance(call.func, MemberExpr)
-            and isinstance(call.func.obj, IdentExpr)):
-        bname = call.func.obj.name
-        if module_alias_names and bname in module_alias_names:
-            info = (imported_symbols or {}).get(bname) or {}
-            mod = info.get('module')
-            if mod:
-                qual = module_qualifier(mod)
-                api = home_generator_api.get(f"{qual}::{call.func.member}")
-                if api is not None:
-                    return api.get('value_ctype')
+    if generator_api is None:
+        return None
     if isinstance(call, CallExpr) and isinstance(call.func, IdentExpr):
-        api = (generator_api or {}).get(call.func.name)
-        if api is None and nested_generator_api is not None and outer_fn_name is not None:
-            api = nested_generator_api.get((outer_fn_name, call.func.name))
+        api = generator_api.get(call.func.name)
         if api is not None:
             return api.get('value_ctype')
-    if generator_api is None and nested_generator_api is None:
-        return None
     if isinstance(call, CallExpr) and isinstance(call.func, MemberExpr) and isinstance(call.func.obj, IdentExpr) and (call.func.obj.name == 'self'):
         _mname = call.func.member
         if _mname == '_iter_member_' and generator_method_api is not None and self_struct_name:
@@ -1758,64 +1207,16 @@ def _yield_from_delegate_ctype(n: 'YieldFromExpr', generator_api: dict | None, f
                 return _mapi.get('value_ctype')
         et = (field_elem_types or {}).get(_mname)
         if et is not None:
-            return et if (TypeLattice.is_cstr(et) or TypeLattice.is_double(et)) else 'int64_t'
+            return et if et in ('char *', 'double') else 'int64_t'
     elif isinstance(call, MemberExpr) and isinstance(call.obj, IdentExpr) and (call.obj.name == 'self'):
         et = (field_elem_types or {}).get(call.member)
-        if et is None:
-            # Unknown field element kind (`yield from self.members` with
-            # no recorded append/annotation evidence): the elements are
-            # boxed words whatever they hold, so the delegate contributes
-            # the word type — the old 'char *' guess here disagreed with
-            # every struct-pointer yield site beside it and refused the
-            # whole generator (tarfile.__iter__ shape).
-            return 'int64_t'
         if et is not None:
-            # A struct-pointer element type (`TarFile.members`:
-            # `list[TarInfo]`) answers itself: collapsing it to the
-            # int64_t word made a following struct-pointer yield site
-            # disagree with the delegate and refused the whole
-            # generator (tarfile.__iter__ shape).
-            if _is_known_struct_ptr_ctype(et, known_structs):
-                return et
-            return et if (TypeLattice.is_cstr(et) or TypeLattice.is_double(et)) else 'int64_t'
+            return et if et in ('char *', 'double') else 'int64_t'
     elif isinstance(call, IdentExpr):
         et = (local_elem_types or {}).get(call.name)
         if et is not None:
-            if _is_known_struct_ptr_ctype(et, known_structs):
-                return et
-            return et if (TypeLattice.is_cstr(et) or TypeLattice.is_double(et)) else 'int64_t'
-        # `yield from <opaque word local>` — a local/param this unit holds as
-        # a bare `int64_t` word: `items = iter(...)` passed into an escaped
-        # nested generator, a tuple-unpacked element of an unknown-kind call
-        # result, a captured `object` parameter. The emitter drives exactly
-        # these through the runtime's dynamic iterable view
-        # (`mojo_iter_word` — see cpp_core._cpp_yield_from), which consumes a
-        # list, a first-class list iterator, a dict/set, a string, or a live
-        # generator handle and yields each element as a boxed WORD. The one
-        # value-slot type that carries those boxed words is `int64_t`;
-        # reporting the old `char *` default here made `yield peeked` (an
-        # int64_t word) and `yield from items` (a word iterator) look like
-        # conflicting yield kinds, so the whole generator was refused even
-        # though the emitter can compile both sites. A name whose element
-        # type IS known (`local_elem_types`) keeps its precise type above;
-        # this is only the genuinely opaque case.
-        if known is not None and TypeLattice.is_word(known.get(call.name)):
-            return 'int64_t'
+            return et if et in ('char *', 'double') else 'int64_t'
     return 'char *'
-
-def _is_tuple_unpacked_call_word(fn: FunctionDef, name: str) -> bool:
-    """True when `name` is a target of a tuple/list unpacking in `fn`'s own body whose
-    value is a call to a plain name (`_, render = build_section(name, items)`): a word
-    read out of a returned tuple, with no static kind of its own. Mirrors the places
-    `cpp_core` records such a name for `_cpp_dyn_call_expr`
-    (`_cpp_unpacked_call_words`), so inference and emission agree on what it yields."""
-    for st in _walk_own_body(fn.body):
-        if (isinstance(st, AssignStmt) and isinstance(st.target, (TupleExpr, ListExpr))
-                and isinstance(st.value, CallExpr) and isinstance(st.value.func, IdentExpr)
-                and any(isinstance(el, IdentExpr) and el.name == name
-                        for el in st.target.elements)):
-            return True
-    return False
 
 def _is_itertools_repeat2_call(call: 'CallExpr') -> bool:
     """True for the FINITE 2-argument form of `itertools.repeat(value,
@@ -1874,7 +1275,7 @@ def _walk_own_body(node):
             out.append(n)
     return out
 
-def _generator_tuple_yield_slot_ctypes(fn: FunctionDef, known: dict | None=None, self_fields: dict | None=None, async_api: dict | None=None, closure_api: dict | None=None, generator_api: dict | None=None, nested_generator_api: dict | None=None, outer_fn_name: str | None=None, home_generator_api: dict | None=None, imported_symbols: dict | None=None, module_alias_names=None) -> tuple[bool, list | None]:
+def _generator_tuple_yield_slot_ctypes(fn: FunctionDef, known: dict | None=None, self_fields: dict | None=None, async_api: dict | None=None, closure_api: dict | None=None, generator_api: dict | None=None) -> tuple[bool, list | None]:
     """Companion to `_generator_yield_ctype` for the tuple-valued-yield
     case (`yield a, b` / `yield a, b, c`): computes the unified per-SLOT
     C++ element type list every tuple-yield site in `fn`'s own body must
@@ -1950,63 +1351,21 @@ def _generator_tuple_yield_slot_ctypes(fn: FunctionDef, known: dict | None=None,
     YieldFromExpr branch): `fn` hasn't registered itself into
     `generator_api` yet, and a self-recursive site contributes no
     independent shape opinion of its own anyway."""
-    # A tuple slot holding a body-bound local (`yield value, n` over
-    # `value = mo.group(kind)`) resolves through the same assignment
-    # overlay `_generator_yield_ctype` uses, so the slot type and the
-    # emitter's declaration for the local agree -- see
-    # `_overlay_local_assign_types`.
-    known = _overlay_local_assign_types(fn, known, self_fields, async_api, closure_api)
     found = False
     slots: list | None = None
     for n in _walk_own_body(fn.body):
         if isinstance(n, YieldExpr) and isinstance(n.value, TupleExpr):
             site = [_infer_simple_expr_ctype(el, known, self_fields, async_api, closure_api) or 'int64_t' for el in n.value.elements]
-            # A slot holding a callable value (a parameter a tuple yield
-            # passes on, e.g. `_iter_filenames`'s `check` lambda) is stored
-            # in the tuple's MojoList as its WORD: `_cpp_yield_tuple` picks
-            # `mojo_list_append_int` for it (`TypeLattice.list_suffix` maps
-            # every non-float/non-str ctype to 'int'), and a consumer's
-            # `mojo_list_get_int` hands the word back. Declaring the slot
-            # `std::function<...>` therefore cannot be assigned from that
-            # read, and it made the slot disagree with another site that
-            # inferred the same callable as an int64_t word. Normalize here
-            # so the unified slot list and the storage agree.
-            for _si in range(len(site)):
-                if site[_si].startswith('std::function<'):
-                    site[_si] = 'int64_t'
             # A tuple slot that is a TAGGED word -- a name the body tests with
             # `isinstance(<name>, tuple)` (so it is a boxed word that is
             # sometimes a tuple) and otherwise uses as a string -- is a string
             # in the non-tuple case this yield sits in.
             for _si, _el in enumerate(n.value.elements):
-                if (TypeLattice.is_word(site[_si]) and isinstance(_el, IdentExpr)
+                if (site[_si] == 'int64_t' and isinstance(_el, IdentExpr)
                         and _name_has_str_evidence(_el.name, fn)):
                     site[_si] = 'char *'
-        elif (isinstance(n, YieldFromExpr) and isinstance(n.value, CallExpr)
-              and isinstance(n.value.func, IdentExpr) and (n.value.func.name != fn.name)):
-            delegate_api = (generator_api or {}).get(n.value.func.name)
-            if delegate_api is None and nested_generator_api is not None and outer_fn_name is not None:
-                delegate_api = nested_generator_api.get((outer_fn_name, n.value.func.name))
-            delegate_slots = delegate_api.get('tuple_slot_ctypes') if delegate_api else None
-            if delegate_slots is None:
-                continue
-            site = list(delegate_slots)
-        elif (isinstance(n, YieldFromExpr) and isinstance(n.value, CallExpr)
-              and isinstance(n.value.func, MemberExpr)
-              and isinstance(n.value.func.obj, IdentExpr)):
-            # `yield from module.gen(...)` — mirror the emission side's
-            # whole-program resolution (`_cpp_resolve_generator_call_api`)
-            # so a delegating generator's tuple-slot shape is the foreign
-            # delegate's. Real: `_iter_filenames` delegating to
-            # `fsutil.process_filenames`.
-            bname = n.value.func.obj.name
-            delegate_api = None
-            if home_generator_api is not None and module_alias_names and bname in module_alias_names:
-                info = (imported_symbols or {}).get(bname) or {}
-                mod = info.get('module')
-                if mod:
-                    qual = module_qualifier(mod)
-                    delegate_api = home_generator_api.get(f"{qual}::{n.value.func.member}")
+        elif isinstance(n, YieldFromExpr) and generator_api is not None and isinstance(n.value, CallExpr) and isinstance(n.value.func, IdentExpr) and (n.value.func.name != fn.name):
+            delegate_api = generator_api.get(n.value.func.name)
             delegate_slots = delegate_api.get('tuple_slot_ctypes') if delegate_api else None
             if delegate_slots is None:
                 continue
@@ -2028,19 +1387,13 @@ def _generator_tuple_yield_slot_ctypes(fn: FunctionDef, known: dict | None=None,
                     merged.append(a)
                 elif 'char *' in (a, b):
                     merged.append('char *')
-                elif {a, b} == {'int64_t', '_Bool'}:
-                    # A bool and a word share one scalar slot: int64_t holds
-                    # both. Real: `process_filenames` yields its `solo` flag
-                    # from a tuple whose slot is `_Bool`, while a delegating
-                    # site infers the same flag as an int64_t word.
-                    merged.append('int64_t')
                 else:
                     return (True, None)
             slots = merged
     return (found, slots)
 
 
-def _tuple_tested_names(fn: FunctionDef) -> set:
+def _tuple_tested_names(fn) -> set:
     """Names `fn`'s own body tests with `isinstance(<name>, tuple)`."""
     out: set = set()
     for n in _walk_own_body(fn.body):
@@ -2108,7 +1461,7 @@ def _list_method_names(fn) -> set:
     return out
 
 
-def _list_method_params(fn: FunctionDef) -> set:
+def _list_method_params(fn) -> set:
     """Unannotated parameters of `fn` the body uses as a LIST: `p.append(x)`,
     `p.extend(x)` or a zero-argument `p.pop()`. A parameter whose call sites
     could not be typed (a forward call, `_fwalk(stack, ...)` before `stack` is
@@ -2125,7 +1478,7 @@ def _list_method_params(fn: FunctionDef) -> set:
     return out
 
 
-def _tagged_word_params(fn: FunctionDef) -> set:
+def _tagged_word_params(fn) -> set:
     """Parameters of `fn` that the body REBINDS from `<list>.pop(...)` and also
     tests with `isinstance(<name>, tuple)`: Lib/os.py's `walk(top, ...)` does
     `top = stack.pop()` where the stack holds path strings AND pushed
@@ -2180,83 +1533,7 @@ def _tuple_guarded_bare_yields(fn) -> set:
     return out
 
 
-def _yield_from_is_opaque_word_iterator(n: 'YieldFromExpr', generator_api: dict | None, local_elem_types: dict | None, known: dict | None) -> bool:
-    """True when `n` is `yield from <bare local/param held as a boxed word>`
-    — the shape `_yield_from_delegate_ctype`'s last IdentExpr arm types as
-    `int64_t` and `cpp_core._cpp_yield_from` drives through the runtime's
-    dynamic iterable view (`mojo_iter_word`).
-
-    Such a site says nothing about WHAT the elements are: `mojo_iter_word`
-    consumes a list, a first-class list iterator, a dict/set, a string or a
-    live generator handle, and the element word can be an int, a string
-    pointer, or a boxed tuple-list pointer. `_generator_yield_ctype` uses
-    this predicate to let the site adopt a `MojoList *` promise decided by
-    another yield site (a tuple yield, or a tuple-yielding delegate), since
-    at runtime the elements of a word iterator over tuples ARE those boxed
-    tuple lists — the emission side casts them to `MojoList *` in exactly
-    that case (see `_cpp_yield_from`'s `/*YFWORD*/` marker and
-    cpp_async._cpp_adapt_word_iter_yields).
-
-    Mirrors `_yield_from_delegate_ctype`'s own decision order exactly: a
-    name that resolves as a compiled generator (`generator_api`) or has a
-    known element type (`local_elem_types`) is handled by an earlier arm,
-    and only the genuinely opaque int64_t word remains here.
-    """
-    call = n.value
-    if not isinstance(call, IdentExpr):
-        return False
-    if generator_api is None or call.name in generator_api:
-        return False
-    if (local_elem_types or {}).get(call.name) is not None:
-        return False
-    return known is not None and TypeLattice.is_word(known.get(call.name))
-
-
-def _overlay_local_assign_types(fn: FunctionDef, known: dict | None=None, self_fields: dict | None=None, async_api: dict | None=None, closure_api: dict | None=None, known_structs: frozenset | None=None, dict_val_types: dict | None=None, method_return_types: dict | None=None, fn_return_types: dict | None=None, self_struct_ctype: str | None=None, module_global_types: dict | None=None) -> dict:
-    """`known` (a COPY-safe name -> ctype map) widened with the types of
-    this body's own plain `<name> = <expr>` bindings, each read through
-    `_infer_simple_expr_ctype` -- the same function the emitter reads to
-    pick a first-assigned local's declared type, so a later read of the
-    name and the local's own declaration cannot disagree.
-
-    Why this exists: the yield-kind walkers resolve a bare `yield <name>`
-    through `known`, which callers build from PARAMETERS (and delegate
-    loop vars) only. A local bound in the body -- `value = mo.group(kind)`
-    in Lib/gettext.py's `_tokenize` -- therefore saw only
-    `_infer_simple_expr_ctype`'s unknown-name int64_t default and
-    disagreed with the sibling `yield ''`, refusing the whole generator
-    as mixed-kind even though every yield is a str.
-
-    Deliberately conservative, matching the emitter:
-    - FIRST binding wins (the emitter declares a local once, at its first
-      assignment), and a name already in `known` (a parameter, a delegate
-      loop var seeded by `_generator_yield_ctype`'s own pre-pass) is
-      never overlaid.
-    - An RHS `_infer_simple_expr_ctype` cannot resolve (None) overlays
-      nothing, and neither does a bare unknown identifier RHS, whose
-      int64_t would be the default this overlay exists to replace, not
-      evidence. A bare KNOWN identifier (a parameter) does propagate.
-    - Flow-insensitive, like the loop-var pre-pass it sits beside: the
-      walk is source order, so an assignment textually before the yield
-      it types is the usual shape."""
-    known = dict(known) if known is not None else {}
-    for n in _walk_own_body(fn.body):
-        if not isinstance(n, AssignStmt):
-            continue
-        if not isinstance(n.target, IdentExpr):
-            continue
-        _nm = n.target.name
-        if _nm in known:
-            continue
-        if isinstance(n.value, IdentExpr) and n.value.name not in known:
-            continue
-        _t = _infer_simple_expr_ctype(n.value, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype=self_struct_ctype, module_global_types=module_global_types)
-        if _t is not None:
-            known[_nm] = _t
-    return known
-
-
-def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_api: dict | None=None, self_fields: dict | None=None, async_api: dict | None=None, closure_api: dict | None=None, known_structs: frozenset | None=None, dict_val_types: dict | None=None, method_return_types: dict | None=None, fn_return_types: dict | None=None, field_elem_types: dict | None=None, local_elem_types: dict | None=None, include_returns: bool=True, self_struct_ctype: str | None=None, generator_method_api: dict | None=None, self_struct_name: str | None=None, module_global_types: dict | None=None, nested_generator_api: dict | None=None, outer_fn_name: str | None=None, home_generator_api: dict | None=None, imported_symbols: dict | None=None, module_alias_names=None) -> str | None:
+def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_api: dict | None=None, self_fields: dict | None=None, async_api: dict | None=None, closure_api: dict | None=None, known_structs: frozenset | None=None, dict_val_types: dict | None=None, method_return_types: dict | None=None, fn_return_types: dict | None=None, field_elem_types: dict | None=None, local_elem_types: dict | None=None, include_returns: bool=True, self_struct_ctype: str | None=None, generator_method_api: dict | None=None, self_struct_name: str | None=None, module_global_types: dict | None=None) -> str | None:
     """The single scalar C++ type every `yield <value>` / `yield from
     <call>` in fn's own body must agree on (mixed types, a bare `yield` with
     no value, or a `yield from` that doesn't resolve to a known compiled
@@ -2286,7 +1563,7 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
     function body (a generator can't `await`, an async function can't
     `yield` — see gen_module's combined-refusal category). `known_structs`/
     `dict_val_types`/`method_return_types` (struct-pointer-yield support —
-    see CODEGEN_enum_runtime_class_creation's 2026-08-20 update) are
+    see CODEGEN_enum_runtime_class_creation.md's 2026-08-20 update) are
     threaded straight through to every `_infer_simple_expr_ctype` call
     below unchanged — see that function's own docstring for what each
     widens. `field_elem_types`/`local_elem_types` (struct_name-scoped
@@ -2333,18 +1610,6 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
                 _vct = generator_api[iterable.func.name].get('value_ctype')
                 if _vct is not None:
                     known[target_name] = _vct
-    # A local bound by a plain assignment in this body (`value =
-    # mo.group(kind)`) carries its RHS type into a later `yield <name>`,
-    # exactly as the emitter declares it -- see
-    # `_overlay_local_assign_types`. Runs AFTER the delegate loop-var
-    # overlay above, whose entries it must not replace.
-    known = _overlay_local_assign_types(
-        fn, known, self_fields, async_api, closure_api,
-        known_structs=known_structs, dict_val_types=dict_val_types,
-        method_return_types=method_return_types,
-        fn_return_types=fn_return_types,
-        self_struct_ctype=self_struct_ctype,
-        module_global_types=module_global_types)
     # `if isinstance(top, tuple): yield top` -- a bare `yield <name>` under an
     # `isinstance(<name>, tuple)` guard yields a TUPLE (a boxed `MojoList *`)
     # whatever the name's inferred type is: Lib/os.py's `walk` pops `top` off a
@@ -2353,25 +1618,9 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
     # top-down `yield top, dirs, nondirs`.
     _tuple_guarded = _tuple_guarded_bare_yields(fn)
     ctype = None
-    # True while the promise type is int64_t SOLELY because of
-    # `yield from <opaque word iterator>` sites (see
-    # `_yield_from_is_opaque_word_iterator`). Such a site's elements are
-    # whatever the word holds at run time, so a `MojoList *` promise decided
-    # by a tuple-yield site (or a tuple-yielding delegate) wins: emission
-    # casts each word to `MojoList *` (the boxed tuple list it points at).
-    # A plain `yield <value>` makes this False — a generator that really
-    # mixes scalars and tuples still refuses below.
-    _word_only = False
-    # True once two DIFFERENT struct-pointer yields have joined into the tagged
-    # word (see the struct-join arm below). From then on EVERY yield must be a
-    # struct pointer: a bare, None or scalar yield would otherwise match the
-    # 'int64_t' sentinel by equality and be read as a struct word.
-    _struct_join = False
     for n in _walk_own_body(fn.body):
         if isinstance(n, YieldExpr):
             if n.value is None:
-                if _struct_join:
-                    return None
                 if ctype is None:
                     ctype = 'int64_t'
                 continue
@@ -2385,47 +1634,14 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
                 return None
             else:
                 t = _infer_simple_expr_ctype(n.value, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype=self_struct_ctype, module_global_types=module_global_types)
-                # DirEntry.name/path and fsencode words are runtime int64_t words
-                # but semantically string/bytes pointers; treat as char * for yield
-                # type unification/boxing in generators.
-                if (isinstance(n.value, CallExpr) and isinstance(n.value.func, IdentExpr)
-                        and n.value.func.name in ('mojo_dirent_name', 'mojo_dirent_path', 'mojo_fsencode_w')):
-                    t = 'char *'
                 if t is None:
                     t = 'int64_t'
-            # A concrete-value yield is not a word-iterator site: the promise
-            # must be decided by real types from here on (see the
-            # `_word_only` declaration above).
-            _word_only = False
-            if _struct_join:
-                if not _is_known_struct_ptr_ctype(t, known_structs):
-                    return None
-                continue
             if ctype is None:
                 ctype = t
             elif ctype != t:
                 if 'MojoList *' in (ctype, t) and 'char *' in (ctype, t):
                     return None
-                if (_is_known_struct_ptr_ctype(t, known_structs)
-                        and ctype == 'int64_t'):
-                    # A struct yield beside an unresolved word delegate
-                    # (`yield from self.members` + `yield tarinfo`): the
-                    # delegate's elements are boxed words at runtime, so
-                    # they join the tagged-word promise exactly like a
-                    # second struct type would.
-                    _struct_join = True
-                    continue
-                if (_is_known_struct_ptr_ctype(ctype, known_structs)
-                        and _is_known_struct_ptr_ctype(t, known_structs)):
-                    # Two DIFFERENT struct pointers (`yield Table(..)` beside
-                    # `yield Section(..)`): no single C pointer type holds both,
-                    # so the promise becomes the TAGGED word. Each site is boxed
-                    # by its struct (cpp_async._cpp_tag_struct_yield_sites) and
-                    # the consumer reads the word through a class pattern.
-                    ctype = 'int64_t'
-                    _struct_join = True
-                    continue
-                if TypeLattice.is_cstr(ctype) or TypeLattice.is_cstr(t):
+                if ctype == 'char *' or t == 'char *':
                     # Widen to the common `char *` representation ONLY when
                     # both sides are pointer-shaped — which is all the
                     # coroutine's single promise slot can hold (a struct
@@ -2437,7 +1653,7 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
                     # refusal. Mirrors the mixed int/string check in
                     # coro.py's _generator_value_kind, which is what routes
                     # such a generator here in the first place.
-                    if TypeLattice.ends_in_star(ctype) and TypeLattice.ends_in_star(t):
+                    if ctype.endswith(' *') and t.endswith(' *'):
                         ctype = 'char *'
                     else:
                         return None
@@ -2446,65 +1662,26 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
         elif isinstance(n, YieldFromExpr):
             if isinstance(n.value, CallExpr) and isinstance(n.value.func, IdentExpr) and (n.value.func.name == fn.name):
                 continue
-            _word_iter = _yield_from_is_opaque_word_iterator(
-                n, generator_api, local_elem_types, known)
             # `yield from walk(root)` where `walk` is a PARAMETER holding a
             # callable as a word: what the call yields is an unsolved word.
             if (isinstance(n.value, CallExpr) and isinstance(n.value.func, IdentExpr)
                     and known is not None
-                    and TypeLattice.is_word_or_cstr(known.get(n.value.func.name))
+                    and known.get(n.value.func.name) in ('int64_t', 'char *')
                     and n.value.func.name in {_p[0] for _p in (fn.params or [])}):
-                t = 'int64_t'
-            # The same for a word bound by unpacking a module function's returned
-            # tuple (`_, render = build_section(...)`, then `yield from render()`):
-            # `cpp_core._cpp_dyn_call_expr` drives it as a dynamic call whose
-            # elements are words.
-            elif (isinstance(n.value, CallExpr) and isinstance(n.value.func, IdentExpr)
-                    and known is not None
-                    and TypeLattice.is_word(known.get(n.value.func.name))
-                    and _is_tuple_unpacked_call_word(fn, n.value.func.name)):
                 t = 'int64_t'
             else:
                 t = _yield_from_delegate_ctype(n, generator_api, field_elem_types,
                                                local_elem_types,
                                                generator_method_api,
-                                               self_struct_name,
-                                               nested_generator_api,
-                                               outer_fn_name,
-                                               known,
-                                               home_generator_api,
-                                               imported_symbols,
-                                               module_alias_names,
-                                               known_structs)
+                                               self_struct_name)
             if t is None:
                 return None
             if ctype is None:
                 ctype = t
-                _word_only = _word_iter and TypeLattice.is_word(t)
-            elif ctype == t:
-                if TypeLattice.is_word(t) and not _word_iter:
-                    _word_only = False
-            else:
-                if _word_iter and TypeLattice.is_word(t) and TypeLattice.is_list(ctype):
-                    # The word iterator's elements ARE the boxed tuple lists
-                    # this generator already yields (the `_iter_filenames`
-                    # `yield from items` shape: `items` is a first-class
-                    # iterator over the 4-tuples another site yields).
-                    # Nothing to change here; emission casts the word.
-                    pass
-                elif _word_only and TypeLattice.is_word(ctype) and TypeLattice.is_list(t):
-                    ctype = t
-                    _word_only = False
-                elif 'MojoList *' in (ctype, t) and 'char *' in (ctype, t):
+            elif ctype != t:
+                if 'MojoList *' in (ctype, t) and 'char *' in (ctype, t):
                     return None
-                elif (_is_known_struct_ptr_ctype(ctype, known_structs)
-                        and TypeLattice.is_word(t)):
-                    # Mirror of the YieldExpr arm's promotion: an
-                    # unresolved-word delegate beside an established
-                    # struct-pointer promise joins the tagged word.
-                    ctype = 'int64_t'
-                    _struct_join = True
-                elif TypeLattice.is_cstr(ctype) or TypeLattice.is_cstr(t):
+                if ctype == 'char *' or t == 'char *':
                     # Widen to the common `char *` representation ONLY when
                     # both sides are pointer-shaped — which is all the
                     # coroutine's single promise slot can hold (a struct
@@ -2516,7 +1693,7 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
                     # refusal. Mirrors the mixed int/string check in
                     # coro.py's _generator_value_kind, which is what routes
                     # such a generator here in the first place.
-                    if TypeLattice.ends_in_star(ctype) and TypeLattice.ends_in_star(t):
+                    if ctype.endswith(' *') and t.endswith(' *'):
                         ctype = 'char *'
                     else:
                         return None
@@ -2527,30 +1704,14 @@ def _generator_yield_ctype(fn: FunctionDef, known: dict | None=None, generator_a
                 continue
             if n.value is None:
                 continue
-            # `self_struct_ctype` forwarded exactly as the YieldExpr arm
-            # above does: a bare `return self` in a METHOD resolves the
-            # receiver's real struct-pointer type (Lib/contextlib.py's
-            # `async def __aenter__(self): return self`), not None --
-            # without it the ReturnStmt arm dropped the one argument that
-            # tells `_infer_simple_expr_ctype` what `self` is, so the
-            # async unit's value-ctype walk came back None and the whole
-            # function was refused.
-            t = _infer_simple_expr_ctype(n.value, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype=self_struct_ctype, module_global_types=module_global_types)
-            if t is None or _struct_join:
+            t = _infer_simple_expr_ctype(n.value, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, module_global_types=module_global_types)
+            if t is None:
                 return None
             if ctype is None:
                 ctype = t
             elif ctype != t:
-                # A comparison is a `_Bool` (see _COMPARISON_OPS), and a
-                # `return x < 3` beside `return 0` must still join: a bool and a
-                # word share one int64_t slot, the same rule the slot merge
-                # applies (`{int64_t, _Bool}` -> int64_t).
-                if {ctype, t} == {'int64_t', '_Bool'}:
-                    ctype = 'int64_t'
-                else:
-                    return None
+                return None
     return ctype
-
 
 def _dict_literal_spread_operand(key_expr):
     """The mapping a `**expr` pair spreads, or None if this pair is not one.
@@ -2573,94 +1734,7 @@ def _dict_literal_spread_operand(key_expr):
     return None
 
 
-def _is_dict_spread_pair(key_expr) -> bool:
-    """True when a dict-literal pair is a `**spread` pair.
-
-    The DECISION half of `_dict_literal_spread_operand`, as a real bool. The
-    operand helper returns None for an ordinary pair, and `is None` / `is not
-    None` on that return is not reliable on the self-hosted path: the erased
-    None comes back as the word 0 and tests the wrong way, so every ordinary
-    `{k: v}` pair was skipped as a spread (dict value types were never
-    sampled, and `{"a": "x"}` lowered to an empty dict plus a bogus
-    `mojo_dict_update(d, NULL)` -- `containers/22_dict_setdefault_update.py`).
-    Callers that only need the yes/no ask this instead.
-    """
-    if isinstance(key_expr, UnaryOp) and key_expr.op == '**':
-        return True
-    return False
-
-
-def dict_value_kind(gen, node):
-    """The kind a dict VALUE node stores under, or None when the node does not say.
-
-    Only KNOWN kinds answer: a literal, a float- or str-typed expression, or a registered struct pointer. Anything
-    else is None, which joins nothing (see `dict_kind_join`), so an unknown value never turns a dict into `mixed`.
-    `'none'` is the None literal; it is a kind of its own, so `{'n': None, 'z': 0}` is mixed.
-    """
-    if node is None:
-        return None
-    if gen._is_none_literal(node):
-        return 'none'
-    if isinstance(node, BoolLiteral):
-        return '_Bool'
-    if isinstance(node, IntLiteral):
-        return 'int64_t'
-    if isinstance(node, FloatLiteral):
-        return 'double'
-    if isinstance(node, StringLiteral):
-        # A BYTES literal is the same node class with `is_bytes` set; the
-        # dict stores a `MojoBytes *` and `.get`/`d[k]` need the bytes
-        # readers (`len`, repr, `==`), not the `char *` ones.
-        return 'MojoBytes *' if getattr(node, 'is_bytes', False) else 'char *'
-    _vt = _elem_name(gen._quick_type(node))
-    if _vt in _FLOAT_TYPES:
-        return 'double'
-    if TypeLattice.is_cstr(_vt):
-        return 'char *'
-    # A CONTAINER value kind (`{'a': [1]}`, `{'a': {'n': 1}}`) is its own
-    # answer: the dict stores the pointer and a `.get`/`d[k]` read must know
-    # the reader (len/subscript/repr), not treat it as an int64 word.
-    #
-    # BYTES is a container-shaped value too: `d = {"a": b"xy"}` stores a
-    # `MojoBytes *`, and `.get` must return that pointer so `len`/`print`/`==`
-    # use the bytes readers instead of an int64 word (which printed the
-    # pointer). `_ldm_get`'s container arm and `mojo_bytes_repr`'s NULL arm
-    # (a miss prints `None`) are the other two halves.
-    if _vt and (TypeLattice.is_list(_vt) or TypeLattice.is_dict(_vt)
-                or TypeLattice.is_set(_vt) or TypeLattice.is_bytes(_vt)):
-        return _vt
-    if _vt and TypeLattice.ends_in_star(_vt) and gen.struct_field_types.get(_base_ctype(_vt)):
-        return _vt
-    return None
-
-
-def dict_kind_join(a, b):
-    """The join of two dict value kinds: an unknown (None) side joins to the other; equal kinds stay; two different
-    kinds are 'mixed', because no single accessor reads both. Used by every writer of a dict's value type, so a
-    literal and a later store cannot disagree about the same dict."""
-    # Truthiness for "unknown" and a typed text compare for "equal": self-hosted,
-    # an untyped `None` is the erased word 0 (`is None` is unreliable) and `a == b`
-    # between untyped strings compares ADDRESSES, so two equal container kinds
-    # (each a freshly built `'MojoList *'`) joined to 'mixed' -- and
-    # `{"a": (1, "x"), "b": (None, "y")}` was read through the boxed accessor.
-    if not a:
-        return b
-    if not b:
-        return a
-    if _kind_text_eq(_as_str(a), _as_str(b)):
-        return a
-    return 'mixed'
-
-
-def _kind_text_eq(x: str, y: str) -> bool:
-    """Text equality of two dict value kinds; typed `str` parameters on purpose (see `dict_kind_join`)."""
-    if x == y:
-        return True
-    return False
-
-
-def _dict_literal_first_sample_ctype(gen, pairs) -> str:
-    """The first-sample rule a literal used before the join (kept for literals with no known value kind)."""
+def dict_literal_val_ctype(gen, pairs) -> str:
     """The dict VALUE ctype a `{k: v, ...}` LITERAL stores under, by the
     first-pair sample rule the dict-literal lowering has always used.
 
@@ -2686,12 +1760,12 @@ def _dict_literal_first_sample_ctype(gen, pairs) -> str:
     it recorded `int64_t` for a dict whose real values are strings.
     """
     for _pair in (pairs or ()):
-        if _is_dict_spread_pair(_pair[0]):
+        if _dict_literal_spread_operand(_pair[0]) is not None:
             continue
-        _vt = _elem_name(gen._quick_type(_pair[1]))
+        _vt = gen._quick_type(_pair[1])
         if _vt in _FLOAT_TYPES:
             return 'double'
-        if TypeLattice.is_cstr(_vt):
+        if _vt == 'char *':
             return 'char *'
         # A STRUCT value is nameable, and naming it is what the container half
         # of the repr machinery needs: the store (`emit_dict_int_value_store`)
@@ -2715,67 +1789,18 @@ def _dict_literal_first_sample_ctype(gen, pairs) -> str:
         # same reason: a ctype that merely ends in ` *` is a container or a
         # runtime type whose accessor rules are a separate question), so no
         # scalar, `char *`, bytes or container answer changes.
-        if TypeLattice.ends_in_star(_vt) and gen.struct_field_types.get(_base_ctype(_vt)):
+        if _vt.endswith(' *') and gen.struct_field_types.get(_vt[:-2].strip()):
             return _vt
         return 'int64_t'
     return 'int64_t'
 
 
-def dict_literal_val_ctype(gen, pairs) -> str:
-    """The dict VALUE ctype a `{k: v, ...}` literal stores under: the join of every value's known kind (see
-    `dict_value_kind`). 'mixed' when the values disagree, so reads take the boxed path; 'mixedbox' when a
-    `None` is one of them (its slot IS the shared box, which the identity read must ask -- see
-    `emit_infra._DICT_VAL_MIXEDBOX_MARKER`). A literal whose values are all unknown keeps the first-sample
-    rule. Callers: `_lower_dict_literal` and `module_gen`'s cross-call contract, which both use this one
-    definition."""
-    kind = None
-    saw_none = False
-    for _pair in (pairs or ()):
-        if _is_dict_spread_pair(_pair[0]):
-            continue
-        _vk = dict_value_kind(gen, _pair[1])
-        if _vk and _kind_text_eq(_as_str(_vk), 'none'):
-            saw_none = True
-        kind = dict_kind_join(kind, _vk)
-    if kind and _kind_text_eq(_as_str(kind), 'mixed'):
-        # A `None` among the values is the BOX (the literal stores it with
-        # `mojo_dict_set_none`), so reads must ask the slot's kind; that is
-        # 'mixedbox' (see `emit_infra._DICT_VAL_MIXEDBOX_MARKER`). A mix with
-        # no None ('mixed') reads as the boxed word too, but never claims
-        # its None convention.
-        return 'mixedbox' if saw_none else 'mixed'
-    if TypeLattice.is_bool(kind):
-        return 'int64_t'
-    if kind and _kind_text_eq(_as_str(kind), 'none'):
-        # Every value is `None`: the slot is kind 'n', so the read must take
-        # the boxed accessor and `d[k] is None` must ask the kind. The
-        # first-sample ctype below would claim an int domain.
-        return 'mixedbox'
-    if kind:
-        return _as_str(kind)
-    return _dict_literal_first_sample_ctype(gen, pairs)
-
-
-def _struct_name_of(ctype) -> str:
-    """Extract the bare struct name from a C type like 'const Foo *' → 'Foo', or
-    from its tag spelling 'struct Foo *' → 'Foo' (a struct private to another
-    unit is typed that way in an import signature).
-
-    `ctype` may be a `Type` (stage 4's element/type flow hands one over); a
-    text-only `.startswith` on it would raise."""
-    s = _elem_name(ctype)
+def _struct_name_of(ctype: str) -> str:
+    """Extract the bare struct name from a C type like 'const Foo *' → 'Foo'."""
+    s = ctype
     if s.startswith('const '):
         s = s[6:]
-    if s.startswith('struct '):
-        s = s[7:]
-    # Strip every trailing `*`/space, not one `' *'` occurrence:
-    # `'char **'` (the canonical pointer-to-pointer spelling stage 4's
-    # `Type` -> `.name` view produces) and `'char * *'` (the codegen's older
-    # one) must both answer `'char'`. `replace(' *', '')` left `'char*'` for
-    # the former, which the method dispatcher then treated as a struct name.
-    while s and (s[-1] == '*' or s[-1] == ' '):
-        s = s[:-1]
-    return s.strip()
+    return s.replace(' *', '').strip()
 
 def is_bound_method_value(gen, node, obj_ctype: str) -> bool:
     """True when `node` is `recv.method` read as a VALUE (not called).
@@ -2793,82 +1818,38 @@ def is_bound_method_value(gen, node, obj_ctype: str) -> bool:
     pointer."""
     if not (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)):
         return False
-    if not TypeLattice.ends_in_star(obj_ctype):
+    if not obj_ctype.endswith(' *'):
         return False
     owner = _struct_name_of(obj_ctype)
     return (f"{owner}_{node.member}" in gen.func_return_types
             and node.member not in gen.struct_field_types.get(owner, {}))
 
 
-def struct_has_user_repr(gen, sn) -> bool:
-    """Whether struct `sn` defines a `char *`-returning `__repr__`.
+def struct_elem_repr_shim(gen, ctype: str) -> str:
+    """`_mojo_elem_repr_<Struct>` for a CONTAINER-ELEMENT ctype, else ''.
 
-    The one gate for a struct's repr shims (`_mojo_repr_<S>` /
-    `_mojo_elem_repr_<S>`): `_emit_reflection_dispatch` puts it on the
-    struct's own repr body, and the reflection emitter admits a struct with NO
-    fields into its helper set only when it passes. A fieldless struct with a
-    user `__repr__` otherwise has no shim, so a container of it prints the
-    object's address (its element is an int64_t word with no repr behind it).
-    `struct_elem_repr_shim` asks the same question at the store, so the store
-    and the emitter cannot disagree."""
-    return TypeLattice.is_cstr(
-        gen.func_return_types.get(gen._struct_method_csym(sn, '__repr__', '')))
-
-
-def struct_repr_dump_struct(gen, ctype) -> str:
-    """The struct name whose generated `_mojo_repr_<S>` field dump this unit
-    emits for a struct-pointer `ctype`, else ''.
-
-    The ONE decision behind "may this unit name a struct's repr dump, and is
-    one emitted for it", shared by the two places that write such a name into
-    the generated C: `print(obj)` (which calls `_mojo_repr_<S>` directly) and
-    `struct_elem_repr_shim` (whose element shim falls back to it). Asking the
-    question twice is what makes the answers drift, and one of the copies going
-    stale is how `struct_field_types[struct]` being non-empty stopped being the
-    same question as "a dump exists": the emitter's `reflect_structs` is
-    narrower (it also requires the struct to be emitted and allocated in this
-    unit), so a caller named `_mojo_repr_TrieNode` in a module that never emits
+    The one decision behind `mojo_list_set_elem_repr` (a list or tuple) and
+    `mojo_dict_set_val_repr` (a dict, via its `kind == 5` slots), and the one
+    place that RECORDS that a shim is wanted — because the name it returns is
+    written into the generated C at the store, so the reflection preamble has
+    no choice but to emit that symbol. Asking twice (once per container, with
+    the same ctype) is what makes the two drift, and one of the two copies
+    going stale is how `struct_field_types[struct]` being non-empty stopped
+    being the same question as "a shim exists": the emitter's `reflect_structs`
+    is narrower (it also requires the struct to be emitted and allocated here),
+    so the store named `_mojo_elem_repr_TrieNode` in a module that never emits
     it and the self-host closure failed to LINK with
-    `'_mojo_repr_TrieNode' undeclared` (ast_rewriter.py). The request is
-    therefore recorded in `gen._elem_repr_needed` — the set
-    `_emit_reflection_dispatch` reads — so the name written and the symbol
-    emitted cannot disagree.
+    `'_mojo_elem_repr_TrieNode' undeclared` (ast_rewriter.py). The request is
+    therefore recorded in `gen._elem_repr_needed`, and `_emit_reflection_dispatch`
+    emits a shim for every struct in it — so the two cannot disagree.
 
     A unit compiled with `emit_struct_defs=False` emits no reflection preamble
-    of its own, so it must not name a dump either -- unless its output is
+    of its own, so it must not name a shim either -- unless its output is
     spliced into a root unit that does (`_elem_repr_hosted`, set by
     `emit_resolve` for an inline import, which also shares the root's
     `_elem_repr_needed` so the request reaches the preamble that emits it).
     That is why the answer is '' for any other unit, checked BEFORE anything is
     recorded.
-
-    Answers '' for a ctype that is not a struct pointer, and for a struct with
-    neither a field table nor a user `__repr__` (the reflection emitter gives
-    those no helper).
-    """
-    ctype = _elem_name(ctype)
-    if not (getattr(gen, 'emit_struct_defs', False)
-            or getattr(gen, '_elem_repr_hosted', False)):
-        return ''
-    if not ctype or not TypeLattice.ends_in_star(ctype):
-        return ''
-    sn = _base_ctype(ctype)
-    if not sn or not _struct_name_of(ctype):
-        return ''
-    if not (gen.struct_field_types.get(sn) or struct_has_user_repr(gen, sn)):
-        return ''
-    gen._elem_repr_needed.add(sn)
-    return sn
-
-
-def struct_elem_repr_shim(gen, ctype) -> str:
-    """`_mojo_elem_repr_<Struct>` for a CONTAINER-ELEMENT ctype, else ''.
-
-    The one decision behind `mojo_list_set_elem_repr` (a list or tuple) and
-    `mojo_dict_set_val_repr` (a dict, via its `kind == 5` slots). Which structs
-    have an element shim, and the request that makes the preamble emit it, are
-    `struct_repr_dump_struct`'s answer — the same gate the direct `print(obj)`
-    spelling names, so the two call sites cannot drift.
 
     Returns the shim's NAME, which the caller hands to the runtime as a
     function pointer; the runtime calls it with the slot's word. Empty string
@@ -2880,9 +1861,17 @@ def struct_elem_repr_shim(gen, ctype) -> str:
     first needed it: the two containers ask the same question about the same
     ctype, and a copy per container is how the two drifted before.
     """
-    sn = struct_repr_dump_struct(gen, ctype)
-    if not sn:
+    if not (getattr(gen, 'emit_struct_defs', False)
+            or getattr(gen, '_elem_repr_hosted', False)):
         return ''
+    if not ctype or not ctype.endswith(' *'):
+        return ''
+    sn = ctype[:-2].strip()
+    if not sn or not _struct_name_of(ctype):
+        return ''
+    if not gen.struct_field_types.get(sn):
+        return ''
+    gen._elem_repr_needed.add(sn)
     return f'_mojo_elem_repr_{sn}'
 
 def _struct_type_id(name: str) -> int:
@@ -2927,31 +1916,7 @@ def _is_concrete_type_arg(ann: str) -> bool:
         return False
     if re.fullmatch('[A-Z][0-9]?', base):
         return False
-    if _is_value_attribute_ref(base):
-        return False
     return True
-
-
-def _is_value_attribute_ref(base: str) -> bool:
-    """Whether a type-argument base is an ATTRIBUTE of a value in scope —
-    `exp.dtype` in `SIMD[exp.dtype, self.length]`, `self.length`, `x.y.z` —
-    rather than a type name.
-
-    A dotted name is a type when its LAST segment is a type name
-    (`std.x.Int`, `DType.float64`: the head is a module or a type, and the
-    tail is capitalised or a DType member). An attribute of a variable has a
-    lowercase head (`self`, `exp`: the parameter the call sits in) and a
-    lowercase tail (`dtype`, `length`). Before this check `exp.dtype` passed
-    as concrete, so a `__pow__` body mentioning `SIMD[exp.dtype, self.length]`
-    elaborated a bogus instance whose gcc errors were printed by a build that
-    still exited 0.
-    """
-    if '.' not in base:
-        return False
-    if re.fullmatch(r'[A-Za-z_]\w*(\.[A-Za-z_]\w*)+', base) is None:
-        return False
-    head, last = base.split('.', 1)[0], base.rsplit('.', 1)[1]
-    return head[0].islower() and last[0].islower()
 _BRACKET_HEAD_RE = re.compile('\\b(?:fn|def)\\s+(\\w+)\\s*\\[')
 
 def _matching_bracket(src: str, open_idx: int) -> int:
@@ -3086,11 +2051,7 @@ def expr_provably_str(e) -> bool:
     answer widens a parameter's evidence — must have exactly one
     implementation, or the two callers can disagree about whether a `char *`
     was observed and the disagreement is invisible."""
-    if isinstance(e, StringLiteral):
-        # NOT TstringLiteral: a t-string's runtime value is a Template,
-        # not a str, so it proves nothing about a str slot — saying it
-        # did widened evidence collectors to treat the template pointer
-        # as `char *` text.
+    if isinstance(e, (StringLiteral, TstringLiteral)):
         return True
     if isinstance(e, BinaryOp):
         if e.op == '%':
@@ -3119,9 +2080,9 @@ _NESTED_CLASS_BODY_SLOTS = (
 
 
 def _gmi_nested_struct_defs(body, enclosing, out: list, top: bool = False,
-                            params=None, frame=None) -> None:
+                            params=None) -> None:
     """Every `StructDef` written INSIDE `body`, in source order, as
-    `[node, enclosing_key, params, frame]` QUADS rather than 2-tuples.
+    `[node, enclosing_key, params]` TRIPLES rather than 2-tuples.
 
     The pairs are index-addressed by the one caller for the reason the rest of
     this file writes index loops instead of `zip()`: the self-hosted backend
@@ -3144,20 +2105,11 @@ def _gmi_nested_struct_defs(body, enclosing, out: list, top: bool = False,
     carried so a class-level attribute whose value is a bare parameter name
     can take its C type from that parameter's annotation
     (a `str` parameter used to read back as a pointer-sized int).
-
-    `frame` is the innermost enclosing `FunctionDef`/method NODE (the frame
-    whose body declares the class), or None when the caller does not need it.
-    The class-capture pass reads it to decide whether a captured name is
-    LOCAL TO THE CLASS-DECLARING FRAME (`_gmi_capture_nested_class_enclosing_
-    reads`): a name owned by the same nested `def` that writes the `class`
-    statement is boxed in THAT lifted frame, not in the outermost one. Slot 3
-    is append-only for the same reason slot 2 was -- every other consumer
-    indexes `[0]`/`[1]`/`[2]`.
     """
     for _nc in (body or []):
         if isinstance(_nc, StructDef):
             if not top:
-                out.append([_nc, enclosing, params, frame])
+                out.append([_nc, enclosing, params])
             # A struct METHOD's enclosing key is `current_func_name`, which the
             # method emitter sets to `<struct>_<method>` — the class's own name
             # with no enclosing-function prefix (`closures.discover_closures`
@@ -3167,7 +2119,7 @@ def _gmi_nested_struct_defs(body, enclosing, out: list, top: bool = False,
                 if isinstance(_ncm, FunctionDef):
                     _gmi_nested_struct_defs(
                         _ncm.body, _cname + '_' + _as_str(_ncm.name), out,
-                        False, _ncm.params, _ncm)
+                        False, _ncm.params)
             continue
         if isinstance(_nc, FunctionDef):
             # A nested `def` is LIFTED as `<outer>_<name>`, and `current_func_name`
@@ -3178,29 +2130,25 @@ def _gmi_nested_struct_defs(body, enclosing, out: list, top: bool = False,
             _gmi_nested_struct_defs(
                 _nc.body,
                 enclosing + '_' + _as_str(_nc.name) if enclosing else _as_str(_nc.name),
-                out, False, _nc.params, _nc)
+                out, False, _nc.params)
             continue
         if isinstance(_nc, IfStmt):
-            _gmi_nested_struct_defs(_nc.then_body, enclosing, out, False, params, frame)
+            _gmi_nested_struct_defs(_nc.then_body, enclosing, out, False, params)
             # `elifs` is a list of (condition, body) PAIRS, so the body is an
             # indexed slot read and not another statement list — the same
             # shape `_gmi_collect_self_assigns` walks.
-            # `list(...)` copy, not an index off the field: a list field
-            # that a pass re-stored through an untyped word reads back as a
-            # BOXED list, which `list()` unwraps and `elifs[i]` does not.
-            _nc_elifs: list = list(_nc.elifs or [])
-            for _nce in range(len(_nc_elifs)):
-                _gmi_nested_struct_defs(_nc_elifs[_nce][1], enclosing, out, False, params, frame)
-            _gmi_nested_struct_defs(_nc.else_body, enclosing, out, False, params, frame)
+            for _nce in range(len(_nc.elifs or [])):
+                _gmi_nested_struct_defs(_nc.elifs[_nce][1], enclosing, out, False, params)
+            _gmi_nested_struct_defs(_nc.else_body, enclosing, out, False, params)
             continue
         if isinstance(_nc, MatchStmt):
             for _ncmc in (_nc.cases or []):
                 _gmi_nested_struct_defs(
-                    getattr(_ncmc, 'body', None), enclosing, out, False, params, frame)
+                    getattr(_ncmc, 'body', None), enclosing, out, False, params)
             continue
         for _slot in _NESTED_CLASS_BODY_SLOTS:
             _gmi_nested_struct_defs(
-                getattr(_nc, _slot, None), enclosing, out, False, params, frame)
+                getattr(_nc, _slot, None), enclosing, out, False, params)
 
 
 def _hbn_add_target(bound: set, t) -> None:
@@ -3317,17 +2265,17 @@ def _cpp_word_of_kind(ctype: str, expr: str) -> str:
     `mojo_box_from_str`, None as `mojo_box_none()`, and an int as itself. The
     single mapping both a tagged yield slot (`_cpp_tag_yield_sites`) and a
     tagged operand of `and`/`or` (`cpp_core._cpp_tagged_operand_word`) use."""
-    if TypeLattice.is_none_type(ctype):
+    if ctype == 'None':
         return "mojo_box_none()"
-    if TypeLattice.is_double(ctype):
+    if ctype == 'double':
         return f"mojo_box_from_double((double)({expr}))"
-    if TypeLattice.is_bool(ctype):
+    if ctype == '_Bool':
         return f"mojo_box_from_bool((int64_t)({expr}))"
-    if TypeLattice.is_cstr(ctype):
+    if ctype == 'char *':
         # boxed by kind like the others: a raw pointer is only read as a
         # string when the runtime registered it (a C++ literal is not)
         return f"mojo_box_from_str((char *)({expr}))"
-    if TypeLattice.is_bytes(ctype):
+    if ctype == 'MojoBytes *':
         return f"(int64_t)(intptr_t)({expr})"
     return f"(int64_t)({expr})"
 
@@ -3357,49 +2305,3 @@ def _fstring_field_names(node_list: list) -> set[str]:
     return out
 
 
-def scalar_shape_arm_kind(node) -> str | None:
-    """The scalar family a return arm is BY ITS SOURCE SHAPE, or None.
-
-    The C type cannot answer this question, and that is the whole reason this
-    function exists: a String or container value is an erased `int64_t` box,
-    `None` is `int 0`, and a `Bool` value is `_Bool`, so on the C side a
-    legitimate pointer arm and a mistyped scalar arm are the same word. Only
-    shapes whose static Mojo type is a scalar in every context are named here
-    — literals, comparisons, `not`, a sign applied to a literal, and floor
-    division. An IdentExpr or a call is deliberately NOT named: `return
-    result^` returning a String is an `int64_t` on the C side and must stay
-    legal.
-
-    Two readers, and they must agree: the return emitter's refusal of a
-    scalar arm in an ANNOTATED pointer return (emit_stmts), and
-    `infra_infer._return_arms_need_boxed_word`, which decides whether an
-    INFERRED pointer join is really a mix of a pointer and a scalar and so
-    has to become the boxed word."""
-    while isinstance(node, UnaryOp) and node.op in ('-', '+'):
-        node = node.operand
-    if isinstance(node, IntLiteral):
-        return 'int'
-    if isinstance(node, FloatLiteral):
-        return 'float'
-    if isinstance(node, BoolLiteral):
-        return 'bool'
-    if isinstance(node, CompareChain):
-        return 'bool'
-    if isinstance(node, BinaryOp) and node.op in ('==', '!=', '<', '<=', '>', '>='):
-        return 'bool'
-    if isinstance(node, BinaryOp) and node.op == '//':
-        # Floor division is a NUMBER in every context: Python defines it only
-        # for numeric operands, so it can never be the str/bytes their `+`,
-        # `*` and `%` produce. It belongs here for the same reason a
-        # comparison does — `_return_arms_need_boxed_word` must see that
-        # `return a // b` beside `return "div by zero"` is a scalar/pointer
-        # mix, or the join casts the int result to `char *` and the caller
-        # dereferences address 3 (the mixed int/str return join that crashed
-        # `return a // b` beside `return "div by zero"`). A float-side `//`
-        # is already a tag in the int64_t word (`_lower_floordiv`'s
-        # float-param arm boxes it), so the family is the word's, not a C
-        # scalar's.
-        return 'int'
-    if isinstance(node, UnaryOp) and node.op == 'not':
-        return 'bool'
-    return None

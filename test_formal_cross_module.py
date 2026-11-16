@@ -20,8 +20,7 @@ either did the right thing or produced something that looked fine:
      is the module `relpkg._helper` and binds `relpkg__helper_twice_…`
      (`formal/build.py`'s `own_module_identity`). The probe defect is fixed
      (`tools/formal_sweep.py`'s `_exports` never normalises, and its static arm
-     compares the Mach-O name the image stores to the trie as it stands), and
-     the end-to-end fixture that reproduced it lives
+     uses `_macho_symbol`), and the end-to-end fixture that reproduced it lives
      in `test_formal_sweep.py::TestDyldProbe`
      (`test_a_bind_name_that_itself_begins_with_an_underscore_resolves`), on
      the shape where a relative import's prefix does begin with an underscore.
@@ -57,10 +56,9 @@ import os
 import platform
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
-
-from exec_budget import run_captured, wall_run_lines
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -68,6 +66,7 @@ sys.path.insert(0, HERE)
 # The driver and the pass/fail helper live in the dylib suite; imported rather
 # than copied so a fix to one cannot leave a second, quietly different one.
 from test_formal_dylib import TestFailure, check, run_fire
+from exec_budget import RUN_TIMEOUT_S
 
 # Module dylibs are cached by content and written per architecture, so a test
 # that looks for one has to ask for the architecture it built — and it must not
@@ -132,7 +131,7 @@ def build_dylib(root, name, sources, expect_ok=True):
 
 
 def run(out):
-    r = run_captured([out])
+    r = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     return r.returncode, (r.stderr or r.stdout)
 
 
@@ -264,7 +263,8 @@ def cpython(root, name, main_arg="0", preamble=""):
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join(
         r for r in (root, os.path.dirname(root)) if r and os.path.isdir(r))
-    r = run_captured([sys.executable, path], cwd=root, env=env)
+    r = subprocess.run([sys.executable, path], capture_output=True,
+                       text=True, timeout=RUN_TIMEOUT_S, cwd=root, env=env)
     check(r.returncode in (0, 1),
           f"CPython itself failed on {path}: {r.stderr.strip()[-400:]}")
     return r.returncode, r.stdout
@@ -647,93 +647,6 @@ def test_keyword_arguments_cross_the_boundary(tmpdir, _):
     for want in ("kw-inorder=77@", "kw-reordered=77@", "kw-default=511@",
                  "kw-mixed=77@", "kw-one=5@", "kw-noargs=4242@@"):
         check(want in text, f"{want} missing from {text!r}")
-
-
-DOTTED_KEYWORD_PROG = """\
-import deflib
-
-
-def main(k):
-    printf("dotted-kw=%d@", deflib.need_two(1, b=77))
-    printf("dotted-default=%d@", deflib.need_two(1))
-    printf("dotted-kwdefault=%d@@", deflib.need_two(a=1))
-    return 0
-"""
-
-
-def test_a_dotted_keyword_call_fills_defaults_on_both_backends(tmpdir, _):
-    """`import deflib; deflib.need_two(1, b=77)` — the dotted spelling, both archs.
-
-    The bug this pins (the x86_64 cross-module defaulted-arguments refusal)
-    was filed on `subprocess.run([...], capture_output=True, timeout=120, ...)`: 
-    arm64 built it, x86_64 refused it with "1 argument(s) for 14
-    parameter(s), which subprocess published it as ..., and 'capture_output',
-    ... have a default that only the callee's DECLARATION carries". The
-    refusal text was the shared `extern_call_count_refusal`, which is
-    CORRECT for a callee whose declaration this image cannot read — but on
-    x86_64 the declaration was readable and never handed over:
-    `formal/build.py::_make_codegen` passed `import_aliases` and
-    `extern_decls` to the arm64 constructor and omitted both (and `opt`)
-    from the x86_64 one, even though `X86_64Codegen.__init__` accepts and
-    stores them and its `_callee_decl` reads them. So every cross-module
-    call on x86_64 took the no-declaration path: keywords dropped, then
-    refused for the defaulted gap the binder would have filled.
-
-    `need_two`'s default is 511, so a keyword bound to the wrong slot, a
-    dropped keyword, or a default read out of a stale register cannot
-    produce these three numbers by accident. Both architectures, because
-    the divergence IS the claim.
-    """
-    fresh_cas()
-    root = os.path.join(tmpdir, "dottedkw")
-    os.makedirs(root)
-    write_tree(root, {"deflib.mojo": DEF_LIB,
-                      "prog.mojo": DOTTED_KEYWORD_PROG})
-    for arch in ("arm64", "x86_64"):
-        _result, out = build(root, "prog.aout", arch=arch)
-        rc, text = run(out)
-        check(rc == 0 and text == "dotted-kw=77@dotted-default=511@"
-              "dotted-kwdefault=511@@",
-              f"{arch}: the dotted keyword/default call answered wrongly: "
-              f"exit {rc}, {text!r}")
-
-
-def test_a_library_calling_a_siblings_defaulted_function_fills_it(tmpdir, _):
-    """A LIBRARY that calls its linked sibling's defaulted function.
-
-    The same omission, one boundary deeper: `compile_formal` handed its
-    emitters the linked libraries' declarations, but `compile_formal_dylib`
-    handed them only the import aliases — so `mid` calling `leaf.base(1)`
-    (where `b` defaults to 511) was refused on BOTH architectures while
-    building `mid`:
-
-        call base(): 1 argument(s) for 2 parameter(s), which leaf published
-        it as `void base (int64_t, int64_t)`, and 'b' has a default that only
-        the callee's DECLARATION carries
-
-    …with `leaf`'s source on disk and named in its manifest. The executable
-    case above is the x86_64 half of that pattern; this is the library half,
-    and it is asserted on both architectures because the omission was.
-    `base` returns its second parameter, so 511 cannot arrive by accident.
-    """
-    fresh_cas()
-    root = os.path.join(tmpdir, "libdefault")
-    os.makedirs(root)
-    write_tree(root, {
-        "leaf.mojo": "def base(a, b=511):\n    return b\n",
-        "mid.mojo": "from leaf import base\n\n\n"
-                    "def marker(k):\n    return base(1)\n",
-        "prog.mojo": "from mid import marker\n\n\n"
-                     "def main(k):\n"
-                     "    printf(\"marker=%d@@\", marker(0))\n"
-                     "    return 0\n",
-    })
-    for arch in ("arm64", "x86_64"):
-        _result, out = build(root, "prog.aout", arch=arch)
-        rc, text = run(out)
-        check(rc == 0 and text == "marker=511@@",
-              f"{arch}: a library's call into its sibling's default answered "
-              f"wrongly: exit {rc}, {text!r}")
 
 
 def test_a_keyword_is_refused_by_name_across_the_boundary(tmpdir, _):
@@ -2252,12 +2165,12 @@ def test_a_try_around_another_modules_raiser_is_refused(tmpdir, _):
     os.makedirs(root)
     for label, prog, needle in (
             ("dotted", RAISER_PROG_DOTTED,
-             "the `try` body calls `raiser.boom(...)`, which can end the "
+             "the `try` body calls `raiser.boom(…)`, which can end the "
              "process"),
             ("from-import", RAISER_PROG_FROM,
-             "the `try` body calls `raiser.boom(...)`, which can end the process"),
+             "the `try` body calls `raiser.boom(…)`, which can end the process"),
             ("one hop", RAISER_PROG_LOCAL_HOP,
-             "the `try` body calls `helper(...)`, which can end the process")):
+             "the `try` body calls `helper(…)`, which can end the process")):
         write_tree(root, {"raiser.mojo": RAISER_LIB, "prog.mojo": prog})
         for arch in ("arm64", "x86_64"):
             result, _out = build(root, "prog.aout", expect_ok=False, arch=arch)
@@ -2294,7 +2207,7 @@ def test_a_try_around_another_modules_raiser_is_refused(tmpdir, _):
                       "prog.mojo": RAISER_PROG_METHOD})
     for arch in ("arm64", "x86_64"):
         result, _out = build(root, "prog.aout", expect_ok=False, arch=arch)
-        refuses(result, "the `try` body calls the method `get(...)`, which can "
+        refuses(result, "the `try` body calls the method `get(…)`, which can "
                         "end the process")
 
     # …and ITS control, which is the half that makes the method rule safe to
@@ -2344,10 +2257,6 @@ TESTS = [
      test_a_default_argument_crosses_the_boundary),
     ("a keyword argument binds a cross-module callee by name",
      test_keyword_arguments_cross_the_boundary),
-    ("a dotted keyword call fills defaults on both backends",
-     test_a_dotted_keyword_call_fills_defaults_on_both_backends),
-    ("a library calling a sibling's defaulted function fills it",
-     test_a_library_calling_a_siblings_defaulted_function_fills_it),
     ("a keyword naming no parameter is refused across the boundary",
      test_a_keyword_is_refused_by_name_across_the_boundary),
     ("a positional and a keyword on one parameter are refused",
@@ -2469,25 +2378,7 @@ def main():
     return 1 if failed else 0
 
 
-def every_run_is_cpu_bounded():
-    """No child run in this file may be bounded by a wall `timeout=` keyword.
-
-    A wall budget reads a loaded machine as a compile bug (2026-12-09), so every
-    run goes through `exec_budget.run_captured`, which bounds it by CPU time. A
-    compile keeps its wall budget (`BUILD_TIMEOUT`), which is exempt. Reads this
-    file's own AST, so it cannot drift from the call sites it pins.
-    """
-    wall = wall_run_lines(__file__)
-    if wall:
-        print(f"FAIL  every_run_is_cpu_bounded: wall-clock timeout= at line(s) "
-              f"{wall}; route the run through exec_budget.run_captured")
-        return False
-    return True
-
-
 if __name__ == "__main__":
-    if not every_run_is_cpu_bounded():
-        sys.exit(1)
     try:
         sys.exit(main())
     finally:

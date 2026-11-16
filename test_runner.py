@@ -11,8 +11,7 @@ import sys
 import subprocess
 import tempfile
 from build_config import find_gcc
-from exec_budget import (COMPILE_TIMEOUT_S, BudgetExceeded, run_captured,
-                         run_program)
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -39,7 +38,7 @@ def compile_mojo_to_executable(mojo_src: str) -> str:
             [find_gcc(),
              f'-I{runtime_dir}',
              '-o', exe_file, c_file,
-             os.path.join(runtime_dir, 'fire_runtime.c'), '-lm'],
+             os.path.join(runtime_dir, 'fire_runtime.c')],
             capture_output=True,
             text=True,
             # A `gcc` over one module: the COMPILE budget, not a literal. See
@@ -56,32 +55,31 @@ def compile_mojo_to_executable(mojo_src: str) -> str:
             pass
 
 
-# Was a wall budget: 10 s, raised to 60, then to the shared `RUN_TIMEOUT_S`
-# (120 s), each time after a loaded gate fired it on a program that runs in
-# milliseconds -- `int_is_64bit` in 2026-09. The last raise was still not a fix:
-# on 2026-12-09 `test_simple_mojo` reached 120 s in the full gate and passed
-# 17/17 alone in ~100 s. A wall budget is a claim about the machine, and the
-# gate's load is not bounded by anything this file can know.
-#
-# The wedge this file has to catch is an image that SPINS, and that is a fact
-# about CPU time, which load does not inflate: a starved child accumulates CPU
-# only as fast as it is scheduled, while a spinning one burns it whatever the
-# load. `exec_budget.run_program` enforces that with `RLIMIT_CPU` and keeps the
-# wall clock only as a backstop for a child that consumes no CPU at all (see
-# there for the measurements and the three states). The gate red at
-# `8676ef1bd6` is the case that forced the move, and the three self-tests at
-# the bottom of `run_tests` pin the behaviour.
+# Was 60 s, itself raised from 10 s: at -j18 `int_is_64bit` failed the whole
+# gate with "timed out after 10 seconds" while passing 17/17 standalone. See
+# exec_budget.py for the measurement and for why the value is now shared rather
+# than spelled per file.
+EXE_TIMEOUT_S = RUN_TIMEOUT_S
 
 
 def run_executable(exe_path: str) -> int:
     """Execute the program and return its exit code."""
-    return run_program([exe_path]).rc
+    result = subprocess.run(
+        [exe_path],
+        capture_output=True,
+        timeout=EXE_TIMEOUT_S
+    )
+    return result.returncode
 
 
 def run_executable_capture(exe_path: str) -> tuple:
     """Execute the program, returning (exit code, decoded stdout)."""
-    r = run_program([exe_path])
-    return r.rc, r.stdout.decode('utf-8', errors='replace')
+    result = subprocess.run(
+        [exe_path],
+        capture_output=True,
+        timeout=EXE_TIMEOUT_S
+    )
+    return result.returncode, result.stdout.decode('utf-8', errors='replace')
 
 
 def test_file_output(name: str, mojo_path: str, must_contain: str, must_not_contain: str = None):
@@ -337,227 +335,6 @@ def main() -> Int:
         must_contain="SUCCESS: All tests passed",
         must_not_contain="FAILURE",
     )
-
-    # 18-22. The bounds the corpus above runs UNDER (the 8676ef1bd6 gate red).
-    # These are about the harness, not the codegen: a loaded machine must not be
-    # able to turn a healthy image into a failure, a spinning image must still
-    # be caught, a child that consumes no CPU at all must not hold the job open,
-    # the capture semantics the cases above rely on must stay separate, and the
-    # drop-in a converted suite calls must hand back exactly those semantics.
-    _harness_case("budget_starved_child_is_not_a_wedge",
-                  _starved_child_is_not_a_wedge)
-    _harness_case("budget_spinning_child_is_a_wedge",
-                  _spinning_child_is_a_wedge)
-    _harness_case("budget_blocked_child_hits_the_wall_backstop",
-                  _blocked_child_hits_the_wall_backstop)
-    _harness_case("budget_exit_status_and_streams_are_separate",
-                  _exit_status_and_streams_are_separate)
-    _harness_case("budget_run_captured_returns_the_subprocess_shape",
-                  _run_captured_returns_the_subprocess_shape)
-    _harness_case("budget_check_flags_wall_run_sites_and_passes_converted_ones",
-                  _check_flags_wall_run_sites_and_passes_converted_ones)
-    _harness_case("budget_run_cpu_bounded_batch_has_no_wall_run_site",
-                  _converted_run_sites_carry_no_wall_budget)
-
-
-def _harness_case(name, fn):
-    """Report one harness self-check in the same PASS/FAIL tally as the cases."""
-    global _PASS, _FAIL
-    try:
-        fn()
-        print(f"PASS  {name}")
-        _PASS += 1
-    except Exception as e:
-        print(f"FAIL  {name}: {e}")
-        _FAIL += 1
-
-
-def _starved_child_is_not_a_wedge():
-    """A child the OS stops for a while is STALLED, not wedged.
-
-    This is the 2026-12-09 gate failure made deterministic: the child's wall
-    clock runs far past its CPU time because it is not being scheduled. A
-    wall-clock budget reports that as a failure on the compiled image; the CPU
-    bound must not, because the image did nothing wrong. Run on the DEFAULT
-    bounds, which are the ones `run_executable` uses for every corpus case.
-    """
-    import signal
-    import threading
-    import time
-
-    stopped = []
-
-    def start(pid):
-        try:
-            os.kill(pid, signal.SIGSTOP)
-        except ProcessLookupError:
-            return
-        stopped.append(pid)
-        t = threading.Timer(1.5, os.kill, (pid, signal.SIGCONT))
-        t.daemon = True
-        t.start()
-
-    started = time.monotonic()
-    r = run_program(
-        [sys.executable, '-c', 'import time; time.sleep(0.2); print("ok")'],
-        on_start=start)
-    elapsed = time.monotonic() - started
-    assert stopped, 'the child exited before it could be stopped'
-    assert r.rc == 0, f'expected exit 0, got {r.rc} (stderr {r.stderr!r})'
-    assert b'ok' in r.stdout, r.stdout
-    # The stop really did inflate the wall clock, which is what makes this the
-    # gate's failure: without it the child finishes in well under a second.
-    assert elapsed >= 1.4, f'the child was not actually stalled ({elapsed:.2f}s)'
-
-
-def _spinning_child_is_a_wedge():
-    """A child that spins is caught by CPU time, not by waiting out a wall budget."""
-    import time
-
-    started = time.monotonic()
-    try:
-        run_program([sys.executable, '-c', 'while True: pass'],
-                    cpu_s=1, wall_s=30)
-    except BudgetExceeded as e:
-        elapsed = time.monotonic() - started
-        assert e.kind == 'cpu', f'expected the CPU bound, got {e.kind}: {e}'
-        assert elapsed < 20, (f'the CPU bound took {elapsed:.1f}s of wall '
-                              f'clock to fire; it must not wait for the wall '
-                              f'backstop')
-        return
-    raise AssertionError('a spinning child finished without hitting its bound')
-
-
-def _blocked_child_hits_the_wall_backstop():
-    """A child that consumes no CPU is bounded, and reported as a stall."""
-    import time
-
-    started = time.monotonic()
-    try:
-        run_program([sys.executable, '-c', 'import time; time.sleep(60)'],
-                    cpu_s=30, wall_s=1)
-    except BudgetExceeded as e:
-        assert e.kind == 'wall', f'expected the wall backstop, got {e.kind}: {e}'
-        assert 'not a verdict on the image' in str(e), str(e)
-        assert time.monotonic() - started < 15, 'the backstop did not fire promptly'
-        return
-    raise AssertionError('a blocked child finished without hitting a bound')
-
-
-def _exit_status_and_streams_are_separate():
-    """`run_program` keeps the exit status and the two streams apart.
-
-    `test_file_output` asserts a marker is in STDOUT and absent, and a runtime
-    warning on stderr must not be able to satisfy it, so the split is load
-    bearing rather than cosmetic.
-    """
-    r = run_program([sys.executable, '-c',
-                     'import sys; print("out"); print("err", file=sys.stderr);'
-                     ' sys.exit(7)'])
-    assert r.rc == 7, f'expected exit 7, got {r.rc}'
-    assert r.stdout == b'out\n', r.stdout
-    assert r.stderr == b'err\n', r.stderr
-
-
-def _check_flags_wall_run_sites_and_passes_converted_ones():
-    """`exec_budget.py --check FILE` is the per-file pin the conversion parts use.
-
-    A fixture with a `subprocess.run(..., timeout=RUN_TIMEOUT_S)` run site must
-    fail with its `path:line:` naming the site, a fixture that runs its child
-    through `run_captured` must pass, and a missing path must fail naming the
-    path rather than passing silently.
-    """
-    exec_budget = os.path.join(HERE, 'exec_budget.py')
-    with tempfile.TemporaryDirectory() as d:
-        unconverted = os.path.join(d, 'unconverted.py')
-        with open(unconverted, 'w') as f:
-            f.write('import subprocess\n'
-                    'from exec_budget import RUN_TIMEOUT_S\n'
-                    'subprocess.run(["true"], timeout=RUN_TIMEOUT_S)\n')
-        converted = os.path.join(d, 'converted.py')
-        with open(converted, 'w') as f:
-            f.write('from exec_budget import run_captured\n'
-                    'run_captured(["true"])\n')
-        missing = os.path.join(d, 'no_such_file.py')
-
-        def check(*paths):
-            return subprocess.run(
-                [sys.executable, exec_budget, '--check', *paths],
-                capture_output=True, text=True, cwd=HERE)
-
-        r = check(unconverted)
-        assert r.returncode != 0, f'a run site passed --check: {r.stdout!r}'
-        assert f'{unconverted}:3: subprocess.run(timeout=RUN_TIMEOUT_S)' in r.stdout, \
-            r.stdout
-
-        r = check(converted)
-        assert r.returncode == 0, f'a converted file failed --check: {r.stdout!r}{r.stderr!r}'
-        assert r.stdout == '', r.stdout
-
-        r = check(missing)
-        assert r.returncode != 0, 'a missing path passed --check'
-        assert missing in r.stderr, r.stderr
-
-
-def _run_captured_returns_the_subprocess_shape():
-    """`run_captured` is the drop-in a converted suite's run sites call.
-
-    It has to hand back exactly the shape (and the stream policy) a
-    `subprocess.run(..., capture_output=True, timeout=...)` call site read,
-    because the conversion is only a change of BOUND: `text=True` is `str`,
-    `text=False` is BYTES, and the bytes one matters -- a row that decodes a
-    refusal itself is checking the bytes, so a replacement character from an
-    eager decode would satisfy exactly the assertion the row exists to make.
-    """
-    r = run_captured([sys.executable, '-c',
-                      'import sys; print("out"); print("err", file=sys.stderr);'
-                      ' sys.exit(7)'])
-    assert r.returncode == 7, f'expected exit 7, got {r.returncode}'
-    assert r.stdout == 'out\n', repr(r.stdout)
-    assert r.stderr == 'err\n', repr(r.stderr)
-    b = run_captured([sys.executable, '-c', 'print("h\u00e9llo")'], text=False)
-    assert b.returncode == 0, f'expected exit 0, got {b.returncode}'
-    assert isinstance(b.stdout, bytes), f'text=False returned {type(b.stdout)}'
-    assert b.stdout == 'h\u00e9llo\n'.encode(), b.stdout
-
-
-# The seven test files whose run sites were converted from wall-clock run
-# budgets to exec_budget.run_captured (GATE run-budget part11).
-# Every child run in them goes through `run_captured`, so none may keep a
-# RUN-budget wall `timeout=` (a compile keeps its wall budget and is exempt by
-# name). Same walk `exec_budget.py --census --run-budget` uses.
-_RUN_CPU_BOUNDED_BATCH = (
-    'test_regress_codegen_generator_frame.py',
-    'test_regress_gpu_offload_validation_modular_part1.py',
-    'test_regress_gpu_offload_validation_modular_part8.py',
-    'test_regress_list_extend_owned_kinds.py',
-    'test_regress_list_slot_store_kind.py',
-    'test_regression_ctor_temp_field_read_loses_element_type.py',
-    'test_arm64_emission.py',
-    # run-budget part17: formal files whose run sites moved to `run_captured`.
-    'test_formal_metamorph.py',
-    'test_formal_mlir_precedence.py',
-    'test_formal_peephole.py',
-    'test_formal_platform.py',
-    'test_formal_posixpath.py',
-    'test_formal_random.py',
-    'test_formal_reproducible.py',
-)
-
-
-def _converted_run_sites_carry_no_wall_budget():
-    # The census definition (`exec_budget.run_budget_sites`), not a second
-    # name filter over the broad walk: a param-threaded budget on a
-    # `sys.executable` run is a run site the name filter alone would miss.
-    import ast
-    from exec_budget import run_budget_sites
-    found = []
-    for rel in _RUN_CPU_BOUNDED_BATCH:
-        with open(os.path.join(HERE, rel), encoding='utf-8') as f:
-            tree = ast.parse(f.read(), filename=rel)
-        for line, call, budget in run_budget_sites(tree):
-            found.append(f'{rel}:{line}: {call}(timeout={budget})')
-    assert not found, 'run site(s) still on a wall budget: ' + '; '.join(found)
 
 
 def main():

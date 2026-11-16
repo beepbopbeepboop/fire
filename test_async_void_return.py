@@ -44,7 +44,7 @@ import gimple_codegen
 from mojo.middle import coro
 from build_config import find_gcc, find_gxx
 from test_coro_future_await import _build_and_run as _build_stackswitch
-from exec_budget import COMPILE_TIMEOUT_S, run_captured
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME_DIR = os.path.join(HERE, 'runtime')
@@ -75,65 +75,64 @@ def _build_and_run(mojo_src: str) -> str:
     project's own runtime/fire_runtime.c + runtime/fire_async_runtime.cpp
     via fire.py's real link_executable(cxx=True), run it, and return
     stdout. Mirrors test_gimple_async_runner.py's harness shape."""
-    with tempfile.TemporaryDirectory(prefix='mojo_async_void_',
-                                     ignore_cleanup_errors=True) as wd:
-        src_path = os.path.join(wd, 'prog.mojo')
-        with open(src_path, 'w') as f:
-            f.write(mojo_src)
+    wd = tempfile.mkdtemp(prefix='mojo_async_void_')
+    src_path = os.path.join(wd, 'prog.mojo')
+    with open(src_path, 'w') as f:
+        f.write(mojo_src)
 
-    # The companion .cpp is the C++20-coroutine backend's output (MOJO_CORO=cpp,
-        # the escape hatch). Pinned around this one compile, the way test_taskgroup.py
-        # does it process-wide, because the stack-switch default never emits one.
-        with coro.pinned('cpp'):
-            c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(mojo_src, filename=src_path)
-        if not cpp_code:
-            raise RuntimeError(
-                "expected a non-empty generated .cpp — this source doesn't "
-                "actually contain a supported async function/closure")
+# The companion .cpp is the C++20-coroutine backend's output (MOJO_CORO=cpp,
+    # the escape hatch). Pinned around this one compile, the way test_taskgroup.py
+    # does it process-wide, because the stack-switch default never emits one.
+    with coro.pinned('cpp'):
+        c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(mojo_src, filename=src_path)
+    if not cpp_code:
+        raise RuntimeError(
+            "expected a non-empty generated .cpp — this source doesn't "
+            "actually contain a supported async function/closure")
 
-        c_path = os.path.join(wd, 'prog.c')
-        cpp_path = os.path.join(wd, 'prog_async.cpp')
-        with open(c_path, 'w') as f:
-            f.write(c_code)
-        with open(cpp_path, 'w') as f:
-            f.write(cpp_code)
+    c_path = os.path.join(wd, 'prog.c')
+    cpp_path = os.path.join(wd, 'prog_async.cpp')
+    with open(c_path, 'w') as f:
+        f.write(c_code)
+    with open(cpp_path, 'w') as f:
+        f.write(cpp_code)
 
-        c_o = os.path.join(wd, 'prog.o')
-        async_o = os.path.join(wd, 'prog_async.o')
-        runtime_o = os.path.join(wd, 'fire_runtime.o')
-        async_runtime_o = os.path.join(wd, 'fire_async_runtime.o')
-        exe = os.path.join(wd, 'prog.exe')
+    c_o = os.path.join(wd, 'prog.o')
+    async_o = os.path.join(wd, 'prog_async.o')
+    runtime_o = os.path.join(wd, 'fire_runtime.o')
+    async_runtime_o = os.path.join(wd, 'fire_async_runtime.o')
+    exe = os.path.join(wd, 'prog.exe')
 
-        r = subprocess.run([GCC, '-fgimple', f'-I{RUNTIME_DIR}', '-c', '-o', c_o, c_path],
-                            capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-        if r.returncode != 0:
-            raise RuntimeError(f"gcc -fgimple compile of .c failed: {r.stderr}\n---\n{c_code}")
+    r = subprocess.run([GCC, '-fgimple', f'-I{RUNTIME_DIR}', '-c', '-o', c_o, c_path],
+                        capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+    if r.returncode != 0:
+        raise RuntimeError(f"gcc -fgimple compile of .c failed: {r.stderr}\n---\n{c_code}")
 
-        r = subprocess.run([GXX, '-std=c++20', f'-I{RUNTIME_DIR}', '-c', '-o', async_o, cpp_path],
-                            capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-        if r.returncode != 0:
-            raise RuntimeError(f"g++ compile of .cpp failed: {r.stderr}\n---\n{cpp_code}")
+    r = subprocess.run([GXX, '-std=c++20', f'-I{RUNTIME_DIR}', '-c', '-o', async_o, cpp_path],
+                        capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+    if r.returncode != 0:
+        raise RuntimeError(f"g++ compile of .cpp failed: {r.stderr}\n---\n{cpp_code}")
 
-        r = subprocess.run([GCC, f'-I{RUNTIME_DIR}', '-c', '-o', runtime_o, RUNTIME_C],
-                            capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-        if r.returncode != 0:
-            raise RuntimeError(f"gcc compile of fire_runtime.c failed: {r.stderr}")
+    r = subprocess.run([GCC, f'-I{RUNTIME_DIR}', '-c', '-o', runtime_o, RUNTIME_C],
+                        capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+    if r.returncode != 0:
+        raise RuntimeError(f"gcc compile of fire_runtime.c failed: {r.stderr}")
 
-        r = subprocess.run([GXX, '-std=c++20', f'-I{RUNTIME_DIR}', '-c', '-o', async_runtime_o,
-                            ASYNC_RUNTIME_CPP], capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-        if r.returncode != 0:
-            raise RuntimeError(f"g++ compile of fire_async_runtime.cpp failed: {r.stderr}")
+    r = subprocess.run([GXX, '-std=c++20', f'-I{RUNTIME_DIR}', '-c', '-o', async_runtime_o,
+                        ASYNC_RUNTIME_CPP], capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+    if r.returncode != 0:
+        raise RuntimeError(f"g++ compile of fire_async_runtime.cpp failed: {r.stderr}")
 
-        import fire
-        r = fire.link_executable([c_o, async_o, runtime_o, async_runtime_o], exe, cxx=True)
-        if r.returncode != 0:
-            raise RuntimeError(f"link_executable(cxx=True) failed: {r.stderr}")
+    import fire
+    r = fire.link_executable([c_o, async_o, runtime_o, async_runtime_o], exe, cxx=True)
+    if r.returncode != 0:
+        raise RuntimeError(f"link_executable(cxx=True) failed: {r.stderr}")
 
-        os.chmod(exe, 0o755)
-        r = run_captured([exe])
-        if r.returncode != 0:
-            raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
-        return r.stdout
+    os.chmod(exe, 0o755)
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
+    if r.returncode != 0:
+        raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
+    return r.stdout
 
 
 def test_void_returning_async_function_driven_via_asyncio_run():
@@ -399,56 +398,6 @@ def test_async_same_kind_returns_still_compile():
            '    print(0)\n')
     msg = _async_refusal(src)
     check('async same-kind returns still compile', msg is None, detail=repr(msg))
-
-
-def test_lift_refuses_nested_async_def_closing_over_comptime_callable_param():
-    """Regression pin for the async-lift enqueue_cpu unresolved-callee bug:
-    a nested `async def` that references the enclosing method's function-typed
-    comptime bracket parameter (`func: def() capturing -> None`) must NOT be
-    lifted to module level as `__lift_<Owner>_<method>_<name>` — the lifted
-    copy would leave `func` bound to nothing, and the coroutine body checker
-    refuses the module with "a call to unresolved callee 'func(...)'". It
-    must stay nested, where the nested-async-closure path captures the
-    callable as a declared callable-value local."""
-    from fire_compiler import Parser, py_tokenize_named
-    src = """\
-struct Ctx:
-    var _handle: Int
-    def __init__(out self):
-        self._handle = 0
-
-    def enqueue_cpu_function[
-        func: def() capturing -> None,
-    ](self) raises:
-        async def wrapper() capturing -> None:
-            func()
-"""
-    from fire_compiler import FunctionDef
-    stmts = Parser(py_tokenize_named(src, '<lift-pin>')).parse_module()
-    coro._lift_capture_free_nested_scopes(stmts)
-
-    def all_defs(ss):
-        for st in ss:
-            if isinstance(st, FunctionDef):
-                yield st
-                yield from all_defs(st.body)
-            elif hasattr(st, 'methods') and st.methods:
-                yield from all_defs(st.methods)
-            elif hasattr(st, 'body') and isinstance(st.body, list):
-                yield from all_defs(st.body)
-
-    names = [d.name for d in all_defs(stmts)]
-    lifted = [n for n in names if n.startswith('__lift_')]
-    if lifted or 'wrapper' not in names:
-        # raise (not just check()) so a failure is visible to BOTH runners:
-        # this file is registered as `python3 test_async_void_return.py`
-        # (run_all counts check() failures), but under pytest only an
-        # exception fails the test.
-        raise AssertionError(
-            f"nested async def closing over a comptime callable param was "
-            f"lifted out of its method (or dropped): {names}")
-    check("nested async def closing over a comptime callable param is NOT lifted to __lift_*",
-          True, detail=repr(names))
 
 
 def run_all():

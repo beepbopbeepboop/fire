@@ -10,9 +10,9 @@ documents this one defers to. What lives *here* is the thesis, the measured curr
 state, the decisions taken, and the order. **Recent (2026-11-02):** the semantic model and arm64 proof generator were strengthened (frame canonicalization via split-form lemmas in `lib/ProofLib.lean`, interprocedural call following, struct/array/list improvements), and many previously expected-failing cases now pass and were removed from `test_formal.py`'s `EXPECTED_FAILURES` (calls, loops/CFG, recursion, division/multi-arg, lists/strings/structs among them); `wide_recv` remains a known gap.
 
 Read with: `doc/ABI.md` (the boundary contract this must not contradict),
-`FORMAL_known_limits` (the audited codegen residue),
-`FORMAL_arm64_known_proof_gaps` (the proof census),
-`CODEGEN_bootstrap_resource_blowup` (the upstream cause of the
+`bugs/FORMAL_known_limits.md` (the audited codegen residue),
+`bugs/FORMAL_arm64_known_proof_gaps.md` (the proof census),
+`bugs/hard/CODEGEN_bootstrap_resource_blowup.md` (the upstream cause of the
 self-host divergence), and `bugs/OPEN_WORK.md` A1 (the x86-64 `call_rel32`,
 which [3] needs). **§11 is the operating contract** — the five agents, their
 exclusive write sets, the isolation rules, the interface-request mechanism and
@@ -32,7 +32,7 @@ number that disagrees is stale, not wrong; the name is the claim.
 ## 1. The thesis
 
 `fire.py` has two machine-code backends. The gimple backend emits C, links
-`runtime/fire_runtime.c` (1312 KB) plus the other runtime translation units, and
+`runtime/fire_runtime.c` (715 KB) plus the other runtime translation units, and
 hands the result to a system linker. The formal backend emits Mach-O or ELF
 itself, links **libSystem, and — since phase 2 landed — the per-architecture
 runtime dylib when and only when the image names something in it**, and carries
@@ -66,14 +66,14 @@ gimple. Under this programme they are the same code and the proof is about both.
 ### 2.1 The call machinery is real
 
 The formal codegen already lowers a call to an external symbol, emits a `BL` to a
-`__TEXT,__stubs` slot, patches the GOT, and writes an import table (LC_DYLD_CHAINED_FIXUPS):
+`__TEXT,__stubs` slot, patches the GOT, and writes a classic dyld bind stream:
 
 | what | where |
 |---|---|
 | `emit_extern_bl` — the placeholder `BL` | `formal/arm64.py:638` |
 | `resolve_extern` — stub patching against a target map | `formal/arm64.py:720` |
 | `LIBSYSTEM_PATH`, the one hardcoded load command | `formal/macho_linker.py:92` |
-| stubs + GOT + chained imports; ordinal 1 libSystem, `dylibs[k]` → `k+2` | `build_macho_executable_extern`, `formal/macho_linker.py` (imports at `_chained_fixups_info`) |
+| stubs + GOT + bind opcodes; ordinal 1 libSystem, `dylibs[k]` → `k+2` | `build_macho_executable_extern`, `formal/macho_linker.py:464` (bind stream at `_bind_info`, `:337`) |
 | `load_dylib_manifests` — a dylib's export spellings rewrite the caller's callee mangling | `formal/build.py:3507` |
 
 `test_formal_dylib.py` covers cross-dylib calls end to end (it builds a
@@ -85,18 +85,23 @@ is a claim about a run, and this document's job is to be a claim about the tree.
 
 ### 2.2 A minority of the runtime surface is word-shaped
 
-**Re-measured 2026-11-12; the census below is the live one.** This section's
-figures have moved repeatedly and the move is always the same direction: the
-runtime has grown. `formal.model`'s
+**Re-measured 2026-10-04.** This section's figures have now moved twice and the
+move is always the same direction: the runtime has grown. `formal.model`'s
 `runtime_abi()` is the authority and it reads **every** header in `runtime/`,
 not just `fire_runtime.h`:
 
 | | count | note |
 |---|---|---|
-| entry points across **13** headers | **1223** | `fire_runtime.h` 1103, `fire_sqlite3.h` 22, `fire_ncurses.h` 18, `fire_python.h` 15, `fire_async_runtime.h` 19, `fire_ssl.h` 13, `fire_coro.h` 12, `fire_cuda.h` 6, `fire_metal.h` 6, `fire_zlib.h` 6, `fire_alloc_census.h` 4, `fire_coro_ctx.h` 3; `fire_wd.h` scans to **zero** |
-| **word in, word out** | **599** | every parameter and the return value is one 64-bit word |
-| not word-shaped | **624** | a box crosses the boundary — in an argument, in the return, or both |
-So **599 of 1223 (49.0%)** is the reachable-surface ceiling. The previous revision of this section published 418 of 920 (45.4%), and before that 402 of 863 (46.6%) and 389 of 455 (77%) — the word *share* has been stable across recent censuses. Three headers have been added since (`fire_coro.h`, `fire_metal.h`, `fire_cuda.h`), `fire_runtime.h` alone grew by 115 entry points, and `fire_coro.h` going from zero to 7 is why the header count is 13 rather than 12.
+| entry points across **11** headers | **897** | `fire_runtime.h` 783, `fire_sqlite3.h` 22, `fire_ncurses.h` 18, `fire_python.h` 15, `fire_async_runtime.h` 16, `fire_ssl.h` 13, `fire_coro.h` 7, `fire_metal.h` 6, `fire_zlib.h` 6, `fire_coro_ctx.h` 3; `fire_wd.h` scans to **zero** |
+| **word in, word out** | **411** | every parameter and the return value is one 64-bit word |
+| not word-shaped | **486** | a box crosses the boundary — in an argument, in the return, or both |
+
+So **411 of 897 (45.8%)** is the reachable-surface ceiling. The previous
+revision of this section published 402 of 863 (46.6%), and before that 389 of
+455 (77%) — the word *share* has been stable across recent censuses. Two headers have been added
+since (`fire_coro.h`, `fire_metal.h`), `fire_runtime.h` alone grew by 115
+entry points, and `fire_coro.h` going from zero to 7 is why the header count is
+11 rather than 10.
 
 **Every figure in that table is read out of the document by
 `test_formal_doc_truth.py`, in both directions**, because a census published in
@@ -114,61 +119,41 @@ with a word return and a boxed argument is `word: False`.
 `runtime/fire_sqlite3.c` — 22 functions, header and source in exact 1:1
 agreement:
 
-- **20 of 22 are pure word-in/word-out** (`runtime/fire_sqlite3.h`, measured via
-  `runtime_abi` and `runtime_abi_entry`). The word flag is about SHAPE, and a
-  `void *` is one 64-bit slot in either direction, so the four entry points that
-  RETURN one — `mojo_sqlite3_open`, `mojo_sqlite3_prepare`, `mojo_sqlite3_query`
-  and `mojo_sqlite3_query_dict` — are word-shaped. This section said 16 of 22
-  until 2026-12-01 because it counted those returns as exceptions; that was a
-  rule about READABILITY (the caller is handed an address and the header does
-  not say what is behind it), and readability is the `void *`-PARAMETER gap §6
-  phase 2 accounts for, not a different answer about the shape. What a pointer
-  return cannot do is give the caller the bytes behind it, and that refusal is
-  separate and still fires where the callee does not declare them.
-  `mojo_sqlite3_query_dict` is the sharpest case: its `void *` return is one
-  slot, but the `MojoList *` behind it holds boxed `MojoDict *` values, each
-  stored as the `int64_t` bit-pattern of its pointer
-  (`runtime/fire_sqlite3.c:156-157`) — which is exactly why the RETURN is
-  word-shaped and READING it is a separate refusal.
-  - **The two exceptions are named here, not counted**, because a count a reader
-  cannot act on is a number and a list is a census. Both are a `double`, and in
-  the two positions a `double` can occupy:
-  - **A `double` ARGUMENT** — `mojo_sqlite3_bind_double`.
-  - **A `double` RETURN** — `mojo_sqlite3_column_double`.
-  A `double` is one 64-bit slot but is not a WORD: every value on this path is
-  an integer, so a callee that writes a `double` to the return register hands
-  back a bit pattern that reads as an unrelated integer (the float arm of
-  `_box_why` quotes the measurement: `2.5` returned `2`). That is why these two
-  are `word: False` while a `void *` is not.
-  `mojo_sqlite3_close` is **not** an exception, for the same one-sentence
-  reason: it takes the handle as a `void *` argument and returns `void`, and a
-  `void *` PARAMETER is one word — an address the program hands back to the
-  library that made it, never interpreting it.
+- **16 of 22 are pure word-in/word-out** (`runtime/fire_sqlite3.h`, measured via
+  `runtime_abi` and `runtime_abi_entry`). This section previously said 18, and said 20 before that; both
+  were over-counts, because a `double` crosses the boundary as a word but is not
+  one, and the word flag is about SHAPE.
+- **The six exceptions are named here, not counted**, because a count a reader
+  cannot act on is a number and a list is a census. Four of them are one shape
+  and two are another:
+  - **A `void *` RETURN** — `mojo_sqlite3_query`, `mojo_sqlite3_query_dict`
+    (`runtime/fire_sqlite3.h:17,27`), `mojo_sqlite3_prepare` and
+    `mojo_sqlite3_open`. The model cannot read a return as a word here, because
+    the CALLER is handed the address and may read what is behind it and the
+    header does not say what is behind it. `_query_dict` returns a `MojoList *`
+    whose elements are boxed `MojoDict *`, each stored as the `int64_t`
+    bit-pattern of its pointer (`runtime/fire_sqlite3.c:156-157`).
+  - **A `double`** — `mojo_sqlite3_bind_double` (a `double` argument) and
+    `mojo_sqlite3_column_double` (a `double` return). A `double` is one 64-bit
+    slot and `word: True` would call it portable; it is not, and the float
+    families were closed separately for exactly this reason.
 
-So **564 of 1161 (48.6%)** is the reachable-surface ceiling. The previous
-revision of this section published 418 of 920 (45.4%), and before that 402 of
-863 (46.6%) and 389 of 455 (77%) — the word *share* has been stable across recent censuses. Three headers have been added
-since (`fire_coro.h`, `fire_metal.h`, `fire_cuda.h`), `fire_runtime.h` alone
-grew by 115 entry points, and `fire_coro.h` going from zero to 7 is why the header
-count is 13 rather than 12.
+  `mojo_sqlite3_close` is **not** an exception, and the reason is worth one
+  sentence because the reverse is the intuitive guess: it takes the handle as a
+  `void *` argument and returns `void`, and a `void *` PARAMETER is one word — an
+  address the program hands back to the library that made it, never
+  interpreting it. `mojo_sqlite3_open` is refused on the *same* `void *`
+  spelling, on the other side of the boundary.
 
-**Every figure in that table is read out of the document by
-`test_formal_doc_truth.py`, in both directions**, because a census published in
-prose is a census with two copies. That test is also what found the two errors
-this paragraph used to carry, below.
-
-`runtime/fire_python.c` — 15 functions, **12 of them word-shaped**, with CPython
+`runtime/fire_python.c` — 15 functions, **6 of them word-shaped**, with CPython
 behind `#if USE_PYTHON` whose default is **0** (`runtime/fire_python.c:7`). At
 the default the file compiles to 15 stubs with no `<Python.h>` include at all.
-This section called all 15 word-shaped, which was never measured and is false;
-it then corrected to 6 by counting a `void *` RETURN as non-word, which is the
-readability rule again rather than the shape. The three non-word entries are the
-`double` pair — `mojo_python_from_double` (a `double` argument) and
-`mojo_python_to_double` (a `double` return) — plus `mojo_python_call_func`,
-whose four fixed words are followed by a variadic `...` the model cannot count.
-The eight that return `void *` are one slot and are word-shaped. The consequence
-is the same as §6 phase 0's: this surface is `gimple`-only in practice whatever
-the header's arity suggests.
+This section called all 15 word-shaped, which was never measured and is false:
+`mojo_python_import`, `_getattr`, `_call`, `_tuple_new`, `_from_int`,
+`_from_double`, `_from_str` and `_call_func` all return a `void *`, and
+`_to_double` returns a `double` — nine non-word entries, which is most of the
+file. The consequence is the same as §6 phase 0's: this surface is
+`gimple`-only in practice whatever the header's arity suggests.
 
 ### 2.3 A runtime dylib already exists — and the formal path now links it
 
@@ -279,7 +264,7 @@ bounded: arm64 against a scratch region (`_SCRATCH = ARM64_CONTAINER_BUDGET =
 131072`, declared in `formal/model.py` and read by
 `formal/arm64_codegen.py`; over-capacity raises in `_blob_cap`'s callers) and
 x86-64 against `_BLOB_BYTES = X86_64_CONTAINER_BUDGET = 16384` the same way.
-So the **624** non-word entry points of §2.2 are not merely unwired — they have
+So the **466** non-word entry points of §2.2 are not merely unwired — they have
 no representation.
 
 ### 3.3 The gimple premise — ESTABLISHED by phase 0, with one latent failure left
@@ -432,14 +417,14 @@ true.
 
 This is stated separately because it is the load-bearing consequence of decision 3.
 
-Under (c) alone, the formal target's containers stay frame blobs and the 624
+Under (c) alone, the formal target's containers stay frame blobs and the 466
 box-crossing entry points of §2.2 stay gimple-only, permanently. That is a real
 ceiling, and it is why (c) cannot be the destination.
 
 A slab allocator removes the ceiling. Once the formal target has a *proved* bump
 allocator, its `MojoList` can be a real pointer into a region rather than a stack
 blob; `doc/ABI.md`'s `List → MojoList *` becomes literally true on both backends;
-and the 624 become callable **incrementally, one entry point at a time, each with
+and the 466 become callable **incrementally, one entry point at a time, each with
 its own proof** — rather than in one change to the value model that would disturb
 a proof library which is currently **hole-free**: zero `sorry`, zero `axiom` and
 zero vacuous declarations across all five `lib/` modules, measured by
@@ -538,48 +523,26 @@ refused, and the refusal now names the *type* mismatch rather than a prefix.
 
 | | arm64 | x86_64 |
 |---|---|---|
-| word-shaped entry points (`runtime_abi`) | 599 | 599 |
-| …of which the runtime dylib actually **exports** | 520 | 520 |
-| …reachable with no heap handle the formal path cannot obtain | **444** | **444** |
+| word-shaped entry points (`runtime_abi`) | 411 | 411 |
+| …of which the runtime dylib actually **exports** | 354 | 354 |
+| …reachable with no heap handle the formal path cannot obtain | **310** | **310** |
 
-So the honest statement of the surface is **444 word-shaped calls are callable
+So the honest statement of the surface is **310 word-shaped calls are callable
 from a formal image today**, not the "0" this document published when the phase
-was written, and not the 599 of §2.2. The two gaps between the
-599 of the row above and 444 are
+was written, and not the 219 of §2.2. The two gaps between the
+411 of the row above and 310 are
 both deliberate and both named:
 
-- **76 of the 520** the library exports take a `void *` parameter the
+- **44 of the 354** the library exports take a `void *` parameter the
   frame-resident value model cannot obtain — a `MojoList *` or `MojoDict *` that
   only the heap could have produced. That is phase 6's work, not a bug.
-- **79 of the 599** the dylib does not export at all, because
+- **57 of the 411** the dylib does not export at all, because
   `runtime_dylib` links `runtime_units(arch, None)` — the core runtime, the
   coroutine runtime and the async scheduler — and not the OPTIONAL units
-  (sqlite 20, ncurses 18, ssl 13, zlib 6, metal 5, cuda 5 of their word-shaped
-  headers' entry points, which the gimple path links on demand), nor the twelve
-  word-shaped `mojo_python_*` entry points, whose `fire_python.c` is
-  deliberately never linked. Those are header counts, not `.c` counts: the
-  optional `.c` units hold more functions than the word-shaped subset of each
-  header. So `mojo_strlen` is exported and
+  (`fire_sqlite3.c`, `fire_ssl.c`, `fire_zlib.c`, `fire_ncurses.c`, which the
+  gimple path compiles on demand), nor `fire_metal.h` / `fire_python.h`, which
+  have no linked definition in any path. So `mojo_strlen` is exported and
   `mojo_sqlite3_step` is not, and both are word-shaped.
-
-**The `void *` RETURN is a word, and that is what moved this table on
-2026-12-10.** `_ctype_is_word` used to admit `char *` and refuse `void *` in
-return position — the ceiling-3 shape of the runtime-library landing, whose own
-argument was that a returned address the caller may read is not a value this
-path can give — which is why an earlier revision of this table counted the four
-`void *`-returning sqlite3 entry points — `mojo_sqlite3_open`, `_prepare`,
-`_query`, `_query_dict` — as box-shaped. They are one 64-bit slot in either
-direction and §2.2 has said so since 2026-12-01; the model now agrees, and the
-value model classifies such a return as `OPAQUE_HANDLE_KIND`
-(`formal/model/cfg.py`): a bare address that can be held, compared against
-NULL, used as a condition, and handed back to the library that made it, but
-never treated as text or a container. That is measured, not asserted: a
-program that does `var db = mojo_sqlite3_open(":memory:")`, tests `db != 0`,
-hands it back to `mojo_sqlite3_close` — builds, links and runs on both architectures
-(`test_formal_runtime_link.py`), and the previous refusal's own
-argument — that `void *mojo_sqlite3_query` and `void *mojo_sqlite3_open` are the
-same declaration type — is the reason the admission is paired with the
-handle KIND rather than with a per-name list.
 
 The two architectures agree exactly, which is the property phase 2 was for.
 
@@ -604,6 +567,7 @@ same 22 and not three different numbers:
 | `mojo_str_register` | `void mojo_str_register(char *s)` | ″ |
 | `mojo_str_rfind_from` | `int64_t mojo_str_rfind_from(char *s, char *needle, int64_t start, int64_t stop)` | ″ |
 | `mojo_str_startswith_from` | `int mojo_str_startswith_from(char *s, char *prefix, int64_t start, int64_t stop)` | ″ |
+| `mojo_str_register` | `void mojo_str_register(char *s)` | ″ |
 | `mojo_struct_tag_register` | `void mojo_struct_tag_register(int64_t tag)` | ″ |
 | `mojo_word_eq` | `int mojo_word_eq(int64_t a, int64_t b)` | ″ |
 | `int_normpath` | `int64_t int_normpath(int64_t marker, int64_t path)` | ″ |
@@ -644,61 +608,8 @@ since the 2026-10-27 gate fixups), while the exported/reachable rows are
 `runtime_abi() ∩ the dylib's export table`, and they move only when the
 dylib is rebuilt and `test_formal_runtime_link.py` re-measures them —
 re-measured 2026-10-28: 241 / 201 (228 / 188 at the 2026-10-23 measurement,
-and the 56 / 40 gaps did not move), re-measured 2026-11-13: 375 / 328 —
-the rows had sat at 369 / 323 in the meantime while the header census grew to
-433, so the rebuilt dylib exports six word-shaped entry points more than the
-rows said and five more are reachable; the unexported gap is 56 as at every
-measurement since 2026-10-23 (now the five optional units' 50 names plus the
-six word-shaped `mojo_python_*` the dylib never links), and the heap-handle
-set grew 40 → 47.
+and the 56 / 40 gaps did not move).
 
-Re-measured again 2026-12-01, on the same rebuilt dylib: **501 / 427 / 370**.
-The word census is 501 because `void *` returns are one slot (§2.2), the export
-table carries 427 of them, and 57 of those take a `void *` PARAMETER the frame
-cannot obtain, which leaves 370 reachable. The unexported gap is now 74: the
-five optional units' 62 names (sqlite 20, ncurses 18, ssl 13, zlib 6, metal 5)
-plus the twelve word-shaped `mojo_python_*` the dylib never links.
-
-Re-measured 2026-12-10, after the model admitted the `void *` RETURN (see the
-paragraph above the table) and the lazy-range family landed on master:
-**575 / 496 / 426**. The header census grew 501 →
-575 (the runtime gained entry points, `void *`-returning ones stopped being
-counted as box-shaped, `heap_malloc` — the formal backend's own allocator,
-declared with a leading `__attribute__` the scanner used to drop — is scanned
-now, and the seven lazy-range declarations added six word-shaped entry
-points); the export table carries 496 of them; and 70 take a
-`void *` PARAMETER the frame cannot obtain, which leaves 426 reachable. The
-unexported gap is 79: the six optional units' 67 word-shaped names (sqlite 20,
-ncurses 18, ssl 13, zlib 6, metal 5, cuda 5) plus the twelve word-shaped
-`mojo_python_*` the dylib never links.
-
-Re-measured 2026-12-12, for the `gate-formal-doc-truth` census repair:
-**584 / 505 / 434** (identically on both architectures, per
-`test_formal_runtime_link.py`'s report lines). The header census grew
-575 → 584 word-shaped (11 word-shaped declarations added in the core
-runtime, 2 removed from it — see the 1054 → 1080 rung in
-`test_runtime_header_scan.py`); the export table carries 505 of them; and
-71 take a `void *` PARAMETER the frame cannot obtain, which leaves 434
-reachable. The unexported gap is unchanged at 79: the same six optional
-units' 67 plus the twelve word-shaped `mojo_python_*`. `--fix` wrote the
-word row from the header scan; the exported/reachable rows are read from
-the built dylib, as before.
-
-Re-measured 2026-12-13, for the `gate-rthdrscan`/`gate-formal-doc-truth`
-census repair (one drift episode, two jobs):
-**599 / 520 / 444** (identically on both architectures, per
-`test_formal_runtime_link.py`'s report lines). The header census grew
-584 -> 599 word-shaped (21 declarations added to `fire_runtime.h`, none
-removed -- fifteen in the core runtime, five of them taking a `void *`
-parameter (`mojo_register_module_global`, `mojo_register_struct_alloc`,
-`mojo_struct_set_data_field`, `mojo_dc_construct_words` and
-`mojo_register_dc_construct`); see the 1080 -> 1101 rung in
-`test_runtime_header_scan.py`); the export table carries 520 of them; and
-76 take a `void *` PARAMETER the frame cannot obtain, which leaves 444
-reachable. The unexported gap is unchanged at 79: the same six optional
-units' 67 plus the twelve word-shaped `mojo_python_*`. `--fix` wrote the
-word row from the header scan; the exported/reachable rows are read from
-the built dylib, as before.
 *Removes:* `gimple_runtime_refusal`'s over-broad claim. No proof content yet —
 and that last clause is the honest boundary: a call that *builds, links and
 runs* is not a call a *proof* can yet follow, which is phase 3.
@@ -775,7 +686,7 @@ is true on both backends.
 ### Phase 7 — frontend breadth
 
 Containers, floats (the model is int-only; floats truncate toward zero on emit,
-`formal/type_vocab.py:166`), generics / Stage 5 monomorphization, `try`/`except`,
+`formal/types.py:166`), generics / Stage 5 monomorphization, `try`/`except`,
 classes. This is where the formal sweep's codegen families shrink, and it is last
 because each of these compounds with the above rather than preceding it.
 
@@ -838,9 +749,9 @@ is how a wrong name becomes a wrong conclusion.
 | 4 | `formal/x86_64_proof_gen.py::_compile_correct_section` | the AST compiles to the emitted bytes (x86-64) — still `sorry`. Its `none` branch used to be `True` and is now `False` |
 | 5 | `formal/x86_64_proof_gen.py`'s `…_compiles_correctly` | the x86-64 end-to-end theorem — still `sorry` |
 | 6 | ~~`formal/arm64_proof_gen.py::_gen_extern_test`'s `extern_<sym>_step`~~ | **CLOSED.** Was: every extern call step, as `True := by trivial`. Now a real `arm64_step` equality discharged by the file's own per-instruction step lemma. **What is still trusted is the premise it cannot remove**: `…_post_extern_given_callee_returns` continues from `{pre with pc := bl+4}` because the callee is outside the image — a NAMED hypothesis, which is phase 3's remaining item rather than a hole |
-| 7 | `formal/arm64_proof_gen.py`'s `CFG_LEAF_SITES` | every CFG leaf that admits — **seventeen named sites**, each stamping its name into the generated Lean (the walk/`runs` terminal and value-flow leaves, the range-loop and loop-contract closers, the trap stop, and the no-contract loop back edge). Owned by `CODEGEN_arm64_cmp_flags_and_loop_signedness`. Named rather than counted by line number because this row and the trust audit's table had already disagreed about how many there were (seven here, eight there), and `cfg_leaf_census` / `no_admission_fallback` turn "which of them admits" into a measurement |
-| 8 | FORMAL.md §7a | **the ADMITTED HOST CONTRACTS**: one `sorry` per `@admitted(...)` in a `formal/hostmods/` module, counted by the same census as every other hole, named per file by a `trust:` line, and classified by `tools/formal_sweep.py` as `built-with-admitted-contracts`. 106 of them across `asyncio`, `concurrent.futures`, `ctypes`, `heap`, `runtime_helpers`, `sqlite3`, `strings`, `subprocess`, `threading` and `types`. `fcntl` admits nothing and is not among them. The audit of 2026-10-04 covered the 19 contracts that existed then, in the first four of those modules; the figure was 15 and the list did name `fcntl`, until it found both stale. The other 87 were declared and scoped with no truth row until 2026-12-11, when the round that closed `bugs/gate-formal-admitted` landed one probe per contract against CPython, the OS, or the C library the contract names; `test_formal_admitted.py`'s `truth` group now runs 106 probes, one per contract, and `PRE_AUDIT_TEXT` pins the text each probe had to replace. This is the FIRST row here that is about the HOST rather than about this compiler's own code: it is a claim about a second process, a thread and a dynamic loader, declared in the Mojo source and checked for scope AND checked for TRUTH — every contract is probed against CPython or the OS, and fifteen of the nineteen were found asserting something the host does not do. The policy is §7a; the per-contract assumptions are in each module's own `@admitted` text, and `test_formal_admitted.py`'s `truth` group is the probe per contract that corrected them — `PRE_AUDIT_TEXT` is the text the audit found false and `test_the_truth_probes_reject_the_pre_audit_text` puts every one of those sentences back through its own probe, so a probe that has stopped complaining is the failure that row asserts on. The audit's own doc is deleted with the corrections it made |
-| 10 | `lib/ProofLib.lean`, `lib/Contracts.lean`, `lib/X86.lean`, `lib/IEEE754.lean`, `lib/Refine.lean`, `lib/work.lean`, `lib/Peephole.lean` | `native_decide`/`bv_decide` sites, whose proofs reach a GENERATED AXIOM rather than the kernel — the largest admitted assumption in the model, and the one §7's preamble used to leave out of the inventory entirely. Counted as of 2026-11-06: total **4327**, replaced **67**, remaining **4260** (re-measured 2026-12-13; ProofLibSteps8 +1677 bv_decide sites arriving with the 18 extended-register `work_step_*_ext_*` lemmas, rows 86-103, checkpoint 24a119ba0 -- arrivals counted in total per the ledger protocol above; previously re-measured 2026-11-28; ProofLib +4, one more elsewhere) (the work-step lemmas now live in `lib/ProofLibSteps1..8.lean`; the count dropped from 2941 because the regenerated lemmas share their `hne_*` facts, not because sites were proved). **The total is a LEDGER, not a running figure, and that is the point**: 751 sites when the pay-down started, **63 replaced** on 2026-10-03, **67 replaced** with the four closed-proposition `bv_decide` lemmas that followed on 2026-10-04, and arrivals recorded by the ledger; the identity `total - replaced == remaining` holds against the census actually measures. `NATIVE_DECIDE_REPLACED` is still 67 and `REPLACEABLE_THEOREMS` is still 0. The 63 were CLOSED propositions over literals (`¬ (0xd65f03c0 &&& 0xffe00000 = 0x2a00fa00)`, `(1 : UInt64).toNat = 1`), which `decide` discharges in microseconds and the KERNEL checks, and the **4** more that went on 2026-10-04 were the same shape; what remains is `bv_decide` over a quantified word in `ProofLib`, `X86`, `IEEE754`, `Peephole` and none in `Contracts`/`Refine`/`work` — the census's per-module `native_decide`/`bv_decide` figures together, of which 22 `native_decide` evaluate the model at a ground value (`Float.ofBits` arithmetic, `runExport … = none`, `InImage …`). `NATIVE_DECIDE_ALLOWED` in `test_formal_admitted.py` names all 22 of those by declaration, so a `native_decide` added anywhere else fails by name rather than as a module that grew, and the one-site `native_decide` work list `REPLACEABLE_THEOREMS` is at **0**. The plan and the per-shape timings are `test_formal_admitted.py`'s `REPLACEABLE_THEOREMS` / `NATIVE_DECIDE_ALLOWED` / `AXIOM_CLOSURE` and `test_formal_axioms.py`'s per-declaration arithmetic, all pinned in both directions; what they establish is that the remaining sites are the shape `decide` cannot take. **The site census is attributed PER THEOREM and separately, the CLOSURE census (`AXIOM_CLOSURE`) asks Lean what a proof term actually reaches: of `lib/`'s askable declarations, those rest on one of these axioms and others are kernel-checked** (`formal/admitted.py::theorem_axiom_census`). Those 67 were published as replacements until 2026-10-04, and BOTH instruments were wrong before being corrected; the axiom is PER USE — so a census that grepped for one axiom name would call a library that reaches an axiom at every site clean |
+| 7 | `formal/arm64_proof_gen.py`'s `CFG_LEAF_SITES` | every CFG leaf that admits — **fifteen named sites**, each stamping its name into the generated Lean: the eight `all_goals (first \| done \| sorry)` leaves of the walk, the five `for i in range(…)` obligations, and the two loop-contract closers. Owned by `bugs/mid/CODEGEN_arm64_cmp_flags_and_loop_signedness.md`. Named rather than counted by line number because this row and the trust audit's table had already disagreed about how many there were (seven here, eight there), and `cfg_leaf_census` / `no_admission_fallback` turn "which of them admits" into a measurement |
+| 8 | FORMAL.md §7a | **the ADMITTED HOST CONTRACTS**: one `sorry` per `@admitted(...)` in a `formal/hostmods/` module, counted by the same census as every other hole, named per file by a `trust:` line, and classified by `tools/formal_sweep.py` as `built-with-admitted-contracts`. 19 of them across `concurrent.futures`, `ctypes`, `subprocess` and `threading`. `fcntl` admits nothing and is not among them; the figure was 15 and the list did name `fcntl`, until the audit of 2026-10-04 found both stale. This is the FIRST row here that is about the HOST rather than about this compiler's own code: it is a claim about a second process, a thread and a dynamic loader, declared in the Mojo source and checked for scope AND checked for TRUTH — every contract is probed against CPython or the OS, and fifteen of the nineteen were found asserting something the host does not do. The policy is §7a; the per-contract assumptions are in each module's own `@admitted` text, and `test_formal_admitted.py`'s `truth` group is the probe per contract that corrected them — `PRE_AUDIT_TEXT` is the text the audit found false and `test_the_truth_probes_reject_the_pre_audit_text` puts every one of those sentences back through its own probe, so a probe that has stopped complaining is the failure that row asserts on. The audit's own doc is deleted with the corrections it made |
+| 10 | `lib/ProofLib.lean`, `lib/Contracts.lean`, `lib/X86.lean`, `lib/IEEE754.lean`, `lib/Refine.lean`, `lib/work.lean`, `lib/Peephole.lean` | `native_decide`/`bv_decide` sites, whose proofs reach a GENERATED AXIOM rather than the kernel — the largest admitted assumption in the model, and the one §7's preamble used to leave out of the inventory entirely. Counted as of 2026-11-06: total **2645**, replaced **67**, remaining **2578** (the work-step lemmas now live in `lib/ProofLibSteps1..8.lean`; the count dropped from 2941 because the regenerated lemmas share their `hne_*` facts, not because sites were proved). **The total is a LEDGER, not a running figure, and that is the point**: 751 sites when the pay-down started, **63 replaced** on 2026-10-03, **67 replaced** with the four closed-proposition `bv_decide` lemmas that followed on 2026-10-04, and arrivals recorded by the ledger; the identity `total - replaced == remaining` holds against the census actually measures. `NATIVE_DECIDE_REPLACED` is still 67 and `REPLACEABLE_THEOREMS` is still 0. The 63 were CLOSED propositions over literals (`¬ (0xd65f03c0 &&& 0xffe00000 = 0x2a00fa00)`, `(1 : UInt64).toNat = 1`), which `decide` discharges in microseconds and the KERNEL checks, and the **4** more that went on 2026-10-04 were the same shape; what remains is `bv_decide` over a quantified word in `ProofLib`, `X86`, `IEEE754`, `Peephole` and none in `Contracts`/`Refine`/`work` — the census's per-module `native_decide`/`bv_decide` figures together, of which 22 `native_decide` evaluate the model at a ground value (`Float.ofBits` arithmetic, `runExport … = none`, `InImage …`). `NATIVE_DECIDE_ALLOWED` in `test_formal_admitted.py` names all 22 of those by declaration, so a `native_decide` added anywhere else fails by name rather than as a module that grew, and the one-site `native_decide` work list `REPLACEABLE_THEOREMS` is at **0**. The plan and the per-shape timings are `test_formal_admitted.py`'s `REPLACEABLE_THEOREMS` / `NATIVE_DECIDE_ALLOWED` / `AXIOM_CLOSURE` and `test_formal_axioms.py`'s per-declaration arithmetic, all pinned in both directions; what they establish is that the remaining sites are the shape `decide` cannot take. **The site census is attributed PER THEOREM and separately, the CLOSURE census (`AXIOM_CLOSURE`) asks Lean what a proof term actually reaches: of `lib/`'s askable declarations, those rest on one of these axioms and others are kernel-checked** (`formal/admitted.py::theorem_axiom_census`). Those 67 were published as replacements until 2026-10-04, and BOTH instruments were wrong before being corrected; the axiom is PER USE — so a census that grepped for one axiom name would call a library that reaches an axiom at every site clean |
 | 11 | `lib/Scaffold.lean` | **scaffold holes** — `lib/Scaffold.lean`, counted by `test_formal_proof_gaps.py`, ledger `formal/proof_gaps.py`. The only file in `lib/` allowed to contain `sorry`; holes there are enumerated explicitly and must match the ledger exactly. Promotion moves a proved theorem into its home module and deletes its ledger row. |
 | 9 | ~~`lib/ProofLib.lean:895`~~ | **REMOVED 2026-09-28.** This row said "All per-node lemmas currently admit". Read, they do not: all seven `evalExpr_*` lemmas are `rfl`, which is the whole content of each statement, and `lib/ProofLib.lean` contains no `sorry` or `admit` at all. The section comment above them said the same false thing and said so in the present tense; both are corrected. The trust that remains is row 4 — `rfl` proves the unfolding of `evalExpr`, not that `evalExpr` is what the machine runs. |
 
@@ -884,16 +795,16 @@ and made the optional units link on the gimple path ([1]: a program calling
 **The step that was still missing then has since landed, so the "0" this
 paragraph used to publish is wrong.** The formal path is now opted into the
 dylib: a formal image that names a word-shaped runtime entry point carries the
-per-architecture library on its link line, and the measured surface is **444
+per-architecture library on its link line, and the measured surface is **184
 callable entry points, identically on both architectures** (§6 phase 2 has the
-three-row table and where the other 155 go). `test_formal_runtime_link.py` is
+three-row table and where the other 96 go). `test_formal_runtime_link.py` is
 what measures it, and it goes further than "is not refused": it builds, links
 and **runs** the image on both architectures and checks the answer, because a
 refusal replaced by an image that builds and computes the wrong number is the
 failure this whole programme is about.
 
 **The one thing that has NOT moved is the honest boundary between "callable"
-and "provable".** 444 calls build and run; none of them is yet a call a *proof*
+and "provable".** 201 calls build and run; none of them is yet a call a *proof*
 can follow, because `arm64_step`'s `BL` still has no callee (§3.1, phase 3). A
 number that conflated the two would be the more comfortable one and the less
 true one.
@@ -1006,12 +917,6 @@ the audit of it against CPython.
 | `ctypes` | 2 | `CDLL` returns 0 when `dlopen(3)` failed — the file may be absent, may not be a loadable image, or a symbol may be unresolvable — or a non-zero word this target's loader owns; a call through a handle answers one word under the default `restype`, unconstrained in value |
 | `subprocess` | 12 | the child's status word: `0..255` for a normal exit or `-N` for a death by signal N; output answers stop at the first NUL byte, because a `str` here is a NUL-terminated `char *`; `poll`'s "not collected" marker is the model's own `-65`, outside every answer the host gives; `kill`/`terminate` deliver only while the child is still running |
 | `threading` | 3 | `Thread.start` begins running the target; `Thread.join` with no timeout, it has stopped; `Lock.acquire` is a per-object userspace mutex inside this process, naming no descriptor |
-| `asyncio` | 3 | `run` answers the child coroutine's exit status (CPython answers the coroutine's VALUE, so the text is open -- see the bug doc); `sleep` sleeps the given delay; `create_task` answers a handle (CPython answers a `Task` object, not an int) |
-| `heap` | 12 | the libc allocator and string/memory calls (`malloc`, `free`, `calloc`, `realloc`, `memset`, `memcpy`) behave as C specifies, and the byte-pointer and count-pointer casts answer the address they are given |
-| `runtime_helpers` | 8 | the formal replacements for the heap-list runtime (`mojo_list_*`) answer what a list of that name answers, over the layout `heap` gives them |
-| `sqlite3` | 21 | the SQLite C API answers as its documentation states, for each of the 21 entry points the model reaches |
-| `strings` | 10 | the string-builder buffer get/set operations and the `qsort` string sorts answer what their names say over the byte layout `strings` gives them |
-| `types` | 33 | each `types.<Name>` type object is the CPython type of that name, and the four class-construction functions create and resolve classes as CPython does |
 
 **Fifteen of the nineteen were FALSE of the real host**, three more were true only
 under a reading the audit had to guess at, and one was true and is unchanged:
@@ -1104,7 +1009,7 @@ Stated so no reader infers otherwise.
   honest answer.
 - **The host-import problem is a repository problem.** Phases 0-6 move repository
   files; the stdlib scope is untouched by them, and its residue is the MLIR /
-  generics / one-word families in `FORMAL_known_limits`.
+  generics / one-word families in `bugs/FORMAL_known_limits.md`.
 - **Stage 5 monomorphization is still the largest lever on the sweep headline**
   and it is **not** in this programme. It is phase 7, and it is weeks, not an
   afternoon. `formal/monomorph.py` now does per-EDGE monomorphization for module
@@ -1118,7 +1023,7 @@ Stated so no reader infers otherwise.
   several hundred files, and `CLAUDE.md`'s own rule is the reason they are gone:
   a tally is not a property of the tree, and a file that states one goes stale
   underneath a change made in none of the files that state it. The current
-  census lives in `FORMAL_sweep_work_map` §1, which supersedes every
+  census lives in `bugs/FORMAL_sweep_work_map.md` §1, which supersedes every
   per-round map this tree grew — and a fresh one is
   `python3 tools/formal_sweep.py`. Read the headline there.
 
@@ -1364,8 +1269,8 @@ site. **Trap:** proving it for a concrete `n` and generalising by hand.
 **[3] per-export contracts.** Phase 4 proper. `export_result_spec` is an
 obligation and `dylib_export_contract_of_spec` is proved, so a caller's theorem
 now consumes a contract instead of asserting one — but no real *spec* exists
-yet for any actual export. **599 of 1223** entry points are word-in/word-out
-(§2.2) and **444** of them are callable from a formal image today (§6 phase 2),
+yet for any actual export. **389 of 846** entry points are word-in/word-out
+(§2.2) and **201** of them are callable from a formal image today (§6 phase 2),
 so there is a callable surface with no contracts on it, which is the state phase
 4 exists to end. Start with the
 exports a caller can actually reach today.
@@ -1411,9 +1316,9 @@ vacuous theorems.
 `tools/formal_sweep.py`, `fire_compiler.py`, `build_config.py`,
 `build_stdlib_dylib.py`, `driver.py`, `mojo/backend_gimple/*`, `mojo/middle/*`.
 Two known items sit there and are next round, not this one: the `comptime`
-expression evaluator (`FORMAL_known_limits` §7) and the container-kind
+expression evaluator (`bugs/FORMAL_known_limits.md` §7) and the container-kind
 unanimity rule in `mojo/middle/infra_infer.py`
-(`INTERFACE_REQUEST_1_to_middle_infra_infer`, which [2] repointed at
+(`bugs/INTERFACE_REQUEST_1_to_middle_infra_infer.md`, which [2] repointed at
 `module_gen.py` so it is [1]'s own follow-up rather than an orphan).
 
 ### 11.3 The operating rules
@@ -1447,7 +1352,7 @@ unanimity rule in `mojo/middle/infra_infer.py`
   named and tracked until a later round closes it.
 - **Take the 80/20 and leave a note.** A precise "this costs weeks, and here is
   why" is a **deliverable**; a half-finished attempt is not.
-  `FORMAL_known_limits` has the table shape for that — measured count,
+  `bugs/FORMAL_known_limits.md` has the table shape for that — measured count,
   whether the refusal is *true*, what closing it takes.
 - **`GMOJO_HOME` is per-agent, always.** One environment variable, and it removes
   every CAS contention, torn cache entry and dylib overwrite question. Set it
@@ -1472,11 +1377,11 @@ unanimity rule in `mojo/middle/infra_infer.py`
 
 | take it | leave it, and write it down |
 |---|---|
-| anything in your write set that a test can pin | Stage 5 monomorphization (`FORMAL.md` phase 7 — "weeks, not an afternoon"; `FORMAL_known_limits` §1.2) |
-| a refusal made **true** rather than more capable | MLIR attribute templates (46 files, a **permanent** limit, `FORMAL_known_limits` §2) |
+| anything in your write set that a test can pin | Stage 5 monomorphization (`FORMAL.md` phase 7 — "weeks, not an afternoon"; `FORMAL_known_limits.md` §1.2) |
+| a refusal made **true** rather than more capable | MLIR attribute templates (46 files, a **permanent** limit, `FORMAL_known_limits.md` §2) |
 | a number that is wrong, fixed by measurement | anything needing a heap or allocator — the slab allocator, phase 6, gated behind [4]'s frame-address work |
 | a silent wrong answer turned into a loud one | a `mojo_*` call returning a heap box (needs the ABI decision, not a codegen patch) |
-| a `sorry` that is a *discharged* hole, replaced by a check or a hypothesis | the `comptime` expression evaluator (`FORMAL_known_limits` §7) — a feature, and `gimple_codegen.py` is unowned |
+| a `sorry` that is a *discharged* hole, replaced by a check or a hypothesis | the `comptime` expression evaluator (`FORMAL_known_limits.md` §7) — a feature, and `gimple_codegen.py` is unowned |
 | | adding a **capability** whose value model does not exist yet |
 
 If you hit the wall, the deliverable is a bug doc with a repro and a cost, or an
@@ -1513,7 +1418,7 @@ is in the tree, the request is not.**
 it made the instruments stricter, then [3], then [5]. It worked, and the
 part that mattered was not the order but the *ownership* — no two agents shared
 a writable file, and the one collision (both [3] and [5] editing
-`FORMAL_known_limits`, because the plan partitioned code files and left
+`bugs/FORMAL_known_limits.md`, because the plan partitioned code files and left
 docs unassigned) auto-merged and cost nothing.
 
 **This round:**
@@ -1555,7 +1460,7 @@ had a **wall** bound (`subprocess.run(timeout=1200)`), three of them had none,
 and `maxHeartbeats` does not meter the thing that spins (`native_decide`, kernel
 reduction, and `simp`'s congruence recursion — three separate budgets measured
 FAILING to fire on the one case ever diagnosed; the numbers are in §12 below and
-in `FORMAL_dylib_export_loops_and_frame_bounds` §1).
+in `bugs/FORMAL_dylib_export_loops_and_frame_bounds.md` §1).
 
 | what | bound | why that size |
 |---|---|---|
@@ -1633,7 +1538,7 @@ The per-unit costs behind the bound, all on an idle box with
 * `prooflib` — 112 s wall, 7.82 GB peak on a cold CAS, and **0.3 s** on a warm
   one (five CAS hits).
 * one generated proof — 8.6 s (`const2`) … 297.8 s (`udivmod`), 1.5-3.0 GB peak.
-  Eleven of the **94** `formal/examples/*.mojo` are measured (the corpus has grown
+  Eleven of the **93** `formal/examples/*.mojo` are measured (the corpus has grown
   from the 45 this paragraph used to name; the eleven are the ones in
   `formal/lean.py`'s own table), and the largest by SIZE are not the slowest.
   Those sizes are of the **generated proof file**, not the `.mojo` — `wide_recv`

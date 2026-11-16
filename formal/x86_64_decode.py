@@ -460,12 +460,6 @@ def decode_one(code: bytes, off: int) -> Insn:
     # ── 0x0F-escaped forms ────────────────────────────────────────
     if op == 0x0F:
         op2 = byte(p + 1)
-        if op2 == 0x05:
-            # `syscall` (0F 05), the ELF startup stub's exit. Two bytes and
-            # no operands: the number is in RAX and the status in RDI by the
-            # time it is reached, which are register facts a reader checks
-            # in the instructions either side, not fields of this one.
-            return insn(p + 2, "syscall")
         if 0x90 <= op2 <= 0x9F and not w:
             mod, reg, rm, extra, base, disp, has_sib, length = modrm_at(2)
             if mod != 3:

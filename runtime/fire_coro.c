@@ -17,11 +17,6 @@
 #include <string.h>
 #include <unistd.h>
 #include <sys/mman.h>
-/* Track this unit's allocations with the collector (the coroutine records and generator
-   handles hold the only reference to live values while parked): fire_gc.inc. */
-#define MOJO_GC_WEAK_FALLBACK 1
-#include "fire_alloc_census.h"
-
 
 /* The exception machinery we ride on. Declared locally (rather than
    #include "fire_runtime.h") so Layer 2 stays decoupled from that header's
@@ -45,8 +40,7 @@ extern int     mojo_exc_pending_get(void);
 extern int     mojo_coro_frame_base(void);
 extern int     mojo_coro_cleanup_base(void);
 extern void   *mojo_coro_slice_save(int frame_base, int cleanup_base);
-extern int     mojo_coro_slice_restore(void *snap);
-extern void    mojo_cleanup_pad_checkpoint(int lvl, int nc);
+extern void    mojo_coro_slice_restore(void *snap);
 
 /* Deterministic exception-class tags -- must match GimpleGen._exc_type_id
    ((zlib.crc32(b"Name") & 0x7fffffff) or 1). Same hardcoding pattern as
@@ -111,20 +105,6 @@ struct MojoCoro {
    frame if a future Layer-1 shape wants that. */
 static MojoCoro *g_active;
 
-/* Frame address of the OUTERMOST coro_run while any body is running (NULL otherwise): everything above
-   it on the machine stack is the parked resumer's live frames. The collector (fire_gc.inc) reads it to
-   bound the machine stack when a collection starts on a coroutine stack. */
-static void *g_outer_sp;
-static MojoCoro *g_outer_coro;
-/* The lowest live address of the parked resumer stack: the resumer's SAVED stack pointer (caller_pt, which
-   points at its spilled callee-saved registers, below coro_run's own frame and locals). Before the body has
-   switched back once there is none, and coro_run's frame address is the bound. */
-void *mojo_coro_outer_sp(void)
-{
-    if (!g_outer_coro) return 0;
-    return g_outer_coro->caller_pt ? g_outer_coro->caller_pt : g_outer_sp;
-}
-
 /* ── entry trampoline (runs on the coroutine stack) ───────────────────── */
 
 static void
@@ -135,12 +115,8 @@ coro_trampoline(mojo_xfer_t in)
 
     /* Top-level landing pad: an exception the body does not catch unwinds
        to here (its inner handlers pop _mojo_exc_top back down to this
-       frame first -- standard). The pad owns the cleanup records the BODY
-       pushes while it runs (the resumer's records sit at/below the current
-       depth), so record its checkpoint now; a later resume re-records it
-       with the body's re-pushed slice depth (see __mojo_coro_yield). */
+       frame first -- standard). */
     _mojo_exc_top += 1;
-    mojo_cleanup_pad_checkpoint(_mojo_exc_top, 0);
     if (setjmp(_mojo_exc_stack[_mojo_exc_top]) == 0) {
         c->body(c, c->env);
         _mojo_exc_top -= 1;                 /* normal fall-off */
@@ -184,7 +160,6 @@ coro_alloc_stack(MojoCoro *c, size_t want)
     }
     c->map_base = m;
     c->map_size = total;
-    mojo_gc_add_root((char *)m + pg, (char *)m + total);   /* a parked body's locals live here */
     return 0;
 }
 
@@ -219,11 +194,9 @@ coro_run(MojoCoro *c, int64_t send_box)
     c->started  = 1;
 
     MojoCoro *prev = g_active;
-    if (!prev) { g_outer_sp = __builtin_frame_address(0); g_outer_coro = c; }
     g_active = c;
     mojo_xfer_t r = mojo_jump_fctx(c->resume_pt, c);
     g_active = prev;
-    if (!prev) { g_outer_sp = 0; g_outer_coro = 0; }
     c->resume_pt = r.from;
 
     return c->status != MOJO_CORO_DONE;
@@ -313,21 +286,12 @@ __mojo_coro_yield(MojoCoro *c, int64_t val_box)
 
     /* --- resumed: restore our exception state --- */
     c->status = MOJO_CORO_RUNNING;
-    int repushed = mojo_coro_slice_restore(c->slice);
+    mojo_coro_slice_restore(c->slice);
     c->slice = NULL;
     if (c->exc_slice_n > 0)
         memcpy(&_mojo_exc_stack[c->exc_base + 1], c->exc_slice,
                (size_t)c->exc_slice_n * sizeof(jmp_buf));
     _mojo_exc_top = c->exc_base + c->exc_slice_n;
-    /* Re-record the pad's cleanup checkpoint at its (restored) level: the
-       `repushed` records just re-pushed by slice_restore sit on top of the
-       resumer's, and they -- plus anything the body pushes in THIS run
-       segment -- are exactly what an unwind to the pad (a destroyed
-       generator's injected GeneratorExit, or an exception the body does
-       not catch) must run. Without this the slot holds whatever an
-       earlier try at the same depth left there, and the unwind frees
-       live owned locals of outer frames. */
-    mojo_cleanup_pad_checkpoint(c->exc_base, repushed);
     mojo_exc_type_set(c->exc_type_save);
     mojo_exc_msg_set(c->exc_msg_save);
     mojo_exc_obj_set(c->exc_obj_save);
@@ -387,10 +351,7 @@ coro_free(MojoCoro *c)
 {
     free(c->slice);
     c->slice = NULL;
-    if (c->map_base) {
-        mojo_gc_remove_root((char *)c->map_base + sysconf(_SC_PAGESIZE));
-        munmap(c->map_base, c->map_size);
-    }
+    if (c->map_base) munmap(c->map_base, c->map_size);
     free(c);
 }
 

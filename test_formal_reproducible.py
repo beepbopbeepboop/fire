@@ -84,7 +84,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = HERE
 sys.path.insert(0, HERE)
 
-from exec_budget import COMPILE_TIMEOUT_S, run_captured   # noqa: E402
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S   # noqa: E402
 
 FIRE = os.path.join(HERE, "fire.py")
 
@@ -401,12 +401,6 @@ def _path_and_digest_ranges(data: bytes) -> list:
     out, o = [], 32
     for _ in range(ncmds):
         cmd, cmdsize = struct.unpack_from("<II", data, o)
-        # `LC_REQ_DYLD` (0x80000000) is a FLAG on the command id: ld64 emits
-        # `LC_RPATH` as `0x8000001c`, so an exact-id table silently dropped the
-        # one command this predicate exists to allow -- a two-CAS-root build
-        # then reported a path digit as a non-path difference, at an offset
-        # inside the rpath string.
-        cmd &= ~0x80000000
         if names.get(cmd) == "LC_CODE_SIGNATURE":
             dataoff, datasize = struct.unpack_from("<II", data, o + 8)
             out.append((dataoff, dataoff + datasize))
@@ -642,8 +636,8 @@ def test_the_image_still_runs(tmp_path):
             continue
         argv = (["arch", "-x86_64", out] if arch == "x86_64"
                 and sys.platform == "darwin" else [out])
-        r = run_captured(argv, text=False,
-                         subject=os.path.basename(out))
+        r = subprocess.run(argv, capture_output=True,
+                           timeout=RUN_TIMEOUT_S)
         ok &= check(f"{arch}: the image still runs and sums 1..{n}",
                     r.returncode == want,
                     f"exit {r.returncode}, wanted {want}; "

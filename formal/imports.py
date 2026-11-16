@@ -28,8 +28,6 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-# Import sweep constants for skip logic
-from tools.formal_sweep import SKIP_DIRS, SKIP_FILES, REPO
 
 import cas
 import fire_compiler as F
@@ -80,21 +78,6 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # the relative imports its own modules use (`from ._syscalls import …`) resolve
 # from the file's own directory, so the move changes no path inside them.
 _HOSTMODS_ROOT = os.path.join(_REPO_ROOT, "formal", "hostmods")
-
-
-def _is_skipped_path(path: str) -> bool:
-    """True if `path` is in a SKIP_DIRS directory or is a SKIP_FILE."""
-    if not path:
-        return False
-    rel = os.path.relpath(path, REPO)
-    # Check if any parent directory is in SKIP_DIRS
-    for part in rel.split(os.sep):
-        if part in SKIP_DIRS:
-            return True
-    # Check if the file itself is in SKIP_FILES
-    if os.path.basename(path) in SKIP_FILES:
-        return True
-    return False
 
 
 # CPython's standard library, SPLIT BY WHAT IMPLEMENTING IT WOULD REQUIRE.
@@ -155,6 +138,7 @@ HOST_UNREACHABLE = frozenset((
     #
     # A second process.
     # A thread, and a proved model of one.
+    "asyncio",
     # A socket.
     #
     # `wsgiref` is the WSGI reference implementation, and it is the one name
@@ -171,14 +155,18 @@ HOST_UNREACHABLE = frozenset((
     "socket", "urllib", "http", "wsgiref",
     # A dynamic loader for foreign code, or an embedded CPython.  `ctypes` moved
     # to HOST_ADMITTED with the rest; what is left here is the embedded CPython.
-    # `importlib` left on 2026-11-08 for `formal/hostmods/importlib.mojo`; its
-    # dotted submodules below still have no source.
-    "importlib.util", "importlib.machinery",
+    "importlib", "importlib.util", "importlib.machinery",
     # The interpreter's own frames, allocation set, or shutdown path. There is
     # no interpreter here to ask, and on this path a value is one 64-bit word,
     # so there is nothing for `gc` to track and no bytecode for `dis` to
     # disassemble (the formal backends emit machine code, not bytecode).
-    # `builtins` left on 2026-11-08 for `formal/hostmods/builtins.mojo`.
+    # `builtins` is here for the same reason and it is measured rather than
+    # read off: the three files in this repository that want it
+    # (`tools/codeindex.py`, `tools/wave2c_explicit_imports.py`,
+    # `tools/wave2b_fix_deps.py`, ranked by `tools/formal_sweep_causes.py
+    # --host`) all spell `set(dir(builtins))` — they ask the INTERPRETER to
+    # enumerate its own namespace, which is the one question on this page with
+    # no answer at all here.
     # `traceback` and `signal` WERE here, in the same line, and left on
     # 2026-10-04 by being WRITTEN — the way `shutil` and `tempfile` left. The
     # entry above them says what this heading means: an interpreter's own
@@ -190,7 +178,7 @@ HOST_UNREACHABLE = frozenset((
     # `signal` answers the platform's `<signal.h>` vocabulary plus two libc
     # calls, so neither leaves a host fact over to trust — which is why both sit
     # in NO tier rather than in `HOST_ADMITTED` (the `fcntl` precedent, verbatim).
-    "gc", "atexit", "warnings", "dis",
+    "gc", "atexit", "warnings", "dis", "builtins",
     # Process-wide reporting machinery, which is a host object by construction.
     "logging", "unittest", "unittest.mock",
 # A terminal. `tempfile` WAS here too — under this heading, for the
@@ -324,20 +312,6 @@ HOST_UNREACHABLE = frozenset((
     # host-independent (none of their objects exist on this target at all); and
     # `_tkinter` is a terminal as well as a library.
     "_gdbm", "_overlapped", "_tkinter", "_winapi", "_wmi",
-    # `mojo.middle.comptime` was here for one day (2026-11-30, `e66a345f1`)
-    # and is GONE, because it is not a HOST module in this tier's sense. A
-    # tier says "CPython ships it and this tree has no source"; this tree DOES
-    # have the source (`mojo/middle/comptime.py`), it is simply the compiler's
-    # own module. The tier entry made every
-    # `from mojo.middle.comptime import ...` in the repository read as a dead
-    # HOST import — which is what
-    # `test_formal_host_import_shapes.py`'s whole-tree ratchet reported
-    # (`mojo/middle/__init__.py` and eight more files) — and it is the wrong
-    # class twice over: the name is not CPython's, and the reason the formal
-    # path does not compile it is `tools/formal_sweep.py`'s SKIP_DIRS
-    # (`middle`), a scope decision about the compiler's own sources rather
-    # than a fact about the target. A file that imports it keeps the ordinary
-    # "nothing here can answer for this name" resolution answer.
 ))
 
 # The reachable half: libSystem provides the facility, or the module is pure
@@ -428,18 +402,6 @@ HOST_MODELLED = frozenset((
     #     `ST_BIRTHTIME` / `ST_BLOCKS` / `ST_BLKSIZE` have no CPython name to
     #     be checked against.
     "errno", "select",
-    # `sys`, `os`, `glob`, `time`, `re`, `types`, `fractions`, `argparse`,
-    # `heap`, `strings`, `sqlite3`, `runtime_helpers` and `asyncio` were on
-    # this row until 2026-12-01 and are GONE from every CLAIM tier by the rule
-    # the tier comments state: a name LEAVES by being WRITTEN. They were left
-    # behind when `formal/hostmods/` grew their sources, which is a false
-    # claim in the worse direction — `host_module_tier` went on saying "the
-    # work has not been done" while the module sat in the tree, and
-    # `resolve_module_path`'s FIRST pass is what actually answered them.
-    # `asyncio`, `heap`, `runtime_helpers`, `sqlite3`, `strings` and `types`
-    # declare `@admitted` contracts, so their destination is HOST_ADMITTED
-    # below rather than the empty tier; the other six answer everything they
-    # export and sit in NO tier. `test_formal_admitted.py` pins each count.
     # PURE COMPUTATION over values a word already is, with nothing platform-
     # specific to reach — and this row is a CORRECTION, because
     # `bugs/FORMAL_stdlib_module_names_are_not_classified.md` §"The next step"
@@ -686,15 +648,7 @@ HOST_MODELLED = frozenset((
     #     which is what `module_attribute_refusal`'s own advice ("give it an
     #     accessor … which reads the same slot and lowers today") already
     #     assumed. That is worth knowing beside the row it contradicts.
-    # `fractions` was on this row and is gone for the same reason the row
-    # above says: `formal/hostmods/fractions.mojo` exists, so the work is not
-    # undone. Its `@admitted` decorators sit on STRUCT METHODS, which
-    # `formal/admitted.py`'s reader does not walk (`module_statements` sees
-    # top-level statements only), so `counts_by_module` reports zero for it and
-    # no trust row is generated — a gap in the reader rather than in the
-    # module, recorded here because moving the name out of this tier is what
-    # makes it visible.
-    "decimal",
+    "decimal", "fractions",
     #   `operator`  — LEFT on 2026-10-04 for `formal/hostmods/operator.mojo`:
     #     the 27 names that take two WORDS and answer a word, which is the whole
     #     of what a 64-bit value can compute. The three places CPython raises and
@@ -707,8 +661,7 @@ HOST_MODELLED = frozenset((
     #     matter. `itemgetter` and its siblings want a first-class callable, and
     #     the in-place family wants a name to write through — both refused on this
     #     path, both named in the module.
-    # `functools` left on 2026-11-08 for `formal/hostmods/functools.mojo`.
-    "numbers", "array", "itertools",
+    "numbers", "array", "functools", "itertools",
     #   `collections`  — NO `formal/hostmods/` module, and the entry says why in
     #     the form a reader acts on: `HOST_MODULE_ADVICE` below is what the
     #     REFUSAL prints, which is where a person moving one of the five files
@@ -737,7 +690,7 @@ HOST_MODELLED = frozenset((
     #     which needs a type this image can see. Shipping the blob under the
     #     name `Counter` is the approximation
     #     `FORMAL_hashlib_sha3_and_blake2s_absent` declined to ship.
-    # `collections` left on 2026-11-08 for `formal/hostmods/collections.mojo`.
+    "collections",
     "heapq", "bisect", "csv", "difflib", "base64",
     #   `textwrap`  — LEFT on 2026-10-03 for `formal/hostmods/textwrap.mojo`,
     #     `dedent` and `indent` only.  It is pure string computation over the
@@ -775,12 +728,7 @@ HOST_MODELLED = frozenset((
     #     help string at ONE width, so re-exporting it under this name would be
     #     a second copy of it rather than this module's `fill`.
     #     Five files import it; what of it is absent is at the top of the module.
-    # `copy` left on 2026-11-08 for `formal/hostmods/copy.mojo`.
-    # `types` was here and is GONE: `formal/hostmods/types.mojo` exists and
-    # declares 34 contracts, so it is HOST_ADMITTED, not "the work is undone".
-    # Two tiers at once is the partition violation the tier docstring calls a
-    # bug, and this is what a stale claim tier looks like from the other side.
-    "codecs", "abc", "queue",
+    "codecs", "copy", "abc", "types", "queue",
     "weakref", "pprint", "reprlib", "pickle",
     #   `shlex`  — LEFT 2026-10-04 for `formal/hostmods/shlex.mojo`, and it is
     #     the CHEAPEST row `tools/formal_sweep_causes.py --host` has left: one
@@ -987,16 +935,6 @@ HOST_ADMITTED = frozenset((
     # A thread.  `Future`'s five states and the lock's bit are arithmetic; the
     # pool and the thread are the contracts.
     "concurrent", "concurrent.futures", "threading",
-    # Modules added to `formal/hostmods/` by the 2026-11 rounds and left in
-    # HOST_MODELLED: each declares `@admitted` contracts, so the tier's own
-    # membership rule ("has a source AND declares contracts") puts them here.
-    # `types`: 34 contracts over a runtime type object this target has no
-    # value for. `sqlite3`: 21, the connection/cursor surface over a C library
-    # this image does not link. `heap`: 12, the heap-ordered container over
-    # operations that need allocator identity. `strings`: 10, the generated
-    # C-string table. `runtime_helpers`: 8, the refcounted-runtime helpers.
-    # `asyncio`: 3, the event loop and task scheduling.
-    "asyncio", "heap", "runtime_helpers", "sqlite3", "strings", "types",
     # `fcntl` WAS here — eleven constants and one admitted `flock` — and left on
     # 2026-10-02, because it no longer needs an admission:
     # `formal/hostmods/fcntl.mojo` is the real `flock(2)` over the real
@@ -2723,18 +2661,58 @@ def instantiation_demands(module_path: str, consumer_src: str,
                 for a in args:
                     if a not in got[name]:
                         got[name].append(a)
-        # The variadic calls the consumer makes to this module's variadic
-        # functions.  `variadic_arities` and `variadic_demands` are memoised on
-        # the source text (`formal/monomorph.py::_declaration_facts`), so the
-        # per-module parse this block used to do is the ONE parse every reader of
-        # that module shares — see the measurement beside that helper.
-        for name, args in MM.variadic_demands(
-                consumer_src, MM.variadic_arities(module_source_text(p)),
-                skip=own_here).items():
-            got.setdefault(name, [])
-            for a in args:
-                if a not in got[name]:
-                    got[name].append(a)
+        # Collect variadic call demands
+        try:
+            from formal.build import parse_module
+            import fire_compiler as F
+            from formal import model as M
+            mod_src = module_source_text(p)
+            mod_stmts = parse_module(mod_src)
+            # Find variadic functions in this module
+            variadics = {}
+            for st in mod_stmts:
+                if isinstance(st, F.FunctionDef):
+                    # count fixed params before variadic
+                    fixed = 0
+                    var_name = None
+                    for pentry in getattr(st, 'params', []) or []:
+                        if isinstance(pentry, (list, tuple)) and pentry:
+                            pname = pentry[0]
+                            if isinstance(pname, str):
+                                if pname.startswith('**'):
+                                    break
+                                elif pname.startswith('*') and not pname.startswith('**'):
+                                    var_name = pname[1:] or pname
+                                    break
+                                else:
+                                    fixed += 1
+                    if var_name is not None:
+                        variadics[st.name] = fixed
+            if variadics:
+                cons_stmts = parse_module(consumer_src)
+                for st in cons_stmts:
+                    for node in M.iter_nodes(st):
+                        if isinstance(node, F.CallExpr):
+                            func = getattr(node, 'func', None)
+                            if isinstance(func, F.IdentExpr):
+                                bname = func.name
+                                if bname in variadics and bname not in own_here:
+                                    # Don't count if it's bracketed
+                                    if isinstance(getattr(func, 'obj', None), F.SubscriptExpr) or hasattr(node.func, '__class__') and 'Subscript' in str(type(node.func)):
+                                        pass  # might be bracketed
+                                    # Count extras
+                                    nargs = len(getattr(node, 'args', None) or [])
+                                    fixed = variadics[bname]
+                                    extras = nargs - fixed
+                                    if extras >= 0:  # allow zero extras
+                                        # Encode arity as demand args for mangle
+                                        # Use a special encoding - store both extras and fixed for easier matching
+                                        arity_args = (f'__variadic_{extras}_{fixed}__',)
+                                        got.setdefault(bname, [])
+                                        if arity_args not in got[bname]:
+                                            got[bname].append(arity_args)
+        except Exception:
+            pass
         # Also try inferred bare calls
         try:
             res = MM.inferred_demands_for(
@@ -2755,14 +2733,21 @@ def instantiation_demands(module_path: str, consumer_src: str,
                 raise
         except Exception:
             pass
-        # Refuse type arguments declared only in the consumer's file.  The two
-        # name sets are `_declaration_facts`, memoised on the source text, so the
-        # consumer and each module of the closure are parsed once between them
-        # rather than once per (dep x module); the parse this block used to do
-        # here was 7 047 calls on `std/python/bindings.mojo`.
+        # Refuse type arguments declared only in the consumer's file
         try:
-            consumer_structs = MM.declared_struct_names(consumer_src)
-            module_structs = MM.declared_struct_names(module_source_text(p))
+            import fire_compiler as F
+            from formal.build import parse_module
+            cons_stmts = parse_module(consumer_src) if consumer_src else []
+            mod_src = module_source_text(p)
+            mod_stmts = parse_module(mod_src) if mod_src else []
+            consumer_structs = set()
+            for st in cons_stmts:
+                if isinstance(st, F.StructDef):
+                    consumer_structs.add(st.name)
+            module_structs = set()
+            for st in mod_stmts:
+                if isinstance(st, F.StructDef):
+                    module_structs.add(st.name)
             # Builtins are fine
             builtins = {'Int', 'Bool', 'String', 'Float64', 'Float32', 'UInt', 'UInt64', 'Int64'}
             failed_list = []
@@ -2911,7 +2896,7 @@ def _candidate_shapes(module_name: str, ext: str) -> tuple:
     Phase 0 is the name AS SPELLED: `<name>.mojo` and `<name>/__init__.mojo`
     (a package). Phase 1 is the same two spelled with the LEAF only. The leaf
     fallback is what makes a package-relative dotted import of a sibling work:
-    inside `formal/`, `import formal.type_vocab` looks for `formal/formal/types.mojo`
+    inside `formal/`, `import formal.types` looks for `formal/formal/types.mojo`
     (the path spelled from the project root, which is `formal/` itself here) and
     finds nothing, but the sibling really is `types` in the very directory the
     import was written in. `module_loader` resolves the same two shapes for the
@@ -3037,7 +3022,7 @@ def _relative_candidates(module_name: str, relative_to: str, ext: str) -> list:
 
 
 def resolve_module_path(module_name: str, relative_to: str = None,
-                        project_root: str = None, roots: list = None) -> str:
+                        project_root: str = None) -> str:
     """The source file for `module_name`, or None if it cannot be resolved.
 
     The search is four ordered passes, and the order is the contract — it is
@@ -3058,7 +3043,7 @@ def resolve_module_path(module_name: str, relative_to: str = None,
          `HOST_MODULES` (or its first dotted component is), the answer is
          "CPython standard library, nothing to compile" and no sibling is
          consulted. This has to come BEFORE pass 3 rather than after it,
-         because this repository contains `formal/type_vocab.py` and
+         because this repository contains `formal/types.py` and
          `mojo/middle/types.py` — a `.py` sibling whose basename is a host
          module name. Looking at siblings first would silently rebind a file's
          ordinary `from types import SimpleNamespace` to a same-named local
@@ -3092,31 +3077,31 @@ def resolve_module_path(module_name: str, relative_to: str = None,
     mean `gpu.host.nvidia` rather than `gpu.host`. Trying it first leaves the
     four passes — and the leaf fallback that several real stdlib
     `from .sibling import` statements depend on — exactly as they were.
-
-    A caller may pass `roots` explicitly (a caller that already computed the
-    search roots); otherwise the roots come from `_search_roots`, which is the
-    ONE definition of "where a name is looked for" — derivable from
-    `relative_to` when there is one, and otherwise the repository root, this
-    backend's own `formal/hostmods/` tree and the stdlib. Deriving only `REPO`
-    here is what made every `formal/hostmods/` model resolve to `None`
-    (`test_formal_link_accounting.py`'s "os resolves to a real source file:
-    resolved to None", and the same in every host-module suite)."""
-    # A RELATIVE name is resolved FIRST, from the importing file's own
-    # directory, and a relative name that finds nothing is a MISS rather than a
-    # fall-through: the roots are absolute directories, so offering a relative
-    # spelling to them can only find something that is not the sibling the
-    # source asked for. The full reasoning is in `_relative_candidates`.
+    """
     if module_name.startswith("."):
         for ext in (".mojo", ".py"):
             for cand in _relative_candidates(module_name, relative_to, ext):
                 if os.path.isfile(cand):
                     return cand
+        # A relative name that resolved to nothing is a MISS, and returning None
+        # here rather than falling through is the point. A relative name is by
+        # definition not spelled from any of the search roots, so the root
+        # passes cannot answer it correctly -- they can only answer it wrongly.
+        # They did: the leaf fallback takes `"..".split(".")[-1]`, which is the
+        # EMPTY STRING, so any all-dots name matched `__init__` in the importing
+        # file's own directory and `from .......... import x` resolved to the
+        # importer's own package. A miss is the honest answer.
         return None
-    if roots is None:
-        roots = _search_roots(relative_to, project_root)
-
+    roots = _search_roots(relative_to, project_root)
+    # Pass 1 and pass 3 are the same search over the same roots with a
+    # different extension, so they are one call each into `first_source`, which
+    # owns the ORDERING (`_candidate_shapes`): the name as spelled, asked of
+    # every root, before the leaf is asked of any. The four passes keep their
+    # documented precedence — Mojo source, then a front-end-provided name, then
+    # the host-module list, then a repository sibling, then module_loader — and
+    # only pass 1 and pass 3 move inside themselves.
     hit = first_source(module_name, roots, ".mojo")       # pass 1
-    if hit is not None and not _is_skipped_path(hit):
+    if hit is not None:
         return hit
     if is_frontend_provided(module_name):        # pass 1b
         # The front end implements it, at compile time, so there is no source
@@ -3131,7 +3116,7 @@ def resolve_module_path(module_name: str, relative_to: str = None,
     if _is_host_module(module_name):              # pass 2
         return None
     hit = first_source(module_name, roots, ".py")        # pass 3
-    if hit is not None and not _is_skipped_path(hit):
+    if hit is not None:
         return hit
     try:                                         # pass 4
         from module_loader import ModuleLoader
@@ -3184,6 +3169,11 @@ HOST_MODULE_ADVICE = {
         "`formal/model.py`'s `InitShape`, `tools/formal_sweep.py`'s three). "
         "`Counter` is a dict rather than a record, so it is the other question: "
         "see bugs/FORMAL_listdir_no_run_time_sequence.md",
+    "copy":
+        "a field-wise copy of a type the COMPILER KNOWS at the call site is a "
+        "struct construction: build a new one and assign the fields. A copy "
+        "chosen at run time, over a graph whose shape the build cannot see, has "
+        "no answer here — the same missing thing as a type built at run time",
 }
 
 
@@ -3239,60 +3229,6 @@ def host_module_advice(name: str) -> str:
         or HOST_MODULE_ADVICE.get(name.split(".")[0], "")
 
 
-def _skipped_import_candidate(source_path: str, module_name: str):
-    """(shown_path, skip_member, listing) for a FOUND but declined source, else None.
-
-    `resolve_module_path` walks the same candidate shapes in the same order
-    (pass 1 `.mojo`, then pass 3 `.py`, spelled before leaf) and returns None
-    when the file it found is in `tools/formal_sweep.py`'s SKIP_DIRS or
-    SKIP_FILES (`_is_skipped_path`) — the compiler's own sources, which this
-    backend deliberately does not compile. Re-asking that question here, over
-    the two roots both call sites always include (the importing file's own
-    directory and the repository root), is what lets
-    `unresolvable_import_error` tell "found, and declined on purpose" apart
-    from "no such file exists": measured on `test_regress_callable_ctype_param.py`
-    (`mojo.middle` → `mojo/middle/__init__.py`, SKIP_DIRS `middle`),
-    `test_regress_split_coro.py` (`mojo.backend_gimple`, SKIP_DIRS
-    `backend_gimple`) and the five root drivers stopped on `exec_budget`
-    (`exec_budget.py`, SKIP_FILES), all three were being refused with "no such
-    file exists" about files sitting in the tree. A candidate that is NOT
-    skipped answers None — that name resolves, so it is not this arm's to
-    describe — and a relative name answers None, because relative resolution
-    never consults the skip lists.
-    """
-    if not module_name or module_name.startswith("."):
-        return None
-    roots = []
-    if source_path:
-        roots.append(os.path.dirname(os.path.abspath(source_path)))
-    roots.append(_REPO_ROOT)
-    roots = list(dict.fromkeys(roots))
-    hits = []
-    for ext in (".mojo", ".py"):
-        hit = first_source(module_name, roots, ext)
-        if hit is None:
-            continue
-        if not _is_skipped_path(hit):
-            return None
-        hits.append(hit)
-    if not hits:
-        return None
-    cand = hits[0]
-    rel = os.path.relpath(cand, REPO)
-    parts = rel.split(os.sep)
-    member = next((p for p in parts if p in SKIP_DIRS), None)
-    if member is not None:
-        listing = "SKIP_DIRS"
-    elif os.path.basename(cand) in SKIP_FILES:
-        member = os.path.basename(cand)
-        listing = "SKIP_FILES"
-    else:
-        return None
-    shown = rel if rel != ".." and not rel.startswith(".." + os.sep) \
-        else os.path.basename(cand)
-    return shown, member, listing
-
-
 def unresolvable_import_error(source_path: str, module_name: str) -> str:
     """The one wording for "this import names nothing this backend can build".
 
@@ -3303,12 +3239,10 @@ def unresolvable_import_error(source_path: str, module_name: str) -> str:
     reasons applies, so the wording cannot drift from the resolution it
     describes.
     """
-    # FOUR reasons now, not two, and the order is the order
+    # THREE reasons now, not two, and the order is the order
     # `resolve_module_path` tries them in: Mojo source (which returns, so it is
-    # never this function), then front-end-provided, then host module, then a
-    # source the resolver FOUND and declined as skipped (SKIP_DIRS/SKIP_FILES,
-    # `_skipped_import_candidate` below), then plain unresolvable. A
-    # front-end-provided name is listed for completeness
+    # never this function), then front-end-provided, then host module, then
+    # plain unresolvable. A front-end-provided name is listed for completeness
     # rather than because a caller reaches it — `imported_modules` filters those
     # out before anything asks — so that the set of answers this function can
     # give is the set `resolve_module_path` can return, and a future caller
@@ -3332,28 +3266,8 @@ def unresolvable_import_error(source_path: str, module_name: str) -> str:
                 "is nothing here to implement and nothing for the link step to "
                 "provide")
     elif _is_host_module(module_name):
-        tier = host_module_tier(module_name)
-        if tier == "unreachable":
-            kind = ("a host module that requires a host process, an embedded "
-                    "interpreter, or a kernel object this image does not have")
-        elif tier == "modelled":
-            kind = ("a host module (CPython standard library) whose Mojo "
-                    "implementation exists in principle but is not yet written")
-        elif tier == "admitted":
-            kind = ("a host module with a declared contract that answers under "
-                    "trust, but has no Mojo source for this backend to compile")
-        else:
-            kind = ("a host module, which has no Mojo source for this backend "
-                    "to compile")
-    elif (module_name.split(".")[0] in hostmod_source_modules()
-          and host_module_advice(module_name)):
-        # A WRITTEN host module with advice: its source is in the tree, but it
-        # declares constants only, so there is no boundary an importer can bind.
-        # Saying "no Mojo source" here would be false, and it is what the branch
-        # below says, so this case is named first.
-        kind = ("a host module (CPython standard library), whose Mojo source in "
-                "this tree declares only module-level constants, so it has no "
-                "function or type an importer could bind")
+        kind = ("a host module (CPython standard library), which has no Mojo "
+                "source for this backend to compile")
     elif is_cpython_stdlib(module_name):
         # The one sentence that used to be FALSE about the target.  CPython
         # ships `binascii`, `cmath`, `getopt`, `html`, `tomllib` and 217 other
@@ -3377,41 +3291,13 @@ def unresolvable_import_error(source_path: str, module_name: str) -> str:
                 "implementing it would need an object this target does not "
                 "have — so nothing here can say whether it is reachable")
     else:
-        # A file the resolver found and declined on purpose, said apart from
-        # the plain-missing arm below because the two differ in everything a
-        # reader acts on: "no such file exists" sends them hunting for a
-        # module that is sitting in the tree (`mojo/middle/__init__.py`,
-        # `exec_budget.py`), while this one names the exclusion that refused
-        # it. Measured on the step-22 rows in
-        # `bugs/sweeps/step-22-verdicts-b.md`: `mojo.middle` and
-        # `mojo.backend_gimple` (SKIP_DIRS) and `exec_budget` (SKIP_FILES)
-        # all drew the plain sentence before this arm existed.
-        skipped = _skipped_import_candidate(source_path, module_name)
-        if skipped is not None:
-            shown, member, listing = skipped
-            if listing == "SKIP_DIRS":
-                kind = (f"a module whose file (`{shown}`) this backend "
-                        f"deliberately does not compile on this path: "
-                        f"`{member}` is in SKIP_DIRS in "
-                        f"`tools/formal_sweep.py`, its list of directories "
-                        f"that are not source to compile, so the resolver "
-                        f"declines the compiler's own sources instead of "
-                        f"compiling them")
-            else:
-                kind = (f"a module whose file (`{shown}`) this backend "
-                        f"deliberately does not compile on this path: "
-                        f"`{member}` is in SKIP_FILES in "
-                        f"`tools/formal_sweep.py`, its list of "
-                        f"compiler-infrastructure files, so the resolver "
-                        f"declines it instead of compiling it")
-        else:
-            kind = "not a stdlib or sibling module, and no such file exists"
+        kind = "not a stdlib or sibling module, and no such file exists"
     advice = host_module_advice(module_name)
     out = (f"{os.path.basename(source_path)} imports {module_name!r}, which "
            f"is {kind}")
     # The next step, when there is a measured one, as its own sentence.  It is
-    # appended rather than folded into `kind` so that `kind` stays within
-    # the reasons the resolver can produce and a caller matching on it — a
+    # appended rather than folded into `kind` so that `kind` stays the three
+    # reasons the resolver can produce and a caller matching on it — a
     # classifier, the sweep's `_FRAME_ESCAPES` family, a test — keeps seeing
     # the one string it was written against.
     return f"{out}; {advice}" if advice else out
@@ -4153,7 +4039,6 @@ def library_free_edges(importer_path: str, stmts: list,
                     # program calls `base` as well as `g`.
                     if original and original not in defined:
                         edge[0].append((bound or original, original, spelled))
-
     out: dict = {}
     for key, (bound, keep) in edges.items():
         if keep or (demands or {}).get(key):
@@ -4177,35 +4062,7 @@ def library_free_edges(importer_path: str, stmts: list,
                         f"boundary symbol: each instantiation is, under its own "
                         f"mangled name, and no instantiation is demanded of it "
                         f"here")
-        elif _is_constants_only_module(key):
-            # Module declares only constants — no library needed, constants will
-            # be inlined at use sites.
-            out[key] = (bindings,
-                        f"this module declares only module-level constants — no "
-                        f"functions, structs, or templates. No library is needed; "
-                        f"constants are inlined at the use site.")
     return out
-
-
-def _is_constants_only_module(source_path: str) -> bool:
-    """True if the module declares only module-level constants (no functions,
-    structs, traits, or templates). Such modules need no library — their
-    constants can be inlined at the use site."""
-    try:
-        with open(source_path) as f:
-            text = f.read()
-    except OSError:
-        return False
-    try:
-        stmts = F.Parser(F.py_tokenize(text)).parse_module()
-    except Exception:
-        return False
-    for st in stmts:
-        if isinstance(st, (F.FunctionDef, F.StructDef, F.TraitDef)):
-            return False
-    # Also check for generic templates (comptime_params on functions)
-    # and comptime bindings that are not simple constants
-    return True
 
 
 def check_library_free_calls(importer_path: str, stmts: list,
@@ -4246,7 +4103,6 @@ def check_library_free_calls(importer_path: str, stmts: list,
     from formal import model as M                   # lazy — cycle
     exempt = {}
     source_of = {}
-    defining_of = {}          # the importer's local spelling -> the defining name
     for src, (bindings, _why) in (library_free or {}).items():
         for bound, defining, spelled in bindings:
             # BOTH spellings, for the ALIAS reason `library_free_edges` gives:
@@ -4258,7 +4114,6 @@ def check_library_free_calls(importer_path: str, stmts: list,
             exempt.setdefault(defining, spelled)
             source_of.setdefault(bound, src)
             source_of.setdefault(defining, src)
-            defining_of.setdefault(bound, defining)
     if not exempt:
         return
     for scope, body in _enclosing_scopes(stmts):
@@ -4272,14 +4127,8 @@ def check_library_free_calls(importer_path: str, stmts: list,
             sym = M.GlobalSymbol(callee.name, None, "imported",
                                  exempt[callee.name],
                                  getattr(callee, "line", 0) or 0)
-            # The export rule is a fact about the DEFINING module's own
-            # declaration, so it is asked by the DEFINING name: `from .philox
-            # import Random as PhiloxRandom` calls `PhiloxRandom`, which the
-            # module does not declare, and asking it by that name reported "the
-            # module declares no such name at all" about a name it declares.
-            _dname = defining_of.get(callee.name, callee.name)
             rule, declared = M.export_rule_for(
-                _dname, exempt[callee.name],
+                callee.name, exempt[callee.name],
                 source=source_of.get(callee.name))
             from formal import monomorph as _MM
             enclosing = next((x for x in stmts
@@ -4293,9 +4142,7 @@ def check_library_free_calls(importer_path: str, stmts: list,
             raise ImportBuildError(
                 M.imported_callee_refusal(callee.name, sym, scope,
                                           rule=rule, declared=declared,
-                                          existential_args=existential,
-                                          alias_of=(_dname if _dname != callee.name
-                                                    else None)))
+                                          existential_args=existential))
 
 
 def _enclosing_scopes(stmts: list) -> list:

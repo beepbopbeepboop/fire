@@ -53,18 +53,10 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from exec_budget import BudgetExceeded, run_captured  # noqa: E402
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
-# `BUILD_TIMEOUT` is this file's COMPILE budget and keeps its wall clock. Every
-# run — the CPython oracle and both backend images — goes through `run_captured`
-# -> `exec_budget.run_program`, bounded by CPU time
-# (`RUN_CPU_BUDGET_S`). The wall budget it replaces was `RUN_TIMEOUT = 60`, and
-# a loaded machine reaches a wall bound with a healthy child, which inside a
-# test file reads as a defect in `Optional`, not in the harness.
 BUILD_TIMEOUT = 180
+RUN_TIMEOUT = 60
 
 # ── the CPython translation ────────────────────────────────────────────────
 #
@@ -732,7 +724,8 @@ def run_cpython(source, tmpdir, verbose):
     path = os.path.join(tmpdir, "oracle.py")
     with open(path, "w") as f:
         f.write(cpython_source(source))
-    proc = run_captured([sys.executable, path])
+    proc = subprocess.run([sys.executable, path], capture_output=True,
+                          text=True, timeout=RUN_TIMEOUT)
     if verbose:
         print(f"      cpython: {proc.stdout!r} exit={proc.returncode}"
               + (f" stderr={proc.stderr.strip()[:300]}" if proc.stderr else ""))
@@ -753,7 +746,8 @@ def run_case(name, source, want_stdout, tmpdir, verbose):
         rc, text = build_formal(src, exe, backend)
         if rc != 0:
             return False, f"--backend={backend} refused: {text.strip()[-400:]}"
-        proc = run_captured([exe])
+        proc = subprocess.run([exe], capture_output=True, text=True,
+                              timeout=RUN_TIMEOUT)
         if proc.stdout != want_out or proc.returncode != want_exit:
             return False, (
                 f"--backend={backend} answered {proc.stdout!r} exit="
@@ -775,7 +769,8 @@ def run_fixed_case(name, source, want_stdout, tmpdir, verbose):
         rc, text = build_formal(src, exe, backend)
         if rc != 0:
             return False, f"--backend={backend} refused: {text.strip()[-400:]}"
-        proc = run_captured([exe])
+        proc = subprocess.run([exe], capture_output=True, text=True,
+                              timeout=RUN_TIMEOUT)
         if proc.stdout != want_stdout:
             return False, (f"--backend={backend} answered {proc.stdout!r} "
                            f"where this case pins {want_stdout!r}")
@@ -814,7 +809,7 @@ def check_table(tmpdir, verbose):
     """
     sys.path.insert(0, HERE)
     from formal import model as M
-    from formal import type_vocab as FT
+    from formal import types as FT
 
     failures = []
 
@@ -852,7 +847,7 @@ def check_table(tmpdir, verbose):
         failures.append("Float32: answered with a niche, but the type has no "
                         "representation on this target to have one")
 
-    # (2) `SCALAR_TYPE_WIDTHS` agrees with `formal.type_vocab.TYPE_NAMES` entry for
+    # (2) `SCALAR_TYPE_WIDTHS` agrees with `formal.types.TYPE_NAMES` entry for
     #     entry. Two width tables with nothing between them is how a 32-bit
     #     niche becomes a 64-bit one, and the 64-bit row is the one with NO
     #     answer - so the disagreement is not a wrong niche but a REFUSAL where
@@ -861,12 +856,12 @@ def check_table(tmpdir, verbose):
     for name, it in FT.TYPE_NAMES.items():
         row = M.SCALAR_TYPE_WIDTHS.get(name)
         if row is None:
-            failures.append(f"{name}: in formal.type_vocab.TYPE_NAMES and not in "
+            failures.append(f"{name}: in formal.types.TYPE_NAMES and not in "
                             f"model.SCALAR_TYPE_WIDTHS")
             continue
         if row[0] != it.width or (row[1] is not None
                                   and bool(row[1]) != bool(it.signed)):
-            failures.append(f"{name}: formal.type_vocab says width={it.width} "
+            failures.append(f"{name}: formal.types says width={it.width} "
                             f"signed={it.signed}, model says {row}")
     for name in FT.BOOL_TYPE_NAMES:
         if name not in M.SCALAR_TYPE_WIDTHS:
@@ -1040,7 +1035,7 @@ def _as_value(word: int) -> int:
 
     This is what makes the niche check the right check, and getting it wrong is
     what made the first version of it fail: an `Int8` value lives in a 64-bit
-    register SIGN-EXTENDED (`formal/type_vocab.py`), so the set of WORDS an `Int8` can
+    register SIGN-EXTENDED (`formal/types.py`), so the set of WORDS an `Int8` can
     hold is the set of VALUES it can hold — `[-128, 127]` — and NOT the set of
     8-bit patterns. Reading the niche `256` as "an 8-bit pattern" says 0, which
     is a value of the type, and concludes (falsely) that `Optional[Int8]` has no
@@ -1093,7 +1088,7 @@ def main():
                 else:
                     ok, detail = run_case(entry[0], entry[1], entry[2], tmpdir,
                                           args.verbose)
-            except (subprocess.TimeoutExpired, BudgetExceeded):
+            except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
             except Exception as e:  # unexpected: report, do not mask
                 ok, detail = False, f"{type(e).__name__}: {e}"

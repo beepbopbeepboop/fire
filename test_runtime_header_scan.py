@@ -54,21 +54,9 @@ runs in both directions — `python3 test_runtime_header_scan.py --fix` writes t
 live census into every one of those quotes from the same table the check reads,
 so the two ends of this file cannot drift apart, and a commit that adds a
 runtime declaration does not have to remember which six sentences quoted the
-number it changed. (`FORMAL_known_limits` quotes the census in more
+number it changed. (`bugs/FORMAL_known_limits.md` quotes the census in more
 sentences than the five above; every one of them is in the table, which is why
 a change to that document's wording can now fail this file.)
-
-Every census-derived figure `test_formal_doc_truth.py` checks is one `--fix`
-writes, too — including the ones OUTSIDE §2.2's table that the first version
-of this table missed: §1's size of `runtime/fire_runtime.c`, §11's restatement
-of the word-in/word-out pair, §6's "not the N of §2.2", and §6's unexported
-gap. Those were the figures every `gate-formal-doc-truth` repair had to edit
-by hand, and the 2026-11-15 red was filed against `2e6186887`, whose §1 size
-and §11 pair were stale with no tool to move them (repaired by hand in
-`a8e4f64bc`; `--fix` on that tree now rewrites all of them and leaves
-`test_formal_doc_truth.py` at 454/454). `test_the_size_and_restatements_are_
-fixable_quotes` is the pin: it doctors each sentence and requires the fixer to
-put the live figure back.
 
 These are pinned BY NAME, not by count. A count assertion would have to be
 rewritten every time the runtime grows a function, and would fail for a reason
@@ -127,38 +115,6 @@ def test_pointer_returns_are_seen():
                 'mojo_vararg_call_4',
                 'mojo_vararg_call_8'):
         check(sym in rt, f'fire_runtime.h: {sym} is scanned (variadic callable)')
-
-
-def test_attribute_prefixed_declarations_are_seen():
-    """A leading `__attribute__` is part of the declaration, not a return type.
-
-    `runtime/fire_runtime.h` declares the formal backend's allocator as
-    `__attribute__((used)) void *heap_malloc(int64_t size);`. The scanner read
-    `__attribute__` as the base type, found `((used))` where a declarator name
-    belongs, and dropped the whole prototype — so the one runtime entry point
-    `formal/arm64_codegen.py` emits itself (`_emit_heap_alloc`) was the one name
-    `runtime_abi()` did not have, and the runtime-link test counted it among
-    the names the dylib exports with "no header declaration".
-
-    Both halves are checked: the name is scanned, and the types are the ones
-    the header writes — an attribute skipped as text but a return type lost
-    would pass a name-only check and still be wrong.
-    """
-    import reflect
-    got = {e['name']: e for e in reflect.collect_runtime_exports_h(
-        os.path.join(RUNTIME, 'fire_runtime.h'))}
-    check('heap_malloc' in got,
-          'fire_runtime.h: heap_malloc is scanned (its return type carries a '
-          'leading __attribute__)')
-    if 'heap_malloc' in got:
-        check(got['heap_malloc']['ret'] == 'void *',
-              'and its return type is the header\'s `void *`, not the '
-              'attribute', got['heap_malloc']['ret'])
-        check(got['heap_malloc']['params'] == 'int64_t size',
-              'and its parameter list is the header\'s',
-              got['heap_malloc']['params'])
-    check(not any(n.startswith('__attribute') for n in got),
-          'no name beginning `__attribute` is invented', str(sorted(got)[:5]))
 
 
 def test_every_declaration_is_seen():
@@ -404,7 +360,7 @@ def test_every_declaration_is_seen():
     #
     # 544 -> 546: `mojo_open` and `mojo_close`, declared under the same
     # `#ifndef __MOJO_STDLIB_MODE__` guard `mojo_write` uses
-    # (`runtime/fire_runtime.h`, and `FORMAL_runtime_library_on_the_link_line`
+    # (`runtime/fire_runtime.h`, and `bugs/FORMAL_runtime_library_on_the_link_line.md`
     # §0.2 for why they were left out and what decided it). Both are DEFINED by
     # `fire_runtime.c` in both arms of its `#if USE_PYTHON`, with the signature
     # declared here, so both cross the export-trie intersection and both are
@@ -541,470 +497,7 @@ def test_every_declaration_is_seen():
     # header by one more name since the 740 rung without bumping it (the
     # scanner read 741 on master), so the figure is read off the MERGED header
     # and not added up from the two sides.
-    #
-    # 806 -> 807 (2026-11-11): `mojo_dict_slot_boxed_kw`, the BOXED read's `_kw`
-    # twin. `mojo_dict_slot_boxed` keeps a slot's own kind (a bool stays a
-    # boxed bool, a None stays None), so an integer KEY could not use
-    # `mojo_dict_get_int_kw` — that hands back the raw word and
-    # `print(d[True])` would say `1` where CPython says `True`. The twin runs
-    # `_kw_kind`'s three-arm dispatch and answers through `_dict_slot_boxed`,
-    # so `d[i]` on a `Dict[Int, Int]` reads the same boxed value the char*
-    # spelling produces with nothing formatted to get there. The codegen half
-    # is ONE set entry (`emit_infra._KW_DICT_FNS`), which `_apply_kw_keys`
-    # renames through — the same mechanism as the other fourteen twins.
-    #
-    # 807 -> 810 (2026-11-12): the `str`-box predicates `mojo_is_str_box` and
-    # `mojo_word_is_text`, plus the accessor `mojo_str_box_word` (73076be07,
-    # "codegen: a str stored into a mixed tagged name is a box (step 2 part
-    # 3)"). A `str` stored into a name that also holds a tagged generator word
-    # is boxed with a kind-'p' box, so `len(x)` and `x + "!"` have to ask
-    # whether a word is such a box; all three are word-shaped (an `int64_t` in
-    # and a word or `int` out), which is why the word figure moves 415 -> 418
-    # with them. The commit added the declarations without a rung — the drift
-    # this ladder exists to catch — so the number is read off the call (810),
-    # not added up.
-    #
-    # 810 -> 821 (2026-11-12, the gate fix for `rthdrscan` at 203fd5ea3c):
-    # ELEVEN names, none of which bumped this ladder, so the job was red on
-    # 810 vs 821 (and already on 810 vs 817 at the gate commit, where seven of
-    # them had landed) and the prose copies of the census were stale with it.
-    # Read off the call (821), the whole delta, in four commits:
-    #   +6  `mojo_gen_cm_is_handle` / `mojo_gen_cm_enter` /
-    #       `mojo_gen_cm_exit_normal` / `mojo_gen_cm_exit_exc` and
-    #       `mojo_gen_throw_set` / `mojo_gen_throw_take` (b04aaf28c,
-    #       "codegen: lower contextmanager generators used in `with`") — the
-    #       handle test, the enter/exit entries, and the throw state an
-    #       exception escaping a `with` leaves for `__exit__` to inspect.
-    #   +1  `mojo_getattr_default` (37c877f7c, "codegen: a runtime-named
-    #       getattr in a compiled generator dispatches, not refuses") — the
-    #       three-argument `getattr(obj, name, default)` miss arm.
-    #   +1  `mojo_str_word_fresh` (75931501a, "codegen: str(int) and
-    #       String(int) results are owned") — the owned conversion whose one
-    #       use can be freed, rather than the borrowed transient.
-    #   +3  `mojo_dict_set_other_struct_repr` /
-    #       `mojo_dict_set_bytes_other_struct_repr` /
-    #       `mojo_dict_repr_other_slot` (46d36b17f, "dict keys and dict value
-    #       reprs: tuple keys read back, items pairs print, struct values per
-    #       slot") — a dict slot holding a struct type the dict's recorded repr
-    #       does not describe, in both key domains, and the walker's reader.
-    # Seven are word-shaped (the five generator entries, `getattr_default` and
-    # `str_word_fresh`) and four are box-shaped (`throw_take` and the three
-    # dict entries), which is the whole 418 -> 425 word and 502 -> 506 box
-    # movement in the quoted figures — `--fix` wrote those from this scan.
-    # 821 -> 822 (2026-11-12): ONE name, read off the call on the live header.
-    # `mojo_mul_word` (63dd14dda, "codegen: handle str-box ops in tagged
-    # generator words") — the `*`/str-repeat word picker. Word-shaped (two
-    # int64_t in, one int64_t out), so the word figure moves 425 -> 426 and
-    # the box figure stays at 506, total 931 -> 932. The declaration landed
-    # without a ladder rung, which this check exists to catch; `formal-doc-truth`
-    # and `rthdrscan` both went red on the same drift and were fixed in parallel.
-    # 822 -> 826 (2026-11-12, the gate fix for `formal-doc-truth` at 827020b319):
-    # THREE names, all read off the call on the live header, all from
-    # 29aa3f763 ("codegen: a float beside a pointer return travels as a
-    # tagged word"), which landed on master via 95227994d after the 822 rung:
-    #   +1  `mojo_box_from_list` — box the list/tuple arm of a tagged
-    #       mixed return as a kind-'l' word. Box-shaped: its first argument is
-    #       a `MojoList *` the boundary cannot pass by value (the
-    #       argument-crosses-as-a-box rule), so the word figure does NOT move
-    #       for it — the whole box figure 507 -> 508, total 933 -> 934.
-    #   +1  `mojo_box_from_bytes` — box the bytes arm as a kind-'s' word.
-    #       Word-shaped (a `void *` parameter is one 64-bit word and is not a
-    #       named container type), word 426 -> 427, total 934 -> 935.
-    #   +1  `mojo_word_subscript` — `w[i]` on a word of unknown kind, the
-    #       receiver dispatching by kind (list/tuple, str, bytes). Word-shaped
-    #       (two int64_t in, int64_t out), word 427 -> 428, total 935 -> 936.
-    # The declarations landed without a ladder rung, which this check exists
-    # to catch; `formal-doc-truth` went red on the same drift and this rung
-    # closes it. fire_runtime.c grew with them (785 -> 790 KB).
-    # 826 -> 829 (2026-11-12, the gate fix for `formal-doc-truth` at 77937cfa2):
-    # THREE names, all read off the calls on the live header, all from
-    # 9d97fb1d9 ("codegen: kind-dispatch member calls and `in` on a tagged
-    # mixed-return word") and 364787542 (re.sub capturing lambda), which landed
-    # after the 826 rung:
-    #   +1  `mojo_word_contains` — `needle in <tagged word>`. Word-shaped (two
-    #       int64_t in, int in), word 428 -> 429, total 936 -> 937.
-    #   +1  `mojo_word_as_list` — the list a tagged word holds for the member
-    #       call lowering. Box-shaped: it returns a `MojoList *`, which the
-    #       boundary cannot hand back by value, so the box figure 508 -> 509,
-    #       total 937 -> 938.
-    #   +1  `mojo_word_as_text` — the `char *` a tagged word holds. Word-shaped
-    #       (one int64_t in, one `char *` out, both one word), word 429 -> 430,
-    #       total 938 -> 939.
-    # `mojo_bound_method_fn` / `mojo_bound_method_self` are `static inline`,
-    # which the scanner does not count, so they move nothing.
-    # fire_runtime.c grew by 62 lines with the three (811763 bytes, 793 KB).
-    # 829 -> 830 (2026-11-13, the gate fix for `formal-doc-truth` at 4eba365d99):
-    # ONE name, read off the call on the live header, from a912f5987 ("codegen:
-    # model open() as context manager in compiled generator with-stmts"),
-    # which landed after the 829 rung without one:
-    #   +1  `mojo_open_file_ex` — `open()` with optional mode and newline
-    #       (`newline == NULL` means "not provided"). Word-shaped (three `char *`
-    #       in, one int64_t out, every one a single word), word 430 -> 431,
-    #       total 939 -> 940. Box figure unchanged.
-    # fire_runtime.c grew by 70 lines with it (814067 bytes, 795 KB).
-    # 830 -> 832 (7553dd570, "codegen: a float's bit accessors and bitcast are
-    # bit reinterpretations"): TWO names, read off the live header:
-    #   +1  `mojo_float_from_bits` (int64_t in, float out)
-    #   +1  `mojo_float_to_bits`   (float in, int64_t out)
-    #       Both carry a float across the boundary, so neither is word-shaped:
-    #       total 940 -> 942, word 431 unchanged, box 509 -> 511.
-    # 832 -> 834 (2026-11-14, the gate fix for `rthdrscan` at e13c0d2506):
-    # TWO names, read off the call on the live header, from be6de3790
-    # ("issubclass: lower it instead of emitting the weak stub"), which landed
-    # after the 832 rung without one:
-    #   +1  `mojo_is_classword` (int64_t in, int out) — "is this word a class?",
-    #       the `object` arm of `issubclass` for a value the hierarchy cannot
-    #       answer statically.
-    #   +1  `mojo_issubclass_rtclass` (two int64_t in, int out) — the runtime
-    #       class-table arm, which reuses `_class_derives` rather than walking
-    #       the hierarchy a second time.
-    # Both are word-shaped: no float and no named container crosses the
-    # boundary, so word 431 -> 433 and total 942 -> 944; box stays 511.
-    # `--fix` wrote this rung and every quoted figure above from that one scan.
-    # 834 -> 837 (2026-11-15, the master-side merge a8e4f64bc): THREE names,
-    # read off the call on the live header after the merge, from a0dfc3b0f
-    # ("Fix compiled file-object iteration, cpp string equality, generator
-    # defaults"), which landed on master without a rung. The merge resolution
-    # took the live figure (837) and recorded no ladder entry for them:
-    #   +1  `mojo_is_registered_file` (int64_t in, int out) — "is this address
-    #       a file the runtime opened?" — and `mojo_open_default` (three
-    #       int64_t in, one int64_t out) — `open()` with mode/newline defaults.
-    #       Both are word-shaped: word 433 -> 435, total 944 -> 947.
-    #   +1  `mojo_file_lines` — the list a file's lines are materialized into.
-    #       Box-shaped: it returns `MojoList *`, which the boundary cannot hand
-    #       back by value, so box 511 -> 512.
-    # 837 -> 856 (2026-11-18, the gate fix for `rthdrscan`): NINETEEN names,
-    # all read off the call on the live header, in three commits that landed
-    # after the 837 figure without rungs. Word 435 -> 448 (+13) and box
-    # 512 -> 518 (+6) are exactly the shapes below; `--fix` wrote this rung and
-    # every quoted figure above from one scan.
-    #   +4  4ded7f5f3 ("gpu-offload-6: float8 has real numeric rules; the
-    #       self-hosted compiler can hold float8 values"):
-    #         `mojo_f8_spelling` (int64_t in, `const char *` out) and
-    #         `mojo_is_f8_box` (int64_t in, int out) are word-shaped;
-    #         `mojo_box_from_f8` (double in) and `mojo_f8_round` (double in,
-    #         double out) are box-shaped — a `double` is not one word.
-    #   +8  0c7b94fd4 ("rotate_bits_right[2](104) printed 0: llvm_intrinsic had
-    #       no CPU lowering and fell to a silent stub") — the bit-intrinsic
-    #       lowering: `mojo_bswap`, `mojo_ctlz`, `mojo_ctpop`, `mojo_cttz`,
-    #       `mojo_fshl`, `mojo_fshr` and `mojo_usub_sat` (all int64_t in,
-    #       int64_t out), plus `mojo_unsupported_intrinsic` (`const char *` in,
-    #       void out). All eight are word-shaped.
-    #   +7  6c661dd89 ("tools/cases_generator analyzer: byte-identical compiled
-    #       output on Python/bytecodes.c"): `mojo_builtin_list_append`
-    #       (`void *self` is one pointer), `mojo_cleanup_pad_checkpoint` (two
-    #       int in) and `mojo_int_of_word` (one int64_t in) are word-shaped;
-    #       `mojo_dict_set_opt_int` (`MojoDict *` in),
-    #       `mojo_list_get_double_checked` (`MojoList *` in, double out),
-    #       `mojo_list_get_int_checked` (`MojoList *` in) and
-    #       `mojo_list_get_str_checked` (`MojoList *` in, `char *` out) are
-    #       box-shaped.
-    # 856 -> 857 (2026-11-19, `05016b34d`, "codegen: read an escaped
-    # generator's value by its registered yield kind"): ONE name landed with
-    # that commit's own rung.
-    # 857 -> 859 (2026-11-20, the gate fix for `rthdrscan`): TWO names, read
-    # off the call on the live header, from two commits that landed after the
-    # 857 rung without one:
-    #   +1  17686c02f ("codegen: repr() of a char * None prints None, not ''"):
-    #       `mojo_repr_str_or_none` (`char *` in, `char *` out) — the repr
-    #       resolver's None-preserving arm. Word-shaped (both sides one word),
-    #       word 449 -> 450, total 967 -> 968.
-    #   +1  ae81bbf68 ("codegen: textwrap.dedent runtime helper; c_common/tables.py
-    #       builds and runs again"): `mojo_textwrap_dedent` (`char *` in,
-    #       `char *` out) — CPython 3.14's dedent. Word-shaped, word
-    #       450 -> 451, total 968 -> 969; box stays 518.
-    # `--fix` wrote this rung and every quoted figure above from one scan.
-    # 885 -> 888 (2026-11-21, landing `CODEGEN_del_missing_dict_key_does_not_raise`):
-    # THREE names on the live header. One is master's own drift below the 885
-    # figure — `mojo_list_append_kinded`, the kinded append added after that
-    # rung was written and not counted by it — and TWO are from the fix that
-    # made `del d[k]` raise on an absent key instead of lowering to the
-    # defaulted pop and doing nothing:
-    #   +1  `mojo_dict_del_item` (`MojoDict *`, `char *` in, void out) — the
-    #       str-key deletion: frozen raises the item-deletion TypeError, an
-    #       absent key raises the catchable KeyError, a present one removes
-    #       the slot.
-    #   +1  `mojo_dict_del_item_kw` (`MojoDict *`, `int64_t` in, void out) —
-    #       its `_kw` twin. All three are BOX-shaped by the live rule: the
-    #       receiver is a named container type, so box 536 -> 539 and word
-    #       stays 459; total 995 -> 998. `--fix` wrote this rung and every
-    #       quoted figure from the same scan.
-    # 888 -> 892 (2026-11-21, landing the None-prints-as-0 fix: a no-default
-    # `d.get(k)` answers the shared None box on a miss):
-    # FOUR names on the live header, the no-default `d.get(k)` reads that
-    # answer the slot's own word on a hit and the shared None box on a miss:
-    #   +1  `mojo_dict_get_boxed` (`MojoDict *`, `char *` in, int64_t out) —
-    #       the str-key read.
-    #   +1  `mojo_dict_get_boxed_bytes` (`MojoDict *`, `MojoBytes *` in,
-    #       int64_t out) — its bytes-key twin.
-    #   +1  `mojo_dict_get_boxed_none` (`MojoDict *` in, int64_t out) — the
-    #       None-key read.
-    #   +1  `mojo_dict_get_boxed_kw` (`MojoDict *`, `int64_t` in, int64_t out)
-    #       — the integer/content-key twin. All four are BOX-shaped by the
-    #       live rule: the receiver is a named container type, so box
-    #       539 -> 543 and word stays 459; total 998 -> 1002. `--fix` wrote
-    #       this rung and every quoted figure from the same scan.
-    # 892 -> 896 (2026-11-27, landing the stage 5c container store fix): FOUR
-    # names, the box-holding-word dict stores. A mixed struct field's read (a
-    # scalar beside `None`) is an `int64_t` word whose kind is the box's, so
-    # the store has to ask the box instead of assuming an integer:
-    #   +1  `mojo_dict_set_word` (`MojoDict *`, `char *`, `int64_t` in, void
-    #       out) — the str-key store: the slot's `_DictSlot.kind` comes from
-    #       the box (`_dict_box_slot_kind`, the inverse of `_dict_slot_boxed`),
-    #       so `{'k': c.s}` says None where the int store said `0`.
-    #   +1  `mojo_dict_set_word_kw` (`MojoDict *`, two `int64_t` in) — its
-    #       integer/content-key twin, with the same three-arm `_kw_kind`
-    #       dispatch every other setter has.
-    #   +1  `mojo_dict_set_bytes_word` (`MojoDict *`, `MojoBytes *`,
-    #       `int64_t` in) — the bytes-key twin.
-    #   +1  `mojo_dict_set_none_key_word` (`MojoDict *`, `int64_t` in) — the
-    #       `d[None] = c.s` store, whose kind travels the same way.
-    # All four are BOX-shaped by the live rule (the receiver is a named
-    # container type), so box 543 -> 547 and word stays 459; total
-    # 1002 -> 1006. `--fix` wrote this rung's figure and every quoted one
-    # from the same scan.
-    # 896 -> 897 (2026-11-27, landing the stage 5c list-slot read fix): ONE
-    # name, `mojo_list_pop_at_boxed` (`MojoList *`, `int64_t` in, `int64_t`
-    # out) — `lst.pop(i)` on a list that describes its own slots answers the
-    # popped value as the tagged word its kind calls for, so a None/bool
-    # element stops reading as the integer its payload shares bits with. Box
-    # 547 -> 548, word stays 459; total 1006 -> 1007. `--fix` wrote this
-    # rung's figure and every quoted one from the same scan.
-    # 897 -> 898 (2026-11-27, the stage 5c equality read): ONE name,
-    # `mojo_box_eq` (`int64_t`, `int64_t` in, `int` out) — `==` where a side is
-    # a tagged word (`None == 0` False, `0.0 == 0` True, a str box by
-    # content). Box 548 -> 549, word stays 459; total 1007 -> 1008. `--fix`
-    # wrote this rung's figure and every quoted one from the same scan.
-    # 898 -> 899 (2026-11-28, H2 refs-only print): ONE name,
-    # `mojo_word_str_or_none` (`int64_t` in, `char *` out) — a refs-only word's
-    # `print` where the bare 0 IS None (stage 5c rule 1). Both the parameter
-    # and the pointer RETURN are one 64-bit word by the live rule, so word
-    # 460 -> 461, box stays 548; total 1008 -> 1009. `--fix` wrote the quoted
-    # figures (FORMAL.md, formal/build.py, formal/model/builtins.py) from this
-    # scan.
-    # 899 -> 901 (2026-11-28, zip pair kinds): TWO names, both box-shaped by
-    # the live rule (the receiver is a `void *` the callee walks):
-    #   +1 `mojo_zip2_kinds` (`void *`, `void *`, `char`, `char` in) — `zip(a,b)`
-    #      builds each pair under the two inputs' element kinds, so an integer
-    #      0 slot renders `0`, not the generic walker's None;
-    #   +1 `mojo_zip1_kinds` (`void *`, `char` in) — the one-input `zip(a)`
-    #      one-slot tuples the generic 2-arg chain silently made empty.
-    # Box 550 -> 552, word stays 461; total 1009 -> 1011. `--fix` wrote the
-    # quoted figures from this scan.
-    # 1006 -> live (2026-12-08, `bug-land-codegen-dict-key-slot-loses-key`,
-    # the dict key OBJECT/domain fix). Measured by the branch on a 998 base, so
-    # its +5 names below are relative to that base; the figure `--fix` writes on
-    # the merged tree is master's 1006 plus this landing's net, not 1009.
-    # FIVE names for the dict key OBJECT/domain fix, all read off the call
-    # (four are `MojoDict *`/`MojoList *` receivers, which the live rule calls
-    # box-shaped, and `mojo_dict_slot_key_repr` returns `char *`):
-    #   +1 `mojo_bool_str_transient` — the transient decimal spelling of a BOOL
-    #      dict key, pooled apart from the integer one so its "this key is
-    #      True/False" mark cannot be inherited by a later integer key.
-    #   +1 `mojo_dict_key_word` — the DICT-KEY spelling of a word (a bool box
-    #      keys as integer 1 but still PRINTs `True`, so print and key cannot
-    #      share `mojo_cstr_or_int_str`).
-    #   +1 `mojo_dict_slot_key_repr` — the one key-object renderer, so the
-    #      emitted dict walker, `.keys()` and `.items()` cannot disagree.
-    #   +2 `mojo_list_append_kinded_bool` / `_bytes` — the kinded appenders the
-    #      key views use for the two domains whose object is not their word.
-    # NOTE the base was already 998, not the 993 this ladder said: FIVE
-    # pre-existing unledgered landing(s) are included in the 1003 (the same
-    # drift this check exists to catch), and `--fix` wrote every quoted figure
-    # above from the live scan.
-    for header, want in (('fire_runtime.h', 1103),   # --fix writes the live figure
-    # 1080 -> 1101 (2026-12-13, the `gate-formal-doc-truth` census repair):
-    # TWENTY-ONE net declarations, read off the header by diffing the scan
-    # at the 1080 rung (33c2ea2ff) against HEAD -- 21 added, none removed,
-    # none of them this repair's work. Added: the dataclass-construction
-    # trio (`mojo_dc_construct_registered`, `mojo_dc_construct_words`,
-    # `mojo_register_dc_construct`), the dynamic context-manager triples
-    # (`mojo_dyn_cm_enter`, `mojo_dyn_cm_exit_exc`, `mojo_dyn_cm_exit_normal`),
-    # `mojo_dyn_gen_throw`, the module-global pair
-    # (`mojo_module_global_try_get`, `mojo_register_module_global`),
-    # `mojo_register_struct_alloc`, `mojo_struct_alloc_by_tag`,
-    # `mojo_struct_set_data_field`, the list pack/unpack pair
-    # (`mojo_pack_list_elems`, `mojo_unpack_list_elems`),
-    # `mojo_argv0`, `mojo_box_none_if_null`, `mojo_path_parents`,
-    # `mojo_raise_too_many_positional`, `mojo_sys_modules`,
-    # `mojo_sys_warnoptions` and `mojo_word_subscript_str` (15 word-shaped,
-    # 5 of them taking a `void *` parameter). Net: word 584 -> 599,
-    # box 616 -> 622, total 1200 -> 1221; `--fix` wrote every quoted figure
-    # from this scan, and the §2.2 percentage moved 48.7% -> 49.1% with it.
-    # The §6 triple moved with the word row, measured (not scanned) by
-    # `test_formal_runtime_link.py` on both architectures: 584/505/434 ->
-    # 599/520/444, handles 71 -> 76 (the five added `void *`-parameter
-    # words), so the unexported gap stays 79 -- which is why --fix's
-    # derived gap figure needed the measured exports row under it.
-    # 1080 -> 1101 (2026-12-13, the gate fix for `rthdrscan`): TWENTY-ONE
-    # names, none removed and none re-signed, read off the header by diffing
-    # the scan at 5946b8ffa (the rung below) against HEAD, in eight commits
-    # that landed after that rung without one — the drift this ladder exists
-    # to catch, and the red the gate ledger filed at 264098acae (first bad
-    # 9f94e7ad95, last good 6239255672). Word 584 -> 599 (+15), box 616 ->
-    # 622 (+6), total 1200 -> 1221; `--fix` wrote every quoted figure from
-    # this scan.
-    #   +7  511416538 (summarize_stats round 6, alloc-by-tag registry +
-    #       os.name/parents): `mojo_argv0`, `mojo_module_global_try_get`,
-    #       `mojo_register_module_global`, `mojo_register_struct_alloc`,
-    #       `mojo_struct_alloc_by_tag` and `mojo_struct_set_data_field` are
-    #       word-shaped; `mojo_path_parents` returns a `MojoList *` (box).
-    #   +5  fbd90085e (the a20n91 dataclass-fields landing):
-    #       `mojo_dc_construct_registered`, `mojo_dc_construct_words` and
-    #       `mojo_register_dc_construct` are word-shaped;
-    #       `mojo_sys_modules` (`MojoDict *` out) and `mojo_sys_warnoptions`
-    #       (`MojoList *` out) are box-shaped.
-    #   +3  7342f4a79 (dyn-cm dispatch for word managers):
-    #       `mojo_dyn_cm_enter` / `_exit_normal` / `_exit_exc`, all
-    #       word-shaped.
-    #   +1  479916de6 (sync-generator throw at the yield):
-    #       `mojo_dyn_gen_throw` — box-shaped (its `int64_t *out_yielded`
-    #       out-parameter crosses as a box).
-    #   +2  820f02255 (prelude sort, integer Scalar elements):
-    #       `mojo_pack_list_elems` / `mojo_unpack_list_elems`, both
-    #       box-shaped.
-    #   +1  903067cce (unknown-arity spread consumer):
-    #       `mojo_raise_too_many_positional`, word-shaped.
-    #   +1  ccb869dd9 (cpp backend, str-keyed subscripts):
-    #       `mojo_word_subscript_str`, word-shaped.
-    #   +1  a6ab8d09e (self-host recover from upstream churn):
-    #       `mojo_box_none_if_null`, word-shaped.
-    # All twenty-one are defined in `runtime/fire_runtime.c`, the core
-    # runtime unit, so the §6 exported row moves with the word row; five
-    # of the fifteen new word-shaped names take a `void *` parameter
-    # (`mojo_register_module_global`, `mojo_register_struct_alloc`,
-    # `mojo_struct_set_data_field`, `mojo_dc_construct_words`,
-    # `mojo_register_dc_construct`), so the heap-handle set grows by five
-    # with them — the §6 triple is re-measured by
-    # `test_formal_runtime_link.py`, not scanned here.
-    # 1054 -> 1080 (2026-12-12, the `gate-formal-doc-truth` census repair):
-    # TWENTY-SIX net declarations, read off the header by diffing the scan
-    # at the 1054 rung (cd8265f2c) against HEAD -- 29 added, 3 removed, none
-    # of them this repair's work. Added: the dict None-key pop family
-    # (`mojo_dict_pop_none_key_{boxed,double,int,str,tagged}`), the
-    # sep-or-none pair (`mojo_str_sep_or_none`, `mojo_bytes_sep_or_none`),
-    # the hasher updates (`mojo_hasher_update_{bytes,double,float}`), the
-    # fp16/bfloat16 bit readers (`mojo_half_to_bits`,
-    # `mojo_bfloat16_to_bits`), `mojo_bytes_free`,
-    # `mojo_builtin_type_handle`, `mojo_dict_adopt_key`,
-    # `mojo_dict_union_spread`, `mojo_func_value_repr`, `mojo_open_vf`,
-    # `mojo_percent_int_word`, `mojo_raise_key_error_{int,none}`,
-    # `mojo_raise_unexpected_keyword`, `mojo_re_getattr_ex`,
-    # `mojo_register_setattr_dispatch`, `mojo_register_struct_str`,
-    # `mojo_setattr_any`, `mojo_str_struct_word`,
-    # `mojo_unbox_keep_none_bool` and `mojo_unbox_ptr` (11 word-shaped).
-    # Removed: `mojo_bytes_translate_del` (box-shaped), `mojo_sprintf_ptr`
-    # and `mojo_open_default` (both word-shaped). Net: word 575 -> 584,
-    # box 599 -> 616, total 1174 -> 1200; `--fix` wrote every quoted figure
-    # from this scan, and the §2.2 percentage moved 49.0% -> 48.7% with it.
-    # The §6 triple moved with the word row, measured (not scanned) by
-    # `test_formal_runtime_link.py` on both architectures: 575/496/426 ->
-    # 584/505/434, handles 70 -> 71 (the two added `void *`-parameter words
-    # `mojo_func_value_repr` / `mojo_setattr_any` less the removed
-    # `mojo_sprintf_ptr`), so the unexported gap stays 79 -- which is why
-    # --fix's derived gap figure needed the measured exports row under it.
-    # 1047 -> 1054 (2026-12-10, the lazy-range family, landed on master while
-    # the runtime-link census repair was being landed): SEVEN declarations —
-    # `mojo_range_lazy`, `mojo_range_len`, `mojo_range_get`,
-    # `mojo_is_lazy_range`, `mojo_range_repr`, `mojo_range_contains_words`,
-    # `mojo_range_contains_double_words` — of which SIX are word-shaped (the
-    # seventh takes a `double` parameter; word 569 -> 575, total 1167 ->
-    # 1174). All six are in the core runtime unit, so the dylib exports them
-    # all and the §6 triple moved 569/490/423 -> 575/496/426: three of the six
-    # (`mojo_range_lazy`, `mojo_is_lazy_range`, `mojo_range_contains_words`,
-    # no `void *` parameter) are reachable, the other three take a `void *`
-    # handle (the handle set 67 -> 70). The unexported gap is unchanged at 79.
-    # 1041 -> 1047 (2026-12-10, the runtime-link census repair): SIX names over
-    # the 1041 figure. FIVE landed on master after that rung without one — the
-    # same unledgered-declaration drift this check exists to catch, and what
-    # `--fix` rewrote the literal to 1046 for — and the SIXTH is `heap_malloc`:
-    # declared in `fire_runtime.h` as
-    # `__attribute__((used)) void *heap_malloc(int64_t size);`, which the
-    # scanner read as base `__attribute__` and dropped. It is the formal
-    # backend's own allocator (`arm64_codegen._emit_heap_alloc` emits the call),
-    # so it was the one entry point the ABI table was missing while the dylib
-    # exported it. Attribute-prefixed declarations are scanned now, and
-    # `test_attribute_prefixed_declarations_are_seen` is the pin. It adds 1 to
-    # the word / exported / reachable rows at once (a `void *` return, no
-    # `void *` parameter), which is why the §6 triple moved 568/489/422 ->
-    # 569/490/423 with the unexported gap unchanged at 79.
-    # 1025 -> 1026 (2026-12-09, the empty-message exception raise): ONE name,
-    # `mojo_exc_set_empty` (`int64_t` in, void out -- word-shaped), the type tag
-    # plus the empty message and object every message-less StopIteration/raise
-    # now sets. The word figure moved 557 -> 558 and the total 1145 -> 1146;
-    # `--fix` wrote every quoted figure from the scan.
-    # 1026 -> 1041 (landing the mixed-struct generator yield work): FIFTEEN
-    # names over the 1026 figure, in two groups read off the live header.
-    #   +12  landed on master after the 1026 rung without one -- the drift
-    #        this job was disabled for carrying: `mojo_exc_free`,
-    #        `mojo_raise_name_error` and `mojo_str_own` are word-shaped
-    #        (word 558 -> 561); the nine box-shaped are the `in`-membership
-    #        pair (`mojo_list_contains_int_in_double_list`,
-    #        `mojo_list_contains_double_in_double_list`), the globals-overflow
-    #        pair (`mojo_globals_overflow_get_boxed`,
-    #        `mojo_globals_overflow_merge`) and the five `mojo_set_*_struct`
-    #        entry points (box 588 -> 597).
-    #   +3   this landing: `mojo_box_from_ptr` and `mojo_box_ptr_word`
-    #        (`int64_t` in, `int64_t` out) and `mojo_str_word` (`void *` in,
-    #        `char *` out) -- all word-shaped (word 561 -> 564, total
-    #        1146 -> 1161).
-    # `--fix` wrote every quoted figure from this scan, and the rthdrscan
-    # job's `disabled=` marker comes off in the same commit: the scan is
-    # green again, so there is nothing left for the switch-off to declare.
-    # 993 -> 1006 (2026-12-08, the coercion-site sweep, landed 2026-12-09):
-    # TWO names from this landing, `mojo_int_of_double` (`int64_t` out,
-    # `double` in -- word-shaped by the live rule, the exact `int(float)`
-    # conversion) and `mojo_raise_overflow_error` (`char *` argument --
-    # box-shaped, the OverflowError twin of `mojo_raise_value_error`). The
-    # other TEN are pre-existing unledgered drift from master's own commits
-    # (live 1004 on master against this rung's 993) and are not this
-    # landing's; `--fix` wrote the rung and every quoted figure from the
-    # same scan.
-    # 986 -> 987 (2026-12-05): ONE name, `mojo_os_path_getmtime` (a3f31789e,
-    # "compiled os.path.getmtime: runtime mojo_os_path_getmtime + lowering"),
-    # which landed without a rung — the drift this check exists to catch. It
-    # is box-shaped (a `double` return crosses the boundary), so the box figure
-    # moved 566 -> 567 and the total 1102 -> 1103; `--fix` wrote every quoted
-    # figure from this scan.
-    # 976 -> 986 (2026-12-05, landing BUG-2026-032): TEN names, read off the
-    # call. THREE are this landing's — the `_kw` twins of the readers of a
-    # RECORDED dict slot read, all receiver-`MojoDict *` (box-shaped by the
-    # live rule): `mojo_dict_repr_slot_kw` / `mojo_dict_str_slot_kw` (`char *`
-    # out) and `mojo_dict_subscript_tagged_kw` (`int64_t` out). The codegen's
-    # (dict, key, kind) record now carries a word key under a 'word' kind, and
-    # each twin runs `_kw_kind`'s three-arm dispatch where the char* spelling
-    # cast the word to a C string pointer and dereferenced it — the escaping
-    # read's SIGSEGV. The other SEVEN are pre-existing unledgered drift this
-    # landing's `--fix` repaired: the six `mojo_template_*` t-string entries
-    # (0578c9397, PEP 750) and `mojo_interpolation_new` (6159f08cc) merged
-    # without a rung, so the ladder said 976 while the live header read 983 —
-    # rthdrscan was red on the count alone before this landing.
-    # 920 -> 923 (2026-12-02, the funcs class): `mojo_list_append_list_key` (a tuple sort key
-    # ordered elementwise) and `mojo_min_kinded` / `mojo_max_kinded` (min/max by element kind).
-    # 918 -> 920 (2026-12-02, stage 5c E2): the word-key twins `mojo_dict_get_int_or_kw`
-    # and `mojo_dict_get_or_tagged_kw` of the two defaulted getters.
-    # 916 -> 918 (2026-12-02, stage 5c E2): `mojo_dict_subscript_tagged` (every kind boxed
-    # for an identity or truth test on a dict entry) and `mojo_dict_get_int_or` /
-    # `mojo_dict_get_or_tagged` (d.get(key, default) in one lookup, int and mixed domains).
-    # 915 -> 916 (2026-12-01, stage 5c E1): ONE name, `mojo_word_is_bool`, the
-    # identity test for `x is True` / `x is False` on a tagged word.
-    # 914 -> 915 (2026-12-01, the None test on a dict entry): ONE name,
-    # `mojo_dict_subscript_tagged`, the dict read with every kind boxed.
-    # 913 -> 914 (2026-12-01, the None-keeping untyped element read for `== None`
-    # against a box): ONE name, `mojo_list_get_untyped_keep_none`, the twin of
-    # `mojo_list_get_untyped` that keeps a None element as its box.
-    # 909 -> 913 (2026-12-01, the self-hosted codegen fixes b148273ce, fbe410968,
-    # 61a69d2ee): FOUR names, read off the header by diffing the scan at
-    # c75e75fbf^ (908) against HEAD (913), none removed:
-    #   +1  `mojo_register_struct_repr` (b148273ce) — the cross-module struct
-    #       repr hook, `fn(word)` -> the struct's repr text or NULL.
-    #   +1  `mojo_repr_box` (b148273ce) — repr() of a tagged box word, NULL
-    #       when the word is not a box.
-    #   +1  `mojo_repr_struct_word` (fbe410968, "struct values in a dict print
-    #       as structs") — no header comment; the commit subject is the record.
-    #   +1  `mojo_dict_str_slot` (61a69d2ee, "dict str() of a slot: its own text,
-    #       not its repr") — no header comment; the commit subject is the record.
-    # The prose figures were rewritten from this scan by `--fix`.
+    for header, want in (('fire_runtime.h', 783),   # --fix writes the live figure
     # 622 -> 623 (2026-10-30, merging master in): ONE name, read off the call
     # on the MERGED header, which is the whole delta — the two sides of this
     # merge share the other 622, and the branch's 616 -> 622 rung above already
@@ -1126,7 +619,7 @@ def test_every_declaration_is_seen():
     # This rung is the one `bugs/CODEGEN_the_runtime_export_ladder_is_five_
     # behind.md` filed for, together with the five PROSE copies of the census
     # in `formal/model.py`, `build_stdlib_dylib.py` and
-    # `FORMAL_known_limits`. Both are closed by the same thing: this
+    # `bugs/FORMAL_known_limits.md`. Both are closed by the same thing: this
     # entry, its ladder rung, and `--fix`, which writes the live scan into
     # every quote from the table above rather than leaving five hand-typed
     # copies of a computed number to agree with each other. The doc went with
@@ -1222,12 +715,47 @@ CENSUS_QUOTES = (
     ('formal/model/builtins.py',
      r'a rule that refuses all (\d+) entry points for that reason',
      ('total',)),
+    ('bugs/FORMAL_known_limits.md',
+     r'\| entry points declared \| (\d+) \|',
+     ('total',)),
+    ('bugs/FORMAL_known_limits.md',
+     r'\| every type crossing the boundary is one word \| \*\*(\d+)\*\* \|',
+     ('word',)),
+    ('bugs/FORMAL_known_limits.md',
+     r'\| a box in an argument or the return \| (\d+) \|',
+     ('box',)),
+    ('bugs/FORMAL_known_limits.md',
+     r'\*\*(\d+) of (\d+) is what a link line converts',
+     ('word', 'total')),
+    ('bugs/FORMAL_known_limits.md',
+     r'For `mojo_sqlite3_\*` it is \*\*(\d+) of (\d+)\*\*',
+     ('sqlite_word', 'sqlite_total')),
+    ('bugs/FORMAL_known_limits.md',
+     r'\| of the (\d+), refused only for want of a linked library \| (\d+) \|',
+     ('word', 'word')),
+    ('bugs/FORMAL_known_limits.md',
+     r'the shape answers the same question for all (\d+)\n'
+     r'entry points instead of',
+     ('total',)),
+    ('bugs/FORMAL_known_limits.md',
+     r'repeating this table: (\d+)\s*\nentry points, (\d+) word-shaped, '
+     r'(\d+) with a box',
+     ('total', 'word', 'box')),
     # the round-1 correction: the split by RETURN TYPE alone, which is a
     # different question from the table's (every type crossing the boundary)
     # and so a different pair of figures -- quoted here because the doc quotes
     # it, and derived with `model`'s own word rule rather than by arithmetic.
+    ('bugs/FORMAL_known_limits.md',
+     r'I measure (\d+) / (\d+) / (\d+) by return type alone, and (\d+)\s*\n',
+     ('total', 'return_word', 'return_box', 'word')),
+    ('bugs/FORMAL_known_limits.md',
+     r'So today the (\d+) are refused',
+     ('word',)),
+    ('bugs/FORMAL_known_limits.md',
+     r'it is the only thing between the (\d+) and working code',
+     ('word',)),
     # `FORMAL.md` §2.2's census table and its `N of M` sentence. **This is the
-    # gap whose bug doc was `FORMAL_phase2_export_ceiling_is_four_behind`**,
+    # gap whose bug doc was `FORMAL_phase2_export_ceiling_is_four_behind.md`**,
     # deleted with its fix on 2026-10-05 (fixed at commit 9e79c79e: the ten entry
     # points this describes are now in `FORMAL.md`, the `word` row is checked by
     # `test_formal_runtime_link.py` as well as here, and `test_runtime_header_scan.py
@@ -1245,99 +773,20 @@ CENSUS_QUOTES = (
     # library, and `live_census()` reads headers only. `test_formal_runtime_link.py`
     # is the check for those two, and the `word` row is in both.
     ('FORMAL.md',
-     r'\| entry points across \*\*\d+\*\* headers \| \*\*(\d+)\*\* \|',
+     r'\| entry points across \*\*11\*\* headers \| \*\*(\d+)\*\* \|',
      ('total',)),
     ('FORMAL.md',
      r'\| `fire_runtime\.h` (\d+), `fire_sqlite3\.h`',
      ('fire_runtime_h',)),
-    # The per-header breakdown's OTHER moved figure. `fire_runtime_h` above
-    # was the only per-header count in this table, so when
-    # `fire_async_runtime.h` grew 16 -> 19 (the dyn-async registry,
-    # 8bb30c2fe) `--fix` could not write it and `formal-doc-truth` stayed red
-    # on a figure no tool owned: master's own recount (1125 / 550 / 1006,
-    # landed 2026-12-09) moved every figure --fix DOES own and left this one
-    # at 16, the exact gap this row closes. The three new names:
-    # `mojo_dyn_async_register` (the ops struct crosses in) and
-    # `mojo_dyn_async_lookup` (it crosses out as the return) are box-shaped,
-    # `mojo_dyn_async_unregister` (`void *` in, void out) is word-shaped.
-    ('FORMAL.md',
-     r'`fire_async_runtime\.h` (\d+)',
-     ('fire_async_runtime_h',)),
-    # The REST of the per-header breakdown, for the same reason as the two rows
-    # above: `formal-doc-truth` checks every count in that note, and a count no
-    # row owns is a count a human edits at merge time. `fire_coro.h` sat at 11
-    # while the header declared 12 until these rows existed, and the section's
-    # other eight counts had never been owned at all. Each pattern is anchored
-    # on the NEXT header in the note so it cannot match a count quoted
-    # elsewhere in the document.
-    ('FORMAL.md',
-     r'`fire_sqlite3\.h` (\d+), `fire_ncurses\.h`',
-     ('hdr_fire_sqlite3_h',)),
-    ('FORMAL.md',
-     r'`fire_ncurses\.h` (\d+), `fire_python\.h`',
-     ('hdr_fire_ncurses_h',)),
-    ('FORMAL.md',
-     r'`fire_python\.h` (\d+), `fire_async_runtime\.h`',
-     ('hdr_fire_python_h',)),
-    ('FORMAL.md',
-     r'`fire_ssl\.h` (\d+), `fire_coro\.h`',
-     ('hdr_fire_ssl_h',)),
-    ('FORMAL.md',
-     r'`fire_coro\.h` (\d+), `fire_cuda\.h`',
-     ('hdr_fire_coro_h',)),
-    ('FORMAL.md',
-     r'`fire_cuda\.h` (\d+), `fire_metal\.h`',
-     ('hdr_fire_cuda_h',)),
-    ('FORMAL.md',
-     r'`fire_metal\.h` (\d+), `fire_zlib\.h`',
-     ('hdr_fire_metal_h',)),
-    ('FORMAL.md',
-     r'`fire_zlib\.h` (\d+), `fire_alloc_census\.h`',
-     ('hdr_fire_zlib_h',)),
-    ('FORMAL.md',
-     r'`fire_coro_ctx\.h` (\d+);',
-     ('hdr_fire_coro_ctx_h',)),
     ('FORMAL.md',
      r'\| \*\*word in, word out\*\* \| \*\*(\d+)\*\* \|',
      ('word',)),
     ('FORMAL.md',
      r'\| not word-shaped \| \*\*(\d+)\*\* \|',
      ('box',)),
-    # The same sentence's PERCENTAGE is a third derived figure, and the one the
-    # fixer used to leave behind: 9bd4ce75c moved the total 940 -> 942 with
-    # `word` unchanged, `--fix` rewrote the two counts it could see, and the
-    # published share stayed at 45.9% — the ratio of the OLD pair — until
-    # formal-doc-truth went red on it. A derived figure a tool does not write is
-    # a figure a human has to remember.
     ('FORMAL.md',
-     r'So \*\*(\d+) of (\d+) \(([\d.]+)%\)\*\* is the reachable-surface ceiling',
-     ('word', 'total', 'word_pct')),
-    # The RESTATEMENTS of the census outside §2.2's table (§3.2's non-word
-    # sentence, §5's "N of the box-crossing", §6's phase-2 word row and the two
-    # sentences below it). They are in this table because they were exactly what
-    # a hand refresh missed: a rung that adds a word-shaped entry point moves
-    # `word` and leaves `box` alone, and the §3.2 sentence quotes `box` where
-    # §2.2's table is the thing a person edits. They are read with the same
-    # `live_census()` the table's own rows use, and `--fix` writes them, so a
-    # refresh cannot stop at the table again.
-    ('FORMAL.md',
-     r'So the \*\*(\d+)\*\* non-word entry points',
-     ('box',)),
-    ('FORMAL.md',
-     r'the (\d+)\s*\nbox-crossing entry points of §2\.2',
-     ('box',)),
-    ('FORMAL.md',
-     r'and the (\d+) become callable',
-     ('box',)),
-    ('FORMAL.md',
-     r'\| word-shaped entry points \(`runtime_abi`\) \| (\d+) \| (\d+) \|',
-     ('word', 'word')),
-    ('FORMAL.md',
-     r'gaps between the\s+(\d+) of the row above',
-     ('word',)),
-    ('FORMAL.md',
-     r'\*\*(\d+) of the (\d+)\*\* the dylib\s+does not export',
-     ('export_gap', 'word')),
+     r'So \*\*(\d+) of (\d+) \([\d.]+%\)\*\* is the reachable-surface ceiling',
+     ('word', 'total')),
     ('formal/build.py',
      r'§3\.1 for the word-shaped surface \((\d+) entry points, (\d+) of them '
      r'word-shaped,',
@@ -1345,23 +794,6 @@ CENSUS_QUOTES = (
     ('build_stdlib_dylib.py',
      r"of `fire_runtime\.h`'s (\d+)\n\s*entry points",
      ('fire_runtime_h',)),
-    # The three figures OUTSIDE §2.2's table that a census refresh still has
-    # to move, each added after a gate repair did it by hand: §1's size of the
-    # runtime translation unit (the header grew, the .c grew with it, and
-    # `799 -> 803 KB` is a figure `formal-doc-truth` checks), §11's restatement
-    # of the word-in/word-out pair, and §6's "not the N of §2.2". All three are
-    # derived from data `live_census()` already has, so leaving them out made
-    # `--fix` hand a human three numbers at merge-conflict time — which is the
-    # mechanism of the `gate-formal-doc-truth` reds, not a separate concern.
-    ('FORMAL.md',
-     r'`runtime/fire_runtime\.c` \((\d+) KB\)',
-     ('fire_runtime_c_kb',)),
-    ('FORMAL.md',
-     r'\*\*(\d+) of (\d+)\*\* entry points are word-in/word-out',
-     ('word', 'total')),
-    ('FORMAL.md',
-     r'not the \**(\d+)\** of §2\.2',
-     ('word',)),
 )
 
 # The same table plus the count this file asserts on `fire_runtime.h` itself.
@@ -1382,36 +814,13 @@ def live_census():
     """Every figure the prose quotes, read off the headers exactly once.
 
     `return_word`/`return_box` are the split the round-1 correction in
-    `FORMAL_known_limits` quotes: the RETURN type alone, with the
+    `bugs/FORMAL_known_limits.md` quotes: the RETURN type alone, with the
     argument list not counted. That is a different question from the table's
     ("every type crossing the boundary"), so it is a different pair of numbers
     from the same table -- asked with `model`'s own word rule rather than by
     arithmetic on the table's figures, because the two questions are answered
     by two different predicates and subtracting one from the other would
     answer neither.
-
-    `word_pct` is the share §2.2 publishes beside those two counts. It is
-    derived HERE, from the same two figures the table publishes, with the same
-    one-decimal rounding `test_formal_doc_truth.py` checks against — because a
-    percentage written down beside a count is a second copy of the ratio, and
-    the copy that no tool writes is the copy that goes stale.
-
-    `fire_runtime_c_kb` is §1's size of the runtime translation unit, which is
-    not an entry-point count at all but moves with the same scan: a header that
-    gained three declarations got a `.c` that grew by seven lines, and
-    `formal-doc-truth` checks the published KB against the file. It is derived
-    from the file itself rather than restated, for the same reason as above.
-
-    `export_gap` is §6 phase 2's "N of the M the dylib does not export at all",
-    and it is the ONE figure here that is arithmetic on the DOCUMENT rather
-    than read off the tree: N = M - the published `exports` row. That row is a
-    measurement of the built library (`test_formal_runtime_link.py`, proofs
-    only), so re-measuring it here would mean building the dylib in a check
-    that must stay import-and-compare. Deriving N from the two published
-    figures keeps the document internally consistent when `--fix` moves M —
-    without it, refreshing M leaves N describing the old pair, which is the
-    exact red `gate-formal-doc-truth` was filed for. If the `exports` row ever
-    moves, the link test is the one that fails, and it owns that number.
     """
     sys.path.insert(0, HERE)
     from formal import model as M
@@ -1427,36 +836,16 @@ def live_census():
             return_word += 1
     import reflect
     hdr_dir = M._runtime_header_dir()
-    try:
-        published = open(os.path.join(HERE, 'FORMAL.md'),
-                         encoding='utf-8').read()
-    except OSError:
-        published = ''
-    exported = re.search(r'actually \*\*exports\*\* \| (\d+) \|', published)
     return {
         'total': total,
         'word': word,
         'box': box,
-        'word_pct': round(100 * word / total, 1) if total else 0.0,
-        'fire_runtime_c_kb': round(os.path.getsize(
-            os.path.join(HERE, 'runtime', 'fire_runtime.c')) / 1024),
-        'export_gap': word - int(exported.group(1)) if exported else None,
         'return_word': return_word,
         'return_box': total - return_word,
         'sqlite_word': sum(1 for e in sqlite.values() if e['word']),
         'sqlite_total': len(sqlite),
         'fire_runtime_h': len(reflect.collect_runtime_exports_h(
             os.path.join(hdr_dir, 'fire_runtime.h'))),
-        'fire_async_runtime_h': len(reflect.collect_runtime_exports_h(
-            os.path.join(hdr_dir, 'fire_async_runtime.h'))),
-        # §2.2's per-header breakdown, one key per header, because every count
-        # in that note is checked and therefore every count needs an owner.
-        # `hdr_fire_alloc_census_h` is deliberately not a quote row: that header
-        # is behind a build flag and `runtime_abi()` excludes it, so it is not
-        # part of the total and must not be rewritten from a scan of it.
-        **{('hdr_' + h.replace('.', '_')): len(
-               reflect.collect_runtime_exports_h(os.path.join(hdr_dir, h)))
-           for h in sorted(os.listdir(hdr_dir)) if h.endswith('.h')},
     }
 
 
@@ -1479,65 +868,35 @@ def rewrite_quoted_figures():
     """
     live = live_census()
     touched = []
-    # One pass per FILE, not per row: several rows name the same file, and the
-    # in-memory helper applies them in table order to the text it is building,
-    # so the write happens once and cannot interleave with itself.
-    for path in dict.fromkeys(p for p, _pattern, _keys in FIXABLE_QUOTES):
+    for path, pattern, keys in FIXABLE_QUOTES:
         full = os.path.join(HERE, path)
         try:
             with open(full, encoding='utf-8') as f:
+                # re-read every time: two entries can name the same file (and
+                # several name FORMAL_known_limits.md), and an earlier write in
+                # this loop has to be visible to the later ones
                 text = f.read()
         except OSError as e:
             print(f'skip  {path}: {e}')
             continue
-        for pattern in (pat for p, pat, _keys in FIXABLE_QUOTES
-                        if p == path):
-            if re.search(pattern, text) is None:
-                print(f'skip  {path}: no text matches {pattern!r} — the quote '
-                      f'is gone, and a tool cannot put prose back')
-        new, moves = quoted_figure_fixes(text, path, live)
+        m = re.search(pattern, text)
+        if m is None:
+            print(f'skip  {path}: no text matches {pattern!r} — the quote is '
+                  f'gone, and a tool cannot put prose back')
+            continue
+        new = splice_quoted_figures(text, m, keys, live)
         if new == text:
             continue
         with open(full, 'w', encoding='utf-8') as f:
             f.write(new)
-        touched.append(path)
-        print(f'fixed {path}: ' + ', '.join(
-            f'{key} {old} -> {value}' for old, key, value in moves))
+        if path not in touched:
+            touched.append(path)
+        moved = ', '.join(
+            f'{key} {m.group(i)} -> {live[key]}'
+            for i, key in enumerate(keys, start=1)
+            if m.group(i) != str(live[key]))
+        print(f'fixed {path}: {moved}')
     return len(touched)
-
-
-def quoted_figure_fixes(text, path, live=None):
-    """`(text, moves)` with every quote row for one file spliced to `live`.
-
-    `moves` is `[(old, key, new)]` for the figures a row captures that did not
-    already read the live value, in table order. This is the ONE
-    implementation of "which sentence is the quote, and which figure in it is
-    which number": `rewrite_quoted_figures` writes the result to disk, and
-    `test_the_size_and_restatements_are_fixable_quotes` asserts it rewrites a
-    doctored sentence, so the two cannot disagree about coverage. A row for
-    another file is ignored here rather than asserted on, which is what lets
-    the test hand this function the whole of `FORMAL.md`.
-    """
-    if live is None:
-        live = live_census()
-    moves = []
-    for want, pattern, keys in FIXABLE_QUOTES:
-        if want != path:
-            continue
-        if any(live.get(key) is None for key in keys):
-            # A figure the tree cannot derive right now (the published
-            # `exports` row is missing, say). Writing it would put `None` in a
-            # document, so the row is left alone and the CHECK reports the
-            # unreadable input instead.
-            continue
-        m = re.search(pattern, text)
-        if m is None:
-            continue
-        moves += [(m.group(i), key, live[key])
-                  for i, key in enumerate(keys, start=1)
-                  if m.group(i) != str(live[key])]
-        text = splice_quoted_figures(text, m, keys, live)
-    return text, moves
 
 
 def splice_quoted_figures(text, m, keys, live):
@@ -1593,155 +952,6 @@ def test_the_fixer_touches_only_the_figures():
           'the narrower figure was spliced at a stale offset')
 
 
-def test_the_word_share_is_a_fixable_quote():
-    """The §2.2 percentage is a DERIVED figure, so `--fix` must rewrite it.
-
-    The census refresh at 9bd4ce75c moved the total 940 -> 942 with `word`
-    unchanged and left `45.9%` behind: 431/940 is 45.85% (45.9) and 431/942 is
-    45.75% (45.8), so FORMAL.md published the share of a pair that no longer
-    existed and `formal-doc-truth` went red on that one figure. The sentence's
-    two counts were in the quote table below and its percentage was not, which
-    is the whole defect: the half a tool could not write is the half that went
-    stale, and it left a human to notice a ratio the tool had the inputs for.
-    This pins the ratio into that same table row.
-    """
-    live = live_census()
-    check('word_pct' in live,
-          'live_census() publishes the word-shaped share')
-    sentence = (r'So \*\*(\d+) of (\d+) \(([\d.]+)%\)\*\* is the '
-                r'reachable-surface ceiling')
-    rows = [keys for _path, pattern, keys in CENSUS_QUOTES
-            if 'reachable-surface ceiling' in pattern]
-    check(any('word_pct' in keys for keys in rows),
-          'the §2.2 word share is a figure `--fix` rewrites',
-          'no CENSUS_QUOTES row for the §2.2 sentence captures the '
-          'percentage, so a census refresh leaves it describing the old pair')
-    text = (f'So **{live["word"]} of {live["total"]} (99.9%)** is the '
-            f'reachable-surface ceiling')
-    m = re.search(sentence, text)
-    check(m is not None, 'the §2.2 word-share sentence has its fixable shape')
-    if m is not None and 'word_pct' in live:
-        got = splice_quoted_figures(text, m, ('word', 'total', 'word_pct'),
-                                    live)
-        want = (f'So **{live["word"]} of {live["total"]} '
-                f'({live["word_pct"]}%)** is the reachable-surface ceiling')
-        check(got == want,
-              'the fixer rewrites the word share to the live ratio',
-              f'got {got!r}, want {want!r}')
-
-
-def test_the_size_and_restatements_are_fixable_quotes():
-    """The census figures OUTSIDE §2.2's table are `--fix`'s too.
-
-    Every gate repair of `formal-doc-truth` finished by hand before this,
-    because `--fix` could only write the sentences in its own table: the
-    2026-11-14 repair (4246372a8) moved §1's `runtime/fire_runtime.c` size
-    (795 -> 796 KB), §11's `N of M entry points are word-in/word-out` pair and
-    §6's "not the N of §2.2" by hand, and the 2026-11-15 red was filed against
-    `2e6186887`, where those same three figures were stale while no tool could
-    have moved them. All three are derived from the scan `--fix` already runs,
-    so the hand edit is not a judgement call, it is a hole in the table — and
-    a figure a tool cannot write is a figure a human has to remember at
-    merge-conflict time, which is when it is remembered least.
-
-    Each sentence is doctored with a figure no scan can return, and the fixer
-    has to put the LIVE figure back with the right figure in it (a row whose
-    keys are swapped would clear the bogus number and still be wrong). That
-    makes the coverage a property of the table rather than a promise in a
-    comment.
-    """
-    live = live_census()
-    check('fire_runtime_c_kb' in live,
-          'live_census() publishes the runtime translation unit size')
-    check(live.get('export_gap') is not None,
-          'live_census() derives §6 phase 2\'s export gap from the published '
-          '`exports` row', 'that row could not be read')
-    text = open(os.path.join(HERE, 'FORMAL.md'), encoding='utf-8').read()
-    for what, pattern, keys in (
-            ("§1's `runtime/fire_runtime.c` size",
-             r'`runtime/fire_runtime\.c` \((\d+) KB\)',
-             ('fire_runtime_c_kb',)),
-            ("§11's word-in/word-out pair",
-             r'\*\*(\d+) of (\d+)\*\* entry points are word-in/word-out',
-             ('word', 'total')),
-            ('§6\'s "not the N of §2.2" restatement',
-             r'not the \**(\d+)\** of §2\.2',
-             ('word',)),
-            ("§6's unexported gap",
-             r'\*\*(\d+) of the (\d+)\*\* the dylib\s+does not export',
-             ('export_gap', 'word'))):
-        m = re.search(pattern, text)
-        check(m is not None, f'FORMAL.md still has {what} for --fix to own',
-              'the sentence was reworded, so this test can no longer see the '
-              'figure a census refresh has to move')
-        if m is None:
-            continue
-        bogus = f'bogus{len(keys)}'
-        doctored = splice_quoted_figures(text, m, (bogus,) * len(keys),
-                                         {bogus: 99999})
-        fixed, _moves = quoted_figure_fixes(doctored, 'FORMAL.md', live)
-        check('99999' not in fixed,
-              f'--fix rewrites {what}',
-              'no CENSUS_QUOTES row matches the sentence, so the figure is '
-              'left to a hand edit')
-        m2 = re.search(pattern, fixed)
-        got = (tuple(m2.group(i) for i in range(1, len(keys) + 1))
-               if m2 is not None else None)
-        want = tuple(str(live[key]) for key in keys if key in live)
-        check(len(want) == len(keys) and got == want,
-              f'--fix writes the live figure into {what}',
-              f'got {got}, want {want}')
-
-
-def test_every_per_header_count_is_a_fixable_quote():
-    """§2.2's per-header breakdown is `--fix`'s from end to end.
-
-    `formal-doc-truth` checks each count in that note against the header it
-    names, and until this test only `fire_runtime.h` and
-    `fire_async_runtime.h` had a `CENSUS_QUOTES` row. So when
-    `fire_coro.h` grew 11 -> 12 the check reported a figure no tool could
-    write, and the other eight counts were one runtime declaration away from
-    the same red. The property asserted here is the coverage itself: doctor
-    EVERY count in the note, run the fixer, and require the whole note back.
-
-    `fire_alloc_census.h` is exempt, and exempt in the same way
-    `formal-doc-truth` exempts it: every declaration in that header is behind
-    `MOJO_ALLOC_CENSUS`, `runtime_abi()` leaves the header out entirely, and a
-    count of an opt-in header is not a count of the ABI. `fire_wd.h` has no
-    count to own — it is published as "scans to **zero**".
-    """
-    from formal.model.builtins import _OPT_IN_RUNTIME_HEADERS
-    path = os.path.join(HERE, 'FORMAL.md')
-    text = open(path, encoding='utf-8').read()
-    row = re.search(r'\| entry points across.*?\n', text)
-    check(row is not None, 'FORMAL.md §2.2 still has its per-header breakdown')
-    if row is None:
-        return
-    note = row.group(0)
-
-    # Every `header.h <count>` pair is doctored to a figure no scan can return,
-    # except the opt-in header's, which is doctored to a DIFFERENT impossible
-    # figure precisely to assert the fixer leaves it alone.
-    broken = re.sub(r'(`[\w.]+\.h`)\s+\d+', r'\1 99999', note)
-    for h in sorted(_OPT_IN_RUNTIME_HEADERS):
-        m = re.search(re.escape(f'`{h}`') + r'\s+\d+', broken)
-        if m is not None:
-            broken = broken.replace(m.group(0), f'`{h}` 99998')
-    check('99999' in broken,
-          'the per-header breakdown is doctored for the fixer to repair')
-    fixed, _moves = quoted_figure_fixes(text.replace(note, broken),
-                                        'FORMAL.md', live_census())
-    fixed_note = re.search(r'\| entry points across.*?\n', fixed).group(0)
-    check('99999' not in fixed_note,
-          '--fix rewrites every per-header count in §2.2',
-          'a count in that note has no CENSUS_QUOTES row, so a runtime '
-          'declaration leaves it to a hand edit')
-    for h in sorted(_OPT_IN_RUNTIME_HEADERS):
-        check(f'`{h}` 99998' in fixed_note,
-              f'--fix leaves the opt-in {h} count alone, as it is not ABI',
-              'a count of an opt-in header is not a count of runtime_abi()')
-
-
 def test_the_quoted_census_is_the_live_census():
     """Every prose copy of the ABI census agrees with `runtime_abi()`.
 
@@ -1773,12 +983,9 @@ def test_the_quoted_census_is_the_live_census():
                   f'is a stale TABLE, not a passing check')
             continue
         for i, key in enumerate(keys, start=1):
-            # `word_pct` is the one ratio in the table, so it is read as a
-            # float; every other figure is a count.
-            got = (float(m.group(i)) if key == 'word_pct'
-                   else int(m.group(i)))
+            got = int(m.group(i))
             check(got == live[key],
-                  f'{path}: the quoted {key} figure is {live[key]}',
+                  f'{path}: the quoted {key} count is {live[key]}',
                   f'the text says {got}; `runtime_abi()` says {live[key]}')
 
 
@@ -1831,13 +1038,9 @@ def main():
               f"--fix to check")
         return 0
     test_pointer_returns_are_seen()
-    test_attribute_prefixed_declarations_are_seen()
     test_every_declaration_is_seen()
     test_non_exports_stay_excluded()
     test_the_fixer_touches_only_the_figures()
-    test_the_word_share_is_a_fixable_quote()
-    test_the_size_and_restatements_are_fixable_quotes()
-    test_every_per_header_count_is_a_fixable_quote()
     test_the_quoted_census_is_the_live_census()
     test_call_arity_families_are_whole()
     npass = sum(1 for ok, _w in RESULTS if ok)

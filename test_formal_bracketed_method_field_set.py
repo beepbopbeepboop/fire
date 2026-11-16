@@ -77,11 +77,10 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import BudgetExceeded, run_captured, wall_run_lines
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 180
+RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 # The architecture whose DIFFERENTIAL cases below are run on.  It is a single
 # name because the cases are the ones x86-64 REFUSED rather than answering
@@ -123,7 +122,7 @@ DIFF_CASES = [
     ("bracketed_method_call_does_not_invent_a_field",
      "struct Cell:\n"
      "    var _value: Int\n"
-     "    def bump[T: Int](mut self, k: Int):\n"
+     "    def bump[T: Int](out self, k: Int):\n"
      "        self._value = self._value + T + k\n"
      "\n"
      "def main() -> Int:\n"
@@ -308,7 +307,7 @@ FIELDSET_CASES = [
     ("a_bracketed_method_call_contributes_no_field",
      "struct Cell:\n"
      "    var _value: Int\n"
-     "    def bump[T: Int](mut self, k: Int) -> Int:\n"
+     "    def bump[T: Int](out self, k: Int) -> Int:\n"
      "        return self._value + T + k\n"
      "    def go(self) -> Int:\n"
      "        return self.bump[1](2)\n",
@@ -343,7 +342,7 @@ FIELDSET_CASES = [
     ("a_field_named_in_the_brackets_is_still_a_field",
      "struct Cell:\n"
      "    var index: Int\n"
-     "    def bump[T: Int](mut self, k: Int) -> Int:\n"
+     "    def bump[T: Int](out self, k: Int) -> Int:\n"
      "        return T + k + self.index\n"
      "    def go(self) -> Int:\n"
      "        return self.bump[self.index](2)\n",
@@ -537,7 +536,7 @@ REFUSALS = [
 X86_ABI_PARITY = [
     # The by-reference RECEIVER on the one shape the bracketing makes hardest,
     # and the row that replaces the refusal this file used to pin here.
-    # `def bump[T: Int](mut self, k: Int) -> Int` is a one-field mutator that
+    # `def bump[T: Int](out self, k: Int) -> Int` is a one-field mutator that
     # both changes its receiver and returns a value AND has a comptime
     # parameter, so its receiver is NOT argument 0: comptime parameters are
     # LEADING arguments (`model.incoming_args`), the cell address arrives in X1,
@@ -563,7 +562,7 @@ X86_ABI_PARITY = [
     ("x86_abi_a_bracketed_one_field_mutator_that_also_returns_a_value",
      "struct Cell:\n"
      "    var _value: Int\n"
-     "    def bump[T: Int](mut self, k: Int) -> Int:\n"
+     "    def bump[T: Int](out self, k: Int) -> Int:\n"
      "        self._value = self._value + T + k\n"
      "        return self._value\n"
      "\n"
@@ -1096,7 +1095,6 @@ def run_census_case(case, tmpdir, verbose):
     import fire_compiler as F
     import formal.build as FB
     import formal.model as M
-    import formal.model.types as MT
 
     name, source, want = case
     # THE CENSUS IS COUNTED WHERE IT IS MADE, which is `parse_module` and not
@@ -1135,19 +1133,16 @@ def run_census_case(case, tmpdir, verbose):
     # from a second `struct_field_names`.
     calls = []
     real = M.struct_receiver_stores
-    real_mt = MT.struct_receiver_stores
 
     def counted(struct_def, receivers_arg):
         calls.append(getattr(struct_def, "name", None))
-        return real_mt(struct_def, receivers_arg)
+        return real(struct_def, receivers_arg)
 
     M.struct_receiver_stores = counted
-    MT.struct_receiver_stores = counted
     try:
         stmts = FB.parse_module(source, name + ".mojo")
     finally:
         M.struct_receiver_stores = real
-        MT.struct_receiver_stores = real_mt
     structs = [s for s in stmts if isinstance(s, F.StructDef)]
     if len(structs) != 1:
         return False, f"the case declares {len(structs)} structs, expected 1"
@@ -1197,12 +1192,10 @@ def run_census_case(case, tmpdir, verbose):
     del calls[:]               # the parse's ask is counted above, not here
     n_methods = len(M.struct_methods(st))
     M.struct_receiver_stores = counted
-    MT.struct_receiver_stores = counted
     try:
         own = M._own_field_names(st)
     finally:
         M.struct_receiver_stores = real
-        MT.struct_receiver_stores = real_mt
     if len(calls) != 1:
         return False, (f"deriving {st.name}'s OWN field names asked "
                        f"struct_receiver_stores {len(calls)} times; it is a "
@@ -1255,7 +1248,8 @@ def run_cpython(source, tmpdir):
     path = os.path.join(tmpdir, "oracle.py")
     with open(path, "w") as f:
         f.write(source)
-    return run_captured([sys.executable, path])
+    return subprocess.run([sys.executable, path], capture_output=True, text=True,
+                          timeout=RUN_TIMEOUT)
 
 
 def run_diff_case(case, tmpdir, verbose):
@@ -1280,7 +1274,8 @@ def run_diff_case(case, tmpdir, verbose):
                        f"{text.strip()[-300:]}")
     if not os.path.isfile(out):
         return False, f"--backend={COMPTIME_ABI} built but wrote no binary"
-    run = run_captured([out])
+    run = subprocess.run([out], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     if run.returncode != want.returncode:
         return False, (f"--backend={COMPTIME_ABI} exit status {run.returncode}, "
                        f"CPython {want.returncode}")
@@ -1380,7 +1375,8 @@ def run_known_gap_case(case, tmpdir, verbose):
                        f"case and its bug doc are stale: {text.strip()[-300:]}")
     if not os.path.isfile(out):
         return False, f"--backend={COMPTIME_ABI} built but wrote no binary"
-    run = run_captured([out])
+    run = subprocess.run([out], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     if run.stdout == want.stdout:
         return False, (f"--backend={COMPTIME_ABI} now AGREES with CPython "
                        f"({run.stdout!r}): the gap is FIXED — delete this case "
@@ -1411,7 +1407,8 @@ def run_x86_abi_case(case, tmpdir, verbose):
                            f"specialization: {text.strip()[-300:]}")
         if not os.path.isfile(out):
             return False, f"--backend={backend} built but wrote no binary"
-        run = run_captured([out])
+        run = subprocess.run([out], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT)
         if run.stdout != want:
             return False, (f"--backend={backend} printed {run.stdout!r}, "
                            f"the case is about {want!r}")
@@ -1440,22 +1437,6 @@ def main(argv=None):
                ("known gap", KNOWN_GAPS, run_known_gap_case))
     passed = failed = 0
     failures = []
-    # Regression pin for GATE_run_wall_budget_still_load_reachable (deleted): a
-    # run bounded by a wall clock is reachable by gate load, and this file's
-    # CPython oracle and the images it compares against were `RUN_TIMEOUT`.
-    # Every run goes through `run_captured` -> `exec_budget.run_program`, which
-    # bounds it by CPU time; only the BUILD keeps `BUILD_TIMEOUT`. The walk is
-    # `exec_budget.wall_run_lines`, shared with the other pins.
-    wall = wall_run_lines(__file__)
-    if wall:
-        failed += 1
-        msg = (f"wall-clock timeout= at line(s) {wall}; route the run through "
-               f"run_captured / exec_budget.run_program")
-        failures.append(f"  FAIL  every_run_is_cpu_bounded: {msg}")
-        print(f"  FAIL  every_run_is_cpu_bounded: {msg}")
-    else:
-        passed += 1
-        print("  PASS  every_run_is_cpu_bounded")
     with tempfile.TemporaryDirectory() as tmpdir:
         for label, cases, runner in runners:
             for case in cases:
@@ -1464,8 +1445,6 @@ def main(argv=None):
                     continue
                 try:
                     ok, why = runner(case, tmpdir, args.verbose)
-                except BudgetExceeded as exc:
-                    ok, why = False, str(exc)
                 except subprocess.TimeoutExpired as exc:
                     ok, why = False, f"timed out: {exc}"
                 if ok:

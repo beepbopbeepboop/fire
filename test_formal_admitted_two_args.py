@@ -7,7 +7,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from test_formal_dylib import check, run_fire
-from exec_budget import COMPILE_TIMEOUT_S  # noqa: E402
 
 
 def test_admitted_contract_allows_two_args(tmpdir=None):
@@ -21,7 +20,7 @@ def main() -> int:
     out = os.path.join(tmpdir or tempfile.mkdtemp(), "t.out")
     try:
         r = run_fire([src, "--formal", "--backend=arm64", "-o", out],
-                     timeout=COMPILE_TIMEOUT_S)
+                     timeout=300)
     except Exception as e:
         # If proof library fails for unrelated reasons, that's ok as long as
         # the AST bridge doesn't reject it

@@ -49,18 +49,10 @@ import tempfile
 import time as hosttime
 from fractions import Fraction
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from exec_budget import BudgetExceeded, TIMEOUT_RC, run_captured  # noqa: E402
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
-# `BUILD_TIMEOUT` is this file's COMPILE budget and keeps its wall clock. Every
-# image run goes through `run_captured` -> `exec_budget.run_program`, bounded by
-# CPU time (`RUN_CPU_BUDGET_S`): the wall budget it replaces was
-# `RUN_TIMEOUT = 60`, and a loaded machine reaches a wall bound with a healthy
-# image, which inside a test file reads as a defect in `time`, not in the
-# harness.
 BUILD_TIMEOUT = 300
+RUN_TIMEOUT = 60
 
 # The record terminator. NOT a newline, and for a reason that does not expire:
 # a separator this suite can read back WITHOUT asking whether the image decoded
@@ -157,7 +149,8 @@ def run(out, backend=None):
         # executable", which reads as the host's fault and is really the harness
         # asking the wrong machine to run the program.
         argv = ["arch", "-x86_64", out]
-    r = run_captured(argv, cwd=HERE)
+    r = subprocess.run(argv, capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT, cwd=HERE)
     check(r.returncode == 0, f"image exited {r.returncode} "
                              f"(--backend={backend}): "
                              f"{(r.stderr or r.stdout).strip()[-300:]}")
@@ -773,12 +766,10 @@ def _run(out, arch):
     if arch == "x86_64" and sys.platform == "darwin":
         argv = ["arch", "-x86_64", out]
     try:
-        p = run_captured(argv)
-    except BudgetExceeded as e:
-        # A CPU wedge or a wall backstop: either way the image did not finish,
-        # and `rc` is the harness's own timeout status (no signal, no exit
-        # status an image of ours returns).
-        return TIMEOUT_RC, "", str(e)
+        p = subprocess.run(argv, capture_output=True, text=True,
+                           timeout=RUN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return 124, "", f"the image did not finish within {RUN_TIMEOUT}s"
     return p.returncode, p.stdout, p.stderr
 
 
@@ -849,8 +840,10 @@ def group_structroute(tmpdir, verbose):
     check(r2.returncode == 0,
           f"the UInt8-pointee read did not build for x86_64 either: "
           f"{(r2.stderr or r.stdout).strip()[-400:]}")
-    ran = run_captured([os.path.join(TEMP, "structroute")], cwd=HERE,
-                       env=dict(os.environ, MOJO_STRUCT_ROUTE="Zq7!vB2x"))
+    ran = subprocess.run([os.path.join(TEMP, "structroute")],
+                         capture_output=True, text=True, timeout=RUN_TIMEOUT,
+                         cwd=HERE,
+                         env=dict(os.environ, MOJO_STRUCT_ROUTE="Zq7!vB2x"))
     check(ran.returncode == 0,
           f"the image exited {ran.returncode}: "
           f"{(ran.stderr or '').strip()[-300:]}")

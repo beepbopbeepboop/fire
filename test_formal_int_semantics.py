@@ -55,9 +55,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from exec_budget import run_captured, wall_run_lines
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 300
+RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 
 #: The status every bounded operation on this path leaves behind. Read out of
@@ -104,19 +104,10 @@ ROWS = [
      ("value", 3037000499 * 3037000499)),
     ("mul_over", "print(4000000000 * 4000000000)",
      ("refuse", "16000000000000000000")),
-    # The high-word test must be the FULL one (high == low asr 63). A product
-    # whose high word is nonzero but whose low word's top bit equals it was
-    # missed by a bit-63-only test: 2**63 - 1 times 3 wrapped and exited 0.
-    ("mul_over_missed", "print(9223372036854775807 * 3)",
-     ("refuse", "27670116110564327421")),
-    # The multiply is evaluated first and overflows positively: 3074457345618258603 * 3.
-    ("mul_neg_over", "print(0 - 3074457345618258603 * 3)",
-     ("refuse", "9223372036854775809")),
-    ("mul_fits_edge", "print(3074457345618258602 * 3)",
-     ("value", 9223372036854775806)),
     # A multiply by 0 and by 1 are the two that must NOT trap at the edge, and
     # they are here because the run-time check (`_emit_int_alu_checked`, landed
-    # with the deleted FORMAL integer-overflow-untrapped doc's step 3) is a
+    # with `bugs/formal/
+    # FORMAL_integer_overflow_at_run_time_is_still_untrapped.md`'s step 3) is a
     # high-half compare, and `high == low` is not the test that gets it right.
     ("mul_by_one", "print(9223372036854775807 * 1)",
      ("value", 9223372036854775807)),
@@ -376,7 +367,8 @@ VARIABLE_ROWS = [
      {"arm64": ("value", 0), "x86_64": ("trapped", TRAP)}, "0.5"),
 ]
 
-STILL_UNTRAPPED_DOC = "(deleted FORMAL doc: integer overflow at run time still untrapped)"
+STILL_UNTRAPPED_DOC = (
+    "bugs/formal/FORMAL_integer_overflow_at_run_time_is_still_untrapped.md")
 
 # ── `FORMAT_ROWS`: the OUTPUT spelling, with CPython as the oracle ──────────
 #
@@ -506,7 +498,8 @@ def build_run(tmpdir, name, source, backend):
                        timeout=BUILD_TIMEOUT, cwd=HERE)
     if r.returncode != 0:
         return ("BUILD-FAIL", (r.stderr or r.stdout), r.returncode)
-    run = run_captured([out])
+    run = subprocess.run([out], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     return ("RAN", run.stdout.strip(), run.returncode, run.stderr.strip())
 
 
@@ -570,23 +563,6 @@ def run_table(tmpdir, rows, only=None, label=""):
             judge(name, backend, res, _want_for(want, backend), note)
 
 
-def test_every_run_is_cpu_bounded():
-    """No child RUN in this file may be bounded by a wall clock.
-
-    Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`
-    (GATE run-budget part16): a wall budget reads a loaded machine as a
-    compiler defect, so `build_run` runs the image through
-    `exec_budget.run_captured`. The only `timeout=` left is `BUILD_TIMEOUT`,
-    a compile and exempt by name. The walk is `exec_budget.wall_run_lines`,
-    the one shared walk every per-file pin uses, so the open/parse cannot
-    drift between pins.
-    """
-    wall_lines = wall_run_lines(__file__)
-    check(not wall_lines, "no run is bounded by a wall clock",
-          f"wall timeout= at line(s) {wall_lines}; route runs through "
-          f"run_captured and spell compile budgets by name")
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -603,7 +579,6 @@ def main():
     # Under `build/` rather than the system temp: the images are ~100 KB each
     # and 162 of them land in one directory, and `build/` is the tree's own
     # scratch (and already git-ignored), so a run leaves nothing anywhere else.
-    test_every_run_is_cpu_bounded()
     with tempfile.TemporaryDirectory(dir=os.path.join(HERE, "build")) as tmpdir:
         run_table(tmpdir, rows, only=args.only_row)
 

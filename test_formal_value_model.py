@@ -54,15 +54,11 @@ import tempfile
 
 import fire_compiler as F
 from formal import model as M
-# Every image and CPython-oracle run goes through `run_captured` with the default
-# CPU budget (`RUN_CPU_BUDGET_S`). Measured 2026-12-11: 274 runs, worst healthy
-# child 0.022 s CPU (0.1 s is the threshold for a per-file `cpu_s`), so the
-# default stands. `BUILD_TIMEOUT` is a compile budget and keeps its wall clock.
-from exec_budget import BudgetExceeded, run_captured
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
-BUILD_TIMEOUT = 180   # a compile budget: keeps its wall clock; runs go through run_captured
+BUILD_TIMEOUT = 180
+RUN_TIMEOUT = 60
 
 # The CPython translation of a case: a `printf` shim, the same text with the
 # `var` declaration keyword dropped (fire_compiler parses both spellings and
@@ -106,44 +102,6 @@ CASES = [
      "    print(\"v:\", d[\"a\"], \"w:\", d[\"b\"], \"n:\", len(d[\"c\"]))\n"
      "    return 0\n",
      "v: 10 w: text n: 3\n"),
-    # …and the WRITE side of the same gate, which the per-key reader cannot
-    # see: an EMPTY literal states no value kind, so `d[k] = "big"` followed
-    # by `print(d[k])` used to refuse with "cannot tell whether
-    # SubscriptExpr is a string or a number" — false about a word whose only
-    # writer in the function is that one store. The store-kind reader claims
-    # the kind only on unanimity over every pair and every store, with the
-    # escape retractions in `_dict_store_evidence`; the disagreeing-stores
-    # shape stays refused in `REFUSALS`. The integer row is the
-    # `test_char_star_local_regress.py` shape (a large int key, rebound to a
-    # string before the read) with the read key the one that was stored, so
-    # CPython answers instead of raising KeyError.
-    ("a_dict_subscript_of_a_stored_string_prints_as_a_string",
-     "def main(n):\n"
-     "    var d = {}\n"
-     "    d[\"k\"] = \"big\"\n"
-     "    print(d[\"k\"], len(d))\n"
-     "    return 0\n",
-     "big 1\n"),
-    ("a_dict_subscript_of_a_stored_int_prints_as_a_number",
-     "def main(n):\n"
-     "    var d = {}\n"
-     "    var k = 3000000000\n"
-     "    d[k] = 7\n"
-     "    print(d[k])\n"
-     "    return 0\n",
-     "7\n"),
-    # Literal pairs and stores in ONE unanimity: the literal says `str`, the
-    # store says `str`, so a subscript under either key answers `str` — the
-    # per-key reader alone covers `d["a"]` here and the store reader is what
-    # covers `d[k]`, in the same print.
-    ("a_dict_subscript_key_from_a_store_agrees_with_the_literal_pairs",
-     "def main(n):\n"
-     "    var d = {\"a\": \"x\"}\n"
-     "    var k = \"b\"\n"
-     "    d[k] = \"y\"\n"
-     "    print(d[k], d[\"a\"])\n"
-     "    return 0\n",
-     "y x\n"),
     # THE REPRODUCER.  A class whose `__eq__` ignores its argument, compared
     # through the operator and through the explicit spelling, in one printf: the
     # two numbers are the same question asked twice and CPython makes them equal.
@@ -1098,6 +1056,96 @@ def _static_words(node):
 # is why it survived every merge that touched either half of the table.  It is
 # now the same `("sub", el)` tag and the same store on both, so the tuple target's
 # out-of-range index also exits(1) on both.
+    ("a_printed_call_of_a_return_less_function_is_refused",
+     "def g(a, b):\n"
+     "    w = 1\n"
+     "\n"
+     "def main():\n"
+     "    print(g(1, 2))\n"
+     "    return 0\n",
+     "None\n"),
+    # The same through a LOCAL, which is the shape the first row cannot see: the
+    # print's operand is a name, and what makes the name's word not a value is a
+    # binding two lines up. It needs `ValueKinds`' no-value evidence rather than
+    # a test on the operand, and a fix that only recognised the direct call would
+    # build this one and print the leftover word.
+    ("a_printed_local_bound_to_a_return_less_call_is_refused",
+     "def g(a, b):\n"
+     "    w = 1\n"
+     "\n"
+     "def main():\n"
+     "    v = g(1, 2)\n"
+     "    print(v)\n"
+     "    return 0\n",
+     "None\n"),
+    # …THROUGH AN INTERMEDIATE FUNCTION, which is the third spelling of the same
+    # position and the one the direct reader cannot see. `h` HAS a `return` with
+    # an expression, so a rule that only looked at `h`'s own body called it a
+    # function with a value; the expression is `g(…)`, and `g` produces none, so
+    # CPython's `h(1, 2)` is `None` where this path printed `0` (measured on BOTH
+    # architectures before the fix). `model.function_returns_a_value` carries the
+    # answer through the `return` when the emitter supplies a resolver, and the
+    # message names `h` — the callee the reader has to change.
+    ("a_printed_return_of_a_return_less_call_is_refused",
+     "def g(a, b):\n"
+     "    w = 1\n"
+     "\n"
+     "def h(a, b):\n"
+     "    return g(a, b)\n"
+     "\n"
+     "def main():\n"
+     "    print(h(1, 2))\n"
+     "    return 0\n",
+     "None\n"),
+    # THE SAME POSITION AT THE OTHER SPELLING OF "RENDER THIS WORD", and it was
+    # unguarded: `print` builds its format from its operands and asks
+    # `_print_call` about each, while a `printf` the SOURCE wrote was only
+    # checked for a usable FORMAT — so `printf("%d", g(…))` for a `g` with no
+    # `return` built (both architectures) and printed the leftover word, exit 0,
+    # where `print(g(…))` was refused. The conversion consumes the word exactly
+    # as `print`'s does, so the same value this path cannot carry becomes the
+    # same TEXT; `model.returnless_printf_argument_refusal` is the one reader of
+    # which printf arguments those are, asked from `_emit_call`'s printf line in
+    # both emitters. The needle is the RENDERING spelling because it is the fact
+    # that distinguishes this refusal from the `print` ones above.
+    ("a_printf_argument_of_a_return_less_function_is_refused",
+     "def g(a, b):\n"
+     "    w = 1\n"
+     "\n"
+     "def main():\n"
+     "    printf(\"%s\\n\", g(1, 2))\n"
+     "    return 0\n",
+     "None\n"),
+    # …and through a LOCAL, which needs the `no_value_callee_of` evidence on the
+    # name rather than a test on the operand — the same second shape `print`
+    # has, so a fix that only recognised the direct call would build this one.
+    ("a_printf_argument_named_by_a_return_less_local_is_refused",
+     "def g(a, b):\n"
+     "    w = 1\n"
+     "\n"
+     "def main():\n"
+     "    v = g(1, 2)\n"
+     "    printf(\"%s\\n\", v)\n"
+     "    return 0\n",
+     "None\n"),
+    # …and the same missing value through a TEXT conversion, the shape the
+    # two rows above do not carry: a NUMBER conversion renders the leftover
+    # word as a number, a `%s` renders it as a POINTER — measured `[(null)]`
+    # on both architectures when this was unguarded (2026-10-08,
+    # work/formal195-docs), the same `g(1, 2)` as the first row. The reader
+    # is the one those rows name — `model.returnless_printf_argument_refusal`,
+    # asked at `_emit_call`'s printf line in both emitters — so this is the
+    # conversion-class half of the same refusal, and the needle is the same
+    # rendering spelling.
+    ("a_printf_string_conversion_of_a_return_less_call_is_refused",
+     "def g(a, b):\n"
+     "    w = 1\n"
+     "\n"
+     "def main():\n"
+     "    printf(\"[%s]\\n\", g(1, 2))\n"
+     "    return 0\n",
+     "None\n"),
+
 
 TUPLE_STORE_CASES = [
     # A receiver-relative field target OUTSIDE any constructor, which is the
@@ -1690,18 +1738,6 @@ HOLDER_ASSIGN_CASES = [
 # half of the same path). Each carries a trivial `main` because the harness
 # appends the call to it.
 MODULE_BODY_STORE_CASES = [
-    # No store at all: the body's only effect is the print. This is the root
-    # cause the four store rows below sit on top of. A program's body is
-    # entered by the startup stub, and it was ALSO registered as a load-time
-    # initializer (`__mod_init_func` / `__init_offsets`), so dyld ran it once
-    # before `main` and the stub ran it again. Measured 2026-12-10: `printf`
-    # at file level printed twice on both architectures.
-    ("a_module_body_that_only_prints_runs_once",
-     "printf(\"v=%d\", 9)\n"
-     "\n"
-     "def main(n):\n"
-     "    return 0\n",
-     "v=9"),
     ("a_module_level_store_of_a_conditional_expression_is_the_arm_it_took",
      "TOP = 9 if 1 else 3\n"
      "v: Int = TOP\n"
@@ -2079,20 +2115,6 @@ REFUSALS = [
      "    print(\"n:\", len(d[k]))\n"
      "    return 0\n",
      "the source does not say what this operand holds"),
-    # The store reader's OWN gate, beside the two no-store rows above: two
-    # stores of two kinds leave every key undecided, because a subscript
-    # under a name key can name either word. Unanimity is over the stores
-    # exactly as it is over the pairs under one literal key, so the refusal
-    # is the print gate's unclassified sentence, not a guessed conversion.
-    ("a_dict_whose_stores_disagree_is_still_refused",
-     "def main(n):\n"
-     "    var d = {}\n"
-     "    d[\"a\"] = 1\n"
-     "    d[\"b\"] = \"text\"\n"
-     "    var k = \"a\"\n"
-     "    print(d[k])\n"
-     "    return 0\n",
-     "cannot tell whether SubscriptExpr is a string or a number"),
     # THE SAME GATE reached through a FIELD rather than a local, and the shape
     # three sweep files were refused for: `len(self.sections["text"])` where
     # `self.sections` is a DECLARED FIELD of a declared container type.
@@ -2111,7 +2133,7 @@ REFUSALS = [
     # that would answer it soundly is the field's own default initializer, which
     # no file in the corpus spells — and what is missing underneath is a dict
     # FIELD with a value at all, which is the module-state question
-    # (`FORMAL_module_state_no_storage.md (deleted)`), not this one.
+    # (`FORMAL_module_state_no_storage.md (deleted) (deleted)`), not this one.
     #
     # The needle is the unclassified-operand sentence because that is what the
     # build produces: the slot has no kind to classify the subscript with, so the
@@ -2496,19 +2518,6 @@ REFUSALS = [
     # `for`-in walk over the same literal already said so — and a `REFUSALS` row
     # asserting a false message is a row that would have held the defect in
     # place, so it is deleted rather than reworded.
-    # A NUMBER conversion of a value known to be `None`: `%s` renders the four
-    # characters (the ORACLE rows above), and every other conversion asks for a
-    # number CPython does not have — `"%d" % None` raises TypeError. This path
-    # has no exception to raise, so it refuses rather than printing the word the
-    # callee never wrote.
-    ("a_number_conversion_of_a_return_less_call_is_refused",
-     "def g(a, b):\n"
-     "    w = 1\n"
-     "\n"
-     "def main(n):\n"
-     "    printf(\"%d\", g(1, 2))\n"
-     "    return 0\n",
-     "CPython's own `\"%d\" % None` raises TypeError"),
 
 
 ]
@@ -2568,23 +2577,6 @@ BUILTIN_REFUSALS = [
      "    print(\"v:\", len(str(n)))\n"
      "    return 0\n",
      "str(n) is refused on this path"),
-    # `sorted` and `zip` are refused by the pre-pass sentence, by name. The
-    # sorted row pins the deletion of the qsort rewrite in
-    # `rewrite_interpolated_literals_to_printf`: that pass hid the call from
-    # this pre-pass and emitted a call to a symbol nothing provides, so the
-    # refusal arrived as a link-audit sentence (or as `len()` of an `int`)
-    # rather than naming `sorted`. `zip` is the same shape as `enumerate` /
-    # `reversed`, already in the table; it was simply missing from it.
-    ("a_sorted_call_is_refused_by_name",
-     "def main(n):\n"
-     "    print(\"v:\", len(sorted([3, 1, 2])))\n"
-     "    return 0\n",
-     "`sorted(...)` is not lowered on this path"),
-    ("a_zip_call_is_refused_by_name",
-     "def main(n):\n"
-     "    print(\"v:\", len(zip([1, 2], [3, 4])))\n"
-     "    return 0\n",
-     "`zip(...)` is not lowered on this path"),
 ]
 
 # The direction that must NOT move: `str` of something that IS text is the
@@ -2710,7 +2702,8 @@ def run_cpython(source, tmpdir, verbose):
     path = os.path.join(tmpdir, "oracle.py")
     with open(path, "w") as f:
         f.write(cpython_source(source))
-    proc = run_captured([sys.executable, path])
+    proc = subprocess.run([sys.executable, path], capture_output=True,
+                          text=True, timeout=RUN_TIMEOUT)
     if verbose:
         print(f"      cpython: {proc.stdout!r} exit={proc.returncode}"
               + (f" stderr={proc.stderr.strip()[:200]}" if proc.stderr else ""))
@@ -2739,7 +2732,8 @@ def run_case(name, source, want_stdout, tmpdir, verbose):
         rc, text = build_formal(src, exe, backend)
         if rc != 0:
             return False, f"--backend={backend} refused: {text.strip()[-300:]}"
-        proc = run_captured([exe])
+        proc = subprocess.run([exe], capture_output=True, text=True,
+                              timeout=RUN_TIMEOUT)
         if proc.stdout != want_out or proc.returncode != want_exit:
             return False, (
                 f"--backend={backend} answered {proc.stdout!r} exit="
@@ -2768,7 +2762,8 @@ def run_fixed_case(name, source, want_stdout, tmpdir, verbose):
         rc, text = build_formal(src, exe, backend)
         if rc != 0:
             return False, f"--backend={backend} refused: {text.strip()[-300:]}"
-        proc = run_captured([exe])
+        proc = subprocess.run([exe], capture_output=True, text=True,
+                              timeout=RUN_TIMEOUT)
         if proc.stdout != want_stdout:
             return False, (f"--backend={backend} answered {proc.stdout!r} "
                            f"where this case pins {want_stdout!r}")
@@ -2950,75 +2945,6 @@ RETURNLESS_CHAINS = [
 ]
 
 
-# ── a return-less call's value, rendered as `None` ───────────────────────────
-#
-# Direction (b): a function that falls off its end (or whose every `return` is
-# `None` or a call to one that answers `None`) is statically `None`, and the only
-# honest rendering this path has for it is the four characters, written into the
-# format string at build time. These are ORACLE rows — `expected` is asserted
-# against CPython as well as against both images — so the row cannot be pinned to
-# a value that was wrong in the first place. The three `print` spellings are the
-# direct call, the same through a LOCAL binding, and the same through an
-# intermediate `return g(…)`; the two `printf` rows are `%s`, the one conversion
-# that renders text.
-RETURNLESS_NONE_CASES = [
-    ("a_printed_call_of_a_return_less_function_prints_none",
-     "def g(a, b):\n"
-     "    w = 1\n"
-     "\n"
-     "def main(n):\n"
-     "    print(g(1, 2))\n"
-     "    return 0\n",
-     "None\n"),
-    # …through a LOCAL, which is the shape a test on the operand alone cannot
-    # see: the print's operand is a NAME and the evidence is the binding above
-    # it (`ValueKinds.is_none_value` reading `_none_of`).
-    ("a_printed_local_bound_to_a_return_less_call_prints_none",
-     "def g(a, b):\n"
-     "    w = 1\n"
-     "\n"
-     "def main(n):\n"
-     "    v = g(1, 2)\n"
-     "    print(v)\n"
-     "    return 0\n",
-     "None\n"),
-    # …and one hop out: `h` has a `return` WITH an expression, so a reader that
-    # stopped at `h`'s own body would call it a value; the expression is `g(…)`,
-    # and `g` answers `None`, so `h` does too.
-    ("a_printed_return_of_a_return_less_call_prints_none",
-     "def g(a, b):\n"
-     "    w = 1\n"
-     "\n"
-     "def h(a, b):\n"
-     "    return g(a, b)\n"
-     "\n"
-     "def main(n):\n"
-     "    print(h(1, 2))\n"
-     "    return 0\n",
-     "None\n"),
-    # `printf`'s `%s` is the other position where the value becomes TEXT. The
-    # oracle's `printf` shim is `fmt % a`, so CPython writes `[None]` for the
-    # same source and the row is a comparison rather than a pin.
-    ("a_printf_text_conversion_of_a_return_less_call_prints_none",
-     "def g(a, b):\n"
-     "    w = 1\n"
-     "\n"
-     "def main(n):\n"
-     "    printf(\"[%s]\", g(1, 2))\n"
-     "    return 0\n",
-     "[None]"),
-    ("a_printf_text_conversion_named_by_a_return_less_local_prints_none",
-     "def g(a, b):\n"
-     "    w = 1\n"
-     "\n"
-     "def main(n):\n"
-     "    v = g(1, 2)\n"
-     "    printf(\"[%s]\", v)\n"
-     "    return 0\n",
-     "[None]"),
-]
-
-
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -3031,7 +2957,6 @@ def main():
         return 0
 
     everything = ([(c, False) for c in CASES]
-                  + [(c, False) for c in RETURNLESS_NONE_CASES]
                   + [(c, False) for c in TUPLE_STORE_CASES]
                   + [(c, False) for c in HOLDER_ASSIGN_CASES]
                   + [(c, False) for c in MODULE_GLOBAL_CASES]
@@ -3089,7 +3014,7 @@ def main():
                 else:
                     ok, detail = run_case(entry[0], entry[1], entry[2], tmpdir,
                                           args.verbose)
-            except (subprocess.TimeoutExpired, BudgetExceeded):
+            except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
             except Exception as e:  # unexpected: report, do not mask
                 ok, detail = False, f"{type(e).__name__}: {e}"

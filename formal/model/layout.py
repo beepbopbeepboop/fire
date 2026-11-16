@@ -76,7 +76,7 @@ def walk_stride(is_dict: bool, elem_stride: int = ELEM_STRIDE) -> int:
     COUNT of the result was right, because three PAIRS and three WORDS are the
     same number, so a measurement that looked only at `len` agreed with CPython
     on the buggy programs.  The finding and its four sites are
-    the FORMAL fuzz ledger §3.10 (deleted bug doc).  So this docstring enumerating its
+    `bugs/FORMAL_fuzz_ledger.md` §3.10.  So this docstring enumerating its
     consumers is load-bearing rather than decorative: a consumer not named here
     is a consumer that will not be audited.
     """
@@ -556,7 +556,7 @@ MLIR_UNGUARDED_OPS = {
                    "integer here, so a select answered kind-blind would test a "
                    "`char *` for non-zero and answer 1. The missing thing is "
                    "therefore the declaration and not a kind: "
-                   "`formal.type_vocab.BOOL_TYPE_NAMES` names the annotations that "
+                   "`formal.types.BOOL_TYPE_NAMES` names the annotations that "
                    "carry it and `annotation_is_bool` is the one reader of "
                    "them. `std/utils/_select.mojo` declares `condition: Bool` "
                    "and IS lowered, so this row is reached only by a program "
@@ -2960,8 +2960,8 @@ def external_call_return_kind(text):
         rest of the runtime's void entry points).
 
     **What "at a C boundary" is doing in that list, and why it is not a claim
-    about `Optional`.** The deleted FORMAL stdlib-Optional-representation doc
-    measured `Optional[Pointer[T]]` as one word whose payload is the address and
+    about `Optional`.** `bugs/FORMAL_stdlib_optional_needs_a_representation.md`
+    measures `Optional[Pointer[T]]` as one word whose payload is the address and
     whose TAG lives a second frame away, so `if not ptr:` cannot be answered from
     the word: `Some(null)` and `None` are two Mojo values of one word. That is a
     fact about an `Optional` a MOJO function built, and it is why `Optional` is
@@ -2988,20 +2988,6 @@ def external_call_return_kind(text):
     """
     if not text:
         return None
-
-    # A `void *` return is a POINTER return: one word, an address. Mojo spells
-    # it `Pointer[NoneType]` (which `POINTER_TYPE_CTORS` answers below), and a
-    # C header spells it `void *`; the bare spelling is accepted here because
-    # the header is where this type vocabulary is read from. **It is NOT the
-    # same spelling as `NoneType` on its own**, which is how an
-    # `external_call` says the callee returns NOTHING
-    # (`external_call["abort", NoneType]()`) and is answered
-    # `EXTERN_RETURN_VOID` below — reading that as a word was the regression
-    # that made every void-returning `external_call` claim a return register
-    # value (`test_formal_external_call.py`'s `spec_void`, measured 2026-12-10).
-    if text.strip() in ("void *", "void*"):
-        return EXTERN_RETURN_WORD
-
     base = annotation_base_name(text)
     if base is None:
         return None
@@ -3650,10 +3636,6 @@ def external_call_result_value_kind(call):
         representation, the same `%s` and `strcmp`, with a truthiness that is
         the pointer's own NULL test rather than a `strlen` (`POINTER_KIND`'s own
         comment carries the measured SIGSEGV that separates the two);
-      * a declared `void *` return is an OPAQUE HANDLE — a C struct pointer we
-        cannot inspect, so `OPAQUE_HANDLE_KIND`. Its truthiness is NULL-check,
-        and it can be passed to other C functions or stored, but NO string or
-        container operations are valid;
       * every other declaration (a wider pointee, an integer, a struct this path
         cannot word) is None, which leaves the caller's existing answer exactly
         where it was.
@@ -3681,29 +3663,15 @@ def external_call_result_value_kind(call):
     text = type_expr_text(items[1])
     if text is None:
         return None
-
     base = annotation_base_name(text)
     if base is None:
         return None
     if base in STRING_TYPE_CTORS:
         return STR_KIND
     if base in POINTER_TYPE_CTORS:
-        arg_base = annotation_type_arg_base(text, 0)
-        if arg_base in BYTE_POINTER_ELEMENTS:
+        if annotation_type_arg_base(text, 0) in BYTE_POINTER_ELEMENTS:
             return POINTER_KIND
-        # `Pointer[NoneType]` is a `void *`: an OPAQUE HANDLE, not a string.
-        # The two are one word alike and their operations are not alike (see
-        # `cfg.py`'s OPAQUE_HANDLE_KIND), so the pointee is what tells them
-        # apart — a byte pointee is text, a `NoneType` pointee is a C struct
-        # this path cannot see inside.
-        if arg_base == "NoneType":
-            return OPAQUE_HANDLE_KIND
         return None
-    # A BARE `NoneType` is the VOID return spelling (`external_call["abort",
-    # NoneType]()`): no value comes back, so there is no kind to give it. It is
-    # deliberately not OPAQUE_HANDLE_KIND — a call that returns nothing cannot
-    # hand the caller a handle, and the void-result refusal is the rule for
-    # reading one anyway.
     return None
 
 
@@ -3982,7 +3950,7 @@ def shift_signedness(left_type):
     decision from the saturation one because it has a different cause.
 
     Both backends ask `cmp_signed(common_type(ttype(left), ttype(right)))`,
-    and `common_type` is signed-wins (`formal/type_vocab.py`). That is the right
+    and `common_type` is signed-wins (`formal/types.py`). That is the right
     rule for an ARITHMETIC operator, where the two operands genuinely
     combine. It is the wrong rule for a shift, because the right operand of a
     shift is not a value being combined with the left one — it is a COUNT.
@@ -4074,29 +4042,27 @@ def division_needs_zero_guard(denominator) -> bool:
     instructions. Its taken arm is the divide-by-zero EXIT, and on arm64
     `_emit_exit` begins with a `bl fflush` — an extern call, which
     `arm64_proof_gen.py::_unfollowable_calls` classifies as `opaque` because the
-    target is outside the image, and the universal theorem HALTS at the first
-    such call on the entry's range. A guard that cannot fire still costs the
-    image the trap block, and a trap's call sits BELOW the program's own calls:
-    the theorem's halt would be a stop on a guarded path rather than the
-    program's call (a refusal when the stop is behind a source condition, a
-    theorem about the trap when it is not).
-
-    The historical measurement that made this a hard requirement is worth
-    keeping because it is the shape of the mistake: before the bounded-stop
-    exclusion and the halt-at-first rule, two divisions meant two opaque calls
-    and the universal theorem stopped generating, by name —
+    target is outside the image. **The walk discharges ONE such call by halting
+    at it**, so a function containing TWO divisions carried two unfollowable
+    calls and the universal theorem stopped generating, by name:
 
         universal theorem: 2 calls this walk cannot follow
         (0x10000046c -> 0x100000508 (opaque), 0x1000004d8 -> 0x100000508
         (opaque)), and ONE halt address cannot discharge them
 
-    — and `n // 7 + n % 7` was a red row for nothing about a floor correction.
-    Re-measured 2026-12-09 with the current generator, `n // 7 + n % 7` and
-    `n // d + n % d` both generate (the flush BLs are bounded stops and are
-    excluded by `_is_svc_exit`, and the count no longer refuses).  The guard is
-    still not emitted for a denominator that cannot be zero, because dead trap
-    code is a cost with no claim behind it and the halt-address argument above
-    is what a future change to the trap emission would have to re-earn.
+    Measured, and the shape is not about division at all — it is the same
+    refusal a two-`print` program gets, because it is the same two-calls rule.
+    `n // 7` alone generates a proof; `n // 7 + n % 7` and `n // 7 + n % 3` do
+    not. `formal/examples/floordiv.mojo` and `udivmod.mojo` were red in
+    `test_formal.py` for exactly this and for nothing about a floor correction.
+
+    So the fix available without the `lib/ProofLib.lean` change
+    `bugs/FORMAL_arm64_the_walk_cannot_discharge_a_call_on_a_conditional_path.md`
+    asks for is to stop emitting a guard that cannot fire: for `// 7` there is
+    no zero to trap, and the `bl fflush` that made the theorem unprovable goes
+    with it. **What this does NOT do is fix a two-call program whose calls are
+    real** — that document's own precondition, unchanged, and it is a library
+    change rather than an emitter one.
     """
     return not (isinstance(denominator, int) and denominator != 0)
 
@@ -4129,14 +4095,11 @@ def division_needs_overflow_precheck(numerator, denominator) -> bool:
     zero. `test_formal_call_proof_gen.py`'s
     `TestTheZeroDivisorGuardIsAFalseGoal` measures it for the sibling row: a
     `// 4` image must carry no out-of-image call, and a sentinel whose divisor
-    half is dead by a literal re-adds the trap's flush. The count of such calls
-    is no longer a refusal (the theorem halts at the first real call), but the
-    flush is still a halt address sitting below the program's own calls whenever
-    the stop is the first one on the entry's range, which is the cost this
-    avoids. The decision is the WHOLE pair's deadness rather than per half,
-    because the emission is one block: a `// -1` program's dividend is still
-    unknown, so the check goes, and a `// 4` program's whole sentinel is dead,
-    so it does not.
+    half is dead by a literal re-adds the trap's flush and puts the universal
+    theorem back behind the two-calls rule. The decision is the WHOLE pair's
+    deadness rather than per half, because the emission is one block: a
+    `// -1` program's dividend is still unknown, so the check goes, and a
+    `// 4` program's whole sentinel is dead, so it does not.
     """
     if isinstance(denominator, int) and denominator != -1:
         return False
@@ -4289,7 +4252,7 @@ def int_value_fits(result_type, value) -> bool:
 def resolve_type(t):
     """`types.resolve` without the import: model.py imports no formal module.
 
-    `formal/type_vocab.py` imports THIS module, so importing it back here would be
+    `formal/types.py` imports THIS module, so importing it back here would be
     a cycle; `model.py` has always read a `None` type as "the default"
     (`literal_default_word`, `optional_none_word` and the `NONE_WORD` family all
     do), and this is that reading in one named place. The default is the signed
@@ -4304,7 +4267,7 @@ def resolve_type(t):
 
 
 class _IntTypeShape:
-    """The two attributes of `formal/type_vocab.py`'s `IntType` this module reads.
+    """The two attributes of `formal/types.py`'s `IntType` this module reads.
 
     A tiny stand-in rather than the class itself, for the reason in
     `resolve_type`: `types` imports `model`, so `model` cannot import `types`.
@@ -4561,7 +4524,7 @@ def shift_overflow_refusal(op: str, amount, base=None,
         which does not saturate and still overflows, so the immediate form's
         `0..63` range test is not a safety test and cannot be made into one.
         Decided only when the base folds; a variable base is the subject of
-        the known limit that integer overflow at run time is still untrapped (deleted FORMAL doc).
+        `bugs/formal/FORMAL_integer_overflow_at_run_time_is_still_untrapped.md`.
 
     `None` in any argument means "the build does not know", and every such case
     returns None rather than guessing: a refusal that fires on half a fact is a
@@ -4659,8 +4622,8 @@ def power_overflow_refusal(base, exponent, operands=None) -> str | None:
     Asked only when the build KNOWS both operands, because without them there
     is no question to refuse: `b ** n` overflows for some `b` and not for
     others, and a build that cannot say which has no answer to give. So the
-    foldable case is refused precisely, and the variable case is the known limit
-    that integer overflow at run time is still untrapped (deleted FORMAL doc).
+    foldable case is refused precisely, and the variable case is what
+    `bugs/formal/FORMAL_integer_overflow_at_run_time_is_still_untrapped.md` is about.
 
     `None` means "answerable": a non-negative exponent whose exact value fits,
     or the `0 ** 0` / `1 ** anything` shapes that never overflow.

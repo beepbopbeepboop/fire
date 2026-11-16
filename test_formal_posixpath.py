@@ -66,13 +66,12 @@ import subprocess
 import sys
 import tempfile
 
-from exec_budget import run_captured
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
 HOSTMODS = os.path.join(HERE, "formal", "hostmods")
 POSIXPATH_MODULE = os.path.join(HOSTMODS, "posixpath.mojo")
 BUILD_TIMEOUT = 900
+RUN_TIMEOUT = 120
 REC = "@@"
 
 TEMP = None
@@ -124,7 +123,8 @@ def build(src, name, backend=None):
 
 
 def run(out):
-    r = run_captured([out], text=False, cwd=HERE)
+    r = subprocess.run([out], capture_output=True, timeout=RUN_TIMEOUT,
+                       cwd=HERE)
     check(r.returncode == 0,
           f"image {os.path.basename(out)} exited {r.returncode}: "
           f"{(r.stderr or b'').decode('utf-8', 'replace').strip()[-300:]}")
@@ -774,7 +774,7 @@ def group_constants(tmpdir, verbose):
     check(not bad, f"{len(bad)} constant(s) differ from CPython" + detail)
     # And the spelling: the ATTRIBUTE is refused, naming itself, because
     # `None`-like module state has no representation on this path
-    # (`FORMAL_module_state_no_storage.md (deleted)`).
+    # (`FORMAL_module_state_no_storage.md (deleted) (deleted)`).
     src = ("import posixpath\n\ndef main():\n"
            "    printf(\"[%s]\\n\", posixpath.sep)\n")
     tmp = os.path.join(TEMP, "attr.mojo")

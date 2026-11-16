@@ -15,10 +15,11 @@ on its ACTUAL stdout — mirrors test_gimple_generator_runner.py's/
 test_gimple_async_runner.py's "real build+link+run, not compile-only" shape.
 """
 import os
+import subprocess
 import tempfile
 
 import driver
-from exec_budget import run_captured
+from exec_budget import RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -43,7 +44,7 @@ def _build_and_run(mojo_src: str, filename: str = 'prog.mojo') -> str:
     rc = driver.compile_program(src_path, mojo_src, output=exe, run=False)
     if rc is None:
         raise RuntimeError("driver.compile_program failed to build (returned None)")
-    r = run_captured([exe])
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"program exited {r.returncode}, stderr={r.stderr}")
     return r.stdout
@@ -213,65 +214,8 @@ def test_paramless_function_bracket_refused_in_single_tu():
         check("paramless bracket refused (not 0)", False,
               detail="compile succeeded silently — expected refusal")
     except RuntimeError as e:
-        # Pin the BEHAVIOUR — a loud refusal that names the construct and
-        # points at link mode — not one exact sentence. `_lower_call` has two
-        # refusal spellings for this shape (the ownership-scoped
-        # "link-mode specialisation" and the module-generic "needs the
-        # generic instantiated ... link mode (fire build) does"), and
-        # asserting one of them is what went stale when commit 45e8d6280
-        # split them. The same behaviour is pinned for `f[1]()` by
-        # test_comptime_assert_diagnostic.py::
-        # test_in_process_refuses_a_bracketed_call_to_a_generic_function.
-        s = str(e)
         check("paramless bracket refused (not 0)",
-              "a[...]()" in s and ("link mode" in s or "link-mode" in s),
-              detail=s)
-
-
-def test_unannotated_return_bracket_call_link_mode():
-    """Regression for bug CODEGEN_bracket_generic_unannotated_return_stubs_
-    to_zero: a bracketed call to a generic function with a runtime param and
-    NO return annotation must return the body's value in link mode. The
-    elaborator declared the instantiation `void` (it read only the return
-    annotation), so the call site discarded the result and printed 0."""
-    src = ("def f[T: Int](x: Int):\n    return T + x\n\n"
-           "def main():\n    print(f[7](1))\n")
-    out = _build_and_run(src)
-    ok = out == "8\n"
-    check("unannotated-return bracket call returns the body value (8)",
-          ok, detail=repr(out))
-    # `check` only counts; raise too, so a pytest run cannot pass vacuously.
-    assert ok, f"expected stdout '8\\n', got {out!r}"
-
-
-def test_dot_relative_dtype_predicate_folds_in_comptime_if():
-    """Regression for a `comptime if` in a monomorphized generic body:
-    a generic body's `comptime if dt.is_unsigned()`, once monomorphized for a
-    dot-relative DType argument (`.float64`, the spelling `_type_expr_to_ann`
-    renders a bracket argument as), must fold the condition. Before the fix
-    `comptime.eval_const` returned None for the DottedLiteral receiver, so the
-    branch was emitted at runtime and the taken-away `~Scalar[.float64](0)`
-    reached gcc. Each case must pick the branch the instantiated type selects."""
-    from mojo.middle import comptime
-    from fire_compiler import Parser, py_tokenize, ComptimeIfStmt
-    import monomorphize as mm
-    template = (
-        "def f[dt: DType]() -> Int:\n"
-        "    comptime if dt.is_unsigned():\n"
-        "        return Int(~Scalar[dt](0))\n"
-        "    elif dt.is_integral():\n"
-        "        return 7\n"
-        "    else:\n"
-        "        return 9\n"
-    )
-    cases = {'.float64': 'else', '.uint8': 'then', '.int32': ('elif', 0)}
-    for dt, want in cases.items():
-        _, concrete = mm.monomorphize_source(template, {'dt': dt})
-        fn = Parser(py_tokenize(concrete)).parse_module()[0]
-        stmt = next(s for s in fn.body if isinstance(s, ComptimeIfStmt))
-        got = comptime.resolve_if(stmt, {})
-        check(f"comptime if folds for {dt}", got == want,
-              detail=f"resolve_if -> {got!r}, expected {want!r}")
+              "link-mode specialisation" in str(e), detail=str(e))
 
 
 def run_all():

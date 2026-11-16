@@ -58,7 +58,6 @@ import re
 import subprocess
 import sys
 import tempfile
-from exec_budget import run_captured
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -67,6 +66,7 @@ FIRE = os.path.join(HERE, "fire.py")
 EXAMPLES = os.path.join(HERE, "formal", "contracts")
 BACKENDS = ("arm64", "x86_64")
 BUILD_TIMEOUT = 300
+RUN_TIMEOUT = 60
 
 RESULTS = []
 VERBOSE = False
@@ -147,7 +147,8 @@ def build(path, out, args, backend, check_contracts=False):
 
 
 def run(path):
-    return run_captured([path])
+    return subprocess.run([path], capture_output=True, text=True,
+                          timeout=RUN_TIMEOUT)
 
 
 # ── 1. reading ───────────────────────────────────────────────────────────────

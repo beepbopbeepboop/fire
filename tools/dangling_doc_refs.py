@@ -85,15 +85,10 @@ sys.path.insert(0, ROOT)
 import checked_run  # noqa: E402  — after the sys.path line that finds it
 
 # A `bugs/` path, with the optional subdirectory the tree uses (`hard/`, and
-# one `consolidated/`), and the `:` of a FANOUT ITEM doc — the spelling the
-# gate ledger auto-files for a fanout's items and `tools/suite.py`'s `_split`
-# keys on. Without the `:` in the class those citations were extracted by
-# nothing: a per-item doc could be cited with no census row, no ceiling and no
-# `--ratchet` failure (measured 2026-12-12; the finding doc that reported it
-# is deleted with this fix). The character class is deliberately narrow — no
-# spaces, no shell metacharacters — because a wider one starts matching prose
-# that merely mentions the directory.
-REF = re.compile(r'bugs/((?:hard/|consolidated/)?[A-Za-z0-9_][A-Za-z0-9_./+:-]*'
+# one `consolidated/`). The character class is deliberately narrow — no spaces,
+# no shell metacharacters — because a wider one starts matching prose that
+# merely mentions the directory.
+REF = re.compile(r'bugs/((?:hard/|consolidated/)?[A-Za-z0-9_][A-Za-z0-9_./+-]*'
                  r'\.md)')
 SUFFIXES = ('.md', '.py')
 
@@ -103,7 +98,7 @@ SUFFIXES = ('.md', '.py')
 # requires the `bugs/` prefix, so a comment that wrote
 # `FORMAL_dataclass_partial_construction` with no directory — which is how all
 # eleven sites in `formal/` and its tests were written, and how the survey at
-# the arm64 instruction-coverage survey still cites its deleted bit-test
+# `bugs/FORMAL_arm64_instruction_coverage.md` still cites its deleted bit-test
 # doc — was invisible to a census whose entire job is to find those.
 #
 # It is a SEPARATE class rather than a second regex over one list, because the
@@ -138,28 +133,22 @@ BARE_REF = re.compile(r'(?<![/\w.-])([A-Z][A-Za-z0-9_]{4,})\.md\b')
 BASELINE_PATH = os.path.join(HERE, 'dangling_refs_baseline.py')
 
 
-def existing_docs(root=None):
-    """Every `bugs/**.md` path under `root` (default: this tree), relative to it."""
-    root = ROOT if root is None else root
+def existing_docs():
+    """Every `bugs/**.md` path, relative to the repo root."""
     out = set()
-    for dirpath, dirnames, filenames in os.walk(os.path.join(root, 'bugs')):
+    for dirpath, dirnames, filenames in os.walk(os.path.join(ROOT, 'bugs')):
         dirnames[:] = sorted(d for d in dirnames
                              if not checked_run.is_derived_dir(d))
         for name in sorted(filenames):
             if name.endswith('.md'):
-                rel = os.path.relpath(os.path.join(dirpath, name), root)
+                rel = os.path.relpath(os.path.join(dirpath, name), ROOT)
                 out.add(rel.replace(os.sep, '/'))
     return out
 
 
-def candidates(suffixes=SUFFIXES):
+def candidates():
     """Every `.md`/`.py` in the repo that could cite a doc, as root-relative
     paths, with the derived directories dropped.
-
-    `suffixes` widens the tracked set for a caller whose question includes
-    files the dangling walk does not scan (the parked-path guard's `.mojo`
-    and `.lean` citers, `stale_parked_citations`); the default keeps every
-    existing caller's corpus identical.
 
     TRACKED files, which is `git ls-files` rather than a directory walk, and the
     reason is portability of the ratchet below. This tree is worked in from
@@ -175,28 +164,6 @@ def candidates(suffixes=SUFFIXES):
     Falls back to the directory walk, with a warning, if git cannot answer —
     the census is still true, it just cannot distinguish this worktree's
     scaffolding from the repository's files.
-
-    BOTH paths drop `SELF_PATH`. The fallback used to drop only the derived
-    directories, so an export of a commit with no `.git` (which takes the
-    fallback) scanned the LEDGER as if it were a citer: the ledger's whole
-    content is the names of deleted docs other files still cite, so it looks
-    like a file that cites every one of them and `--ratchet` reports the
-    commit's own ledger as fresh gains. That is two answers for two copies of
-    one commit, the failure class this file's module docstring names. The
-    exclusion belongs to the question ("which files can CITE a doc"), not to
-    the way the file list was produced.
-
-    BOTH paths also drop every path in `FIXTURE_EXEMPTS`: files whose doc
-    paths are synthetic DATA for the code under test, not citations, so the
-    file cannot cite a doc in the sense this walk asks about. The exemption
-    is applied here rather than in each walk so the prefixed, bare and
-    stale-verdict walks cannot drift into different answers about which
-    files are citers — one implementation, as with `SELF_PATH` above.
-
-    BOTH paths also drop every path under `PARKED_CITER_PREFIX`
-    (`bugs/xhard/`): parked cold-resume records are frozen snapshots, not
-    live citers — see the constant's comment for the measurement and for
-    why the exclusion cannot hide a live gain.
     """
     import subprocess
     try:
@@ -204,16 +171,9 @@ def candidates(suffixes=SUFFIXES):
                             capture_output=True, text=True, timeout=60,
                             errors='replace')
         if ls.returncode == 0 and ls.stdout:
-            # `set`: an UNMERGED path (a conflict resolved but not yet
-            # `git add`ed) is listed once per index stage, and a file is one
-            # citer however the index describes it — see the regression test
-            # `UnmergedPathIsCandidateOnce`.
-            names = {n for n in ls.stdout.split('\0') if n.endswith(suffixes)}
+            names = [n for n in ls.stdout.split('\0') if n.endswith(SUFFIXES)]
             return [n.replace(os.sep, '/') for n in sorted(names)
                     if n.replace(os.sep, '/') != SELF_PATH
-                    and n.replace(os.sep, '/') not in FIXTURE_EXEMPTS
-                    and not n.replace(os.sep, '/').startswith(
-                        PARKED_CITER_PREFIX)
                     and not any(checked_run.is_derived_dir(part)
                                 for part in n.replace(os.sep, '/').split('/'))]
         print(f'warning: `git ls-files` exited {ls.returncode}; walking the '
@@ -228,18 +188,14 @@ def candidates(suffixes=SUFFIXES):
         dirnames[:] = sorted(d for d in dirnames
                              if not checked_run.is_derived_dir(d))
         for name in sorted(filenames):
-            if name.endswith(suffixes):
+            if name.endswith(SUFFIXES):
                 rel = os.path.relpath(os.path.join(dirpath, name), ROOT)
-                rel = rel.replace(os.sep, '/')
-                if rel != SELF_PATH and rel not in FIXTURE_EXEMPTS \
-                        and not rel.startswith(PARKED_CITER_PREFIX):
-                    out.append(rel)
+                out.append(rel.replace(os.sep, '/'))
     return out
 
 
-def all_markdown_basenames(root=None):
-    """Every `.md` basename anywhere in the repository under `root` (default:
-    this tree), for the bare check.
+def all_markdown_basenames():
+    """Every `.md` basename anywhere in the repository, for the bare check.
 
     One walk rather than a per-candidate `os.path.exists`, because a candidate
     that resolves is the common case on a tree with `doc/` full of design notes
@@ -247,9 +203,8 @@ def all_markdown_basenames(root=None):
     census. Derived directories are dropped by the same rule as everything else
     here (`checked_run.is_derived_dir`).
     """
-    root = ROOT if root is None else root
     out = set()
-    for dirpath, dirnames, filenames in os.walk(root):
+    for dirpath, dirnames, filenames in os.walk(ROOT):
         dirnames[:] = sorted(d for d in dirnames
                              if not checked_run.is_derived_dir(d) and d != '.git')
         for name in filenames:
@@ -342,71 +297,6 @@ def find(skip=()):
     return have, by_doc, by_file
 
 
-def sanitize_text(text, root=None):
-    """TEXT with every citation of a doc this tree no longer has rewritten to
-    the bare stem plus "(deleted)"; a citation that resolves is left untouched.
-
-    "This tree" is `root`, and the caller must pass the tree the text will be
-    COMMITTED to, not the tree it happens to run in. Existence is judged there:
-    `integrate.land_doc` commits its doc onto master, and the integrator runs in
-    its own worktree, which is reset to master only at its own pace and can still
-    hold a doc that master deleted minutes earlier. Judged against that stale
-    view, a citation of a deleted doc resolves, is left alone, and lands on
-    master as a dangling citation (2026-12-11: `LAND-formal-comprehension-set-litera-3`
-    cited the litera-2 doc that its own land commit had deleted on master).
-
-    The caller is a tool that files a NEW doc whose prose quotes a task that
-    named a bug doc (`integrate.land_doc`'s `**Original work:**` line, from the
-    worker's task summary, which quotes the worker's task file, which says to fix
-    `bugs/<doc>.md`). When the branch being filed is the fix, that doc has
-    already been deleted, so the citation would be dangling from the doc's first
-    commit: a brand-new file has a 0 ceiling in the ratchet, so the doc-refs
-    gate is red the moment the doc lands, and every later landing round
-    inherits the red (observed 2026-11-17, the land doc for a task whose
-    summary named a doc deleted by the round that fixed it).
-
-    The rewrite is to the bare stem, not an annotation, because the two
-    classes answer "deleted" differently: `bare_find` skips a line that already
-    carries a `deleted_convention` word, but the `bugs/`-prefixed walk in
-    `find()` has no such skip, so a prefixed path must come OUT of the text.
-    Dropping both the `bugs/` prefix and the `.md` at once serves the two
-    classes with one spelling, and the "(deleted)" suffix is the convention
-    `bare_find` skips, so a reader (and any later, broader walk) sees the
-    reference is historical, not a pointer.
-
-    One honest gap: `bare_find` also lets a citation resolve against a `.md`
-    BESIDE the citing file, a question `sanitize_text` cannot ask (it has no
-    citing file). A name that resolves only there would be rewritten — which
-    can only happen for a file under a derived directory the walk drops, since
-    every other in-tree `.md` basename is in `md_names` — so the rewrite is
-    conservative, never the other way round.
-    """
-    root = ROOT if root is None else root
-    have = existing_docs(root)
-    bug_names = {n.rsplit('/', 1)[-1] for n in have}
-    md_names = all_markdown_basenames(root)
-    spans = []
-    for m in REF.finditer(text):
-        name = m.group(1)                  # the cited path, e.g. `hard/FOO.md`
-        if f'bugs/{name}' not in have:
-            # the bare stem: no directory, no `.md`, so neither class can match the rewrite
-            spans.append((m.start(), m.end(), name[:-3].rsplit('/', 1)[-1]))
-    for m in BARE_REF.finditer(text):
-        stem = m.group(1)
-        if stem + '.md' not in bug_names and stem + '.md' not in md_names:
-            spans.append((m.start(), m.end(), stem))
-    spans.sort()
-    out, prev = [], 0
-    for start, end, stem in spans:
-        if start < prev:
-            continue                      # the two classes never overlap, but the merge is by position
-        out.append(text[prev:start])
-        out.append(stem + ' (deleted)')
-        prev = end
-    out.append(text[prev:])
-    return ''.join(out)
-
-
 # ── the ratchet ────────────────────────────────────────────────────────────
 # Per-file ceilings, so the corpus can only shrink and a NEW citation of a
 # deleted doc is a failure rather than a line in a census nobody diffs.
@@ -475,146 +365,6 @@ _BARE_BASELINE_HEADER = '''# `BARE_BASELINE`: the same per-file ceilings for the
 # reason the header above gives for its prefixed entry.'''
 SELF_PATH = os.path.relpath(BASELINE_PATH, os.path.dirname(HERE)).replace(
     os.sep, '/')
-
-# Files the walk does not scan because their doc paths are synthetic fixture
-# DATA for the code under test, not citations of docs. One named file, with
-# the reason here, rather than any of the broader shapes this could take:
-#
-# - Not a baseline ceiling for the file. A ceiling would lock the fixture
-#   paths in as though they were debt this tree carries. There is nothing
-#   here to bound: none of the paths is a citation in the first place, so
-#   the honest number is not a raised ceiling but exclusion from the walk.
-# - Not a pattern over test files. A real citation in any other test file
-#   must still count — the first instance this tool was built for was a
-#   test file's docstring sending a reader to a deleted doc — and
-#   `test_suite.py`'s own negative controls stay IN the walk under their
-#   ceilings, because they exist to prove the walk can fail (see the ledger
-#   header above).
-#
-# `tools/test_swarm_rescue.py`: the dead-work survey's test. The survey's
-# premise is a worker whose origin doc is NOT on master, so the fixtures
-# name hypothetical bug docs by design, and the file already builds those
-# paths rather than writing them literally for exactly this walk's sake.
-# Counting the fixtures made `--ratchet` red on a tree with no dangling
-# citation from that file. The exemption is what lets a future fixture be
-# written as the literal it is, without re-litigating the walk each time —
-# and the planted-corpus test in `test_dangling_doc_refs.py` pins both
-# halves (the exempt file is not counted, an identical line at any other
-# path is), so removing an entry here fails there rather than silently.
-FIXTURE_EXEMPTS = frozenset({'tools/test_swarm_rescue.py'})
-
-# Parked cold-resume records are not citers. `bugs/xhard/` holds snapshots
-# frozen at park time (owner directive 2026-12-13), not live bug docs: the
-# swarm feeder enumerates only `bugs/`, `bugs/mid/` and `bugs/hard/`, and
-# `tools/control.py`'s `doc_exists_for` prunes this same directory so a
-# claim whose only doc is parked does not hold sync/restart back. (The
-# rescue survey in `tools/swarm.py` deliberately still counts xhard via
-# `bug_docs()` so parked families are never re-rescued — that counting is
-# a different question from "which live files cite a deleted doc", and
-# this walk is the second question.)
-#
-# Measured, not assumed: the park commit e403c4f80 turned `--ratchet`
-# red by itself — 14 parked files over a 0 baseline (25 prefixed and 2
-# bare citations of docs deleted or moved since the snapshots were
-# written) — while its parent tree was green at 540 prefixed / 90 bare
-# and its own message claims the ratchet passed, which a `git ls-files`
-# walk cannot have seen for files not yet added. Retargeting frozen
-# snapshots citation by citation is whack-a-mole at every park: the
-# records cite the paths as of their branches by construction.
-#
-# The exclusion is path-based, so it cannot hide a live gain: a parked
-# doc resumes by moving back to a class directory (control.py's rule),
-# and at that moment it re-enters `candidates()` and its citations count
-# again, with a worker on it. Resolution is NOT excluded:
-# `existing_docs()` still lists `bugs/xhard/*.md`, so a live citation
-# OF a parked doc resolves (the `disabled=` pointers and dozens of live
-# files cite them), and `all_markdown_basenames()` still resolves a bare
-# citation of one. The planted-corpus test `ParkedXhardIsNotACiter` in
-# `test_dangling_doc_refs.py` pins both halves, so removing the prefix
-# fails there rather than silently re-reddening the ratchet.
-PARKED_CITER_PREFIX = 'bugs/xhard/'
-
-# A citation AT a doc's parked path, and the citers the parked-path guard
-# scans. `REF` extracts this spelling as part of the generic `bugs/` class,
-# but the question here is a different one (see `stale_parked_citations`), so
-# it gets its own regex rather than a substring test over `REF`'s matches.
-PARKED_REF = re.compile(r'bugs/xhard/([A-Za-z0-9_][A-Za-z0-9_./+:-]*\.md)')
-
-# `SUFFIXES` plus the compiled-source comment languages. The dangling walk's
-# `.md`/`.py` set is what `--ratchet` bounds, and widening IT would re-ceiling
-# the corpus; this guard's question ("did a citer survive a resume?") is
-# asked of every file that carries prose pointers, which includes the
-# docstring/comment prose of `.mojo` and `.lean` sources. Measured
-# 2026-12-14: the one live stale parked-path citation in the tracked tree
-# sat in a formal hostmod `.mojo`, invisible to `find()` for exactly this
-# reason.
-PARKED_GUARD_SUFFIXES = SUFFIXES + ('.mojo', '.lean')
-
-
-def stale_parked_citations(root=None, citers=None, have=None,
-                           suffixes=PARKED_GUARD_SUFFIXES):
-    """[(citer, lineno, cited_name, live_path)] — a live file citing a doc at
-    its PARKED path when that doc is no longer parked.
-
-    A doc is parked by moving it under `bugs/xhard/` and resumes by moving
-    back to a class directory; a hand move rewrites no citer on the way back
-    (`tools/swarm.py`'s `apply_moves` rewrites citers for ITS moves but
-    excludes parked docs from its candidates). The sanctioned resume is
-    `tools/control.py unpark`, which delegates to `tools/swarm.py`'s
-    `unpark_doc` (move, live-citer rewrite and hard-index sync in one
-    commit, classified by this very function against the simulated
-    post-move tree); this guard is what catches a resume that bypassed it,
-    so a hand resume leaves every parked-path citation pointing at a file
-    that is no longer there until its citers are retargeted here. For a `.md`/`.py` citer `--ratchet`
-    also goes red on that (the citation becomes dangling); for a `.mojo` or
-    `.lean` citer `find()` never scans the file at all, which is where the
-    measured live case sat.
-
-    Three classifications, and only the third is reported:
-
-    - the cited path still exists (the doc is still parked): fine — dozens
-      of live files legitimately cite parked docs this way;
-    - the name exists NOWHERE under `bugs/`: a deleted-doc citation, which
-      is `find()`'s case and the ratchet's ledger, not this guard's — this
-      guard answers only "the doc resumed and the citer did not";
-    - the name exists under `bugs/` but NOT at the parked path: stale. The
-      live path is reported so the fix is a retarget, not a search.
-
-    Parked records themselves are not citers (`PARKED_CITER_PREFIX`, pruned
-    in `candidates()` and again here for an explicitly passed `citers`):
-    they are frozen snapshots and re-enter the walk only by resuming.
-
-    `root` defaults to this tree and must be the tree `citers` was drawn
-    from; with the default `citers`, that is `candidates(suffixes)` against
-    the module `ROOT`. The guard's gate half is
-    `test_dangling_doc_refs.StaleParkedPathCitations`, which fails on any
-    row this returns for the live tree.
-    """
-    root = ROOT if root is None else root
-    have = existing_docs(root) if have is None else have
-    if citers is None:
-        citers = candidates(suffixes)
-    by_name = {}
-    for path in have:
-        by_name.setdefault(path.rsplit('/', 1)[-1], []).append(path)
-    out = []
-    for rel in citers:
-        if rel.startswith(PARKED_CITER_PREFIX):
-            continue                        # a frozen parked record, not a live citer
-        try:
-            text = open(os.path.join(root, rel), encoding='utf-8',
-                        errors='replace').read()
-        except OSError:
-            continue
-        for lineno, line in enumerate(text.splitlines(), 1):
-            for name in PARKED_REF.findall(line):
-                if 'bugs/xhard/' + name in have:
-                    continue                # still parked: the citation resolves
-                live = by_name.get(name.rsplit('/', 1)[-1])
-                if not live:
-                    continue                # nowhere: `find()`'s gone-doc case
-                out.append((rel, lineno, name, sorted(live)[0]))
-    return sorted(out)
 
 
 def load_baseline(key: str = 'BASELINE'):
@@ -774,20 +524,6 @@ def ratchet_verdict(by_file, bare_by_file=None, baseline=None,
             ratchet_regressions(bare_by_file or {}, bare))
 
 
-def ratchet_green(regressions, bare_regressions):
-    """True only when NEITHER class gained a citation of a deleted doc.
-
-    The ONE green condition `--ratchet` may take. The prefixed and bare halves
-    come from one `ratchet_verdict` call, so a caller that tests one of them
-    makes the other ledger unenforceable — which is exactly what happened here:
-    a bare-only gain printed "no file gained a citation ... all at or below
-    their baseline" and exited 0 while the bare corpus was above it. The
-    sentence and the exit code have to be the same verdict, so both the
-    decision and the tests read it here rather than at the call site.
-    """
-    return not regressions and not bare_regressions
-
-
 def write_baseline(by_file, bare_by_file=None, skip=(), baseline=None,
                    bare_baseline=None):
     """Regenerate BOTH ledger tables, and report what moved.
@@ -877,9 +613,6 @@ SAID_TO_STATUS = {
     'refused': 'refused',
     'too-large': 'too-large',
     'sorry': 'sorry',
-    # The census records a crashed run as its own verdict (`fib`,
-    # `for_two_bounds`); it is a status the reader owns, like the others.
-    'crash': 'crash',
 }
 
 
@@ -1134,7 +867,7 @@ def main() -> int:
             for rel, (observed, allowed) in sorted(stale.items()):
                 print(f'  {rel}: {observed} (baseline {allowed}) — entry is '
                       f'stale; delete it, or re-run --write-baseline')
-        if ratchet_green(regressions, bare_regressions):
+        if not regressions:
             print(f'ratchet: no file gained a citation of a deleted doc '
                   f'({total} `bugs/`-prefixed across {len(by_file)} files, '
                   f'{bare_total} bare across {len(bare_by_file)} files, '

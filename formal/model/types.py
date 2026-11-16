@@ -79,7 +79,7 @@ def ellipsis_refusal(node):
 # honest "unsupported" rather than a silent zero.
 
 # Integer type constructors -> their width/signedness. Mirrors
-# formal.type_vocab.TYPE_NAMES, which is the authority; this is the subset that is
+# formal.types.TYPE_NAMES, which is the authority; this is the subset that is
 # meaningful as a *value* conversion.
 INT_TYPE_CTORS = {
     "int": (64, False), "Int": (64, True),
@@ -98,7 +98,7 @@ IDENTITY_TYPE_CTORS = ("String", "str", "StringLiteral", "StringSlice",
 # a name of its own because `String(s)` is a char * — which is a fact a caller
 # can act on (print formats it with %s) — while `Pointer(p)` is a word, and
 # treating the two alike would mean handing printf an address to dereference.
-# The same list as formal.type_vocab.STRING_TYPE_NAMES, named here so this module
+# The same list as formal.types.STRING_TYPE_NAMES, named here so this module
 # does not have to import types to say it.
 STRING_TYPE_CTORS = ("String", "str", "StringLiteral", "StringSlice")
 
@@ -1107,28 +1107,6 @@ def call_lowers_as_framed_construction(callee: str, structs: dict, nargs: int,
     if type_constructor_prefers_local_struct(callee, structs, nargs):
         return True
     return type_constructor_kind(callee) is None
-
-
-def call_lowers_as_heap_container(callee: str, structs: dict) -> bool:
-    """Whether a call to `callee` produces a heap-allocated container.
-
-    This is the build-pass mirror of the emitter's decision to lower a list/
-    tuple/dict construction as a heap-allocated container. The emitters will
-    allocate the container on the heap and return a pointer to it.
-
-    A call lowers as a heap container when:
-      - The callee is a builtin container type: List, Tuple, Dict, Set
-      - OR the callee is a list/tuple/dict display (handled in the emitter)
-    
-    This is asked by `_frame_return_status` to decide if a function's return
-    value should be a heap-allocated container rather than a frame address.
-    """
-    # Builtin container types that produce heap containers
-    if callee in ("List", "list", "Tuple", "tuple", "Dict", "dict", "Set", "set"):
-        return True
-    # List/tuple/dict displays are not CallExprs - they're ListExpr/TupleExpr/DictExpr
-    # so they don't reach here. The emitter handles them separately.
-    return False
 
 
 def type_constructor_prefers_local_struct(callee_name: str, structs: dict,
@@ -3850,8 +3828,7 @@ def template_attribute_read_ambiguous(template: str, attr: str,
     Named, not counted, because the repair is a spelling rather than a number:
     the value is reachable through an INSTANCE (`d.{attr}`) or through the
     mangled name of the instantiation meant, and the reader can see which
-    instantiations this file has. the general shape (recorded in the
-    monomorph-baseline repair)
+    instantiations this file has. the general shape (recorded in `bugs/plan/step-15a-monomorph-baseline.md`)
     a type argument in a NON-CALL position is not a
     demand — and this is the one spelling of it where the consumer supplies the
     argument somewhere else in the file and here supplies none."""
@@ -4200,18 +4177,6 @@ def comprehension_element_is_relocatable(element) -> bool:
     """
     if not isinstance(element, (F.ListExpr, F.TupleExpr, F.SetExpr,
                                 F.DictExpr)):
-        return False
-    # A FLAT display (`[y]`, `(y, y + 1)`) holds no container of its own, so
-    # it has no address to relocate: `comprehension_element_is_flat_container`
-    # gives it a per-iteration COPY in `_materialize_compr_element`. Letting it
-    # through here as well made the emitters relocate it too — `_emit_list`
-    # reserved a `cap`-slot array of its own (cap * 8*(1+1) bytes) at the
-    # element site, and the flat copy then charged that whole span as ONE
-    # element and reserved `cap` of them: 64 * 1024 bytes for a 3-element
-    # `[[y] for y in ys]` on x86-64, refused against a 14808-byte region. It
-    # was only ever accepted by arm64's 128 KiB budget, which is why the two
-    # backends disagreed about the same program.
-    if comprehension_element_is_flat_container(element):
         return False
     return not _descendant_builds_a_non_literal_container(element)
 

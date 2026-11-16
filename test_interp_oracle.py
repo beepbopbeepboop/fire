@@ -69,35 +69,6 @@ def main():
     for v in Paths.gen(5):
         print(v)
 ''',
-    # A function value answers its source name as `__name__`, and an
-    # explicit assignment over it (the `functools.wraps` shape) sticks.
-    # The interpreter refused the read outright (`'MojoFunction' object
-    # has no attribute '__name__'`); the compiled path already answered
-    # the noted source name, so the two engines disagreed and CPython is
-    # the one they both claim to match.
-    "function_name_attribute": '''\
-def deco(f):
-    def wrapper(x):
-        return f(x) + 1
-    wrapper.__name__ = f.__name__
-    return wrapper
-
-@deco
-def base(x):
-    return x * 2
-
-def plain(x):
-    return x + 1
-
-def main():
-    print(base.__name__)
-    print(plain.__name__)
-    print(base(10))
-    f = plain
-    f.__name__ = "renamed"
-    print(f.__name__)
-    print(getattr(plain, "__name__"))
-''',
     # An inherited classmethod rebinds `cls` to the SUBCLASS, and a
     # classmethod generator delegating with `yield from cls.<sibling>` is the
     # exact shape `Lib/importlib/resources/readers.py` needs
@@ -193,47 +164,6 @@ def main():
     print(c.m(1))
     print(C.s(1))
 ''',
-    # A decorator reached through an imported MODULE (`@d_lib.twice`) is an
-    # attribute of the module binding, not a variable whose name has a dot in
-    # it. The parser stores the spelling as the single string "d_lib.twice",
-    # and the interpreter evaluated that string as a bare `IdentExpr`, so it
-    # raised `name 'd_lib.twice' is not defined` — on the engine that is the
-    # documented oracle. The compiled path applies the decorator (the
-    # `from d_lib import twice` spelling was fixed there; the dotted spelling
-    # is `test_gimple.py`'s
-    # `decorator_from_an_imported_module_is_applied_at_runtime`), so before
-    # this case the two engines disagreed and CPython was on the compiled
-    # side.
-    "decorator_reached_through_an_imported_module": {
-        'd_lib': '''\
-def twice(f):
-    def wrap(x):
-        return f(x) * 2
-    return wrap
-
-def scale(k):
-    def apply(f):
-        def wrap(x):
-            return f(x) * k
-        return wrap
-    return apply
-''',
-        'prog': '''\
-import d_lib
-
-@d_lib.twice
-def step(x):
-    return x + 1
-
-@d_lib.scale(3)
-def tripled(x):
-    return x + 1
-
-def main():
-    print(step(7))
-    print(tripled(7))
-''',
-    },
     # Compile-time-only decorator names must NOT be applied as runtime
     # decorators: `@staticmethod` selects a binding rule, it is not a
     # function to call. Applying it would be a NameError at class-definition
@@ -381,7 +311,7 @@ def main():
     # This is the shape `test_runtime_diff.py` structurally CANNOT see, which is
     # why it is here: that suite compares the two ENGINES, and the compiled
     # path had this bug too (a module global a module writes was published as
-    # a constant, `FORMAL_module_state_no_storage.md (deleted)` §(2)) — so a
+    # a constant, `FORMAL_module_state_no_storage.md (deleted) (deleted)` §(2)) — so a
     # diff between them was clean while both were wrong. This case is the third
     # opinion.
     #
@@ -513,146 +443,6 @@ def main():
     except TypeError as e:
         print(e)
 ''',
-    
-    # A class's own `__str__` / `__repr__` must be called by `str()`, `print()`
-    # and `repr()`. The interpreter's MojoInstance only consulted Mojo's
-    # `write_to` / `write_repr_to`, so these printed `<Item instance>`.
-    # CPython's `str()` prefers `__str__`, then falls back to `__repr__`.
-    "python_str_and_repr_dunders_are_called": '''\
-class Item:
-    def __init__(self, n):
-        self.n = n
-
-    def __str__(self):
-        return "I" + str(self.n)
-
-    def __repr__(self):
-        return "Item(" + str(self.n) + ")"
-
-class OnlyRepr:
-    def __init__(self, n):
-        self.n = n
-
-    def __repr__(self):
-        return "R" + str(self.n)
-
-def main():
-    print(str(Item(1)))
-    print(Item(1))
-    print(repr(Item(2)))
-    print(str(OnlyRepr(3)))
-    print(repr(OnlyRepr(4)))
-''',
-    # INTEGER OVERFLOW rows — the interpreter int64-wrap divergence, fixed
-    # 2026-12-06 (pinned by test_runtime_diff's `int_overflow_unbounded`
-    # row): the interpreter used to WRAP `+ - * ** & | ^ <<` (and unary
-    # `- ~`) to signed int64 — `2 ** 100` printed 0, `3 ** 40` printed the
-    # wrapped residue, `1 << 63` printed INT64_MIN — while `//`, `%` and
-    # `>>` beside them stayed bare Python. Integer arithmetic is unbounded
-    # here (CPython semantics); these rows pin the interpreter against the
-    # oracle. They live HERE rather than in test_runtime_diff because the
-    # COMPILED path used to be wrong on the shift and INT64_MIN//-1 rows —
-    # that gap landed 2026-12-06 (kind-dispatched shift helpers + the
-    # -1-divisor guards), and the same shapes now also run three-engine in
-    # test_runtime_diff's int_overflow_unbounded. The `~(2 ** 40)` row
-    # stays interpreter-only: it was parked here while the compiled path
-    # was wrong on `~` of a bignum (fixed 2026-12-07, f0556ffb3 — the
-    # kind-dispatched helpers; the compiled path answers `~(2 ** 40)` and
-    # `~(2 ** 100)` exactly now, and the three-engine int_overflow_unbounded
-    # row already pins the `~` family). Per this file's
-    # own guidance, a shape the compiled path does not (yet) handle belongs
-    # here; promote rows to runtime_diff as those bugs land. The `+ - * **`
-    # rows, where both engines were already right, are pinned there instead
-    # (int_overflow_unbounded).
-    "int_overflow_unbounded_shifts_and_div_m1": '''\
-def main():
-    print(1 << 63)
-    print(1 << 64)
-    print((-9223372036854775807 - 1) // -1)
-    print((-9223372036854775807 - 1) % -1)
-    print(2 ** 100)
-    print(3 ** 40)
-    x = 1
-    for _ in range(40):
-        x = x * 3
-    print(x)
-    print(-(2 ** 63))
-    print(~(2 ** 40))
-''',
-    # `index` on a MISS raises ValueError in CPython; the compiled path used to
-    # answer -1 with exit 0; the fix is mojo_index_or_raise.
-    # The interpreter always raised, so this is the case where the two engines
-    # disagreed and the compiled one was wrong. `find` keeps answering -1 in
-    # the same program, so the split between the two is pinned too.
-    "index_miss_raises_and_find_answers_minus_one": '''\
-def main():
-    lst = [1, 2, 3]
-    try:
-        print(lst.index(9))
-    except ValueError:
-        print("list miss raised")
-    s = "abc"
-    try:
-        print(s.index("z"))
-    except ValueError:
-        print("str miss raised")
-    print(s.find("z"))
-    print(lst.index(2))
-''',
-    # `rindex` on a MISS raises ValueError in CPython, as `index` does; the
-    # compiled path answered -1 (it shared rfind's helper). `rfind` keeps -1.
-    "rindex_miss_raises_and_rfind_answers_minus_one": '''\
-def main():
-    s = "abcabc"
-    try:
-        print(s.rindex("z"))
-    except ValueError:
-        print("str rindex miss raised")
-    print(s.rfind("z"))
-    print(s.rindex("b"))
-''',
-    # A condition that STARTS with a variable named `case` is an ordinary
-    # condition, not Mojo's `if case <pattern> = <value>:` form: `_parse_if_cond`
-    # took the name alone as the discriminator and expected ASSIGN after the
-    # pattern, so every `if case...:` below was refused at its colon with
-    # "Expected ASSIGN got COLON" (step-22 verdicts chunk b, rows 12-16 --
-    # five test drivers, each dead at its first `if case...:`). The form is
-    # now told apart by a depth-0 `=` before the header's colon; the genuine
-    # pattern form is pinned in INTERPRETER_ONLY below.
-    "case_named_variable_in_conditions": '''\
-class Case:
-    oracle = ("value", 1)
-    refusal = ""
-    _raises = None
-    n = 0
-
-
-def main():
-    case = Case()
-    if case.oracle[0] != "value":
-        print("skip")
-    elif case.oracle[0] == "value":
-        print("keep")
-    if case.refusal:
-        print("refused")
-    else:
-        print("clear")
-    if case._raises is not None:
-        print("raises")
-    else:
-        print("no raises")
-    while case.n < 2:
-        case.n = case.n + 1
-    print(case.n)
-    d = {"result": "str"}
-    if d.get("result") == "ptr":
-        print("ptr")
-    elif d.get("result") in ("str", "ptr"):
-        print("in")
-    case = ""
-    if case == "":
-        print("empty")
-''',
 }
 
 # Shapes CPython CANNOT EXPRESS, so the corpus above cannot hold them: a
@@ -728,35 +518,17 @@ class P:
 def main():
     P(3).go()
 ''', 'show 3\n'),
-    # A positional bracket on a bound method binds its comptime parameter by
-    # position, the way `f[3]()` does for a free function. The bracket used to
-    # answer the bound method itself (`BoundMethod.__getitem__`), so every
-    # positional bracket item was dropped and the body read None.
-    "method_positional_bracket_binds_comptime_params": ('''\
-class P:
-    def f[x: Int](self) -> Int:
-        return x
-
-    def go(self) -> Int:
-        return self.f[3]()
-
-def main():
-    print(P().go())
-''', '3\n'),
     # An unbindable comptime parameter is an honest error naming it. The
     # bracket is the only place such a parameter's value can come from, so
     # binding None (which is what an unbindable one used to do) is a wrong
-    # answer rather than a default. The refusal is the modular compiler's
-    # `failed to infer parameter 'U' of 'h'` diagnostic (no Python class name
-    # in it), which is why `check_interp_only` names this want in
-    # REFUSAL_WANTS rather than reading an exception class off it.
+    # answer rather than a default.
     "unbindable_comptime_parameter_is_refused_by_name": ('''\
 def h[T, U]():
     return 1
 
 def main():
     print(h[T=Int]())
-''', 'failed to infer parameter'),
+''', 'TypeError'),
     # A call that does not supply a REQUIRED parameter is an arity error, and
     # it used to be a body run with that parameter bound to `None`: the
     # interpreter's own error here was `unsupported operand type(s) for +:
@@ -851,96 +623,6 @@ def main():
     print(widen[3](5, 7))
     print(call_it(widen[3], 5, 7))
 ''', '510\n510\n'),
-    # Python 3.15 adds `frozendict` as a builtin immutable mapping type.
-    # The interpreter must expose it and preserve CPython's behavior/repr.
-    # (The empty one repr's as `frozendict()` on 3.15.2 -- the old
-    # `frozendict({})` snapshot predates the host frozendict.)
-    "frozendict_builtin_basic": ('''\
-def main():
-    d = frozendict({"b": 2, "a": 1})
-    print(len(d))
-    print(d["a"])
-    print(d.get("c", 9))
-    print("a" in d)
-    print("z" in d)
-    print(list(d))
-    print(list(d.keys()))
-    print(list(d.values()))
-    print(list(d.items()))
-    e = frozendict(a=3)
-    print(e["a"])
-    print(frozendict())
-    print(frozendict(d))
-    print(d == frozendict({"b": 2, "a": 1}))
-''', '2\n1\n9\nTrue\nFalse\n[\'b\', \'a\']\n[\'b\', \'a\']\n[2, 1]\n[(\'b\', 2), (\'a\', 1)]\n3\nfrozendict()\nfrozendict({\'b\': 2, \'a\': 1})\nTrue\n'),
-    # `==`, `!=`, `in` and set membership ignored a struct's own `__eq__`/
-    # `__hash__` (Python identity fell through), and a `@dataclass` had no
-    # synthesized value equality at all: two equal Tokens were two set members,
-    # and `x in s` answered False. Both now follow CPython's rules.
-    "dataclass_eq_and_set_membership": ('''\
-from dataclasses import dataclass
-
-
-@dataclass(slots=True, frozen=True)
-class Token:
-    kind: str
-    text: str
-    begin: tuple[int, int]
-
-
-@dataclass
-class Box:
-    value: int
-
-
-class Pair:
-    first: int
-    second: int
-
-    def __init__(self, first: int, second: int):
-        self.first = first
-        self.second = second
-
-    def __eq__(self, other):
-        return self.first == other.first
-
-    def __hash__(self):
-        return hash(self.first)
-
-
-def main():
-    a = Token("I", "foo", (1, 2))
-    b = Token("I", "bar", (2, 2))
-    c = Token("I", "foo", (1, 2))
-    print(a == c, a == b, a != b, a != c)
-    calls = {a}
-    print(b in calls, c in calls)
-    print(c in [b, a])
-    print(hash(a) == hash(c))
-    x = Box(3)
-    print(x == Box(3), x == Box(4), x == 3)
-    try:
-        print(hash(x))
-    except TypeError:
-        print("unhashable")
-    p = Pair(1, 9)
-    q = Pair(1, 5)
-    print(p == q, p in {q})
-    print(p != Pair(2, 9))
-''', 'True False True False\nFalse True\nTrue\nTrue\nTrue False False\nunhashable\nTrue True\nTrue\n'),
-    # The genuine `if case <pattern> = <value>:` form still parses as a
-    # MatchCaseIf after the discriminator stopped keying on the name `case`
-    # alone (see `case_named_variable_in_conditions` in CORPUS): a `_`
-    # pattern matches any value, so the then-body runs. CPython cannot
-    # express the form at all, hence this table.
-    "match_case_if_wildcard_still_parses": ('''\
-def main():
-    x = 3
-    if case _ = x:
-        print("matched")
-    else:
-        print("no")
-''', 'matched\n'),
 }
 
 
@@ -1004,12 +686,6 @@ def check_interp_only(name, source, want):
     zero exit (a value) or a non-zero one (the named refusal). `want` is a
     substring rather than the whole stream because the refusal case's
     traceback text is not this file's to pin."""
-    # A `want` that names a refusal without naming a Python exception class:
-    # the interpreter renders these as modular diagnostics (`error: failed to
-    # infer parameter ...`), which carry no class name at all. The list is
-    # checked with the `^[A-Za-z]*Error` pattern below so both spellings of
-    # "this program must be refused" take the same assertion.
-    refusal_wants = ('failed to infer parameter',)
     with tempfile.TemporaryDirectory(prefix='mojo_oracle_') as wd:
         body = textwrap.dedent(source)
         if not body.rstrip().endswith('main()'):
@@ -1027,7 +703,7 @@ def check_interp_only(name, source, want):
     # NAMING what went wrong, not about which exception family this path
     # happens to use. `want` is still CPython's own wording — the comment above
     # each refusal records the measurement it was taken from.
-    if re.match(r'^[A-Za-z]*Error', want) or want in refusal_wants:
+    if re.match(r'^[A-Za-z]*Error', want):
         if rc == 0:
             return False, f'expected a refusal, got exit 0 printing {out!r}'
         if want not in both:

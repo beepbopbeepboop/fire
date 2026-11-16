@@ -49,15 +49,14 @@ def sites(source, name="case.mojo"):
     Goes through the tool's own `scan`, so what is asserted is what the census
     prints rather than a re-derivation of it.
     """
-    with tempfile.TemporaryDirectory(prefix="frame_slot_subscript_census_",
-                                     ignore_cleanup_errors=True) as tmp:
-        path = os.path.join(tmp, name)
-        with open(path, "w") as f:
-            f.write(source)
-        rows = []
-        C.scan(path, rows)
-        return [(spelled, ann, kind) for _p, _fn, _line, spelled, ann, kind, _how
-                in rows]
+    tmp = tempfile.mkdtemp(prefix="frame_slot_subscript_census_")
+    path = os.path.join(tmp, name)
+    with open(path, "w") as f:
+        f.write(source)
+    rows = []
+    C.scan(path, rows)
+    return [(spelled, ann, kind) for _p, _fn, _line, spelled, ann, kind, _how
+            in rows]
 
 
 class TestFrameSlotSubscriptCensus(unittest.TestCase):
@@ -78,7 +77,7 @@ class TestFrameSlotSubscriptCensus(unittest.TestCase):
                   "    var d: Deep\n"
                   "    var t: Int\n"
                   "\n"
-                  "    def first(mut self) -> Int:\n"
+                  "    def first(out self) -> Int:\n"
                   "        return self.d[0]\n"),
             [("self.d", "Deep", C.M.FRAME_KIND)])
 
@@ -117,7 +116,7 @@ class TestFrameSlotSubscriptCensus(unittest.TestCase):
             sites("struct Single:\n"
                   "    var only: Int\n"
                   "\n"
-                  "    def first(mut self) -> Int:\n"
+                  "    def first(out self) -> Int:\n"
                   "        return self.only[0]\n"),
             [("self.only", "Int", C.M.INT_KIND)])
 
@@ -154,7 +153,7 @@ class TestFrameSlotSubscriptCensus(unittest.TestCase):
                   "    var xs: List[Int]\n"
                   "    var n: Int\n"
                   "\n"
-                  "    def first(mut self) -> Int:\n"
+                  "    def first(out self) -> Int:\n"
                   "        return self.xs[0]\n"),
             [("self.xs", "List[Int]", "list")])
 

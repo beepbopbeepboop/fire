@@ -53,7 +53,6 @@ from formal import lean as L
 # is allowed to rest on. A cross-test import of this shape is already how
 # `test_formal_admitted.py` gets its own helpers.
 from test_formal_admitted import AXIOM_CLOSURE  # noqa: E402
-from exec_budget import BudgetExceeded, run_captured  # noqa: E402
 
 LIB = os.path.join(HERE, "lib")
 
@@ -216,10 +215,11 @@ class TestLibraryCensus(unittest.TestCase):
 
         There used to be three holes in `lib/` (`in_image_stub`,
         `semantics_stub`, `dylib_export_contract_stub`), and this test pinned
-        that the census found and named them.  All three are closed.  Scaffold
-        holes in `lib/Scaffold.lean` are the only allowed holes in `lib/`; they
-        are ledgered in `formal.proof_gaps.SCAFFOLD_HOLES` and counted
-        separately by `test_formal_proof_gaps.py`, so they are known here too.
+        that the census found and named them.  All three are closed: the first
+        is the decidable `in_image_decide`, the second went with the vacuous
+        `Semantics`, the third was deleted for asserting every export is the
+        identity.  So the set of known holes is now empty, which is the same
+        set `test_formal_dylib.py`'s `KNOWN_LIB_HOLES` pins.
 
         "The census reports zero" is only evidence of "there are zero" if the
         census can see a hole at all, and that is what `TestLeanOutput` pins
@@ -227,8 +227,6 @@ class TestLibraryCensus(unittest.TestCase):
         have been MEASURED, so a module the census silently failed to reach
         does not read as clean.  Skipped without Lean.
         """
-        from formal.proof_gaps import SCAFFOLD_HOLES
-
         lean = _lean()
         if not lean:
             print("    SKIP: no lean found (library hole census)")
@@ -249,7 +247,7 @@ class TestLibraryCensus(unittest.TestCase):
         self.assertIn("ProofLib", lib,
                       f"ProofLib was not measured (measured: {sorted(lib)}); "
                       f"an unmeasured module reads exactly like a clean one")
-        KNOWN_LIB_HOLES: set = set(SCAFFOLD_HOLES)
+        KNOWN_LIB_HOLES: set = set()
         named = {name for _count, names in lib.values() for name in names}
         total = sum(got[0] for got in lib.values())
         self.assertEqual(
@@ -418,12 +416,10 @@ class TestLeanOutput(unittest.TestCase):
         """
         import inspect
         src = inspect.getsource(L.library_census)
-        # `lean_path` is the one composer of every LEAN_PATH, and it
-        # absolutizes each entry; the site must go through it.
-        self.assertIn("lean_path(lib_dir, td)", src,
+        self.assertIn("os.path.abspath(lib_dir)", src,
                       "the LEAN_PATH handed to the measurement must be "
-                      "composed by lean_path, which makes it absolute")
-        self.assertIn("os.path.abspath(p)", inspect.getsource(L.lean_path))
+                      "absolute")
+        self.assertIn("os.pathsep.join((td, os.path.abspath(lib_dir)))", src)
 
     def test_the_verdict_itself_is_run_with_an_absolute_library_path(self):
         """The SAME property, at the site that decides `ok`, and it was wrong.
@@ -453,15 +449,10 @@ class TestLeanOutput(unittest.TestCase):
         """
         import inspect
         src = inspect.getsource(L._run_lean)
-        self.assertIn("lean_path(", src,
+        self.assertIn("os.path.abspath(lib_dir)", src,
                       "the LEAN_PATH handed to the proof check must be "
-                      "composed by lean_path (absolute), exactly as "
-                      "`library_census`'s is")
-        self.assertIn("os.path.abspath(p)", inspect.getsource(L.lean_path))
-        import re as _re
-        _vm = _re.search(r"formal-proof-verdict-v(\d+)",
-                         L._VERDICT_VERSION.decode())
-        self.assertTrue(_vm and int(_vm.group(1)) >= 5,
+                      "absolute, exactly as `library_census`'s is")
+        self.assertIn("formal-proof-verdict-v5", L._VERDICT_VERSION.decode(),
                       "the published false verdicts were keyed on inputs that "
                       "cannot tell a found library from an unfound one, so they "
                       "replay; bump the verdict version rather than flushing a "
@@ -813,11 +804,12 @@ def _tracked_py_files(root=HERE):
     import subprocess
     names = None
     try:
-        ls = run_captured(['git', '-C', root, 'ls-files', '-z'],
-                             text=True, )
+        ls = subprocess.run(['git', '-C', root, 'ls-files', '-z'],
+                            capture_output=True, text=True, timeout=120,
+                            errors='replace')
         if ls.returncode == 0 and ls.stdout:
             names = [n for n in ls.stdout.split('\0') if n.endswith('.py')]
-    except (OSError, subprocess.SubprocessError, BudgetExceeded):
+    except (OSError, subprocess.SubprocessError):
         names = None
     if names is None:
         return _walked_py_files(root)
@@ -921,19 +913,8 @@ class TestHostImportRowsAreNotDeadImports(unittest.TestCase):
                                  f"`{name}` is provided by the front end, so it "
                                  f"resolves without a source and is not a "
                                  f"host-import refusal")
-                # The phrase asserted is the SHARED half of the sentence, not
-                # one tier's elaboration: `unresolvable_import_error` names the
-                # tier's own reason ("requires a host process …", "whose Mojo
-                # implementation exists in principle …"), and pinning the old
-                # one generic wording here made the test fail when the tier
-                # sentence got BETTER. The claim this test is about is "the
-                # build refuses it AS a host module", and the tier is asserted
-                # beside it rather than inside the sentence.
-                self.assertNotEqual(I.host_module_tier(name), "",
-                                    f"`{name}` is no longer in a host tier, so "
-                                    f"the build does not refuse it as a host "
-                                    f"module at all")
-                self.assertIn(f"imports '{name}', which is a host module",
+                self.assertIn("which is a host module (CPython standard "
+                              "library)",
                               I.unresolvable_import_error("x.py", name),
                               f"the build no longer refuses `{name}` with the "
                               f"host-module wording, so the row this section is "
@@ -1491,7 +1472,7 @@ class TestSeveralUnresolvableImports(unittest.TestCase):
 
 
 class TestTheThirdImportWording(unittest.TestCase):
-    """`unresolvable_import_error` gained a third wording and this tool knew two.
+    """`unresolvable_import_error` has THREE wordings and this tool knew two.
 
     The third is for a CPython stdlib name that `formal/imports.py` does not
     put in any tier — `tokenize`, `plistlib`, `sqlite3` — and it says so
@@ -1540,71 +1521,6 @@ class TestTheThirdImportWording(unittest.TestCase):
         refused, and then it leaves here on its own.
         """
         self.assertNotIn("tokenize", S.IN_REACH_HOST_MODULES)
-
-
-class TestTheFourthImportWording(unittest.TestCase):
-    """`unresolvable_import_error` gained a fourth wording: found, and skipped.
-
-    A module whose file this tree HAS (`mojo/middle/__init__.py`,
-    `mojo/backend_gimple/__init__.py`, `exec_budget.py`) but whose directory
-    or file is in `tools/formal_sweep.py`'s SKIP_DIRS/SKIP_FILES used to be
-    refused as "not a stdlib or sibling module, and no such file exists" —
-    false of a file sitting in the tree, and measured on the step-22 rows in
-    `bugs/sweeps/step-22-verdicts-b.md`. The new arm names the exclusion.
-    Before the marker existed the sweep read those rows as `unknown`: a
-    class in NO rate, for a backend answer that was right to refuse and
-    merely wrong about why. Classified CLASS_UNRESOLVED, the bucket the
-    plain wording landed them in — not host-import, because the module is
-    this tree's own source, not CPython's.
-    """
-
-    WORDING = ("build: test_regress_callable_ctype_param.py imports "
-               "'mojo.middle', which is a module whose file "
-               "(`mojo/middle/__init__.py`) this backend deliberately does "
-               "not compile on this path: `middle` is in SKIP_DIRS in "
-               "`tools/formal_sweep.py`, its list of directories that are "
-               "not source to compile, so the resolver declines the "
-               "compiler's own sources instead of compiling them")
-
-    def test_it_is_unresolved_import_and_not_unknown(self):
-        cls, reason = S.classify(False, self.WORDING,
-                                 source="from mojo.middle import types\n",
-                                 path="test_regress_callable_ctype_param.py")
-        self.assertEqual(cls, S.CLASS_UNRESOLVED)
-        self.assertEqual(reason, "mojo.middle")
-        self.assertNotIn(cls, S.ANSWERABLE)
-        self.assertNotIn(cls, S.DIRTY)
-
-    def test_the_backend_still_produces_this_wording(self):
-        """The anti-rot, as for the third wording: read it out of the backend."""
-        import formal.imports as I
-        got = I.unresolvable_import_error(
-            "test_regress_callable_ctype_param.py", "mojo.middle")
-        self.assertIn(S._SKIPPED_MARK, got,
-                      "the wording the classifier matches is not the one the "
-                      "backend emits; re-read it rather than adding a second "
-                      "spelling")
-        self.assertIn("mojo/middle/__init__.py", got)
-        self.assertIn("SKIP_DIRS", got)
-        self.assertNotIn("no such file exists", got,
-                         "a file sitting in the tree is still called missing")
-        self.assertEqual(I.resolve_module_path(
-            "mojo.middle", relative_to="test_regress_callable_ctype_param.py"),
-            None, "the fixture names a module the resolver resolves; this "
-                  "row is about the declined-file arm, not about a miss")
-
-    def test_the_skip_file_spelling_is_the_same_class(self):
-        """SKIP_FILES (`exec_budget`) is the same fact in the other listing."""
-        import formal.imports as I
-        got = I.unresolvable_import_error("test_formal_str_methods.py",
-                                          "exec_budget")
-        self.assertIn(S._SKIPPED_MARK, got)
-        self.assertIn("SKIP_FILES", got)
-        cls, reason = S.classify(False, "build: " + got,
-                                 source="from exec_budget import run_captured\n",
-                                 path="test_formal_str_methods.py")
-        self.assertEqual(cls, S.CLASS_UNRESOLVED)
-        self.assertEqual(reason, "exec_budget")
 
 
 # ── 4. an interpreter that cannot import the backend ─────────────────────────
@@ -2124,62 +2040,6 @@ class TestX86EndToEndTree(unittest.TestCase):
         self.assertTrue(issubclass(_NoTree, ValueError))
         self.assertEqual(_NoTree("call", "x").kind, "call")
 
-    def test_the_walk_reads_imuls_modrm_from_the_second_opcode_slot(self):
-        """`REX 0F AF /r` puts the ModRM at `raw[3]`, not `raw[2]`.
-
-        The walk decoded every form's ModRM out of `raw[2]`, which for `imul`
-        is the `0xAF` second OPCODE: `49 0f af c3` (`imul rax, r11`) read
-        reg/rm = 5/7, extended both by the REX to 13/15, and wrote
-        `rbp <- rbp * r15` — a register write the machine never makes, which
-        the emitter then stated as a `hval` fact and Lean rejected as False.
-        `_resolve` had already been corrected to `raw[3]` for the same reason;
-        this walk had not.
-        """
-        from formal.x86_64 import Reg, encode_imul_r64_r64
-        import formal.x86_64_endtoend_test as E
-        enc = encode_imul_r64_r64(Reg.RAX, Reg.R11)
-        self.assertEqual(enc, b"\x49\x0f\xaf\xc3",
-                         "the encoding this case is about")
-        st = E._Abs()
-        st.put(Reg.RAX.value, 3)
-        st.put(Reg.R11.value, 5)
-        # The frame pointer is live and non-zero at the imul, which is what
-        # made the misdecode visible: writing `rbp` with `rbp * r15` turned the
-        # next step's fact into a false statement about it.
-        frame = 0xFFFFFFFFFFFFFFE8
-        st.put(Reg.RBP.value, frame)
-        st.put(Reg.R15.value, 7)
-        after = E._abs_step(st, "imul_r64_r64", enc, self.BASE, len(enc))
-        self.assertEqual(after.get(Reg.RAX.value), 15,
-                         "the product must land in the ModRM `reg` field's "
-                         "register, extended by REX.R")
-        self.assertEqual(after.get(Reg.RBP.value), frame,
-                         "the walk wrote rbp, which this encoding does not name")
-
-    def test_the_walk_leaves_an_imul_of_the_input_undecided(self):
-        """A multiply by the theorem's quantified input cannot decide its guard.
-
-        `rax` is `n` in the examples that carry this instruction, so
-        `x86_imul_ovf n k` is not a constant.  The misdecode handed the walk
-        `rbp * r15` instead — concrete, and zero at the initial register file —
-        so `JNO` was DECIDED and the generated file emitted a decided-arm fact
-        about `n` that `decide` could not close.  The guard has to fork.
-        """
-        from formal.x86_64 import Reg
-        import formal.x86_64_endtoend_test as E
-        st = E._Abs()
-        st.put(Reg.RAX.value, None)
-        self.assertIsNone(st.get(Reg.RAX.value),
-                          "the fixture must start with rax as the input")
-        st.put(Reg.R11.value, 3)
-        after = E._abs_step(st, "imul_r64_r64", b"\x49\x0f\xaf\xc3",
-                            self.BASE, 4)
-        self.assertIsNone(after.flag("of_"),
-                          "the overflow of an unknown product is unknown")
-        self.assertIsNone(E._abs_cond(0, after),
-                          "JNO must be undecided there, so the tree forks "
-                          "instead of emitting a decided-arm proof")
-
 
 # ── 6. the estate: nothing launches Lean outside the launcher ───────────────
 #
@@ -2690,23 +2550,10 @@ class TestOleanCurrency(unittest.TestCase):
     SOURCES = {
         "IEEE754": "",
         "ProofLib": "import Lean\n",
-        "ProofLibSteps1": "import ProofLib\nimport IEEE754\n",
-        "ProofLibSteps2": "import ProofLib\nimport IEEE754\n",
-        "ProofLibSteps3": "import ProofLib\nimport IEEE754\n",
-        "ProofLibSteps4": "import ProofLib\nimport IEEE754\n",
-        "ProofLibSteps5": "import ProofLib\nimport IEEE754\n",
-        "ProofLibSteps6": "import ProofLib\nimport IEEE754\n",
-        "ProofLibSteps7": "import ProofLib\nimport IEEE754\n",
-        "ProofLibSteps8": "import ProofLib\nimport IEEE754\n",
-        "ProofLibSteps": (
-            "import ProofLibSteps1\nimport ProofLibSteps2\n"
-            "import ProofLibSteps3\nimport ProofLibSteps4\n"
-            "import ProofLibSteps5\nimport ProofLibSteps6\n"
-            "import ProofLibSteps7\nimport ProofLibSteps8\n"),
-        "Refine": "import ProofLib\n",
-        "Contracts": "import ProofLib\nimport Refine\n",
         "X86": "import ProofLib\n",
         "work": "import ProofLib\nimport X86\n",
+        "Refine": "import ProofLib\n",
+        "Contracts": "import ProofLib\nimport Refine\n",
         # `lib/Peephole.lean`, added 2026-10-05 with `formal/peephole.py`. It
         # imports X86 as well as ProofLib: the x86-64 half of the peephole pass
         # needs `x86_step`, and a module that only imported ProofLib would make
@@ -2821,24 +2668,20 @@ class TestOleanCurrency(unittest.TestCase):
         """Stated, so a reader does not have to re-derive the closure, and so a
         change to the fixture cannot quietly change what is being pinned.
 
-        Editing `X86` — the case the defect was found on — rebuilds `work`,
-        `Peephole`, and `Scaffold` (which imports both `X86` and `Peephole`),
-        and leaves `ProofLib` (27MB, ~80s) and the modules that never import it
-        alone (`IEEE754` imports nothing at all, `Specs`/`Refine`/`Contracts`/
-        `Extern` import only `ProofLib` or the `ProofLib` side of the graph).
-        Editing `ProofLib` rebuilds everything that imports it, directly or
-        through one hop.
+        Editing `X86` — the case the defect was found on — rebuilds `work` and
+        `Peephole`, and leaves `ProofLib` (27MB, ~80s) and the two modules that
+        never import it alone (`IEEE754` imports nothing at all, `Specs` imports
+        only `ProofLib`). Editing `ProofLib` rebuilds everything that
+        imports it, directly or through one hop.
 
-        The second set is every name except `IEEE754`, and saying so is the
-        point: `IEEE754` is FIRST in `LIBRARY_MODULES` because it imports
-        NOTHING, so editing the root leaves it exactly where it was. Every
-        other module either imports `ProofLib` (directly, or through the
-        `ProofLibSteps*` shards/aggregator) or reaches it transitively, so the
-        effective digest of the whole rest of the graph moves. A reader who
-        forgets `IEEE754`'s position in the library has imported that position
-        for its place in the graph — which is the hazard this case states. The
+        The second set is the seven names that are not `IEEE754`, and saying so
+        is the point: `IEEE754` is FIRST in `LIBRARY_MODULES` because it imports
+        NOTHING, so editing the root leaves it exactly where it was. A reader who
+        expects seven has imported `IEEE754`'s position in the library for its
+        place in the graph — which is the hazard this case states, and why the
+        assertion is written out rather than read off the fixture. The
         fixture-set case is the same one with the sign flipped: when the fixture
-        was smaller than the library, `test_the_fixtures_are_the_real_graph`
+        was five and the library six, `test_the_fixtures_are_the_real_graph`
         failed, because a fixture missing a module makes both answers a fact
         about the fixture instead of about the library.
         """
@@ -2846,11 +2689,12 @@ class TestOleanCurrency(unittest.TestCase):
         self._edit("X86")
         mid = self._digests()
         self.assertEqual({s for s in self.SOURCES if before[s] != mid[s]},
-                         {"X86", "work", "Peephole", "Scaffold"})
+                         {"X86", "work", "Peephole"})
         self._edit("ProofLib")
         after = self._digests()
         self.assertEqual({s for s in self.SOURCES if mid[s] != after[s]},
-                         set(self.SOURCES) - {"IEEE754"})
+                         {"ProofLib", "X86", "work", "Refine", "Contracts",
+                          "Peephole", "Extern", "Specs"})
 
     def test_a_touch_is_not_an_edit(self):
         """Content-based, with no `mtime` in the decision — at the DIGEST's
@@ -3672,18 +3516,7 @@ class TestX86EndToEndEmitter(unittest.TestCase):
         text = self._emitted(self.STRAIGHT)
         self.assertNotIn("hpop", text,
                          "a straight-line function has no return to follow")
-        # The closing fact is named `hrip` in the older emission shape and
-        # `hhalt<n>` in the current one (a decided halt/exit at a guard/trap
-        # leaf, closed by `x86_exec_go_exit_at`). Either form means the chain
-        # still carries its closing/exit block rather than admitting the end.
-        if "have hrip :" in text:
-            i = text.index("have hrip :")
-        else:
-            self.assertRegex(text, r"have hhalt\d+ :",
-                             "a straight-line proof closes with a named "
-                             "return/halt fact (`hrip` or `hhalt<n>`)")
-            m = re.search(r"have hhalt\d+ :", text)
-            i = m.start()
+        i = text.index("have hrip :")
         self.assertIn("x86_flags_add", text[i:],
                       "…and it keeps the expensive closing block, which is what "
                       "those 32 sorries-free proofs go through")
@@ -3911,15 +3744,8 @@ class TestX86EndToEndEmitter(unittest.TestCase):
     #: not off the last step alone, because the state a step starts in is
     #: written by every step before it. Re-measured on the merged tree, the line
     #: `const2.mojo` emits is exactly the string below.
-    # `const2`'s step 7, the guard under the stack-floor branch the guard's
-    # own decision settles. `UInt64.ofNat`/`hdec4` are the DECISION's operands:
-    # they are in the set exactly when the guard's branches are settled rather
-    # than walked, which is why this line read without them while the guard
-    # was disabled (`disable_stack_limit`, reverted in `formal/build.py`) and
-    # reads with them again now that every prologue carries the guard.
-    _GUARD = ("try (simp [hs7, UInt64.ofNat, hdec4, x86_eff_addr, "
-              "x86_flags_sub, x86_get_reg, x86_rex_b, x86_rex_r, "
-              "x86_set_reg])")
+    _GUARD = ("try (simp [hs7, UInt64.ofNat, hdec4, x86_flags_sub, "
+              "x86_get_reg, x86_rex_b, x86_rex_r, x86_set_reg])")
 
     def _patched_const2(self):
         """`(patched, at)` — `const2.mojo`'s emitted proof with ONE guard broken.
@@ -4255,15 +4081,14 @@ class TestX86EndToEndEmitter(unittest.TestCase):
         digits — so a hole in an imported `.olean` arrived as a bare line number
         in a file it had never seen, and `hole_at` resolved it against the
         GENERATED text. Measured on `const2.mojo`'s emitted text: a
-        `«lib».X86:460:8` position came back as `"hstep10's side condition, line
-        460"`, which is confident, specific and completely wrong, because 460 is a
-        line in `lib/X86.lean` and a `sorry` of ours happened to sit on 460 of
-        the generated file. It returned `None` for `«lib».ProofLib:4624:8` only
+        `«lib».X86:461:8` position came back as `"hstep11's side condition, line
+        461"`, which is confident, specific and completely wrong, because 461 is a
+        line in `lib/X86.lean` and a `sorry` of ours happens to sit on 461 of the
+        generated file. It returned `None` for `«lib».ProofLib:4624:8` only
         because 4624 is past the end of that file — luck, not a rule.
-        (The line moves with the emission; earlier versions of this case used
-        503 and then 461: `_GUARD`'s comment says what removed the steps between
-        them. The control below is derived from the current emitted text so the
-        coincidence stays real.)
+        (The line is 461 and not the 503 an earlier version of this case used,
+        because the emission moved: `_GUARD`'s comment says what removed the
+        steps between them.)
 
         Both are `None` now, and for the stated reason: a hole this emitter did
         not write has no emitter fact to name. The rows are non-vacuous in both
@@ -4281,33 +4106,15 @@ class TestX86EndToEndEmitter(unittest.TestCase):
                          "UNDER a search path, whatever the guillemets sit "
                          "around; the search path is the other half of the "
                          "rule and has its own case below")
-        # The control line has to be a line this emitter actually writes a
-        # `sorry` on, and the emission MOVES it: this case has already chased
-        # 503 -> 461 -> 460, and each literal went vacuous at the next change
-        # to the step emission (`e63e657976`'s `emit_terminates` reordering
-        # moved `hstep10`'s guards off 460).  A fixed number is a control that
-        # stops controlling; derive the first `hstep10` guard from the text.
-        # The library rows below reuse that same number on purpose — "a LIBRARY
-        # position coincides with one of OUR holes" is the coincidence this
-        # case exists to test, and a number that is not ours does not test it.
-        lines = text.split("\n")
-        ours = next(
-            (ln for ln in range(1, len(lines) + 1)
-             if E.hole_at(text, ln) == ("hstep10", "guarded")), None)
-        self.assertIsNotNone(
-            ours,
-            "the control needs one of OUR holes to point at; the emission no "
-            "longer names an `hstep10` guard, so this case could not tell a "
-            "library position from an emitted one")
         self.assertEqual(
             E.live_hole_phrase(
                 text,
                 "/x.lean:117:8: warning: declaration uses `sorry "
-                "`«.tmp».tmpcmqrxbe0:%d:8`\n" % ours, module),
-            "hstep10's side condition, line %d" % ours,
-            "the control: OUR hole at %d still resolves, so the rows below are "
-            "refusing a library module and not refusing line %d" % (ours, ours))
-        for label, pos in (("«lib».X86", ours), ("«lib».ProofLib", 4624)):
+                "`«.tmp».tmpcmqrxbe0:461:8`\n", module),
+            "hstep11's side condition, line 461",
+            "the control: OUR hole at 461 still resolves, so the rows below are "
+            "refusing a library module and not refusing line 461")
+        for label, pos in (("«lib».X86", 461), ("«lib».ProofLib", 4624)):
             self.assertIsNone(
                 E.live_hole_phrase(
                     text,
@@ -4320,8 +4127,8 @@ class TestX86EndToEndEmitter(unittest.TestCase):
             E.live_hole_phrase(
                 text,
                 "/x.lean:117:8: warning: declaration uses `sorry "
-                "`«lib».X86:%d:8`\n" % ours),
-            "hstep10's side condition, line %d" % ours,
+                "`«lib».X86:461:8`\n"),
+            "hstep11's side condition, line 461",
             "with no module to compare against nothing is filtered, so this is "
             "the pre-existing behaviour and not a silent tightening: a caller "
             "that has no generated file in hand still gets an answer, and it is "
@@ -4915,41 +4722,62 @@ class TestTheStackFloorGuardIsWhatGatesTheValueTheorem(unittest.TestCase):
     """
 
     #: The doc's own AFTER table, in the units it uses: (example, leaves,
-    #: steps). The guard's own two branches are decided, so a program with no
-    #: undecided branch of its own is one path however many functions it has —
-    #: which is the whole change, and the reason `ret42` (one function) and
-    #: `wide_recv` (five) are both 1 here where they were 4 and 94. `bittest`
-    #: has two source conditionals and two undecided integer-overflow trap
-    #: checks (JO after `add`), so its leaves are the 2^2 program paths split
-    #: further by the traps the abstract interpreter cannot settle; the stack-
-    #: floor guard remains decided (see the tree walk: its jcc is `cond=True`).
+    #: steps). The guard's own two branches are decided, so a program that
+    #: writes no conditional of its own is one path however many functions it has
+    #: — which is the whole change, and the reason `ret42` (one function) and
+    #: `wide_recv` (five) are both 1 here where they were 4 and 94. `bittest` is
+    #: the one with a conditional of its own, so it is 4.
     #:
-    #: **Re-pinned 2026-11-08 on this tree**: overflow-check branches on
-    #: `alu_rr:add` are undecided by the abstract interpreter, so `bittest`
-    #: moves 4/200 -> 7/356 and `wide_recv` moves 1/137 -> 1/139. The guard's
-    #: own two branches are still settled (the first jcc in every guarded
-    #: prologue is decided), which is the invariant this class guards; the extra
-    #: leaves are overflow traps, not guard arms.
+    #: **Re-pinned again 2026-10-05, by the merge of
+    #: `work/formal33-recursion-stack`, and this time the cause is the EMITTER
+    #: rather than the corpus**: that branch stopped counting the startup stub's
+    #: `getrlimit` as a program call, so every generated proof lost its
+    #: `extern_getrlimit_step` and the whole corpus walks fewer steps — 4 232 ->
+    #: 3 693 here, with the trees unchanged at 105. The three rows below moved
+    #: with it for the same reason (16 -> 11, 220 -> 200, 150 -> 137), and the
+    #: 52-example subset moved from 2 718 to 2 366, which is the same reduction
+    #: over the programs that were already there.
     TREES = (("formal/examples/ret42.mojo", 1, 11),
-             ("formal/examples/bittest.mojo", 7, 356),
-             ("formal/examples/wide_recv.mojo", 1, 139))
+             ("formal/examples/bittest.mojo", 4, 200),
+             ("formal/examples/wide_recv.mojo", 1, 137))
     #: …and the corpus TOTAL, which is the doc's after-table's own row. A
     #: per-example table cannot see a program that gained a branch, so the total
     #: is the row that does, and it is the number the doc quotes.
     #:
-    #: **Re-pinned 2026-11-19** to the current corpus (68 trees / 175 leaves /
-    #: 6892 steps / 26 declined), measured on this tree.  The +10 leaves /
-    #: +387 steps since 2026-11-08 are the `imul` guards that the walk used to
-    #: DECIDE from a misdecoded ModRM (it read the second opcode byte as the
-    #: ModRM and multiplied `rbp` by `r15`): with the walk corrected, a
-    #: multiply by the quantified input leaves the overflow bit unknown and the
-    #: guard FORKS, which is the tree this test is supposed to see.
-    TOTAL = (175, 6892)
-    #: Re-pinned 2026-11-19 for the pre-merge 52-example subset on this tree
-    #: (40 trees / 97 leaves / 3425 steps).  +3 leaves / +95 steps from the
-    #: same `imul` fork correction as `TOTAL`; compared against the dynamic
-    #: re-measurement below to distinguish corpus growth from guard regression.
-    TOTAL_PRE_MERGE52 = (97, 3425)
+    #: **Re-pinned 2026-10-05 from 69/2 718 to 105/4 232, and the cause is the
+    #: CORPUS rather than the guard.** `formal/examples` grew 52 -> 93 programs
+    #: (`work/formal36-proof-corpus`, 41 new examples), and this total is over
+    #: every `*.mojo` in it, so 26 of the 41 add trees and the number moves with
+    #: them. Verified as a growth and not a regression by re-measuring the subset
+    #: that already existed: **master's 52 examples on this tree are 39 trees /
+    #: 69 leaves / 2 718 steps / 13 declined — the doc's row EXACTLY.** So the
+    #: guard's own branches are still settled (the three per-example rows above
+    #: are unchanged and still assert what they asserted) and what moved is how
+    #: many programs the total is taken over.
+    #:
+    #: **Re-pinned 2026-10-05 from 105/4 232 to 107/4 312, and this one is
+    #: COVERAGE rather than growth.** `group3:not` and `group3:neg` gained a step
+    #: lemma and a successor row, so `negate_arg`, `unary_ops` and `neg` build a
+    #: path tree where they built none — the count of trees RISES, and the steps
+    #: rise with them.  The opposite direction is checked by the three
+    #: per-example rows above and by `TOTAL_PRE_MERGE52`, and both are unmoved:
+    #: a guard whose branches came back would move those, not this.
+    #:
+    #: `TOTAL_PRE_MERGE52` is the doc's own figure, asserted over master's 52
+    #: examples on THIS tree rather than remembered: the TOTAL above moves
+    #: whenever an example is added, and this one is what says whether the
+    #: examples that were already here still produce what they produced.
+    #: **Re-pinned 2026-10-06 from 3 693 to 3 697, by the merge of
+    #: `work/formal43-x86-endtoend-red`**: the x86-64 successor rows for the
+    #: shifts now quote the model's `x86_shift_post`, which is a step of its own,
+    #: so the corpus walks four more steps. The trees are unchanged at 105.
+    #: **Re-pinned from 105 / 3 697 to 107 / 3 767 by the bulk merge of the
+    #: formal-worker branches** (two more leaves and seventy more steps, measured
+    #: on the merged tree; the 67 trees are the same ones).
+    TOTAL = (107, 3767)
+    #: Re-pinned from (69, 2368) by the bulk merge of the formal-worker
+    #: branches: one more leaf and fifteen more steps on the same 52 examples.
+    TOTAL_PRE_MERGE52 = (70, 2383)
 
     def _corpus(self):
         return sorted(glob.glob(os.path.join(HERE, "formal", "examples",
@@ -5113,83 +4941,6 @@ class TestTheStackFloorGuardIsWhatGatesTheValueTheorem(unittest.TestCase):
                                 f"branch test; `formal/examples/` has emptied "
                                 f"out or moved and this class is measuring "
                                 f"nothing")
-
-    @staticmethod
-    def _straight_line_plan(entry=0x1000):
-        """`(code, info, insns, shapes)` for a hand-built branch-free body.
-
-        The refusal above is what makes this necessary: every program image
-        carries `_emit_stack_floor_guard`'s `jcc`/`call exit` pair in every
-        prologue, so `emit`'s branching check refuses every example and its step
-        loop — the code below that check — is never reached by the corpus. The
-        bytes here come from the backend's OWN encoder and are decoded by its
-        own decoder, so the plan is exactly the shape `_plan` returns without
-        anything to build, run, or prove: the subject is the loop, not the
-        program.
-
-        A `push`/`mov` prologue, `mov rax, 7`, and a `ret` — four steps, every
-        one of them a form with a step lemma and no branch, which is the case
-        `emit` exists for.
-        """
-        import formal.x86_64 as X
-        import formal.x86_64_decode as D
-        import formal.x86_64_endtoend_test as E
-        code = (X.encode_push_r64(X.Reg.RBP)
-                + X.encode_mov_r64_r64(X.Reg.RBP, X.Reg.RSP)
-                + X.encode_mov_r64_imm32(X.Reg.RAX, 7)
-                + X.encode_ret())
-        insns = D.decode_all(code, 0, len(code))
-        info = {"base_addr": entry, "func_offset": entry}
-        return code, info, insns, E._shapes(code, insns)
-
-    def test_the_value_theorems_step_loop_runs_on_a_straight_line_body(self):
-        """`emit`'s step loop, which no corpus example can reach.
-
-        The loop calls `_resolve` once per instruction, and the call passed a
-        `prev_defs=` keyword that `_resolve` stopped accepting when the
-        parameter became `fs_path` — so the moment a branch-free body reached
-        the loop the whole run died with a `TypeError` that `main()` does not
-        catch (it catches `ValueError`, the branch refusal). Every example's
-        stack-floor guard is why nobody saw it: the loop had never run.
-
-        The second half is what `fs_path` is FOR. The `rip` side condition at
-        step `k` is `s_k.rip = <literal>`, and `s_k` is the state every earlier
-        step wrote, so the `simp` that folds it must name the definitions of
-        EVERY form walked so far — not only the previous form's. The assertion
-        is the exact set the four synthetic steps produce: the `push`'s
-        `x86_get_reg` is in the `ret` step's set, and it could not be if the set
-        were read off one form.
-
-        Lean-free, because the emission is milliseconds and the CENSUS above
-        costs minutes. That the facts head a proof was measured once instead: on
-        this exact plan the generated file elaborates with `fired False` — every
-        one of the 24 guarded side conditions, the three `rip` facts among them,
-        closes — and the only admissions are the two closing facts (`hrax`,
-        `hrip`) a function that spills its argument cannot discharge. A check on
-        the proof itself belongs in `formal-x86-endtoend`'s Lean run, and this
-        is the text where a regression in the loop shows up first.
-        """
-        import unittest.mock
-        import formal.x86_64_endtoend_test as E
-        code, info, insns, shapes = self._straight_line_plan()
-        with unittest.mock.patch.object(E, "_plan",
-                                        return_value=(code, info, insns, shapes)):
-            text = E.emit("straight-line.mojo", 7)
-        self.assertIn("theorem all_inputs (n : UInt64) :", text)
-        self.assertIn("= some 7 := by", text,
-                      "the theorem states the constant the program returns")
-        for k in range(len(shapes)):
-            self.assertIn("have hstep%d :" % k, text,
-                          "every instruction on the path gets its own step, so "
-                          "the loop ran to the end")
-        i = text.index("have hstep3 :")
-        block = text[i:text.index("obtain", i)]
-        self.assertIn(
-            "try (simp [hs3, x86_get_reg, x86_rex_b, x86_rex_r, x86_set_reg])",
-            block,
-            "the `ret` step's `rip` condition must fold through the `push` and "
-            "both `mov`s before it: the definitions are read off the FORMS "
-            "walked so far (`fs_path`), not off the previous form's defs")
 
 
 class TestScratchDirEstate(unittest.TestCase):

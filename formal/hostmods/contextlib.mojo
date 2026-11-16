@@ -50,8 +50,9 @@ WHAT IS NOT HERE, AND WHY
     caller would read an empty buffer as "the program printed nothing".
   * `contextmanager` — a DECORATOR over a generator function. Both halves are
     refused here: a decorator on a function OR a class is silently DROPPED by
-    both backends, so `@contextmanager` would build and turn the generator
-    function into an ordinary one that returns a generator nobody consumes.
+    both backends (`bugs/hard/COMPILE_FAIL_decorator_application_dropped.md`), so
+    `@contextmanager` would build and turn the generator function into an ordinary
+    one that returns a generator nobody consumes.
   * `closing` — LOOKED LIKE `nullcontext` AND IS NOT, which is why it is worth
     naming. `with closing(x) as y:` needs `y` to be `x.close()`'s result while
     the manager holds `x` itself, so it needs TWO words — and this path has one.
@@ -100,11 +101,11 @@ struct nullcontext:
     var enter_result: Int = 0
     var exit_result: Int = 0
 
-    def __enter__(self) -> Int:
+    fn __enter__(self) -> Int:
         """`__enter__` returns `enter_result`, which is what the `as` name binds."""
         return self.enter_result
 
-    def __exit__(self) -> Int:
+    fn __exit__(self) -> Int:
         """`__exit__` returns `exit_result` — False in CPython, so nothing is suppressed.
 
         Nothing can be suppressed here in any case: this path has no unwinder,

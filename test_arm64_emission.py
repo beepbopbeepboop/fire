@@ -28,7 +28,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from exec_budget import run_captured
+from exec_budget import RUN_TIMEOUT_S
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
@@ -55,7 +55,7 @@ def build_and_run(source, tmpdir, name):
                        timeout=BUILD_TIMEOUT, cwd=HERE)
     check(b.returncode == 0,
           f"build failed: {(b.stderr or b.stdout).strip()[-300:]}")
-    r = run_captured([exe])
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     dis = subprocess.run(["otool", "-tv", exe], capture_output=True,
                          text=True).stdout
     return r.returncode, _code_only(dis), r.stdout
@@ -215,7 +215,7 @@ CCMP_CASES = [
 # source says `1 0`, because `Assembler.resolve()` had no TBZ/TBNZ arm and kept
 # imm14 = 0 — and then the arm it got preserved the wrong bits and tested bit 0.
 # Both are invisible to a byte comparison, which is the lesson in
-# the arm64 instruction-coverage survey §"Comparing instruction bytes is
+# `bugs/FORMAL_arm64_instruction_coverage.md` §"Comparing instruction bytes is
 # not comparing instructions"; the value assertion below is what caught them
 # and the self-branch assertion is what would have caught the first.
 TBZ_CASES = [
@@ -336,7 +336,12 @@ def test_csel_emitted_and_correct(tmpdir, verbose):
 
 
 def test_ccmp_emitted_and_correct(tmpdir, verbose):
-    _ccmp_cases(tmpdir, verbose)
+    # The lowering is opt-in (see `CCMP_LOWERING` in formal/arm64_codegen.py).
+    os.environ["FIRE_CCMP_LOWERING"] = "1"
+    try:
+        _ccmp_cases(tmpdir, verbose)
+    finally:
+        os.environ.pop("FIRE_CCMP_LOWERING", None)
 
 
 def _ccmp_cases(tmpdir, verbose):

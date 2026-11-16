@@ -98,7 +98,7 @@ Other measured footprints (same gates):
     interpreter and the JIT): **34.9 GB and 52.2 GB on two runs of the identical corpus**
     at the same 2163 s wall, also capped at `small`. A 1.5x spread between two
     deterministic runs is the scheduler, not the workload — see
-    `PERF_stdlib_tests_peaks_35_to_52gb_on_the_same_run`.
+    `PERF_stdlib_tests_peaks_35_to_52gb_on_the_same_run.md`.
   The 46.2 and 52.2 are memcap's SUMMED tree RSS, which `procrun.tree_usage` documents
   as an over-count when many processes share pages, so they are upper bounds and the
   unique-pages measurement that would settle both classes is written down in
@@ -112,7 +112,7 @@ Other measured footprints (same gates):
   generated proof, not concurrency. **The cause is `mem_read_bytes`'s `ite` chain
   over a 113-equation successor nest**, which `formal/x86_64_endtoend_test.py`'s
   `_concrete_read` rebuilds to evaluate one closing read;
-  `FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps` measures
+  `bugs/FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps.md` measures
   where it crosses (`const2` 19 equations / 1.4 GB, an 8-argument call 113 / 6.5 GB
   and an ABORT). It is a per-step-invariant problem and not a size problem, so
   raising `-M` would move the ceiling and not the curve. Registered as `module`
@@ -120,10 +120,9 @@ Other measured footprints (same gates):
 
 ## Why this is one bug and not many
 
-`CODEGEN_bootstrap_resource_blowup` records the ~192 GB runaway and its attribution.
-The self-hosted binary used to allocate boxed values and never free them; the conservative
-collector (`doc/GC.md`) is now always on and reclaims what is unreachable. It cannot shrink a
-working set that is genuinely live, so any algorithm that re-derives one per iteration, per function or per
+`bugs/hard/CODEGEN_bootstrap_resource_blowup.md` records the ~192 GB runaway and its attribution.
+The self-hosted binary allocates boxed values and never frees them (no garbage collector, no
+regions), so any algorithm that re-derives a working set per iteration, per function or per
 pass turns into gigabytes: the round-5 regression is exactly that shape, one loop in one
 pass, and the pre-pass cost above is the same thing at the whole-closure scale. Fixes that
 shrink one allocation site help by the amount of that site; the durable fix is that the
@@ -170,18 +169,3 @@ Verification of any fix here is heavy by nature (it rebuilds the self-host chain
 the integrator's job: `python3 tools/integrate.py --only <task> --jobs mojoc ab-native
 native-dumpfull`, with the before/after peaks reported, and the `leaks` report on
 `fire.py` attached to the fix.
-
-## `formal-dylib`: 4.58 GB, measured 2026-11-16
-
-`test_formal_dylib.py` was classed `tiny` (4 GB) from a 0.1 GB peak its own
-branch measured. Re-measured with `/usr/bin/time -l`: **peak RSS 4.58 GB**,
-263 s wall, `PASS=*** FAIL=3`. At the 4 GB class the suite killed it before it
-finished (`RESOURCE ... not a verdict on the output`), which also meant the
-job's `expect=3` could not be verified in either direction. Re-classed to
-`small` (8), with a `memwhy` pointing here.
-
-This is a debt under the standard above, not a fact about the workload: the
-4.58 GB is the Lean dylib contract proof over the whole export closure, and
-nothing here says it should need that. The three failures it then reported were
-`DylibExport.Total` obligations over a false statement, since fixed (the emitter
-now declines the claim); the job passes.

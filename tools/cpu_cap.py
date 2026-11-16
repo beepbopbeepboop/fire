@@ -12,17 +12,13 @@ loop therefore stops itself, instead of running for days.
 Policy (tools/cpu_policy.json): the default starts at 2 hours. A task may ask for more, up to the
 ceiling (7 days), with --hours. `ratchet` only ever LOWERS the default: it is set to twice the 90th
 percentile of recent measured runs, never below the floor (10 minutes), and only once there are at
-least FLOOR_RUNS measured runs. Records live in the fleet control directory's cpu/ subdir —
-control.ctl_dir(), the one funnel for live control data across every copy of the tree (worktrees,
-sibling checkouts): MAIN/.git/control is that directory only from the main checkout, and diverges
-or breaks everywhere else (.git is a FILE in a worktree)."""
+least FLOOR_RUNS measured runs. Records live in .git/control/cpu/, one JSON file per run."""
 import argparse, glob, json, os, resource, signal, subprocess, sys, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, HERE)
-import control as C
+MAIN = os.path.dirname(HERE)
 POLICY = os.path.join(HERE, "cpu_policy.json")
-RECDIR = os.path.join(C.ctl_dir(), "cpu")
+RECDIR = os.path.join(MAIN, ".git", "control", "cpu")
 FLOOR_RUNS = 5
 GRACE_S = 60
 
@@ -42,25 +38,7 @@ def wrap(name, hours, argv):
         resource.setrlimit(resource.RLIMIT_CPU, (cap, cap + GRACE_S))
 
     p = subprocess.Popen(argv, preexec_fn=limit)
-
-    # A TERM (or INT/HUP) to the wrapper is passed to the child, and the wrapper exits when the child does, so the
-    # run's CPU is still recorded. Without this, killing the wrapper orphaned the child (2026-11-10: the README worker's
-    # opencode kept running after its wrapper died). A child that ignores TERM for GRACE_S is KILLed, so the wrapper
-    # cannot outlive a stop request.
-    def forward(signum, _frame):
-        if p.poll() is None:
-            p.send_signal(signal.SIGTERM)
-            signal.signal(signal.SIGALRM, escalate)
-            signal.alarm(GRACE_S)
-
-    def escalate(_signum, _frame):
-        if p.poll() is None:
-            p.kill()
-
-    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(s, forward)
     rc = p.wait()
-    signal.alarm(0)
     ru = resource.getrusage(resource.RUSAGE_CHILDREN)
     cpu = ru.ru_utime + ru.ru_stime
     rec = {"name": name, "cpu_s": round(cpu, 1), "cap_s": cap, "exit": rc,

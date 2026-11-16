@@ -61,15 +61,13 @@ import re
 import mojo.middle.types as gimple_ctypes
 import mojo.middle.exprtypes as gimple_exprtypes
 import mojo.middle.iter_factory as iter_factory
-from mojo.middle.exprtypes import _walk_ast_invalidate, _walk_ast
+from mojo.middle.exprtypes import _walk_ast_invalidate
 from mojo.middle.closures import closure_lifted_name
 from mojo.middle.funcs_shared import _scan_from_imports_flat
 from fire_compiler import (
     _BUILTIN_TRAITS, CallExpr, FloatLiteral, FromImportStmt, FunctionDef,
-    IdentExpr, IntLiteral, MemberExpr, Parser, ReturnStmt, StringLiteral,
-    StructDef, SubscriptExpr, TupleExpr, VarDecl, _as_callexpr_node,
-    _as_funcdef_node, _as_ident_node, _as_member_node, _as_structdef_node,
-    py_tokenize,
+    IdentExpr, IntLiteral, MemberExpr, Parser, StringLiteral, StructDef,
+    SubscriptExpr, TupleExpr, VarDecl, py_tokenize,
 )
 
 # Literal expression -> the exact Mojo type the elaborator should bind for it.
@@ -248,13 +246,7 @@ def _mentions(ann: str):
     out = []
     for base, bs, open_at, close in found:
         inner = ann[open_at + 1:close].strip()
-        # Empty pieces dropped: a substituted annotation can carry a
-        # trailing comma (`_LinkedListIter[Int,origin_of(self),
-        # forward=False,]` in a concrete `__reversed__` return), and the
-        # parser accepts that spelling -- an empty "argument" must not
-        # fail the concreteness gate and silently un-enqueue the mention.
-        args = ([a.strip() for a in gimple_exprtypes._split_top_level_commas(inner)
-                 if a.strip()]
+        args = ([a.strip() for a in gimple_exprtypes._split_top_level_commas(inner)]
                 if inner else [])
         out.append((base, args, bs, close + 1))
     return out
@@ -268,14 +260,14 @@ def _literal_type(node) -> str:
         if isinstance(node, cls):
             return name
     if isinstance(node, IdentExpr):
-        if gimple_ctypes.TypeLattice.is_none_type(node.name):
+        if node.name == 'None':
             return 'NoneType'
         if node.name in ('True', 'False'):
             return 'Bool'
     return ''
 
 
-def _literal_args(node: CallExpr) -> list:
+def _literal_args(node) -> list:
     """Mojo type arguments for `node`'s arguments when EVERY one of them is a
     literal this pass knows; otherwise None (the caller then refuses)."""
     if not node.args:
@@ -311,11 +303,6 @@ class _Work:
         # `monomorphize_source`'s part-4 parameters): the queue key is the
         # only identity that survives between the seed and `_materialize`.
         self.variadic_meta: dict = {}
-        # (fn base, type args) -> the CALL's runtime argument count, so
-        # `_materialize` picks the same same-named generic overload
-        # `extract_fn_source(..., arg_count=...)` picked during the seed
-        # (`exit()` vs `exit[intable](code)`).
-        self.fn_arg_count: dict = {}
 
     def enqueue(self, key, depth, queue):
         if key not in self.alias:
@@ -333,7 +320,7 @@ def _module_src(gen, base, kind):
     if not path:
         return None
     try:
-        return gen._generic_source_text(path)
+        return open(path).read()
     except OSError:
         return None
 
@@ -346,22 +333,10 @@ def _callee_kind(gen, name):
     return None
 
 
-def _type_expr_arg_ann(gen, e):
-    """`_type_expr_to_ann` plus the DottedLiteral value argument (`.int`,
-    `.float32`) that the in-TU seed renders and the `.o` route deliberately
-    does not. See `_bracket_args`."""
-    ann = gen._type_expr_to_ann(e)
-    if not ann and type(e).__name__ == 'DottedLiteral':
-        _p = getattr(e, 'path', '')
-        if isinstance(_p, str) and _p:
-            ann = '.' + _p
-    return ann
-
-
 def _bracket_args(gen, sub):
     idx = sub.index
     elems = idx.elements if isinstance(idx, TupleExpr) else [idx]
-    return [_type_expr_arg_ann(gen, e) for e in elems]
+    return [gen._type_expr_to_ann(e) for e in elems]
 
 
 def _live_aliases(work):
@@ -378,7 +353,7 @@ def _scope_names(scope) -> frozenset:
     """Every name the enclosing function binds: its runtime and bracketed
     parameters, and its locals (`comptime` values included). Empty at module
     level, where nothing is a parameter."""
-    if not scope:
+    if scope is None:
         return frozenset()
     _name, func_node, locals_map = scope
     names = set(locals_map)
@@ -470,182 +445,6 @@ def _fn_bracket_kinds(module_src, base):
         is_trait = any(p in traits for p in head_parts)
         kinds.append((name.strip(), is_trait))
     return kinds
-
-
-def _fn_arg_mojo_mention(gen, expr):
-    """The Mojo type a `Scalar[...]`/`SIMD[...]` constructor expression names,
-    or None. `Scalar[X](v)` IS `SIMD[X, 1]` — the fact that lets a callee's
-    `SIMD[.bool, size]` annotation bind `size` when the call omits it, which
-    is how `splat[.int](...)` (whose `size` is inferred, not passed) is
-    instantiated."""
-    if not isinstance(expr, CallExpr):
-        return None
-    if not (isinstance(expr.func, SubscriptExpr)
-            and isinstance(expr.func.obj, IdentExpr)):
-        return None
-    base = expr.func.obj.name
-    if base not in ('Scalar', 'SIMD'):
-        return None
-    idx = expr.func.index
-    elems = idx.elements if isinstance(idx, TupleExpr) else [idx]
-    anns = [_type_expr_arg_ann(gen, e) for e in elems]
-    if not anns or not anns[0]:
-        return None
-    if base == 'Scalar':
-        return 'SIMD[%s, 1]' % anns[0]
-    return 'SIMD[%s]' % ', '.join(anns)
-
-
-def _fn_template_has_comptime_control(tmpl) -> bool:
-    """Whether a generic function template uses `comptime if/for` in its body.
-
-    A value bracket argument can be substituted textually only when nothing in
-    the body DISPATCHES on it; a `comptime if` over a freshly substituted
-    value is exactly the shape `_fn_args_are_types` refuses value parameters
-    for. Absence of that control flow is what makes the substitution in
-    `_materialize` a faithful instantiation."""
-    try:
-        for s in Parser(py_tokenize(tmpl)).parse_module():
-            if not isinstance(s, FunctionDef):
-                continue
-            for n in _walk_ast(s.body):
-                if type(n).__name__ in ('ComptimeIfStmt', 'ComptimeForStmt',
-                                        'ComptimeVarStmt', 'ComptimeBranch'):
-                    return True
-    except Exception:
-        return True
-    return False
-
-
-def _bind_simd_mentions(tmpl, mojos):
-    """`{bracket_param: value}` inferred from arguments whose Mojo type the
-    call site spells as a `Scalar[X]`/`SIMD[X, N]` constructor mention.
-
-    Deliberately local to the omitted-leading-parameter path: the global
-    `elaborate._unify_param_ann` must NOT widen for this, because the `.o`
-    route also calls it and a wider binding there re-instantiates templates
-    that used to decline (measured: a `max_finite[.float64]` whose
-    monomorphized body fails gcc, and a bfloat16 SIMD instantiation that
-    trips a comptime assertion — both surfaced as stdlib dylib skips)."""
-    params = None
-    try:
-        for s in Parser(py_tokenize(tmpl)).parse_module():
-            if isinstance(s, FunctionDef):
-                params = [p[0] for p in (s.params or [])]
-                anns = [p[1] for p in (s.params or [])]
-                break
-    except Exception:
-        # `extract_fn_source` can hand back an indented fragment (a
-        # method-shaped `scatter` template, measured when a grafted
-        # `_LinkedListIter[...]` body that calls it was walked): no SIMD
-        # mention can be read from it, so decline -- the caller then
-        # takes its old path instead of the whole compile dying on a
-        # parse error in a template it only meant to peek at. Mirrors
-        # the guarded parse just above (_fn_has_comptime_bodies).
-        return {}
-    if not params:
-        return {}
-    import elaborate as el
-    pnames = set(el.type_param_names(tmpl))
-    out = {}
-    for i in range(len(params)):
-        if i >= len(mojos):
-            break
-        am = mojos[i]
-        if not isinstance(am, str):
-            continue
-        _am = re.match(r'^SIMD\[\s*([^,\[\]]+)\s*(?:,\s*([^,\[\]]+)\s*)?\]$',
-                       am.strip())
-        if _am is None:
-            continue
-        _a0 = _am.group(1).strip()
-        _a1 = (_am.group(2) or '1').strip()
-        _ann = anns[i] if isinstance(anns[i], str) else ''
-        _ann = _ann.strip()
-        _ms = re.match(r'^Scalar\[\s*([^,\[\]]+)\s*\]$', _ann)
-        _mv = re.match(r'^SIMD\[\s*([^,\[\]]+)\s*(?:,\s*([^,\[\]]+)\s*)?\]$', _ann)
-        if _ms is not None:
-            if _ms.group(1) in pnames:
-                out.setdefault(_ms.group(1), _a0)
-        elif _mv is not None:
-            if _mv.group(1) in pnames:
-                out.setdefault(_mv.group(1), _a0)
-            if _mv.group(2) is not None and _mv.group(2) in pnames:
-                out.setdefault(_mv.group(2), _a1)
-    return out
-
-
-def _merged_fn_args(work, base, n):
-    """The bracket arguments for a generic FUNCTION call that omits leading
-    parameters, or None. Explicit arguments bind to the TRAILING parameters
-    (Mojo infers a leading parameter that appears in the signature's own
-    parameter types); the prefix is inferred from the call's argument
-    annotations. Returns None when the call is not that shape, so its old path
-    is untouched."""
-    if not (isinstance(n.func, SubscriptExpr) and isinstance(n.func.obj, IdentExpr)):
-        return None
-    explicit = _bracket_args(work.gen, n.func)
-    if not explicit or not all(_is_concrete(a) for a in explicit):
-        return None
-    import elaborate as el
-    module_src = _module_src(work.gen, base, 'fn')
-    if module_src is None:
-        return None
-    tmpl = el.extract_fn_source(module_src, base, arg_count=len(n.args or []))
-    if tmpl is None:
-        return None
-    params = el.type_param_names(tmpl)
-    if not params or len(explicit) >= len(params):
-        return None
-    skip = len(params) - len(explicit)
-    mojos = []
-    for a in (n.args or []):
-        mojos.append(_fn_arg_mojo_mention(work.gen, a))
-    inferred = _bind_simd_mentions(tmpl, mojos)
-    merged = []
-    for i in range(len(params)):
-        if i < skip:
-            v = inferred.get(params[i])
-            if v is None:
-                return None
-            merged.append(v)
-        else:
-            merged.append(explicit[i - skip])
-    return merged
-
-
-def _fn_args_bindable(work, base, args, merged_from_omission,
-                      literal_inference=False, arg_count=None) -> bool:
-    """Whether the in-TU materializer may instantiate this call's args.
-    Type parameters only, as before — except for an OMITTED-LEADING-PARAMETER
-    call whose inferred arguments include value parameters (`splat[.int]`'s
-    `dtype`): those are textually substituted and are safe only when the
-    template body has no comptime dispatch to fold (see
-    `_fn_template_has_comptime_control`).
-
-    `literal_inference` marks args that came from `_infer_fn_args`, which binds
-    a bracket parameter ONLY through an annotation that IS that parameter
-    (`code: intable`). Such a binding is a genuine type argument even when the
-    bound trait name is not visible to `_fn_bracket_kinds` (e.g. `Intable`
-    imported from std.traits), which is why the trait-shaped test below cannot
-    answer for it."""
-    if literal_inference:
-        for _a in args:
-            if not _is_concrete(_a):
-                return False
-        return True
-    if _fn_args_are_types(work, base, args):
-        return True
-    if not merged_from_omission:
-        return False
-    import elaborate as el
-    module_src = _module_src(work.gen, base, 'fn')
-    if module_src is None:
-        return False
-    tmpl = el.extract_fn_source(module_src, base, arg_count=arg_count)
-    if tmpl is None:
-        return False
-    return not _fn_template_has_comptime_control(tmpl)
 
 
 def _fn_args_are_types(work, base, args) -> bool:
@@ -743,11 +542,11 @@ def _infer_fn_args(work, base, node):
     c_ctys = [_LITERAL_C_TYPES.get(t) for t in lits]
     if any(c is None for c in c_ctys):
         return None
-    tmpl = elaborate.extract_fn_source(module_src, base, arg_count=len(node.args))
+    tmpl = elaborate.extract_fn_source(module_src, base)
     if not tmpl:
         return None
     try:
-        return elaborate.infer_type_args(tmpl, c_ctys, [])
+        return elaborate.infer_type_args(tmpl, c_ctys)
     except Exception as e:
         work.refuse(f'{base}(<literals>): {type(e).__name__}: {e}')
         return None
@@ -813,7 +612,7 @@ def _d2_ctor_args(work, base, node):
         if not tparams:
             work.refuse(f'{base}[...]: {base!r} is not generic in its home module')
             return None
-        targs = elaborate.bind_type_args(tmpl, [], False)
+        targs = elaborate.bind_type_args(tmpl, [])
         if targs is None:
             work.refuse(f'{base}[...]: a bracket parameter has no provable default')
             return None
@@ -828,25 +627,8 @@ def _d2_ctor_args(work, base, node):
 # pointer), so materializing one as a real struct would disagree with every
 # other site that reads the word. `test_optional`'s `a[]` is the measured
 # casualty (`Optional_..___getitem__` called with the wrong arity).
-#
-# ONE table, two readers: this module's in-TU route below and
-# `emit_resolve._materialize_generic_struct_mentions` (the `.o` route's
-# annotation hook) must decline the same bases, or the two materialization
-# routes disagree about what a mention means. The second reader was added when
-# the 2-argument `Pointer[T, origin]` bracket started binding (the
-# prelude-`sort` work): `std/memory/pointer.mojo`'s own
-# `Pointer[Bool, MutOrigin]` annotation then materialized a REAL struct
-# (`_mlir_value` a struct field) in an instance TU where every other site reads
-# the erased word, and the instance died on `int64_t _Bool * _t3 = _t4;`
-# ("non-trivial conversion in 'var_decl'") — compile_stdlib's one unexpected
-# failure.
-# The wider "never a real struct" set the in-TU route must decline too: the
-# word structs above plus the scalar-erased `SIMD`/`Scalar` builtins
-# (`gimple_ctypes.NEVER_MATERIALIZED_STRUCTS`). One table, shared with the
-# `.o` route (`emit_resolve._ensure_generic_struct` and its annotation
-# materializer), because a base one route materializes and the other erases is
-# a disagreement in the generated C.
-_NEVER_MATERIALIZED_STRUCTS = gimple_ctypes.NEVER_MATERIALIZED_STRUCTS
+_ERASED_WORD_STRUCTS = frozenset(('Optional', 'OptionalReg', 'Pointer',
+                                 'UnsafePointer'))
 
 
 def _positional_bracket_ctor_args(work, base, node):
@@ -869,11 +651,11 @@ def _positional_bracket_ctor_args(work, base, node):
     # overloaded `__getitem__` is exactly what this branch looks for: pulling
     # `List[String]()` in-TU lowered its slice lambda's `-> T` as `int64_t`
     # (`invalid conversion in gimple call`, std/os/os.mojo).
-    if (base in _NEVER_MATERIALIZED_STRUCTS or base in _IN_TU_LIST_BASES
+    if (base in _ERASED_WORD_STRUCTS or base in _IN_TU_LIST_BASES
             or base in gimple_ctypes._TYPE_MAP):
         return None
     dups = _duplicated_method_names(work.gen, base)
-    if _dups_subset_of_protocol(dups):
+    if not dups or dups <= _ITERATION_PROTOCOL:
         return None
     # Be permissive for LinkedList/List (needed for struct element registration):
     # compute the bracket args directly so a single-letter struct element name
@@ -1055,21 +837,7 @@ def _protocol_only_overloads(gen, base) -> bool:
     `the user-iterator next() bug (doc deleted in db724c4d6)` for
     the measurement of what widening this costs."""
     dups = _duplicated_method_names(gen, base)
-    dset: set = dups
-    return len(dset) > 0 and _dups_subset_of_protocol(dset)
-
-
-def _dups_subset_of_protocol(dups0) -> bool:
-    """`dups <= _ITERATION_PROTOCOL` (an empty set is a subset), spelled as a loop over a
-    typed set: `_duplicated_method_names` reads its answer out of `_OVERLOAD_CACHE`, a dict
-    read that erases the value to a word in the self-hosted compiler, where the set-subset
-    `<=` on it lowers to an int-vs-set ordering compare and raises."""
-    dups: set = dups0
-    for d in dups:
-        ds: str = d
-        if ds not in _ITERATION_PROTOCOL:
-            return False
-    return True
+    return bool(dups) and dups <= _ITERATION_PROTOCOL
 
 
 def _duplicated_method_names(gen, base) -> frozenset:
@@ -1572,7 +1340,7 @@ def _find_fn_def(name, scope, stmts: list):
     identifier a kind-None return (`_MapIterator[function]`) passes must
     resolve to one of these, so a bare TYPE arg can never bind the function
     slot (the kw arm predates this gate and cannot spell a type arg)."""
-    if scope:
+    if scope is not None:
         _fn_name, func_node, _locals = scope
         for s in (getattr(func_node, 'body', None) or []):
             if isinstance(s, FunctionDef) and getattr(s, 'name', None) == name:
@@ -1660,7 +1428,7 @@ def _fn_value_name(fn_name, scope):
       bound-method VALUE (env pointer + code pointer), not a callable by
       name, and the spliced body can only call a plain function.
     """
-    if not scope:
+    if scope is None:
         return fn_name, None
     _func_name, func_node, locals_map = scope
     body = getattr(func_node, 'body', None) or []
@@ -1721,7 +1489,7 @@ def _seed_one_factory(gen, work, mm, base, node, scope, stmts: list, import_map,
     if depth > 4:
         work.refuse(f'{base}(...): nested factory depth exceeds 4')
         return None
-    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
+    locs = scope[2] if scope is not None else None
     args = getattr(node, 'args', None) or []
     home = _factory_home(gen, import_map, base)
     if not home:
@@ -2164,7 +1932,7 @@ def _seed_multi_factory(gen, work, mm, base, node, scope, stmts: list, import_ma
     if depth > 4:
         work.refuse(f'{base}(...): nested factory depth exceeds 4')
         return None
-    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
+    locs = scope[2] if scope is not None else None
     args = getattr(node, 'args', None) or []
     factory_names = set(getattr(gen, '_imported_generics', {}))
     # Part 5 (2026-10-22): the struct-fn container kind (a local function
@@ -2378,7 +2146,7 @@ def _seed_out_res_factory(gen, work, mm, base, node, scope, stmts: list, import_
     args = getattr(node, 'args', None) or []
     if not args:
         return None   # zero-arg out-res: no measured lifting shape
-    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
+    locs = scope[2] if scope is not None else None
     factory_names = set(getattr(gen, '_imported_generics', {}))
     # The module's OWN top-level structs: the user-iterator constructor
     # argument (`zip(TestIter(2, {2}), ...)` — part 4) resolves against
@@ -2782,7 +2550,7 @@ def _seed_direct_ctor(gen, work, mm, base, node, fsrc, home, scope, stmts: list,
         work.refuse(f'{base}(...): {len(args_nodes)} value args for '
                     f'{len(tparams)} type parameters')
         return None
-    locs = scope[2] if scope else None  # truthiness: a None argument is the word 0 in the compiled compiler
+    locs = scope[2] if scope is not None else None
     struct_names = {st.name for st in (stmts or ())
                     if type(st).__name__ == 'StructDef'}
     targs = []
@@ -2897,7 +2665,7 @@ _SITER_RETURN = {
 }
 _SITER_C = {
     '_SIterBytes': [
-        'static inline _SIterBytes * _alloc__SIterBytes (char *s)',
+        '_SIterBytes * _alloc__SIterBytes (char *s)',
         '{',
         '  _SIterBytes *p = (_SIterBytes *)malloc (sizeof (_SIterBytes));',
         '  p->__mojo_type_id = 0;',
@@ -2912,7 +2680,7 @@ _SITER_C = {
         f'idom every in-TU raise-exhaustion wrapper spells (the tag is the '
         f'crc32 of the class name, the runtime hardcodes it for the builtin '
         f'exceptions). */',
-        'static inline int64_t _SIterBytes___next__ (_SIterBytes *self)',
+        'int64_t _SIterBytes___next__ (_SIterBytes *self)',
         '{',
         '  if (self->index >= self->len) {',
         f'    mojo_exc_type_set ({_SITER_STOPITER_ID});',
@@ -2929,7 +2697,7 @@ _SITER_C = {
         'payload word (measured: the Optional(2) ctor answers the payload '
         'word, None is 0), so slot 1 is the same count. Free len(<local>) '
         'reads slot 1 through this (the emit_calls bounds branch). */',
-        'static inline MojoList * _SIterBytes_bounds (_SIterBytes *self)',
+        'MojoList * _SIterBytes_bounds (_SIterBytes *self)',
         '{',
         '  int64_t rem = self->len - self->index;',
         '  MojoList *t = mojo_list_new ();',
@@ -2941,7 +2709,7 @@ _SITER_C = {
         '}',
     ],
     '_SIterCodepoints': [
-        'static inline _SIterCodepoints * _alloc__SIterCodepoints (char *s)',
+        '_SIterCodepoints * _alloc__SIterCodepoints (char *s)',
         '{',
         '  _SIterCodepoints *p = (_SIterCodepoints *)malloc (sizeof (_SIterCodepoints));',
         '  p->__mojo_type_id = 0;',
@@ -2953,7 +2721,7 @@ _SITER_C = {
         '/* family S: the UTF-8 decoder the CodepointsIter pins (1-/2-/3-/'
         '4-byte sequences; the test string "a\\u0301" answers 97 then 0x0301 '
         'and "߷കൈ\\U0001f30d!" answers its 6 codepoints). */',
-        'static inline int64_t _SIC_cp_at (unsigned char *u, int64_t i)',
+        'static int64_t _SIC_cp_at (unsigned char *u, int64_t i)',
         '{',
         '  int64_t c0 = u[i];',
         '  int64_t cp;',
@@ -2966,14 +2734,14 @@ _SITER_C = {
         '  for (k = 1; k < n; k++) { cp = (cp << 6) | (u[i + k] & 0x3F); }',
         '  return cp;',
         '}',
-        'static inline int64_t _SIC_cp_len (int64_t c0)',
+        'static int64_t _SIC_cp_len (int64_t c0)',
         '{',
         '  if (c0 < 0x80) { return 1; }',
         '  if (c0 < 0xE0) { return 2; }',
         '  if (c0 < 0xF0) { return 3; }',
         '  return 4;',
         '}',
-        'static inline int64_t _SIterCodepoints___next__ (_SIterCodepoints *self)',
+        'int64_t _SIterCodepoints___next__ (_SIterCodepoints *self)',
         '{',
         '  int64_t c0;',
         '  int64_t cp;',
@@ -3000,7 +2768,7 @@ _SITER_C = {
         'exhaustion answers 0 and a codepoint answers its ordinal, which '
         'never collides (the tests never read codepoint 0 through next()). '
         'peek_next does not advance. */',
-        'static inline int64_t _SIterCodepoints_next (_SIterCodepoints *self)',
+        'int64_t _SIterCodepoints_next (_SIterCodepoints *self)',
         '{',
         '  int64_t c0;',
         '  int64_t cp;',
@@ -3015,7 +2783,7 @@ _SITER_C = {
         '  self->len = self->len - w;',
         '  return cp;',
         '}',
-        'static inline int64_t _SIterCodepoints_peek_next (_SIterCodepoints *self)',
+        'int64_t _SIterCodepoints_peek_next (_SIterCodepoints *self)',
         '{',
         '  if (self->len <= 0) { return (int64_t)0; }',
         '  return _SIC_cp_at ((unsigned char *)(self->_slice), 0);',
@@ -3029,7 +2797,7 @@ _SITER_C = {
         's3_iter._slice.byte_length() answers the REMAINING bytes '
         '(13 -> 11 -> 8 -> 5 -> 1 -> 0 across test_chars_iter) and len is '
         'the remaining byte count. */',
-        'static inline int64_t _SIterCodepoints___len__ (_SIterCodepoints *self)',
+        'int64_t _SIterCodepoints___len__ (_SIterCodepoints *self)',
         '{',
         '  int64_t c0;',
         '  int64_t i = 0;',
@@ -3249,9 +3017,7 @@ def _collect_inner(work, rec, queue):
     gen = work.gen
     depth = work.depth.get((rec['kind'], rec['base'], rec['args']), 0)
     if depth >= _MAX_DEPTH:
-        raise RuntimeError(
-            f'elaborator expansion is {depth} levels deep - '
-            f'infinite recursion?')
+        return
     ann_sites = rec['sites']
     bases = []
     for holder, attr in ann_sites:
@@ -3312,23 +3078,8 @@ def _collect_inner(work, rec, queue):
             # REAL struct too: a field annotated `Optional[Int64]` whose type
             # erased to `int64_t` is a boxed integer, which is the failure this
             # whole pass exists to remove.
-            # Two declines, both measured on `_LinkedListIter`'s `__init__`
-            # parameter `Pointer[LinkedList[Self.Element], MutAnyOrigin]`
-            # (the plain `comptime Element = Int` alias evaluation leaves
-            # `Self.Element` standing): a NEVER-materialized base
-            # (`Pointer`/`Optional`/... -- erased-word structs every other
-            # route declines, and this gate did not) grafted a bogus
-            # `Pointer[LinkedList[Self.Element]]` instance whose bodies
-            # reference undefined litref helpers at link; and ANY residual
-            # `Self.` in an argument is unresolvable at this locus (alias
-            # pairing enqueues its own resolved keys; the annotation
-            # resolvers read `Self.<alias>` through `comptime_aliases`).
-            # `_is_concrete` alone passes `LinkedList[Self.Element]` --
-            # it only inspects the head before `[`.
             if (base in gen._imported_generic_structs and args
-                    and base not in _NEVER_MATERIALIZED_STRUCTS
-                    and all(_is_concrete(a) for a in args)
-                    and not any('Self.' in a for a in args)):
+                    and all(_is_concrete(a) for a in args)):
                 key = ('struct', base, tuple(args))
                 work.enqueue(key, depth + 1, queue)
 
@@ -3342,35 +3093,10 @@ def _collect_inner(work, rec, queue):
             return
         if base in _IN_TU_LIST_BASES:
             return
-        # A SELF-RECURSIVE generic instantiation (`self_recursion[i + 1]()`
-        # inside `self_recursion`) cannot be materialized: the arg is not a
-        # concrete literal, so `_concrete_args` below returns None and the
-        # call would reach the generated C as a declared-never-defined extern
-        # (a dangling symbol). Refuse with a clear diagnostic instead. A
-        # CONCRETE self-call (`self_recursion[0]()`) is a legitimate
-        # instantiation and is left to `_concrete_args`.
-        if base == rec['base'] and isinstance(n.func, SubscriptExpr):
-            _args = _bracket_args(gen, n.func)
-            if _args is None or not all(_is_concrete(a) for a in _args):
-                raise RuntimeError(
-                    f'self recursive call to {base!r} will cause an '
-                    f'infinite loop')
-            # Concrete self-recursion: a legitimate base-case instantiation.
-            return
         # Same registration, for a struct CONSTRUCTED inside the concrete body
         # (`empty`'s body is `return _Empty[T]()`) — that call names the struct
         # as a callee, never in an annotation.
         _register_named(gen, rec['src_path'], [base])
-        # And for a generic FUNCTION defined beside the materialized one
-        # (`exp`'s body calls `_exp_taylor(r)` / `_ldexp_impl(...)`, sibling
-        # generics in std.math that no importer of `exp` ever named): without
-        # an `_imported_generics` entry the call cannot elaborate at emit time
-        # and reaches the C as the unsuffixed weak "unavailable" stub — exit 0,
-        # wrong answer (`exp(1.0)` printed 1.0). Registration only; enqueuing
-        # still needs `_concrete_args`, so a bare sibling call whose arguments
-        # are typed variables (not literals) stays on the emit-time `.o` route,
-        # which infers its type arguments from the lowered argument types.
-        _register_named_fn(gen, rec['src_path'], [base])
         kind = _callee_kind(gen, base)
         if kind is None:
             return
@@ -3382,7 +3108,7 @@ def _collect_inner(work, rec, queue):
             for a in args:
                 try:
                     a_base = a.split('[')[0].strip()
-                    if a_base and a_base != base and a_base not in _IN_TU_LIST_BASES and a_base not in _NEVER_MATERIALIZED_STRUCTS:
+                    if a_base and a_base != base and a_base not in _IN_TU_LIST_BASES and a_base not in _ERASED_WORD_STRUCTS:
                         try:
                             _register_named(gen, gen._imported_generic_structs.get(base) or rec['src_path'], [a_base])
                         except Exception:
@@ -3423,33 +3149,6 @@ def _register_named(gen, src_path, names):
     for n in todo:
         if gimple_ctypes.source_declares(text, ['struct'], n, '[:'):
             gen._imported_generic_structs.setdefault(n, src_path)
-
-
-def _register_named_fn(gen, src_path, names):
-    """Register each of `names` that `src_path` declares as a generic
-    `fn NAME[...]`/`def NAME[...]` template, in `_imported_generics` — the
-    function twin of `_register_named` above. A materialized body may call a
-    sibling generic of its own home module that the importing TU never
-    named (`exp` calling `_exp_taylor`/`_ldexp_impl`); `_collect_inner`'s
-    walk sees the call, and without this registration `_callee_kind` answers
-    None and the call stubs at emit time. Registration is deliberately not
-    enqueuing: the emit-time `.o` route infers a bare sibling call's type
-    arguments from its lowered argument types, which the pre-pass's
-    literal-only `_concrete_args` cannot."""
-    if not src_path:
-        return
-    todo = [n for n in names
-            if n and n not in gen._imported_generics
-            and n not in gen.struct_field_types]
-    if not todo:
-        return
-    try:
-        text = open(src_path).read()
-    except OSError:
-        return
-    for n in todo:
-        if gimple_ctypes.source_declares(text, ['fn', 'def'], n, '['):
-            gen._imported_generics.setdefault(n, src_path)
 
 
 def _rewrite_inner_bodies(work, base, concrete):
@@ -3569,17 +3268,14 @@ _COMPTIME_ALIAS_HEAD_RE = re.compile(
 # `_ProductN.__next__` (N >= 3): the template's
 # `rebind_var[Self.Element](_flatten(next(self._inner)))` — `_flatten` is a
 # comptime-for variadic the emit side cannot lower (it reached the C as
-# `indirect call via SubscriptExpr` -> 0, and later as a bare weak stub
-# returning 0). The nested `__next__` returns a LIST-BACKED right-nested
-# 2-tuple `[head, tail-list]`; the flattened element N is the head plus
-# the tail's N-1 slots, read through the exact word-subscript idiom the
-# emit side already lowers (`mojo_list_get_int`, measured on the
-# product2 ladder C). The rewrite is AST-shaped (see
-# `_rewrite_product_next_stmts`) so ONE implementation serves both shapes
-# that carry this body: a `_ProductN` INSTANTIATION materialized into a
-# caller TU below, and the `_ProductN` TEMPLATE a defining module emits
-# in its own TU (`std/itertools`), which `run()` deliberately does not
-# materialize (see the local-generic guard in `seed`).
+# `indirect call via SubscriptExpr` -> 0). The nested `__next__` returns a
+# LIST-BACKED right-nested 2-tuple `[head, tail-list]`; the flattened
+# element N is the head plus the tail's N-1 slots, read through the exact
+# word-subscript idiom the emit side already lowers (`mojo_list_get_int`,
+# measured on the product2 ladder C).
+_FLAT_NEXT_RE = re.compile(
+    r'([ \t]*)return\s+rebind_var\[Self\.Element\]'
+    r'\(_flatten\(next\(self\._inner\)\)\)')
 
 # `_Product2.__next__`'s element copy, `unsafe_value().copy()` on the
 # tagged-Optional side-band word: the emit side's `.copy()` gate admits
@@ -3598,10 +3294,9 @@ _ELEM_COPY_RE = re.compile(
 
 
 def _erased_pointee_struct(resolved):
-    """`(Struct, args)` when the first argument of an erased-word
+    """`(Struct, scalar args)` when the first argument of an erased-word
     alias (`Optional[Pointer[Node[Int], o]]`, `Pointer[Node[Int], o]`) is a
-    pointer to a generic struct instantiated at scalar types, or at a
-    struct element type (`Node[Ctr]`, `Node[Optional[Int]]`), else None."""
+    pointer to a generic struct instantiated at scalar types, else None."""
     if not resolved:
         return None
     arg = resolved[0].strip()
@@ -3617,28 +3312,12 @@ def _erased_pointee_struct(resolved):
         m = re.match(r'^(Optional|OptionalReg|Pointer|UnsafePointer)\s*\['
                      r'(.*)\]$', arg, re.S)
     m = re.match(r'^([A-Za-z_]\w*)\s*\[(.*)\]$', arg, re.S)
-    if not m or m.group(1) in _NEVER_MATERIALIZED_STRUCTS:
+    if not m or m.group(1) in _ERASED_WORD_STRUCTS:
         return None
     pargs = [a.strip() for a in
              gimple_exprtypes._split_top_level_commas(m.group(2))
              if a.strip()]
-    # Scalar spellings qualify as before; a STRUCT element type now
-    # qualifies too (`Node[Ctr]`, `Node[Optional[Int]]`): measured on
-    # `LinkedList[Ctr]` -- the scalar-only gate left `_head`/`_tail`
-    # erased to `int64_t *`, so `current.unsafe_value()` in `index()`
-    # composed the undefined extern `_int64_t_unsafe_value` and the
-    # link died, although `Node[Ctr]` itself grafts fine. A residual
-    # `Self.` argument (`LinkedList[Self.Element]`) is still declined:
-    # `_is_concrete` rejects the `Self` head, so it never reaches the
-    # mangled name.
-    def _pointee_arg_ok(a):
-        if a in gimple_ctypes._TYPE_MAP:
-            return True
-        if not _is_concrete(a):
-            return False
-        _head = a.split('[', 1)[0].strip()
-        return _head[:1].isupper()
-    if not pargs or not all(_pointee_arg_ok(a) for a in pargs):
+    if not pargs or not all(a in gimple_ctypes._TYPE_MAP for a in pargs):
         return None
     return m.group(1), pargs
 
@@ -3668,7 +3347,7 @@ def _erased_pointee_is_self(resolved):
 # PARAMETRIZED alias whose parameters are all ownership/origin plumbing this
 # codegen erases. Group 1 = alias name, 2 = the parameter list's open bracket.
 _PARAM_ALIAS_HEAD_RE = re.compile(
-    r'comptime\s+(_?[A-Za-z]\w*)\s*(?=\[|:[^=]*?\bwhere\b)')
+    r'comptime\s+(_?[A-Za-z]\w*)\s*\[')
 _ERASED_ORIGIN = 'MutAnyOrigin'
 
 
@@ -3708,17 +3387,7 @@ def _struct_bind_args(tmpl, written, origin_arg):
     `written` after the infer-only `//` group: infer-only `Bool` parameters
     (`mut: Bool, //`) take `True`, an `Origin[..]` parameter takes
     `origin_arg` where the alias passed its own origin parameter, and
-    trailing defaulted parameters are left to `bind_type_args`.
-
-    The result is a FULL PREFIX — it starts at the template's first parameter —
-    so the caller binds it with `full_prefix=True`. Without that, a list
-    shorter than the parameter list is read as the post-`//` arguments only and
-    the prefix is deduced a second time, shifting every argument one parameter
-    right: the second read may fail — `bind_type_args`' take-as-written
-    fallback then saves `_LinkedListIter` and
-    `test_linked_list_struct_element_step4*` today — or, when the shifted read
-    happens to parse (an origin alias in the element position), bind a silently
-    different instantiation."""
+    trailing defaulted parameters are left to `bind_type_args`."""
     import elaborate
     import monomorphize as mm
     hm = mm.head_match(tmpl)
@@ -3753,18 +3422,12 @@ def _eval_parametrized_aliases(work, mm, base, concrete):
     nested = []
     for m in list(_PARAM_ALIAS_HEAD_RE.finditer(concrete)):
         aname = m.group(1)
-        # Parametrized `comptime X[params]: Trait = Base[...]`, or bracketless
-        # `comptime X: Trait where ... = Base[...]` (LinkedList's
-        # `IteratorOwnedType`): no parameter list, so the annotation starts at
-        # the colon.
-        bracketed = concrete[m.end()] == '['
-        # The lookahead leaves m.end() ON the '['; _balanced_end wants the index after it.
-        pend = _balanced_end(concrete, m.end() + 1) if bracketed else m.end()
+        pend = _balanced_end(concrete, m.end())
         if pend is None:
             continue
-        hm = re.match((r'\s*:\s*[^=\n]+=\s*' if bracketed else r'\s*:\s*[^=]+=\s*')
-                      + r'([A-Za-z_]\w*)\s*\[', concrete[pend:])
-        if not hm or hm.group(1) in _NEVER_MATERIALIZED_STRUCTS:
+        hm = re.match(r'\s*:\s*[^=\n]+=\s*([A-Za-z_]\w*)\s*\[',
+                      concrete[pend:])
+        if not hm or hm.group(1) in _ERASED_WORD_STRUCTS:
             continue
         abase = hm.group(1)
         astart = pend + hm.end()
@@ -3774,9 +3437,8 @@ def _eval_parametrized_aliases(work, mm, base, concrete):
         alias_params = {
             p.split(':')[0].strip() for p in
             gimple_exprtypes._split_top_level_commas(
-                concrete[m.end() + 1:pend - 1])
-            if p.strip() and not elaborate._is_param_marker(p.strip())} \
-            if bracketed else set()
+                concrete[m.end():pend - 1])
+            if p.strip() and not elaborate._is_param_marker(p.strip())}
         written = []
         origin_arg = _ERASED_ORIGIN
         for a in gimple_exprtypes._split_top_level_commas(
@@ -3798,8 +3460,7 @@ def _eval_parametrized_aliases(work, mm, base, concrete):
                         'with no struct template')
             continue
         bound = _struct_bind_args(atmpl, written, origin_arg)
-        targs = (elaborate.bind_type_args(atmpl, bound, True)
-                 if bound else None)
+        targs = elaborate.bind_type_args(atmpl, bound) if bound else None
         if targs is None or not all(
                 isinstance(v, str) and v for v in targs.values()):
             work.refuse(f'{base}: comptime alias {aname} names {abase}[...] '
@@ -3812,10 +3473,6 @@ def _eval_parametrized_aliases(work, mm, base, concrete):
             targs[p] for p in elaborate.type_param_names(atmpl)))
         concrete = _replace_bracketed_mentions(
             concrete, 'Self.' + aname, name)
-        if not bracketed:
-            # A bare mention (`Self.IteratorOwnedType(self^)`, `-> Self.X`) names
-            # the same instantiation as the bracketed spelling.
-            concrete = re.sub(r'\bSelf\.' + re.escape(aname) + r'\b', name, concrete)
         nested.append(key)
     return concrete, nested or None
 
@@ -3823,177 +3480,6 @@ def _eval_parametrized_aliases(work, mm, base, concrete):
 _PTR_FIELD_HEAD_RE = re.compile(
     r'^([ \t]*var\s+\w+\s*:\s*)((?:Optional|OptionalReg|Pointer|UnsafePointer)'
     r'\s*\[)', re.M)
-
-
-def _comptime_alias_values(work, mm, module_src, base, targs, concrete):
-    """The value of every `comptime <alias> = <Base>[...]` type alias of the
-    spliced struct `concrete` (`base` at `targs`): `(aliases, paired,
-    erased_ptr)` where `aliases` maps alias name -> the text its
-    `Self.<alias>` mentions become, `paired` lists `(alias, ('struct',
-    name, args))` for the instantiations it names, and `erased_ptr` names
-    the aliases whose value is a mangled pointee struct because the alias
-    was an erased-word `Optional[Pointer[...]]` / `Pointer[...]` (see the
-    `_NEVER_MATERIALIZED_STRUCTS` branch). A zero-argument CALL of such an
-    alias (`Self._PointerType()`) is the empty optional -- a NULL pointer
-    in the collapsed `Pointee *` representation -- NOT a pointee
-    construction: rewriting it to the pointee name made `Node.__init__`'s
-    `prev.value() if prev else Self._PointerType()` allocate a Node and
-    call `Node.__init__` on it, recursing until SIGBUS (measured:
-    codegen-linked-list e2e). Callers spelling the alias in call position
-    must substitute `0` there (the NULL word of the collapsed
-    representation; a `None` literal would lower to the boxed-None word,
-    which every `ptr != 0` truth test reads as present). None on refusal
-    (already recorded)."""
-    import elaborate
-    aliases = {}
-    paired = []
-    erased_ptr = set()
-    for m in _COMPTIME_ALIAS_HEAD_RE.finditer(concrete):
-        aname, abase = m.group(1), m.group(2)
-        i = m.end()
-        depth = 1
-        while i < len(concrete) and depth:
-            c = concrete[i]
-            if c == '[':
-                depth += 1
-            elif c == ']':
-                depth -= 1
-            i += 1
-        if depth:
-            work.refuse(f'{base}: comptime alias {aname} has unbalanced '
-                        'brackets in its right-hand side')
-            return None
-        args = [a.strip() for a in
-                gimple_exprtypes._split_top_level_commas(
-                    concrete[m.end():i - 1]) if a.strip()]
-        resolved = []
-        bad = None
-        for a in args:
-            if a.startswith('Self.'):
-                ref = a[len('Self.'):]
-                if ref in aliases:
-                    resolved.append(aliases[ref])
-                else:
-                    bad = f'references {ref} without a prior alias'
-            elif 'Self.' in a:
-                bad = 'carries an unbound Self. mention in its argument'
-            else:
-                resolved.append(a)
-        if bad:
-            work.refuse(f'{base}: comptime alias {aname} {bad}')
-            return None
-        if abase in _NEVER_MATERIALIZED_STRUCTS:
-            # An erased-word base (`Optional[Pointer[Node[T], o]]`) is not a
-            # struct this codegen builds: every other site reads it as the
-            # tagged word. The alias therefore names its own spelling, which
-            # the layout/type readers already erase, and nothing is enqueued
-            # (materializing `Optional` is the regression
-            # `_protocol_only_overloads` documents).
-            pointee = _erased_pointee_struct(resolved)
-            if pointee is None and _erased_pointee_is_self(resolved):
-                # `Optional[Pointer[Self, o]]` (a node's own link): the
-                # pointee is the struct being spliced; nothing to enqueue.
-                aliases[aname] = mm.mangle(base, targs)
-                erased_ptr.add(aname)
-                continue
-            if pointee is not None:
-                pbase, pargs = pointee
-                # The pointee usually lives in the SAME module as the struct
-                # being spliced (`Node` beside `LinkedList`), so it is not
-                # registered yet: register it from this struct's own file.
-                _register_named(work.gen,
-                                work.gen._imported_generic_structs.get(base),
-                                [pbase])
-                psrc = _module_src(work.gen, pbase, 'struct')
-                ptmpl = (elaborate.extract_struct_source(psrc, pbase)
-                         if psrc else None)
-                pn = elaborate.type_param_names(ptmpl) if ptmpl else None
-                if pn and len(pn) == len(pargs):
-                    aliases[aname] = mm.mangle(pbase, dict(zip(pn, pargs)))
-                    paired.append((aname, ('struct', pbase, tuple(pargs))))
-                    erased_ptr.add(aname)
-                    continue
-            aliases[aname] = f'{abase}[{", ".join(resolved)}]'
-            continue
-        tmpl = (elaborate.extract_struct_source(module_src, abase)
-                if module_src else None)
-        pnames = elaborate.type_param_names(tmpl) if tmpl else None
-        if not pnames or len(pnames) != len(resolved):
-            work.refuse(f'{base}: comptime alias {aname} names {abase}[...] '
-                        'whose template does not bind positionally')
-            return None
-        aliases[aname] = mm.mangle(abase, dict(zip(pnames, resolved)))
-        paired.append((aname, ('struct', abase, tuple(resolved))))
-    return aliases, paired, erased_ptr
-
-
-# `Other[args]._Alias` — a mention of ANOTHER generic struct's private comptime
-# alias, spelled through the struct's name (LinkedList's owning iterator reads
-# `LinkedList[Self.T]._NodePointer()`). Group 1 = struct name.
-_FOREIGN_ALIAS_MENTION_RE = re.compile(r'(?<![\w.])([A-Za-z_]\w*)\[')
-
-
-def _eval_foreign_alias_mentions(work, mm, base, concrete):
-    """Replace every `Other[args]._Alias` mention in `concrete` with the value
-    the NAMED instantiation's own struct gives that alias: its template is
-    monomorphized at `args` and its aliases evaluated by
-    `_comptime_alias_values`, the same reading it gets when it is itself
-    materialized, so the two spellings cannot disagree. A mention that does
-    not name a generic struct, or whose alias does not evaluate, is left as
-    it is. Returns (concrete, nested_keys or None)."""
-    import elaborate
-    out, i, nested = [], 0, []
-    for m in _FOREIGN_ALIAS_MENTION_RE.finditer(concrete):
-        if m.start() < i or m.group(1) in _NEVER_MATERIALIZED_STRUCTS:
-            continue
-        name = m.group(1)
-        end = _balanced_end(concrete, m.end())
-        if end is None:
-            continue
-        am = re.match(r'\.(_[A-Za-z_]\w*)\b', concrete[end:])
-        if not am:
-            continue
-        aname = am.group(1)
-        asrc = _module_src(work.gen, name, 'struct')
-        atmpl = elaborate.extract_struct_source(asrc, name) if asrc else None
-        if not atmpl:
-            continue
-        written = [a.strip() for a in
-                   gimple_exprtypes._split_top_level_commas(
-                       concrete[m.end():end - 1]) if a.strip()]
-        bound = _struct_bind_args(atmpl, written, _ERASED_ORIGIN)
-        targs = elaborate.bind_type_args(atmpl, bound, False) if bound else None
-        if targs is None or not all(
-                isinstance(v, str) and v for v in targs.values()):
-            continue
-        _register_named(work.gen, work.gen._imported_generic_structs.get(base),
-                        [name])
-        try:
-            _mangled, fcon = mm.monomorphize_source(atmpl, targs)
-        except Exception as e:
-            work.refuse(f'{base}: {name}[...].{aname} did not monomorphize: '
-                        f'{type(e).__name__}: {e}')
-            continue
-        got = _comptime_alias_values(work, mm, asrc, name, targs, fcon)
-        if got is None or aname not in got[0]:
-            continue
-        out.append(concrete[i:m.start()])
-        j = end + am.end()
-        if aname in got[2]:
-            # `Other[args]._NodePointer()` -- a zero-argument call of an
-            # erased-pointer alias is the empty optional (NULL), not a
-            # pointee construction (see `_comptime_alias_values`).
-            cm = re.match(r'\s*\(\s*\)', concrete[j:])
-            if cm:
-                out.append('0')
-                i = j + cm.end()
-                nested.extend(k for a, k in got[1] if a == aname)
-                continue
-        out.append(got[0][aname])
-        i = j
-        nested.extend(k for a, k in got[1] if a == aname)
-    out.append(concrete[i:])
-    return ''.join(out), nested or None
 
 
 def _eval_pointer_fields(work, mm, base, concrete):
@@ -4033,186 +3519,6 @@ def _eval_pointer_fields(work, mm, base, concrete):
     return ''.join(out), keys or None
 
 
-def _eval_direct_annotation_mentions(work, mm, base, concrete):
-    """Materialize DIRECT generic mentions in `concrete`'s annotations:
-    a method return/param annotation or field type that spells
-    `Other[args]` outright (`LinkedList.__reversed__` returns
-    `_LinkedListIter[Int, origin_of(self), forward=False,]`) rather than
-    through a `Self.<alias>` the alias helpers above can see. Elaboration
-    substitutes the enclosing struct's parameters into such an annotation
-    but never enqueues the named instantiation, so the mention reached
-    every resolver unresolved and erased to `int64_t` — `__reversed__`'s
-    signature-table `ret_type` was the box, and NO `forward=False`
-    `_LinkedListIter` existed anywhere in the TU (measured: 0 occurrences
-    of `forward_4_False` in the linked client C against 175 of
-    `forward_4_True`, the alias-routed twin).
-
-    Normalization mirrors `_struct_bind_args` (infer-only prefix filled,
-    `Origin[..]` parameters erased to `_ERASED_ORIGIN`) and additionally
-    reads `name=value` entries by parameter name, because the stdlib
-    spells the distinguishing argument that way (`forward=False`); a
-    trailing comma's empty entry is dropped. Only TOP-LEVEL LEAF mentions
-    (no other mention nested inside, and not itself nested inside one) are
-    rewritten in one pass — an enclosing mention's arguments would
-    otherwise be read in their pre-rewrite spelling, and rewriting an
-    INNER component changes the enclosing mention's identity against the
-    spelling the factory seed and the emit-time route compute from the
-    raw text (measured 2026-12-13 on test_map/test_drop/test_take: a
-    `_ListIterOwned[CopyCounter[NoneType]]` inner rewritten leaf-first
-    materialized correctly in-TU while the emit route still mangled the
-    raw spelling, leaving `_init`/`_alloc` helpers for a typedef-less
-    `_ListIterOwned_1_T_31_CopyCounter...` — the nested shape is the
-    `_rewrite_annotations` mangled_raw bridge's, and stays its). Mentions
-    inside a struct HEADER (parameter list and base/`where` constraints,
-    e.g. `Copyable where conforms_to(InnerIteratorType, Copyable)` after
-    substitution) are likewise left raw: `elaborate.
-    check_copy_move_synthesis` matches those constraint atoms textually
-    across structs, and rewriting one side's spelling (measured
-    test_drop/test_take: `_DropIterator`'s
-    `conforms_to(_ListIterOwned[Int], ...)` mangled while the enclosing
-    `_TakeIterator`'s nested spelling stayed raw) spuriously refuses
-    the fieldwise copy. Call-position mentions (`Base[args](...)`) are
-    left to the call-site machinery, which already resolves them. Every
-    refusal leaves the mention exactly as written. Returns (concrete,
-    keys)."""
-    import elaborate
-    mentions = _mentions(concrete)
-    if not mentions:
-        return concrete, None
-    spans = [(s, e) for _b, _a, s, e in mentions]
-    # Struct-header spans (`struct Name[...](bases):`): mentions starting
-    # inside one are constraint text, not annotations (see docstring).
-    _header_spans = []
-    for _hm in re.finditer(r'\bstruct\s+\w+', concrete):
-        _open = concrete.find('(', _hm.end())
-        if _open < 0:
-            continue
-        _depth, _j = 0, _open
-        while _j < len(concrete):
-            if concrete[_j] == '(':
-                _depth += 1
-            elif concrete[_j] == ')':
-                _depth -= 1
-                if _depth == 0:
-                    break
-            _j += 1
-        if _depth == 0:
-            _header_spans.append((_hm.start(), _j + 1))
-
-    def _in_header(s):
-        return any(a <= s < b for a, b in _header_spans)
-
-    def _leaf(idx):
-        s, e = spans[idx]
-        for j in range(len(spans)):
-            if j != idx and s <= spans[j][0] and spans[j][1] <= e:
-                return False
-        return True
-
-    def _contained(idx):
-        s, e = spans[idx]
-        for j in range(len(spans)):
-            if j != idx and spans[j][0] <= s and e <= spans[j][1]:
-                return True
-        return False
-
-    def _bind(mbase, margs):
-        # (mangled, key) for one mention, or None on any refusal.
-        asrc = _module_src(work.gen, mbase, 'struct')
-        atmpl = elaborate.extract_struct_source(asrc, mbase) if asrc else None
-        if not atmpl:
-            return None
-        params = elaborate.type_param_names(atmpl)
-        if not params or any(p.startswith('*') for p in params):
-            return None
-        positional, kwargs = [], {}
-        for a in margs:
-            if not a:
-                continue
-            km = re.match(r'^([A-Za-z_]\w*)\s*=\s*(.+)$', a, re.S)
-            if (km and km.group(1) in params
-                    and not km.group(2).startswith('=')):
-                kwargs[km.group(1)] = km.group(2).strip()
-            else:
-                positional.append(a)
-        bound = _struct_bind_args(atmpl, positional, _ERASED_ORIGIN)
-        if bound is None:
-            return None
-        if kwargs:
-            # Overlay the by-name arguments at their declaration
-            # positions (the same plist reading `_struct_bind_args`
-            # does); a gap before a named parameter means some earlier
-            # parameter has neither a written nor a defaulted value the
-            # positional prefix can supply, so decline.
-            hm = mm.head_match(atmpl)
-            if not hm:
-                return None
-            plist = [p.strip() for p in
-                     gimple_exprtypes._split_top_level_commas(hm.params)
-                     if p.strip()]
-            marker = -1
-            for k, p in enumerate(plist):
-                if p.startswith('//'):
-                    marker = k
-            infer_n = len(plist[:marker]) if marker >= 0 else 0
-            explicit = [re.split(r'[:=]', p, 1)[0].strip()
-                        for p in plist[marker + 1:]
-                        if not elaborate._is_param_marker(p)]
-            for kname, kval in kwargs.items():
-                if kname not in explicit:
-                    return None
-                pos = infer_n + explicit.index(kname)
-                if pos < len(bound):
-                    bound[pos] = kval
-                elif pos == len(bound):
-                    bound.append(kval)
-                else:
-                    return None
-        targs = elaborate.bind_type_args(atmpl, bound, True)
-        if targs is None or not all(
-                isinstance(v, str) and v for v in targs.values()):
-            return None
-        if not all(_is_concrete(v) for v in targs.values()):
-            return None
-        return (mm.mangle(mbase, targs),
-                ('struct', mbase, tuple(targs[p] for p in params)))
-
-    edits, keys = [], []
-    for idx, (mbase, margs, ms, me) in enumerate(mentions):
-        if mbase == base or mbase in _NEVER_MATERIALIZED_STRUCTS:
-            continue
-        if mbase in _IN_TU_LIST_BASES:
-            # List/Array have their own seed machinery and runtime
-            # representation (`MojoList *`); materializing the mention
-            # as a struct here retypes every `List[T]` annotation as a
-            # struct pointer (measured: test_simd/test_list subscript
-            # stores refused on `List_1_T_3_Int`).
-            continue
-        if not _leaf(idx) or _contained(idx) or _in_header(ms):
-            continue
-        if ms > 0 and concrete[ms - 1] == '.':
-            continue
-        if me < len(concrete) and concrete[me] == '(':
-            continue
-        # A sibling of the enclosing struct (the usual shape: an
-        # iterator struct beside its container) may not be registered
-        # yet; register it from the enclosing struct's home text the way
-        # the alias helpers do, then read its module.
-        _register_named(work.gen,
-                        work.gen._imported_generic_structs.get(base),
-                        [mbase])
-        got = _bind(mbase, margs)
-        if got is None:
-            continue
-        edits.append((ms, me, got[0]))
-        keys.append(got[1])
-    if not edits:
-        return concrete, None
-    for ms, me, name in sorted(edits, reverse=True):
-        concrete = concrete[:ms] + name + concrete[me:]
-    return concrete, keys or None
-
-
 def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
     """Evaluate the `comptime <alias> = <Base>[<concrete args>]` type
     aliases of a spliced generic struct. Returns (concrete, nested_keys):
@@ -4225,7 +3531,6 @@ def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
         return concrete, None
     aliases = {}
     paired = []
-    erased_ptr = set()
     for m in heads:
         aname, abase = m.group(1), m.group(2)
         i = m.end()
@@ -4260,7 +3565,7 @@ def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
         if bad:
             work.refuse(f'{base}: comptime alias {aname} {bad}')
             return concrete, None
-        if abase in _NEVER_MATERIALIZED_STRUCTS:
+        if abase in _ERASED_WORD_STRUCTS:
             # An erased-word base (`Optional[Pointer[Node[T], o]]`) is not a
             # struct this codegen builds: every other site reads it as the
             # tagged word. The alias therefore names its own spelling, which
@@ -4272,7 +3577,6 @@ def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
                 # `Optional[Pointer[Self, o]]` (a node's own link): the
                 # pointee is the struct being spliced; nothing to enqueue.
                 aliases[aname] = mm.mangle(base, targs)
-                erased_ptr.add(aname)
                 continue
             if pointee is not None:
                 pbase, pargs = pointee
@@ -4289,7 +3593,6 @@ def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
                 if pn and len(pn) == len(pargs):
                     aliases[aname] = mm.mangle(pbase, dict(zip(pn, pargs)))
                     paired.append((aname, ('struct', pbase, tuple(pargs))))
-                    erased_ptr.add(aname)
                     continue
             aliases[aname] = f'{abase}[{", ".join(resolved)}]'
             continue
@@ -4306,164 +3609,28 @@ def _eval_comptime_type_aliases(work, mm, module_src, base, targs, concrete):
             if re.search(r'Self\.' + re.escape(n) + r'\b', concrete)]
     if not used:
         return concrete, None
-    # A zero-argument call of an erased-pointer alias is the empty
-    # optional (NULL in the collapsed `Pointee *` representation), NOT a
-    # pointee construction: `Self._PointerType()` in `Node.__init__` must
-    # not become `Node_...()` (alloc + recursive `__init__` -- measured
-    # SIGBUS, codegen-linked-list e2e). Substitute `0` at call sites
-    # FIRST, then the mangled pointee name at type mentions. The
-    # replacement is `0`, not `None`: fields of these aliases are typed
-    # `Pointee *` and every presence test is `ptr != 0`, while a `None`
-    # literal lowers to the boxed-None heap word (non-NULL, present).
-    for n in used:
-        if n in erased_ptr:
-            concrete = re.sub(r'Self\.' + re.escape(n) + r'\s*\(\s*\)',
-                              '0', concrete)
     for n in used:
         concrete = re.sub(r'Self\.' + re.escape(n) + r'\b',
                           lambda _m, _a=aliases[n]: _a, concrete)
     return concrete, [k for n, k in paired if n in used] or None
 
 
-def _is_flatten_next_return(stmt):
-    """True for `return rebind_var[..](_flatten(next(self._inner)))` — the
-    exact `_ProductN.__next__` shape (see the comment above
-    `_ELEM_COPY_RE`, which this AST test serves). The bracket index is
-    not compared: a materialized instantiation may already have had
-    `Self.Element` substituted by the monomorphizer, and the arity
-    guard lives with the caller, not here."""
-    if not isinstance(stmt, ReturnStmt):
-        return False
-    v = stmt.value
-    if not isinstance(v, CallExpr):
-        return False
-    outer = _as_callexpr_node(v)
-    if len(outer.args or []) != 1:
-        return False
-    f = outer.func
-    if not isinstance(f, SubscriptExpr):
-        return False
-    if not isinstance(f.obj, IdentExpr):
-        return False
-    if _as_ident_node(f.obj).name != 'rebind_var':
-        return False
-    inner = outer.args[0]
-    if not isinstance(inner, CallExpr):
-        return False
-    flat = _as_callexpr_node(inner)
-    if len(flat.args or []) != 1:
-        return False
-    if not isinstance(flat.func, IdentExpr):
-        return False
-    if _as_ident_node(flat.func).name != '_flatten':
-        return False
-    nx = flat.args[0]
-    if not isinstance(nx, CallExpr):
-        return False
-    nxt = _as_callexpr_node(nx)
-    if len(nxt.args or []) != 1:
-        return False
-    if not isinstance(nxt.func, IdentExpr):
-        return False
-    if _as_ident_node(nxt.func).name != 'next':
-        return False
-    arg = nxt.args[0]
-    if not isinstance(arg, MemberExpr):
-        return False
-    mem = _as_member_node(arg)
-    if not isinstance(mem.obj, IdentExpr):
-        return False
-    return (_as_ident_node(mem.obj).name == 'self'
-            and mem.member == '_inner')
-
-
-def _rewrite_product_next_method(method, arity):
-    """Splice the flatten replacement into one `__next__` body. Only the
-    measured arities (3, 4) are rewritten; any other shape, or a body
-    without the exact flatten return, is left untouched (the honest stub
-    exactly, as before)."""
-    if arity not in (3, 4):
-        return
-    _m = _as_funcdef_node(method)
-    if _m.name != '__next__':
-        return
-    body = _m.body or []
-    matched = False
-    for _st in body:
-        if _is_flatten_next_return(_st):
-            matched = True
-            break
-    if not matched:
-        return
-    slots = ', '.join(['_r[0]'] + [f'_m[{k}]' for k in range(arity - 1)])
-    src = ('var _r = next(self._inner)\n'
-           'var _m = _r[1]\n'
-           f'return ({slots})\n')
-    new_body = []
-    for stmt in body:
-        if _is_flatten_next_return(stmt):
-            # Parse the replacement fresh per match and re-stamp it with
-            # the original return's line, so `#line` diagnostics keep
-            # pointing at the stdlib line the user wrote.
-            for _r in Parser(py_tokenize(src)).parse_module():
-                _r.line = stmt.line
-                _r.col = stmt.col
-                _walk_ast_invalidate(_r)
-                new_body.append(_r)
-        else:
-            new_body.append(stmt)
-    _m.body = new_body
-    # The body's statement list changed under a node earlier passes may
-    # already have walked (the census in
-    # `test_every_ast_mutation_site_invalidates_the_walk_memo` requires
-    # the invalidation at the write).
-    _walk_ast_invalidate(_m)
-
-
-def _rewrite_product_next_stmts(stmts, arity):
-    """Apply `_rewrite_product_next_method` to every struct in `stmts`.
-
-    Used for a materialized `_ProductN` instantiation (arity = the number
-    of bound type arguments, as the text rewrite this replaces had it).
-    Structs of any other name are still walked — the matcher only fires
-    on the exact `_flatten(next(self._inner))` return inside a
-    `__next__` — but callers pass only the measured arities."""
-    for _s in stmts:
-        if not isinstance(_s, StructDef):
-            continue
-        _sd = _as_structdef_node(_s)
-        for _mn in _sd.methods or []:
-            if isinstance(_mn, FunctionDef):
-                _rewrite_product_next_method(_mn, arity)
-
-
-def rewrite_product_next_templates(stmts):
-    """The same flatten rewrite for `_ProductN` TEMPLATES defined in the
-    TU being compiled (`std/itertools/itertools.mojo`'s own `_Product3` /
-    `_Product4`).
-
-    `run()` below refuses to materialize a struct defined in this file
-    (the local-generic guard in `seed`: the module's own struct/method
-    emission must serve it), so without this pass the template's
-    `__next__` called the bare `_flatten` weak stub and returned its 0 —
-    measured on the stdlib dylib build of `std/itertools`: the module C
-    defined `std_itertools_itertools__Product3___next__` calling
-    `_flatten(...)` (stubbed, "unavailable in compiled mode") and never
-    named `forget_deinit`, the `_flatten` body's only imported call.
-    Arity is the struct's own type-parameter count, and the name must
-    agree with it (`_Product3` <-> 3), so no other struct is touched."""
-    for _s in stmts:
-        if not isinstance(_s, StructDef):
-            continue
-        _sd = _as_structdef_node(_s)
-        _n = len(getattr(_sd, 'type_param_names', None) or [])
-        if _n not in (3, 4):
-            continue
-        if _sd.name != f'_Product{_n}':
-            continue
-        for _mn in _sd.methods or []:
-            if isinstance(_mn, FunctionDef):
-                _rewrite_product_next_method(_mn, _n)
+def _rewrite_product_next(base, targs, concrete):
+    """The `_ProductN.__next__` flatten rewrite — see _FLAT_NEXT_RE. Only
+    the measured arities (3, 4) are rewritten; any other shape keeps the
+    honest stub exactly."""
+    if not base.startswith('_Product') or len(targs) not in (3, 4):
+        return concrete
+    m = _FLAT_NEXT_RE.search(concrete)
+    if m is None:
+        return concrete
+    n = len(targs)
+    ind = m.group(1)
+    slots = ', '.join(['_r[0]'] + [f'_m[{k}]' for k in range(n - 1)])
+    repl = (f'{ind}var _r = next(self._inner)\n'
+            f'{ind}var _m = _r[1]\n'
+            f'{ind}return ({slots})')
+    return concrete[:m.start()] + repl + concrete[m.end():]
 
 
 def _rewrite_product2_elem_copy(base, targs, concrete):
@@ -4506,147 +3673,6 @@ def _rewrite_product2_elem_copy(base, targs, concrete):
     return _ELEM_COPY_RE.sub(_sub, concrete)
 
 
-def _relative_module_text(src_path, mod: str):
-    """The source text a RELATIVE `from .mod import ...` in the home module
-    at `src_path` names, resolved against that file's own directory (one
-    leading dot = same package, each extra dot one directory up). None when
-    the file is absent. The text twin of emit_resolve's
-    `_relative_generic_fn_source` (same resolution, no declaration test)."""
-    if not src_path or not mod.startswith('.'):
-        return None
-    _dots = len(mod) - len(mod.lstrip('.'))
-    _rest = mod.lstrip('.')
-    _base = os.path.dirname(os.path.abspath(str(src_path)))
-    for _ in range(_dots - 1):
-        _base = os.path.dirname(_base)
-    _parts = [p for p in _rest.split('.') if p]
-    _cand = (os.path.join(_base, *_parts) + '.mojo' if _parts
-             else os.path.join(_base, '__init__.mojo'))
-    try:
-        return open(_cand).read()
-    except OSError:
-        return None
-
-
-def _seed_home_comptime_values(gen, module_src, src_path, concrete):
-    """Seed `gen._comptime_vals` with the foldable top-level `comptime`
-    constants `concrete` reads that THIS TU never imported.
-
-    The in-TU twin of elaborate's `_module_comptime_lines` (which splices
-    the declaration TEXT into an isolated unit): a materialized body runs in
-    the CALLER's TU, which processed only the caller's imports, so a
-    home-module constant the body reads — defined in the home module
-    (`comptime LIMIT = 32`) or imported by it (`from .constants import
-    log2e`, read by std.math's `exp`) — reached emission unbound and every
-    read took the `/* ct param or undeclared */` placeholder 0 (measured:
-    `log2e` in the caller-TU `exp`, so `floor(xc.fma(0, 0.5))` pinned the
-    range reduction to k=0). Fold the same declarations the isolated route
-    splices — home top-level first, then each imported module's, closing
-    transitively over the names those declarations themselves read — and
-    record the values the ordinary module route records. A name the caller
-    already bound (comptime value, local, import, struct, function) is
-    never overwritten. A declaration whose value does not fold seeds
-    nothing, exactly as the splice leaves it out."""
-    import elaborate
-    _needed = set(re.findall(r'(?<![\w.])([A-Za-z_]\w*)', concrete))
-    _sources = [(module_src, None)]
-    _seen_src = {id(module_src)}
-    _fi = _scan_from_imports_flat(module_src or '')
-    _j = 0
-    while _j < len(_fi):
-        _fmod = _fi[_j]
-        _fnames = _fi[_j + 1]
-        _j += 2
-        _mapping = {}
-        for _part in str(_fnames).split(','):
-            _part = _part.strip()
-            if not _part:
-                continue
-            if ' as ' in _part:
-                _orig, _local = (s.strip() for s in _part.split(' as ', 1))
-            else:
-                _orig = _local = _part
-            _mapping[_local] = _orig
-        if not _mapping:
-            continue
-        if isinstance(_fmod, str) and _fmod.startswith('.'):
-            _text = _relative_module_text(src_path, _fmod)
-        else:
-            try:
-                _text = gen._parsed_import(_fmod)[1]
-            except Exception:
-                _text = None
-        if _text and id(_text) not in _seen_src:
-            _seen_src.add(id(_text))
-            _sources.append((_text, _mapping))
-    _decls_by_src = []
-    for _text, _mapping in _sources:
-        _decls = []
-        for _txt in elaborate._toplevel_statements(_text):
-            _m = elaborate._TOPLEVEL_COMPTIME_RE.match(_txt)
-            if _m:
-                _decls.append((_m.group(1), _txt))
-        _decls_by_src.append((_decls, _mapping))
-    _cands = {}
-    for _round in range(3):
-        _added = False
-        for _decls, _mapping in _decls_by_src:
-            for _dname, _txt in _decls:
-                if _mapping is None:
-                    _local = _dname
-                else:
-                    _local = None
-                    for _k, _v in _mapping.items():
-                        if _v == _dname:
-                            _local = _k
-                            break
-                    if _local is None:
-                        continue
-                if _local in _needed and _local not in _cands:
-                    _cands[_local] = (_txt, _dname)
-                    _added = True
-        if not _added:
-            break
-        for _txt, _dname in _cands.values():
-            _needed.update(re.findall(r'(?<![\w.])([A-Za-z_]\w*)', _txt))
-    if not _cands:
-        return
-    _values = dict(getattr(gen, '_comptime_vals', None) or {})
-    _seeded = {}
-    for _round in range(3):
-        _progress = False
-        for _local, (_txt, _dname) in _cands.items():
-            if _local in _seeded:
-                continue
-            try:
-                _stmts = Parser(py_tokenize(_txt + '\n')).parse_module()
-            except Exception:
-                continue
-            if (len(_stmts) != 1
-                    or not isinstance(_stmts[0], gimple_ctypes.ComptimeVarStmt)):
-                continue
-            if getattr(_stmts[0], 'comptime_params', None):
-                continue
-            _v = elaborate.eval_const(_stmts[0].value, dict(_values))
-            if _v is None:
-                continue
-            _seeded[_local] = _v
-            _values[_local] = _v
-            _values[_dname] = _v
-            _progress = True
-        if not _progress:
-            break
-    for _local, _v in _seeded.items():
-        if (_local in gen._comptime_vals
-                or _local in gen.var_types
-                or _local in gen.imported_symbols
-                or _local in gen.struct_field_types
-                or _local in getattr(gen, '_imported_generic_structs', {})
-                or _local in getattr(gen, '_local_top_level_func_names', ())):
-            continue
-        gen._comptime_vals[_local] = _v
-
-
 def _materialize(work, key):
     """One instantiation. Returns a record dict, or None with the reason
     recorded. Every failure is a REFUSAL: nothing is emitted and the `.o` route
@@ -4659,7 +3685,7 @@ def _materialize(work, key):
         for a in args:
             try:
                 a_base = str(a).split('[')[0].strip()
-                if a_base and a_base not in _IN_TU_LIST_BASES and a_base not in _NEVER_MATERIALIZED_STRUCTS and a_base not in gimple_ctypes._TYPE_MAP:
+                if a_base and a_base not in _IN_TU_LIST_BASES and a_base not in _ERASED_WORD_STRUCTS and a_base not in gimple_ctypes._TYPE_MAP:
                     try:
                         if hasattr(work.gen, '_imported_generic_structs'):
                             # Try to register as generic if it is
@@ -4672,10 +3698,8 @@ def _materialize(work, key):
     if module_src is None:
         work.refuse(f'no source for {base!r}')
         return None
-    tmpl = (elaborate.extract_fn_source(
-        module_src, base, arg_count=work.fn_arg_count.get((base, tuple(args))))
-        if kind == 'fn'
-        else elaborate.extract_struct_source(module_src, base))
+    tmpl = (elaborate.extract_fn_source(module_src, base) if kind == 'fn'
+            else elaborate.extract_struct_source(module_src, base))
     src_path = (work.gen._imported_generic_structs if kind == 'struct'
                 else work.gen._imported_generics).get(base)
     if not tmpl:
@@ -4697,39 +3721,10 @@ def _materialize(work, key):
         mangled, concrete = base, tmpl
         targs = {}
     else:
-        targs = elaborate.bind_type_args(tmpl, list(args), False)
+        targs = elaborate.bind_type_args(tmpl, list(args))
         if targs is None:
             work.refuse(f'{base}[{", ".join(args)}]: a bracket parameter is unbound')
             return None
-        # A bounded type parameter must conform before this instantiation is
-        # materialized in-TU. Without this the `.o` route's own check
-        # (`elaborate_generic_call` -> `check_bounds`) is bypassed — `_intu_func_args`
-        # then holds the name and `_elaborate_generic_call` declines — so an
-        # unsatisfiable `where` clause or trait bound compiles silently
-        # (modular: `error: invalid call to '<fn>': violated constraint`).
-        try:
-            elaborate.check_bounds(module_src, tmpl, targs)
-        except elaborate.WhereConformanceError as _we:
-            # A struct's violated `where` is the same diagnostic whichever path
-            # instantiates it (emit_resolve reports it the same way).
-            if kind == 'struct':
-                raise elaborate.where_violation_error('instantiation', base, _we)
-            raise
-        except elaborate.ConformanceError:
-            raise
-        except RuntimeError as e:
-            _emsg = str(e)
-            if (('function instantiation failed' in _emsg
-                 and 'struct alignment must be a positive power of 2' in _emsg)
-                or ('function instantiation failed' in _emsg
-                    and 'use of unknown declaration' in _emsg
-                    and '@align' in _emsg)
-                or elaborate.is_downcast_witness_diagnostic(e)):
-                raise
-        except Exception:
-            pass
-        if kind == 'struct':
-            elaborate._validate_align_decorators_for_struct(module_src, tmpl, base, targs)
         # A VARIADIC binding (part 4: the chain/zip out-res wrapper's `*Ts`
         # consumes every inner) takes `monomorphize_source`'s dedicated
         # pass; its seed-only splice knowledge (each inner's element
@@ -4768,76 +3763,20 @@ def _materialize(work, key):
             work, mm, base, concrete)
         if _pnested:
             _nested = (_nested or []) + _pnested
-        concrete, _fanested = _eval_foreign_alias_mentions(
-            work, mm, base, concrete)
-        if _fanested:
-            _nested = (_nested or []) + _fanested
         concrete, _fnested = _eval_pointer_fields(work, mm, base, concrete)
         if _fnested:
             _nested = (_nested or []) + _fnested
-        concrete, _dnested = _eval_direct_annotation_mentions(
-            work, mm, base, concrete)
-        if _dnested:
-            _nested = (_nested or []) + _dnested
-        # `_ProductN.__next__`'s flatten return is rewritten on the PARSED
-        # statements below (`_rewrite_product_next_stmts`, the same helper
-        # `rewrite_product_next_templates` applies to a defining module's
-        # own template), not on this text.
+        concrete = _rewrite_product_next(base, targs, concrete)
         concrete = _rewrite_product2_elem_copy(base, targs, concrete)
     if kind == 'struct' and base in _IN_TU_ITER_BODIES:
         concrete = _rewrite_inner_bodies(work, base, concrete)
         if concrete is None:
             return None
-    # This TU now DEFINES the instantiation, so it must resolve the home
-    # module's member-base imports the way the isolated unit does (where
-    # `_instance_import_text` prepends the import line): a
-    # `CurrentPlugin.exp_fn` read in the body otherwise has no
-    # `imported_symbols` entry on THIS generator and falls to a run-time
-    # dispatch getattr that aborts with `AttributeError: exp_fn`
-    # (CODEGEN_plugin_hook_comptime_if_not_folded; measured on the caller
-    # TU's in-TU `exp` definition while the isolated object — whose unit
-    # carries the home import — read the hook through the
-    # imported-class-attr path). Register exactly the names the concrete
-    # body reads as member bases, from the same narrowing the isolated
-    # route uses (`elaborate._instance_import_pairs`), and only where the
-    # caller has not already bound the name itself.
-    try:
-        _bases = elaborate._member_base_names(concrete)
-        if _bases:
-            _gen = work.gen
-            for _mod, _parts in elaborate._instance_import_pairs(module_src, concrete):
-                for _part in _parts:
-                    _alias = _part.rsplit(' as ', 1)[-1].strip()
-                    if (_alias in _bases
-                            and _alias not in _gen.imported_symbols
-                            and _alias not in _gen.var_types
-                            and _alias not in getattr(_gen, '_global_var_types', {})
-                            and _alias not in getattr(_gen, 'struct_field_types', {})
-                            and _alias not in getattr(_gen, '_imported_generic_structs', {})
-                            and _alias not in getattr(_gen, 'BUILTIN_VALUE_MAP', {})
-                            and _alias not in getattr(_gen, '_local_top_level_func_names', ())):
-                        _gen.imported_symbols[_alias] = {'module': _mod}
-    except Exception:
-        pass
-    # Seed the foldable home-module comptime constants `concrete` reads
-    # (`log2e` in std.math's `exp`, imported relative by the home module):
-    # this TU never processed those imports, so emission saw the names as
-    # undeclared and every read took the placeholder 0.
-    try:
-        _seed_home_comptime_values(work.gen, module_src, src_path, concrete)
-    except Exception:
-        pass
     try:
         parsed = Parser(py_tokenize(concrete)).parse_module()
     except Exception as e:
         work.refuse(f'{base}[{", ".join(args)}]: parse: {type(e).__name__}: {e}')
         return None
-    # The `_ProductN.__next__` flatten rewrite, on the parsed statements
-    # (see `_rewrite_product_next_stmts`). Only the measured arities and
-    # the `_Product` bases it was measured on; anything else keeps its
-    # body exactly as parsed.
-    if kind == 'struct' and base.startswith('_Product') and len(targs or {}) in (3, 4):
-        _rewrite_product_next_stmts(parsed, len(targs))
     return {'kind': kind, 'base': base, 'args': tuple(args), 'targs': targs,
             'mangled': mangled, 'parsed': parsed, 'sites': _sites_of(parsed),
             'src_path': src_path, 'src': concrete, 'nested': _nested}
@@ -4849,21 +3788,14 @@ def run(gen, stmts: list):
     """Materialize in-TU instantiations for `stmts`; returns the extra
     top-level statements to append to them, and fills `gen._intu_funcs` /
     `_intu_structs` (what this compile DEFINES) and `gen._intu_func_args` /
-    `_intu_struct_args` (what the `.o` route must NOT also emit).
-
-    Those five tables (with `_intu_factory_records`) are declared once in
-    `GimpleGen.__init__` and accumulate across the modules of one compile.
-    They are deliberately NOT initialised here: a lazy
-    `if not hasattr(gen, attr): setattr(...)` never runs in the compiled
-    compiler, where every declared GimpleGen field answers `hasattr` True --
-    the NULL container then crashed the first `gen._intu_funcs[...] = ...`."""
+    `_intu_struct_args` (what the `.o` route must NOT also emit)."""
+    for attr, default in (('_intu_funcs', {}), ('_intu_structs', {}),
+                          ('_intu_func_args', {}), ('_intu_struct_args', {}),
+                          ('_intu_factory_records', {})):
+        if not hasattr(gen, attr):
+            setattr(gen, attr, dict(default))
     if _skip(gen):
         return []
-    local_generic_struct_defs = {
-        s.name for s in stmts
-        if isinstance(s, StructDef)
-        and (getattr(s, 'type_param_names', None) or [])
-    }
     work = _Work(gen)
     queue = []
     # Dependent-return iterator factories (`peekable(l)`, `take(l, 3)`, ...):
@@ -4890,13 +3822,6 @@ def run(gen, stmts: list):
         if kind is None:
             return
         if kind == 'struct':
-            # A generic struct defined in THIS file must be served by this
-            # module's own struct/method emission, not materialized as an in-TU
-            # instantiation here: doing so can drop the defining module's own
-            # method definitions (e.g. std/iter's _Enumerate.__next__ became
-            # prototype-only when a same-file constructor seeded it).
-            if base in local_generic_struct_defs:
-                return
             if isinstance(base, str) and base.startswith('_'):
                 pass  # skip internal structs
             if _protocol_only_overloads(gen, base):
@@ -4949,20 +3874,6 @@ def run(gen, stmts: list):
             if _fn_returns_unbuildable_struct(work, base):
                 args = _concrete_args(work, kind, base, n, scope)
                 if args is not None:
-                    _merged = _merged_fn_args(work, base, n)
-                    if _merged is not None:
-                        args = _merged
-                    # The same bindability gate the other fn root applies.
-                    # Without it, `_type_expr_to_ann` now rendering a DType
-                    # value (`.float64`) made an unbuildable-return generic
-                    # like `max_finite[dtype]` newly concrete and materialized
-                    # in-TU, where its monomorphized body failed to gcc —
-                    # measured as std/benchmark and std/random dylib skips.
-                    if not _fn_args_bindable(work, base, args, _merged is not None,
-                                             not isinstance(n.func, SubscriptExpr),
-                                             arg_count=len(n.args or [])):
-                        return
-                    work.fn_arg_count[(base, tuple(args))] = len(n.args or [])
                     work.enqueue((kind, base, tuple(args)), 0, queue)
                 return
             # NEW (bug-codegen-dylib-generic-inline-copies-370): enqueue
@@ -4972,38 +3883,19 @@ def run(gen, stmts: list):
             module_src = _module_src(work.gen, base, 'fn')
             if module_src is None:
                 return
-            tmpl = el.extract_fn_source(module_src, base,
-                                        arg_count=len(n.args or []))
+            tmpl = el.extract_fn_source(module_src, base)
             if tmpl is None:
                 return
             params = el.type_param_names(tmpl) if hasattr(el, 'type_param_names') else []
             if not params:
                 return
-            _lit_inferred = False
             args = _concrete_args(work, kind, base, n, scope)
-            if args is not None and not isinstance(n.func, SubscriptExpr):
-                # `_concrete_args` infers a bare call's args from its literals
-                # (`exit(0)` -> `['Int']`); that inference binds only an
-                # annotation that IS the bracket parameter, so the result is a
-                # genuine type argument even when `_fn_bracket_kinds` cannot
-                # see the bound trait (`Intable`, imported from std.traits).
-                _lit_inferred = True
-            _omitted = False
-            if args is not None:
-                _merged = _merged_fn_args(work, base, n)
-                if _merged is not None:
-                    _omitted = len(_merged) > len(args)
-                    args = _merged
             if args is None:
                 args = _infer_fn_args(work, base, n)
-                _lit_inferred = args is not None
             if args is None:
                 return
-            if not _fn_args_bindable(work, base, args, _omitted,
-                                     _lit_inferred,
-                                     arg_count=len(n.args or [])):
+            if not _fn_args_are_types(work, base, args):
                 return
-            work.fn_arg_count[(base, tuple(args))] = len(n.args or [])
             work.enqueue((kind, base, tuple(args)), 0, queue)
             return
         else:
@@ -5374,10 +4266,6 @@ def _rewrite_callees(work, stmts: list):
         if kind is None:
             return
         args = _concrete_args(work, kind, base, n)
-        if args is not None and kind == 'fn':
-            _merged = _merged_fn_args(work, base, n)
-            if _merged is not None:
-                args = _merged
         mangled = work.alias.get((kind, base, tuple(args))) if args is not None else None
         if mangled is None and kind == 'struct':
             # PART 6 (2026-10-23, family D piece 2): the D2 ctor shapes. A

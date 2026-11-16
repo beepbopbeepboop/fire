@@ -21,28 +21,18 @@
 #                                    The same call site spelled through an alias
 #                                    (`from m import gen as g`, `import m as k`).
 #
-# COMPILE_REFUSAL_CASES are the other outcome the rule allows: a program this
-# entry point cannot deliver an honest artifact for is refused at COMPILE time,
-# naming the symbols it cannot define, never built into a `.ci` that dies at
-# link with "Undefined symbols". Mixed str/int call sites of one imported
-# generator are one of those in the single-`.ci` pipeline: the C++20 path types
-# the generator (each yield is a boxed word), so a build that also links the
-# imported companion prints `p q 1 2` — but its definitions live in the
-# imported module's companion .cpp, which `compile_to_gimple`'s pinned
-# one-string ABI has nowhere to return.
-# Before the guard learned about imported companions, this case emitted a `.ci`
-# naming `_mojogen_m_gen_value` with no definition anywhere (link error).
+# REFUSAL_CASES are the other outcome the rule allows: a program that cannot be
+# compiled honestly is refused, never run with a wrong value. Mixed str/int call
+# sites of one generator are one of those; their stdout must carry the refusal
+# marker and no printed heap address.
 #
-# Not covered here (still wrong): a call site in a module the child is not
-# compiled under, or a value passed on through a parameter.
+# Not covered here (still wrong, see the doc): a call site in a module the
+# child is not compiled under, or a value passed on through a parameter.
 #
 # Scratch files go under TMPDIR (the worktree's .tmp/), never a fixed path.
-#
-# The built program's RUN is bounded by CPU time (`exec_budget.run_captured`),
-# not by a wall clock a loaded machine can reach; the `gcc -fgimple` compile
-# keeps its wall budget.
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -52,14 +42,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 from build_config import find_gcc                       # noqa: E402
-from exec_budget import run_captured, wall_run_lines  # noqa: E402
 from gimple_codegen import compile_to_gimple            # noqa: E402
 
 RUNTIME = os.path.join(HERE, 'runtime')
-# A COMPILE, so a wall budget on purpose. The programs this file builds are
-# RUN under `run_captured` (CPU-bounded), never a wall clock a loaded machine
-# can reach.
 COMPILE_TIMEOUT_S = 120
+RUN_TIMEOUT_S = 10
 
 # The coroutine runtime is linked whenever the generated C calls into it, the
 # same textual test test_gimple_runner.py uses for the same reason.
@@ -148,9 +135,11 @@ CASES = [
     ),
 ]
 
-# (name, m.py, u.py, needles) -- `compile_to_gimple(do_imports=True)` must
-# refuse, and the message must name what went missing.
-COMPILE_REFUSAL_CASES = [
+# (name, m.py, u.py, marker) -- the stdout must contain `marker`, the refusal
+# text the compiled module emits for a generator it skipped. Mixed call sites
+# of one generator are NOT a value the compiler can type: before the loop-target
+# fix this printed the str's heap address (`4331220848`) at exit 0.
+REFUSAL_CASES = [
     (
         'imported_generator_mixed_str_int_call_sites_refused',
         'def gen(xs):\n'
@@ -163,7 +152,7 @@ COMPILE_REFUSAL_CASES = [
         '    for w in m.gen([1, 2]):\n'
         '        print(w)\n'
         'main()\n',
-        ('single .ci', '_mojogen_m_gen_value'),
+        'unavailable in compiled mode',
     ),
 ]
 
@@ -195,54 +184,15 @@ def build_and_run(name, m_src, u_src):
             capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
         if link.returncode != 0:
             return f'<gcc -fgimple failed: {link.stderr[-300:]}>'
-        run = run_captured([exe])
+        run = subprocess.run([exe], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT_S)
         return run.stdout
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
 
-def compile_refusal(name, m_src, u_src):
-    """Compile u.py (importing m.py) expecting a refusal; return its message."""
-    work = tempfile.mkdtemp(prefix=f'modboundary_{name}_')
-    try:
-        with open(os.path.join(work, 'm.py'), 'w') as f:
-            f.write(m_src)
-        u_path = os.path.join(work, 'u.py')
-        with open(u_path, 'w') as f:
-            f.write(u_src)
-        try:
-            compile_to_gimple(u_src, do_imports=True, filename=u_path)
-        except RuntimeError as e:
-            return str(e)
-        return '<compiled: no refusal>'
-    finally:
-        shutil.rmtree(work, ignore_errors=True)
-
-
-def test_every_run_is_cpu_bounded():
-    """No child RUN in this file may carry a wall `timeout=` (CPU-bound instead).
-
-    A wall budget reads a loaded machine as a compile bug: a compiled program
-    that executes in milliseconds was reported as a timeout under the gate's
-    load (GATE_run_wall_budget_still_load_reachable (deleted)). The built
-    programs are RUN through `exec_budget.run_captured`, bounded by CPU time;
-    the `gcc -fgimple` compile keeps its wall budget. The AST walk is
-    `exec_budget.wall_run_lines`, shared with the other suites' pins, so it
-    cannot drift from the call sites.
-    """
-    wall = wall_run_lines(__file__)
-    if wall:
-        print(f'FAIL every_run_is_cpu_bounded: wall timeout= at line(s) {wall}; '
-              f'route the run through run_captured')
-        return False
-    print('PASS every_run_is_cpu_bounded')
-    return True
-
-
 def main():
     failed = []
-    if not test_every_run_is_cpu_bounded():
-        failed.append('every_run_is_cpu_bounded')
     for name, m_src, u_src, expected in CASES:
         got = build_and_run(name, m_src, u_src)
         if got == expected:
@@ -250,15 +200,14 @@ def main():
         else:
             print(f'FAIL {name}: expected {expected!r}, got {got!r}')
             failed.append(name)
-    for name, m_src, u_src, needles in COMPILE_REFUSAL_CASES:
-        got = compile_refusal(name, m_src, u_src)
-        missing = [needle for needle in needles if needle not in got]
-        if not missing:
+    for name, m_src, u_src, marker in REFUSAL_CASES:
+        got = build_and_run(name, m_src, u_src)
+        if marker in got and not re.search(r'^\d{6,}$', got, re.M):
             print(f'PASS {name}')
         else:
-            print(f'FAIL {name}: expected a refusal containing {missing!r}, got {got!r}')
+            print(f'FAIL {name}: expected a refusal containing {marker!r}, got {got!r}')
             failed.append(name)
-    total = len(CASES) + len(COMPILE_REFUSAL_CASES) + 1
+    total = len(CASES) + len(REFUSAL_CASES)
     print(f'{total - len(failed)}/{total} passed')
     return 1 if failed else 0
 

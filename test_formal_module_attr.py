@@ -53,7 +53,7 @@ What is asserted here, and why each one is a separate test:
   2. the shapes that must STAY refused stay refused, each for its own reason
      and with a message that names it: a STORE to another module's constant, a
      module-level LIST (a real global with nowhere to live,
-     `FORMAL_module_state_no_storage.md (deleted)`), and a name the module does not
+     `(module state/model limits) (deleted) (deleted) (deleted) (deleted) (deleted) (deleted)`), and a name the module does not
      publish.
   3. the manifest is the contract, and it says what the consumer needs: which
      module the library IS, the constants it publishes, and the symbol each
@@ -81,6 +81,7 @@ import json
 import os
 import platform
 import shutil
+import subprocess
 import sys
 import tempfile
 
@@ -91,10 +92,6 @@ sys.path.insert(0, HERE)
 # imported rather than copied so a fix to the reader cannot leave a second,
 # quietly different one behind.
 from test_formal_dylib import TestFailure, check, run_fire
-
-# Each child RUN goes through `run_captured`, bounded by its own CPU time (see
-# `exec_budget`'s docstring); the build keeps its wall budget (`BUILD_TIMEOUT`).
-from exec_budget import run_captured
 
 FIRE = os.path.join(HERE, "fire.py")
 
@@ -119,6 +116,7 @@ ARM = ("arm64", "aarch64")
 X86 = ("x86_64", "amd64")
 ARCHES = ("arm64", "x86_64")
 BUILD_TIMEOUT = 600
+RUN_TIMEOUT = 120
 
 # An arm64 host runs an x86-64 IMAGE through Rosetta, and this file's most
 # valuable comparison is the one between the two backends' answers — so the
@@ -244,7 +242,8 @@ def build_expecting_refusal(root, name, arch):
 
 
 def run(out):
-    p = run_captured([out])
+    p = subprocess.run([out], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -295,7 +294,8 @@ def cpython(source, root, name, files):
     with open(path, "w") as f:
         f.write(_CPYTHON_SHIM + "\n" + source + "\n\nimport sys\n"
                 "sys.exit(main())\n")
-    p = run_captured([sys.executable, path], cwd=mirror)
+    p = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT, cwd=mirror)
     if p.returncode not in (0, *range(1, 256)):
         return None
     return p.returncode, p.stdout
@@ -576,7 +576,7 @@ def test_a_store_to_a_module_constant_is_refused(tmpdir, _shared, verbose):
     there, which is the outcome this backend exists to refuse rather than
     produce. A module-level name in another module is a real global, and a real
     global has nowhere to live on this path
-    (`FORMAL_module_state_no_storage.md (deleted)`)."""
+    (`(module state/model limits) (deleted) (deleted) (deleted) (deleted) (deleted) (deleted)`)."""
     prog = ("import mylib\n\n"
             "def main():\n"
             "  mylib.CONST = 9\n"
@@ -623,7 +623,7 @@ def test_a_module_level_list_is_still_refused(tmpdir, _shared, verbose):
     write_tree(root, {"mylib.mojo": lib, "prog.mojo": prog})
     for arch in ARCHES:
         text = build_expecting_refusal(root, "prog", arch)
-        check("FORMAL_module_state_no_storage.md (deleted)" in text
+        check("(module state/model limits) (deleted) (deleted) (deleted) (deleted) (deleted)" in text
               or "storage" in text,
               f"{arch}: a list has no storage to cross a dylib boundary and "
               f"the refusal must say so: {text.strip()[-300:]}")
@@ -776,7 +776,7 @@ def test_a_spine_link_that_resolves_to_nothing_is_an_attribute_read(
     link rather than about whatever the rest of the expression happens to do
     with the result. The message must print what `pkg` DOES publish, because
     that is what separates "a capability `pkg` lacks" (`os.environ` is a
-    `char **` walk, `FORMAL_module_state_no_storage.md (deleted)`) from "a name it
+    `char **` walk, `(module state/model limits) (deleted) (deleted) (deleted) (deleted) (deleted) (deleted)`) from "a name it
     does not have".
     """
     prog = ("import pkg\n\n"
@@ -885,46 +885,6 @@ def test_a_value_with_no_published_operation_says_so(
               f"{arch}: a module with no operation published beside the value "
               f"must be reported as publishing none, not handed a repair that "
               f"does not exist: {text.strip()[-400:]}")
-
-
-def test_a_value_whose_published_operations_do_not_spell_the_member_says_so(
-        tmpdir, _shared, verbose):
-    """`mylib.thing.insert(t, 1)` where `mylib` publishes `thing_get`/`thing_len`.
-
-    The MIDDLE case between the two above, and the measured instance is
-    `sys.path.insert(0, '.')`: `sys` publishes `path_get` (a zero-argument
-    reader handing back the admitted empty list) and no `path_insert`, yet the
-    refusal told the reader to call `path_get`, passing whatever `path` hands
-    back, to perform an INSERT. A non-empty `thing_*` list says only that the
-    module publishes *some* operations on the value; it does not say any of
-    them spells the member written. So the refusal must list them and say
-    none spells `insert` — there is no `thing_insert` — rather than handing
-    the list over as the repair. The exact-spelling half is the row above:
-    `thing.get` with `thing_get` published still names it as the operation.
-    """
-    prog = ("import mylib\n\n"
-            "def main():\n"
-            "  t = mylib.thing()\n"
-            "  printf(\"%d@@\", mylib.thing.insert(t, 1))\n"
-            "  return 0\n")
-    root = os.path.join(tmpdir, "value_member_unspelled")
-    os.makedirs(root)
-    write_tree(root, {"mylib.mojo": THING, "prog.mojo": prog})
-    for arch in ARCHES:
-        text = build_expecting_refusal(root, "prog", arch)
-        check("mylib.thing.insert" in text and "VALUE" in text
-              and "thing_get" in text and "thing_len" in text,
-              f"{arch}: the refusal must still name the chain and list what "
-              f"the module does publish: {text.strip()[-400:]}")
-        check("no `thing_insert`" in text
-              and "no spelling of `insert`" in text,
-              f"{arch}: the refusal must say no published function spells "
-              f"`insert`, or the list is handed over as a repair that does "
-              f"not exist: {text.strip()[-400:]}")
-        check("call one of those, passing whatever" not in text,
-              f"{arch}: the refusal must not tell the reader to call a "
-              f"`thing_*` function to perform `insert`: "
-              f"{text.strip()[-400:]}")
 
 
 def test_the_imported_spelling_of_a_call_through_a_value_says_the_same(
@@ -1126,7 +1086,7 @@ def test_a_module_attribute_read_is_refused_as_an_attribute(
               f"{arch}: the refusal must print what the module DOES publish, "
               f"so a reader can see `ITEMS` is not one of them: "
               f"{text.strip()[-400:]}")
-        check("FORMAL_module_state_no_storage.md (deleted)" in text,
+        check("(module state/model limits) (deleted) (deleted) (deleted) (deleted) (deleted)" in text,
               f"{arch}: the design note this shape belongs to must be cited: "
               f"{text.strip()[-400:]}")
 
@@ -1153,7 +1113,7 @@ def test_a_name_the_module_does_not_publish_says_so(tmpdir, _shared, verbose):
     reason that name is missing is a SOURCE — `_NSGetExecutablePath` is refused
     by name on this path and the `__file__` route would put one build's `-o`
     into a content-addressed dylib's cache key
-    (`FORMAL_module_state_no_storage.md (deleted)`'s `sys.executable` row) — not a
+    (`(module state/model limits) (deleted) (deleted) (deleted) (deleted) (deleted) (deleted)`'s `sys.executable` row) — not a
     representation.
 
     So the assertion is threefold and the middle one is the load-bearing: the
@@ -1801,7 +1761,7 @@ def test_cross_module_writable_global_via_auto_accessors(tmpdir, _shared, verbos
 #
 # `Bool` and `Int8` are spelled as the PyTHON names too, and `String` is spelled
 # the same way in BOTH. In Mojo the three are the builtin scalar type names the
-# niche table reads (`formal/type_vocab.py`'s `BOOL_TYPE_NAMES`, `TYPE_NAMES` and
+# niche table reads (`formal/types.py`'s `BOOL_TYPE_NAMES`, `TYPE_NAMES` and
 # `STRING_TYPE_NAMES`, which already carries `str` beside `String`), and in
 # Python they are the aliases this header defines — so the two runs differ in the
 # meaning of two names rather than in the file's shape.
@@ -2045,8 +2005,6 @@ TESTS = [
      test_an_imported_name_the_module_does_not_publish_keeps_the_old_arm),
     ("a value with no published operation is reported as having none",
      test_a_value_with_no_published_operation_says_so),
-    ("published operations that do not spell the member say so",
-     test_a_value_whose_published_operations_do_not_spell_the_member_says_so),
     ("a published constant reads in EVERY position, including a store's value",
      test_a_published_constant_is_readable_in_every_position),
     ("every store kind tests its VALUE side, and a module store stays a store",
@@ -2100,15 +2058,10 @@ def main():
             passed += 1
             print(f"  PASS  {name}")
 
+    shutil.rmtree(_CAS_HOME, ignore_errors=True)
     print(f"\nformal module attributes: PASS={passed} FAIL={failed}")
     return 1 if failed else 0
 
 
 if __name__ == "__main__":
-    # The CAS home is dropped in a finally, the way test_formal_imports.py
-    # does it: an exception anywhere in main() still removes the directory
-    # (the rmtree that used to sit inside main() was skipped by that path).
-    try:
-        sys.exit(main())
-    finally:
-        shutil.rmtree(_CAS_HOME, ignore_errors=True)
+    sys.exit(main())

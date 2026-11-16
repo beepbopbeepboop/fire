@@ -252,130 +252,20 @@ def _template_names_of(src: str) -> tuple:
     lives INSIDE the memoized computation — outside it, every caller paid a
     whole-module parse per call (a bare-call walk asks once per call node)."""
     import reflect                                  # lazy — see the module docstring
+    from formal.build import parse_module
     out = sorted(name for name, why in reflect.export_exclusions(src).items()
                  if why == reflect.EXCL_GENERIC)
-    out = sorted(set(out) | {name for name, _fixed in _declaration_facts(src)[0]})
-    return tuple(out)
-
-
-# ── declaration facts: one parse per source, not one per ask ──────────────
-#
-# Three questions are answered off a source's top-level declarations, and each
-# used to parse the whole source for itself — once per (closure walk x module):
-#
-#   * `_template_names_of` scans for variadic `def`s (`f(a, *rest)`);
-#   * `formal/imports.py::instantiation_demands` scans the same declarations to
-#     count a variadic function's FIXED parameters before the star, so a call's
-#     extra-argument arity can be part of the demand;
-#   * the same function scans the consumer and every module of the closure for
-#     the STRUCT names its type-argument check compares.
-#
-# MEASURED on `std/python/bindings.mojo` (29 imports, a ~240-module closure):
-# `cProfile` put 484 s of a 550 s build inside 7 047 `formal.build.parse_module`
-# calls, 7 047 of them from `instantiation_demands` — the ask is once per
-# (dep x module of that dep's closure), and the same file was parsed again for
-# every dep.  The wall-clock cost was 149-248 s against 3.2 s when this walk was
-# written, and it is what made the "largest swept file is classified in a
-# bounded time" case go red under load (2026-11-12) — a real slowdown rather
-# than contention, because the same command's CPU time was 214 s idle or not.
-#
-# One derivation per source text, keyed like every other `_derived_from_source`
-# answer, makes it one parse per distinct source for the whole process.  It is
-# the same fix, for the same reason, as the `_derived_from_source` note above:
-# the answer is a function of the text alone, so nothing here needs an
-# invalidation argument and a long-lived sweep cannot read a stale one.
-
-def _declaration_facts_of(src: str) -> tuple:
-    """`((variadic (name, fixed params), …), (struct name, …))` from ONE parse."""
-    from formal.build import parse_module
-    variadics: dict = {}
-    structs: set = set()
     try:
         for st in parse_module(src):
-            if isinstance(st, F.StructDef):
-                structs.add(st.name)
-            elif isinstance(st, F.FunctionDef):
-                fixed = 0
-                var_name = None
-                for pentry in getattr(st, "params", None) or []:
-                    if not (isinstance(pentry, (list, tuple)) and pentry
-                            and isinstance(pentry[0], str)):
-                        continue
-                    pname = pentry[0]
-                    if pname.startswith("**"):
-                        var_name = None
-                        break
-                    if pname.startswith("*"):
-                        var_name = pname[1:] or pname
-                        break
-                    fixed += 1
-                if var_name is not None:
-                    variadics[st.name] = fixed
-    except Exception:  # noqa: BLE001 — an unparsable source declares nothing
-        return ((), ())
-    return (tuple(sorted(variadics.items())), tuple(sorted(structs)))
-
-
-def _declaration_facts(src: str) -> tuple:
-    """`_declaration_facts_of(src)`, computed once per distinct source text."""
-    return _derived_from_source("declaration_facts", src,
-                                lambda: _declaration_facts_of(src))
-
-
-def variadic_arities(src: str) -> dict:
-    """`{name: fixed parameter count}` for every variadic `def` `src` declares.
-
-    `def f(a: Int, *rest: Int)` is `{"f": 1}`: the number of positional
-    parameters before the star, which is what turns a call with three arguments
-    into the arity demand `__variadic_2_1__` (two extra beyond the one fixed).
-    A `**kwargs` is not a positional variadic and is deliberately absent — the
-    same rule `_template_names_of` applies when it decides which declarations
-    are templates at all.
-    """
-    return dict(_declaration_facts(src)[0])
-
-
-def declared_struct_names(src: str) -> frozenset:
-    """The names of the top-level `struct` declarations `src` makes."""
-    return frozenset(_declaration_facts(src)[1])
-
-
-def variadic_demands(consumer_src: str, arities: dict, skip=()) -> dict:
-    """`{name: [(arity spelling, …)]}` for `consumer_src`'s bare calls to
-    variadic functions named in `arities`.
-
-    The arity spelling is `__variadic_<extras>_<fixed>__`, the encoding
-    `mangle`/`instantiate` read back (`formal/monomorph.py:691`), so this is the
-    producer half of ONE spelling rather than a second rule.  `skip` is the
-    names the caller's own unit compiles — a call to those is answered by the
-    local-specialization machinery, exactly as `demands` skips `own`.
-
-    The parse of `consumer_src` is `_consumer_statements`, so a caller that
-    already asked `all_instantiation_calls` about the same text pays nothing for
-    this walk.  Before this helper existed each caller re-parsed the consumer
-    per module of the closure and re-implemented the arity scan.
-    """
-    wanted = {n for n in (arities or ()) if n} - set(skip or ())
-    if not wanted:
-        return {}
-    from formal import model as M                  # lazy — cycle
-    out: dict = {}
-    for st in _consumer_statements(consumer_src):
-        for node in M.iter_nodes(st):
-            if not isinstance(node, F.CallExpr):
-                continue
-            func = getattr(node, "func", None)
-            if not isinstance(func, F.IdentExpr) or func.name not in wanted:
-                continue
-            fixed = arities[func.name]
-            extras = len(getattr(node, "args", None) or []) - fixed
-            if extras < 0:
-                continue
-            arity_args = (f"__variadic_{extras}_{fixed}__",)
-            got = out.setdefault(func.name, [])
-            if arity_args not in got:
-                got.append(arity_args)
-    return out
+            if isinstance(st, F.FunctionDef) and st.name not in out and any(
+                    isinstance(p, (list, tuple)) and p and isinstance(p[0], str)
+                    and p[0].startswith('*') and not p[0].startswith('**')
+                    for p in (getattr(st, 'params', None) or [])):
+                out.append(st.name)
+        out = sorted(set(out))
+    except Exception:
+        pass
+    return tuple(out)
 
 
 def template_struct_names(src: str) -> list:
@@ -929,25 +819,6 @@ def instantiate(src: str, name: str, args) -> tuple:
             and _arg_is_bare_value(a)]
     if bare:
         if kind == KIND_FN:
-            # Known SIMD comptime specializations (sqrt, count_leading_zeros on
-            # SIMD[dtype,width]) are handled by the local machinery
-            # (`mojo/middle/comptime.specialization_args`) and must NOT be
-            # monomorphized as boundary symbols.  The demand system catches
-            # MonomorphError and treats them as "not a demand", but we avoid
-            # raising in the first place for these specific known cases.
-            if name in ("sqrt", "count_leading_zeros") and args and args[0].startswith("SIMD_"):
-                # This is a comptime specialization of a SIMD function.
-                # Return a signal that this is handled locally (not a demand).
-                raise MonomorphError(
-                    f"{name}[{', '.join(args)}] is a comptime specialization of a "
-                    f"FUNCTION template, and a value specialization of a function "
-                    f"is a call site binding, not a boundary symbol: both backends "
-                    f"already lower it through "
-                    f"`mojo/middle/comptime.specialization_args`, so demanding an "
-                    f"instantiation here would publish a second copy of a body the "
-                    f"build already emits under its own name.  This is not a "
-                    f"refusal of the program — the call keeps its brackets and the "
-                    f"local machinery answers them")
             raise MonomorphError(
                 f"{name}[{', '.join(args)}] is a comptime specialization of a "
                 f"FUNCTION template, and a value specialization of a function "
@@ -1301,19 +1172,14 @@ def all_bracketed_calls(consumer_src: str) -> dict:
 
 
 #: A type-argument spelling an ANNOTATION reader will carry into a demand: a
-#: bare or dotted identifier, or an integer literal (a comptime-VALUE type
-#: argument, as in `Random[10]`), and nothing else.  An annotation is a STRING
-#: by the time this module sees it (`VarDecl.type_ann`), so the
-#: nested-application spelling `List[Int]` — which `type_arg_text` mangles to
-#: `List_Int` for a CALL bracket — cannot be converted here without a second
-#: copy of that mangling.  The conservative direction is to leave it OUT: no
-#: demand is invented for a spelling this reader cannot name exactly, and the
-#: construction keeps the refusal it has today rather than binding a body
-#: under a name nobody computed.  An integer literal needs no mangling rule of
-#: its own — its text IS its spelling, exactly as `_value_literal_arg_text`
-#: spells a bracket item — and `instantiate` remains the admission test that
-#: says whether the declaration takes a value argument there at all.
-_ANNOTATION_TYPE_ARG_RE = re.compile(r"^-?\d+$|^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
+#: bare or dotted identifier and nothing else.  An annotation is a STRING by the
+#: time this module sees it (`VarDecl.type_ann`), so the nested-application
+#: spelling `List[Int]` — which `type_arg_text` mangles to `List_Int` for a CALL
+#: bracket — cannot be converted here without a second copy of that mangling.
+#: The conservative direction is to leave it OUT: no demand is invented for a
+#: spelling this reader cannot name exactly, and the construction keeps the
+#: refusal it has today rather than binding a body under a name nobody computed.
+_ANNOTATION_TYPE_ARG_RE = re.compile(r"^[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*$")
 
 
 def _return_type_key(callee_name: str) -> str:
@@ -1451,14 +1317,8 @@ def _declared_type_of_expr(expr, scope) -> str | None:
 
 
 #: `SIMD[T]` / `SIMD[T, w]` as a parameter annotation: the element type binds
-#: to the element argument of the argument's own SIMD/Scalar application and
-#: the width to its width (`1` for a scalar) -- step-22 row 31.
+#: to the argument's annotation and the width to `1` (a scalar's lane count).
 _SIMD_PARAM_RE = re.compile(r'^SIMD\[\s*([^,\[\]]+)\s*(?:,\s*([^,\[\]]+)\s*)?\]$')
-
-#: `Scalar[T]` as either side of the same binding (step-22 row 31): a scalar
-#: IS `SIMD[T, 1]`, so it decomposes exactly like the SIMD spelling with the
-#: width settled to `1`.
-_SCALAR_PARAM_RE = re.compile(r'^Scalar\[\s*([^\[\],]+)\s*\]$')
 
 
 def _default_text_is_type_spelling(default: str) -> bool:
@@ -1504,16 +1364,7 @@ def _inferred_binding_ok(binding, enclosing_tparams) -> bool:
         vs = v.strip()
         if vs in enclosing_tparams:
             return False
-        # A binding that merely CONTAINS the enclosing parameter
-        # (`Scalar[dtype]` bound for `dtype`, step-22 row 31) is the same
-        # non-answer with brackets around it, and rejecting only the exact
-        # spelling let it through to `instantiate`, which refused it for
-        # the wrong reason. Word-boundary matching keeps `DType.float32`
-        # and `Tuple[Int]` unaffected by a parameter spelled `dtype`/`T`.
-        if any(re.search(r'\b' + re.escape(tp) + r'\b', vs)
-               for tp in enclosing_tparams):
-            return False
-        if vs.startswith("Self.") or "Self." in vs:
+        if vs.startswith("Self."):
             return False
         # An existential (`Some[Writer]`) is not a concrete type: binding the
         # template's parameter to it would invent an instantiation (16e, Q2 B1).
@@ -1608,37 +1459,9 @@ def _bind_from_annotations(call, declared, tmpl, params) -> dict:
             if m:
                 tp = m.group(1).strip()
                 if tp in params:
-                    # Bind the ELEMENT parameter to the element argument of
-                    # the argument's own SIMD/Scalar application, and the
-                    # width parameter to its width (`1` for a Scalar) --
-                    # step-22 row 31 (`isnan(value)`, `value: Scalar[dtype]`).
-                    # Binding the whole annotation (`Scalar[DType.float32]`)
-                    # as the dtype produced a tuple `instantiate` could only
-                    # refuse, so a CONCRETE declared argument inferred
-                    # nothing. An annotation that is not a SIMD/Scalar
-                    # application names no element dtype this way and binds
-                    # nothing here. An element/width that is the ENCLOSING
-                    # template's own parameter is rejected downstream by
-                    # `_inferred_binding_ok`, now including the bracketed
-                    # spelling this decomposition used to produce.
-                    am = _SIMD_PARAM_RE.match(arg_ann)
-                    if am:
-                        binding[tp] = am.group(1).strip()
-                        if m.group(2) and m.group(2).strip() in params:
-                            w = am.group(2).strip() if am.group(2) else '1'
-                            binding[m.group(2).strip()] = w
-                    else:
-                        am = _SCALAR_PARAM_RE.match(arg_ann)
-                        if am:
-                            binding[tp] = am.group(1).strip()
-                            if m.group(2) and m.group(2).strip() in params:
-                                binding[m.group(2).strip()] = '1'
-                    continue
-            sm = _SCALAR_PARAM_RE.match(pann_s)
-            if sm and sm.group(1).strip() in params:
-                am = _SCALAR_PARAM_RE.match(arg_ann)
-                if am:
-                    binding[sm.group(1).strip()] = am.group(1).strip()
+                    binding[tp] = arg_ann
+                    if m.group(2) and m.group(2).strip() in params:
+                        binding[m.group(2).strip()] = '1'
                     continue
             for tp in params:
                 if re.search(r'\b' + re.escape(tp) + r'\b', pann_s):
@@ -1738,19 +1561,12 @@ def _bare_call_demand(module_src, base, stmts, enclosing_stmt, call, module_leve
     inferred = infer_bare_call(stmts, enclosing_stmt, call, tmpl, kind, module_level, consumer_src)
     if not inferred:
         return None
-    # The admission test can raise MonomorphError for comptime specializations
-    # of function templates (e.g. sqrt[SIMD[dtype,width], 1]) which are handled
-    # by the local machinery, not by monomorphization.  Treat as "not a demand".
-    try:
-        instantiate(module_src, base, tuple(inferred))
-    except MonomorphError:
-        return None
+    instantiate(module_src, base, tuple(inferred))
     return tuple(inferred)
 
 
 def annotated_construction_demands(stmts, templates=None, skip=()) -> list:
-    """`[(base, (type arg, …), call), …]` for `x: Base[…] = Base(…)` and for
-    `self.f = Base(…)` under a field declared `f: Base[…]`.
+    """`[(base, (type arg, …), call), …]` for `x: Base[…] = Base(…)`.
 
     A type argument WRITTEN IN A NON-CALL POSITION is not a demand to
     `all_instantiation_calls`, which walks CALL sites: `VarDecl.type_ann` is a
@@ -1764,16 +1580,6 @@ def annotated_construction_demands(stmts, templates=None, skip=()) -> list:
     handles an explicit-bracket call (`instantiate_all` +
     `rewrite_instantiation_calls`) handles this spelling too.
 
-    The field half is the same fact in the other non-call position a Mojo
-    struct writes it: `var _rng: PhiloxRandom[10]` (step-22 row 39) with
-    `self._rng = PhiloxRandom(seed=seed)` in `__init__`.  The bracket lives in
-    the FIELD's annotation, the construction is bare — and keyworded, which
-    the argument-inference reader refuses outright (`infer_bare_call`'s
-    struct arm returns None for a call with kwargs) — so neither existing
-    reader sees the instantiation the field states.  The declared field type
-    is the argument-inference source here, read from the declaration only,
-    exactly as a `VarDecl` annotation is.
-
     `templates`, when given, is the set of names this is allowed to speak for
     (a module's own STRUCT templates); `None` asks about every annotation and
     lets the caller's `demap` decide, which is what the rewrite pass wants.
@@ -1784,42 +1590,16 @@ def annotated_construction_demands(stmts, templates=None, skip=()) -> list:
     (`struct Outer[T]: … var x: Inner[T] = Inner()`) would otherwise demand
     `Inner` at the outer template's PARAMETER, publishing `Inner_T` with `T`
     undeclared.  A template's own body is in no image, so it states no demand.
-    The same rule skips a field assignment inside a skipped struct: its field
-    annotation may name the skipped template's own parameter.
 
     The argument spellings are checked twice and both are the safe direction:
-    each must be a bare or dotted identifier or an integer literal (a nested
-    application is left out rather than mangled by a second rule — see
-    `_ANNOTATION_TYPE_ARG_RE`), and it must not be a name the reading SCOPE
-    binds as a value — the same "a name nothing binds is a type" rule
+    each must be a bare or dotted identifier (a nested application is left out
+    rather than mangled by a second rule), and it must not be a name the reading
+    SCOPE binds as a value — the same "a name nothing binds is a type" rule
     `type_arg_text` states, because an annotation that names a local is not a
     type no matter where the parser put it.
     """
     from formal import model as M                  # lazy — cycle
     from formal.build import _names_bound_in       # lazy — cycle
-
-    def demand_for(ann, value, values):
-        """`(base, (type arg, …), call)` for the declared type `ann` applied
-        to the bare construction `value`, or None when the annotation does
-        not name this construction's instantiation.  The one validation both
-        arms below share, so a `VarDecl` annotation and a field annotation
-        cannot drift into two spellings of the same demand."""
-        if not isinstance(ann, str) or not isinstance(value, F.CallExpr):
-            return None
-        if not isinstance(value.func, F.IdentExpr):
-            return None
-        base = M.annotation_base_name(ann)
-        if base is None or value.func.name != base:
-            return None
-        if templates is not None and base not in templates:
-            return None
-        texts = M._split_type_args(ann)
-        if not texts:
-            return None
-        if any(t in values or not _ANNOTATION_TYPE_ARG_RE.match(t)
-               for t in texts):
-            return None
-        return (base, tuple(texts), value)
 
     skip = set(skip or ())
     out = []
@@ -1832,44 +1612,24 @@ def annotated_construction_demands(stmts, templates=None, skip=()) -> list:
         for node in M.iter_nodes(st):
             if not isinstance(node, F.VarDecl):
                 continue
-            got = demand_for(node.type_ann, node.value, values)
-            if got is not None:
-                out.append(got)
-        # The field half: `self.f = Base(…)` under `var f: Base[…]` declared
-        # on THIS struct.  Only `self` assignments count — the field whose
-        # declared type is read is the enclosing struct's own, and an
-        # assignment through any other receiver names a type this reader
-        # cannot see declared here.
-        if not isinstance(st, F.StructDef):
-            continue
-        field_anns = {}
-        for fld in (getattr(st, "fields", None) or []):
-            fname = getattr(fld, "name", None)
-            fann = getattr(fld, "type_ann", None)
-            if fname and isinstance(fann, str) and fann.strip():
-                field_anns.setdefault(fname, fann)
-        if not field_anns:
-            continue
-        for method in (getattr(st, "methods", None) or []):
-            try:
-                mvalues = _names_bound_in(method)
-            except Exception:
-                mvalues = module_values
-            for node in M.iter_nodes(method):
-                if not isinstance(node, F.AssignStmt):
-                    continue
-                target = getattr(node, "target", None)
-                if not isinstance(target, F.MemberExpr) \
-                        or not isinstance(getattr(target, "obj", None),
-                                          F.IdentExpr) \
-                        or getattr(target.obj, "name", None) != "self":
-                    continue
-                ann = field_anns.get(getattr(target, "member", None))
-                if ann is None:
-                    continue
-                got = demand_for(ann, getattr(node, "value", None), mvalues)
-                if got is not None:
-                    out.append(got)
+            ann = node.type_ann
+            value = node.value
+            if not isinstance(ann, str) or not isinstance(value, F.CallExpr):
+                continue
+            if not isinstance(value.func, F.IdentExpr):
+                continue
+            base = M.annotation_base_name(ann)
+            if base is None or value.func.name != base:
+                continue
+            if templates is not None and base not in templates:
+                continue
+            texts = M._split_type_args(ann)
+            if not texts:
+                continue
+            if any(t in values or not _ANNOTATION_TYPE_ARG_RE.match(t)
+                   for t in texts):
+                continue
+            out.append((base, tuple(texts), value))
     return out
 
 
@@ -2035,17 +1795,49 @@ def own_demands(module_src: str) -> dict:
         for a in args:
             if a not in want[name]:
                 want[name].append(a)
-    # The variadic calls this module makes to ITS OWN variadic functions.  The
-    # arities and the consumer walk are `_declaration_facts` and
-    # `_consumer_statements`, so the parse this used to do per call is now the
-    # same one every other reader of this source shares.
-    variadics = {name: fixed for name, fixed in variadic_arities(module_src).items()
-                 if name in names}
-    for name, args in variadic_demands(module_src, variadics).items():
-        want.setdefault(name, [])
-        for a in args:
-            if a not in want[name]:
-                want[name].append(a)
+    # Collect variadic calls in own module
+    try:
+        from formal.build import parse_module
+        import fire_compiler as F
+        from formal import model as M
+        stmts = parse_module(module_src)
+        # Find variadic functions in this module
+        variadics = {}
+        for st in stmts:
+            if isinstance(st, F.FunctionDef):
+                fixed = 0
+                var_name = None
+                for pentry in getattr(st, 'params', []) or []:
+                    if isinstance(pentry, (list, tuple)) and pentry:
+                        pname = pentry[0]
+                        if isinstance(pname, str):
+                            if pname.startswith('**'):
+                                break
+                            elif pname.startswith('*') and not pname.startswith('**'):
+                                var_name = pname[1:] or pname
+                                break
+                            else:
+                                fixed += 1
+                if var_name is not None and st.name in names:
+                    variadics[st.name] = fixed
+        if variadics:
+            for st in stmts:
+                for node in M.iter_nodes(st):
+                    if isinstance(node, F.CallExpr):
+                        func = getattr(node, 'func', None)
+                        if isinstance(func, F.IdentExpr):
+                            bname = func.name
+                            if bname in variadics:
+                                nargs = len(getattr(node, 'args', None) or [])
+                                fixed = variadics[bname]
+                                extras = nargs - fixed
+                                if extras >= 0:
+                                    arity_args = (f'__variadic_{extras}_{fixed}__',)
+                                    want.setdefault(bname, [])
+                                    if arity_args not in want[bname]:
+                                        want[bname].append(arity_args)
+    except Exception:
+        pass
     return want
 
 
@@ -2180,15 +1972,9 @@ def rewrite_instantiation_uses(stmts, demap: dict) -> int:
     # through the same table before it can name that demand's table entry.
     defining = local_defining_names(stmts)
     n = 0
-    # The ANNOTATION half.  The demand table is keyed by the DEFINING name
-    # (see `local_defining_names` above), while an annotation may spell the
-    # template through this file's own import alias (`var _rng:
-    # PhiloxRandom[10]`, step-22 row 39, where `PhiloxRandom` is this file's
-    # alias for the defining module's `Random`) — so the lookup goes through
-    # the same table the bracketed-callee arm below uses, or an aliased
-    # annotated construction is never rewritten and keeps its refusal.
+    # The ANNOTATION half
     for base, args, call in annotated_construction_demands(stmts):
-        mangled = demap.get((defining.get(base, base), args))
+        mangled = demap.get((base, args))
         if mangled is None:
             continue
         call.func = F.IdentExpr(name=mangled,
@@ -2622,33 +2408,6 @@ def inferred_demands_for(consumer_src: str, module_src: str, templates,
                                          consumer_src=consumer_src)
             if inferred:
                 out.setdefault(func.name, []).append(inferred)
-    # The annotation half: a bare construction whose type argument is written
-    # in a NON-CALL position — `x: Base[…] = Base(…)` or `self.f = Base(…)`
-    # under `var f: Base[…]` — which the argument walk above cannot see (the
-    # call's own arguments need not mention the template's parameters at
-    # all; step-22 row 39's `PhiloxRandom(seed=seed)` is keyworded and its
-    # `rounds` is settled by the field type alone).  `annotated_construction_
-    # demands` is the one reader of those positions, for the own templates
-    # and for the rewrite; this imported entry asks it the same question,
-    # translated through `local_defining_names` because the annotation may
-    # spell the template by this file's own import alias while `wanted` —
-    # and `instantiate` — speak the defining module's name.  Admission is
-    # `instantiate` itself, under this entry's tolerate-unreadable policy:
-    # a spelling the declaration does not admit is no demand, exactly as a
-    # bracketed call the declaration refuses is dropped by `demands`.
-    try:
-        defining_names = local_defining_names(stmts)
-    except Exception:
-        defining_names = {}
-    for base, args, _call in annotated_construction_demands(stmts):
-        defining = defining_names.get(base, base)
-        if defining not in wanted:
-            continue
-        try:
-            instantiate(module_src, defining, tuple(args))
-        except Exception:
-            continue
-        out.setdefault(defining, []).append(tuple(args))
     # Deduplicate
     result = {}
     for k, v in out.items():
