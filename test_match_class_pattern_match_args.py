@@ -18,16 +18,10 @@ Fixtures (expected values verified against CPython 3.14 semantics):
 * too many sub-patterns for __match_args__: CPython raises `TypeError`;
   the same rule as above.
 
-CPU budget: the program runs are bounded by CPU time (exec_budget.run_captured).
-The default is 10 s, but `fire.py run` (the interpreter oracle) imports the
-whole compiler and was measured at 0.174 s CPU on its worst healthy run
-(2026-12-11, this file's four cases, `RUSAGE_CHILDREN` deltas), so it gets
-`INTERP_CPU_S` = 20 s, about 100x that worst case. The CPython and compiled
-program runs measured 0.023-0.026 s and keep the default.
-
 Run: `python3 test_match_class_pattern_match_args.py`
 """
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -35,14 +29,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import driver
-from exec_budget import run_captured
+from exec_budget import RUN_TIMEOUT_S
 
 SCRATCH = os.path.join(HERE, '.tmp')
 os.makedirs(SCRATCH, exist_ok=True)
-
-# The interpreter oracle's CPU budget: ~100x its measured worst healthy run
-# (0.174 s CPU, see the module docstring). Not a raise of the global default.
-INTERP_CPU_S = 20
 
 REVERSED_SRC = '''class P:
     __match_args__ = ('b', 'a')
@@ -97,7 +87,8 @@ def _cpython_run(src: str) -> tuple[int, str]:
     p = os.path.join(tmp, 'ref.py')
     with open(p, 'w') as f:
         f.write(src)
-    r = run_captured([sys.executable, '-I', p])
+    r = subprocess.run([sys.executable, '-I', p], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     return r.returncode, r.stdout
 
 
@@ -107,8 +98,8 @@ def _interp_run(src: str) -> tuple[int, str]:
     p = os.path.join(tmp, 'interp.py')
     with open(p, 'w') as f:
         f.write(src)
-    r = run_captured([sys.executable, os.path.join(HERE, 'fire.py'), 'run', p],
-                     cpu_s=INTERP_CPU_S)
+    r = subprocess.run([sys.executable, os.path.join(HERE, 'fire.py'), 'run', p],
+                       capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     return r.returncode, r.stdout
 
 
@@ -128,7 +119,7 @@ def _compiled_run(src: str) -> tuple[str, int | None, str]:
         return 'refused', None, str(e)
     if rc is None:
         return 'refused', None, 'driver.compile_program returned None'
-    r = run_captured([exe])
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     return 'built', r.returncode, r.stdout + r.stderr
 
 

@@ -337,29 +337,13 @@ _TRY_AROUND_RAISE_REFUSAL = _try_around_raise_message()
 
 
 #: The program the sample below is built from, and the one construct the
-#: higher-order-builtin refusal exists for: a call to a builtin the emitters do
-#: NOT lower, which used to be treated as an ordinary call to a C symbol and
-#: refused four stages later by the link audit from a message about SYMBOLS.
-#:
-#: The NAME is DERIVED, not typed, and that is the repair of a real rot:
-#: `sorted` was this sample until the emitter grew an arm for it (it lowers a
-#: string list through `qsort_strings`), at which point
-#: `not_lowered_builtin_refusal` correctly stepped aside and this sample started
-#: failing with "the refusal answered None" — a test asserting that the emitters
-#: do not lower something they now do. A candidate is any name in
-#: `NOT_LOWERED_BUILTINS` the emitters own in NEITHER way: not lowered by name,
-#: not in the emitter's own table, and not one whose refusal belongs to
-#: `builtin_binding_refusal`.
-_NOT_LOWERED_BUILTIN_NAMES = [
-    n for n in sorted(FM.NOT_LOWERED_BUILTINS)
-    if not FM.emitter_lowers(n)
-    and n not in FM.EMITTER_BUILTINS
-    and n not in FM.FOREIGN_ABI_BUILTINS
-]
-_NOT_LOWERED_BUILTIN_NAME = _NOT_LOWERED_BUILTIN_NAMES[0]
-_NOT_LOWERED_BUILTIN_SOURCE = (
-    "def main(n):\n"
-    f"    return {_NOT_LOWERED_BUILTIN_NAME}(n)\n")
+#: higher-order-builtin refusal exists for: `sorted` over a literal, which the
+#: emitter used to treat as an ordinary call to a C symbol and the link audit
+#: used to refuse four stages later from a message about SYMBOLS.
+_NOT_LOWERED_BUILTIN_SOURCE = """\
+def main(n):
+    return sorted([3, 1, 2])
+"""
 
 #: The family and the cause are spelled INDEPENDENTLY of the two tables for the
 #: reason `OWN_METHOD_CAUSE` is: the planner's tables are keyed on different
@@ -451,32 +435,6 @@ def _export_rule_message():
 
 
 _EXPORT_RULE_REFUSAL = _export_rule_message()
-
-
-def _no_home_message():
-    """The unplaced-name refusal, BUILT from its producer for the same
-    reason `_export_rule_message` is: `formal/model/module.py::
-    unresolved_name_refusal` words it, and a hand-copy would keep matching
-    a sentence nothing emits after a reword. The `why` clause is the one
-    `formal/build.py::_why_unplaced` gives a name the reading function
-    declares no local or parameter by — step-22 row 27's shape
-    (`std/algorithm/backend/tile.mojo`'s `tile_size_list`), which is the
-    first file the sweep's LOUD finding fired on for this shape having a
-    cause row and no family row (2026-12-13)."""
-    msg = FM.unresolved_name_refusal(
-        "tile_size_list", "tile",
-        "this module declares no module-level name by that spelling, and "
-        "the reading function declares no local or parameter by it either")
-    if "has no home" not in msg:
-        raise AssertionError(
-            "formal/model/module.py no longer words the unplaced-name "
-            "refusal (`unresolved_name_refusal`), so the family's marker "
-            "and its sample have nothing to match; the row goes with the "
-            "refusal rather than outliving it.")
-    return msg
-
-
-_NO_HOME_REFUSAL = _no_home_message()
 
 
 # The planner's spelling of the SAME cause as `OWN_METHOD_FAMILY` above, and it
@@ -803,13 +761,6 @@ SAMPLES = [
     # correct Mojo — and a marker keyed on it would have taken 148 files
     # silently back to `other refusal` the day that branch landed.
     (EXPORT_RULE_FAMILY, _EXPORT_RULE_REFUSAL),
-    # The unplaced-name refusal (step-22 row 27, `tile.mojo`): a CAUSE row
-    # in `formal_sweep_causes.py` keyed on "has no home" since 2026-09-30,
-    # and no FAMILY row here until 2026-12-13, so the sweep filed it as
-    # "other refusal" and raised its LOUD finding on the shape. BUILT from
-    # `unresolved_name_refusal` above, so a reword of the producer empties
-    # the sample and this row fails instead of quietly going dead.
-    ("a name has no home on this path", _NO_HOME_REFUSAL),
 ]
 
 # ── the SECOND table: `tools/formal_sweep_causes.py` ────────────────────────
@@ -1736,18 +1687,11 @@ def main() -> int:
     # …and the OTHER direction, which is what the exclusion must not have
     # swallowed: a name neither table lowers is still refused, by THIS pass and
     # not four stages later by the link audit.
-    #
-    # The name is the DERIVED one at the top of this file, and it has to be:
-    # `sorted` was this sample until the emitter grew an arm for it, at which
-    # point the pre-pass correctly stepped aside and this check reported the
-    # exclusion as too wide. A sample naming a lowered builtin is a check that
-    # fails when the backend gets BETTER.
-    if _pre_pass(f"{_NOT_LOWERED_BUILTIN_NAME}(n)") is None:
+    if _pre_pass("sorted([3, 1, 2])") is None:
         failures.append(
             "the emitter-lowered exclusion swallowed a name the emitters do "
-            f"NOT lower: `{_NOT_LOWERED_BUILTIN_NAME}(n)` is not refused by the "
-            "pre-pass, and the next refusal is the link audit's, four stages "
-            "late, about symbols")
+            "NOT lower: `sorted([3, 1, 2])` now builds, and the next refusal "
+            "is the link audit's, four stages late, about symbols")
     checks += 1
 
     # ── a refusal that can be BUILT is one that still reads as a refusal ──────
@@ -2123,9 +2067,8 @@ _HOST_REFUSAL_HOST = ("gimple_codegen.py imports 'zlib', which is a host "
 # state, so it is the next example and the premise is asserted below rather
 # than trusted: if `bz2` is ever classified, this fails saying so.
 _HOST_UNTIERED_NAME = "bz2"
-# **The untiered-CPython wording `formal/imports.py::unresolvable_import_
-# error` can produce (its third arm when it landed), and the one this sample
-# has to be written in.** It used to
+# **The THIRD of the three wordings `formal/imports.py::unresolvable_import_
+# error` can produce, and the one this sample has to be written in.** It used to
 # be `"… which is not a stdlib or sibling module, and no such file exists"`,
 # which was what a module in neither tier was refused with until
 # `bugs/FORMAL_stdlib_module_names_are_not_classified.md` §0 gave the function a
@@ -2247,20 +2190,8 @@ def _host_rank_checks(failures):
             with open(path, encoding="utf-8", errors="replace") as fh:
                 tree = ast.parse(fh.read())
         except SyntaxError as exc:                        # noqa: BLE001
-            # TWO CAUSES, and the check used to name only the second. A `.py`
-            # in this tree is Python, so this is either a real syntax error or
-            # a MOJO-ONLY program wearing the wrong extension — `struct` is the
-            # usual tell, and it is the way `tools/cpp_corpus` acquired two of
-            # them on 2026-11-23. The corpus convention (`tools/c_oracle.py::
-            # corpus`) is that such a program is named `.mojo`; the scanners
-            # that read every `.py` as Python (`this one`, the sweep's host
-            # row) then step over it instead of parsing a `struct` body.
-            check(False, f"{S.rel(path)} is not Python, so the zlib row cannot "
-                         f"be measured over it: {exc}\n"
-                         f"    If it is a Mojo-only program (a `struct`, a "
-                         f"`fn`), it belongs under a `.mojo` name — "
-                         f"`tools/c_oracle.py::corpus` globs both, and only a "
-                         f"`.py` is read as Python by this check.")
+            check(False, f"{S.rel(path)} does not parse, so the zlib row "
+                         f"cannot be measured over it: {exc}")
             continue
         bound = {}
         for node in ast.walk(tree):

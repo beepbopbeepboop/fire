@@ -114,133 +114,6 @@ def default_mojo_path():
     return out
 
 
-# ── Modules that only SOME platform's CPython build provides ───────────────
-#
-# The missing-module diagnostic (`error: unable to locate module 'X'`, raised
-# from `emit_resolve._raise_missing_module`) exists to refuse a name that
-# denotes no module at all — a typo, or a module somebody forgot to put on the
-# search path. A PLATFORM-SPECIFIC module is neither. `nt`, `_winapi`,
-# `_overlapped`, `_wmi`, `msvcrt`, `winreg` and `winsound` are real modules of
-# CPython's Windows build; `posix`, `pwd`, `grp`, `fcntl`, `termios`,
-# `resource`, `syslog`, `_posixsubprocess` and `_posixshmem` are real modules
-# of its POSIX build, and `_scproxy` of its macOS build. A CPython `Lib/`
-# source checkout is platform-neutral and names both sides of an if on
-# purpose: `os.py` imports `nt` in its `elif 'nt' in _names:` arm, and
-# `multiprocessing/popen_spawn_win32.py` — a whole FILE the platform picks at
-# run time — imports `_winapi` at module level with no guard at all. Refusing
-# those at compile time makes each of those stdlib modules uncompilable on the
-# other platform, which is the state recorded by
-# bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md
-# as "the import closure is the first wall".
-#
-# Deliberately NOT "every module this compiler cannot resolve":
-#   * a genuinely misspelled name must keep its compile-time diagnostic, and
-#   * a module that is a shared EXTENSION on one platform and a BUILTIN on
-#     another (`_json`, `_csv`, `_sha2`, `_pickle`, `_random`, ...) is
-#     resolvable here and must be imported for real, never skipped.
-# So the set is exactly the CPython modules whose absence from THIS host says
-# nothing about whether the name is real. It is read off the CPython source
-# tree the resolver already targets: `PC/config.c`'s `PyImport_Inittab` and the
-# per-module `PC/*.c`/`Modules/overlapped.c` files for the Windows-only names,
-# and `Modules/Setup.stdlib.in`'s UN*X block plus `@MODULE_PWD_TRUE@` for the
-# POSIX-only ones. Names CPython has since REMOVED (`_msi`, `spwd`, `_crypt`,
-# `ossaudiodev`) are absent on purpose: `import spwd` is a real error on 3.14
-# and must keep its diagnostic.
-PLATFORM_ONLY_MODULES = frozenset({
-    # Windows build only.
-    'nt', '_winapi', '_overlapped', '_wmi', 'msvcrt', 'winreg', 'winsound',
-    # POSIX (UN*X) build only.
-    'posix', 'pwd', 'grp', 'fcntl', 'termios', 'resource', 'syslog',
-    '_posixsubprocess', '_posixshmem',
-    # macOS build only.
-    '_scproxy',
-})
-
-
-# The standard-library module names of the CPython this compiler was built
-# against (`sys.stdlib_module_names`, 3.15), embedded because the SELF-HOSTED
-# compiler has no host Python to ask. `emit_resolve._module_missing` decides
-# "is this a real Python module" with `importlib.util.find_spec`; the compiled
-# binary cannot run that probe, so `import os` / `import ctypes` reported
-# `unable to locate module` and `--dump-full fire.py` diverged from the
-# reference Python run. The table is consulted ONLY when the host probe could
-# not run, so the reference Python's own answer (site-packages included) stays
-# authoritative. Regenerate with:
-#   python3 -c "import sys; print(sorted(sys.stdlib_module_names))"
-STDLIB_MODULE_NAMES = frozenset({
-    '__future__', '_abc', '_aix_support', '_android_support', '_apple_support', '_ast',
-    '_ast_unparse', '_asyncio', '_bisect', '_blake2', '_bz2', '_codecs', '_codecs_cn',
-    '_codecs_hk', '_codecs_iso2022', '_codecs_jp', '_codecs_kr', '_codecs_tw',
-    '_collections', '_collections_abc', '_colorize', '_compat_pickle', '_contextvars',
-    '_csv', '_ctypes', '_curses', '_curses_panel', '_datetime', '_dbm', '_decimal',
-    '_elementtree', '_frozen_importlib', '_frozen_importlib_external', '_functools',
-    '_gdbm', '_hashlib', '_heapq', '_hmac', '_imp', '_interpchannels', '_interpqueues',
-    '_interpreters', '_io', '_ios_support', '_json', '_locale', '_lsprof', '_lzma',
-    '_markupbase', '_math_integer', '_md5', '_multibytecodec', '_multiprocessing',
-    '_opcode', '_opcode_metadata', '_operator', '_osx_support', '_overlapped',
-    '_pickle', '_posixshmem', '_posixsubprocess', '_py_abc', '_py_warnings',
-    '_pydatetime', '_pydecimal', '_pyio', '_pylong', '_pyrepl', '_queue', '_random',
-    '_remote_debugging', '_scproxy', '_sha1', '_sha2', '_sha3', '_signal',
-    '_sitebuiltins', '_socket', '_sqlite3', '_sre', '_ssl', '_stat', '_statistics',
-    '_string', '_strptime', '_struct', '_suggestions', '_symtable', '_sysconfig',
-    '_thread', '_threading_local', '_tkinter', '_tokenize', '_tracemalloc', '_types',
-    '_typing', '_uuid', '_warnings', '_weakref', '_weakrefset', '_winapi', '_wmi',
-    '_zoneinfo', '_zstd', 'abc', 'annotationlib', 'antigravity', 'argparse', 'array',
-    'ast', 'asyncio', 'atexit', 'base64', 'bdb', 'binascii', 'bisect', 'builtins',
-    'bz2', 'cProfile', 'calendar', 'cmath', 'cmd', 'code', 'codecs', 'codeop',
-    'collections', 'colorsys', 'compileall', 'compression', 'concurrent',
-    'configparser', 'contextlib', 'contextvars', 'copy', 'copyreg', 'csv', 'ctypes',
-    'curses', 'dataclasses', 'datetime', 'dbm', 'decimal', 'difflib', 'dis', 'doctest',
-    'email', 'encodings', 'ensurepip', 'enum', 'errno', 'faulthandler', 'fcntl',
-    'filecmp', 'fileinput', 'fnmatch', 'fractions', 'ftplib', 'functools', 'gc',
-    'genericpath', 'getopt', 'getpass', 'gettext', 'glob', 'graphlib', 'grp', 'gzip',
-    'hashlib', 'heapq', 'hmac', 'html', 'http', 'idlelib', 'imaplib', 'importlib',
-    'inspect', 'io', 'ipaddress', 'itertools', 'json', 'keyword', 'linecache', 'locale',
-    'logging', 'lzma', 'mailbox', 'marshal', 'math', 'mimetypes', 'mmap',
-    'modulefinder', 'msvcrt', 'multiprocessing', 'netrc', 'nt', 'ntpath', 'nturl2path',
-    'numbers', 'opcode', 'operator', 'optparse', 'os', 'pathlib', 'pdb', 'pickle',
-    'pickletools', 'pkgutil', 'platform', 'plistlib', 'poplib', 'posix', 'posixpath',
-    'pprint', 'profile', 'profiling', 'pstats', 'pty', 'pwd', 'py_compile', 'pyclbr',
-    'pydoc', 'pydoc_data', 'pyexpat', 'queue', 'quopri', 'random', 're', 'readline',
-    'reprlib', 'resource', 'rlcompleter', 'runpy', 'sched', 'secrets', 'select',
-    'selectors', 'shelve', 'shlex', 'shutil', 'signal', 'site', 'smtplib', 'socket',
-    'socketserver', 'sqlite3', 'ssl', 'stat', 'statistics', 'string', 'stringprep',
-    'struct', 'subprocess', 'symtable', 'sys', 'sysconfig', 'syslog', 'tabnanny',
-    'tarfile', 'tempfile', 'termios', 'textwrap', 'this', 'threading', 'time', 'timeit',
-    'tkinter', 'token', 'tokenize', 'tomllib', 'trace', 'traceback', 'tracemalloc',
-    'tty', 'turtle', 'turtledemo', 'types', 'typing', 'unicodedata', 'unittest',
-    'urllib', 'uuid', 'venv', 'warnings', 'wave', 'weakref', 'webbrowser', 'winreg',
-    'winsound', 'wsgiref', 'xml', 'xmlrpc', 'zipapp', 'zipfile', 'zipimport', 'zlib',
-    'zoneinfo'
-})
-
-
-def is_stdlib_module(name: str) -> bool:
-    """Is the ROOT of `name` (`os` for `os.path`) a CPython standard-library module?"""
-    root = name.split('.')[0]
-    return root in STDLIB_MODULE_NAMES
-
-
-
-def is_platform_only(name: str) -> bool:
-    """Does `name` denote a module that only some platform's CPython provides?
-
-    Contract for callers: ask this only AFTER your own resolution of `name`
-    FAILED. Several entries resolve on a POSIX host (`posix`, `pwd`, `grp`,
-    `fcntl`, `termios`, `resource`, `_posixsubprocess`, `_posixshmem`) and must
-    be imported for real; the table's job is what to conclude from a FAILURE,
-    not to pre-empt resolution. That is why
-    `emit_resolve._module_missing` consults it as its LAST step, after
-    `importlib.util.find_spec`, the importer-anchored search path and
-    `resolve()` have all come back empty: at that point membership means "the
-    name is real; this host's CPython build just does not carry it", so the
-    failure belongs to run time (`ImportError`), not to compilation.
-
-    `name` is a bare module name as written (`nt`), not a dotted submodule
-    path; a dotted name's root is what resolution fails on first."""
-    return name in PLATFORM_ONLY_MODULES
-
-
 class ModuleEntry:
     """One resolved module: its identity (fully-qualified name), canonical source,
     dylib, and reflection ABI. The dylib/exports are absent if it didn't resolve."""
@@ -269,15 +142,9 @@ class Resolver:
     """
 
     def __init__(self, path=None, gcc=None, flags=()):
-        # `if path`: the compiled call pads the `None` default with the NULL word, which is not
-        # `None` to an `is not None` test, so `list(NULL)` raised "object is not iterable".
-        # (An explicit EMPTY search path now means the default path; no caller passes one.)
-        self.path = list(path) if path else default_mojo_path()
+        self.path = list(path) if path is not None else default_mojo_path()
         self.gcc = gcc or find_gcc()
-        # `if flags`: the compiled call pads the `()` default with the NULL word, and
-        # `tuple(NULL)` raised "object is not iterable" -- import resolution died
-        # on its first use. An empty or missing `flags` is `()` either way.
-        self.flags = tuple(flags) if flags else ()
+        self.flags = tuple(flags)
         self._modules = {}     # fqname -> ModuleEntry  (the sys.modules analog)
 
     def resolve(self, name: str) -> ModuleEntry:

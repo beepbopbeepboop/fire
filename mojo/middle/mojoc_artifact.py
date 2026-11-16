@@ -82,13 +82,11 @@ def _struct_record(sd):
 
 
 def _function_record(fn):
-    ret = fn.return_type if isinstance(fn.return_type, str) else None
     return {
         "kind": "function",
         "name": fn.name,
         "bracket_params": _function_bracket_params(fn),
         "runtime_params": _function_runtime_params(fn),
-        "ret": ret,
     }
 
 
@@ -117,16 +115,6 @@ def _trait_record(name, source):
     }
 
 
-def _located(rec, path, node):
-    """Stamp a record with where its declaration sat in the source: the file,
-    and the 1-based line and column (the parser's column is 0-based). The
-    diagnostics point their notes here once the source itself is deleted."""
-    rec["file"] = os.path.abspath(path)
-    rec["line"] = getattr(node, "line", 0) or 1
-    rec["col"] = (getattr(node, "col", 0) or 0) + 1
-    return rec
-
-
 def extract_package_signatures(pkg_dir):
     """Return {"structs": {name: record}, "functions": {name: record}} for a pkg."""
     structs = {}
@@ -145,39 +133,21 @@ def extract_package_signatures(pkg_dir):
             continue
         for s in mod:
             if isinstance(s, fire_compiler.StructDef):
-                structs[s.name] = _located(_struct_record(s), path, s)
+                structs[s.name] = _struct_record(s)
             elif isinstance(s, fire_compiler.FunctionDef):
-                funcs[s.name] = _located(_function_record(s), path, s)
+                funcs[s.name] = _function_record(s)
             elif isinstance(s, fire_compiler.TraitDef):
                 # Traits appear as bracket-parameter bounds; their required
                 # method signatures are what an import-time conformance check
                 # must compare against, so record them with the trait.
-                structs.setdefault(s.name, _located(_trait_record(s.name, src), path, s))
+                structs.setdefault(s.name, _trait_record(s.name, src))
     return {"structs": structs, "functions": funcs}
-
-
-def _package_sources(pkg_dir):
-    """{file name: source text} of the package's top-level .mojo files. Carried
-    so an importer whose package sources are gone can still re-read the
-    declarations (traits, where clauses, defaults) the signature records do not
-    keep, to render synthetic-signature diagnostics."""
-    out = {}
-    if os.path.isdir(pkg_dir):
-        for fn in sorted(os.listdir(pkg_dir)):
-            if fn.endswith('.mojo'):
-                try:
-                    with open(os.path.join(pkg_dir, fn), encoding='utf-8') as f:
-                        out[fn] = f.read()
-                except OSError:
-                    pass
-    return out
 
 
 def write_artifact(pkg_dir, out_path):
     recs = extract_package_signatures(pkg_dir)
     pkg_name = os.path.basename(os.path.normpath(pkg_dir))
-    data = {"package": pkg_name, "structs": recs["structs"], "functions": recs["functions"],
-            "sources": _package_sources(pkg_dir)}
+    data = {"package": pkg_name, "structs": recs["structs"], "functions": recs["functions"]}
     os.makedirs(os.path.dirname(os.path.abspath(out_path)) or ".", exist_ok=True)
     with open(out_path, "w") as f:
         json.dump(data, f, sort_keys=True)

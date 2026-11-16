@@ -59,7 +59,7 @@ sys.path.insert(0, HERE)
 import fire_compiler as F  # noqa: E402
 import formal.build as B  # noqa: E402
 import formal.model as M  # noqa: E402
-from exec_budget import run_captured  # per-child budgets
+from exec_budget import RUN_TIMEOUT_S  # per-child budgets
 
 FIRE = os.path.join(HERE, "fire.py")
 
@@ -132,7 +132,8 @@ def build(source, name, tmpdir, backend="arm64"):
 
 
 def run(image):
-    proc = run_captured([image])
+    import subprocess
+    proc = subprocess.run([image], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     return proc.returncode, proc.stdout
 
 
@@ -501,7 +502,7 @@ CONTAINER_SIZE_ROWS = [
     # than as a struct, and the row is worded that way on purpose.)
     ("a_blob_of_a_struct_annotated_parameter_is_not_sized",
      "def f(p: Point) -> List[Int]:\n    return [p.a]\n", {}, {"f"}),
-    # …and `Dict` is a BLOB, not a word, which is why `formal/type_vocab.py`'s
+    # …and `Dict` is a BLOB, not a word, which is why `formal/types.py`'s
     # `DICT_TYPE_NAMES` is deliberately not one of the five.  Same rule, a
     # vocabulary that could plausibly have been included by accident.
     ("a_blob_of_a_dict_annotated_parameter_is_not_sized",

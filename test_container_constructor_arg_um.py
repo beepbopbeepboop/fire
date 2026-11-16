@@ -4,14 +4,9 @@
 #  - List[T](3) behaves as the language-defined constructor (not a silent-ignored codegen bug)
 #  - Array[T] has no definition behind it (bare int64_t handle); construction of empty Array
 #    does not SIGSEGV at small scale (bug 2 did NOT reproduce at small append count).
-#
-# CPU budget: a healthy `fire.py run` of these programs measured 0.13 s of CPU
-# (3 runs, 2026-12-11, interpreter startup dominates). That is above the 0.1 s
-# threshold, so cpu_s is sized at ~100x that worst case (14 s) rather than the
-# global RUN_CPU_BUDGET_S.
 
-import sys, os
-from exec_budget import run_captured
+import subprocess, sys, os
+from exec_budget import RUN_TIMEOUT_S
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 def run(source):
@@ -19,7 +14,8 @@ def run(source):
     os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
     with open(p, "w") as f:
         f.write(source)
-    r = run_captured([sys.executable, "fire.py", "run", p], cpu_s=14)
+    r = subprocess.run([sys.executable, "fire.py", "run", p],
+                       capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     return r.returncode, r.stdout, r.stderr
 
 def test_list_append_read_roundtrip():

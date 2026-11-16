@@ -11,7 +11,6 @@ generic → instantiate the template for those type args (CAS-cached), and repor
 the concrete symbol + object + signature so the codegen can lower the call and
 record the object on the link line.
 """
-import os
 import textwrap
 import re
 import subprocess
@@ -23,14 +22,11 @@ from fire_compiler import (py_tokenize, Parser, FunctionDef, StructDef,
                           BoolLiteral, IntLiteral, FloatLiteral,
                           ComptimeVarStmt, CallExpr, BinaryOp, UnaryOp,
                           SubscriptExpr,
-                          align_value_error, _expr_constraint_text, MemberExpr,
-                          ExprStmt, PassStmt, EllipsisLiteral, _ann_absent)
+                          align_value_error, _expr_constraint_text, MemberExpr)
 from mojo.middle import comptime as _comptime
 from mojo.middle.comptime import (eval_const, eval_const_bool_state, CONST_TRUE,
                                   CONST_FALSE, conforms_to, eval_const_int)
-from mojo.middle.comptime_fn import resolve_struct_aliases, resolve_fn_comptime_refs
 from gimple_codegen import _mojo_type
-from mojo.middle.exprtypes import _is_concrete_type_arg
 from mojo.middle.types import _body_builds_struct_tuple
 
 
@@ -210,32 +206,8 @@ def _binds_from_args(template_src: str, arg_ctypes) -> bool:
     return all(p in bound for p in params)
 
 
-def extract_fn_sources(module_src: str, fn_name: str) -> list:
-    """Every same-named `fn`/`def` block in `module_src`, in source order, by
-    indentation — the candidates `extract_fn_source` selects ONE of.
-
-    Factored out of `extract_fn_source` so a caller that must account for
-    EVERY overload (not just the first by arity) enumerates them through the
-    same block reader instead of a second one. A name may be declared as a
-    free function and as a method, so a returned block can be indented."""
-    lines = module_src.splitlines(keepends=True)
-    pat = re.compile(rf'^(\s*)(?:fn|def)\s+{re.escape(fn_name)}\s*[\[\(]')
-    depths = _bracket_depth_by_line(module_src)
-    out = []
-    i = 0
-    while i < len(lines):
-        if pat.match(lines[i]):
-            base = len(lines[i]) - len(lines[i].lstrip())
-            end = _find_block_end(lines, depths, i, base)
-            out.append(''.join(lines[i:end]))
-            i = end
-        else:
-            i += 1
-    return out
-
-
 def extract_fn_source(module_src: str, fn_name: str, arg_count: int | None = None,
-                      arg_ctypes: list | None = None):
+                      arg_ctypes=None):
     """Pull the source text of a single `fn fn_name[...](...): body` from a
     module, by indentation (the generic template we'll instantiate). None if
     not found.
@@ -247,7 +219,19 @@ def extract_fn_source(module_src: str, fn_name: str, arg_count: int | None = Non
     get one via `extract_overloads`). When `arg_count` is given and more than
     one candidate matches by name, pick the one whose non-self, non-variadic
     parameter count equals it; otherwise fall back to the first match."""
-    candidates = extract_fn_sources(module_src, fn_name)
+    lines = module_src.splitlines(keepends=True)
+    pat = re.compile(rf'^(\s*)(?:fn|def)\s+{re.escape(fn_name)}\s*[\[\(]')
+    depths = _bracket_depth_by_line(module_src)
+    candidates = []
+    i = 0
+    while i < len(lines):
+        if pat.match(lines[i]):
+            base = len(lines[i]) - len(lines[i].lstrip())
+            end = _find_block_end(lines, depths, i, base)
+            candidates.append(''.join(lines[i:end]))
+            i = end
+        else:
+            i += 1
     if not candidates:
         return None
     if arg_count is None or len(candidates) == 1:
@@ -279,57 +263,6 @@ def extract_fn_source(module_src: str, fn_name: str, arg_count: int | None = Non
     if first_arity_match is not None:
         return first_arity_match
     return candidates[0]
-
-
-def _arity_overload_clash(module_src: str, fn_name: str, tmpl: str) -> bool:
-    """Whether a DIFFERENT same-named generic in the same module can mangle to
-    the SAME symbol as `tmpl`'s instantiations.
-
-    `mangle` is a function of (name, {type-param: value}) only — the VALUE
-    ARITY of the call is not in the name. Two same-named overloads with the
-    SAME type-parameter names and DIFFERENT value-parameter arities therefore
-    produce the identical symbol for every shared type-arg set: `std/builtin/
-    sort`'s `sort(span)` and `sort(span, cmp_fn)` are both `sort[T, origin,
-    stable]`, so for `T=Int, origin=MutOrigin, stable=False` they are ONE
-    symbol — the moment the 1-arg instance's own body call elaborated (its
-    `sort[stable=False](span, _cmp_fn)` selects the 2-arg overload), the
-    translation unit declared the 2-arg instance's extern beside its own
-    1-arg definition and gcc failed with "too many arguments to function"
-    (measured 2026-11-20 on the sort single-unit chain). When such a sibling
-    exists, the caller folds `ArgC` into the type args so each arity mangles
-    to its own symbol — the same fold the variadic pack case already makes,
-    keyed on arity (never on the name: the plan is to disambiguate overloads
-    by arity, not to special-case `sort`)."""
-    try:
-        candidates = extract_fn_sources(module_src, fn_name)
-    except Exception:
-        return False
-    if len(candidates) < 2:
-        return False
-
-    def _shape(c):
-        try:
-            for s in Parser(py_tokenize(textwrap.dedent(c))).parse_module():
-                if isinstance(s, FunctionDef) and s.name == fn_name:
-                    n = len([1 for pn, _ in s.params
-                             if pn != 'self' and not pn.startswith('*')])
-                    return n, set(type_param_names(c))
-        except Exception:
-            return None
-    own = _shape(tmpl)
-    if own is None:
-        return False
-    own_arity, own_pnames = own
-    for c in candidates:
-        if c.strip() == tmpl.strip():
-            continue
-        other = _shape(c)
-        if other is None:
-            continue
-        other_arity, other_pnames = other
-        if other_arity != own_arity and other_pnames == own_pnames:
-            return True
-    return False
 
 
 def extract_overloads(module_src: str, fn_name: str):
@@ -377,7 +310,7 @@ def _is_param_marker(p: str) -> bool:
     return bool(p) and all(ch in '/*' for ch in p)
 
 
-def type_param_names(template_src: str) -> list:
+def type_param_names(template_src: str):
     """The generic's type-parameter names — for `fn` or `struct`, e.g.
     `struct Box[T, U]` -> ['T', 'U']. Skips the positional-only / keyword-only
     separators (`/`, `//`, `*`, `**`), which are not parameter names — see
@@ -392,24 +325,6 @@ def type_param_names(template_src: str) -> list:
     return [p.strip().split(':')[0].strip()
             for p in split_top_level_commas(m.params)
             if p.strip() and not _is_param_marker(p.strip())]
-
-
-def _partition_top_level_eq(param: str):
-    """`(head, '=', default)` split at the first `=` OUTSIDE any bracket, or
-    `(param, '', '')` when there is none. A bracket parameter's annotation can
-    itself carry a keyword: `origin: Origin[mut=mut] = MutOrigin` (std's
-    `Span`) splits at the `=` inside `Origin[...]` under a plain `partition`,
-    and the default then reads `mut]`. Every reader of a bracket-parameter head
-    splits through here so they cannot disagree about where the default starts."""
-    depth = 0
-    for i, ch in enumerate(param):
-        if ch in '([{':
-            depth += 1
-        elif ch in ')]}':
-            depth -= 1
-        elif ch == '=' and depth == 0:
-            return param[:i], '=', param[i + 1:]
-    return param, '', ''
 
 
 def type_param_defaults(template_src: str):
@@ -438,9 +353,9 @@ def type_param_defaults(template_src: str):
     out = {}
     for p in split_top_level_commas(m.params):
         p = p.strip()
-        head, eq, dflt = _partition_top_level_eq(p)
-        if not p or _is_param_marker(p) or not eq:
+        if not p or _is_param_marker(p) or '=' not in p:
             continue
+        head, _, dflt = p.partition('=')
         out[head.split(':')[0].strip()] = dflt.strip()
     return out
 
@@ -493,7 +408,7 @@ def type_param_kinds(template_src: str):
         p = p.strip()
         if not p or _is_param_marker(p):
             continue
-        head = _partition_top_level_eq(p)[0].strip()
+        head = p.split('=', 1)[0].strip()
         _name, sep, annot = head.partition(':')
         # The annotation's own head: `List[T]` -> `List`, `Origin[mut=x]` ->
         # `Origin`, `Movable where …` -> `Movable`.
@@ -505,19 +420,13 @@ def type_param_kinds(template_src: str):
 
 _DEFAULT_INT = re.compile(r'^-?\d+$')
 _DEFAULT_TYPE_ROOT = re.compile(r'^([A-Z]\w*)\s*(?:\.|$)')
-#: A LEADING-DOT enum member (`address_space: AddressSpace = .GENERIC`), the
-#: spelling std's `Span` head uses. The member is capital-initial for the same
-#: reason a type is: Mojo's own convention, and the one this codebase's
-#: resolution already relies on. A lowercase member (`.lower`) is not provable
-#: — it is as likely a method reference — so it binds nothing.
-_DEFAULT_DOT_MEMBER = re.compile(r'^\.([A-Z]\w*)$')
 
 
 def _default_type_arg(default: str):
     """The concrete argument to substitute for a bracket parameter the caller
     did not supply, or None when its default does not name one we can prove.
 
-    Two shapes were provable first, and both are exact rather than inferred:
+    Two shapes are provable, and both are exact rather than inferred:
 
     * a literal — `copy: Bool = False`, `N: Int = 8192`, `offset: Int = 0`.
       The default IS the value; substituting it is the call the caller wrote.
@@ -529,17 +438,6 @@ def _default_type_arg(default: str):
       part: Mojo spells types with a capital, and this codebase's whole
       type-resolution machinery already depends on that convention.
 
-    A third shape is the ENUM-VALUE default, and it is the same leading-capital
-    rule applied one level down:
-
-    * a leading-dot enum member — `address_space: AddressSpace = .GENERIC` on
-      std's `Span` head. The dot is a member access on the enum the annotation
-      names, so the member's own name is what the stdlib spells when it writes
-      `AddressSpace.GENERIC` explicitly (`span.mojo`'s trait bounds), and it is
-      the concrete argument the instantiation carries. Only a capital-initial
-      member is provable; `.lower` is as likely a method reference, so it binds
-      nothing (`_DEFAULT_DOT_MEMBER`).
-
     Anything else binds NOTHING and the caller declines exactly as before —
     `element_type=_` (a wildcard), `origin_of()._mlir_origin` (a lowercase
     call), `words_en()` (a lowercase call). That discipline is the whole reason
@@ -550,310 +448,15 @@ def _default_type_arg(default: str):
         return None
     if _DEFAULT_INT.match(d) or d in ('True', 'False'):
         return d
-    m = _DEFAULT_DOT_MEMBER.match(d)
-    if m:
-        return m.group(1)
     m = _DEFAULT_TYPE_ROOT.match(d)
     return m.group(1) if m else None
 
 
-def _first_unbound_type_param(params, supplied, defaults):
-    """The first bracket parameter `supplied` leaves unbound with no provable
-    default, or None when every omitted parameter can be filled.
-
-    One implementation, two readers: `bind_type_args` uses it to decide the
-    instantiation is impossible, and `unbound_type_parameter` exposes the SAME
-    answer so a call site can name the parameter in its diagnostic. Splitting
-    this rule in two is how a refusal and its message drift apart."""
-    for i, p in enumerate(params):
-        if p.startswith('*'):
-            # A variadic parameter binds whatever is left, and an EMPTY pack is
-            # a valid binding (`_get_kgen_string[name]()` has no `*extra`
-            # argument and means the empty pack), so it is never unbound.
-            return None
-        if i >= len(supplied) and _default_type_arg(defaults.get(p, '')) is None:
-            return p
-    return None
-
-
-def unbound_type_parameter(template_src: str, type_args) -> str:
-    """The first bracket parameter a call's EXPLICIT `type_args` leaves
-    unbound and cannot fill from a default, or None when the bracket is
-    complete enough to instantiate.
-
-    This is `bind_type_args`'s "missing and no provable default" answer, named
-    so a caller can report which parameter it is (`failed to infer parameter
-    'y' of 'param_fn'`) instead of silently declining the instantiation. See
-    `_first_unbound_type_param` for the shared rule."""
-    params = type_param_names(template_src)
-    if not params:
-        return None
-    supplied = list(type_args or ())
-    if not any(p.startswith('*') for p in params) and len(supplied) > len(params):
-        supplied = supplied[:len(params)]
-    defaults = type_param_defaults(template_src) if len(supplied) < len(params) else {}
-    return _first_unbound_type_param(params, supplied, defaults)
-
-
-def _argument_list_text(template_src: str) -> str:
-    """The text between the parentheses of the template's `def` argument list,
-    skipping the bracket parameter list (which may itself nest brackets)."""
-    i = template_src.find('def ')
-    if i < 0:
-        return ''
-    j = i
-    while j < len(template_src) and template_src[j] not in '[(':
-        j += 1
-    if j < len(template_src) and template_src[j] == '[':
-        depth = 0
-        while j < len(template_src):
-            ch = template_src[j]
-            j += 1
-            if ch == '[':
-                depth += 1
-            elif ch == ']':
-                depth -= 1
-                if depth == 0:
-                    break
-        while j < len(template_src) and template_src[j] != '(':
-            j += 1
-    if j >= len(template_src) or template_src[j] != '(':
-        return ''
-    start, depth = j, 0
-    while j < len(template_src):
-        ch = template_src[j]
-        if ch == '(':
-            depth += 1
-        elif ch == ')':
-            depth -= 1
-            if depth == 0:
-                return template_src[start + 1:j]
-        j += 1
-    return template_src[start + 1:]
-
-
-def unbound_param_is_inferable(template_src: str, name: str) -> bool:
-    """True when the bracket parameter `name` appears in the template's ARGUMENT
-    list (`def f[T](x: SIMD[T, 4])`). Such a parameter is filled from the call's
-    argument types, so an explicit bracket that leaves it out is not a program
-    error: the inference path binds it. A parameter with a DEFAULT expression
-    (even one `type_param_defaults` cannot evaluate to a literal, such as a
-    named constant) is fillable too. Only a parameter that neither an argument
-    nor a default can supply (`def param_fn[x: Int, y: Int](x: Int)` leaves `y`
-    nowhere to come from) is refused by the caller."""
-    if name in type_param_defaults(template_src):
-        return True
-    name = name.lstrip('*')  # a variadic `*types` is named by its bare name in the arguments
-    return re.search(r'\b%s\b' % re.escape(name),
-                     _argument_list_text(template_src)) is not None
-
-
-#: The origin aliases whose `mut` is fixed, and that value. `Origin[mut=mut]`
-#: is the only annotation a deduced `mut` is read from in the stdlib; a
-#: `MutOrigin`/`ImmOrigin` argument pins it, anything else leaves it unknown.
-#: `MutAnyOrigin` is this compiler's erased-origin spelling (the in-TU
-#: route's `_ERASED_ORIGIN`, and the origin every materialized
-#: `_LinkedListIter` instance carries), so it pins `True` here too --
-#: without it a mention spelling the erased origin deduced nothing and
-#: the whole bracket declined.
-_ORIGIN_ALIAS_MUT = {'MutOrigin': 'True', 'ImmOrigin': 'False',
-                     'MutAnyOrigin': 'True'}
-#: An origin EXPRESSION in an origin-annotated slot (`origin_of(self)` in
-#: `_LinkedListIter[..., origin_of(self), forward=False]`, `value.origin`
-#: in `_SpanIter[T, value.origin, forward=False]`): no alias names its
-#: `mut`, so deduction refused the whole bracket. This compiler erases
-#: every origin to `MutAnyOrigin` (see `_ORIGIN_ALIAS_MUT` above), so such
-#: an argument is normalized to that spelling with `mut` deduced `True`
-#: -- the same full-prefix binding the in-TU alias route builds
-#: (`elab_intu._struct_bind_args`), which is what lets the mention route
-#: and the alias route name ONE instantiation. Only shapes that today
-#: refuse outright are rescued; a named alias (`MutOrigin`) binds as
-#: written, untouched.
-_ORIGIN_EXPR_RE = re.compile(r'^(origin_of\s*\(.*\)|[A-Za-z_][\w.]*\.origin)$',
-                             re.S)
-_ORIGIN_MUT_ANNOT = re.compile(r'^\s*Origin\s*\[\s*mut\s*=\s*(\w+)\s*\]')
-
-
-def _deduce_prefix_from_rest(template_src: str, params, supplied, k: int):
-    """The full ordered args for a struct bracket that names ONLY the
-    parameters after its `//` separator, or None when a deduced one cannot be
-    read.
-
-    Mojo's `//` makes the leading `k` parameters deduced: a caller writes
-    `Span[Int, MutOrigin]`, never the `mut` that the origin implies. Each
-    deduced parameter is bound from an explicit argument whose parameter is
-    annotated `Origin[mut=<that deduced name>]`, through the origin alias's
-    fixed `mut` (`_ORIGIN_ALIAS_MUT`). A deduced parameter no argument pins
-    is refused, exactly as `complete_explicit_type_args` refuses it for
-    functions. Explicit arguments are never overridden by a deduction, and
-    the explicit list must fit the parameters after the `//`."""
-    rest = params[k:]
-    if len(supplied) > len(rest):
-        return None
-    annots = {}
-    for p in split_top_level_commas(mm.head_match(template_src).params):
-        p = p.strip()
-        if not p or _is_param_marker(p):
-            continue
-        head = _partition_top_level_eq(p)[0]
-        name, _colon, annot = head.partition(':')
-        annots[name.strip()] = annot
-    supplied = list(supplied)
-    deduced = {}
-    for i, arg in enumerate(supplied):
-        m = _ORIGIN_MUT_ANNOT.match(annots.get(rest[i], ''))
-        mut_name = m.group(1) if m else None
-        if mut_name not in params[:k]:
-            continue
-        if arg.strip() in _ORIGIN_ALIAS_MUT:
-            value = _ORIGIN_ALIAS_MUT[arg.strip()]
-        elif _ORIGIN_EXPR_RE.match(arg.strip()):
-            value = 'True'
-            supplied[i] = 'MutAnyOrigin'
-        else:
-            continue
-        if deduced.get(mut_name, value) != value:
-            return None  # two origins that disagree about one `mut`
-        deduced[mut_name] = value
-    defaults = type_param_defaults(template_src)
-    for p in params[:k]:
-        if p not in deduced:
-            # Nothing pins it: a provable default (`mut: Bool = True`) is the
-            # only other source, and absent that the bracket cannot bind.
-            d = _default_type_arg(defaults.get(p, ''))
-            if d is None:
-                return None
-            deduced[p] = d
-    return [deduced[p] for p in params[:k]] + list(supplied)
-
-
-_BRACKETED_TYPE_RE = re.compile(r'^[A-Za-z_][\w.]*\s*\[')
-
-
-def _named_bracket_bindings(template_src, params, supplied, names,
-                            full_prefix: bool = False):
-    """`{param: arg}` for a bracket call that supplied some arguments BY NAME
-    (`unsafe_stack_allocation[4, Float32, address_space=.SHARED]()`), or None
-    when the supplied names/positions cannot bind this parameter list.
-
-    The parser keeps the names (`SubscriptExpr.kw_names`, parallel to the
-    bracket elements); the callers that flatten elements to annotation text
-    used to drop them, so `bind_type_args` zipped values POSITIONALLY onto
-    the parameter list and `.SHARED` bound `alignment` while `address_space`
-    took its `GENERIC` default — the misbinding that sent the elaborator
-    down the `Scalar[dtype]` overload forever (measured 2026-12-11:
-    `test/collections/compile_fail/span_address_space_copy_ops.mojo`, 129
-    levels of `Scalar[Scalar[...]]`). Binding here is the ordinary rule: a
-    named argument binds its parameter, a positional one the next unbound
-    parameter in declaration order. A short bracket under a `//` separator
-    seeds the deduced prefix exactly as `bind_type_args`'s positional path
-    guesses it (`_deduce_prefix_from_rest` over the positional values), and
-    falls back to taken-as-written when the deduction cannot be read."""
-    bound = {}
-    pos = 0
-    _norm_pos = None
-    k = deduced_param_count(template_src)
-    if k and not full_prefix and len(supplied) < len(params):
-        _pos_vals = [_a for _a, _kw in zip(supplied, names) if not _kw]
-        _ded = _deduce_prefix_from_rest(template_src, params, _pos_vals, k)
-        if _ded is not None:
-            for _i in range(k):
-                bound[params[_i]] = _ded[_i]
-            pos = k
-            # The deduction's normalized positional values (an origin
-            # expression rewritten to `MutAnyOrigin`): bind those, not the
-            # written text, so this route mangles the same instantiation
-            # the positional route's deduced list names.
-            _norm_pos = iter(_ded[k:])
-    for _arg, _kw in zip(supplied, names):
-        if _kw:
-            if _kw not in params or _kw in bound:
-                return None
-            bound[_kw] = _arg
-        else:
-            while pos < len(params) and params[pos] in bound:
-                pos += 1
-            if pos >= len(params):
-                return None
-            bound[params[pos]] = next(_norm_pos) if _norm_pos is not None else _arg
-            pos += 1
-    return bound
-
-
-def _bracket_candidate_binds(template_src, type_args, kw_names=None) -> bool:
-    """Whether this candidate template can bind the supplied bracket
-    arguments at all — the overload-selection test `elaborate_generic_call`
-    applies when several same-named generics share a value arity.
-
-    Two refusals, both measured shapes rather than taste: a supplied NAME
-    the candidate does not declare (the binding simulation returns None),
-    and a bracketed TYPE APPLICATION (`Scalar[Float32]`, `Array[Int, 4]`)
-    bound to a `dtype: DType` parameter. A DType argument is spelled as a
-    dtype VALUE (`Float32`, `DType.float32`, `.float32` — `_dtype_spelling_name`'s
-    vocabulary, none of them bracketed); a bracketed application is a type,
-    so it can only be the `type: AnyType` overload's argument. Selecting the
-    DType overload for it re-elaborates `Scalar[dtype]` with
-    `dtype := Scalar[dtype]` at every level until the depth guard raises
-    (the `unsafe_stack_allocation` recursion above). A variadic candidate
-    keeps the old answer (True when every supplied name is declared): the
-    pack tail's binding is positional by construction and no measured call
-    turns on discriminating it here."""
-    params = type_param_names(template_src)
-    if not params:
-        return not type_args
-    supplied = list(type_args or ())
-    names = list(kw_names or ())
-    names = names + [None] * (len(supplied) - len(names))
-    if any(p.startswith('*') for p in params):
-        for _kw in names:
-            if _kw and _kw not in params:
-                return False
-        return True
-    bound = _named_bracket_bindings(template_src, params, supplied, names)
-    if bound is None:
-        return False
-    bounds = parse_bounds(template_src)
-    for _pn, _av in bound.items():
-        if bounds.get(_pn) == 'DType' and _BRACKETED_TYPE_RE.match(str(_av).strip()):
-            return False
-    return True
-
-
-def bind_type_args(template_src: str, type_args, full_prefix: bool = False,
-                   kw_names=None) -> dict:
+def bind_type_args(template_src: str, type_args):
     """{param: concrete} for a template's bracket parameters, filling any the
     caller did not supply from their DEFAULT (`type_param_defaults`). None when
     a parameter is missing and has no provable default, or when the template has
     no bracket parameters at all.
-
-    A `//` separator (`struct Span[mut: Bool, //, T, origin: Origin[mut=mut],
-    *, address_space: ...]`) makes the leading parameters DEDUCED, so a bracket
-    that is shorter than the full parameter list names only the parameters after
-    the `//`, and the deduced prefix is read from them (`_deduce_prefix_from_rest`).
-    A full-length list is taken as written, which is what the instance's own
-    mangled mentions spell. A list that already carries the prefix but omits a
-    trailing default (`[True, T, origin]` of four, which the alias evaluators
-    produce) is taken as written too when the deduction cannot read it: the
-    deduction cannot tell the two spellings apart by length, and its own answer
-    is refused when no argument pins the prefix, so the written positions stand
-    exactly as they did before the deduction existed. That fallback is still
-    only a guess about which spelling it got, so a caller that KNOWS its list
-    is a full prefix says so with `full_prefix` instead of relying on it.
-
-    `full_prefix` says the caller ALREADY wrote the deduced prefix: its list
-    starts at the template's first parameter and only trailing defaults are
-    absent. That is what the compiler's own alias expansion builds
-    (`elab_intu._struct_bind_args` fills an infer-only `mut: Bool` with `True`),
-    so re-deducing it reads the caller's first explicit argument as a
-    post-`//` argument and shifts every position one parameter right. Measured
-    on `struct S[mut: Bool, //, T, origin: Origin[mut=mut], forward: Bool =
-    True]`: the prefixed list `[True, MutOrigin, MutOrigin]` re-deduced to
-    `mut=True, T=True, origin=MutOrigin, forward=MutOrigin` — a silently WRONG
-    instantiation, not a refusal. On `_LinkedListIter` the shifted read could
-    not be read at all, and it was the take-as-written fallback above that
-    saved that path (gate job linked-list-struct-element-step4c,
-    `test_linked_list_struct_element_step4*`); the guess remains unsound for a
-    list a caller built itself, which is why that caller says so.
 
     Supplied arguments are taken POSITIONALLY — the same `zip` the caller
     already used — and only the trailing ones can come from a default, because
@@ -870,100 +473,10 @@ def bind_type_args(template_src: str, type_args, full_prefix: bool = False,
     if not params:
         return None
     supplied = list(type_args or ())
-    if any(isinstance(_a, str) and not _a.strip() for _a in supplied):
-        # A trailing-comma piece (`forward=False,` in a substituted
-        # annotation flattened to text) is not an argument -- no parameter
-        # can bind '' -- and must not shift every later binding or fail
-        # concreteness upstream of this function. The parser never
-        # produces one; the text-mention routes can.
-        if kw_names:
-            _pairs = [(a, k) for a, k in zip(
-                supplied, list(kw_names) + [None] * len(supplied))
-                if not (isinstance(a, str) and not a.strip())]
-            supplied = [a for a, _k in _pairs]
-            kw_names = [k for _a, k in _pairs]
-        else:
-            supplied = [_a for _a in supplied
-                        if not (isinstance(_a, str) and not _a.strip())]
-    if not kw_names and not any(p.startswith('*') for p in params):
-        # A mention flattened to annotation TEXT (`_LinkedListIter[Int,
-        # origin_of(self), forward=False]` in a return annotation, read by
-        # the mention routes) carries its keyword bracket argument as the
-        # VALUE `forward=False`, where the parser path hands this function
-        # the split (`kw_names` parallel to the elements, stripped
-        # values). Bind the flattened spelling the same way: an entry
-        # whose top-level `name=` names a declared parameter is a keyword
-        # argument, exactly the parser's split. Without it the value
-        # bound POSITIONALLY (`origin='forward=False'`, `forward` taking
-        # its default) and the instantiation was refused downstream --
-        # measured on `_LinkedListIter[..., forward=False]`, whose
-        # instance then never materialized. An `=` whose head names no
-        # parameter (or opens a comparison) is not synthesized, so every
-        # spelling that binds today binds byte-identically.
-        _kw = []
-        _stripped = []
-        _synth = False
-        for _a in supplied:
-            _name, _eq, _val = (_partition_top_level_eq(_a)
-                                if isinstance(_a, str) else ('', '', ''))
-            _name = _name.strip()
-            if _eq and _name in params and not _val.strip().startswith('='):
-                _kw.append(_name)
-                _stripped.append(_val.strip())
-                _synth = True
-            else:
-                _kw.append(None)
-                _stripped.append(_a)
-        if _synth:
-            kw_names = _kw
-            supplied = _stripped
-    if kw_names is not None and any(kw_names) \
-            and not any(p.startswith('*') for p in params):
-        # Arguments supplied BY NAME (`address_space=.SHARED`): bind by name
-        # (`_named_bracket_bindings`), never by the positional zip below,
-        # which would put the named value in the slot its POSITION implies
-        # (`alignment`) and leave its own parameter to the default. Only
-        # provable defaults (`_default_type_arg`) may fill the rest, exactly
-        # as the positional path decides; an unprovable one declines.
-        _names = list(kw_names) + [None] * (len(supplied) - len(kw_names))
-        _bound = _named_bracket_bindings(template_src, params, supplied,
-                                         _names, full_prefix)
-        if _bound is None:
-            return None
-        _defaults = type_param_defaults(template_src)
-        for _p in params:
-            if _p not in _bound:
-                _dv = _default_type_arg(_defaults.get(_p, ''))
-                if _dv is None:
-                    return None
-                _bound[_p] = _dv
-        return {_p: _bound[_p] for _p in params}
     if not any(p.startswith('*') for p in params):
         if len(supplied) > len(params):
             supplied = supplied[:len(params)]
-    k = deduced_param_count(template_src)
-    if (k and not full_prefix and len(supplied) < len(params)
-            and not any(p.startswith('*') for p in params)):
-        # A SHORT bracket names only the parameters after `//`, so read the
-        # deduced prefix from its origin arguments. When that cannot be read,
-        # take the list AS WRITTEN — the positional rule every full-length
-        # caller already relies on. The two spellings are indistinguishable
-        # by length alone: `_struct_bind_args` (an internal alias evaluator)
-        # fills the `//` prefix itself and leaves the trailing default to the
-        # loop below, so `[True, T, origin]` for a 4-parameter struct is a
-        # PREFIXED list, not a short one. Re-deducing it duplicated the
-        # prefix and declined the instantiation, which is what turned
-        # LinkedList's `IteratorType` alias (and so every `__iter__` caller)
-        # back into an `int64_t` stub. That caller now passes `full_prefix=True`
-        # and never reaches this guess; the fallback below still covers every
-        # other shorter-than-full list, where the deduction is the only source
-        # of a prefix.
-        deduced = _deduce_prefix_from_rest(template_src, params, supplied, k)
-        if deduced is not None:
-            supplied = deduced
     defaults = type_param_defaults(template_src) if len(supplied) < len(params) else {}
-    if _first_unbound_type_param(params, supplied, defaults) is not None:
-        return None
     targs = {}
     for i, p in enumerate(params):
         if p.startswith('*'):
@@ -972,9 +485,17 @@ def bind_type_args(template_src: str, type_args, full_prefix: bool = False,
             # position), and it needs at least one argument (an empty
             # `chain()` has no measured lifting shape — the seed's
             # container gate already requires >= 1 argument).
+            if len(supplied) <= i:
+                return None
             targs[p] = list(supplied[i:])
             break
-        targs[p] = supplied[i] if i < len(supplied) else _default_type_arg(defaults.get(p, ''))
+        if i < len(supplied):
+            targs[p] = supplied[i]
+            continue
+        dflt = _default_type_arg(defaults.get(p, ''))
+        if dflt is None:
+            return None
+        targs[p] = dflt
     return targs
 
 
@@ -986,15 +507,6 @@ def bind_type_args(template_src: str, type_args, full_prefix: bool = False,
 # type, elaboration verifies the type *conforms* (defines every required
 # method, with matching parameter/return types). A non-conforming type yields
 # a `ConformanceError` rather than a broken instantiation downstream.
-
-# A bracket parameter's bound is a TRAIT LIST (a conformance requirement,
-# `T: Copyable` or `T: Movable & Deinitable`) only when every `&`-joined piece
-# is a (dotted) name. Anything else — a value or function type such as
-# `fn(Strat.Value) -> Dest` — is a type constraint, not a list of traits to
-# prove conformance against, and the trait-bound evidence check must skip it
-# rather than test membership in it.
-_TRAIT_LIST_RE = re.compile(r'[\w.]+(\s*&\s*[\w.]+)*')
-
 
 # `[T: Trait, U: Other, count: Int]` — capture the bound that follows each
 # type-param name. A param with no `: Bound` (or a value param like `count:
@@ -1017,89 +529,17 @@ def parse_bounds(template_src: str):
             # without this the bound read as the whole
             # 'CompilationTarget = CompilationTarget.current()' and every
             # conformance check silently degraded to "unknown trait, accept".
-            bound = _partition_top_level_eq(bound)[0]
+            bound = bound.partition('=')[0]
             bounds[name.strip()] = bound.strip() or None
         else:
-            bounds[_partition_top_level_eq(p)[0].strip()] = None
+            bounds[p.partition('=')[0].strip()] = None
     return bounds
 
 
-def _alpha_rename_method_params(fn: FunctionDef, text):
-    """Rename a method's OWN bracket parameters in `text` to `_m0`, `_m1`, ...
-
-    A method's bracket parameters are declared locally: `fn f[T](x: T) -> T`
-    and `fn f[U](x: U) -> U` declare the SAME method signature, so a trait
-    requirement and the implementation that satisfies it must compare equal
-    when they merely spell the parameter differently. They did not, and every
-    comparison in this module is textual (`_method_sig` tuples compared with
-    `==`), so `std/utils/variant.mojo`'s `_NicheStorage.as_uninit[T]` and its
-    `_DefaultNicheStorage.as_uninit[U]` were reported as a signature mismatch
-    ("does not implement all requirements"), failing `stdlib-syntax`.
-
-    Only a BARE occurrence of the name is renamed: `Self.T` names the struct's
-    parameter explicitly and is a different binding, so a preceding `.` is
-    part of the match's left context and is left alone. The placeholder is a
-    valid identifier (not a private Unicode marker) because `extract_trait`'s
-    records are rendered back into source by `mojoc_conformance.trait_source`
-    and re-parsed; `_m0` keeps that rendering parseable.
-    """
-    if not isinstance(text, str) or not text:
-        return text
-    names = list(getattr(fn, 'comptime_params', None) or [])
-    names += list(getattr(fn, 'variadic_bracket_params', None) or [])
-    for i, name in enumerate(names):
-        if not isinstance(name, str) or not name:
-            continue
-        text = re.sub(r'(?<![\w.])%s(?!\w)' % re.escape(name), '_m%d' % i, text)
-    return text
-
-
 def _method_sig(fn: FunctionDef):
-    """(name, [param_mojo_types excluding self], ret_mojo_type) of a method.
-
-    Signature texts are canonicalised over the method's own bracket parameters
-    (`_alpha_rename_method_params`), because conformance compares these tuples
-    textually and a requirement satisfied by a differently-named parameter is
-    still satisfied.
-    """
-    ptypes = [_alpha_rename_method_params(fn, t) for n, t in fn.params
-              if n != 'self']
-    return (fn.name, ptypes, _alpha_rename_method_params(fn, fn.return_type))
-
-
-def _canonical_method_sig(fn: FunctionDef):
-    """`_method_sig` with the method's OWN bracket parameters renamed by
-    position.
-
-    A generic method's type-parameter NAME is local to the declaration: a trait
-    requirement `def as_uninit[T](...) -> MaybeUninit[T]` and an implementation
-    `def as_uninit[U](...) -> MaybeUninit[U]` are the same method, but their
-    signature texts differ. Renaming each declared parameter to `$t<position>`
-    makes the comparison renaming-invariant while still refusing a different
-    parameter in the same position (and a different generic arity). `Self.T` is
-    not the method's `T` — it names a parameter of the conforming struct — so
-    the substitution only matches a name not preceded by a dot or identifier
-    character."""
-    name, ptypes, ret = _method_sig(fn)
-    params = [_as_str(p) for p in (getattr(fn, 'comptime_params', None) or [])]
-    def canon(t):
-        text = _ann_to_str(t)
-        for i, param in enumerate(params):
-            if param:
-                text = re.sub(rf'(?<![\w.]){re.escape(param)}\b',
-                              f'$t{i}', text)
-        return text
-    return (name, len(params), [canon(t) for t in ptypes], canon(ret))
-
-
-def _method_implements(cand: FunctionDef, req: FunctionDef) -> bool:
-    """Does method `cand` implement the trait method `req`?
-
-    Exact textual signatures match first (the common case); otherwise the
-    declaration's own bracket parameters are alpha-renamed, so a renamed
-    generic parameter is not reported as a signature mismatch."""
-    return (_method_sig(cand) == _method_sig(req)
-            or _canonical_method_sig(cand) == _canonical_method_sig(req))
+    """(name, [param_mojo_types excluding self], ret_mojo_type) of a method."""
+    ptypes = [t for n, t in fn.params if n != 'self']
+    return (fn.name, ptypes, fn.return_type)
 
 
 def extract_trait(module_src: str, trait_name: str):
@@ -1120,41 +560,6 @@ def _extract_trait_def(module_src: str, trait_name: str):
     except Exception:
         return None
     return None
-
-
-def _struct_effective_methods(sd, struct_map, seen=None):
-    """(own methods by name, method names supplied by base structs).
-
-    The declaration-time pre-pass runs before `_merge_struct_inheritance`, so
-    `sd.methods` holds only the struct's own methods. A required method or a
-    trait default may be supplied by a base struct instead; those are returned
-    separately because a base's signatures may mention the base's own type
-    parameters and cannot be compared textually without instantiating them, so
-    the caller treats a base method by NAME as satisfied (unknown stays
-    accepted)."""
-    own = {}
-    for m in (getattr(sd, 'methods', None) or []):
-        sig = _method_sig(m)
-        own.setdefault(sig[0], []).append((sig, m))
-    inherited = set()
-    if not struct_map:
-        return own, inherited
-    seen = set(seen or ())
-    if id(sd) in seen:
-        return own, inherited
-    seen.add(id(sd))
-    base_constraints = list(getattr(sd, 'base_constraints', []) or [])
-    if not base_constraints:
-        base_constraints = [(_as_str(b), '') for b in (getattr(sd, 'bases', []) or [])]
-    for bname, _wtext in base_constraints:
-        base_name, _args = _split_base_type_args(_as_str(bname))
-        base = struct_map.get(base_name)
-        if base is None or base is sd:
-            continue
-        bown, binherited = _struct_effective_methods(base, struct_map, seen)
-        inherited.update(bown)
-        inherited.update(binherited)
-    return own, inherited
 
 
 def type_methods(module_src: str, type_name: str):
@@ -1199,11 +604,9 @@ def _find_struct_def(module_src: str, type_name: str):
     except Exception:
         return None, {}
     base, targs_list = _split_base_type_args(type_name)
-    structs = {s.name: s for s in stmts if isinstance(s, StructDef)}
     for s in stmts:
         if isinstance(s, StructDef) and s.name == base:
-            return s, {'base': base, 'targs_list': targs_list,
-                       'structs': structs}
+            return s, {'base': base, 'targs_list': targs_list}
     return None, {}
 
 
@@ -1357,452 +760,13 @@ def _constraint_implied_for_evidence(method_where: str, assumption: str, module_
         return True
 
 
-def _is_default_trait_method(fn: FunctionDef) -> bool:
-    """A trait method is a default when it has a real body.
-
-    A body consisting only of `...`/`pass` (any number of them) is the
-    abstract/required spelling; anything else implements the method."""
-    body = getattr(fn, 'body', None) or []
-    if not body:
-        return False
-    for s in body:
-        if isinstance(s, PassStmt):
-            continue
-        if isinstance(s, ExprStmt) and isinstance(getattr(s, 'value', None),
-                                                  EllipsisLiteral):
-            continue
-        return True
-    return False
-
-
-def _collect_type_apps_in_text(text: str):
-    """Yield (base, args_list, full_text) for bracketed type applications in
-    `text`, best-effort over a type-expression string."""
-    if not text or '[' not in text:
-        return
-    s = str(text)
-    i = 0
-    while i < len(s):
-        if s[i].isalpha() or s[i] == '_':
-            j = i + 1
-            while j < len(s) and (s[j].isalnum() or s[j] in '_.'):
-                j += 1
-            if j < len(s) and s[j] == '[':
-                base = s[i:j]
-                depth = 0
-                k = j
-                while k < len(s):
-                    c = s[k]
-                    if c == '[':
-                        depth += 1
-                    elif c == ']':
-                        depth -= 1
-                        if depth == 0:
-                            inner = s[j + 1:k]
-                            args = _split_top_level_type_args('[' + inner + ']')
-                            if args is not None:
-                                yield (base, args, s[i:k + 1])
-                            # recurse into inner
-                            for sub in _collect_type_apps_in_text(inner):
-                                yield sub
-                            i = k + 1
-                            break
-                    k += 1
-                else:
-                    i = j + 1
-                    continue
-                continue
-        i += 1
-
-
-_VALUE_PARAM_RE = re.compile(r'^\s*(def|fn)\b')
-
-
-def _struct_value_param_names(sd):
-    """The struct's bracket parameters whose type is a VALUE type (`def`/`fn`).
-
-    `struct Map[Strat: Strategy, Dest: Copyable, //, mapFn: def (...)]` has one:
-    `mapFn`. `Strat`/`Dest` are trait-bounded TYPE parameters, not values.
-    """
-    out = []
-    for rec in (getattr(sd, 'bracket_param_info', None) or []):
-        if not (isinstance(rec, (list, tuple)) and len(rec) >= 2):
-            continue
-        nm = _as_str(rec[0]).lstrip('*')
-        if nm and _VALUE_PARAM_RE.match(_as_str(rec[1])):
-            out.append(nm)
-    return out
-
-
-def _method_bracket_param_names(fn):
-    """The names a method declares in its own bracket block, in order."""
-    out = []
-    for attr in ('comptime_params', 'variadic_bracket_params'):
-        vals = getattr(fn, attr, None) or []
-        for v in vals:
-            if isinstance(v, (list, tuple)) and v:
-                nm = _as_str(v[0])
-            else:
-                nm = _as_str(v)
-            if nm and nm not in out:
-                out.append(nm)
-    return out
-
-
-def _respell_app_with_struct_value_params(app_text, sd, method):
-    """Re-spell `Struct[arg, ...]` using the CONFORMING STRUCT's value-parameter
-    names instead of the trait method's.
-
-    A defaulted trait method's signature is written with the METHOD's own
-    bracket parameters (`def map[To: Copyable, //, mapper: def (...)] ->
-    Map[mapper]`). When the inherited default is formed for a struct whose
-    parameter is spelled differently (`struct Map[..., //, mapFn: def (...)]`),
-    Modular reports the STRUCT's spelling: `'Map[mapFn]' does not implement all
-    requirements for 'Strategy'` (it prints `structDecl.getTypeDeclSelf()`,
-    `lib/MojoParser/Traits.cpp:458`, at `:542`). We printed the application text
-    as written in the method, so the canonical case spelled it `Map[mapper]`.
-
-    Only an argument that IS one of the method's own bracket parameters is
-    renamed, and only to the struct's value parameter at the same position, so
-    an application written with the struct's type parameters (`Map[Self]`) is
-    left alone.
-    """
-    vnames = _struct_value_param_names(sd)
-    if not vnames:
-        return app_text
-    m = re.match(r'^(\s*)([A-Za-z_]\w*)\s*\[(.*)\](\s*)$', app_text)
-    if not m:
-        return app_text
-    names = _method_bracket_param_names(method)
-    if not names:
-        return app_text
-    args = [a.strip() for a in m.group(3).split(',')]
-    for i in range(len(args)):
-        if i >= len(vnames):
-            break
-        if args[i] in names:
-            args[i] = vnames[i]
-    return f'{m.group(1)}{m.group(2)}[{", ".join(args)}]{m.group(4)}'
-
-
-def _validate_inherited_default(method, struct_name, struct_tparams, bindings,
-                                sd=None):
-    """Return (ok, bad_instantiation_name_or_None).
-
-    A default trait method inherited by the struct must be formable for it.
-    If its signature applies the conforming struct with a non-full parameter
-    list, the struct is non-conforming and the bad application name is the one
-    the diagnostic reports."""
-    # Substitute Self / Self.member / struct params into signature texts.
-    subs = dict(bindings)
-    subs.setdefault('Self', _as_str(struct_name))
-    sname = _as_str(struct_name)
-    texts = []
-    try:
-        texts.append(_ann_to_str(getattr(method, 'return_type', None)))
-    except Exception:
-        pass
-    try:
-        for _n, t in (getattr(method, 'params', None) or []):
-            if _as_str(_n) == 'self':
-                continue
-            texts.append(_ann_to_str(t))
-    except Exception:
-        pass
-    expected = len(struct_tparams)
-    if expected <= 0:
-        return True, None
-    for text in texts:
-        if not text:
-            continue
-        tsub = _substitute_constraint_text(text, subs)
-        for base, args, full in _collect_type_apps_in_text(tsub):
-            if base == sname:
-                if len(args) != expected:
-                    # report the application with the CONFORMING STRUCT's own
-                    # value-parameter spelling, not the trait method's
-                    return False, _respell_app_with_struct_value_params(
-                        full, sd, method)
-    return True, None
-
-
-def _trait_method_requirements(trait_def, struct_name, methods_by_name,
-                               struct_tparams, bindings, module_src,
-                               assumption, sd=None,
-                               check_override_evidence=True,
-                               check_required_evidence=True):
-    """Yield one failure per unmet requirement of `trait_def`.
-
-    `methods_by_name` maps a method name to `[(signature, FunctionDef)]` for
-    the conforming struct's own methods. Each failure is
-    `(kind, method_name, detail)` with kind one of:
-
-    - `'missing'`: no method of that name at all;
-    - `'mismatch'`: methods of that name exist but none has the required
-      signature (detail is `(param_types, return_type)`);
-    - `'evidence'`: the implementation's `where` clause is not implied by the
-      conformance assumption;
-    - `'default'`: the inherited default cannot be formed for this struct
-      (detail is the offending instantiation name, or None).
-
-    A struct's own method of the same name always wins over a trait default.
-    This is the single requirement-checking definition shared by the
-    instantiation-time (`check_conformance`) and declaration-time
-    (`check_conformance_declarations`) entry points.
-    """
-    for tm in (getattr(trait_def, 'methods', None) or []):
-        tname, ptypes, ret = _method_sig(tm)
-        cands = methods_by_name.get(tname) or []
-        if _is_default_trait_method(tm):
-            if cands:
-                if check_override_evidence:
-                    impl = None
-                    for _csig, m in cands:
-                        if _method_implements(m, tm):
-                            impl = m
-                            break
-                    if impl is not None:
-                        mw = getattr(impl, 'where_clause', None)
-                        if mw is not None:
-                            mw_text = _expr_constraint_text(mw) if not isinstance(mw, str) else mw
-                            asn = assumption if assumption is not None else ''
-                            if not _constraint_implied_for_evidence(
-                                    mw_text, asn, module_src, bindings):
-                                yield ('evidence', tname, None)
-                                return
-                continue
-            # Inherited default: must be formable/substitutable for this struct.
-            ok_def, bad_inst = _validate_inherited_default(
-                tm, struct_name, struct_tparams, bindings, sd)
-            if not ok_def:
-                yield ('default', tname, bad_inst)
-                return
-            continue
-
-        # Required (non-default) method.
-        impl = None
-        for _csig, m in cands:
-            if _method_implements(m, tm):
-                impl = m
-                break
-        if impl is None:
-            if not cands:
-                yield ('missing', tname, None)
-            else:
-                yield ('mismatch', tname, (ptypes, ret))
-            continue
-        if not check_required_evidence:
-            continue
-        mw = getattr(impl, 'where_clause', None)
-        if mw is not None:
-            mw_text = _expr_constraint_text(mw) if not isinstance(mw, str) else mw
-            asn = assumption if assumption is not None else ''
-            if not _constraint_implied_for_evidence(
-                    mw_text, asn, module_src, bindings):
-                yield ('evidence', tname, None)
-                return
-
-
-# -- Builtin iteration traits, synthesized -----------------------------------
-# `Iterable` / `IterableOwned` / `Iterator` are builtin traits: a module
-# that names them in a bound or a base list almost never defines them, so
-# `_extract_trait_def` finds nothing and the conformance check accepted
-# every binding -- including one whose conditional conformance is provably
-# false (`S[NotMovable]` for `I: Iterator`, moco_4400; modular reports it
-# as `'S[T]' does not implement all requirements for 'Iterable'`). For
-# these three traits ONLY, the checker synthesizes the definition from the
-# builtin source below and runs the ordinary method-requirement machinery
-# against it, and it evaluates a struct's DECLARED conditional conformance
-# to them with declared-bases semantics: `conforms_to(T, Movable)` is true
-# only when the concrete type's declared bases (closed over the builtin
-# hierarchy) name `Movable`. The shared comptime folder auto-derives
-# `Movable`/`Copyable` for any struct in its bases map -- load-bearing for
-# comptime folding elsewhere (`LinkedList[CopyCountedStruct]`, 2026-11-12)
-# -- so that rule is NOT changed here; it is bypassed only inside this
-# builtin-iteration synthesis, where modular's answer is the declared one.
-# An undecidable condition accepts, and an unresolvable struct (not
-# defined in the source at hand) keeps the historical conservative
-# accept; synthesis can only turn a PROVABLY false declared condition,
-# or a missing/mismatched required method on a resolvable struct, into
-# the diagnostic -- never invent one for an unknown shape. Extending
-# the requirement machinery to undeclared conformances was measured,
-# not assumed (full battery identical, cold stdlib 610/0, 2026-12-13).
-_BUILTIN_ITERATION_TRAITS = ('Iterable', 'IterableOwned', 'Iterator')
-
-_BUILTIN_ITERATION_TRAIT_SRC = '''
-trait Iterable:
-    comptime IteratorType[iterable_mut: Bool, iterable_origin: Origin[mut=iterable_mut]]: Iterator
-    def __iter__(ref self) -> Self.IteratorType[origin_of(self)]:
-        ...
-
-trait IterableOwned:
-    comptime IteratorOwnedType: Iterator
-    def __iter__(var self) -> Self.IteratorOwnedType:
-        ...
-
-trait Iterator(Deinitable, Movable):
-    comptime Element: Movable
-    def __next__(mut self) raises StopIteration -> Self.Element:
-        ...
-'''
-
-_BUILTIN_SYNTH_TRAITS: dict = {}
-
-# Builtin trait hierarchy edges (stdlib `std/traits`, `std/builtin/value`):
-# the parent an explicitly declared trait carries with it.
-_BUILTIN_TRAIT_PARENTS = {
-    'Copyable': ('Movable',),
-    'ImplicitlyCopyable': ('Copyable',),
-    'Iterator': ('Deinitable', 'Movable'),
-    'TrivialRegisterPassable': ('Deinitable', 'ImplicitlyCopyable',
-                                'Movable', 'RegisterPassable'),
-}
-
-
-def _synthesized_builtin_trait(name: str):
-    """The parsed builtin `TraitDef` for `name`, synthesized once from
-    `_BUILTIN_ITERATION_TRAIT_SRC`, or None when `name` is not one."""
-    if name in _BUILTIN_SYNTH_TRAITS:
-        return _BUILTIN_SYNTH_TRAITS[name]
-    try:
-        _stmts = Parser(py_tokenize(_BUILTIN_ITERATION_TRAIT_SRC)).parse_module()
-    except Exception:
-        return None
-    for _s in _stmts:
-        if isinstance(_s, TraitDef):
-            _BUILTIN_SYNTH_TRAITS[_as_str(_s.name)] = _s
-    if name in _BUILTIN_SYNTH_TRAITS:
-        return _BUILTIN_SYNTH_TRAITS[name]
-    return None
-
-
-def _declared_conforms(struct_name, trait_name, bases_map):
-    """`conforms_to` under DECLARED-bases semantics: True/False when the
-    declaration map decides it, None when it cannot (an unknown struct
-    name -- its declarations live in a module this map never read).
-    Unlike `mojo.middle.comptime.conforms_to`, no trait is auto-derived
-    for a declared struct: `Movable`/`Copyable` count only when declared
-    or reached through the builtin hierarchy above. Compiler-synthesized
-    scalar conformances keep the folder's answer, exactly as there."""
-    if not isinstance(struct_name, str) or not isinstance(trait_name, str):
-        return None
-    def _base_of(t):
-        return t.strip().split('.')[-1].split('[', 1)[0].strip()
-    _x = _base_of(struct_name)
-    _y = _base_of(trait_name)
-    if _y == 'AnyType':
-        return True
-    if _x == _y:
-        return True
-    if _x in (_comptime.TRIVIAL_REGISTER_PASSABLE_TYPES or ()):
-        return conforms_to(_x, _y, bases_map)
-    if not bases_map or _x not in bases_map:
-        return None
-    _seen = set()
-    _queue = [_x]
-    while _queue:
-        _cur = _queue.pop()
-        if _cur in _seen:
-            continue
-        _seen.add(_cur)
-        for _b in (bases_map.get(_cur) or ()):
-            _bn = _base_of(_b if isinstance(_b, str) else '')
-            if _bn and _bn not in _seen:
-                _queue.append(_bn)
-        for _b in (_BUILTIN_TRAIT_PARENTS.get(_cur) or ()):
-            if _b not in _seen:
-                _queue.append(_b)
-    return _y in _seen
-
-
-def _declared_condition_verdict(module_src, cond_text, bindings):
-    """True/False for a base-list condition (`conforms_to(T, Movable)`)
-    under declared semantics with `bindings` substituted, None when the
-    condition is not a plain conjunction of `conforms_to` terms or a term
-    is undecidable. Only a provably-false verdict may fail a conformance."""
-    _text = _substitute_constraint_text(cond_text or '', bindings).strip()
-    if not _text:
-        return True
-    _bases = _where_conformance_bases(module_src)
-    _verdicts = []
-    for _part in _text.split(' and '):
-        _m = re.fullmatch(
-            r'\(?\s*conforms_to\(\s*([A-Za-z_][\w.]*)\s*,\s*([A-Za-z_][\w.]*)\s*\)\s*\)?',
-            _part.strip())
-        if _m is None:
-            return None
-        _verdicts.append(_declared_conforms(_m.group(1), _m.group(2), _bases))
-    if any(_v is False for _v in _verdicts):
-        return False
-    if _verdicts and all(_v is True for _v in _verdicts):
-        return True
-    return None
-
-
-def _generic_struct_spelling(sd) -> str:
-    """The generic spelling of a struct definition (`S[T]`), the name form
-    the existing 'default' requirement failure reports."""
-    _nm = _as_str(getattr(sd, 'name', ''))
-    _params = _sd_bracket_param_names(sd)
-    if _params:
-        return '%s[%s]' % (_nm, ', '.join(_params))
-    return _nm
-
-
-def _builtin_iteration_condition_failure(module_src, type_name, trait_base):
-    """The failure list for a provably-false DECLARED conditional
-    conformance of `type_name`'s struct to a builtin iteration trait, or
-    None when no declared condition decides against it. An `Iterator`
-    bound checks the struct's `Iterable` conformance first: modular's
-    diagnostic for the false condition names `Iterable` (the
-    `IteratorType` member's trait), and `S` declares both conditions on
-    the same predicate, so the first false one in that order is the
-    reported requirement."""
-    _sd, _info = _find_struct_def(module_src, type_name)
-    if _sd is None:
-        return None
-    _conds = _struct_conformance_conditions(module_src, _as_str(_sd.name))
-    if not _conds:
-        return None
-    _bindings = _struct_targ_bindings(
-        module_src, _sd, _info.get('targs_list') or [])
-    _order = ['Iterable', 'Iterator'] if trait_base == 'Iterator' else [trait_base]
-    for _tr in _order:
-        if _tr not in _conds:
-            continue
-        _cond = _conds[_tr]
-        if _cond is None:
-            continue
-        if _declared_condition_verdict(module_src, _cond, _bindings) is False:
-            return ["'%s' does not implement all requirements for '%s'"
-                    % (_generic_struct_spelling(_sd), _tr)]
-    return None
-
-
-def check_conformance(module_src: str, type_name: str, trait_name: str) -> tuple:
+def check_conformance(module_src: str, type_name: str, trait_name: str):
     """Does concrete `type_name` satisfy `trait_name`? Returns (ok, missing)."""
     trait_base, trait_args = _split_base_type_args(trait_name)
     trait_def = _extract_trait_def(module_src, trait_base)
-    if trait_def is None and trait_base in _BUILTIN_ITERATION_TRAITS:
-        # Builtin iteration trait this module does not define: a declared
-        # conditional conformance whose condition is provably false under
-        # declared semantics fails here, with modular's diagnostic;
-        # otherwise the synthesized definition runs the ordinary
-        # requirement machinery below -- for an UNDECLARED conformance
-        # too (missing `__next__`/`__iter__` is a real failure, as
-        # modular answers). Measured safe rather than assumed:
-        # extending synthesis past declared conformances kept the full
-        # conformance battery identical and cold compile_stdlib at
-        # 610/0 (2026-12-13). Only an unresolvable struct (`sd is None`
-        # below -- defined in a module this source cannot read) keeps
-        # the historical conservative accept.
-        _bfail = _builtin_iteration_condition_failure(
-            module_src, type_name, trait_base)
-        if _bfail is not None:
-            return False, _bfail
-        trait_def = _synthesized_builtin_trait(trait_base)
     if trait_def is None:
         return True, []
+    required = [_method_sig(m) for m in trait_def.methods]
     sd, info = _find_struct_def(module_src, type_name)
     if sd is None:
         return True, []
@@ -1855,29 +819,31 @@ def check_conformance(module_src: str, type_name: str, trait_name: str) -> tuple
         else:
             assumption = None
 
-    by_name, base_method_names = _struct_effective_methods(
-        sd, info.get('structs') or {})
+    by_name = {}
+    for m in (getattr(sd, 'methods', None) or []):
+        sig = _method_sig(m)
+        by_name.setdefault(sig[0], []).append((sig[1], sig[2], m))
     missing = []
-    s_tparams = _sd_bracket_param_names(sd)
-    for kind, tname, detail in _trait_method_requirements(
-            trait_def, _as_str(getattr(sd, 'name', '')), by_name, s_tparams,
-            bindings, module_src, assumption, sd=sd):
-        if tname in base_method_names:
-            # A base struct supplies the method; its signature may mention the
-            # base's own type parameters, so it cannot be compared here.
+    for tname, ptypes, ret in required:
+        cands = by_name.get(tname)
+        if cands is None:
+            missing.append(f"missing method '{tname}'")
             continue
-        if kind == 'default':
-            if detail:
-                return False, [f"'{detail}' does not implement all requirements for '{trait_base}'"]
-            return False, [f"does not implement all requirements for '{trait_base}'"]
-        if kind == 'evidence':
-            return False, [f"does not implement all requirements for '{trait_base}'"]
-        if kind == 'mismatch':
-            ptypes, ret = detail
+        impl = None
+        for cp, cr, m in cands:
+            if cp == ptypes and cr == ret:
+                impl = m
+                break
+        if impl is None:
             want = f"({', '.join(ptypes)}) -> {ret}"
             missing.append(f"method '{tname}' signature mismatch (want {want})")
-        else:
-            missing.append(f"missing method '{tname}'")
+            continue
+        mw = getattr(impl, 'where_clause', None)
+        if mw is not None:
+            mw_text = _expr_constraint_text(mw) if not isinstance(mw, str) else mw
+            asn = assumption if assumption is not None else ''
+            if not _constraint_implied_for_evidence(mw_text, asn, module_src, bindings):
+                return False, [f"does not implement all requirements for '{trait_base}'"]
     return (not missing), missing
 
 
@@ -2082,25 +1048,14 @@ def _constraint_implies_text(derived_text, base_text, trait_bases, cache):
     return _atom_implies(da, ba, trait_bases, cache)
 
 
-def _ancestors_with_paths(base_name: str, base_where: str, trait_bases: dict,
-                         cache: dict, path: list = None) -> list:
-    """[(ancestor, where_text, path_names)] for all reachable ancestors including
-    base, preorder. An eager LIST, not a generator: this module is in the
-    self-host closure, and a recursive `yield from` generator is one neither the
-    stack-switch lowering nor (in the whole-program build) the C++20 path leaves
-    in a linkable state (`_mojogen_elaborate__ancestors_with_paths_*` undefined at
-    link)."""
-    out = []
-    _collect_ancestors(base_name, base_where, trait_bases,
-                       [base_name] if path is None else path, out)
-    return out
-
-
-def _collect_ancestors(name, where_text, trait_bases, path: list, out: list) -> None:
-    out.append((name, where_text, list(path)))
-    for parent in (trait_bases.get(name) or []):
+def _ancestors_with_paths(base_name, base_where, trait_bases, cache, path=None):
+    """Yield (ancestor, where_text, path_names) for all reachable ancestors including base."""
+    if path is None:
+        path = [base_name]
+    yield (base_name, base_where, list(path))
+    for parent in (trait_bases.get(base_name) or []):
         # Parent traits are unconditional in this part's model.
-        _collect_ancestors(parent, where_text, trait_bases, path + [parent], out)
+        yield from _ancestors_with_paths(parent, base_where, trait_bases, cache, path + [parent])
 
 
 def _as_str(x):
@@ -2112,15 +1067,13 @@ def _struct_is_conditionally_register_passable(sd):
     if not base_constraints:
         base_constraints = [(_as_str(b), '') for b in (getattr(sd, 'bases', []) or [])]
     for bname, wtext in base_constraints:
-        if _as_str(bname) == 'RegisterPassable' and not _ann_absent(wtext):
+        if _as_str(bname) == 'RegisterPassable' and _as_str(wtext):
             return True
     return False
 
 
 def _base_type_name(ann):
-    # `_ann_absent`, not `ann is None`: an absent annotation reaches here as
-    # the word 0 on the compiled path, and must not read as a type named '0'.
-    if _ann_absent(ann):
+    if ann is None:
         return ''
     s = _as_str(ann).strip()
     # strip common prefixes? not needed for simple cases
@@ -2378,7 +1331,7 @@ def _iter_function_defs(stmts):
                     yield m
 
 
-def check_conditional_rp_origin(stmts: list, struct_defs: list) -> None:
+def check_conditional_rp_origin(stmts, struct_defs):
     """Reject returning ref[x] tied to a conditionally-RegisterPassable arg."""
     cond_rp = {}
     for sd in (struct_defs or []):
@@ -2410,74 +1363,8 @@ def check_conditional_rp_origin(stmts: list, struct_defs: list) -> None:
                 f"RegisterPassable type")
 
 
-def _sd_decl_bindings(sd):
-    """The struct's comptime aliases/constants, with no instantiation args.
-
-    The declaration-time pre-pass has no module source or type arguments, so it
-    is `_struct_targ_bindings` with neither: one reader of the aliases and
-    comptime fields, not a second copy that can drift from it."""
-    return _struct_targ_bindings('', sd, [])
-
-
-def _check_decl_trait_methods(struct_defs, trait_defs):
-    trait_map = {}
-    for td in (trait_defs or []):
-        if isinstance(td, TraitDef):
-            trait_map[_as_str(getattr(td, 'name', ''))] = td
-    struct_map = {}
-    for sd in (struct_defs or []):
-        if isinstance(sd, StructDef):
-            struct_map[_as_str(getattr(sd, 'name', ''))] = sd
-    errors = []
-    for sd in (struct_defs or []):
-        if not isinstance(sd, StructDef):
-            continue
-        sline = getattr(sd, 'line', 0) or 0
-        base_constraints = list(getattr(sd, 'base_constraints', []) or [])
-        if not base_constraints:
-            base_constraints = [(_as_str(b), '') for b in (getattr(sd, 'bases', []) or [])]
-        s_tparams = _sd_bracket_param_names(sd)
-        bindings = _sd_decl_bindings(sd)
-        by_name, base_method_names = _struct_effective_methods(sd, struct_map)
-        for bname, wtext in base_constraints:
-            bname_s = _as_str(bname)
-            wtext_s = _as_str(wtext) if wtext is not None else ''
-            if wtext_s:
-                continue
-            trait_base, trait_args = _split_base_type_args(bname_s)
-            td = trait_map.get(trait_base)
-            if td is None:
-                continue
-            # bind trait type params if any
-            tbindings = dict(bindings)
-            tbindings.setdefault('Self', _as_str(sd.name))
-            try:
-                tparams = [p[0] for p in (getattr(td, 'params', None) or []) if isinstance(p, (list, tuple)) and p]
-                for i, tp in enumerate(tparams):
-                    if i < len(trait_args):
-                        tbindings.setdefault(tp, trait_args[i])
-            except Exception:
-                pass
-            for kind, tname, detail in _trait_method_requirements(
-                    td, _as_str(sd.name), by_name, s_tparams, tbindings,
-                    module_src=None, assumption='', sd=sd,
-                    check_override_evidence=False,
-                    check_required_evidence=False):
-                if tname in base_method_names:
-                    # Supplied (possibly after substitution) by a base struct.
-                    continue
-                if kind == 'default' and detail:
-                    errors.append((sline,
-                        f"'{detail}' does not implement all requirements for '{trait_base}'"))
-                else:
-                    errors.append((sline,
-                        f"'{_as_str(sd.name)}' does not implement all requirements for '{trait_base}'"))
-                break
-    return errors
-
-
-def check_conformance_declarations(struct_defs: list, trait_defs: list) -> None:
-    """Declaration-time checks for conditional trait conformance (parts 1, 4, 6)."""
+def check_conformance_declarations(struct_defs, trait_defs):
+    """Declaration-time checks for conditional trait conformance (part 1)."""
     trait_bases = {}
     for td in (trait_defs or []):
         if isinstance(td, TraitDef):
@@ -2555,294 +1442,10 @@ def check_conformance_declarations(struct_defs: list, trait_defs: list) -> None:
 
     # Comptime member requirements (part 5)
     errors.extend(_comptime_member_errors(struct_defs, trait_defs))
-    # Part 6: declaration-time method/default checks for unconditional bases.
-    errors.extend(_check_decl_trait_methods(struct_defs, trait_defs))
+
     if errors:
         line, msg = sorted(errors, key=lambda x: x[0])[0]
         raise RuntimeError(f"error: {msg}")
-
-
-# ── Candidate selection under conditional conformance (part 3) ──────────
-
-
-def _candidate_where_state(where_expr, assumption_text, module_src, bindings):
-    """Classify one method candidate's where clause as PROVABLE, DISPROVED, or
-    UNPROVABLE under the conformance `assumption_text`.
-
-    `where_expr` is the parsed where_clause (None for unconditional). An
-    unconditional candidate is PROVABLE. A clause disproved by the assumptions
-    is DISPROVED; one implied/proved by them is PROVABLE; anything this
-    checker cannot decide (including conditions it does not model) is
-    UNPROVABLE rather than guessed."""
-    if where_expr is None:
-        return 'PROVABLE'
-    try:
-        mw = _expr_constraint_text(where_expr) if not isinstance(where_expr, str) else where_expr
-    except Exception:
-        mw = ''
-    mw = _substitute_constraint_text(mw or '', bindings).strip()
-    if not mw:
-        return 'PROVABLE'
-    asn = _substitute_constraint_text(assumption_text or '', bindings).strip()
-
-    # DISPROVED: the negation of an assumption, directly or as an `and`
-    # conjunct with a disproved conjunct.
-    def _is_negation_of_assumption(expr_text, a_text):
-        if not expr_text or not a_text:
-            return False
-        et = expr_text.replace(' ', '')
-        at = a_text.replace(' ', '')
-        # direct negations
-        if et == f'not({at})' or et == f'(not({at}))':
-            return True
-        if et == f'notconforms_to' + at[len('conforms_to'):] if at.startswith('conforms_to') else False:
-            pass
-        # parse-based: not <atom-equal-to-assumption>
-        try:
-            e = _parse_constraint_expr(expr_text)
-            a = _parse_constraint_expr(a_text)
-            if e is not None and a is not None:
-                if isinstance(e, UnaryOp) and getattr(e, 'op', None) == 'not':
-                    if _expr_constraint_text(e.operand).replace(' ', '') == _expr_constraint_text(a).replace(' ', ''):
-                        return True
-                # and with a disproved conjunct
-                if isinstance(e, BinaryOp) and getattr(e, 'op', None) == 'and':
-                    ltxt = _expr_constraint_text(e.left)
-                    rtxt = _expr_constraint_text(e.right)
-                    if _is_negation_of_assumption(ltxt, a_text) or _is_negation_of_assumption(rtxt, a_text):
-                        return True
-        except Exception:
-            pass
-        return False
-
-    if asn and _is_negation_of_assumption(mw, asn):
-        return 'DISPROVED'
-    # also check against each assumption atom
-    if asn:
-        try:
-            a_atoms = _constraint_atoms(_parse_constraint_expr(asn))
-            if a_atoms is not None:
-                stack = [a_atoms]
-                flat = []
-                while stack:
-                    cur = stack.pop()
-                    if cur is None:
-                        continue
-                    if cur[0] == 'and':
-                        stack.append(cur[1]); stack.append(cur[2])
-                    else:
-                        flat.append(cur)
-                for aa in flat:
-                    # only simple conforms atoms as text assumptions matter most
-                    try:
-                        atxt = ''
-                        # reconstruct text roughly not needed; compare parsed forms
-                        e = _parse_constraint_expr(mw)
-                        # direct not of this atom
-                        if isinstance(e, UnaryOp) and getattr(e, 'op', None) == 'not':
-                            inner = _constraint_atoms(_parse_constraint_expr(_expr_constraint_text(e.operand)))
-                            if inner is not None and _atom_implies(inner, aa, _where_conformance_bases(module_src), {}) and _atom_implies(aa, inner, _where_conformance_bases(module_src), {}):
-                                return 'DISPROVED'
-                        if isinstance(e, BinaryOp) and getattr(e, 'op', None) == 'and':
-                            for side in (e.left, e.right):
-                                stxt = _expr_constraint_text(side)
-                                if _is_negation_of_assumption(stxt, asn):
-                                    return 'DISPROVED'
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-
-    # PROVABLE: implied by assumption via part 1/2 implication rules.
-    try:
-        trait_bases, cache = _where_conformance_bases(module_src), {}
-        # strict-style atom implication first when possible
-        mw_atoms = _constraint_atoms(_parse_constraint_expr(mw))
-        a_atoms = _constraint_atoms(_parse_constraint_expr(asn)) if asn else None
-        if mw_atoms is not None and a_atoms is not None:
-            if _atom_implied_by_assumptions(mw_atoms, _flatten_and_assumptions(a_atoms), trait_bases, cache):
-                return 'PROVABLE'
-        elif mw_atoms is not None and not asn:
-            # no assumptions: only provable if tautologically true (rare)
-            pass
-        # fall back to text/evidence implication
-        if _constraint_implied_for_evidence(mw, asn, module_src, bindings, strict=False):
-            # But _constraint_implied_for_evidence is conservative (unknown->True).
-            # Distinguish provable from unknown by trying decidable checks.
-            # If it parses and evaluates to true under assumptions, provable.
-            cpred = _where_conforms_to_pred(module_src, bindings)
-            try:
-                st = eval_const_bool_state(Parser(py_tokenize(mw))._parse_expr(0), _where_bindings(bindings), conforms_to_pred=cpred)
-                if st == CONST_TRUE:
-                    return 'PROVABLE'
-            except Exception:
-                pass
-            # atom implication path above would have caught many; check text implies
-            if asn and _constraint_implies_text(asn, mw, trait_bases, cache):
-                return 'PROVABLE'
-            if asn and mw.replace(' ', '') == asn.replace(' ', ''):
-                return 'PROVABLE'
-            # If assumption implies via conforms_to atoms explicitly
-            if asn and mw_atoms is not None and a_atoms is not None:
-                return 'PROVABLE' if _atom_implied_by_assumptions(mw_atoms, _flatten_and_assumptions(a_atoms), trait_bases, cache) else 'UNPROVABLE'
-            # no positive proof
-            return 'UNPROVABLE'
-        else:
-            # implied-for-evidence says False in strict cases? check for provable false
-            cpred = _where_conforms_to_pred(module_src, bindings)
-            try:
-                st = eval_const_bool_state(Parser(py_tokenize(mw))._parse_expr(0), _where_bindings(bindings), conforms_to_pred=cpred)
-                if st == CONST_FALSE:
-                    return 'DISPROVED'
-            except Exception:
-                pass
-            return 'UNPROVABLE'
-    except Exception:
-        return 'UNPROVABLE'
-
-
-def _flatten_and_assumptions(a_atoms):
-    assumptions = []
-    stack = [a_atoms]
-    while stack:
-        cur = stack.pop()
-        if cur is None:
-            continue
-        if cur[0] == 'and':
-            stack.append(cur[1]); stack.append(cur[2])
-        else:
-            assumptions.append(cur)
-    return assumptions
-
-
-def check_conditional_conformance_candidates(struct_defs: list, trait_defs: list,
-                                             module_src: str = '') -> None:
-    """Declaration-time candidate selection for conditional trait conformance
-    (part 3)."""
-    trait_by_name = {}
-    for td in (trait_defs or []):
-        if isinstance(td, TraitDef):
-            trait_by_name[_as_str(getattr(td, 'name', ''))] = td
-    if not trait_by_name:
-        return
-
-    for sd in (struct_defs or []):
-        if not isinstance(sd, StructDef):
-            continue
-        sline = getattr(sd, 'line', 0) or 0
-        bc_items = list(getattr(sd, 'base_constraints', None) or
-                        [(_as_str(b), '') for b in (getattr(sd, 'bases', None) or [])])
-        # bindings for struct params/self members in where texts
-        try:
-            bindings = _struct_targ_bindings('', sd, [])
-        except Exception:
-            bindings = {}
-        # also bind Self.T names as bare T for generic params
-        for k in list(getattr(sd, 'bracket_params', []) or []):
-            bindings.setdefault(f'Self.{k}', k)
-        for k in list(getattr(sd, 'type_param_names', []) or []):
-            bindings.setdefault(f'Self.{k}', k)
-
-        # index methods by (name, arity) and also collect full sigs
-        methods = list(getattr(sd, 'methods', None) or [])
-
-        for bname, wtext in bc_items:
-            bbase, _ = _split_base_type_args(_as_str(bname))
-            td = trait_by_name.get(bbase)
-            if td is None:
-                continue
-            assumption_base = _as_str(wtext) if wtext is not None else ''
-            # Part 3: candidate selection under conditional conformance. Only
-            # apply when the conformance itself carries a where clause; part 2
-            # handles unconditional conformance evidence at use sites.
-            if not assumption_base.strip():
-                continue
-            assumption = assumption_base
-            # Struct parameter bounds and struct-level where clauses constrain
-            # every valid instantiation, so they count as assumptions for
-            # declaration-time candidate selection.
-            extra_assumptions = []
-            try:
-                s_w = getattr(sd, 'where_clause', None)
-                if s_w is not None:
-                    s_wt = _expr_constraint_text(s_w) if not isinstance(s_w, str) else s_w
-                    if s_wt:
-                        extra_assumptions.append(s_wt)
-            except Exception:
-                pass
-            try:
-                if module_src:
-                    stmpl = extract_struct_source(module_src, _as_str(sd.name))
-                    if stmpl:
-                        sbounds = parse_bounds(stmpl)
-                        for pn, pb in (sbounds or {}).items():
-                            if pb:
-                                # treat trait bounds as conforms_to facts
-                                for bpart in [x.strip() for x in str(pb).replace('&', ',').split(',') if x.strip()]:
-                                    if re.match(r'^[A-Za-z_]\w*(\[.*\])?$', bpart):
-                                        extra_assumptions.append(f"conforms_to({pn}, {bpart})")
-            except Exception:
-                pass
-            if extra_assumptions:
-                all_assn = [assumption] if assumption else []
-                all_assn.extend(extra_assumptions)
-                assumption = ' and '.join(f'({a})' for a in all_assn if a)
-            required = [_method_sig(m) for m in (getattr(td, 'methods', None) or [])]
-            for tname, ptypes, ret in required:
-                # candidates: every struct method of that name with matching arity/signature
-                cands = []
-                for m in methods:
-                    if getattr(m, 'name', None) != tname:
-                        continue
-                    ms = _method_sig(m)
-                    # match by signature (name, param types, ret) like part 2
-                    if ms[1] != ptypes or ms[2] != ret:
-                        continue
-                    cands.append(m)
-                if not cands:
-                    # missing method handled elsewhere; no candidate selection error
-                    continue
-                states = []
-                for m in cands:
-                    st = _candidate_where_state(getattr(m, 'where_clause', None), assumption, '', bindings)
-                    states.append((st, m))
-                # Selection rule
-                provable = [(st, m) for st, m in states if st == 'PROVABLE']
-                unprovable = [(st, m) for st, m in states if st == 'UNPROVABLE']
-                disproved = [(st, m) for st, m in states if st == 'DISPROVED']
-                if unprovable:
-                    # blocks selection even if another is provable
-                    raise RuntimeError(
-                        f"error: '{_as_str(sd.name)}' does not implement all requirements for '{bbase}'")
-                if len(provable) > 1:
-                    msg = (f"error: '{_as_str(sd.name)}' does not implement all requirements for '{bbase}'")
-                    for _, m in provable:
-                        mline = getattr(m, 'line', 0) or 0
-                        note = f"\nnote: ambiguous use of '{tname}'"
-                        if mline:
-                            # keep note text exact as required; location may be appended if style allows
-                            pass
-                        msg += note
-                    raise RuntimeError(msg)
-                if len(provable) == 0:
-                    msg = (f"error: '{_as_str(sd.name)}' does not implement all requirements for '{bbase}'")
-                    # note lists the candidate with its clause (DisprovedWithWhereNot)
-                    for _, m in states:
-                        w = getattr(m, 'where_clause', None)
-                        if w is not None:
-                            try:
-                                wtxt = _expr_constraint_text(w) if not isinstance(w, str) else w
-                            except Exception:
-                                wtxt = ''
-                            if wtxt:
-                                msg += f"\nnote: candidate: {tname} where {wtxt}"
-                            else:
-                                msg += f"\nnote: candidate: {tname}"
-                        else:
-                            msg += f"\nnote: candidate: {tname}"
-                    raise RuntimeError(msg)
-                # exactly one provable, all others disproved => satisfied
-                continue
 
 
 # ── Copy/move synthesis under conditional conformance (part 4) ──────────
@@ -3114,7 +1717,7 @@ def _field_copy_move_problem(enclosing, fname, ftype_text, want_trait, struct_ma
     return ('cond', needed)
 
 
-def check_copy_move_synthesis(struct_defs: list, trait_defs: list) -> None:
+def check_copy_move_synthesis(struct_defs, trait_defs):
     """Declaration-time synthesized copy/move constructor diagnostics (part 4)."""
     trait_bases = {}
     for td in (trait_defs or []):
@@ -3207,33 +1810,6 @@ def _module_alias_bindings(module_src: str) -> dict:
     return bindings
 
 
-def is_downcast_witness_diagnostic(exc) -> bool:
-    """True for the user diagnostic `rebind[downcast[T, Trait]](x)` raises when
-    the concrete `T` has no witness table for `Trait` (emit_calls). It is a fact
-    about the program, so an instantiation site re-raises it rather than
-    treating the failed elaboration as a capability gap."""
-    if not isinstance(exc, RuntimeError):
-        return False
-    msg = str(exc)
-    return ('function instantiation failed' in msg
-            and 'does not have witness table for trait' in msg)
-
-
-def declaring_module_name(gen, module_src):
-    """The module name a caller can attest to for `module_src`, for naming
-    the declarations inside it in a diagnostic: the caller's own module when
-    `module_src` is the caller's own source text, else None (the caller cannot
-    name a template imported from elsewhere, so the diagnostic falls back to
-    the instantiation's file name)."""
-    if module_src is None or module_src != getattr(gen, '_source_text', None):
-        return None
-    name = getattr(gen, '_module_name', None) or ''
-    if not name:
-        fnm = getattr(gen, '_current_filename', '') or ''
-        name = os.path.splitext(os.path.basename(fnm))[0] if fnm else ''
-    return name or None
-
-
 def _where_conformance_bases(module_src: str) -> dict:
     """Declared struct/trait bases from module_src for conforms_to folding."""
     bases = {}
@@ -3272,22 +1848,16 @@ def _where_conformance_bases(module_src: str) -> dict:
 
 def _where_conforms_to_pred(module_src: str, targs: dict):
     bases = _where_conformance_bases(module_src)
-    # No early None for an empty map: `conforms_to` answers the
-    # builtin-scalar questions (and `Scalar[...]`/`SIMD[...]`) from its own
-    # tables before it consults the map, so a module that declares nothing
-    # can still fold `conforms_to(Int, TrivialRegisterPassable)`. Every
-    # other question over an empty map stays undecided (None per atom),
-    # exactly as a missing predicate read.
+    if not bases:
+        return None
     def _resolve_name(n):
         # Map a generic parameter name to its concrete type arg when known.
         if isinstance(n, str) and n in targs:
             c = str(targs[n]).strip()
-            # Strip the bracketed argument list FIRST, then any qualifier:
-            # `Scalar[DType.int8]` split on '.' first yields `int8]`, a name
-            # no declaration answers for, so every conformance question
-            # about a bracketed dotted type stayed undecidable.
-            c = c.split('[', 1)[0]
+            # strip simple qualifiers/generics to base name for lookup
             c = c.split('.')[-1]
+            if '[' in c:
+                c = c.split('[', 1)[0]
             return c
         return n
     def pred(tname, trname):
@@ -3295,177 +1865,7 @@ def _where_conforms_to_pred(module_src: str, targs: dict):
     return pred
 
 
-def _first_struct_def(src: str):
-    """The first `StructDef` statement of `src` (dedented parse), or None
-    when the text does not parse or declares no struct."""
-    try:
-        stmts = Parser(py_tokenize(textwrap.dedent(src or ''))).parse_module()
-    except Exception:
-        return None
-    for s in stmts or []:
-        if isinstance(s, StructDef):
-            return s
-    return None
-
-
-def _disproved_struct_method_indexes(tmpl: str, targs: dict, module_src: str) -> list:
-    """Indexes into the template struct's `methods` whose `where` clause is
-    DISPROVED for `targs`, evaluated on the MONOMORPHIZED text (so `Self.T`
-    and `Self.mut` read as their concrete spellings, exactly as the
-    instance TU will see them) with the instance bindings: module aliases,
-    the concrete Bool/int type arguments, the struct's own foldable
-    `comptime` aliases, and the module's conformance predicate. A clause
-    that folds FALSE for any conjunct disproves its method; a TRUE or
-    UNDECIDED clause keeps it, byte for byte as before — undecided is not
-    evidence, and dropping on it would silently unname live methods.
-    Conservative throughout: any parse/shape surprise (a method count the
-    monomorphized text does not preserve, an alias that does not fold)
-    leaves that method registered."""
-    sd_t = _first_struct_def(tmpl)
-    if sd_t is None:
-        return []
-    methods_t = list(getattr(sd_t, 'methods', None) or [])
-    if not any(getattr(m, 'where_clause', None) is not None for m in methods_t):
-        return []
-    try:
-        _mangled, concrete = mm.monomorphize_source(tmpl, targs or {})
-    except Exception:
-        return []
-    sd_c = _first_struct_def(concrete)
-    if sd_c is None:
-        return []
-    # `Self.<alias>` reads as the bare alias in the clauses the folder
-    # can resolve (a MemberExpr over `Self` folds to nothing); the
-    # alias's own folded value, when it has one, is bound below.
-    _aliases = getattr(sd_c, 'comptime_aliases', None) or {}
-    _eval_src = concrete
-    for _an in _aliases:
-        if isinstance(_an, str):
-            _eval_src = re.sub(rf'\bSelf\.{re.escape(_an)}\b', _an, _eval_src)
-    sd_e = _first_struct_def(_eval_src)
-    if sd_e is None:
-        return []
-    methods_e = list(getattr(sd_e, 'methods', None) or [])
-    if len(methods_e) != len(methods_t):
-        return []
-    bindings = _module_alias_bindings(module_src)
-    bindings.update(_where_bindings(targs or {}))
-    for _an, _av in _aliases.items():
-        if not isinstance(_an, str):
-            continue
-        try:
-            _val = eval_const(_av, bindings)
-        except Exception:
-            _val = None
-        if isinstance(_val, (bool, int, float, str)):
-            bindings[_an] = _val
-    _cpred = _where_conforms_to_pred(module_src, targs or {})
-    _out = []
-    for _i, _m in enumerate(methods_e):
-        _w = getattr(_m, 'where_clause', None)
-        if _w is None:
-            continue
-        _clauses = list(_w) if isinstance(_w, list) else [_w]
-        for _item in _clauses:
-            _cond, _msg = _split_where_message(_item)
-            try:
-                _st = eval_const_bool_state(_cond, bindings,
-                                            conforms_to_pred=_cpred)
-            except Exception:
-                _st = CONST_TRUE
-            if _st == CONST_FALSE:
-                _out.append(_i)
-                break
-    return _out
-
-
-def _drop_disproved_struct_methods(tmpl: str, targs: dict, module_src: str) -> str:
-    """`tmpl` with every method whose `where` clause is disproved for
-    `targs` removed (see `_disproved_struct_method_indexes`), or `tmpl`
-    unchanged when nothing is disproved or the removal cannot be proven
-    faithful. The removal matters beyond registration: the instance object
-    is compiled from this template, so a disproved method merely left
-    unregistered would still be DEFINED by the object and its body's
-    undecided `conforms_to(...)` would still reference the undefined
-    `_conforms_to` symbol at link time (`Span.fill` on a
-    `Span[Scalar[DType.int8], _]` instance). Spans come from the parser's
-    own line numbers (`FunctionDef.line` is the first decorator line, else
-    the `def` line) to the next member at no greater indent, and the
-    filtered text is re-parsed and method-counted before it is returned —
-    any mismatch keeps the original template."""
-    _bad = _disproved_struct_method_indexes(tmpl, targs, module_src)
-    if not _bad:
-        return tmpl
-    sd_t = _first_struct_def(tmpl)
-    if sd_t is None:
-        return tmpl
-    methods_t = list(getattr(sd_t, 'methods', None) or [])
-    _lines = (tmpl or '').splitlines()
-    _spans = []
-    for _i in _bad:
-        _m = methods_t[_i]
-        _name = getattr(_m, 'name', None)
-        _line = getattr(_m, 'line', None)
-        if not isinstance(_name, str) or not isinstance(_line, int):
-            return tmpl
-        if _line < 1 or _line > len(_lines):
-            return tmpl
-        _start = _line - 1
-        _first = _lines[_start]
-        _indent = len(_first) - len(_first.lstrip())
-        # A `def` line (not a decorator line) may still have plain
-        # single-line decorators stacked above it.
-        if not _first.strip().startswith('@'):
-            _j = _start - 1
-            while _j >= 0:
-                _pl = _lines[_j]
-                _pindent = len(_pl) - len(_pl.lstrip())
-                if _pindent == _indent and _pl.strip().startswith('@'):
-                    _start = _j
-                    _j -= 1
-                else:
-                    break
-        # The span must contain this method's own `def`.
-        _found = False
-        for _k in range(_start, len(_lines)):
-            _lk = _lines[_k]
-            if re.match(r'\s*(?:async\s+)?def\s+' + re.escape(_name) + r'\b', _lk):
-                _found = True
-                break
-            _kindent = len(_lk) - len(_lk.lstrip())
-            if _k > _start and _lk.strip() and _kindent <= _indent:
-                break
-        if not _found:
-            return tmpl
-        _end = len(_lines)
-        for _k in range(_line, len(_lines)):
-            _lk = _lines[_k]
-            if not _lk.strip():
-                continue
-            if len(_lk) - len(_lk.lstrip()) <= _indent:
-                _end = _k
-                break
-        _spans.append((_start, _end))
-    _keep = []
-    _drop_set = set()
-    for _s, _e in _spans:
-        for _k in range(_s, _e):
-            _drop_set.add(_k)
-    for _k, _ln in enumerate(_lines):
-        if _k not in _drop_set:
-            _keep.append(_ln)
-    _new = '\n'.join(_keep)
-    if (tmpl or '').endswith('\n'):
-        _new += '\n'
-    sd_new = _first_struct_def(_new)
-    if sd_new is None:
-        return tmpl
-    if len(list(getattr(sd_new, 'methods', None) or [])) != len(methods_t) - len(_bad):
-        return tmpl
-    return _new
-
-
-def check_where_clauses(module_src: str, template_src: str, targs: dict) -> None:
+def check_where_clauses(module_src: str, template_src: str, targs: dict):
     """Enforce the template's `where` clauses for the concrete `targs`.
 
     Each clause is folded by the shared constant folder
@@ -3555,233 +1955,8 @@ def check_bounds(module_src: str, template_src: str, targs: dict):
         pass
 
 
-def _struct_conformance_conditions(struct_src, name):
-    """{trait: condition-or-None} from a struct's `(...)` base list.
-
-    `Copyable where conforms_to(T, Copyable), Movable` -> {'Copyable':
-    'conforms_to(T, Copyable)', 'Movable': None}. This is TEXT-level on
-    purpose: the parser's `StructDef.bases` is `['Copyable', 'Movable']` — it
-    keeps the trait and drops the condition, and the condition is exactly what
-    separates a provable bound from an unprovable one. Returns None when the
-    struct cannot be read at all."""
-    tmpl = extract_struct_source(struct_src, name)
-    if not tmpl:
-        return None
-    m = mm.head_match(tmpl)
-    if not m:
-        return None
-    i = tmpl.find('(', m.end() - 1)
-    if i < 0:
-        return {}
-    depth = 0
-    inner = ''
-    for j in range(i, len(tmpl)):
-        if tmpl[j] == '(':
-            depth += 1
-        elif tmpl[j] == ')':
-            depth -= 1
-            if depth == 0:
-                inner = tmpl[i + 1:j]
-                break
-    out = {}
-    for part in split_top_level_commas(inner):
-        part = part.strip()
-        if not part:
-            continue
-        if ' where ' in part:
-            # NOT `trait, cond = part.split(...)`: the selfhost compiles this
-            # very file with its own parser, which has no assignment
-            # tuple-unpacking (it reads `trait, cond =` as a declaration head
-            # and stops at the comma).
-            _pair = part.split(' where ', 1)
-            out[_pair[0].strip()] = _pair[1].strip()
-        else:
-            out[part] = None
-    return out
-
-
-def _bound_trait_evidence(struct_src, arg, trait, fn_bounds, seen):
-    """'proven' | 'false' | 'unproven' for the requirement `arg: trait`.
-
-    `fn_bounds` is the enclosing signature's own type-parameter bounds
-    (`{U: 'Movable & Deinitable'}`). Only two shapes can be shown UNPROVEN,
-    and both are ones we can name:
-
-      * the bound argument is a bare signature type parameter that does not
-        carry the trait — and the trait is one this module can decide (a
-        declared trait or one in play as a base); a concrete-type bound such
-        as `length: SIMDLength` is a type constraint, not a trait, and
-        cannot be unproven;
-      * it is a generic instantiation whose conformance to the trait is
-        declared CONDITIONALLY (`Copyable where conforms_to(T, Copyable)`),
-        and reducing that condition through the supplied arguments lands on a
-        requirement the signature does not imply.
-
-    Everything unreadable answers 'proven', so this cannot invent a violation
-    — it can only refuse a declaration it can prove is unsupported.
-
-    Two readings that must NOT be confused with 'unproven':
-
-      * `AnyType` is the universal bound — every type conforms to it, so it is
-        always 'proven' (`OwnedPointer[T: AnyType]` instantiated with a `T` that
-        carries only `Movable` is fine).
-      * a bound we could not READ is not a bound that is ABSENT.
-        `_fn_type_param_bounds` reports `None` both for a parameter declared
-        with no bound and for one whose annotation the reader never captured
-        (a multi-line bracket head, as in
-        `def create_raising_task[\\n    type: Movable, origins: OriginSet\\n]`).
-        Only a bound list we actually READ and that lacks the trait is evidence
-        of unprovability."""
-    if not arg or arg in seen:
-        return 'proven'
-    if trait == 'AnyType':
-        return 'proven'
-    if re.fullmatch(r'[A-Za-z_]\w*', arg):
-        # Only a name that IS one of the signature's type parameters can be
-        # judged from `fn_bounds`; any other bare name is a concrete type
-        # (`Int`, `str`) whose conformance we cannot read here, so accept.
-        fb = fn_bounds or {}
-        if arg not in fb:
-            return 'proven'
-        b = fb[arg]
-        if b is None:
-            return 'proven'
-        # The enclosing signature's own declaration for `arg` may be a
-        # non-trait TYPE: a bracket parameter is declared with a function or
-        # value type (`mapFn: fn(Self.Value) -> Dest`), and that type is a
-        # constraint on what may be bound to it, not a list of traits the
-        # bound must conform to. There is nothing to prove conformance to, so
-        # it cannot be evidence for or against this requirement — the same
-        # "unreadable means unprovable, not proven-false" rule as a None.
-        # (The declared DEFAULT of a bounded parameter is already stripped
-        # from the map before it gets here; see
-        # `check_signature_param_bound_evidence`.)
-        # `comptime_param_annotations` records an annotation TOGETHER with its
-        # default (`'DType = Self.dtype'`), so the trait list is what precedes
-        # the first `=`; comparing the whole string made every defaulted
-        # parameter read as unproven (the stdlib-syntax red at simd.mojo:2247).
-        b = re.split(r'\s*=\s*', b, 1)[0]
-        if not _TRAIT_LIST_RE.fullmatch(b):
-            return 'proven'
-        traits = [t.strip() for t in b.split('&') if t.strip()]
-        if trait in traits:
-            return 'proven'
-        # The enclosing signature does not imply the requirement. That is
-        # unprovable only when the requirement is a conformance this module
-        # can decide: a trait declared here or in play as a base (the same
-        # test the where-clause evidence uses). A concrete type bound
-        # (`SIMDLength`, `DType`, `Int`) is a type constraint, not a trait —
-        # there is no conformance to prove — and std/simd.mojo's
-        # `_shuffle_variadic` returns `SIMD[Self.dtype, output_size]` with
-        # `output_size: Int` against `SIMD`'s `length: SIMDLength`.
-        if not _is_trait_like_bound(struct_src, trait):
-            return 'proven'
-        return 'unproven'
-    m = re.fullmatch(r'([A-Za-z_]\w*)\s*\[(.*)\]', arg, re.S)
-    if not m:
-        return 'proven'
-    gname = m.group(1)
-    gargs = m.group(2)
-    g_tmpl = extract_struct_source(struct_src, gname)
-    if not g_tmpl:
-        return 'proven'
-    conds = _struct_conformance_conditions(struct_src, gname)
-    if conds is None or trait not in conds:
-        return 'proven'
-    cond = conds[trait]
-    if cond is None:
-        return 'proven'
-    gtargs = bind_type_args(g_tmpl, split_top_level_commas(gargs))
-    if not gtargs:
-        return 'proven'
-    for cm in re.finditer(
-            r'conforms_to\(\s*([A-Za-z_]\w*)\s*,\s*([A-Za-z_]\w*)\s*\)', cond):
-        xp = cm.group(1)
-        tr2 = cm.group(2)
-        sub = (gtargs.get(xp) or xp).strip()
-        v = _bound_trait_evidence(struct_src, sub, tr2, fn_bounds, seen + (arg,))
-        if v != 'proven':
-            return v
-    return 'proven'
-
-
-def check_signature_param_bound_evidence(struct_src, tmpl, targs, fn_bounds):
-    """Declaration-time evidence check for a signature parameter annotation.
-
-    `check_bounds` asks `check_conformance` whether each bound argument
-    conforms, and that oracle answers `(True, [])` for anything it cannot
-    resolve — so a requirement that is neither provable nor provably false is
-    silently accepted and the declaration compiles. This asks the sharper
-    question the diagnostic names: for each bracket parameter's trait bound, is
-    the bound argument PROVABLE, DISPROVABLE, or UNPROVEN? Returns a
-    diagnostic string, or None to accept.
-
-    Call this AFTER `check_where_clauses`: a provably-false requirement is the
-    stronger finding and must be the one reported."""
-    bounds = parse_bounds(tmpl)
-    if not bounds:
-        return None
-    # The fn-side bounds come from the parser capture
-    # (`comptime_param_annotations`), which keeps the declared DEFAULT of a
-    # bounded bracket parameter inside the annotation text (`'DType = Self .
-    # dtype'`). The struct-side reader (`parse_bounds`) strips it; without the
-    # same strip here the bound list for such a parameter would be
-    # `['DType = Self . dtype']`, a required `DType` could never be found in
-    # it, and every bounded+defaulted type parameter used in a signature
-    # (std/simd.mojo's `_refine`, std/ffi's `get_function`, std/compile's
-    # `compile_info`) raised a false "lacking evidence".
-    fn_bounds = {
-        k: v.partition('=')[0].strip() if isinstance(v, str) else v
-        for k, v in (fn_bounds or {}).items()
-    }
-    for pname, bound in bounds.items():
-        if not bound or pname not in targs:
-            continue
-        # Only a TRAIT LIST is a conformance requirement. A bracket parameter
-        # may instead be constrained by a non-trait type (a value or function
-        # type, `mapFn: fn(Strat.Value) -> Dest`): that is a type constraint,
-        # not a trait, and nothing can be "unproven" about it. Accepting it
-        # mirrors `check_bounds`'s oracle, which answers (True, []) for
-        # anything it cannot resolve as a trait.
-        if not _TRAIT_LIST_RE.fullmatch(bound):
-            continue
-        arg = targs[pname].strip()
-        for trait in [b.strip() for b in bound.split('&') if b.strip()]:
-            verdict = _bound_trait_evidence(struct_src, arg, trait, fn_bounds, ())
-            if verdict == 'unproven':
-                return 'error: invalid bindings in signature: lacking evidence'
-            if verdict == 'false':
-                return 'error: invalid bindings in signature: violated constraint'
-    return None
-
-
-# The last module source asked about, and the struct blocks already cut out of it ('' = no such struct).
-# Every function signature of a module asks for the same few structs again (`find_struct_template_source`
-# per `check_fn_signature`), and each ask split the whole source and re-measured every bracket depth: ~7.7M
-# permanent strings in a whole-closure compile. One slot is enough because the asks come module by module.
-_ESS_SRC: list = ['']
-_ESS_MEMO: dict[str, str] = {}
-
-
 def extract_struct_source(module_src: str, name: str):
     """Pull the source text of a `struct name[...]: ...` block, by indentation."""
-    if _as_str(_ESS_SRC[0]) != module_src:
-        _ESS_MEMO.clear()
-        _ESS_SRC[0] = module_src
-    if name in _ESS_MEMO:
-        _hit: str = _as_str(_ESS_MEMO[name])
-        if _hit == '':
-            return None
-        return _hit
-    _cut = _extract_struct_source_uncached(module_src, name)
-    if _cut is None:
-        _ESS_MEMO[name] = ''
-        return None
-    _ESS_MEMO[name] = _as_str(_cut)
-    return _cut
-
-
-def _extract_struct_source_uncached(module_src: str, name: str):
     lines = module_src.splitlines(keepends=True)
     pat = re.compile(rf'^(\s*)struct\s+{re.escape(name)}\s*[\[\(:]')
     start = None
@@ -3833,36 +2008,9 @@ def inferred_ctype_is_specific(ctype) -> bool:
 
 _SCALAR_ANN_RE = re.compile(r'^Scalar\[\s*([^,\[\]]+)\s*\]$')
 _SIMD_ANN_RE = re.compile(r'^SIMD\[\s*([^,\[\]]+)\s*(?:,\s*([^,\[\]]+)\s*)?\]$')
-_LIST_MOJO_RE = re.compile(r'List\[(.+)\]')
 
 
-def _span_ann_parts(text):
-    """`(element, origin)` of a `Span[X, o]` spelling, split at TOP-LEVEL
-    commas, else None. The regex this replaced excluded brackets from both
-    groups, so a proven argument whose ELEMENT is itself bracketed
-    (`Span[Scalar[DType.int8], MutOrigin]` — the prelude `sort[stable=...]`
-    call inside the 1-arg `sort` instance) never matched and the inferred
-    elaboration declined, leaving the call a silent indirect-call-0 while
-    the plain-`Int` spelling inferred fine. Exactly two parts are accepted,
-    as the regex required."""
-    if not isinstance(text, str):
-        return None
-    _t = text.strip()
-    if not (_t.startswith('Span[') and _t.endswith(']')):
-        return None
-    _parts = split_top_level_commas(_t[len('Span['):-1])
-    if len(_parts) != 2:
-        return None
-    _a, _b = _parts[0].strip(), _parts[1].strip()
-    return (_a, _b) if _a and _b else None
-
-
-#: The dtype a literal of a proven Mojo scalar type binds. `Int` is the 64-bit
-#: integer, so `Int64`; a literal's Mojo type comes from its syntax alone.
-_LITERAL_DTYPE = {'Int': 'Int64', 'UInt': 'UInt64', 'Float64': 'Float64'}
-
-
-def _unify_param_ann(ann, pnames: list, arg_ctype, arg_mojo=None) -> dict:
+def _unify_param_ann(ann, pnames, arg_ctype) -> dict:
     """{type-param: concrete value} from unifying ONE parameter's declared type
     annotation against ONE argument's actual C type, or `{}` when the shape is
     not one we can prove.
@@ -3914,87 +2062,15 @@ def _unify_param_ann(ann, pnames: list, arg_ctype, arg_mojo=None) -> dict:
     if ann.startswith('Self.'):
         ann = ann[5:]
     if ann in pnames:
-        # `arg_mojo` is the argument's Mojo type when the CALLER can prove it
-        # from the call's own syntax (`Foo()` is a `Foo`), which its C type
-        # `Foo *` cannot say: a `Foo *` is equally a `Pointer[Foo]`.
-        bound = arg_mojo if arg_mojo else c_to_mojo(arg_ctype)
+        bound = c_to_mojo(arg_ctype)
         return {} if bound is None else {ann: bound}
-    # `Span[T, o]` <- a List. A `List[X]` is a `MojoList *` at runtime and its
-    # C type erases the element type `X`, so the element binds `T` ONLY from a
-    # Mojo type the caller proves (`arg_mojo == 'List[Int8]'`). Without that
-    # proof the parameter is declined, exactly as every other unprovable shape
-    # is. The origin binds to the erased origin (`ERASED_TYPE_ARG`), which is
-    # what the call's Span argument is. The stdlib's `sort[T, origin]`
-    # (`std/builtin/sort.mojo`) is the first template written this way.
-    # `Span[T, o]` <- a Span. A nested chain of Span-taking generics passes
-    # the SAME proven Span down the chain (`sort` calls `_sort` calls
-    # `_insertion_sort`, each with `span: Span[T, origin]`): the argument's
-    # C type is still the erased `Span *`, so the element/origin bind ONLY
-    # from a Mojo type the caller proves (`arg_mojo == 'Span[Int,
-    # MutOrigin]'` — read from the caller's own monomorphized parameter
-    # annotation). Both slots of the proven argument must be CONCRETE type
-    # arguments: a still-generic `Span[T, origin]` passing into another
-    # `Span[T, o]` is symbol-for-symbol and never converges, so it binds
-    # nothing, exactly as every other unprovable shape does. If the
-    # annotation's own origin slot is concrete, the proven argument must
-    # agree with it — a `Span[Int, MutOrigin]` is not a `Span[Int,
-    # ImmOrigin]`.
-    _sp_parts = _span_ann_parts(ann)
-    if _sp_parts is not None and _sp_parts[0] in pnames:
-        _m_elem, _m_origin = _sp_parts
-        # A Span the caller carries in a BOXED slot (`List[Span[X, o]].pop()`
-        # lowers to an `int64_t` word) is still a Span: the proof is the
-        # caller's Mojo type, and the call site casts the word back to
-        # `Span *` (`emit_resolve._coerce_span_args`). Accepting only the
-        # `Span *` C type here declined exactly std.builtin.sort's
-        # `_quicksort`, whose `interval` is popped from a
-        # `List[Span[T, origin]]`.
-        if arg_ctype in ('Span *', 'int64_t'):
-            _sp = _span_ann_parts(arg_mojo or '')
-            if _sp is None:
-                return {}
-            _x, _y = _sp
-            if not (_is_concrete_type_arg(_x) and _is_concrete_type_arg(_y)):
-                return {}
-            _ao = _m_origin
-            if _ao not in pnames and _ao != _y:
-                return {}
-            out = {_m_elem: _x}
-            if _ao in pnames:
-                out[_ao] = _y
-            return out
-        lst = _LIST_MOJO_RE.fullmatch((arg_mojo or '').strip())
-        if lst is None or arg_ctype != 'MojoList *':
-            return {}
-        out = {_m_elem: lst.group(1).strip()}
-        if _m_origin in pnames:
-            out[_m_origin] = ERASED_TYPE_ARG
-        return out
     # `Scalar[dtype]` and `SIMD[dtype, width]`. SIMD is erased to `int64_t`, so
     # an `int64_t` argument may be ANY SIMD value or a plain Int64: it binds
     # nothing. Any other scalar C type (`double`, `float`, `int32_t`) cannot be
     # an erased SIMD, so the argument IS that scalar, which is `SIMD[dtype, 1]`.
-    # A literal the CALLER proves (`104` is an `Int`, `2.0` a `Float64`) names
-    # its dtype from its own syntax, so the erasure ambiguity does not arise:
-    # `arg_mojo` carries that type, and it binds `dtype` exactly as a scalar C
-    # type does, with width 1.
-    lit = _LITERAL_DTYPE.get(arg_mojo) if arg_mojo else None
-    # A parameter the enclosing function declares as `SIMD[D, N]` (after
-    # monomorphization) proves both the dtype and the width.
-    _sm = re.fullmatch(r'\s*SIMD\[\s*([\w.]+)\s*,\s*(\d+)\s*\]\s*', arg_mojo or '')
-    if _sm:
-        m = _SIMD_ANN_RE.match(ann)
-        if m and m.group(1) in pnames:
-            out = {m.group(1): _sm.group(1)}
-            if m.group(2) is not None:
-                if m.group(2) not in pnames:
-                    return {}
-                out[m.group(2)] = _sm.group(2)
-            return out
+    if arg_ctype == 'int64_t':
         return {}
-    if lit is None and arg_ctype == 'int64_t':
-        return {}
-    dtype = lit if lit is not None else c_to_mojo(arg_ctype)
+    dtype = c_to_mojo(arg_ctype)
     if dtype is None:
         return {}
     m = _SCALAR_ANN_RE.match(ann)
@@ -4278,33 +2354,15 @@ def _fill_erased_params(template_src, params, binding) -> dict:
     return binding
 
 
-def deduced_param_count(template_src: str) -> int:
-    """How many bracket parameters come BEFORE a `//` separator. Those are
-    DEDUCED: the call's argument types bind them, and an explicit bracket on
-    the call fills only the parameters after the `//`. `bitcast[dtype, width]`
-    is `def bitcast[src_dtype, src_width, //, dtype, width](val: SIMD[src_dtype,
-    src_width])`: the explicit `[dtype, width]` names the destination, and the
-    source is deduced from `val`. Zero when the head has no `//`."""
-    m = mm.head_match(template_src)
-    if not m:
-        return 0
-    count = 0
-    for p in split_top_level_commas(m.params):
-        p = p.strip()
-        if not p:
-            continue
-        if p == '//':
-            return count
-        if _is_param_marker(p):
-            continue
-        count += 1
-    return 0
-
-
-def _infer_binding(template_src: str, arg_ctypes, arg_mojo_types=None) -> dict:
-    """{param: Mojo type} for every bracket parameter an argument binds, or a
-    template default fills. Parameters nothing binds are absent."""
+def infer_type_args(template_src: str, arg_ctypes):
+    """Infer a generic's type args from the C types of its call arguments. For
+    each type parameter that appears in a parameter's type ANNOTATION, bind it
+    to the Mojo type of the matching argument (`_unify_param_ann` says which
+    annotation shapes that covers). Returns the ordered list of Mojo type
+    names, or None if any parameter is unbound."""
     params = type_param_names(template_src)
+    if not params:
+        return None
     fn = None
     for s in Parser(py_tokenize(template_src)).parse_module():
         if isinstance(s, FunctionDef):
@@ -4316,8 +2374,7 @@ def _infer_binding(template_src: str, arg_ctypes, arg_mojo_types=None) -> dict:
     for i, (_pname, ann) in enumerate(fn.params):
         if i >= len(arg_ctypes):
             break
-        _am = arg_mojo_types[i] if arg_mojo_types and i < len(arg_mojo_types) else None
-        for k, v in _unify_param_ann(ann, params, arg_ctypes[i], _am).items():
+        for k, v in _unify_param_ann(ann, params, arg_ctypes[i]).items():
             binding.setdefault(k, v)
     binding = _fill_erased_params(template_src, params, binding)
     # A parameter no argument binds but the template DEFAULTS
@@ -4336,93 +2393,13 @@ def _infer_binding(template_src: str, arg_ctypes, arg_mojo_types=None) -> dict:
             _d = _default_type_arg(_defaults.get(p, ''))
             if _d is not None:
                 binding[p] = _d
-    return binding
-
-
-def infer_type_args(template_src: str, arg_ctypes, arg_mojo_types=None) -> list:
-    """Infer a generic's type args from the C types of its call arguments. For
-    each type parameter that appears in a parameter's type ANNOTATION, bind it
-    to the Mojo type of the matching argument (`_unify_param_ann` says which
-    annotation shapes that covers). Returns the ordered list of Mojo type
-    names, or None if any parameter is unbound."""
-    params = type_param_names(template_src)
-    if not params:
-        return None
-    binding = _infer_binding(template_src, arg_ctypes, arg_mojo_types)
     if any(p not in binding for p in params):
         return None
     return [binding[p] for p in params]
 
 
-def complete_explicit_type_args(template_src: str, explicit_args, arg_ctypes,
-                                arg_mojo_types=None) -> list:
-    """The full ordered type args for a call that writes an EXPLICIT bracket.
-
-    Without a `//` separator the explicit list is the whole list, and it is
-    returned unchanged. With one, the explicit list fills the parameters after
-    the `//` (left to right, a default covering any the caller omitted), and
-    the parameters before it are deduced from the argument types exactly as
-    `infer_type_args` does. Explicit arguments are never overridden by a
-    deduction. None when a deduced parameter cannot be bound, or when the
-    explicit list does not fit the parameters after the `//`."""
-    k = deduced_param_count(template_src)
-    if k == 0:
-        return list(explicit_args)
-    params = type_param_names(template_src)
-    deduced, rest = params[:k], params[k:]
-    if len(explicit_args) > len(rest):
-        return None
-    binding = _infer_binding(template_src, arg_ctypes, arg_mojo_types)
-    if any(p not in binding for p in deduced):
-        return None
-    defaults = type_param_defaults(template_src)
-    out = [binding[p] for p in deduced]
-    for i, p in enumerate(rest):
-        if i < len(explicit_args):
-            out.append(explicit_args[i])
-            continue
-        d = _default_type_arg(defaults.get(p, ''))
-        if d is None:
-            return None
-        out.append(d)
-    return out
-
-
-# Single-slot memo for one module's constructor parameter annotations, the
-# same shape as `extract_struct_source`'s `_ESS_MEMO`: constructor
-# inference asks for the same struct's `__init__` annotations repeatedly
-# (once per construction shape in a compile), and re-parsing the whole
-# module per ask measured as the stdlib-syntax memory/time regression of
-# the proven-local inference that feeds this function (2026-12-12). One
-# slot retains one module's annotations, never a growing corpus.
-_CTOR_ANN_SRC: list = ['']
-_CTOR_ANN_CACHE: dict = {}
-
-
-def _struct_ctor_anns(module_src: str, struct_name: str) -> list:
-    """`[[ann, ...], ...]` -- the parameter annotation list of each
-    `__init__` of `struct_name` in `module_src` (self and variadic
-    parameters excluded, as the inference has always read them)."""
-    if _as_str(_CTOR_ANN_SRC[0]) != module_src:
-        _CTOR_ANN_CACHE.clear()
-        _CTOR_ANN_SRC[0] = module_src
-    if struct_name in _CTOR_ANN_CACHE:
-        return _CTOR_ANN_CACHE[struct_name]
-    _out = []
-    for s in Parser(py_tokenize(module_src)).parse_module():
-        if not (isinstance(s, StructDef) and s.name == struct_name):
-            continue
-        for m in (getattr(s, 'methods', []) or []):
-            if m.name == '__init__' or m.name.startswith('__init__'):
-                _out.append([ann for pn, ann in m.params
-                             if pn != 'self' and not pn.startswith('*')])
-        break
-    _CTOR_ANN_CACHE[struct_name] = _out
-    return _out
-
-
 def infer_struct_type_args(module_src: str, struct_name: str, arg_ctypes,
-                           fill_defaults: bool = False, arg_mojo_types=None):
+                           fill_defaults: bool = False):
     """Type args for a `Struct(...)` CONSTRUCTOR call from that call's argument
     C types, or None if they cannot all be bound.
 
@@ -4456,6 +2433,13 @@ def infer_struct_type_args(module_src: str, struct_name: str, arg_ctypes,
     params = type_param_names(tmpl) if tmpl else []
     if not params:
         return None
+    ctors = []
+    for s in Parser(py_tokenize(module_src)).parse_module():
+        if not (isinstance(s, StructDef) and s.name == struct_name):
+            continue
+        ctors = [m for m in getattr(s, 'methods', [])
+                 if m.name == '__init__' or m.name.startswith('__init__')]
+        break
     resolved = []
     # PART 6 (2026-10-23, family D piece 2): `fill_defaults` fills the
     # still-unbound bracket parameters from their OWN provable defaults
@@ -4471,25 +2455,14 @@ def infer_struct_type_args(module_src: str, struct_name: str, arg_ctypes,
     # materialization exists to take over, and widening it here would
     # double-define what the seed already owns).
     _d2_defaults = (type_param_defaults(tmpl) if fill_defaults else {})
-    for anns in _struct_ctor_anns(module_src, struct_name):
+    for ctor in ctors:
+        anns = [ann for pn, ann in ctor.params
+                if pn != 'self' and not pn.startswith('*')]
         if len(anns) != len(arg_ctypes):
             continue
         binding = {}
-        for _ai in range(len(anns)):
-            ann = anns[_ai]
-            ct = arg_ctypes[_ai]
-            # A caller-proven Mojo type for this argument (`_unify_param_ann`'s
-            # `arg_mojo`): a constructor argument that is itself a struct
-            # construction (`S(NotMovable(1))`) has C type `NotMovable *`,
-            # which `c_to_mojo` cannot name, so without the proof the
-            # parameter annotation `Self.T` binds nothing and the whole
-            # inference declines -- the local's `S[NotMovable]` type is then
-            # unprovable downstream (DIAGNOSTICS_missing_validation_modular,
-            # moco_4400). None entries keep the C-type-only reading.
-            _amojo = None
-            if arg_mojo_types and _ai < len(arg_mojo_types):
-                _amojo = arg_mojo_types[_ai]
-            for k, v in _unify_param_ann(ann, params, ct, _amojo).items():
+        for ann, ct in zip(anns, arg_ctypes):
+            for k, v in _unify_param_ann(ann, params, ct).items():
                 binding.setdefault(k, v)
         # A fill_defaults-mode constructor earns a VOTE only when it bound at
         # least one parameter FROM THE CALL itself. CopyCounter's copy ctor
@@ -4579,43 +2552,7 @@ def _struct_layout_anns(concrete_src: str, name: str):
                 fields.append((f.target.value, _mojo_type(f.type_ann)))
                 anns.append((f.target.value, 'field', 0, f.type_ann))
         for m in getattr(s, 'methods', []):
-            # `-> Self.Element` (the iterator protocol's element alias):
-            # elaboration substitutes type PARAMETERS in annotations but not
-            # comptime MEMBER aliases, so the return annotation reaches here
-            # literally as 'Self.Element' and `_mojo_type` -- which is
-            # stateless and has no struct context -- erases it to int64_t.
-            # Measured on `_LinkedListIter[Float64].__next__`: registered
-            # int64_t, body cast `double -> int64_t`, iterating a Float64
-            # list printed 1/2 for 1.5/2.5 (Int/String elements masked it --
-            # word-preserving casts). The materialized structdef DOES carry
-            # the substituted alias (`comptime_aliases={'Element': Float64}`),
-            # so resolve `Self.<alias>` (or `<own name>.<alias>`) through it
-            # first; anything else keeps the `_mojo_type` answer unchanged.
-            _ret_ann = m.return_type
-            if isinstance(_ret_ann, str):
-                _ret_trim = _ret_ann.strip()
-                _self_attr = ''
-                if _ret_trim.startswith('Self.'):
-                    _self_attr = _ret_trim[5:]
-                elif _ret_trim.startswith(f"{s.name}."):
-                    _self_attr = _ret_trim[len(s.name) + 1:]
-                if _self_attr.isidentifier():
-                    _aliases = getattr(s, 'comptime_aliases', None) or {}
-                    _seen_alias = set()
-                    _resolved_ann = None
-                    while _self_attr in _aliases and _self_attr not in _seen_alias:
-                        _seen_alias.add(_self_attr)
-                        _anode = _aliases[_self_attr]
-                        _atxt = _anode.name if isinstance(_anode, IdentExpr) else ''
-                        if _atxt.startswith('Self.'):
-                            _self_attr = _atxt[5:]
-                            continue
-                        if _atxt:
-                            _resolved_ann = _atxt
-                        break
-                    if _resolved_ann:
-                        _ret_ann = _resolved_ann
-            ret = _mojo_type(_ret_ann) if _ret_ann else 'void'
+            ret = _mojo_type(m.return_type) if m.return_type else 'void'
             ps = [_mojo_type(t) for n, t in m.params if n != 'self']
             methods.append((m.name, ret, ps))
             anns.append((m.name, 'ret', 0, m.return_type))
@@ -4637,24 +2574,7 @@ def _elab_signature(concrete_src: str, name: str):
     (see monomorphize.defined_return_ctype), not this source's signature."""
     for s in Parser(py_tokenize(concrete_src)).parse_module():
         if isinstance(s, FunctionDef) and s.name == name:
-            # `-> type_of(x)` names a PARAMETER, not a type (std.math's
-            # `exp`/`expm1`/`floor` family): `_mojo_type` reads it as an
-            # unknown type name and answers int64_t, so every elaborated
-            # call site declared the instance `extern int64_t ...` and
-            # read its `double` result from the wrong register (measured:
-            # `tanh`'s `var e = expm1(...)` int64_t, `tanh(1.0)` -> ~1.0).
-            # The concrete source already has the bracket arguments
-            # substituted into the parameter annotations, so resolve the
-            # name against THIS signature's own parameters.
-            _ret_ann = s.return_type
-            if isinstance(_ret_ann, str):
-                _tm = re.match(r'\s*type_of\(\s*([A-Za-z_]\w*)\s*\)\s*$', _ret_ann)
-                if _tm:
-                    for _pn, _pa in s.params or []:
-                        if _pn == _tm.group(1) and isinstance(_pa, str) and _pa:
-                            _ret_ann = _pa
-                            break
-            ret = _mojo_type(_ret_ann) if _ret_ann else None
+            ret = _mojo_type(s.return_type) if s.return_type else None
             if (isinstance(ret, str) and ret.startswith('MojoTuple_')
                     and not _body_builds_struct_tuple(
                             getattr(s, 'body', None))):
@@ -4715,42 +2635,17 @@ _SYMBOLS_CACHE: dict = {}
 class Elaborator:
     """Demand-driven, CAS-backed elaboration service."""
 
-    def __init__(self, gcc=None, arch: str = None):
-        # `arch` is the TARGET architecture of the compilation this elaborator
-        # serves (None means the host). It reaches every `mm.instantiate` call
-        # below, which builds the instance's objects for that target and keys
-        # them by it. The default keeps every existing constructor call — the
-        # tests, and any caller that only knows a host compile — exactly as it
-        # was.
+    def __init__(self, gcc=None):
         self.gcc = gcc
-        self.arch = arch
 
     def elaborate_generic_call(self, module_src: str, fn_name: str, type_args, arg_count: int | None = None,
-                               arg_ctypes=None, origin_module: str | None = None,
-                               generic_paths: dict | None = None,
-                               generic_struct_paths: dict | None = None,
-                               kw_names=None) -> dict:
+                               arg_ctypes=None) -> dict:
         """Instantiate `fn_name` for `type_args` (a list of concrete type strings)
-        via the CAS. Returns a dict {symbol, object, ret, params, nested_objects}
-        or None.
+        via the CAS. Returns a dict {symbol, object, ret, params} or None.
 
         `arg_count` (the call's actual argument count, when known) disambiguates
         same-named generic overloads distinguished only by arity (e.g.
         itertools.product's 2/3/4-iterable versions) — see extract_fn_source.
-
-        `generic_struct_paths` ({base: source path}) are the GENERIC STRUCTS
-        this template's own PARAMETER annotations mention, resolved by the
-        CALLER from the callee module's imports (it has the generator that
-        resolves module names, and this method does not). They are registered
-        on the isolated unit's generator so a `Span[Int, MutOrigin]` parameter
-        can be materialized there instead of erased to the builtin `Span *`
-        (the prelude-`sort` instance-chain work), and are folded into
-        the unit's CAS key with their source digests.
-
-        `generic_paths` ({name: source path}) are the generic functions the
-        caller can see. A body that calls one of them is elaborated too, and the
-        objects that call needs are returned in `nested_objects`, which the
-        caller must link in beside `object` (see monomorphize.instantiate).
 
         Elaborate-once-ever: the instantiation is content-addressed, so a repeat
         (here or in another program) is a cache hit."""
@@ -4758,38 +2653,8 @@ class Elaborator:
                                  arg_ctypes=arg_ctypes)
         if tmpl is None:
             return None
-        # Same-value-arity overloads are told apart by their BRACKET
-        # arguments, never by `extract_fn_source`'s fall-back-to-first:
-        # `unsafe_stack_allocation`'s `dtype: DType` overload tail-calls the
-        # `type: AnyType` one with `Scalar[dtype]`, and re-selecting the
-        # DType overload for that bracketed type argument recurses one
-        # `Scalar[...]` wrap per level until the depth guard raises
-        # (measured 2026-12-11). When the chosen candidate cannot bind the
-        # supplied bracket arguments (`_bracket_candidate_binds`: an
-        # undeclared supplied name, or a bracketed type application bound
-        # to a DType parameter) and a same-arity sibling can, the sibling
-        # is the call's meaning. No sibling binds -> the chosen candidate
-        # stands and `bind_type_args` declines exactly as before.
-        if type_args and not _bracket_candidate_binds(tmpl, type_args, kw_names):
-            _eff_argc = arg_count if arg_count is not None else len(type_args)
-            for _cand in extract_fn_sources(module_src, fn_name):
-                _cand_arity = None
-                try:
-                    for _s in Parser(py_tokenize(textwrap.dedent(_cand))).parse_module():
-                        if isinstance(_s, FunctionDef) and _s.name == fn_name:
-                            _cand_arity = len([1 for _pn, _pt in _s.params
-                                               if _pn != 'self'
-                                               and not _pn.startswith('*')])
-                        break
-                except Exception:
-                    _cand_arity = None
-                if _cand_arity is not None and _cand_arity != _eff_argc:
-                    continue
-                if _bracket_candidate_binds(_cand, type_args, kw_names):
-                    tmpl = _cand
-                    break
         params = type_param_names(tmpl)
-        targs = bind_type_args(tmpl, type_args, kw_names=kw_names)
+        targs = bind_type_args(tmpl, type_args)
         if targs is None:
             return None
         # A variadic type-pack param (`*Ts`) collapses to a single bound type
@@ -4801,55 +2666,19 @@ class Elaborator:
         # producing a real argument-count mismatch at the other call site.
         # Fold the call arity into the instantiation identity so each arity
         # gets its own mangled symbol/cache entry.
-        #
-        # Same fold for arity OVERLOADS that share a name and the same
-        # type-parameter names (`_arity_overload_clash`): without it the two
-        # `sort` overloads above collide on one symbol for the same type
-        # args, and the caller's own translation unit fails to compile the
-        # moment the sibling call elaborates.
-        if arg_count is not None and (
-                any(p.startswith('*') for p in params)
-                or _arity_overload_clash(module_src, fn_name, tmpl)):
+        if arg_count is not None and any(p.startswith('*') for p in params):
             targs['ArgC'] = arg_count
         # Slice 6: a bounded type parameter must conform before we instantiate.
         check_bounds(module_src, tmpl, targs)
 
-        # A comptime reference to ANOTHER struct's members in the body
-        # (`FPUtils[dtype].integral_type`, `FPUtils[dtype].exponent_bias()` in
-        # the stdlib's _ldexp_impl) is folded to its concrete value HERE, the
-        # way the struct path folds the struct's own aliases
-        # (resolve_struct_aliases in elaborate_generic_struct): the
-        # monomorphized instance is its own translation unit with no definition
-        # of a struct the home module merely imports, so the reference left in
-        # the source reads as a zero word and the type derived from it erases
-        # to the wrong dtype — the `float << float` that stopped the
-        # _ldexp_impl family (bugs/CODEGEN_stdlib_syntax_six_files_red_
-        # after_2026_11_20_merges). Done on the template, before
-        # monomorphize_source, so the instantiation's own key and signature see
-        # the same text. A reference that cannot be decided stays as written.
-        tmpl = resolve_fn_comptime_refs(tmpl, targs, module_src)
-
-        nested_objects: list = []
-        _, concrete = mm.monomorphize_source(tmpl, targs)
-        # The instance is its own compilation unit (see elaborate_generic_struct): it
-        # sees the names its home module imports, or a plain call to one of them
-        # (`rand(p)` from std.random in a generic's body) would bind to the C
-        # library's `rand` or to a weak stub.
-        _imports = (_instance_import_text(module_src, concrete)
-                    + _instance_comptime_text(module_src, concrete))
         mangled, obj, _hit, cpp_obj = mm.instantiate(tmpl, targs, gcc=self.gcc,
-                                                     arch=self.arch,
-                                                     conformance_bases=_where_conformance_bases(module_src),
-                                                     origin_module=origin_module,
-                                                     generic_paths=generic_paths,
-                                                     links_out=nested_objects,
-                                                     import_text=_imports,
-                                                     generic_struct_paths=generic_struct_paths)
+                                                     conformance_bases=_where_conformance_bases(module_src))
+        _, concrete = mm.monomorphize_source(tmpl, targs)
         ret, ptypes = _elab_signature(concrete, mangled)
         if ret is None:
             ret = mm.defined_return_ctype(mangled) or 'void'
         return {'symbol': mangled, 'object': obj, 'cpp_object': cpp_obj,
-                'nested_objects': nested_objects, 'ret': ret, 'params': ptypes}
+                'ret': ret, 'params': ptypes}
 
     def elaborate_generic_struct(self, module_src: str, struct_name: str,
                                  type_args, nested=None) -> dict:
@@ -4875,26 +2704,6 @@ class Elaborator:
         targs = bind_type_args(tmpl, type_args)
         if targs is None:
             return None
-        # A struct's `comptime` alias that a stdlib function computes (`comptime uint_type =
-        # _uint_type_of_width[bit_width_of[Self.dtype]()]()`) takes its value here, so the fields
-        # typed with it name the concrete dtype rather than staying erased. Done once on the
-        # template so the instance object, its signature and its cache key all see the same text.
-        tmpl = resolve_struct_aliases(tmpl, targs, module_src)
-        # The same folding for references in the struct's METHOD bodies
-        # (`FPUtils[Self.dtype].mantissa_width()`): the instance unit has no
-        # definition of the referenced struct either, so the reference is
-        # folded before monomorphization, where the home module's import map
-        # still locates it. resolve_struct_aliases covers only the struct's
-        # OWN `Self.<alias>` members; this covers every other struct mention.
-        tmpl = resolve_fn_comptime_refs(tmpl, targs, module_src)
-        # A struct METHOD whose `where` clause is disproved for these
-        # arguments (`where conforms_to(T, Writable)` at a non-Writable T)
-        # is not part of this instance: dropping it from the template
-        # keeps the instance object from defining it (and from referencing
-        # its undecided `conforms_to(...)` body at link time), and keeps it
-        # out of the registered method table the caller builds from the
-        # monomorphized text. Undecided clauses stay, as before.
-        tmpl = _drop_disproved_struct_methods(tmpl, targs, module_src)
         # Slice 6: a bounded type parameter must conform before we instantiate.
         check_bounds(module_src, tmpl, targs)
         _validate_align_decorators_for_struct(module_src, tmpl, struct_name, targs)
@@ -4914,24 +2723,12 @@ class Elaborator:
             nested_defs.append(n_concrete)
             renames.append((mention, n_mangled))
 
-        _, concrete = mm.monomorphize_source(tmpl, targs)
-        # The instance is its own compilation unit: it sees the names its home module
-        # imports, or a call to one of them (`mulhi` from std.gpu.intrinsics in a
-        # method body) would bind to a weak stub that fails at run time.
-        _imports = (_instance_import_text(module_src, concrete)
-                    + _instance_comptime_text(module_src, concrete))
-        # The objects THIS instance's own methods call (a struct method whose
-        # parameter/annotation materialized another generic struct): the `.o`
-        # only declares them, so the caller must link them too.
-        _deps: list = []
         mangled, obj, _hit, cpp_obj = mm.instantiate(tmpl, targs, gcc=self.gcc,
-                                                     arch=self.arch,
                                                      nested_defs=nested_defs,
                                                      renames=renames,
-                                                     conformance_bases=_where_conformance_bases(module_src),
-                                                     import_text=_imports,
-                                                     links_out=_deps)
-        fields, methods, anns = _struct_layout_anns(_imports + concrete, mangled)
+                                                     conformance_bases=_where_conformance_bases(module_src))
+        _, concrete = mm.monomorphize_source(tmpl, targs)
+        fields, methods, anns = _struct_layout_anns(concrete, mangled)
         # `symbols`: what the TU ACTUALLY defined (`nm`). The caller registers
         # its externs and its `func_return_types` keys from this rather than
         # from a re-derived name, so a declaration and its definition cannot
@@ -4943,8 +2740,7 @@ class Elaborator:
         symbols = sorted(_defined_symbols(obj)) if obj else []
         return {'name': mangled, 'fields': fields, 'methods': methods,
                 'anns': anns, 'object': obj, 'cpp_object': cpp_obj,
-                'symbols': symbols, 'nested_objects': _deps,
-                'deferred_asserts': mm.deferred_asserts(mangled)}
+                'symbols': symbols}
 
     def elaborate_generic_struct_inferred(self, module_src: str, struct_name: str,
                                           arg_ctypes) -> dict:
@@ -4956,8 +2752,7 @@ class Elaborator:
             return None
         return self.elaborate_generic_struct(module_src, struct_name, type_args)
 
-    def elaborate_overload_call(self, module_src: str, fn_name: str, arg_ctypes,
-                                qualifier: str = '') -> dict:
+    def elaborate_overload_call(self, module_src: str, fn_name: str, arg_ctypes) -> dict:
         """Resolve an overloaded call (slice 4): pick the `fn_name` overload whose
         parameter types match the argument C types, mangle it by signature, and
         compile that one concrete function (CAS-cached). Returns
@@ -4970,14 +2765,6 @@ class Elaborator:
         arg_mojo = [c_to_mojo(ct) for ct in arg_ctypes]
         chosen = None
         for src, ptypes, ret in overloads:
-            # A candidate with bracket parameters is a GENERIC template: a plain
-            # call cannot select it (it needs `name[...]()`), so it never matches
-            # here. Matching it on an empty parameter list named `is_amd_gpu()`
-            # after the generic overload `is_amd_gpu[subarch]()` (both have no
-            # value parameters), and its instance was emitted under a symbol
-            # nothing defines.
-            if type_param_names(src):
-                continue
             if ptypes == arg_mojo:
                 chosen = (src, ptypes, ret)
                 break
@@ -4991,76 +2778,27 @@ class Elaborator:
         # INJECTIVELY, via the same length-prefixed encoding `mangle` uses. The
         # previous `safe_suffix('_'.join(ptypes))` was ambiguous segmentation
         # with a lossy escape, so `['A_B']` and `['A', 'B']` named one symbol.
-        # An overload with NO parameters is named as the definer names it: an
-        # overloaded free function's definition takes the bare name when its
-        # parameter list is empty (codegen's overload suffix of [] is ''), so the
-        # call names the bare symbol too. `mangle_signature`'s `__void` names
-        # nothing.
-        mangled = mm.mangle_signature(fn_name, ptypes) if ptypes else fn_name
-        # The defining module's qualifier is part of the symbol the object EXPORTS, so
-        # the call site and the object name the same function (the call site used to
-        # prefix the qualifier after the object was built under the bare name).
-        if qualifier:
-            mangled = qualifier + '_' + mangled
-        renamed = re.sub(rf'\b(fn|def)\s+{re.escape(fn_name)}\b', rf'\1 {mangled}', src, count=1)
-        try:
-            # An overload instance is an isolated unit too, so a module-level
-            # `comptime` constant its body reads must be carried in. Only that
-            # half of the preamble a generic instance gets
-            # (`_instance_import_text` + `_instance_comptime_text`): this path
-            # has never added the home module's imports to its unit, and this
-            # does not change its import resolution.
-            obj, _hit = mm.compile_fn(
-                renamed, gcc=self.gcc, arch=self.arch,
-                prelude_text=_instance_comptime_text(module_src, renamed))
-        except Exception:
-            # The extracted single-function source can contain a bracketed call
-            # to a SIBLING overload of the same name -- `std/bit/mask.mojo`'s
-            # plain `splat` body is `Int(splat[.int](Scalar[.bool](value)))`,
-            # and the standalone snippet cannot define that sibling, so
-            # emit_calls' ownership-scoped refusal raises ("a bracketed call
-            # splat[...]() needs link-mode specialisation"). The SYMBOL and the
-            # SIGNATURE come from the mangling above, not from this object, and
-            # `_emit_generic_instantiation` already tolerates object=None (a
-            # recursive-cycle instantiation returns it). Declining here instead
-            # threw away the correctly-mangled symbol and left every importer
-            # call site on the unsuffixed name the definer never emits.
-            from mojo.middle import types as _mtypes
-            _mtypes._debug_note('overload object compile failed')
-            obj = None
+        mangled = mm.mangle_signature(fn_name, ptypes)
+        renamed = re.sub(rf'\bfn\s+{re.escape(fn_name)}\b', f'fn {mangled}', src, count=1)
+        obj, _hit = mm.compile_fn(renamed, gcc=self.gcc)
         return {'symbol': mangled, 'object': obj,
                 'ret': _mojo_type(ret) if ret else 'void',
                 'params': [_mojo_type(p) for p in ptypes]}
 
-    def elaborate_generic_call_inferred(self, module_src: str, fn_name: str, arg_ctypes,
-                                        origin_module: str | None = None,
-                                        arg_mojo_types=None,
-                                        generic_paths: dict | None = None,
-                                        generic_struct_paths: dict | None = None) -> dict:
+    def elaborate_generic_call_inferred(self, module_src: str, fn_name: str, arg_ctypes) -> dict:
         """Like elaborate_generic_call but infers the type args from the call
-        argument C types (slice 2): `box(42)` with no explicit `[Int64]`.
-
-        `generic_struct_paths` is threaded through unchanged. It was DROPPED here
-        at first, which is why every INFERRED generic instance got none while a
-        bracketed one got them — measured: `_insertion_sort` (a bare sibling
-        call inside the sort instance's TU) instantiated with `gsp=None` while
-        `sort`/`_quicksort` got `{'Span': 'span.mojo'}`. Without it that unit
-        never registers `Span`, so `span.as_ref()` composes the builtin
-        `Span_as_ref` and the sort silently does nothing."""
+        argument C types (slice 2): `box(42)` with no explicit `[Int64]`."""
         tmpl = extract_fn_source(module_src, fn_name, arg_count=len(arg_ctypes),
                                  arg_ctypes=arg_ctypes)
         if tmpl is None:
             return None
-        type_args = infer_type_args(tmpl, arg_ctypes, arg_mojo_types)
+        type_args = infer_type_args(tmpl, arg_ctypes)
         if type_args is None:
             return None
         try:
             return self.elaborate_generic_call(module_src, fn_name, type_args,
                                                arg_count=len(arg_ctypes),
-                                               arg_ctypes=arg_ctypes,
-                                               origin_module=origin_module,
-                                               generic_paths=generic_paths,
-                                               generic_struct_paths=generic_struct_paths)
+                                               arg_ctypes=arg_ctypes)
         except ConformanceError:
             # A conformance failure inferred from an ERASED argument type is
             # a fact about this codegen's C representation, not about the
@@ -5078,26 +2816,7 @@ class Elaborator:
             # argument's C type is a placeholder, decline: the caller falls
             # through to its nominal stub exactly as when no instantiation
             # could be inferred.
-            #
-            # The exception to that decline is an argument whose MOJO type
-            # the caller proved from syntax (`arg_mojo_types`): the binding
-            # then came from a proof, not from an erased C spelling, so a
-            # violation is a fact about the source. `S *` is not specific
-            # (a bare struct pointer names no Mojo type to `c_to_mojo`), but
-            # a local proven `S[NotMovable]` binds `I` exactly, and declining
-            # here accepted `needs_iterator(s)` silently (moco_4400). An
-            # argument with neither proof still declines, as above.
-            _unproven = False
-            for _ci in range(len(arg_ctypes)):
-                if inferred_ctype_is_specific(arg_ctypes[_ci]):
-                    continue
-                _camo = None
-                if arg_mojo_types and _ci < len(arg_mojo_types):
-                    _camo = arg_mojo_types[_ci]
-                if not _camo:
-                    _unproven = True
-                    break
-            if _unproven:
+            if any(not inferred_ctype_is_specific(ct) for ct in arg_ctypes):
                 return None
             raise
 
@@ -5311,32 +3030,23 @@ def gimple_exprtypes_split_commas(s):
     return out
 
 
-def _walk_nodes(node) -> list:
-    """Every node under `node` (lists and dicts descended, the node itself
-    included), preorder. An eager LIST for the reason `_ancestors_with_paths`
-    gives (a recursive generator is not linkable in the self-host build)."""
-    out = []
-    _walk_nodes_into(node, out)
-    return out
-
-
-def _walk_nodes_into(node, out: list) -> None:
+def _walk_nodes(node):
     if node is None:
         return
     if isinstance(node, list):
         for x in node:
-            _walk_nodes_into(x, out)
+            yield from _walk_nodes(x)
         return
-    out.append(node)
+    yield node
     if isinstance(node, dict):
         for v in node.values():
-            _walk_nodes_into(v, out)
+            yield from _walk_nodes(v)
         return
     try:
         fields = getattr(node, '__dataclass_fields__', None)
         if fields:
             for f in fields:
-                _walk_nodes_into(getattr(node, f), out)
+                yield from _walk_nodes(getattr(node, f))
             return
     except Exception:
         pass
@@ -5344,7 +3054,7 @@ def _walk_nodes_into(node, out: list) -> None:
     for attr in ('body','then_body','else_body','elifs','value','args','kwargs','func','obj','target','iterable','condition','left','right','operand','elements'):
         if hasattr(node, attr):
             try:
-                _walk_nodes_into(getattr(node, attr), out)
+                yield from _walk_nodes(getattr(node, attr))
             except Exception:
                 pass
 
@@ -5606,224 +3316,3 @@ def type_arg_bound_evidence(module_src, template_src, param, arg, fn_bounds):
     if all(v == 'proven' for v in verdicts):
         return 'proven'
     return 'unknown'
-
-
-def _instance_import_text(module_src: str, body_src: str) -> str:
-    """The home module's absolute imports, narrowed to the names the instance body
-    CALLS PLAIN (`name(...)`): a non-generic function the body needs, which would
-    otherwise bind to a weak stub. A generic call is written with brackets
-    (`bitcast[...]`), and that call already resolves through the path it always
-    took; importing its generic definition changes that resolution, so it is left
-    out.
-
-    A PascalCase name the body reads as a MEMBER BASE (`CurrentPlugin.exp_fn`,
-    `CurrentPlugin.tanh_fn[dtype, width].value()`) is kept for the same reason:
-    in an ordinary module that import is what registers the name as an imported
-    symbol, and the member read then lowers through the imported-class-attr
-    path. Dropping it made the isolated unit resolve the name as a bare module
-    marker instead, so the read fell to a runtime dispatch getattr that aborts
-    with `AttributeError: exp_fn` (CODEGEN_plugin_hook_comptime_if_not_folded)
-    where the same body in a normal module reads the unresolved-import stub.
-    Lowercase member bases are instance variables (`buffer.flush()`), not
-    imported types, so they stay out, as do bracketed generic callees above."""
-    out = ['from %s import %s' % (mod, ', '.join(parts))
-           for mod, parts in _instance_import_pairs(module_src, body_src)]
-    return ('\n'.join(out) + '\n\n') if out else ''
-
-
-def _member_base_names(body_src: str) -> set:
-    """The PascalCase names `body_src` reads as a member base (`Name.member`):
-    imported types and comptime type aliases (`CurrentPlugin.exp_fn`), as
-    opposed to lowercase instance variables (`buffer.flush()`), whose members
-    are instance state, not imports."""
-    return {n for n in re.findall(r'(?<![.\w])([A-Za-z_]\w*)\s*\.', body_src)
-            if n[:1].isupper()}
-
-
-def _instance_import_pairs(module_src: str, body_src: str) -> list:
-    """The home module's absolute imports an instance unit carries, as
-    `(module, [kept import parts])` in source order — the pairs
-    `_instance_import_text` renders, and the pairs `elab_intu` registers on
-    the caller generator when it materializes an instantiation in-TU (that
-    TU defines the instantiation, so it must resolve the home module's
-    member-base imports the same way the isolated unit does; both routes
-    consuming one narrowing keeps them from drifting apart)."""
-    plain = set(re.findall(r'(?<![.\w])([A-Za-z_]\w*)\s*\(', body_src))
-    plain |= _member_base_names(body_src)
-    out = []
-    for stmt in _module_import_lines(module_src):
-        m = re.match(r'^from\s+([\w.]+)\s+import\s+\(?([^)]*)\)?\s*$', stmt.replace('\n', ' '))
-        if not m:
-            continue
-        keep = []
-        for part in m.group(2).split(','):
-            part = part.strip()
-            if not part:
-                continue
-            name = part.split(' as ')[0].strip()
-            _alias = part.rsplit(' as ', 1)[-1].strip() if ' as ' in part else name
-            if name in plain or _alias in plain:
-                keep.append(part)
-        if keep:
-            out.append((m.group(1), keep))
-    return out
-
-
-def _module_import_lines(module_src: str) -> list:
-    """The module's top-level import statements (see `_toplevel_statements`)."""
-    out = []
-    for text in _toplevel_statements(module_src):
-        if not re.match(r'^(from|import)\s', text):
-            continue
-        if not re.match(r'^from\s+\.', text):
-            out.append(text)
-    return out
-
-
-def _toplevel_statements(module_src: str) -> list:
-    """Every top-level STATEMENT of `module_src`, as source text — one entry per
-    statement, starting at column 0, with a statement whose brackets stay open
-    kept whole.
-
-    One reader for the two textual scans an isolated instance's source text is
-    built from (the module's imports, and its foldable module `comptime`
-    constants): both must ignore lines inside a triple-quoted string, and both
-    must see only statements that START at column 0 — an indented line belongs
-    to a body, and a body's imports/comptime declarations are not the module's.
-    A trailing `\\` continuation is not handled; no stdlib module uses one for
-    a statement this file reads."""
-    out = []
-    lines = module_src.splitlines()
-    in_doc = False
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if line.count('"""') % 2 == 1:
-            in_doc = not in_doc
-            i += 1
-            continue
-        if in_doc:
-            i += 1
-            continue
-        if not line or line[:1].isspace():
-            i += 1
-            continue
-        stmt = [line]
-        while _open_bracket_depth('\n'.join(stmt)) > 0 and i + 1 < len(lines):
-            i += 1
-            stmt.append(lines[i])
-        out.append('\n'.join(stmt))
-        i += 1
-    return out
-
-
-def _open_bracket_depth(text: str) -> int:
-    """How many `(`, `[` or `{` `text` leaves unclosed. Brackets inside a
-    comment or a string are counted as brackets: the only readers are textual
-    statement scans over module-level source, where an unbalanced bracket
-    inside a string is not a shape any stdlib module has, and under-counting
-    would silently split a statement in half."""
-    depth = 0
-    for ch in text:
-        if ch in '([{':
-            depth += 1
-        elif ch in ')]}':
-            depth -= 1
-    return depth
-
-
-#: A top-level `comptime NAME [: Type] = <value>` declaration. The `(?!=)`
-#: tail keeps `==` out; the name is read for the mention test.
-_TOPLEVEL_COMPTIME_RE = re.compile(
-    r'^comptime\s+([A-Za-z_]\w*)\s*(?::[^=]*)?=(?!=)\s*(.*)$')
-
-
-def _module_comptime_lines(module_src: str, body_src: str) -> list:
-    """The home module's top-level FOLDABLE `comptime NAME = <value>`
-    declarations that `body_src` mentions, as source text.
-
-    An isolated instance is its own translation unit: it holds the template's
-    own body and the module's imports, and nothing else. So a module-level
-    `comptime` constant the body reads (`std/builtin/sort.mojo`'s
-    `insertion_sort_threshold`) reached codegen as an UNDECLARED name and every
-    read of it emitted `(int64_t)0  /* ct param or undeclared */` — the
-    `len < 32` small-sort branch of `_quicksort` was dead. Splicing the
-    declaration into the unit makes it take the SAME route a module constant
-    takes in an ordinary module: module_gen's top-level `ComptimeVarStmt` scan
-    folds it into `gen._comptime_vals` and the IdentExpr read answers its
-    value.
-
-    Only declarations whose value FOLDS are spliced (`eval_const` over the
-    parsed node, under the values folded so far), so the unit never gains a
-    name whose value this file cannot state, and a generic comptime alias
-    (one with bracket parameters) is left out — it is a template, not a
-    value.
-
-    A declaration defined from another (`comptime LIMIT2 = LIMIT + 1`) folds
-    only under the earlier declaration's value, and the unit's own pre-fold
-    has the same need, so the dependency is spliced with it: the needed set
-    is the names `body_src` reads plus, transitively, the module comptime
-    names those declarations' texts read, emitted in source order. The
-    closure is computed textually first, so only declarations in it are
-    parsed — the cost stays proportional to what the body uses.
-    """
-    decls = []
-    for text in _toplevel_statements(module_src):
-        m = _TOPLEVEL_COMPTIME_RE.match(text)
-        if m:
-            decls.append((m.group(1), text))
-    if not decls:
-        return []
-    needed = set()
-    for name, _text in decls:
-        if re.search(r'(?<![\w.])%s(?!\w)' % re.escape(name), body_src):
-            needed.add(name)
-    if not needed:
-        return []
-    deps_of = {name: set(re.findall(r'(?<![\w.])([A-Za-z_]\w*)', text))
-               for name, text in decls}
-    changed = True
-    while changed:
-        changed = False
-        for name in list(needed):
-            for dep in deps_of.get(name, ()):
-                if dep in deps_of and dep not in needed:
-                    needed.add(dep)
-                    changed = True
-    out = []
-    values = {}
-    for name, text in decls:
-        if name not in needed:
-            continue
-        try:
-            stmts = Parser(py_tokenize(text + '\n')).parse_module()
-        except Exception:
-            continue
-        if len(stmts) != 1 or not isinstance(stmts[0], ComptimeVarStmt):
-            continue
-        if getattr(stmts[0], 'comptime_params', None):
-            continue
-        value = eval_const(stmts[0].value, dict(values))
-        if value is None:
-            continue
-        values[name] = value
-        out.append(text)
-    return out
-
-
-def _instance_comptime_text(module_src: str, body_src: str) -> str:
-    """`_module_comptime_lines` as the source-text PRELUDE an instance's unit
-    takes, or ''. Empty when the body reads no foldable module constant, which
-    is every instance whose key and text must stay exactly as they were."""
-    lines = _module_comptime_lines(module_src, body_src)
-    return ('\n'.join(lines) + '\n\n') if lines else ''
-
-
-def _module_import_text(module_src: str) -> str:
-    """The module's top-level ABSOLUTE import statements, as source text (a
-    parenthesised import spanning lines is kept whole). Relative imports are left
-    out: an instance is compiled without a file path, so they cannot resolve.
-    Lines inside a triple-quoted string (a docstring) are not statements."""
-    out = [t for t in _module_import_lines(module_src)
-           if not re.match(r'^from\s+\.', t)]
-    return ('\n'.join(out) + '\n\n') if out else ''

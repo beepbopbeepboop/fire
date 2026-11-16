@@ -41,12 +41,6 @@ _QUALS = frozenset(('const', 'volatile', 'restrict', '__restrict', 'static', 'ex
                     '_Nullable', '_Nonnull', '__unused'))
 _ATTRS = frozenset(('__attribute__', '__attribute', '__asm', '__asm__', '_Alignas',
                     '__declspec'))
-# Base-type words that combine with each other into one spelling (`unsigned
-# long long int`). Every other base word (`float`, `_Float16`, `__fp16`, `void`,
-# `_Bool` ...) is a complete type on its own: it cannot continue a specifier
-# list, so a word after it is the declarator's name (`typedef _Float16 __fp16;`).
-_COMBINABLE_WORDS = frozenset(('int', 'long', 'short', 'signed', 'unsigned', 'char',
-                               'double'))
 _STMT_KEYWORDS = frozenset(('for', 'while', 'do', 'switch', 'case', 'default', 'break',
                             'continue', 'else', 'try', 'catch', 'finally', 'asm'))
 _BINPREC = {'||': 1, '&&': 2, '|': 3, '^': 4, '&': 5, '==': 6, '!=': 6,
@@ -225,9 +219,7 @@ class Reader:
                     self.enum_body()
                 ty = INT
                 continue
-            if v in BASE_WORDS and ty is None and (
-                    not words or (v in _COMBINABLE_WORDS
-                                  and all(w in _COMBINABLE_WORDS for w in words))):
+            if v in BASE_WORDS and ty is None:
                 words.append(v)
                 self.i += 1
                 continue
@@ -472,13 +464,6 @@ class Reader:
         names = self.params(sig)
         self.skip_attrs()
         old = self.mod.sigs.get(name)
-        # Two DIFFERENT checked prototypes for one symbol in the same .ci is a clash the
-        # C compiler rejects (`conflicting types for 'X'`); the overwrite below would hide it.
-        if (old is not None and not self.header_mode and not old.unchecked
-                and not sig.unchecked and not old.origin == 'header'
-                and (old.ret.name != sig.ret.name
-                     or [t.name for t in old.params] != [t.name for t in sig.params])):
-            self.mod.conflicts.append((name, self.plines[self.i], old, sig))
         # a real prototype beats `f(...)`; the .ci's own beats a header's
         if old is None or old.unchecked or not sig.unchecked:
             if not (self.header_mode and old is not None and not old.unchecked):

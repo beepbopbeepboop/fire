@@ -25,9 +25,7 @@ import os
 import sys
 import hashlib
 import platform
-import shutil
 import subprocess
-import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -82,18 +80,11 @@ ABI_VERSION = "2"
 # and served stale .ci/.o. The mojo/** glob below closes that hole the same
 # way the gimple_* glob closed the 2026-08 one.
 _COMPILER_SOURCES = [
-    'mlir.py', 'module_loader.py', 'stdlib_path.py', 'ast_rewriter.py',
+    'mlir.py', 'module_loader.py', 'ast_rewriter.py',
     'generated_dispatch.py', 'fire_compiler.py',
-    # The public-spelling -> canonical-module table the PARSER applies
-    # (`max.gpu.host` -> `std.gpu.host`, part 3a). A change here changes which
-    # module a compiled program imports, so it is part of the compiler's own
-    # fingerprint; the import walk from fire.py reaches it through
-    # fire_compiler.py, so leaving it out is the silent-stale-cache class this
-    # list exists to prevent.
-    'module_aliases.py',
     'elaborate.py', 'monomorphize.py', 'comptime.py',
     'imports.py', 'reflect.py', 'build_stdlib_dylib.py',
-    'version.py', 'build_config.py', 'target_arch.py',
+    'version.py', 'build_config.py',
     # Root-level codegen-path deps (imported by gimple_codegen / mojo/* but
     # living outside the gimple_*.py and mojo/ globs below). Omitting them
     # had the same silent-stale-cache failure mode as the mojo/ gap:
@@ -182,15 +173,6 @@ _RUNTIME_SOURCES = [
     os.path.join('runtime', 'fire_runtime.c'),
     os.path.join('runtime', 'fire_metal.h'),
     os.path.join('runtime', 'fire_metal.m'),
-    # Textually included into fire_runtime.c / every emitted unit, so an edit changes the object
-    # whose key names only fire_runtime.c: the redirect header, the collector, the regex engine,
-    # and the coroutine units that include the redirect header.
-    os.path.join('runtime', 'fire_alloc_census.h'),
-    os.path.join('runtime', 'fire_gc.inc'),
-    os.path.join('runtime', 'fire_re_engine.inc'),
-    os.path.join('runtime', 'fire_coro.c'),
-    os.path.join('runtime', 'fire_coro_gen.c'),
-    os.path.join('runtime', 'fire_async_sched.c'),
 ]
 
 # In-process hit/miss instrumentation (and reset for tests).
@@ -306,7 +288,6 @@ _SELFHOST_EXTRA = [
     'cas.py',
     'determinism_trace.py',
     'jit/arm64.py',
-    'unknown_decl_check.py',  # compiler-provided builtins, reached from fire.py
     # The `formal` package's __init__, reached because
     # mojo/backend_gimple/emit_stmts.py does a function-local
     # `from formal import model as formal_model` (delayed inside the function
@@ -316,10 +297,6 @@ _SELFHOST_EXTRA = [
     # closure check reported it as the one file the walk reaches that the key
     # does not hash.
     'formal/__init__.py',
-    # Reached from fire.py's formal sweep path (added 2026-12-06): the walk
-    # finds it imported by the formal driver, and a module the closure touches
-    # must be in the key.
-    'tools/formal_sweep.py',
 ]
 
 _selfhost_fp_cache = None
@@ -357,12 +334,6 @@ def selfhost_fingerprint() -> str:
             h.update(b'\x1fversion:' + _v.version().encode())
         except Exception:
             pass
-        # The compiler's source directory is baked into module_loader's
-        # BUILD_SOURCE_DIR at build time (gimple_codegen.bake_build_source_dir),
-        # so two checkouts with identical source text build different binaries.
-        # The key must tell them apart, or one checkout's binary is served for
-        # the other.
-        h.update(b'\x1fbuild-source-dir:' + HERE.encode())
         _selfhost_fp_cache = h.hexdigest()
     return _selfhost_fp_cache
 
@@ -606,16 +577,8 @@ def stdlib_fingerprint() -> str:
     if _stdlib_fp_cache is None:
         h = hashlib.blake2b(digest_size=20)
         try:
-            # `stdlib_path`, not `module_loader`: the latter is part of the
-            # compiler's own import closure (it imports `gimple_codegen`), and
-            # this compiler inlines a function-scoped import's whole module, so
-            # importing it from here put the ENTIRE compiler into the closure of
-            # any compile that touched `cas` (123 MB of C, 6.5 GB peak, which
-            # RESOURCE-killed the `gimple` job at its 4 GB class). This function
-            # needs a path, not a compiler.
-            from stdlib_path import _find_stdlib_path
-            _root = _find_stdlib_path()
-            root = _root if _root and os.path.isdir(_root) else None
+            from module_loader import STDLIB_PATH
+            root = STDLIB_PATH if STDLIB_PATH and os.path.isdir(STDLIB_PATH) else None
         except Exception:
             root = None
         if root:
@@ -701,22 +664,8 @@ def formal_fingerprint() -> str:
 
 # ── Compile-to-GIMPLE keys ─────────────────────────────────────────────
 
-def _tsolve_params_key() -> tuple:
-    """FIRE_TSOLVE_PARAMS / _FIELDS / _LOCALS =1 (S4-S6, bugs/hard/GIR_type_solver.md) change the
-    generated C, so each is part of every compile key it can reach. Absent from the key when off,
-    so every existing entry stays valid."""
-    out = []
-    if os.environ.get('FIRE_TSOLVE_PARAMS', '') == '1':
-        out.append('tsp:1')
-    if os.environ.get('FIRE_TSOLVE_FIELDS', '') == '1':
-        out.append('tsf:1')
-    if os.environ.get('FIRE_TSOLVE_LOCALS', '') == '1':
-        out.append('tsl:1')
-    return tuple(out)
-
-
 def compile_key(source: str, do_imports: bool, filename: str = "",
-                deps_digest: str = "", auto_gpu: bool = True, gpu_target: str = "metal") -> str:
+                deps_digest: str = "", auto_gpu: bool = True) -> str:
     """Key (`compile/<hash>`) for caching compile_to_gimple output (.ci).
 
     Folds in the entry source, do_imports mode, filename, ABI_VERSION, the
@@ -743,9 +692,7 @@ def compile_key(source: str, do_imports: bool, filename: str = "",
         'mojo-compile-v1', ABI_VERSION, compiler_fingerprint(),
         stdlib_fingerprint(), source, 't' if do_imports else 'f',
         filename, deps_digest, 'gpu' if auto_gpu else 'nogpu',
-        'gt:' + gpu_target,
         'minel:' + os.environ.get('MOJO_OFFLOAD_MIN_ELEMENTS', ''),
-        *_tsolve_params_key(),
     )
 
 
@@ -769,7 +716,6 @@ def stdlib_compile_key(source: str, path: str, module_name: str,
     return 'stdlib-compile/' + _hash(
         'mojo-stdlib-compile-v1', ABI_VERSION, compiler_fingerprint(),
         stdlib_fingerprint(), source, path, module_name, extra,
-        *_tsolve_params_key(),
     )
 
 
@@ -901,49 +847,6 @@ def publish(key: str, ext: str, data: bytes) -> str:
         os.fsync(f.fileno())
     os.replace(tmp, final)   # atomic publish
     return final
-
-
-class StagingDir:
-    """A `tempfile.mkdtemp` scratch directory, removed on the way out — success
-    or raise — the staging shape for a `get_or_build` `build_fn`.
-
-    A build callback stages sources into a private directory, runs the
-    toolchain, reads the artifact bytes back, and publishes them here. The
-    directory needs to exist only for the duration of that call; leaving it
-    behind leaked one directory per build into the shared $TMPDIR — measured
-    2026-12-13: 1.7M `mojo_inst_*` directories (~100 GB) in one user's temp
-    dir, every one of them a build callback that staged, published, and
-    walked away.
-
-    `MOJO_KEEP_SCRATCH=1` skips the removal, for debugging and for tests that
-    read generated intermediates after the compile (the same kind of knob as
-    `MOJO_LINKS_DEBUG`). A FAILED build's scratch is removed the same way:
-    the diagnostics that matter travel in the exception; set the knob and
-    re-run when the unit itself must be on disk.
-
-    `ignore_errors=True` is deliberate: the failure worth raising is the
-    caller's, and a cleanup error must not mask it (the same reasoning as
-    `build_stdlib_dylib._StagingDir` and `formal.lean.scratch_dir`).
-
-    A class, not a `@contextlib.contextmanager` generator: the self-hosted
-    binary's coroutine path refuses decorated generators (the measured chain
-    is in `formal/lean.py::scratch_dir`'s docstring), and this shape must
-    survive self-hosting like every other `build_fn` does."""
-
-    def __init__(self, prefix: str) -> None:
-        self.prefix = prefix
-        self.path = ""
-
-    def __enter__(self) -> str:
-        self.path = tempfile.mkdtemp(prefix=self.prefix)
-        return self.path
-
-    def __exit__(self, exc_type: object, exc: object, tb: object) -> bool:
-        # Always False: an exception from the body propagates, the directory
-        # is removed either way (unless MOJO_KEEP_SCRATCH asks for retention).
-        if not os.environ.get('MOJO_KEEP_SCRATCH'):
-            shutil.rmtree(self.path, ignore_errors=True)
-        return False
 
 
 def get_or_build(key: str, ext: str, build_fn) -> tuple:

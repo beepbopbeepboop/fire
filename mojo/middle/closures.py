@@ -20,19 +20,14 @@ Optional:
 """
 from __future__ import annotations
 
-import os
-
 from fire_compiler import (
     AssignStmt, AugAssignStmt, CallExpr, ExprStmt, ForStmt, FunctionDef,
     IdentExpr, IfStmt, LambdaExpr, MatchStmt, MemberExpr, NonlocalStmt,
     ReturnStmt, StructDef, TryStmt, VarDecl, WalrusExpr,
     WhileStmt, WithStmt,     _as_funcdef_node, _as_str, _as_list, _as_dict,
-    for_target_names, _ann_absent,
+    for_target_names,
 )
-from mojo.middle.types import TypeLattice, _declared_vars_body, _mojo_type, _used_idents_node
-from mojo.middle.types import _elem_name
-from mojo.middle.types import captures_dict
-from mojo.middle.types import _var_put, _var_update
+from mojo.middle.types import _declared_vars_body, _mojo_type, _used_idents_node
 from mojo.middle.exprtypes import _walk_ast, is_bound_method_value
 from mojo.middle.solvers import ClosureInfo
 
@@ -72,7 +67,7 @@ def _selfhost_fn_reassigns_method(_fn) -> bool:
     return False
 
 
-def closure_lifted_name(outer_name: str, inner_name: str, tag: str = '') -> str:
+def closure_lifted_name(outer_name: str, inner_name: str) -> str:
     """The C function name a nested `def` is emitted under.
 
     ONE definition, because two places must agree on it to the character or
@@ -84,68 +79,8 @@ def closure_lifted_name(outer_name: str, inner_name: str, tag: str = '') -> str:
     which IS this name while the lifted body is being lowered. Two separate
     f-strings would silently drift and the evidence would be written to a key
     nobody reads, which looks exactly like no fix at all.
-
-    `tag` is the DEFINING module's identity (`closure_lift_tag(ctx)`), applied
-    ONCE at the front: two modules' same-named factories each nesting a
-    same-named `def` (the c-analyzer's `c_parser.__main__.add_output_cli` and
-    `c_analyzer.__main__.add_output_cli`, both nesting `process_args`) used to
-    share one C symbol — `redefinition of 'add_output_cli_process_args'`. The
-    tag is left alone when the composed name already carries it, which is what
-    the nested recursion passes: a nested closure composes `<parent>_<child>`
-    from the parent's LIFTED name, so tagging every level would spell the same
-    name differently at every depth.
     """
-    if tag and not (outer_name == tag or outer_name.startswith(tag + '_')):
-        return f"{tag}_{outer_name}_{inner_name}"
     return f"{outer_name}_{inner_name}"
-
-
-def closure_lift_tag(ctx: 'GimpleGen') -> str:
-    """The DEFINING module's identity for a lifted closure name, or ''.
-
-    Derived from the unit's SOURCE FILE whenever its module name is relative:
-    the same file is compiled under more than one spelling in one closure
-    (`.submod` by its package's `__init__`, `pkg.submod` by a later importer),
-    and a tag taken from the COMPILE spelling renamed one and not the other —
-    measured on the first attempt at this fix: 12 -> 81 diagnostics, with
-    stdlib closures called under a symbol only their own unit declared
-    (`implicit declaration of UTFNChunks___next___safe_get`). The file is the
-    identity both spellings agree on (`module_loader.module_name_for_path` is
-    the same source the relative-name alias in `emit_funcs` uses).
-    """
-    # The FILE is the identity, for absolute and relative module spellings
-    # alike: both compiles of one path must produce one tag. STDLIB files keep
-    # `module_name_for_path`'s dotted identity (`std_os___init__`, the
-    # established prefix); everything else is parent-dir + file stem, because
-    # outside STDLIB_PATH that function answers the BASENAME and the corpus has
-    # TWO `__main__.py` files (`c_parser/__main__.py` and
-    # `c_analyzer/__main__.py`) whose same-named `add_output_cli.process_args`
-    # is exactly the collision this tag exists to break.
-    _path = _as_str(getattr(ctx, '_current_filename', '') or '')
-    if _path:
-        try:
-            import module_loader as _ml
-            from mojo.middle.module_shared import module_qualifier as _mq
-            _ap = os.path.abspath(_path)
-            _pfx = _as_str(_ml.STDLIB_PATH).rstrip('/') + '/'
-            if _ap.startswith(_pfx):
-                return _mq(_ml.module_name_for_path(_ap))
-            _parts = _ap.split(os.sep)
-            _stem = _as_str(_parts[-1])
-            if '.' in _stem:
-                _stem = _stem.rsplit('.', 1)[0]
-            _parent = _as_str(_parts[-2]) if len(_parts) >= 2 else ''
-            if _stem == '__init__' and _parent:
-                _stem = _parent
-                _parent = _as_str(_parts[-3]) if len(_parts) >= 3 else ''
-            return _mq((_parent + '_' + _stem) if _parent else _stem)
-        except Exception:
-            pass
-    _m = _as_str(getattr(ctx, 'module_name', '') or '')
-    if not _m:
-        return ''
-    from mojo.middle.module_shared import module_qualifier
-    return module_qualifier(_m)
 
 
 def _gmi_all_stmts_nonfunc(stmts: list) -> list:
@@ -326,21 +261,17 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
     signatures added), _func_param_defaults (lifted defaults), _all_closures.
     """
     ctx._all_closures: dict = {}  # outer_name → {inner_name → ClosureInfo}
-    # The DEFINING module's identity every lifted name carries (see
-    # `closure_lift_tag`), computed once per discovery: the unit's module
-    # spelling can differ between compiles of the same file, the FILE cannot.
-    _lift_tag = closure_lift_tag(ctx)
     # `ctx._skip_closure_factory_lift` (closure factories with a `nonlocal` in
     # the returned closure) is filled by gen_module_impl, and only for a module
-    # with a generator/async function; this pass just reads it. It is declared
-    # in `GimpleGen.__init__`, not created here: a lazy `hasattr` initialiser
-    # never runs in the compiled compiler (the field exists and is NULL there).
+    # with a generator/async function; this pass just reads it.
+    if not hasattr(ctx, '_skip_closure_factory_lift'):
+        ctx._skip_closure_factory_lift = set()
 
-    def _scan_for_closures(ctx: 'GimpleGen', outer_name: str, outer_scope: dict, body: list):
+    def _scan_for_closures(ctx, outer_name: str, outer_scope: dict, body: list):
         """Scan a function/method body for nested FunctionDefs and register them as closures."""
         enriched_scope = dict(outer_scope)
         _saved_vt2 = dict(ctx.var_types)
-        _var_update(ctx, outer_scope)
+        ctx.var_types.update(outer_scope)
         for bstmt in _gmi_all_stmts_nonfunc(body):
             if isinstance(bstmt, AssignStmt) and isinstance(bstmt.target, IdentExpr):
                 name = bstmt.target.name
@@ -357,19 +288,19 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                             and isinstance(bstmt.value.obj, IdentExpr)
                             and is_bound_method_value(
                                 ctx, bstmt.value,
-                                _elem_name(ctx.var_types.get(bstmt.value.obj.name, '')))):
+                                ctx.var_types.get(bstmt.value.obj.name, ''))):
                         t = 'MojoBoundMethod *'
-                    if TypeLattice.is_void(t):
+                    if t == 'void':
                         t = 'int64_t'
                     enriched_scope[name] = t
-                    _var_put(ctx, name, t)
+                    ctx.var_types[name] = t
             elif isinstance(bstmt, VarDecl):
                 if bstmt.name not in enriched_scope:
                     t = ctx._quick_type(bstmt.value) if bstmt.value else 'int64_t'
-                    if TypeLattice.is_void(t):
+                    if t == 'void':
                         t = 'int64_t'
                     enriched_scope[bstmt.name] = t
-                    _var_put(ctx, bstmt.name, t)
+                    ctx.var_types[bstmt.name] = t
             elif isinstance(bstmt, ForStmt):
                 # `loop_target_names` and NOT an `AssignStmt`-shaped arm: a
                 # `for i in …` binds `i` in the enclosing function exactly as
@@ -390,7 +321,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                 for _tgt in loop_target_names(bstmt.target):
                     if _tgt not in enriched_scope:
                         enriched_scope[_tgt] = 'int64_t'
-                        _var_put(ctx, _tgt, 'int64_t')
+                        ctx.var_types[_tgt] = 'int64_t'
             elif isinstance(bstmt, TryStmt):
                 # `except E as e:` binds `e` to the caught object. The
                 # handler body is already in this flattened list, but the
@@ -415,7 +346,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                             and len(_sft[_exc_name]) > 0):
                         _ht = _exc_name + ' *'
                     enriched_scope[_hn] = _ht
-                    _var_put(ctx, _hn, _ht)
+                    ctx.var_types[_hn] = _ht
         # A walrus target is a local binding in an EXPRESSION, not a
         # statement, so the arms above never type it and the class-capture box
         # fell back to `int64_t` even after the shared bound-name walk learned
@@ -431,10 +362,10 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                 _wname = _as_str(_wn.name)
                 if _wname not in enriched_scope:
                     _wt = ctx._quick_type(_wn.value)
-                    if TypeLattice.is_void(_wt):
+                    if _wt == 'void':
                         _wt = 'int64_t'
                     enriched_scope[_wname] = _wt
-                    _var_put(ctx, _wname, _wt)
+                    ctx.var_types[_wname] = _wt
         ctx.var_types = _saved_vt2
         # A class declared in this scope whose methods read `enclosing` names
         # captures them BY REFERENCE (`module_gen._gmi_capture_nested_class_
@@ -458,7 +389,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                     _crt = 'int64_t'
                     if _crn in enriched_scope:
                         _crt = _as_str(enriched_scope[_crn])
-                    if (TypeLattice.is_no_type(_crt) or TypeLattice.is_void(_crt) or TypeLattice.is_none_type(_crt) or TypeLattice.is_unsolved(_crt)):
+                    if _crt in ('', 'None', 'void', 'unknown'):
                         _crt = 'int64_t'
                     _typed[_crn] = _crt
                 _class_locals[outer_name] = _typed
@@ -495,8 +426,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
             skip_set = getattr(ctx, '_skip_closure_factory_lift', set())
             if id(inner) in skip_set or _as_str(inner.name) in skip_set:
                 continue
-            lifted    = closure_lifted_name(outer_name, _as_str(inner.name),
-                                           _lift_tag)
+            lifted    = closure_lifted_name(outer_name, _as_str(inner.name))
             # `_as_str` each element: `_used_idents_node` returns a set whose
             # str members erase to boxed int64_t under self-compile, so the
             # `used - inner_declared` difference below misses a declared name
@@ -742,7 +672,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                     if _class_self is not None:
                         for _sn0 in (_class_self.get(lifted) or []):
                             _self_now.add(_as_str(_sn0))
-                    _cap_names_now = captures_dict(ci.captures)
+                    _cap_names_now = dict(ci.captures)
                     _kept: list = []
                     for _cand_n in _cand:
                         _cand_s = _as_str(_cand_n)
@@ -768,17 +698,17 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
             ctx._all_closures[outer_name][_as_str(inner.name)] = ci
             _sibling_names.append(_as_str(inner.name))
             _sib_calls[_as_str(inner.name)] = sorted(_called_list)
-            if inner.return_type:
+            if inner.return_type is not None:
                 ctx.func_return_types[lifted] = ctx._resolve_type(inner.return_type)
             else:
                 for pname, ptype in inner_params:
-                    _var_put(ctx, pname, ctx._resolve_type(ptype))
-                    if _ann_absent(ptype) and pname in ci.call_site_param_types:
-                        _var_put(ctx, pname, ci.call_site_param_types[pname])
+                    ctx.var_types[pname] = ctx._resolve_type(ptype)
+                    if ptype is None and pname in ci.call_site_param_types:
+                        ctx.var_types[pname] = ci.call_site_param_types[pname]
                 for _cn, _ct in captures:
                     if _cn not in ctx.var_types:
-                        _var_put(ctx, _cn, _ct)
-                ctx.func_return_types[lifted] = ctx._infer_return_type(inner_body, inner)
+                        ctx.var_types[_cn] = _ct
+                ctx.func_return_types[lifted] = ctx._infer_return_type(inner_body)
                 ctx.var_types.clear()
             inner_scope = dict(enriched_scope)
             for pn, pt in inner_params:
@@ -881,46 +811,46 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                     _mci.mut_names = _shared_mut
 
         def _find_re_sub_callbacks(search_body, context_outer):
-            # Walk EVERY node, not just top-level call expressions in
-            # statement-value position. Two shapes the shallow scan missed
-            # (both left `is_re_sub_callback` unset, so the prelude never
-            # wrote the static-handle DECLARATION
-            # `static void * _mojo_cb_<lifted> = (void *)<lifted>;` and gcc
-            # failed at the reference with `'_mojo_cb_...' undeclared`):
-            #   * `return re.sub(pattern, cb, string)` (zipfile/_path/
-            #     glob.py:101, 2026-10-25) -- value in ReturnStmt.value.
-            #   * `return self._apply_text_markup(_re.sub(fmt, colorize,
-            #     ...))` (Lib/argparse.py:760 `_expand_help`) -- the re.sub
-            #     call NESTED as an argument of another call, so no
-            #     statement-value expr IS the re.sub call (measured in the
-            #     dylib build: 5 formatters' colorize closures undeclared,
-            #     the argparse TU skipped at gcc).
-            for expr in _walk_ast(search_body):
-                if not isinstance(expr, CallExpr):
-                    continue
-                func = expr.func
-                # Canonical module behind the receiver spelling
-                # (`import re as _re`): the emit-side `re.sub` arm keys
-                # on the same resolution (emit_methods' `_canon_mod`),
-                # so the flag and the arm must agree on aliases or the
-                # use site writes `_mojo_cb_<lifted>` with no declaration
-                # (measured on Lib/argparse.py's `_re.sub(fmt, colorize,
-                # ...)` in the dylib build).
-                _re_alias_mod = func.obj.name if isinstance(func, MemberExpr) and isinstance(func.obj, IdentExpr) else ''
-                _re_entry = ctx.imported_symbols.get(_re_alias_mod) if isinstance(getattr(ctx, 'imported_symbols', None), dict) else None
-                _is_re_recv = (_re_alias_mod == 're'
-                               or (isinstance(_re_entry, dict)
-                                   and _as_str(_re_entry.get('module') or '') == 're'))
-                if (isinstance(func, MemberExpr)
-                        and isinstance(func.obj, IdentExpr)
-                        and _is_re_recv
-                        and func.member == 'sub'
-                        and len(expr.args) >= 2):
-                    cb_arg = expr.args[1]
-                    if isinstance(cb_arg, IdentExpr):
-                        inner_map = ctx._all_closures.get(context_outer, {})
-                        if cb_arg.name in inner_map:
-                            inner_map[cb_arg.name].is_re_sub_callback = True
+            for stmt in search_body:
+                stmts_to_check = []
+                if isinstance(stmt, AssignStmt):
+                    stmts_to_check.append(stmt.value)
+                elif isinstance(stmt, ExprStmt):
+                    stmts_to_check.append(stmt.value)  # ExprStmt uses .value
+                elif isinstance(stmt, ReturnStmt):
+                    # `return re.sub(pattern, cb, string)` — the value sits
+                    # in .value exactly like ExprStmt. Before 2026-10-25
+                    # (row COMPILE_FAIL_zipfile___init__, class A) this shape
+                    # was never inspected: zipfile/_path/glob.py:101
+                    # `return re.sub(not_seps_pattern, handle_segment,
+                    # pattern)` registered the lifted closure (reference
+                    # pass, which needs no flag) but left the
+                    # is_re_sub_callback flag unset, so the prelude never
+                    # wrote the static-handle DECLARATION
+                    # `static void * _mojo_cb_<lifted> = (void *)<lifted>;`
+                    # and gcc failed at the reference with `'_mojo_cb_...'
+                    # undeclared` while the lifted fn also kept its
+                    # inferred (non-callback) param/return types.
+                    if stmt.value is not None:
+                        stmts_to_check.append(stmt.value)
+                elif hasattr(stmt, 'body'):
+                    _find_re_sub_callbacks(getattr(stmt, 'body', []), context_outer)
+                    for clause in ('orelse', 'handlers', 'finalbody'):
+                        _find_re_sub_callbacks(getattr(stmt, clause, []), context_outer)
+                for expr in stmts_to_check:
+                    if not isinstance(expr, CallExpr):
+                        continue
+                    func = expr.func
+                    if (isinstance(func, MemberExpr)
+                            and isinstance(func.obj, IdentExpr)
+                            and func.obj.name == 're'
+                            and func.member == 'sub'
+                            and len(expr.args) >= 2):
+                        cb_arg = expr.args[1]
+                        if isinstance(cb_arg, IdentExpr):
+                            inner_map = ctx._all_closures.get(context_outer, {})
+                            if cb_arg.name in inner_map:
+                                inner_map[cb_arg.name].is_re_sub_callback = True
         _find_re_sub_callbacks(body, outer_name)
 
     for s in stmts:
@@ -949,33 +879,26 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                         # std/atomic/atomic.mojo).
                         _sh_ct = _hook(ctx, pname, ptype, s)
                 outer_scope[pname] = _sh_ct or ctx._resolve_type(ptype)
-                if _ann_absent(ptype) and not _sh_ct:
+                if ptype is None and not _sh_ct:
                     # An unannotated parameter's real type is what the
                     # use/call-site inference settled on, not the bare
                     # `int64_t` default: a closure capturing `p` stores it in
                     # its env under THIS type.
-                    # Presence tests and typed views, not `.get(...)` chains: a
-                    # miss is the boxed None word on the self-hosted path, and
-                    # `_ip[pname]` on an untyped value indexed a LIST with the
-                    # name (`mojo_list_get_int` crash on any program with a `def`).
-                    _ipt = _as_dict(getattr(ctx, '_inferred_param_types', None) or {})
-                    _sname = _as_str(s.name)
-                    if _sname in _ipt:
-                        _ipd = _as_dict(_ipt[_sname])
-                        if pname in _ipd and _as_str(_ipd[pname]) != '':
-                            outer_scope[pname] = _as_str(_ipd[pname])
+                    _ip = (getattr(ctx, '_inferred_param_types', None) or {}).get(s.name)
+                    if _ip and _ip.get(pname):
+                        outer_scope[pname] = _ip[pname]
             _saved_vt = dict(ctx.var_types)
-            _var_update(ctx, outer_scope)
+            ctx.var_types.update(outer_scope)
             for stmt in s.body:
                 if isinstance(stmt, VarDecl) and stmt.type_ann is not None:
                     t = _mojo_type(stmt.type_ann)
                     outer_scope[stmt.name] = t
-                    _var_put(ctx, stmt.name, t)
+                    ctx.var_types[stmt.name] = t
                 elif isinstance(stmt, AssignStmt) and isinstance(stmt.target, IdentExpr):
                     if stmt.target.name not in outer_scope:
                         t = ctx._quick_type(stmt.value)
                         outer_scope[stmt.target.name] = t
-                        _var_put(ctx, stmt.target.name, t)
+                        ctx.var_types[stmt.target.name] = t
             ctx.var_types = _saved_vt
             _scan_for_closures(ctx, s.name, outer_scope, s.body)
         elif isinstance(s, StructDef):
@@ -998,17 +921,17 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                 for _cp_name in ctx._method_threaded_comptime_params.get((s.name, method.name), {}).get(_oid, []):
                     outer_scope[_cp_name] = 'int64_t'
                 _saved_vt = dict(ctx.var_types)
-                _var_update(ctx, outer_scope)
+                ctx.var_types.update(outer_scope)
                 for stmt in method.body:
                     if isinstance(stmt, VarDecl) and stmt.type_ann is not None:
                         t = _mojo_type(stmt.type_ann)
                         outer_scope[stmt.name] = t
-                        _var_put(ctx, stmt.name, t)
+                        ctx.var_types[stmt.name] = t
                     elif isinstance(stmt, AssignStmt) and isinstance(stmt.target, IdentExpr):
                         if stmt.target.name not in outer_scope:
                             t = ctx._quick_type(stmt.value)
                             outer_scope[stmt.target.name] = t
-                            _var_put(ctx, stmt.target.name, t)
+                            ctx.var_types[stmt.target.name] = t
                 ctx.var_types = _saved_vt
                 _scan_for_closures(ctx, outer_name, outer_scope, method.body)
 
@@ -1044,7 +967,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                 _ci_own_vars = (_ci_param_names
                                 | _declared_vars_body(_ci.inner_def.body)
                                 | _ci_local_assigns)
-                _ci_captures_dict = captures_dict(_ci.captures)
+                _ci_captures_dict = dict(_ci.captures)
                 for _sub_ci in _sub_closures.values():
                     for _sv, _st in _sub_ci.captures:
                         if _sv not in _ci_own_vars and _sv not in _ci_captures_dict:

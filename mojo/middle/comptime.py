@@ -35,28 +35,12 @@ The rule the two backends share, stated once:
 only from comptime contexts, so an ordinary read of a `comptime` name fell
 through to the unknown-identifier placeholder and silently emitted `0`. Both
 backends resolve the name in their generic identifier path for that reason.
-
-4. `Alias[args]` over a GENERIC `comptime Alias[params]: T = <rhs>` binds
-   `params` to `args` and folds `<rhs>` at the APPLICATION (see
-   `_eval_alias_application`). Such an alias has no value of its own — its
-   RHS names its parameters — so recording only a folded value left it an
-   undeclared name, and a `comptime if` over it took rule 2's runtime branch
-   on that name's zero placeholder (a NULL boxed-list read for
-   `std.traits.IsTriviallyDeinitable[T]`). The declaration is kept in the
-   binding table (a `ComptimeVarStmt` with `comptime_params`) by both the
-   importing walk and the module prefold.
 """
 
 
-import re
 import sys
-import platform
 
 import fire_compiler as _fc
-from mojo.middle.builtin_types import (
-    TRIVIAL_REGISTER_PASSABLE_TRAITS,
-    TRIVIAL_REGISTER_PASSABLE_TYPES,
-)
 
 # The AST node classes are imported by name (the way every other module in
 # mojo/middle/ does it) rather than off a namespace, so `isinstance` checks
@@ -65,7 +49,6 @@ BoolLiteral = _fc.BoolLiteral
 IntLiteral = _fc.IntLiteral
 FloatLiteral = _fc.FloatLiteral
 StringLiteral = _fc.StringLiteral
-TstringLiteral = _fc.TstringLiteral
 IdentExpr = _fc.IdentExpr
 MemberExpr = _fc.MemberExpr
 UnaryOp = _fc.UnaryOp
@@ -79,23 +62,11 @@ DottedLiteral = getattr(_fc, 'DottedLiteral', None)
 SubscriptExpr = getattr(_fc, 'SubscriptExpr', None)
 SliceExpr = getattr(_fc, 'SliceExpr', None)
 Comprehension = getattr(_fc, 'Comprehension', None)
-TernaryExpr = getattr(_fc, 'TernaryExpr', None)
-ComptimeVarStmt = _fc.ComptimeVarStmt
-# Static ComptimeVarStmt view of a boxed handle, for the same reason
-# fire_compiler._as_comptimevar_node exists: a field read straight off a
-# boxed value lowers to runtime dispatch, which does not reliably carry this
-# struct (it turned `s.target` into the pointer's decimal address elsewhere).
-from fire_compiler import _as_comptimevar_node
 
 # Most elements a folded list comprehension may produce. Past this the value is
 # not folded (None), so the comptime-for it feeds falls back to the runtime
 # loop, which is the right answer for a comprehension that large anyway.
 COMPREHENSION_FOLD_CAP = 4096
-
-# Marker key in the binding table that an in-progress generic-alias expansion
-# inserts, so a self-referential alias body cannot re-enter forever. A NUL
-# prefix cannot collide with a source identifier or any other binding key.
-_ALIAS_EXPANDING_PREFIX = '\x00comptime-alias:'
 
 
 def _is_dtype_value(v) -> bool:
@@ -184,34 +155,22 @@ def fold_arith(op: str, left: int, right: int):
 
     `//` is here because the RUNTIME already lowers it on every compiled path
     (arm64 UDIV/SDIV through `_emit_div_shift_pow`, x86-64 IDIV through
-    `_emit_div_mod`, and both spell it as integer division), and because the
-    reference interpreter folds it (`myinterpreter.py`'s binary-op table:
-    `elif op == '//': return left // right`). Its absence here was a
-    three-way divergence for one source: `comptime c = 7 // 2` printed `3`
-    under `python3 fire.py run`, ran at RUNTIME as `3` when the same `//` sat
-    outside the `comptime`, and was REFUSED by every compiled backend as
-    "does not fold to a compile-time constant". A folder that declines an
-    operator the same build emits for it is not being conservative, it is
-    answering a different question from the one it is asked.
+    `_emit_div_mod`, and both spell it as integer division — the same
+    instruction sequence `/` gets), and because the reference interpreter
+    folds it (`myinterpreter.py`'s binary-op table: `elif op == '//': return
+    left // right`). Its absence here was a three-way divergence for one
+    source: `comptime c = 7 // 2` printed `3` under `python3 fire.py run`,
+    ran at RUNTIME as `3` when the same `//` sat outside the `comptime`, and
+    was REFUSED by every compiled backend as "does not fold to a compile-time
+    constant". A folder that declines an operator the same build emits for it
+    is not being conservative, it is answering a different question from the
+    one it is asked.
 
-    `/` is deliberately NOT here, and it is the one member of that family
-    this folder must decline. On two integers `/` is TRUE division, whose
-    answer is a Float64 (`7 / 2` is 3.5, in Python and in Mojo: the gimple
-    backend lowers it through `mojo_div_double`, and
-    `test_codegen_int_div_zero.py::test_int_true_division_is_float` pins
-    that), so it belongs to `fold_arith_float`, whose contract is a float —
-    `eval_const` routes it there. Answering `left // right` here (as this
-    function did until 2026-12-13) folded `10 / 4 * 2` to the integer `4`
-    while the same expression over locals printed `5.0`, and the int-literal
-    fold path emitted that `4` as `4LL`
-    (`tools/pydiff_corpus/flow/23_mixed_int_float.py`, the red
-    `pydiff-ratchet` gate).
-
-    The DIVISION-BY-ZERO guard is the other half of the same repair and `/`
-    carries it in `fold_arith_float`: `left // right` with a literal-zero
-    divisor raised out of here, out of `eval_const`, and out of the backend —
-    measured, and it is a CRASH rather than a refusal, which is the worst of
-    the three answers because a crash has no message to act on:
+    The DIVISION-BY-ZERO guard is the other half of the same repair and was
+    already missing for `/`: `left // right` with a literal-zero divisor raised
+    out of here, out of `eval_const`, and out of the backend — measured, and it
+    is a CRASH rather than a refusal, which is the worst of the three answers
+    because a crash has no message to act on:
 
         $ python3 fire.py build --formal --no-prove -o t t.mojo   # comptime c = 1 / 0
         build: division by zero
@@ -226,49 +185,12 @@ def fold_arith(op: str, left: int, right: int):
     if op == '+':   return left + right
     if op == '-':   return left - right
     if op == '*':   return left * right
-    if op == '//':
+    if op in ('/', '//'):
         if right == 0:
             return None
         return left // right
     if op == 'and': return left and right
     if op == 'or':  return left or right
-    return None
-
-
-def fold_arith_float(op: str, left: float, right: float):
-    """Fold one arithmetic operator on two FLOATS, or None.
-
-    The float half of `fold_arith`, and a separate function for the same
-    reason `fold_arith` is one: its annotated `int` parameters are what the
-    statically compiled backend types the arithmetic on, so a local that can
-    hold a `char *` must never reach that body. A caller enters here only
-    when an operand really is a float.
-
-    `eval_const_int` can never answer a float expression, so without this
-    fold the whole condition was declined and `eval_const_bool_state` read
-    the decline as CONST_FALSE: a module-level `if 1.5 * 2:` — and even
-    `if not -0.0:` — deleted its then-arm before emission. `/` is here and
-    not in `fold_arith` because on two integers it is true division, a float
-    (`10 / 4` is 2.5), and `eval_const` routes an int/int `/` to this body;
-    `/` and `%` keep the zero-divisor guard (`None`, so the build refuses and
-    the program's own run is what raises). The result is checked to be a real
-    number (`(-2.0) ** 0.5` is a `complex`, not a condition) and a raising
-    fold answers None, like every other unanswerable shape here.
-    """
-    try:
-        l = float(left)
-        r = float(right)
-        if op == '+':   return l + r
-        if op == '-':   return l - r
-        if op == '*':   return l * r
-        if op == '/':   return l / r if r else None
-        if op == '//':  return l // r if r else None
-        if op == '%':   return l % r if r else None
-        if op == '**':
-            result = l ** r
-            return result if isinstance(result, float) else None
-    except (TypeError, ValueError, ZeroDivisionError, OverflowError):
-        return None
     return None
 
 
@@ -378,12 +300,6 @@ _DTYPE_TYPE_NAMES = {
 #: than becoming a false one.
 _KNOWN_DTYPE_NAMES = _DTYPE_INTEGRAL | _DTYPE_FLOATING | _DTYPE_BOOL
 
-#: Dtype names whose width is the platform's default integer width: `int` and
-#: `uint` are the platform-width aliases, `index` is the platform index type.
-#: One table, so a caller asks this vocabulary instead of re-spelling the
-#: names (test_type_string_ratchet.py counts literal spellings in type tests).
-_PLATFORM_WIDTH_DTYPES = frozenset({'int', 'uint', 'index'})
-
 
 def _dtype_name_from_value(v):
     """Normalize a bound DType value to a lowercase dtype name, or None."""
@@ -421,108 +337,6 @@ def _dtype_spelling_name(text) -> str | None:
         s = s[1:]
     s = _DTYPE_TYPE_NAMES.get(s, s).lower()
     return s or None
-
-
-def _bit_width_of_index(index, bindings):
-    """The bit width `bit_width_of[T]()` folds to for the type expression
-    `index`, or None when this evaluator does not know it.
-
-    `T` arrives as a scalar type name (`bit_width_of[Float64]()` in a
-    substituted instance), a `DType` member (`bit_width_of[DType.float32]`),
-    a dotted literal (`.float64`), or a `dtype: DType` parameter bound in
-    `bindings`. The width is the dtype name's first number (`float64` ->
-    64, `int8` -> 8, `float8_e4m3fn` -> 8), with the platform-width
-    spellings (`int`/`uint`/`index` -> 64) taken from the host this
-    compiler targets. `bool` DECLINES: its element width is a storage
-    question this table does not answer, and a wrong number here selects
-    a wrong comptime branch — an unanswered fold keeps the runtime branch
-    std's own code was written to tolerate, a fabricated one cannot."""
-    _name = None
-    if isinstance(index, IdentExpr):
-        _name = _dtype_spelling_name(index.name)
-        if _name not in _KNOWN_DTYPE_NAMES and bindings:
-            _name = _dtype_name_from_value(bindings.get(index.name))
-    elif isinstance(index, MemberExpr):
-        _name = _dtype_spelling_name(getattr(index, 'member', ''))
-    elif DottedLiteral is not None and isinstance(index, DottedLiteral):
-        _name = _dtype_spelling_name(getattr(index, 'path', ''))
-    if (_name is None or _name not in _KNOWN_DTYPE_NAMES
-            or _eval_dtype_predicate(_name, 'is_bool')):
-        return None
-    if _name in _PLATFORM_WIDTH_DTYPES:
-        return 64
-    _m = re.search(r'\d+', _name)
-    return int(_m.group(0)) if _m else None
-
-
-def _defined_query_fold(node, bindings, platform=None):
-    """The value of a std.sys define query this compiler can answer:
-    `get_defined_string["NAME", d]()` (likewise `get_defined_int` /
-    `get_defined_dtype`) is `d` — because this compiler has NO `-D`
-    define table at all (nothing in `fire.py` or the codegen reads one),
-    so no name is ever defined in a build it produces and the default
-    overload's answer is always the default. Folded BY NAME, the same way
-    `_get_kgen_string` and `bit_width_of` below are.
-
-    `is_defined["NAME"]()` deliberately does NOT fold here, and neither
-    does the no-default `get_defined_string["NAME"]()` overload (a compile
-    error in real Mojo when the name is undefined): stdlib bodies guard
-    required defines with `comptime assert is_defined["BUILD_TYPE"]()`
-    (`std.sys._build._build_type`), and folding that to False makes the
-    assert FIRE, so the whole module fails to compile — measured: the
-    `std.sys._build` module object vanished from the sort link line and
-    `_std_sys__build_is_debug_build` went undefined instead. Undecided is
-    the established local semantics for those asserts (the assert
-    lowering emits nothing when undecidable), and the `is_defined`
-    instances themselves link as ordinary elaborated objects. A name
-    argument that does not fold to a string also stays unfolded."""
-    if not (isinstance(node, CallExpr) and not node.args and not node.kwargs
-            and isinstance(node.func, SubscriptExpr)
-            and isinstance(node.func.obj, IdentExpr)):
-        return None
-    _qname = node.func.obj.name
-    if _qname not in ('is_defined', 'get_defined_string',
-                      'get_defined_int', 'get_defined_dtype'):
-        return None
-    _idx = node.func.index
-    _elems = (list(_idx.elements)
-              if TupleExpr is not None and isinstance(_idx, TupleExpr)
-              else [_idx])
-    if not _elems:
-        return None
-    _name_v = eval_const(_elems[0], bindings, platform)
-    if not isinstance(_name_v, str):
-        return None
-    if _qname == 'is_defined':
-        return None
-    if len(_elems) < 2:
-        return None
-    return eval_const(_elems[1], bindings, platform)
-
-
-def _chained_dot_predicate(func_node):
-    """`(dtype_spelling, method)` for a chained dot-relative call, else None.
-
-    The parser stores a chained dot-relative reference as ONE `DottedLiteral`
-    whose `path` is the WHOLE chain -- `.float64.is_unsigned` arrives as
-    `path='float64.is_unsigned'`, not as `MemberExpr(DottedLiteral('float64'),
-    'is_unsigned')`. So every consumer that wants to test a DType predicate has
-    to split the chain itself; the split lives here once.
-
-    `('.float64', 'is_unsigned')` is returned for that node. A path with no dot,
-    or an empty head/method, is not a predicate call and answers None. Resolved
-    by class NAME so this module needs no new import from the self-hosted
-    parser (same reason `_const_foldable` guards its own DottedLiteral use).
-    """
-    if type(func_node).__name__ != 'DottedLiteral':
-        return None
-    p = getattr(func_node, 'path', None)
-    if not isinstance(p, str) or '.' not in p:
-        return None
-    head, method = p.rsplit('.', 1)
-    if not head or not method:
-        return None
-    return '.' + head, method
 
 
 def dtype_predicate_for_spelling(text, method: str) -> bool | None:
@@ -767,42 +581,6 @@ def conforms_to(struct_name, trait_name, bases_map):
     still answer None: nothing is known about it at all."""
     if not isinstance(struct_name, str) or not isinstance(trait_name, str):
         return None
-    # `Scalar[DType.int8]` / `SIMD[DType.int8, 4]` (and a qualified spelling of
-    # either) name the one builtin vector struct the stdlib declares
-    # `TrivialRegisterPassable` (`std/simd.mojo`'s `SIMD` base list;
-    # `Scalar` is `SIMD[dtype, 1]`). Names arrive here bracketed
-    # (`conforms_to(Scalar[DType.int8], TrivialRegisterPassable)` — the
-    # `Span.fill` body in a `Span[Scalar[DType.int8], _]` instance) and
-    # qualified, and neither spelling is a key of any bases map, so without
-    # the base reduction the question stayed undecidable and the
-    # `comptime if` over it lowered to a runtime call to the undefined
-    # `_conforms_to` symbol (the prelude-`sort` link failure). The traits
-    # answered below are exactly the builtin-scalar ones; any other trait
-    # keeps the map's answer.
-    _struct_base = struct_name.split('[', 1)[0].split('.')[-1].strip()
-    # A BUILTIN SCALAR has no source-level struct declaration for the map to
-    # read, but the language's answer is not unknown: the compiler synthesizes
-    # `TrivialRegisterPassable` for these types, and that trait derives
-    # `Deinitable`, `ImplicitlyCopyable -> Copyable -> Movable` and
-    # `RegisterPassable` (std/builtin/value.mojo). This is what lets
-    # `IsTriviallyDeinitable[Int]` — a `conforms_to(T, ...) or (...)` alias —
-    # fold at an instantiation with `T = Int` instead of staying CONST_UNKNOWN
-    # and becoming a runtime branch on a zero word (the imported-generic-alias
-    # miscompile: a NULL boxed-list read for `IsTriviallyDeinitable[T]`). Any
-    # OTHER trait is still an honest None: nothing here says a scalar does not
-    # conform.
-    if struct_name in TRIVIAL_REGISTER_PASSABLE_TYPES or _struct_base in ('Scalar', 'SIMD'):
-        if trait_name in TRIVIAL_REGISTER_PASSABLE_TRAITS:
-            return True
-        # A trait THIS module declares and the stdlib does not is one no
-        # builtin scalar conforms to: a conformance is written in the
-        # conforming type's own base list, and the scalars' lists live in
-        # std, which cannot name a trait declared here. A stdlib trait (or a
-        # name the stdlib declares twice) may be one a scalar DOES conform to
-        # (`Writable`), so that stays an honest None.
-        if trait_name in bases_map and trait_name not in _stdlib_trait_index():
-            return False
-        return None
     if not bases_map:
         return None
     if struct_name not in bases_map:
@@ -820,195 +598,11 @@ def conforms_to(struct_name, trait_name, bases_map):
             if known:
                 break
         if not known:
-            # The trait is named by no declared base: the declaration map can
-            # still decide it by the closed-world walk (every base reached is
-            # resolved through the map or the stdlib's trait declarations).
-            # `String` conforms to nothing but its declared bases, so
-            # `conforms_to(String, TrivialRegisterPassable)` is False.
-            return _closed_world_verdict(struct_name, trait_name, bases_map)
+            return None
     return trait_name in _conforms_to_bases(struct_name, bases_map)
 
 
-_STDLIB_TRAIT_INDEX = None
-
-
-def _stdlib_trait_index():
-    """`{trait name: (qualified name, [base, ...])}` for every trait the stdlib
-    declares, read from the stdlib sources once per process. A stdlib
-    `comptime NAME = A & B & C` (an intersection of traits, e.g. `KeyElement`)
-    is indexed as a pseudo-trait whose bases are its conjuncts: a type that
-    conforms to `NAME` conforms to each of them, so a base list naming it can
-    be walked.
-
-    A name declared by more than one stdlib file maps to None: the bare name
-    does not then identify one trait, so nothing may be concluded from it.
-    The qualified name is the defining file's path under the stdlib root with
-    `/` read as `::` and the `.mojo` suffix dropped, which is the spelling the
-    real compiler prints (`std/format/__init__.mojo` -> `std::format::__init__`).
-    """
-    global _STDLIB_TRAIT_INDEX
-    if _STDLIB_TRAIT_INDEX is not None:
-        return _STDLIB_TRAIT_INDEX
-    import os
-    import re
-    from module_loader import STDLIB_PATH
-    index = {}
-    header = re.compile(r'^trait\s+([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*(?:\(([^)]*)\))?\s*:',
-                        re.MULTILINE)
-    intersection = re.compile(r'^comptime\s+([A-Za-z_]\w*)\s*=\s*([^\n]*&[^\n]*)$',
-                              re.MULTILINE)
-    pending = []
-
-    def _declare(name, qual, bases):
-        if name in index:
-            index[name] = None
-        else:
-            index[name] = (qual + '::' + name, bases)
-    root = os.path.join(STDLIB_PATH, 'std')
-    for dirpath, _dirs, files in os.walk(root):
-        for fn in files:
-            if not fn.endswith('.mojo'):
-                continue
-            path = os.path.join(dirpath, fn)
-            try:
-                with open(path, encoding='utf-8', errors='replace') as f:
-                    text = f.read()
-            except OSError:
-                continue
-            rel = os.path.relpath(path, STDLIB_PATH)[:-len('.mojo')]
-            qual = rel.replace(os.sep, '::')
-            for m in header.finditer(text):
-                bases = []
-                for part in (m.group(2) or '').split(','):
-                    part = part.split('[')[0].split('.')[-1].strip()
-                    if part and re.match(r'^[A-Za-z_]\w*$', part):
-                        bases.append(part)
-                _declare(m.group(1), qual, bases)
-            for m in intersection.finditer(text):
-                parts = [p.split('[')[0].split('.')[-1].strip()
-                         for p in m.group(2).split('&')]
-                if all(re.match(r'^[A-Za-z_]\w*$', p) for p in parts):
-                    pending.append((m.group(1), qual, parts))
-    # An intersection is a trait alias only when every conjunct is a trait
-    # this index already holds (or another accepted alias). A plain integer
-    # constant `comptime MASK = FLAG_A & FLAG_B` names no trait and is left out.
-    progress = True
-    while progress:
-        progress = False
-        rest = []
-        for name, qual, parts in pending:
-            if all(index.get(p) is not None for p in parts):
-                _declare(name, qual, parts)
-                progress = True
-            else:
-                rest.append((name, qual, parts))
-        pending = rest
-    _STDLIB_TRAIT_INDEX = index
-    return index
-
-
-def conforms_to_closed(struct_name, trait_name, bases_map, module_name):
-    """Whether STRUCT_NAME conforms to TRAIT_NAME, deciding every case the
-    closed world allows: returns `(verdict, trait_qualified_name)` where
-    verdict is True, False, or None (undecidable).
-
-    `conforms_to` answers None for any trait the module's own declarations
-    do not mention, so a struct that never declared a stdlib trait (`Writable`
-    on a struct whose bases are `(ImplicitlyCopyable)`) was accepted as
-    conforming. Here the struct's transitive bases are walked through the
-    module's declarations and then the stdlib's trait declarations. The answer
-    is False only when every base reached is itself known, so the walk is
-    complete; a single base it cannot resolve (an unknown name, or a bare name
-    the stdlib declares twice) makes the verdict None.
-
-    `Copyable` and `Movable` are derived by the language and keep
-    `conforms_to`'s True answer.
-    """
-    if not isinstance(struct_name, str) or not isinstance(trait_name, str) or not bases_map:
-        return None, None
-    if struct_name not in bases_map:
-        return None, None
-    if trait_name in bases_map:
-        trait_q = f'{module_name}::{trait_name}' if module_name else trait_name
-    else:
-        index = _stdlib_trait_index()
-        entry = index.get(trait_name)
-        trait_q = entry[0] if entry else trait_name
-    return _closed_world_verdict(struct_name, trait_name, bases_map), trait_q
-
-
-def _closed_world_verdict(struct_name, trait_name, bases_map):
-    """True / False / None for STRUCT_NAME conforming to TRAIT_NAME by walking
-    its transitive bases: through BASES_MAP where the module declares a name,
-    then the stdlib's trait declarations. False only when every base reached
-    is itself resolved (the walk is complete); any unresolved base is None.
-    The one walk both `conforms_to` (for a name no declared base mentions) and
-    `conforms_to_closed` (diagnostics) answer from."""
-    if trait_name in _AUTO_DERIVED_TRAITS:
-        return True
-    index = _stdlib_trait_index()
-    seen = set()
-    todo = [struct_name]
-    complete = True
-    while todo:
-        name = todo.pop()
-        if name in seen:
-            continue
-        seen.add(name)
-        if name in bases_map:
-            bases = [b if isinstance(b, str) else _conforms_to_name(b)
-                     for b in (bases_map.get(name) or [])]
-        elif name in index and index[name] is not None:
-            bases = index[name][1]
-        else:
-            complete = False
-            continue
-        for b in bases:
-            if not b:
-                continue
-            if b == trait_name:
-                return True
-            todo.append(b)
-    if not complete:
-        return None
-    return False
-
-
-def _conforms_to_operand_name(node, bindings):
-    """`_conforms_to_name`, with a bound TYPE spelling resolved first.
-
-    A generic comptime alias's body asks about its own bracket parameter
-    (`conforms_to(T, TrivialRegisterPassable)`), and the application site binds
-    `T` to the argument's spelling (`Int`). Without this the question is asked
-    about the NAME `T`, which no struct declaration answers, so the alias could
-    never fold even when its argument's conformance is known. Only a STRING
-    binding is a spelling; a bound value (an int/float/bool) leaves the answer
-    to `_conforms_to_name`, exactly as before.
-    """
-    if bindings and isinstance(node, IdentExpr):
-        _b = bindings.get(node.name)
-        if isinstance(_b, str):
-            return _b
-    return _conforms_to_name(node)
-
-
-def _conforms_to_conjunct_names(node, bindings):
-    """The trait names of a `conforms_to` trait argument, split at a
-    top-level `&` intersection (`Copyable & Deinitable` asks for BOTH), or
-    None when any conjunct has no name. A name the folder cannot spell
-    makes the whole answer undecidable rather than silently dropping that
-    conjunct and claiming a conformance nobody proved."""
-    if isinstance(node, BinaryOp) and getattr(node, 'op', None) == '&':
-        _l = _conforms_to_conjunct_names(node.left, bindings)
-        _r = _conforms_to_conjunct_names(node.right, bindings)
-        if _l is None or _r is None:
-            return None
-        return _l + _r
-    _one = _conforms_to_operand_name(node, bindings)
-    return [_one] if _one is not None else None
-
-
-def _fold_conforms_to_call(node, conforms_to_pred, bindings=None):
+def _fold_conforms_to_call(node, conforms_to_pred):
     if conforms_to_pred is None:
         return None
     if not isinstance(node, CallExpr) or not isinstance(node.func, IdentExpr):
@@ -1020,206 +614,14 @@ def _fold_conforms_to_call(node, conforms_to_pred, bindings=None):
     args = getattr(node, 'args', None) or []
     if len(args) != 2:
         return None
-    tname = _conforms_to_operand_name(args[0], bindings)
-    trnames = _conforms_to_conjunct_names(args[1], bindings)
-    if tname is None or trnames is None:
-        return None
-    # An intersection conforms exactly when every conjunct does, in the
-    # folder's three-valued logic: one provably-false conjunct decides
-    # False even over an undecided sibling; all-True decides True;
-    # anything else stays undecided (None). Before this, `A & B` read as
-    # the single trait name `A & B` (no declaration carries it), so the
-    # question was undecidable for every type — `Span.fill`'s
-    # `conforms_to(Self.T, Copyable & Deinitable)` included.
-    _verdict = True
-    for _tr in trnames:
-        try:
-            _one = conforms_to_pred(tname, _tr)
-        except Exception:
-            return None
-        if _one is False:
-            return False
-        if _one is not True:
-            _verdict = None
-    return _verdict
-
-
-class ConformancePredicate:
-    """The declared facts a comptime fold may ask about a named type, as one
-    object: calling it is `conforms_to(struct, trait)` over `bases_map`, and
-    `trivially_deinitable(struct)` answers the destructor question
-    `downcast[T, Deinitable].__del__is_trivial` reads.
-
-    `declare_missing(name)` supplies the declared bases of a name the map does
-    not hold yet (an imported struct, whose home module is parsed only when a
-    fold names it); `deinit_trivial(name)` supplies True/False/None. Either is
-    optional: without it the answer for that name is undecided, never guessed.
-    """
-
-    def __init__(self, bases_map, declare_missing=None, deinit_trivial=None):
-        self.bases_map = bases_map
-        self._declare_missing = declare_missing
-        self._deinit_trivial = deinit_trivial
-
-    def _declare(self, name):
-        if (isinstance(name, str) and name not in self.bases_map
-                and self._declare_missing is not None):
-            declared = self._declare_missing(name)
-            if declared is not None:
-                self.bases_map[name] = declared
-
-    def __call__(self, struct_name, trait_name):
-        self._declare(struct_name)
-        return conforms_to(struct_name, trait_name, self.bases_map)
-
-    def trivially_deinitable(self, struct_name):
-        if self._deinit_trivial is None or not isinstance(struct_name, str):
-            return None
-        return self._deinit_trivial(struct_name)
-
-
-def _downcast_deinitable_operand(node, bindings):
-    """The bound type name `T` of `downcast[T, Deinitable]`, or None when
-    NODE is not that shape. The shape is what `std/traits/deinitable.mojo`'s
-    `IsTriviallyDeinitable` names for its `__del__is_trivial` disjunct."""
-    if not (isinstance(node, MemberExpr) and node.member == '__del__is_trivial'):
-        return None
-    sub = node.obj
-    if SubscriptExpr is None or not isinstance(sub, SubscriptExpr):
-        return None
-    if not (isinstance(sub.obj, IdentExpr) and sub.obj.name == 'downcast'):
-        return None
-    idx = sub.index
-    elems = getattr(idx, 'elements', None) if TupleExpr is not None and isinstance(idx, TupleExpr) else None
-    if not elems or len(elems) != 2:
-        return None
-    trait = _conforms_to_operand_name(elems[1], bindings)
-    if trait != 'Deinitable':
-        return None
-    return _conforms_to_operand_name(elems[0], bindings)
-
-
-def _fold_del_is_trivial(node, conforms_to_pred, bindings=None):
-    """`downcast[T, Deinitable].__del__is_trivial` as True / False, or None when
-    the declared facts do not decide it (or the shape is not that read)."""
-    tname = _downcast_deinitable_operand(node, bindings)
-    if tname is None:
-        return None
-    triv = getattr(conforms_to_pred, 'trivially_deinitable', None)
-    if triv is None:
+    tname = _conforms_to_name(args[0])
+    trname = _conforms_to_name(args[1])
+    if tname is None or trname is None:
         return None
     try:
-        return triv(tname)
+        return conforms_to_pred(tname, trname)
     except Exception:
         return None
-
-
-def _comptime_alias_template(bindings, obj):
-    """The generic `comptime` alias declaration `obj` names, or None.
-
-    A GENERIC comptime alias (`comptime IsTriviallyDeinitable[T: AnyType]:
-    Bool = conforms_to(T, ...)`) has no value of its own: its RHS names its
-    bracket parameters. The binding table holds the alias's own
-    ComptimeVarStmt instead of a value (see `_gmi_prefold_toplevel_comptime`
-    and the gimple importer's `from X import NAME` walk), so an APPLICATION
-    (`IsTriviallyDeinitable[Int]`) can bind those parameters and fold the
-    body. Only a node WITH parameters is an application target; a name that
-    binds a real value is not.
-    """
-    if not bindings or not isinstance(obj, IdentExpr):
-        return None
-    _b = bindings.get(obj.name)
-    if isinstance(_b, ComptimeVarStmt):
-        _av = _as_comptimevar_node(_b)
-        if _av.comptime_params:
-            return _av
-    return None
-
-
-def _alias_type_spelling(node):
-    """The TYPE SPELLING a bracket argument denotes (`Int`, `List[Int]`), or
-    None. See `_alias_arg_value` for why a type argument must be spelled."""
-    if isinstance(node, IdentExpr):
-        return node.name
-    if isinstance(node, MemberExpr):
-        _o = _alias_type_spelling(node.obj)
-        if isinstance(_o, str) and isinstance(node.member, str):
-            return _o + '.' + node.member
-        return None
-    if SubscriptExpr is not None and isinstance(node, SubscriptExpr):
-        _base = _alias_type_spelling(node.obj)
-        if _base is None:
-            return None
-        _idx = node.index
-        if TupleExpr is not None and isinstance(_idx, TupleExpr):
-            _elems = _idx.elements or []
-        else:
-            _elems = [_idx]
-        _parts = []
-        for _e in _elems:
-            _s = _alias_type_spelling(_e)
-            if _s is None:
-                _v = eval_const(_e, {}, None)
-                if isinstance(_v, bool) or isinstance(_v, int):
-                    _s = str(_v)
-                elif isinstance(_v, str):
-                    _s = _v
-            if _s is None:
-                return None
-            _parts.append(_s)
-        return _base + '[' + ', '.join(_parts) + ']'
-    return None
-
-
-def _alias_arg_value(node, bindings, platform, conforms_to_pred):
-    """The value an alias application's bracket argument binds.
-
-    A VALUE argument (`Alias[3]`, or a bound comptime constant) folds
-    normally. A TYPE argument must bind its SPELLING: `Int` folds to the
-    `('DType', 'int')` marker, which carries no type name a conformance
-    question can consume, so `conforms_to(T, Trait)` in the alias body would
-    never see `Int`."""
-    v = eval_const(node, bindings, platform, conforms_to_pred)
-    if isinstance(v, bool) or isinstance(v, int) or isinstance(v, float):
-        return v
-    if isinstance(v, str):
-        return v
-    return _alias_type_spelling(node)
-
-
-def _eval_alias_application(node, tmpl, bindings, platform, conforms_to_pred):
-    """Evaluate `Alias[args]` against the alias declaration `tmpl`: bind its
-    bracket parameters to the application's arguments and fold its body, or
-    None when the body still cannot be decided (an unknown conformance, a
-    nested uninstantiated type, ...).
-
-    A self-referential body (`comptime A[T] = A[T]`) would otherwise re-enter
-    forever; an in-progress marker in the cloned binding table stops it (no
-    real identifier can be spelled with the NUL prefix)."""
-    if isinstance(node.obj, IdentExpr):
-        _mark = _ALIAS_EXPANDING_PREFIX + node.obj.name
-        if bindings and _mark in bindings:
-            return None
-    _params = tmpl.comptime_params or []
-    _body = tmpl.value
-    if _body is None:
-        return None
-    _idx = node.index
-    if TupleExpr is not None and isinstance(_idx, TupleExpr):
-        _args = _idx.elements or []
-    else:
-        _args = [_idx]
-    if len(_args) != len(_params):
-        return None
-    _bound = dict(bindings)
-    if isinstance(node.obj, IdentExpr):
-        _bound[_ALIAS_EXPANDING_PREFIX + node.obj.name] = True
-    for _i, _p in enumerate(_params):
-        _av = _alias_arg_value(_args[_i], bindings, platform, conforms_to_pred)
-        if _av is None:
-            return None
-        _bound[_p] = _av
-    return eval_const(_body, _bound, platform, conforms_to_pred)
 
 
 def _eval_interpolated_string(node, bindings: dict, platform=None, conforms_to_pred=None):
@@ -1264,216 +666,9 @@ def _eval_interpolated_string(node, bindings: dict, platform=None, conforms_to_p
         return None
 
 
-def _eval_tstring_literal(node, bindings: dict, platform=None, conforms_to_pred=None):
-    """Evaluate a TstringLiteral (PEP 750 t-string) into a plain string, or
-    None if any interpolation expression cannot be comptime-folded. Used for
-    compile-time diagnostic messages (comptime assert / constrained), where the
-    message is a `t"..."` literal with comptime interpolations."""
-    try:
-        from fire_compiler import Parser, py_tokenize
-        out = []
-        for part in (getattr(node, 'parts', None) or []):
-            if not isinstance(part, (list, tuple)) or len(part) < 2:
-                continue
-            kind = part[0]
-            text = part[1]
-            if kind == 'lit':
-                out.append(text if isinstance(text, str) else str(text))
-            elif kind == 'expr':
-                expr_src = text if isinstance(text, str) else str(text)
-                if not expr_src.strip():
-                    return None
-                try:
-                    expr_node = Parser(py_tokenize(expr_src))._parse_expr(0)
-                except Exception:
-                    return None
-                v = eval_const(expr_node, bindings, platform, conforms_to_pred)
-                if v is None:
-                    return None
-                if isinstance(v, bool):
-                    out.append('True' if v else 'False')
-                else:
-                    out.append(str(v))
-            else:
-                out.append(str(text) if text is not None else '')
-        return ''.join(out)
-    except Exception:
-        return None
-
-
-
-_HOST_IS_MACOS = (sys.platform == 'darwin')
-_HOST_IS_LINUX = sys.platform.startswith('linux')
-# `platform` is imported at the top of this module, so there is no fallback to guard:
-# the compiled compiler lowers a direct `platform.machine()` to `mojo_platform_machine`,
-# but read the old `'platform' in globals() ... __import__` ternary as an attribute read
-# on a module object (`AttributeError: machine` before the first statement ran).
-_HOST_MACHINE = (platform.machine() or '').lower()
-_HOST_IS_X86 = _HOST_MACHINE in ('x86_64', 'amd64', 'x86')
-_HOST_IS_ARM = _HOST_MACHINE in ('arm64', 'aarch64', 'armv8')
-_HOST_IS_32BIT = sys.maxsize <= 2**32
-
-
-def _eval_compilation_target_pred(node):
-    """Fold a zero-arg `CompilationTarget.<predicate>()` to a host bool/int,
-    or None. Only predicates that are compile-time constants for THIS host
-    build fold; anything else stays unknown so a runtime branch is kept."""
-    if not (isinstance(node, CallExpr) and isinstance(node.func, MemberExpr)
-            and not node.args and not node.kwargs):
-        return None
-    obj = node.func.obj
-    # `CompilationTarget.is_macos()` (name) or `sys.CompilationTarget...` not
-    # needed here; the stdlib spells it as a bare name.
-    if not (isinstance(obj, IdentExpr) and obj.name == 'CompilationTarget'):
-        return None
-    m = node.func.member
-    # OS
-    if m == 'is_macos':
-        return _HOST_IS_MACOS
-    if m == 'is_linux':
-        return _HOST_IS_LINUX
-    # Arch
-    if m == 'is_x86':
-        return _HOST_IS_X86
-    if m == 'is_x86_64' or m == 'is_amd64':
-        return _HOST_IS_X86 and not _HOST_IS_32BIT
-    if m == 'is_arm':
-        return _HOST_IS_ARM
-    if m == 'is_aarch64':
-        return _HOST_IS_ARM and not _HOST_IS_32BIT
-    if m in ('is_apple_silicon', 'is_apple_m'):
-        return _HOST_IS_MACOS and _HOST_IS_ARM
-    # ISA features (host)
-    if m == 'has_neon':
-        return _HOST_IS_ARM
-    if m in ('has_neon_int8_dotprod', 'has_neon_int8_matmul'):
-        # Conservative on generic ARM; Apple Silicon has these but detecting
-        # portably is non-trivial. Leave unknown rather than guess wrong?
-        # has_neon is the common gate used in path.mojo; keep others unknown.
-        return None
-    if m == 'has_sse4':
-        return _HOST_IS_X86
-    if m == 'has_avx':
-        # Not guaranteed on all x86_64 hosts; fold false only when clearly
-        # not x86. On x86 keep unknown unless we know - safer to not fold
-        # than fold wrong. But for macOS arm64 host this is false.
-        return False if not _HOST_IS_X86 else None
-    if m in ('has_avx2', 'has_avx512f', 'has_fma', 'has_vnni', 'has_intel_amx'):
-        return False if not _HOST_IS_X86 else None
-    if m == 'is_32bit':
-        return _HOST_IS_32BIT
-    if m == 'is_64bit':
-        return not _HOST_IS_32BIT
-    if m == 'is_little_endian':
-        return sys.byteorder == 'little'
-    if m == 'is_big_endian':
-        return sys.byteorder == 'big'
-    return None
-
-
-# `sys` attributes whose value is a property of the HOST this compiler is
-# building FOR, not of the program: they are fixed when the binary is built,
-# so a `if sys.X ...` decides at compile time exactly as it would at run time.
-# ONE spelling of that set — `eval_const` (the value), `_const_foldable` (the
-# shape) and the module-level prefold that records
-# `_names = sys.builtin_module_names` (`module_shared._gmi_prefold_host_const_
-# assigns`) all route through `sys_host_const_member`, because three copies of
-# "which `sys` members are host constants" is how the value and the fold came
-# to disagree for `sys.byteorder` (see `eval_const`'s arm).
-HOST_CONST_SYS_MEMBERS = ('platform', 'byteorder', 'builtin_module_names')
-
-
-def sys_host_const_member(node):
-    """The `sys` host-constant attribute `node` names — `'platform'`,
-    `'byteorder'`, `'builtin_module_names'` — or None when it names none.
-
-    Shape-only: whether this host's `sys` can actually answer the value is
-    `host_const_value`'s question (the self-hosted compiler's own `sys`
-    exposes neither `byteorder` nor `builtin_module_names`)."""
-    if (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)
-            and node.obj.name == 'sys'
-            and node.member in HOST_CONST_SYS_MEMBERS):
-        return node.member
-    return None
-
-
-def host_const_value(node):
-    """The value a `sys.<host constant>` member expression names, read from
-    the COMPILING process, or None when `node` is not one of those or this
-    host's `sys` cannot answer it.
-
-    The attribute guards are load-bearing, exactly as `eval_const`'s
-    `sys.byteorder` arm says: once this file is compiled by mojoc, `sys` is
-    the compiled stdlib's, which exposes no `byteorder` and no
-    `builtin_module_names`. The fold must then DECLINE (None), not answer a
-    wrong value — a fold that answers wrongly deletes the live branch of a
-    platform `if`.
-
-    `sys.platform` is not read here on purpose: `eval_const` answers that one
-    from its own `platform` parameter, which a cross-compiler sets to the
-    TARGET's platform rather than this host's.
-    """
-    _member = sys_host_const_member(node)
-    if _member is None:
-        return None
-    try:
-        if _member == 'byteorder':
-            return sys.byteorder
-        if _member == 'builtin_module_names':
-            # A tuple, so the membership tests CPython's own stdlib uses
-            # (`if 'posix' in _names:` / `elif 'nt' in _names:`, os.py's head)
-            # evaluate to a real True/False instead of CONST_UNKNOWN.
-            return tuple(sys.builtin_module_names)
-    except AttributeError:
-        return None
-    return None
-
-
-# The tri-state answer as an INT: 1 (true), 0 (false), -1 (not a compile-time
-# constant). `eval_const_bool`'s `bool | None` cannot carry three states once
-# this file is compiled by the self-hosted compiler: its value model spells
-# None as the zero word, which is also False, so "not foldable" read as
-# "false". Every caller that branches on the answer -- a module-level `if
-# __name__ == '__main__':` the global scan resolves, a `comptime if` -- then
-# took the else-branch of a condition nobody could decide, and the stage2
-# binary dropped the whole `if __name__` body from the module's globals.
-CONST_TRUE = 1
-CONST_FALSE = 0
-CONST_UNKNOWN = -1
-
-
-def folded_truth_state(value) -> int:
-    """CONST_TRUE / CONST_FALSE for a value `eval_const` folded, or
-    CONST_UNKNOWN when the fold produced no value at all.
-
-    Truthiness is the source language's own (Python's) rule, so every folded
-    value answers it: `""`, `[]`, `{}` and `()` are false, their non-empty
-    counterparts true, and numbers are `!= 0`. Every place in this file that
-    turns a folded value into a bool goes through here, because two of them
-    used to accept only `bool`/`int`: a module-level `if` on a folded string,
-    list, tuple or dict had its then-arm deleted as CONST_FALSE, and the
-    `not` fold answered "not a number, so unfoldable" (which the same caller
-    then read as CONST_FALSE). That is how `if "x":` and `if not "":`
-    compiled to their else arms while the numbers-only cases looked right.
-
-    The answer is an INT rather than `bool | None` for the reason the CONST_*
-    block above gives: "the fold answered falsy" and "the fold answered
-    nothing" are the two states a caller must not confuse, so they cannot be
-    spelled 0 and the self-hosted value model's 0. A caller that reads a
-    declined fold as CONST_FALSE turns every operator this folder does not
-    implement into a silently wrong branch -- `if [1] + [2]:` printed its else
-    arm because only the fold's None-ness was asked, and a container `+` is
-    one arm this folder does not have.
-    """
-    if isinstance(value, (bool, int, float, str, bytes, list, tuple, dict,
-                          set, frozenset)):
-        return CONST_TRUE if value else CONST_FALSE
-    return CONST_UNKNOWN
-
-
 def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None):
-    """Evaluate `node` as any compile-time constant — an int, bool, float,
-    str, or a list/tuple/dict of them — or None if it isn't foldable.
+    """Evaluate `node` as any compile-time constant (int, bool, or str) — or
+    None if it isn't foldable.
 
     `bindings` is the backend's `comptime NAME = value` table (the gimple
     path's `gen._comptime_vals`, the arm64 path's own). A superset of
@@ -1508,16 +703,9 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
             v = _eval_interpolated_string(node, bindings, platform, conforms_to_pred)
             return v if v is not None else node.value
         return node.value
-    
-    if isinstance(node, TstringLiteral):
-        v = _eval_tstring_literal(node, bindings, platform, conforms_to_pred)
-        return v
-    _ct = _fold_conforms_to_call(node, conforms_to_pred, bindings)
+    _ct = _fold_conforms_to_call(node, conforms_to_pred)
     if _ct is not None:
         return bool(_ct)
-    _dt = _fold_del_is_trivial(node, conforms_to_pred, bindings)
-    if _dt is not None:
-        return bool(_dt)
     if DottedLiteral is not None and isinstance(node, DottedLiteral):
         # A dot-relative value (`.float32`, `.Some`) folds to a marker for
         # enum/DType values. The node's field is `path`
@@ -1597,27 +785,6 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
             and node.func.obj.name == '_get_kgen_string'):
         v = eval_const(node.func.index, bindings, platform)
         return v if isinstance(v, str) else None
-    # `bit_width_of[T]()` — std's dtype-width query (std/sys/info.mojo),
-    # read in comptime conditions like `bit_width_of[dtype]() <= 32`
-    # (std.math's `expm1`, which routes <=32-bit dtypes through its
-    # float32 helper). It did not fold, so the condition reached emission
-    # as a run-time compare against an indirect-call 0 and the WRONG arm
-    # ran (`expm1[Float64]` took the float32 helper and answered 0, so
-    # `tanh(1.0)` never computed).
-    if (isinstance(node, CallExpr) and not node.args and not node.kwargs
-            and isinstance(node.func, SubscriptExpr)
-            and isinstance(node.func.obj, IdentExpr)
-            and node.func.obj.name == 'bit_width_of'):
-        return _bit_width_of_index(node.func.index, bindings)
-    # `get_defined_string["ASSERT", "safe"]()` — the std.sys define
-    # queries with a default. This compiler defines no `-D` names, so the
-    # default is the answer (see `_defined_query_fold`); unfolded, a
-    # module-level `comptime ASSERT_MODE = get_defined_string[...]` left
-    # every read of it a placeholder 0 and the conditions over it runtime
-    # branches on calls (`_is_defined_...`, `_is_gpu`) nothing defines.
-    _dq = _defined_query_fold(node, bindings, platform)
-    if _dq is not None:
-        return _dq
     # `String(int)` / `String(bool)` stringifies at compile time so comptime
     # diagnostics (e.g. `comptime assert cond, "got " + String(x)`) produce
     # the evaluated message, not a lowered temp name.
@@ -1651,14 +818,8 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
             return None
         if _cfn == 'ord':
             _ov = eval_const(node.args[0], bindings, platform, conforms_to_pred)
-            if isinstance(_ov, str):
-                # A typed `str` view: `ord` of the untyped fold result lowered
-                # to a call on the boxed word and folded `ord("a") + 25` to 26
-                # on the self-hosted path (strings/32_ord_chr_iterate).
-                _os: str = _ov
-                if len(_os) == 1:
-                    _oc: int = ord(_os)
-                    return _oc
+            if isinstance(_ov, str) and len(_ov) == 1:
+                return ord(_ov)
             return None
         _bits = _SCALAR_CTOR_BITS.get(_cfn)
         if _bits is not None:
@@ -1671,13 +832,7 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
             return None
     if isinstance(node, IdentExpr):
         if node.name in bindings:
-            _bv = bindings.get(node.name)
-            # A generic comptime alias is a TEMPLATE, not a value: an
-            # application is what names one (`Alias[Int]`, handled below).
-            # Returning the declaration here would read as a folded constant.
-            if isinstance(_bv, ComptimeVarStmt):
-                return None
-            return _bv
+            return bindings.get(node.name)
         # A scalar type spelling in a DType position is that dtype's value
         # (`Float32` == `DType.float32` == `.float32`).  Only used where a
         # compile-time VALUE is being folded, so an ordinary type name used as
@@ -1702,21 +857,6 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
             _dv = _eval_dtype_predicate(_dn, _dm)
             if _dv is not None:
                 return _dv
-    # CompilationTarget predicate methods: `CompilationTarget.has_sse4()`, etc.
-    # These fold to host constants for the current build host.
-    _ct_pred = _eval_compilation_target_pred(node)
-    if _ct_pred is not None:
-        return _ct_pred
-    # The same predicate reached through a chained dot-value: `.float64.is_unsigned()`.
-    # Without this the condition reads CONST_UNKNOWN, BOTH arms are emitted, and
-    # `max_finite[.float64]` put `~Scalar[.float64](0)` -- a bit-complement on a
-    # float dtype -- into the C, where GCC rejects it.
-    if isinstance(node, CallExpr) and not node.args and not node.kwargs:
-        _ch = _chained_dot_predicate(node.func)
-        if _ch is not None:
-            _dv = dtype_predicate_for_spelling(_ch[0], _ch[1])
-            if _dv is not None:
-                return bool(_dv)
     # Dict/list method calls on comptime-known values
     if isinstance(node, CallExpr) and isinstance(node.func, MemberExpr) and not node.kwargs:
         _obj = node.func.obj
@@ -1740,17 +880,10 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
                     return None
         if isinstance(_ov, (list, tuple, str)):
             if _method == 'copy' and len(node.args) == 0:
-                # `list(...)` / `tuple(...)` spelled out, not `type(_ov)(_ov)`:
-                # in the compiled compiler `type(x)(...)` is a call through a
-                # NULL function pointer (SIGSEGV in mojo_fnptr_call_1, not a
-                # catchable exception), so `original.copy()` on a module-
-                # propagated list crashed the self-hosted binary (containers/34).
                 try:
                     if isinstance(_ov, str):
                         return _ov
-                    if isinstance(_ov, tuple):
-                        return tuple(_ov)
-                    return list(_ov)
+                    return type(_ov)(_ov)
                 except Exception:
                     return None
 
@@ -1758,52 +891,16 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
     # access or slicing). Required so `comptime assert a[i] == ...` and similar
     # conditions over comptime collections produce compile-time diagnostics
     # (comptime collection ops beyond len()).
-    #
-    # An APPLICATION of a generic comptime alias (`IsTriviallyDeinitable[Int]`)
-    # is a subscript too, but its base is a TEMPLATE rather than a value, so it
-    # is decided by substituting the bracket arguments into the alias body
-    # before the collection-subscript fold can decline it.
-    if SubscriptExpr is not None and isinstance(node, SubscriptExpr):
-        _tmpl = _comptime_alias_template(bindings, node.obj)
-        if _tmpl is not None:
-            return _eval_alias_application(node, _tmpl, bindings, platform,
-                                           conforms_to_pred)
     _sv = _eval_subscript(node, bindings, platform, conforms_to_pred)
     if _sv is not None:
         return _sv
     if isinstance(node, UnaryOp) and node.op in FOLD_UNARY_OPS:
         v = eval_const(node.operand, bindings, platform, conforms_to_pred)
-        # A float operand makes this a float fold, which `fold_unary_sign`
-        # (an integer sign table) and its `eval_const_int` fallback cannot
-        # answer at all: `if -0.5:` folded to None and its then-arm was
-        # deleted as CONST_FALSE. `+`/`-` are exact on a double; `~` has no
-        # float meaning (CPython raises), so it stays unfolded.
-        if isinstance(v, float) and node.op in ('+', '-'):
-            return -v if node.op == '-' else v
         return fold_unary_sign(node.op, v) if isinstance(v, (int, bool)) \
             and not isinstance(v, str) else None
     if isinstance(node, UnaryOp) and node.op == 'not':
-        # Truthiness of every folded value, not just numbers: `not "x"` is
-        # False and `not ""` is True. Answering None here made
-        # `eval_const_bool_state` read the shape as CONST_FALSE and delete
-        # the then-arm of a module-level `if not "":`.
-        _state = folded_truth_state(eval_const(node.operand, bindings, platform,
-                                               conforms_to_pred))
-        if _state == CONST_UNKNOWN:
-            return None
-        return _state == CONST_FALSE
-    # `a if cond else b` over foldable parts (std.math's `_call_libm`
-    # builds its libm name this way: `'expm1' + ("f" if Float64 == .float32
-    # else "")`). The condition must FOLD — an unknown condition declines
-    # the whole expression rather than guessing a branch — and only the
-    # taken arm is evaluated, exactly as at run time.
-    if TernaryExpr is not None and isinstance(node, TernaryExpr):
-        _tstate = folded_truth_state(eval_const(node.condition, bindings,
-                                                platform, conforms_to_pred))
-        if _tstate == CONST_UNKNOWN:
-            return None
-        return eval_const(node.then_val if _tstate == CONST_TRUE else node.else_val,
-                          bindings, platform, conforms_to_pred)
+        v = eval_const(node.operand, bindings, platform, conforms_to_pred)
+        return not v if isinstance(v, (bool, int)) else None
     if isinstance(node, BinaryOp):
         op = node.op
         # DType equality is identity of the dtype, not identity of the marker's
@@ -1877,102 +974,13 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
         # errors simply move down a few lines instead of going away.
         if (isinstance(l, (int, bool)) and not isinstance(l, str)
                 and isinstance(r, (int, bool)) and not isinstance(r, str)):
-            # `/` on two integers is TRUE division — a Float64, not an int
-            # quotient — so the int folder declines it (see `fold_arith`'s
-            # `/` paragraph) and the answer has to come from the float
-            # folder. Routing it here rather than widening `fold_arith`'s
-            # answer keeps each folder's return one type, and keeps what
-            # the int-literal fold path may consume an INT: `10 / 4 * 2` is
-            # 5.0, and it is the runtime lowering (`mojo_div_double`) that
-            # produces it, not the `*`-fold's `4LL`.
-            if op == '/':
-                folded = fold_arith_float(op, l, r)
-            else:
-                folded = fold_arith(op, l, r)
-            if folded is not None:
-                return folded
-        # A float operand makes the expression float-valued, and no integer
-        # folder can answer it, so this is the only place that can. Entering
-        # only on a REAL float keeps `7 % 2` and `2 ** 3` folding exactly as
-        # before (through `eval_const_int`'s fallback), which is what a
-        # `comptime` integer constant is entitled to.
-        if isinstance(l, float) or isinstance(r, float):
-            folded = fold_arith_float(op, l, r)
+            folded = fold_arith(op, l, r)
             if folded is not None:
                 return folded
         # String concatenation folds so comptime diagnostics can format
         # messages like `"got " + String(x)` when both sides are known.
         if op == '+' and isinstance(l, str) and isinstance(r, str):
             return l + r
-        # CONTAINER OPERATORS — the shapes `_const_foldable` admits BY
-        # CONSTRUCTION (a list/tuple/dict literal of foldable elements, and a
-        # BinaryOp over two of them). Without these the fold answered None,
-        # `eval_const_bool_state` read the decline as CONST_FALSE and deleted
-        # the then-arm: `[1] + [2]` printed ELSE where CPython prints THEN
-        # (the module-level container-condition table pinned by
-        # `test_gimple_runner.py::gimple_module_constant_operator_fold_declined_condition`).
-        # The
-        # builders are loops and `.append`/`d[k] = v`, the constructs this
-        # file already uses to construct a literal's value (`ListExpr`'s own
-        # arm above), NOT the list-concat operator — `l + r` on `MojoList`
-        # is not a shape this module's self-host notes vouch for.
-        if op == '+' and isinstance(l, list) and isinstance(r, list):
-            _out = []
-            for _e in l:
-                _out.append(_e)
-            for _e in r:
-                _out.append(_e)
-            return _out
-        if op == '+' and isinstance(l, tuple) and isinstance(r, tuple):
-            _out = []
-            for _e in l:
-                _out.append(_e)
-            for _e in r:
-                _out.append(_e)
-            return tuple(_out)
-        # Sequence repetition materialises its result, so it declines past
-        # CONST_SEQ_MAX_LEN elements instead of allocating `[0] * 2**40`.
-        if op == '*' and isinstance(r, (list, tuple)) \
-                and isinstance(l, int) and not isinstance(l, bool):
-            if l * len(r) > CONST_SEQ_MAX_LEN:
-                return None
-            _out = []
-            for _i in range(l):
-                for _e in r:
-                    _out.append(_e)
-            return tuple(_out) if isinstance(r, tuple) else _out
-        if op == '*' and isinstance(l, (list, tuple)) \
-                and isinstance(r, int) and not isinstance(r, bool):
-            if r * len(l) > CONST_SEQ_MAX_LEN:
-                return None
-            _out = []
-            for _i in range(r):
-                for _e in l:
-                    _out.append(_e)
-            return tuple(_out) if isinstance(l, tuple) else _out
-        if op == '*' and isinstance(l, str) and isinstance(r, int) \
-                and not isinstance(r, bool):
-            if r * len(l) > CONST_SEQ_MAX_LEN:
-                return None
-            _out = ''
-            for _i in range(r):
-                _out += l
-            return _out
-        if op == '*' and isinstance(r, str) and isinstance(l, int) \
-                and not isinstance(l, bool):
-            if l * len(r) > CONST_SEQ_MAX_LEN:
-                return None
-            _out = ''
-            for _i in range(l):
-                _out += r
-            return _out
-        if op == '|' and isinstance(l, dict) and isinstance(r, dict):
-            _out = {}
-            for _k in l:
-                _out[_k] = l[_k]
-            for _k in r:
-                _out[_k] = r[_k]
-            return _out
         # Comparisons fold for text as well as numbers, through the same helper
         # the CompareChain branch uses. Arithmetic on text deliberately does
         # NOT fold: `'a' + 'b'` is a pointer add in every statically compiled
@@ -1994,181 +1002,35 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
     # (matching CPython's own sys.platform, which is the platform the
     # `if sys.platform == 'X': def f(): ...` conditional-toplevel-def idiom is
     # really being resolved for).
-    _sys_const = sys_host_const_member(node)
-    if _sys_const is not None:
-        if _sys_const == 'platform':
+    if (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)
+            and node.obj.name == 'sys'):
+        if node.member == 'platform':
             return platform
-        # `byteorder` / `builtin_module_names`: the host value, or None when
-        # the self-hosted compiler's own `sys` cannot answer (see
-        # `host_const_value`) — declining keeps the pre-fold behaviour for the
-        # branches that read it.
-        #
-        # `sys.byteorder`'s measured need (row 10, ctypes/_endian): its
-        # `if sys.byteorder == "little":` / `elif "big"` conditional-toplevel
-        # shape unfolded to BOTH branches, and the dead branch's plain
-        # `BigEndianStructure = Structure` assignment references a module
-        # global the live branch's `class BigEndianStructure` never registers
-        # as a lookable member — `struct _ctypes__endian_toplev has no member
-        # named 'BigEndianStructure'; did you mean 'Little...'` at _endian.py
-        # :63:27 and :70:27. Folding picks the host's branch exactly as the
-        # runtime would, and removes the other one.
-        #
-        # `sys.builtin_module_names`' measured need: os.py:33
-        # `_names = sys.builtin_module_names`, then `if 'posix' in _names:` /
-        # `elif 'nt' in _names: import nt`. Unfolded, the `elif` arm was
-        # emitted and its `import nt` had no provider; folded, only the
-        # host's own arm exists. `imports.is_platform_only` already keeps the
-        # diagnostic quiet for the OTHER platform's name — the fold is what
-        # keeps the dead arm out of the emitted program.
-        return host_const_value(node)
-    # `CompilationTarget.<predicate>()` is a compile-time constant for the
-    # host this compiler is building for, the same way `sys.platform` is: a
-    # `comptime if CompilationTarget.is_macos(): ... elif
-    # CompilationTarget.has_neon(): ...` chain must keep only the branch the
-    # host can take, because every other branch names target-specific
-    # definitions that do not exist on this host and cannot be linked. See
-    # the stdlib-dylib lazy-undefined-references fix (part 4): the fold was
-    # missing, so the lowering emitted a call (and an extern) into every arm.
-    _ctv = _eval_compilation_target_pred(node)
-    if _ctv is not None:
-        return _ctv
+        if node.member == 'byteorder':
+            # `sys.byteorder` is a host constant in exactly the sense the
+            # `sys.platform` fold above is one: CPython's value is fixed for
+            # the machine the binary runs on, and this path resolves with no
+            # target attached, so the plain-`import sys` fallback is the same
+            # (the unaliased import must stay unaliased — see this
+            # function's docstring). Measured need (row 10, ctypes/_endian):
+            # its `if sys.byteorder == "little":` / `elif "big":`
+            # conditional-toplevel shape unfolded to BOTH branches, and the
+            # dead branch's plain `BigEndianStructure = Structure` assignment
+            # references a module global the live branch's `class
+            # BigEndianStructure` never registers as a lookable member —
+            # `struct _ctypes__endian_toplev has no member named
+            # 'BigEndianStructure'; did you mean 'Little...'` at _endian.py
+            # :63:27 and :70:27. Folding picks the host's branch exactly as
+            # the runtime would, and removes the other one. The
+            # AttributeError guard keeps the self-host route byte-identical
+            # to the pre-fold behavior: there the unaliased `import sys`
+            # binds the compiled stdlib's sys, which exposes no byteorder,
+            # so the fold declines and both branches emit, as before.
+            try:
+                return sys.byteorder
+            except AttributeError:
+                return None
     return None
-
-
-# Magnitude policy for compile-time evaluation. ONE bound, applied by ONE
-# helper (`const_int_op`) at every site that can grow a value without limit:
-# `eval_const_int`'s `*` and `**`, and `_pv_const_int`'s `*`, `**`, `<<`
-# (emit_infra.py). A fold past this many bits answers None — "no fold / no
-# evidence", which every caller already routes to the ordinary runtime
-# lowering. The bound clears every constant the repo writes by an order of
-# magnitude (`2 ** 300` is the largest power in the stdlib and the tests; the
-# collector's own exponent cap admits `2 ** 2048`). Nesting is what made the
-# unbounded version exhaust memory: `(2**1000)**1000` is 2**1e6 bits and one
-# more level 2**1e9 (the compiler exhausted memory on a four-level tower).
-CONST_INT_MAX_BITS = 4096
-# The same policy for sequence repetition in `eval_const` (`[0] * n`,
-# `'ab' * n`): the element count, not bits.
-CONST_SEQ_MAX_LEN = 1 << 20
-
-
-def _bit_length(n: int) -> int:
-    """`int.bit_length()` for any int. A method call on an int is not available to the compiled
-    compiler (`AttributeError: bit_length` on every `3 ** 40`-shaped constant), so count the bits."""
-    m: int = n
-    if m < 0:
-        m = -m
-    count: int = 0
-    while m > 0:
-        m = m >> 1
-        count += 1
-    return count
-
-
-def const_int_op(op: str, left: int, right: int):
-    """`left op right` for `*`, `**` and `<<` — the operators whose result can
-    grow without bound — or None when the result would exceed
-    CONST_INT_MAX_BITS, or is not an int (`**` with a negative exponent is a
-    float in Python's semantics; the caller declines it).
-
-    The bound is checked from the operands' bit lengths BEFORE the arithmetic,
-    so a declined value is never computed: a post-hoc size check would already
-    have paid for the expensive level. Every result this returns is within the
-    bound, and every operand it is given is too, so nesting cannot compound
-    past it."""
-    st: list = [0]
-    v: int = _cio(op, left, right, st, 0)
-    if st[0] == 0:
-        return None
-    return v
-
-
-_INT64_LIM = 9223372036854775807
-
-
-def _mul_within(a: int, b: int) -> bool:
-    """Is |a * b| <= 2**63, decided without forming the product (a compiled int is
-    64 bits wide: the product of two large operands wraps, or arrives as a bignum
-    box whose word is an address)?"""
-    if a == 0 or b == 0:
-        return True
-    if a == -_INT64_LIM - 1:
-        return b == 1 or b == -1
-    if b == -_INT64_LIM - 1:
-        return a == 1 or a == -1
-    ma: int = a
-    if ma < 0:
-        ma = -ma
-    mb: int = b
-    if mb < 0:
-        mb = -mb
-    q: int = _INT64_LIM // mb
-    if ma <= q:
-        return True
-    return ma == q + 1 and _INT64_LIM % mb == mb - 1
-
-
-def _pow_within(base: int, exp: int) -> bool:
-    """Is |base ** exp| <= 2**63 (exp >= 0), by stepwise multiplication that stops at the
-    first step past the bound, so it is exact and at most 64 steps for |base| >= 2."""
-    if base == 0 or base == 1 or base == -1 or exp == 0:
-        return True
-    if base == -_INT64_LIM - 1:
-        return exp == 1
-    m: int = base
-    if m < 0:
-        m = -m
-    r: int = 1
-    i: int = 0
-    while i < exp:
-        q: int = _INT64_LIM // m
-        if r > q:
-            return r == q + 1 and _INT64_LIM % m == m - 1 and i == exp - 1
-        r = r * m
-        i += 1
-    return True
-
-
-def _cio(op: str, left: int, right: int, st: list, strict: int) -> int:
-    """`const_int_op` with its answer split in two: the value, and `st[0]` = 1 when
-    there is one (0 when the fold is declined). The caller reads the flag, never the
-    value, because a declined fold and a folded 0 are the same word compiled.
-
-    `strict` = 1 also declines a result (`*`, `**`) past 2**63, which a compiled int
-    cannot hold: the gimple fold is the only user. Unbounded (0) everywhere else."""
-    st[0] = 0
-    if op == '*':
-        if _bit_length(left) + _bit_length(right) > CONST_INT_MAX_BITS:
-            return 0
-        if strict == 1 and not _mul_within(left, right):
-            return 0
-        st[0] = 1
-        return left * right
-    if op == '**':
-        if right < 0:
-            return 0
-        if abs(left) <= 1:
-            # 0, 1 and -1 stay that size whatever the exponent.
-            st[0] = 1
-            return left ** right
-        # |left| <= 2**c with c = (|left| - 1).bit_length(), so
-        # |left ** right| <= 2**(c * right) and has at most c * right + 1 bits.
-        if _bit_length(abs(left) - 1) * right + 1 > CONST_INT_MAX_BITS:
-            return 0
-        if strict == 1 and not _pow_within(left, right):
-            return 0
-        st[0] = 1
-        return left ** right
-    if op == '<<':
-        if right < 0:
-            return 0
-        if left == 0:
-            st[0] = 1
-            return 0
-        if _bit_length(left) + right > CONST_INT_MAX_BITS:
-            return 0
-        st[0] = 1
-        return left << right
-    return 0
 
 
 def eval_const_int(node, bindings: dict, call_hook=None, conforms_to_pred=None):
@@ -2179,163 +1041,57 @@ def eval_const_int(node, bindings: dict, call_hook=None, conforms_to_pred=None):
     hook backed by elaborate.py + comptime.py (compiled-and-run the imported
     function); a backend with no such machinery (the arm64 path) omits it and
     simply does not fold calls."""
-    st: list = [0]
-    v: int = _eci(node, bindings, call_hook, conforms_to_pred, st, 0, 0)
-    if st[0] == 0:
-        return None
-    return v
-
-
-def eval_const_int_flagged(node, bindings: dict, call_hook, conforms_to_pred, strict: int) -> list:
-    """`eval_const_int` as `[ok, value]`: `ok` is 1 when the expression folds, and then
-    `value` is its value (0 otherwise).
-
-    For the compiled compiler, where the declined answer (`None`) and a folded 0 are the
-    same word, so `eval_const_int(...) is None` declined every `0 * -5`, `x - x` and
-    `-(2 ** 63) % -1`. `strict` = 1 also declines a `*` / `**` result a 64-bit int cannot
-    hold (see `_cio`)."""
-    st: list = [0]
-    v: int = _eci(node, bindings, call_hook, conforms_to_pred, st, strict, 1)
-    if st[0] == 0:
-        return [0, 0]
-    return [1, v]
-
-
-def _cmp_link(op: str, left: int, right: int) -> int:
-    """One integer comparison link: 1 / 0 for true / false, -1 for an operator this
-    folder does not answer (`in`, `is`, ...)."""
-    if op == '==':
-        return 1 if left == right else 0
-    if op == '!=':
-        return 1 if left != right else 0
-    if op == '<':
-        return 1 if left < right else 0
-    if op == '<=':
-        return 1 if left <= right else 0
-    if op == '>':
-        return 1 if left > right else 0
-    if op == '>=':
-        return 1 if left >= right else 0
-    return -1
-
-
-def _eci(node, bindings: dict, call_hook, conforms_to_pred, st: list, strict: int, hk: int) -> int:
-    """The body of `eval_const_int`: returns the folded value and sets `st[0]` to 1, or
-    sets `st[0]` to 0 (and returns 0) when the expression is not a compile-time int.
-
-    The flag is carried beside the value, and every recursive step tests the FLAG, never
-    `value is None`: compiled, an int 0 is the word None is, so the old `l is None or
-    r is None` guard declined every expression with a zero operand or result."""
-    st[0] = 0
-    if isinstance(node, IntLiteral):
-        st[0] = 1
-        return node.value
-    if isinstance(node, BoolLiteral):
-        st[0] = 1
-        return int(node.value)
+    if isinstance(node, IntLiteral):  return node.value
+    if isinstance(node, BoolLiteral): return int(node.value)
     if isinstance(node, IdentExpr):
         v = bindings.get(node.name)
         if isinstance(v, (int, bool)) and not isinstance(v, str):
-            st[0] = 1
             return int(v)
-        return 0
+        return None
     if isinstance(node, UnaryOp) and node.op in FOLD_UNARY_OPS:
-        uv: int = _eci(node.operand, bindings, call_hook, conforms_to_pred, st, strict, hk)
-        if st[0] == 0:
-            return 0
-        st[0] = 1
-        return fold_unary_sign(node.op, uv)
+        v = eval_const_int(node.operand, bindings, call_hook, conforms_to_pred)
+        return None if v is None else fold_unary_sign(node.op, v)
     if isinstance(node, BinaryOp):
         op = node.op
-        l: int = _eci(node.left, bindings, call_hook, conforms_to_pred, st, strict, hk)
-        if st[0] == 0:
-            # The left operand may still fold through `eval_const` when
-            # this int evaluator cannot (a STRING comparison:
-            # `ASSERT_MODE == "none"` — IdentExpr strings are not ints
-            # here). Declining the WHOLE expression on that left made
-            # `False or <hook-folded call>` UNKNOWN even when both sides
-            # fold (`_assert_enabled`'s comptime-if over `ASSERT_MODE`
-            # and `is_gpu()`), so the condition emitted as a runtime
-            # branch on a call nothing defines. Only a bool/int left
-            # answer is taken: a truthy string/list left is an operand
-            # VALUE `or`/`and` must return, which this evaluator cannot
-            # spell, so those keep declining.
-            _lv = eval_const(node.left, bindings, None, conforms_to_pred)
-            if isinstance(_lv, bool):
-                l = int(_lv)
-                st[0] = 1
-            elif isinstance(_lv, int):
-                l = _lv
-                st[0] = 1
-            else:
-                return 0
+        l = eval_const_int(node.left, bindings, call_hook, conforms_to_pred)
         # Short-circuit and/or: required for comptime diagnostics and to
         # match eval_const's semantics (False and <unknown> is provably false).
         if op == 'and':
-            if not l:
-                st[0] = 1
-                return l
-            return _eci(node.right, bindings, call_hook, conforms_to_pred, st, strict, hk)
+            if l is None: return None
+            if not l: return l
+            return eval_const_int(node.right, bindings, call_hook, conforms_to_pred)
         if op == 'or':
-            if l:
-                st[0] = 1
-                return l
-            return _eci(node.right, bindings, call_hook, conforms_to_pred, st, strict, hk)
-        r: int = _eci(node.right, bindings, call_hook, conforms_to_pred, st, strict, hk)
-        if st[0] == 0:
-            return 0
-        st[0] = 1
+            if l is None: return None
+            if l: return l
+            return eval_const_int(node.right, bindings, call_hook, conforms_to_pred)
+        r = eval_const_int(node.right, bindings, call_hook, conforms_to_pred)
+        if l is None or r is None: return None
         if op == '+': return l + r
         if op == '-': return l - r
-        if op == '*': return _cio('*', l, r, st, strict)
-        if op == '//':
-            if r == 0:
-                st[0] = 0
-                return 0
-            return l // r
-        if op == '%':
-            if r == 0:
-                st[0] = 0
-                return 0
-            return l % r
-        if op == '**':
-            # `_cio` declines a NEGATIVE exponent: `l ** r` is a FLOAT
-            # there (`2 ** -1` is 0.5), and this function's contract is an
-            # int. Returning the float folded the whole expression to 0 at the
-            # int64_t coercion (flow/19's `2 ** -1` printed 0 instead of 0.5);
-            # declining instead lets the ordinary lowering emit the real-valued
-            # `pow`, which is what Python's `**` with a negative exponent IS.
-            # It also declines a value past CONST_INT_MAX_BITS.
-            return _cio('**', l, r, st, strict)
-        lk: int = _cmp_link(op, l, r)
-        if lk >= 0:
-            return lk
-        st[0] = 0
-        return 0
+        if op == '*': return l * r
+        if op == '//': return l // r if r else None
+        if op == '%': return l % r if r else None
+        if op == '**': return l ** r
+        if op == '==': return int(l == r)
+        if op == '!=': return int(l != r)
+        if op == '<': return int(l < r)
+        if op == '<=': return int(l <= r)
+        if op == '>': return int(l > r)
+        if op == '>=': return int(l >= r)
+        return None
     if isinstance(node, CompareChain):
         # Same short-circuit chained-comparison semantics as
         # myinterpreter.py's eval_CompareChain / _lower_compare_chain, just
         # over compile-time constants instead of runtime values.
-        cleft: int = _eci(node.operands[0], bindings, call_hook, conforms_to_pred, st, strict, hk)
-        if st[0] == 0:
-            return 0
-        cops = node.ops
-        cands = node.operands
-        for ci in range(len(cops)):
-            if ci + 1 >= len(cands):
-                break
-            cright: int = _eci(cands[ci + 1], bindings, call_hook, conforms_to_pred, st, strict, hk)
-            if st[0] == 0:
-                return 0
-            link: int = _cmp_link(cops[ci], cleft, cright)
-            if link < 0:
-                st[0] = 0
-                return 0
-            if link == 0:
-                st[0] = 1
-                return 0
-            cleft = cright
-        st[0] = 1
+        left = eval_const_int(node.operands[0], bindings, call_hook, conforms_to_pred)
+        if left is None: return None
+        for op, operand in zip(node.ops, node.operands[1:]):
+            right = eval_const_int(operand, bindings, call_hook, conforms_to_pred)
+            if right is None: return None
+            link = compare_op(op, left, right)
+            if link is None: return None
+            if not link: return 0
+            left = right
         return 1
     # `len(x)` of a comptime-known list/tuple/string/dict
     # (DIAGNOSTICS_missing_validation_modular).
@@ -2344,95 +1100,52 @@ def _eci(node, bindings: dict, call_hook, conforms_to_pred, st: list, strict: in
             and not node.kwargs):
         _lv = eval_const(node.args[0], bindings)
         if isinstance(_lv, (list, tuple, str, dict)):
-            st[0] = 1
             return len(_lv)
-        return 0
+        return None
     # Subscript/slice yielding an int (e.g. `range(a[0])` with comptime `a`).
     if ((SubscriptExpr is not None and isinstance(node, SubscriptExpr))
             or (SliceExpr is not None and isinstance(node, SliceExpr))):
         _sv = eval_const(node, bindings)
         if isinstance(_sv, (int, bool)) and not isinstance(_sv, str):
-            st[0] = 1
             return int(_sv)
-        return 0
-    _ctv = _eval_compilation_target_pred(node)
-    if _ctv is not None:
-        st[0] = 1
-        return int(_ctv)
-    # `bit_width_of[T]()` — the same fold as `eval_const`'s arm (see there);
-    # this evaluator is the one a `comptime if bit_width_of[dtype]() <= 32`
-    # condition actually folds through, so both must answer it.
-    if (isinstance(node, CallExpr) and not node.args and not node.kwargs
-            and isinstance(node.func, SubscriptExpr)
-            and isinstance(node.func.obj, IdentExpr)
-            and node.func.obj.name == 'bit_width_of'):
-        _bw = _bit_width_of_index(node.func.index, bindings)
-        if _bw is None:
-            return 0
-        st[0] = 1
-        return _bw
-    # The define queries, as in `eval_const`'s arm: only a bool/int answer
-    # fits this evaluator (a string default folds through `eval_const`).
-    _dq = _defined_query_fold(node, bindings)
-    if isinstance(_dq, bool):
-        st[0] = 1
-        return int(_dq)
-    if isinstance(_dq, int):
-        st[0] = 1
-        return _dq
+        return None
     if call_hook is not None and isinstance(node, CallExpr) and isinstance(
             node.func, IdentExpr):
-        argvals: list = []
-        for _ai in range(len(node.args)):
-            _av: int = _eci(node.args[_ai], bindings, call_hook, conforms_to_pred, st, strict, hk)
-            if st[0] == 0:
-                return 0
-            argvals.append(_av)
+        argvals = [eval_const_int(a, bindings, call_hook, conforms_to_pred) for a in node.args]
         # A zero-arg call reaches the hook: `argvals` is an empty list, and
         # the old `argvals and ...` gate read that as "cannot answer" even
         # though every (zero) argument folded. That left the stdlib's
         # zero-arg target queries (`is_nvidia_gpu()`, ...) permanently
         # CONST_UNKNOWN, so a `comptime if` over them emitted every arm, the
-        # GPU ones included, as live code on a CPU build. Every (zero)
-        # argument folded, so there is nothing left to fold.
-        if hk == 1:
-            # The flagged hook answers `[ok, value]`: its `None` (a call it cannot fold)
-            # and a folded 0 are one word compiled, so `value is None` cannot be asked.
-            _hr: list = call_hook(node.func.name, argvals)
-            if _hr[0] == 0:
-                st[0] = 0
-                return 0
-            st[0] = 1
-            return _hr[1]
-        _hv = call_hook(node.func.name, argvals)
-        if _hv is None:
-            st[0] = 0
-            return 0
-        st[0] = 1
-        return _hv
-    return 0
+        # GPU ones included, as live code on a CPU build. `all([])` is True:
+        # there is nothing left to fold.
+        if all(v is not None for v in argvals):
+            return call_hook(node.func.name, argvals)
+    return None
 
 
 def eval_const_bool(node, bindings: dict, call_hook=None, platform: str = None, conforms_to_pred=None):
-    """Evaluate `node` as a compile-time bool, or None.
-
-    A folded value answers PYTHON truthiness (`folded_truth_state`), not just
-    bool/int: a folded float (`bool(0.5)` is True) and a folded container
-    (`if "x":`, `if [1]:`, `if {1: 2}:` are all True in CPython, and their
-    empty forms False). A shape that folds to a value and is then not
-    answered here used to be reported FALSE by `eval_const_bool_state` below,
-    which folded `if 0.0001:` and `if "x":` to the else arm at module level,
-    deleting the then-arm before emission. A fold that DECLINES answers None
-    (CONST_UNKNOWN to `eval_const_bool_state`), never False.
-    """
-    _state = folded_truth_state(eval_const(node, bindings, platform,
-                                           conforms_to_pred))
-    if _state != CONST_UNKNOWN:
-        return _state == CONST_TRUE
+    """Evaluate `node` as a compile-time bool, or None."""
+    v = eval_const(node, bindings, platform, conforms_to_pred)
+    if isinstance(v, (bool, int)):
+        return bool(v)
     # Fallback: eval_const_int also folds what eval_const does not (calls,
     # via the hook).
     result = eval_const_int(node, bindings, call_hook, conforms_to_pred)
     return bool(result) if isinstance(result, (bool, int)) else None
+
+
+# The tri-state answer as an INT: 1 (true), 0 (false), -1 (not a compile-time
+# constant). `eval_const_bool`'s `bool | None` cannot carry three states once
+# this file is compiled by the self-hosted compiler: its value model spells
+# None as the zero word, which is also False, so "not foldable" read as
+# "false". Every caller that branches on the answer -- a module-level `if
+# __name__ == '__main__':` the global scan resolves, a `comptime if` -- then
+# took the else-branch of a condition nobody could decide, and the stage2
+# binary dropped the whole `if __name__` body from the module's globals.
+CONST_TRUE = 1
+CONST_FALSE = 0
+CONST_UNKNOWN = -1
 
 
 def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None) -> bool:
@@ -2465,20 +1178,14 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
             if not _const_foldable(pair[1], bindings, call_hook, conforms_to_pred):
                 return False
         return True
-    _ct = _fold_conforms_to_call(node, conforms_to_pred, bindings)
+    _ct = _fold_conforms_to_call(node, conforms_to_pred)
     if _ct is not None:
-        return True
-    if _fold_del_is_trivial(node, conforms_to_pred, bindings) is not None:
         return True
     if (isinstance(node, CallExpr) and isinstance(node.func, IdentExpr)
             and node.func.name == 'conforms_to'):
         return False
     if isinstance(node, IdentExpr):
-        if node.name in bindings:
-            # A generic alias template is foldable only through an
-            # APPLICATION (`Alias[Int]`), not as a bare name.
-            return _comptime_alias_template(bindings, node) is None
-        return node.name in _DTYPE_TYPE_NAMES
+        return node.name in bindings or node.name in _DTYPE_TYPE_NAMES
     # `DType.int32` / `dtype.int32`
     if (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)
             and node.obj.name in ('DType', 'dtype')):
@@ -2492,41 +1199,16 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
         _dn = _resolve_dtype_name(node.func.obj, bindings)
         if _dn is not None and _eval_dtype_predicate(_dn, node.func.member) is not None:
             return True
-    # The chained dot-value spelling of the same predicate (see
-    # `_chained_dot_predicate`). Shape-only, like the branch above: a path this
-    # folder cannot resolve stays CONST_UNKNOWN rather than reading as false.
-    if isinstance(node, CallExpr) and not node.args and not node.kwargs:
-        _ch = _chained_dot_predicate(node.func)
-        if _ch is not None and dtype_predicate_for_spelling(*_ch) is not None:
-            return True
-    _sys_const = sys_host_const_member(node)
-    if _sys_const == 'platform':
+    if (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)
+            and node.obj.name == 'sys' and node.member == 'platform'):
         return True
-    if _sys_const is not None:
-        # `byteorder`/`builtin_module_names` are foldable only where
-        # `eval_const` really can read the host value: in the self-hosted
-        # binary `sys` binds the compiled stdlib's, which exposes neither, the
-        # fold declines, and a shape-only "yes" would then read as
-        # CONST_FALSE and drop the live branch.
+    if (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)
+            and node.obj.name == 'sys' and node.member == 'byteorder'):
+        # Foldable only where `eval_const` really can read the host value:
+        # in the self-hosted binary `sys` binds the compiled stdlib's, which
+        # exposes no byteorder, the fold declines, and a shape-only "yes"
+        # would then read as CONST_FALSE and drop the live branch.
         return eval_const(node, bindings) is not None
-    # CompilationTarget host predicates fold to constants for this host.
-    if _eval_compilation_target_pred(node) is not None:
-        return True
-    # `bit_width_of[T]()` folds exactly when `_bit_width_of_index` knows
-    # the width (see its docstring for the decline cases).
-    if (isinstance(node, CallExpr) and not node.args and not node.kwargs
-            and isinstance(node.func, SubscriptExpr)
-            and isinstance(node.func.obj, IdentExpr)
-            and node.func.obj.name == 'bit_width_of'):
-        return _bit_width_of_index(node.func.index, bindings) is not None
-    # The define queries fold exactly when `_defined_query_fold` answers
-    # (see `eval_const`'s arm for the semantics).
-    if (isinstance(node, CallExpr) and not node.args and not node.kwargs
-            and isinstance(node.func, SubscriptExpr)
-            and isinstance(node.func.obj, IdentExpr)
-            and node.func.obj.name in ('is_defined', 'get_defined_string',
-                                       'get_defined_int', 'get_defined_dtype')):
-        return _defined_query_fold(node, bindings) is not None
     # String/ord/len/scalar constructors and other 1-arg ident calls eval_const folds.
     if (isinstance(node, CallExpr) and isinstance(node.func, IdentExpr)
             and len(node.args) == 1 and not node.kwargs
@@ -2557,15 +1239,6 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
     if SubscriptExpr is not None and isinstance(node, SubscriptExpr):
         if getattr(node, 'attrs', None):
             return False
-        # A generic comptime alias application is foldable exactly when its
-        # substituted BODY folds. Deciding this by shape alone would let a
-        # body that still cannot be decided (`downcast[T, Trait].member` for
-        # an unknown T) read as CONST_FALSE, silently pruning the true arm —
-        # the failure mode this whole path exists to avoid.
-        _tmpl = _comptime_alias_template(bindings, node.obj)
-        if _tmpl is not None:
-            return _eval_alias_application(node, _tmpl, bindings, None,
-                                           conforms_to_pred) is not None
         return (_const_foldable(node.obj, bindings, call_hook, conforms_to_pred)
                 and _const_foldable(node.index, bindings, call_hook, conforms_to_pred))
     if SliceExpr is not None and isinstance(node, SliceExpr):
@@ -2577,10 +1250,6 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
             if _part is not None and not _const_foldable(_part, bindings, call_hook, conforms_to_pred):
                 return False
         return True
-    if TernaryExpr is not None and isinstance(node, TernaryExpr):
-        return (_const_foldable(node.condition, bindings, call_hook, conforms_to_pred)
-                and _const_foldable(node.then_val, bindings, call_hook, conforms_to_pred)
-                and _const_foldable(node.else_val, bindings, call_hook, conforms_to_pred))
     if isinstance(node, UnaryOp) and (node.op in FOLD_UNARY_OPS or node.op == 'not'):
         return _const_foldable(node.operand, bindings, call_hook, conforms_to_pred)
     if isinstance(node, BinaryOp):
@@ -2644,122 +1313,14 @@ def eval_const_bool_state(node, bindings: dict, call_hook=None,
 
     Foldability comes first and from the expression's shape
     (`_const_foldable`); only a foldable condition is evaluated. A foldable
-    shape whose fold still declines answers UNKNOWN, and the backend then
-    emits BOTH arms as a runtime branch -- the same observable behaviour, no
-    silent miscompile. Deriving FALSE from a declined fold (the pre-2026-11
-    spelling) turned every operator this folder does not implement into a
-    silently wrong branch: `[1] + [2]` is foldable by SHAPE (a BinaryOp over
-    two foldable literals), the folder has no list `+` arm, its None was read
-    as CONST_FALSE, and a module-level `if [1] + [2]:` deleted its then-arm
-    before emission while CPython printed it.
-
-    The one shape whose answer is not simply "the arm CPython printed" is a
-    fold that RAISES at compile time, `1 // 0`: CPython raises
-    ZeroDivisionError, the previous spelling answered FALSE and silently took
-    the else arm, and UNKNOWN now defers the division to RUN time, where that
-    same error is raised. The fold's own refusal to evaluate it is unchanged
-    (`fold_arith` returns None for a zero divisor, so the BUILD still
-    succeeds and only the program's run fails)."""
+    shape whose fold still fails (`1 // 0`) answers false rather than
+    unknown -- the one place the two spellings differ, and a condition that
+    divides by zero at compile time has no meaningful branch either way."""
     if not _const_foldable(node, bindings, call_hook, conforms_to_pred):
         return CONST_UNKNOWN
-    _state = folded_truth_state(eval_const(node, bindings, platform,
-                                           conforms_to_pred))
-    if _state != CONST_UNKNOWN:
-        return _state
-    # The same fallback `eval_const_bool` has: `eval_const_int` folds what
-    # `eval_const` does not (calls, via the backend's hook).
-    result = eval_const_int(node, bindings, call_hook, conforms_to_pred)
-    if isinstance(result, (bool, int)):
-        return CONST_TRUE if result else CONST_FALSE
-    return CONST_UNKNOWN
-
-
-def branch_condition_state(condition, bindings: dict) -> int:
-    """`CONST_TRUE`/`CONST_FALSE`/`CONST_UNKNOWN` for a branch condition, folded
-    against a plain binding table — NO `gen`, so the import-closure walkers
-    (which run before a module's body is generated and have no backend object)
-    can ask the same question the lowering asks.
-
-    A fold that RAISES answers `CONST_UNKNOWN`, never `CONST_FALSE`: a broken
-    fold must not delete a live branch's imports (same rule as
-    `emit_resolve._import_scan_cond_state`)."""
-    try:
-        return eval_const_bool_state(condition, bindings)
-    except Exception:
-        return CONST_UNKNOWN
-
-
-#: Exception types whose handler catches a failed `import`. A missing module
-#: under a `try` whose handler names one of these is a handled condition, the
-#: same way CPython treats it, not a compile error.
-IMPORT_GUARD_EXCEPTIONS = frozenset(
-    ('ImportError', 'ModuleNotFoundError', 'Exception', 'BaseException'))
-
-
-def try_guards_import(handlers) -> bool:
-    """True when one of a `try` statement's handlers catches a failed import.
-
-    `handlers` is `TryStmt.handlers`. `ExceptHandler.exc_type` is `None` for a
-    bare `except:` (which catches everything), a dotted-name string for
-    `except X:`, a list of names for `except (X, Y):`, or an expression node.
-    A handler that catches a failed import makes an import in that `try`'s
-    body a guarded import: the compiler must not refuse the closure for it
-    (`import X` / `except ImportError:` is how CPython code tests for an
-    optional module). The name stays unresolved, and a call through it raises
-    the run-time "not compiled into this binary" marker, never a silent value.
-    """
-    for _h in handlers or []:
-        _types = _h.exc_type
-        if _types is None:
-            return True
-        if not isinstance(_types, list):
-            _types = [_types]
-        for _t in _types:
-            _tn = _t if isinstance(_t, str) else getattr(_t, 'name', None)
-            if _tn in IMPORT_GUARD_EXCEPTIONS:
-                return True
-    return False
-
-
-def live_branch_bodies(bodies: list, states: list, else_body) -> list:
-    """The arms of an `if`/`elif`/`else` chain that can execute.
-
-    `bodies[i]` is arm i's statement list and `states[i]` is
-    `CONST_TRUE`/`CONST_FALSE`/`CONST_UNKNOWN` for arm i's CONDITION, in source
-    order (`if` first, then each `elif`); `else_body` may be None.
-
-    - a `CONST_FALSE` arm is dropped (the lowering drops it too, so it is not
-      an import site);
-    - `CONST_UNKNOWN` arms are KEPT — an unfoldable condition means "could
-      run", and skipping one would hide a real missing module;
-    - arms after a `CONST_TRUE` one are unreachable and dropped.
-
-    The conditions are folded by the CALLER and handed in as plain ints, not
-    folded here: the two walkers that need this rule fold with different
-    evaluators — `emit_resolve._register_link_imports` has a `gen` and uses the
-    lowering's own `gen._eval_const_bool_state` (host folds, the comptime call
-    hook), while `module_shared._collect_import_modules_rec` has only a
-    bindings dict (`branch_condition_state`). The RULE is the part that must
-    not be duplicated; which folder answers is the caller's business, and
-    keeping it there keeps a fold that only one path can do from being lost.
-
-    Pure and hoisted: both callers are on the self-hosted compiler's own
-    closure (`module_shared`, `emit_resolve`), so no closure captures and no
-    default arguments."""
-    _out = []
-    _taken = False
-    _i = 0
-    for _state in states:
-        if _taken:
-            break
-        if _state != CONST_FALSE:
-            _out.append(bodies[_i])
-        if _state == CONST_TRUE:
-            _taken = True
-        _i += 1
-    if not _taken and else_body:
-        _out.append(else_body)
-    return _out
+    if eval_const_bool(node, bindings, call_hook, platform, conforms_to_pred):
+        return CONST_TRUE
+    return CONST_FALSE
 
 
 # ── The STATEMENT-level comptime rules ────────────────────────────────────

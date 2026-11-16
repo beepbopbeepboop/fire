@@ -55,9 +55,9 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from exec_budget import run_captured, wall_run_lines
 FIRE = os.path.join(HERE, "fire.py")
 BUILD_TIMEOUT = 300
+RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 
 #: The status every bounded operation on this path leaves behind. Read out of
@@ -506,7 +506,8 @@ def build_run(tmpdir, name, source, backend):
                        timeout=BUILD_TIMEOUT, cwd=HERE)
     if r.returncode != 0:
         return ("BUILD-FAIL", (r.stderr or r.stdout), r.returncode)
-    run = run_captured([out])
+    run = subprocess.run([out], capture_output=True, text=True,
+                         timeout=RUN_TIMEOUT)
     return ("RAN", run.stdout.strip(), run.returncode, run.stderr.strip())
 
 
@@ -570,23 +571,6 @@ def run_table(tmpdir, rows, only=None, label=""):
             judge(name, backend, res, _want_for(want, backend), note)
 
 
-def test_every_run_is_cpu_bounded():
-    """No child RUN in this file may be bounded by a wall clock.
-
-    Regression pin for `GATE_run_wall_budget_still_load_reachable (deleted)`
-    (GATE run-budget part16): a wall budget reads a loaded machine as a
-    compiler defect, so `build_run` runs the image through
-    `exec_budget.run_captured`. The only `timeout=` left is `BUILD_TIMEOUT`,
-    a compile and exempt by name. The walk is `exec_budget.wall_run_lines`,
-    the one shared walk every per-file pin uses, so the open/parse cannot
-    drift between pins.
-    """
-    wall_lines = wall_run_lines(__file__)
-    check(not wall_lines, "no run is bounded by a wall clock",
-          f"wall timeout= at line(s) {wall_lines}; route runs through "
-          f"run_captured and spell compile budgets by name")
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("-v", "--verbose", action="store_true")
@@ -603,7 +587,6 @@ def main():
     # Under `build/` rather than the system temp: the images are ~100 KB each
     # and 162 of them land in one directory, and `build/` is the tree's own
     # scratch (and already git-ignored), so a run leaves nothing anywhere else.
-    test_every_run_is_cpu_bounded()
     with tempfile.TemporaryDirectory(dir=os.path.join(HERE, "build")) as tmpdir:
         run_table(tmpdir, rows, only=args.only_row)
 

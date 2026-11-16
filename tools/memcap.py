@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run a command under a total-footprint ceiling, killing it if it goes over.
+"""Run a command under a total-RSS ceiling, killing it if it goes over.
 
 Why this exists rather than `ulimit -v` / RLIMIT_AS: on macOS neither is a
 usable cap. RLIMIT_AS bounds address space, which the allocator is entitled to
@@ -20,17 +20,8 @@ where rlimit does not.
 
     tools/memcap.py --limit-gb 55 -- ./mojoc fire.py --dump-full
 
-There is also a WALL-CLOCK limit, and it always applies. It defaults to 20
-minutes, and a job that legitimately runs longer must name its own
-`--time-limit-min` rather than get an unbounded run. There is no way to switch
-it off: a run that outlives its limit is killed with its whole tree, the same
-as a breach of the memory ceiling.
-
-    tools/memcap.py --limit-gb 55 --time-limit-min 90 -- ./mojoc fire.py --dump-full
-
 Exit codes:
     0/1/...   the command's own exit status, passed through unchanged
-    124       the wall-clock limit was exceeded and the process tree was killed
     125       the ceiling was exceeded and the process tree was killed
     2         usage error
 
@@ -38,14 +29,9 @@ The measurement and the kill both live in `tools/procrun.py` rather than
 here, because `tools/suite.py` needs the same two — to kill a job's whole tree
 on a timeout, and to read a peak — and a second copy of the process-walk and
 kill order is a second copy of the ways to get them wrong. That file documents
-the two approximations in the number (the figure is summed over the process
-TREE, and summing double-counts shared pages, so the cap reads high — the safe
+the two approximations in the number (RSS is summed over the process TREE, and
+summing double-counts shared pages, so the cap reads high — the safe
 direction).
-
-The figure is `phys_footprint` (resident + compressed + swapped), NOT RSS.
-macOS compresses and swaps cold dirty pages out of RSS, so a runaway can read
-1-2 GB of RSS at 35 GB of real cost and sail under any RSS ceiling while the
-machine swaps itself to death (2026-11-15). See "Footprint" in procrun.py.
 """
 
 import argparse
@@ -60,12 +46,8 @@ import procrun                                                   # noqa: E402
 from procrun import GB                                           # noqa: E402
 
 POLL_SECONDS = 0.5
-# The wall-clock limit a run gets when its caller names none. Twenty minutes is
-# long enough for the everyday jobs and short enough that a wedge is caught
-# while someone is still watching; anything longer has to say so itself.
-DEFAULT_TIME_LIMIT_MIN = 20.0
 # macOS `ps` costs ~50-100ms, and a 3-minute run is ~360 samples. Sampling
-# more finely than this buys nothing: memory does not move fast enough between
+# more finely than this buys nothing: RSS does not move fast enough between
 # samples for the 3.5x margin to matter.
 
 
@@ -103,12 +85,8 @@ def main(argv):
         prog="memcap", description=__doc__.split("\n")[0],
         formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--limit-gb", type=float, default=55.0,
-                    help="total memory-footprint ceiling for the process tree, in GB "
+                    help="total RSS ceiling for the process tree, in GB "
                          "(default 55.0, the measured healthy peak)")
-    ap.add_argument("--time-limit-min", type=float, default=DEFAULT_TIME_LIMIT_MIN,
-                    help="wall-clock limit for the command, in minutes (default %g). "
-                         "A run that needs longer must pass its own number; it cannot "
-                         "be made unlimited." % DEFAULT_TIME_LIMIT_MIN)
     ap.add_argument("--label", default=None,
                     help="what to call the command in progress output")
     ap.add_argument("cmd", nargs=argparse.REMAINDER)
@@ -117,18 +95,11 @@ def main(argv):
     cmd = args.cmd[1:] if args.cmd[:1] == ["--"] else args.cmd
     if not cmd:
         ap.error("no command given (try: memcap.py --limit-gb 55 -- ./cmd)")
-    # A time limit must be a real, finite number. `<= 0` and NaN would both
-    # either kill the job at once or never fire, and neither is a cap.
-    if not (args.time_limit_min > 0) or args.time_limit_min == float("inf"):
-        ap.error("--time-limit-min must be a positive, finite number of minutes "
-                 "(got %r)" % args.time_limit_min)
 
     limit = int(args.limit_gb * GB)
-    time_limit_s = args.time_limit_min * 60.0
     label = args.label or cmd[0]
-    print("memcap: %s -- ceiling %.1f GB across the process tree, time limit %.1f min"
-          % (label, args.limit_gb, args.time_limit_min), flush=True)
-    started = time.monotonic()
+    print("memcap: %s -- ceiling %.1f GB across the process tree"
+          % (label, args.limit_gb), flush=True)
 
     # `start_new_session` so the whole subtree is in one process group we can
     # signal as a unit. procrun.kill_tree's walk is the precise path; the
@@ -167,21 +138,6 @@ def main(argv):
                       "(ceiling %.1f GB), child exit %d"
                       % (peak / GB, peak_n, args.limit_gb, rc), flush=True)
                 return rc
-            ran_s = time.monotonic() - started
-            if ran_s > time_limit_s:
-                print("\nmemcap: TIMEOUT  ran %.1f min > %.1f min time limit -- killing %s"
-                      % (ran_s / 60.0, args.time_limit_min, label), flush=True)
-                print("memcap: peak observed before the kill: %.1f GB"
-                      % (peak / GB), flush=True)
-                procrun.kill_tree(proc.pid)
-                try:
-                    os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-                except (ProcessLookupError, PermissionError, OSError):
-                    pass
-                print("memcap: this is a TIME failure, not a verdict on the thing "
-                      "under test -- the process was killed at its wall-clock "
-                      "limit before it finished.", flush=True)
-                return 124
             time.sleep(POLL_SECONDS)
     except KeyboardInterrupt as exc:
         # The tree goes down and the outcome is REPORTED, in that order: the

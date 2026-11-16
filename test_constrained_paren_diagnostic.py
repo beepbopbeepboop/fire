@@ -17,8 +17,6 @@ import tempfile
 from gimple_codegen import compile_to_gimple
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
-RUN_INTERP_CPU_S = 20  # `fire.py run` interpreter child: ~100x its measured ~0.2 s CPU (exec_budget precedent)
 MOJO = os.path.join(HERE, "fire.py")
 
 
@@ -31,11 +29,11 @@ def run_program(source: str):
         path = os.path.join(tmp, "prog.mojo")
         with open(path, "w") as f:
             f.write(source)
-        proc = run_captured(
+        proc = subprocess.run(
             [sys.executable, MOJO, "run", path],
-            
+            capture_output=True,
             text=True,
-            cpu_s=RUN_INTERP_CPU_S,
+            timeout=120,
         )
         return proc.returncode, proc.stderr
 
@@ -50,7 +48,7 @@ def build_program(source: str):
             [sys.executable, MOJO, "build", path, "-o", out],
             capture_output=True,
             text=True,
-            timeout=COMPILE_TIMEOUT_S,
+            timeout=120,
         )
         return proc.returncode, proc.stderr + proc.stdout
 

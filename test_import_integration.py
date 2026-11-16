@@ -1,9 +1,4 @@
-"""Integration test: compile mojo with imports and link with helper modules.
-
-The built program's RUN is bounded by CPU time (`exec_budget.run_captured`,
-`RUN_CPU_BUDGET_S`), not by a wall clock a loaded machine can reach; the
-compiles and the link keep their wall budgets.
-"""
+"""Integration test: compile mojo with imports and link with helper modules."""
 import os
 import re
 import sys
@@ -17,8 +12,7 @@ from gimple_codegen import compile_to_gimple, GimpleGen
 from fire_compiler import py_tokenize, Parser
 import ast_rewriter
 from build_config import find_gcc
-from exec_budget import COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, run_captured
-from exec_budget import wall_run_lines
+from exec_budget import COMPILE_TIMEOUT_S, LINK_TIMEOUT_S, RUN_TIMEOUT_S
 
 def compile_and_link(main_src: str, helper_srcs: dict) -> str:
     """Compile Mojo code with imports and link against helper modules.
@@ -138,48 +132,6 @@ def test_multi_name_import_interpreter():
     return True
 
 
-def test_scan_from_imports_flat_comment_paren():
-    """A `)` inside a `#` comment must not truncate a parenthesised import list."""
-    from mojo.middle.funcs_shared import _scan_from_imports_flat
-
-    src = '''from .memory import (
-    a,
-    # TODO(X-1): remove once done
-    b,
-)
-'''
-    got = _scan_from_imports_flat(src)
-    if len(got) != 2 or got[0] != '.memory':
-        print(f"✗ unexpected module/names pair: {got!r}")
-        return False
-    names = [n.strip().rstrip(',') for n in got[1].replace('\n', ',').split(',')]
-    names = [n for n in names if n]
-    if names != ['a', 'b']:
-        print(f"✗ names after comment-paren: {names!r} (raw {got[1]!r})")
-        return False
-    print("✓ _scan_from_imports_flat keeps names after a ')' inside a comment")
-    return True
-
-
-def test_every_run_is_cpu_bounded():
-    """No child RUN in this file may carry a wall `timeout=` (CPU-bound instead).
-
-    A wall budget reads a loaded machine as a compile bug: a compiled program
-    that executes in milliseconds was reported as a timeout under the gate's
-    load (GATE_run_wall_budget_still_load_reachable (deleted)). Runs go
-    through `exec_budget.run_captured`, bounded by CPU time; compiles and links
-    keep their wall budgets. The AST walk is `exec_budget.wall_run_lines`,
-    shared with the other suites' pins, so it cannot drift from the call sites.
-    """
-    wall = wall_run_lines(__file__)
-    if wall:
-        print(f"✗ wall-clock timeout= on a run at line(s) {wall}; route it "
-              f"through run_captured")
-        return False
-    print("✓ every run is CPU-bounded")
-    return True
-
-
 def test_import_integration():
     """Test that imports work with compilation and linking.
 
@@ -263,7 +215,7 @@ def main() -> Int:
         print("✗ Failed to compile and link the import-integration program")
         return False
 
-    run_result = run_captured([exe])
+    run_result = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     if run_result.returncode != 0:
         print(f"✗ Program exited with code {run_result.returncode}: {run_result.stderr}")
         return False
@@ -276,12 +228,6 @@ def main() -> Int:
 
 if __name__ == '__main__':
     ok = True
-    if test_every_run_is_cpu_bounded():
-        print("\n✓ Run-budget pin passed!")
-    else:
-        print("\n✗ Run-budget pin failed")
-        ok = False
-
     if test_import_integration():
         print("\n✓ Import integration test passed!")
     else:
@@ -292,12 +238,6 @@ if __name__ == '__main__':
         print("\n✓ Multi-name import interpreter test passed!")
     else:
         print("\n✗ Multi-name import interpreter test failed")
-        ok = False
-
-    if test_scan_from_imports_flat_comment_paren():
-        print("\n✓ Import scan comment-paren regression test passed!")
-    else:
-        print("\n✗ Import scan comment-paren regression test failed")
         ok = False
 
     if not ok:

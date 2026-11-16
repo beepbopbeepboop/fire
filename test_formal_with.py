@@ -64,11 +64,8 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
-sys.path.insert(0, HERE)
-
-from exec_budget import run_captured  # noqa: E402, per-child CPU budget
-
 BUILD_TIMEOUT = 300
+RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 
 RESULTS = []
@@ -101,7 +98,8 @@ def build(source, out, backend, tmpdir, arg=3):
 
 
 def run(path):
-    p = run_captured([path])
+    p = subprocess.run([path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT)
     return p.returncode, p.stdout, p.stderr
 
 
@@ -109,7 +107,8 @@ def cpython(source, tmpdir, arg=3):
     path = os.path.join(tmpdir, "ref.py")
     with open(path, "w") as f:
         f.write(source + f"\nimport sys\nsys.exit(main({arg}))\n")
-    p = run_captured([sys.executable, path])
+    p = subprocess.run([sys.executable, path], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT)
     return p.returncode, p.stdout
 
 

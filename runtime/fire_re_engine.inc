@@ -7,7 +7,7 @@
  * (see test_fire_re_engine.c).  Syntax is Python's `re`:
  *   literals, escapes (\n \t \\ \. ...), \d \D \w \W \s \S, \b \B, \A \Z,
  *   . [..] [^..] with ranges / escapes / classes, ( ) (?: ) (?P<n> ) (?P=n)
- *   (?i) (?s) (?m) (?x) flag groups (?i: ) (?-i: ), (?= ) (?! ) (?<= )
+ *   (?i) (?s) (?m) (?x)-less flag groups (?i: ) (?-i: ), (?= ) (?! ) (?<= )
  *   (?<! ) (?> ), alternation, * + ? {m} {m,} {m,n} and lazy forms, ^ $,
  *   backreferences \1..\9.
  * Text is UTF-8: `.`, sets and literals work on code points.
@@ -22,7 +22,6 @@
 #define FRE_I 2
 #define FRE_M 8
 #define FRE_S 16
-#define FRE_X 64
 
 enum {
     FO_CHAR, FO_ANY, FO_SET, FO_SPLIT, FO_JMP, FO_SAVE, FO_BOL, FO_EOL,
@@ -172,24 +171,7 @@ static int fre_parse_int(FreParser *ps, int *out) {
     *out = v; return 1;
 }
 
-static int fre_flag_bit(char c) { return c == 'i' ? FRE_I : c == 'm' ? FRE_M : c == 's' ? FRE_S : c == 'x' ? FRE_X : 0; }
-
-/* VERBOSE mode: whitespace and #-to-end-of-line comments are insignificant
- * OUTSIDE character sets (fre_parse_set never calls this) and unescaped;
- * an escaped space or \# reaches fre_parse_atom's escape case as a literal,
- * exactly as CPython. Lib/gettext.py's lazily compiled plural-form pattern
- * is written in this mode (re.VERBOSE|re.DOTALL) -- without skipping, its
- * layout whitespace and comments became literal pattern text and the
- * pattern matched no plural formula at all. */
-static void fre_verbose_skip(FreParser *ps) {
-    if (!(ps->flags & FRE_X)) return;
-    while (ps->p < ps->end) {
-        char c = *ps->p;
-        if (c == '#') { while (ps->p < ps->end && *ps->p != '\n') ps->p++; }
-        else if (c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v') ps->p++;
-        else break;
-    }
-}
+static int fre_flag_bit(char c) { return c == 'i' ? FRE_I : c == 'm' ? FRE_M : c == 's' ? FRE_S : 0; }
 
 static FreNode *fre_parse_atom(FreParser *ps) {
     char c = *ps->p++;
@@ -280,8 +262,6 @@ static FreNode *fre_parse_rep(FreParser *ps) {
     if (ps->p >= ps->end) return fre_node(ps, FN_EMPTY);
     FreNode *a = fre_parse_atom(ps);
     while (!ps->err && ps->p < ps->end) {
-        fre_verbose_skip(ps);
-        if (ps->err || ps->p >= ps->end) break;
         int mn, mx; char c = *ps->p;
         if (c == '*') { mn = 0; mx = -1; ps->p++; }
         else if (c == '+') { mn = 1; mx = -1; ps->p++; }
@@ -304,9 +284,7 @@ static FreNode *fre_parse_rep(FreParser *ps) {
 
 static FreNode *fre_parse_cat(FreParser *ps) {
     FreNode *head = NULL;
-    while (!ps->err && ps->p < ps->end) {
-        fre_verbose_skip(ps);
-        if (ps->p >= ps->end || *ps->p == '|' || *ps->p == ')') break;
+    while (!ps->err && ps->p < ps->end && *ps->p != '|' && *ps->p != ')') {
         FreNode *x = fre_parse_rep(ps);
         if (!head) head = x;
         else { FreNode *c = fre_node(ps, FN_CAT); c->l = head; c->r = x; head = c; }

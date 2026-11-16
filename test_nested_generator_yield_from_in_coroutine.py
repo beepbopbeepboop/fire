@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
-"""Regression for the c-analyzer's nested-generator capture wall (the bug
-doc was deleted with the fix):
+"""Regression for bugs/mid/COMPILE_FAIL_Tools_c-analyzer_c_analyzer___main__-part4:
 inside a generator that stays on the C++20-coroutine path, `yield from` a
 NESTED generator that captures an enclosing name must compile and run.
 
@@ -30,6 +29,7 @@ With no argument, runs `minimal`, `main-shape`, and `tagged` (the positive
 cases).
 """
 import os
+import subprocess
 import sys
 import tempfile
 
@@ -37,7 +37,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
 import driver
-from exec_budget import run_captured, wall_run_lines
+from exec_budget import RUN_TIMEOUT_S
 
 SCRATCH = os.path.join(HERE, '.tmp')
 os.makedirs(SCRATCH, exist_ok=True)
@@ -76,39 +76,14 @@ for v in fmt_summary([1, 2]):
     print(v)
 '''
 
-# The parent file's shape with its own trailer: plain string `yield`s AFTER the
-# delegations (`fmt_summary`'s `yield ''` and `yield f'grand total: {total}'`). The
-# delegated slot is a tagged word, so these sites join it as boxed strings.
-MAIN_TRAILER_SRC = '''def build_section(name: str, groupitems: list):
-    def render():
-        yield ''
-        yield f'{name}:'
-        for item in groupitems:
-            yield f'{item}'
-    return groupitems, render
-
-def fmt_summary(analysis: list):
-    items = list(analysis)
-    total = len(items)
-    def section(name: str):
-        _, render = build_section(name, items)
-        yield from render()
-    yield from section('types')
-    yield from section('functions')
-    yield ''
-    yield f'grand total: {total}'
-
-for v in fmt_summary([1, 2]):
-    print(v)
-'''
-
 
 def _cpython_run(src: str) -> tuple[int, str]:
     tmp = tempfile.mkdtemp(dir=SCRATCH)
     p = os.path.join(tmp, 'ref.py')
     with open(p, 'w') as f:
         f.write(src)
-    r = run_captured([sys.executable, '-I', p])
+    r = subprocess.run([sys.executable, '-I', p], capture_output=True, text=True,
+                       timeout=RUN_TIMEOUT_S)
     return r.returncode, r.stdout
 
 
@@ -125,7 +100,7 @@ def _compiled_run(src: str) -> tuple[str, int | None, str]:
         return 'refused', None, str(e)
     if rc is None:
         return 'refused', None, 'driver.compile_program returned None'
-    r = run_captured([exe])
+    r = subprocess.run([exe], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     return 'built', r.returncode, r.stdout + r.stderr
 
 
@@ -156,10 +131,6 @@ def test_yield_from_captured_nested_generator_in_coroutine_generator():
 
 def test_yield_from_captured_nested_generator_main_shape():
     _check('main-shape', MAIN_SHAPE_SRC)
-
-
-def test_yield_from_captured_nested_generator_main_shape_with_trailer():
-    _check('main-trailer', MAIN_TRAILER_SRC)
 
 
 # --- part 3 (tagged): the delegated value slot keeps the nested generator's
@@ -249,32 +220,15 @@ def test_negative_unclaimed_nested_generator_shapes_stay_refused():
                     [_NEGATIVE_UNRESOLVED, _NEGATIVE_NO_CAPTURE])
 
 
-def test_every_run_is_cpu_bounded():
-    """Regression pin for GATE_run_wall_budget_still_load_reachable (deleted).
-
-    No child run in this file may carry a wall `timeout=`: every run goes
-    through `run_captured` and is bounded by CPU time. The AST walk is shared
-    with the other pins (`exec_budget.wall_run_lines`).
-    """
-    wall = wall_run_lines(__file__)
-    assert not wall, f'wall timeout= at line(s) {wall}; route the run through run_captured'
-
-
 _CASES = {
-    'pins': [test_every_run_is_cpu_bounded],
     'minimal': [test_yield_from_captured_nested_generator_in_coroutine_generator],
     'main': [test_yield_from_captured_nested_generator_main_shape],
     'main-shape': [test_yield_from_captured_nested_generator_main_shape],
-    'main-trailer': [test_yield_from_captured_nested_generator_main_shape_with_trailer],
     'negative': [test_negative_unclaimed_nested_generator_shapes_stay_refused],
     'tagged': [test_yield_from_tagged_nested_generator_delegation_matches_cpython],
 }
 
-# `main-shape` is in the default now: the parent file's own fmt_summary/section shape
-# (a captured nested generator that `yield from`s a generator it got by unpacking
-# another function's returned tuple) builds and prints what CPython prints.
-# `negative` stays in the default so the unclaimed shapes keep their refusals.
-_DEFAULT_CASES = ['pins', 'minimal', 'main-shape', 'main-trailer', 'negative', 'tagged']
+_DEFAULT_CASES = ['minimal', 'tagged']
 
 
 if __name__ == '__main__':

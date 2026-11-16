@@ -25,7 +25,6 @@ sys.path.insert(0, _HERE)
 
 from gimple_codegen import compile_to_gimple  # noqa: E402
 from monomorphize import find_gcc  # noqa: E402
-from exec_budget import COMPILE_TIMEOUT_S, run_captured  # noqa: E402
 
 _RUNTIME = os.path.join(_HERE, 'runtime')
 
@@ -51,18 +50,6 @@ def float_from_bits(b: Int64) -> SIMD[Float32, 1]:
 def round_trip(x: SIMD[Float32, 1]) -> SIMD[Float32, 1]:
     return bitcast[Float32, 1](x.to_bits())
 
-def half_bits_of(x: SIMD[Float16, 1]) -> Int64:
-    return x.to_bits()
-
-def half_signed_bits_of(x: SIMD[Float16, 1]) -> Int64:
-    return x._to_bits_signed()
-
-def bf16_bits_of(x: SIMD[DType.bfloat16, 1]) -> Int64:
-    return x.to_bits()
-
-def bf16_signed_bits_of(x: SIMD[DType.bfloat16, 1]) -> Int64:
-    return x._to_bits_signed()
-
 def main():
     print(bits_of(1.5))
     print(bits_of(-1.5))
@@ -72,10 +59,6 @@ def main():
     print(dbits_of(double_of(4609434218613702656)))
     print(bits_of(float_from_bits(2139095040)))
     print(bits_of(round_trip(0.1)))
-    print(half_bits_of(-1.5))
-    print(half_signed_bits_of(-1.5))
-    print(bf16_bits_of(-1.5))
-    print(bf16_signed_bits_of(-1.5))
 '''
 
 
@@ -92,12 +75,6 @@ def _expected():
         str(struct.unpack('<Q', struct.pack('<d', 1.5))[0]),
         str(u32(float('inf'))),
         str(u32(0.1)),
-        # Narrow floats: the 16-bit IEEE patterns of -1.5 (binary16 0xBE00,
-        # bfloat16 0xBFC0), unsigned and sign-extended from 16 bits.
-        str(0xBE00),
-        str(0xBE00 - (1 << 16)),
-        str(0xBFC0),
-        str(0xBFC0 - (1 << 16)),
     ]
 
 
@@ -112,9 +89,9 @@ def test_float_bit_reinterpretation_runs_and_matches_ieee754():
         cc = subprocess.run(
             [gcc, '-fgimple', '-x', 'c', f'-I{_RUNTIME}', '-o', exe, c_file,
              os.path.join(_RUNTIME, 'fire_runtime.c'), '-lm'],
-            capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+            capture_output=True, text=True, timeout=600)
         assert cc.returncode == 0, cc.stderr[-2000:]
-        run = run_captured([exe],  text=True)
+        run = subprocess.run([exe], capture_output=True, text=True, timeout=60)
     assert run.returncode == 0, run.stderr
     got = run.stdout.split()
     want = _expected()

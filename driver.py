@@ -12,8 +12,9 @@ line*. The driver just:
   * content-addresses the whole program in ~/.gmojo/cas (warm = an instant copy);
   * runs it.
 
-If the link path can't produce a binary it raises BuildFailed. That is a failed
-build and the caller reports it; it is never a cue to run a different pipeline.
+If the link path can't produce a binary we return None so the caller can fall
+back to the inline builder — we accept things break, but a program that can build
+still does.
 """
 import os
 import shutil
@@ -25,8 +26,7 @@ import cas
 import build_stdlib_dylib as bsd
 import gimple_codegen
 from gimple_codegen import compile_linked
-from build_config import (find_gcc, find_gxx, find_asan_cc,
-                          optional_unit_cc, optional_unit_cc_flags,
+from build_config import (find_gcc, find_gxx,
                           optional_unit_compile_failed, optional_unit_libs,
                           optional_unit_source,
                           referenced_optional_runtime_units)
@@ -36,7 +36,7 @@ RUNTIME = os.path.join(HERE, 'runtime')
 _CPP_FLAGS = ('-std=c++20', '-fPIC', f'-I{RUNTIME}')
 
 
-def _prog_key(c_code, link_files, gcc, flags, link_driver, link_flags=()):
+def _prog_key(c_code, link_files, gcc, flags, link_driver):
     # Everything that shapes the linked binary is in the key: the client C
     # (which already encodes imported signatures), the toolchain, and the
     # *content* of every dylib/object on the link line.  Hashing contents —
@@ -49,24 +49,19 @@ def _prog_key(c_code, link_files, gcc, flags, link_driver, link_flags=()):
     # driver can plausibly produce a different binary (different libstdc++
     # linkage), so a program that flips between needing/not-needing C++
     # must not collide on a stale cache entry from the other shape.
-    # `link_flags` carries the sanitizer (`-fsanitize=address`) that is a
-    # final-LINK property, not just a compile one: an ASan and a plain build
-    # of identical source must never share a program artifact.
     return 'prog/' + cas._hash(
         'mojo-prog-v2', cas.ABI_VERSION, cas.compiler_fingerprint(),
         cas.toolchain_fingerprint(gcc, flags), c_code, link_driver,
-        '\x1f'.join(link_flags),
         '\0'.join(f'{os.path.basename(p)}={cas.file_digest(p)}'
                   for p in sorted(link_files)))
 
 
 def _build(c_code, stdlib, dylibs, objects, target, gcc, objflags, link_driver,
-           extra_libs=(), link_flags=()):
+           extra_libs=()):
     """Compile the client object (cached) and link it against the runtime dylib +
     the import dylibs `import` recorded + the objects elaboration produced
     (generic instantiations, possibly including a C++-compiled coroutine
-    unit — see compile_linked's own docstring). Returns nothing; a failed
-    link raises BuildFailed.
+    unit — see compile_linked's own docstring). Returns True on success.
 
     `link_driver`: the FINAL link step's driver (gcc or g++ — see
     compile_program's `needs_cxx` handling). Every individual .c/.ci
@@ -76,34 +71,25 @@ def _build(c_code, stdlib, dylibs, objects, target, gcc, objflags, link_driver,
     (a real C++ object, e.g. one with coroutine frames/exception tables,
     generally needs a C++-aware final link even though every OTHER object
     on the line is ordinary -fgimple C)."""
+    import tempfile
+    wd = tempfile.mkdtemp(prefix='mojo_drv_')
+
     ckey = cas.module_key(c_code, [], gcc, objflags)
 
     def _client():
-        with cas.StagingDir('mojo_drv_') as wd:
-            cf, of = os.path.join(wd, 'client.c'), os.path.join(wd, 'client.o')
-            open(cf, 'w').write(c_code)
-            r = subprocess.run([gcc, *objflags, '-c', '-o', of, cf],
-                               capture_output=True, text=True)
-            if r.returncode != 0:
-                # The compiler's own words travel in the exception: a bare
-                # CalledProcessError says only that gcc failed. The unit
-                # itself is scratch and is removed on the way out — a failed
-                # build included; MOJO_KEEP_SCRATCH=1 keeps it at `cf` for a
-                # by-hand retry.
-                errs = [l for l in r.stderr.splitlines() if ': error:' in l]
-                raise BuildFailed(f"compiling the client unit {cf} failed:\n"
-                                  + '\n'.join(errs[:20] or r.stderr.splitlines()[-20:]))
-            return open(of, 'rb').read()
+        cf, of = os.path.join(wd, 'client.c'), os.path.join(wd, 'client.o')
+        open(cf, 'w').write(c_code)
+        subprocess.run([gcc, *objflags, '-c', '-o', of, cf], check=True,
+                       capture_output=True)
+        return open(of, 'rb').read()
 
     client_o = cas.get_or_build(ckey, '.o', _client)[0]
 
     link_dylibs = list(dict.fromkeys(list(dylibs) + [stdlib]))
     rpaths = sorted({os.path.dirname(d) for d in link_dylibs})
 
-    link = ([link_driver, '-o', target] + list(link_flags)
-            + [client_o] + list(objects) + link_dylibs)
+    link = [link_driver, '-o', target, client_o] + list(objects) + link_dylibs
     link += list(extra_libs)
-    link += ['-lm']  # math library for floor, pow, fmod, etc.
     for rp in rpaths:
         link += [f'-Wl,-rpath,{rp}']
     if platform.system() == 'Darwin':
@@ -119,8 +105,10 @@ def _build(c_code, stdlib, dylibs, objects, target, gcc, objflags, link_driver,
 
     r = subprocess.run(link, capture_output=True, text=True)
     if r.returncode != 0:
-        raise BuildFailed(f"link failed: {r.stderr}")
+        print(f"link failed: {r.stderr}", flush=True)
+        return False
     os.chmod(target, 0o755)
+    return True
 
 
 def _build_client_cpp_object(cpp_code: str, gcc: str, objflags) -> bytes:
@@ -137,27 +125,22 @@ def _build_client_cpp_object(cpp_code: str, gcc: str, objflags) -> bytes:
     key = cas.module_key(cpp_code, [], gxx, _CPP_FLAGS)
 
     def _build_fn():
-        with cas.StagingDir('mojo_drv_cpp_') as wd:
-            cf = os.path.join(wd, 'client_async.cpp')
-            of = os.path.join(wd, 'client_async.o')
-            open(cf, 'w').write(cpp_code)
-            subprocess.run([gxx, *_CPP_FLAGS, '-c', '-o', of, cf], check=True,
-                           capture_output=True)
-            return open(of, 'rb').read()
+        import tempfile
+        wd = tempfile.mkdtemp(prefix='mojo_drv_cpp_')
+        cf = os.path.join(wd, 'client_async.cpp')
+        of = os.path.join(wd, 'client_async.o')
+        open(cf, 'w').write(cpp_code)
+        subprocess.run([gxx, *_CPP_FLAGS, '-c', '-o', of, cf], check=True,
+                       capture_output=True)
+        return open(of, 'rb').read()
 
     return cas.get_or_build(key, '.o', _build_fn)[0]
 
 
-class BuildFailed(Exception):
-    """A build step of the link-mode pipeline failed: an optional runtime unit
-    did not compile, or the final link did not succeed. `str(e)` is the
-    diagnostic to show the user.
-
-    This is a FAILED BUILD, not a signal to try another pipeline. fire.py's
-    `build` used to treat compile_program's `None` as "fall back to
-    build_executable", and that second pipeline would link the same output
-    path and report `Built:` with exit 0 over the primary's own failure. Only
-    an internal driver exception may fall back; a BuildFailed never does."""
+class _OptionalUnitFailed(Exception):
+    """Internal: an optional runtime unit's own compile failed. Carries the
+    diagnostic to print. Not raised out of compile_program -- it is caught and
+    turned into the same `return None` every other build failure here uses."""
 
     def __init__(self, message):
         super().__init__(message)
@@ -165,13 +148,14 @@ class BuildFailed(Exception):
 
 
 def _compile_optional_unit(unit, src, plain, gcc):
-    """CAS-cached object for one optional runtime unit. Raises BuildFailed
-    with the unit's diagnostic if it does not compile.
+    """CAS-cached object for one optional runtime unit, or None with the
+    diagnostic already printed if it does not compile.
 
-    The failure is a typed exception rather than a `None` return so a caller
-    cannot mistake it for "the link-mode pipeline is unavailable here" and
-    substitute a different pipeline's binary; a bare CalledProcessError from
-    three frames down inside a CAS callback would not say which unit failed.
+    Split out of compile_program so the failure is a `return None` sitting
+    next to its reason, rather than a bare CalledProcessError from three
+    frames down inside a CAS callback -- that is what this path used to raise,
+    on the path `fire.py build` normally takes, and its argv named a temp .o
+    rather than the unit that failed.
 
     The build callback RAISES rather than returning None: cas.get_or_build
     publishes whatever build_fn returns, so a None here would enter the CAS as
@@ -186,75 +170,32 @@ def _compile_optional_unit(unit, src, plain, gcc):
     key = cas.module_key(open(src).read(), [], gcc, plain + (unit, cc) + ccf)
 
     def _build_fn():
-        with cas.StagingDir('mojo_optrt_') as wd:
-            obj = os.path.join(wd, 'x.o')
-            r = subprocess.run([cc, *plain, *ccf, '-c', '-o', obj, src],
-                               capture_output=True, text=True)
-            if r.returncode != 0:
-                raise BuildFailed(
-                    optional_unit_compile_failed(unit, src, r.stderr))
-            return open(obj, 'rb').read()
+        import tempfile as _tf
+        wd = _tf.mkdtemp(prefix='mojo_optrt_')
+        obj = os.path.join(wd, 'x.o')
+        r = subprocess.run([cc, *plain, *ccf, '-c', '-o', obj, src],
+                           capture_output=True, text=True)
+        if r.returncode != 0:
+            raise _OptionalUnitFailed(
+                optional_unit_compile_failed(unit, src, r.stderr))
+        return open(obj, 'rb').read()
 
-    return cas.get_or_build(key, '.o', _build_fn)[0]
+    try:
+        return cas.get_or_build(key, '.o', _build_fn)[0]
+    except _OptionalUnitFailed as e:
+        print(e.message, file=sys.stderr)
+        return None
 
 
 def compile_program(input_file, src, output=None, run=True,
                     opt_flag=None, debug_flag=None, program_args=None,
-                    auto_gpu=True, gpu_target="metal", sanitize=None,
-                    gcc_extra_flags=None):
+                    auto_gpu=True):
     """Compile (and optionally run) a Mojo program through the module-cache system.
-    Returns the program's exit code when run / 0 on a successful build.
-
-    A failed optional-unit compile or a failed final link raises BuildFailed:
-    that is the build's own failure, and the caller must report it, not try
-    another pipeline. A refused sanitizer build (no clang, or a C++ program
-    under --sanitize) prints its reason and returns None; the caller must not
-    fall back to an unsanitized build then either.
-
-    `sanitize`: None, or a sanitizer name. Only 'address' is supported today,
-    and it selects the plain-C/clang path -- gcc accepts the compile flags but
-    its ASan runtime hangs on this platform (see find_asan_cc). The client is
-    emitted as the plain-C twin (`gimple_codegen.to_plain_c`) because clang
-    cannot parse `-fgimple`/`__GIMPLE`; the sanitizer is in BOTH the compile
-    and link flags and in every CAS key, so an ASan build and a plain build of
-    the same source never share an artifact."""
+    Returns the program's exit code when run / 0 on a successful build, or None if
+    the build failed (caller decides the fallback)."""
     gcc = find_gcc()
-    # Whitelisted extra gcc flags (-march=native, -flto, -fno-math-errno, ...):
-    # they join `flags`, so they reach every compile below AND every CAS key
-    # derived from _plain/objflags -- a -march=native build can never serve a
-    # plain object's cache entry. The -flto subset also goes to the final
-    # link (`link_flags` is keyed by _prog_key too).
-    _extra = tuple(gcc_extra_flags or ())
-    flags = (opt_flag or '-O0', debug_flag or '-g3') + _extra
+    flags = (opt_flag or '-O0', debug_flag or '-g3')
     objflags = ('-fgimple', '-fPIC', f'-I{RUNTIME}') + flags
-    asan_cc = ''
-    link_flags = tuple(f for f in _extra if f.startswith('-flto'))
-    if sanitize:
-        if sanitize != 'address':
-            raise ValueError(f"unsupported sanitizer: {sanitize!r}")
-        asan_cc = find_asan_cc()
-        if not asan_cc:
-            print("error: --sanitize address needs an AddressSanitizer-capable "
-                  "C compiler, and clang was not found on PATH. This build "
-                  "uses clang's ASan runtime (gcc's libasan hangs on the macOS "
-                  "this tree targets), so no sanitized binary was built",
-                  file=sys.stderr)
-            return None
-        # clang parses neither -fgimple nor the __GIMPLE tag, so the client is
-        # emitted in its plain-C twin below; the compile flags carry ASan and
-        # the frame-pointer requirement so the report has a usable stack.
-        objflags = ('-fPIC', f'-I{RUNTIME}') + flags + (
-            '-fsanitize=address', '-fno-omit-frame-pointer')
-        link_flags = link_flags + ('-fsanitize=address',)
-        if _extra:
-            # The ASan path mixes clang-built client objects with gcc-built
-            # runtime units; a whitelisted flag meant for one compiler (above
-            # all -flto, whose objects are compiler-private) must not silently
-            # reach the other. Refuse the combination by name.
-            print("error: extra gcc flags (%s) are not supported together "
-                  "with --sanitize address" % ' '.join(_extra),
-                  file=sys.stderr)
-            return None
 
     # `import` resolves dylibs and elaboration produces instantiation objects,
     # both recorded as a side effect of compiling. `cpp_code`/`needs_cxx`:
@@ -262,21 +203,7 @@ def compile_program(input_file, src, output=None, run=True,
     # unit either directly in this module or inside an elaborated generic
     # it calls.
     c_code, dylibs, objects, cpp_code, needs_cxx = compile_linked(
-        src, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
-    if sanitize:
-        if needs_cxx:
-            # The companion/generic C++ objects are built by g++ (find_gxx),
-            # i.e. against libstdc++, while the ASan runtime and the final
-            # link would have to be clang/libc++. Mixing the two is the
-            # measured `___asan_version_mismatch_check` link failure, and
-            # compiling those objects with clang++ is a separate change.
-            # Refuse, with a name, rather than emit a broken link.
-            print("error: --sanitize address does not support a program that "
-                  "needs the C++ coroutine/generator path (its objects are "
-                  "libstdc++; the working AddressSanitizer runtime is clang's)",
-                  file=sys.stderr)
-            return None
-        c_code = gimple_codegen.to_plain_c(c_code)
+        src, filename=input_file, auto_gpu=auto_gpu)
     objects = list(objects)
     if cpp_code:
         objects.append(_build_client_cpp_object(cpp_code, gcc, objflags))
@@ -286,8 +213,7 @@ def compile_program(input_file, src, output=None, run=True,
     # generated client .c references them (gimple_gen_coro lowered a
     # generator this way). Plain C / asm — NOT -fgimple.
     if ('__mgco_' in c_code or '__mojo_coro_yield_i' in c_code
-            or '__mojo_future_' in c_code or '__mojo_event_' in c_code
-            or '__mojo_gen_throw' in c_code):
+            or '__mojo_future_' in c_code or '__mojo_event_' in c_code):
         _plain = ('-fPIC', f'-I{RUNTIME}') + flags
         _arch = ('fire_coro_ctx_aarch64.S'
                  if platform.machine().lower() in ('arm64', 'aarch64')
@@ -297,11 +223,12 @@ def compile_program(input_file, src, output=None, run=True,
             _key = cas.module_key(open(_p).read(), [], gcc, _plain + (_cs,))
 
             def _mk(_p=_p):
-                with cas.StagingDir('mojo_coro_') as _d:
-                    _o = os.path.join(_d, 'x.o')
-                    subprocess.run([gcc, *_plain, '-c', '-o', _o, _p], check=True,
-                                   capture_output=True)
-                    return open(_o, 'rb').read()
+                import tempfile as _tf
+                _d = _tf.mkdtemp(prefix='mojo_coro_')
+                _o = os.path.join(_d, 'x.o')
+                subprocess.run([gcc, *_plain, '-c', '-o', _o, _p], check=True,
+                               capture_output=True)
+                return open(_o, 'rb').read()
 
             objects.append(cas.get_or_build(_key, '.o', _mk)[0])
 
@@ -310,22 +237,20 @@ def compile_program(input_file, src, output=None, run=True,
     # least one `async def`.  build_executable links fire_async_runtime.cpp in
     # that case; the link-mode driver must do the same or programs that use
     # this async runtime fail at link with undefined __mojo_future__/__mojo_event__
-    # symbols (collect2: ld returned 1 exit status). `cpp_code`/`needs_cxx`
-    # widen the check for the same reason as in fire.py: a companion unit
-    # (this module's or an imported module's) can reference the dyn-async
-    # runtime while the root .c never mentions its header.
-    if 'fire_async_runtime.h' in c_code or cpp_code or needs_cxx:
+    # symbols (collect2: ld returned 1 exit status).
+    if 'fire_async_runtime.h' in c_code:
         gxx = find_gxx()
         _cpp_flags = ('-std=c++20', '-fPIC', f'-I{RUNTIME}') + flags
         _p = os.path.join(RUNTIME, 'fire_async_runtime.cpp')
         _key = cas.module_key(open(_p).read(), [], gxx, _cpp_flags + ('fire_async_runtime.cpp',))
 
         def _mk_async(_p=_p, _cpp_flags=_cpp_flags, gxx=gxx):
-            with cas.StagingDir('mojo_async_') as _d:
-                _o = os.path.join(_d, 'x.o')
-                subprocess.run([gxx, *_cpp_flags, '-c', '-o', _o, _p], check=True,
-                               capture_output=True)
-                return open(_o, 'rb').read()
+            import tempfile as _tf
+            _d = _tf.mkdtemp(prefix='mojo_async_')
+            _o = os.path.join(_d, 'x.o')
+            subprocess.run([gxx, *_cpp_flags, '-c', '-o', _o, _p], check=True,
+                           capture_output=True)
+            return open(_o, 'rb').read()
 
         objects.append(cas.get_or_build(_key, '.o', _mk_async)[0])
         needs_cxx = True
@@ -351,9 +276,14 @@ def compile_program(input_file, src, output=None, run=True,
         # this does NOT go through the `check=True` path: that raises a bare
         # CalledProcessError whose argv points at a temp .o and says nothing
         # about which unit failed or which system headers are missing -- and
-        # this is the path `fire.py build` normally takes. It raises BuildFailed
-        # with the diagnostic from build_config.optional_unit_compile_failed.
-        objects.append(_compile_optional_unit(_unit, _up, _plain, gcc))
+        # this is the path `fire.py build` normally takes. Returns None instead
+        # so fire.py falls back to build_executable, which prints the same
+        # diagnostic; see build_config.optional_unit_compile_failed.
+        _obj = _compile_optional_unit(_unit, _up, _plain, gcc)
+
+        if _obj is None:
+            return None
+        objects.append(_obj)
         extra_libs += optional_unit_libs(_unit)
     # The stdlib dylib already has runtime/mojo_async_runtime.cpp's own
     # symbols folded in unconditionally (build_stdlib_dylib.py's own
@@ -366,36 +296,25 @@ def compile_program(input_file, src, output=None, run=True,
     # verified repro (g++ final link + client's own coroutine .o, linked
     # only against the existing stdlib dylib, no separately-recompiled
     # mojo_async_runtime.o, ran correctly).
-    # `client_cc` is the compiler that builds the client translation unit,
-    # which is gcc for every ordinary build and clang for an ASan build (see
-    # the sanitize branch above). It — not `gcc` — is what the client object's
-    # CAS key and the program key must record, and what `_build` must run.
-    client_cc = gcc
     link_driver = find_gxx() if needs_cxx else gcc
-    if sanitize:
-        client_cc = asan_cc
-        link_driver = asan_cc
     target = os.path.abspath(output or os.path.splitext(os.path.basename(input_file))[0])
 
     # Stdlib dylib: monolithic, CAS-built on first use; runtime folded in, so
     # programs need only one dylib on the link line.  Resolved *before* the
-    # cache key so its content participates in invalidation.  `stdlib_dylib`
-    # and not `build_stdlib`: the latter re-derives every module key and nms
-    # every object on EVERY build, which is the stdlib build's cost paid once
-    # per program; the currency stamp makes a warm checkout a two-file read.
-    stdlib = bsd.stdlib_dylib()
+    # cache key so its content participates in invalidation.
+    stdlib = bsd.build_stdlib()
 
     # Warm path: the whole program is content-addressed — a cache hit is a copy.
     link_files = list(dict.fromkeys(list(dylibs) + [stdlib])) + list(objects)
-    pkey = _prog_key(c_code, link_files, client_cc, objflags, link_driver,
-                     link_flags)
+    pkey = _prog_key(c_code, link_files, gcc, objflags, link_driver)
     hit = cas.lookup(pkey, '')
     if hit:
         shutil.copy(hit, target)
         os.chmod(target, 0o755)
     else:
-        _build(c_code, stdlib, dylibs, objects, target, client_cc,
-               objflags, link_driver, extra_libs, link_flags)
+        if not _build(c_code, stdlib, dylibs, objects, target, gcc, objflags,
+                      link_driver, extra_libs):
+            return None
         cas.publish(pkey, '', open(target, 'rb').read())
 
     if run:

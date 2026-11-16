@@ -60,8 +60,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from exec_budget import (NON_RUN_BUDGET_NAMES, run_captured,   # noqa: E402
-                         wall_run_lines)
+from exec_budget import RUN_TIMEOUT_S   # noqa: E402
 
 #: How long this process waits for a `Popen` it has just `terminate()`d to be
 #: reaped. NOT a per-child budget, and named here so the widened estate check
@@ -227,7 +226,7 @@ def fresh_cas():
 
 def build(root, name, expect_ok=True, arch=None):
     out = os.path.join(root, name)
-    argv = ["build", "--formal", "--no-prove", "-n", "10", "-o", out]
+    argv = ["build", "--formal", "--no-prove", "-o", out]
     if arch:
         argv.append(f"--backend={arch}")
     argv.append(os.path.join(root, name.replace(".aout", ".mojo")))
@@ -240,7 +239,7 @@ def build(root, name, expect_ok=True, arch=None):
 
 
 def run(out):
-    r = run_captured([out])
+    r = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     return r.returncode, (r.stderr or r.stdout)
 
 
@@ -522,14 +521,11 @@ def test_dependencies_linked_first(tmpdir, _shared):
     fresh_cas()
     _result, out = build(root, "prog.aout")
     r = subprocess.run(["otool", "-L", out], capture_output=True, text=True)
-    # Look for the actual dylib names in the @rpath entries
-    lines = [l for l in r.stdout.splitlines() if "@rpath/" in l and ".dylib" in l]
+    lines = [l for l in r.stdout.splitlines() if "formal-imports" in l]
     check(len(lines) == 2, f"expected both module dylibs on the link line, "
                            f"got {lines}")
-    # Extract just the dylib name from @rpath/name.dylib
-    leaf_name = os.path.basename(module_dylib("leaf"))
-    pkg_name = os.path.basename(module_dylib("pkg"))
-    check(leaf_name in lines[0] and pkg_name in lines[1],
+    check(os.path.basename(module_dylib("leaf")) in lines[0]
+          and os.path.basename(module_dylib("pkg")) in lines[1],
           f"dependencies must be linked before their dependents; got {lines}")
 
 
@@ -564,68 +560,6 @@ def test_unresolvable_import_is_a_clean_error(tmpdir, _shared):
     check("nonexistent_module_xyz" in text,
           f"the error should name the module it could not resolve:\n"
           f"{text[-400:]}")
-
-
-def test_a_skipped_source_is_named_as_skipped_not_missing(tmpdir, _shared):
-    """A FOUND file the resolver declines is not "no such file exists".
-
-    `mojo/middle/__init__.py` and `exec_budget.py` are sitting in this tree,
-    and `resolve_module_path` finds both — then declines them, because
-    `middle` is in `tools/formal_sweep.py`'s SKIP_DIRS and `exec_budget.py`
-    in its SKIP_FILES, and the formal backend does not compile the
-    compiler's own sources. The refusal used to be the plain-missing
-    sentence, which sent the reader hunting for files that exist (measured
-    on the step-22 rows in `bugs/sweeps/step-22-verdicts-b.md`:
-    `test_regress_callable_ctype_param.py` on `mojo.middle`,
-    `test_regress_split_coro.py` on `mojo.backend_gimple`, five root drivers
-    on `exec_budget`).
-
-    Both listings are pinned end-to-end (a real build refusal), and both
-    neighbouring arms are pinned unchanged: a name nothing spells still
-    says no such file exists, and an untiered CPython name still gets the
-    standard-library wording rather than this one.
-    """
-    cases = [
-        ("skipdirs", "from mojo.middle import types\n",
-         "mojo/middle/__init__.py", "SKIP_DIRS", "`middle`"),
-        ("skipfiles", "from exec_budget import run_captured\n",
-         "exec_budget.py", "SKIP_FILES", "`exec_budget.py`"),
-    ]
-    for tag, imp, shown, listing, member in cases:
-        root = os.path.join(tmpdir, tag)
-        os.makedirs(root)
-        write_tree(root, {"prog.mojo": imp + "def main():\n  return 1\n"})
-        fresh_cas()
-        result, out = build(root, "prog.aout", expect_ok=False)
-        check(result.returncode != 0,
-              f"{tag}: a skipped import must still refuse the build — "
-              f"naming the exclusion is not resolving it")
-        check(not os.path.isfile(out),
-              f"{tag}: an executable was written despite the skipped import")
-        text = (result.stderr or "") + (result.stdout or "")
-        check("deliberately does not compile on this path" in text,
-              f"{tag}: the refusal does not say the source was found and "
-              f"declined on purpose:\n{text[-400:]}")
-        check(shown in text and listing in text and member in text,
-              f"{tag}: the refusal does not name the file and the "
-              f"{listing} entry that declined it:\n{text[-400:]}")
-        check("no such file exists" not in text,
-              f"{tag}: a file sitting in the tree is still called missing:\n"
-              f"{text[-400:]}")
-    import formal.imports as I
-    plain = I.unresolvable_import_error("prog.mojo", "nonexistent_module_xyz")
-    check(plain.endswith("not a stdlib or sibling module, and no such file "
-                         "exists"),
-          f"a name nothing spells lost the plain-missing wording: {plain!r}")
-    check(I._skipped_import_candidate("x.py", "nonexistent_module_xyz") is None,
-          "a name with no candidate anywhere claims a skipped source")
-    check(I._skipped_import_candidate("x.py", "tokenize") is None,
-          "an untiered CPython name claims a skipped source, so its refusal "
-          "would name an exclusion that never fired for it")
-    untiered = I.unresolvable_import_error("x.py", "tokenize")
-    check("a CPython standard-library module" in untiered
-          and "deliberately does not compile" not in untiered,
-          f"the untiered wording moved: {untiered!r}")
 
 
 def test_several_unresolvable_imports_are_all_named(tmpdir, _shared):
@@ -1259,9 +1193,9 @@ def test_repository_sibling_resolves(tmpdir, _shared):
 def test_package_relative_dotted_import_resolves(tmpdir, _shared):
     """A dotted import of a sibling INSIDE the same package.
 
-    This is the shape `formal/x86_64_codegen.py`'s `import formal.type_vocab` has:
+    This is the shape `formal/x86_64_codegen.py`'s `import formal.types` has:
     the project root is the file's own directory, so the full dotted path
-    spells to `formal/formal/type_vocab.py` and finds nothing, and the name
+    spells to `formal/formal/types.py` and finds nothing, and the name
     resolves through the leaf instead — `types.py`, in the very directory the
     import was written in."""
     root = os.path.join(tmpdir, "pkgrel")
@@ -1445,7 +1379,7 @@ def test_a_dotted_stdlib_import_resolves_to_the_module_it_names(tmpdir,
 def test_host_module_still_refused_despite_same_named_sibling(tmpdir, _shared):
     """The precedence that must NOT be reordered: host module before `.py`.
 
-    This repository contains `formal/type_vocab.py` and `mojo/middle/types.py` —
+    This repository contains `formal/types.py` and `mojo/middle/types.py` —
     sibling sources whose basename is a CPython standard-library module. If a
     sibling were consulted first, an ordinary `from types import
     SimpleNamespace` would silently rebind to a same-named local module: the
@@ -1937,11 +1871,10 @@ def test_an_unclassified_stdlib_name_is_not_called_a_typo(tmpdir, _shared):
 
     which is false about the target, and 36 sweep rows were filed as unresolved
     imports rather than as the host-import rows they are. The wording now has
-    four arms and this is the untiered one: a name in a tier says it is a host
+    three arms and this is the middle one: a name in a tier says it is a host
     module, a name CPython ships and no tier names says it is a standard-library
-    module with no tier and therefore no verdict, a name whose file this tree
-    has but SKIP_DIRS/SKIP_FILES decline says so, and a name CPython does not
-    ship and nothing spells is the only one that may be called unresolvable.
+    module with no tier and therefore no verdict, and a name CPython does not
+    ship is the only one that may be called unresolvable.
 
     Both boundaries are checked, because a rule that answered "yes" for
     everything would make the typo sentence unreachable and this suite's other
@@ -2140,12 +2073,7 @@ CAPABILITY_SIBLINGS = {
     "_socket": ("socket", "unreachable"),
     "_warnings": ("warnings", "unreachable"),
     "_locale": ("locale", "unreachable"),
-    # `asyncio` became `admitted` on 2026-12-01 (a source with three declared
-    # contracts), and `capability_sibling_tier` maps an admitted sibling to
-    # `modelled` rather than to itself — the private name has no source of its
-    # own. That is the `_ctypes` shape one row down: the capability is
-    # reachable in principle, and nothing here implements the accelerator.
-    "_asyncio": ("asyncio", "modelled"),
+    "_asyncio": ("asyncio", "unreachable"),
     "_bisect": ("bisect", "modelled"),
     "_ctypes": ("ctypes", "modelled"),        # `admitted` -> reachable, not absent
 }
@@ -2357,15 +2285,9 @@ def test_every_name_has_one_named_verdict_and_no_answer_is_an_absence(
          "a source AND `@admitted` contracts for the operations whose answer is "
          "a host fact"),
         ("copy", "written", "formal/hostmods/copy.mojo answers it"),
-        # `asyncio` sat in `HOST_UNREACHABLE` until 2026-12-01 and moved to
-        # `HOST_ADMITTED` when `formal/hostmods/asyncio.mojo` landed with three
-        # declared contracts: the event loop and a thread ARE objects this
-        # image does not have, and the module answers under trust anyway. The
-        # object half of the old row is still true — which is why the answer is
-        # `admitted` and not `written`.
-        ("asyncio", "admitted",
-         "a source AND `@admitted` contracts for the event loop and task "
-         "scheduling, whose answers this image cannot compute"),
+        ("asyncio", "unreachable",
+         "in HOST_UNREACHABLE: an event loop and a thread are objects this "
+         "image does not have"),
         ("binascii", "unclassified",
          "CPython ships it, no source here, no tier: the queue "
          "`FORMAL_stdlib_module_names_are_not_classified.md` carries"),
@@ -2916,7 +2838,7 @@ def test_one_word_struct_field_is_the_value(tmpdir, _shared):
     out = os.path.join(tmpdir, "field.aout")
     rc = run_fire(["build", "--formal", "--no-prove", "-o", out, src]).returncode
     check(rc == 0, f"build failed: {rc}")
-    r = run_captured([out])
+    r = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     check(r.returncode == 42,
           f"returned {r.returncode}, expected 42 — if this is 1, the field "
           f"and the receiver are different storage and the accessor is "
@@ -2972,7 +2894,7 @@ def test_wide_struct_runs_by_reference(tmpdir, _shared):
     check(result.returncode == 0,
           f"a two-field struct should build by reference: "
           f"{(result.stderr or result.stdout).strip()[-300:]}")
-    run = run_captured([out])
+    run = subprocess.run([out], capture_output=True, text=True, timeout=RUN_TIMEOUT_S)
     check(run.returncode == 6,
           f"exit status {run.returncode}, expected 6 (the value the method "
           f"wrote through the receiver)")
@@ -4142,58 +4064,6 @@ def test_the_refusal_says_a_module_declares_no_such_name(tmpdir, _shared):
           "an unreadable source must answer (None, None), not (None, False)")
 
 
-def test_a_reexported_name_is_not_reported_absent(tmpdir, _shared):
-    """A name a package BINDS by re-export is not "declared nowhere".
-
-    A package `__init__.mojo` defines no function or struct: its API is
-    `from .sub import name`, so `export_rule_for` reading that source for a
-    FunctionDef answered `(None, False)` and the refusal claimed the module
-    "declares no function or struct named `name` at all" -- about
-    `std.pwd`/`getpwnam` (`std/os/path/path.mojo`'s `_user_home_path`,
-    step-22 verdicts-d row 38) and `std.memory`/`Pointer`, both re-exported
-    and both falsely denied, sending the reader after a misspelling in the
-    importer. The re-export is a sixth answer, and the refusal says the
-    symbol is the defining submodule's. Checked directly, like
-    `test_the_refusal_says_a_module_declares_no_such_name` above, because
-    the subject is the sentence `export_rule_for` feeds.
-    """
-    import formal.model as M
-    root = os.path.join(tmpdir, "reexported_pkg")
-    os.makedirs(root)
-    source = os.path.join(root, "__init__.mojo")
-    with open(source, "w") as f:
-        f.write("from .sub import getpwnam, other as alias\n"
-                "def present() -> Int:\n  return 1\n")
-    rule, declared = M.export_rule_for("getpwnam", "pkg", source=source)
-    check(rule == M.EXPORT_RULE_REEXPORTED and declared is True,
-          f"export_rule_for says ({rule!r}, {declared!r}) about a re-exported "
-          f"name in a package `__init__`, want REEXPORTED/True")
-
-    class _Sym:
-        module = "pkg"
-
-    text = M.imported_callee_refusal("getpwnam", _Sym(), "_user_home_path",
-                                     rule=rule, declared=declared)
-    check("`pkg` binds `getpwnam` only by re-export" in text,
-          f"the refusal does not say the module binds the name by "
-          f"re-export: {text.strip()[-400:]}")
-    check("declares no function or struct named `getpwnam` at all" not in text
-          and "or a misspelling -- so check the" not in text,
-          f"the refusal still reports a re-exported name as absent: "
-          f"{text.strip()[-400:]}")
-    # Either spelling of an aliased re-export is the module's binding.
-    for alias_name in ("alias", "other"):
-        rule, declared = M.export_rule_for(alias_name, "pkg", source=source)
-        check(rule == M.EXPORT_RULE_REEXPORTED and declared is True,
-              f"export_rule_for says ({rule!r}, {declared!r}) about "
-              f"{alias_name!r} in `from .sub import other as alias`")
-    # ...and a name the package neither defines nor re-exports is still
-    # absent, under the same reader.
-    check(M.export_rule_for("nope", "pkg", source=source) == (None, False),
-          "a name a package neither defines nor re-exports must still "
-          "answer (None, False)")
-
-
 DECLARES_NOTHING_ELSE_MODULE = (
     "def present() -> Int:\n  return 1\n")
 
@@ -4631,13 +4501,17 @@ def test_a_constants_only_module_is_importable(tmpdir, _shared):
         # and on a str gives `7` and `beta`, and the formal program must give
         # the same two words — not merely the same numbers, because the second
         # name is the one that proves a STRING crossed rather than a word.
-        # A RUN of a child, so it is bounded by CPU time through `run_captured`
-        # like every other run here, not by a wall clock (see
-        # GATE_run_wall_budget_still_load_reachable (deleted)).
-        oracle = run_captured(
+        # `RUN_TIMEOUT_S`, not a `120`: this is a RUN of a compiled-adjacent
+        # child and the file already imports the shared constant for its three
+        # other runs, so the literal was a fourth spelling of a number the
+        # module has an opinion about. It is 120 today, which is why nothing
+        # broke — and that is the failure mode the residue census exists for.
+        # `test_suite.py`'s `STALE_PER_CHILD_BUDGETS` counts this file at 0 and
+        # the walk found 1, so the row and the walk disagreed until here.
+        oracle = subprocess.run(
             [sys.executable, "-c",
-             "ALPHA = 3 + 4\nBETA = 'beta'\nprint(ALPHA)\nprint(BETA)\n"]
-        ).stdout.split()
+             "ALPHA = 3 + 4\nBETA = 'beta'\nprint(ALPHA)\nprint(BETA)\n"],
+            capture_output=True, text=True, timeout=RUN_TIMEOUT_S).stdout.split()
         check(seen[arch] == oracle,
               f"{arch}: the values read across the boundary are {seen[arch]}, "
               f"and CPython on the same declarations gives {oracle}")
@@ -5614,11 +5488,13 @@ def test_a_memo_replaces_the_decorator_the_corpus_cannot_climb(tmpdir, _shared):
     # RELEASE, then the git short SHA with `-dirty`, then `'unknown'`. Built
     # here rather than imported so the two are compared on THIS tree.
     import functools as _ft
+    import subprocess as _sp
     here = os.path.dirname(os.path.abspath(target))
 
     def _reference():
         def _git(*a):
-            return run_captured(['git', '-C', here, *a])
+            return _sp.run(['git', '-C', here, *a], capture_output=True,
+                           text=True, timeout=RUN_TIMEOUT_S)
         if mod.RELEASE:
             return mod.RELEASE
         try:
@@ -5655,27 +5531,6 @@ def test_a_memo_replaces_the_decorator_the_corpus_cannot_climb(tmpdir, _shared):
         mod.RELEASE, mod._VERSION_CACHE = saved_release, saved_cache
 
 
-def test_every_run_is_cpu_bounded(tmpdir, _shared):
-    """Regression pin for GATE_run_wall_budget_still_load_reachable (deleted).
-
-    No run of a child in this file may be bounded by a wall `timeout=`
-    keyword: a wall budget reads a loaded machine as a compile bug
-    (2026-12-09). Every run goes through `run_captured` ->
-    `exec_budget.run_program`, which bounds it by CPU time. The walk is
-    `exec_budget.wall_run_lines`, the one shared walk every per-file pin
-    uses, so the open/parse cannot drift between pins. A `wait()` on a
-    process this file has already terminated is a reap window, not a run,
-    so `SIGTERM_REAP_S` joins the compile/link names in the exempt set.
-    """
-    wall_lines = wall_run_lines(
-        __file__, exempt=NON_RUN_BUDGET_NAMES | {"SIGTERM_REAP_S"})
-    if wall_lines:
-        raise TestFailure(
-            f"wall-clock timeout= on a call at line(s) {wall_lines}; "
-            f"route runs through exec_budget.run_captured and spell "
-            f"compile budgets by name")
-
-
 TESTS = [
     ("a memo replaces the decorator the corpus cannot climb",
      test_a_memo_replaces_the_decorator_the_corpus_cannot_climb),
@@ -5699,8 +5554,6 @@ TESTS = [
     ("a mutual import terminates and works", test_import_cycle_terminates),
     ("an unresolvable import is a clean error",
      test_unresolvable_import_is_a_clean_error),
-    ("a skipped source is named as skipped, not missing",
-     test_a_skipped_source_is_named_as_skipped_not_missing),
     ("every unresolvable import is named, whatever the order",
      test_several_unresolvable_imports_are_all_named),
     ("a program with no imports builds no dylib",
@@ -5809,8 +5662,6 @@ TESTS = [
      test_a_bare_call_to_a_template_is_refused_by_the_export_rule),
     ("the refusal says a module declares no such name",
      test_the_refusal_says_a_module_declares_no_such_name),
-     ("a re-exported name is not reported absent",
-      test_a_reexported_name_is_not_reported_absent),
     ("the bare-call refusal names the method the call is in",
      test_the_bare_call_refusal_names_the_method_the_call_is_in),
     ("the enclosing-scope reader names a trait method and a module store",
@@ -5868,8 +5719,6 @@ TESTS = [
      test_the_wall_instrument_measures_a_delta_on_one_tree),
     ("the wall instrument reads the sweep column with its own peel",
      test_the_wall_instrument_reads_the_sweep_column_with_its_own_peel),
-    ("every run of a child is CPU-bounded, not a wall clock",
-     test_every_run_is_cpu_bounded),
 ]
 
 

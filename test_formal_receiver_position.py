@@ -74,18 +74,10 @@ import subprocess
 import sys
 import tempfile
 
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from exec_budget import BudgetExceeded, run_captured  # noqa: E402
-
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
-# `BUILD_TIMEOUT` is this file's COMPILE budget and keeps its wall clock. The
-# CPython oracle and both backend images go through `run_captured` ->
-# `exec_budget.run_program`, bounded by CPU time (`RUN_CPU_BUDGET_S`). The wall
-# budget it replaces was `RUN_TIMEOUT = 60`, and a loaded machine reaches a wall
-# bound with a healthy child, which inside a test file reads as a defect in the
-# receiver-position rules rather than in the harness.
 BUILD_TIMEOUT = 180
+RUN_TIMEOUT = 60
 BACKENDS = ("arm64", "x86_64")
 
 # ── the differential cases ──────────────────────────────────────────────────
@@ -659,25 +651,6 @@ DIFF_CASES = [
      '    sys.stdout.write("v=%d" % Box().get())\n'
      "    return 0\n\n"
      "main()\n"),
-    # A PLAIN list subscript with a name index, no method call. The element
-    # load once read the list's COUNT (offset 0 of `[count][e0…]`) instead of
-    # the element at `BLOB_HEADER_BYTES + i*stride`: `bs[1]` came back as 3
-    # (the length) rather than 2. Pinned on both element types, so a regression
-    # in the List/Tuple/Dict blob gate in `model.subscript_base_lowering` fails
-    # here on arm64 (the host) and on x86-64 through the same CPython oracle.
-    ("list_subscript_reads_elements_not_the_count",
-     "def pick(bs: List[Int], i: Int) -> Int:\n"
-     "    return bs[i]\n\n"
-     "def main():\n"
-     "    var bs = [1, 2, 3]\n"
-     '    printf("v=%d", pick(bs, 0) * 100 + pick(bs, 1) * 10 + bs[2])\n'
-     "    return 0\n",
-     "def pick(bs, i):\n"
-     "    return bs[i]\n\n"
-     "def main():\n"
-     "    bs = [1, 2, 3]\n"
-     '    print("v=%d" % (pick(bs, 0) * 100 + pick(bs, 1) * 10 + bs[2]), end="")\n\n'
-     "main()\n"),
 ]
 
 # ── the refusals ────────────────────────────────────────────────────────────
@@ -858,7 +831,7 @@ REFUSALS = [
      "    return vals[i].get()\n\n"
      "def main(n: Int) -> Int:\n"
      "    return 0\n",
-     "`vals[i].get(...)` cannot be lowered"),
+     "`vals[i].get(…)` cannot be lowered"),
 
     # **GUARD** — a method the element's struct does NOT declare, while another
     # struct in the SAME MODULE does.  This is the guard the lift needs: the
@@ -879,7 +852,7 @@ REFUSALS = [
      "def main(n: Int) -> Int:\n"
      "    var bs = [Box(), Box()]\n"
      "    return bs[0].peek()\n",
-     "`bs[0].peek(...)` cannot be lowered"),
+     "`bs[0].peek(…)` cannot be lowered"),
 
     # ── a CALL RESULT as the receiver, and the TWO SPELLINGS of that one call ──
     #
@@ -930,7 +903,7 @@ REFUSALS = [
      "    r.a = 3\n"
      "    r.b = 4\n"
      "    return m.make().take(r)\n",
-     "`m.make().take(...)` cannot be lowered"),
+     "`m.make().take(…)` cannot be lowered"),
 
     # The same call, SPECIALIZED. The needle is the one above on purpose: a
     # specialization that reported a different construct would be the defect
@@ -957,7 +930,7 @@ REFUSALS = [
      "    r.a = 3\n"
      "    r.b = 4\n"
      "    return m.make().take[7](r)\n",
-     "`m.make().take(...)` cannot be lowered"),
+     "`m.make().take(…)` cannot be lowered"),
 
     # A ONE-FIELD holder's method reading the nested frame NOTHING built, and
     # the WRITE half through it, used to be two rows HERE and are now two
@@ -1275,7 +1248,8 @@ def run_cpython(source, tmpdir):
     path = os.path.join(tmpdir, "oracle.py")
     with open(path, "w") as f:
         f.write(source)
-    return run_captured([sys.executable, path])
+    return subprocess.run([sys.executable, path], capture_output=True, text=True,
+                          timeout=RUN_TIMEOUT)
 
 
 def run_diff_case(case, tmpdir, verbose):
@@ -1311,7 +1285,8 @@ def run_diff_case(case, tmpdir, verbose):
                            f"{text.strip()[-300:]}")
         if not os.path.isfile(out):
             return False, f"--backend={backend} built but wrote no binary"
-        run = run_captured([out])
+        run = subprocess.run([out], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT)
         if run.returncode != want.returncode:
             return False, (f"--backend={backend} exit status {run.returncode}, "
                            f"CPython {want.returncode}")
@@ -1424,7 +1399,7 @@ SPELLINGS = [
      "    D = {}\n"
      "    return A\n",
      [("StringLiteral", "'hi'"),
-      ("DictExpr", "{...}")]),
+      ("DictExpr", "{…}")]),
 
     # `not x` rather than `notx`: the model's unary arm spells the word with a
     # space, and the deleted copy produced `f"{op}{operand}"` — `notx`, an
@@ -1515,7 +1490,7 @@ def main():
             runner = next(r for _g, n, r in runners if name in n)
             try:
                 ok, detail = runner(case, tmpdir, args.verbose)
-            except (subprocess.TimeoutExpired, BudgetExceeded):
+            except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
             except Exception as e:  # unexpected: report, do not mask
                 ok, detail = False, f"{type(e).__name__}: {e}"

@@ -128,7 +128,6 @@ value). Re-run that sweep after any change to this file.
 
 import fire_compiler as N
 from fire_compiler import conv_is_exclusive
-from mojo.middle.builtin_types import TRIVIAL_REGISTER_PASSABLE_TYPES
 
 
 from dataclasses import dataclass as _dataclass
@@ -156,11 +155,8 @@ _COMPTIME_TYPE_MEMBERS = {'type', 'origins'}
 # call instead of a member access. Found for real against Modular's actual
 # `test/memory/test_arc.mojo`: `_ = p^; ...; var vec =
 # List[type_of(p)]()` — `type_of(p)` here needs only `p`'s type (already
-# known from its declaration), not its now-moved-from runtime value. The set
-# itself lives in `fire_compiler._COMPTIME_TYPE_FUNCS`, because
-# unknown_decl_check needs the same fact to accept the name in a bracket
-# argument (`taker[type_of(x)]`); one definition keeps the two from drifting.
-_COMPTIME_TYPE_FUNCS = N._COMPTIME_TYPE_FUNCS
+# known from its declaration), not its now-moved-from runtime value.
+_COMPTIME_TYPE_FUNCS = {'type_of', '__type_of'}
 
 
 # Builtin types that are ALWAYS trivially register-passable in real Mojo, so
@@ -171,11 +167,12 @@ _COMPTIME_TYPE_FUNCS = N._COMPTIME_TYPE_FUNCS
 # values of raw MLIR type are always trivial". `Address` and `Pointer[...]`
 # are thin pointers with no destructor: std/memory/pointer.mojo declares the
 # TrivialRegisterPassable conformance on both structs directly.
-#
-# The set itself lives in `mojo/middle/builtin_types.py` because the comptime
-# conformance predicate asks the same question (`conforms_to(Int,
-# TrivialRegisterPassable)`) and the two answers must not drift.
-_TRIVIAL_BUILTIN_TYPES = TRIVIAL_REGISTER_PASSABLE_TYPES
+_TRIVIAL_BUILTIN_TYPES = frozenset((
+    'Int', 'Int8', 'Int16', 'Int32', 'Int64', 'Int128',
+    'UInt8', 'UInt16', 'UInt32', 'UInt64', 'UInt128',
+    'Float', 'Float16', 'Float32', 'Float64', 'Float128',
+    'Bool', 'Byte', 'Char', 'Address',
+))
 
 
 def _struct_def_is_trivial(st, struct_table, depth=0):
@@ -582,20 +579,6 @@ def _check_block(body, state, diags, funcs, methods, types, struct_table):
         _check_stmt(stmt, state, diags, funcs, methods, types, struct_table)
 
 
-def _live_states(branches: list) -> list:
-    """The states of the branches that do not diverge. An explicit loop with
-    a typed `term` rather than `[s for s, term in branches if not term]`:
-    the compiled compiler boxes names bound by tuple unpacking of untyped
-    values, and inferred `term` as the dict `s` was, so `not term` lowered
-    to mojo_dict_len(<bool word>) and segfaulted (addr 0x9)."""
-    live = []
-    for br in branches:
-        term: bool = br[1]
-        if not term:
-            live.append(br[0])
-    return live
-
-
 def _check_stmt(stmt, state, diags, funcs, methods, types, struct_table):
     if isinstance(stmt, N.FunctionDef):
         _check_function(stmt, diags, funcs, methods, struct_table)
@@ -692,7 +675,7 @@ def _check_stmt(stmt, state, diags, funcs, methods, types, struct_table):
         branches = _branch_states(stmt.then_body, stmt.elifs, stmt.else_body,
                                    state, diags, funcs, methods, types,
                                    struct_table)
-        live = _live_states(branches)
+        live = [s for s, term in branches if not term]
         if live:
             merged = _merge_states(live)
             state.clear()
@@ -784,7 +767,7 @@ def _check_stmt(stmt, state, diags, funcs, methods, types, struct_table):
         # always include the pre-match state as a possible (non-diverging)
         # outcome, same reasoning as IfStmt's implicit empty else.
         branches.append((dict(state), False))
-        live = _live_states(branches)
+        live = [s for s, term in branches if not term]
         if live:
             merged = _merge_states(live)
             state.clear()
@@ -811,7 +794,7 @@ def _check_stmt(stmt, state, diags, funcs, methods, types, struct_table):
             _walk_expr(val, state, diags, funcs, methods, types, struct_table)
 
 
-def _check_function(fn: N.FunctionDef, diags, funcs, methods, struct_table):
+def _check_function(fn, diags, funcs, methods, struct_table):
     state = {}
     types = {}
     for pname, _ptype in fn.params:
@@ -834,7 +817,7 @@ def _check_function(fn: N.FunctionDef, diags, funcs, methods, struct_table):
     _check_block(fn.body, state, diags, funcs, methods, types, struct_table)
 
 
-def check_module_ownership(stmts: list):
+def check_module(stmts: list):
     """Run Phase 1 move-tracking + Phase 2 single-call borrow-exclusivity
     checking over every function and struct method in a parsed module's
     top-level statement list. Returns a list of Diagnostic, in the order
@@ -873,7 +856,7 @@ if __name__ == '__main__':
     src = open(path).read()
     tokens = N.py_tokenize(src)
     stmts = N.Parser(tokens).with_filename(path).parse_module()
-    diags = check_module_ownership(stmts)
+    diags = check_module(stmts)
     for d in diags:
         print(f"{path}:{d}")
     if diags:

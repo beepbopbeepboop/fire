@@ -9,9 +9,7 @@ promise_type/extern "C" API (_start/_is_done/_value/_destroy, no `_resume`
 — see gimple_codegen.GimpleGen._gen_cpp_async_unit's docstring) instead of
 the generator one.
 """
-import atexit
 import os
-import shutil
 import socket
 import subprocess
 import tempfile
@@ -25,18 +23,15 @@ from build_config import find_gcc, find_gxx
 # async runtime, which this file compiles itself) and are a COMPILE; the other
 # seven are a `Popen`ed executable bounded by `communicate`, which is a RUN.
 #
-# The timed rows among those runs assert an ELAPSED lower bound only (the
-# await really suspended; load can only inflate the measured wall time, never
-# shrink it below the requested sleep). Their old upper bounds were dropped:
-# a wall upper bound is a claim about the MACHINE, and the gate measured it
-# false twice — 57 s and 86 s elapsed for sub-second programs under load
-# (2026-12-10), and at 48d0d3e7ed the already-readable sock_recv row alone
-# failed at 0.5408 s against its 0.5 s bound while every other row's elapsed
-# had inflated 3-10x (0.33-0.67 s for 0.02-0.16 s sleeps). The run itself is
-# `exec_budget.run_program` (CPU-bounded, see there): a spinning image is
-# caught by its CPU budget, a blocked one by the wall backstop, so dropping
-# the elapsed upper bound loses no hang detection.
-from exec_budget import COMPILE_TIMEOUT_S, run_program, wall_run_lines
+# The `communicate` three are worth naming rather than replacing mechanically,
+# because their 10 s was doing something the other four do not: they are the
+# rows that assert an ELAPSED window (`max_seconds = max(1.0, delay * 5)`), so
+# a 10 s ceiling on a loaded machine fired `TimeoutExpired` and took the row
+# down with a traceback instead of reporting the thing it exists to measure.
+# `RUN_TIMEOUT_S` is the right shape for it — "the child must finish" — and the
+# row's own elapsed assertion is what bounds the timing, so nothing is lost and
+# a slow machine stops being a crash.
+from exec_budget import COMPILE_TIMEOUT_S, RUN_TIMEOUT_S
 
 # This file exercises the gimple_cpp_* C++20-coroutine backend end to end
 # (its build helper links fire_async_runtime.cpp, the cpp scheduler). Since
@@ -62,28 +57,6 @@ ASYNC_RUNTIME_CPP = os.path.join(RUNTIME_DIR, 'fire_async_runtime.cpp')
 _PASS = 0
 _FAIL = 0
 
-# Scratch dirs that outlive the call that made them: _build_async_program
-# RETURNS the linked exe's path and callers run it AFTER the call returns, so
-# the directory cannot be removed on the way out. Registered for removal at
-# process exit instead — the bare mkdtemp this replaces leaked one directory
-# per build into the shared temp forever (measured 2026-12-13: 3.3k
-# `mojo_async_runner_*` dirs); process-exit removal bounds it to one run.
-_PROC_SCRATCH: list = []
-
-
-def _scratch_dir(prefix: str) -> str:
-    d = tempfile.mkdtemp(prefix=prefix)
-    _PROC_SCRATCH.append(d)
-    return d
-
-
-def _drop_proc_scratch():
-    for d in _PROC_SCRATCH:
-        shutil.rmtree(d, ignore_errors=True)
-
-
-atexit.register(_drop_proc_scratch)
-
 
 def _build_async_program(mojo_src: str) -> str:
     """Compile mojo_src (which must contain at least one Step-B-supported
@@ -101,7 +74,7 @@ def _build_async_program(mojo_src: str) -> str:
             "expected a non-empty generated .cpp — this source doesn't "
             "actually contain a Step-B-supported async function")
 
-    wd = _scratch_dir('mojo_async_runner_')
+    wd = tempfile.mkdtemp(prefix='mojo_async_runner_')
     c_path = os.path.join(wd, 'prog.c')
     cpp_path = os.path.join(wd, 'prog_async.cpp')
     with open(c_path, 'w') as f:
@@ -150,7 +123,7 @@ def test_async_stdout(name: str, mojo_src: str, expected_stdout: str):
     global _PASS, _FAIL
     try:
         exe = _build_async_program(mojo_src)
-        out = run_program([exe]).stdout.decode()
+        out = subprocess.run([exe], capture_output=True, timeout=RUN_TIMEOUT_S).stdout.decode()
         if out == expected_stdout:
             print(f"PASS  {name}")
             _PASS += 1
@@ -215,7 +188,7 @@ def test_async_value_consumption_is_lazy(name: str, mojo_src: str, forbidden_mar
     global _PASS, _FAIL
     try:
         exe = _build_async_program(mojo_src)
-        out = run_program([exe]).stdout.decode()
+        out = subprocess.run([exe], capture_output=True, timeout=RUN_TIMEOUT_S).stdout.decode()
         if forbidden_marker_line in out:
             print(f"FAIL  {name}: async function body ran (found {forbidden_marker_line!r} "
                   f"in stdout {out!r}) -- value-consuming call must stay lazy")
@@ -229,38 +202,35 @@ def test_async_value_consumption_is_lazy(name: str, mojo_src: str, forbidden_mar
 
 
 def test_async_stdout_timed(name: str, mojo_src: str, expected_stdout: str,
-                             min_seconds: float):
+                             min_seconds: float, max_seconds: float):
     """Step C's own rigor bar, mirroring test_async_runtime_scaffold.py's
     (Step A) real wall-clock-timing verification: builds+links+runs a real
     executable and asserts BOTH the correct stdout (proving the coroutine
     actually ran and `asyncio.run(...)` actually delivered its value) AND
-    that the measured real elapsed time is at least the requested sleep
+    that the measured real elapsed time is close to the requested sleep
     duration, not ~0 (which would mean `await asyncio.sleep(...)` never
-    really suspended -- a faked/instant await). `min_seconds` keeps Step
-    A's own scheduling-slack floor (~5-10ms below the target).
-
-    There is deliberately NO elapsed upper bound: a wall-clock upper bound
-    is a claim about the machine as well as the program, and under gate
-    load it was measured false by orders of magnitude (57 s and 86 s
-    elapsed for sub-second programs, 2026-12-10; see the header comment).
-    A stalled scheduler is still a FAIL, via `run_program`'s CPU budget
-    (spinning) or wall backstop (blocked), not via a load-sensitive
-    number here."""
+    really suspended -- a faked/instant await) and not wildly larger
+    (which would mean something is stalling well beyond the timer, e.g. a
+    scheduler bug). `min_seconds`/`max_seconds` bracket the expected sleep
+    duration with the same kind of scheduling-slack floor Step A's own
+    test used (an ~5-10ms floor below the target, generous headroom
+    above)."""
     global _PASS, _FAIL
     try:
         exe = _build_async_program(mojo_src)
         t0 = time.monotonic()
-        run = run_program([exe])
+        run = subprocess.run([exe], capture_output=True, timeout=RUN_TIMEOUT_S)
         dt = time.monotonic() - t0
         out = run.stdout.decode()
         if out != expected_stdout:
             print(f"FAIL  {name}: expected stdout {expected_stdout!r}, got {out!r}")
             _FAIL += 1
             return
-        if dt < min_seconds:
-            print(f"FAIL  {name}: expected wall-clock time of at least "
-                  f"{min_seconds}s, measured {dt:.4f}s -- "
-                  "the await never really suspended (too fast)")
+        if not (min_seconds <= dt <= max_seconds):
+            print(f"FAIL  {name}: expected wall-clock time in "
+                  f"[{min_seconds}, {max_seconds}]s, measured {dt:.4f}s -- "
+                  "either the await never really suspended (too fast) or "
+                  "something stalled well beyond the timer (too slow)")
             _FAIL += 1
             return
         print(f"PASS  {name} (dt={dt:.4f}s)")
@@ -324,13 +294,11 @@ def test_sock_recv_delayed_write(name: str, delay_seconds: float):
     correct byte value was received (proving the actual `read(2)` in
     `_mojoasync_SockRecvAwaiter::await_resume` ran and its result correctly
     round-tripped back out through `asyncio.run(...)`) AND that the
-    measured wall-clock time is at least `delay_seconds` (less a small
-    slack floor), not ~0 (which would mean the coroutine never really
-    suspended on the reactor at all) -- exactly the same rigor bar
-    test_async_stdout_timed already established for the timer queue, now
-    applied to the kqueue read-reactor path instead. No upper bound, for
-    the reason that function's docstring gives: a reactor stall is a FAIL
-    via `run_program`'s budgets, not via a load-sensitive wall number.
+    measured wall-clock time is close to `delay_seconds`, not ~0 (which
+    would mean the coroutine never really suspended on the reactor at all)
+    and not wildly larger (a scheduler/reactor stall) -- exactly the same
+    two-part rigor bar test_async_stdout_timed already established for the
+    timer queue, now applied to the kqueue read-reactor path instead.
 
     The child process is spawned via subprocess.Popen with the read end's
     fd passed through `pass_fds` (kept open at the SAME fd number across
@@ -348,18 +316,16 @@ def test_sock_recv_delayed_write(name: str, delay_seconds: float):
 
         byte_value = 0x41  # 'A'
         t0 = time.monotonic()
-
-        # The child inherits its own copy of read_fd (pass_fds); this
+        proc = subprocess.Popen([exe], stdout=subprocess.PIPE,
+                                 pass_fds=(read_fd,))
+        # The child inherited its own copy of read_fd across exec; this
         # process's copy (and the never-inherited write_sock) must stay
         # open on THIS side so the delayed write below actually reaches
-        # the child's kqueue registration. The write happens in on_start,
-        # after the child is live and before it is waited on.
-        def _delayed_write(_pid):
-            time.sleep(delay_seconds)
-            write_sock.send(bytes([byte_value]))
+        # the child's kqueue registration.
+        time.sleep(delay_seconds)
+        write_sock.send(bytes([byte_value]))
         try:
-            out = run_program([exe], pass_fds=(read_fd,),
-                              on_start=_delayed_write).stdout
+            out, _ = proc.communicate(timeout=RUN_TIMEOUT_S)
         finally:
             dt = time.monotonic() - t0
         expected = f"{byte_value}\n"
@@ -367,14 +333,17 @@ def test_sock_recv_delayed_write(name: str, delay_seconds: float):
             print(f"FAIL  {name}: expected stdout {expected!r}, got {out.decode()!r}")
             _FAIL += 1
             return
-        # A real floor below, matching test_async_stdout_timed's own
-        # ~10ms-below-target convention; no ceiling (see its docstring).
-        min_seconds = delay_seconds - 0.03
-        if dt < min_seconds:
-            print(f"FAIL  {name}: expected wall-clock time of at least "
-                  f"{min_seconds}s, measured {dt:.4f}s -- "
-                  "sock_recv never really suspended on the reactor "
-                  "(too fast)")
+        # Generous headroom above (process startup + build already excluded
+        # -- only the Popen-to-exit window is timed -- but real scheduling/
+        # CI-machine noise still needs slack), a real floor below matching
+        # test_async_stdout_timed's own ~10ms-below-target convention.
+        min_seconds, max_seconds = delay_seconds - 0.03, max(1.0, delay_seconds * 5)
+        if not (min_seconds <= dt <= max_seconds):
+            print(f"FAIL  {name}: expected wall-clock time in "
+                  f"[{min_seconds}, {max_seconds}]s, measured {dt:.4f}s -- "
+                  "either sock_recv never really suspended on the reactor "
+                  "(too fast) or something stalled well beyond the write "
+                  "(too slow)")
             _FAIL += 1
             return
         print(f"PASS  {name} (dt={dt:.4f}s)")
@@ -399,18 +368,10 @@ def test_sock_recv_already_readable_before_await(name: str):
     "check readability before registering" logic exists anywhere in this
     codegen or in Step A's reactor -- see _mojoasync_SockRecvAwaiter's own
     docstring in gimple_codegen.py), so this should resume on the process's
-    very first scheduler turn: asserts the SAME correct byte value. That
-    is the whole timing proof as well, and needs no wall-clock upper bound
-    (there used to be one, 0.5 s): with no timers pending the reactor's
-    kevent() wait has a NULL timeout (runtime/fire_async_runtime.cpp's
-    mojo_async_run_until_complete), i.e. there is no poll fallback that
-    could rescue a missed already-readable event -- if the first-turn
-    resumption degenerated into waiting for some unrelated/nonexistent
-    event, the child would hang and `run_program`'s backstop would fail
-    the row. A 0.5 s wall bound measured spawn starvation instead: at
-    48d0d3e7ed this row read 0.5408 s under gate load (0.07 s standalone)
-    while the correct byte still arrived -- the machine, not the
-    reactor, was slow. dt is still printed, for diagnosis."""
+    very first scheduler turn: asserts the SAME correct byte value, plus a
+    generous-but-real upper bound on wall-clock time (well under a second)
+    to positively confirm this path does NOT silently degenerate into
+    waiting for some unrelated/nonexistent event."""
     global _PASS, _FAIL
     read_sock, write_sock = socket.socketpair()
     try:
@@ -421,11 +382,20 @@ def test_sock_recv_already_readable_before_await(name: str):
         exe = _build_async_program(mojo_src)
 
         t0 = time.monotonic()
-        out = run_program([exe], pass_fds=(read_fd,)).stdout
+        proc = subprocess.Popen([exe], stdout=subprocess.PIPE,
+                                 pass_fds=(read_fd,))
+        out, _ = proc.communicate(timeout=RUN_TIMEOUT_S)
         dt = time.monotonic() - t0
         expected = f"{byte_value}\n"
         if out.decode() != expected:
             print(f"FAIL  {name}: expected stdout {expected!r}, got {out.decode()!r}")
+            _FAIL += 1
+            return
+        if dt >= 0.5:
+            print(f"FAIL  {name}: already-readable sock_recv took {dt:.4f}s "
+                  "(expected near-instant resumption, well under 0.5s) -- "
+                  "looks like it stalled instead of resuming on the first "
+                  "scheduler turn")
             _FAIL += 1
             return
         print(f"PASS  {name} (dt={dt:.4f}s)")
@@ -452,11 +422,11 @@ def test_sock_recv_eof(name: str):
         mojo_src = _recv_one_mojo_src(read_fd)
         exe = _build_async_program(mojo_src)
 
-        def _close_peer(_pid):
-            time.sleep(0.05)
-            write_sock.close()  # close with nothing ever sent -> peer sees EOF
-        out = run_program([exe], pass_fds=(read_fd,),
-                          on_start=_close_peer).stdout
+        proc = subprocess.Popen([exe], stdout=subprocess.PIPE,
+                                 pass_fds=(read_fd,))
+        time.sleep(0.05)
+        write_sock.close()  # close with nothing ever sent -> peer sees EOF
+        out, _ = proc.communicate(timeout=RUN_TIMEOUT_S)
         expected = "-1\n"
         if out.decode() != expected:
             print(f"FAIL  {name}: expected stdout {expected!r}, got {out.decode()!r}")
@@ -470,33 +440,6 @@ def test_sock_recv_eof(name: str):
     finally:
         read_sock.close()
         write_sock.close()  # already closed above; socket.close() is idempotent
-
-
-def _run_children_are_cpu_bounded():
-    """Regression pin for GATE_run_wall_budget_still_load_reachable (deleted).
-
-    A compiled async image is run by `exec_budget.run_program`, which bounds a
-    spinning child by its CPU time (load cannot inflate that) and keeps the
-    wall clock only as a backstop for a child that consumes no CPU. A run
-    bounded by `timeout=RUN_TIMEOUT_S` on `subprocess.run` / `communicate` is
-    a wall budget, and on 2026-12-09 that is exactly what made `runner`'s
-    0.15 s program read as a compile bug under gate load. So no call in this
-    file may pass a run budget as a wall `timeout=`; compile budgets
-    (`COMPILE_TIMEOUT_S`) are not runs and are left alone.
-
-    Reads this file's own AST, so it cannot drift from the call sites it is
-    pinning.
-    """
-    global _PASS, _FAIL
-    wall_runs = wall_run_lines(__file__)
-    name = "run children are CPU-bounded (no wall RUN_TIMEOUT_S)"
-    if wall_runs:
-        print(f"FAIL  {name}: run budget is a wall clock at line(s) "
-              f"{sorted(wall_runs)}; use exec_budget.run_program")
-        _FAIL += 1
-    else:
-        print(f"PASS  {name}")
-        _PASS += 1
 
 
 def run_tests():
@@ -632,12 +575,11 @@ def main():
     # THE core proof for this step: an `async def` that does `await
     # asyncio.sleep(0.05)` then `return 42`, driven to completion by
     # `asyncio.run(f())` at the top level, prints the correct value AND
-    # genuinely took at least ~50ms of real wall-clock time -- not ~0ms
-    # (which would mean the `co_await` never actually suspended).
-    # Mirrors test_async_runtime_scaffold.py's own >= 45ms floor, applied
-    # here to a REAL Mojo-source-compiled program for the first time; the
-    # old < 1000ms ceiling is gone (a wall upper bound is load-sensitive,
-    # see test_async_stdout_timed's docstring).
+    # genuinely took ~50ms of real wall-clock time -- not ~0ms (which would
+    # mean the `co_await` never actually suspended) and not some huge
+    # unexplained stall. Mirrors test_async_runtime_scaffold.py's own
+    # >= 45ms / < 1000ms bracketing exactly, applied here to a REAL
+    # Mojo-source-compiled program for the first time.
     test_async_stdout_timed("await_sleep_then_return_driven_by_asyncio_run", """\
 import asyncio
 
@@ -648,7 +590,7 @@ async def f():
 def main():
     result = asyncio.run(f())
     print(result)
-""", "42\n", min_seconds=0.045)
+""", "42\n", min_seconds=0.045, max_seconds=1.0)
 
     # A longer sleep (0.15s) -- confirms the timing isn't a coincidence of
     # one specific duration, and gives a wider margin between the sleep
@@ -663,7 +605,7 @@ async def f():
 def main():
     result = asyncio.run(f())
     print(result)
-""", "7\n", min_seconds=0.13)
+""", "7\n", min_seconds=0.13, max_seconds=1.2)
 
     # A Float64-typed return value through the same await-then-drive path --
     # confirms this isn't hardcoded to int64_t (mirrors
@@ -679,7 +621,7 @@ async def f():
 def main():
     result = asyncio.run(f())
     print(result)
-""", "2.5\n", min_seconds=0.045)
+""", "2.5\n", min_seconds=0.045, max_seconds=1.0)
 
     # A multi-statement body (assignment + a while loop) BEFORE the
     # `await`, ending in a scalar `return` -- confirms ordinary statements
@@ -701,7 +643,7 @@ async def f():
 def main():
     result = asyncio.run(f())
     print(result)
-""", "10\n", min_seconds=0.045)
+""", "10\n", min_seconds=0.045, max_seconds=1.0)
 
     # `x = f()` (no `asyncio.run`) with a body that contains a real `await`
     # too (not just the old zero-suspension-point shape) -- same legitimate
@@ -731,10 +673,10 @@ def main():
     # THE target shape from this step's plan: `inner()` awaits a real sleep
     # and returns 10; `outer()` awaits `inner()` and returns 11. Verifies
     # BOTH the correct final value (composition produces the right answer)
-    # AND real wall-clock timing of at least inner's own sleep duration
-    # (~20ms) -- NOT ~0ms (which would mean the await never really
-    # suspended). (The old upper bound that also excluded a multiple of
-    # the sleep is dropped as load-sensitive; see the header comment.)
+    # AND real wall-clock timing close to inner's own sleep duration (~20ms)
+    # -- NOT ~0ms (which would mean the await never really suspended) and
+    # NOT some multiple of it (which would mean something is polling/
+    # re-running synchronously instead of composing through the scheduler).
     test_async_stdout_timed("outer_awaits_inner_composition", """\
 import asyncio
 
@@ -749,17 +691,17 @@ async def outer():
 def main():
     result = asyncio.run(outer())
     print(result)
-""", "11\n", min_seconds=0.018)
+""", "11\n", min_seconds=0.018, max_seconds=1.0)
 
     # A 3-level composition chain (`c` awaits `b` awaits `a`), each with its
     # OWN real `await asyncio.sleep(...)` -- proves the continuation-
     # resumption mechanism generalizes past exactly one level, AND (per
-    # this step's core correctness bar) that the TOTAL elapsed time is at
-    # least the SUM of all three composed sleeps (0.02 + 0.02 + 0.02 =
-    # 0.06s), not just one sleep's worth (which would mean the inner
-    # awaits were somehow skipped/short-circuited). The old upper bound
-    # is dropped as load-sensitive (see the header comment); a busy-poll
-    # scheduler is still caught by `run_program`'s CPU budget.
+    # this step's core correctness bar) that the TOTAL elapsed time is the
+    # SUM of all three composed sleeps (0.02 + 0.02 + 0.02 = 0.06s), not
+    # just one sleep's worth (which would mean the inner awaits were
+    # somehow skipped/short-circuited) and not something wildly larger
+    # (which would mean a scheduler bug, e.g. a busy-poll instead of a real
+    # suspend/resume).
     test_async_stdout_timed("three_level_composition_chain_timing_is_additive", """\
 import asyncio
 
@@ -780,7 +722,7 @@ async def c():
 def main():
     result = asyncio.run(c())
     print(result)
-""", "111\n", min_seconds=0.05)
+""", "111\n", min_seconds=0.05, max_seconds=1.5)
 
     # THE decisive "real composition, not fake blocking" proof: two
     # INDEPENDENT top-level `asyncio.run(...)`-driven async programs run as
@@ -803,7 +745,7 @@ def main():
     # blocking one, per those tests' own docstrings). This test is kept as
     # an independent sanity check that composition is stable under repeated
     # runs, not as the primary suspension-vs-blocking proof (that burden is
-    # carried by the timing lower bounds on the two tests above).
+    # carried by the timing brackets on the two tests above).
     def test_composition_stable_across_repeated_runs():
         global _PASS, _FAIL
         name = "composition_stable_across_repeated_runs"
@@ -825,7 +767,7 @@ def main():
         try:
             exe = _build_async_program(src)
             for _ in range(3):
-                out = run_program([exe]).stdout.decode()
+                out = subprocess.run([exe], capture_output=True, timeout=RUN_TIMEOUT_S).stdout.decode()
                 if out != "10\n":
                     print(f"FAIL  {name}: expected '10\\n' every run, got {out!r}")
                     _FAIL += 1
@@ -870,7 +812,7 @@ async def g():
 def main():
     result = asyncio.run(f())
     print(result)
-""", "100\n", min_seconds=0.045)
+""", "100\n", min_seconds=0.045, max_seconds=1.0)
 
     # `await` on an arbitrary non-call, non-sleep expression must still be
     # honestly refused through the real build path.
@@ -1103,17 +1045,17 @@ def main():
     import asyncio
     result = asyncio.run(main_driver())
     print(result)
-""", "3\n", min_seconds=0.15)
+""", "3\n", min_seconds=0.15, max_seconds=1.5)
 
     # 2. Beyond the obvious happy path (this project's own established
     # pattern): an `async for` that `break`s out EARLY, only partially
     # consuming the generator (2 of 4 yields). Asserts BOTH the correct
-    # partial accumulation (30, not 100 -- proving `break` genuinely stops
-    # consumption, not just stops accumulating; a loop that kept driving
-    # past the break would print 100) AND that wall-clock time is at least
-    # the TWO sleeps that actually ran. If the generator's coroutine frame
-    # weren't destroyed/abandoned correctly on early exit, this would hang
-    # (if destroy() were never reached) -- a FAIL via `run_program`.
+    # partial accumulation (proving `break` genuinely stops consumption,
+    # not just stops accumulating) AND that wall-clock time reflects only
+    # the TWO sleeps that actually ran, not all four -- if the generator's
+    # coroutine frame weren't destroyed/abandoned correctly on early exit,
+    # this would either hang (if destroy() were never reached) or take
+    # ~4x as long (if the loop kept driving the generator past the break).
     test_async_stdout_timed(
         "async_gen_early_break_stops_consumption_and_cleans_up",
         """\
@@ -1139,7 +1081,7 @@ def main():
     import asyncio
     result = asyncio.run(main_driver())
     print(result)
-""", "30\n", min_seconds=0.15)
+""", "30\n", min_seconds=0.15, max_seconds=1.2)
 
     # 3. Exceptions: a `raise` inside an async generator body (after one
     # real yield) propagates OUT of `async for` as a real, catchable
@@ -1503,8 +1445,6 @@ def main():
     var c = Ctx()
     c.enqueue_async_work[mark]()
 """, "ran\n")
-
-    _run_children_are_cpu_bounded()
 
     if _FAIL:
         print(f"\n{_PASS} passed, {_FAIL} failed")

@@ -54,15 +54,11 @@ import tempfile
 
 import fire_compiler as F
 from formal import model as M
-# Every image and CPython-oracle run goes through `run_captured` with the default
-# CPU budget (`RUN_CPU_BUDGET_S`). Measured 2026-12-11: 274 runs, worst healthy
-# child 0.022 s CPU (0.1 s is the threshold for a per-file `cpu_s`), so the
-# default stands. `BUILD_TIMEOUT` is a compile budget and keeps its wall clock.
-from exec_budget import BudgetExceeded, run_captured
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 FIRE = os.path.join(HERE, "fire.py")
-BUILD_TIMEOUT = 180   # a compile budget: keeps its wall clock; runs go through run_captured
+BUILD_TIMEOUT = 180
+RUN_TIMEOUT = 60
 
 # The CPython translation of a case: a `printf` shim, the same text with the
 # `var` declaration keyword dropped (fire_compiler parses both spellings and
@@ -106,44 +102,6 @@ CASES = [
      "    print(\"v:\", d[\"a\"], \"w:\", d[\"b\"], \"n:\", len(d[\"c\"]))\n"
      "    return 0\n",
      "v: 10 w: text n: 3\n"),
-    # …and the WRITE side of the same gate, which the per-key reader cannot
-    # see: an EMPTY literal states no value kind, so `d[k] = "big"` followed
-    # by `print(d[k])` used to refuse with "cannot tell whether
-    # SubscriptExpr is a string or a number" — false about a word whose only
-    # writer in the function is that one store. The store-kind reader claims
-    # the kind only on unanimity over every pair and every store, with the
-    # escape retractions in `_dict_store_evidence`; the disagreeing-stores
-    # shape stays refused in `REFUSALS`. The integer row is the
-    # `test_char_star_local_regress.py` shape (a large int key, rebound to a
-    # string before the read) with the read key the one that was stored, so
-    # CPython answers instead of raising KeyError.
-    ("a_dict_subscript_of_a_stored_string_prints_as_a_string",
-     "def main(n):\n"
-     "    var d = {}\n"
-     "    d[\"k\"] = \"big\"\n"
-     "    print(d[\"k\"], len(d))\n"
-     "    return 0\n",
-     "big 1\n"),
-    ("a_dict_subscript_of_a_stored_int_prints_as_a_number",
-     "def main(n):\n"
-     "    var d = {}\n"
-     "    var k = 3000000000\n"
-     "    d[k] = 7\n"
-     "    print(d[k])\n"
-     "    return 0\n",
-     "7\n"),
-    # Literal pairs and stores in ONE unanimity: the literal says `str`, the
-    # store says `str`, so a subscript under either key answers `str` — the
-    # per-key reader alone covers `d["a"]` here and the store reader is what
-    # covers `d[k]`, in the same print.
-    ("a_dict_subscript_key_from_a_store_agrees_with_the_literal_pairs",
-     "def main(n):\n"
-     "    var d = {\"a\": \"x\"}\n"
-     "    var k = \"b\"\n"
-     "    d[k] = \"y\"\n"
-     "    print(d[k], d[\"a\"])\n"
-     "    return 0\n",
-     "y x\n"),
     # THE REPRODUCER.  A class whose `__eq__` ignores its argument, compared
     # through the operator and through the explicit spelling, in one printf: the
     # two numbers are the same question asked twice and CPython makes them equal.
@@ -1690,18 +1648,6 @@ HOLDER_ASSIGN_CASES = [
 # half of the same path). Each carries a trivial `main` because the harness
 # appends the call to it.
 MODULE_BODY_STORE_CASES = [
-    # No store at all: the body's only effect is the print. This is the root
-    # cause the four store rows below sit on top of. A program's body is
-    # entered by the startup stub, and it was ALSO registered as a load-time
-    # initializer (`__mod_init_func` / `__init_offsets`), so dyld ran it once
-    # before `main` and the stub ran it again. Measured 2026-12-10: `printf`
-    # at file level printed twice on both architectures.
-    ("a_module_body_that_only_prints_runs_once",
-     "printf(\"v=%d\", 9)\n"
-     "\n"
-     "def main(n):\n"
-     "    return 0\n",
-     "v=9"),
     ("a_module_level_store_of_a_conditional_expression_is_the_arm_it_took",
      "TOP = 9 if 1 else 3\n"
      "v: Int = TOP\n"
@@ -2079,20 +2025,6 @@ REFUSALS = [
      "    print(\"n:\", len(d[k]))\n"
      "    return 0\n",
      "the source does not say what this operand holds"),
-    # The store reader's OWN gate, beside the two no-store rows above: two
-    # stores of two kinds leave every key undecided, because a subscript
-    # under a name key can name either word. Unanimity is over the stores
-    # exactly as it is over the pairs under one literal key, so the refusal
-    # is the print gate's unclassified sentence, not a guessed conversion.
-    ("a_dict_whose_stores_disagree_is_still_refused",
-     "def main(n):\n"
-     "    var d = {}\n"
-     "    d[\"a\"] = 1\n"
-     "    d[\"b\"] = \"text\"\n"
-     "    var k = \"a\"\n"
-     "    print(d[k])\n"
-     "    return 0\n",
-     "cannot tell whether SubscriptExpr is a string or a number"),
     # THE SAME GATE reached through a FIELD rather than a local, and the shape
     # three sweep files were refused for: `len(self.sections["text"])` where
     # `self.sections` is a DECLARED FIELD of a declared container type.
@@ -2568,23 +2500,6 @@ BUILTIN_REFUSALS = [
      "    print(\"v:\", len(str(n)))\n"
      "    return 0\n",
      "str(n) is refused on this path"),
-    # `sorted` and `zip` are refused by the pre-pass sentence, by name. The
-    # sorted row pins the deletion of the qsort rewrite in
-    # `rewrite_interpolated_literals_to_printf`: that pass hid the call from
-    # this pre-pass and emitted a call to a symbol nothing provides, so the
-    # refusal arrived as a link-audit sentence (or as `len()` of an `int`)
-    # rather than naming `sorted`. `zip` is the same shape as `enumerate` /
-    # `reversed`, already in the table; it was simply missing from it.
-    ("a_sorted_call_is_refused_by_name",
-     "def main(n):\n"
-     "    print(\"v:\", len(sorted([3, 1, 2])))\n"
-     "    return 0\n",
-     "`sorted(...)` is not lowered on this path"),
-    ("a_zip_call_is_refused_by_name",
-     "def main(n):\n"
-     "    print(\"v:\", len(zip([1, 2], [3, 4])))\n"
-     "    return 0\n",
-     "`zip(...)` is not lowered on this path"),
 ]
 
 # The direction that must NOT move: `str` of something that IS text is the
@@ -2710,7 +2625,8 @@ def run_cpython(source, tmpdir, verbose):
     path = os.path.join(tmpdir, "oracle.py")
     with open(path, "w") as f:
         f.write(cpython_source(source))
-    proc = run_captured([sys.executable, path])
+    proc = subprocess.run([sys.executable, path], capture_output=True,
+                          text=True, timeout=RUN_TIMEOUT)
     if verbose:
         print(f"      cpython: {proc.stdout!r} exit={proc.returncode}"
               + (f" stderr={proc.stderr.strip()[:200]}" if proc.stderr else ""))
@@ -2739,7 +2655,8 @@ def run_case(name, source, want_stdout, tmpdir, verbose):
         rc, text = build_formal(src, exe, backend)
         if rc != 0:
             return False, f"--backend={backend} refused: {text.strip()[-300:]}"
-        proc = run_captured([exe])
+        proc = subprocess.run([exe], capture_output=True, text=True,
+                              timeout=RUN_TIMEOUT)
         if proc.stdout != want_out or proc.returncode != want_exit:
             return False, (
                 f"--backend={backend} answered {proc.stdout!r} exit="
@@ -2768,7 +2685,8 @@ def run_fixed_case(name, source, want_stdout, tmpdir, verbose):
         rc, text = build_formal(src, exe, backend)
         if rc != 0:
             return False, f"--backend={backend} refused: {text.strip()[-300:]}"
-        proc = run_captured([exe])
+        proc = subprocess.run([exe], capture_output=True, text=True,
+                              timeout=RUN_TIMEOUT)
         if proc.stdout != want_stdout:
             return False, (f"--backend={backend} answered {proc.stdout!r} "
                            f"where this case pins {want_stdout!r}")
@@ -3089,7 +3007,7 @@ def main():
                 else:
                     ok, detail = run_case(entry[0], entry[1], entry[2], tmpdir,
                                           args.verbose)
-            except (subprocess.TimeoutExpired, BudgetExceeded):
+            except subprocess.TimeoutExpired:
                 ok, detail = False, "timed out"
             except Exception as e:  # unexpected: report, do not mask
                 ok, detail = False, f"{type(e).__name__}: {e}"

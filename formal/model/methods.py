@@ -1945,7 +1945,7 @@ def _is_integer_expression(fn, e, depth=0) -> bool:
     inference.
 
     The conservative direction, and it is the only one available: this path's
-    shared type reader (`formal.type_vocab.infer_expr`) answers a bare name with the
+    shared type reader (`formal.types.infer_expr`) answers a bare name with the
     DEFAULT INTEGER TYPE, so it cannot tell `k` (an `Int`) from `q` (a pointer)
     and using it here would scale `p + q`.  So a name counts only when the
     function DECLARES it as one of `INT_TYPE_CTORS`, a literal counts because a
@@ -3396,18 +3396,6 @@ def subscript_base_lowering(fn, obj, decls: dict, functions: dict = None,
     from a caller whose argument this image cannot place. The census above is
     the number that decides it, and it is why the fallback stays.
     """
-    # A declared LIST/TUPLE base is a `[count][e…]` BLOB, not a pointer to its
-    # element: the count at offset 0 is not a value, and the element address is
-    # `base + BLOB_HEADER_BYTES + i*stride`. `dereference_lowering` would answer
-    # "load" for the blob pointer and drop the header, so `bs[0]` returned the
-    # count (the list length) instead of the first element. The declared
-    # container names the spelling outright; no call-site inference is needed,
-    # and an unannotated/pointer parameter must still take the "load" spelling.
-    if isinstance(obj, F.IdentExpr):
-        _ann, _pointee = _receiver_declared_annotation(fn, obj, decls)
-        _base = annotation_base_name(_ann) if _ann else None
-        if _base in frozenset({"List", "Tuple", "Dict"}):
-            return ("blob", 8, False, None)
     how, why = dereference_lowering(fn, obj, decls, functions, structs_by_name,
                                     index_scaled=True)
     if how is not None:
@@ -4156,7 +4144,7 @@ MLIR_BOOL_METHODS = {
                      "holds, and an unannotated word is an integer here, so "
                      "`(receiver != 0)` would answer 1 for a `char *` that "
                      "happens to be non-null. The missing thing is the DECLARED "
-                     "TYPE and not a kind: `formal.type_vocab.BOOL_TYPE_NAMES` "
+                     "TYPE and not a kind: `formal.types.BOOL_TYPE_NAMES` "
                      "names the annotations that carry it and "
                      "`model.annotation_is_bool` is the one reader of them. "
                      "Annotate the receiver `Bool`",
@@ -4409,28 +4397,8 @@ EMITTER_BUILTINS = {
     "range": "range_list",
     "len": "len",
     "print": "print",
-    # Both names fold an integer LITERAL through the one method both emitters
-    # define for the shape (`_emit_text_conversion_literal`); a run-time
-    # value is refused downstream. There is no `_emit_str`/`_emit_repr`:
-    # the suffixes here used to claim there were, which is what
-    # `check_emitter_builtin_agreement` measured.
-    "str": "text_conversion_literal",
-    "repr": "text_conversion_literal",
-    # `bool` was here for one day (2026-11-29, `f85a05449`) with an arm64-only
-    # `_emit_bool`, and it is GONE. The arm compared the lowered expression's
-    # ONE word against zero, which is `bool(5)` correct and `bool(a)` for an
-    # `Optional[...]` a plausible wrong number: the answer there is "does this
-    # optional HAVE a value", not "is its payload word non-zero", and the
-    # arm64 image printed `1` for `var a: Optional[Bool] = None` where CPython
-    # prints `0`. x86_64 never had the arm, so the two backends also disagreed
-    # about whether the spelling was supported at all. `NOT_LOWERED_BUILTINS`
-    # is the settled answer (one sentence for both backends, naming the
-    # compare-and-normalize that would have to be written out), and
-    # `test_formal_optional.py`'s two `bool(...)` refusal rows pin it.
-    "sorted": "sorted",
-    "list": "list",
-    "sum": "sum",
-    "enumerate": "enumerate",
+    "str": "str",
+    "repr": "repr",
     # `ord`, `chr` and `hash` are here for a reason that is not "the backend can
     # do them": ONE of them can and two cannot, and all three reached the LINKER
     # as dangling symbols before, because a name absent from this table is a
@@ -4445,18 +4413,6 @@ EMITTER_BUILTINS = {
 }
 
 
-# The `EMITTER_BUILTINS` names that an emitter REFUSES by name instead of
-# lowering. Both emitters dispatch these in the same `if name == …` chain as the
-# lowered names, because the chain is what owns every builtin the backend has an
-# opinion about, and each arm raises a refusal rather than emitting code. They
-# are in `EMITTER_BUILTINS` for that dispatch and for `FRAME_VARIADIC_BUILTIN_CALLS`,
-# but they are NOT lowered, so the pre-pass in `not_lowered_builtin_refusal` must
-# not defer them to the emitter: deferring is what let the emitter's own
-# `is refused on this path: …` sentence stand in for the table's
-# `is not lowered on this path …` one, and the proof census marks only the latter.
-EMITTER_REFUSED_BY_NAME = frozenset({"sorted", "list", "sum", "enumerate"})
-
-
 def emitter_lowers(name: str) -> bool:
     """True when a backend's call emitter lowers a call to `name` ITSELF.
 
@@ -4464,12 +4420,6 @@ def emitter_lowers(name: str) -> bool:
     name == …` chains all have to answer the same way, asked here once.
     """
     return name in EMITTER_BUILTINS
-
-
-def emitter_answers(name: str) -> bool:
-    """True when an emitter LOWERS `name` to code, as opposed to dispatching it
-    only to refuse it. `emitter_lowers` minus `EMITTER_REFUSED_BY_NAME`."""
-    return emitter_lowers(name) and name not in EMITTER_REFUSED_BY_NAME
 
 
 def builtin_function(name: str):

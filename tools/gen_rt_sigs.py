@@ -8,7 +8,7 @@ runtime headers declare.
 The headers are the single source of truth.  `GimpleGen._KNOWN_SIGS` is a
 hand-written table of 606 of these; the headers declare about 1,070.  A call
 to one of the other ~460 used to get no argument coercion at all (see
-`mojo/middle/rt_call.py`, the call-argument hole.
+doc/GIR.md, "the call-argument hole").
 
 The generated table is `name -> [ret, param0, param1, ...]`, C spellings, with
 a trailing '...' for a variadic function.  A list, not a tuple, on purpose: a
