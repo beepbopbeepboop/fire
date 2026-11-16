@@ -799,6 +799,18 @@ def test_bracket_param_default_is_captured():
     check("bracket_param_default_is_not_in_param_defaults",
           'y' not in (fd.param_defaults or {}), repr(fd.param_defaults))
 
+    # The ANNOTATED spelling is the same declaration. `_capture_bracket_param
+    # _annotation` used to consume `= 4` into the annotation text ("Int = 4"),
+    # so the default had no table entry and an omitted bracket parameter read
+    # as required (a spurious `failed to infer parameter 'y'`).
+    fda = _named(_parse('def fa[T, y: Int = 4]():\n    return y\n'), 'fa')
+    check("annotated_bracket_param_keeps_its_type",
+          (fda.comptime_param_annotations or {}).get('y') == 'Int',
+          repr(getattr(fda, 'comptime_param_annotations', None)))
+    ya = (fda.comptime_param_defaults or {}).get('y')
+    check("annotated_bracket_param_default_is_captured",
+          isinstance(ya, N.IntLiteral) and ya.value == 4, repr(ya))
+
     # A parameter with no default is absent from the table, not present with
     # a None value — "no default" and "a default of None" must stay
     # distinguishable, because the former is what makes an unsupplied
@@ -907,6 +919,78 @@ def test_comptime_rhs_misparse_is_refused():
                   "%s: %s" % (type(e).__name__, e))
 
 
+def test_let_declaration_parses_as_vardecl():
+    # `let` in statement position is a declaration sigil like `var`. It used to fall
+    # through to expression parsing, yielding ExprStmt(IdentExpr('let')) and a
+    # separate AssignStmt, so the declaration silently vanished from the tree.
+    from fire_compiler import VarDecl, ExprStmt, IdentExpr, AssignStmt
+    fn = _fns(_parse("def main():\n    let a = 2.5\n"))[0]
+    check("let_body_is_one_statement", len(fn.body) == 1, repr(fn.body))
+    if fn.body:
+        s = fn.body[0]
+        check("let_is_vardecl", isinstance(s, VarDecl), type(s).__name__)
+        if isinstance(s, VarDecl):
+            check("let_vardecl_name", s.name == "a", repr(s.name))
+            check("let_vardecl_value_is_float",
+                  type(s.value).__name__ == "FloatLiteral", type(s.value).__name__)
+        check("let_is_not_identexpr_stmt",
+              not (isinstance(s, ExprStmt) and isinstance(s.value, IdentExpr)
+                   and s.value.name == 'let'))
+    # `var` and `let` agree on every declaration shape: an annotation is kept,
+    # and a `let` after a `var` is its own VarDecl.
+    fn2 = _fns(_parse("def main():\n    let b: Int = 3\n"))[0]
+    s2 = fn2.body[0] if fn2.body else None
+    check("let_annotated_is_vardecl", isinstance(s2, VarDecl), type(s2).__name__)
+    if isinstance(s2, VarDecl):
+        check("let_annotated_keeps_type", s2.type_ann is not None)
+    fn3 = _fns(_parse("def main():\n    var c = 1\n    let d = 2\n"))[0]
+    kinds = [type(s).__name__ for s in fn3.body]
+    check("var_then_let_both_vardecl", kinds == ["VarDecl", "VarDecl"], repr(kinds))
+
+
+def test_string_default_ends_its_sub_stream():
+    """`def f[S: StringLiteral = "x"]` must PARSE and keep the string default.
+
+    A bracket-parameter default is re-parsed from its own token SPAN, and that
+    sub-stream has no EOF unless one is added. `Parser._advance` never steps
+    past the last token, so a span ending in a STRING left
+    `while self._peek().kind == "STRING"` (implicit concatenation) spinning
+    forever, appending to a list: ~35 GB of footprint in minutes, and the
+    benchmark closure compile in test_stdlib_dylib_lazy_undefined_refs_probes
+    p7 hit it. The alarm turns a regression into a failure in seconds instead
+    of a machine-wide memory event.
+    """
+    import signal
+
+    class _Hang(Exception):
+        pass
+
+    def _alarm(*_):
+        raise _Hang()
+
+    old = signal.signal(signal.SIGALRM, _alarm)
+    signal.setitimer(signal.ITIMER_REAL, 5.0)
+    try:
+        stmts = _parse('def f[S: StringLiteral = "x"]() -> Int:\n    return 1\n')
+        hung = False
+    except _Hang:
+        hung = True
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, old)
+    check("string_default_does_not_hang_the_parser", not hung,
+          "parse still running after 5s: the sub-stream has no EOF")
+    if hung:
+        return
+    fn = stmts[0]
+    check("string_default_parses_to_a_function", isinstance(fn, N.FunctionDef),
+          repr(type(fn)))
+    # Adjacent literals in the default still concatenate (the loop's purpose).
+    stmts2 = _parse('def g[S: StringLiteral = "a" "b"]() -> Int:\n    return 1\n')
+    check("adjacent_string_default_parses", isinstance(stmts2[0], N.FunctionDef),
+          repr(type(stmts2[0])))
+
+
 def run_tests():
     print("=" * 70)
     print("PARSER: new-modular syntax")
@@ -915,11 +999,13 @@ def run_tests():
                test_imm_convention, test_struct_where,
                test_multi_target_comptime, test_nested_target_comptime, test_fn_type_in_subscript,
                test_decorated_import, test_multi_statement_result,
+               test_let_declaration_parses_as_vardecl,
                # Both sides of this merge appended a case to the same list
                # and neither was a revert of the other: this branch brought
                # the bracket/comptime cases, master brought the struct-param
                # trait bounds. The union, each name once.
                test_struct_param_trait_bounds,
+               test_string_default_ends_its_sub_stream,
                test_used_idents_covers_new_syntax,
                test_bracket_mixing_keyword_and_positional,
                test_bracket_param_default_is_captured,

@@ -35,11 +35,21 @@ def compile_mojo_to_gimple_exe(mojo_src: str, filename: str = '') -> str:
     """Compile mojo source to GIMPLE executable, return path to executable. A
     `filename` ending in `.py` compiles the text as Python source (Python scoping
     rules apply to nested defs)."""
-    from gimple_codegen import compile_to_gimple
+    from gimple_codegen import compile_to_gimple, compile_to_gimple_with_cpp
+
+    # A program with a generator the C++20 path lowers (`gimple_check_all_idiom`)
+    # has a companion .cpp that must be built and linked. That is the build the
+    # generator runner already does through the production linker, so reuse it
+    # rather than refuse the program: this is what `fire.py build` does.
+    if filename:
+        c_code, cpp_code = compile_to_gimple_with_cpp(mojo_src, filename=filename)
+    else:
+        c_code, cpp_code = compile_to_gimple_with_cpp(mojo_src)
+    if cpp_code.strip():
+        import test_gimple_generator_runner as _gen_runner
+        return _gen_runner._build_generator_program_from_code(c_code, cpp_code)
 
     with tempfile.NamedTemporaryFile(mode='w', suffix='.c', delete=False) as f:
-        # Compile mojo to GIMPLE C code
-        c_code = compile_to_gimple(mojo_src, filename=filename) if filename else compile_to_gimple(mojo_src)
         f.write(c_code)
         c_file = f.name
 
@@ -253,12 +263,18 @@ def test_gimple_stdout(name: str, mojo_src: str, expected_stdout: str, filename:
     exe_path = None
     try:
         exe_path = compile_mojo_to_gimple_exe(mojo_src, filename)
-        out = run_executable_stdout(exe_path)
+        # The exit code and stderr are kept for the failure message: an empty
+        # stdout with exit 0 and an empty stdout after a crash are different
+        # bugs, and a bare `got ''` cannot tell them apart.
+        _r = subprocess.run([exe_path], capture_output=True, timeout=RUN_TIMEOUT_S,
+                            env=_SCRIBBLE_ENV)
+        out = _r.stdout.decode('utf-8', errors='replace')
         if out == expected_stdout:
             print(f"PASS  {name}")
             _PASS += 1
         else:
-            print(f"FAIL  {name}: expected stdout {expected_stdout!r}, got {out!r}")
+            print(f"FAIL  {name}: expected stdout {expected_stdout!r}, got {out!r} "
+                  f"(exit {_r.returncode}, stderr {_r.stderr[-200:]!r})")
             _FAIL += 1
     except subprocess.TimeoutExpired as e:
         # A timeout is LOAD, not a wrong answer: these are 30s/10s
@@ -2328,6 +2344,19 @@ def mk(s: str):
 def main():
     print(mk("x"))
 """, "x!\n")
+
+    # A function returning a subscript of a tuple local must be declared to
+    # return the slot's type (e.g. `char *` for a string element), not the
+    # int64_t default — otherwise the string pointer prints in decimal.
+    test_gimple_stdout(
+        "gimple_tuple_index_return_type", """\
+def f():
+    args = ("a", "b")
+    return args[0]
+
+def main():
+    print(f())
+""", "a\n")
 
     # The shape the bug was reported for (`http.server._main`'s
     # `DualStackServerMixin.finish_request`): a PARAMETER rebound before the
@@ -5067,9 +5096,9 @@ print(type(b) == bytes, len(b) == 3, b == b'abc')
 s = "é"
 print(s.encode("ascii", "replace"))
 print(s.encode("ascii", "ignore"))
-print(b"\xff".decode("ascii", "replace"))
+print(b"\\xff".decode("ascii", "replace"))
 try:
-    b"\xff\xfe".decode("utf-8")
+    b"\\xff\\xfe".decode("utf-8")
 except UnicodeDecodeError:
     print("utf-8 decode refused malformed")
 """)
@@ -6817,6 +6846,69 @@ def main() raises:
     print("done")
 """, "enter a\nbody a\nexit a\ncaught\ndone\n")
 
+    # scriptutil traceback_cm shape (part 2, no plain-assignment capture dep):
+    # nested @contextlib.contextmanager generator, single yield, try/except/finally
+    # around yield, reads an enclosing var local (capturable), instantiated and
+    # used as a context manager. Normal and exception paths exercise the
+    # contextmanager protocol: on body exception the generator receives it at
+    # the yield point (so finally/cleanup runs); re-raise propagates out.
+    test_gimple_stdout("gimple_contextmanager_nested_generator_captures_var_and_handles_exceptions",
+                       """\
+import contextlib
+
+def run(mode):
+    var show = "show"
+    @contextlib.contextmanager
+    def cm():
+        try:
+            yield 7
+        finally:
+            print("fin-" + show)
+
+    m = cm()
+    try:
+        with m as v:
+            print("body-" + str(v))
+            if mode == "boom":
+                raise ValueError("x")
+    except ValueError:
+        print("caught")
+
+def main():
+    run("ok")
+    print("---")
+    run("boom")
+""", "body-7\nfin-show\n---\nbody-7\nfin-show\ncaught\n")
+
+    # Module-level `@contextlib.contextmanager` with a PARAMETER, a computed
+    # value captured across the yield, and a `finally` that restores state:
+    # the exact shape of mojo/middle/coro.py's `pinned` (the generator the
+    # compiled path used to refuse whole-module, bugs/CODEGEN_contextmanager_
+    # generator_refused.md). Used both on the normal path and through a raise
+    # out of the `with` body, so the restore runs and the exception still
+    # reaches the outer handler.
+    test_gimple_stdout("gimple_user_contextmanager_param_restore_finally",
+                       """\
+import contextlib
+
+@contextlib.contextmanager
+def pinned(mode: String):
+    var prev = mode + "_prev"
+    try:
+        yield len(mode)
+    finally:
+        print("restore " + prev)
+
+def main() raises:
+    with pinned("cpp") as n:
+        print("body " + str(n))
+    try:
+        with pinned("stack"):
+            raise ValueError("boom")
+    except ValueError:
+        print("caught")
+""", "body 3\nrestore cpp_prev\nrestore stack_prev\ncaught\n")
+
     # Rebuilding a string from its characters must still be right now that the
     # character strings are shared and never freed: `out + ch` frees its own
     # conversion temp only for a number, never for a character (a free of a
@@ -7079,7 +7171,7 @@ def main():
     s[(1, 2)] = "R"
     print(s[(1, 2)], len(s))
 main()
-""", "1 1\nTrue 1\n3.5 1\nR 1\n")
+""", "True 1\nTrue 1\n3.5 1\nR 1\n")
 
     # The string half of the same seam: a string slot built by a CALL, not a
     # literal. A homogeneous string tuple used to record no kinds, so the key
@@ -12138,7 +12230,7 @@ def shapes():
     print(g)
 
 shapes()
-""", "[('k', R<a>)]\n{'p': R<a>, 'q': Q(y='b')}\n")
+""", "[('k', R<a>)]\n{'p': R<a>, 'q': Q<b>}\n")
 
     # The three DERIVED containers, which is where a struct value stopped
     # being its own `__repr__` even though the dict's own repr was already
@@ -13524,6 +13616,221 @@ main()
             _FAIL += 1
 
     test_cross_module_ctor_scalar_field_type()
+
+    # Cross-module half (commit 68802e723 fixed the module-local half): a MODULE-scope class attribute whose value names a global the
+    # module IMPORTS (`from m import S`) was never stored. The module-local
+    # store (`_module_class_attr_global_stores`) gated on this module's own
+    # globals only, so C().name read 0 (int) / None (str) while CPython prints
+    # `x`. The imported global is a `var` in a .mojo sibling (module_loader
+    # exports only `var` globals), read through its defining module's accessor.
+    def test_module_class_attr_from_imported_global():
+        global _PASS, _FAIL, _TIMEOUT
+        name = "module_class_attr_from_imported_global"
+        defn = 'var S = "x"\nvar N = 7\n'
+        use = ("from xmodclsattr_defn import S, N\n"
+               "\n"
+               "class C():\n"
+               "    var name = S\n"
+               "    val = N + 1\n"
+               "\n"
+               "def main():\n"
+               "    print(C().name)\n"
+               "    print(C().val)\n"
+               "\n"
+               "main()\n")
+        try:
+            out = _compile_two_files_do_imports_and_run(
+                'xmodclsattr_defn.mojo', defn, 'xmodclsattr_use.mojo', use)
+        except subprocess.TimeoutExpired as e:
+            print(f"TIMEOUT {name}: {e}")
+            _TIMEOUT += 1
+            return
+        except Exception as e:
+            print(f"FAIL  {name}: {e}")
+            _FAIL += 1
+            return
+        if out == "x\n8\n":
+            print(f"PASS  {name}")
+            _PASS += 1
+        else:
+            print(f"FAIL  {name}: expected 'x\\n8\\n', got {out!r}")
+            _FAIL += 1
+
+    test_module_class_attr_from_imported_global()
+
+    # A module-scope `var` initialised from a CALL to a same-file `def`,
+    # imported by name. The defining module types the global from the
+    # callee's return type (int64_t here, double for a Float64 return); the
+    # export table used to answer `void *` for every call-valued RHS, so the
+    # importer's extern disagreed with the accessor and gcc rejected the TU:
+    # "conflicting types for '<mod>__mojo_global_get_N'".
+    def _test_imported_call_initialized_global(name, defn, use_src, expect):
+        global _PASS, _FAIL, _TIMEOUT
+        try:
+            out = _compile_two_files_do_imports_and_run(
+                'xmodint_defn.mojo', defn, 'xmodint_use.mojo', use_src)
+        except subprocess.TimeoutExpired as e:
+            print(f"TIMEOUT {name}: {e}")
+            _TIMEOUT += 1
+            return
+        except Exception as e:
+            print(f"FAIL  {name}: {e}")
+            _FAIL += 1
+            return
+        if out == expect:
+            print(f"PASS  {name}")
+            _PASS += 1
+        else:
+            print(f"FAIL  {name}: expected {expect!r}, got {out!r}")
+            _FAIL += 1
+
+    _test_imported_call_initialized_global(
+        "imported_call_initialized_global_int",
+        "def g():\n    return 7\n\nvar N = g()\n",
+        "from xmodint_defn import N\n\ndef main():\n    print(N)\n\nmain()\n",
+        "7\n")
+
+    _test_imported_call_initialized_global(
+        "imported_call_initialized_global_float",
+        "def h() -> Float64:\n    return 2.5\n\nvar F = h()\n",
+        "from xmodint_defn import F\n\ndef main():\n    print(F)\n\nmain()\n",
+        "2.5\n")
+
+    # Call-valued RHS shapes the export's text scan does not model. The
+    # definer types `var N = g() + 1` as int64_t (a BinOp, not a whole call)
+    # and `var N = k()` as char * (k is unannotated, so its return comes from
+    # the body). The text scan answered void * and int64_t, so the importer's
+    # extern disagreed with the accessor the definer emits in the same unit:
+    # "conflicting types for '<mod>__mojo_global_get_N'". The importer must
+    # take the definer's own final type.
+    _test_imported_call_initialized_global(
+        "imported_call_initialized_global_binop",
+        "def g():\n    return 7\n\nvar N = g() + 1\n",
+        "from xmodint_defn import N\n\ndef main():\n    print(N)\n\nmain()\n",
+        "8\n")
+
+    _test_imported_call_initialized_global(
+        "imported_call_initialized_global_unannotated_str",
+        "def k():\n    return \"a\"\n\nvar N = k()\n",
+        "from xmodint_defn import N\n\ndef main():\n    print(N)\n\nmain()\n",
+        "a\n")
+
+    # The same disagreement for RHS shapes with no callee at all. The export
+    # scan types a non-literal expression `void *` and every container
+    # literal `void *`, while `_phase17_value_type` types them `int64_t` /
+    # `MojoList *` / `MojoDict *`; measured on this tree, each of these three
+    # was a "conflicting types for '<mod>__mojo_global_get_N'" before the
+    # importer took the definer's final accessor type. They exercise the
+    # BinOp / ListExpr / DictExpr rows of that one table, so a future edit
+    # that narrows the fix back to "call shapes" is caught here.
+    _test_imported_call_initialized_global(
+        "imported_expression_initialized_global_binop",
+        "var N = 1 + 2\n",
+        "from xmodint_defn import N\n\ndef main():\n    print(N)\n\nmain()\n",
+        "3\n")
+
+    _test_imported_call_initialized_global(
+        "imported_container_initialized_global_list",
+        "var N = [1, 2, 3]\n",
+        "from xmodint_defn import N\n\ndef main():\n    print(N[0])\n\nmain()\n",
+        "1\n")
+
+    _test_imported_call_initialized_global(
+        "imported_container_initialized_global_dict",
+        "var N = {\"a\": 4}\n",
+        "from xmodint_defn import N\n\ndef main():\n    print(N[\"a\"])\n\nmain()\n",
+        "4\n")
+
+    # A FLOAT module-scope `var` imported by name. The defining module declared
+    # its global `int` (the VarDecl pre-scan's catch-all arm had no FloatLiteral
+    # row) and its initializer `0` (`_extract_init_expr` had no float row), so
+    # the accessor came out `int64_t` against the importer's `extern double`:
+    # "conflicting types for '<mod>__mojo_global_get_F'", and the value read
+    # back as 0 even when the types agreed. Both the bare read and a class
+    # attribute initialised from the import must print the float.
+    def test_imported_float_global():
+        global _PASS, _FAIL, _TIMEOUT
+        name = "imported_float_global"
+        defn = 'var F = 2.5\n'
+        use = ("from xmodattr_defn import F\n"
+               "\n"
+               "class C():\n"
+               "    var fl = F\n"
+               "\n"
+               "def main():\n"
+               "    print(F)\n"
+               "    print(C().fl)\n"
+               "\n"
+               "main()\n")
+        try:
+            out = _compile_two_files_do_imports_and_run(
+                'xmodattr_defn.mojo', defn, 'xmodattr_use.mojo', use)
+        except subprocess.TimeoutExpired as e:
+            print(f"TIMEOUT {name}: {e}")
+            _TIMEOUT += 1
+            return
+        except Exception as e:
+            print(f"FAIL  {name}: {e}")
+            _FAIL += 1
+            return
+        if out == "2.5\n2.5\n":
+            print(f"PASS  {name}")
+            _PASS += 1
+        else:
+            print(f"FAIL  {name}: expected '2.5\\n2.5\\n', got {out!r}")
+            _FAIL += 1
+
+    test_imported_float_global()
+
+    # The same defect from the definer side, no import involved: a module-scope
+    # `var F = g()` whose callee returns a float. Every RHS-to-type arm answered
+    # `int64_t` for it (the call arms only let pointers through), so the global
+    # was a box and `print(F)` read the double's bit pattern as an integer.
+    def test_float_global_from_call_same_module():
+        global _PASS, _FAIL, _TIMEOUT
+        name = "float_global_from_call_same_module"
+        src = ("def g():\n"
+               "    return 2.5\n"
+               "\n"
+               "var F = g()\n"
+               "\n"
+               "def main():\n"
+               "    print(F)\n"
+               "\n"
+               "main()\n")
+        try:
+            with tempfile.TemporaryDirectory() as wd:
+                entry = os.path.join(wd, 'floatcall_same.mojo')
+                open(entry, 'w').write(src)
+                from gimple_codegen import compile_to_gimple
+                c_code = compile_to_gimple(src, do_imports=False, filename=entry)
+                c_file = os.path.join(wd, 'floatcall_same.c')
+                exe_file = os.path.join(wd, 'floatcall_same.exe')
+                open(c_file, 'w').write(c_code)
+                runtime_dir = os.path.join(HERE, 'runtime')
+                result = subprocess.run(
+                    [find_gcc(), '-fgimple', f'-I{runtime_dir}', '-o', exe_file,
+                     c_file, os.path.join(runtime_dir, 'fire_runtime.c')],
+                    capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+                if result.returncode != 0:
+                    raise RuntimeError(f"gcc -fgimple failed: {result.stderr[:300]}")
+                out = run_executable_stdout(exe_file)
+        except subprocess.TimeoutExpired as e:
+            print(f"TIMEOUT {name}: {e}")
+            _TIMEOUT += 1
+            return
+        except Exception as e:
+            print(f"FAIL  {name}: {e}")
+            _FAIL += 1
+            return
+        if out == "2.5\n":
+            print(f"PASS  {name}")
+            _PASS += 1
+        else:
+            print(f"FAIL  {name}: expected '2.5\\n', got {out!r}")
+            _FAIL += 1
+
+    test_float_global_from_call_same_module()
 
     # The `sizeof`/`fnaddr` accessor helpers are file-scope `static`s, and every
     # module's parts land in ONE translation unit, so the sets that decide
@@ -14976,8 +15283,18 @@ def main():
                   test_namedtuple_mixed_literal_types_is_refused,
                   test_namedtuple_tuple_protocol_is_refused_by_name,
                   test_nested_class_attr_reads_enclosing_local_regression,
+                  test_nested_class_in_method_captures_enclosing_param_regression,
                   test_nested_class_attr_from_str_param_regression,
                   test_nested_class_var_attr_from_str_param_regression,
+                  test_nested_class_var_attr_annotated_from_str_param_regression,
+                  test_nested_class_attr_annotated_from_str_param_regression,
+                  test_nested_class_var_attr_from_enclosing_local_regression,
+                  test_nested_class_var_attr_method_read_regression,
+                  test_nested_class_var_attr_rebind_after_construction_regression,
+                  test_nested_class_var_attr_instance_write_shadows_regression,
+                  test_module_class_attr_from_module_global_regression,
+                  test_module_class_attr_bare_and_int_from_module_global_regression,
+                  test_module_class_attr_expr_over_module_globals_regression,
                   test_nested_class_attr_expr_over_str_param_regression,
                   test_instance_write_shadows_class_attr_regression,
                   test_nested_class_attr_rebind_after_construction_regression,
@@ -15117,6 +15434,43 @@ def main():
 """, "5\n7\n")
 
 
+def test_nested_class_in_method_captures_enclosing_param_regression():
+    """Regression: a `class` statement inside a struct METHOD, whose attribute
+    captures the method's parameter. The class-capture save/restore emits the
+    address of the `_classattr_` cell global for its unwind record, and a
+    method body is `__GIMPLE`-tagged, where `-fgimple` rejects
+    `&<variable>`: the whole program failed to compile with
+    "expected expression before '(' token". The capture must behave exactly
+    as it does from a plain function, including per-execution cells.
+
+    The enclosing method returns an `int`, deliberately: a POINTER-returning
+    function's `__GIMPLE` tag is not honoured by gcc's parser at all (measured;
+    see `_alloc_C`'s shape), so a pointer-returning method would pass even
+    with the address-of emitted and would not pin this bug."""
+    test_gimple_stdout("gimple_nested_class_in_method_captures_param", """\
+class Outer:
+    def make(self, n: int):
+        class C:
+            def get(self):
+                return n
+        return C().get()
+
+    def twice(self, n: int) -> int:
+        class C:
+            def get(self):
+                return n
+        a = C()
+        b = C()
+        return a.get() * 10 + b.get()
+
+def main():
+    print(Outer().make(3))
+    o = Outer()
+    print(o.make(4), o.make(5))
+    print(o.twice(6))
+""", "3\n4 5\n66\n")
+
+
 def test_instance_write_shadows_class_attr_regression():
     """Pins the instance-read half of CPython's class-attribute lookup order.
     An instance write to a name its class defines as an attribute shadows the
@@ -15192,6 +15546,218 @@ def main():
     print(a.name)
     print(b.name)
 """, "x\ny\n")
+
+
+def test_nested_class_var_attr_annotated_from_str_param_regression():
+    """Regression: the ANNOTATED `var` form (bug:CODEGEN_nested_class_var_attr_
+    untyped_field). `var name: str = s` typed its struct field `char *` right,
+    but the per-execution cell never seeded the field — the allocator's
+    per-instance init fires only when the field type and the `_classattr_`
+    global type agree, and a cell attribute's global is a POINTER to the cell —
+    so every instance read the never-written field and printed `None`. A
+    per-execution attribute is not a visible struct field at all; the read
+    goes through the cell this instance was built under, exactly like the
+    unannotated bare spelling `name = s` (which never minted a field and
+    always worked)."""
+    test_gimple_stdout("gimple_nested_class_var_attr_annotated_str_param", """\
+def h(s: str):
+    class C():
+        var name: str = s
+    return C()
+
+def main():
+    a = h("x")
+    b = h("y")
+    print(a.name)
+    print(b.name)
+""", "x\ny\n")
+
+
+def test_nested_class_attr_annotated_from_str_param_regression():
+    """Regression: the annotation alone, in the BARE spelling, mints the
+    shadowing field too. `name: str = s` (no `var`) goes through the typed-
+    assign field loop, so before the fix it failed exactly like the `var`
+    form — `None` through the instance — while the unannotated `name = s`
+    printed right. An annotation on a per-execution attribute must not turn
+    it into a visible struct field."""
+    test_gimple_stdout("gimple_nested_class_attr_annotated_str_param", """\
+def h(s: str):
+    class C():
+        name: str = s
+    return C()
+
+def main():
+    a = h("x")
+    b = h("y")
+    print(a.name)
+    print(b.name)
+""", "x\ny\n")
+
+
+def test_nested_class_var_attr_from_enclosing_local_regression():
+    """Regression: the value is an enclosing LOCAL, not a parameter of the
+    class's declaring function (so it is not in the parameter-type table the
+    class-attribute registration resolves from). The read must still reach
+    the per-execution cell; the `var` spelling's shadowing field made it
+    answer 0 for a string the `class` statement stored right."""
+    test_gimple_stdout("gimple_nested_class_var_attr_from_local", """\
+def h():
+    s = "x"
+    class C():
+        var name = s
+    return C()
+
+def main():
+    print(h().name)
+    print(h().name)
+""", "x\nx\n")
+
+
+def test_nested_class_var_attr_method_read_regression():
+    """Regression: a METHOD of the function-scoped class reads the cell
+    attribute through `self`. With the `var` spelling's visible field gone,
+    `self.name` resolves through the same class-attribute path as an external
+    read — the cell the instance was built under — so each call's method
+    answers its own value."""
+    test_gimple_stdout("gimple_nested_class_var_attr_method_read", """\
+def h(s: str):
+    class C():
+        var name = s
+        def get(self):
+            return self.name
+    return C()
+
+def main():
+    a = h("x")
+    b = h("y")
+    print(a.get())
+    print(b.get())
+""", "x\ny\n")
+
+
+def test_nested_class_var_attr_rebind_after_construction_regression():
+    """Pins CPython's lookup order for the `var` spelling, mirroring
+    `test_nested_class_attr_rebind_after_construction_regression` (the bare
+    form). A class attribute rebound on the CLASS after an instance was built
+    is seen by that instance — the instance holds no attribute of its own, so
+    it reads the class's current value, 3. The pre-fix read went through the
+    visible struct field the `var` spelling minted and answered 0/None; a
+    per-construction SNAPSHOT copy into that field would answer 5 here, which
+    is also wrong — the read must reach the cell, where the rebind lands."""
+    test_gimple_stdout("gimple_nested_class_var_attr_rebind_after_construct", """\
+def make(version: int):
+    class Tag():
+        var __version__ = version
+    t = Tag()
+    Tag.__version__ = 3
+    return t
+
+def main():
+    t = make(5)
+    print(t.__version__)
+""", "3\n")
+
+
+def test_nested_class_var_attr_instance_write_shadows_regression():
+    """Pins the instance-write half for the `var` spelling: an instance write
+    to a name its class defines as an attribute shadows the class attribute
+    on a later read. With no visible struct field, the write lands in the
+    instance's dynamic storage and the read probes it before the cell — the
+    same machinery the bare spelling already used (the companion test for it
+    is `test_instance_write_shadows_class_attr_regression`)."""
+    test_gimple_stdout("gimple_nested_class_var_attr_instance_write_shadows", """\
+def f(v: int):
+    class A():
+        var x = v
+    a = A()
+    a.x = 9
+    return a.x
+
+def main():
+    print(f(4))
+""", "9\n")
+
+
+def test_module_class_attr_from_module_global_regression():
+    """Regression (module-scope class attribute reading a module global, commit 68802e723):
+    a MODULE-scope class attribute whose value names a module global is never
+    stored. `gen_module` seeds `_classattr_<C>__<attr>` only from literal
+    values, the global was typed `int64_t` for a `char *` source, and nothing
+    stored `C.name = S` afterwards, so `C().name` read back 0 (int) or None
+    (str) while CPython prints `x`. The class body runs at the class statement,
+    so the store belongs there in the module's top-level body, after `S` is
+    assigned, typed from `S`'s own global."""
+    test_gimple_stdout("gimple_module_class_attr_from_module_global", """\
+S = "x"
+
+class C():
+    var name = S
+
+def main():
+    print(C().name)
+""", "x\n")
+
+
+def test_module_class_attr_bare_and_int_from_module_global_regression():
+    """Companion: the bare spelling and an integer global, which before the
+    fix read 0 for the str and the int alike."""
+    test_gimple_stdout("gimple_module_class_attr_bare_and_int_from_module_global", """\
+S = "x"
+N = 7
+
+class C():
+    name = S
+    val = N
+
+def main():
+    print(C().name)
+    print(C().val)
+""", "x\n7\n")
+
+
+def test_module_class_attr_expr_over_module_globals_regression():
+    """The harder half of the same bug: the value is an EXPRESSION over this
+    module's globals (`S + "!"`, `N + 1`), not a bare name. Its type is the
+    `_quick_type` estimate over the module's own global overlay, and the store
+    is the same top-level `C.attr = <value>` statement."""
+    test_gimple_stdout("gimple_module_class_attr_expr_over_module_globals", """\
+S = "x"
+N = 7
+
+class C():
+    var name = S + "!"
+    val = N + 1
+
+def main():
+    print(C().name)
+    print(C().val)
+""", "x!\n8\n")
+
+
+def test_module_class_attr_call_value_regression():
+    """A module-scope class attribute whose value is a CALL (`f()` of a module
+    function with a declared `String` return, `len(S)` of a builtin) was never
+    stored: `_module_class_attr_global_ctype` returned None for any free name
+    that was not a global, so `C().name` read 0 and `C().n` read 0 while CPython
+    prints `q` and `1`. The store belongs at the class statement, typed from the
+    callee's declared return (bugs/CODEGEN_module_scope_class_attr_call_value_
+    unstored.md)."""
+    test_gimple_stdout("gimple_module_class_attr_call_value", """\
+S = "x"
+
+def f() -> String:
+    return "q"
+
+class C():
+    var name = f()
+    var n = len(S)
+
+def main():
+    print(C().name)
+    print(C().n)
+
+main()
+""", "q\n1\n")
 
 
 def test_nested_class_attr_expr_over_str_param_regression():
@@ -15370,6 +15936,35 @@ def main():
             print("skip")
         else:
             print("keep")
+main()
+""")
+
+
+def test_dict_equality_by_value_for_integer_keys():
+    """`d == e` on two separately-built dicts with integer keys was False: the
+    comparison probed an integer-domain slot (keykind 2) with the string probe,
+    which cannot find it. The probe is the dict's own, so equal dicts compare
+    equal, unequal values and unequal keys still differ, and key order does not
+    matter (the convergence loop `nxt == proven` depends on this)."""
+    test_gimple_matches_cpython("gimple_dict_eq_int_keys", """\
+def main():
+    d = {1: 2}
+    e = {1: 2}
+    print(d == e)
+    f = {1: 2}
+    g = {1: 3}
+    print(f == g)
+    h = {5: 'a', 7: 'b'}
+    k = {7: 'b', 5: 'a'}
+    print(h == k)
+    m = {'x': 1, 'y': 2}
+    n = {'y': 2, 'x': 1}
+    print(m == n)
+    p = {1: 2}
+    q = {2: 2}
+    print(p == q)
+    print({} == {})
+    print({1: 2, 3: 4} == {1: 2})
 main()
 """)
 
