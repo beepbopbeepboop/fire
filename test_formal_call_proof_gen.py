@@ -205,33 +205,39 @@ TWO_OPAQUE_CALLS = {
 }
 
 # Programs with ONE call into a second function of the SAME IMAGE.  This is the
-# shape the return-address map is exact for: `x30` at the callee's `RET` is the
-# constant `call_pc + 4`, so the callee's blocks are ordinary blocks of the walk
-# with an ordinary edge.
+# shape `bugs/FORMAL_arm64_the_universal_theorem_cannot_follow_a_call_into_the_
+# same_image.md` measured as the largest single cause in the proof-breadth
+# census, and the one the return-address map is exact for: `x30` at the callee's
+# `RET` is the constant `call_pc + 4`, so the callee's blocks are ordinary
+# blocks of the walk with an ordinary edge.
 #
 # Both were REFUSED by name before, with a message saying interprocedural
-# walking was missing.  They generate now.  The callees are pure identities (no
-# arithmetic) so each remains a followable straight-line leaf of this image under
-# the current formal lowering: arithmetic in a callee can emit an out-of-image
-# overflow/trap helper call, which correctly makes the callee not a
-# straight-line leaf of this image.
+# walking was missing.  They generate now, and the difference between the two
+# rows is what the fix costs rather than what it buys: the callee's own `if` is
+# a third conditional branch, and the walk explores BOTH edges of every
+# conditional it meets, so this program's certificate has TWICE the paths of the
+# leaf one and four times the ones a single function with the same three
+# conditionals would have.  Measured: the leaf checks (5051 lines, 0 sorries);
+# the branching one exceeds Lean's own `-M 6144` — and so does a program with
+# NO CALL and the same number of conditionals, which is why the boundary is the
+# path count and not the call ((the bug was fixed and its doc deleted)).
 SAME_IMAGE_CALL = {
     "same_image_leaf": (
-        "def main(n):\n"
-        "    return leaf(n)\n\n"
-        "def leaf(x):\n"
-        "    return x\n",
+        "def helper(n):\n"
+        "    return n * 2\n\n"
+        "def main(x):\n"
+        "    return helper(x)\n",
         "the smallest same-image call: the callee has no branch of its own, so "
         "the walk's path count is the CALLER's alone"),
     "same_image_branching": (
-        "def main(n):\n"
-        "    return decide(n)\n\n"
-        "def decide(x):\n"
-        "    if x > 0:\n"
-        "        return x\n"
-        "    return 0\n",
-        "the same call with a conditional callee: the callee's own branches "
-        "are walked, and the return address is still a constant of the call"),
+        "def helper(n):\n"
+        "    if n > 3:\n"
+        "        return n * 2\n"
+        "    return n + 1\n\n"
+        "def main(x):\n"
+        "    return helper(x)\n",
+        "the same call with a conditional callee: generation is what is pinned "
+        "here, and the cost boundary is the walk's path count, not the call"),
 }
 
 # Programs with TWO calls into the SAME image, to DISTINCT leaf callees.  The
@@ -244,18 +250,17 @@ SAME_IMAGE_CALL = {
 #
 # `two_leaf_callees` is `main(n) = a(n) + b(n)` — two distinct leaves on ONE
 # path.  Generation is pinned here; the typecheck is deliberately NOT run in this
-# file, because the proof is large and expensive for this test's class.  The
-# check was measured once by hand and is recorded in the doc.  The callees are
-# pure identities so each remains a followable straight-line leaf of this image
-# under the current formal lowering.
+# file, because the proof is 7.3k lines and costs 5.8 GB / 280 s, over this
+# test's `tiny` (4 GB) class.  The check was measured once by hand and is
+# recorded in the doc: rc=0, 0 `sorry`, 5.76 GB, 280 s.
 MULTI_SAME_IMAGE_CALL = {
     "two_leaf_callees": (
         "def main(n):\n"
         "    return a(n) + b(n)\n\n"
         "def a(x):\n"
-        "    return x\n\n"
+        "    return x + 1\n\n"
         "def b(x):\n"
-        "    return x\n",
+        "    return x * 2\n",
         "two calls to DISTINCT leaf callees: one return address per call site, "
         "each callee's blocks entered once"),
 }
@@ -711,11 +716,9 @@ class TestGeneratorSource(unittest.TestCase):
             self.assertIn("def mojo (n : UInt64) (n1 : UInt64) : UInt64", out,
                           f"{entry} declared `mojo` at the wrong arity")
             self.assertIn("evalFunc ast", out)
-            self.assertIn("[n, n1]", out,
+            self.assertIn("[n, n1] = mojo n n1", out,
                           f"{entry} handed the AST bridge a one-argument list, "
                           f"so its second parameter evaluates to 0")
-            self.assertIn("= mojo n n1", out,
-                          f"{entry} did not apply `mojo` to both arguments")
 
     def test_the_step_table_and_the_model_are_the_same_set(self):
         """`_STEP_CONDS` and `arm64_step`, checked two ways, because one is not
@@ -2200,20 +2203,21 @@ class TestTheDivideByZeroGuardIsEmittedOnlyWhenItCanFire(unittest.TestCase):
 
     def test_a_literal_divisor_emits_no_call_on_either_backend(self):
         one = "def f(n):\n    return n // 7\n"
-        mod = "def f(n):\n    return n % 7\n"
+        two = "def f(n):\n    return (n // 7) + (n % 7)\n"
         for arch in ("arm64", "x86_64"):
             with self.subTest(arch):
                 self.assertEqual(0, self._calls(one, arch),
                                  f"{arch}: `// 7` must emit no call at all")
-                self.assertEqual(0, self._calls(mod, arch),
-                                 f"{arch}: `% 7` must emit no call at all")
+                # Two divisions, two guards, two `fflush`/`exit` calls — and
+                # this is the shape that stopped the theorem generating.
+                self.assertEqual(0, self._calls(two, arch),
+                                 f"{arch}: two literal divisions must emit no "
+                                 f"call at all")
 
     def test_a_variable_divisor_still_emits_its_guard(self):
-        # A divisor the build cannot prove nonzero: the divide-by-zero guard
-        # (and only that guard, since 7 cannot overflow the INT64_MIN/-1 pair)
-        # must still be emitted. The divisor is a parameter rather than `n - n`
-        # so subtraction's own overflow trap does not add a separate call.
-        var = "def f(n):\n    return 7 // n\n"
+        # The half a build-time fold cannot see: the divisor is zero only at RUN
+        # time, so the guard is the whole mechanism and `d = n - n` must trap.
+        var = "def f(n):\n    d = n - n\n    return 7 // d\n"
         for arch in ("arm64", "x86_64"):
             with self.subTest(arch):
                 self.assertEqual(1, self._calls(var, arch),
@@ -3102,61 +3106,6 @@ class TestTheRegisterValueReaderReadsEveryWrapper(unittest.TestCase):
             "instruction and unreadable by `_written_expr`, so "
             "`_emit_reg_chain` emits a false 'unchanged' step for each: %r"
             % (unreadable[:6],))
-
-    def test_the_composed_state_unfold_names_only_the_state_the_fact_is_about(self):
-        """The `hpc`/`hS` side conditions unfold at most the two defs they read.
-
-        A run's composed state is a chain of `qS`/`qT` defs, and unfolding the
-        WHOLE prefix at every side condition is not a stronger proof of the
-        same field projection: each extra def is a whole `Arm64State` record
-        whose fields the goal never reads, and the kernel charges for it.  A
-        `bitops` proof measured at ~6.3 GB exceeded Lean's own 6 GB `-M`
-        ceiling on exactly these lines; with the narrow sets it checks at
-        5.4-5.6 GB.  Every `hpc{k}` reads `qS{k}` (plus `qT{k-1}` when that
-        step moved the pc) and every `hS{k+1}` reads `qS{k+1}` plus the
-        `arm64_reg` helper, so more than two composed-state defs in either
-        set is the history being unfolded again.
-        """
-        tmp = tempfile.mkdtemp(prefix="a2-unfold-")
-        try:
-            p, err = _generate(tmp,
-                               "def f(n):\n"
-                               "    t = n + 1\n"
-                               "    u = t * 3\n"
-                               "    return u\n", "unfold")
-            self.assertIsNone(err, err)
-            text = open(p).read()
-            self.assertTrue(re.search(r"^theorem \w+_hpc1 ", text, re.M),
-                            "the fixture no longer generates a multi-step "
-                            "block, so this row is not measuring an `hpc` fact")
-            # `hpc{k}` is a named theorem now; its proof is the body after `:= by`.
-            # `hpc0` is `(qS0 st).pc = <entry>`, qS0 is `st`, and its proof is
-            # `simp [qS0, hpc]`, which unfolds one def by construction, so it is
-            # not in the history and carries no `simp only` line to check.
-            side_lines = [ln for ln in text.splitlines()
-                          if re.search(r"\bhave hS\d+ ", ln)]
-            for hpc in re.finditer(r"^theorem \w+_hpc(\d+) [^\n]*:= by\n"
-                                   r"((?:[ \t]+[^\n]*\n?)*)", text, re.M):
-                if hpc.group(1) != "0":
-                    side_lines.extend(ln for ln in hpc.group(2).splitlines()
-                                      if "simp only [" in ln)
-            for line in side_lines:
-                m = re.search(r"simp only \[([^\]]*)\]", line)
-                self.assertIsNotNone(
-                    m, f"an `hpc`/`hS` side condition is no longer proved by "
-                       f"an explicit `simp only` set, so this row is blind to "
-                       f"what it unfolds: {line}")
-                defs = [n for n in m.group(1).split(", ")
-                        if re.fullmatch(r"\w+_q[ST]\d+", n)]
-                self.assertLessEqual(
-                    len(defs), 2,
-                    f"this side condition unfolds {len(defs)} composed-state "
-                    f"defs ({', '.join(defs)}): it needs only the state the "
-                    f"fact is about, and the rest is the whole history -- the "
-                    f"cost that made the `bitops` proof exceed Lean's `-M`: "
-                    f"{line}")
-        finally:
-            shutil.rmtree(tmp, ignore_errors=True)
 
     #: `formal/examples/bitops.mojo`, whose RET block ends in the epilogue and
     #: contains the `ldp x29, x30, [sp], #16` that reloads `x30`. That is the
@@ -4384,48 +4333,10 @@ class TestCallProofs(unittest.TestCase):
             with self.subTest(program=name):
                 self.assertNotIn("CALL BOUNDARY", text)
                 self.assertNotIn("reaches_call_at_", text)
-                self.assertIn("theorem main_compiles_correctly_universal", text,
+                self.assertIn("theorem main_compiles_correctly_universal", text)
+                self.assertIn("theorem main_compiles_correctly :", text,
                               "both calls are followed, so the theorem is about "
                               "what the program returns, not a halt at a call")
-
-    def test_a_followed_call_unfolds_evalArgs_in_the_universal_bridge(self):
-        """A caller's `eval_eq_mojo` simp set names `evalArgs`.
-
-        `evalExpr` evaluates `MojoExpr.call` as `callFunc name (evalArgs …)`,
-        and the first `simp only` in the universal bridge does not unfold
-        `evalArgs`.  Without it in the second set a straight-line entry that
-        CALLS leaves the callee applied to a packed argument list — measured on
-        `SAME_IMAGE_CALL["same_image_leaf"]` as
-        `⊢ leaf_go (evalArgs …) = leaf_go n`, which is the unsolved goal that
-        made the whole `eval_eq_mojo` unprovable.  A program with no call must
-        keep the lemma out, or every cached proof in ~/.gmojo changes for a
-        text-only reason (see `test_a_callee_that_calls_is_still_refused`'s
-        neighbours for the same byte-identity rule).
-        """
-        def bridge(text):
-            m = re.search(r"theorem eval_eq_mojo \(n : UInt64\).*?\n\n",
-                          text, re.S)
-            self.assertIsNotNone(m, "the universal `eval_eq_mojo` is gone")
-            return m.group(0)
-        for name in SAME_IMAGE_CALL:
-            p = self.proofs[name]
-            self.assertIsNotNone(p, f"{name}: no proof: {self.errors[name]}")
-            with open(p) as f:
-                text = f.read()
-            with self.subTest(program=name):
-                self.assertIn("evalArgs", bridge(text),
-                              "the calling entry's bridge does not unfold "
-                              "`evalArgs`, so its call argument stays packed "
-                              "and Lean cannot close `eval_eq_mojo`")
-        p, err = _generate(self.tmp, "def ident(n):\n    return n + 1\n",
-                           "ident_nocall")
-        self.assertIsNone(err, err)
-        with open(p) as f:
-            text = f.read()
-        self.assertNotIn("evalArgs", bridge(text),
-                         "a program that calls nothing gained `evalArgs` in "
-                         "its bridge simp set: that changes the emitted text "
-                         "of every proof in the corpus for no semantic reason")
 
     def test_the_followed_call_is_proved_not_merely_reached(self):
         """A followed call must get the FULL theorem, not the reachability one.
@@ -4494,8 +4405,9 @@ class TestCallProofs(unittest.TestCase):
         with a large `UInt64.ofNat` immediate.  That is the measured
         `same_image_leaf` block b3 and `mod_by_var` block 6 red (`add sp, sp,
         #32, lsl #12`) the fix is for: the condition is discharged by
-        `simp only [qS0, qT0, arm64_set_reg]`, which unfolds the two states
-        textually and reduces the projection without the deep walk.
+        `first | (simp only [qT0, qS0] <;> done) | rfl`, which reduces the
+        projection without the deep walk and still closes every case the bare
+        `rfl` closed.
 
         Read as TEXT rather than through Lean, because the Lean half is
         `TestSameImageCallLean`/`TestExternCallTheRunDoesNotReach` and both
@@ -4504,24 +4416,11 @@ class TestCallProofs(unittest.TestCase):
         """
         with open(self.proofs["same_image_leaf"]) as f:
             text = f.read()
-        m = re.search(r"0 hs0 \(by simp only \[([^\]]*)\]\)", text)
-        self.assertIsNotNone(
-            m,
+        self.assertIn(
+            "(by first | (simp only [", text,
             "the block-start `runs_cons_seq` side condition is a bare `rfl` "
             "again, which is the shape that exhausted `maxRecDepth` on a block "
             "whose first step updates `sp` by a large immediate")
-        names = m.group(1)
-        self.assertIn("_qS0", names,
-                      f"the block-start side condition does not unfold the "
-                      f"successor state (`qS0`), so its `{names}` list cannot "
-                      f"see that the successor's body is `st`")
-        self.assertIn("_qT0", names,
-                      f"the block-start side condition does not unfold the "
-                      f"step's own effect (`qT0`): {names}")
-        self.assertIn("arm64_set_reg", names,
-                      f"the block-start side condition does not unfold the "
-                      f"record helper that can sit between the state and its "
-                      f"`pc`: {names}")
         self.assertNotIn(
             "0 hs0 rfl", text,
             "a block-start `runs_cons_seq` is discharged by a bare `rfl` again")
@@ -4963,10 +4862,7 @@ class TestTheComposedStateIsUnfoldedNotReduced(unittest.TestCase):
                       "class is about to be slow on")
 
     def test_no_pc_fact_is_proved_by_reducing_the_composed_state(self):
-        # `hpc{N}` is a named theorem: its statement is on one line and its
-        # proof is the first tactic on the line after `:= by`.
-        facts = re.findall(r"^theorem (\w+_hpc\d+) .*?\n    \((\w+ \w+)\)\.pc = "
-                           r"(\d+) := by\n  (\S.*)$",
+        facts = re.findall(r"have (hpc\d+) : \((\w+ \w+)\)\.pc = (\d+) := (\S.*)$",
                            self.text, re.M)
         self.assertTrue(facts, "no `hpc{N}` facts at all: the row would pass "
                                "by there being no side condition to get wrong")
@@ -4997,9 +4893,8 @@ class TestTheComposedStateIsUnfoldedNotReduced(unittest.TestCase):
 
     def test_the_pc_facts_also_unfold_rather_than_reduce(self):
         unfolded = re.findall(
-            r"^theorem \w+_hpc(\d+) .*?\n    \(\w+_qS(\d+) st\)\.pc = \d+ := "
-            r"by\n  simp only \[",
-            self.text, re.M)
+            r"have hpc(\d+) : \(\w+_qS(\d+) st\)\.pc = \d+ := by simp only \[",
+            self.text)
         self.assertTrue(unfolded,
                         "every `hpc{N}` past the first is proved by unfolding "
                         "the block's `def`s, and none of them reduces the "
@@ -5672,38 +5567,43 @@ class TestAstBridgeCallLimit(unittest.TestCase):
                          f"since the bridge's gap here is a different one: {err}")
 
     def test_arm64_reaches_the_bridge_once_the_machine_half_is_there(self):
-        """The same program with ONE call site now emits a proof with the bridge.
+        """The same program with ONE call site now stops at the bridge.
 
-        This case used to stop at the bridge's arity gap; it is now handled, so
-        generation succeeds and the AST bridge is emitted.
+        The mirror of the row above, and the reason that one needed re-pointing
+        rather than deleting: `ONE_ARG`'s only remaining gap is the one-argument
+        `callFunc`, so a reader who is told "arm64 refuses this program" must be
+        told which gap, or the fix that closed the other one looks like it closed
+        nothing.
         """
         tmp = tempfile.mkdtemp(prefix="a2-bridge-")
         try:
             p, err = _generate(tmp, self.ONE_ARG, "bridge_arm64_one")
-            self.assertIsNone(err, err)
-            self.assertIsNotNone(p)
-            text = open(p).read()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        self.assertIn("theorem eval_eq_mojo", text,
-                      "a handled call must carry its AST bridge")
+        self.assertIsNone(p, err)
+        self.assertIn("2 arguments", err,
+                      f"with the machine half followed, the bridge's arity gap "
+                      f"is what a reader must be sent to: {err}")
 
-    def test_x86_64_emits_the_bridge_for_a_one_site_call(self):
-        """x86_64 now emits the AST bridge for this one-call-site case.
-
-        This case used to omit `eval_eq_mojo` because the call could not be
-        stated faithfully; generation now succeeds with the bridge present.
-        """
+    def test_x86_64_omits_the_bridge_and_says_why(self):
         tmp = tempfile.mkdtemp(prefix="a2-bridge-")
         try:
             p, err = _generate(tmp, self.ONE_ARG, "bridge_x86", arch="x86_64")
             self.assertIsNone(err, err)
-            self.assertIsNotNone(p)
             text = open(p).read()
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
-        self.assertIn("theorem eval_eq_mojo", text,
-                      "a handled call must carry its AST bridge")
+        self.assertNotIn("theorem eval_eq_mojo", text,
+                         "the bridge must be OMITTED: with a `callFunc` that "
+                         "answers 0 for a user function, stating it asks Lean "
+                         "to prove `0 = <the call's value>`, and the emitted "
+                         "theorem is false rather than unproved")
+        note = [ln for ln in text.splitlines() if "AST omitted" in ln
+                or "AST bridge omitted" in ln]
+        self.assertTrue(note, "an omission with no reason is the bug this "
+                              "whole file is about")
+        self.assertIn("_scalar_max2", note[0],
+                      f"the note must name the call it gave up on: {note[0]}")
 
     def test_the_x86_64_proof_typechecks(self):
         """The teeth: before, this file did not elaborate.
@@ -6800,7 +6700,7 @@ class TestTheFloatReprHelperIsEmittedOnlyForAFloatPrint(unittest.TestCase):
     `extern_calls` the PROGRAM did not make: on x86-64 they made
     `_run_tests_section` refuse every run test (`NO RUN TESTS`), and the
     helper's bytes are the wall the kernel hits in every step certificate
-    (`test_formal_call_proof_gen.py`'s 2026-10-31 red run). The emitter now records
+    (`bugs/FORMAL_call_proofgen_red_on_head.md`). The emitter now records
     a float print (`_float_repr_used`) and emits the helper only then.
 
     Cheap: proof-free compiles, no Lean.
@@ -7750,7 +7650,7 @@ def _svc_census(words, base, code):
 class TestSvcProvenanceCensus(unittest.TestCase):
     """Every emitted `svc`'s x16, and every write's x0 use, measured.
 
-    Part 1 of the (deleted) svc-exit-handling bug was "measure
+    Part 1 of `bugs/hard/FORMAL_svc_exit_handling_incomplete.md` is "measure
     before assuming": the proof walk now distinguishes an exit `svc` (x16 = 1,
     a halt) from a write `svc` (x16 = 4, a fall-through whose x0 return value
     the model does not model), and that distinction is only as good as the
@@ -7983,29 +7883,6 @@ class TestSvcWriteAssumedRunCertificate(unittest.TestCase):
         self.assertNotIn("svc_write_assumed", text,
                          "a static write does not need the assumption")
 
-    def test_a_static_write_after_a_dynamic_one_names_its_own_state(self):
-        # `svc` (dynamic, admitted by the assumption, x0 rewritten after it);
-        # `movz x16, #4; svc` (static write, its own chain); `movz x0, #0;
-        # ret`.  The static write's reg-16 chain must name the GENERATED
-        # block's `qS`/`qT` defs, not the dynamic site's hypothesis name: the
-        # dynamic site bound the loop's `name`, and the later write's chain
-        # was built from it.
-        words = {self.BASE: self.SVC,
-                 self.BASE + 4: self._movz(0, 0),
-                 self.BASE + 8: self._movz(16, 4),
-                 self.BASE + 12: self.SVC,
-                 self.BASE + 16: self._movz(0, 0),
-                 self.BASE + 20: self.RET}
-        pcs = [self.BASE + 4 * i for i in range(6)]
-        part = self._cert(words, pcs, svc_assumed={self.BASE: self.HYP})
-        self.assertIsNotNone(part, "a dynamic then static write run was refused")
-        text = part[0]
-        self.assertIn("h16_3 : arm64_reg 16 (f_b0_qS3 st) = (UInt64.ofNat 4)",
-                      text, "the static write's reg-16 chain is named after "
-                      "the dynamic site's hypothesis, not the block")
-        self.assertNotIn("svc_write_assumed_b0", text,
-                         "a definition was named after the hypothesis")
-
     def test_a_static_exit_is_still_refused(self):
         # `movz x16, #1; svc; ...`: an exit has no fall-through to certify.
         words = {self.BASE: self._movz(16, 1),
@@ -8032,24 +7909,48 @@ class TestSvcWriteAssumedRunCertificate(unittest.TestCase):
 
 
 class TestAPlaceholderModelClaimsNothing(unittest.TestCase):
-    """A shape that once reached the placeholder route is now modeled.
+    """A model the shared generator cannot write must be CLAIMED as unwritten.
 
-    The 2026-10-31 call-proofgen red run (cluster 2) observed that
-    the placeholder NOTE was no longer emitted for this case; these rows pin the
-    current route instead of the old refusal.  The `wide_recv` shape below (a
-    method that reads a struct field through a receiver) is now handled by the
-    shared model generator on both backends, so a proof is emitted with a
-    semantic model, an AST bridge, and concrete run tests rather than the
-    identity-placeholder stub.
+    `formal/x86_64_proof_gen.py` catches the shared model generator's
+    `NotImplementedError` and does not fail the build: it emits the model's
+    function as the IDENTITY, with a NOTE, and suppresses the two sections whose
+    whole value is a comparison against that model.  For
+    `formal/examples/wide_recv.mojo` — the two-field receiver example, whose
+    `p.get_x() + p.get_y()` is a struct field read and the model's domain is
+    `UInt64 -> UInt64` — that yields `def main_go (n : UInt64) : UInt64 := n` for
+    a function whose real answer is 4 whatever `n` is.
 
-    `PLAIN` is the control: a function the model covers must keep its bridge and
-    run tests, and must not carry placeholder markers.
+    That is a FALSE STATEMENT about the source unless nothing downstream of it is
+    claimed, so the whole of this class is that "unless".  Four sections and one
+    control, and each row is a way a later change could remove the guard and
+    leave the false statement standing with a proof attached:
+
+      1. the NOTE, naming the refusal and saying nothing downstream is claimed;
+      2. the model's own definition being the identity, so a reader who skips
+         the NOTE still sees that the model computes nothing;
+      3. the AST BRIDGE suppressed, with its reason — `eval_eq_mojo` against the
+         identity is the obligation `0 = n`, which is false rather than unproved;
+      4. the RUN TESTS suppressed, with their reason — a run test would compare
+         the MACHINE against the placeholder and fail for a reason that says
+         nothing about the machine, which is how a fabricated answer gets
+         reported as a codegen bug.
+
+    **arm64 REFUSES this program outright** and x86-64 emits a disclaimed stub,
+    which is a real divergence between the two backends on one source file.  It
+    is asserted here as a fact rather than left for a reader to find, because the
+    honest stub is the x86-64 half and the arm64 half is the stricter one — and
+    arm64's proof layer is the more complete of the two, so "make them alike"
+    would mean giving up more than it gains.  The decision and its measurement are
+    `bugs/FORMAL_wide_recv_model_has_no_domain_for_a_struct.md (deleted)`'s, and what
+    belongs here is only that the stub's honesty is a property of the GENERATOR
+    and not of this one example.
 
     Generation only, no Lean: `compile_formal(prove=True, check=False)`.
     """
 
-    #: A receiver method that reads a field — the shape that used to reach the
-    #: placeholder route because the model had no domain for the field read.
+    #: `wide_recv.mojo`'s shape, in the subset both backends accept: a
+    #: two-field struct whose method READS a field, so translating the body
+    #: reaches a member read the model's domain cannot hold.
     WIDE_RECV = """struct Point:
     var x: Int
     var y: Int
@@ -8065,7 +7966,9 @@ def main(n: Int) -> Int:
     return p.get_x() + p.get_y()
 """
 
-    #: The control: a function the shared model covers directly.
+    #: The control: a function the shared model covers, so every suppression
+    #: below must be ABSENT. Without it a generator that suppressed all four
+    #: unconditionally would satisfy rows 1-4 and prove nothing.
     PLAIN = "def main(n: Int) -> Int:\n    return n + 1\n"
 
     @classmethod
@@ -8100,59 +8003,78 @@ def main(n: Int) -> Int:
                   f"{self.built.get((arch, name, 'error'))}")
         return text
 
-    def test_the_previously_uncovered_shape_is_modeled(self):
-        """The receiver-field shape is no longer a placeholder refusal on x86_64.
+    def test_the_uncovered_shape_reaches_the_placeholder_route(self):
+        """The premise of every other row here, measured rather than assumed.
 
-        This case used to hit the identity-placeholder route; it now emits a
-        semantic model and run tests, with the AST bridge omitted (and
-        explained) because the call shape cannot be stated there.
+        If the shared generator learned this shape, all four suppressions would
+        disappear and rows 1-4 would fail — so this row says which tree it is
+        asserting about, and it is the row that tells a reader the other four are
+        about a real gap rather than about a generator that gave up early.
         """
         text = self._text("x86_64", "wide_recv")
-        self.assertNotIn("the shared model generator does not cover this "
-                         "function's shape", text)
-        self.assertNotIn("PLACEHOLDER", text)
-        self.assertNotIn("NO RUN TESTS", text)
-        self.assertRegex(
-            text, r"def \w+_go\s*\(",
-            "the semantic model definition is missing")
+        self.assertIn("the shared model generator does not cover this "
+                      "function's shape", text)
+        self.assertIn("struct field read has no value in the semantic model",
+                      text,
+                      "the NOTE must name the REFUSAL, not just announce that "
+                      "there is one: a reader who cannot tell which shape is "
+                      "uncovered cannot tell whether their own program is in it")
 
-    def test_the_model_is_not_the_identity(self):
-        """The modeled function body is emitted (not the old identity stub)."""
+    def test_the_note_says_nothing_downstream_is_claimed(self):
+        text = self._text("x86_64", "wide_recv")
+        self.assertIn("the semantic model below is the identity and nothing "
+                      "downstream of it is claimed", text)
+
+    def test_the_model_is_the_identity_rather_than_the_program(self):
+        """A reader who skips every comment still sees that the model is empty.
+
+        `main_go n = n` for a function that returns 4 whatever `n` is. Asserted
+        as TEXT rather than by running Lean, because the point is what the
+        emitted file says and Lean's opinion of `n = n` is not in question.
+        """
         text = self._text("x86_64", "wide_recv")
         m = re.search(r"def main_go\s*\([^)]*\)\s*:\s*UInt64\s*:=\s*"
-                      r"\n\s*(.+)", text)
+                      r"\n\s*(\S+)", text)
         self.assertIsNotNone(m, "the model's own definition is not where the "
                                 "file says it is:\n" + text[:400])
-        self.assertNotEqual(
-            m.group(1).strip(), "n",
-            "the model fell back to the identity placeholder")
+        self.assertEqual(m.group(1), "n",
+                         "the placeholder model is no longer the identity; a "
+                         "placeholder that computes SOMETHING needs the "
+                         "suppressions below re-examined, because it is no "
+                         "longer obviously empty")
 
-    def test_the_ast_bridge_is_omitted_with_its_reason(self):
-        """x86_64 models the shape but omits eval_eq_mojo for this call form."""
+    def test_the_ast_bridge_is_suppressed_with_its_reason(self):
         text = self._text("x86_64", "wide_recv")
         self.assertIn("AST bridge omitted", text)
-        self.assertNotIn("theorem eval_eq_mojo", text)
+        self.assertIn("PLACEHOLDER", text)
+        self.assertNotIn("theorem eval_eq_mojo", text,
+                         "the AST bridge was emitted against a placeholder "
+                         "model: `eval_eq_mojo` here is the obligation "
+                         "`0 = n`, which is FALSE rather than unproved")
 
-    def test_the_run_tests_are_emitted(self):
-        """A modeled (non-placeholder) proof carries concrete run tests."""
+    def test_the_run_tests_are_suppressed_with_their_reason(self):
         text = self._text("x86_64", "wide_recv")
-        runs = re.findall(r"theorem \w+_runs_\d+\b", text)
-        self.assertGreater(len(runs), 0,
-                           "a modeled proof must include run tests")
-
-    def test_both_backends_handle_the_shape_without_placeholder(self):
-        """Both backends emit a proof for this shape without placeholder markers."""
-        for arch in ("x86_64", "arm64"):
-            with self.subTest(arch=arch):
-                text = self._text(arch, "wide_recv")
-                self.assertNotIn("PLACEHOLDER", text)
-                self.assertNotIn("NO RUN TESTS", text)
+        self.assertIn("NO RUN TESTS", text)
+        self.assertIn("PLACEHOLDER", text)
+        for n in (0, 1, 2, 5, 10):
+            self.assertNotIn(f"theorem main_runs_{n} :", text,
+                             "a run test compares the MACHINE against the "
+                             "placeholder, so it fails for a reason that says "
+                             "nothing about the machine")
+        # …and the end-to-end theorem is admitted, which is what makes the whole
+        # file honest rather than merely cautious.
+        tail = text[text.rfind("theorem main_compiles_correctly"):]
+        self.assertIn("sorry", tail,
+                      "the end-to-end theorem is not `sorry` for a file whose "
+                      "model is the identity; without that it states the image "
+                      "computes `mojo n` = `n`, and the image computes 4")
 
     def test_the_control_claims_all_four(self):
         """A function the model CAN cover must have none of the four.
 
         Without this row a generator that suppressed everything unconditionally
-        would pass the checks above and prove nothing.
+        would pass rows 1-4 and this file would be pinning a generator that
+        proves nothing at all.
         """
         for arch in ("x86_64", "arm64"):
             text = self._text(arch, "plain")
@@ -8164,21 +8086,35 @@ def main(n: Int) -> Int:
                 self.assertNotIn("NO RUN TESTS", text)
                 self.assertIn("theorem eval_eq_mojo", text)
 
-    def test_arm64_frame_proof_and_x86_64_proof_diverge(self):
-        """The backends handle the receiver-field shape differently.
+    def test_arm64_frame_proof_and_x86_64_placeholder_diverge(self):
+        """The divergence, stated, because a reader meets it.
 
-        arm64 emits a by-reference receiver frame proof (no source-level `mojo`
-        or end-to-end theorem for the entry), while x86_64 emits a proof with a
-        semantic model and run tests.  Neither uses the old placeholder route.
+        `wide_recv` is a by-reference receiver: its `get_x`/`get_y` are frame
+        methods.  arm64 proves each of them as a frame CONTRACT (the by-reference
+        proof path, `_generate_frame_proof`), which says there is no `mojo` and
+        no end-to-end theorem.  x86-64 emits the disclaimed placeholder model.
+        Neither claims the program is proved end to end, which is the property
+        that matters; a caller reading `compile_formal`'s return value has to
+        know which of the two it is looking at.
+
+        This row was "arm64 refuses it" until the frame-method finder found
+        these methods (`test_formal_frame_method_finder.py`); the old refusal was
+        the ordinary model's, and the frame path now answers instead.
         """
-        x86 = self._text("x86_64", "wide_recv")
-        arm = self._text("arm64", "wide_recv")
-        self.assertNotIn("PLACEHOLDER", x86)
+        arm = self.built.get(("arm64", "wide_recv"))
+        self.assertIsNotNone(arm, "arm64 refused the frame shape: %s" %
+                             self.built.get(("arm64", "wide_recv", "error")))
+        self.assertIn("by-reference receiver", arm,
+                      "arm64 emitted a proof, but not the by-reference frame "
+                      "proof this row describes")
         self.assertNotIn("PLACEHOLDER", arm)
-        self.assertIn("by-reference receiver", arm)
-        self.assertNotIn("theorem main_compiles_correctly", arm)
-        self.assertNotIn("by-reference receiver", x86)
-        self.assertIn("main_compiles_correctly", x86)
+        self.assertNotIn("theorem main_compiles_correctly", arm,
+                         "a frame proof states an end-to-end theorem, which "
+                         "has no `mojo` to be equal to")
+        self.assertIsNotNone(
+            self.built.get(("x86_64", "wide_recv")),
+            "x86_64 refused the shape too, so the two backends now agree and "
+            "this row is stale")
 
 
 class TestDec1PathContext(unittest.TestCase):
@@ -8399,10 +8335,14 @@ class TestCfgLeafCensus(unittest.TestCase):
                 reached |= set(census)
         # The three shapes are chosen so that this is a real assertion: a
         # generator that stopped reaching the recursion or loop leaves would
-        # otherwise pass every test above.
+        # otherwise pass every test above.  The two `dec-while` back edges and
+        # `loop-cond-step` left the slice when the overflow flip (2026-11-02)
+        # split the `while`'s body across blocks: its back edge is
+        # `loop-back-edge-no-contract` now, and that one is what this pins.
         self.assertLessEqual(
             {"runs-bl-step", "runs-cbz-condition", "runs-ret-x0",
-             "loop-cond-step", "walk-terminal"} - reached, set(),
+             "loop-back-edge-no-contract",
+             "walk-terminal"} - reached, set(),
             "the corpus slice no longer reaches the leaves it was chosen for")
 
     def test_the_cbz_leaf_peels_the_frame_reads_before_it_admits(self):
@@ -8742,14 +8682,12 @@ class TestTheZeroDivisorGuardIsAFalseGoal(unittest.TestCase):
     def test_literal_divisor_proof_produces_correct_proof(self):
         """Regression for bugs/FORMAL_the_div0_guard_measurement_class_traces_nothing_any_more.md.
 
-        The literal-divisor fixture was the repair that doc's step 2 applied
-        while the symbolic divisor's walk still substituted a reachability
-        theorem (no universal theorem + admission, so the measurement class was
-        blind).  This row pins the structural property that repair relies on:
-        `a // 4` emits the universal theorem with `_ADMIT` and no reachability
-        substitution.  The measurement class itself is back on the symbolic
-        divisor now that the walk discharges the `BL fflush` arm — the literal
-        goal closes, so it has no residual for that class to read.
+        Before the fixture switch (the doc's step 2 option 2), the measurement
+        class `TestTheZeroDivisorGuardAgainstLean` used `_symbolic_divisor_proof`,
+        which produces a proof with a reachability substitution instead of the
+        universal theorem + admission. After switching to `_literal_divisor_proof`,
+        the universal theorem IS emitted with its `_ADMIT`, so the measurement
+        mechanism fires. This test verifies that structural property directly.
         """
         import tempfile
         tmp = tempfile.mkdtemp(prefix="regress-")
@@ -8955,18 +8893,10 @@ class TestTheZeroDivisorGuardAgainstLean(unittest.TestCase):
     when it did not, so this class can only report the `fdiv64` diagnosis
     when it really measured a residual.
 
-    The class measures the proof for `def q(a, b): return a // b`, whose
-    divide-by-zero arm ends in the compiler's own `BL fflush`.  That arm used
-    to make the walk substitute a reachability theorem for
-    `q_compiles_correctly_universal` (no admission, nothing to trace), which is
-    why an earlier round switched the fixture to the literal divisor `a // 4`.
-    The walk now closes that trap path with an `hnone` halt fact, so the
-    symbolic fixture emits the universal theorem with its admission again and
-    its terminal value flow carries the guard's residual (`⊢ n1 = 0 → …`) —
-    the goal this class exists to pin.  The literal fixture cannot stand in for
-    it: with a divisor the model can decide, the terminal goal CLOSES, so
-    `first | done | trace_state` never reaches the trace and there is no
-    residual to read.
+    After the fix this doc wants (the fixture switch), this class should use
+    `def q(a): return a // 4` instead of `def q(a, b): return a // b`.
+    The literal divisor avoids the flush arm, so the universal theorem IS
+    emitted and the class can measure its residual.
     """
 
     #: The two spellings, and each one's patch (the doc's next step, applied).
@@ -9005,15 +8935,10 @@ class TestTheZeroDivisorGuardAgainstLean(unittest.TestCase):
         cls.blind = {}
         for label, patch in cls.SPELLINGS:
             try:
-                # The SYMBOLIC divisor, and it is the residual's own subject:
-                # `n1 = 0` is the guard's false arm and only a divisor the
-                # model cannot decide produces it.  The walk now discharges the
-                # arm's `BL fflush` (`hnone`), so this fixture emits the
-                # universal theorem with its terminal admission (pinned Lean
-                # free by `TestTheDiv0FixtureHaltsAtTheCompilerTrap`).  A
-                # literal divisor makes the terminal goal close, which leaves
-                # `tail.replace(_ADMIT, _TRACE)` no goal to print.
-                head, tail = _symbolic_divisor_proof(cls.tmp)
+                # FIXTURE SWITCH (from the doc's step-2 option 2): the literal
+                # divisor `a // 4` avoids the compiler's div0 arm, so the
+                # universal theorem IS emitted with its admission.
+                head, tail = _literal_divisor_proof(cls.tmp)
             except Exception as e:                      # noqa: BLE001
                 cls.blind[label] = (
                     f"the fixture no longer generates a proof at all, so the "
@@ -9387,7 +9312,7 @@ class TestUnsignedOffsetAccess(unittest.TestCase):
             # NZCV back through four conditional branches, so the flags have to
             # be ESTABLISHED by an instruction both engines execute — which is
             # what makes them equal by construction.
-            out.append(fm.Case(regs, 0, bytes(mem), [0] * 8,
+            out.append(fm.Case(regs, 0, bytes(mem),
                                ["cmp x0, #1", text], words))
         return out
 
@@ -9477,7 +9402,7 @@ class TestANarrowTypedParameterGetsItsRange(unittest.TestCase):
         """
         import formal.build as fb
         import formal.arm64_proof_gen as G
-        from formal.type_vocab import function_var_types
+        from formal.types import function_var_types
         for stem, _narrow, _bound in self.PROBES:
             text = self.texts[stem]
             with open(os.path.join(HERE, "formal", "examples",
@@ -9779,7 +9704,7 @@ class TestUnaryPlusIsTheIdentityAndNotIsNot(unittest.TestCase):
         """The typed fold is a separate copy of the same three-case arm."""
         import fire_compiler as F
         import formal.arm64_proof_gen as G
-        from formal.type_vocab import parse_type_name
+        from formal.types import parse_type_name
         mod = F.Parser(F.py_tokenize("def up(n: Int):\n    return +n\n")
                        ).parse_module()
         f = mod[0]

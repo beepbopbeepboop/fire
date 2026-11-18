@@ -184,21 +184,12 @@ class P:
 
 # ─── Rules ─────────────────────────────────────────────────────────────────
 
-def _no_guard(bindings):
-    """The default guard: every match passes. A guard is always a real
-    function, never None. `rule.guard is not None` on a dynamically typed
-    getattr result is compared as an erased pointer (0 == None), but a stored
-    None is the shared None box, which is non-zero, so the self-hosted
-    compile called the box as a function (SIGBUS in try_rewrite)."""
-    return True
-
-
 class RewriteRule:
-    def __init__(self, name, pattern, build, guard=_no_guard):
+    def __init__(self, name, pattern, build, guard=None):
         self.name = name
         self.pattern = pattern
         self.build = build          # bindings(dict) -> replacement AST node
-        self.guard = guard          # bindings(dict) -> bool
+        self.guard = guard          # optional bindings(dict) -> bool
 
 
 # ─── Structural match (full verification of a candidate rule) ────────────
@@ -667,7 +658,7 @@ def try_rewrite(term, trie):
         bindings = match_pattern(rule.pattern, term, {})
         if bindings is None:
             continue
-        if not rule.guard(bindings):
+        if rule.guard is not None and not rule.guard(bindings):
             continue
         return rule.build(bindings)
     return None

@@ -9,7 +9,7 @@ from __future__ import annotations
 from __future__ import annotations
 import dataclasses
 import re
-from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_set, _as_dict, _as_list, _as_int, _pair_key, _ptr_slot_in_range, _as_ident_node, _as_member_node, _as_callexpr_node, _as_funcdef_node, _sms_key
+from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_set, _as_dict, _as_int, _pair_key, _ptr_slot_in_range, _as_ident_node, _as_member_node, _as_callexpr_node, _sms_key
 import regex_compile
 import mlir
 import ownership_destruct
@@ -17,7 +17,6 @@ from ownership_check import _block_terminates
 from mojo.middle.types import *  # noqa: F401,F403
 from mojo.middle.types import _struct_value_codes  # underscore name: `import *` won't carry it
 from mojo.middle.types import _FOREIGN_CALLABLES  # underscore name: `import *` won't carry it
-from mojo.middle.types import _elem_name  # underscore name: `import *` won't carry it
 from mojo.middle.exprtypes import *  # noqa: F401,F403
 from mojo.middle.solvers import *  # noqa: F401,F403
 # NO module-level `import gimple_codegen` here: nothing in this file reads
@@ -42,7 +41,6 @@ from mojo.middle.solvers import *  # noqa: F401,F403
 # where `from X import NAME` cannot, is in
 # `mojo/middle/methods_shared.py`'s header comment.
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _var_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 from mojo.middle.boundnames import bound_name_set
@@ -57,9 +55,7 @@ def _type_of(gen, name: str) -> str:
         # capture mechanism's own `declared` dict does for the same
         # reason (see _gen_cpp_async_unit's docstring).
         return boxed[name]
-    # `var_types` stores the `Type` (stage 4 W2); this is the C-type SPELLING
-    # view every expression-type consumer still needs.
-    return gimple_ctypes._elem_name(gen.var_types.get(name, 'int64_t'))
+    return gen.var_types.get(name, 'int64_t')
 
 def _resolve_type(gen, ann: str | None) -> str:
     if ann == '_MojoFloat8Value':
@@ -140,7 +136,7 @@ def _resolve_type(gen, ann: str | None) -> str:
             _nsm = 0
             for _up in ann.split(' | '):
                 _up = _up.strip()
-                if gimple_ctypes.TypeLattice.is_none_type(_up):
+                if _up == 'None':
                     continue
                 if _up.rsplit('.', 1)[-1] in gen.struct_field_types:
                     _nsm += 1
@@ -241,7 +237,7 @@ def _resolve_type(gen, ann: str | None) -> str:
     # `len()` -> mojo_list_len, `t[i]` -> mojo_list_get, unpack reads the
     # list-backed tuple (see `_body_builds_struct_tuple`'s note on the
     # bounds() family building RUNTIME tuples).
-    if (_ct.startswith('MojoTuple_') and not gimple_ctypes.TypeLattice.ends_with_star(_ct)
+    if (_ct.startswith('MojoTuple_') and not _ct.endswith('*')
             and isinstance(ann, str)
             and ann.strip().split('[', 1)[0].strip() in ('Tuple', 'tuple')
             and (getattr(gen, '_current_filename', '') or '').endswith('.py')):
@@ -262,7 +258,7 @@ def _definitely_bytes_expr(e, bytes_vars: set, fn_ret_types: dict) -> bool:
     if not isinstance(e, CallExpr) or not isinstance(e.func, IdentExpr):
         return False
     name = e.func.name
-    return name in ('bytes', 'bytearray') or gimple_ctypes.TypeLattice.is_bytes(fn_ret_types.get(name))
+    return name in ('bytes', 'bytearray') or fn_ret_types.get(name) == 'MojoBytes *'
 
 
 def _collect_bytes_locals(nodes: list, fn_ret_types: dict, bytes_vars: set) -> set:
@@ -724,8 +720,8 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
             # described in this function's STRING_ONLY_METHODS note.
             if (isinstance(e, gimple_ctypes.CallExpr)
                     and isinstance(e.func, gimple_ctypes.IdentExpr)
-                    and gimple_ctypes.TypeLattice.is_cstr(_fn_ret_types.get(
-                        _as_ident_node(e.func).name))):
+                    and _fn_ret_types.get(
+                        _as_ident_node(e.func).name) == 'char *'):
                 return True
             return False
 
@@ -1288,42 +1284,25 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
             # int used ONLY as a memo key here (never emitted), exactly like
             # gimple_module_gen.py's own `_generator_fns[id(n)]` etc.;
             # stringifying it makes the dict key on CONTENT, not tuple-address.
-            # The entry also holds `func` itself, and a hit requires that exact
-            # object (`is`). `id()` is only unique among LIVE objects: a
-            # FunctionDef that was freed (a temporary elaboration copy, say) can
-            # hand its address to a later function, and the id-only key then
-            # served that function the freed one's field evidence. Measured:
-            # `module_gen._gmi_apply_class_ref_types(self)` took
-            # `Parser`'s fields and was typed `Parser *` for some
-            # PYTHONHASHSEED values (which change the allocation pattern) and
-            # `GimpleGen *` for others. Holding `func` keeps its id from being
-            # reused for as long as the entry exists.
             _pu_key = _pair_key(str(id(func)), pname)
-            # Membership, then indexing -- never `.get(...)` + `is not None`: a miss
-            # is the shared None box, a non-zero word on the self-hosted path, so
-            # a first scan of a parameter took the CACHED branch and unpacked a
-            # garbage entry.
-            _pu_hit: bool = False
-            if _pu_key in gen._param_usage_scan_cache:
-                _pu_entry = gen._param_usage_scan_cache[_pu_key]
-                _pu_hit = _pu_entry[0] is func
-            if _pu_hit:
+            _pu_cached = gen._param_usage_scan_cache.get(_pu_key)
+            if _pu_cached is not None:
                 (fields_accessed, function_calls, is_subscripted, is_string_method,
                  is_iterated, is_char_compared, is_str_key_subscripted,
                  is_nondict_key_subscripted, called_methods, is_dict_method,
                  aug_member_targets, is_bytes_method,
-                 is_float_arg) = _pu_entry[1]
+                 is_float_arg) = _pu_cached
             else:
                 (fields_accessed, function_calls, is_subscripted, is_string_method,
                  is_iterated, is_char_compared, is_str_key_subscripted,
                  is_nondict_key_subscripted, called_methods, is_dict_method,
                  aug_member_targets, is_bytes_method, is_float_arg
                  ) = analyze_param_usage(func.body, pname)
-                gen._param_usage_scan_cache[_pu_key] = (func, (
+                gen._param_usage_scan_cache[_pu_key] = (
                     fields_accessed, function_calls, is_subscripted, is_string_method,
                     is_iterated, is_char_compared, is_str_key_subscripted,
                     is_nondict_key_subscripted, called_methods, is_dict_method,
-                    aug_member_targets, is_bytes_method, is_float_arg))
+                    aug_member_targets, is_bytes_method, is_float_arg)
             # The SET slots round-trip through the return tuple as int64_t on
             # the self-hosted path (packed/unpacked with the int accessor) —
             # re-view them as `MojoSet *` so the struct-evidence set
@@ -1410,7 +1389,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                 except (ValueError, IndexError):
                     continue
                 _pt2 = gen._inferred_param_types.get(_fcp2[0], {}).get(_pname2)
-                if (gimple_ctypes.TypeLattice.is_set(_pt2) or gimple_ctypes.TypeLattice.is_dict(_pt2) or gimple_ctypes.TypeLattice.is_list(_pt2)):
+                if _pt2 in ('MojoList *', 'MojoSet *', 'MojoDict *'):
                     is_iterated = True
                     break
 
@@ -1441,7 +1420,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                     _aug_all0 = True
                     for _amt0 in aug_member_targets:
                         if not (_amt0[0] == 'self'
-                                and gimple_ctypes.TypeLattice.is_cstr(gen.struct_field_types.get(owner_struct, {}).get(_amt0[1]))):
+                                and gen.struct_field_types.get(owner_struct, {}).get(_amt0[1]) == 'char *'):
                             _aug_all0 = False
                             break
                     _aug_into_str = (
@@ -1518,7 +1497,7 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                                     _fpn = _fnames[int(_fcxp[1])]
                                 except (ValueError, IndexError):
                                     continue
-                                if gimple_ctypes.TypeLattice.is_cstr(gen._inferred_param_types.get(_fcxp[0], {}).get(_fpn)):
+                                if gen._inferred_param_types.get(_fcxp[0], {}).get(_fpn) == 'char *':
                                     _os_path_arg = True
                         # ...or one handed on to another function's path-word
                         # parameter (`iglob` -> `_iglob`, a generator this
@@ -1528,48 +1507,11 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                                 or pname in getattr(func, '_ptr_forwarded', ())):
                             _os_path_arg = True
                         _fallback = 'MojoList *'
-                        if not is_subscripted:
-                            # ITERATION-ONLY evidence (`for x in param:` with no
-                            # subscript anywhere) pins no container kind, and
-                            # the runtime kind is a caller-side fact, not a
-                            # body-side one: a SEPARATELY compiled definer
-                            # (`compile_module_to_c`, one instance per file)
-                            # never sees the call site, so the `MojoList *`
-                            # guess would commit a static list loop for a
-                            # parameter the caller fills with a string — a
-                            # SIGSEGV in the list accessors, plus a mangled
-                            # suffix the caller's own view cannot match
-                            # soundly (CODEGEN_separate_compile_definer_
-                            # signature_hash). Leaving the slot UNWRITTEN keeps
-                            # it the generic `int64_t` word: the loop takes
-                            # the runtime dispatch (emit_loops' word branch —
-                            # list / dict keys / set / str / bytes decided at
-                            # run time) and the committed signature is the
-                            # kind-neutral word every caller hashes identically.
-                            # The SUBSCRIPT case keeps the list guess unchanged:
-                            # an int-keyed `param[0]` is what this runtime's
-                            # subscript lowering defaults to.
-                            if not is_subscripted and not (getattr(gen, 'do_imports', True)
-                                                           or getattr(gen, 'link_imports', False)):
-                                # ITERATION-ONLY evidence pins no container kind;
-                                # leaving the slot UNWRITTEN keeps it the generic
-                                # int64_t word and the runtime dispatch decides.
-                                _fallback = None
-                        # Three statements, not one `a.get(k) or b.get(k) or (x if c else
-                        # None)` chain: a `.get` with no default on an unnamed value domain is
-                        # the boxed read (a miss is the None BOX), while the ternary's `None`
-                        # arm is the NULL word, so the merged local held a box on one path and
-                        # a bare 0 on the other and `is not None` answered true for the 0. The
-                        # self-hosted compiler then wrote `''` as every unannotated
-                        # parameter's type. Both helpers return `dict[str, str]` so a miss is
-                        # NULL, the same word the `None` arm is.
-                        _anchor: str = _returned_param_containers(func).get(pname)
-                        if not _anchor:
-                            _anchor = _rebound_param_containers(gen, func).get(pname)
-                        if not _anchor and _os_path_arg:
-                            _anchor = 'char *'
-                        if _anchor or _fallback is not None:
-                            inferred[pname] = _anchor or _fallback
+                        inferred[pname] = (_returned_param_containers(func)
+                                          .get(pname)
+                                          or _rebound_param_containers(gen, func)
+                                          .get(pname)
+                                          or ('char *' if _os_path_arg else _fallback))
 
             # If not subscripted, try to infer from function calls
             elif function_calls:
@@ -1871,656 +1813,6 @@ def _rebound_to_other_container(body: list, pname: str, ctype: str) -> bool:
             return True
     return False
 
-
-# The C type spellings of the value kinds a PARAMETER annotation can name.
-# Kept as one table so the annotation half and the binding half of the
-# contradiction test below classify `str`, `int`, a list and a set the same
-# way -- the defect this feeds is exactly "the annotation says one kind and
-# the body stores another".
-_PARAM_CTYPE_KIND = {
-    'char *': 'str',
-    'MojoStr *': 'str',
-    'MojoBytes *': 'bytes',
-    '_Bool': 'bool',
-    'MojoList *': 'list',
-    'MojoDict *': 'dict',
-    'MojoSet *': 'set',
-}
-
-
-def _param_ctype_binding_kind(ctype) -> str | None:
-    """The value kind a parameter's declared/annotated C type names, or None
-    when the type is not one of the kinds a body binding can prove.
-
-    Deliberately narrow: a struct pointer or an opaque `int64_t` says nothing
-    about which Python kind a value is, so a rebinding of one of those is not
-    evidence of a contradiction."""
-    c = _as_str(ctype)
-    _k = _PARAM_CTYPE_KIND.get(c)
-    if _k is not None:
-        return _k
-    if gimple_ctypes.TypeLattice.is_float(c):
-        return 'float'
-    if gimple_ctypes.TypeLattice.is_signed(c) \
-            or gimple_ctypes.TypeLattice.is_unsigned(c):
-        return 'int'
-    return None
-
-
-# The arithmetic operators whose result is a SCALAR when both operands are
-# (Python's `+ - * / // % ** & | ^ << >>`; `/` is true division and always a
-# float). ONE definition: `emit_infra`'s scalar-binding classifier and
-# `_param_value_binding_kind` below both ask it.
-SCALAR_ARITH_OPS = frozenset({
-    '+', '-', '*', '/', '//', '%', '**', '&', '|', '^', '<<', '>>',
-})
-
-
-def arith_expr_kind(gen, value) -> str | None:
-    """'int' / 'float' for an arithmetic `BinaryOp` whose operands are
-    integer/float words, else None.
-
-    `_quick_type` answers '' for `n * 2` when `n` is a call result or a
-    parameter, so such a binding contributed NO kind: a local also bound to
-    a string read as str-only, was declared `char *`, and the int 0 store
-    became NULL (`flow/14_try_else_finally` printed None for 0). A `*` on a
-    string operand is repetition, not arithmetic, so a string operand keeps
-    the answer None (the newline/string cases are not mis-typed)."""
-    if not isinstance(value, gimple_ctypes.BinaryOp):
-        return None
-    _op = _as_str(value.op)
-    if _op == '/':
-        return 'float'
-    if _op not in SCALAR_ARITH_OPS:
-        return None
-    def _tq(_v) -> str:
-        try:
-            return _as_str(gen._quick_type(_v))
-        except Exception:
-            return ''
-    def _intish(_v) -> bool:
-        if isinstance(_v, gimple_ctypes.IntLiteral):
-            return True
-        _t = _tq(_v)
-        return bool(_t) and (gimple_ctypes.TypeLattice.is_int_word(_t)
-                             or gimple_ctypes.TypeLattice.is_c_int(_t)
-                             or gimple_ctypes.TypeLattice.is_bool(_t))
-    def _provable(_v) -> bool:
-        # A literal, or a C `int`/`bool` -- never the int64_t FALLBACK.
-        # `s = 0.0; s = s + x` is a double sum whose operands both quick-type
-        # as int64_t at this pass, and trusting that boxed a double local
-        # (the float printed as its box's address, and the string-concat test
-        # allocated a box per iteration). Requiring ONE provable operand
-        # keeps `n * 2` (a call result times a literal) an int, which is the
-        # shape `flow/14` needs.
-        if isinstance(_v, gimple_ctypes.IntLiteral):
-            return True
-        _t = _tq(_v)
-        return bool(_t) and (gimple_ctypes.TypeLattice.is_c_int(_t)
-                             or gimple_ctypes.TypeLattice.is_bool(_t))
-    if _intish(value.left) and _intish(value.right) \
-            and (_provable(value.left) or _provable(value.right)):
-        return 'int'
-    return None
-
-
-def _param_value_binding_kind(gen, value) -> str | None:
-    """The value kind a BINDING's RHS provably produces, or None.
-
-    Only literal-shaped evidence is accepted, for the same reason
-    `_rebound_to_other_container` accepts only a container literal or a
-    container constructor: a call or a name whose kind the pre-pass cannot
-    resolve is silence, not a contradiction. `None` is returned separately as
-    the `'none'` kind because rebinding a parameter to `None` is compatible
-    with every annotation (the value model spells it as the NULL word)."""
-    if value is None:
-        return None
-    if isinstance(value, gimple_ctypes.NoneLiteral):
-        return 'none'
-    if isinstance(value, gimple_ctypes.IdentExpr) \
-            and gimple_ctypes.TypeLattice.is_none_type(_as_str(value.name)):
-        return 'none'
-    if isinstance(value, gimple_ctypes.StringLiteral):
-        return 'bytes' if getattr(value, 'is_bytes', False) else 'str'
-    if isinstance(value, gimple_ctypes.BoolLiteral):
-        return 'bool'
-    if isinstance(value, gimple_ctypes.IntLiteral):
-        return 'int'
-    if isinstance(value, gimple_ctypes.FloatLiteral):
-        return 'float'
-    if isinstance(value, gimple_ctypes.ListExpr) \
-            or isinstance(value, gimple_ctypes.TupleExpr):
-        return 'list'
-    if isinstance(value, gimple_ctypes.DictExpr):
-        return 'dict'
-    if isinstance(value, gimple_ctypes.SetExpr):
-        return 'set'
-    _ak = arith_expr_kind(gen, value)
-    if _ak is not None:
-        return _ak
-    if isinstance(value, gimple_ctypes.CallExpr) \
-            and isinstance(value.func, gimple_ctypes.IdentExpr):
-        # Same constructor rule `_rebound_to_other_container` uses: the
-        # constructor builds its kind whatever it is handed.
-        return {
-            'list': 'list', 'tuple': 'list',
-            'dict': 'dict', 'frozendict': 'dict',
-            'set': 'set', 'frozenset': 'set',
-            'str': 'str', 'bytes': 'bytes', 'bytearray': 'bytes',
-            'int': 'int', 'float': 'float', 'bool': 'bool',
-        }.get(_as_str(value.func.name))
-    return None
-
-
-def _param_kind_is_container(kind) -> bool:
-    return kind in ('list', 'dict', 'set')
-
-
-def _param_kinds_are_numeric(kind_a: str, kind_b: str) -> bool:
-    """`bool` and `int` are one numeric family: `True` stored into an `Int`
-    parameter is not the annotation lie this detector exists for."""
-    return ((gimple_ctypes.TypeLattice.is_c_int(kind_a) or gimple_ctypes.TypeLattice.is_cpp_bool(kind_a)) and (gimple_ctypes.TypeLattice.is_c_int(kind_b) or gimple_ctypes.TypeLattice.is_cpp_bool(kind_b)))
-
-
-def _param_annotation_conflict(gen, pname: str, ann_ctype, body) -> str | None:
-    """`'container'`, `'scalar'`, or None: how a body binding CONTRADICTS the
-    kind a parameter's annotation declares.
-
-    A parameter is one C variable for its whole life. When its annotation
-    says `str` (a `char *` slot) and the body does `selected = [selected]`,
-    storing the list pointer through the string slot is a silent
-    reinterpretation: every later string operation reads the list struct's
-    bytes as text. The same is true of an `int` parameter rebound to a
-    string, a list parameter rebound to an int, and every other pair of
-    distinct value kinds. This is the annotation-aware twin of
-    `_rebound_to_other_container` (which sees only the body's own bindings,
-    never the annotation) and of `_prebound_local_ctypes` (which deliberately
-    skips annotated names).
-
-    Returns the CATEGORY of the disagreement, which is what the consumers
-    need to pick a representation: `'container'` for two different container
-    kinds (the existing bare-word container box), `'scalar'` for two
-    different scalar kinds, and `'value'` for a container beside a scalar
-    (the runtime box that dispatches by kind). None means no provable
-    contradiction.
-    """
-    ann_kind = _param_ctype_binding_kind(ann_ctype)
-    if ann_kind is None:
-        return None
-    for n in _each_binding(body):
-        value = None
-        if isinstance(n, gimple_ctypes.AssignStmt):
-            if not isinstance(n.target, gimple_ctypes.IdentExpr) \
-                    or _as_str(n.target.name) != pname:
-                continue
-            value = n.value
-        elif isinstance(n, gimple_ctypes.VarDecl):
-            if _as_str(getattr(n, 'name', '')) != pname:
-                continue
-            value = n.value
-        else:
-            continue
-        val_kind = _param_value_binding_kind(gen, value)
-        if val_kind is None or val_kind == 'none' or val_kind == ann_kind:
-            continue
-        if _param_kinds_are_numeric(ann_kind, val_kind):
-            continue
-        if _param_kind_is_container(ann_kind) \
-                and _param_kind_is_container(val_kind):
-            return 'container'
-        if not _param_kind_is_container(ann_kind) \
-                and not _param_kind_is_container(val_kind):
-            return 'scalar'
-        return 'value'
-    return None
-
-
-def _param_annotation_cached(gen, pname: str, ann_ctype, body) -> str | None:
-    """`_param_annotation_conflict`, memoized per (body identity, name).
-
-    The two signature passes and the body's own declaration sites all ask
-    this same question for the same parameter, and a large function's body
-    walk is not free. Cached on the generator rather than at module scope so
-    a fresh compile cannot see a previous one's answer."""
-    cache = getattr(gen, '_param_conflict_cache', None)
-    if cache is None:
-        cache = {}
-        gen._param_conflict_cache = cache
-    key = (id(body), _as_str(pname), _as_str(ann_ctype))
-    got = cache.get(key)
-    if got is not None:
-        return got if got != '<none>' else None
-    ans = _param_annotation_conflict(gen, pname, ann_ctype, body or [])
-    cache[key] = '<none>' if ans is None else ans
-    return ans
-
-
-def param_annotation_conflicts(gen, pname: str, ann_ctype, body) -> str | None:
-    """Public spelling of `_param_annotation_cached` for the codegen's
-    parameter-type resolver (the middle tier owns the rule; the backend only
-    consumes its answer, so the annotation/binding classification cannot
-    drift between the two)."""
-    return _param_annotation_cached(gen, pname, ann_ctype, body)
-
-
-def param_default_is_none(func, pname: str) -> bool:
-    """Is `pname`'s declared default the literal `None`?
-
-    That declaration says the parameter is OPTIONAL (`value=None`), not that
-    it is an integer zero that happens to be the default: a caller may pass
-    None, the integer 0, or any other value, and the body is entitled to tell
-    them apart with `is None` / `== None`."""
-    _defs = getattr(func, 'param_defaults', None) or {}
-    _d = _defs.get(_as_str(pname).lstrip('*'))
-    if isinstance(_d, gimple_ctypes.NoneLiteral):
-        return True
-    return isinstance(_d, IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(_as_str(_d.name))
-
-
-def param_default_is_bool(func, pname: str) -> bool:
-    """Is `pname`'s declared default a bool literal (`recursive=False`)?
-
-    A bool default is the same kind of evidence as `= None`: the value the
-    omitted argument pads is a Python bool, and the bare word it pads with is
-    the integer 0 / 1, which prints as that integer (`f(1)` answered `0` for
-    `recursive=False`, CPython `False`)."""
-    _d = (getattr(func, 'param_defaults', None) or {}).get(_as_str(pname).lstrip('*'))
-    return isinstance(_d, BoolLiteral)
-
-
-def _is_bool_or_none_literal(expr) -> bool:
-    """A call argument whose value is a bool or None literal: the two kinds
-    the `int64_t` word cannot carry (True is 1, None is 0)."""
-    if isinstance(expr, (BoolLiteral, NoneLiteral)):
-        return True
-    return isinstance(expr, IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(_as_str(expr.name))
-
-
-def callsite_tagged_literal_params(module_stmts, all_functions,
-                                   all_structs_for_methods) -> dict:
-    """Whole-module call-site evidence for the tagged word: `{callee name:
-    {parameter name}}` for every bare-name call to an ORDINARY module-level
-    `def` that passes a bool or None LITERAL for one of its parameters.
-
-    The callee's own body cannot know this: `f(True)` and `f(1)` reach an
-    unannotated `v` as the same bits, so the kind has to be tagged at the
-    call site and read back by the body. A name defined twice is dropped
-    (no single callee to map arguments onto). Methods are not resolved by
-    name, so a `obj.m(True)` call is not seen here; that is a known gap, not
-    a claim that the parameter is untagged. A `*expr` / `**expr` unpack makes
-    the call's arguments unmappable, so that call contributes nothing.
-    `module_stmts` is the whole module (its top-level calls are call sites
-    too); `all_functions` / `all_structs_for_methods` supply the callees."""
-    defs: dict = {}
-    dups: set = set()
-    # Every call in the module is a root: a top-level `print(g(True))` lives
-    # in `module_stmts`, outside any function body.
-    bodies: list = [module_stmts]
-    for s in all_functions:
-        if isinstance(s, FunctionDef):
-            _fd = _as_funcdef_node(s)
-            _nm = _as_str(_fd.name)
-            if _nm in defs:
-                dups.add(_nm)
-            defs[_nm] = _fd
-            bodies.append(_fd.body)
-    for s in all_structs_for_methods:
-        if isinstance(s, StructDef):
-            for m in s.methods:
-                bodies.append(_as_funcdef_node(m).body)
-    for _nm in dups:
-        defs.pop(_nm, None)
-    out: dict = {}
-    for _body in bodies:
-        for _n in gimple_exprtypes._walk_ast(_body):
-            if not isinstance(_n, CallExpr):
-                continue
-            _cn = _as_callexpr_node(_n)
-            if not isinstance(_cn.func, IdentExpr):
-                continue
-            _cname = _as_str(_as_ident_node(_cn.func).name)
-            _fd = defs.get(_cname)
-            if _fd is None:
-                continue
-            _tag_literal_call_args(_fd, _cn, out)
-    return out
-
-
-def _tag_literal_call_args(fd, cn, out: dict) -> None:
-    """Record into `out` the parameters of `fd` that call `cn` binds a bool or
-    None literal to (positionally, then by keyword name)."""
-    for _a in (cn.args or []):
-        if isinstance(_a, UnaryOp) and _as_str(_a.op) in ('*', '**'):
-            return
-    for _kw in (cn.kwargs or []):
-        if isinstance(_kw[1], UnaryOp) and _as_str(_kw[1].op) == '**':
-            return
-    _params = list(getattr(fd, 'params', None) or [])
-    _pairs: list = []
-    for _i, _a in enumerate(cn.args or []):
-        if _i >= len(_params):
-            break
-        _pn = _as_str(_params[_i][0] if isinstance(_params[_i], (tuple, list))
-                      else _params[_i])
-        if _pn.startswith('*'):
-            break
-        _pairs.append((_pn, _a))
-    for _kw in (cn.kwargs or []):
-        _pairs.append((_as_str(_kw[0]), _kw[1]))
-    for _pn, _node in _pairs:
-        if _is_bool_or_none_literal(_node):
-            out.setdefault(_as_str(fd.name), set()).add(_pn)
-
-
-def param_tagged_defaults(func, names: set[str]) -> dict:
-    """`{parameter name: default expression}` for each of `names` that has a
-    declared default. `emit_infra._box_param_call_args` boxes an OMITTED
-    argument's padded default by this node, so the pad is the same box a
-    passed value of that kind would be."""
-    # Typed views and a presence test: `getattr(...) or {}` is an untyped word
-    # on the self-hosted path, `.get(...)` of a miss is the boxed None (truthy,
-    # `is not None`), and the untyped `for _pn in names` read list slots as
-    # strings: the compiled compiler died here on the first program with a
-    # defaulted parameter.
-    _defs: dict = _as_dict(getattr(func, 'param_defaults', None) or {})
-    out: dict = {}
-    # `names: set[str]` (the signature, both callers pass `param_default_none_names`'s
-    # set): the loop variable is then a real `char *`. `list(names)` + an index read
-    # made each name a boxed word, and `.lstrip('*')` on it was a strlen of garbage.
-    for _pn in names:
-        _pk = _pn.lstrip('*')
-        if _pk in _defs:
-            out[_pn] = _defs[_pk]
-    return out
-
-
-def param_default_none_names(gen, func, func_key: str = None) -> set:
-    """The UNANNOTATED parameters of `func` that must hold the TAGGED word.
-
-    The tagged word is the representation the runtime already has
-    (`mojo_box_none` / `mojo_box_int` / `mojo_box_from_bool`, read by
-    `mojo_word_is_none`, `mojo_repr_boxed`, `mojo_truthy_word`): a call site
-    boxes the argument by its kind and the body's stores and reads dispatch on
-    the box's kind. Three sources of evidence put a parameter in the set:
-
-      * declared `= None`: None and the integer 0 are the same bits, and
-        `if value is None` / `== 0` must tell them apart;
-      * declared a bool literal (`recursive=False`): an omitted argument pads
-        the bare 0/1 and `str()` of it prints the integer;
-      * a call site in the module passes a bool or None LITERAL for it
-        (`callsite_tagged_literal_params`): `g(True)` must reach the body
-        as a True, not as the 1 that `str()` would print.
-
-    The two later sources apply only to ordinary functions: a generator or
-    async def has a coroutine ABI whose slots the coro tables own.
-
-    Excluded when the parameter resolved to a declared C type that already has
-    a distinct absent value (an annotated parameter keeps its annotation, and
-    an UNANNOTATED one that usage inference or its call sites resolved to a
-    pointer/container, a nullable `char *` where None is NULL, keeps that
-    type). Only a slot that would otherwise be the plain `int64_t` word is
-    boxed."""
-    out: set = set()
-    _fname = _as_str(getattr(func, 'name', ''))
-    _key = _as_str(func_key) if func_key is not None else _fname
-    # Typed views, explicit loops, presence tests (see `param_tagged_defaults`):
-    # the comprehension, the `.get(_key) or ()` and `_pn in _calls` on the boxed
-    # None were `mojo_list_contains_str` on a non-list in the compiled compiler.
-    _ann_has: dict = {}      # parameter name -> True when it carries an annotation
-    _plist: list = _as_list(getattr(func, 'params', None) or [])
-    for _pi in range(len(_plist)):
-        _p: list = _as_list(_plist[_pi])
-        _ann_has[_as_str(_p[0])] = len(_p) > 1 and _p[1] is not None
-    _coro_fn = bool(getattr(func, 'is_generator', False)
-                    or getattr(func, 'is_async', False))
-    _cst: dict = _as_dict(getattr(gen, '_callsite_tagged_params', None) or {})
-    _calls: set = set()
-    if _key in _cst:
-        _calls = _as_set(_cst[_key])
-    for _pn in _ann_has:
-        if _ann_has[_pn] or _as_str(_pn).startswith('*'):
-            continue
-        _none = param_default_is_none(func, _pn)
-        if not _none:
-            if _coro_fn:
-                continue
-            if not (param_default_is_bool(func, _pn) or _pn in _calls):
-                continue
-        if not _plain_word_slot(gen, func, _key, _pn):
-            continue
-        out.add(_as_str(_pn))
-    return out
-
-
-def _plain_word_slot(gen, func, key, pname) -> bool:
-    """True when an unannotated parameter's resolved C type is the plain
-    `int64_t` word (or still unresolved), i.e. the slot a tagged word may take.
-    A slot usage inference or the call-site kind scan typed as a pointer or
-    container keeps that type."""
-    # The signature the declaration pass registered (`func_param_types`,
-    # positional, receiver included) is the type the CALL SITES were compiled
-    # against. A slot it resolved to a pointer (`Scope(None)` beside
-    # `Scope(self.closure_scope)`: `Scope *`) keeps it even when the usage
-    # inference left the slot `int64_t` and the call-site pass could not prove
-    # the arguments' kind: boxing it would declare `int64_t parent` while every
-    # caller passes the `Scope *` (gimple_lint `arg-int-ptr`).
-    _reg = getattr(gen, 'func_param_types', None)
-    _reg_sig = _reg.get(_as_str(key)) if _reg is not None and hasattr(_reg, 'get') else None
-    if _reg_sig is not None and func is not None:
-        _fps: list = _as_list(getattr(func, 'params', None) or [])
-        for _fi in range(len(_fps)):
-            _fp: list = _as_list(_fps[_fi])
-            if _as_str(_fp[0]) == _as_str(pname):
-                if _fi < len(_reg_sig):
-                    _rct = _reg_sig[_fi]
-                    if isinstance(_rct, str) and gimple_ctypes.TypeLattice.ends_in_star(_rct):
-                        return False
-                break
-    _all = getattr(gen, '_inferred_param_types', None) or {}
-    _fn_types = _all.get(_as_str(key)) if hasattr(_all, 'get') else None
-    _ct = _fn_types.get(_as_str(pname)) if hasattr(_fn_types, 'get') else None
-    if isinstance(_ct, str) and not gimple_ctypes.TypeLattice.is_int_word(_ct):
-        return False
-    if not isinstance(_ct, str):
-        # The other resolver `_param_ctype` consults for an unannotated
-        # parameter is the whole-module call-site kind scan. A slot every
-        # call site passes a str/float for is that type, not the box.
-        try:
-            import mojo.middle.coro as _coro
-            _ck = _coro._CALLSITE_PARAM_KINDS.get(
-                _as_str(getattr(func, 'name', '')), {}).get(_as_str(pname))
-            if isinstance(_ck, str) and not gimple_ctypes.TypeLattice.is_int_word_or_none(_coro._KIND_TO_SLOT_CTYPE.get(
-                    _ck)):
-                return False
-        except Exception:
-            pass
-    return True
-
-
-# The value kind an `isinstance(p, T)` type argument names, by the BUILTIN
-# name `T` carries (a tuple of names is read as all of them). The same
-# container-vs-scalar split the annotation twin draws, so `selected =
-# [selected]` beside `isinstance(selected, str)` is the method-free spelling
-# of the annotation lie the detector exists for.
-_PARAM_ISINSTANCE_KIND = {
-    'str': 'str',
-    'bytes': 'bytes', 'bytearray': 'bytes',
-    'int': 'int', 'bool': 'bool', 'float': 'float',
-    'list': 'list', 'tuple': 'list',
-    'dict': 'dict', 'frozendict': 'dict',
-    'set': 'set', 'frozenset': 'set',
-}
-
-# The one-argument reads of a parameter that name a kind: the string-only
-# method set is `mojo.middle.types`' own (`is_string_only_method`, shared
-# with the method dispatch on an unknown-kind receiver), and `decode`/`hex`
-# are `_infer_param_types`'s BYTES_ONLY_METHODS — the only member calls
-# that exist on exactly one builtin kind, so `p.strip()` beside `p = [p]`
-# is the method-call spelling of the `isinstance` read above.
-_PARAM_BYTES_ONLY_METHODS = ('decode', 'hex')
-
-
-def _untyped_param_mixed_kinds(gen, pname: str, body) -> str | None:
-    """The category of disagreement an UNANNOTATED parameter's OWN body use
-    proves between the kinds it holds, or None.
-
-    The annotation-less twin of `_param_annotation_conflict`. That rule
-    compares the annotation's kind against the body's provable bindings;
-    with no annotation there is nothing to contradict, so BOTH sides come
-    from the body: a BINDING of the parameter to a kind (`selected =
-    [selected]` — the container the body stores through the slot) beside a
-    READ of it as a named kind (`isinstance(selected, str)`, a string-only
-    or bytes-only method call). Two kinds that do not agree is the same
-    "no single C type" shape the annotation rule covers, and the tagged
-    `int64_t` word is the same answer, with the same categories, so the
-    declaration (`funcs_shared._param_ctype`), the body's stores and reads
-    (`emit_infra.boxed_param_names`) and the call sites (`param_boxed_names`)
-    apply one rule instead of two.
-
-    Kind-neutral uses contribute nothing: a membership test, truthiness, an
-    iterable-consuming builtin (`frozenset(selected)` accepts a str and a
-    list alike) and a bare `print` each say which KINDS are possible, not
-    which one the value is. `None` means no provable disagreement: fewer
-    than two kinds, a same-family numeric pair (`True` beside `5`), or a
-    container beside a container (both arms are already bare words).
-    """
-    _pn = _as_str(pname)
-    _kinds: set = set()
-    for n in _each_binding(body or []):
-        value = None
-        if isinstance(n, gimple_ctypes.AssignStmt):
-            if isinstance(n.target, gimple_ctypes.IdentExpr) \
-                    and _as_str(n.target.name) == _pn:
-                value = n.value
-        elif isinstance(n, gimple_ctypes.VarDecl):
-            if _as_str(getattr(n, 'name', '')) == _pn:
-                value = n.value
-        else:
-            continue
-        _k = _param_value_binding_kind(gen, value)
-        if _k is not None and _k != 'none':
-            _kinds.add(_k)
-    # `_walk_ast`, not a hand walk: it is the one whole-node traversal this
-    # file already trusts for pre-pass scans (`_seed_addressed_locals`), it
-    # is memoized per node, and descending into a nested def is right, not
-    # an overreach — a closure that reads the parameter names a real use.
-    for n in gimple_exprtypes._walk_ast(body or []):
-        if not isinstance(n, gimple_ctypes.CallExpr):
-            continue
-        _fn = n.func
-        if isinstance(_fn, gimple_ctypes.IdentExpr) \
-                and _as_str(_fn.name) == 'isinstance' \
-                and len(n.args or []) == 2:
-            _arg0 = n.args[0]
-            if isinstance(_arg0, gimple_ctypes.IdentExpr) \
-                    and _as_str(_arg0.name) == _pn:
-                _targ = n.args[1]
-                _tnames = []
-                if isinstance(_targ, gimple_ctypes.TupleExpr):
-                    _tnames = list(_targ.elements or [])
-                else:
-                    _tnames = [_targ]
-                for _t in _tnames:
-                    if isinstance(_t, gimple_ctypes.IdentExpr):
-                        _tk = _PARAM_ISINSTANCE_KIND.get(_as_str(_t.name))
-                        if _tk is not None:
-                            _kinds.add(_tk)
-        elif isinstance(_fn, gimple_ctypes.MemberExpr):
-            _obj = _fn.obj
-            if isinstance(_obj, gimple_ctypes.IdentExpr) \
-                    and _as_str(_obj.name) == _pn:
-                _m = _as_str(_fn.member)
-                if gimple_ctypes.is_string_only_method(_m):
-                    _kinds.add('str')
-                elif _m in _PARAM_BYTES_ONLY_METHODS:
-                    _kinds.add('bytes')
-    if len(_kinds) < 2:
-        return None
-    _scalars = {k for k in _kinds if not _param_kind_is_container(k)}
-    _has_container = any(_param_kind_is_container(k) for k in _kinds)
-    if _has_container and _scalars:
-        return 'value'
-    if not _has_container:
-        # All scalar. Collapse the numeric family the annotation twin does:
-        # `True` beside `5` is one kind, not a disagreement.
-        _distinct = {('num' if (gimple_ctypes.TypeLattice.is_c_int(k) or gimple_ctypes.TypeLattice.is_cpp_bool(k)) else k) for k in _scalars}
-        if len(_distinct) > 1:
-            return 'scalar'
-    return None
-
-
-def _untyped_param_mixed_kinds_cached(gen, pname: str, body) -> str | None:
-    """`_untyped_param_mixed_kinds`, memoized per (body identity, name).
-
-    The signature, the forward declaration, the return-type seeds and the
-    call-site registry all ask this same question for the same parameter
-    (`_param_ctype` is reached from every one of them), and a large
-    function's body walk is not free. Cached on the generator the way
-    `_param_annotation_cached` is, with the same key: one compile keeps
-    every body list alive, so identity cannot be recycled underneath it,
-    and a fresh compile is a fresh generator."""
-    cache = getattr(gen, '_untyped_param_conflict_cache', None)
-    if cache is None:
-        cache = {}
-        gen._untyped_param_conflict_cache = cache
-    # The key is two STRINGS, not the body's raw address beside the name: an int
-    # slot holding a live container's address is read by the runtime as that
-    # container (a nested tuple), and a list cannot be a dict key -- on the
-    # self-hosted path that raised `unhashable type: 'list'` for every program
-    # with a function. The address is a unique spelling of the body's identity.
-    key = (str(id(body)) if body is not None else '<none>', _as_str(pname))
-    got = cache.get(key)
-    if got is not None:
-        return got if got != '<none>' else None
-    ans = _untyped_param_mixed_kinds(gen, pname, body or [])
-    cache[key] = '<none>' if ans is None else ans
-    return ans
-
-
-def untyped_param_mixed_kinds(gen, pname: str, body) -> str | None:
-    """Public spelling of `_untyped_param_mixed_kinds_cached` for the
-    codegen's parameter-type resolver and boxed-name scans (the middle tier
-    owns the rule; the backend only consumes its answer, so the
-    binding/read classification cannot drift between the two)."""
-    return _untyped_param_mixed_kinds_cached(gen, pname, body)
-
-
-def param_boxed_names(gen, func, func_key: str = None) -> set:
-    """The parameter names of `func` that need the tagged word: an
-    ANNOTATION the body contradicts (a scalar beside a container, or two
-    different scalar kinds), NO annotation whose own body use proves the
-    same mixed kind (`untyped_param_mixed_kinds`, the annotation-less twin —
-    the usage inference picks one kind and the body disproves it), or an
-    UNANNOTATED parameter declared `= None` (`param_default_none_names`,
-    where None and the integer 0 would otherwise be the same bits).
-
-    Used by the call site to box the argument by its own kind, so the callee
-    receives a word that still says what it is. A container-vs-container
-    disagreement needs no box (both are already words) and is excluded, as is
-    a same-family numeric rebinding."""
-    out: set = set()
-    body = getattr(func, 'body', None) or []
-    for _p in (getattr(func, 'params', None) or []):
-        _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
-        if _pn.startswith('*'):
-            continue
-        _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
-        if _ann is None:
-            try:
-                _conf = untyped_param_mixed_kinds(gen, _pn, body)
-            except Exception:
-                _conf = None
-        else:
-            try:
-                _ann_ct = gen._resolve_type(_ann)
-            except Exception:
-                continue
-            _conf = _param_annotation_conflict(gen, _pn, _ann_ct, body)
-        if _conf == 'value' or _conf == 'scalar':
-            out.add(_pn)
-    out |= param_default_none_names(gen, func, func_key)
-    return out
-
 def _seed_addressed_locals(gen, body: list):
     """Pre-scan `body` (BEFORE any statement in it compiles) for every
     plain-call `UnsafePointer(to=x)` / `Pointer(to=x)` / `OwnedPointer(
@@ -2683,8 +1975,8 @@ def _generator_value_ctype_for_next(gen, arg):
                     return _e['value_ctype']
             return None
         if isinstance(arg.func, gimple_ctypes.MemberExpr) and isinstance(arg.func.obj, gimple_ctypes.IdentExpr):
-            _ot = _elem_name(gen.var_types.get(_as_str(arg.func.obj.name), ''))
-            if not gimple_ctypes.TypeLattice.ends_in_star(_ot):
+            _ot = _as_str(gen.var_types.get(_as_str(arg.func.obj.name), ''))
+            if not _ot.endswith(' *'):
                 return None
             _sn = gimple_exprtypes._struct_name_of(_ot)
             if _sn not in gen.struct_field_types:
@@ -2696,7 +1988,7 @@ def _generator_value_ctype_for_next(gen, arg):
     return None
 
 
-def _closure_info_for_ident(gen, name: str) -> ClosureInfo:
+def _closure_info_for_ident(gen, name: str):
     """Resolve a bare identifier reference to the ClosureInfo of the
     nested function it names, or None if `name` is not a closure in
     scope. Checks the current function's own registered closures (a
@@ -2706,21 +1998,11 @@ def _closure_info_for_ident(gen, name: str) -> ClosureInfo:
     nested function referenced as a value — the same scoping
     `_lower_call`'s `_lower_outer_closure_call` already gets via
     `_lambda_outer_closures`)."""
-    # Membership, then indexing, never `.get(...)` + `is not None`: a miss
-    # returns the shared None box, a NON-ZERO word, which the self-hosted
-    # `is not None` reads as a ClosureInfo. Its fields then read as NULL
-    # (the `sig` declared-NULL miss in module_loader.py) and a closure value
-    # is dereferenced from the box (`closure_value` SEGV).
-    _all = _as_dict(getattr(gen, '_all_closures', None) or {})
-    _fn = gen.current_func_name
-    if _fn in _all:
-        _cur = _as_dict(_all[_fn])
-        if name in _cur:
-            return _cur[name]
-    _outer = _as_dict(getattr(gen, '_lambda_outer_closures', None) or {})
-    if name in _outer:
-        return _outer[name]
-    return None
+    _cur = getattr(gen, '_all_closures', {}).get(gen.current_func_name, {})
+    ci = _cur.get(name)
+    if ci is not None:
+        return ci
+    return getattr(gen, '_lambda_outer_closures', {}).get(name)
 
 def _collect_return_types(gen, stmts: list, acc: list, arms: list = None):
     """Collect return-expression C types from all ReturnStmt nodes.
@@ -2767,17 +2049,17 @@ def _collect_return_types(gen, stmts: list, acc: list, arms: list = None):
                 _nm = _key[2:]
                 if _nm not in _saved:
                     if _nm in gen.var_types:
-                        _saved[_nm] = _elem_name(gen.var_types[_nm])
+                        _saved[_nm] = gen.var_types[_nm]
                         _had.add(_nm)
                     else:
                         _saved[_nm] = None
-                _var_put(gen, _nm, _as_str(_nw[_ni][1]))
+                gen.var_types[_nm] = _as_str(_nw[_ni][1])
             try:
                 gen._collect_return_types(node.then_body, acc, arms)
             finally:
                 for _nm in _saved:
                     if _nm in _had:
-                        _var_put(gen, _nm, _saved[_nm])
+                        gen.var_types[_nm] = _saved[_nm]
                     else:
                         gen.var_types.pop(_nm, None)
             for _ec, eb in node.elifs:
@@ -2798,17 +2080,17 @@ def _collect_return_types(gen, stmts: list, acc: list, arms: list = None):
                     _nm = _key[2:]
                     if _nm not in _esaved:
                         if _nm in gen.var_types:
-                            _esaved[_nm] = _elem_name(gen.var_types[_nm])
+                            _esaved[_nm] = gen.var_types[_nm]
                             _ehad.add(_nm)
                         else:
                             _esaved[_nm] = None
-                    _var_put(gen, _nm, _as_str(_enw[_ni][1]))
+                    gen.var_types[_nm] = _as_str(_enw[_ni][1])
                 try:
                     gen._collect_return_types(eb, acc, arms)
                 finally:
                     for _nm in _esaved:
                         if _nm in _ehad:
-                            _var_put(gen, _nm, _esaved[_nm])
+                            gen.var_types[_nm] = _esaved[_nm]
                         else:
                             gen.var_types.pop(_nm, None)
             if node.else_body:
@@ -2845,10 +2127,10 @@ def _is_none_return_arm(node) -> bool:
     if isinstance(node, gimple_ctypes.NoneLiteral):
         return True
     return (isinstance(node, gimple_ctypes.IdentExpr)
-            and gimple_ctypes.TypeLattice.is_none_type(_as_str(node.name)))
+            and _as_str(node.name) == 'None')
 
 
-def _return_arms_need_boxed_word(acc: list, arms: list, joined: str = None, gen=None) -> bool:
+def _return_arms_need_boxed_word(acc: list, arms: list) -> bool:
     """Does an unannotated function whose arms joined to a POINTER really mix
     a pointer with a scalar, so its return type must be the boxed word?
 
@@ -2872,16 +2154,7 @@ def _return_arms_need_boxed_word(acc: list, arms: list, joined: str = None, gen=
 
       * `_Bool` and a float — C types no pointer value can have; and
       * an int/int64_t arm whose SOURCE SHAPE is unambiguously scalar
-        (a literal, a comparison, `not`, a sign on a literal, `//`); and
-      * an int/int64_t arm that is a SUBSCRIPT of a named container, when the
-        join is the STRING pointer — `return d[k]` beside `return "missing"`.
-        The slot is the dict/list's own word (`mojo_dict_slot_boxed`): an
-        integer for an int slot and the string itself for a str slot. Cast
-        to `char *`, the int 1 became address 1 and the caller dereferenced
-        it (the `try: return d[k]` / `except: return "missing"` crash). The
-        gates are load-bearing: a dict-of-sets subscript beside a `MojoSet *`
-        arm really is that pointer, and `s.split('.')[-1]` (a subscript of a
-        CALL) really is a string, so widening either loses a real type.
+        (a literal, a comparison, `not`, a sign on a literal)
 
     are evidence. An IdentExpr or a call is not: `return result^` (String)
     and `return len(x)` are both named `int64_t` here, and only the first
@@ -2889,240 +2162,18 @@ def _return_arms_need_boxed_word(acc: list, arms: list, joined: str = None, gen=
     ignored, as the join ignores it.
 
     `acc` and `arms` are index-aligned; `arms` may be shorter when a caller
-    did not ask for nodes, in which case there is no node evidence. `joined`
-    is the arm join the caller already computed (the joined pointer the
-    subscript arm is compared against), or None to compute it here."""
-    _joined = _as_str(joined) if joined is not None else _as_str(
-        gimple_ctypes.TypeLattice.join_all(acc))
+    did not ask for nodes, in which case there is no node evidence."""
     for _i in range(len(acc)):
         _t = _as_str(acc[_i])
-        if gimple_ctypes.TypeLattice.is_void(_t) or gimple_ctypes.TypeLattice.is_pointer(_t):
+        if _t == 'void' or gimple_ctypes.TypeLattice.is_pointer(_t):
             continue
         _node = arms[_i] if _i < len(arms) else None
         if _is_none_return_arm(_node):
             continue
-        if (gimple_ctypes.TypeLattice.is_bool(_t) or gimple_ctypes.TypeLattice.is_double(_t) or gimple_ctypes.TypeLattice.is_c_float(_t)):
+        if _t in ('double', 'float', '_Bool'):
             return True
-        if gimple_ctypes.TypeLattice.is_int_word(_t):
+        if _t in ('int', 'int64_t'):
             if gimple_exprtypes.scalar_shape_arm_kind(_node) is not None:
-                return True
-            # A bare-name container subscript beside a STRING arm
-            # (`return d[key]` with `return "missing"`) is the slot's own word
-            # of unknown kind: an int slot's integer, a str slot's pointer.
-            # Cast to the joined `char *` the int slot's `1` became address 1
-            # and the caller dereferenced it. Named containers only (not a
-            # call result or a member), and only when the join is the string
-            # pointer: a subscript of a dict of sets beside a `MojoSet *` arm
-            # really is that pointer (`_conforms_to_bases`), and widening it
-            # would lose the container type for every caller, and a
-            # `p.split('.')[-1]` (a subscript of a CALL) really is a string.
-            if (gimple_ctypes.TypeLattice.is_cstr(_joined)
-                    and isinstance(_node, gimple_ctypes.SubscriptExpr)
-                    and isinstance(_node.obj, gimple_ctypes.IdentExpr)):
-                return True
-            # A dispatch through a FUNCTION-VALUED local/parameter (`fn(a, b)`
-            # where fn came from a dict of defs) returns whatever that callee
-            # returned -- int, None or str. Its `int64_t` is an erased word,
-            # not scalar evidence; casting it to the joined `char *` handed
-            # printf a box header or a small integer. The callee is not a
-            # known function name, so the arm is a dispatch and must widen.
-            if (gen is not None and gimple_ctypes.TypeLattice.is_cstr(_joined)
-                    and isinstance(_node, gimple_ctypes.CallExpr)
-                    and isinstance(_node.func, gimple_ctypes.IdentExpr)):
-                _fnn = _as_str(_node.func.name)
-                # Presence tests on the two DECLARED dict fields, not
-                # `getattr(gen, .., None) or {}`: an untyped word on the self-hosted path.
-                if _fnn not in _as_dict(gen.func_return_types) and _fnn in _as_dict(gen.var_types):
-                    return True
-    return False
-
-
-def _mentions_name(node, name: str) -> bool:
-    """Does any identifier in `node` (a statement or expression) spell `name`?"""
-    for n in gimple_exprtypes._walk_ast(node):
-        if isinstance(n, gimple_ctypes.IdentExpr) and _as_str(n.name) == name:
-            return True
-    return False
-
-
-def _local_is_provably_int(body: list, name: str) -> bool:
-    """Is the local `name` an integer wherever it is read in `body`?
-
-    Yes when ALL of these hold, which together make its kind a fact about the
-    source and not a guess about a C type:
-
-      * a statement directly in `body` (not under an `if`/loop) assigns it an
-        integer literal, and no statement before that one mentions the name
-        (so it cannot be a parameter or an earlier binding's value);
-      * every other binding of it, anywhere in `body` outside nested defs, is
-        `name = <int literal>` or `name op= <int literal>` with `op` one of
-        `+ - * // %`;
-      * it is not a `for` target, a `with`/`except ... as` name, a tuple
-        target, or a declaration.
-
-    This is what lets `return i` count as scalar evidence (`find` below), where
-    a bare name otherwise cannot: its C type `int64_t` is also what an erased
-    String or struct pointer is spelled.
-
-        def find(items, target):
-            i = 0
-            for x in items:
-                if x == target:
-                    return i
-                i += 1
-            return None
-    """
-    first = -1
-    for k in range(len(body)):
-        st = body[k]
-        if isinstance(st, gimple_ctypes.AssignStmt) \
-                and isinstance(st.target, IdentExpr) \
-                and _as_str(st.target.name) == name \
-                and gimple_ctypes.TypeLattice.is_c_int(gimple_exprtypes.scalar_shape_arm_kind(st.value)):
-            first = k
-            break
-        if _mentions_name(st, name):
-            return False
-    if first < 0:
-        return False
-    bindings = _each_binding(body)
-    for b in bindings:
-        if isinstance(b, gimple_ctypes.AssignStmt):
-            if isinstance(b.target, IdentExpr) and _as_str(b.target.name) == name:
-                if not gimple_ctypes.TypeLattice.is_c_int(gimple_exprtypes.scalar_shape_arm_kind(b.value)):
-                    return False
-            elif _mentions_name(b.target, name):
-                return False
-        elif isinstance(b, gimple_ctypes.AugAssignStmt):
-            if isinstance(b.target, IdentExpr) and _as_str(b.target.name) == name:
-                if _as_str(b.op).rstrip('=') not in ('+', '-', '*', '//', '%'):
-                    return False
-                if not gimple_ctypes.TypeLattice.is_c_int(gimple_exprtypes.scalar_shape_arm_kind(b.value)):
-                    return False
-            elif _mentions_name(b.target, name):
-                return False
-        elif isinstance(b, gimple_ctypes.ForStmt):
-            if _mentions_name(b.target, name):
-                return False
-        elif isinstance(b, gimple_ctypes.MultiAssignStmt):
-            for t in (b.targets or []):
-                if _mentions_name(t, name):
-                    return False
-        elif isinstance(b, gimple_ctypes.VarDecl):
-            if _as_str(b.name) == name:
-                return False
-        elif isinstance(b, gimple_ctypes.WithStmt):
-            if _mentions_name(b.items, name):
-                return False
-        elif isinstance(b, gimple_ctypes.TryStmt):
-            for h in (b.handlers or []):
-                if _as_str(getattr(h, 'name', '') or '') == name:
-                    return False
-    return True
-
-
-def _return_arms_are_int_or_none(acc: list, arms: list, body: list = None) -> bool:
-    """Does an unannotated function return `None` on one path and a PROVABLY
-    scalar value (an int/bool literal, a comparison) on another?
-
-    Its return type is then the tagged word: `None` is the shared None box,
-    not the NULL word, because the NULL word is also the integer 0 and the
-    caller could not tell `find(xs, 0)` returning 0 from "not found". The
-    evidence rule is `_return_arms_need_boxed_word`'s, and for the same
-    reason: an `int64_t` arm that is a name or a call may be an erased
-    String or struct pointer, whose None really is the NULL word, so only a
-    scalar SHAPE (`scalar_shape_arm_kind`) counts. A function with no `None`
-    arm is not touched."""
-    _has_none = False
-    _has_scalar = False
-    for _i in range(len(acc)):
-        _t = _as_str(acc[_i])
-        _node = arms[_i] if _i < len(arms) else None
-        if not gimple_ctypes.TypeLattice.is_void(_t) and _is_none_return_arm(_node):
-            _has_none = True
-        elif (gimple_ctypes.TypeLattice.is_number_scalar(_t) or gimple_ctypes.TypeLattice.is_c_float(_t)) \
-                and gimple_exprtypes.scalar_shape_arm_kind(_node) is not None:
-            _has_scalar = True
-        elif gimple_ctypes.TypeLattice.is_int_word(_t) and body is not None \
-                and isinstance(_node, IdentExpr) \
-                and _local_is_provably_int(body, _as_str(_node.name)):
-            _has_scalar = True
-    return _has_none and _has_scalar
-
-
-def _boxed_local_binding_kinds(gen, body: list) -> dict:
-    """Local name -> the set of provable value-kinds bound to it in `body`.
-
-    A local bound to two incompatible kinds is a BOX word at emission time
-    (the store paths tag each value), so a `return <that local>` arm carries
-    the box word whatever `_quick_type` guessed from one of its bindings.
-    """
-    out: dict = {}
-    for n in _each_binding(body or []):
-        nm = ''
-        val = None
-        if isinstance(n, gimple_ctypes.AssignStmt) \
-                and isinstance(n.target, gimple_ctypes.IdentExpr):
-            nm = _as_str(n.target.name)
-            val = n.value
-        elif isinstance(n, gimple_ctypes.VarDecl):
-            nm = _as_str(getattr(n, 'name', ''))
-            val = getattr(n, 'value', None)
-        if not nm:
-            continue
-        k = _param_value_binding_kind(gen, val)
-        if k is not None:
-            out.setdefault(nm, set()).add(k)
-    return out
-
-
-def _acc_mixes_cstr(acc: list) -> bool:
-    """Do the return-arm types `acc` include a C string AND more than one distinct
-    type? A plain loop: a generator expression inside `any(...)`/`set(...)` is not
-    something the compiled compiler lowers."""
-    seen: set = set()
-    has_cstr = False
-    for a in acc:
-        t: str = _as_str(a)
-        seen.add(t)
-        if gimple_ctypes.TypeLattice.is_cstr(t):
-            has_cstr = True
-    return has_cstr and len(seen) > 1
-
-
-def _return_arm_is_boxed_local(gen, arms: list, body: list, acc: list = None) -> bool:
-    """True when a returned name is bound to two incompatible kinds here."""
-    kinds = _boxed_local_binding_kinds(gen, body)
-    untyped: set = gen._cur_untyped_params   # a declared GimpleGen field (gimple_codegen)
-    for arm in (arms or []):
-        if isinstance(arm, gimple_ctypes.IdentExpr):
-            ks = kinds.get(_as_str(arm.name), set())
-            if len(ks) > 1 and not ks <= {'int', 'bool', 'float'}:
-                return True
-            # A pass-through of UNANNOTATED parameters: each argument is boxed
-            # by its call sites, so a bare-name arm carries the tagged word
-            # even though _quick_type guessed a pointer from another arm.
-            if _as_str(arm.name) in untyped and acc is not None \
-                    and _acc_mixes_cstr(acc):
-                return True
-        if isinstance(arm, gimple_ctypes.TernaryExpr):
-            branches = [getattr(arm, 'then_val', None), getattr(arm, 'else_val', None)]
-            bs = set()
-            for br in branches:
-                k = _param_value_binding_kind(gen, br)
-                if k is None and gimple_exprtypes.scalar_shape_arm_kind(br) is not None:
-                    k = 'int'
-                if k is None and br is not None \
-                        and not isinstance(br, (gimple_ctypes.NoneLiteral,
-                                                gimple_ctypes.StringLiteral,
-                                                gimple_ctypes.ListExpr,
-                                                gimple_ctypes.TupleExpr,
-                                                gimple_ctypes.DictExpr,
-                                                gimple_ctypes.SetExpr)):
-                    k = 'unknown_scalar'
-                if k is not None:
-                    bs.add(k)
-            if len(bs) > 1 and not bs <= {'int', 'bool', 'float', 'unknown_scalar'}:
                 return True
     return False
 
@@ -3133,40 +2184,19 @@ def _infer_return_type_core(gen, body: list) -> str:
     arms: list = []
     gen._collect_return_types(body, acc, arms)
     if acc:
-        # Arms that mix UNRELATED struct pointers and containers (a node, a list
-        # of nodes, `None`): no single C type holds them, and `join_all` answered
-        # whichever arm came last (`Leaf *`), so the local bound to the call was
-        # typed `Leaf *` and `isinstance(r, list)` on it was a constant false.
-        # The word it is (`funcs_shared.returns_struct_union`, types only here:
-        # no callees are known yet). The call sites mark the result raw-pointer.
-        import mojo.middle.funcs_shared as _rsu_fs
-        if len(acc) > 1 and _rsu_fs.returns_struct_union(gen, acc, arms, '', set()):
-            return 'int64_t'
         _rt = gimple_ctypes.TypeLattice.join_all(acc)
-        # A returned LOCAL bound to two incompatible kinds IS the tagged word
-        # at emission time (each store boxes by kind), whatever its declared
-        # C type says. Returning it as a pointer cast the box header to char*
-        # and printf read its magic byte as text (`print(describe(True))`
-        # printed a control byte or segfaulted). Widen the ABI to the word;
-        # do NOT add the body to `_mixed_return_bodies` -- these arms are
-        # already boxed by their stores, and re-boxing them here would box a
-        # box.
-        if (_return_arm_is_boxed_local(gen, arms, body, acc)
-                and not gimple_ctypes.TypeLattice.is_word(_rt)):
-            return 'int64_t'
         # A pointer beside a scalar has no arm type that can hold both; see
         # `_return_arms_need_boxed_word`. The function returns the TAGGED WORD
         # instead, and body identity is recorded so the return emitter boxes
         # exactly the functions this decision widened, rather than re-deriving
         # the mix from a differently-seeded type table.
-        if (gimple_ctypes.TypeLattice.is_pointer(_rt)
-                and _return_arms_need_boxed_word(acc, arms, _rt, gen)) \
-                or (gimple_ctypes.TypeLattice.is_int_word(_rt)
-                    and _return_arms_are_int_or_none(acc, arms, body)):
-            # `_nid(body)`, not `id(body)`: the body is a LIST, so its bare address
-            # is also the registry key of the live list and a set holding it is
-            # classified by the list, not the integer (see `exprtypes._nid`).
-            gen._mixed_return_bodies.add(gimple_exprtypes._nid(body))
+        if gimple_ctypes.TypeLattice.is_pointer(_rt) \
+                and _return_arms_need_boxed_word(acc, arms):
+            _mixed = getattr(gen, '_mixed_return_bodies', None)
+            if _mixed is None:
+                _mixed = set()
+                gen._mixed_return_bodies = _mixed
+            _mixed.add(id(body))
             return 'int64_t'
         # `int` is this compiler's INTERNAL marker for "a _Bool met an int"
         # (see `_dict_val_of`), but it is also the C storage type of a
@@ -3178,7 +2208,7 @@ def _infer_return_type_core(gen, body: list) -> str:
         # 64-bit, so widen the marker to the word type for a RETURN type --
         # a genuine `_Bool`/`int` join still widens the same way a C
         # arithmetic conversion would.
-        if gimple_ctypes.TypeLattice.is_c_int(_rt):
+        if _rt == 'int':
             _rt = 'int64_t'
         return _rt
     # A function that can only RAISE (an abstract method: `raise
@@ -3306,7 +2336,7 @@ def _bare_returned_params(body: list, names: set, out: set) -> None:
             _bare_returned_params(node.body, names, out)
 
 
-def _returned_param_containers(func) -> dict[str, str]:
+def _returned_param_containers(func) -> dict:
     """`{param name: ctype}` for every parameter of `func` that a DECLARED
     container return annotation pins, because the body hands it straight back.
 
@@ -3374,7 +2404,7 @@ def _returned_param_containers(func) -> dict[str, str]:
     return out
 
 
-def _rebound_param_containers(gen, func) -> dict[str, str]:
+def _rebound_param_containers(gen, func) -> dict:
     """`{param name: ctype}` for every UNANNOTATED parameter of `func` that the
     body REBINDS to a container of one definite kind, read from the first
     binding `_prebound_local_ctypes` already decides for every local.
@@ -3609,7 +2639,7 @@ def _prebound_local_ctypes(gen, body: list) -> dict:
                 _v = _val
                 if isinstance(_v, gimple_ctypes.CallExpr):
                     _vt = gen._quick_type(_v)
-                    if gimple_ctypes.TypeLattice.ends_in_star(_vt) and gimple_ctypes._base_ctype(_vt) in gen.struct_field_types:
+                    if _vt.endswith(' *') and _vt[:-2].strip() in gen.struct_field_types:
                         cand = _vt
                     # `next(<generator>)` is a POINTER result that is not a
                     # struct -- `char *` for a string-yielding generator, and
@@ -3627,7 +2657,7 @@ def _prebound_local_ctypes(gen, body: list) -> dict:
                     # nothing about a scalar- or opaque-class-valued call
                     # changes.
                     elif (isinstance(_v.func, gimple_ctypes.MemberExpr)
-                          and (gimple_ctypes.TypeLattice.is_set(_vt) or gimple_ctypes.TypeLattice.is_dict(_vt) or gimple_ctypes.TypeLattice.is_cstr(_vt) or gimple_ctypes.TypeLattice.is_list(_vt))
+                          and _vt in ('char *', 'MojoList *', 'MojoDict *', 'MojoSet *')
                           and gen._module_attr_call_return_type(_v) == _vt):
                         # `c = m.f(...)` through a bare-import module binding
                         # whose defining unit published a pointer return: a
@@ -3665,7 +2695,7 @@ def _prebound_local_ctypes(gen, body: list) -> dict:
                             if hasattr(gen, '_type_expr_to_ann'):
                                 _dt = gen._type_expr_to_ann(_els[0])
                             _sct = gimple_ctypes._dtype_token_ctype(str(_dt))
-                            if (gimple_ctypes.TypeLattice.is_fp16(_sct) or gimple_ctypes.TypeLattice.is_double(_sct) or gimple_ctypes.TypeLattice.is_c_float(_sct)):
+                            if _sct in ('float', 'double', '__fp16'):
                                 cand = _sct
                 if cand is None and not isinstance(_v, (gimple_ctypes.IdentExpr, gimple_ctypes.StringLiteral)):
                     # A STRING-valued expression bound to a local: `a = str(n)`,
@@ -3684,7 +2714,7 @@ def _prebound_local_ctypes(gen, body: list) -> dict:
                     # `return` is typed with, so the two agree by
                     # construction; only a `char *` answer is taken, so no
                     # scalar, container or struct answer changes.
-                    if gimple_ctypes.TypeLattice.is_cstr(gen._quick_type(_v)):
+                    if gen._quick_type(_v) == 'char *':
                         cand = 'char *'
                 if cand is None:
                     # `q = p` -- a local bound from ANOTHER local this map
@@ -3790,12 +2820,13 @@ def _dict_value_locals(gen, body: list) -> tuple[dict, dict]:
         if name in out_vt:
             return                       # first store wins
         vt = gen._quick_type(n.value)
-        if gimple_ctypes.TypeLattice.is_word(vt):
+        if vt == 'int64_t':
             lit = _container_literal_ctype(n.value)
             if lit is not None:
                 vt = lit
-        if vt and ((gimple_ctypes.TypeLattice.is_bytes(vt) or gimple_ctypes.TypeLattice.is_list(vt) or gimple_ctypes.TypeLattice.is_cstr(vt) or gimple_ctypes.TypeLattice.is_dict(vt) or gimple_ctypes.TypeLattice.is_set(vt) or gimple_ctypes.TypeLattice.is_double(vt))
-                   or gimple_ctypes.TypeLattice.ends_in_star(vt)):
+        if vt and (vt in ('char *', 'double', 'MojoDict *', 'MojoList *',
+                          'MojoSet *', 'MojoBytes *')
+                   or vt.endswith(' *')):
             out_vt[name] = vt
             # Element type of the value: for a list literal, the element type
             # of the container; for a char* (string), subscript yields char*;
@@ -3890,7 +2921,7 @@ def _lambda_call_ret_locals(gen, body: list) -> dict:
         if not isinstance(lam, gimple_ctypes.LambdaExpr):
             return
         bt = gen._quick_type(lam.body)
-        if bt and not gimple_ctypes.TypeLattice.is_word(bt):
+        if bt and bt != 'int64_t':
             out[name] = bt
 
     def note_def(fd):
@@ -3898,7 +2929,7 @@ def _lambda_call_ret_locals(gen, body: list) -> dict:
         if not name or name in out:
             return
         bt = _infer_return_type(gen, fd.body)
-        if bt and not gimple_ctypes.TypeLattice.is_word(bt):
+        if bt and bt != 'int64_t':
             out[name] = bt
 
     for n in _each_binding(body):
@@ -3927,7 +2958,7 @@ def _lambda_call_ret_table(gen, body: list) -> dict:
     return _merged_lr
 
 
-def _infer_return_type_with_locals(gen, body: list, func_def=None) -> str:
+def _infer_return_type_with_locals(gen, body: list) -> str:
     """`_infer_return_type`, but with the body's own pointer-valued locals
     visible to it (see `_prebound_local_ctypes`).
 
@@ -3945,43 +2976,6 @@ def _infer_return_type_with_locals(gen, body: list, func_def=None) -> str:
     `env_additions | wasi_sdk_env(context)` then passed an integer to
     `mojo_dict_union` (a hard `-Wint-conversion` error in
     `Tools/wasm/wasi/__main__.py`).
-
-    When `func_def` (the body's own `FunctionDef`) is given, the body's
-    full local table is made visible the same way. That is the OTHER
-    scalar the `int64_t` default erases: a local the body declares
-    `double` (a true-division or float-arithmetic result: `x = 9; x /= 2`
-    or `y = x * 0.5`) whose `return x` read the name it had not bound yet
-    and inferred `int64_t f(void)` over a `double` local, casting 4.5 back
-    to 4 at the return. The table merged here is the SAME computation the
-    codegen declares each local from (`resolve_shared._infer_local_var_
-    types`), so the return slot and the local's own declaration cannot
-    disagree; it is merged strictly additive (a name an earlier pass
-    decided for keeps that answer) and computed fresh, because every
-    caller of this entry point passes a body at a different pass, and the
-    tables these passes hold for the same body are what this function
-    exists to make irrelevant.
-
-    The body's PythonObject box locals ride the same window: `return a / 2`
-    with box local `a` must stay the int64 box the emitter's box arm
-    returns, and `_quick_type`'s true-division gate reads the box set the
-    emission will build, which is computed from the body here (see
-    `resolve_shared._body_pybox_locals`).
-
-    A local whose ctype is `MojoGenerator *` is deliberately NOT merged.
-    A function that returns a generator HANDLE has always been declared
-    with the erased word (`int64_t`) unless its returns are all literal
-    generator calls (the `_fn_returns_generator` pre-pass in module_gen,
-    which is what records the resume/value/destroy api on the call temp —
-    see emit_calls' `ret_type == 'MojoGenerator *'` arm). Merging the
-    local's handle ctype made an unannotated function like glob.py's
-    `iglob` (`it = _iglob(...); return it`) infer `MojoGenerator *`, and a
-    static consumer then trusts it: `list(iglob(...))` takes
-    `_compr_generator_loop`, which has no api for a handle that came out
-    of an ordinary call and emits an EMPTY list.  The erased word is the
-    correct answer there, not merely the old one: `it` may not even be the
-    named generator — glob.iglob rebinds it to `itertools.chain((s,), it)`
-    for a leading `**` — so its runtime kind is what the dynamic
-    `_materialize_as_list` path must dispatch on.
 
     The overlay is temporary and additive: a name already in `var_types`
     keeps the type an earlier pass decided for it — with ONE exception. An
@@ -4008,28 +3002,8 @@ def _infer_return_type_with_locals(gen, body: list, func_def=None) -> str:
     _scratch_mark_ml: int = gen._scan_scratch_top
     _merged: dict = gen._scratch_dict_copy(_saved)
     for _n, _t in _locals.items():
-        if _n not in _merged or gimple_ctypes.TypeLattice.is_word(_t):
+        if _n not in _merged or _t == 'int64_t':
             _merged[_n] = _t
-    # The body's own local table (see the docstring): strictly additive —
-    # a name an earlier pass already put in `var_types` (a parameter, or a
-    # prebound pointer local the loop above just recorded) keeps that
-    # answer. A failed scan is the pre-existing behaviour (no overlay),
-    # never a reason the return inference itself should raise.
-    if func_def is not None:
-        try:
-            from mojo.middle.resolve_shared import _infer_local_var_types as _lt_scan
-            _lt_table = _lt_scan(gen, func_def)
-        except Exception:
-            _lt_table = None
-        if _lt_table:
-            for _ln, _lt in _as_dict(_lt_table).items():
-                _lt_s = _as_str(_lt)
-                # A generator handle is not return-slot evidence (see the
-                # docstring): it stays the erased word so the dynamic
-                # iteration path, which dispatches on the handle's runtime
-                # kind, keeps owning the value.
-                if _ln not in _merged and not gimple_ctypes.TypeLattice.is_generator(_lt_s):
-                    _merged[_ln] = _lt_s
     gen.var_types = _merged
     # Same window, second table: `_quick_type`'s SubscriptExpr case reads
     # `_dict_val_types` to type a `return d[k]`. Additive, and a name already
@@ -4056,52 +3030,22 @@ def _infer_return_type_with_locals(gen, body: list, func_def=None) -> str:
     # already carrying a real return type keeps it.
     _saved_lr = getattr(gen, '_lambda_call_ret_types', None)
     gen._lambda_call_ret_types = _lambda_call_ret_table(gen, body)
-    # The body's box locals, same window: installed so `_quick_type`'s
-    # true-division gate (and `_py_box_expr` in general) answers for this
-    # body the way the emission of it will, then restored.
-    _saved_pb = getattr(gen, '_pybox_vars', None)
-    _saved_pd = getattr(gen, '_pybox_double_vars', None)
-    from mojo.middle.resolve_shared import _body_pybox_locals
-    _pb_names, _pb_dbl = _body_pybox_locals(gen, body)
-    gen._pybox_vars = (set() if _saved_pb is None else set(_saved_pb)) | _pb_names
-    gen._pybox_double_vars = (set() if _saved_pd is None else set(_saved_pd)) | _pb_dbl
-    # The UNANNOTATED parameters of the function whose return type is being
-    # inferred (`_return_arm_is_boxed_local` reads them). They must be THIS
-    # function's, not whatever `_cur_untyped_params` held from the function being
-    # emitted when the question came up: the definition's inference and a call
-    # site's earlier estimate then asked it about different functions, got
-    # different return types for one function, and the self-hosted closure's own
-    # `builtin_method` was `int64_t` at its definition and `char *` at its callers
-    # (gcc: "invalid conversion in gimple call"). Same window as the tables above.
-    _saved_up = gen._cur_untyped_params
-    _up: set = set()
-    if func_def is not None:
-        for _fp in (func_def.params or []):
-            if len(_fp) > 1 and _fp[1] is None and not _as_str(_fp[0]).startswith('*'):
-                _up.add(_as_str(_fp[0]))
-    gen._cur_untyped_params = _up
     try:
         return _infer_return_type_core(gen, body)
     finally:
-        gen._cur_untyped_params = _saved_up
         gen.var_types = _saved
         gen._scan_scratch_top = _scratch_mark_ml
         gen._dict_val_types = _saved_dv
         gen._dict_val_elem_types = _saved_de
         gen._lambda_call_ret_types = _saved_lr
-        gen._pybox_vars = _saved_pb
-        gen._pybox_double_vars = _saved_pd
 
 
-def _infer_return_type(gen, body: list, func_def=None) -> str:
+def _infer_return_type(gen, body: list) -> str:
     """`gen`'s public return-type inference: the core scan, with the
-    body's own pointer-valued locals and, when the body's `FunctionDef`
-    node is passed as `func_def`, its full local table made visible.
-    Every consumer (free functions, struct methods, lifted closures,
-    lambdas) goes through this one entry point, so the fix cannot be
-    half-applied. Lambdas and synthetic bodies pass only the body and get
-    exactly the pre-local-table behaviour."""
-    return _infer_return_type_with_locals(gen, body, func_def=func_def)
+    body's own pointer-valued locals made visible to it. Every consumer
+    (free functions, struct methods, lifted closures, lambdas) goes
+    through this one entry point, so the fix cannot be half-applied."""
+    return _infer_return_type_with_locals(gen, body)
 
 
 def multi_kind_locals(gen) -> set:
@@ -4217,7 +3161,7 @@ def opaque_container_locals(body: list) -> set:
                 _v = n.value
                 if not (isinstance(_v, (gimple_ctypes.DictExpr, gimple_ctypes.ListExpr,
                                         gimple_ctypes.SetExpr, gimple_ctypes.NoneLiteral))
-                        or (isinstance(_v, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(_v.name))):
+                        or (isinstance(_v, gimple_ctypes.IdentExpr) and _v.name == 'None')):
                     out.add(_as_str(n.target.name))
             if isinstance(n, gimple_ctypes.IfStmt):
                 walk(n.then_body)
@@ -4299,7 +3243,7 @@ def _scan_container_elems(gen, body: list) -> tuple[dict, dict, dict]:
         # sentinel check) via this pre-pass's seeded entry, even though
         # _lower_list_literal's own (later) codegen-time assignment
         # correctly left it unset.
-        if not (gimple_ctypes.TypeLattice.is_word(_e) and gen._literal_elements_include_none(lit.elements)):
+        if not (_e == 'int64_t' and gen._literal_elements_include_none(lit.elements)):
             elem[v] = _e
         if lit.elements and isinstance(lit.elements[0], gimple_ctypes.ListExpr):
             elem[v] = 'MojoList *'
@@ -4374,7 +3318,7 @@ def _scan_container_elems(gen, body: list) -> tuple[dict, dict, dict]:
                         inner = rest.rstrip(']').strip()
                         if inner:  # Only if there's an inner type
                             _ct = gen._resolve_type(inner)
-                            if _ct and not gimple_ctypes.TypeLattice.is_word(_ct):
+                            if _ct and _ct != 'int64_t':
                                 elem[_v] = _ct
                 elif _ann is not None and isinstance(_val, gimple_ctypes.SetExpr):
                     _ann_str = _as_str(_ann)
@@ -4383,7 +3327,7 @@ def _scan_container_elems(gen, body: list) -> tuple[dict, dict, dict]:
                         inner = rest.rstrip(']').strip()
                         if inner:
                             _ct = gen._resolve_type(inner)
-                            if _ct and not gimple_ctypes.TypeLattice.is_word(_ct):
+                            if _ct and _ct != 'int64_t':
                                 elem[_v] = _ct
                 continue
             if isinstance(n, AssignStmt) and isinstance(n.target, IdentExpr):
@@ -4457,14 +3401,14 @@ def _scan_container_elems(gen, body: list) -> tuple[dict, dict, dict]:
                         inner = rest.rstrip(']').strip()
                         if inner:  # Only if there's an inner type
                             _ct = gen._resolve_type(inner)
-                            if _ct and not gimple_ctypes.TypeLattice.is_word(_ct):
+                            if _ct and _ct != 'int64_t':
                                 elem[v] = _ct
             elif (isinstance(n, gimple_ctypes.AssignStmt) and isinstance(n.target, gimple_ctypes.SubscriptExpr)
                     and isinstance(n.target.obj, gimple_ctypes.IdentExpr)):
                 v = n.target.obj.name
                 vt = gen._quick_type(n.value)
-                if v not in _opaque and vt and ((gimple_ctypes.TypeLattice.is_list(vt) or gimple_ctypes.TypeLattice.is_cstr(vt) or gimple_ctypes.TypeLattice.is_dict(vt) or gimple_ctypes.TypeLattice.is_set(vt) or gimple_ctypes.TypeLattice.is_double(vt))
-                           or gimple_ctypes.TypeLattice.ends_in_star(vt)):
+                if v not in _opaque and vt and (vt in ('char *', 'double', 'MojoDict *', 'MojoList *', 'MojoSet *')
+                           or vt.endswith(' *')):
                     dict_val.setdefault(v, vt)
                     # `lst[i] = <float>` is a LIST store when the key is
                     # not a string literal, and it is the only evidence
@@ -4486,7 +3430,7 @@ def _scan_container_elems(gen, body: list) -> tuple[dict, dict, dict]:
                     if isinstance(a, gimple_ctypes.ListExpr):
                         elem[v] = 'MojoList *'
                         nested[v] = gen._infer_list_elem_type(a.elements)
-                    elif isinstance(a, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_list(elem.get(a.name)):
+                    elif isinstance(a, gimple_ctypes.IdentExpr) and elem.get(a.name) == 'MojoList *':
                         elem[v] = 'MojoList *'
                         if a.name in nested:
                             nested[v] = nested[a.name]
@@ -4575,7 +3519,7 @@ def _resolve_member_expr_type(gen, node) -> str | None:
     if isinstance(node, gimple_ctypes.IdentExpr):
         # Base case: resolve identifier to its type
         if node.name in gen.var_types:
-            return _elem_name(gen.var_types[node.name])
+            return gen.var_types[node.name]
         # Check struct field types (class names)
         if node.name in gen.struct_field_types:
             return node.name + '*'
@@ -4775,13 +3719,6 @@ def _compute_scoped_free_candidates(fn, whole: set, funcs: dict = None, structs:
     except Exception:
         return set()
 
-# The annotation vocabulary's two spellings of the integer type. NOT a C type
-# tuple: `_TYPE_MAP` maps only `Int` to `int64_t`, so `type_map_get('int')`
-# answers '' — the question here is which annotation text was written, not
-# what C type it lowers to.
-_INT_KEY_ANNOTATIONS = ('Int', 'int')
-
-
 def _is_int_keyed_dict_annotation(ann) -> bool:
     """`ann` is `Dict[Int, V]`/`dict[int, V]` (an integer key type)."""
     if not isinstance(ann, str):
@@ -4790,7 +3727,7 @@ def _is_int_keyed_dict_annotation(ann) -> bool:
     if not (s.startswith('Dict[') or s.startswith('dict[')):
         return False
     parts = gimple_ctypes._split_top_level_commas(s.split('[', 1)[1].rstrip(']').strip())
-    return len(parts) >= 2 and parts[0].strip() in _INT_KEY_ANNOTATIONS
+    return len(parts) >= 2 and parts[0].strip() in ('Int', 'int')
 
 _IDENT_TOKEN_RE = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 

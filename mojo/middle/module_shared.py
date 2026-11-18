@@ -82,7 +82,6 @@ from mojo.middle.closures import (
 # `mojo/middle/methods_shared.py`'s header comment for the whole rule.
 from mojo.middle.funcs_shared import _selfhost_parsed_source
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _var_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 # Memo for _gmi_collect_self_assigns (PERF_struct_self_assign_scan_uncached)
@@ -316,7 +315,7 @@ def _selfhost_struct_dict_field_val_types(sd: str) -> dict:
                     # boxed as int64_t by convention — leaving it is the
                     # pre-existing behavior, not a regression, and seeding it
                     # here would widen this pre-pass's blast radius.
-                    if gimple_ctypes.TypeLattice.is_cstr(_vt):
+                    if _vt == 'char *':
                         # A named, typed inner dict rather than a chained
                         # `_out.setdefault(...).setdefault(...)`: the chain's
                         # intermediate has no static type in the self-hosted
@@ -365,7 +364,7 @@ def _selfhost_homogeneous_tuple_ret_funcs(self, sd: str) -> dict:
                 _ct0 = _ct
             elif _ct != _ct0:
                 return None
-        return _ct0 if _ct0 and not gimple_ctypes.TypeLattice.is_word(_ct0) else None
+        return _ct0 if _ct0 and _ct0 != 'int64_t' else None
 
     for _f, _stmts in _selfhost_parsed_modules(sd):
         for _s in _stmts:
@@ -398,7 +397,7 @@ def _selfhost_homogeneous_tuple_ret_funcs(self, sd: str) -> dict:
 # `os.linesep` to `0` (an empty string) while the ordinary path in the same
 # program read `'\n'`, and the only thing that kept the coroutine body off
 # the compiled path was the mixed-yield refusal that difference caused
-# (the c_common/scriptutil.py compile bug (fixed; its doc is deleted)).
+# (bugs/hard/COMPILE_FAIL_Tools_c-analyzer_c_common_scriptutil.md).
 #
 # The POSIX-only half of `signal` is deliberate: only the numbers identical
 # across every POSIX platform this runtime targets are listed, so a
@@ -549,23 +548,6 @@ def _collect_import_modules_rec(modules_to_compile: dict, node_list: list, _dept
                         modules_to_compile[_as_str(_ex[0])] = _loc
         elif isinstance(stmt, FunctionDef):
             _collect_import_modules_rec(modules_to_compile, stmt.body, _depth + 1)
-        elif isinstance(stmt, StructDef):
-            # A `from M import name` inside a CLASS/STRUCT METHOD body is a
-            # real import of the module this translation unit must inline:
-            # the function-scoped import preamble declares the callee as an
-            # extern expecting the definer's body somewhere in the unit, and
-            # a method-scoped import of a sibling module is never inlined
-            # without this arm. Measured on the bootstrap-stage2 closure
-            # (`elaborate.py`'s `Elaborator.elaborate_generic_struct` does
-            # `from mojo.middle.comptime_fn import resolve_struct_aliases`):
-            # gcc compiled the call site against the extern and the LINK
-            # failed with `_mojo_middle_comptime_fn_resolve_struct_aliases_
-            # 37bd8e` undefined. Method bodies are the only statement lists a
-            # StructDef owns (fields carry no statements).
-            for _sd_m in (getattr(stmt, 'methods', None) or []):
-                _collect_import_modules_rec(
-                    modules_to_compile, getattr(_sd_m, 'body', None) or [],
-                    _depth + 1)
         elif isinstance(stmt, IfStmt):
             _collect_import_modules_rec(modules_to_compile, stmt.then_body, _depth + 1)
             for _elif_pair in stmt.elifs:
@@ -591,16 +573,6 @@ def _register_sym(self, s, sym_name: str, orig_name: str, sym_info,
     _sk = _as_str(sym_name)
     _reg_isym = _as_dict(self.imported_symbols)
     if _sk in self.struct_field_types:
-        # The name is already a class HERE, so there is nothing to register
-        # as an imported function — but this gen may still lack the class's
-        # METHOD signatures: `func_return_types` is re-seeded per
-        # `gen_module`, and the struct passes only see the modules THIS gen
-        # inlined, so a class whose defining module a sibling subtree
-        # compiled has a layout but no methods. `_note_struct_import_alias`
-        # publishes them (and is a no-op for a name that is not a class of
-        # the named module).
-        if not s.wildcard:
-            self._note_struct_import_alias(s.module, _sk, orig_name)
         return
     if not s.wildcard and self._from_import_name_is_submodule(s.module, orig_name):
         _reg_isym[_sk] = {
@@ -1062,7 +1034,7 @@ def _gmi_phase17_collect_appends(self, _node_list: list, _append_hits: dict,
                     # A container or other type the kind table does not name: its quick type, except the int64_t
                     # default, which is no evidence of an int and would join with every other kind.
                     _qt = self._quick_type(_n.value)
-                    if _qt and not gimple_ctypes.TypeLattice.is_word(_qt):
+                    if _qt and _qt != 'int64_t':
                         _k = _qt
                 _store_hits.setdefault(_p17_dname, []).append(_k)
         if (isinstance(_n, ExprStmt)
@@ -1110,10 +1082,10 @@ def _gmi_phase17_collect_appends(self, _node_list: list, _append_hits: dict,
                 _p17_saved = self.var_types
                 _p17_mark = self._scan_scratch_top
                 self.var_types = self._scratch_dict_copy(_p17_saved)
-                _var_put(self, 'self', _as_str(_n.name) + ' *')
+                self.var_types['self'] = _as_str(_n.name) + ' *'
                 for _p17_pn, _p17_pt in (_p17_m.params or []):
                     if _p17_pt:
-                        _var_put(self, _as_str(_p17_pn), _mojo_type(_p17_pt))
+                        self.var_types[_as_str(_p17_pn)] = _mojo_type(_p17_pt)
                 _gmi_phase17_collect_appends(
                     self, _p17_m.body or [], _append_hits, _store_hits)
                 self.var_types = _p17_saved
@@ -1125,10 +1097,10 @@ def _gmi_phase17_collect_appends(self, _node_list: list, _append_hits: dict,
             self.var_types = self._scratch_dict_copy(_saved)
             for _pname, _ptype in (_n.params or []):
                 if _ptype:
-                    _var_put(self, _pname, _mojo_type(_ptype))
+                    self.var_types[_pname] = _mojo_type(_ptype)
             for _lname, _ltype in self._infer_local_var_types(_as_funcdef_node(_n)).items():
                 if _lname not in self.var_types:
-                    _var_put(self, _lname, _ltype)
+                    self.var_types[_lname] = _ltype
             _gmi_phase17_collect_appends(self, _n.body or [], _append_hits, _store_hits)
             self.var_types = _saved
             self._scan_scratch_top = _scratch_mark_17
@@ -1277,7 +1249,7 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
                 continue
             _existing_fn_ft = found.get(fn)
             if (fn not in found
-                    or (gimple_ctypes.TypeLattice.is_int_word(_existing_fn_ft)
+                    or (_existing_fn_ft in ('int', 'int64_t')
                         and _existing_fn_ft is not None)):
                 v = node.value
                 if isinstance(v, IdentExpr):
@@ -1424,20 +1396,6 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
                         ft = _UNKNOWN_FIELD_CTYPE
                 else:
                     ft = _UNKNOWN_FIELD_CTYPE
-                # An EXPLICIT struct annotation on the assignment
-                # (`self.lhs: Ex = ex_none()`) is the field's type when the value
-                # told us nothing (the erased word): a call to a function defined
-                # LATER, or `self`, has no type yet, and the field came out
-                # `int64_t`, so every `self.lhs.show()` was a method call on a
-                # word -- the identity stub. The self-hosted compiler printed
-                # `\xd3\b = 4368822592;` for every statement (the IR's `Ex`/`Instr`).
-                _ann_sf = getattr(node, 'type_ann', None)
-                if (_ann_sf is not None and gimple_ctypes.TypeLattice.is_int_word(ft)
-                        and isinstance(_ann_sf, str)):
-                    _aft = self._resolve_type(_ann_sf)
-                    if (isinstance(_aft, str) and gimple_ctypes.TypeLattice.ends_in_star(_aft)
-                            and gimple_ctypes._base_ctype(_aft) in self.struct_field_types):
-                        ft = _aft
                 _updates.append((fn, ft))
                 # `self._str_pool: dict[str, str] = {}` in
                 # __init__: capture the dict VALUE type from the
@@ -1445,7 +1403,7 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
                 # items()` unpacks `v` as `char *`, not int64
                 # (int64 -> `str()` on the pointer -> garbage
                 # `_slit_N` names in the emitted string pool).
-                if gimple_ctypes.TypeLattice.is_dict(ft) and getattr(node, 'type_ann', None):
+                if ft == 'MojoDict *' and getattr(node, 'type_ann', None):
                     _dv_sa = self._annotation_dict_val_type(node.type_ann)
                     if _dv_sa is not None:
                         _dv_hits.append((fn, _dv_sa))
@@ -1455,14 +1413,14 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
                 # dict-value seed just above. Without it a later
                 # `for x in sorted(self._x):` / `for x in self._x:`
                 # left `x` boxed int64_t.
-                if ((gimple_ctypes.TypeLattice.is_set(ft) or gimple_ctypes.TypeLattice.is_list(ft))
+                if (ft in ('MojoList *', 'MojoSet *')
                         and getattr(node, 'type_ann', None)
                         and '[' in str(node.type_ann)):
                     _li_sa = gimple_ctypes._split_top_level_commas(
                         str(node.type_ann).split('[', 1)[1].rstrip(']').strip())
                     if _li_sa:
                         _et_sa = self._resolve_type(_li_sa[0].strip())
-                        if _et_sa and not gimple_ctypes.TypeLattice.is_word(_et_sa):
+                        if _et_sa and _et_sa != 'int64_t':
                             _et_hits.append((fn, _et_sa))
         elif isinstance(node, MultiAssignStmt):
             for tgt in node.targets:
@@ -1957,24 +1915,7 @@ def bare_global_read_plan(self, name):
         _global_owner_mod)
 
 
-def _gmi_module_bound_names(stmt_list: list) -> set:
-    """Names this module binds at module scope itself (a top-level assignment,
-    annotated declaration, or def/struct). A `from b import N` whose local
-    name is in this set is shadowed by the module's own binding, so it is
-    never an import home for a read or a return type. Pure; see
-    `_gmi_scan_imported_global_homes`."""
-    names = set()
-    for _bs in _gmi_collect_global_stmts(stmt_list):
-        if isinstance(_bs, AssignStmt) and isinstance(_bs.target, IdentExpr):
-            names.add(_as_str(_bs.target.name))
-        elif isinstance(_bs, VarDecl):
-            names.add(_as_str(_bs.name))
-        elif isinstance(_bs, (FunctionDef, StructDef)):
-            names.add(_as_str(_bs.name))
-    return names
-
-
-def _gmi_scan_imported_global_homes(self, stmt_list: list, own_bound=None) -> None:
+def _gmi_scan_imported_global_homes(self, stmt_list: list) -> None:
     """Record every bare name THIS module's own top-level `from b import K`
     binds, together with the module whose `_<mod>_globals` struct declares
     the field, so a later BARE read of that name loads the OWNER's field
@@ -2057,10 +1998,6 @@ def _gmi_scan_imported_global_homes(self, stmt_list: list, own_bound=None) -> No
             if (not _iowner_s) or _iowner_s == this_mod:
                 continue
             if _iname in self._own_global_var_types:
-                continue
-            # `own_bound`: the caller's module-scope binding names, for a call
-            # made before Phase 1.7 has filled `_own_global_var_types`.
-            if own_bound and _local in own_bound:
                 continue
             if _local in homes:
                 # Two owners for one bare name: ambiguous, so record

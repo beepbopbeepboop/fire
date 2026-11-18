@@ -23,20 +23,8 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
-#include <sys/time.h>
-#include <errno.h>
-
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
-/* BSD/macOS: use kqueue */
 #include <sys/event.h>
-#define MOJO_HAVE_KQUEUE 1
-#elif defined(__linux__)
-/* Linux: use epoll */
-#include <sys/epoll.h>
-#define MOJO_HAVE_EPOLL 1
-#else
-#error "Unsupported platform: need kqueue or epoll"
-#endif
+#include <sys/time.h>
 
 /* ── ready queue: a simple growable FIFO of MojoCoro* ─────────────────── */
 static MojoCoro **g_ready;
@@ -99,20 +87,14 @@ static TimerEnt timer_pop(void)
     return top;
 }
 
-/* ── reactor: fd -> waiting MojoCoro*, small linear tables ─────── */
+/* ── kqueue reactor: fd -> waiting MojoCoro*, small linear tables ─────── */
 #define MAX_REGS 256
 typedef struct { int fd; MojoCoro *c; } Reg;
 static Reg g_reads[MAX_REGS], g_writes[MAX_REGS];
 static int g_nreads, g_nwrites;
-
-#if MOJO_HAVE_KQUEUE
 static int g_kq = -1;
-static int ensure_kq(void) { if (g_kq < 0) g_kq = kqueue(); return g_kq; }
-#elif MOJO_HAVE_EPOLL
-static int g_epoll_fd = -1;
-static int ensure_kq(void) { if (g_epoll_fd < 0) g_epoll_fd = epoll_create1(EPOLL_CLOEXEC); return g_epoll_fd; }
-#endif
 
+static int ensure_kq(void) { if (g_kq < 0) g_kq = kqueue(); return g_kq; }
 static int regs_pending(void) { return g_nreads > 0 || g_nwrites > 0; }
 
 static void reg_add(Reg *tab, int *n, int fd, MojoCoro *c)
@@ -260,11 +242,7 @@ void __mojo_async_init(void)
     g_futwaits_n = 0;
     g_tasks_n = 0;
     g_taskwaits_n = 0;
-#if MOJO_HAVE_KQUEUE
     if (g_kq >= 0) { close(g_kq); g_kq = -1; }
-#elif MOJO_HAVE_EPOLL
-    if (g_epoll_fd >= 0) { close(g_epoll_fd); g_epoll_fd = -1; }
-#endif
 }
 
 uint64_t __mojo_async_now_ns(void)
@@ -277,28 +255,11 @@ uint64_t __mojo_async_now_ns(void)
 void __mojo_async_schedule_ready(MojoCoro *c) { ready_push(c); }
 void __mojo_async_schedule_timer(MojoCoro *c, uint64_t wake_ns) { timer_push(wake_ns, c); }
 void __mojo_async_register_read(int fd, MojoCoro *c) { ensure_kq();
-#if MOJO_HAVE_KQUEUE
     struct kevent kev; EV_SET(&kev, fd, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, NULL);
-    kevent(g_kq, &kev, 1, NULL, 0, NULL);
-#elif MOJO_HAVE_EPOLL
-    struct epoll_event ev;
-    ev.events = EPOLLIN | EPOLLET | EPOLLONESHOT;
-    ev.data.fd = fd;
-    epoll_ctl(g_epoll_fd, EPOLL_CTL_ADD, fd, &ev);
-#endif
-    reg_add(g_reads, &g_nreads, fd, c); }
-
+    kevent(g_kq, &kev, 1, NULL, 0, NULL); reg_add(g_reads, &g_nreads, fd, c); }
 void __mojo_async_register_write(int fd, MojoCoro *c) { ensure_kq();
-#if MOJO_HAVE_KQUEUE
     struct kevent kev; EV_SET(&kev, fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0, 0, NULL);
-    kevent(g_kq, &kev, 1, NULL, 0, NULL);
-#elif MOJO_HAVE_EPOLL
-    struct epoll_event ev;
-    ev.events = EPOLLOUT | EPOLLET | EPOLLONESHOT;
-    ev.data.fd = fd;
-    epoll_ctl(g_epoll_fd, EPOLL_CTL_ADD, fd, &ev);
-#endif
-    reg_add(g_writes, &g_nwrites, fd, c); }
+    kevent(g_kq, &kev, 1, NULL, 0, NULL); reg_add(g_writes, &g_nwrites, fd, c); }
 
 static void drain_due_timers(void)
 {
@@ -367,7 +328,6 @@ void __mojo_async_run_until_complete(void)
             ts.tv_nsec = (long)(delta % 1000000000ull);
             tsp = &ts;
         }
-#if MOJO_HAVE_KQUEUE
         ensure_kq();
         struct kevent events[16];
         int n = kevent(g_kq, NULL, 0, events, 16, tsp);
@@ -379,37 +339,6 @@ void __mojo_async_run_until_complete(void)
             else if (events[i].filter == EVFILT_WRITE && reg_take(g_writes, &g_nwrites, fd, &c))
                 ready_push(c);
         }
-#elif MOJO_HAVE_EPOLL
-        ensure_kq();
-        struct epoll_event events[16];
-        int timeout_ms = -1;
-        if (tsp) {
-            uint64_t total_ns = (uint64_t)tsp->tv_sec * 1000000000ull + (uint64_t)tsp->tv_nsec;
-            timeout_ms = (int)((total_ns + 999999) / 1000000); /* round up to ms */
-        }
-        int n = epoll_wait(g_epoll_fd, events, 16, timeout_ms);
-        for (int i = 0; i < n; i++) {
-            int fd = events[i].data.fd;
-            uint32_t ev = events[i].events;
-            MojoCoro *c;
-            if ((ev & EPOLLIN) && reg_take(g_reads, &g_nreads, fd, &c)) {
-                ready_push(c);
-                /* Re-arm for oneshot */
-                struct epoll_event ev2;
-                ev2.events = EPOLLIN | EPOLLET | EPOLLONESHOT;
-                ev2.data.fd = fd;
-                epoll_ctl(g_epoll_fd, EPOLL_CTL_MOD, fd, &ev2);
-            }
-            if ((ev & EPOLLOUT) && reg_take(g_writes, &g_nwrites, fd, &c)) {
-                ready_push(c);
-                /* Re-arm for oneshot */
-                struct epoll_event ev2;
-                ev2.events = EPOLLOUT | EPOLLET | EPOLLONESHOT;
-                ev2.data.fd = fd;
-                epoll_ctl(g_epoll_fd, EPOLL_CTL_MOD, fd, &ev2);
-            }
-        }
-#endif
         drain_due_timers();
     }
 }

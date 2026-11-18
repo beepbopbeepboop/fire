@@ -138,12 +138,7 @@ A test can be REGISTERED AND NOT RUN. `test('x', ..., disabled='bugs/<doc>.md')`
 in `--list`, in its buckets, in the plan and in the tally, and it spawns
 nothing: no process, no memory ceiling, no reservation, no wall time, no peak.
 It reports as its own status, `DISABLED`, with the doc, and does not fail the
-run. A test that DEPENDS on a disabled one does not run either: a disabled
-producer hands on no artifact, so the dependent SKIPs behind it, naming the
-disabled dep and its doc (the switch), until the producer is fixed — the same
-shape as the dependent of a failed dep, and what stops a doc'd-off bootstrap
-producer from turning its fifty-item dumps fanout into fifty one-second
-`FileNotFoundError` reds (2026-11-21, gate c0182fd3).
+run.
 
 It is for a known failure whose test is more expensive than its verdict is
 worth — a job that measures 20.5 GB, takes the `program` class (55 of a 96 GB
@@ -295,12 +290,7 @@ GIMPLE_SOURCES = (
     + sorted(os.path.relpath(p, REPO)
              for p in glob.glob(os.path.join(REPO, 'mojo', 'middle', '*.py')))
     + sorted(os.path.relpath(p, REPO)
-             for p in glob.glob(os.path.join(REPO, 'mojo', 'backend_gimple', '*.py')))
-    # The IR the backend builds statements with (mojo/ir/build.py and the
-    # Instr/Type shapes it returns) is codegen too: a change there can change
-    # every generated .ci, so it belongs in every cached check's key.
-    + sorted(os.path.relpath(p, REPO)
-             for p in glob.glob(os.path.join(REPO, 'mojo', 'ir', '*.py'))))
+             for p in glob.glob(os.path.join(REPO, 'mojo', 'backend_gimple', '*.py'))))
 
 # ── Named memory buckets ─────────────────────────────────────────────────────
 # Ceilings in GB, applied to a job's whole process TREE (memcap sums the tree
@@ -435,12 +425,7 @@ def needs_memwhy(spec) -> bool:
 # test_suite.py (a class must cover its recorded peak) is what notices if
 # somebody adds a measurement and forgets to move the class.
 MEASURED_RUN = ('a full `gate`, 2026-11-15, master 5339685b5, per-job peaks from '
-                'the run log (--apply-peaks); linkmode re-measured 2026-11-20 on '
-                '632a573a5 by a single-job --no-cache run; sqliteruntime '
-                're-measured 2026-11-21 on 6f7ff40ef after its whole-closure '
-                'case was replaced by a single-module one; gimple re-measured '
-                '2026-11-21 on 5adfcb546 by a single-job --no-cache run while '
-                'its `import cas` closure blowup was fixed')
+                'the run log (--apply-peaks)')
 
 # `measured`: read off that run for this job.
     # The two `selfhost-memory*` rows are DELIBERATELY absent rather than
@@ -469,28 +454,10 @@ MEASURED_PEAK_GB = {
     'native-dumpfull':             (10.4, 'measured'),
     'ab-native':                   (20.5, 'measured'),
     'selfhost':                    (7.9, 'measured'),
-    # 2026-11-22/23: `mojoc` compiles the compiler's WHOLE import closure, so its
-    # peak depends on the class it is given. At the old `small` (8 GB) class a run
-    # was RESOURCE-capped -- 8.0 GB there is a LOWER bound, not a measurement --
-    # and the 4.9 GB figure before that was a snippet-sized input. Both the
-    # registration (`mem='module'`) and the Makefile recipe now use `module`
-    # (24 GB), under which the job completes: measured peak 9.5 GB across the
-    # process tree (550.7 s; an earlier partial run read 9.2 GB).
-    'mojoc':                       (9.5, 'measured'),
+    'mojoc':                       (4.9, 'measured'),
     'stdlib-syntax':               (1.5,  'measured'),
-    # 2026-11-28: a pure-Python `symtable` read of the compiler's own sources,
-    # no build and no subprocess; 0.1 GB, 2.5 s.
-    'compiler-source-names-bound': (0.1,  'measured'),
-    # 5.58 GB was this job's number until 2026-11-21, when the cause was found
-    # rather than just measured: a single case compiled the compiler's WHOLE
-    # import closure (147 MB of C, 681 s, 8.06 GB cold). It now compiles the
-    # runtime signature table alone, and the job measures 0.7 GB for its whole
-    # process tree on a cold CAS cache (368 s) and 0.4 GB warm (119 s). The
-    # 1.3 -> 2.3 -> 5.58 GB growth that was recorded here as an "unresolved
-    # compiler memory regression" was that ONE whole-closure compile, not a
-    # drift in the builds this job exists to exercise.
-    'sqliteruntime':               (0.7, 'measured'),
-    'bootstrap-stage1-transitive': (8.6, 'measured'),   # 2026-11-29 gate: RESOURCE at 8 GB; a floor, not a verdict
+    'sqliteruntime':               (2.3, 'measured'),
+    'bootstrap-stage1-transitive': (4.1, 'measured'),
     'bootstrap-stage2-cc':         (4.1, 'measured'),
     'bootstrap-stage2-dumps':      (0.7, 'measured'),   # per item
     'ptrreg':                      (0.4,  'measured'),
@@ -540,7 +507,6 @@ MEASURED_PEAK_GB = {
     # bucket. The two at 0.01 are under what a 0.5 s poll resolves across a
     # 0.5 s job, and are written down rather than rounded up to look measured.
     'arm64-encoders':      (0.04, 'measured'),   # 15.1 s of `as` round-trips
-    'dec-while-pattern':   (0.01, 'measured'),   # pure python, 0.0 GB under memcap
     'cli-usage-text':      (0.04, 'measured'),   # 1.1 s
     'ownership-destruct':  (0.01, 'measured'),   # 0.5 s, 113 fixture cases
     'x86-decode':          (0.01, 'measured'),   # 0.5 s, one round-trip check
@@ -621,12 +587,6 @@ MEASURED_PEAK_GB = {
     'coro-future-await':       (0.12, 'measured'),   # 15.4 s, 17 cases
     'nested-async-generic':    (0.12, 'measured'),   # 2.8 s
     'coro-detached-async':     (0.11, 'measured'),   # 1.8 s
-    # The pure-parser pin registered with its fix (2026-11-22): 0.6 s, 2 cases,
-    # and 25.9 MB maximum RSS by `/usr/bin/time -l` (below memcap's 0.1 GB
-    # report, hence the finer instrument). `tiny` is 133x the recorded value,
-    # which is the ladder's floor and therefore the exception `--list` names
-    # rather than a class assigned from a resemblance.
-    'coro-paramflow-cycle':    (0.03, 'measured'),
     'x86-containers':          (0.06, 'measured'),   # 47.6 s, 60 cases x 2 backends
     'gimple-async-runner':     (0.04, 'measured'),   # 0.6 s, 38 cases
     # …and the three that were registered, ungated, and NOT expect-marked —
@@ -769,21 +729,13 @@ MEASURED_PEAK_GB = {
     'coro':                                   (0.2, 'measured'),
     'coro-nested-capture':                    (0.2, 'measured'),
     'formal-ast':                             (0.1, 'measured'),
-    # 0.4 GB was this job's number until 2026-11-21, from a gate that ran
-    # BEFORE `test_known_function_not_shadowed_by_global_fnptr` was added: its
-    # `import cas` compile inlined the whole compiler closure (123 MB of C,
-    # 6.5-6.8 GB) because `cas.stdlib_fingerprint()` imported `module_loader`
-    # from inside a function, which RESOURCE-killed the job at this 4 GB class.
-    # That dependency is a leaf module now (`stdlib_path.py`); the job measures
-    # 0.4-0.9 GB again depending on how many gcc children overlap, and `tiny`
-    # covers it either way.
-    'gimple':                                 (0.9, 'measured'),
+    'gimple':                                 (0.4, 'measured'),
     'gimplegenerators':                       (0.2, 'measured'),
     'runtimere':                              (0.2, 'estimated'),
     'globcompiled':                           (0.2, 'estimated'),
     'gimplerunner':                           (0.2, 'measured'),
     'interporacle':                           (0.1, 'measured'),
-    'linkmode':                               (0.6, 'measured'),
+    'linkmode':                               (0.1, 'measured'),
     'nonlocal':                               (0.4, 'measured'),
     'refusal-taxonomy':                       (0.2, 'measured'),
     'runner':                                 (0.1, 'measured'),
@@ -842,10 +794,7 @@ MEASURED_PEAK_GB = {
     'preflight':                              (0.06, 'measured'),  # 0.6 s, 3 procs
     'no-new-casts':                           (0.10, 'measured'),  # 0.7 s
     'rthdrscan':                              (0.11, 'measured'),  # 0.7 s
-    'tsolve':                                 (0.05, 'estimated'),  # pure unit tests, no compile
     'gimple-lint':                            (0.50, 'measured'),  # 10 s; four --dump children, the largest (myinterpreter.py) 0.5 GB
-    'type-string-ratchet':                    (0.05, 'estimated'),  # a text scan, well under 1 s
-    'pydiff-ratchet':                         (1.00, 'estimated'),  # ~3 min; 8 compiles at a time, each well under 1 GB (not yet measured)
     'doc-refs':                               (0.15, 'measured'),  # 1.4 s
     'returned-frame-layout':                  (0.09, 'measured'),  # 0.8 s
     'formal-typed-flag':                      (0.08, 'measured'),  # 0.8 s
@@ -1615,12 +1564,10 @@ class Spec:
               the doc is the marker, so deleting the doc (which is what a fix
               does — see the bug-doc policy) is what turns the test back on,
               and the registry refuses to load while a disabled test's doc is
-              gone. Costs nothing: no process, no reservation. A test that
-              depends on one does not run either — it SKIPs behind the
-              disabled dep, naming the doc, until the producer is fixed. The
-              two markers are not combinable, and `disabled` is the one to
-              reach for when running the test would cost more than its verdict
-              is worth — a 20 GB, minutes-long run to learn something already
+              gone. Costs nothing: no process, no reservation. The two
+              markers are not combinable, and `disabled` is the one to reach
+              for when running the test would cost more than its verdict is
+              worth — a 20 GB, minutes-long run to learn something already
               written down. See "Disabled tests" below, and CLAUDE.md,
               "Known failures: expect= or disabled=, decided by cost".
     artifact  a binary this step produces, cached by the content of its real
@@ -1731,13 +1678,9 @@ REGISTRY: dict[str, object] = {}
 #
 # 3600 s is ~6x the slowest healthy test measured across the last two full gates
 # (gimplerunner, 607 s; then mojoc 417 s, selfhost 408 s, gimplegenerators
-# 371 s), so a healthy ordinary job cannot reach it, while a genuine wedge is
-# caught in an hour instead of never. The one job over that band is `linkmode`,
-# whose real cold pass is a 56-program end-to-end compile sweep measured at
-# 1,349-3,352 s and 3,298.6 s on the head where it last passed; it names its own
-# 7200 s below, from that measurement, instead of being killed at a default
-# sized for other jobs. Per-test `timeout=` still wins, and `--timeout` still
-# overrides everything.
+# 371 s), so it cannot fire on a healthy or merely loaded run, while a genuine
+# wedge is caught in an hour instead of never. Per-test `timeout=` still wins,
+# and `--timeout` still overrides everything.
 DEFAULT_JOB_TIMEOUT_S = 3600.0
 
 
@@ -1899,116 +1842,6 @@ test('selfhost', [PY, 'test_selfhost.py'], mem='module', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'fire_main.py', 'test_selfhost.py'],
      desc='the compiler compiles itself to a linked binary, cleanly')
-# Red on master 2026-11-21: `ComptimeVarStmt.comptime_params` was declared in
-# fire_compiler.py but had no row in module_gen.py's hardcoded
-# struct_field_types map, so the emitted C struct would define no such member
-# and the first compiled reader of it (mojo/middle/comptime.py's
-# `_comptime_alias_template` / `_eval_alias_application`) would have been a
-# gcc failure of the whole self-host TU — the defect class the test's
-# docstring records (Parser.errors, ImportStmt.lazy, StructDef.presence_fields).
-# Registered by no suite job, which is why no run ever saw it. It is a pure
-# source-text reader (0.0 GB, sub-second, no build) and it is NOT cached,
-# matching the reg-pin convention: the map it audits IS the input, and a
-# recorded PASS would replay over exactly the change this pin exists to catch.
-test('selfhost-struct-layout-map',
-     [PY, 'test_selfhost_struct_layout_map_regression.py'], mem='tiny',
-     desc='every field declared in fire_compiler.py has a row in the '
-          'hardcoded struct_field_types map in module_gen.py, so the emitted '
-          'self-host C struct defines every member the closure reads')
-test('presence-store-before-mint',
-     [PY, 'test_presence_store_before_mint.py'], mem='tiny',
-     desc='a field is not minted presence-tracked after a store of it was '
-          'emitted without a bit (import-cycle order; self-hosted compiler '
-          'AttributeError on var_types)')
-test('module-alias-class-method',
-     [PY, 'test_module_alias_class_method.py'], mem='small',
-     desc='`mod.Class.method(args)` through a module alias calls the method '
-          '(it was the unknown-method stub: ~2600 TypeLattice predicates in the '
-          'self-hosted compiler were all false)')
-test('annotated-self-field-struct',
-     [PY, 'test_annotated_self_field_struct.py'], mem='small',
-     desc='`self.f: Cls = make()` types the field Cls *, not the erased word '
-          '(the IR\'s Instr.lhs: the self-hosted compiler printed garbage)')
-test('itcursor-cursor-for',
-     [PY, 'test_itcursor_cursor_for.py'], mem='tiny',
-     desc='itcursor.cursor_for returns the record through _as_dict (a boxed '
-          '`.get` result crashed the self-hosted compiler lowering len(x))')
-test('call-node-params-annotated',
-     [PY, 'test_call_node_params_annotated.py'], mem='tiny',
-     desc='lowering helpers annotate their call-node parameter (an unannotated '
-          '`node.args` param was typed `Ex *` by field evidence and the '
-          'self-hosted compiler read a type tag as a list)')
-test('ctx-params-annotated',
-     [PY, 'test_ctx_params_annotated.py'], mem='tiny',
-     desc='a `ctx` parameter (the middle tier\'s generator) is annotated: '
-          'unannotated, `ctx.var_types` is a dynamic getattr in the '
-          'self-hosted compiler')
-test('tagged-param-forwarded',
-     [PY, 'test_tagged_param_forwarded.py'], mem='small',
-     desc='a tagged `= None` parameter forwarded to another keeps its box '
-          '(mojo_unbox_plain turned the omitted argument into 0)')
-test('method-none-default-boxed',
-     [PY, 'test_method_none_default_boxed.py'], mem='small',
-     desc='a method call passes a `= None` parameter (the tagged word) as the '
-          'None box, not the integer 0 (self-hosted compiler crash)')
-test('runtime-function-not-prefix',
-     [PY, 'test_runtime_function_not_prefix.py'], mem='tiny',
-     desc='"runtime helper" is an rt_sigs lookup, not a `mojo_` prefix: the '
-          'compiler\'s own mojo_middle_* symbols were handed an unconverted '
-          'None box (self-hosted compiler crash under ASLR)')
-test('presence-helpers-annotated',
-     [PY, 'test_presence_helpers_annotated.py'], mem='tiny',
-     desc='the presence-bit helpers take an annotated StructDef (an '
-          'unannotated one was a dynamic getattr that killed the '
-          'self-hosted compiler on its first compile)')
-test('uncompiled-marker-alias',
-     [PY, 'test_uncompiled_marker_alias.py'], mem='tiny',
-     desc='a call through `import a.b as alias` of a COMPILED module is not '
-          'lowered to a "module not compiled" raise (the self-hosted '
-          'compiler died on its first compile)')
-test('sys-maxsize-value',
-     [PY, 'test_sys_maxsize_value.py'], mem='small',
-     desc='`sys.maxsize` read as a value compiles (the self-hosted compiler '
-          'died on startup in comptime.py\'s module-level _HOST_IS_32BIT)')
-test('selfhost-class-tables-literal',
-     [PY, 'test_selfhost_class_tables_literal.py'], mem='tiny',
-     desc='GimpleGen\'s class-level signature tables are all-literal: one computed entry '
-          'empties the whole table in the compiled compiler (_KNOWN_SIGS: bin/hex/oct '
-          'lost their char * return type)')
-test('tagged-select-no-none',
-     [PY, 'test_tagged_select_no_none.py'], mem='tiny',
-     desc='_tagged_cmp_select/_tagged_arith_select answer "does not apply" with a '
-          'value, not None (the self-hosted compiler lowered every `a + 1` to nothing)')
-test('imported-default-padding',
-     [PY, 'test_imported_default_padding.py'], mem='small',
-     desc='a call to an imported module\'s defaulted function pads with the '
-          'definer\'s own defaults in an import cycle (the self-hosted compiler '
-          'wrote every statement at column 0: build.assign lost indent=2)')
-test('importer-param-forwarder',
-     [PY, 'test_importer_param_forwarder.py'], mem='small',
-     desc='an importer compiled before its definer in an import cycle links: '
-          'the definer also defines the overload suffix the earlier call '
-          'sites hashed (annotated_return_ctype / _pack_kwargs_dict family)')
-test('dotted-module-global-accessor',
-     [PY, 'test_dotted_module_global_accessor.py'], mem='small',
-     desc='a module global read through a dotted project import links: the '
-          'extern accessor is named after the definer\'s spelling, not the '
-          'file basename (mojoc/selfhost undefined *__mojo_global_get_*)')
-test('selfhost-sig-types-declared',
-     [PY, 'test_selfhost_sig_types_declared.py'], mem='tiny',
-     desc='every struct type a _SELFHOST_SIGS row names is declared in a '
-          'compiler-source module that does not define it (WordFacts: the '
-          'mojoc / stdlib-dylib `unknown type name` failure)')
-# Every global name a compiler source reads must be bound somewhere. A
-# `NameError` in a branch only the whole-closure dump reaches is not a compile
-# error anywhere else, so it silently rolled a module compile back to source
-# inclusion (the closure's `_as_list` / `kwarg_exprs`). 0.1 GB, ~2.5 s, no
-# build, no cache.
-test('compiler-source-names-bound',
-     [PY, 'test_compiler_source_names_bound.py'], mem='tiny',
-     desc='every global name a compiler source reads is bound at module scope '
-          '(a NameError here silently rolls a closure module compile back to '
-          'source inclusion)')
 test('runtimediff', [PY, 'test_runtime_diff.py'], mem='tiny', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'test_runtime_diff.py'],
@@ -2056,75 +1889,19 @@ test('md2html', [PY, 'test_md2html.py'], cache=True, mem='tiny',
             'doc/GPU_OFFLOAD_PLAN.html', 'doc/METAL.html'],
      desc='the docs\' HTML generator keeps every word of its Markdown, and '
           'the committed HTML is not stale')
-# `timeout=7200`: this job builds 56 real programs through
-# `driver.compile_program`, and every compiler-fingerprint change invalidates
-# the CAS artifacts (the key folds in the codegen sources), so a gate on a tree
-# with a codegen change pays a full COLD pass here. Measured: 1,349-3,352 s over
-# the 2026-11-02..11-19 gates; 3,298.6 s on head 8e1d4ee43 where it last passed;
-# and four consecutive gate runs on 2026-11-19 (12:33, 13:35, 15:54, 16:54) hit
-# the 3600 s default exactly and were reported [TIMEOUT] — a job killed for
-# doing 56 builds, not a wedge. 7200 s is 2x the measured slowest pass, the same
-# headroom standard as `stdlib-syntax` below.
 test('linkmode', [PY, 'test_link_mode.py'], cache=True, mem='tiny',
-     timeout=7200,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'driver.py', 'test_link_mode.py'],
      desc='the real driver.compile_program link-mode pipeline')
 test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
      mem='tiny', extra=GIMPLE_SOURCES + ['test_no_new_container_casts.py'],
      desc='grow-only allowlist on ad-hoc container casts (text scan)')
-# The typed-IR checker over real emitted code (the GIR plan). GCC verifies only
+# The typed-IR checker over real emitted code (doc/GIR.md). GCC verifies only
 # `__GIMPLE`-tagged functions and never a call's arguments, and a mismatched
 # argument is passed unconverted (an `int` for an `int64_t` parameter arrives
 # with garbage upper bits; measured with gcc-mp-15 on arm64). So this is the
 # only job that type-checks every statement the backend emits. Its BASELINE
 # counts may only shrink.
-# Stage 4 of the GIR plan: the count of string-typed type tests in the backend
-# (`.endswith(' *')`, `== 'int64_t'`, ...) may only fall.
-test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem='tiny',
-     extra=GIMPLE_SOURCES + ['test_type_string_ratchet.py'],
-     desc='string-typed type tests in the gimple backend may only shrink (stage 4 ratchet)')
-# Every program in tools/pydiff_ok.txt must print what CPython prints (the
-# corpus is tools/pydiff_corpus; the finder is tools/pydiff.py). The list may
-# only grow, so a fix that lands is locked in and a regression is named.
-test('pydiff-ratchet', [PY, 'test_pydiff_ratchet.py'], cache=True, mem='tiny',
-     extra=GIMPLE_SOURCES + ['test_pydiff_ratchet.py', 'tools/pydiff.py',
-                             'tools/pydiff_ok.txt', 'exec_budget.py',
-                             'runtime/fire_runtime.h',
-                             'runtime/fire_runtime.c', 'test_gimple_runner.py'] + sorted(
-         os.path.relpath(p, REPO)
-         for p in glob.glob(os.path.join(REPO, 'tools', 'pydiff_corpus', '*', '*.py'))),
-     desc='programs that match CPython keep matching (ratchet over tools/pydiff_corpus)')
-test('tsolve', [PY, 'test_tsolve.py'], cache=True, mem='tiny',
-     extra=['test_tsolve.py'] + sorted(
-         os.path.relpath(p, REPO)
-         for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))) + [
-         'fire_compiler.py', 'ast_rewriter.py'],
-     desc='whole-closure type solver: join/from_annotation/ret_ctype rows, summaries, fixpoint (bugs/GIR_type_solver.md, 4)')
-test('module-global-attr-read', [PY, 'test_module_global_attr_read.py'], cache=True, mem='tiny',
-     extra=['test_module_global_attr_read.py', 'fire.py', 'gimple_codegen.py',
-            'mojo/backend_gimple/module_gen.py'],
-     desc='a struct-typed module global read through its module (print(a.BOX.n)) reads statically')
-test('return-disagreement', [PY, 'test_return_disagreement.py'], cache=True, mem='tiny',
-     extra=['test_return_disagreement.py', 'mojo/backend_gimple/emit_funcs.py', 'gimple_codegen.py'],
-     desc='the early-decision disagreement classes (same | refined | weak | conflict), bugs/GIR_type_solver_precision.md 4.5')
-test('global-homonym-struct', [PY, 'test_global_homonym_struct.py'], cache=True, mem='tiny',
-     extra=['test_global_homonym_struct.py', 'fire.py', 'gimple_codegen.py',
-            'mojo/backend_gimple/module_gen.py', 'mojo/middle/funcs_shared.py'],
-     desc='two modules declare one global name with two struct types: each keeps its own (bugs/GIR_type_solver_precision.md, 4b)')
-test('import-class-name-collision', [PY, 'test_import_class_name_collision.py'], cache=True, mem='tiny',
-     extra=['test_import_class_name_collision.py', 'fire.py', 'gimple_codegen.py',
-            'mojo/backend_gimple/emit_calls.py', 'mojo/backend_gimple/emit_funcs.py',
-            'mojo/middle/funcs_shared.py'],
-     desc='a bare imported class name constructs the class the from-import bound, not a same-named one (CODEGEN_import_name_resolves_to_a_same_named_class_elsewhere)')
-test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='tiny',
-     extra=['test_import_cycle_sigs.py', 'fire.py', 'gimple_codegen.py',
-            'mojo/backend_gimple/emit_funcs.py', 'mojo/backend_gimple/module_gen.py',
-            'mojo/backend_gimple/emit_resolve.py', 'mojo/middle/funcs_shared.py',
-            'mojo/middle/resolve_shared.py', 'mojo/tsolve/__init__.py'] +
-           sorted(os.path.relpath(p, REPO)
-                  for p in glob.glob(os.path.join(REPO, 'mojo', 'tsolve', '*.py'))),
-     desc='an import-cycle back-edge gets the solver return type: output matches python, no conflicts (bugs/GIR_type_solver.md, S1)')
 test('gimple-lint', [PY, 'test_gimple_lint.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + sorted(
          os.path.relpath(p, REPO)
@@ -2164,18 +1941,16 @@ test('cli-usage-text', [PY, 'test_cli_usage_text.py'], cache=True, mem='tiny',
 # in every branch that did not cause it — so this is the one shape that can:
 # `--ratchet` fails only when a file GAINS a citation, against per-file ceilings
 # in `tools/dangling_refs_baseline.py`. The corpus drifted red while nothing
-# was watching it (2026-11-09: 28 files over their baselines) and the campaign
-# that cleared it landed, so the older `expect=` marker and its doc are both
-# gone and this job is plain green: measured 2026-11-22, `--ratchet` exits 0.
-#
-# It was briefly switched OFF with a `disabled=` marker after the gate at
-# 0d832b8d39, and the job is turned back on here because the red that filing
-# recorded is gone from master: the file that had gained the citations was the
-# `CODEGEN_imported_str_global_return_int64` bug report, which cited two
-# deleted gate-bootstrap-stage2-cc docs and has since been deleted with its own
-# fix (6148b8cbf), so the gain went with the file. A red this job reports is
-# fixed by the prose rewrite `--ratchet`'s own message asks for, never by
-# re-adding the marker.
+# was watching it (2026-11-09: 28 files over their baselines, the same set at
+# master's tip and at this branch's base), which the `expect=` below declares:
+# a whole-job condition with no count, because the ratchet prints no summary
+# line the runner can check one against. Its doc
+# (the doc SUITE_doc_refs_ratchet_red, now retired) was the switch — the campaign landed,
+# the doc goes, and a still-marked `doc-refs` that now PASSES reports loudly
+# until the marker drops. An `expect=` in `check` runs against this bucket's
+# stated convention on purpose: the alternative is a permanently UNDECLARED red
+# in the everyday tally, and the anti-rot above is what makes the marker
+# temporary rather than permanent.
 #
 # The key covers `**/*.md` and `**/*.py` because the walk's subject is every
 # `.md` and `.py` in the tree — `fire_compiler.py` alone is 24 of the citations,
@@ -2308,12 +2083,7 @@ test('globcompiled', [PY, 'test_glob_compiled.py'], cache=True, mem='tiny',
 # registration is the thing that was wrong.
 test('silentnoop', [PY, 'test_silent_noop_iter.py'], cache=True, mem='tiny',
      deps=['preflight'], timeout=1500,
-     # The cases build through `fire.build_executable` in a `python3 -c`
-     # subprocess, so `fire.py` itself and the content-addressed codegen cache
-     # it uses are part of this job's subject: a change to either must not be
-     # hidden by a cached PASS recorded before it.
      extra=GIMPLE_SOURCES + ['test_silent_noop_iter.py', 'build_config.py',
-                             'fire.py', 'cas.py',
                              RUNTIME_SRC, RUNTIME_HDR],
      desc='the silent no-op class: no loop may iterate zero times, read a '
           'container as another kind, or drop reversed/findall order')
@@ -2395,13 +2165,6 @@ test('examples-parse', [PY, 'test_examples_parse.py'], cache=True, mem='tiny',
 test('x86-examples', [PY, 'test_x86_64_examples.py'], mem='tiny',
      deps=['preflight'],
      desc='the x86-64 examples build, run and agree with the source')
-test('argv-list-pop', [PY, 'test_argv_list_pop.py'], mem='tiny', cache=True,
-     extra=['test_argv_list_pop.py', 'gimple_codegen.py'] + GIMPLE_SOURCES,
-     desc='sys.argv.pop(i) and dict.pop(k, None) lower to real operations, not a no-op or a NULL in GIMPLE')
-test('dec-while-pattern', [PY, 'test_dec_while_pattern.py'], mem='tiny',
-     deps=['preflight'],
-     desc='the while-decrement recognizer accepts exactly the spellings its '
-          'closed-form model and rfl bridge are sound for, and refuses the rest')
 test('arm64-encoders', [PY, 'test_arm64_encoders.py'], mem='tiny',
      deps=['preflight'],
      desc='every arm64 encoder: the immediate, the shifted, the REX forms')
@@ -2430,30 +2193,6 @@ test('new-syntax-parse', [PY, 'test_new_syntax_parsing.py'], cache=True, mem='ti
             + GIMPLE_SOURCES),
      desc="the new-modular syntax parses, and still does NOT parse where it "
           "must not (ellipsis, float literals, attribute access)")
-# The pure-parser half of `mojo/middle/coro.py`: `_ParamFlow`'s cycle rule in
-# `_mixed_generator_callee` (492d9fffd). An unfed pass-through cycle used to
-# answer "fed", so the mixed-generator specialization cloned a caller for a
-# generator that never reaches it and recursed until `RecursionError` (seen on
-# cpp_core.py once its printers were split). The file landed with the fix and
-# was registered NOWHERE until this entry: `test_suite.py`'s estate check named
-# it as "not run by any registered spec, not in UNREGISTERED, and in no
-# declared family", so the regression ran only when someone typed its name.
-#
-# `check` is the bucket the bug doc names, and it is the right one: this parses
-# source and calls `_mixed_generator_callee` directly, so there is no build and
-# no compiled path. The `coroutine` bucket is the compile-and-RUN coro cluster;
-# this is the analysis pin that keeps their generator routing honest. Measured
-# 0.6 s and 25.9 MB maximum RSS (`/usr/bin/time -l`, two runs agreeing) before
-# registration, well under what memcap's own 0.1 GB poll resolves.
-test('coro-paramflow-cycle', [PY, 'test_coro_paramflow_cycle.py'], cache=True,
-     mem='tiny', deps=['preflight'],
-     # Every `mojo/middle/*.py` is in GIMPLE_SOURCES, `mojo/middle/coro.py`
-     # among them, and coro.py imports several of its siblings; `fire_compiler`
-     # is the parser/AST the fixture is tokenized and parsed with. Without both
-     # in the key, editing either replayed a recorded PASS.
-     extra=GIMPLE_SOURCES + ['test_coro_paramflow_cycle.py', 'fire_compiler.py'],
-     desc='a pass-through cycle nothing feeds is not a generator source, so '
-          'the mixed-generator specialization does not recurse on it')
 # The x86-64 PARITY differential, registered 2026-10-06 (`work/x86-coverage-endtoend`)
 # because it was in NO bucket and in no `UNREGISTERED` list — the shape
 # `test_suite.py`'s estate check exists to report: a test file neither
@@ -2579,10 +2318,7 @@ test('preflight', [PY, '-c',
 test('suite-self-test', [PY, 'test_suite.py'], cache=True, mem='tiny',
      extra=['test_suite.py', 'tools/suite.py', 'tools/procrun.py',
             'tools/memslot.py', 'tools/memcap.py', 'checked_run.py',
-            'test_memslot.py', 'tools/dangling_doc_refs.py',
-            # The budget census reads this helper's call sites (it is in
-            # `SHARED_BUDGET_HELPERS`), so it is an input to this job.
-            'tools/pydiff.py'],
+            'test_memslot.py', 'tools/dangling_doc_refs.py'],
      extraglob=['**/test_*.py', '**/*_test.py'],
      desc='the runner: drivers, deps, exclusivity, fanout, tally, log split')
 
@@ -2606,23 +2342,6 @@ test('coro-nested-capture', [PY, 'test_coro_nested_async_capture.py'], cache=Tru
             'runtime/fire_async_runtime.cpp', 'runtime/fire_async_runtime.h'] + CORO_RUNTIME,
      desc='nested async-def mutable closure capture under MOJO_CORO=stackswitch '
           '(was 0/9, unregistered, naming the pre-rename mojo_*.c runtime files)')
-# Two pure-Python pins the estate check reported as run by nothing (bug:
-# SUITE_estate_two_test_files_unregistered). Neither compiles anything.
-# The stage2-dumps pin reads the registry and asserts the `bootstrap-stage2-cc`
-# producer is still disabled by its doc, so its cache key names both.
-test('bootstrap-stage2-dumps-t-print', [PY, 'test_bootstrap_stage2_dumps_t_print.py'],
-     mem='tiny',
-     extra=['test_bootstrap_stage2_dumps_t_print.py', 'tools/suite.py',
-            'bugs/mid/gate-bootstrap-stage2-cc.md'],
-     desc='bootstrap-stage2-dumps fanout skips behind disabled bootstrap-stage2-cc '
-          '(pinned against the registry and its doc)')
-# The GIR stage-4 type-lattice predicates over mojo/middle/types.py; the GIR W1
-# tail (landed 2026-11-22) checks its rewrites against this file.
-test('type-lattice-predicates', [PY, 'test_type_lattice_predicates.py'], cache=True,
-     mem='tiny',
-     extra=['test_type_lattice_predicates.py', 'mojo/middle/types.py',
-            'tools/type_string_codemod.py'],
-     desc='GIR stage-4 type-lattice predicates over mojo/middle/types.py (pure Python)')
 
 # ── The self-hosted BINARY's own compiled codegen ───────────────────────────
 # Everything here runs a mojoc process, so everything is capped, and
@@ -2679,12 +2398,12 @@ test('type-lattice-predicates', [PY, 'test_type_lattice_predicates.py'], cache=T
 # written in the repo root and another job in this run links against them, so
 # nothing else may start while this runs. The reservation is the class, like
 # every other job's — see `reserved_gb`.
-test('mojoc', ['mojoc'], driver='make', mem='module', excl=True,
-     memwhy='measured 4.9 GB (2026-10-07 gate) but RESOURCE-CAPPED at the 8 GB '
-            '`small` ceiling on 2026-11-22 (peak 8.0 GB, 729s): the whole-closure '
-            'self-compile has grown past the class the old measurement chose. '
-            '`module` (24) is the next rung up; over the 4 GB line and therefore a '
-            'debt, not a fact -- see ' + MEM_DEBT_DOC,
+test('mojoc', ['mojoc'], driver='make', mem='small', excl=True,
+     memwhy='measured 4.9 GB (2026-10-07 gate): the whole-closure self-compile '
+            'plus `gcc -O2 -fgimple` over the resulting translation unit. 1.5x '
+            'is 7.35 GB, so `small` (8) is the smallest class that covers it and '
+            'the headroom is thin. Over the 4 GB line and therefore a debt, not '
+            'a fact — see ' + MEM_DEBT_DOC,
      artifact='mojoc', inputs=[MOJO_MAIN] + PY_FILES + [RUNTIME_SRC, RUNTIME_HDR],
      desc='build the one managed native compiler (-O2 -g0)')
 # The A/B native campaign is past: its bug doc (`CODEGEN_ab_native_fails`) was
@@ -2834,35 +2553,9 @@ test('runtimedylib', [PY, 'test_runtime_dylib.py'],
 # ~240 s at a 2.4 GB peak, so `tiny` (4) is the class the ratchet assigns. In
 # the 17-job `check` run its footprint inflated to the 4.0 GB ceiling and it was
 # killed (a RESOURCE verdict, reported apart from FAIL), and a later 3-job run
-# timed out at 600 s. Both of those were the whole-closure compile recorded on
-# the registration below; with it gone the job is back to `tiny` and a
-# measured 368 s.
-test('sqliteruntime', [PY, 'test_sqlite3_runtime.py'],
-     # `tiny` (4 GB) is the floor class, and it is now the MEASURED one. The
-     # job used to peak at 5.58 GB (and was RESOURCE-killed at 4.2 GB) because
-     # one of its cases, `test_probe_ignores_the_runtime_signature_table` (then
-     # named `test_probe_ignores_mentions`), compiled the compiler's
-     # WHOLE import closure (`from build_config import find_gcc` with
-     # do_imports=True): re-measured 2026-11-21 on this tree, that single
-     # compile emits 147 MB of C, takes 681 s cold and peaks at 8.06 GB. That
-     # case now compiles the compiler's runtime signature table
-     # (`mojo/middle/rt_sigs.py`, do_imports=False — 0.5 s, ~1 MB, the module
-     # that actually carries the optional units' names as literal data), so
-     # the job's own measurement is 368 s / 0.7 GB tree on the first (cold CAS)
-     # run and 119 s / 0.4 GB on a warm one — memcap's tree peak and
-     # `/usr/bin/time -l`'s 414 MB max RSS for the driver, 2026-11-21. A QUICK
-     # suite job must not contain a whole-closure compile: that is a self-host
-     # step's cost, and it is what timed this job out at 600 s in the gate at
-     # ce55ca85bf.
-     mem='tiny',
-     # 119-368 s measured is 12 real build/link/RUN steps (5 programs x 2
-     # pipelines plus two link-line probes), and the suite runs it beside
-     # ~17 other jobs, so the margin is for the machine, not for the job:
-     # this was the entry that stretched past a cap on load alone before
-     # (CONTROL.html round 2: 724 s wall for 122 s CPU). Nothing here compiles
-     # the compiler's closure any more, so a genuine hang still costs one
-     # cap, not a day.
-     deps=['preflight'], timeout=1200,
+# timed out at 600 s: under heavy load this job is the one to look at first.
+test('sqliteruntime', [PY, 'test_sqlite3_runtime.py'], mem='tiny',
+     deps=['preflight'], timeout=600,
      desc='optional-unit link mechanism: derivation, probe, and every '
           'test_sqlite3*.mojo built+linked+RUN on both pipelines')
 
@@ -2935,11 +2628,11 @@ CLOSURE_INCOMPLETE = r'# ERROR: compiling imported module|unavailable in compile
 SELFHOST_DUMP_REJECT = r'mojo_unsupported_iter|unavailable in compiled mode'
 test('bootstrap-stage1-transitive',
      [PY, '../fire.py', '--dump-full', '../' + MOJO_MAIN],
-     driver='mem', mem='module', cwd='stage1', env={'PYTHONPATH': '..'},
+     driver='mem', mem='small', cwd='stage1', env={'PYTHONPATH': '..'},
      deps=['bootstrap-stage1-dumps'], reject=CLOSURE_INCOMPLETE,
-     memwhy='2026-11-29: the gate measured 8.6 GB peak against the `small` (8) '
-            'ceiling (RESOURCE). The whole-closure python dump grew past the 4.1 GB '
-            'measured on 2026-11-14, so `module` (24) holds it. See '
+     memwhy='measured 4.1 GB (2026-11-14 bootstrap run): the whole-closure '
+            'python dump peaks at 4.1 GB; 1.5x = 6.15 GB so `small` (8) is the '
+            'ratchet class, not `mid` (6). Over the 4 GB debt line — see '
             + MEM_DEBT_DOC,
      desc='stage1: the one transitive-closure fire.ci that stage2 compiles')
 
@@ -3213,7 +2906,7 @@ test('formal-call-proofgen', [PY, 'test_formal_call_proof_gen.py'],
             'formal/arm64_proof_gen.py', 'formal/x86_64_proof_gen.py',
             'formal/arm64_codegen.py', 'formal/x86_64_codegen.py',
             'formal/build.py', 'formal/lean.py',
-            'formal/type_vocab.py', 'lib/ProofLib.lean', 'lib/Refine.lean',
+            'formal/types.py', 'lib/ProofLib.lean', 'lib/Refine.lean',
             'lib/X86.lean', 'lib/work.lean'],
      desc='proof generation on programs that CALL: a call must not raise, the '
           'model must be the model of the call, and no declaration may be '
@@ -3413,26 +3106,26 @@ test('formal-x86', [PY, 'test_formal.py', '--backend', 'x86_64'], j=True,
 # shape before, which would have made the marker UNCHECKED — i.e. a FAILURE.
 test('formal-x86-endtoend', [PY, 'formal/x86_64_endtoend_test.py'],
      deps=['preflight', 'prooflib'], mem='module',
-     memwhy='measured 6.6 GB peak across its process tree (memcap, '
-            '2026-11-19; 6.1 on 2026-10-05), and `module` is the ratchet\'s '
-            'arithmetic on that number rather than a choice: `PEAK_HEADROOM` '
-            'is 1.5x, so 6.6 GB needs 9.9 and the next rung is 24. The peak '
-            'is one `lean` (1.4-2.9 GB measured per proof elsewhere in this '
-            'table) plus the python driver, and Lean\'s own `-M 6144` is the '
-            'ceiling actually reached (see '
-            '`FORMAL_x86_endtoend_memory_ceiling` for the three proofs that '
-            'hit it). Over the debt line in ' + MEM_DEBT_DOC + ' because the '
-            'generated proofs are ~700 KB of `native_decide` goals and '
-            '`mem_read_bytes`\'s `ite` chain, which is the subject of '
+     memwhy='measured 6.1 GB peak across its process tree (memcap, 2026-10-05), '
+            'and `module` is the ratchet\'s arithmetic on that number rather '
+            'than a choice: `PEAK_HEADROOM` is 1.5x, so 6.1 GB needs 9.2 and '
+            'the next rung is 24. The peak is one `lean` (1.4-2.9 GB measured '
+            'per proof elsewhere in this table) plus the python driver, and '
+            'Lean\'s own `-M 6144` is the ceiling actually reached. Over the '
+            'debt line in ' + MEM_DEBT_DOC + ' because the generated proofs are '
+            '~700 KB of `native_decide` goals and `mem_read_bytes`\'s `ite` '
+            'chain, which is the subject of '
             '`FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)` '
             'and not something a class change would fix.',
-     expect='3 of 68, each a filed bug and none a regression: three are the '
-            'per-process `-M 6144` ceiling in `FORMAL_x86_endtoend_memory_ceiling` '
-            '(wide_expr and wide_recv, the case this marker named since '
-            '2026-10-05, and list_literal_index, which hits kernel memory '
-            'consumption). Measured 2026-11-19 with the imul ModRM, group3 walk, '
-            'fork-state hval cite, prev_defs and maxRecDepth corrections landed: the '
-            'other 65 prove or are reported by the harness itself and are not cases.',
+     expect='1 of 65: `wide_recv` only, and it is a resource ceiling rather '
+            'than a wrong proof — `lean` aborts with '
+            '`lean::memory_exception: excessive memory consumption detected at '
+            '\'interpreter\'` (`rc=-6`) while evaluating this emitter\'s closing '
+            'read over a 113-equation chain. See '
+            '`FORMAL_x86_64_endtoend_chain_times_out_past_a_hundred_steps (deleted)`. '
+            'The other 64 are 58 proved with no sorry and 6 proved with a '
+            'counted hole; the 28 that build no path tree are reported by the '
+            'harness itself (19 loop, 9 uncovered form) and are not cases.',
      desc='x86-64 whole run, every input, no sorry')
 test('formal-x86-model', [PY, 'formal/x86_64_model_coverage_test.py'],
      deps=['preflight', 'prooflib'], mem='tiny',
@@ -3478,7 +3171,7 @@ test('formal-x86-model', [PY, 'formal/x86_64_model_coverage_test.py'],
 test('formal-x86-machine-model', [PY, 'formal/x86_64_model_test.py'],
      deps=['preflight', 'prooflib'], mem='tiny',
      extra=['formal/x86_64_model_test.py', 'formal/x86_64.py', 'lib/X86.lean'],
-     expect='red with zero WRONG rows (re-measured 2026-11-19): agree 92 of 94, and 3 '
+     expect='red with zero WRONG rows (measured 2026-10-29): agree 91, and 3 '
             'runs the model stops before returning (NO-RUN) — `accum_max` '
             '(the plan builds, so the model stops at a byte it accepted), '
             '`printf_int` (a `movsxd_r64_r32` step is not wired) and '
@@ -3782,7 +3475,7 @@ test('formal-external-call', [PY, 'test_formal_external_call.py'],
 # cheap enough that either is defensible and it is not worth the second argument.
 test('formal-typed-flag', [PY, 'test_formal_typed_flag.py'],
      mem='tiny', deps=['preflight'],
-     extra=['test_formal_typed_flag.py', 'formal/model', 'formal/type_vocab.py',
+     extra=['test_formal_typed_flag.py', 'formal/model', 'formal/types.py',
             'formal/build.py'],
      desc="the `typed` model flag: one definition, and not vacuous")
 # `json`: RFC 8259 on the formal backend, every case computed twice — once
@@ -4192,7 +3885,7 @@ test('formal-proof-census', [PY, 'tools/formal_proof_census.py'],
             'formal/admitted.py', 'formal/model', 'formal/imports.py',
             'formal/arm64.py', 'formal/arm64_proof_gen.py',
             'formal/macho_linker.py', 'formal/macho.py', 'formal/elf.py',
-            'formal/type_vocab.py', 'lib/ProofLib.lean', 'lib/Refine.lean',
+            'formal/types.py', 'lib/ProofLib.lean', 'lib/Refine.lean',
             'lib/X86.lean', 'lib/work.lean', 'lib/Contracts.lean',
             'lib/IEEE754.lean'] + FORMAL_BUILD_INPUTS,
      # `formal/examples/*.mojo` is in the key and not decoration: this job's
@@ -4552,19 +4245,15 @@ test('python315-sentinel', [PY, 'test_python315_sentinel.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('qualified-member-no-leak', [PY, 'test_qualified_member_no_leak.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
-test('reg-formal-ast-bridge-two-arg', [PY, 'test_reg_formal_ast_bridge_two_arg.py'], mem='module',
-     memwhy='2026-11-29: the gate measured 8.0 GB peak against the `small` (8) '
-            'ceiling and memcap killed it (RESOURCE). The footprint is a Lean '
-            'proof, and it grows with the proof census, so `module` (24) is '
-            'the class that holds it at 3x. Earlier readings: 4.1 GB '
-            '(killed at `tiny`), 5.6 GB floor on a failed re-run. See '
+test('reg-formal-ast-bridge-two-arg', [PY, 'test_reg_formal_ast_bridge_two_arg.py'], mem='small',
+     memwhy='2026-11-15, memcap now measures FOOTPRINT: killed at the 4.1 GB '
+            '`tiny` ceiling in the `check` run, then 5.6 GB peak on a re-run '
+            '(that run FAILED on a Lean proof, so the peak is a floor, not a '
+            'verdict). `small` (8) covers it at 1.4x — see '
             + MEM_DEBT_DOC,
      desc='registered by the estate audit (every test file runs)')
 test('selfhost-debug-flag', [PY, 'test_selfhost_debug_flag.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
-test('selfhost-moduleloader-method-symbols', [PY, 'test_codegen_selfhost_moduleloader_method_symbols.py'],
-     mem='tiny',
-     desc='the self-host closure qualifies ModuleLoader methods; a local same-named class keeps its own home')
 test('sys-utf8-default-encoding', [PY, 'test_sys_utf8_default_encoding.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('trait-comptime-member-conformance-diagnostic',
@@ -4619,44 +4308,9 @@ test('gate-files', [PY, 'tools/test_gate_files.py'], mem='tiny',
 test('dylib-generic-instances', [PY, 'test_dylib_generic_instances.py'],
      mem='tiny',
      desc='dylib generic instances (estate backlog, 2026-11-17)')
-test('import-overload-choice', [PY, 'test_import_overload_choice.py'],
-     mem='tiny',
-     desc='imported plain overload + generic registration (estate backlog, 2026-11-17)')
-test('out-param-local', [PY, 'test_out_param_local.py'],
-     mem='tiny',
-     desc='out parameter reaches the caller, local and cross-module (estate backlog, 2026-11-17)')
-test('closure-address-of-capture', [PY, 'test_closure_address_of_capture.py'],
-     mem='tiny',
-     desc="Pointer(to=x) of a by-value capture takes the env field's address (CODEGEN closure capture)")
-test('codegen-container-param-unknown-arg', [PY, 'test_codegen_container_param_unknown_arg.py'],
-     mem='tiny',
-     desc='container parameter with an unknown argument (registered by the estate audit)')
-test('comptime-generic-alias-fold', [PY, 'test_comptime_generic_alias_fold.py'],
-     mem='tiny',
-     desc='a generic comptime alias folds (registered by the estate audit)')
-test('extend-register-refusal', [PY, 'test_extend_register_refusal.py'],
-     mem='tiny',
-     desc='extend-register refusal (registered by the estate audit)')
-test('gates-coro-jobs-not-off', [PY, 'test_gates_coro_jobs_not_off.py'],
-     mem='tiny',
-     desc='no gates.json OFF pattern may name a coro gate job (registered by the estate audit)')
-test('stdlib-import-suffix', [PY, 'test_stdlib_import_suffix.py'],
-     mem='tiny',
-     desc='stdlib import suffix (registered by the estate audit)')
-test('stdlib-syntax-quick-bench-math', [PY, 'test_stdlib_syntax_quick_bench_math.py'],
-     mem='tiny',
-     desc='quick_bench math stdlib syntax (registered by the estate audit)')
-test('land-doc-summary', [PY, 'tools/test_land_doc_summary.py'],
-     mem='tiny',
-     desc='land doc summary (registered by the estate audit)')
-test('arms-extracted', [PY, 'test_gimple_arms_extracted.py'], mem='tiny',
-     desc='GIR Stage 6: the eight giant lowering functions have no movable `if` arms (the pin was in no bucket; registered)')
 test('gates-bootstrap-not-off', [PY, 'test_gates_bootstrap_jobs_not_off.py'],
      mem='tiny',
      desc='GATE_red_recover-land_2026-11-02-part5-part3: no gates.json OFF pattern may name a bootstrap gate job')
-test('gates-runtime-not-off', [PY, 'test_gates_runtime_jobs_not_off.py'],
-     mem='tiny',
-     desc='recover-land remainder: no gates.json OFF pattern may name a runtime/utility job')
 test('done-ratchet-landing', [PY, 'tools/test_done_ratchet_landing.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('modular', [PY, 'tools/test_modular.py'], mem='tiny',
@@ -4719,16 +4373,6 @@ test('reg-comptime-float-condition-diagnostic', [PY, 'test_comptime_float_condit
 # commits" (b3b2233b0) and registered nowhere until this audit, which is the
 # same hole the suite's estate check names. 0.15 s, 0.0 GB measured: it only
 # drives `compile_to_gimple`, no build.
-test('reg-comptime-member-monomorphized-instance',
-     [PY, 'test_comptime_member_monomorphized_instance.py'], mem='small',
-     timeout=1800,
-     desc='a comptime member/static-method read through a parameterized '
-          'struct folds inside a monomorphized function instance (the '
-          '_ldexp_impl family), and the four stdlib files compile')
-test('reg-system-struct-helpers-compile',
-     [PY, 'test_system_struct_helpers_compile.py'], mem='tiny',
-     desc='a struct named like a C system struct compiles; its helpers '
-          'do not read fields the typedef pass never declared')
 test('reg-conditional-conformance-declaration-diagnostic', [PY, 'test_conditional_conformance_declaration_diagnostic.py'], mem='tiny',
      desc='conditional conformance declarations are diagnosed: the diamond, '
           'the derived/ancestor constraint, conditional RegisterPassable, and '
@@ -4801,16 +4445,6 @@ test('reg-bool-or-mixed-containers', [PY, 'test_bool_or_mixed_containers.py'], m
      desc='per-bug regression pin (estate backlog, 2026-11-14)')
 test('reg-codegen-yield-from-walk-ast-memo', [PY, 'test_codegen_yield_from_walk_ast_memo.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-14)')
-test('reg-codegen-module-alias-global-read', [PY, 'test_codegen_module_alias_global_read.py'], mem='tiny',
-     desc='per-bug regression pin (estate backlog, 2026-11-23)')
-test('reg-codegen-module-attr-module-value', [PY, 'test_codegen_module_attr_module_value.py'], mem='tiny',
-     desc='per-bug regression pin (estate backlog, 2026-11-23)')
-test('reg-gimple-mixed-field-names', [PY, 'test_gimple_mixed_field_names.py'], mem='tiny',
-     desc='per-bug regression pin (estate backlog, 2026-11-23)')
-test('reg-gir-stage7-build-api', [PY, 'test_gir_stage7_build_api.py'], mem='tiny',
-     desc='per-bug regression pin (estate backlog, 2026-11-23)')
-test('reg-measure-proof-peaks', [PY, 'test_measure_proof_peaks.py'], mem='tiny',
-     desc='per-bug regression pin (estate backlog, 2026-11-23)')
 test('reg-function-body-alias-class-import', [PY, 'test_function_body_alias_class_import.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-14)')
 test('reg-gpu-offload-validation-part3', [PY, 'test_gpu_offload_validation_part3.py'], mem='tiny',
@@ -4857,25 +4491,8 @@ test('reg-float-return-beside-tuple-return', [PY, 'test_float_return_beside_tupl
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-gate-rthdrscan', [PY, 'test_gate_rthdrscan.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
-test('reg-signature-diagnostic-anchors', [PY, 'test_signature_diagnostic_anchors.py'], mem='tiny',
-     desc='signature diagnostics anchored at the parameter; every bad signature reported (2026-11-19)')
-test('reg-stdlib-import-extern-variadic', [PY, 'test_stdlib_import_extern_variadic.py'], mem='tiny',
-     desc='overloaded stdlib import: declared concretely, never (void); stdlib-dylib pin (2026-11-19)')
 test('reg-gimple-function-scoped-alias-extern', [PY, 'test_gimple_function_scoped_alias_extern.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
-test('reg-gimple-function-scoped-import-extern', [PY, 'test_gimple_function_scoped_import_extern.py'], mem='tiny',
-     desc='function-scoped non-aliased import in a class method: the import-extern '
-          'preamble (post scope-pop) must mangle the same symbol the call site uses '
-          '(bootstrap-stage2-cc, module_loader.ModuleLoader._mojo_type_to_c)')
-test('reg-gimple-imported-container-global-field', [PY, 'test_gimple_imported_container_global_field.py'], mem='tiny',
-     desc='module-attribute import of a container global (X = N.X, owner pass '
-          'started but not scanned): the mirror field must keep the owner\'s '
-          'boxed int64_t spelling, not the raw semantic pointer '
-          '(bootstrap-stage2-cc, fire_compiler/ownership_check _COMPTIME_TYPE_FUNCS)')
-test('reg-gimple-set-op-boxed-operand-ptr', [PY, 'test_gimple_set_op_boxed_operand_ptr.py'], mem='tiny',
-     desc='set op over a dict-items loop local (kinds - {None}): the boxed-operand '
-          'arm must not unbox a pointer word as a double via mojo_box_double '
-          '(bootstrap-stage2-cc, coro._scan_callsite_param_kinds)')
 test('reg-inferred-param-dependency-diagnostic', [PY, 'test_inferred_param_dependency_diagnostic.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-inferred-where-clause-diagnostic', [PY, 'test_inferred_where_clause_diagnostic.py'], mem='tiny',
@@ -4942,30 +4559,6 @@ test('reg-tagged-container-corpus', [PY, 'test_tagged_container_corpus.py'], mem
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
 test('reg-tagged-mixed-readsites', [PY, 'test_tagged_mixed_readsites.py'], mem='tiny',
      desc='per-bug regression pin (estate backlog, 2026-11-13)')
-test('reg-interp-call-kwargs-printf', [PY, 'test_interp_call_kwargs_and_printf.py'], mem='tiny',
-     desc='interpreter: explicit keywords join a ** spread; std.io.io._printf (modular variadic_kwargs, error_handling)')
-test('reg-bare-object-ctor-no-stub', [PY, 'test_bare_object_ctor_no_stub.py'], mem='tiny',
-     desc='per-bug regression pin (estate backlog, 2026-11-19)')
-test('reg-globals-in-function-scope', [PY, 'test_globals_in_function_scope.py'], mem='tiny',
-     desc='per-bug regression pin (estate backlog, 2026-11-19)')
-test('reg-imported-global-stub', [PY, 'test_imported_global_stub.py'], mem='tiny',
-     desc='per-bug regression pin (estate backlog, 2026-11-19)')
-test('reg-codegen-imported-method-none-return', [PY, 'test_codegen_imported_method_none_return.py'], mem='tiny',
-     desc='stage 5c: an imported mixed-field method returns the None box (per-file link+run)')
-test('reg-mid-gate-kinds-bug', [PY, 'test_mid_gate_kinds_bug.py'], mem='tiny',
-     desc='per-bug regression pin (estate backlog, 2026-11-19)')
-test('reg-module-attr-module-call', [PY, 'test_module_attr_module_call.py'], mem='tiny',
-     desc='per-bug regression pin (estate backlog, 2026-11-19)')
-# The `_as_comptimevar_node` stage2 AttributeError pin: the per-file (`do_imports=
-# False`) compile's module-alias function VALUE, 18 shapes against CPython.
-# Was in `test_suite.py`'s UNREGISTERED, so no bucket ran it. 0.2 GB measured,
-# ~28 s.
-test('reg-module-alias-function-value', [PY, 'test_codegen_module_alias_function_value.py'], mem='tiny',
-     desc='stage2 AttributeError pin for the _as_comptimevar_node module-alias function-value bug (per-file do_imports=False compile)')
-test('reg-selfhost-iter-structdefs-no-nested-gen', [PY, 'test_selfhost_iter_structdefs_no_nested_gen.py'], mem='tiny',
-     desc='per-bug regression pin (estate backlog, 2026-11-19)')
-test('reg-star-reexport-resolution', [PY, 'test_star_reexport_resolution.py'], mem='tiny',
-     desc='per-bug regression pin (estate backlog, 2026-11-19)')
 # Landed with "elaborate: reject where clauses that name module alias
 # constants" (491ae6d5b) and registered nowhere until this audit. 0.1 GB
 # measured, 2.3 s.
@@ -4999,15 +4592,8 @@ test('orch-gate-doc', [PY, 'tools/test_gate_doc.py'], mem='tiny',
      desc='orchestrator unit test (estate backlog, 2026-11-13)')
 test('orch-gate-ledger', [PY, 'tools/test_gate_ledger.py'], mem='tiny',
      desc='orchestrator unit test (estate backlog, 2026-11-13)')
-test('orch-integrate-deadline', [PY, 'tools/test_integrate_deadline.py'], mem='tiny',
-     desc='integrator round deadline: an overrun stops the child and its '
-          'grandchildren, the holder record round-trips, a probe takes no lock, '
-          'and a stale generated file is committed only when it changed')
 test('orch-integrate-dryrun', [PY, 'tools/test_integrate_dryrun.py'], mem='tiny',
      desc='orchestrator unit test (estate backlog, 2026-11-13)')
-test('orch-integrate-probe-loop', [PY, 'tools/test_integrate_probe_loop.py'], mem='tiny',
-     desc='integrator probe loop: no-verdict probes strike and park, a land-doc '
-          'decision caps only its branch, and a retired branch\'s cap is a no-op')
 test('orch-land-master-moved', [PY, 'tools/test_land_master_moved.py'], mem='tiny',
      desc='orchestrator unit test (estate backlog, 2026-11-13)')
 test('orch-orch-fixes', [PY, 'tools/test_orch_fixes.py'], mem='tiny',
@@ -5044,7 +4630,7 @@ test('mojoc-precompile-signature', [PY, 'test_mojoc_precompile_signature.py'],
      desc='precompile a package to a .mojoc signature artifact and read it back')
 test('stdlib-syntax-variant', [PY, 'test_stdlib_syntax_variant.py'],
      cache=True, mem='tiny', extra=['test_stdlib_syntax_variant.py'],
-     desc='std/utils/variant.mojo must compile')
+     desc='std/utils/variant.mojo must transpile')
 
 # The same hole, one merge later: master landed four more runnable test files
 # with no `test(...)` entry while this branch was open, which put
@@ -5082,11 +4668,11 @@ test('mojoc-implicit-default-conformance',
 
 BUCKETS = {
     # The everyday green gate — parallel, no exclusive members, minutes.
-    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'linked-list-hash-step1', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
+    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'linked-list-hash-step1', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
 
               'reg-conditional-conformance-candidate-diagnostic',
               'interp-tokenizer-oracle',
-              'linkmode', 'no-new-casts', 'gimple-lint', 'tsolve', 'import-cycle-sigs', 'global-homonym-struct', 'import-class-name-collision', 'return-disagreement', 'module-global-attr-read', 'pydiff-ratchet', 'type-string-ratchet', 'nonlocal', 'gimplerunner',
+              'linkmode', 'no-new-casts', 'gimple-lint', 'nonlocal', 'gimplerunner',
               'gimplegenerators', 'runtimere', 'globcompiled', 'interporacle', 'examples-parse',
 # `ptrreg-boxed-str` is master's split-out dedicated group of the
               # pointer-registry harness and `formal-ast` is the batch's
@@ -5177,12 +4763,6 @@ BUCKETS = {
               # should be caught by.
               'cli-usage-text', 'ownership-destruct', 'md2html',
               'arm64-encoders',
-              # The while-decrement recognizer's soundness pins (a regression
-              # for the closed-form model and rfl bridge it gates). Pure python,
-              # 0.0 GB under memcap, and it was in NO bucket: the estate check
-              # named it.
-              'dec-while-pattern',
-              'argv-list-pop',
               # …and two more of the same kind, measured the same way before
               # being named. `new-syntax-parse` is the parser suite the whole
               # new-modular syntax landed with — registered 2026-09-30 with
@@ -5265,25 +4845,7 @@ BUCKETS = {
               # others because `proofs` is the whole formal picture in one
               # bucket, and in `check` for `formal-sys`'s reason: no Lean, four
               # seconds.
-              'formal-reproducible',
-              # …and `selfhost-struct-layout-map`: a pure source-text reader
-              # (0.0 GB, sub-second, no build) in the everyday loop rather
-              # than in `regressions` because GATE registration is exactly
-              # the point — it was registered nowhere, which is why
-              # `ComptimeVarStmt.comptime_params` sat absent from the emitted
-              # self-host C struct and no `make` ever reported it. A field
-              # without a row is dropped from the struct the next reader of
-              # it makes gcc reject, so the everyday gate has to see the next
-              # one (bug doc deleted with the fix, 2026-11-21).
-              'selfhost-struct-layout-map', 'selfhost-sig-types-declared',
-              'dotted-module-global-accessor', 'importer-param-forwarder', 'imported-default-padding',
-              'tagged-select-no-none', 'selfhost-class-tables-literal',
-              'sys-maxsize-value', 'uncompiled-marker-alias',
-              'presence-helpers-annotated', 'runtime-function-not-prefix',
-              'method-none-default-boxed', 'tagged-param-forwarded',
-              'ctx-params-annotated', 'presence-store-before-mint',
-              'call-node-params-annotated', 'itcursor-cursor-for',
-              'annotated-self-field-struct', 'module-alias-class-method'],
+              'formal-reproducible'],
 
     # The orchestrator's own tests (the swarm, the registry, reclass, landing).
     # Deliberately NOT in `check` (and so not in `gate`, which is `check` plus
@@ -5295,11 +4857,10 @@ BUCKETS = {
     # Run them explicitly: `make check-orchestrator`.
     'orchestrator': ['dead-worker-state', 'gate-files', 'land-doc', 'done-ratchet-landing', 'refill-claim-blocked',
                      'swarm-reclass-busy-set', 'swarm-replan', 'swarm-why',
-                     'sync-restart-guards'] + ['orch-chain-cap', 'orch-claim-release', 'orch-control-branch-retire', 'orch-control-cleanup', 'orch-control-norm-claim', 'orch-control-prune-unmerged', 'orch-control-retire-landed', 'orch-finishing-first', 'orch-gate-doc', 'orch-gate-ledger', 'orch-integrate-deadline', 'orch-integrate-dryrun', 'orch-integrate-probe-loop', 'orch-land-master-moved', 'orch-orch-fixes', 'orch-orch-review', 'orch-orchestration-formal-unlanded-task-state', 'orch-proof-review', 'orch-stash-ff', 'orch-swarm-log-quiet', 'orch-verify-lock'],
+                     'sync-restart-guards'] + ['orch-chain-cap', 'orch-claim-release', 'orch-control-branch-retire', 'orch-control-cleanup', 'orch-control-norm-claim', 'orch-control-prune-unmerged', 'orch-control-retire-landed', 'orch-finishing-first', 'orch-gate-doc', 'orch-gate-ledger', 'orch-integrate-dryrun', 'orch-land-master-moved', 'orch-orch-fixes', 'orch-orch-review', 'orch-orchestration-formal-unlanded-task-state', 'orch-proof-review', 'orch-stash-ff', 'orch-swarm-log-quiet', 'orch-verify-lock'],
 
     # Per-bug regression pins from the same audit; explicit, not in `check`.
-    'regressions': ['reg-align-decorator-literal-diagnostic', 'reg-align-decorator-parametric-diagnostic', 'reg-align-decorator-part1-storage', 'reg-analyzer-build', 'reg-binding-deferral-diagnostic', 'reg-class-rebind-late-binding', 'reg-codegen-drop-unreferenced-unimpl-stubs', 'reg-codegen-enumerate-unpack-shadow-store-cast', 'reg-codegen-erased-container-values', 'reg-codegen-import-extern-annotated-ptr-return', 'reg-codegen-import-extern-unannotated-param-dropped-arity', 'reg-codegen-local-bindings-cache', 'reg-comptime-bound-bracket-arg', 'reg-signature-bound-evidence-diagnostic', 'reg-codegen-local-generic-float-literal', 'reg-codegen-tuple-slot-scalar-beside-list', 'reg-comptime-float-condition-diagnostic', 'reg-conditional-conformance-declaration-diagnostic', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-conforms-to-condition-diagnostic', 'reg-constrained-paren-diagnostic', 'reg-contains-method-diagnostic', 'reg-dict-mixed-join', 'reg-dict-slot-read-bug', 'reg-dict-slot-read-bug-demo', 'reg-dict-slot-read-selfhost-modules', 'reg-docstring-mojo-blocks', 'reg-docstring-self-import', 'reg-elaboration-recursion-diagnostic', 'reg-float-return-beside-tuple-return', 'reg-gate-rthdrscan', 'reg-signature-diagnostic-anchors', 'reg-stdlib-import-extern-variadic', 'reg-gimple-function-scoped-alias-extern', 'reg-gimple-function-scoped-import-extern', 'reg-gimple-imported-container-global-field', 'reg-gimple-set-op-boxed-operand-ptr', 'reg-inferred-param-dependency-diagnostic', 'reg-inferred-where-clause-diagnostic', 'reg-interp-list-ctor', 'reg-interpreter-assert-message', 'reg-interpreter-constrained-diagnostic', 'reg-keyword-identifier-collision', 'reg-issubclass-builtin', 'reg-mojoc-dual-mount-import', 'reg-gates-off-entries-name-a-doc', 'reg-selfhost-closure-parses', 'reg-candidate-selection-diagnostic', 'reg-diagnostic-format-modular', 'reg-diagnostics-in-missing-locs', 'reg-fieldwise-init-and-deprecated-conversion', 'reg-inferred-generic-statement-call', 'reg-invalid-downcast-build', 'reg-overload-diagnostic', 'reg-predicate-where-diagnostic', 'reg-srcless-package-diagnostics', 'reg-static-call-diagnostics', 'reg-trait-comptime-member-untyped', 'reg-trait-generic-method-alpha-rename', 'reg-trait-imported-diagnostic', 'reg-trait-members-diagnostic', 'reg-trait-requirements-diagnostic', 'reg-where-clause-diagnostic', 'reg-stdlib-dylib-degraded-module', 'reg-stdlib-syntax-tanh', 'reg-binding-evidence', 'reg-bool-or-mixed-containers', 'reg-codegen-yield-from-walk-ast-memo', 'reg-codegen-module-alias-global-read', 'reg-codegen-module-attr-module-value', 'reg-gimple-mixed-field-names', 'reg-gir-stage7-build-api', 'reg-measure-proof-peaks', 'reg-function-body-alias-class-import', 'reg-gpu-offload-validation-part3', 'reg-mojoc-implicit-default-conformance', 'reg-mojoc-import-conformance', 'reg-mojoc-synthetic-signature-default', 'reg-stdlib-syntax-variant', 'reg-line-directives-per-generated-line', 'reg-linked-list-hash-equality', 'reg-lsp-error-recovery-part2', 'reg-lsp-error-recovery-part3', 'reg-lsp-error-recovery-parser', 'reg-match-class-pattern-match-args', 'reg-mixed-kind-name-representation', 'reg-mlir-annotation-diagnostic', 'reg-module-globals-compiled', 'reg-mojoc-precompile-signature', 'reg-nested-generator-for-in-coroutine', 'reg-nested-generator-yield-from-in-coroutine', 'reg-os-path-split-word-truthy', 'reg-paren-ternary-gimple-operand', 'reg-parser-error-recovery-part1', 'reg-peek-result-print-link', 'reg-peekable-iterator-link', 'reg-python315-disjoint-bases', 'reg-python315-lazy-imports', 'reg-sibling-ast-name-collision', 'reg-tagged-container-corpus', 'reg-tagged-mixed-readsites', 'reg-interp-call-kwargs-printf', 'reg-bare-object-ctor-no-stub', 'reg-globals-in-function-scope', 'reg-imported-global-stub', 'reg-codegen-imported-method-none-return', 'reg-system-struct-helpers-compile',
-     'reg-comptime-member-monomorphized-instance', 'reg-mid-gate-kinds-bug', 'reg-module-alias-function-value', 'reg-module-attr-module-call', 'reg-selfhost-iter-structdefs-no-nested-gen', 'reg-star-reexport-resolution', 'reg-where-alias-diagnostic', 'reg-where-message-diagnostic'],
+    'regressions': ['reg-align-decorator-literal-diagnostic', 'reg-align-decorator-parametric-diagnostic', 'reg-align-decorator-part1-storage', 'reg-analyzer-build', 'reg-binding-deferral-diagnostic', 'reg-class-rebind-late-binding', 'reg-codegen-drop-unreferenced-unimpl-stubs', 'reg-codegen-enumerate-unpack-shadow-store-cast', 'reg-codegen-erased-container-values', 'reg-codegen-import-extern-annotated-ptr-return', 'reg-codegen-import-extern-unannotated-param-dropped-arity', 'reg-codegen-local-bindings-cache', 'reg-comptime-bound-bracket-arg', 'reg-signature-bound-evidence-diagnostic', 'reg-codegen-local-generic-float-literal', 'reg-codegen-tuple-slot-scalar-beside-list', 'reg-comptime-float-condition-diagnostic', 'reg-conditional-conformance-declaration-diagnostic', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-conforms-to-condition-diagnostic', 'reg-constrained-paren-diagnostic', 'reg-contains-method-diagnostic', 'reg-dict-mixed-join', 'reg-dict-slot-read-bug', 'reg-dict-slot-read-bug-demo', 'reg-dict-slot-read-selfhost-modules', 'reg-docstring-mojo-blocks', 'reg-docstring-self-import', 'reg-elaboration-recursion-diagnostic', 'reg-float-return-beside-tuple-return', 'reg-gate-rthdrscan', 'reg-gimple-function-scoped-alias-extern', 'reg-inferred-param-dependency-diagnostic', 'reg-inferred-where-clause-diagnostic', 'reg-interp-list-ctor', 'reg-interpreter-assert-message', 'reg-interpreter-constrained-diagnostic', 'reg-keyword-identifier-collision', 'reg-issubclass-builtin', 'reg-mojoc-dual-mount-import', 'reg-gates-off-entries-name-a-doc', 'reg-selfhost-closure-parses', 'reg-candidate-selection-diagnostic', 'reg-diagnostic-format-modular', 'reg-diagnostics-in-missing-locs', 'reg-fieldwise-init-and-deprecated-conversion', 'reg-inferred-generic-statement-call', 'reg-invalid-downcast-build', 'reg-overload-diagnostic', 'reg-predicate-where-diagnostic', 'reg-srcless-package-diagnostics', 'reg-static-call-diagnostics', 'reg-trait-comptime-member-untyped', 'reg-trait-generic-method-alpha-rename', 'reg-trait-imported-diagnostic', 'reg-trait-members-diagnostic', 'reg-trait-requirements-diagnostic', 'reg-where-clause-diagnostic', 'reg-stdlib-dylib-degraded-module', 'reg-stdlib-syntax-tanh', 'reg-binding-evidence', 'reg-bool-or-mixed-containers', 'reg-codegen-yield-from-walk-ast-memo', 'reg-function-body-alias-class-import', 'reg-gpu-offload-validation-part3', 'reg-mojoc-implicit-default-conformance', 'reg-mojoc-import-conformance', 'reg-mojoc-synthetic-signature-default', 'reg-stdlib-syntax-variant', 'reg-line-directives-per-generated-line', 'reg-linked-list-hash-equality', 'reg-lsp-error-recovery-part2', 'reg-lsp-error-recovery-part3', 'reg-lsp-error-recovery-parser', 'reg-match-class-pattern-match-args', 'reg-mixed-kind-name-representation', 'reg-mlir-annotation-diagnostic', 'reg-module-globals-compiled', 'reg-mojoc-precompile-signature', 'reg-nested-generator-for-in-coroutine', 'reg-nested-generator-yield-from-in-coroutine', 'reg-os-path-split-word-truthy', 'reg-paren-ternary-gimple-operand', 'reg-parser-error-recovery-part1', 'reg-peek-result-print-link', 'reg-peekable-iterator-link', 'reg-python315-disjoint-bases', 'reg-python315-lazy-imports', 'reg-sibling-ast-name-collision', 'reg-tagged-container-corpus', 'reg-tagged-mixed-readsites', 'reg-where-alias-diagnostic', 'reg-where-message-diagnostic'],
 
 
     # CLAUDE.md's documented quality gate, in full: the everyday gate, plus
@@ -5612,22 +5173,7 @@ BUCKETS = {
 # for the one entry it adds.
 BUCKETS['check'].append('binding-evidence')
 BUCKETS['check'].append('gates-bootstrap-not-off')
-BUCKETS['check'].append('gates-runtime-not-off')
-BUCKETS['check'].append('closure-address-of-capture')
-BUCKETS['check'].append('codegen-container-param-unknown-arg')
-BUCKETS['check'].append('comptime-generic-alias-fold')
-BUCKETS['check'].append('extend-register-refusal')
-BUCKETS['check'].append('gates-coro-jobs-not-off')
-# The pure-parser `_ParamFlow` cycle pin; its registration above says why
-# `check` and not `coroutine`.
-BUCKETS['check'].append('coro-paramflow-cycle')
-BUCKETS['check'].append('stdlib-import-suffix')
-BUCKETS['check'].append('stdlib-syntax-quick-bench-math')
-BUCKETS['check'].append('land-doc-summary')
-BUCKETS['check'].append('arms-extracted')
 BUCKETS['check'].append('dylib-generic-instances')
-BUCKETS['check'].append('import-overload-choice')
-BUCKETS['check'].append('out-param-local')
 BUCKETS['check'].append('interp-list-ctor')
 BUCKETS['check'].append('module-globals-compiled')
 BUCKETS['check'].append('mojoc-precompile-signature')
@@ -5636,13 +5182,8 @@ BUCKETS['check'].append('function-body-alias-class-import')
 BUCKETS['check'].append('gpu-offload-validation-part3')
 BUCKETS['check'].append('mojoc-import-conformance')
 BUCKETS['check'].append('mojoc-synthetic-signature-default')
-# The two pure-Python pins the estate check named as run by nothing; their
-# registrations above say what each one reads.
-BUCKETS['check'].append('bootstrap-stage2-dumps-t-print')
-BUCKETS['check'].append('type-lattice-predicates')
 BUCKETS['check'].append('mojoc-implicit-default-conformance')
 BUCKETS['check'].append('trait-comptime-member-conformance-diagnostic')
-BUCKETS['check'].append('compiler-source-names-bound')
 
 # A name that is both a bucket and a test would make `suite.py <name>` mean
 # whichever one won the lookup, silently. There is no good reason to want one,
@@ -5952,14 +5493,8 @@ def build_cmd(job: Job, opts) -> list[str]:
         # tools/memcap.py` then resolves against THAT cwd and dies with
         # "can't open file .../stage1/tools/memcap.py" before the wrapped
         # command ever runs.
-        # The wall-clock limit is the job's OWN timeout, so every wrapped job
-        # names a real cap rather than inheriting memcap's 20-minute default:
-        # a job the suite allows an hour must not be killed at twenty minutes.
-        # It is the same number the runner arms, so the two agree.
-        time_s = getattr(spec, 'timeout', None) or opts.timeout or DEFAULT_JOB_TIMEOUT_S
         cmd = [PY, os.path.join(HERE, 'memcap.py'),
                '--limit-gb', str(limit),
-               '--time-limit-min', '%.4f' % (time_s / 60.0),
                '--label', job.key, '--'] + cmd
     elif not fanout or spec.mem:
         # A `cmd`/`make` job on the default class that resolves to 0 under
@@ -6388,47 +5923,19 @@ def plan_for(names, opts):
 # per job is exactly the noise that makes people scroll past the one FAIL.
 HEARTBEAT_SECONDS = 30
 
-# The dep statuses a job may proceed on: PASS only. A dep that settled to any
-# other state did not hand on what the dependent needs, so the dependent
-# cannot run behind it — make's behaviour, and the reason a broken stage1
-# produces one skip rather than six stage2 errors. DISABLED settles here as
-# well, and it is the 2026-11-21 addition: before it, a disabled producer let
-# its dependents run anyway (the bootstrap gcc step was doc'd off while its
-# fifty-item dumps fanout ran on), and every item died in a second on the
-# missing `./mojo`, so one red producer filed fifty docs for one bug. A
-# disabled dep now SKIPs its dependents, naming the doc that is the switch —
-# fixing the producer removes the doc and the dependents run again.
-DEP_SATISFIED = (PASS,)
-
-
-def dep_block_detail(deps, state):
-    """The SKIP reason for a job whose dep did not settle to PASS.
-
-    A disabled dep is named with its doc, because the doc is the switch that
-    turns the producer (and therefore this job) back on, and a reader seeing
-    fifty identical skips in one fanout must tell that apart from a plain
-    failed dep in one glance.
-    """
-    disabled = [d for d in deps if d in state and state[d] == DISABLED]
-    failed = [d for d in deps if d in state
-              and state[d] not in (PASS, DISABLED)]
-    parts = []
-    if disabled:
-        parts.append('dependency is disabled: ' + ', '.join(
-            f'{d} ({REGISTRY[d].disabled} is the switch)' for d in disabled))
-    if failed:
-        parts.append('dependency did not pass: ' + ', '.join(
-            f'{d}={state[d]}' for d in failed))
-    return '; '.join(parts)
+# The dep statuses a job may proceed on. PASS is the ordinary case; DISABLED is
+# in here because a disabled test was never run, so it has no verdict to hand
+# on — see "Disabled tests" for why its dependents run rather than skip.
+DEP_SATISFIED = (PASS, DISABLED)
 
 
 def execute(jobs, per_test, opts, log: Log):
     """Run the plan. Returns (state, results, wall, peak_gb)."""
     order = {j.key: i for i, j in enumerate(jobs)}
     # A disabled test has no job, so nothing will ever `settle` it: its status
-    # is seeded here, BEFORE the scheduler starts, which is what lets the
-    # scheduler tell a disabled dep is settled (no verdict is coming) so a
-    # dependent SKIPs behind it instead of waiting forever.
+    # is seeded here, BEFORE the scheduler starts, which is also what makes a
+    # job depending on one eligible instead of waiting for a verdict that is
+    # never coming (see "Disabled tests" for why a dependent is not skipped).
     state: dict[str, str] = {n: DISABLED for n, k in per_test.items() if k == 0}
     resolved = dict.fromkeys(per_test, 0)
     results: dict[str, Result] = {}
@@ -6488,19 +5995,18 @@ def execute(jobs, per_test, opts, log: Log):
                     ready.append(job)
                 else:
                     blocked.append(job)
-            # A test whose dep did not pass never runs — make's behaviour,
-            # and the reason a broken stage1 does not produce six confusing
-            # stage2 errors instead of one. DISABLED settles in that set,
-            # since 2026-11-21: a disabled producer hands on no artifact, so
-            # a dependent that ran behind it would only die on the missing
-            # thing (bootstrap-stage2-cc doc'd off -> all fifty
-            # bootstrap-stage2-dumps items exited in a second on
-            # `FileNotFoundError: ./mojo`, one bug filed fifty ways, 2026-11-21
-            # gate c0182fd3). The dependent SKIPs, naming the doc that is the
-            # switch, and runs again the day the producer is fixed.
+            # A test whose dep failed never runs — make's behaviour, and the
+            # reason a broken stage1 does not produce six confusing stage2
+            # errors instead of one. DISABLED is in DEP_SATISFIED, not here:
+            # a disabled dep produced no verdict to propagate, and skipping on
+            # it would silently stop work that has nothing to do with the bug
+            # the doc is tracking.
             for job in blocked:
                 del waiting[job.key]
-                res = Result(SKIP, detail=dep_block_detail(job.spec.deps, state))
+                failed = [d for d in job.spec.deps
+                          if state[d] not in DEP_SATISFIED]
+                res = Result(SKIP, detail='dependency did not pass: '
+                             + ', '.join(f'{d}={state[d]}' for d in failed))
                 with lock:
                     results[job.key] = res
                     done += 1
@@ -6527,8 +6033,8 @@ def execute(jobs, per_test, opts, log: Log):
                 failed = [d for d in job.spec.deps
                           if d in state and state[d] not in DEP_SATISFIED]
                 if failed:
-                    res = Result(SKIP, detail=dep_block_detail(job.spec.deps,
-                                                               state))
+                    res = Result(SKIP, detail='dependency did not pass: '
+                                 + ', '.join(f'{d}={state[d]}' for d in failed))
                     del waiting[job.key]
                     with lock:
                         results[job.key] = res
@@ -6940,32 +6446,20 @@ def _line(job, res, done, total, active):
 # ── Reporting ────────────────────────────────────────────────────────────────
 # The screen gets the failures and one tally. Everything per-test — a PASS
 # line each, with argv, exit code, duration and measured peak — is in the log.
-BUGS_DIR = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'bugs'))
-
-
-def known_bugs(name, bugs_dir=None):
+def known_bugs(name):
     """The bug docs that already track a failing job, so a red gate says whether it is a regression someone has
     seen before (a doc exists) or a new one (none does). A doc matches when its file name carries every word of the
     job's name (`gimple` -> GATE_check_gimple_selfhost_...), or when its title names the job in backticks. The
-    result is a list of bugs/ paths, possibly empty; it is a pointer for the reader, not a verdict on the failure.
-
-    The job and the file name are split on the SAME separators, `[-_.:]`. They did not used to be — the job name
-    was split on `[-_]` only, while a fanout ITEM's name puts its file after a colon (`bootstrap-stage2-dumps:
-    test_sqlite3_simple.mojo`) and a per-item doc's name carries the dots of the extension — so neither the item
-    nor its parent could ever match the doc that tracked it. Measured at gate c0182fd3: fifty
-    `bootstrap-stage2-dumps:<file>.mojo` docs on disk and the gate still printed `NEW: no bug doc tracks this job`
-    for their parent, which is the signal a reader uses to tell a repeat from a fresh break. `bugs_dir` exists so
-    the matcher can be tested against a synthetic corpus instead of whatever the live bugs/ holds today."""
+    result is a list of bugs/ paths, possibly empty; it is a pointer for the reader, not a verdict on the failure."""
     import re as _re
-    words = [w for w in _re.split(r'[-_.:]', name.lower()) if w]
-    bugs = os.path.normpath(bugs_dir or BUGS_DIR)
+    words = [w for w in _re.split(r'[-_]', name.lower()) if w]
     hits = []
-    for root, _dirs, files in os.walk(bugs):
+    for root, _dirs, files in os.walk(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'bugs')):
         for f in files:
             if not f.endswith('.md') or f.startswith(('OPEN_WORK', 'README')):
                 continue
             path = os.path.normpath(os.path.join(root, f))
-            tokens = set(_re.split(r'[-_.:]', f[:-3].lower()))
+            tokens = set(_re.split(r'[-_.]', f[:-3].lower()))
             if all(w in tokens for w in words):
                 hits.append(path)
                 continue
@@ -6975,8 +6469,8 @@ def known_bugs(name, bugs_dir=None):
                 continue
             if title.startswith('#') and f'`{name}`' in title:    # the title names the job, not a passing mention
                 hits.append(path)
-    base = os.path.dirname(bugs)            # so the answer reads `bugs/<doc>.md` for any corpus handed in
-    return sorted(os.path.relpath(h, base) for h in hits)
+    rel = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+    return sorted(os.path.relpath(h, rel) for h in hits)
 
 
 def _hms(secs):

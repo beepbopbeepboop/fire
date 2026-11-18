@@ -41,12 +41,6 @@ _QUALS = frozenset(('const', 'volatile', 'restrict', '__restrict', 'static', 'ex
                     '_Nullable', '_Nonnull', '__unused'))
 _ATTRS = frozenset(('__attribute__', '__attribute', '__asm', '__asm__', '_Alignas',
                     '__declspec'))
-# Base-type words that combine with each other into one spelling (`unsigned
-# long long int`). Every other base word (`float`, `_Float16`, `__fp16`, `void`,
-# `_Bool` ...) is a complete type on its own: it cannot continue a specifier
-# list, so a word after it is the declarator's name (`typedef _Float16 __fp16;`).
-_COMBINABLE_WORDS = frozenset(('int', 'long', 'short', 'signed', 'unsigned', 'char',
-                               'double'))
 _STMT_KEYWORDS = frozenset(('for', 'while', 'do', 'switch', 'case', 'default', 'break',
                             'continue', 'else', 'try', 'catch', 'finally', 'asm'))
 _BINPREC = {'||': 1, '&&': 2, '|': 3, '^': 4, '&': 5, '==': 6, '!=': 6,
@@ -225,9 +219,7 @@ class Reader:
                     self.enum_body()
                 ty = INT
                 continue
-            if v in BASE_WORDS and ty is None and (
-                    not words or (v in _COMBINABLE_WORDS
-                                  and all(w in _COMBINABLE_WORDS for w in words))):
+            if v in BASE_WORDS and ty is None:
                 words.append(v)
                 self.i += 1
                 continue

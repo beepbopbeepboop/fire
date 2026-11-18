@@ -17,7 +17,7 @@ Proof generation is intentionally NOT wired up yet.
 """
 
 from formal.arm64 import *
-from formal.type_vocab import (IntType, DEFAULT_INT_TYPE, function_var_types,
+from formal.types import (IntType, DEFAULT_INT_TYPE, function_var_types,
                           common_type, infer_expr, resolve, cmp_signed,
                           parse_type_name, _range_args, TYPE_NAMES,
                           STRING_TYPE_NAMES, DICT_TYPE_NAMES,
@@ -521,11 +521,6 @@ def _callee_symbol(func) -> str | None:
         return _specialization_of(func)
     if isinstance(func, F.IdentExpr):
         return func.name
-    if isinstance(func, F.DottedLiteral):
-        # DottedLiteral: .VariantName - an enum variant constructor call
-        # without the owning type. The formal backend has no type context to
-        # resolve these at emission time.
-        return None
     parts = []
     node = func
     while isinstance(node, F.MemberExpr):
@@ -839,8 +834,6 @@ dylib_exports: list = None, globals_base: int = None,
         # it is not).
         self._statement_calls: set = set()
         self._returns_frame = None
-        self._returns_heap = False
-        self._in_heap_return = False
         self._image_returns_frame: dict = {}
         self._entry_name = None
         # Stack of enclosing loops, innermost last. Each entry:
@@ -1402,7 +1395,6 @@ dylib_exports: list = None, globals_base: int = None,
         # that does. The join is still what `_emit_call` asks, since a call site
         # carries a name; the by-name table stays name-keyed for that reason.
         self._returns_frame = getattr(f, "_returns_frame_struct", None)
-        self._returns_heap = getattr(f, "_returns_heap", False)
         if self._returns_frame is None:
             # A function that never went through the frame analysis (a
             # synthetic one in an emitter unit test) has no per-function answer,
@@ -2727,12 +2719,6 @@ dylib_exports: list = None, globals_base: int = None,
                 self._refuse_return_annotation_kind_mismatch(stmt.value)
                 if self._returns_frame is not None:
                     self._emit_frame_return(stmt.value)
-                elif self._returns_heap:
-                    # Heap-allocated container return: allocate container on heap
-                    # and return the pointer. Set context flag for nested expressions.
-                    self._in_heap_return = True
-                    self._emit_expr(stmt.value)
-                    self._in_heap_return = False
                 else:
                     self._emit_expr(stmt.value)
                 if self._recv_ref_receiver is not None:
@@ -3134,19 +3120,13 @@ dylib_exports: list = None, globals_base: int = None,
             return
 
         if isinstance(stmt, F.VarDecl):
-            # Declaration: register is allocated by _collect_var_names.
-            # Emit an initializer when one was given; otherwise zero-initialize
-            # to avoid reading uninitialized memory (which would return garbage
-            # and differ between architectures).
+            # Declaration: register is allocated by _collect_var_names; only
+            # emit an initializer when one was given.
+            # Same as AssignStmt: ann is metadata; value emission gates.
             if stmt.value is not None:
                 self._emit_expr(stmt.value)
                 self._store_var(stmt.name, 0)
                 self._note_binding(stmt.name, stmt.value)
-            else:
-                # Zero-initialize: mov x0, #0; store_var
-                self._emit_mov_imm("X0", 0)
-                self._store_var(stmt.name, 0)
-                self._note_binding(stmt.name, None)
             return
 
         if isinstance(stmt, F.TryStmt):
@@ -4577,23 +4557,6 @@ dylib_exports: list = None, globals_base: int = None,
                 # compute. Refused by name here, because the arm below would
                 # read the slot key `DType.<member>` and report a missing FIELD.
                 raise CodegenError(M.dtype_member_refusal("DType", expr.member))
-            
-            # Handle enum variant access: EnumType.VariantName
-            # Check if the base is an IdentExpr (type name) and that type is an enum
-            if isinstance(expr.obj, F.IdentExpr):
-                enum_name = expr.obj.name
-                variant_name = expr.member
-                if M.struct_is_enum(self._structs, enum_name):
-                    enum_struct = self._structs.get(enum_name)
-                    if enum_struct:
-                        for const_name, const_default in M.struct_class_constants(enum_struct):
-                            if const_name == variant_name:
-                                # Emit the variant tag as an immediate integer
-                                tag_value = M.class_constant_word(variant_name, const_default, ())[1]
-                                if isinstance(tag_value, int):
-                                    self._emit_mov_imm("X0", tag_value)
-                                    return
-            
             key = _member_slot_key(expr)
             if key is not None:
                 # A chain DEEPER than a frame slot reaching a VALUE position is
@@ -4742,17 +4705,6 @@ dylib_exports: list = None, globals_base: int = None,
             self.asm.emit(encode_movz_wd_imm(0, 0))
             return
 
-        if isinstance(expr, F.DottedLiteral):
-            # DottedLiteral: .VariantName - an enum variant reference without
-            # the owning type. The formal backend has no type context to resolve
-            # these at emission time. CPython resolves them against the expected
-            # type in the surrounding context (assignment, match, etc.).
-            raise CodegenError(
-                f"unsupported expression DottedLiteral on the formal "
-                f"arm64 path: dot-relative enum variant '{expr.path}' requires "
-                f"type context to resolve. Use the fully qualified name "
-                f"(e.g., EnumName.{expr.path}) or a type annotation.")
-
         raise CodegenError(
             f"unsupported expression {type(expr).__name__} on the formal "
             f"arm64 path")
@@ -4802,7 +4754,7 @@ dylib_exports: list = None, globals_base: int = None,
 
         The decision is model.ValueKinds' (it has to come out the same on both
         backends); this only supplies the hooks that are this backend's:
-        the annotation vocabularies from formal.type_vocab, a callee's kind from its
+        the annotation vocabularies from formal.types, a callee's kind from its
         declared return type or its return statements, the local-slot key for a
         field chain, and — since a field's DECLARED type is a fact about the
         struct rather than about this function — `_declared_kind` below."""
@@ -4838,7 +4790,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             dict_names=DICT_TYPE_NAMES,
             deref_kind=lambda e: M.pointer_deref_kind(
                 fn, e, self._structs, self._functions),
-            functions=self._functions,
             param_kind=self._param_kinds.for_function(name))
         self._vkinds_cache[name] = vk
         return vk
@@ -5380,9 +5331,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             return M.STR_KIND
         if ann in TYPE_NAMES:
             return M.INT_KIND
-        # Check if this function returns a heap container
-        if getattr(fn, "_returns_heap", False):
-            return M.HEAP_KIND
         return vk.return_kind
 
     def _callee_is_dict(self, name, stack):
@@ -6958,22 +6906,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             self._emit_mov_imm("X0", fold)
             return
         raise CodegenError(M.text_builtin_refusal(name, args))
-
-    # ── bool ──────────────────────────────────────────────────────────────
-    #
-    # `bool(x)` — a compare against zero and a normalize. The result is 1 for
-    # any non-zero value and 0 for zero. This is exactly the same shape as the
-    # conditional selection `a != 0 ? 1 : 0` which both backends already have.
-    #
-
-    def _emit_bool(self, e: F.CallExpr) -> None:
-        args = list(e.args or [])
-        if len(args) != 1 or getattr(e, "kwargs", None):
-            raise CodegenError(M.text_builtin_refusal("bool", args))
-        self._emit_expr(args[0])
-        # CSET: X0 = (X0 != 0)
-        self.asm.emit(encode_cmp_xn_imm(0, 0))
-        self.asm.emit(encode_cset_xd_cond(0, "ne"))
 
     # ── print ────────────────────────────────────────────────────────────
 
@@ -9524,13 +9456,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             val, base, self._BLOB_OFFSET_REG))
 
     def _emit_list(self, expr: F.ListExpr) -> None:
-        """Allocate a list blob: [count:i64][elem0]...[elemN-1].
+        """Stack-allocate a list blob: [count:i64][elem0]...[elemN-1].
 
-        If `_in_heap_return` is true, allocate on heap and return pointer in X0.
-        Otherwise stack-allocate in frame: [count:i64][elem0]...[elemN-1].
-
-        X0 exits holding the blob address. Elements are int64s or string/inner-list
-        pointers. Star-unpack elements have no compile-time length and raise.
+        X0 exits holding the blob address (pointer-sized, no heap). Elements
+        are int64s or string/inner-list pointers. Cursor reserves the full
+        blob before any element is evaluated so nested lists sit above it.
+        Exits without moving SP — the blob lives until the function returns.
+        Star-unpack elements have no compile-time length and raise.
 
         The blob is allocated with CAPACITY slots, not `n` of them, when the
         function appends to this literal (see `_scan_list_caps`): the count
@@ -9544,12 +9476,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         n = len(expr.elements)
         cap = max(n, self._list_caps.get(id(expr), n))
         size = 8 * (1 + cap)
-        
-        if self._in_heap_return:
-            # Allocate on heap
-            self._emit_heap_list(expr, n, cap, size)
-            return
-        
         if self._compr_reloc:
             # The per-iteration base in place of a fixed blob. This literal is
             # the ELEMENT (or a container inside the element) of a
@@ -9592,58 +9518,6 @@ ctor_field_value=self._ctor_field_value_for(name),
         if n == 0:
             self._emit_list_base(offset)
         self.asm.emit(encode_mov_zr_xn(0, 9))
-
-    def _emit_heap_list(self, expr: F.ListExpr, n: int, cap: int, size: int) -> None:
-        """Allocate a list blob on heap and return pointer in X0."""
-        # size = 8 * (1 + cap) = count(8) + elements(cap*8)
-        # Call heap.list_alloc(cap) which returns pointer to [count][elements...]
-        self._emit_call(F.CallExpr(
-            func=F.IdentExpr(name="heap.list_alloc", line=0, col=0),
-            args=[F.IntLiteral(value=cap, line=0, col=0)],
-            line=0, col=0
-        ))
-        # X0 now holds the heap list pointer
-        # Initialize count to 0
-        self._emit_expr(F.CallExpr(
-            func=F.IdentExpr(name="heap.list_count_set", line=0, col=0),
-            args=[F.IdentExpr(name="x0", line=0, col=0), F.IntLiteral(value=0, line=0, col=0)],
-            line=0, col=0
-        ))
-        # Get elements pointer (count_ptr + 1)
-        # X0 has the list pointer, we need to get elements pointer = count_ptr + 1
-        # We'll use a helper or inline the pointer arithmetic
-        # For now, use a simple approach: store pointer in a temp register
-        self.asm.emit(encode_mov_zr_xn(19, 0))  # X19 = list pointer
-        
-        # Initialize count to 0
-        self._emit_call(F.CallExpr(
-            func=F.IdentExpr(name="heap.list_count_set", line=0, col=0),
-            args=[F.IdentExpr(name="x19", line=0, col=0), F.IntLiteral(value=0, line=0, col=0)],
-            line=0, col=0
-        ))
-        
-        # Get elements pointer = count_ptr + 1
-        # X19 = list pointer, we need count_ptr = X19, elements = count_ptr + 1
-        # elements = X19 + 8 (since count is first 8 bytes)
-        # We'll compute this when storing elements
-        
-        # Emit elements
-        for i, el in enumerate(expr.elements):
-            self._emit_expr(el)
-            # Store element at elements[i] = list_ptr + 8 + i*8
-            # list_ptr is in X19, element offset = 8 + i*8
-            self.asm.emit(encode_ldr_xt_xn_imm(16, 19, 8 + i * 8))  # X16 = &elements[i]
-            self.asm.emit(encode_str_xt_xn_imm(0, 16, 0))  # *X16 = X0 (element value)
-        
-        # Set count to n
-        self._emit_call(F.CallExpr(
-            func=F.IdentExpr(name="heap.list_count_set", line=0, col=0),
-            args=[F.IdentExpr(name="x19", line=0, col=0), F.IntLiteral(value=n, line=0, col=0)],
-            line=0, col=0
-        ))
-        
-        # Return list pointer in X0
-        self.asm.emit(encode_mov_zr_xn(0, 19))
 
     def _emit_binop(self, e: F.BinaryOp) -> None:
         op = e.op
@@ -12231,31 +12105,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             name = symbol
         else:
             name = _callee_symbol(e.func)
-        # Handle enum variant constructors: EnumType.VariantName
-        # Check if the callee is a MemberExpr on an IdentExpr (type name)
-        if isinstance(e.func, F.MemberExpr) and isinstance(e.func.obj, F.IdentExpr):
-            enum_name = e.func.obj.name
-            variant_name = e.func.member
-            # Check if this is an enum type
-            if M.struct_is_enum(self._structs, enum_name):
-                # Get the variant's integer tag from the struct's class constants
-                enum_struct = self._structs.get(enum_name)
-                if enum_struct:
-                    for const_name, const_default in M.struct_class_constants(enum_struct):
-                        if const_name == variant_name:
-                            # Emit the variant tag as an immediate integer
-                            tag_value = M.class_constant_word(variant_name, const_default, ())[1]
-                            if isinstance(tag_value, int):
-                                self._emit_mov_imm("X0", tag_value)
-                                return
         if name is None:
-            if isinstance(e.func, F.DottedLiteral):
-                raise CodegenError(
-                    f"unsupported call target on the formal arm64 path: "
-                    f"dot-relative enum variant '{e.func.path}' used as a "
-                    f"constructor requires type context to resolve. Use the "
-                    f"fully qualified name (e.g., EnumName.{e.func.path}) or "
-                    f"a type annotation.")
             raise CodegenError(
                 f"unsupported call target on the formal arm64 path "
                 f"(got {type(e.func).__name__})")
@@ -12377,41 +12227,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             if name in ("ord", "chr", "hash"):
                 self._emit_text_builtin(e, name)
                 return
-            if name == "bool":
-                self._emit_bool(e)
-                return
-            if name == "sorted":
-                # `sorted` requires a comparison call per element, which this path
-                # cannot express (it would need to call through a value).
-                raise CodegenError(M.builtin_binding_refusal(
-                    "sorted", "a sort — a comparison call per element, and a call "
-                    "through a value is not a thing this path can express. Write "
-                    "the operation out in the source."))
-            if name == "list":
-                # `list(iterable)` converts an iterable to a list, which requires
-                # a heap allocation for the result. This path has no heap and
-                # represents lists as frame-allocated blobs that cannot be copied.
-                # List literals like `[1, 2, 3]` work because they are constructed
-                # directly in the frame. Write the operation out in the source.
-                raise CodegenError(M.builtin_binding_refusal(
-                    "list", "a list constructor — converting an iterable to a list "
-                    "requires a heap allocation which this path does not have. "
-                    "Use a list literal `[...]` or build the list element by element."))
-            if name == "sum":
-                # `sum(iterable)` folds over a sequence, which requires iterating
-                # and accumulating. This path cannot express a loop with a call
-                # through a value (the addition). Write the operation out in the source.
-                raise CodegenError(M.builtin_binding_refusal(
-                    "sum", "a fold over a sequence — requires iterating and "
-                    "accumulating with a call through a value, which this path "
-                    "cannot express. Write the loop out in the source."))
-            if name == "enumerate":
-                # `enumerate(iterable)` generates (index, value) pairs, which
-                # requires a generator or iterator that this path cannot express.
-                raise CodegenError(M.builtin_binding_refusal(
-                    "enumerate", "an iterator of pairs — requires a generator "
-                    "or iterator which this path cannot express. Write the loop "
-                    "out in the source with an explicit index variable."))
         if not is_extern_call and M.builtin_function(name) == "file_open":
             self._emit_open(e)
             return
@@ -12951,34 +12766,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             if area:
                 self.asm.emit(encode_add_xd_xn_imm(31, 31, area))
         elif through_value:
-            # Check if the callee is a closure or a raw function pointer
-            callee_kind = self._vkinds.kind_of(e.func)
-            if M.is_closure_kind(callee_kind):
-                # Closure call: closure struct is [code_ptr, env_ptr]
-                # X16 holds the closure pointer (popped from stack)
-                # Load code_ptr = [X16]
-                self.asm.emit(encode_ldr_xt_xn_imm(16, 16, 0))
-                # For function references (non-capturing), env_ptr is 0.
-                # Load env_ptr = [X16 + 8] and check if it's 0
-                self.asm.emit(encode_ldr_xt_xn_imm(17, 16, 8))
-                # Check if env_ptr is 0 (non-capturing function reference)
-                self.asm.emit(encode_cmp_xn_imm(17, 0))
-                # If env_ptr != 0, we'd need to pass it as first argument
-                # For now, handle the simple case: env_ptr == 0
-                # Just call the code_ptr directly
-                self.asm.emit(encode_blr_xn(16))
-            elif M.is_function_ptr_kind(callee_kind):
-                # Raw function pointer: X16 already holds the code address
-                # Just call it directly
-                self.asm.emit(encode_blr_xn(16))
-            else:
-                # `BLR X16` — the branch-with-link through the word, and the one
-                # instruction `encode_blr_xn` was defined for since before any
-                # lowering called it.  Same frame discipline as the `BL` below it:
-                # this backend puts nothing in X30 across a call (an argument
-                # expression that itself calls runs BEFORE either of them), so the
-                # link register needs no save for the indirect form either.
-                self.asm.emit(encode_blr_xn(16))
+            # `BLR X16` — the branch-with-link through the word, and the one
+            # instruction `encode_blr_xn` was defined for since before any
+            # lowering called it.  Same frame discipline as the `BL` below it:
+            # this backend puts nothing in X30 across a call (an argument
+            # expression that itself calls runs BEFORE either of them), so the
+            # link register needs no save for the indirect form either.
+            self.asm.emit(encode_blr_xn(16))
         else:
             self.asm.emit(encode_bl(0))
             # The NAME a call reaches, not the label this image happens to keep
