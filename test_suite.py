@@ -4275,23 +4275,6 @@ UNREGISTERED = {
     'test_stdlib_syntax_dunder_overloads.py': _STANDALONE_TEST_REASON,
     'test_str_slice_tuple_return.py': _STANDALONE_TEST_REASON,
     'test_untyped_closure_str_return.py': _STANDALONE_TEST_REASON,
-    # Master lands these next to their fixes and none was registered, so the
-    # estate check named them and `suite-self-test` was red. Each is a
-    # standalone probe run directly (`python3 <file>`); the bug, the fix and
-    # the exact command are in the file's own docstring. Two of them are pins
-    # over `tools/gates.json` rather than over the compiler, and one checks a
-    # tool (`tools/land_doc.py`), but the same rule applies: unregistered, run
-    # directly, named subject in the file. (`test_import_overload_choice.py` and
-    # `test_out_param_local.py` were declared here on the branch but master
-    # registered them as `import-overload-choice`/`out-param-local` instead.)
-    'test_closure_address_of_capture.py': _STANDALONE_TEST_REASON,
-    'test_codegen_container_param_unknown_arg.py': _STANDALONE_TEST_REASON,
-    'test_comptime_generic_alias_fold.py': _STANDALONE_TEST_REASON,
-    'test_extend_register_refusal.py': _STANDALONE_TEST_REASON,
-    'test_gates_coro_jobs_not_off.py': _STANDALONE_TEST_REASON,
-    'test_stdlib_import_suffix.py': _STANDALONE_TEST_REASON,
-    'test_stdlib_syntax_quick_bench_math.py': _STANDALONE_TEST_REASON,
-    'tools/test_land_doc_summary.py': _STANDALONE_TEST_REASON,
     'tools/test_control_pool.py': _STANDALONE_TEST_REASON,
     'tools/test_fleet_ledger.py': _STANDALONE_TEST_REASON,
     'tools/test_integration_state.py': _STANDALONE_TEST_REASON,
