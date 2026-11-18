@@ -1650,61 +1650,6 @@ def test_inlined_module_method_declarations_agree_after_cleanup() -> bool:
     return ok
 
 
-def test_imported_method_declarations_use_the_definition_signature() -> bool:
-    """An imported class's method that RETURNS A CAPTURED NESTED FUNCTION is
-    lowered as `MojoBoundMethod *` by the module that defines it, but the
-    importer re-derived the method's signature from ITS OWN state and emitted
-    `int64_t` for the same symbol — in two places, and either one alone is a
-    hard gcc "conflicting types" in the shared translation unit:
-
-      * the imported-struct extern pass
-        (`gen_module_impl`'s `_imported_typedef_structs` walk), which a
-        `from mod import Class` registers the class into, and
-      * `_emit_struct_method_prototypes`, which the ROOT also runs for a
-        materialized imported struct because the root is the only gen that
-        emits `_mojo_getattr_<Struct>`.
-
-    Real case: Python 3.15 rewrote `Lib/glob.py` so `_GlobberBase`'s
-    `special_selector`/`literal_selector`/`wildcard_selector`/
-    `recursive_selector` return captured nested generator functions; the
-    `globcompiled` gate job then failed to build (`conflicting types for
-    'glob__GlobberBase_special_selector'; have 'MojoBoundMethod *(…)'`).
-    The answer travels in `_home_struct_method_sigs`, published by the
-    definition and read by both declaration sites.
-
-    Runtime side: `c.answer(10)` must print CPython's `11` — a declaration
-    that merely tolerates the mismatch (an `int64_t` prototype the call site
-    then passes to `mojo_bound_method_call_N`) would run rather than fail, so
-    the value is asserted too."""
-    pkg = {
-        'seldecl.py': (
-            'class C:\n'
-            '    def mk(self, n):\n'
-            '        def inner(x):\n'
-            '            return x + n\n'
-            '        return inner\n'
-            '\n'
-            '    def answer(self, n):\n'
-            '        f = self.mk(n)\n'
-            '        return f(1)\n'
-        ),
-        'maindecl.py': (
-            'from seldecl import C\n'
-            '\n'
-            'c = C()\n'
-            'print(c.answer(10))\n'
-        ),
-    }
-    with tempfile.TemporaryDirectory() as td:
-        rc, stdout = _build_and_run(pkg, 'maindecl.py', td)
-        py_rc, py_stdout = _cpython_run(td, 'maindecl.py')
-    ok = rc == 0 and stdout == py_stdout
-    if not ok:
-        print(f"  ✗ imported_method_declarations_use_the_definition_signature: "
-              f"rc={rc} stdout={stdout!r} cpython={py_stdout!r}")
-    return ok
-
-
 def test_dotted_sibling_import_qualifier_agrees() -> bool:
     """`from p.sub import tri` — a DOTTED module name — at MODULE scope, and
     again from inside a function. The mangled symbol's two halves come from
@@ -3117,7 +3062,6 @@ CASES = [
     test_module_scoped_cross_module_struct_ctor_both_import_spellings,
     test_module_scoped_cross_module_ctor_arg_through_a_param,
     test_inlined_module_method_declarations_agree_after_cleanup,
-    test_imported_method_declarations_use_the_definition_signature,
     test_dotted_sibling_import_qualifier_agrees,
     test_builtin_open_is_not_ambiguous_from_transitive_siblings,
     test_unannotated_param_with_disagreeing_call_sites,

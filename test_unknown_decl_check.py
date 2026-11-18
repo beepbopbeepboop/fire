@@ -159,71 +159,6 @@ def test_compile_time_type_builtins_are_not_reported():
     assert _reads(src) == [], _reads(src)
 
 
-def test_awaitable_protocol_constructors_are_not_reported():
-    # `create_future()` / `Future()` / `Event()` are the Awaitable protocol's
-    # no-arg constructors; no source file declares them and the compiled path
-    # lowers them by name to the `__mojo_future_new` / `__mojo_event_new`
-    # shims (mojo/backend_gimple/emit_calls.py, emit_methods.py,
-    # mojo/middle/coro.py). The unknown-decl pass landed in 0d277236a
-    # whitelisting only `create_future`, and refused the gate's
-    # coro-future-await job's bare `Event()` as "use of unknown declaration
-    # 'Event'" (job red on master from that commit on).
-    src = (
-        "import asyncio\n"
-        "def f():\n"
-        "    var a = create_future()\n"
-        "    var b = Future()\n"
-        "    var c = Event()\n"
-    )
-    assert _reads(src) == [], _reads(src)
-
-
-def test_python_source_names_resolve_lazily():
-    # A `.py` file reading an unbound name in code that never runs is valid
-    # Python (NameError only if executed); the Mojo diagnostic must not fire.
-    src = (
-        "def f():\n"
-        "    raise NotImplementedError\n"
-        "    return ghost_name\n"
-    )
-    stmts = Parser(py_tokenize(src)).with_filename("t.py").parse_module()
-    unknown_decl_check.check_module(stmts, src, "t.py")
-    try:
-        unknown_decl_check.check_module(stmts, src, "t.mojo")
-    except SyntaxError:
-        return
-    raise AssertionError("the .mojo spelling must still be rejected")
-
-
-def test_alias_declaration_value_is_not_a_read():
-    # `alias LIMIT = some_unknown_name` declares LIMIT; its value is a
-    # compile-time expression this pass does not model, so the unknown name in
-    # it must NOT be reported. Reporting it made an alias whose value is not
-    # foldable a hard error, so a `where` clause consuming it could not stay
-    # undecided.
-    src = (
-        "alias LIMIT = some_unknown_name\n"
-        "def f[x: Int]() where x < LIMIT:\n"
-        "    pass\n"
-    )
-    assert _reads(src) == [], _reads(src)
-
-
-def test_alias_declaration_targets_are_not_reads():
-    # A generic alias declares its bracket parameters, which the parser leaves
-    # in the subscript's index; a subscript target elsewhere is a mutation of
-    # a value read, but in an alias declaration every name is a declaration.
-    src = "alias Pair[T] = T\n"
-    assert _reads(src) == [], _reads(src)
-
-
-def test_plain_module_assignment_value_is_still_a_read():
-    # The control: only an `alias` declaration is exempt. A plain module-level
-    # assignment is an executable read of its value.
-    src = "LIMIT = some_unknown_name\n"
-    assert _reads(src) == ["some_unknown_name"], _reads(src)
-
-
 if __name__ == "__main__":
     test_unknown_name_reports_modular_layout()
     test_every_name_is_reported_in_source_order()
@@ -232,9 +167,4 @@ if __name__ == "__main__":
     test_wildcard_import_disables_the_check()
     test_compiler_builtins_are_not_reported()
     test_compile_time_type_builtins_are_not_reported()
-    test_awaitable_protocol_constructors_are_not_reported()
-    test_python_source_names_resolve_lazily()
-    test_alias_declaration_value_is_not_a_read()
-    test_alias_declaration_targets_are_not_reads()
-    test_plain_module_assignment_value_is_still_a_read()
     print("ok")

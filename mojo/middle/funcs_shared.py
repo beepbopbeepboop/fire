@@ -9,7 +9,7 @@ from __future__ import annotations
 from __future__ import annotations
 import os
 import re
-from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_dict, _as_list, _pair_key, _as_structdef_node, _as_funcdef_node, conv_is_read_only, conv_is_exclusive, conv_is_transfer
+from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_dict, _pair_key, _as_structdef_node, _as_funcdef_node, conv_is_read_only, conv_is_exclusive, conv_is_transfer
 from fire_compiler import split_top_level_commas
 import ast_rewriter
 import regex_compile
@@ -32,8 +32,6 @@ import mojo.middle.coro as _coro
 # in full, and why a function-local `import X` survives where `from X import
 # NAME` cannot, is in `mojo/middle/methods_shared.py`'s header comment.
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.module_parse import parse_module_file, parse_module_source
-from mojo.tsolve.summarize import ModuleFile
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 # NOT `from mojo.middle.module_shared import module_qualifier` here:
@@ -112,19 +110,7 @@ def _resolve_reexported_closure_func(gen, module: str, name: str, _depth: int = 
     _stmts = None
     try:
         _pi = gen._parsed_import(module)
-        # An if/else rather than `_pi[2] if _pi else None`: the ternary's
-        # None arm makes the codegen treat the result as a MIXED word and
-        # mark it a tagged box, and this function's `_stmts` is also bound to
-        # a list below (`parse_module_source`), so the store refused the whole
-        # module ("a name bound to a container ... and also to a tagged
-        # generator word ... refused"). The two branch stores keep the
-        # subscript's own word type (a list pointer slot) and the None as the
-        # NULL of that slot -- the DECISION's refs-only rule -- and the
-        # closure stops falling back to source for this module.
-        if _pi:
-            _stmts = _pi[2]
-        else:
-            _stmts = None
+        _stmts = _pi[2] if _pi else None
     except Exception:
         _stmts = None
     if not _stmts:
@@ -140,7 +126,8 @@ def _resolve_reexported_closure_func(gen, module: str, name: str, _depth: int = 
             if _mp:
                 with open(_mp) as _mf:
                     _msrc = _mf.read()
-                _stmts = parse_module_source(_msrc, _mp)
+                _stmts = gimple_ctypes.ast_rewriter.rewrite(
+                    gimple_ctypes.Parser(gimple_ctypes.py_tokenize(_msrc)).parse_module())
                 gen._imported_src_cache[module] = (_mp, _msrc, _stmts)
         except Exception:
             _stmts = None
@@ -171,52 +158,6 @@ def _signature_ctypes(gen, params, node, self_struct=None, sentinel='...') -> li
       func_param_types, 'MojoList *' for emitted declarations), and the rest
       collapse into it.
     """
-    # The self-hosted compiler's frozen `class GimpleGen` signature table is
-    # AUTHORITATIVE, and this is the definition-side half of that promise.
-    # `_selfhost_gimplegen_frozen_sigs` computes each method's C signature once
-    # (annotations, delegate target, call-site inference, then the parameter's
-    # own default VALUE: a `= False` default is `_Bool`) and
-    # `gen_module_impl` installs it for the method EXTERNS. The DEFINITION's
-    # prototype is built HERE, from `_signature_ctypes`, which inferred the
-    # same parameter `int64_t` (no annotation, and the call-site evidence is a
-    # word) — so `fire.ci` carried two prototypes for the same symbol and gcc
-    # refused the whole closure: `conflicting types for
-    # 'GimpleGen__pack_kwargs_slot_call'; have '... _Bool ...'` (extern) vs
-    # `'... int64_t ...'` (definition), and the same for
-    # `GimpleGen__pack_vararg_trailing_params` (measured 2026-11-28 on the
-    # whole-closure dump; both were already present at HEAD, so no commit
-    # introduced them). Answering the frozen row here makes the definition,
-    # the extern and every call site hash and emit the same list by
-    # construction.
-    #
-    # Only a callable method of the synthetic GimpleGen struct has a row; the
-    # table is None unless this process registered the class (the self-host
-    # root compile), so a plain user compile is untouched. GimpleGen's methods
-    # are unique Python method names (no overload ids), which is why the key is
-    # the bare `GimpleGen_<name>`.
-    _fz_sigs = getattr(gen, '_selfhost_gimplegen_sigs', None)
-
-    # The DEFINITION of a GimpleGen method reaches this function from
-    # `_def_param_ctypes`/`_commit_home_def_pts` with NO `self_struct` (the
-    # caller has a FunctionDef, not a StructDef), but `_current_struct_name`
-    # IS set while that method's body is being emitted. Without this second
-    # test the definition kept its own inference (`int64_t` for a
-    # `= False` parameter and for `arg_pairs`) while the extern used the
-    # frozen row (`_Bool`, `MojoList *`): the same symbol with two
-    # prototypes, which is a hard gcc error in the whole closure.
-    if (not (self_struct and _as_str(self_struct) == 'GimpleGen')
-            and _fz_sigs
-            and _as_str(getattr(gen, '_current_struct_name', '')) == 'GimpleGen'):
-        self_struct = 'GimpleGen'
-    if _fz_sigs and self_struct and _as_str(self_struct) == 'GimpleGen':
-        _fz_row = _fz_sigs.get(f"GimpleGen_{_as_str(node.name)}")
-        if _fz_row:
-            _fz_list = _as_list(_fz_row[1])
-            _fz_out = []
-            for _fz_i in range(len(_fz_list)):
-                _fz_out.append(_as_str(_fz_list[_fz_i]))
-            if _fz_out:
-                return _fz_out
     has_kw = False
     for _hk0 in (params or []):
         if _hk0[0].startswith('**'):
@@ -405,7 +346,7 @@ def param_binding_ctype(gen, func_name: str, pname: str, ctype: str) -> str:
     """
     _bound = (getattr(gen, '_inferred_var_types', None) or {}).get(
         func_name, {}).get(pname)
-    if (gimple_ctypes.TypeLattice.is_set(_bound) or gimple_ctypes.TypeLattice.is_dict(_bound) or gimple_ctypes.TypeLattice.is_list(_bound)) and _bound != ctype:
+    if _bound in ('MojoDict *', 'MojoList *', 'MojoSet *') and _bound != ctype:
         return _bound
     # ...and the third estimator: what every call site of this function
     # actually PASSES. `_infer_param_types` sees the body and nothing else, and
@@ -430,14 +371,14 @@ def param_binding_ctype(gen, func_name: str, pname: str, ctype: str) -> str:
     _xcf = _pct.get(func_name)
     if _xcf is not None:
         _xc = _xcf.get(pname)
-    if (gimple_ctypes.TypeLattice.is_set(_xc) or gimple_ctypes.TypeLattice.is_dict(_xc) or gimple_ctypes.TypeLattice.is_list(_xc)) and _xc != ctype:
+    if _xc in ('MojoDict *', 'MojoList *', 'MojoSet *') and _xc != ctype:
         # Apply unanimous container evidence when usage left the slot at the
         # int64_t default, but preserve scalar (char* / double) or struct
         # conclusions.
-        if (gimple_ctypes.TypeLattice.is_int_word(ctype) or gimple_ctypes.TypeLattice.is_no_type(ctype)):
+        if ctype in ('int64_t', 'int', ''):
             return _xc
         return _xc
-    if not (gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_dict(ctype) or gimple_ctypes.TypeLattice.is_list(ctype)):
+    if ctype not in ('MojoDict *', 'MojoList *', 'MojoSet *'):
         return ctype
     return ctype
 
@@ -449,212 +390,6 @@ _REF_SCALAR_ANN_SET = frozenset({
 _REF_SCALAR_CSET = frozenset({
     'int64_t', 'int', 'long', 'double', 'float', '_Bool',
     'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t'})
-
-
-def param_aug_rebinding_ctype(gen, func, pname: str, base_ctype: str):
-    """The widened C type a parameter's single slot needs after its body
-    REBINDS it with an augmented assignment, or the EMPTY STRING.
-
-    The miss is `''`, never `None`, and that is load-bearing on the compiled
-    path: every caller tests "did it widen?" on the returned WORD, and a
-    `None` from an unannotated function whose other arm is a string came back
-    as the shared None box (non-NULL) — `param_aug_rebinding_ctype`'s sloppy
-    miss therefore retyped EVERY unannotated parameter as the box pointer, and
-    the signature came out `char *` where the reference's `int64_t` is right
-    (lldb-measured on `def g(a): return a + 1`; the same class as
-    `_try_lower_constrained`'s miss). Callers test
-    `len(_as_str(answer)) > 0`, the spelling the cache-hit path below already
-    uses for exactly this reason.
-
-    A parameter is one C variable for its whole life, so `def f(x): x /= 2`
-    cannot declare a fresh local for the result: the type has to be the
-    slot's. `resolve_shared._infer_local_var_types_core`'s augmented-
-    assignment join deliberately leaves a name whose only binding is `x OP=
-    v` out of the local table (a local declaration there would shadow the
-    parameter), so the parameter slot is where that same answer belongs.
-
-    The rebinding type comes from `resolve_shared._aug_assign_value_type`
-    (the one statement of what `x OP= v` binds), with `base_ctype` passed as
-    the target's type because the body's `var_types` does not exist yet when
-    the signature is resolved. Only a NUMERIC widening is returned: the
-    documented case is an int slot that would truncate a float (`x /= 2`,
-    `x += 0.5`), while a pointer/container answer is left to the existing
-    parameter-rebinding paths rather than guessed at here.
-
-    Memoized per (body identity, name, base type), like
-    `infra_infer._param_annotation_cached`: the signature passes ask this
-    same question several times and a large body walk is not free.
-    """
-    if not pname or pname.startswith('*') or not base_ctype:
-        return ''
-    if not gimple_ctypes.TypeLattice.is_numeric(base_ctype):
-        return ''
-    cache = getattr(gen, '_param_aug_rebind_cache', None)
-    if cache is None:
-        cache = {}
-        gen._param_aug_rebind_cache = cache
-    key = (id(func), _as_str(pname), _as_str(base_ctype))
-    if key in cache:
-        # `_as_str` + `len`, not `cache[key] if cache[key] else None`: the compiled
-        # compiler reads the slot as a bare word and tests `!= 0`, so the cached `''` (the
-        # "no widening" answer) was a non-null pointer and came back as the type `''`
-        # for every unannotated parameter from the second query on.
-        _hit = _as_str(cache[key])
-        if len(_hit) > 0:
-            return _hit
-        return ''
-    # The walk is per FUNCTION, not per parameter: a signature pass resolves
-    # every parameter of every function, and re-walking a large body once
-    # per parameter would make this quadratic. `by_name` records every
-    # augmented assignment to every name in one pass; the per-name result
-    # is then answered from that list (the join is still per base type,
-    # because `/` between two int slots is true division).
-    func_cache = getattr(gen, '_param_aug_nodes_cache', None)
-    if func_cache is None:
-        func_cache = {}
-        gen._param_aug_nodes_cache = func_cache
-    by_name = func_cache.get(id(func))
-    if by_name is None:
-        by_name = {}
-
-        def walk(nodes):
-            for node in (nodes or []):
-                if (isinstance(node, AugAssignStmt)
-                        and isinstance(node.target, IdentExpr)):
-                    _bn = _as_str(node.target.name)
-                    _lst = by_name.get(_bn)
-                    if _lst is None:
-                        _lst = []
-                        by_name[_bn] = _lst
-                    _lst.append(node)
-                elif isinstance(node, IfStmt):
-                    walk(node.then_body)
-                    if node.else_body:
-                        walk(node.else_body)
-                    for _elif in (node.elifs or []):
-                        walk(_elif[1])
-                elif isinstance(node, (WhileStmt, ForStmt)):
-                    walk(node.body)
-                    if node.else_body:
-                        walk(node.else_body)
-                elif isinstance(node, TryStmt):
-                    walk(node.body)
-                    for _h in (node.handlers or []):
-                        walk(getattr(_h, 'body', None))
-                    if node.else_body:
-                        walk(node.else_body)
-                    if node.finally_body:
-                        walk(node.finally_body)
-                elif isinstance(node, WithStmt):
-                    walk(node.body)
-                # Deliberately no FunctionDef descent: a nested def's names
-                # are its own locals, the same boundary the local pre-pass
-                # stops at.
-
-        walk(getattr(func, 'body', None))
-        func_cache[id(func)] = by_name
-    from mojo.middle.resolve_shared import _aug_assign_value_type
-    found = None
-    for _an in (by_name.get(pname) or []):
-        _t = _aug_assign_value_type(gen, _an, base_ctype)
-        found = _t if found is None else gimple_ctypes.TypeLattice.join(found, _t)
-    widened = None
-    _has_wide = False
-    if found is not None:
-        _join = gimple_ctypes.TypeLattice.join(base_ctype, found)
-        if (_join != base_ctype
-                and gimple_ctypes.TypeLattice.is_numeric(_join)):
-            widened = _join
-            _has_wide = True
-    cache[key] = widened if _has_wide else ''
-    return widened if _has_wide else ''
-
-
-def _erased_note_param_instance(gen, pname, ptype) -> None:
-    """Record, for an ERASED fat-pointer parameter (`span: Span[X, o]`), the
-    MATERIALIZED instance whose methods this unit can call.
-
-    `Span[...]` erases to one `Span *` C type everywhere — the decision part 5's
-    plan calls A, and the reason the caller's extern and the callee's definition
-    agree without either spelling the instance name. That leaves the method CALL
-    with no instance: `span.unsafe_ptr()` composed the builtin
-    `Span_unsafe_ptr`, which nothing defines (`U _Span_unsafe_ptr` in the
-    `_quicksort` object). So the receiver's instance is recorded here, under the
-    parameter's C value name, and `emit_methods._lower_struct_method_call`
-    composes the instance's own symbol for it.
-
-    Only fires when this unit KNOWS the struct's source
-    (`_imported_generic_structs`, filled for an isolated instantiation by
-    `monomorphize.instantiate`'s `generic_struct_paths`) — an ordinary module
-    has no such registration for `Span` and is therefore untouched.
-
-    Every argument must be concrete: a still-generic `Span[Self.T, origin]`
-    inside a definition-site body would monomorphize against placeholders."""
-    if not isinstance(ptype, str):
-        return
-    # `Self` in a METHOD of an erased fat-pointer struct IS the enclosing
-    # instance (`__copyinit__(out self, *, rhs: Self)`, `__moveinit__`): the C
-    # type is the builtin `Span *`, and without this the call on `rhs` composed
-    # the builtin `Span_unsafe_ptr` — the last reference of it in the Span
-    # instance unit (measured: `_t15 = Span_unsafe_ptr (rhs)`).
-    if ptype.strip() == 'Self':
-        _encl_self = _as_str(getattr(gen, '_current_struct_name', '') or '').lstrip('_')
-        for _fam in gimple_ctypes.ERASED_SPAN_STRUCTS:
-            if _encl_self.startswith(_fam + '_'):
-                _sm = getattr(gen, '_erased_receiver_instances', None)
-                if _sm is None:
-                    _sm = {}
-                    gen._erased_receiver_instances = _sm
-                _sm[_as_str(pname).lstrip('*')] = _encl_self
-                return
-        return
-    if '[' not in ptype:
-        return
-    base = ptype.split('[', 1)[0].strip()
-    if base not in gimple_ctypes.ERASED_SPAN_STRUCTS:
-        return
-    if base not in (getattr(gen, '_imported_generic_structs', None) or {}):
-        return
-    inner = ptype[ptype.find('[') + 1:]
-    if inner.endswith(']'):
-        inner = inner[:-1]
-    args = [a.strip() for a in gimple_ctypes._split_top_level_commas(inner)
-            if a.strip()]
-    if not args:
-        return
-    # A `_` WILDCARD argument (`other: Span[Self.T, _]`, monomorphized to
-    # `Span[Int, _]`) is the ERASED origin: the annotation deliberately says the
-    # origin does not matter. The receiver is a `Span *` either way, so the
-    # instance to call is the ENCLOSING one whenever this is the same base —
-    # which is exactly the Span instance unit's own name (`_current_struct_name`
-    # during method emission). Without this the mention was not concrete and
-    # every call on it kept the builtin `Span_unsafe_ptr` (a name nothing
-    # defines: `U _Span_unsafe_ptr`, measured).
-    if any(a == '_' for a in args):
-        _encl = _as_str(getattr(gen, '_current_struct_name', '') or '')
-        if not (_encl.startswith(base + '_')
-                or _encl.startswith('_' + base + '_')):
-            return
-        _m = getattr(gen, '_erased_receiver_instances', None)
-        if _m is None:
-            _m = {}
-            gen._erased_receiver_instances = _m
-        _m[_as_str(pname).lstrip('*')] = _encl.lstrip('_')
-        return
-    for a in args:
-        if not gimple_exprtypes._is_concrete_type_arg(a):
-            return
-    try:
-        cname = gen._ensure_generic_struct(base, args)
-    except Exception:
-        cname = None
-    if not cname:
-        return
-    _m = getattr(gen, '_erased_receiver_instances', None)
-    if _m is None:
-        _m = {}
-        gen._erased_receiver_instances = _m
-    _m[_as_str(pname).lstrip('*')] = _as_str(cname)
 
 
 def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
@@ -677,9 +412,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
         func_key = node.name
         _ipt_fn = gen._inferred_param_types.get(func_key)
         if _ipt_fn is not None and pname in _ipt_fn:
-            _ipt_v = _as_str(_ipt_fn[pname])
-            if len(_ipt_v) > 0:
-                ctype = _ipt_v
+            ctype = _ipt_fn[pname]
     # An UNANNOTATED generator parameter that usage inference could not type
     # takes the unanimous kind its call sites pass, when the whole-module
     # scan recorded one, instead of the generic int64_t box. coro's
@@ -698,14 +431,6 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
             ctype = 'int64_t'
     if ctype is None:
         ctype = gen._resolve_type(ptype)
-    # An erased `Span[...]` parameter of an ISOLATED instantiation: the C type
-    # stays the builtin `Span *` (the ABI every call site already uses), and
-    # what is recorded is which materialized instance this receiver is, so the
-    # method calls on it can name that instance's symbols instead of the
-    # builtin `Span_<method>` nothing defines. Only possible where the unit
-    # knows the struct's source (`mm.instantiate`'s `generic_struct_paths`,
-    # part 5's step 3), which is exactly what the guard below tests.
-    _erased_note_param_instance(gen, pname, ptype)
     # An UNANNOTATED parameter whose declared default value is a string
     # literal IS a string parameter. The default expression is type
     # evidence exactly as strong as an annotation for the omitted-
@@ -723,13 +448,13 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # bare declared name (the parser stores no star prefixes there),
     # matching how dup_def_signature_key looks the same table up.
     _pdflt = (getattr(node, 'param_defaults', None) or {}).get(pname.lstrip('*'))
-    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
+    if (ptype is None and ctype == 'int64_t'
             and isinstance(_pdflt, StringLiteral)):
         # A `b'...'` default makes the param a `bytes` param; a plain string
         # default makes it a `str` (char *) param. bytes must NOT be
         # conflated with str — b[i] is an int, not a 1-char string.
         ctype = 'MojoBytes *' if getattr(_pdflt, 'is_bytes', False) else 'char *'
-    elif (ptype is None and gimple_ctypes.TypeLattice.is_cstr(ctype)
+    elif (ptype is None and ctype == 'char *'
           and isinstance(_pdflt, StringLiteral) and getattr(_pdflt, 'is_bytes', False)):
         # A `b'...'` default is unambiguous `bytes` evidence and must win
         # over a weak usage-inferred `char *` — `len(b)` alone (the only
@@ -738,14 +463,14 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
         # `strlen()` the struct (non-deterministic length). An explicit
         # annotation still takes precedence (ptype is not None there).
         ctype = 'MojoBytes *'
-    elif (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
+    elif (ptype is None and ctype == 'int64_t'
           and isinstance(_pdflt, FloatLiteral)):
         # The float half of the same rule: `scale=0.5` is a float parameter.
         # Left as the int64_t box, an omitted argument was padded with the
         # literal's bits as an integer. Generator parameters follow the same
         # rule (cpp_async's parameter loop reaches it through this resolver).
         ctype = 'double'
-    elif (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
+    elif (ptype is None and ctype == 'int64_t'
           and isinstance(_pdflt, (DictExpr, TupleExpr, ListExpr, SetExpr))):
         # The CONTAINER-literal half of the rule the two branches above
         # state for strings: an unannotated parameter whose declared
@@ -805,7 +530,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # stdlib-dylib red). One statement of the rule, three readers.
     if is_bare_string_param_annotation(ptype):
         ctype = param_annotation_ctype(ptype)
-    if gimple_ctypes.TypeLattice.is_void(ctype):
+    if ctype == 'void':
         # _mojo_type('None') correctly maps NoneType -> void for RETURN
         # types, but a named PARAMETER can never be typed void in a
         # multi-argument C signature (only the sole, unnamed `(void)` no-
@@ -813,63 +538,6 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
         # None). Box it the same generic way every other
         # no-runtime-representation type already is throughout this file.
         ctype = 'int64_t'
-    # A body that REBINDS the parameter with an augmented assignment
-    # (`x /= 2`, `x += 0.5`) changes the value's kind, and the parameter is
-    # one C variable for its whole life, so the SLOT must take that kind.
-    # Without this the int64_t slot truncated the double the emitter really
-    # computed (`4` where CPython prints `4.5`) — the parameter half of the
-    # float augmented-assignment bug. Deliberately BEFORE the annotation
-    # conflict check below: a genuine value-kind contradiction still boxes
-    # to the tagged int64_t word, and the box is the broader answer.
-    #
-    # This applies to an ANNOTATED parameter too. `x: Int` states a static
-    # type in Mojo source, but this codegen also compiles Python source
-    # (`.py` filenames), where an annotation is not enforced and Python's
-    # rebinding rule wins; truncating to the annotation would be a silently
-    # WRONG value, which is the worst answer here. Widening the one slot is
-    # the same trade `_infer_local_var_types` already makes for an annotated
-    # LOCAL that an augmented assignment rebinds, and it keeps the
-    # definition and every call site in agreement because both read this
-    # resolver (or `_inferred_param_types`, which `module_gen`'s
-    # `_gmh_reconcile_augmented_param_types` fills from the same rule).
-    _aug_wide = param_aug_rebinding_ctype(gen, node, pname, ctype)
-    if len(_as_str(_aug_wide)) > 0:
-        ctype = _aug_wide
-    # An ANNOTATED parameter whose BODY stores a value of another kind cannot
-    # keep the annotation's C type for its whole life. `def f(x: str): x =
-    # [x]` (Tools/c-analyzer's `normalize_selection` shape) declared the slot
-    # `char *`, so the list pointer went through the string slot and every
-    # later string operation read the list struct's bytes as text -- a wrong
-    # value at exit 0, not a diagnostic. The tagged `int64_t` word is the
-    # only single C variable that describes both values; the body's stores
-    # and reads are boxed by kind (see `mixed_box_name` and
-    # `boxed_param_names`). A same-kind rebinding is not this case and keeps
-    # the annotation's real container/string type.
-    if ptype is not None:
-        # Function-local import: `funcs_shared` is imported by the backend,
-        # and a top-level edge the other way is the import cycle this file's
-        # header describes. The rule itself lives in `infra_infer` so the
-        # codegen's mixed-kind scans (which also run on this body) classify
-        # the same annotation and the same binding the same way.
-        from mojo.middle.infra_infer import param_annotation_conflicts
-        if param_annotation_conflicts(gen, pname, ctype,
-                                      getattr(node, 'body', None)):
-            ctype = 'int64_t'
-    elif not _as_str(pname).startswith('*'):
-        # The UNANNOTATED twin of the rule above, and it must OVERRULE
-        # whatever the resolutions above picked: there is no annotation to
-        # contradict, so both sides of the comparison come from the body
-        # itself — a binding to one kind beside a read as another
-        # (`selected = [selected]` beside `isinstance(selected, str)`), the
-        # shape the usage inference resolves to one kind (`frozenset(
-        # selected)` says `MojoList *`) while the body disproves. The tagged
-        # word is the same answer, and it is the LAST word so the table
-        # entry, the coro registry and the default-literal refinement cannot
-        # keep the kind the body disproves. Star params are the packed
-        # MojoList/MojoDict slots, not words of unknown kind.
-        from mojo.middle.infra_infer import untyped_param_mixed_kinds
-        if untyped_param_mixed_kinds(gen, pname, getattr(node, 'body', None)):
-            ctype = 'int64_t'
     conv  = (getattr(node, 'param_convs', {}) or {}).get(pname)
     # PART 6 (2026-10-23, family D piece 2): a read-only-conv SCALAR param is
     # a pointer to the CALLER's variable — the reference semantics real Mojo
@@ -1072,8 +740,18 @@ def _resolved_export_entry(gen, module: str, name: str, info):
         return info
     _ret = _as_str(info.get('c_return_type') or 'int64_t')
     if _fn.return_type:
-        # The definer's own answer (see annotated_return_ctype).
-        _ret = annotated_return_ctype(gen, _fn)
+        _ret = gen._resolve_type(_fn.return_type)
+        if (isinstance(_ret, str) and _ret.startswith('MojoTuple_')
+                and not _body_builds_struct_tuple(
+                        getattr(_fn, 'body', None))):
+            # The same body-sensitive decision the defining unit's own
+            # resolution makes (see module_gen's all-functions loop): a
+            # `-> Tuple[...]` return built as a RUNTIME (list-backed) tuple
+            # literal is a `MojoList *`, not the synthesized by-value struct
+            # — the re-emitted extern must agree with the instance TU's
+            # prototype (measured 2026-10-21 part 4 integration on
+            # `split`'s `-> Tuple[String, String]`).
+            _ret = 'MojoList *'
     _pts = gen._signature_ctypes(_fn.params, _fn)
     _cparams = []
     for _i, _cpt in enumerate(_pts):
@@ -1189,18 +867,6 @@ def register_imported_symbol(gen, name: str, info: dict,
     # re-dispatched bare call found nothing and emitted a weak 0-returning
     # stub), and master, which had no such registration, was green.
     _c_ret = _info.get('c_return_type')
-    # A `global_var` export is a module-level VARIABLE (`_SIGNED: dict = {..}`
-    # in generated_dispatch.py), not a function. Its `c_return_type` is the
-    # global's C type, and recording it here as a FUNCTION return type made
-    # `calls_shared._callable_value_symbol` answer "a function value" for every
-    # alias of it: `class TypeLattice: _FLOAT = _GD_FLOAT` emitted a
-    # file-scope `static void * _funcptr__FLOAT = (void *)_FLOAT;` in the
-    # whole-closure translation unit, where `_FLOAT` is not declared
-    # ("'_FLOAT' undeclared here", the three group D gcc errors). The global
-    # itself is typed through `imported_symbols` / `_global_var_types`, which
-    # this guard leaves alone.
-    if _info.get('kind') == 'global_var':
-        _c_ret = None
     if _c_ret and not _info.get('c_return_type_is_default'):
         if isinstance(_c_ret, str) and _c_ret.startswith('MojoTuple_'):
             # Part 4 (measured 2026-10-21 integration, `split`'s
@@ -1231,666 +897,6 @@ def register_imported_symbol(gen, name: str, info: dict,
         ]
 
 
-def register_module_member_function(gen, module_name: str, member_name: str,
-                                    sub_ref=None):
-    """Record `<module_name>.<member_name>` as an imported top-level FUNCTION
-    of the module a bare `import M as module_name` alias names, so a use site
-    resolves to that definition's real mangled symbol.
-
-    This is the module-qualified CALL writer (`m.f(...)`, `_lower_method_call`'s
-    two branches, which re-dispatch on the bare name). The module-qualified
-    VALUE (`x = m.f`) does NOT use it: that form is answered by
-    `register_module_member_value`, keyed by the module-qualified C symbol, so
-    a same-named class or local def of the importer cannot shadow it. The
-    value form used to be answered from `func_return_types` alone, and that
-    table only carries THIS module's own defs plus the defs of modules a
-    whole-program INLINE compile pulled in. The per-file (`do_imports=False`) path the bootstrap
-    dumps use inlines nothing, so `f = _fc._as_comptimevar_node` missed the
-    branch and fell through to the generic dynamic-dispatch fallback — a
-    `_mojo_dispatch_getattr(NULL, "_as_comptimevar_node")` on the module
-    marker, which is a fatal `AttributeError: _as_comptimevar_node` the
-    instant the statement runs, at compile time of every later file.
-
-    Three steps, and all are required:
-
-    1. Resolve through re-exports: `_find_symbol_home_module` answers the
-       module that DEFINES the name (`emit_resolve` re-exports a sibling's
-       helpers), because the mangled symbol is qualified by the DEFINER.
-    2. `_note_own_func_home` pins that home for `_func_qualifier`, which
-       matters when the definer is compiled later in an import cycle.
-    3. Register the MEMBER itself. A bare `import X as alias` records the
-       MODULE in `imported_symbols`, never its members, and `_func_csym`/
-       `_func_mangleable` key off the SYMBOL's own entry — without it the
-       use site emits `_funcptr_<unqualified name>`, or a weak
-       "unavailable in compiled mode" stub, and links to nothing.
-
-    Registration happens ONLY when nothing registered the name already: an
-    import this compile resolved properly (`_emit_stdlib_import_externs`, a
-    `from X import Y`) has the DEFINING module's own signature, and
-    overwriting it with a locally rebuilt one was measured to produce
-    `non-trivial conversion in 'function_decl'`.
-
-    Returns `(sub_ref, raw_export_entry)`: the module ref the alias names
-    after re-export hops, and the scan's (un-upgraded) entry when the member
-    was not registered yet AND that module exports it, else None.
-    """
-    if sub_ref is None:
-        _info = (getattr(gen, 'imported_symbols', None) or {}).get(module_name)
-        sub_ref = ((_info.get('module') if isinstance(_info, dict) else None)
-                   or module_name)
-    # A MISS is answered from a per-gen cache: every module-alias attribute
-    # read that is not a function (`re.X`, `json.Y`, a constant the earlier
-    # branches did not special-case) would otherwise re-read and re-scan the
-    # aliased module's whole source on every use site. Keyed as one string, not
-    # a tuple: on the self-hosted path a tuple key hashes by ADDRESS.
-    _misses = getattr(gen, '_module_member_fn_misses', None)
-    if _misses is None:
-        _misses = {}
-        gen._module_member_fn_misses = _misses
-    _miss_key = module_name + '.' + member_name
-    if _miss_key in _misses:
-        # `_as_str`: a dict VALUE read back on the self-hosted path is
-        # int64_t, and this return value is a module ref every caller uses as
-        # a string (the same reason `_as_str` guards every other dict read in
-        # this file).
-        return _as_str(_misses[_miss_key]), None
-    # The DEFINER and the name it knows the member by, from ONE walk. A
-    # re-export that RENAMES (`from impl import double_it as dt`) binds `dt`
-    # only in the re-exporting namespace; `impl` exports `double_it`, and
-    # the export lookup below — and the mangled symbol `_func_csym` builds
-    # from the registered entry — are keyed on the DEFINER's spelling.
-    # `want_name` answers both halves from the same hop walk the module-only
-    # question uses, so the two cannot drift.
-    _def_name = member_name
-    _defining = None
-    try:
-        _home = gen._find_symbol_home_module(sub_ref, member_name, 'fn',
-                                             want_name=True)
-    except Exception:
-        _home = None
-    if _home:
-        _home_mod = _as_str(_home[0])
-        _home_name = _as_str(_home[1])
-        if _home_mod:
-            _defining = _home_mod
-        if _home_name:
-            _def_name = _home_name
-    if _defining and _defining != sub_ref:
-        sub_ref = _defining
-    try:
-        gen._note_own_func_home(member_name, sub_ref, record_scope=False)
-    except Exception:
-        pass
-    if member_name in (getattr(gen, 'imported_symbols', None) or {}):
-        return sub_ref, None
-    try:
-        _exps, _qual = gen._local_sibling_module_exports(sub_ref)
-    except Exception:
-        _exps, _qual = None, None
-    _raw = (_exps or {}).get(_def_name)
-    if _raw:
-        _entry = gen._resolved_export_entry(sub_ref, _def_name, _raw)
-        if _entry:
-            _entry = dict(_entry)
-            _entry['module'] = sub_ref
-            gen._register_imported_symbol(member_name, _entry, _def_name,
-                                          write_param_types=True)
-    else:
-        _misses[_miss_key] = sub_ref
-    return sub_ref, _raw
-
-
-def annotated_return_ctype(gen, fn_node) -> str:
-    """The C return type of an ANNOTATED function, as its definer publishes it
-    (bugs/GIR_type_solver_precision.md, 4.4): the annotation resolved by the backend, except a
-    `MojoTuple_*` whose body builds a RUNTIME (list-backed) tuple literal is `MojoList *` (the
-    by-value struct is only for a body that builds the struct). An importer's early decision and
-    the definer's own record both call this, so the two cannot disagree by construction."""
-    ret = gen._resolve_type(fn_node.return_type)
-    if (isinstance(ret, str) and ret.startswith('MojoTuple_')
-            and not _body_builds_struct_tuple(getattr(fn_node, 'body', None))):
-        return 'MojoList *'
-    return ret
-
-
-def sanitize_module_qualifier(gen, q) -> str:
-    """The C qualifier a module's free functions carry in THIS compile: the
-    `module_qualifier` string rule, with the per-compile
-    `_inline_module_qualifiers` remap applied. An empty module name means "no
-    module" and sanitizes to no qualifier (the root compile's own GimpleGen is
-    built without one). `emit_funcs._func_qualifier` and
-    `module_member_function_csym` both need exactly this answer; this is the
-    one copy."""
-    from mojo.middle.module_shared import module_qualifier
-    if not q:
-        return ''
-    key = module_qualifier(q)
-    resolved = gen._inline_module_qualifiers.get(key, key)
-    return module_qualifier(resolved)
-
-
-def _module_member_home(gen, module_name: str, member_name: str, kind: str):
-    """`(module_ref, definer, defined_name)` for `<alias>.<member>` where
-    `alias` is a bare `import M as alias` binding, resolved through the
-    alias's own module and its re-export hops; None when no module behind the
-    alias defines `member` as a `kind` ('fn' or 'struct').
-
-    Answered by the MODULE, never by the TU-wide bare-name tables: a same-named
-    class or function in the importer is not a candidate at all."""
-    _info = (getattr(gen, 'imported_symbols', None) or {}).get(module_name)
-    sub_ref = ((_info.get('module') if isinstance(_info, dict) else None)
-               or module_name)
-    try:
-        if kind == 'struct':
-            _defining = gen._find_struct_home_module(sub_ref, member_name)
-            if not _defining:
-                return None
-            return sub_ref, _as_str(_defining), member_name
-        _home = gen._find_symbol_home_module(sub_ref, member_name, kind,
-                                             want_name=True)
-    except Exception:
-        return None
-    if not _home or not _as_str(_home[0]):
-        return None
-    return sub_ref, _as_str(_home[0]), (_as_str(_home[1]) or member_name)
-
-
-def module_member_is_struct(gen, module_name: str, member_name: str) -> bool:
-    """Does the module `module_name` binds define `member_name` as a class?
-
-    The class-as-value read (`W = h.Widget`) asks THIS, not the TU-wide
-    `struct_field_types`, which holds only the classes of modules this compile
-    inlined: a per-file compile inlines nothing, so the class was invisible
-    and the read fell through to a dynamic `getattr` on the module marker."""
-    return _module_member_home(gen, module_name, member_name, 'struct') is not None
-
-
-def module_member_function_csym(gen, module_name: str, member_name: str):
-    """`(c_symbol, definer, defined_name, fs)` for `<alias>.<member>` read as a
-    FREE FUNCTION of the module the alias names, or None when no module behind
-    it defines a plain (non-generic) function of that name.
-
-    The C symbol is the one the DEFINING module's own compile emitted for
-    `def_name`: `<qualifier>_<name><overload suffix>` where the qualifier is the
-    definer's `sanitize_module_qualifier` and the suffix hashes the definer's
-    own parameter list (`_home_signature_ctypes`). Nothing here reads
-    `_func_csym(bare_name)`, `_func_mangleable(bare_name)` or any other
-    bare-name table, so an importer's class or local def of the same name
-    cannot change the answer (the case that used to hand back the class
-    typedef's address: `class double_it` beside `h.double_it`).
-
-    A name the definer defines twice (overloads) is not answered here: which
-    overload a bare value means needs a signature the value form does not
-    have, so None is returned and the caller keeps its own answer."""
-    _home = _module_member_home(gen, module_name, member_name, 'fn')
-    if _home is None:
-        return None
-    _sub_ref, definer, def_name = _home
-    _stmts = gen._parsed_import(definer)[2] or []
-    _defs = [s for s in _stmts
-             if isinstance(s, gimple_ctypes.FunctionDef) and _as_str(s.name) == def_name]
-    if len(_defs) != 1 or getattr(_defs[0], 'comptime_params', None):
-        return None
-    fs = _defs[0]
-    base = _as_str(gimple_ctypes._safe_name(def_name))
-    if def_name in gen._NO_OVERLOAD_MANGLE or def_name in gen._extra_no_mangle:
-        sym = base
-    else:
-        qualifier = sanitize_module_qualifier(gen, definer)
-        # `definer` as a REF feeds the registry tier of
-        # `_definer_committed_pts`: when the definer was compiled in its own
-        # instance (a separate compile) its committed signature is not in
-        # THIS gen's store, and only the definer's own answer may hash the
-        # suffix (the per-file `undefined symbol _helper_f_9f63a2` against
-        # the definition's `helper_f_815e8f` — the importer's own
-        # `_home_signature_ctypes` fallback hashed its view, not the
-        # definer's).
-        _pts = _definer_committed_pts(gen, qualifier, def_name,
-                                      module_ref=definer)
-        if _pts is None:
-            _pts = gen._home_signature_ctypes(definer, fs)
-        suffix = _as_str(gen.overload_suffix_for(_pts))
-        sym = (qualifier + '_' + base if qualifier else base) + suffix
-    gen._csym_bare[_as_str(sym)] = _as_str(def_name)
-    _fd = param_default_pairs(getattr(fs, 'param_defaults', None) or {})
-    if len(_fd) > 0:
-        gen._csym_defaults[_as_str(sym)] = _fd
-    return sym, definer, def_name, fs
-
-
-# The DEFINER's committed free-function parameter signatures, published by
-# `publish_definer_committed_pts` at the end of every module compile and read
-# by a SEPARATELY compiled importer (its own `GimpleGen` instance,
-# `do_imports=False`, which never sees the definer's per-instance
-# `_home_def_param_types` store). Keyed by the definer's SOURCE FILE path plus
-# the function name, not by the module-qualifier spelling: the definer was
-# compiled under the name its own compile command line chose, while the
-# importer refers to it by the spelling of its own import statement, and the
-# two spellings are a different string whenever the import is relative or
-# abbreviated — the exact qualifier-drift class `_record_home_def_pts`'s
-# docstring records. The path is the one identity both sides resolve
-# independently (the publisher knows its own file; the reader resolves the
-# definer's ref through `_parsed_import`), so the key cannot drift.
-# Process-wide on purpose: the definer's instance is gone before the
-# importer's compiles (`compile_module_to_c` per file), and `fire dylib`'s
-# serial build compiles every module in one process. A dump fanout or a
-# `fire dylib -j>1` worker is a different process, starts with an empty table,
-# and falls back to exactly today's answer — never to a stale one.
-# Value: `(source_text, [param ctypes])`; the source is a staleness guard,
-# checked by the reader only when both sides know it (a publish that could
-# not recover its own source stores '', which matches everything rather than
-# matching nothing).
-_PUBLISHED_DEF_PTS: dict = {}
-
-
-def _published_def_pts_key(path: str, name: str) -> str:
-    """Registry key: the definer's file path (absolutized, so a relative
-    publish and an absolute resolve of the same file share a key) + a
-    non-NUL separator (the self-hosted backend's string concat is
-    strlen-based, so a NUL separator would collapse, as in `_pair_key`) +
-    the function name."""
-    return os.path.abspath(path) + '\x1f' + name
-
-
-def publish_definer_committed_pts(gen) -> None:
-    """Copy `gen`'s committed DEFINITION-side free-function parameter
-    signatures into the process-wide `_PUBLISHED_DEF_PTS` registry.
-
-    Called once per finished `gen_module_impl`, after emission is complete,
-    so the value published is the one the emitted symbol/prototype consumed
-    (`_commit_home_def_pts`'s commit is the last plain-assignment write to a
-    key — a later guess can only fill a key that has no committed answer,
-    and a first-wins `_record_home_def_pts` write against a committed key is
-    a no-op). The registry therefore holds the emitted signature by the time
-    the next module in the process compiles against it.
-
-    The store is keyed by `_pair_key(qualifier, name)` and the registry by
-    (path, name), so the name is recovered by REBUILDING the store key with
-    the same computation the writers used (`_func_qualifier` over this
-    module's own top-level function names, whose tier-1 check answers from
-    the module being compiled itself and never reaches the ambiguity tiers)
-    rather than by splitting the pair key — whose NUL separator the
-    self-hosted backend cannot split back out.
-
-    A failure here must never fail the compile: the registry is a
-    cross-instance cache for a LATER separate compile, not part of this
-    artifact, so the caller wraps the call and skips on exception. In a
-    `do_imports` compile (the inline shape) this publishes entries that the
-    shared instance store already holds — a strict subset of it — so a
-    same-process importer still answers from tier 0 and the inline behavior
-    is unchanged."""
-    store = getattr(gen, '_home_def_param_types', None)
-    if not store:
-        return
-    path = _as_str(getattr(gen, '_current_filename', '') or '')
-    if not path:
-        return
-    names = getattr(gen, '_local_top_level_func_names', None)
-    if not names:
-        return
-    base = os.path.abspath(path)
-    src = _as_str(getattr(gen, '_source_text', '') or '')
-    store = _as_dict(store)
-    for name in list(names):
-        try:
-            qual = _as_str(gen._func_qualifier(name))
-            entry = store.get(_pair_key(qual, name))
-        except Exception:
-            continue
-        if entry is None:
-            continue
-        _PUBLISHED_DEF_PTS[_published_def_pts_key(base, _as_str(name))] = (
-            src, list(entry))
-
-
-def _published_def_pts(gen, module_ref: str, name: str):
-    """The parameter ctypes a SEPARATELY compiled definer published for
-    `name`, or None when this process never compiled that definer's file (a
-    dump fanout's fresh process, a `fire dylib -j>1` worker) or its source
-    has changed since the publish. `module_ref` is the definer's module as
-    the IMPORTER spells it (a ref, not a qualifier): `_parsed_import`
-    resolves it to the very file the definer's own compile was run on, which
-    is the registry's key half — the qualifier spelling the importer's
-    `_func_qualifier` computes is deliberately NOT part of the lookup, so the
-    two halves of one mangled symbol cannot drift on a module-name spelling
-    disagreement."""
-    if not module_ref:
-        return None
-    try:
-        _path, _src, _stmts = _parsed_import(gen, module_ref)
-    except Exception:
-        return None
-    if not _path:
-        return None
-    entry = _PUBLISHED_DEF_PTS.get(_published_def_pts_key(_path, name))
-    if entry is None:
-        return None
-    _stored_src = entry[0]
-    if _stored_src and _src and _stored_src != _src:
-        return None
-    return list(entry[1])
-
-
-def _definer_committed_pts(gen, qualifier: str, def_name: str,
-                           module_ref: str = None):
-    """The parameter ctypes the DEFINING unit committed for `def_name`: the
-    whole-program `_home_def_param_types` entry `emit_funcs._commit_home_def_pts`
-    writes when the definition is emitted (the tier-0 read
-    `emit_funcs._imported_def_pts` makes for a bare name), else — when the
-    definer was compiled in its OWN `GimpleGen` instance (a separate compile,
-    `do_imports=False`) whose store this instance never sees — the entry that
-    definer's compile published to the process-wide registry
-    (`_published_def_pts`, keyed by the definer's source file), or None when
-    that definition has not been compiled in this process yet.
-
-    An importer must not hash its OWN resolution of the callee's parameters
-    instead. An unannotated parameter is typed from usage and from the
-    call-site evidence in the importing unit, and each compile's
-    `_inferred_param_types` is per-instance. An importer that calls
-    `glob.escape("a*b")` infers `pathname: char *`, while the definer, which
-    sees no such call, emits `escape(int64_t pathname)`. Hashing the importer's
-    view named `glob_escape_d719e0` against the definition's
-    `glob_escape_9f63a2` (the `globcompiled` gate job's link failure).
-
-    `module_ref` is the definer's module as a REF (the reader's spelling),
-    used only for the registry tier: it is what `_parsed_import` opens, and
-    the `qualifier` half above stays exactly what it was for the in-instance
-    read."""
-    _committed = _as_dict(getattr(gen, '_home_def_param_types', None)).get(
-        _pair_key(qualifier, def_name))
-    if _committed is None and module_ref is not None:
-        _committed = _published_def_pts(gen, module_ref, def_name)
-    if _committed is None:
-        return None
-    return list(_committed)
-
-
-def body_returns_mixed_word(gen, body) -> bool:
-    """Does the function whose body is `body` return the TAGGED WORD?
-
-    Inference decides it per BODY: `_infer_return_type` widens a return slot
-    that mixes a pointer with a value no pointer can hold (or a scalar beside
-    `None`) to `int64_t` and records the body's identity in
-    `_mixed_return_bodies`, and the return emitter then boxes every arm
-    (`return None` is the shared None box, not 0). The answer is the
-    membership test, after asking inference once for a body it has not seen,
-    so a call site emitted before the definition cannot miss it.
-
-    The one question two callers ask: `module_gen`'s per-callee name set
-    (`_ret_may_hold_mixed`, the functions of this compile), and
-    `register_module_member_value` below (the functions of a MODULE reached
-    as `<alias>.<fn>`, which the call names by C symbol, not by that set's
-    bare names)."""
-    if body is None:
-        return False
-    if gimple_exprtypes._nid(body) not in gen._mixed_return_bodies:
-        try:
-            gen._infer_return_type(body)
-        except Exception:
-            return False
-    return gimple_exprtypes._nid(body) in gen._mixed_return_bodies
-
-
-def _struct_derives_from(gen, sub: str, base: str) -> bool:
-    """Is struct `sub` a (transitive) subclass of struct `base`, by the
-    compile's own `_struct_bases` table."""
-    _seen: dict = {}
-    _todo: list = [sub]
-    while _todo:
-        _cur = _as_str(_todo.pop())
-        if _cur in _seen:
-            continue
-        _seen[_cur] = True
-        if _cur == base and _cur != sub:
-            return True
-        if _cur in gen._struct_bases:
-            for _b in gen._struct_bases[_cur]:
-                _todo.append(_as_str(_b))
-    return False
-
-
-def _arm_is_struct_union_call(gen, arm, owner: str, known) -> bool:
-    """Is the return arm expression a call to a function or method already
-    recorded as returning a struct union (`known`: the names set)?"""
-    if not isinstance(arm, CallExpr):
-        return False
-    _fn = arm.func
-    if isinstance(_fn, IdentExpr):
-        return _as_str(_fn.name) in known
-    if isinstance(_fn, MemberExpr) and isinstance(_fn.obj, IdentExpr):
-        _on = _as_str(_fn.obj.name)
-        _m = _as_str(_fn.member)
-        if _on == 'self' and owner != '':
-            return (owner + '_' + _m) in known
-        if _on == 'self':
-            for _k in known:
-                if _as_str(_k).endswith('_' + _m):
-                    return True
-    return False
-
-
-def returns_struct_union(gen, acc: list, arms: list, owner: str, known) -> bool:
-    """Does a function with these return arms return a RAW struct pointer of
-    one of several unrelated struct types?
-
-    `TypeLattice.join` of two distinct pointers is the plain word `int64_t`, so
-    the function is emitted returning a word and every caller reads the result
-    as an integer: `append` records an int slot kind and `repr` of the list
-    prints addresses (stage2's `.ast` was `[4365682528]`). The value is a RAW
-    struct pointer, not a box, so this is NOT the tagged-word case
-    (`body_returns_mixed_word`): the return emitter must not box it. Callers
-    mark the call RESULT (`_word_mark_struct_union`).
-
-    Every arm must be a registered struct pointer, a CALL to a callee already
-    recorded in `known` (a union passes through `return self.parse_x()`; the
-    caller iterates to a fixpoint), a container pointer (`MojoList *`,
-    `MojoDict *`, `MojoSet *`: `_parse_stmt` returns a node, a LIST of nodes, or
-    `None`) or a `None` literal. A scalar or a string anywhere makes it another
-    decision. It is a union when at least one arm is a struct pointer or a union
-    call AND either a union call or an unknown word arm is present, or two or more
-    distinct KINDS remain:
-    unrelated struct roots (a base and its subclass are one) plus distinct
-    container types. A single struct type beside `None` is not a union: the join
-    answers that pointer type itself.
-
-    `acc` and `arms` are `_collect_return_types`'s parallel lists."""
-    if len(acc) == 0 or len(acc) != len(arms):
-        return False
-    _names: dict = {}
-    _order: list = []
-    _containers: dict = {}
-    _calls = 0
-    _unknown = 0
-    for _i in range(len(acc)):
-        _ts = _as_str(acc[_i])
-        _arm = arms[_i]
-        if _arm is None or gen._is_none_literal(_arm):
-            continue
-        if gimple_ctypes.TypeLattice.ends_in_star(_ts):
-            _sn = _as_str(_ts[:-2].strip())
-            if _sn in gen.struct_field_types:
-                if _sn not in _names:
-                    _names[_sn] = True
-                    _order.append(_sn)
-                continue
-            if _ts == 'MojoList *' or _ts == 'MojoDict *' or _ts == 'MojoSet *':
-                _containers[_ts] = True
-                continue
-        if _arm_is_struct_union_call(gen, _arm, owner, known):
-            _calls += 1
-            continue
-        # A word-typed arm that is a call, a name, a field or an element read: the
-        # inference lost what it holds (`return left`, `return self.parse_x()`
-        # of a word-returning callee), so it MAY be a raw struct pointer. A
-        # literal or arithmetic is a real scalar and disqualifies the function.
-        if (gimple_ctypes.TypeLattice.is_word(_ts)
-                and (isinstance(_arm, CallExpr) or isinstance(_arm, IdentExpr)
-                     or isinstance(_arm, MemberExpr) or isinstance(_arm, SubscriptExpr))):
-            _unknown += 1
-            continue
-        return False
-    if len(_order) == 0 and _calls == 0:
-        return False
-    if _calls > 0 or _unknown > 0:
-        return True
-    _roots = 0
-    for _n in _order:
-        _derived = False
-        for _o in _order:
-            if _o != _n and _struct_derives_from(gen, _n, _o):
-                _derived = True
-        if not _derived:
-            _roots += 1
-    return (_roots + len(_containers)) >= 2
-
-
-def callee_return_slot_unknown(gen, name: str) -> bool:
-    """Is `name` an unannotated function of ANOTHER module, whose return slot
-    this compile cannot vouch for?
-
-    Whether a return slot is the tagged word (`return None` is the None box,
-    not 0) is decided where the function is DEFINED, from that unit's own
-    parameter and local type tables (`_gmp_collect_boxed_return_names`). An
-    importer re-deriving it from ITS tables can answer differently for the
-    same body -- `return cands[0]` is a value word when nothing is known of
-    `cands`, and no evidence at all when the importer typed `cands` -- and a
-    sibling in an import cycle (`emit_exprs` <-> `emit_methods`) may not have
-    been decided yet. `_ret_may_hold_mixed` therefore cannot say that a
-    foreign callee is NOT tagged, and reading its None box as the pointer its
-    C type says crashed the compiled compiler (`(pick(...) or {}).get(k)`).
-
-    The honest answer for such a callee is a word of unknown kind; the caller
-    marks the result dyn so every consumer asks the runtime. Not in the
-    question: a function of the module being compiled (its own decision is
-    `_ret_may_hold_mixed`), a local of that name, an annotated return (the
-    annotation IS the C type), and a name no other module defines (an
-    ambiguous home resolves to no module, hence no definition)."""
-    if name in gen.var_types or name in getattr(gen, '_local_top_level_func_names', ()):
-        return False
-    _home = _as_dict(getattr(gen, '_imported_func_home', None) or {}).get(name)
-    if not _home:
-        return False
-    _stmts = gen._parsed_import(_as_str(_home))[2] or []
-    for _st in _stmts:
-        if isinstance(_st, FunctionDef) and _as_str(_st.name) == name:
-            return getattr(_st, 'return_type', None) is None
-    return False
-
-
-def register_module_member_value(gen, module_name: str, member_name: str):
-    """`(c_symbol, defined_name)` for the module-member function VALUE
-    `<alias>.<member>`, registering its extern under the C SYMBOL, or None
-    when the member is not a function of the aliased module.
-
-    The registration is keyed by `c_symbol` (e.g. `helper_double_it_9f63a2`),
-    not by the bare member name. A bare key is what the extern pass and every
-    `_func_csym(bare)` read go through, and that key is occupied TU-wide by any
-    same-named class, local def or other import, so a bare registration either
-    loses to it or is skipped (`_gmp_emit_imported_symbol_stubs` skips any
-    name in `struct_field_types`). A `csym` on the entry is the
-    extern's own name (`module_gen._gmp_emit_imported_symbol_stubs` reads it
-    before deriving one), and the signature is rewritten to say it too.
-
-    Idempotent: a second read of the same member finds the entry and returns."""
-    _found = module_member_function_csym(gen, module_name, member_name)
-    if _found is None:
-        return None
-    sym, definer, def_name, _fs = _found
-    # A member whose return slot is the tagged word (a `None` arm beside a
-    # value arm) is called by its C SYMBOL, so the bare-name set
-    # `module_gen` built (`_ret_may_hold_mixed`) never matches the call. Without
-    # the symbol in it the result is read as the pointer the callee's arms
-    # joined to and a `None` box is taken for a truthy dict
-    # (`(m.pick(c) or {}).get(k)` read the box as a MojoDict). An annotated
-    # return type is the C return type and is not a tagged word, exactly as
-    # `module_gen` skips it for this compile's own functions.
-    #
-    # The decision is recorded per body OBJECT, and `_fs` is the reader's
-    # separate parse of the definer, so it is the definer's COMPILED
-    # definition (`_module_stmts`, the objects the return emitter and
-    # `_gmp_collect_boxed_return_names` keyed) that must be asked; `_fs` is the
-    # answer only for a module this compile never lowered.
-    _def_node = _fs
-    for _ms in _as_list((getattr(gen, '_module_stmts', None) or {}).get(definer) or []):
-        if isinstance(_ms, FunctionDef) and _as_str(_ms.name) == def_name:
-            _def_node = _ms
-            break
-    if (getattr(_def_node, 'return_type', None) is None
-            and body_returns_mixed_word(gen, getattr(_def_node, 'body', None))):
-        _mixed_syms = getattr(gen, '_ret_may_hold_mixed', None)
-        if _mixed_syms is not None:
-            _mixed_syms.add(sym)
-    _syms = _as_dict(gen.imported_symbols)
-    if sym in _syms:
-        return sym, def_name
-    try:
-        _exps, _qual = gen._local_sibling_module_exports(definer)
-    except Exception:
-        return None
-    _raw = (_exps or {}).get(def_name)
-    if not _raw:
-        return None
-    _entry = gen._resolved_export_entry(definer, def_name, _raw)
-    if not _entry:
-        return None
-    _entry = dict(_entry)
-    _entry['module'] = definer
-    _entry['csym'] = sym
-    # The DEFINING unit's measured return type, from its per-definition store
-    # (`_home_def_return_types`, keyed by the definer's qualifier and name —
-    # the same answer the extern emitter reads for a bare name). The scan's
-    # own `int64_t` is only a default for an unannotated `def`; left in place
-    # it declares `int64_t sym (void)` against a definition that returns
-    # `MojoList *` (measured: `import fgn_b; fgn_b.make()` conflicting types).
-    _measured_ret = gen._home_def_return_type_of(sanitize_module_qualifier(gen, definer), def_name)
-    if _measured_ret:
-        _ret = _as_str(_measured_ret)
-        _entry['c_return_type'] = _ret
-        _entry['c_return_type_is_default'] = False
-        if _entry.get('signature'):
-            _sig = _as_str(_entry['signature'])
-            _m = re.match(r'.*?' + re.escape(def_name), _sig)
-            if _m and _m.end() < len(_sig):
-                _entry['signature'] = _ret + ' ' + def_name + _sig[_m.end():]
-    # The DEFINER's parameter list, when it committed one (see
-    # `_definer_committed_pts`, whose registry tier answers for a definer
-    # compiled in its own instance — the separate-compile shape — so the
-    # prototype says what the definition emits, `int64_t pathname`, not the
-    # importer's `char * pathname`). Otherwise the extern and the definition
-    # disagree in one translation unit (`conflicting types for
-    # 'glob_escape_9f63a2'`, the `globcompiled` job). Only the parameter list
-    # is rewritten, and only when it lines up one-to-one with the definition's
-    # parameters: a `*args`/`**kwargs` shape keeps the scan's answer.
-    _committed = _definer_committed_pts(gen, sanitize_module_qualifier(gen, definer), def_name,
-                                        module_ref=definer)
-    _fs_params = list(_fs.params or [])
-    if (_committed is not None and len(_committed) == len(_fs_params)
-            and not any(_as_str(_pn).startswith('*') for _pn, _pt in _fs_params)):
-        _params = [f"{_as_str(_ct)} {_as_str(_pn)}"
-                   for _ct, (_pn, _pt) in zip(_committed, _fs_params)]
-        _entry['c_parameters'] = _params
-        if _entry.get('signature'):
-            _sig = _as_str(_entry['signature'])
-            _open = _sig.find('(')
-            if _open >= 0 and _sig.endswith(')'):
-                _entry['signature'] = _sig[:_open] + '(' + ', '.join(_params) + ')'
-    if _entry.get('signature'):
-        _entry['signature'] = gimple_ctypes._replace_first_ident(
-            _as_str(_entry['signature']), def_name, sym)
-    gen._register_imported_symbol(sym, _entry, None, write_param_types=True)
-    # The call is re-dispatched on `sym`, so its keyword arguments are mapped
-    # to slots by the table `_kwarg_param_names` reads under the name the call
-    # is emitted with. Without a `sym` entry that lookup misses and a keyword
-    # argument pads by position: `m.f('x', recursive=True)` bound `True` to
-    # `root` (the `globcompiled` job's recursive glob). Mirrors the parameter
-    # types the registration above already keys under `sym`.
-    _names_tbl = getattr(gen, '_func_param_names', None)
-    if _names_tbl is not None:
-        _as_dict(_names_tbl)[sym] = [
-            _as_str(_pn) for _pn, _pt in _fs_params if not _as_str(_pn).startswith('*')]
-    return sym, def_name
-
-
 def _module_defines_symbol(gen, module: str, name: str, kind: str) -> bool:
     """Does `module`'s OWN top-level source define `name`? `kind` is
     'struct' (a StructDef), 'fn' (a top-level FunctionDef), or 'comptime'
@@ -1914,7 +920,7 @@ def _module_defines_symbol(gen, module: str, name: str, kind: str) -> bool:
     return False
 
 def _find_symbol_home_module(gen, module: str, name: str, kind: str, depth: int = 0,
-                              want_abs: bool = False, want_name: bool = False):
+                              want_abs: bool = False):
     """The module ref whose own source DIRECTLY defines top-level `name`,
     starting from `module` and following its `from X import name` statements
     transitively (re-export chains). None if no reachable module defines it
@@ -1929,15 +935,6 @@ def _find_symbol_home_module(gen, module: str, name: str, kind: str, depth: int 
     caller absolutizing for itself and getting the base wrong (a relative
     ref resolved against the IMPORTING module is a different file whenever
     the hop chain is more than one level deep).
-
-    `want_name` answers with `(module, defined_name)` instead of the module
-    alone — the name the walk's LAST hop exported, which differs from the
-    caller's `name` exactly when a re-export RENAMES (`from impl import
-    double_it as dt` binds `dt` locally but the defining module knows the
-    symbol as `double_it`, and both the export lookup and the mangled
-    symbol are keyed on the DEFINER's spelling). The walk itself is the
-    same, which is why this is a mode of this function rather than a
-    second copy of the hop logic.
 
     Why this exists: the module a client imports a symbol FROM and the
     module that DEFINES it are two different modules whenever the former
@@ -1997,43 +994,18 @@ def _find_symbol_home_module(gen, module: str, name: str, kind: str, depth: int 
     key = kind + '\x1f' + module + '\x1f' + name
     if want_abs:
         key = key + '\x1fabs'
-    if want_name:
-        key = key + '\x1fname'
     if key in cache:
         return cache[key]
     cache[key] = None
     if _module_defines_symbol(gen, module, name, kind):
-        _home = (module, name) if want_name else module
-        cache[key] = _home
-        return _home
+        cache[key] = module
+        return module
     _path, _src, stmts = gen._parsed_import(module)
     if not stmts:
         return None
     for st in stmts:
-        if not isinstance(st, gimple_ctypes.FromImportStmt):
-            continue
-        if getattr(st, 'wildcard', False):
-            # `from X import *` re-exports every public name of X into this
-            # module's namespace without listing them, so the defining home of
-            # `name` is wherever X (or X's own re-export chain) defines it.
-            # Recurse with `name` unchanged — a star import never renames —
-            # and keep the cycle/depth guards the walk already has.
-            sub = gen._abs_module(st.module, module) if st.module.startswith('.') else st.module
-            r = _find_symbol_home_module(gen, sub, name, kind, depth + 1,
-                                         want_abs=want_abs, want_name=want_name)
-            if r:
-                if want_name:
-                    # Both halves through `_as_str`: a tuple read back
-                    # through a recursive call's `object` return is not
-                    # statically a string on the self-hosted path.
-                    _rm = _as_str(r[0])
-                    if not want_abs and st.module.startswith('.'):
-                        _rm = _as_str(st.module)
-                    _raw = (_rm, _as_str(r[1]))
-                else:
-                    _raw = r if want_abs else (st.module if st.module.startswith('.') else r)
-                cache[key] = _raw
-                return _raw
+        if not (isinstance(st, gimple_ctypes.FromImportStmt)
+                and not getattr(st, 'wildcard', False)):
             continue
         for _fip6 in (getattr(st, 'name_alias_strs', None) or []):
             nm = gimple_ctypes._fi_name(_fip6)
@@ -2042,7 +1014,7 @@ def _find_symbol_home_module(gen, module: str, name: str, kind: str, depth: int 
                 continue
             sub = gen._abs_module(st.module, module) if st.module.startswith('.') else st.module
             r = _find_symbol_home_module(gen, sub, nm, kind, depth + 1,
-                                         want_abs=want_abs, want_name=want_name)
+                                         want_abs=want_abs)
             if r:
                 # `r` is the spelling the NEXT hop used to reach the
                 # definition, which for a relative hop is absolute
@@ -2052,223 +1024,11 @@ def _find_symbol_home_module(gen, module: str, name: str, kind: str, depth: int 
                 # differ. `r == sub` (the non-relative, therefore identical
                 # case) is by far the common one and is left untouched. With
                 # `want_abs` the caller asked for the parseable spelling, so
-                # `r` is already the answer. `want_name` answers both halves:
-                # the same module spelling, and the name THIS hop exported.
-                if want_name:
-                    _rm = _as_str(r[0])
-                    if not want_abs and st.module.startswith('.'):
-                        _rm = _as_str(st.module)
-                    _raw = (_rm, _as_str(r[1]))
-                else:
-                    _raw = r if want_abs else (st.module if st.module.startswith('.') else r)
+                # `r` is already the answer.
+                _raw = r if want_abs else (st.module if st.module.startswith('.') else r)
                 cache[key] = _raw
                 return _raw
     return None
-
-def _module_attr_module(gen, module: str, attr: str):
-    """The MODULE ref that `module`'s own namespace binds `attr` to, or
-    None when `attr` is not a module binding of `module`.
-
-    `a.b.f(...)` is real Python for "the module object `a` exposes as its
-    attribute `b`, then its function `f`" — `import pkg.sub as s` in one
-    module makes `s.f()` valid from every module that can reach that one
-    through `import pkg.mod`. Only the TWO spellings Python itself provides
-    are answered: a plain import (`import M [as N]`) and a module brought
-    in by `from ... import N` (a submodule file, never a function of the
-    same name — that is checked against the filesystem, because
-    `from M import helper` binds a FUNCTION and `M.helper.attr` is not a
-    module attribute).
-
-    Why this is not folded into `_find_symbol_home_module`: that walk
-    answers "which module DEFINES this function/struct name" through
-    `from X import name` re-exports, keyed on the symbol's own bare name.
-    This one answers "which MODULE OBJECT does this module's namespace
-    hold", keyed on an ATTRIBUTE of a module, and its caller re-dispatches
-    a `<module>.<function>` call rather than mangling a symbol.
-
-    The self-host closure's `gimple_codegen.gimple_gen_coro.lower(...)` /
-    `.register(...)` (`mojo/backend_gimple/emit_resolve.py`) are this
-    shape: `gimple_codegen.py` does `import mojo.middle.coro as
-    gimple_gen_coro`, so the outer module's attribute is a module, not a
-    sibling module of the caller and not a file named
-    `gimple_codegen/gimple_gen_coro.py`. Without this the call fell
-    through every module-qualified branch to the generic scalar-receiver
-    dispatch, which emitted `string_lower(...)` for `lower` and an
-    `int64_t.register() stubbed` word for `register` — an exit-0 silent
-    wrong answer, and the weak `lower`/`mojo_register` stubs in the
-    `--dump-full` closure.
-    """
-    if not module or not attr:
-        return None
-    _path, _src, stmts = gen._parsed_import(module)
-    if not stmts:
-        return None
-    for _st in stmts:
-        if isinstance(_st, gimple_ctypes.ImportStmt):
-            for _m, _a in gimple_ctypes._import_targets(_st):
-                _mod = _as_str(_m)
-                _alias = _as_str(_a)
-                # `import a.b` binds `a` (the package the submodule hangs
-                # off), while an aliased import binds the alias to the
-                # WHOLE dotted target. Same rule `_gen_stmt_ImportStmt`
-                # uses for the local name.
-                if _alias:
-                    _local = _alias
-                    _target = _mod
-                else:
-                    # `import a.b` binds `a` (the package the submodule
-                    # hangs off). Built by per-character concatenation,
-                    # NOT `_mod[:_i]` slicing: a sliced string hashes
-                    # wrongly as a dict key on the self-hosted path (see
-                    # `_fi_name`'s docstring in mojo/middle/types.py), and
-                    # `_local` is compared with the caller's attribute and
-                    # the target goes straight into `_module_alias_names`.
-                    _i = _mod.find('.')
-                    if _i >= 0:
-                        _local = ''
-                        for _ci in range(_i):
-                            _local += _mod[_ci]
-                    else:
-                        _local = _mod
-                    _target = _local
-                if _local == attr and _target:
-                    return _target
-        elif isinstance(_st, gimple_ctypes.FromImportStmt):
-            if getattr(_st, 'wildcard', False):
-                continue
-            for _fip in (getattr(_st, 'name_alias_strs', None) or []):
-                _nm = gimple_ctypes._fi_name(_fip)
-                _al = gimple_ctypes._fi_alias(_fip)
-                if (_al or _nm) != attr:
-                    continue
-                _joined = gimple_ctypes._join_import_member(
-                    _as_str(_st.module), _nm)
-                _ref = (gen._abs_module(_joined, module)
-                        if _joined.startswith('.') else _joined)
-                if _module_ref_is_source(gen, _ref, _path):
-                    return _ref
-    return None
-
-def resolve_module_attr_ref(gen, base_ref: str, attr: str):
-    """The module ref that `base_ref` binds `attr` to, registered in this
-    generation unit as a module namespace, or None.
-
-    `base_ref` is a MODULE ref (not the local alias a source statement
-    used), so `base_ref.attr` is a read of that module's namespace. The
-    answer comes from the defining module's own import statements
-    (`_module_attr_module`, which parses its source once and caches it) —
-    never from a name guess, because the same attribute name can be an
-    ordinary function or constant.
-
-    Registration is what makes the re-dispatched `<target>.<member>` read
-    lower as a module-qualified access instead of an attribute read on an
-    opaque int64_t marker: both `_selfhost_sibling_member_kind` and the
-    generic module-qualified branch gate on `_module_alias_names`, and both
-    read the alias's `imported_symbols` entry for the target module. An
-    entry with `return_type: 'unknown'` is the exact module-marker shape
-    `_gen_stmt_ImportStmt` writes, and the imported-symbol stub pass skips
-    that shape.
-    """
-    try:
-        ref = gen._module_attr_module(base_ref, attr)
-    except Exception:
-        ref = None
-    if not ref:
-        return None
-    if ref not in gen._module_alias_names:
-        gen._module_alias_names.add(ref)
-    if ref not in gen.imported_symbols:
-        gen.imported_symbols[ref] = {
-            'module': ref, 'return_type': 'unknown',
-        }
-    return ref
-
-
-def module_receiver_ref(gen, recv):
-    """The MODULE ref the member read `recv` denotes, or None.
-
-    `recv` is the RECEIVER of an outer member access: `h.sub` in
-    `h.sub.double_it`. It answers only when `h` is a module alias this
-    compile registered, and then either `h.sub` is a submodule file
-    (`import pkg.impl` makes `pkg.impl` a module object) or `h`'s own module
-    binds `sub` to a module (`import helper as h`, where `helper.py` does
-    `import impl as sub`). Every other receiver — a class instance's field,
-    a plain local — answers None and keeps its existing lowering.
-
-    The one answer both spellings consult: the CALL re-dispatch
-    (`emit_methods._lmc_two_hop_module_call`) and the VALUE read
-    (`emit_exprs._lower_MemberExpr`) reach the same module for the same
-    receiver, so `h.sub.f(21)` and `f = h.sub.f` cannot disagree about which
-    module `f` belongs to.
-    """
-    if not isinstance(recv, gimple_ctypes.MemberExpr):
-        return None
-    if not isinstance(recv.obj, gimple_ctypes.IdentExpr):
-        return None
-    _base = _as_str(recv.obj.name)
-    _member = _as_str(recv.member)
-    if _base not in getattr(gen, '_module_alias_names', ()):
-        return None
-    # `import pkg.impl` binds `pkg`, and `pkg.impl` is then a submodule
-    # file: the dotted name is the module itself.
-    _dotted = _base + '.' + _member
-    if gen._submodule_source_path(_dotted):
-        # The plain-`import` pre-pass records only the BOUND name (`pkg`),
-        # and the full dotted target is registered later, after the toplevel
-        # body is lowered — so register it here, as the module-globals pass
-        # will (same dict, same shape, first writer wins).
-        if _dotted not in gen._module_alias_names:
-            if _dotted not in gen.imported_symbols:
-                gen.imported_symbols[_dotted] = {
-                    'module': _dotted, 'return_type': 'unknown',
-                }
-            gen._module_alias_names.add(_dotted)
-        return _dotted
-    # Otherwise the receiver's base is a module whose own namespace binds
-    # `member` to a module (`import helper as h` + `helper: import impl as
-    # sub`). Resolve through the base's REAL module, not its local alias.
-    _info = (getattr(gen, 'imported_symbols', None) or {}).get(_base)
-    _base_ref = ((_info.get('module') if isinstance(_info, dict) else None)
-                 or _base)
-    return resolve_module_attr_ref(gen, _base_ref, _member)
-
-
-def _module_ref_is_source(gen, ref: str, base_path: str) -> bool:
-    """Does `ref` name a real module FILE reachable from the module whose
-    source is `base_path`? Used to tell a `from PKG import name` that binds
-    a SUBMODULE from one that binds an ordinary function/constant of the
-    same name: only the former makes `PKG.name.attr` a module attribute
-    read."""
-    if not ref:
-        return False
-    try:
-        import imports as _imp
-        if _imp.resolve_source(ref):
-            return True
-    except Exception:
-        pass
-    try:
-        if gen._submodule_source_path(ref):
-            return True
-    except Exception:
-        pass
-    # A RELATIVE from-import is resolved against the module that wrote it,
-    # whose directory is the only correct place to look: the current
-    # file's directory is a different package whenever the caller is not
-    # the base module itself. `_abs_module` already turned `.sub` into
-    # `pkg.sub`; its leaf file lives beside the declaring module's file
-    # (`pkg/` for both `pkg/__init__.py` and `pkg/hub.py`).
-    _parts = ref.split('.') if ref else []
-    _leaf = _parts[len(_parts) - 1] if _parts else ''
-    _dir = os.path.dirname(base_path or '')
-    if _dir and _leaf:
-        for _cand in (os.path.join(_dir, _leaf + '.py'),
-                      os.path.join(_dir, _leaf, '__init__.py'),
-                      os.path.join(_dir, _leaf + '.mojo'),
-                      os.path.join(_dir, _leaf, '__init__.mojo')):
-            if os.path.isfile(_cand):
-                return True
-    return False
 
 def _reexported_defining_qualifier(gen, module: str, name: str,
                                    kind: str = 'fn') -> str:
@@ -2354,9 +1114,10 @@ def _note_struct_attr_alias(gen, module: str, alias: str, member: str) -> str | 
         `UnaryOp.operand` for a negative-step `range` by calling a NULL
         class value through `mojo_fnptr_call_1`.
 
-    The confirmation is that the aliased module itself defines `member` as a
-    class (`module_member_is_struct`), and that the class is one this compile
-    registered (`struct_field_types`). The base test is
+    No home-module confirmation, unlike the from-import spelling: there the
+    bare name could be an unrelated function, whereas `module.member` names
+    the attribute explicitly, so `member in struct_field_types` plus a base
+    that is a real module marker IS the confirmation. The base test is
     `gen._module_alias_names` — the set the plain-`import X as Y` scan
     fills, and the only one that means "namespace, not value"
     (`imported_symbols` also holds every `from X import name` binding, so
@@ -2367,14 +1128,6 @@ def _note_struct_attr_alias(gen, module: str, alias: str, member: str) -> str | 
     if member not in gen.struct_field_types:
         return None
     if module not in getattr(gen, '_module_alias_names', ()):
-        return None
-    # `member in struct_field_types` is a TU-wide bare-name test: a class of the
-    # IMPORTER with the same name would pass it, and `f = h.double_it` (where
-    # `h` is a module that defines only a FUNCTION `double_it`) then recorded
-    # `f -> double_it`, so every later `f(21)` built the importer's class
-    # instead of calling the function. The aliased module has to define the
-    # class itself; that is the confirmation the comment above relies on.
-    if not module_member_is_struct(gen, module, member):
         return None
     if module in gen.var_types or module in gen.struct_field_types:
         return None
@@ -2387,17 +1140,12 @@ def _note_struct_attr_alias(gen, module: str, alias: str, member: str) -> str | 
 
 def _note_struct_import_alias(gen, module: str, alias: str, orig_name: str) -> str | None:
     """Record `alias -> orig_name` in `gen._struct_import_aliases` when
-    `from <module> import <orig_name> [as <alias>]` names a CLASS, and return
+    `from <module> import <orig_name> as <alias>` names a CLASS, and return
     the real bare name it was recorded under (or None).
 
     One implementation for both spellings that need it — the module-scope
     `_register_sym` and the function-scoped `_gen_stmt_FromImportStmt` — so
-    the two can never disagree about what a class import means. The
-    UNALIASED spelling is a class binding too (`from module_loader import
-    ModuleLoader`, the `bootstrap-stage2-cc` shape); treating it as an
-    imported FUNCTION made the constructor call site emit `C (...)` against
-    the class's own typedef and every read of the class value a weak
-    "unavailable in compiled mode" stub.
+    the two can never disagree about what an aliased class import means.
 
     Two gates keep this off the hot path, because the alternative (a probe
     per `from X import Y`) would re-parse an import for every imported
@@ -2409,58 +1157,24 @@ def _note_struct_import_alias(gen, module: str, alias: str, orig_name: str) -> s
       BEFORE any import registration runs, so membership here is a free
       dict test and says "some module in this closure defines a struct
       with exactly this name".
-    * when it is NOT there, the name is confirmed against the named
-      module's own source (`_find_imported_struct` — the parser, not the
-      closure table), and the class's REAL parsed StructDef + method
-      signatures are published into this gen (`_publish_imported_class`).
-      That is the case the closure table cannot see: a class whose defining
-      module a sibling subtree compiled, or an ancestor is still compiling
-      (the function-scoped-import-in-a-cycle shape on
-      `bootstrap-stage2-cc`). An import that is not a class in that module
-      still costs one scan of its cached statements and nothing else.
-    * that membership (or the published layout) is then CONFIRMED against
-      `module`'s own source, by the same re-export-hop walk
-      `_find_struct_home_module` already does. Without the confirmation a
-      `from mod_b import f` for a FUNCTION `f` would be captured whenever
-      some other module happens to declare a struct also named `f`, and
-      `f(...)` would then construct that struct instead of calling the
-      function. With it, the answer is "the class really is reachable from
-      the module the import statement names", so a same-named struct in an
-      unrelated module is not enough.
+    * that membership is then CONFIRMED against `module`'s own source, by
+      the same re-export-hop walk `_find_struct_home_module` already does.
+      Without the confirmation a `from mod_b import f` for a FUNCTION `f`
+      would be captured whenever some other module happens to declare a
+      struct also named `f`, and `f(...)` would then construct that struct
+      instead of calling the function. With it, the answer is "the class
+      really is reachable from the module the import statement names", so
+      a same-named struct in an unrelated module is not enough.
 
     The C-keyword rename (`auto` -> `_kw_auto`, `module_gen.py`'s
     `_c_kw_struct_renames`) is applied to the RECORDED name, because the
     consumer (the constructor dispatch) applies it to the name it is
     handed before looking it up, and both must agree.
     """
-    if not alias:
-        return None
-    # The compiler's OWN self-host type is never class-bound here:
-    # `GimpleGen`'s tables come from the self-host registries (a frozen
-    # signature table, a synthetic layout whose real node only takes the
-    # bare name over), and the pre-fix behaviour for an import of it is what
-    # every file in the compiler's own closure already relies on. Measured
-    # on the emit_resolve closure: recording `GimpleGen` as a class here
-    # turned a call site the closure lowers as an opaque 0 into a real
-    # `_alloc_GimpleGen` in a module section whose `_classattr_GimpleGen__*`
-    # definitions land much later — 200 hard C errors. Same exemption
-    # `_struct_method_qualifier` already makes for it.
-    if orig_name == 'GimpleGen':
+    if not alias or alias == orig_name:
         return None
     if orig_name not in gen.struct_field_types:
-        if _find_imported_struct(gen, module, orig_name) is None:
-            return None
-        if not gen._publish_imported_class(module, orig_name):
-            return None
-    else:
-        # The layout is already in the shared table, but it may have been
-        # registered by a SIBLING subtree's compile — in which case this
-        # gen's own per-module tables (`func_return_types` is re-seeded per
-        # `gen_module`) have no method signatures and `C(...).m()` lowers
-        # through the dynamic dispatch. Publishing them is best-effort: a
-        # class from an un-inlined module (a dylib's) has a layout but no
-        # in-unit methods, and that must keep working exactly as before.
-        gen._publish_imported_class(module, orig_name)
+        return None
     if not gen._find_struct_home_module(module, orig_name):
         return None
     _real = gen._c_kw_struct_renames.get(orig_name, orig_name)
@@ -2528,7 +1242,7 @@ def _home_signature_ctypes(gen, module: str, fs) -> list:
         return pts
     out = list(pts)
     for _i, (_pn, _pt) in enumerate(params):
-        if gimple_ctypes.TypeLattice.is_word(out[_i]) and isinstance(_pt, str):
+        if out[_i] == 'int64_t' and isinstance(_pt, str):
             _base = _pt.split('[', 1)[0].strip()
             if _base in structs:
                 out[_i] = 'struct ' + _base + ' *'
@@ -2882,13 +1596,13 @@ def _struct_method_qualifier(gen, struct_name: str) -> str:
     # identifier. _func_qualifier (the free-function analog of this
     # method) already sanitizes for exactly this reason (BUG-2026-049);
     # this struct-method sibling was missed at the time, so a struct
-    # DEFINED in a dotted-package module (e.g. `compiler.ast_rewrite`)
-    # got an unsanitized qualifier like "compiler.ast_rewrite" here,
+    # DEFINED in a dotted-package module (e.g. `transpiler.ast_rewrite`)
+    # got an unsanitized qualifier like "transpiler.ast_rewrite" here,
     # producing an invalid C function name
-    # (`compiler.ast_rewrite_Rewriter__rewrite_param_list_ids`) that
+    # (`transpiler.ast_rewrite_Rewriter__rewrite_param_list_ids`) that
     # GCC's parser chokes on at the literal '.' — and, once desynced,
     # goes on to misparse unrelated later lines in the same function
-    # (BUG-2026-052: the "'compiler' undeclared" errors reported deep
+    # (BUG-2026-052: the "'transpiler' undeclared" errors reported deep
     # inside a docstring are that parser desync, not a real reference to
     # an undefined symbol). See _func_qualifier's own comment for the
     # same fix applied to the free-function case.
@@ -3446,7 +2160,8 @@ def _selfhost_parsed_source(_f: str) -> list:
         try:
             with open(_f) as _fh:
                 _src = _fh.read()
-            _entry = parse_module_source(_src, _f)
+            _entry = ast_rewriter.rewrite(
+                Parser(py_tokenize(_src)).with_filename(_f).parse_module())
         except Exception:
             _entry = _PARSE_FAILED
         _SELFHOST_PARSE_CACHE[_ck] = _entry
@@ -3468,25 +2183,3 @@ def _selfhost_files_key(_files: list) -> str:
 # Result cache for the passes above, keyed `<pass>#<files fingerprint>`.
 _SELFHOST_EXTRA_FIELD_CACHE: dict = {}
 
-
-class ClosureLoader:
-    """The `load(ref, importer_path)` the whole-closure type solver uses
-    (bugs/GIR_type_solver.md, 2.3).
-
-    It returns the file `_compile_imported_module` compiles for `ref`: the first
-    existing candidate of `_module_candidate_paths_from`, the same lookup the compile
-    uses, parsed by the same helper. A precompiled `.mojoc` artifact, or no candidate
-    at all, is an external module: None. The solver and the compile therefore see
-    one tree per module."""
-
-    def __init__(self, gen):
-        self.gen: object = gen
-
-    def resolve(self, ref: str, importer_path: str):
-        """A ModuleFile for `ref` as the compile would load it, or None (external)."""
-        for path in self.gen._module_candidate_paths_from(ref, importer_path):
-            if os.path.exists(path):
-                if path.endswith('.mojoc'):
-                    return None
-                return ModuleFile(os.path.abspath(path), parse_module_file(path))
-        return None

@@ -342,70 +342,25 @@ def validate_check_output(has_stdout_kw: int, has_check_kw: int,
     return validate_run(has_input, has_stdin, capture_output, 1, 0)
 
 
-# ── the request struct (single parameter for ABI compliance) ────────────────
-# `run` has 14 parameters which exceeds the ABI register budget (6 on x86-64,
-# 8 on arm64).  Packing them into a single struct makes it one word (the frame
-# address of the struct) — the same convention used for all multi-field values
-# on this path.
-struct RunRequest:
-    """Packed arguments for `subprocess.run`.
-
-    All fields use `int` as a generic placeholder — the struct is never
-    instantiated in the formal model (the function is admitted and exits), so
-    the types only need to parse correctly for the ABI (one word for the
-    struct's frame address).
-    """
-    var args: int
-    var capture_output: bool
-    var text: bool
-    var timeout: float
-    var check: bool
-    var input: int
-    var cwd: str
-    var env: int
-    var stdout: int
-    var stderr: int
-    var stdin: int
-    var shell: bool
-    var errors: str
-    var encoding: str
-
-    def __init__(self, args: int, capture_output: bool = False, text: bool = False,
-                 timeout: float = 0.0, check: bool = False, input: int = 0,
-                 cwd: str = "", env: int = 0, stdout: int = 0,
-                 stderr: int = 0, stdin: int = 0, shell: bool = False,
-                 errors: str = "", encoding: str = ""):
-        self.args = args
-        self.capture_output = capture_output
-        self.text = text
-        self.timeout = timeout
-        self.check = check
-        self.input = input
-        self.cwd = cwd
-        self.env = env
-        self.stdout = stdout
-        self.stderr = stderr
-        self.stdin = stdin
-        self.shell = shell
-        self.errors = errors
-        self.encoding = encoding
-
-
 # ── the decidable half: return shapes ────────────────────────────────────────
 
 struct CompletedProcess:
     """`subprocess.CompletedProcess` — one field here so `.returncode` is a
     field access through a one-field struct (the receiver IS its field)."""
-    var returncode: int
+    var returncode: int = 0
+    var stdout: str = ""
+    var stderr: str = ""
 
-    def __init__(self, returncode: int):
+    def __init__(self, args=0, returncode=0, stdout="", stderr=""):
         self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = stderr
 
-def completed_process_returncode(status: CompletedProcess) -> int:
+def completed_process_returncode(status) -> int:
     """`CompletedProcess(args, returncode).returncode`: the status word."""
     return status.returncode
 
-def check_returncode(status: CompletedProcess) -> int:
+def check_returncode(status) -> int:
     """`CompletedProcess.check_returncode()`: `ARG_OK`, or `ARG_NONZERO_STATUS`.
 
     Decided, not admitted, because it is a function of the status word alone:
@@ -507,16 +462,15 @@ def _admitted(what: str) -> int:
 
 @admitted("the child's exit status word: 0..255 for a normal exit, or -N for a death by signal N")
 def run(args, capture_output=0, text=0, timeout=0, check=0, input=0, cwd="",
-        env=0, stdout=0, stderr=0, stdin=0, shell=0, errors="", encoding="") -> CompletedProcess:
-    """`subprocess.run(argv, capture_output=...)`: run a program, wait, report.
+        env="", stdout=0, stderr=0, stdin=0, shell=0, errors="", encoding="") -> CompletedProcess:
+    """`subprocess.run(argv, capture_output=…)`: run a program, wait, report.
 
-    Individual parameters matching CPython's signature. The formal model's
-    argument binding logic doesn't understand the `RunRequest` packing pattern,
-    so we use individual parameters. The formal model supports up to 24
-    incoming arguments (8 in registers, rest on stack for ARM64).
+    Returns a `CompletedProcess` (a one-field struct) whose `.returncode` is
+    the child's exit status. The admitted answer is the status word wrapped in
+    that struct shape so that `r.returncode` field access works.
     """
     rc = _admitted("subprocess.run")
-    return CompletedProcess(rc)
+    return CompletedProcess(args, rc, "", "")
 
 @admitted("the child's exit status word: 0..255 for a normal exit, or -N for a death by signal N; a non-zero status is returned rather than raised")
 def call(args, timeout=0, cwd="", env="", shell=0) -> int:

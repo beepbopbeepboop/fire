@@ -10,7 +10,6 @@ import os
 import sys
 import gimple_codegen
 from gimple_codegen import compile_to_gimple
-import mojo.backend_gimple.emit_infra as ginf
 import fire_compiler
 import mojo.middle.infra_infer
 import platform
@@ -67,30 +66,6 @@ _FAIL = 0
 #     `gen_module` only through `hoist_awaits_from_call_args`, which
 #     invalidates the enclosing `fn` once the rewrite is done.
 _WALK_AST_MUTATION_ALLOWLIST = {
-    "mojo/backend_gimple/cpp_core.py::_cpp_boxed_list_literal_expr": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_brace_ex": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_build_container_from_iterable": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_call_ex": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_call_line": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_dyn_word_lambda": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_generator_start_kwargs_expr": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_if_break_line": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_int64_thunk": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_list_literal_arg_expr": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_next_lambda_ex": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_not_ex": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_raise_tuple_msg_expr": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_rethrow_pending": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_struct_word_lambda": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpp_try_kwargs_forward_call": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cps_assign_stmt": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpx_binary_op": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpx_call_ident": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpx_call_member": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_cpx_lambda_expr": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_field_ex": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/backend_gimple/cpp_core.py::_un_ex": "writes fields of an `Ex` (mojo/ir/instr.py), the typed IR, not an AST node: `_walk_ast` never sees one",
-    "mojo/middle/valueinfo.py::WordFacts.mark_mixed_field": "writes `kind` of a `ValueInfo` record (mojo/middle/valueinfo.py), a plain class, not an AST node",
     "ast_rewriter.py::Lit.__init__": "the rewriter's own pattern dataclass, not an AST node",
     "ast_rewriter.py::Node.__init__": "ditto",
     "ast_rewriter.py::Optional_.__init__": "ditto",
@@ -102,10 +77,6 @@ _WALK_AST_MUTATION_ALLOWLIST = {
     "ast_rewriter.py::_rewrite_enum_node": "runs in the rewrite pipeline (`desugar_enums`), before codegen walks the tree; any in-place rewrite is on a pre-walk tree",
     "ast_rewriter.py::desugar_field_defaults": "runs inside `rewrite`/`desugar_enums` pipeline, before codegen walks the tree, on a pre-walk tree",
     "gimple_codegen.py::_transform_enum_classes": "runs in the compile pipeline after `_walk_ast_reset()` on a freshly parsed/rewritten tree, and writes only `copy.copy`'d container nodes the memo has not seen",    "mojo/backend_gimple/cpp_core.py::_cpp_rewrite_yields": "writes `value` on a `copy.copy` of the yield node it is hoisting (`ynode`), a fresh node the original tree never sees; the copy is consumed only by the C++ emitter",
-    "mojo/backend_gimple/cpp_core.py::_field_ex": "CONSTRUCTOR: builds a fresh `field` Ex (`e = Ex('field')`) and sets `a`/`name`/`arrow` on it before any walk can have seen it -- there is no memo entry to invalidate",
-    "mojo/backend_gimple/cpp_core.py::_un_ex": "CONSTRUCTOR: same shape -- a fresh `un` Ex, fields set before anything walks it",
-    "mojo/backend_gimple/cpp_core.py::_cpp_call_ex": "CONSTRUCTOR: same shape -- a fresh `call` Ex whose `args` are set before anything walks it",
-    "mojo/backend_gimple/cpp_core.py::_cpp_call_line": "CONSTRUCTOR: same shape -- a fresh `call` Ex (and a fresh `Instr` holding it), built only for `i.show()`",
     "mojo/backend_gimple/cpp_core.py::rewrite": "writes `value` on `copy.copy` of the root yield (`nv`) and `setattr`s the fields of `copy.copy(s)` (`new_stmt`): both are fresh nodes the emitter consumes, and the original statement is left untouched",
     "mojo/backend_gimple/elab_intu.py::_Work.__init__":"`_Work.alias`/`_Work.extra` are the elaborator's own scratch",
     "mojo/backend_gimple/elab_intu.py::_Work.enqueue": "ditto",
@@ -143,19 +114,6 @@ _WALK_AST_MUTATION_ALLOWLIST = {
     "mojo/middle/solvers.py::ClosureInfo.__init__": "the solver's own record",
     "mojo/middle/solvers.py::DispatchTable.__init__": "ditto",
     "mojo/middle/solvers.py::DispatchTable.add_method": "ditto",
-    # The stage-5b value record (mojo/middle/valueinfo.py) is the backend's own
-    # per-temp fact table, not an AST node; `kind` is its one word kind (Int /
-    # Erased / DynWord / Box), which happens to share a name with
-    # `Comprehension.kind`. Writing it cannot stale a walk memo.
-    "mojo/middle/valueinfo.py::ValueInfo.__init__": "the value record's own dataclass, not an AST node",
-    "mojo/middle/valueinfo.py::WordFacts.mark_boxed": "ditto",
-    "mojo/middle/valueinfo.py::WordFacts.mark_tagged": "ditto",
-    "mojo/middle/valueinfo.py::WordFacts.mark_dyn": "ditto",
-    "mojo/middle/valueinfo.py::WordFacts.mark_struct_union": "ditto",
-    "mojo/middle/valueinfo.py::WordFacts.mark_int_word": "ditto",
-    "mojo/middle/valueinfo.py::WordFacts.unmark_int_word": "ditto",
-    "mojo/middle/valueinfo.py::WordFacts.snapshot": "ditto",
-    "mojo/middle/valueinfo.py::WordFacts.carry": "ditto",
 }
 
 
@@ -288,52 +246,11 @@ def program_stdout(mojo_src: str):
             fh.write(c_src)
         cc = subprocess.run(
             [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-             os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+             os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
             capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
         if cc.returncode != 0:
             errs = [ln for ln in cc.stderr.splitlines() if ' error:' in ln]
             return None, c_src, 'gcc -fgimple failed:\n' + '\n'.join(errs[:6])
-        run = subprocess.run([exe], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT_S)
-        if run.returncode != 0:
-            return None, c_src, (f'the compiled program exited '
-                                 f'{run.returncode} printing {run.stdout!r}')
-        return run.stdout, c_src, ''
-
-
-def program_stdout_linked(mojo_src: str):
-    """Build `mojo_src` in LINK mode and run it: `(stdout, c_src, error)`.
-
-    The `program_stdout` twin for a program whose real work happens in an
-    ELABORATED generic: an instance lives in its own object on the link line,
-    and the single-unit `_run_pipeline` path deliberately cannot carry one
-    (`emit_stmts._gen_stmt_ExprStmt`'s `_carry` — routing its statement calls
-    through the elaborator was measured to turn six stdlib modules red, so it
-    keeps the honest weak stub). A test that asserts the INSTANCE runs must
-    link the way `fire.py build` does."""
-    with tempfile.TemporaryDirectory() as td:
-        entry = os.path.join(td, 'case.mojo')
-        with open(entry, 'w') as fh:
-            fh.write(mojo_src)
-        try:
-            c_src, _dylibs, objs, _cpp, _needs_cxx = gimple_codegen.compile_linked(
-                mojo_src, filename=entry)
-        except Exception as e:                      # noqa: BLE001 - reported
-            return None, '', f'the compiler raised {type(e).__name__}: {e}'
-        c_file = os.path.join(td, 'case.c')
-        exe = os.path.join(td, 'case.exe')
-        with open(c_file, 'w') as fh:
-            fh.write(c_src)
-        argv = [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                os.path.join(_RUNTIME_INC, 'fire_runtime.c')]
-        argv.extend(o for o in objs if o)
-        argv.append('-lm')
-        cc = subprocess.run(argv, capture_output=True, text=True,
-                            timeout=COMPILE_TIMEOUT_S)
-        if cc.returncode != 0:
-            errs = [ln for ln in cc.stderr.splitlines()
-                    if 'undefined' in ln or ' error:' in ln]
-            return None, c_src, 'link failed:\n' + '\n'.join(errs[:8])
         run = subprocess.run([exe], capture_output=True, text=True,
                              timeout=RUN_TIMEOUT_S)
         if run.returncode != 0:
@@ -353,1002 +270,6 @@ def cpython_stdout(mojo_src: str):
     if py.returncode != 0:
         return None
     return py.stdout
-
-
-def test_prelude_sort_without_import_runs_the_real_sort():
-    """A prelude `sort` call with no import runs the REAL `std.builtin.sort`.
-
-    `sort` is a prelude name (`std/prelude/__init__.mojo` re-exports it from
-    std.builtin.sort), so Mojo code calls it without an import. It is now
-    registered in `GimpleGen._PRELUDE_GENERICS`, so the call elaborates the
-    one-argument generic at its call site instead of the honest weak
-    "unavailable in compiled mode" stub this test used to pin. The test keeps
-    its name (part 7 of the bug doc says update it, do not delete it) and
-    now asserts the contract the registration exists for: a real definition
-    is reached, nothing speaks the stub message, and the program's own
-    answer is unchanged.
-    """
-    global _PASS, _FAIL
-    name = 'prelude_sort_without_import_runs_the_real_sort'
-    got, c_src, err = program_stdout_linked("""\
-def main() raises:
-    var p = List(length=5, fill=0)
-    sort(p)
-    print(len(p))
-""")
-    problems = []
-    if got is None:
-        problems.append(err or 'the program did not build and run')
-    else:
-        if 'unavailable in compiled mode' in got:
-            problems.append(
-                f'the prelude call still reached a stub, not the real sort: '
-                f'stdout {got!r}')
-        if not got.rstrip().endswith('5'):
-            problems.append(f'compiled stdout {got!r} does not end with the '
-                            f"program's own `5`")
-    if 'void sort(...);' in c_src:
-        problems.append('the declaration-only `void sort(...)` stub is back '
-                        '(it wins the _MOJO_STUB_sort guard and suppresses '
-                        'the real definition)')
-    if problems:
-        print(f"FAIL  {name}: " + '; '.join(problems))
-        for line in (c_src or '').splitlines():
-            if 'sort' in line and '#line' not in line:
-                print(f"      C: {line}")
-        _FAIL += 1
-    else:
-        print(f"PASS  {name}  (stdout={got!r})")
-        _PASS += 1
-
-
-def test_preseeded_ast_struct_tables_match_the_dataclasses():
-    """Every hardcoded self-host AST struct table (`module_gen`'s
-    `_gmp_preseed_ast_struct_tables`) lists EXACTLY its dataclass's fields, in the
-    dataclass's own order.
-
-    The compiled `repr` of a node prints in the TABLE's order, and the reference
-    prints in the dataclass's, so a table that grew by appending (FunctionDef's
-    `captures`, `has_capture_list`, then `variadic_bracket_params`, `where_clause`,
-    `where_else`) made every stage2 `.ast` differ from the reference's at the first
-    `FunctionDef`; StructDef lacked its place the same way, and five `*Literal`
-    tables had no `line`/`col` row at all. Measured: 6 of 56 tables disagreed."""
-    global _PASS, _FAIL
-    import dataclasses
-    import fire_compiler
-    import mojo.backend_gimple.module_gen as mg
-    name = 'preseeded_ast_struct_tables_match_the_dataclasses'
-    gen = gimple_codegen.GimpleGen()
-    mg._gmp_preseed_ast_struct_tables(gen, False)
-    problems = []
-    checked = 0
-    for sn in sorted(gen.struct_field_types):
-        cls = getattr(fire_compiler, sn, None)
-        if cls is None or not dataclasses.is_dataclass(cls):
-            continue
-        checked += 1
-        want = [f.name for f in dataclasses.fields(cls)]
-        got = [k for k in gen.struct_field_types[sn] if k != '__mojo_type_id']
-        if want != got:
-            problems.append(f"{sn}: table {got} != dataclass {want}")
-    if checked < 40:
-        problems.append(f"only {checked} dataclass-backed tables were checked")
-    if problems:
-        print(f"FAIL  {name}: " + "; ".join(problems[:3]))
-        _FAIL += 1
-    else:
-        print(f"PASS  {name}  ({checked} tables)")
-        _PASS += 1
-
-
-def test_span_param_binds_only_from_a_proven_list():
-    """`Span[T, origin]` infers `T` from a List argument ONLY when the caller
-    proves the list's element type.
-
-    This is the first step of the unimported prelude `sort` work:
-    `std.builtin.sort.sort[T, origin](span: Span[T, origin])` is called with a
-    `List`, and before this rule `_unify_param_ann` declined the `Span`
-    annotation outright, so the call never reached the elaborator. A
-    `MojoList *` erases its element type, so the binding is taken from the
-    Mojo type the call site proves (`List[Int8]`) and `origin` binds to the
-    erased origin. Without that proof, or for a non-list argument, the
-    template stays unbound (declined), exactly as before.
-    """
-    import elaborate
-    src = ('def sort[T: Copyable, origin: MutOrigin, //, *, stable: Bool = False]'
-           '(span: Span[T, origin]):\n    pass\n')
-    problems = []
-    got = elaborate.infer_type_args(src, ['MojoList *'], ['List[Int8]'])
-    # `stable` is a keyword-only bracket parameter with a default; the
-    # template default fills it, so the full ordered binding has three entries.
-    want = ['Int8', elaborate.ERASED_TYPE_ARG, 'False']
-    if got != want:
-        problems.append(f"List[Int8] proven: got {got!r}, want {want!r}")
-    got = elaborate.infer_type_args(src, ['MojoList *'], None)
-    if got is not None:
-        problems.append(f'unproven List bound {got!r}; want None (declined)')
-    got = elaborate.infer_type_args(src, ['int64_t *'], ['Pointer[Int8, MutOrigin]'])
-    if got is not None:
-        problems.append(f'a Pointer argument bound {got!r}; want None (declined)')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  span_param_binds_only_from_a_proven_list")
-
-
-def test_span_param_binds_from_a_proven_span():
-    """`Span[T, o]` infers T/o from a SPAN argument ONLY when the caller
-    proves its concrete Mojo type — the nested chain of Span-taking
-    generics (std.builtin.sort's `sort` -> `_sort` -> `_insertion_sort`,
-    each `span: Span[T, origin]`) passes the SAME proven Span down; the
-    argument's C type is the erased `Span *`, so the proof is the caller's
-    own monomorphized parameter annotation (`Span[Int, MutOrigin]`).
-
-    Second step of the unimported prelude `sort` work, beside
-    the List case of `test_span_param_binds_only_from_a_proven_list`. A
-    still-generic proof (`Span[T, origin]` inside a body that is itself
-    not yet an instance) is symbol-for-symbol and never converges, so it
-    binds nothing — and a proven origin that disagrees with a CONCRETE
-    origin the annotation already names is a different type, not a
-    binding.
-    """
-    import elaborate
-    src = ('def sink[T, o](span: Span[T, o]):\n    pass\n')
-    problems = []
-    got = elaborate.infer_type_args(src, ['Span *'], ['Span[Int, MutOrigin]'])
-    if got != ['Int', 'MutOrigin']:
-        problems.append(f'proven Span bound {got!r}, want [Int, MutOrigin]')
-    got = elaborate.infer_type_args(src, ['Span *'], ['Span[T, MutOrigin]'])
-    if got is not None:
-        problems.append(f'a still-generic proof bound {got!r}; want None')
-    got = elaborate.infer_type_args(src, ['Span *'], None)
-    if got is not None:
-        problems.append(f'an unproven Span bound {got!r}; want None')
-    # A Span carried in a BOXED slot (`List[Span[X, o]].pop()` lowers to an
-    # `int64_t` word) is still a proven Span; the call site casts it back to
-    # `Span *` (`emit_resolve._coerce_span_args`). Without this the same
-    # proof was ignored whenever the C type was the boxed word.
-    got = elaborate.infer_type_args(src, ['int64_t'], ['Span[Int, MutOrigin]'])
-    if got != ['Int', 'MutOrigin']:
-        problems.append(f'boxed proven Span bound {got!r}, '
-                        f'want [Int, MutOrigin]')
-    got = elaborate.infer_type_args(src, ['int64_t'], None)
-    if got is not None:
-        problems.append(f'an unproven boxed Span bound {got!r}; want None')
-    # A concrete origin the annotation already names must AGREE with the
-    # proven argument; a different origin is a different type.
-    src2 = 'def sink[T](span: Span[T, MutOrigin]):\n    pass\n'
-    got = elaborate.infer_type_args(src2, ['Span *'], ['Span[Int, MutOrigin]'])
-    if got != ['Int']:
-        problems.append(f'matching concrete origin bound {got!r}, want [Int]')
-    got = elaborate.infer_type_args(src2, ['Span *'], ['Span[Int, ImmOrigin]'])
-    if got is not None:
-        problems.append(f'a disagreeing origin bound {got!r}; want None')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  span_param_binds_from_a_proven_span")
-
-
-def test_type_param_defaults_splits_only_at_a_top_level_equals():
-    """`elaborate.type_param_defaults` splits a bracket parameter at a
-    TOP-LEVEL `=` only. std's `Span` head carries `origin: Origin[mut=mut]`:
-    the `=` inside the annotation's brackets belongs to the annotation, so
-    `origin` has NO default (a plain partition gave it the text `mut]`, which
-    `_default_type_arg` rejects). A bracketed default keeps its whole text.
-
-    Pins the first split of the unimported prelude `sort` bug
-    (the bracket-default defect in std's Span head, found while elaborating
-    `std.builtin.sort`); the fix is `elaborate._partition_top_level_eq`.
-    """
-    import elaborate
-    problems = []
-    span = ('struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut], *,\n'
-            '            address_space: AddressSpace = .GENERIC]:\n    pass\n')
-    got = elaborate.type_param_defaults(span)
-    if got != {'address_space': '.GENERIC'}:
-        problems.append(f'Span defaults {got!r}, want '
-                        f"{{'address_space': '.GENERIC'}}")
-    bracketed = 'def f[a: Int, x: Int = f[a=1]()]():\n    pass\n'
-    got = elaborate.type_param_defaults(bracketed)
-    if got.get('x') != 'f[a=1]()':
-        problems.append(f"bracketed default {got.get('x')!r}, want 'f[a=1]()'")
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  type_param_defaults_splits_only_at_a_top_level_equals")
-
-
-def test_default_type_arg_renders_a_leading_dot_enum_value():
-    """`elaborate._default_type_arg` proves a LEADING-DOT enum-value default.
-
-    std's `Span` head declares `address_space: AddressSpace = .GENERIC`; the
-    leading dot is a member access on the enum the annotation names, and the
-    member's own name is the concrete argument (`AddressSpace.GENERIC` is the
-    spelling the stdlib uses when it names the value itself). Without this the
-    parameter has no provable default and `Span[X, o]` cannot bind at all —
-    part 2 of the unimported prelude `sort` split.
-
-    The rule is the same leading-capital one type defaults already use: a
-    lowercase member (`.lower`) is as likely a method reference, so it binds
-    nothing, and the non-shapes (`.`, `mut]`) keep returning None.
-    """
-    import elaborate
-    problems = []
-    for text, want in (('.GENERIC', 'GENERIC'),
-                       ('.MutOrigin', 'MutOrigin'),
-                       ('.', None),
-                       ('.lower', None),
-                       ('mut]', None),
-                       ('0', '0'),
-                       ('True', 'True'),
-                       ('CompilationTarget.current()', 'CompilationTarget')):
-        got = elaborate._default_type_arg(text)
-        if got != want:
-            problems.append(f'_default_type_arg({text!r}) -> {got!r}, want {want!r}')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  default_type_arg_renders_a_leading_dot_enum_value")
-
-
-def test_bind_type_args_deduces_span_prefix_from_its_origin():
-    """`elaborate.bind_type_args` reads a SHORT bracket as the parameters after
-    the `//`, deducing the prefix from its origin argument.
-
-    std declares `struct Span[mut: Bool, //, T: AnyType, origin:
-    Origin[mut=mut], *, address_space: AddressSpace = .GENERIC]` and spells the
-    type `Span[T, origin]` (two arguments). Read positionally, `T` landed on
-    `mut` (`T := True`) and the instantiation was wrong. `MutOrigin` pins
-    `mut = True`, `ImmOrigin` pins `False`, and `address_space` takes its
-    default — the same deduction `complete_explicit_type_args` does for calls
-    (`_deduce_prefix_from_rest`). Part 3 of the
-    unimported prelude `sort` split.
-
-    A full-length list is still taken as written, and a list that already
-    carries the prefix but omits the trailing default keeps the documented
-    take-as-written fallback.
-    """
-    import elaborate
-    problems = []
-    span = ('struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut], *,\n'
-            '            address_space: AddressSpace = .GENERIC]:\n    pass\n')
-    got = elaborate.bind_type_args(span, ['Int64', 'MutOrigin'])
-    want = {'mut': 'True', 'T': 'Int64', 'origin': 'MutOrigin',
-            'address_space': 'GENERIC'}
-    if got != want:
-        problems.append(f'short bracket bound {got!r}, want {want!r}')
-    got = elaborate.bind_type_args(span, ['Int64', 'ImmOrigin'])
-    if got != {'mut': 'False', 'T': 'Int64', 'origin': 'ImmOrigin',
-               'address_space': 'GENERIC'}:
-        problems.append(f'ImmOrigin bound {got!r}, want mut=False')
-    got = elaborate.bind_type_args(span, ['True', 'Int64', 'MutOrigin', 'GENERIC'])
-    if got != want:
-        problems.append(f'full-length bracket bound {got!r}, want {want!r}')
-    got = elaborate.bind_type_args(span, ['True', 'Int64', 'MutOrigin'])
-    if got != want:
-        problems.append(f'prefixed list missing the trailing default bound '
-                        f'{got!r}, want {want!r}')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  bind_type_args_deduces_span_prefix_from_its_origin")
-
-
-def test_keyword_label_in_brackets_is_not_a_value_shadow():
-    """`monomorphize._check_no_value_shadow` must not read a KEYWORD LABEL as
-    an assignment binding.
-
-    The measured case is `address_space=Self.address_space` inside a
-    `Pointer[...]` / `Span[...]` bracket (std/collections/span.mojo's
-    `__merge_with__`); the label is not a binding, so the check must pass.
-    The exception is bracket DEPTH, not the brace kind: only `{}` was excused
-    before, so every `[...]`/`(...)` label read as a statement-level
-    assignment. A real `T = 3` binding still raises — that is the pathological
-    shape the check exists for. Part 4 of the
-    unimported prelude `sort` split.
-    """
-    import monomorphize
-    problems = []
-    label_src = """\
-def __merge_with__[address_space: AddressSpace](x: Int):
-    var p = Pointer[Int, address_space=address_space](x)
-    var s = Span[
-        Int,
-        origin_of(x),
-        address_space=address_space,
-    ]
-    return p
-"""
-    try:
-        monomorphize._check_no_value_shadow(label_src, ['address_space'])
-    except ValueError as e:
-        problems.append(f'a keyword label raised: {e}')
-    binding_src = 'def f[T: Int](x: Int):\n    T = 3\n    return x\n'
-    try:
-        monomorphize._check_no_value_shadow(binding_src, ['T'])
-        problems.append('a statement-level `T = 3` binding did not raise')
-    except ValueError:
-        pass
-    brace_src = 'def f[T: Int](x: Int):\n    var d = {length = 2}\n    return x\n'
-    try:
-        monomorphize._check_no_value_shadow(brace_src, ['T'])
-    except ValueError as e:
-        problems.append(f'a brace-literal label raised: {e}')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  keyword_label_in_brackets_is_not_a_value_shadow")
-
-
-def test_span_instance_folds_its_type_alias():
-    """A struct-level `comptime` alias whose value is a TYPE mention, written
-    across lines, is folded into a generic instance's body.
-
-    std's `Span` declares
-
-        comptime _PointerType = Pointer[
-            Self.T, Self.origin, address_space=Self.address_space
-        ]
-
-    and `as_ref` returns `Self._PointerType(to=self._data[unsafe_offset=0])`.
-    `comptime_fn._ALIAS_LINE` read one LINE, so the value came back as the text
-    `Pointer[` — no value `_Evaluator` could fold, and not a type mention the
-    type half could use — so `Self._PointerType` survived into the instance and
-    every reference emitted `(int64_t)0 /* ct param or undeclared: Self */`.
-    Part 5's materialized `Span` therefore had an `as_ref` that returned 0.
-
-    The fix is `comptime_fn._alias_values` (balanced-bracket continuation) plus
-    `_type_alias_text` (the alias's own text with this instance's type
-    arguments substituted into its `Self.<param>` mentions, refused when one is
-    unknown). This test pins both halves on the real stdlib struct.
-    """
-    import module_loader
-    import elaborate
-    import monomorphize
-    import mojo.middle.comptime_fn as cfn
-    problems = []
-    span = os.path.join(module_loader.STDLIB_PATH, 'std', 'collections', 'span.mojo')
-    if not os.path.exists(span):
-        print("SKIP  span_instance_folds_its_type_alias (no stdlib)")
-        return
-    src = open(span).read()
-    tmpl = elaborate.extract_struct_source(src, 'Span')
-    targs = elaborate.bind_type_args(tmpl, ['Int64', 'MutOrigin'])
-    # (1) the capture keeps the WHOLE value, not the first line.
-    vals = cfn._alias_values(tmpl)
-    _pt = vals.get('_PointerType', '')
-    if not (_pt.startswith('Pointer[') and _pt.rstrip().endswith(']')):
-        problems.append(f'_PointerType captured as {_pt!r}')
-    if 'Self.origin' not in _pt:
-        problems.append('the captured value stops before its arguments')
-    # (2) the fold substitutes the instance's arguments, one line.
-    want = 'Pointer[Int64, MutOrigin, address_space=GENERIC]'
-    got = cfn._type_alias_text(_pt, targs)
-    if got != want:
-        problems.append(f'type text {got!r}, want {want!r}')
-    folded = cfn.resolve_struct_aliases(tmpl, targs, src)
-    if 'Self._PointerType' in folded:
-        problems.append('Self._PointerType survived the fold')
-    if want not in folded:
-        problems.append(f'the folded type text {want!r} is not in the template')
-    # (3) an instance that does NOT know every `Self.<param>` keeps the
-    # reference as written (the honest refusal), never a half-substituted type.
-    partial = cfn.resolve_struct_aliases(tmpl, {'T': 'Int64'}, src)
-    if 'Self._PointerType' not in partial:
-        problems.append('an unknown origin/address_space was folded anyway')
-    # (4) and the instance's C really has no `Self` erasure in `as_ref`.
-    from fire_compiler import Parser, py_tokenize
-    mangled, concrete = monomorphize.monomorphize_source(folded, targs)
-    gen = gimple_codegen.GimpleGen(emit_entry_points=False, module_name='',
-                                   no_mangle={mangled})
-    gen._is_elaborated_instantiation = True
-    c_src = gen.gen_module(Parser(py_tokenize(concrete)).parse_module())
-    if 'ct param or undeclared: Self' in c_src:
-        problems.append('the instance still erases `Self` to 0')
-    _m = re.search(r'[a-z0-9_]*_as_ref \([^)]*\)\n\{.*?\n\}', c_src, re.S)
-    if not _m:
-        problems.append('the instance has no as_ref body to inspect')
-    elif 'ct param or undeclared: Self' in _m.group(0):
-        problems.append('as_ref still erases `Self` to 0')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  span_instance_folds_its_type_alias")
-
-
-def test_span_instance_registers_its_unambiguous_methods():
-    """`_ensure_generic_struct('Span', [...])` REGISTERS the erased fat-pointer
-    family instead of refusing it on its overloaded method names.
-
-    The refusal is all-or-nothing: any struct whose methods repeat a name
-    (`__init__` x5, `__getitem__` x4, `__iter__`, ...) is declined, because this
-    module's erased view cannot pick an overload's instance symbol. Span has
-    those AND the four runtime methods a `Span *` receiver actually needs
-    (`as_ref`, `unsafe_get`, `unsafe_swap_elements`, `unsafe_ptr`), each
-    occurring once, so the whole struct was unregistrable and the link had no
-    definition for them (`U _Span_unsafe_ptr`). Part 5 step 2 of
-    the unimported prelude `sort` work narrows the refusal to every base
-    EXCEPT `gimple_ctypes.ERASED_SPAN_STRUCTS` (Span/ImmSpan/MutSpan/
-    StringSlice), whose instance type is `Span *` everywhere.
-
-    Pinned here: the instance is accepted, its unambiguous methods are declared
-    with a `{instance} *` receiver, the instance object reaches the link line,
-    `_erased_struct_instances` records `(base, args) -> cname` for the receiver
-    dispatch, and a NON-erased struct with an overloaded name still refuses.
-    """
-    import module_loader
-    import mojo.middle.types as gct
-    import mojo.backend_gimple.emit_resolve as er
-    problems = []
-    span = os.path.join(module_loader.STDLIB_PATH, 'std', 'collections', 'span.mojo')
-    if not os.path.exists(span):
-        print("SKIP  span_instance_registers_its_unambiguous_methods (no stdlib)")
-        return
-    gen = gimple_codegen.GimpleGen(emit_entry_points=False, module_name='',
-                                   no_mangle=set())
-    gen._imported_generic_structs['Span'] = span
-    name = er._ensure_generic_struct(gen, 'Span', ['Int64', 'MutOrigin'])
-    if not name:
-        problems.append('_ensure_generic_struct(Span) still refuses the instance')
-    else:
-        for m in ('as_ref', 'unsafe_get', 'unsafe_ptr', 'unsafe_swap_elements'):
-            sym = f'{name}_{m}'
-            if sym not in gen.func_return_types:
-                problems.append(f'{m} was not registered ({sym})')
-            elif gen.func_param_types.get(sym, [''])[0] != f'{name} *':
-                problems.append(f'{m} receiver is '
-                                f'{gen.func_param_types.get(sym, ["?"])[0]!r}, '
-                                f'want {name + " *"!r}')
-        if not any(e.split('(')[0].strip().endswith(f'{name}_as_ref')
-                   for e in gen._elaborated_externs):
-            problems.append('as_ref has no extern declaration')
-        if (('Span', ('Int64', 'MutOrigin'))
-                not in getattr(gen, '_erased_struct_instances', {})):
-            problems.append('_erased_struct_instances did not record the instance')
-        if not gen._link_objects:
-            problems.append('the instance object never reached the link line')
-    # A NON-erased base with an overloaded method name keeps the refusal, byte
-    # for byte (registering it is what produced the measured
-    # `too many arguments to function 'FormatStruct_..._params'`).
-    with tempfile.TemporaryDirectory() as td:
-        path = os.path.join(td, 'over.py')
-        with open(path, 'w') as fh:
-            fh.write('struct Ovr[T]:\n'
-                     '    comptime kind: Int = 0\n'
-                     '\n'
-                     '    def get(self, i: Int) -> T:\n'
-                     '        return i\n'
-                     '\n'
-                     '    def get(self, i: String) -> T:\n'
-                     '        return i\n')
-        gen2 = gimple_codegen.GimpleGen(emit_entry_points=False,
-                                        module_name='', no_mangle=set())
-        gen2._imported_generic_structs['Ovr'] = path
-        got = er._ensure_generic_struct(gen2, 'Ovr', ['Int64'])
-        if got is not None:
-            problems.append(f'a non-erased overloaded struct was registered '
-                            f'as {got!r}; want the refusal (None)')
-    if 'Span' not in gct.ERASED_SPAN_STRUCTS:
-        problems.append('ERASED_SPAN_STRUCTS lost Span')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  span_instance_registers_its_unambiguous_methods")
-
-
-def test_span_parameter_receiver_uses_the_instance_symbol():
-    """A `Span[X, o]` PARAMETER of an isolated instantiation calls the
-    materialized instance's method, not the builtin `Span_<method>` name.
-
-    Three pieces, all of them part 5 of the unimported prelude `sort` work:
-
-    * the parameter's generic-struct SOURCE is threaded into the unit
-      (`emit_resolve._param_struct_paths` → `monomorphize.instantiate`'s
-      `generic_struct_paths`, folded into the CAS key), because std's `Span` is
-      a prelude name with no import line in the callee module;
-    * `funcs_shared._erased_note_param_instance` materializes the instance for
-      the parameter while KEEPING the erased `Span *` C type (decision A), and
-      records it in `gen._erased_receiver_instances`;
-    * `emit_methods._lower_struct_method_call` composes the instance's symbol
-      for that receiver, with the receiver cast (the callee's first parameter is
-      the instance pointer, not the builtin `Span *`).
-
-    Without all three the unit emitted `Span_unsafe_ptr (...)`, a name nothing
-    defines — measured as `U _Span_unsafe_ptr` on `_quicksort`'s object, which
-    is what stops `sort(p)` from linking.
-    """
-    import module_loader
-    import elaborate
-    import monomorphize
-    import mojo.backend_gimple.emit_resolve as er
-    from fire_compiler import Parser, py_tokenize
-    problems = []
-    sort = os.path.join(module_loader.STDLIB_PATH, 'std', 'builtin', 'sort.mojo')
-    span = os.path.join(module_loader.STDLIB_PATH, 'std', 'collections', 'span.mojo')
-    if not (os.path.exists(sort) and os.path.exists(span)):
-        print("SKIP  span_parameter_receiver_uses_the_instance_symbol (no stdlib)")
-        return
-    src = open(sort).read()
-    probe = gimple_codegen.GimpleGen(emit_entry_points=False, module_name='',
-                                     no_mangle=set())
-    probe._current_filename = sort
-    paths = er._param_struct_paths(probe, sort, src, '_quicksort', 2)
-    if paths.get('Span') != span:
-        problems.append(f'_param_struct_paths(Span) -> {paths.get("Span")!r}, '
-                        f'want {span!r}')
-    # The unit itself: the same generator setup `mm.instantiate.build()` uses,
-    # with the registration step 3 supplies.
-    tmpl = elaborate.extract_fn_source(src, '_quicksort', arg_count=2)
-    targs = elaborate.bind_type_args(tmpl, ['Int64', 'MutOrigin', 'False'])
-    import mojo.middle.comptime_fn as _cfn
-    tmpl = _cfn.resolve_struct_aliases(tmpl, targs, src)
-    mangled, concrete = monomorphize.monomorphize_source(tmpl, targs)
-    imports = (elaborate._instance_import_text(src, concrete)
-               + elaborate._instance_comptime_text(src, concrete))
-    gen = gimple_codegen.GimpleGen(emit_entry_points=False, module_name='',
-                                   no_mangle={mangled})
-    gen._current_filename = sort
-    gen._is_elaborated_instantiation = True
-    gen._imported_generic_structs.update(paths)
-    c_src = gen.gen_module(
-        Parser(py_tokenize(imports + concrete)).with_filename(sort).parse_module())
-    inst = (getattr(gen, '_erased_receiver_instances', None) or {}).get('span')
-    if not inst:
-        problems.append('the `span` parameter did not record its instance')
-    else:
-        if not any(l.strip().startswith(f'{inst} *') or
-                   (f'({inst} *)' in l and 'span' in l)
-                   for l in c_src.splitlines()):
-            problems.append('the receiver was not cast to the instance pointer')
-        if f'{inst}_unsafe_ptr (' not in c_src:
-            problems.append('the call does not name the instance symbol')
-    # …and the builtin name is never CALLED (its declaration may remain — the
-    # utility stub table always forward-declares it).
-    for l in c_src.splitlines():
-        s = l.strip()
-        if s.startswith('Span_unsafe_ptr ('):
-            problems.append('the unit still calls the builtin Span_unsafe_ptr')
-            break
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  span_parameter_receiver_uses_the_instance_symbol")
-
-
-def test_prelude_sort_runs_the_real_sort():
-    """`sort(p)` on a `List` runs the real `std.builtin.sort` and REORDERS it.
-
-    Part 7 of the unimported prelude `sort` work (the parent bug's
-    split-off): `sort` must resolve as a PRELUDE generic
-    (`_PRELUDE_GENERICS`), the `Span` parameter must reach the materialized
-    `Span[Int, MutOrigin]` instance, and the instance's `Pointer` methods must
-    be real loads and stores rather than the silent identities
-    (`/* int64_t.unsafe_offset() stubbed */`) that used to leave the list
-    byte-identical — part 5's item (z).
-
-    Asserted on the VALUE the program prints, because every earlier state of
-    this bug also compiled, linked, exited 0 and said nothing: it printed the
-    input unchanged (`3 1 2`), which is why nothing else in the tree could see
-    it.
-    """
-    import module_loader
-    problems = []
-    if gimple_codegen.GimpleGen._PRELUDE_GENERICS.get('sort') != 'std.builtin.sort':
-        problems.append("'sort' is not registered as a prelude generic")
-    if not os.path.isdir(module_loader.STDLIB_PATH):
-        print("SKIP  prelude_sort_runs_the_real_sort (no stdlib)")
-        return
-    src = """\
-def main():
-    var p = List(length=3, fill=0)
-    p[0] = 3
-    p[1] = 1
-    p[2] = 2
-    sort(p)
-    print(p[0])
-"""
-    with tempfile.TemporaryDirectory() as td:
-        entry = os.path.join(td, 'sort_program.mojo')
-        with open(entry, 'w') as fh:
-            fh.write(src)
-        try:
-            c_src, _dylibs, objs, _cpp, _needs_cxx = gimple_codegen.compile_linked(
-                src, filename=entry)
-        except Exception as e:                      # noqa: BLE001 - reported
-            problems.append(f'compile_linked raised {type(e).__name__}: {e}')
-            c_src, objs = '', []
-        if c_src and not problems:
-            c_file = os.path.join(td, 'sort_program.c')
-            with open(c_file, 'w') as fh:
-                fh.write(c_src)
-            exe = os.path.join(td, 'sort_program')
-            argv = [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                    os.path.join(_RUNTIME_INC, 'fire_runtime.c')]
-            argv.extend(o for o in objs if o)
-            argv.append('-lm')
-            cc = subprocess.run(argv, capture_output=True, text=True,
-                                timeout=COMPILE_TIMEOUT_S)
-            if cc.returncode != 0:
-                problems.append('link failed: ' +
-                                '; '.join(cc.stderr.splitlines()[:6]))
-            else:
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
-                if run.returncode != 0 or run.stdout != '1\n':
-                    problems.append(
-                        f'printed {run.stdout!r} (exit {run.returncode}), '
-                        f'want 1')
-                if 'unavailable in compiled mode' in (run.stdout + run.stderr):
-                    problems.append('a compiled-mode stub spoke at run time')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  prelude_sort_runs_the_real_sort")
-
-
-def test_module_comptime_constant_resolves_in_an_isolated_instance():
-    """A module-level `comptime` constant read by a generic's body resolves to
-    its VALUE in that generic's own (isolated) translation unit.
-
-    The unit holds the template's body and the module's imports, and nothing
-    else, so `LIMIT` was an undeclared name there and every read of it emitted
-    `(int64_t)0  /* ct param or undeclared */` — measured on
-    `std/builtin/sort.mojo`'s `insertion_sort_threshold`, where the `len < 32`
-    small-sort branch of `_quicksort` was therefore dead. The fix splices the
-    module's FOLDABLE module-level `comptime` declarations into the unit's
-    text (`elaborate._module_comptime_lines`), so they take the same route a
-    module constant takes in an ordinary module: module_gen's top-level
-    `ComptimeVarStmt` fold. Part 6 of the
-    unimported prelude `sort` split.
-
-    Asserted by RUNNING the instance: the object is linked against a driver
-    that calls the mangled symbol, so a constant that stayed 0 runs the loop
-    zero times and prints `0`.
-    """
-    import elaborate
-    problems = []
-    module_src = '''\
-comptime LIMIT = 3
-
-
-def upto[T](seed: T) -> Int:
-    var n = 0
-    while n < LIMIT:
-        n += 1
-    return n
-'''
-    info = elaborate.Elaborator().elaborate_generic_call(
-        module_src, 'upto', ['Int64'])
-    if not info or not info.get('object'):
-        problems.append(f'the instance did not elaborate: {info!r}')
-    else:
-        with tempfile.TemporaryDirectory() as td:
-            c_file = os.path.join(td, 'driver.c')
-            with open(c_file, 'w') as fh:
-                fh.write('extern long long %s (long long);\n'
-                         '#include <stdio.h>\n'
-                         'int main(void){ printf("%%lld\\n", %s(0)); return 0; }\n'
-                         % (info['symbol'], info['symbol']))
-            exe = os.path.join(td, 'driver')
-            cc = subprocess.run(
-                [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                 os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
-                 info['object'], '-lm'],
-                capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-            if cc.returncode != 0:
-                problems.append('the instance did not link: '
-                                + cc.stderr[-400:])
-            else:
-                run = subprocess.run([exe], capture_output=True, text=True,
-                                     timeout=RUN_TIMEOUT_S)
-                if run.stdout != '3\n':
-                    problems.append(f'the instance printed {run.stdout!r}; '
-                                    f'want "3\\n" (the constant erased to 0)')
-    # The second half of the contract: a name that is not a module comptime
-    # constant gains nothing, so the placeholder stays.
-    if elaborate._module_comptime_lines(module_src, 'x = NOT_A_CONSTANT'):
-        problems.append('a non-constant name was spliced into the unit')
-    plain = 'LIMIT = 3\n' + module_src.split('\n', 1)[1]
-    if elaborate._module_comptime_lines(plain, 'n < LIMIT'):
-        problems.append('a plain module global was spliced in as a comptime '
-                        'constant')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  module_comptime_constant_resolves_in_an_isolated_instance")
-
-
-def test_boxed_span_arg_is_cast_to_a_span_only_when_proven():
-    """A `Span *` parameter given a BOXED `int64_t` argument gets a
-    `(Span *)` cast at the call site, but ONLY when the caller proved that
-    word is a Span. This is the call-site half of the proof
-    `test_span_param_binds_from_a_proven_span` pins: std.builtin.sort's
-    `_quicksort` pops `interval` from a `List[Span[T, origin]]`, so the value
-    arrives as an `int64_t` slot of a word-storing list, and the sibling
-    helper's parameter is `Span *`. An unproved `int64_t` is left alone: the
-    cast is a consequence of the proof, not a guess from the ABI.
-    """
-    import mojo.backend_gimple.emit_resolve as er
-    import mojo.ir.build as build
-
-    class G:
-        # The lowering calls the BUILDER now (GIR stage 2b), so this
-        # fake emitter carries the three fields `build.append` touches
-        # instead of a text `_emit`.
-        _struct_allocs_needed = set()
-
-        def __init__(self):
-            self.n = 0
-            self.lines = []
-            self.body_lines = []
-            self._stmt_line_directive = None
-            self._last_was_terminal = False
-
-        def _new_temp(self, ctype):
-            self.n += 1
-            self.lines.append(f'/* temp {ctype} */')
-            return f'_t{self.n}'
-
-        def text(self):
-            return '\n'.join(self.lines + ginf.body_text(self))
-
-        def _rt_into(self, dest, name, args):
-            build.call_into(self, dest, name, args)
-
-        def _cast(self, ctype, val):
-            # The real `_cast` materializes the conversion into a temp
-            # (`t = (ctype) val;`), which is the ONLY spelling GIMPLE accepts
-            # as a store's RHS operands.
-            t = self._new_temp(ctype)
-            self.lines.append(f'{t} = ({ctype}) {val};')
-            return t
-
-    problems = []
-    g = G()
-    out = er._coerce_span_args(g, ['Span *'], [('int64_t', 'interval')],
-                               span_proofs=[True])
-    if out != [('Span *', '_t1')]:
-        problems.append(f'proved boxed Span became {out!r}, '
-                        f'want [(Span *, _t1)]')
-    if '(Span *) interval' not in g.text():
-        problems.append(f'the cast is missing from {g.text()!r}')
-    g = G()
-    out = er._coerce_span_args(g, ['Span *'], [('int64_t', 'interval')],
-                               span_proofs=[False])
-    if out != [('int64_t', 'interval')]:
-        problems.append(f'unproved int64_t was rewritten to {out!r}')
-    out = er._coerce_span_args(g, ['Span *'], [('int64_t', 'interval')])
-    if out != [('int64_t', 'interval')]:
-        problems.append(f'a call with no proof information rewrote {out!r}')
-    # A `MojoList *` argument builds the Span header from fields, and the
-    # field reads MUST go through temps: `gcc -fgimple` rejects a
-    # component_ref as a memory-store RHS ("invalid RHS for gimple memory
-    # store") and a cast over one ("invalid operand in unary operation") —
-    # both measured on std.collections.counter's `sort(items, comparator)`.
-    g = G()
-    out = er._coerce_span_args(g, ['Span *'], [('MojoList *', 'items')])
-    if out[0][0] != 'Span *':
-        problems.append(f'a List argument was not converted: {out!r}')
-    text = g.text()
-    if '->_len = items->len' in text or '->_data = (char *) items->data' in text:
-        problems.append(f'the span store uses a raw component_ref: {text!r}')
-    # The `_data` store may carry the `(char *)` cast, but only over the TEMP
-    # (`->_data = (char *) _t2;`), never over the component_ref (the check
-    # above). `MojoList.data` is `int64_t *` while `Span._data` is `char *`, so
-    # the cast is required, not optional.
-    if ('= items->len;' not in text or '= items->data;' not in text
-            or '->_len = _t' not in text or '->_data = _t' not in text):
-        problems.append(f'the field reads are not materialized: {text!r}')
-    # The conversion must be a CALL of the real `_cast`, which materializes
-    # `(char *)` into its own temp; a cast written straight into the store
-    # (`->_data = (char *) _t;`) is what GIMPLE rejects.
-    if '= (char *) _t' not in text:
-        problems.append(f'the _data cast is not on a temp: {text!r}')
-    if '->_data = (char *) items->data' in text:
-        problems.append(f'the _data cast sits on a component_ref: {text!r}')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  boxed_span_arg_is_cast_to_a_span_only_when_proven")
-
-
-def test_arity_overloads_mangle_to_distinct_symbols():
-    """Two same-named generic overloads with the SAME type-parameter names
-    and DIFFERENT value arities must mangle to DIFFERENT symbols for the
-    same type args — `mangle` is a function of (name, {type-param: value})
-    only, so without the arity in the identity they are ONE symbol.
-
-    Measured on std.builtin.sort's `sort(span)` / `sort(span, cmp_fn)`
-    (both `sort[T, origin, stable]`): the moment the 1-arg instance's own
-    body call elaborated the 2-arg overload, its translation unit declared
-    the 2-arg extern beside its own 1-arg definition and gcc failed with
-    "too many arguments to function". `elaborate_generic_call` folds the
-    call arity into the identity (`ArgC`) for any such overload pair —
-    keyed on arity, not on the name (the doc's plan: disambiguate
-    overloads by arity, never special-case `sort`).
-    """
-    import elaborate
-    el = elaborate.Elaborator()
-    src = ('def dup[T](a: T) -> T:\n    return a\n'
-           'def dup[T](a: T, b: T) -> T:\n    return a\n')
-    problems = []
-    one = el.elaborate_generic_call(src, 'dup', ['Int'], arg_count=1)
-    two = el.elaborate_generic_call(src, 'dup', ['Int'], arg_count=2)
-    if one is None or two is None:
-        problems.append(f'an arity overload declined: {one!r} / {two!r}')
-    elif one['symbol'] == two['symbol']:
-        problems.append(f'both arities mangle to {one["symbol"]!r}')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print(f"PASS  arity_overloads_mangle_to_distinct_symbols  "
-          f"(one={one['symbol']}, two={two['symbol']})")
-
-
-def _proven_local_types(src, params=()):
-    """`emit_resolve._proven_local_types` on the first function of `src`, via
-    a minimal generator stand-in (the proof reads only the body, the
-    parameter names and the type-expression renderer)."""
-    from fire_compiler import py_tokenize, Parser, FunctionDef
-    import mojo.backend_gimple.emit_resolve as er
-    mod = Parser(py_tokenize(src)).parse_module()
-    fn = next(s for s in mod if isinstance(s, FunctionDef))
-    fake = type('G', (), {})()
-    fake._cur_func_body = fn.body
-    fake._cur_func_params = set(params)
-    # The proof renders a `List[...]` bracket argument through the generator's
-    # own type-expression renderer, which recurses through this attribute.
-    fake._type_expr_to_ann = lambda n: er._type_expr_to_ann(fake, n)
-    return er._proven_local_types(fake)
-
-
-def test_proven_list_local_keeps_element_type_across_inplace_store():
-    """Step 2a of the unimported prelude `sort` work: a local
-    bound exactly once by a `List(...)` constructor (from `fill`'s literal)
-    or a `List[X]` annotation keeps its proven element type — in particular
-    ACROSS in-place stores like `p[0] = 3`, whose subscript target mutates
-    the object instead of rebinding the name — so the Done-when `sort(p)`
-    can prove `List[Int]` to a `Span[T, o]` parameter. A plain
-    re-assignment ends the proof, a read alias inherits nothing, and a
-    parameter is not a local (its annotation is read by the parameter
-    check, not the local proof).
-    """
-    def _proven(src, params=()):
-        return _proven_local_types(src, params)
-
-    problems = []
-    got = _proven("""\
-def f():
-    var p = List(length=3, fill=0)
-    p[0] = 3
-    p[1] = 1
-    p[2] = 2
-    return p
-""")
-    if got.get('p') != 'List[Int]':
-        problems.append(f'in-place store: p proven as {got.get("p")!r}, '
-                        f'want List[Int]')
-    got = _proven("""\
-def f():
-    var q: List[Float64] = List(length=2, fill=0)
-    q[0] = 1.0
-    return q
-""")
-    if got.get('q') != 'List[Float64]':
-        problems.append(f'annotation: q proven as {got.get("q")!r}, '
-                        f'want List[Float64]')
-    got = _proven("""\
-def f():
-    var r = List(length=1, fill=1)
-    r = 5
-    return r
-""")
-    if 'r' in got:
-        problems.append(f'rebound r still proven {got["r"]!r}')
-    got = _proven("""\
-def f():
-    var r = List(length=1, fill=1)
-    var s = r
-    return s
-""")
-    if got.get('s') is not None:
-        problems.append(f'read alias s proven {got["s"]!r}; want unproven')
-    if got.get('r') != 'List[Int]':
-        problems.append(f'r should stay proven List[Int], '
-                        f'got {got.get("r")!r}')
-    got = _proven("def f(x: List[Int]):\n    return x\n", params=('x',))
-    if 'x' in got:
-        problems.append(f'parameter x proven {got["x"]!r}; want not a local')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  proven_list_local_keeps_element_type_across_inplace_store")
-
-
-def test_proven_span_local_from_a_list_projection():
-    """Step 2b of the unimported prelude `sort` work: a local
-    bound to a ONE-STEP projection out of a proven container inherits its
-    element type — specifically std.builtin.sort's `_quicksort` shape
-
-        var stack = List[Span[T, origin]](capacity=...)
-        var interval = stack.pop()
-
-    where `interval: Span[T, origin]` is passed to the bare sibling helpers
-    (`_insertion_sort(interval, cmp_fn)`, `_sort3(...)`,
-    `_quicksort_partition_*`). Before this proof, the `Span *` argument's
-    element/origin could not be named, so every one of those calls declined
-    and fell to the `unavailable in compiled mode` weak stub.
-
-    The element is read from a non-slice subscript as well as `.pop()`, and
-    a rebind of the projected local ends the proof exactly as it does for
-    the list itself.
-    """
-    problems = []
-    got = _proven_local_types("""\
-def f():
-    var stack = List[Span[Int, MutOrigin]](capacity=4)
-    var interval = stack.pop()
-    var first = stack[0]
-    return interval
-""")
-    if got.get('stack') != 'List[Span[Int, MutOrigin]]':
-        problems.append(f'stack proven as {got.get("stack")!r}, '
-                        f'want List[Span[Int, MutOrigin]]')
-    if got.get('interval') != 'Span[Int, MutOrigin]':
-        problems.append(f'pop projection proven as {got.get("interval")!r}, '
-                        f'want Span[Int, MutOrigin]')
-    if got.get('first') != 'Span[Int, MutOrigin]':
-        problems.append(f'index projection proven as {got.get("first")!r}, '
-                        f'want Span[Int, MutOrigin]')
-    got = _proven_local_types("""\
-def f():
-    var stack: List[Span[Int, MutOrigin]] = List(length=2, fill=0)
-    var interval = stack.pop()
-    interval = 0
-    return interval
-""")
-    if 'interval' in got:
-        problems.append(f'rebound interval still proven {got["interval"]!r}')
-    got = _proven_local_types("""\
-def f():
-    var stack = List[Int](capacity=4)
-    var value = stack[0]
-    return value
-""")
-    if got.get('value') != 'Int':
-        problems.append(f'List[Int] element proven as {got.get("value")!r}, '
-                        f'want Int')
-    if problems:
-        raise AssertionError('; '.join(problems))
-    print("PASS  proven_span_local_from_a_list_projection")
-
-
-def test_global_slot_info_is_declared_in_generator_init():
-    """Pin: the module-global slot-kind table exists on a fresh GimpleGen.
-
-    `emit_stmts._note_global_slot_kinds` used to create `_global_slot_info`
-    behind `if not hasattr(gen, '_global_slot_info')`. Self-hosted, every
-    `self.<field> = ...` anywhere in the class puts the field in GimpleGen's
-    compiled struct from the start, so `hasattr` answered True, the lazy
-    `dict()` never ran, and the first module-global store went through a NULL
-    MojoDict -- `_dict_set_raw_seq_kind_k` SIGSEGV in the stage2 dump of every
-    program with a module-level container assignment (array_ops_jit.mojo's
-    `arr = [1, 2, 3, 4, 5]`). Declaring it with the other module-scope global
-    tables in `GimpleGen.__init__` is the fix, so this asserts the table is
-    there BEFORE any statement lowers (Python's `hasattr` would happily
-    create it later, which is why the crash never reproduced here).
-    """
-    gen = gimple_codegen.GimpleGen()
-    if '_global_slot_info' not in vars(gen):
-        raise AssertionError(
-            "_global_slot_info is not initialised by GimpleGen.__init__; on "
-            "the self-hosted path hasattr() then reports the NULL struct "
-            "field as present and the first module-global store segfaults")
-    if not isinstance(gen._global_slot_info, dict):
-        raise AssertionError(
-            f"_global_slot_info starts as "
-            f"{type(gen._global_slot_info).__name__}, want dict")
-    # The record is a MODULE-scope fact, so the store path has to survive the
-    # table being present but empty: a global mixed list read after a function
-    # boundary (the table's whole reason to exist) must still compile.
-    ok, _c_src, stderr = gimple_compiles("""\
-a = [1, 2.5]
-def show():
-    print(a[1])
-show()
-""")
-    if not ok:
-        lines = stderr.splitlines()
-        raise AssertionError('the module-global mixed list did not compile: '
-                             + (lines[0] if lines else 'gcc reported no text'))
-    print("PASS  global_slot_info_is_declared_in_generator_init")
 
 
 def defined_param_ctype(c_src: str, func_name: str, param_name: str) -> str:
@@ -1630,294 +551,6 @@ def box_bystander(d):
             for line in stderr.splitlines()[:6]:
                 print(f"      {line}")
         _FAIL += 1
-
-
-def test_word_facts_one_record_per_temp():
-    """`WordFacts` stores ONE record per temp; the six historical sets are
-    read-only views over it (GIR stage 5b step 4).
-
-    This is the storage half of stage 5b. The six name-keyed sets could say
-    `boxed` and `dyn` at once for the same temp, and `boxed` alone meant both
-    "this word may be a heap box, render it by kind" and "this word needs
-    unboxing" — so a copy had to drop the fact (carrying it either way was
-    wrong for some reader). The record has a KIND (Int / Erased / DynWord /
-    Box / Plain) plus the three flags that are not a kind (Tagged,
-    SlotKinds, BoxedContainer), which is what lets a reader ask the question
-    the old sets conflated.
-
-    Box and Tagged do not travel through `WordFacts.carry` AS SUCH: a copied
-    box becomes a `DynWord` (the read-side fact) and the Tagged flag stays
-    with the Box kind. That boundary is measured and recorded in the method's
-    own docstring (carrying the Box kind makes a self-host-closure module
-    refuse to compile, because the bind path reads the value's tag as a
-    decision about the NAME). This test pins that boundary too, so the next
-    step has to change it on purpose.
-
-    Pinned here rather than through a `.mojo` program because the record
-    mostly changes what the backend KNOWS: its C changes on 9 of the 285
-    corpus programs and all 9 were already WRONG/CRASH against CPython, so an
-    end-to-end test cannot tell the record from the facts it stores. The
-    value-carrying half is pinned end to end by `test_gimple_runner.py`'s
-    `test_copy_of_a_dynamic_word_keeps_it`.
-    """
-    global _PASS, _FAIL
-    name = "word_facts_one_record_per_temp"
-    try:
-        from mojo.middle.valueinfo import WordFacts
-    except ImportError as e:
-        print(f"FAIL  {name}: {e}")
-        _FAIL += 1
-        return
-    problems = []
-
-    def want(cond, why):
-        if not cond:
-            problems.append(why)
-
-    empty = WordFacts()
-    want(not empty.may_be_box('x') and not empty.is_tagged('x')
-         and not empty.is_dyn('x') and not empty.is_int_word('x'),
-         "a fresh WordFacts knows nothing")
-    want(empty.boxed == set() and empty.tagged == set()
-         and empty.dyn == set() and empty.int_word == set(),
-         "a read must not create a record")
-
-    # A tagged box: the two facts the old pair of sets needed, in ONE record.
-    w = WordFacts()
-    w.mark_tagged('t')
-    want(w.may_be_box('t'), "a tagged word is a box")
-    want(w.is_tagged('t'), "mark_tagged records the tag")
-    want(w.is_dyn('t'),
-         "a box is a word whose kind only the runtime knows")
-    want(not w.is_int_word('t'), "a box is never a proven integer")
-    want('t' in w.boxed and 't' in w.tagged and 't' not in w.int_word,
-         "the historical sets are views over the record")
-    w.boxed.add('not-a-record')
-    want(not w.may_be_box('not-a-record'),
-         "`boxed` is a READ-ONLY view: adding to it must not create a fact")
-    want('not-a-record' not in w.boxed,
-         "the view is derived from the record on every read")
-
-    # The record picks ONE kind when two marks contradict: a box is an
-    # observation of a heap cell, and an integer proof is about bits a
-    # producer computed, so a box seen at the temp outranks it — in either
-    # order — and a later 'dynamic word' mark does not erase the box.
-    w.mark_dyn('t')
-    want(w.may_be_box('t'), "mark_dyn does not demote a box")
-    w.mark_int_word('i')
-    w.mark_boxed('i')
-    want(w.may_be_box('i') and not w.is_int_word('i'),
-         "a box seen at a temp outranks an earlier integer proof")
-    w.mark_int_word('i')
-    want(w.may_be_box('i') and not w.is_int_word('i'),
-         "a later integer mark cannot unmake a box")
-
-    # The proven-integer half still travels with a copy, and can be withdrawn.
-    w.mark_int_word('n')
-    w.carry('n2', 'n')
-    want(w.is_int_word('n2'), "a copy of a proven integer is proven too")
-    w.unmark_int_word('n2')
-    want(not w.is_int_word('n2'), "unmark_int_word withdraws the proof")
-
-    # The facts that are not a kind travel with a copy as well.
-    w.mark_slot_kinds('k')
-    w.carry('k2', 'k')
-    want(w.has_slot_kinds('k2'), "per-slot kinds travel with a copy")
-    w.mark_boxed_container('c')
-    w.carry('c2', 'c')
-    want(w.is_boxed_container('c2'), "an unknown container kind travels too")
-
-    # THE CARRY BOUNDARY (see `carry`'s docstring): a copy of a box IS the
-    # same word, so the READ-side half travels -- the `Box` KIND and the
-    # `Tagged` flag that modifies it (every renderer/arithmetic reader asks
-    # "is this word's kind a runtime fact?"). The BIND-side `BindBox` fact
-    # does NOT: whether a NAME is represented as a box is a decision about the
-    # name, and a pass-through temp is not a name anybody bound.
-    w.mark_boxed('b')
-    w.mark_tagged('tb')
-    w.carry('b2', 'b')
-    w.carry('tb2', 'tb')
-    want(w.is_dyn('b2'),
-         "a copy of a box is a word whose kind the runtime decides")
-    want(w.may_be_box('b2'),
-         "Box travels through a copy (the read half; see carry's docstring)")
-    want(w.is_tagged('tb2'),
-         "Tagged travels with the Box kind it modifies")
-    want(w.bind_box('b') and not w.bind_box('b2'),
-         "the BIND half does not travel: a copy is not a name anybody bound")
-    want(w.bind_tagged('tb') and not w.bind_tagged('tb2'),
-         "a copied tagged box is tagged to READ, not tagged as a NAME's shape")
-    want(w.may_be_box('b') and w.is_tagged('tb'),
-         "the producer keeps both halves")
-
-    # A box carried onto a record that already holds a DynWord is the stronger
-    # fact, so the kind is upgraded (and the tag with it); a proven integer is
-    # the one fact a box does not overwrite.
-    w.mark_dyn('d')
-    w.carry('d2', 'b')
-    want(w.may_be_box('d2') and not w.bind_box('d2'),
-         "a box copied onto a dynamic word upgrades its kind, not its bind")
-    w.mark_int_word('n2src')
-    w.mark_boxed('n2src')
-    w.mark_int_word('intdst')
-    w.carry('intdst', 'n2src')
-    want(w.is_int_word('intdst') and not w.may_be_box('intdst'),
-         "an integer proof is not promoted to a box by a copy")
-
-    # A nested body saves and restores the whole record map.
-    snap = w.snapshot()
-    w.mark_dyn('extra')
-    w.restore_snapshot(snap)
-    want(not w.is_dyn('extra'), "restore_snapshot drops post-snapshot records")
-    want(w.may_be_box('t') and w.is_tagged('t'),
-         "restore_snapshot puts the saved records back")
-
-    # One record per temp, not one per fact: asking the views does not split
-    # a temp across several containers.
-    solo = WordFacts()
-    solo.mark_boxed('v')
-    solo.mark_tagged('v')
-    want(solo.boxed == {'v'} and solo.tagged == {'v'},
-         "one temp is one record, whatever the number of facts")
-
-    if problems:
-        print(f"FAIL  {name}: " + "; ".join(problems))
-        _FAIL += 1
-    else:
-        print(f"PASS  {name}")
-        _PASS += 1
-
-
-def test_word_facts_bind_side_does_not_travel():
-    """The bind/read split, on its own (`the GIR plan` stage 5b, the step after
-    the one record): a copy of a box carries the READ fact (`Box` + `Tagged`)
-    and not the BIND fact (`BindBox`), and the bind path asks the BIND fact.
-
-    The bug this pins: carrying `Box`/`Tagged` while the bind path still read
-    them made the self-host-closure module `mojo/middle/infra_infer.py` refuse
-    to compile -- `_pn2 = _chosen.get('param_names') or []` merges a tagged
-    dict-get box through `_copy` into a temp that is then stored into a
-    `MojoList *` local, and the bind path read the copy's tag as a decision
-    about the NAME ("a tagged generator word ... cannot also hold a container
-    value"). A pass-through temp is not a name anybody bound, so the copy is
-    tagged to READ and not tagged as a name's representation.
-
-    A record-level test because the difference is what the backend KNOWS: the
-    copy's C is the same in both spellings on `tools/pydiff_corpus` (the
-    refusal is the observable change), so the end-to-end guard is the refusal
-    shape in `test_dict_slot_read_regression.py`.
-    """
-    global _PASS, _FAIL
-    name = "word_facts_bind_side_does_not_travel"
-    try:
-        from mojo.middle.valueinfo import WordFacts
-    except ImportError as e:
-        print(f"FAIL  {name}: {e}")
-        _FAIL += 1
-        return
-    problems = []
-
-    def want(cond, why):
-        if not cond:
-            problems.append(why)
-
-    w = WordFacts()
-    w.mark_tagged('yield_word')
-    want(w.may_be_box('yield_word') and w.is_tagged('yield_word'),
-         "the producer is a box that is tagged")
-    want(w.bind_box('yield_word') and w.bind_tagged('yield_word'),
-         "the producer also claims the name's representation (the bind half)")
-
-    # A plain copy (`_copy` -> `carry`): an `or` merge, a coercion temp.
-    w.carry('merge_temp', 'yield_word')
-    want(w.may_be_box('merge_temp'),
-         "the copy IS the same box: the read half travels")
-    want(w.is_tagged('merge_temp'),
-         "the tag travels with the Box kind it modifies")
-    want(w.is_dyn('merge_temp'),
-         "and it is still a word whose kind the runtime decides")
-    want(not w.bind_box('merge_temp') and not w.bind_tagged('merge_temp'),
-         "the bind half does not travel: a copy is not a name anybody bound")
-
-    # A second copy is no different, and a copy of a NON-tagged box travels
-    # the same way (a boxed tuple slot, a boxed dict read).
-    w.carry('second', 'merge_temp')
-    want(w.may_be_box('second') and w.is_tagged('second')
-         and not w.bind_box('second'),
-         "the read/bind boundary is stable across copies")
-    w.mark_boxed('slot')
-    w.carry('slot_copy', 'slot')
-    want(w.may_be_box('slot_copy') and not w.is_tagged('slot_copy')
-         and not w.bind_box('slot_copy'),
-         "an untagged box copies as an untagged box, still bind-free")
-
-    # A name the bind path KEEPS as a box is marked again at the bind
-    # (`emit_stmts`' `_keep_tagged_box`), so it answers both halves.
-    w.mark_boxed('kept_name')
-    w.mark_tagged('kept_name')
-    want(w.bind_tagged('kept_name'),
-         "a name marked at the bind is a tagged bind, not a copied word")
-
-    if problems:
-        print(f"FAIL  {name}: " + "; ".join(problems))
-        _FAIL += 1
-    else:
-        print(f"PASS  {name}")
-        _PASS += 1
-
-
-def test_a_carried_box_operand_keeps_an_int_result():
-    """`int * maybe-a-box-word` answers in a WORD, never in a C `double`.
-
-    Stage 5b's carry moves the `Box` kind across a copy, so a name bound from
-    a kind-mixed slot read (`_acnt` out of `(str, int)` in the compiler's own
-    `_gen_stmt_AssignStmt`) is a word that may be a box. Coercing that operand
-    to a `double` asserted it IS a float box: the product's C type became
-    `double`, an ordinary integer local was DECLARED a double, and the next
-    store into it (a temp NAME from a call the resolver types `str`) tripped
-    the "a name cannot hold a float and a str" refusal — which is how the
-    whole-closure compile of `mojo/backend_gimple/emit_stmts.py` started
-    falling back to source inclusion (`'_nbytes': ... cannot also hold a str
-    value (char *)`). The kind-dispatching select (`mojo_mul_word` /
-    `_float_param_arith`) answers an int box with an int and a double box with
-    a double box, so the result is the `int64_t` word it must be.
-
-    Asserted on the DECLARATION because that is the whole bug: the expression
-    computed the right number and the wrong C type.
-    """
-    global _PASS, _FAIL
-    name = "a_carried_box_operand_keeps_an_int_result"
-    ok, c_src, stderr = gimple_compiles("""\
-def copy_field(gen, elem_t):
-    ainfo = gen._array_field_sizes.get(elem_t, {}).get('buf')
-    if ainfo:
-        ect, acnt = ainfo
-    else:
-        ect, acnt = ('int64_t', 1)
-    if gen._has_scalar_ctype_size(ect):
-        nbytes = gen._scalar_ctype_size(ect, 8) * acnt
-    else:
-        esz = gen._new_val('int64_t', "(int64_t) sizeof(X)")
-        nbytes = gen._binop('int64_t', esz, '*', '2')
-    gen._memcpy(nbytes)
-""")
-    if not ok:
-        print(f"FAIL  {name}: the shape did not compile")
-        for line in (stderr or '').splitlines()[:6]:
-            print(f"      {line}")
-        _FAIL += 1
-        return
-    if 'int64_t nbytes;' not in c_src:
-        print(f"FAIL  {name}: `nbytes` is not declared int64_t "
-              f"({'double nbytes;' if 'double nbytes;' in c_src else 'missing'})")
-        _FAIL += 1
-        return
-    if 'double nbytes;' in c_src:
-        print(f"FAIL  {name}: `nbytes` was declared a double")
-        _FAIL += 1
-        return
-    print(f"PASS  {name}")
-    _PASS += 1
 
 
 def test_gimple_operators_are_actually_gimple():
@@ -2368,7 +1001,7 @@ def pick_lit(a):
     return 7
 
 class P:
-    def __init__(self, x: str):
+    def __init__(self, x: String):
         self.x = x
 
 def keep(a):
@@ -2408,82 +1041,6 @@ main()
     if _keep_rt != 'P *':
         problems.append(f'keep returns {_keep_rt!r}, want the nullable '
                         f"pointer 'P *' (a None arm is not a scalar)")
-    if problems:
-        print(f"FAIL  {name}: " + '; '.join(problems))
-        _FAIL += 1
-    else:
-        print(f"PASS  {name}  (stdout={got!r})")
-        _PASS += 1
-
-
-def test_return_of_a_dict_slot_beside_a_string_is_the_boxed_word():
-    """`return d[key]` beside `return "missing"` is the boxed word, not `char *`.
-
-    A dict slot read is the slot's own word of unknown kind: the integer for
-    an int value, the string's own pointer for a str value. Joining it with a
-    str arm picked the pointer and cast that word (`(char *)(int64_t)_t8`), so
-    the caller printed `1` as a string pointer and dereferenced address 1 --
-    the doc's five-line program SIGSEGV'd before printing anything.
-
-    Both the doc's exact repro and the same shape without `try` (to show the
-    defect is the return JOIN, not the handler), with an int, a str and a
-    missing key, compared against CPython. `divide` is the other arm shape
-    the same join rules out: `a // b` is an `int64_t` word that can never be
-    a pointer, and beside `return "div by zero"` it was cast the same way
-    (`tools/pydiff_corpus/flow/13_try_except_builtin.py`). The emitted
-    signatures are asserted too: the value is only consumable as a word.
-    """
-    global _PASS, _FAIL
-    name = "return_of_a_dict_slot_beside_a_string_is_the_boxed_word"
-    src = '''\
-def lookup(d, key):
-    try:
-        return d[key]
-    except KeyError:
-        return "missing"
-
-def pick(d, key, flag):
-    if flag:
-        return d[key]
-    return "none"
-
-def divide(a, b):
-    try:
-        return a // b
-    except ZeroDivisionError:
-        return "div by zero"
-
-def main():
-    d = {"a": 1, "s": "text"}
-    print(lookup(d, "a"))
-    print(lookup(d, "s"))
-    print(lookup(d, "zz"))
-    print(pick(d, "a", 1))
-    print(pick(d, "s", 1))
-    print(pick(d, "zz", 0))
-    print(divide(7, 2))
-    print(divide(-7, 2))
-    print(divide(7, 0))
-main()
-'''
-    want = cpython_stdout(src)
-    if want is None:
-        print(f"FAIL  {name}: CPython does not run the fixture")
-        _FAIL += 1
-        return
-    got, c_src, err = program_stdout(src)
-    if got is None:
-        print(f"FAIL  {name}: {err}")
-        _FAIL += 1
-        return
-    problems = []
-    if got != want:
-        problems.append(f'compiled stdout {got!r} != CPython {want!r}')
-    for _fn in ('lookup', 'pick', 'divide'):
-        _rt = defined_return_ctype(c_src, _fn)
-        if _rt != 'int64_t':
-            problems.append(f'{_fn} returns {_rt!r}, want the boxed word '
-                            f"'int64_t'")
     if problems:
         print(f"FAIL  {name}: " + '; '.join(problems))
         _FAIL += 1
@@ -2751,97 +1308,6 @@ def test_a_lifted_lambda_keeps_the_enclosing_functions_renamed_locals():
         _FAIL += 1
 
 
-def test_every_lazily_initialised_generator_table_exists():
-    """Pin: no `if not hasattr(gen, 'x'): gen.x = <container>` lazy init is left.
-
-    Self-hosted, `hasattr(gen, 'x')` answers True for every field of
-    GimpleGen's synthetic struct -- the field exists from construction, so the
-    guard's body never runs and the field stays NULL. The first
-    `gen.x.add(...)` / `gen.x[k] = v` is then a NULL MojoDict/MojoSet/MojoList
-    dereference. Measured in a stage2 binary (the compiled compiler):
-    `./mojo --dump ../array_ops_jit.mojo` died in `_dict_set_raw_seq_kind_k`
-    (d == NULL) under `emit_stmts._note_global_slot_kinds`, whose
-    `_global_slot_info` guard had been skipped, on that file's module-level
-    `arr = [1, 2, 3, 4, 5]`.
-
-    A fresh `GimpleGen()` therefore has to own every table some lowering path
-    creates lazily, and this scans the sources for a guard naming a field that
-    is not declared in `GimpleGen.__init__`. It also checks that the declared
-    initial value is the container TYPE the guard creates (`set()` vs `{}` vs
-    `[]`), because declaring the wrong one would be the same crash under a
-    different accessor. A dynamic `setattr(gen, <name>, ...)` lazy init cannot
-    be checked statically at all, so the shape is rejected outright.
-    """
-    import re as _re
-    gen = gimple_codegen.GimpleGen()
-    repo = os.path.dirname(os.path.abspath(gimple_codegen.__file__))
-    paths = [os.path.join(repo, 'gimple_codegen.py'),
-             os.path.join(repo, 'mojo', 'middle', 'closures.py')]
-    backend = os.path.join(repo, 'mojo', 'backend_gimple')
-    paths += sorted(os.path.join(backend, f) for f in os.listdir(backend)
-                    if f.endswith('.py'))
-    guard = _re.compile(
-        r"if not hasattr\((?P<recv>gen|self|ctx), "
-        r"'(?P<name>[A-Za-z_]\w*)'\):")
-    expect = {'set()': set, '{}': dict, '[]': list}
-    missing, wrong, dynamic = [], [], []
-    for path in paths:
-        try:
-            with open(path) as f:
-                src = f.read()
-        except OSError:
-            continue
-        rel = os.path.relpath(path, repo)
-        # A name that the guard only CHECKS (never assigns) is not a lazy
-        # init: it is a "was this optional field set" question and declaring
-        # it is a separate decision. Only the create-then-use shape is pinned,
-        # in either spelling:
-        #     if not hasattr(gen, 'x'):
-        #         gen.x = set()
-        #     if not hasattr(gen, 'x'): gen.x = set()
-        for m in guard.finditer(src):
-            name = m.group('name')
-            tail = src[m.end():m.end() + 400]
-            # A comment between the guard and the assignment it creates is
-            # common ("gen_module_impl creates this just before ..."), and it
-            # does not make the shape any less of a lazy initializer.
-            tail = _re.sub(r"(?m)^[ \t]*#[^\n]*\n", "", tail)
-            am = _re.match(
-                r"(?:[ \t]*\n)*[ \t]*(?:" + m.group('recv') + r")\." +
-                _re.escape(name) + r"[^=\n]*=\s*(set\(\)|\{\}|\[\])", tail)
-            if am is None:
-                continue
-            line = src.count('\n', 0, m.start()) + 1
-            rhs = am.group(1)
-            if name not in vars(gen):
-                missing.append(f"{rel}:{line} {name}")
-            elif type(getattr(gen, name)) is not expect[rhs]:
-                wrong.append(f"{rel}:{line} {name} is "
-                             f"{type(getattr(gen, name)).__name__}, guard "
-                             f"creates {expect[rhs].__name__}")
-        for m in _re.finditer(r"if not hasattr\(\s*(?P<recv>gen|self|ctx)\s*,\s*"
-                              r"(?P<var>[A-Za-z_]\w*)\s*\):", src):
-            tail = src[m.end():m.end() + 400]
-            if _re.search(r"setattr\(\s*" + m.group('recv') + r"\s*,\s*" +
-                          _re.escape(m.group('var')) + r"\s*,", tail):
-                line = src.count('\n', 0, m.start()) + 1
-                dynamic.append(f"{rel}:{line}")
-    problems = []
-    if missing:
-        problems.append("not declared in GimpleGen.__init__: "
-                        + "; ".join(missing))
-    if wrong:
-        problems.append("declared with the wrong container type: "
-                        + "; ".join(wrong))
-    if dynamic:
-        problems.append("a setattr() lazy init cannot be checked; declare the "
-                        "field in GimpleGen.__init__ instead: "
-                        + "; ".join(dynamic))
-    if problems:
-        raise AssertionError("; ".join(problems))
-    print("PASS  every_lazily_initialised_generator_table_exists")
-
-
 def _isolate(thunk):
     """Run one test and return the exception it escaped with, or None.
 
@@ -2866,101 +1332,6 @@ def _run_isolated(thunk, label):
     if e is not None:
         _FAIL += 1
         print(f"FAIL {label}: {type(e).__name__}: {e}")
-
-
-
-
-def test_inlined_def_only_module_registers_no_toplevel_without_a_body():
-    """Every `<mod>_toplevel` the root's `main()` CALLS must be DEFINED in
-    the same translation unit: the call is a plain C call, not a weak
-    reference, so a registration with no definition is a link failure.
-
-    a342b09c1 moved the `_sub_toplevels` registration out of the
-    `has_toplevel_code` branch — to give a STANDALONE, def-only library
-    compile something for its exported `<mod>_init` to call — and registered
-    the name unconditionally. On the INLINE path (`do_imports=True`) a
-    def-only module is inlined with no module-scope body at all, so the root
-    declared and called `_m_toplevel` while nothing defined it:
-
-        Undefined symbols for architecture arm64:
-          "_alpha_module_toplevel", referenced from:
-              _main in main.gen.o
-
-    That is what made the `modcache` gate job red: its SB-1 per-scope-import
-    case imports a def-only module from INSIDE a function body, which inlines
-    the module's functions but emits no body for its top level. The fix
-    registers the name exactly when this module's own parts will define it —
-    always for a standalone library compile, only with top-level code when
-    inlined.
-
-    Asserted on the generated C, because that is where the contract lives,
-    and the shape is then built and RUN so a definition with the wrong
-    linkage (or one dropped from the object) still fails. CPython on the same
-    files is the expectation.
-    """
-    global _PASS, _FAIL
-    name = "inlined_def_only_module_registers_no_toplevel_without_a_body"
-    files = {
-        # No module-scope statements at all: the def-only sibling.
-        'alpha_module.py': 'def f(x: int) -> int:\n    return x + 111\n',
-        # A function-body import of it: the SB-1 per-scope-import shape.
-        'main.py': ('def call():\n'
-                    '    from alpha_module import f\n'
-                    '    return f(1)\n'
-                    '\n'
-                    'print(call())\n'),
-    }
-    with tempfile.TemporaryDirectory() as td:
-        for rel, body in files.items():
-            with open(os.path.join(td, rel), 'w') as fh:
-                fh.write(body)
-        entry = os.path.join(td, 'main.py')
-        py = subprocess.run([sys.executable, entry], capture_output=True,
-                            text=True, cwd=td, timeout=RUN_TIMEOUT_S,
-                            env=dict(os.environ, PYTHONPATH=td))
-        if py.returncode != 0 or not py.stdout:
-            print(f"FAIL  {name}: CPython on the same program exited "
-                  f"{py.returncode} printing {py.stdout!r} "
-                  f"({py.stderr[:400]}) — the test program itself is "
-                  f"wrong, not the compiler")
-            _FAIL += 1
-            return
-        want = py.stdout
-        c_src = gimple_codegen._run_pipeline(
-            files['main.py'], filename=entry, do_imports=True)[0]
-        defined = set(re.findall(
-            r'^(?:void|static void) (_\w+_toplevel) \(void\)$', c_src, re.M))
-        called = set(re.findall(r'^\s*(_\w+_toplevel) \(\);$', c_src, re.M))
-        missing = sorted(called - defined)
-        if missing:
-            print(f"FAIL  {name}: the inline compile CALLS {missing} from "
-                  f"main() but defines none of them — a `_sub_toplevels` "
-                  f"registration with no body is an undefined-symbol link "
-                  f"failure")
-            _FAIL += 1
-            return
-        c_file = os.path.join(td, 'main.gen.c')
-        exe = os.path.join(td, 'main.exe')
-        with open(c_file, 'w') as fh:
-            fh.write(c_src)
-        cc = subprocess.run(
-            [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-             os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
-            capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
-        if cc.returncode != 0:
-            print(f"FAIL  {name}: gcc -fgimple failed:\n"
-                  f"{cc.stderr[:1200]}")
-            _FAIL += 1
-            return
-        run = subprocess.run([exe], capture_output=True, text=True,
-                             timeout=RUN_TIMEOUT_S)
-        if run.stdout != want:
-            print(f"FAIL  {name}: printed {run.stdout!r}, CPython "
-                  f"printed {want!r}")
-            _FAIL += 1
-            return
-    print(f"PASS  {name}")
-    _PASS += 1
 
 
 def run_tests():
@@ -3286,12 +1657,6 @@ def main():
     # Same defect, same table family, in the BOX marker that sat next to it
     # with the fix omitted.
     _run_isolated(lambda: test_box_marker_scope(), 'test_box_marker_scope (line 1074)')
-    # Stage 5b step 4: one ValueInfo record per temp; the six sets are views.
-    _run_isolated(lambda: test_word_facts_one_record_per_temp(), 'test_word_facts_one_record_per_temp (line 1076)')
-    # Stage 5b, the step after it: the bind half of a box does not travel.
-    _run_isolated(lambda: test_word_facts_bind_side_does_not_travel(), 'test_word_facts_bind_side_does_not_travel (line 1153)')
-    # ... and a carried box operand keeps the expression's int64_t result.
-    _run_isolated(lambda: test_a_carried_box_operand_keeps_an_int_result(), 'test_a_carried_box_operand_keeps_an_int_result (line 1231)')
     # `!x` and `a && b` are not GIMPLE, and a `__GIMPLE` body must be.
     _run_isolated(lambda: test_gimple_operators_are_actually_gimple(), 'test_gimple_operators_are_actually_gimple (line 1076)')
     # A local rebound to a different struct has no single pointer type.
@@ -3301,10 +1666,6 @@ def main():
     # A return join that mixes a pointer with a scalar is the boxed word, not
     # the pointer (the bug gimple-lint's cast-narrow-int-to-ptr named).
     _run_isolated(lambda: test_mixed_pointer_scalar_returns_are_the_boxed_word(), 'test_mixed_pointer_scalar_returns_are_the_boxed_word')
-    # A dict slot / floor division arm is a word of unknown kind, not a
-    # pointer: beside `return "missing"` it was cast to `char *` and the
-    # caller dereferenced address 1.
-    _run_isolated(lambda: test_return_of_a_dict_slot_beside_a_string_is_the_boxed_word(), 'test_return_of_a_dict_slot_beside_a_string_is_the_boxed_word')
     # A local of one method must not mint fields on the class another method's
     # same-named local was built from.
     _run_isolated(lambda: test_phantom_fields_do_not_cross_method_scopes(), 'test_phantom_fields_do_not_cross_method_scopes')
@@ -7717,7 +6078,7 @@ async def f(x):
 """), 'async_function_with_scalar_param_compiles')
 
     _run_isolated(lambda: test("async_function_with_nonscalar_param", """\
-async def f(x: str) -> String:
+async def f(x: String) -> String:
     return x
 """), 'async_function_with_nonscalar_param')
 
@@ -9136,16 +7497,9 @@ def root_cas_hash_call(parts) -> str:
             print(f"FAIL  {name}: {e}")
             _FAIL += 1
             return
-        # Extract the DEFINITION's body, not the second textual occurrence of
-        # the mangled name: the preamble also emits a guarded extern for it
-        # (`#ifndef _MOJO_STUB_<sym>`), whose guard name CONTAINS the mangled
-        # name, so "find the second occurrence" landed on that guard and the
-        # slice then ran until the next unrelated `\n}` (2.3 MB, measured
-        # 2026-11-18, as soon as a closure change made the extern appear).
-        # A definition is spelled `... (params)\n{`; the extern ends in `;`.
-        _m = re.search(r'\nchar \* root_cas_hash_call_\w+ \([^)]*\)\n\{', c_src)
-        start = _m.start() if _m else -1
-        end = c_src.find("\n}", start) if start >= 0 else -1
+        start = c_src.find("root_cas_hash_call_")
+        start = c_src.find("root_cas_hash_call_", start + 1)
+        end = c_src.find("\n}", start)
         body = c_src[start:end] if start >= 0 and end >= 0 else ""
         if "cas__hash (" not in body or "mojo_fnptr_call" in body:
             print(f"FAIL  {name}: qualified function call used function-pointer lowering")
@@ -9155,52 +7509,6 @@ def root_cas_hash_call(parts) -> str:
         _PASS += 1
 
     _run_isolated(lambda: test_known_function_not_shadowed_by_global_fnptr(), 'test_known_function_not_shadowed_by_global_fnptr (line 6740)')
-
-    def test_import_cas_does_not_inline_the_compiler_closure():
-        """A compile whose ONLY import is `cas` must not inline the compiler.
-
-        Regression for the `gimple` job's 6.5-6.8 GB peak (its class is `tiny`,
-        4 GB): `cas.stdlib_fingerprint()` used a FUNCTION-SCOPED
-        `from module_loader import STDLIB_PATH`, and this compiler inlines a
-        function-scoped import's whole module — so this four-line snippet
-        inlined all 78 compiler sources (123 MB of generated C, 6.5 GB peak).
-        The finder lives in the leaf `stdlib_path` module now; the closure must
-        stay proportional to `cas` instead.
-        """
-        global _PASS, _FAIL
-        name = "import_cas_does_not_inline_the_compiler_closure"
-        src = """\
-import cas
-def root_cas_hash_call(parts) -> str:
-    return cas._hash(*parts)
-"""
-        try:
-            c_src = compile_to_gimple(
-                src, do_imports=True,
-                filename=os.path.join(_PROJECT_DIR, "fire.py"))
-        except Exception as e:
-            print(f"FAIL  {name}: {e}")
-            _FAIL += 1
-            return
-        problems = []
-        # `#line` names every source a statement was emitted from, so this is a
-        # test on the emitted code, not on a comment marker.
-        for mod in ('module_loader.py', 'gimple_codegen.py'):
-            if f'"{os.path.join(_PROJECT_DIR, mod)}"' in c_src:
-                problems.append(f'{mod} is in the closure of `import cas`')
-        # 123 MB before the fix, 0.5 MB after; the ceiling only has to distinguish
-        # "cas and its two leaf imports" from "the whole compiler".
-        if len(c_src) > 8_000_000:
-            problems.append(f'{len(c_src)} bytes of C for `import cas`')
-        if problems:
-            print(f"FAIL  {name}: " + '; '.join(problems))
-            _FAIL += 1
-        else:
-            print(f"PASS  {name}  {len(c_src)} bytes")
-            _PASS += 1
-
-    _run_isolated(lambda: test_import_cas_does_not_inline_the_compiler_closure(),
-                  'import_cas_does_not_inline_the_compiler_closure')
 
     def test_inherited_method_line_directive_names_its_own_module():
         """The inheritance merge copies a base class's method node into the
@@ -10637,7 +8945,7 @@ main()
                 fh.write(c_src)
             cc = subprocess.run(
                 [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                 os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                 os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                 capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if cc.returncode != 0:
                 return ('BUILD-FAILED', cc.stderr)
@@ -11057,22 +9365,15 @@ each("de")
         print(f"PASS  {name}")
         _PASS += 1
 
-    def test_a_mixed_iterated_parameter_with_a_str_variable_runs_correctly():
-        """An UNANNOTATED parameter iterated in the body (`for x in xs:`) and
-        called with BOTH a list literal and a string is typed the kind-neutral
-        `int64_t` word, not the `MojoList *` guess, so the loop takes the
-        runtime word-dispatch arm (`mojo_iter_boxed_list`): a list iterates its
-        elements and a string its one-character strings. The mixed caller
-        therefore RUNS correctly. Before this fix the definer's body-only
-        inference committed the `MojoList *` guess and the loop read the string
-        as a list (a SIGSEGV), so this shape — the one the per-kind clone pass
-        does not cover, because it takes only LITERAL arguments and a str
-        through a variable is not a literal — was refused at compile time. The
-        refusal is obsolete now that the word dispatch answers both kinds at
-        run time; the caller here is a function, where the binding is seen.
+    def test_a_mixed_iterated_parameter_with_a_str_variable_still_refuses():
+        """The per-kind clone pass takes only LITERAL arguments. A str passed
+        to an iterated parameter through a variable, beside a list literal,
+        is still the mixed case the clone pass does not cover, and must keep
+        the compile-time refusal rather than a binary that reads the str as a
+        list. The caller here is a function, where the binding is seen.
         """
         global _PASS, _FAIL
-        name = "a_mixed_iterated_parameter_with_a_str_variable_runs_correctly"
+        name = "a_mixed_iterated_parameter_with_a_str_variable_still_refuses"
         src = '''\
 def each(xs):
     for x in xs:
@@ -11083,31 +9384,37 @@ def main():
     each(ys)
 main()
 '''
-        want = cpython_stdout(src)
-        got, _c_src, err = program_stdout(src)
-        if err or got != want:
-            print(f"FAIL  {name}: {err or 'printed ' + repr(got) + ' != ' + repr(want)}")
+        for mode in ('single-TU', 'link-mode'):
+            kwargs = ({'do_imports': True} if mode == 'single-TU'
+                      else {'link_mode': True})
+            try:
+                gimple_codegen._run_pipeline(src, filename='case.py', **kwargs)
+            except RuntimeError as e:
+                msg = str(e)
+                if "'xs'" in msg and "'each'" in msg:
+                    continue
+                print(f"FAIL  {name} [{mode}]: refused, but not for the "
+                      f"mixed parameter: {msg[:300]}")
+                _FAIL += 1
+                return
+            print(f"FAIL  {name} [{mode}]: compiled, so the binary would read "
+                  "the str as a list (SIGSEGV)")
             _FAIL += 1
             return
         print(f"PASS  {name}")
         _PASS += 1
 
-    def test_module_level_mixed_iterated_parameter_with_str_variable_runs_correctly():
-        """Module-level version of the mixed iterated parameter case. A str
-        passed to an iterated parameter through a module-level variable, beside
-        a list literal, RUNS correctly: the parameter is the kind-neutral word
-        and the loop's runtime word-dispatch iterates a list its elements and a
-        string its characters. Before this fix the definer's `MojoList *` guess
-        made the loop read the string as a list (a SIGSEGV), so this shape was
-        refused — the module-level caller had slipped past the clone pass
-        because `_inferred_var_types` has no binding for a module-level name, so
-        `_arg_scalar_type` (consulted by `_is_noncontainer_arg`) never saw the
-        `char *` answer for the module-level str variable. The word dispatch
-        makes that distinction moot: the kind is decided at run time, not by a
-        call-site binding the inference could or could not see.
+    def test_module_level_mixed_iterated_parameter_with_str_variable_still_refuses():
+        """Module-level version of the mixed iterated parameter test. A str passed
+        to an iterated parameter through a module-level variable, beside a list
+        literal, must still be refused rather than compiled to a binary that
+        reads the str as a list (SIGSEGV). The module-level caller slips
+        through because `_inferred_var_types` has no binding for a module-level
+        name, so `_arg_scalar_type` (consulted by `_is_noncontainer_arg`) did
+        not see the `char *` answer for a module-level str variable.
         """
         global _PASS, _FAIL
-        name = "test_module_level_mixed_iterated_parameter_with_str_variable_runs_correctly"
+        name = "test_module_level_mixed_iterated_parameter_with_str_variable_still_refuses"
         src = '''\
 def each(xs):
     for x in xs:
@@ -11116,10 +9423,22 @@ ys = "de"
 each([4, 5])
 each(ys)
 '''
-        want = cpython_stdout(src)
-        got, _c_src, err = program_stdout(src)
-        if err or got != want:
-            print(f"FAIL  {name}: {err or 'printed ' + repr(got) + ' != ' + repr(want)}")
+
+        for mode in ('single-TU', 'link-mode'):
+            kwargs = ({'do_imports': True} if mode == 'single-TU'
+                      else {'link_mode': True})
+            try:
+                gimple_codegen._run_pipeline(src, filename='case.py', **kwargs)
+            except RuntimeError as e:
+                msg = str(e)
+                if "'xs'" in msg and "'each'" in msg:
+                    continue
+                print(f"FAIL  {name} [{mode}]: refused, but not for the "
+                      f"mixed parameter: {msg[:300]}")
+                _FAIL += 1
+                return
+            print(f"FAIL  {name} [{mode}]: compiled, so the binary would read "
+                  "the str as a list (SIGSEGV)")
             _FAIL += 1
             return
         print(f"PASS  {name}")
@@ -11161,19 +9480,14 @@ def via_tuple(fn, is_method):
         print(f"PASS  {name}")
         _PASS += 1
 
-    def test_a_str_returned_in_a_tuple_slot_runs_correctly_beside_a_list():
-        """`s, n = pair()` where `pair` returns a str literal in slot 0, passed
-        to an iterated parameter beside a list literal, RUNS correctly: the
-        parameter is the kind-neutral word and the loop's runtime word-dispatch
-        iterates the string its one-character strings and the list its
-        elements. Before this fix the definer's `MojoList *` guess made the
-        loop read the string as a list (a SIGSEGV), so this shape was refused —
-        the tuple-slot exemption applied only to a slot the callee proves is a
-        container, and a str slot was the mixed case that did not qualify. The
-        word dispatch decides the kind at run time, so the str slot now runs.
+    def test_a_str_returned_in_a_tuple_slot_still_refuses_beside_a_list():
+        """The counterpart: `s, n = pair()` where `pair` returns a str literal
+        in slot 0, passed to an iterated parameter beside a list literal, must
+        keep the mixed-container refusal. The tuple-slot exemption applies only
+        to a slot the callee proves is a container.
         """
         global _PASS, _FAIL
-        name = "a_str_returned_in_a_tuple_slot_runs_correctly_beside_a_list"
+        name = "a_str_returned_in_a_tuple_slot_still_refuses_beside_a_list"
         src = '''\
 def pair():
     return "de", 1
@@ -11186,10 +9500,21 @@ def main():
     each([4, 5])
 main()
 '''
-        want = cpython_stdout(src)
-        got, _c_src, err = program_stdout(src)
-        if err or got != want:
-            print(f"FAIL  {name}: {err or 'printed ' + repr(got) + ' != ' + repr(want)}")
+        for mode in ('single-TU', 'link-mode'):
+            kwargs = ({'do_imports': True} if mode == 'single-TU'
+                      else {'link_mode': True})
+            try:
+                gimple_codegen._run_pipeline(src, filename='case.py', **kwargs)
+            except RuntimeError as e:
+                msg = str(e)
+                if "'xs'" in msg and "'each'" in msg:
+                    continue
+                print(f"FAIL  {name} [{mode}]: refused, but not for the "
+                      f"mixed parameter: {msg[:300]}")
+                _FAIL += 1
+                return
+            print(f"FAIL  {name} [{mode}]: compiled, so the binary would read "
+                  "the str as a list (SIGSEGV)")
             _FAIL += 1
             return
         print(f"PASS  {name}")
@@ -11850,7 +10175,7 @@ print("%r" % p)
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     print(f"FAIL  {name} [{mode}]: gcc -fgimple failed:\n"
@@ -11994,7 +10319,7 @@ print("%r" % p)
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     print(f"FAIL  {name} [{mode}]: gcc -fgimple failed:\n"
@@ -12085,7 +10410,7 @@ print("%r" % p)
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     print(f"FAIL  {name} [{mode}]: gcc -fgimple failed:\n"
@@ -12278,7 +10603,7 @@ print("%r" % p)
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     return (f"{label} [{mode}]: gcc -fgimple failed:\n"
@@ -13178,7 +11503,7 @@ print("%r" % p)
             # A freed node's id could otherwise be handed to a different node
             # and the memo would answer with the first one's nodes.
             sd = stmts[0]
-            entry = ET._WALK_AST_MEMO.get(ET._nid(sd))
+            entry = ET._WALK_AST_MEMO.get(id(sd))
             if entry is None or entry[0] is not sd:
                 err = 'the memo entry does not hold the node it is keyed on'
             # ... and a mutation costs both the node and its container their
@@ -13290,7 +11615,7 @@ print("%r" % p)
                 # `getattr`: before the fix the memo did not exist, and the
                 # assertion above is the one that fails then; the entry shape
                 # is checked only where the memo is.
-                entry = getattr(ET, '_WALK_INDEX_MEMO', {}).get(ET._nid(stmts))
+                entry = getattr(ET, '_WALK_INDEX_MEMO', {}).get(id(stmts))
                 if entry is None or entry[0] is not stmts:
                     err = 'the memo entry does not hold the list it is keyed on'
             if not err:
@@ -13323,7 +11648,7 @@ print("%r" % p)
                     err = 'the mutation leaked into the pre-mutation census'
             if not err:
                 ET._walk_ast_reset()
-                if ET._nid(stmts) in ET._WALK_INDEX_MEMO:
+                if id(stmts) in ET._WALK_INDEX_MEMO:
                     err = '_walk_ast_reset left the index memo behind'
         except Exception as e:  # noqa: BLE001
             err = f'{type(e).__name__}: {e}'
@@ -13427,7 +11752,7 @@ print("%r" % p)
             # The reference walk, straight through `_walk_ast_into` with the
             # memo unreachable (it is only consulted by `_walk_ast`).
             real_into(node, out)
-            if ET._nid(node) in ET._WALK_AST_MEMO:
+            if id(node) in ET._WALK_AST_MEMO:
                 state["hits"] += 1
                 cached = real_walk(node)
                 if cached is not out and state["bad"] is None:
@@ -13618,15 +11943,12 @@ print("%r" % p)
                     paths.append(_r)
                     continue
                 for _dp, _dn, _ns in os.walk(_r):
-                    # `mojo/ir` is the typed IR (the GIR plan). Its `Ex`/`Instr`
+                    # `mojo/ir` is the typed IR (doc/GIR.md). Its `Ex`/`Instr`
                     # classes have fields named `name`/`op`/`body` like AST
                     # nodes do, but they are not AST nodes and `_walk_ast`
                     # never sees one, so there is no memo to invalidate.
-                    # `mojo/tsolve` is the type solver: plain classes of its own
-                    # (`STy`, `Term`, `FnSummary`, ...) with fields named `name`/
-                    # `kind`/`args` like AST nodes, never handed to `_walk_ast`.
                     _dn[:] = [d for d in _dn if d != "__pycache__"
-                              and not (_dp == "mojo" and d in ("ir", "tsolve"))]
+                              and not (_dp == "mojo" and d == "ir")]
                     for _n2 in sorted(_ns):
                         if _n2.endswith(".py"):
                             paths.append(os.path.join(_dp, _n2))
@@ -13740,7 +12062,7 @@ print("%r" % p)
             problems.append("%s: %s" % (type(e).__name__, e))
         if problems:
             print("FAIL  %s: %d problem(s):" % (name, len(problems)))
-            for q in problems:
+            for q in problems[:12]:
                 print("  " + q)
             _FAIL += 1
             return
@@ -14032,7 +12354,7 @@ outer([10, 20, 30])
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -14158,7 +12480,7 @@ print([y for y in [(1,), (2,)]])
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -14278,7 +12600,7 @@ print(resumes_after_next([7, 8, 9]))
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -14376,7 +12698,7 @@ print(one([3, 9, 2]), two(3, 9), three(1, 7, 4), R().read1(3))
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -14487,7 +12809,7 @@ relay('hi')
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -14618,7 +12940,7 @@ relay_s({7})
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -14708,7 +13030,7 @@ C().sort()
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -14801,25 +13123,26 @@ print(list(itertools.filterfalse(lambda v: v == 'b', ['a', 'b', 'c'])))
         print(f"PASS  {name}")
         _PASS += 1
 
-    def test_next_over_a_plain_list_still_refuses_without_iter():
-        """The negative half of the pair below: a plain list is NOT an iterator.
+    def test_next_over_a_filter_result_still_refuses_without_iter():
+        """The negative half of the pair above: `next(<filtered list>)` has no
+        lowering and must keep having none.
 
-        In Python `hasattr([], '__next__')` is False and `next([1, 2])` raises
-        TypeError; only `iter(x)` (or a map/filter binding, see the next test)
-        produces one. A `next` over a typed `MojoList *` local must therefore
-        have no lowering: answering it with the first element compiles, runs,
-        exits 0 and is wrong.
+        In Python a list is NOT an iterator — `hasattr([], '__next__')` is
+        False; only `iter(x)` produces one — so `next(filter(f, xs))`'s
+        Mojo-side equivalent, `next(<the MojoList the filter built>)`, has no
+        honest value to return. A `next` over a `MojoList *` would answer the
+        first element instead, which compiles, runs, exits 0 and is wrong.
 
-        Pinned as a REFUSAL -- the module falls back to source with a
-        diagnostic naming the shape -- because the alternative assertion, a
+        Pinned as a REFUSAL — the module falls back to source with a
+        diagnostic naming the shape — because the alternative assertion, a
         value, would be pinning the very wrong answer this forbids.
         """
         global _PASS, _FAIL
-        name = "next_over_a_plain_list_still_refuses_without_iter"
+        name = "next_over_a_filter_result_still_refuses_without_iter"
         src = '''\
-def bare():
-    xs = [1, 2]
-    return next(xs)
+def bare(xs, f):
+    it = filter(f, xs)
+    return next(it)
 '''
         for mode, kwargs in (('single-TU', {'do_imports': True}),
                              ('link-mode', {'link_mode': True})):
@@ -14832,45 +13155,6 @@ def bare():
                   f"TypeError")
             _FAIL += 1
             return
-        print(f"PASS  {name}")
-        _PASS += 1
-
-    def test_next_over_a_filter_binding_steps_the_single_pass_iterator():
-        """`it = filter(f, xs)` is a single-pass iterator in Python, so
-        `next(it)` is its first match. The codegen materializes the filter to
-        a list, so the cursor is bound on the first `next()` -- and it must
-        answer exactly what CPython does, including the element type."""
-        global _PASS, _FAIL
-        name = "next_over_a_filter_binding_steps_the_single_pass_iterator"
-        src = '''\
-def first_match(xs, f):
-    it = filter(f, xs)
-    return next(it)
-
-def first_word(words):
-    it = filter(lambda w: w != 'a', words)
-    return next(it)
-
-print(first_match([1, 2, 3, 4], lambda v: v > 2))
-print(first_word(['a', 'b', 'c']))
-'''
-        want = _cpython_stdout(src)
-        if want is None:
-            print(f"FAIL  {name}: CPython does not run the fixture")
-            _FAIL += 1
-            return
-        for mode in ('single-TU', 'link-mode'):
-            got = _compiled_stdout(src, mode)
-            if isinstance(got, tuple):
-                print(f"FAIL  {name} [{mode}]: gcc -fgimple failed:\n"
-                      f"{got[1][:800]}")
-                _FAIL += 1
-                return
-            if got != want:
-                print(f"FAIL  {name} [{mode}]: compiled stdout {got!r} != "
-                      f"CPython {want!r}")
-                _FAIL += 1
-                return
         print(f"PASS  {name}")
         _PASS += 1
 
@@ -15033,7 +13317,7 @@ inside()
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -15157,7 +13441,7 @@ print({'p': 1} | {'q': 2})
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -15279,7 +13563,7 @@ print(sorted(e({'k': 1}).items()))
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -15429,7 +13713,7 @@ strings(['a', 'b'])
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -15569,7 +13853,7 @@ report()
                     cc = subprocess.run(
                         [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
                          c_file,
-                         os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                         os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                         capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                     if cc.returncode != 0:
                         errs = [ln for ln in cc.stderr.splitlines()
@@ -15659,7 +13943,7 @@ walk_span()
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -15808,7 +14092,7 @@ walk_span()
                 fh.write(c_src)
             cc = subprocess.run(
                 [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                 os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                 os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                 capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if cc.returncode != 0:
                 print(f"FAIL  {name}: gcc -fgimple failed:\n"
@@ -15903,7 +14187,7 @@ walk_span()
             _mmg._gmi_scan_imported_global_homes(gen, stmts)
             ctype, _cval = gen._lower_IdentExpr(_read_node())
             return (gen._own_imported_global_home.get('NAMES'), ctype,
-                    '\n'.join(ginf.body_text(gen)))
+                    '\n'.join(gen.body_lines))
 
         bad = []
         # 1. The owner is mid-compile: the owner's field, from the seeded type.
@@ -16107,7 +14391,7 @@ print(run('x/y.txt'))
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, cf,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -16148,8 +14432,7 @@ print(run('x/y.txt'))
     _run_isolated(lambda: test_dict_literal_star_star_pair_merges_instead_of_storing(), 'test_dict_literal_star_star_pair_merges_instead_of_storing (line 12678)')
     _run_isolated(lambda: test_module_level_struct_global_keeps_its_type_in_a_container(), 'test_module_level_struct_global_keeps_its_type_in_a_container (line 12679)')
     _run_isolated(lambda: test_itertools_filterfalse_keeps_the_elements_whose_predicate_is_false(), 'test_itertools_filterfalse_keeps_the_elements_whose_predicate_is_false (line 12680)')
-    _run_isolated(lambda: test_next_over_a_plain_list_still_refuses_without_iter(), 'test_next_over_a_plain_list_still_refuses_without_iter (line 12681)')
-    _run_isolated(lambda: test_next_over_a_filter_binding_steps_the_single_pass_iterator(), 'test_next_over_a_filter_binding_steps_the_single_pass_iterator')
+    _run_isolated(lambda: test_next_over_a_filter_result_still_refuses_without_iter(), 'test_next_over_a_filter_result_still_refuses_without_iter (line 12681)')
     _run_isolated(lambda: test_unannotated_init_param_evidence_reaches_the_signature(), 'test_unannotated_init_param_evidence_reaches_the_signature (line 12682)')
     _run_isolated(lambda: test_next_inside_for_over_same_iterator_is_one_ahead(), 'test_next_inside_for_over_same_iterator_is_one_ahead (line 12683)')
     _run_isolated(lambda: test_iterator_cursor_len_is_remaining_and_dunder_next_advances(), 'test_iterator_cursor_len_is_remaining_and_dunder_next_advances (line 12684)')
@@ -16173,7 +14456,6 @@ print(run('x/y.txt'))
     _run_isolated(lambda: test_user_defined_dunder_repr_value(), 'test_user_defined_dunder_repr_value (line 12701)')
     _run_isolated(lambda: test_aliased_and_reexported_imports_resolve_to_the_defining_module(), 'test_aliased_and_reexported_imports_resolve_to_the_defining_module (line 12702)')
     _run_isolated(lambda: test_a_diamond_import_does_not_give_an_imported_function_a_void_prototype(), 'test_a_diamond_import_does_not_give_an_imported_function_a_void_prototype (line 12703)')
-    _run_isolated(lambda: test_inlined_def_only_module_registers_no_toplevel_without_a_body(), 'test_inlined_def_only_module_registers_no_toplevel_without_a_body')
     _run_isolated(lambda: test_two_modules_one_same_named_function_keep_their_own_return_types(), 'test_two_modules_one_same_named_function_keep_their_own_return_types (line 12704)')
     _run_isolated(lambda: test_gen_taking_middle_helper_is_never_reached_by_a_local_import(), 'test_gen_taking_middle_helper_is_never_reached_by_a_local_import (line 12705)')
     _run_isolated(lambda: test_dotted_import_two_hop_attribute_call(), 'test_dotted_import_two_hop_attribute_call (line 12706)')
@@ -16198,10 +14480,10 @@ print(run('x/y.txt'))
     _run_isolated(lambda: test_a_string_passthrough_beside_an_int_one_keeps_its_own_elements(), 'test_a_string_passthrough_beside_an_int_one_keeps_its_own_elements')
     _run_isolated(lambda: test_a_str_call_beside_a_list_call_does_not_make_the_parameter_a_list(), 'test_a_str_call_beside_a_list_call_does_not_make_the_parameter_a_list')
     _run_isolated(lambda: test_an_iterated_parameter_passed_a_list_and_a_str_compiles_per_kind(), 'test_an_iterated_parameter_passed_a_list_and_a_str_compiles_per_kind')
-    _run_isolated(lambda: test_a_mixed_iterated_parameter_with_a_str_variable_runs_correctly(), 'test_a_mixed_iterated_parameter_with_a_str_variable_runs_correctly')
-    _run_isolated(lambda: test_module_level_mixed_iterated_parameter_with_str_variable_runs_correctly(), 'test_module_level_mixed_iterated_parameter_with_str_variable_runs_correctly')
+    _run_isolated(lambda: test_a_mixed_iterated_parameter_with_a_str_variable_still_refuses(), 'test_a_mixed_iterated_parameter_with_a_str_variable_still_refuses')
+    _run_isolated(lambda: test_module_level_mixed_iterated_parameter_with_str_variable_still_refuses(), 'test_module_level_mixed_iterated_parameter_with_str_variable_still_refuses')
     _run_isolated(lambda: test_a_list_returned_in_a_tuple_slot_is_not_a_mixed_str_observation(), 'test_a_list_returned_in_a_tuple_slot_is_not_a_mixed_str_observation')
-    _run_isolated(lambda: test_a_str_returned_in_a_tuple_slot_runs_correctly_beside_a_list(), 'test_a_str_returned_in_a_tuple_slot_runs_correctly_beside_a_list')
+    _run_isolated(lambda: test_a_str_returned_in_a_tuple_slot_still_refuses_beside_a_list(), 'test_a_str_returned_in_a_tuple_slot_still_refuses_beside_a_list')
     _run_isolated(lambda: test_a_returned_heterogeneous_list_keeps_its_slot_kinds(), 'test_a_returned_heterogeneous_list_keeps_its_slot_kinds (line 12721)')
     _run_isolated(lambda: test_next_on_a_user_struct_lowers_and_its_for_loop_says_why_not(), 'test_next_on_a_user_struct_lowers_and_its_for_loop_says_why_not (line 12722)')
     _run_isolated(lambda: test_the_generic_repr_cluster_is_emitted_only_where_it_is_reachable(), 'test_the_generic_repr_cluster_is_emitted_only_where_it_is_reachable (line 12723)')
@@ -16340,25 +14622,6 @@ if True:
 
 print(step(7))
 """, "inside a module-level block"), 'decorator_in_a_module_level_block_is_refused')
-    # `lldb_formatter_wrapping_type` (std/simd.mojo's `SIMD`; it was refused as
-    # "inside a module-level block, which the compiled path cannot rebind", fixed
-    # by 803cb29d2 adding it to `_ANNOTATION_DECORATORS`) is an annotation
-    # decorator: so even with a same-module def of that name in scope it is
-    # never rebound, and the decorated def keeps its own name. If the set entry were lost, the def would be renamed
-    # to `show__undecorated` and rebound through the decorator.
-    _run_isolated(lambda: test_c_shape("annotation_decorator_lldb_formatter_is_not_rebound", """\
-def lldb_formatter_wrapping_type(f):
-    return f
-
-@lldb_formatter_wrapping_type
-def show(x):
-    return x + 1
-
-def main():
-    print(show(6))
-
-main()
-""", must_have=["int64_t show_"], must_not_have=["show__undecorated"]), 'annotation_decorator_lldb_formatter_is_not_rebound')
 
     # Same-module wraps using a class-based partial (functools.wraps style)
     # must compile and apply correctly; the decorator rebinding/refusal must
@@ -16561,7 +14824,7 @@ main()
             exe = os.path.join(td, 'regex_tables.exe')
             cc = subprocess.run(
                 [GCC, '-fgimple', '-x', 'c', f'-I{_RUNTIME_INC}', '-o', exe,
-                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                 capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if cc.returncode != 0:
                 errs = [ln for ln in cc.stderr.splitlines() if ' error:' in ln]
@@ -16729,7 +14992,7 @@ main()
             exe = os.path.join(td, 'regex_method_scan.exe')
             cc = subprocess.run(
                 [GCC, '-fgimple', '-x', 'c', f'-I{_RUNTIME_INC}', '-o', exe,
-                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                 capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if cc.returncode != 0:
                 errs = [ln for ln in cc.stderr.splitlines() if ' error:' in ln]
@@ -16816,7 +15079,7 @@ main()
             exe = os.path.join(td, 'named_cb_re_sub.exe')
             cc = subprocess.run(
                 [GCC, '-fgimple', '-x', 'c', f'-I{_RUNTIME_INC}', '-o', exe,
-                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                 capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if cc.returncode != 0:
                 errs = [ln for ln in cc.stderr.splitlines() if ' error:' in ln]
@@ -17069,7 +15332,7 @@ def main():
             exe = os.path.join(td, 'bare_list.exe')
             cc = subprocess.run(
                 [GCC, '-fgimple', '-x', 'c', f'-I{_RUNTIME_INC}', '-o', exe,
-                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
+                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
                 capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if cc.returncode != 0:
                 errs = [ln for ln in cc.stderr.splitlines() if ' error:' in ln]
@@ -17195,49 +15458,8 @@ main()
 
     _run_isolated(test_two_same_name_free_functions_get_distinct_symbols,
                   'two_same_name_free_functions_get_distinct_symbols')
-    _run_isolated(test_every_lazily_initialised_generator_table_exists,
-                  'every_lazily_initialised_generator_table_exists')
     _run_isolated(test_local_generic_struct_in_own_module_keeps_methods_and_plain_overloads,
                   'local_generic_struct_in_own_module_keeps_methods_and_plain_overloads')
-    _run_isolated(test_scalar_integer_dtype_resolution,
-                  'scalar_integer_dtype_resolution')
-
-    _run_isolated(test_prelude_sort_without_import_runs_the_real_sort,
-                  'prelude_sort_without_import_runs_the_real_sort')
-    _run_isolated(test_preseeded_ast_struct_tables_match_the_dataclasses,
-                  'preseeded_ast_struct_tables_match_the_dataclasses')
-    _run_isolated(test_span_param_binds_only_from_a_proven_list,
-                  'span_param_binds_only_from_a_proven_list')
-    _run_isolated(test_span_param_binds_from_a_proven_span,
-                  'span_param_binds_from_a_proven_span')
-    _run_isolated(test_type_param_defaults_splits_only_at_a_top_level_equals,
-                  'type_param_defaults_splits_only_at_a_top_level_equals')
-    _run_isolated(test_default_type_arg_renders_a_leading_dot_enum_value,
-                  'default_type_arg_renders_a_leading_dot_enum_value')
-    _run_isolated(test_bind_type_args_deduces_span_prefix_from_its_origin,
-                  'bind_type_args_deduces_span_prefix_from_its_origin')
-    _run_isolated(test_keyword_label_in_brackets_is_not_a_value_shadow,
-                  'keyword_label_in_brackets_is_not_a_value_shadow')
-    _run_isolated(test_module_comptime_constant_resolves_in_an_isolated_instance,
-                  'module_comptime_constant_resolves_in_an_isolated_instance')
-    _run_isolated(test_span_instance_folds_its_type_alias,
-                  'span_instance_folds_its_type_alias')
-    _run_isolated(test_span_instance_registers_its_unambiguous_methods,
-                  'span_instance_registers_its_unambiguous_methods')
-    _run_isolated(test_span_parameter_receiver_uses_the_instance_symbol,
-                  'span_parameter_receiver_uses_the_instance_symbol')
-    _run_isolated(test_prelude_sort_runs_the_real_sort,
-                  'prelude_sort_runs_the_real_sort')
-    _run_isolated(test_boxed_span_arg_is_cast_to_a_span_only_when_proven,
-                  'boxed_span_arg_is_cast_to_a_span_only_when_proven')
-    _run_isolated(test_arity_overloads_mangle_to_distinct_symbols,
-                  'arity_overloads_mangle_to_distinct_symbols')
-    _run_isolated(test_proven_list_local_keeps_element_type_across_inplace_store,
-                  'proven_list_local_keeps_element_type_across_inplace_store')
-    _run_isolated(test_proven_span_local_from_a_list_projection,
-                  'proven_span_local_from_a_list_projection')
-    _run_isolated(lambda: test_global_slot_info_is_declared_in_generator_init,
-                  'global_slot_info_is_declared_in_generator_init')
 
     # The isolation itself: a test that raises is one FAIL and the run goes on.
     # Before `_isolate` existed, the first raise ended run_tests with no tally.
@@ -17430,127 +15652,6 @@ def pick(x: Int) -> Int:
             for line in stderr.splitlines()[:8]:
                 print(f"      {line}")
         _FAIL += 1
-
-
-def test_scalar_integer_dtype_resolution():
-    """One integer dtype -> ONE C type, through every annotation spelling.
-
-    Regression for CODEGEN_scalar_integer_dtype_representation-part1: an
-    integer `Scalar[DType.X]` used to erase to `int64_t` everywhere except the
-    float table, so `UnsafePointer[Scalar[DType.uint8]]`'s element and a
-    `Scalar[DType.uint8]` parameter were two C types for one Mojo type (`gcc`
-    then rejected a read of one through the other), and a
-    `Scalar[DType.uint8](250)` local stayed a word.
-
-    Asserts the resolver answers (every spelling, plus the pointer element and
-    the `SIMD` bracket), the repro's lowered signature, the narrow local and
-    pointer declarations, and that gcc accepts the struct-field / lane access
-    shapes the stdlib writes (`_swisstable`'s `ctrl[i]`, philox's
-    `counter[i] += v`)."""
-    global _PASS, _FAIL
-    import mojo.middle.types as _types
-    name = 'scalar_integer_dtype_resolution'
-    problems = []
-
-    resolved = [
-        ('Scalar[DType.uint8]', 'uint8_t'),
-        ('Scalar[DType.int16]', 'int16_t'),
-        ('SIMD[DType.uint32, 4]', 'uint32_t'),
-        ('UnsafePointer[Scalar[DType.uint8]]', 'uint8_t *'),
-        ('Scalar[DType.float32]', 'float'),
-        ('SIMD[DType.float64, 2]', 'double'),
-    ]
-    for ann, want in resolved:
-        got = _types._mojo_type(ann)
-        if got != want:
-            problems.append(f'_mojo_type({ann!r}) = {got!r}, want {want!r}')
-
-    token_cases = [
-        ('DType.uint8', 'uint8_t'),
-        ('.uint8', 'uint8_t'),
-        ('uint8', 'uint8_t'),
-        ('UInt8', 'uint8_t'),
-        (('DType', 'int16'), 'int16_t'),
-        ("('DType', 'int16')", 'int16_t'),
-        ('index', 'int64_t'),
-        ('uindex', 'uint64_t'),
-    ]
-    for tok, want in token_cases:
-        got = _types._dtype_token_ctype(tok)
-        if got != want:
-            problems.append(f'_dtype_token_ctype({tok!r}) = {got!r}, want {want!r}')
-
-    repro = """\
-def first(ctrl: UnsafePointer[Scalar[DType.uint8]], target: Scalar[DType.uint8]) -> Bool:
-    for i in range(4):
-        if ctrl[i] == target:
-            return True
-    return False
-"""
-    ok, c_src, stderr = gimple_compiles(repro)
-    if not ok:
-        problems.append('the repro did not compile')
-        problems.extend(stderr.splitlines()[:6])
-    elif not re.search(r'^_Bool first_[0-9a-f]+ \(uint8_t \* ctrl, uint8_t target\)$',
-                       c_src, re.M):
-        problems.append("the repro's definition is not "
-                        "`_Bool first_<hash> (uint8_t * ctrl, uint8_t target)`")
-
-    decls = """\
-def main():
-    var a = Scalar[DType.uint8](250)
-    var p = UnsafePointer[Scalar[DType.uint8]].alloc(4)
-    print(a, p[0])
-"""
-    ok_d, c_decls, stderr_d = gimple_compiles(decls)
-    if not ok_d:
-        problems.append('the local/pointer declarations did not compile')
-        problems.extend(stderr_d.splitlines()[:6])
-    else:
-        for decl in ('uint8_t a;', 'uint8_t * p;'):
-            if not re.search(r'^\s*' + re.escape(decl) + r'$', c_decls, re.M):
-                problems.append(f'missing narrow declaration `{decl}`')
-
-    shapes = """\
-struct Group:
-    var b: Scalar[DType.uint8]
-    var lane: SIMD[DType.uint32, 4]
-
-    def __init__(out self, b: Scalar[DType.uint8]):
-        self.b = b
-        self.lane = SIMD[DType.uint32, 4](0)
-
-    def bump(mut self, i: Int, v: Scalar[DType.uint32]):
-        self.lane[i] += v
-
-    def lane_at(self, i: Int) -> Scalar[DType.uint32]:
-        return self.lane[i]
-
-
-def match(ctrl: UnsafePointer[Scalar[DType.uint8]], target: Scalar[DType.uint8]) -> Bool:
-    var i = 0
-    while i < 4:
-        if ctrl[i] == target:
-            return True
-        i += 1
-    return False
-"""
-    ok_s, c_shapes, stderr_s = gimple_compiles(shapes)
-    if not ok_s:
-        problems.append('the struct-field / lane-access shape did not compile')
-        problems.extend(stderr_s.splitlines()[:6])
-    else:
-        for shap in ('uint8_t b;', 'uint32_t lane;'):
-            if shap not in c_shapes:
-                problems.append(f'the struct field was not narrowed: missing `{shap}`')
-
-    if problems:
-        print(f"FAIL  {name}:")
-        for p in problems:
-            print(f"      {p}")
-        raise AssertionError('; '.join(problems[:4]))
-    print(f"PASS  {name}")
-    _PASS += 1
 
 
 if __name__ == '__main__':

@@ -624,15 +624,6 @@ class AssignStmt:
     # it when present, since a dataclass field with a default is exactly the
     # `name: Type = default` shape that reaches this branch.
     type_ann: object = None
-    # True for the binding statement of an `alias NAME = value` declaration.
-    # `alias` is a soft keyword (a plain identifier in Python sources, like
-    # `fn`/`struct`), so the parser leaves it as a no-op ExprStmt beside the
-    # ordinary AssignStmt it already produced; this field is the explicit
-    # marker that the assignment IS the declaration, so a consumer never has
-    # to pair two statements by line. Readers: unknown_decl_check (the RHS of
-    # a declaration is not a read — see its `_node`), and anything else that
-    # needs to tell a module alias from a module-level assignment.
-    is_alias: bool = False
 
 @dataclass
 class AugAssignStmt:
@@ -2802,27 +2793,7 @@ def _mlir_decl_type(decl):
     if isinstance(decl.type_ann, str):
         return decl.type_ann if decl.type_ann in _MLIR_REFUSED_PRIMITIVES else None
     if decl.value is not None:
-        _attr_type = _mlir_attr_value_type(decl.value)
-        if _attr_type is not None:
-            return _attr_type
         return _MLIR_LITERAL_INIT_TYPES.get(type(decl.value).__name__)
-    return None
-
-
-def _mlir_attr_value_type(value):
-    """`__mlir_type.<T>` for an MLIR attribute value written with its type
-    (`__mlir_attr.`1 : si32``), or None. The member text is the attribute's own
-    spelling, so its type is what follows the last ` : `. Such a value is an MLIR
-    value of type T, not a primitive: it is accepted where a `__mlir_type.<T>`
-    is expected and refused where a different MLIR type is (see
-    `_mlir_argument_refused`)."""
-    if (type(value).__name__ == "MemberExpr" and type(value.obj).__name__ == "IdentExpr"
-            and value.obj.name == "__mlir_attr"
-            and isinstance(value.member, str) and value.member.startswith("`")
-            and value.member.endswith("`") and " : " in value.member):
-        t = value.member[1:-1].rsplit(" : ", 1)[1].strip()
-        if t:
-            return "__mlir_type." + t
     return None
 
 
@@ -2981,33 +2952,26 @@ def _check_mlir_type_argument_calls(stmts, filename) -> None:
             for i, a in enumerate(node.args):
                 if type(a).__name__ == "UnaryOp":
                     break  # `*x` at the call site shifts every later position
-                if i in mlir and _mlir_argument_refused(a, table, fn.params[i][1]):
+                if i in mlir and _mlir_argument_refused(a, table):
                     _raise_mlir_refusal(fn_node.name, mlir[i], fn.params[i][1], a, filename)
             for kw_name, kw_value in (node.kwargs or []):
                 hit = [i for i, pname in mlir.items() if pname == kw_name]
-                if hit and _mlir_argument_refused(kw_value, table, fn.params[hit[0]][1]):
+                if hit and _mlir_argument_refused(kw_value, table):
                     _raise_mlir_refusal(fn_node.name, kw_name, fn.params[hit[0]][1], kw_value, filename)
         children = list(_mlir_child_scopes(content))
         for child_content, child_bindings in reversed(children):
             work.append((child_content, {**table, **child_bindings}))
 
 
-def _mlir_argument_refused(value, table: dict, param_type=None):
+def _mlir_argument_refused(value, table):
     """Whether a call argument must be refused at an MLIR parameter: a
-    literal of one of _MLIR_REFUSED_LITERALS, an identifier the scope table
-    resolves to a primitive value type, or an identifier holding an MLIR
-    attribute of a type other than the parameter's (`__mlir_attr.`1 : si32``
-    passed to `__mlir_type.index`)."""
+    literal of one of _MLIR_REFUSED_LITERALS, or an identifier the scope table
+    resolves to a primitive value type."""
     kind = type(value).__name__
     if kind in _MLIR_REFUSED_LITERALS:
         return True
     if kind == "IdentExpr":
-        t = table.get(value.name)
-        if t is None:
-            return False
-        if t.startswith("__mlir_type."):
-            return t != param_type
-        return True
+        return table.get(value.name) is not None
     return False
 
 
@@ -6163,7 +6127,7 @@ class Parser:
         value = None
         if self._peek().kind == "ASSIGN":
             self._advance()
-            value = self._parse_expr(0)
+            value = self._parse_expr()
         return (t.value, value)
 
     def _build_enum_struct(self, name, members, decs):
@@ -6638,9 +6602,7 @@ class Parser:
                     if self._peek().kind in ("NEWLINE", "DEDENT", "EOF", "SEMICOLON"):
                         break
                     elems.append(self._parse_expr(0))
-                # Separate local — `_parse_return`'s reassignment join.
-                tuple_expr = TupleExpr(elements=elems)
-                return tuple_expr
+                expr = TupleExpr(elements=elems)
             return expr
         except (SyntaxError, ValueError, TypeError, AttributeError,
                 IndexError, KeyError) as e:
@@ -6786,7 +6748,15 @@ class Parser:
             elifs, else_body = [], None
             while self._is_kw("elif"):
                 self._advance()
-                ec = self._parse_if_cond()
+                t2 = self._peek()
+                if t2.kind == "NAME" and t2.value == "case":
+                    self._advance()
+                    p = self._parse_expr(0)
+                    self._expect("ASSIGN")
+                    v = self._parse_expr(0)
+                    ec = MatchCaseIf(pattern=p, value=v)
+                else:
+                    ec = self._parse_expr(0)
                 self._expect("COLON"); eb = self._parse_block()
                 elifs.append((ec, eb))
             if self._is_kw("else"):
@@ -6801,7 +6771,15 @@ class Parser:
         elifs, else_body = [], None
         while self._is_kw("elif"):
             self._advance()
-            ec = self._parse_if_cond()
+            t2 = self._peek()
+            if t2.kind == "NAME" and t2.value == "case":
+                self._advance()
+                p = self._parse_expr(0)
+                self._expect("ASSIGN")
+                v = self._parse_expr(0)
+                ec = MatchCaseIf(pattern=p, value=v)
+            else:
+                ec = self._parse_expr(0)
             self._expect("COLON"); eb = self._parse_block()
             elifs.append((ec, eb))
         if self._is_kw("else"):
@@ -9272,7 +9250,7 @@ class Parser:
                 parts.append(self._advance().value)
         return " ".join(parts)
 
-    def _parse_unpack_target(self) -> str:
+    def _parse_unpack_target(self):
         """Parse a single unpacking-target element, supporting nested tuples:
         (a, (b, c)) and a single starred element within a comma-list
         (`a, *rest`), matching Python's extended-unpacking grammar. The
@@ -9592,18 +9570,8 @@ class Parser:
         stmts = _synthesize_fieldwise_inits(stmts)
         _check_out_argument_calls(stmts, self._filename)
         _check_mlir_type_argument_calls(stmts, self._filename)
-        # Both are declaration-signature diagnostics over the same module, so
-        # report them together (a module with one of each shows both, as the
-        # real compiler does) rather than letting the first raise hide the rest.
-        _sig_errors = []
-        for _sig_check in (_check_inferred_param_dependencies,
-                           _check_variadic_element_types):
-            try:
-                _sig_check(stmts, self._filename)
-            except RuntimeError as _e:
-                _sig_errors.append(str(_e))
-        if _sig_errors:
-            raise RuntimeError("\n".join(_sig_errors))
+        _check_inferred_param_dependencies(stmts, self._filename)
+        _check_variadic_element_types(stmts, self._filename)
         _check_docstring_self_imports(stmts, self._filename)
         return stmts
 
@@ -9745,19 +9713,6 @@ class Parser:
             return YieldExpr(value=None, line=line, col=col)
         val = self._parse_expr(0)
         # Implicit tuple: yield a, b, c — same convention as `return a, b`.
-        #
-        # A SEPARATE local for the tuple, never `val = TupleExpr(...)`: this is
-        # `_parse_return`'s documented reassignment join, and here it also read
-        # `val.line`/`val.col` AFTER the reassignment. `val` was first an
-        # opaquely boxed `_parse_expr` result (compiled as int64_t); joining
-        # that assignment site with a real `TupleExpr *` made the local's C
-        # type `TupleExpr *`, so the two reads went through that layout against
-        # whatever struct the box really held, and the emitted `TupleExpr`
-        # carried a garbage `elements` list. Measured on the self-hosted
-        # compiler: `def f(node): yield 1, 2` crashed its `.ast` dump with
-        # SIGSEGV inside `_mojo_repr_list` (the repr walked the corrupt list's
-        # slot kinds), which is why every `bootstrap-stage2-dumps` run over
-        # `fire_compiler.py` died.
         if self._peek().kind == "COMMA":
             elements = [val]
             while self._peek().kind == "COMMA":
@@ -9766,8 +9721,7 @@ class Parser:
                         "RBRACKET", "RBRACE", "COLON", "SEMICOLON"):
                     break
                 elements.append(self._parse_expr(0))
-            tuple_expr = TupleExpr(elements=elements, line=val.line, col=val.col)
-            return YieldExpr(value=tuple_expr, line=line, col=col)
+            val = TupleExpr(elements=elements, line=val.line, col=val.col)
         return YieldExpr(value=val, line=line, col=col)
 
     def _parse_expr_or_yield(self) -> object:
@@ -9847,30 +9801,6 @@ class Parser:
                 stmt.is_async = True
                 return stmt
             # else: `async` used as an ordinary identifier — fall through.
-        # `alias` is a soft keyword like `fn`/`struct`: real Python has no
-        # `alias` keyword, so `alias = ...`, `alias.attr`, `alias(...)` and
-        # `alias, x = ...` are all ordinary identifier uses. Only commit to a
-        # declaration when the shape that follows could actually BE one:
-        # `alias` then a name-like token then `=`, `:` or `[`. The declaration
-        # is the AssignStmt alone, marked `is_alias`: the keyword itself is not
-        # a statement, so no consumer (the interpreter, module_gen's type-alias
-        # harvest, the diagnostics passes) has to recognise a sentinel before
-        # it. The marker is also what keeps unknown_decl_check from reporting
-        # the alias's value as a read — an alias value the folder cannot
-        # resolve must leave its consumer undecided, not become a false
-        # positive.
-        if t.kind == "NAME" and t.value == "alias":
-            nxt, nxt2 = self._peek(1), self._peek(2)
-            name_like = nxt.kind in ("NAME", "KW") or (
-                nxt.kind == "STRING" and nxt.value.startswith("`"))
-            if name_like and nxt2.kind in ("ASSIGN", "COLON", "LBRACKET"):
-                self._advance()  # consume 'alias'
-                inner = self._parse_stmt()
-                if not isinstance(inner, AssignStmt):
-                    raise SyntaxError(
-                        f"{self._loc(t)}`alias` must bind a name with `=`")
-                inner.is_alias = True
-                return inner
         if t.kind == "NAME" and t.value == "__enum":
             return self._parse_struct()
         if t.kind == "KW":
@@ -10537,9 +10467,7 @@ class Parser:
                         self._advance()
                         if self._peek().kind == "NEWLINE": break
                         rhs.append(self._parse_expr(0))
-                    # Separate local — `_parse_return`'s reassignment join.
-                    tuple_value = TupleExpr(elements=rhs)
-                    return VarDecl(name=",".join(names), type_ann=None, value=tuple_value)
+                    value = TupleExpr(elements=rhs)
                 return VarDecl(name=",".join(names), type_ann=None, value=value)
             else:
                 # No assignment, treat as error or incomplete
@@ -10561,38 +10489,35 @@ class Parser:
                     if self._peek().kind in ("NEWLINE", "DEDENT", "EOF"):
                         break
                     rhs_elements.append(self._parse_expr(0))
-                # Separate local — `_parse_return`'s reassignment join.
-                tuple_value = TupleExpr(elements=rhs_elements)
-                return VarDecl(name=name, type_ann=type_ann, value=tuple_value)
+                value = TupleExpr(elements=rhs_elements)
         return VarDecl(name=name, type_ann=type_ann, value=value)
 
-    def _parse_if_cond(self):
-        """The condition of an `if`/`elif`: an ordinary expression, or the
-        `case <pattern> = <value>` form (a `MatchCaseIf`). One function with one
-        binding per caller, NOT two bindings of one local: a local bound to a
-        `MatchCaseIf` in one arm and to `_parse_expr`'s result in the other is typed
-        by its FIRST binding in the self-hosted compiler, so the `(cond, body)` tuple
-        built from it recorded a `MatchCaseIf` element repr and a stage2 `.ast` printed
-        every elif's BinaryOp with a MatchCaseIf's field names."""
+    def _parse_if(self):
+        self._expect("KW", "if")
         t = self._peek()
         if t.kind == "NAME" and t.value == "case":
             self._advance()  # consume 'case'
             pattern = self._parse_expr(0)
             self._expect("ASSIGN")
             value = self._parse_expr(0)
-            return MatchCaseIf(pattern=pattern, value=value)
-        return self._parse_expr(0)
-
-    def _parse_if(self):
-        self._expect("KW", "if")
-        cond = self._parse_if_cond()
+            cond = MatchCaseIf(pattern=pattern, value=value)
+        else:
+            cond = self._parse_expr(0)
         self._expect("COLON")
         body = self._parse_block()
         elifs, else_body = [], None
         self._skip_newlines()
         while self._is_kw("elif"):
             self._advance()
-            ec = self._parse_if_cond()
+            t2 = self._peek()
+            if t2.kind == "NAME" and t2.value == "case":
+                self._advance()
+                p = self._parse_expr(0)
+                self._expect("ASSIGN")
+                v = self._parse_expr(0)
+                ec = MatchCaseIf(pattern=p, value=v)
+            else:
+                ec = self._parse_expr(0)
             self._expect("COLON"); eb = self._parse_block()
             elifs.append((ec, eb))
             self._skip_newlines()
@@ -10603,7 +10528,15 @@ class Parser:
 
     def _parse_while(self):
         self._expect("KW", "while")
-        cond = self._parse_if_cond()
+        t = self._peek()
+        if t.kind == "NAME" and t.value == "case":
+            self._advance()
+            pattern = self._parse_expr(0)
+            self._expect("ASSIGN")
+            value = self._parse_expr(0)
+            cond = MatchCaseIf(pattern=pattern, value=value)
+        else:
+            cond = self._parse_expr(0)
         self._expect("COLON")
         body = self._parse_block()
         else_body = None

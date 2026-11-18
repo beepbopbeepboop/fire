@@ -33,7 +33,7 @@ from types import SimpleNamespace
 
 import fire_compiler as F
 from formal import model as M
-from formal import type_vocab as FT
+from formal import types as FT
 from formal.arm64_codegen import ARM64Codegen, CodegenError
 from formal.macho import build_macho, compute_macho_got_addrs
 from formal.macho_linker import (EXTERN_ENTRYOFF, EXTERN_GLOBALS_ENTRYOFF,
@@ -1090,16 +1090,11 @@ def globals_base(fmt: str = "macho") -> int:
     backends' `_global_slot_address` (which compute where slot `i` lives), and
     the linker (which declares the segment there). One function, so a format
     whose base moved cannot leave three copies behind."""
-    # Two aliases, not one name imported from two modules: a function scope
-    # may not bind the same name from two different modules (Modular's
-    # `import of 'X' is ambiguous`, enforced by the compiler), and the
-    # closure now reaches this module, so the old double import is a hard
-    # error here.
     if fmt == "elf":
-        from formal import elf as _elf
-        return _elf.GLOBALS_VM
-    from formal import macho_linker as _macho_linker
-    return _macho_linker.GLOBALS_VM
+        from formal.elf import GLOBALS_VM
+        return GLOBALS_VM
+    from formal.macho_linker import GLOBALS_VM
+    return GLOBALS_VM
 
 
 def _container_family(path: str) -> str:
@@ -1854,28 +1849,8 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
                                           project_root=source_path,
                                           demands=demands)
         check_library_free_calls(source_path, stmts, library_free)
-        # For library-free edges that are constants-only modules, parse them and
-        # publish their constants to our symbol table so they can be inlined.
-        from formal.imports import module_source_text
-        from formal import monomorph as MM
         for mod, path in resolved:
-            abs_path = os.path.abspath(path)
-            if abs_path in library_free:
-                # Check if this is a constants-only module
-                lib_free_info = library_free[abs_path]
-                reason = lib_free_info[1] if isinstance(lib_free_info, tuple) else ""
-                if "declares only module-level constants" in reason:
-                    # Parse the module and publish its constants
-                    try:
-                        src = module_source_text(path)
-                        mod_stmts = parse_module(src, filename=path)
-                        # Collect and publish module symbols (constants)
-                        symbols = M.collect_module_symbols(mod_stmts, path)
-                        M.publish_module_symbols(symbols)
-                    except Exception:
-                        # If we can't parse/publish constants, fall through to
-                        # the normal error path which will give a proper diagnostic
-                        pass
+            if os.path.abspath(path) in library_free:
                 continue
             try:
                 dylib = build_module_dylib(mod, path, out_dir, arch,
@@ -2426,20 +2401,9 @@ def compile_formal(source_path: str, output: str = None,
             from formal.arm64_proof_gen import generate_arm64_proof
             generate_proof = generate_arm64_proof
         # Build structs_by_name if not in scope
-        #
-        # The `locals().get('structs_by_name')` / `'structs' in locals()`
-        # probes this replaces could only ever answer "absent": neither name
-        # is a PARAMETER of `compile_formal` (`structs` is the local bound by
-        # the `_prepare_functions` unpack above, unconditionally, and
-        # `structs_by_name` is not a local at all), and a bare `locals()`
-        # call is one of the builtins the compiled path cannot lower — the
-        # self-host closure emitted an `unavailable in compiled mode` weak
-        # stub for it, whose `0` answer the probes were reading. The `globals()`
-        # probe is kept (that lowering exists) because `structs_by_name` is
-        # still a name some host may define at module scope.
         try:
-            _sb = globals().get('structs_by_name')
-            if _sb is None and structs is not None:
+            _sb = locals().get('structs_by_name') or globals().get('structs_by_name')
+            if _sb is None and 'structs' in locals() and structs is not None:
                 _sb = {getattr(s, 'name', None): s for s in structs if getattr(s, 'name', None)}
         except Exception:
             _sb = None
@@ -2447,7 +2411,7 @@ def compile_formal(source_path: str, output: str = None,
                                admitted=result["admitted"],
                                admitted_calls=_admitted_calls(
                                    source_path, result["admitted"]),
-                               structs=structs,
+                               structs=(locals().get('structs') or None),
                                structs_by_name=_sb)
         # Also attach to info for convenience
         try:
@@ -3672,7 +3636,7 @@ def _frame_valued_calls(site_fn, structs_by_name, returns_frame, fns):
     `f(r)` is, and the emitters lower them; a check that cannot see them reads
     those two programs as "the declaration is contradicted at every call site"
     when the call site is handing over precisely the value the declaration
-    promised.  That is `formal/type_vocab.py`'s `mask_of(IntType(w, False))` and it
+    promised.  That is `formal/types.py`'s `mask_of(IntType(w, False))` and it
     is the whole of the false-refusal half of the 13-file
     `frame_declared_parameter_refusal` row in
     `bugs/FORMAL_declared_parameter_against_its_call_sites.md` §2.
@@ -5190,8 +5154,6 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     for fn in functions:
         fn._image_returns_frame = dict(by_name_returns_frame)
         fn._returns_frame_struct = returns_frame.get(_fn_key(fn))
-        # Also track heap returns
-        fn._returns_heap = (returns_frame.get(_fn_key(fn)) == "heap")
     _check_returned_frame_budget(functions, returns_frame, params_of)
     # An overloaded name whose definitions disagree about returning a frame is
     # PARKED on each of them, for the reason every other returned-frame refusal
@@ -9127,7 +9089,6 @@ def _describe_value(value) -> str:
 _RETURN_FRAME = "frame"
 _RETURN_WORD = "word"
 _RETURN_UNSOUND = "unsound"
-_RETURN_HEAP = "heap"
 
 
 # `_writeback_rebound_receivers` and `_writeback_noop_names` were here, and are
@@ -9289,25 +9250,6 @@ A value is frame-valued in three ways, and they are the three the holder
                 frames.append((cands, value.name))
                 continue
         if isinstance(value, F.CallExpr):
-            # Check for heap allocation calls (heap.malloc, heap.calloc, etc.)
-            callee_name = M.call_callee_name(value.func)
-            if callee_name is not None and callee_name.startswith("heap."):
-                # Check if it's a heap allocation function
-                if callee_name in ("heap.malloc", "heap.calloc", "heap.realloc", "heap.list_alloc"):
-                    frames.append((["heap"], f"heap allocation `{M.spelled(value)}`"))
-                    continue
-            
-            # Check for list/tuple/dict construction calls that should return heap containers
-            # e.g., return List(x, y), return [1, 2, 3], return (a, b), return {"k": v}
-            if M.call_lowers_as_heap_container(value, structs_by_name or {}):
-                frames.append((["heap"], f"heap container `{M.spelled(value)}`"))
-                continue
-        
-        # Check for list/tuple/dict literals (displays) that should return heap containers
-        if isinstance(value, (F.ListExpr, F.TupleExpr, F.DictExpr)):
-            frames.append((["heap"], f"heap container literal `{M.spelled(value)}`"))
-            continue
-            
             # `return p.value()` where `p` is declared `Pointer[SomeStruct]` of
             # this image: the value IS a frame address, and it is the THIRD
             # shape here rather than a word.  Without this arm it fell through
@@ -9370,15 +9312,7 @@ A value is frame-valued in three ways, and they are the three the holder
         _park_frame_return(fn, M.frame_return_mixed_refusal(
             fn.name, _frame_return_spelling(frames[0][1]), None, True))
         return _RETURN_UNSOUND, None, None
-    
-    # Check if all returns are heap allocations
-    is_heap = all(cands == ["heap"] for cands, _ in frames)
-    if is_heap:
-        # Every path returns a heap allocation - treat as heap return
-        holder = next((sp for _cands, sp in frames if "heap" in sp.lower()), None)
-        return _RETURN_HEAP, "heap", holder
-    
-    # Every path returns a frame, so the only question left is WHICH frame, and
+# Every path returns a frame, so the only question left is WHICH frame, and
     # the answer has to be one struct: the copy is `n` slots wide and the
     # caller reserved a block sized for the struct this returns.
     shapes = []
@@ -9842,20 +9776,12 @@ def check_subscript_through_an_unclassified_import(functions, link_line) -> None
                 sub = node.target
             else:
                 continue
-            # Get the base identifier name for the untyped dict lookup.
-            # sub.obj can be IdentExpr (has .name) or MemberExpr (has .obj.name)
-            if isinstance(sub.obj, F.MemberExpr):
-                base_name = sub.obj.obj.name
-            elif isinstance(sub.obj, F.IdentExpr):
-                base_name = sub.obj.name
-            else:
-                continue
-            got = untyped.get(base_name)
+            got = untyped.get(sub.obj.name)
             if not got:
                 continue
             callee, module, pointee = got
             raise CodegenError(M.unclassified_import_pointer_refusal(
-                M.spelled(sub), base_name, callee, module, pointee))
+                M.spelled(sub), sub.obj.name, callee, module, pointee))
 
 
 def substitute_none_into_an_imported_optional(functions, link_line,
@@ -11518,31 +11444,17 @@ def _frame_field_store_is_sound(fn, target, value, holders, owner,
     longer than one field is declined too: `self.a.b = r` writes into the frame
     at `self.a`, which is a different slot with a different lifetime.
     """
-    if value.name not in holders:
+    if value.name not in holders or owner is None:
         return False
     if not isinstance(target, F.MemberExpr) \
             or not isinstance(target.obj, F.IdentExpr):
         return False
-    target_obj = target.obj.name
-    # For a method, the target must be a receiver (self). For a plain function
-    # (owner is None), the target can be a parameter of the function.
-    if owner is not None:
-        if target_obj not in M.struct_receivers(owner):
-            return False
-    else:
-        # Plain function: target must be a parameter of this function
-        incoming = {n for n, _ann in M.incoming_args(fn) if isinstance(n, str)}
-        if target_obj not in incoming:
-            return False
-    # The target field must not be a nested frame field (which has its own
-    # lifetime managed by the parent object's constructor).
-    if owner is not None:
-        if target.member in {name for name, _slot, _st
-                             in M.struct_nested_frame_fields(
-                                 owner, structs_by_name or {})}:
-            return False
-    # The value being stored must be a parameter of this function (arrived from
-    # the caller, so it outlives this function's frame).
+    if target.obj.name not in M.struct_receivers(owner):
+        return False
+    if target.member in {name for name, _slot, _st
+                         in M.struct_nested_frame_fields(
+                             owner, structs_by_name or {})}:
+        return False
     return value.name in {n for n, _ann in M.incoming_args(fn)
                           if isinstance(n, str)}
 
@@ -18528,7 +18440,6 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # neither is any literal with a field — those reach the refusal, which names
     # the missing buffer.
     M.fold_constant_interpolated_literals(stmts)
-    M.rewrite_interpolated_literals_to_printf(stmts)
     M.refuse_interpolated_literals(stmts)
     # A default EXPRESSION lives in a FunctionDef's `param_defaults` DICT, and
     # `iter_nodes` does not descend a dict's values (it recurses through
@@ -18548,7 +18459,6 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
         if isinstance(_defaults, dict) and _defaults:
             _values = list(_defaults.values())
             M.fold_constant_interpolated_literals(_values)
-            M.rewrite_interpolated_literals_to_printf(_values)
             M.refuse_interpolated_literals(_values)
     # The unit's STRING TEXT facts, published here for the same reason and in the
     # same place as the two lines above: the consumers are a per-function walk
@@ -18878,7 +18788,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # into a dylib (formal/imports.py's `build_module_dylib`), so its
     # dataclasses are lowered and checked when IT is compiled — and doing it
     # again here reported another file's class against this file. Measured: with
-    # the imported declarations included, `formal/type_vocab.py` was refused for a
+    # the imported declarations included, `formal/types.py` was refused for a
     # `field(default_factory=…)` in a class declared in `fire_compiler.py`,
     # under a message that named neither the class nor the field.
     #
@@ -19483,7 +19393,7 @@ def _prepare_functions(stmts: list, synthetic: bool = True,
     # Published for the reason `_MODULE_SYMBOLS` is: the consumers are a
     # per-function walk inside each backend and the linker, and none of them has
     # the module statements in hand.
-    # `formal.type_vocab`' annotation vocabularies, so the KIND of a slot the module
+    # `formal.types`' annotation vocabularies, so the KIND of a slot the module
     # body fills by a call is the callee's declared return type read through the
     # ONE `declared_type_kind` both backends read, and so a slot holding a DICT
     # is recognised as one from the same annotation. Taken from the caller for
@@ -21980,7 +21890,7 @@ def _runtime_library_for(ordered: list, arch: str, fmt: str):
 
     The tree-level figures live in one place and are checked against the live
     census by `test_runtime_header_scan.py` — `bugs/FORMAL_known_limits.md`
-    §3.1 for the word-shaped surface (1019 entry points, 461 of them word-shaped,
+    §3.1 for the word-shaped surface (966 entry points, 448 of them word-shaped,
     measured over every header in `runtime/`).
     """
     named = _runtime_word_calls(ordered)

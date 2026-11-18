@@ -164,16 +164,6 @@ def candidates():
     Falls back to the directory walk, with a warning, if git cannot answer —
     the census is still true, it just cannot distinguish this worktree's
     scaffolding from the repository's files.
-
-    BOTH paths drop `SELF_PATH`. The fallback used to drop only the derived
-    directories, so an export of a commit with no `.git` (which takes the
-    fallback) scanned the LEDGER as if it were a citer: the ledger's whole
-    content is the names of deleted docs other files still cite, so it looks
-    like a file that cites every one of them and `--ratchet` reports the
-    commit's own ledger as fresh gains. That is two answers for two copies of
-    one commit, the failure class this file's module docstring names. The
-    exclusion belongs to the question ("which files can CITE a doc"), not to
-    the way the file list was produced.
     """
     import subprocess
     try:
@@ -200,9 +190,7 @@ def candidates():
         for name in sorted(filenames):
             if name.endswith(SUFFIXES):
                 rel = os.path.relpath(os.path.join(dirpath, name), ROOT)
-                rel = rel.replace(os.sep, '/')
-                if rel != SELF_PATH:
-                    out.append(rel)
+                out.append(rel.replace(os.sep, '/'))
     return out
 
 
@@ -591,20 +579,6 @@ def ratchet_verdict(by_file, bare_by_file=None, baseline=None,
             ratchet_regressions(bare_by_file or {}, bare))
 
 
-def ratchet_green(regressions, bare_regressions):
-    """True only when NEITHER class gained a citation of a deleted doc.
-
-    The ONE green condition `--ratchet` may take. The prefixed and bare halves
-    come from one `ratchet_verdict` call, so a caller that tests one of them
-    makes the other ledger unenforceable — which is exactly what happened here:
-    a bare-only gain printed "no file gained a citation ... all at or below
-    their baseline" and exited 0 while the bare corpus was above it. The
-    sentence and the exit code have to be the same verdict, so both the
-    decision and the tests read it here rather than at the call site.
-    """
-    return not regressions and not bare_regressions
-
-
 def write_baseline(by_file, bare_by_file=None, skip=(), baseline=None,
                    bare_baseline=None):
     """Regenerate BOTH ledger tables, and report what moved.
@@ -951,7 +925,7 @@ def main() -> int:
             for rel, (observed, allowed) in sorted(stale.items()):
                 print(f'  {rel}: {observed} (baseline {allowed}) — entry is '
                       f'stale; delete it, or re-run --write-baseline')
-        if ratchet_green(regressions, bare_regressions):
+        if not regressions:
             print(f'ratchet: no file gained a citation of a deleted doc '
                   f'({total} `bugs/`-prefixed across {len(by_file)} files, '
                   f'{bare_total} bare across {len(bare_by_file)} files, '

@@ -27,7 +27,6 @@ import build_stdlib_dylib as bsd
 import gimple_codegen
 from gimple_codegen import compile_linked
 from build_config import (find_gcc, find_gxx,
-                          optional_unit_cc, optional_unit_cc_flags,
                           optional_unit_compile_failed, optional_unit_libs,
                           optional_unit_source,
                           referenced_optional_runtime_units)
@@ -302,11 +301,8 @@ def compile_program(input_file, src, output=None, run=True,
 
     # Stdlib dylib: monolithic, CAS-built on first use; runtime folded in, so
     # programs need only one dylib on the link line.  Resolved *before* the
-    # cache key so its content participates in invalidation.  `stdlib_dylib`
-    # and not `build_stdlib`: the latter re-derives every module key and nms
-    # every object on EVERY build, which is the stdlib build's cost paid once
-    # per program; the currency stamp makes a warm checkout a two-file read.
-    stdlib = bsd.stdlib_dylib()
+    # cache key so its content participates in invalidation.
+    stdlib = bsd.build_stdlib()
 
     # Warm path: the whole program is content-addressed — a cache hit is a copy.
     link_files = list(dict.fromkeys(list(dylibs) + [stdlib])) + list(objects)

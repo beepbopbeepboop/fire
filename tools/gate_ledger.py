@@ -107,16 +107,6 @@ def _splice(b, lo, hi, text):
     return (b[:lo] + text.encode() + b[hi:]).decode()
 
 
-def registered(src, job):
-    """True when JOB has a `test()`/`fanout()` registration of its own.
-
-    A fanout ITEM is named `<parent>:<file>` and has none: the parent's call
-    builds it, so there is no statement in tools/suite.py to splice a marker
-    into, and set_disabled is a no-op for it. The ledger has to know that
-    before its doc tells a fixer to remove an argument that does not exist."""
-    return next(iter(_registrations(src, job)), None) is not None
-
-
 def get_marker(src, job, kw_name):
     """The registration's text for keyword KW_NAME (`expect` or `disabled`), or None when empty or absent."""
     for call in _registrations(src, job):
@@ -214,30 +204,19 @@ def save(st):
 
 
 def reconcile(st, run_sha, failed, passed, prev):
-    """Fold one full-gate run into the ledger. FAILED are the red jobs, PASSED the ones the run SAW PASS, PREV the
-    previous run's {"sha":..., "failed": [...], "passed": [...]} (the last_good of a job that was green there).
-    Returns (newly_red, recovered): the jobs whose first_bad must now be found, and those that came back.
-
-    A job's last_good is the previous run's sha ONLY when that run's own log reports the job PASSED. A job that
-    SKIPped there (every dependent of a disabled producer, every platform-gated test) is in neither `failed` nor
-    `passed`, and reading that absence as green is what gave all fifty `bootstrap-stage2-dumps:<item>` entries the
-    same `last_good` from a run whose log skipped them and whose producer was red at that very sha (2026-11-21).
-    A job that did not run has no evidence either way: last_good stays None, and the note says so."""
+    """Fold one full-gate run into the ledger. FAILED are the red jobs, PASSED the ones the run saw pass, PREV the
+    previous run's {"sha":..., "failed": [...]} (the last_good of a job that was green then). Returns
+    (newly_red, recovered): the jobs whose first_bad must now be found, and those that came back."""
     jobs, newly, recovered = st.setdefault("jobs", {}), [], []
-    seen_pass = set(prev.get("passed") or [])
     for j in failed:
         e = jobs.get(j)
         if e and e.get("red"):
             e["last_seen_bad"] = run_sha
             continue
         good = (e or {}).get("last_good")
-        if not good and prev.get("sha") and j in seen_pass:
+        if not good and prev.get("sha") and j not in prev.get("failed", []) and not prev.get("unknown"):
             good = prev["sha"]
-        entry = {"red": True, "last_good": good, "first_bad": None, "last_seen_bad": run_sha, "marked": False}
-        if not good:
-            entry["bisect_note"] = ("the run at %s did not report this job green (it did not run there), so there is "
-                                    "no last_good to bisect from" % (prev.get("sha") or "?")[:10])
-        jobs[j] = entry
+        jobs[j] = {"red": True, "last_good": good, "first_bad": None, "last_seen_bad": run_sha, "marked": False}
         newly.append(j)
     for j in passed:
         e = jobs.get(j)
@@ -252,45 +231,15 @@ def reconcile(st, run_sha, failed, passed, prev):
 
 
 def report_text(job, e, run_sha, log, subj_of):
-    """The body of the ledger section filed in bugs/gate-<job>.md.
-
-    The "Skipped" paragraph is a claim that a `disabled=` switch exists, so it is
-    emitted only for the state the ledger actually produced (`e["marked"]`, set
-    from `get_disabled` after `set_disabled` ran), never merely because the job
-    has a registration: a fanout ITEM has none at all, and a registration that
-    already carries an `expect=`/`disabled=` marker somebody wrote is left alone
-    by `set_marker`. Claiming a switch in either case sends the fixer to remove
-    an argument that is not there (2026-11-21: fifty stage2-dumps docs)."""
+    """The body of the ledger section filed in bugs/gate-<job>.md."""
     def show(sha):
         return "none recorded (no earlier full-gate run covered this job)" if not sha else "`%s` %s" % (sha[:10], subj_of(sha))
     fb = e.get("first_bad")
-    if e.get("marked") is not True and e.get("registered") is False:
-        # A fanout item (`bootstrap-stage2-dumps:fib_jit.mojo`) is not a
-        # registration of its own, so set_disabled wrote nothing and there is no
-        # marker for a fixer to remove.
-        skipped = ("- **No marker:** `%s` is one item of the `%s` fanout and "
-                   "has no registration of its own, so there is no `disabled=` "
-                   "argument to remove: the gate runs it as part of that fanout. "
-                   "Fix the cause (when a producer is what is off, its doc is the "
-                   "switch), make the item pass, and delete this doc in the same "
-                   "commit." % (job, job.split(":", 1)[0]))
-    elif e.get("marked") is not True:
-        # Registered, but the splice wrote no marker: the registration already
-        # carries an expect=/disabled= marker a person wrote, which the ledger
-        # never overwrites. There is still no switch naming this doc to remove.
-        skipped = ("- **No marker:** the ledger wrote no `disabled=` argument naming this doc for `%s` "
-                   "(its registration already carries an `expect=`/`disabled=` marker somebody wrote, which "
-                   "the ledger does not overwrite), so there is no switch to remove: the gate RUNS this job "
-                   "and it fails. Fix the cause (if that existing marker is the switch, it is what has to "
-                   "change), make the job pass, and delete this doc in the same commit." % job)
-    else:
-        skipped = ("- **Skipped:** the job's registration in `tools/suite.py` carries `disabled='%s'`, so the gate spends no time on it. "
-                   "To fix it: remove the `disabled=` argument, make the job pass, and delete this doc in the same commit."
-                   % doc_path(job))
     return ("## Gate ledger\n\n"
             "- **Last known working:** %s\n"
             "- **First known not working:** %s\n"
             "- **Seen red in the full gate at:** `%s` (log `%s`)\n"
-            "%s\n"
+            "- **Skipped:** the job's registration in `tools/suite.py` carries `disabled='%s'`, so the gate spends no time on it. "
+            "To fix it: remove the `disabled=` argument, make the job pass, and delete this doc in the same commit.\n"
             % (show(e.get("last_good")), show(fb) if fb else "not bisected: " + (e.get("bisect_note") or "unknown"),
-               run_sha[:10], log, skipped))
+               run_sha[:10], log, doc_path(job)))

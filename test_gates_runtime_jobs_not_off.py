@@ -1,6 +1,6 @@
 """No `tools/gates.json` OFF entry may turn a runtime/utility job back off.
 
-The recover-land OFF entry (bugs/hard/GATE_recover_land_remainder.md) swept in
+GATE_recover_land_remainder-part5: the 23-job recover-land entry swept in
 `runtimediff`, `runtimedylib`, `runtimere`, `silentnoop`, `sqliteruntime` and
 `suite-self-test`, and each is green on current HEAD:
 

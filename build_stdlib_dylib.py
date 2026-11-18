@@ -133,27 +133,11 @@ def arches_of(path: str) -> frozenset:
         except Exception:
             out = ''
         found = set()
-        # Match both Mach-O (macOS) and ELF (Linux) architecture naming conventions.
-        # Order matters: more specific patterns first to avoid substring matches
-        # (e.g., "x86" matching inside "x86-64").
-        import re
-        arch_patterns = [
-            ('arm64', (r'\barm64\b', r'\baarch64\b')),
-            ('x86_64', (r'\bx86_64\b', r'\bx86-64\b')),
-            ('i386', (r'\bi386\b', r'\bi686\b')),
-            ('ppc64', (r'\bppc64\b', r'\bppc64le\b', r'\bpowerpc64\b', r'\bpowerpc64le\b')),
-            ('ppc', (r'\bppc\b', r'\bpowerpc\b')),
-        ]
-        # Check for x86 (32-bit) only if no 64-bit x86 variant was found
-        for canonical, patterns in arch_patterns:
-            for pattern in patterns:
-                if re.search(pattern, out):
-                    found.add(canonical)
-                    break
-        # Only check for generic 'x86' (32-bit) if we didn't already find x86_64
-        if 'x86_64' not in found:
-            if re.search(r'\bx86\b', out):
-                found.add('i386')
+        for name in ('arm64', 'x86_64', 'i386', 'ppc64', 'ppc'):
+            # "Mach-O 64-bit object arm64" / "... universal binary with 2
+            # architectures: [x86_64:...] [arm64:...]"
+            if name in out:
+                found.add(name)
         if found:
             return frozenset(found)
     return frozenset()
@@ -383,26 +367,16 @@ def runtime_units(arch: str, opt_flag: str = None, extra_flags: tuple = ()) -> l
 
 
 def _excluded_platform(fname: str) -> bool:
-    """True if a platform-specific module does not match the host OS/arch. The stdlib
-    ships per-OS/arch variants (os/_linux_x86.mojo vs os/_linux_aarch64.mojo,
-    os/_macos.mojo, pwd/_linux.mojo vs pwd/_macos.mojo) that define the *same*
-    symbols; linking all of them into one dylib is a duplicate-symbol error.
-    Keep only the host's variant."""
+    """True if a platform-specific module does not match the host OS. The stdlib
+    ships per-OS variants (os/_macos.mojo vs os/_linux_x86.mojo, pwd/_linux.mojo
+    vs pwd/_macos.mojo) that define the *same* symbols; linking all of them into
+    one dylib is a duplicate-symbol error. Keep only the host's variant."""
     stem = fname[:-len('.mojo')] if fname.endswith('.mojo') else fname
     host = platform.system()
-    arch = platform.machine().lower()
     tags = {'_linux': 'Linux', '_macos': 'Darwin', '_windows': 'Windows'}
     for tag, osname in tags.items():
         if (stem == tag or stem.endswith(tag) or (tag + '_') in stem) and host != osname:
             return True
-    # Architecture-specific filtering for Linux
-    if host == 'Linux':
-        if arch == 'x86_64':
-            if '_aarch64' in stem or '_arm64' in stem:
-                return True
-        elif arch == 'aarch64' or arch == 'arm64':
-            if '_x86' in stem or '_x64' in stem:
-                return True
     return False
 
 
@@ -435,85 +409,9 @@ class _DylibGeneratedCppError(RuntimeError):
     path); the root cause is that the C++20 definitions had no link line."""
 
 
-def _publish_cross_module_signatures(gen, stmts, module_name: str) -> None:
-    """Publish this unit's method/function C signatures + return value class.
-
-    The importer's module text scan cannot see the defining unit's decisions:
-    an unannotated `def get(self): return self.s` scans as `int64_t`, so a
-    refs-only field's None arrives there as a word and prints `0`. Publishing
-    the DEFINITION's own answer (its C types, and `ret_class` for the
-    refs-only/mixed word classes that have no distinct C type) is the H2
-    half that makes the importer agree with what was emitted.
-
-    `ret_class`: 'mixed' when the return slot is the tagged word
-    (`_mixed_return_bodies`), 'refs' when an arm reads a refs-only field
-    (`field_value_class`), '' otherwise. Only methods are published; an
-    imported struct's methods are the per-file shape that needs it.
-    """
-    import mojo.middle.cross_module as _xm
-    import mojo.middle.types as _N
-    import mojo.backend_gimple.emit_infra as _ein
-    sigs: dict = {}
-
-    import mojo.middle.exprtypes as _ex
-
-    def _ret_class(sname, body) -> str:
-        try:
-            if body is not None and _ex._nid(body) in gen._mixed_return_bodies:
-                return 'mixed'
-        except Exception:
-            pass
-        try:
-            _acc: list = []
-            _arms: list = []
-            gen._collect_return_types(body, _acc, _arms)
-        except Exception:
-            return ''
-        for _a in _arms or ():
-            if (isinstance(_a, _N.MemberExpr)
-                    and isinstance(_a.obj, _N.IdentExpr)
-                    and _a.obj.name == 'self'):
-                try:
-                    if _ein.field_value_class(gen, sname, _a.member, 0) == 'refs':
-                        return 'refs'
-                except Exception:
-                    pass
-        return ''
-
-    for s in (stmts or []):
-        if isinstance(s, _N.StructDef):
-            _sname = s.name
-            _seen: dict = {}
-            for m in (s.methods or []):
-                if isinstance(m, _N.FunctionDef):
-                    _seen.setdefault(m.name, []).append(m)
-            for _mn in _seen:
-                if len(_seen[_mn]) != 1:
-                    continue        # an overload set: the bare key is ambiguous
-                _m = _seen[_mn][0]
-                _bare = _sname + '_' + _mn
-                _ret = gen.func_return_types.get(_bare)
-                _par = gen.func_param_types.get(_bare)
-                if not _ret or _par is None:
-                    continue
-                sigs[_sname + '.' + _mn] = {
-                    'ret': _ret, 'params': list(_par),
-                    'ret_class': _ret_class(_sname, _m.body),
-                }
-        elif isinstance(s, _N.FunctionDef):
-            _ret = gen.func_return_types.get(s.name)
-            _par = gen.func_param_types.get(s.name)
-            if _ret and _par is not None:
-                sigs[s.name] = {'ret': _ret, 'params': list(_par),
-                                'ret_class': _ret_class(None, s.body)}
-    if sigs:
-        _xm.publish_signatures(module_name, sigs)
-
-
 def compile_module_to_c(src: str, path: str, module_name: str,
-                        linkable: bool = True, no_mangle: tuple = (),
-                        publish_signatures: bool = False) -> str:
-    """Compile one library module to GIMPLE C with no main/entry points.
+                        linkable: bool = True, no_mangle: tuple = ()) -> str:
+    """Transpile one library module to GIMPLE C with no main/entry points.
 
     `no_mangle`: free-function names whose C symbol is emitted EXACTLY as
     written instead of being module-qualified and overload-suffixed. The
@@ -547,7 +445,7 @@ def compile_module_to_c(src: str, path: str, module_name: str,
         try:
             sys.setrecursionlimit(120000)
             gen = GimpleGen(emit_entry_points=False, module_name=module_name,
-                            no_mangle=no_mangle, stdlib_mode=True)
+                            no_mangle=no_mangle)
             gen._current_filename = path
             # Stash the text the parser consumes, exactly as gimple_codegen's
             # pipeline does (`gen._source_text = mojo_src`). `module_gen`'s
@@ -557,22 +455,7 @@ def compile_module_to_c(src: str, path: str, module_name: str,
             # lowered with T erased to int64_t (bug:CODEGEN_local_generic_
             # float_literal_arg_erases_to_int64).
             gen._source_text = src
-            _stmts = Parser(py_tokenize(src)).parse_module()
-            box['c'] = gen.gen_module(_stmts)
-            # H2: publish what THIS unit actually emitted, for an importer's
-            # extern/signature and for the refs-only word class (below).
-            if publish_signatures:
-                # OFF by default: a process that compiles many INDEPENDENT
-                # modules (compile_stdlib) would otherwise leak one module's
-                # signatures into the next one's import scan, and two files
-                # sharing a basename (`utils`, `__init__`) would collide. The
-                # H2 pre-release path (the two-unit fixture, and any caller
-                # that compiles a definer and its importer in one process)
-                # opts in explicitly.
-                try:
-                    _publish_cross_module_signatures(gen, _stmts, module_name)
-                except Exception:
-                    pass
+            box['c'] = gen.gen_module(Parser(py_tokenize(src)).parse_module())
             box['degraded'] = list(gen._generic_struct_elaboration_failures)
             box['csyms'] = {k: sorted(v) for k, v in (getattr(gen, '_func_csym_record', None) or {}).items()}
             box['cpp'] = getattr(gen, 'generated_cpp', '')
@@ -1420,11 +1303,11 @@ def _compile_one_object(src: str, path: str, name: str, workdir: str, gcc: str,
 
 def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tuple = _OBJ_FLAGS,
                          known_structs: frozenset = frozenset(), dep_fingerprint: str = '',
-                         instances: dict = None, cross_snapshot: dict = None):
+                         instances: dict = None):
     """Per-module independent work (source → object): read, collect exports,
     compile (cache-or-build). Each module is fully independent — no shared
     state — so this parallelizes across processes the same way
-    compile_stdlib.py's compile_file does. Returns (path, name, ofile,
+    compile_stdlib.py's transpile_file does. Returns (path, name, ofile,
     exports, error, hit) — error is None on success; the symbol-collision
     dedup afterward (order-sensitive, so kept sequential) reads ofile.
 
@@ -1451,16 +1334,6 @@ def _compile_module_job(path: str, workdir: str, use_cache: bool, objflags: tupl
     caller's own symbol rather than qualified and re-suffixed here. Their
     exports are deliberately not advertised: the reflection table describes
     the module's declarations, and these exist only to satisfy references."""
-    if cross_snapshot:
-        # H2: this worker process starts with an empty registry; the parent's
-        # whole-closure pre-pass handed it the call-site evidence so THIS
-        # module (the definer) can classify its own parameters from an
-        # IMPORTER's call sites.
-        try:
-            import mojo.middle.cross_module as _xm_cross
-            _xm_cross.seed(cross_snapshot)
-        except Exception:
-            pass
     gcc = find_gcc()
     name = _module_name_for(path)
     src = open(path).read()
@@ -1652,13 +1525,12 @@ def _publish_bytes(src_path: str, out: str) -> None:
     `out` is a truncated Mach-O."""
     staged = out + '.incoming.' + str(os.getpid())
     shutil.copy(src_path, staged)
-    shutil.move(staged, out)
+    os.replace(staged, out)
 
 
 def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = False,
           extra_exports: list = None, jobs: int = 1, opt_flag: str = None,
-          track_local_deps: bool = True, arch: str = None,
-          stamp_key: str = None) -> str:
+          track_local_deps: bool = True, arch: str = None) -> str:
     """`opt_flag` (e.g. '-O2'): folded into every module's AND the runtime's
     own object-compile flags, and into their CAS keys (so an -O2 build never
     serves a stale -O0-compiled object, or vice versa) — `_OBJ_FLAGS`/plain
@@ -1673,13 +1545,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
     links against, the final link, the CAS keys and the artifact's own
     verification — see the architecture section at the top of this file for why
     each of those is separately necessary and why the verification is not
-    optional.
-
-    `stamp_key`: when given, the installed artifact's digest is recorded beside
-    `out` under that key, INSIDE the publish lock, so the stamp and the bytes it
-    describes cannot come from two different builds. `build_stdlib()` passes
-    `stdlib_dylib_currency_key(arch)`; nothing else does, so `fire dylib`
-    builds write no stamp."""
+    optional."""
     gcc = find_gcc()
     gxx = find_gxx()
     arch = normalize_arch(arch)
@@ -1720,38 +1586,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                 pass
         known_structs = frozenset(known_structs)
 
-        # H2 (stage 5c): a whole-closure PRE-PASS over every module's calls to
-        # OTHER modules' callees, published in this (parent) process and
-        # handed to each worker. A per-file compile otherwise sees only its
-        # own call sites, so an unannotated parameter an importer passes a
-        # string to is rule-3 silence in the defining unit and its field
-        # keeps the bare word (`print(None)` -> `0`). See
-        # `mojo.middle.cross_module`.
-        cross_snapshot = None
-        try:
-            import mojo.middle.cross_module as _xm_build
-            _xm_build.reset()
-            _xsrcs: list = []
-            for _xpath in modules:
-                try:
-                    _xsrc = open(_xpath).read()
-                except Exception:
-                    continue
-                _xm_build.scan_module_calls(_xsrc, _module_name_for(_xpath))
-                _xsrcs.append((_xpath, _xsrc))
-            # The parallel build's importer half: a worker cannot see a
-            # sibling worker's compiled signatures, so the parent publishes
-            # the one fact the text scan cannot re-derive — a method whose
-            # return arm is a REFS-ONLY field (`ret_class: refs`), which is
-            # what makes the importer spell the bare 0 as None. The C
-            # ret/params stay the importer's own text scan (a provisional C
-            # type here would be an ABI claim; `ret_class` only changes a
-            # spelling).
-            _xm_build.publish_source_signatures(_xsrcs)
-            cross_snapshot = _xm_build.snapshot()
-        except Exception:
-            cross_snapshot = None
-
         # Per-module transitive local-dependency fingerprint (BUG-2026-032): index
         # every module in this build under each spelling it might be imported as,
         # then fold the content hash of each module's reachable local-import
@@ -1788,8 +1622,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     _compile_module_job, modules,
                     [workdir] * len(modules), [use_cache] * len(modules),
                     [objflags] * len(modules), [known_structs] * len(modules),
-                    [dep_fps[p] for p in modules],
-                    [None] * len(modules), [cross_snapshot] * len(modules)))
+                    [dep_fps[p] for p in modules]))
             # Merge each job's own CAS hit/miss into this process's cas.stats —
             # see _compile_module_job's docstring on why worker-process stats
             # don't propagate on their own. Only needed here: the jobs<=1 path
@@ -1803,7 +1636,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     cas.stats['misses'] += 1
         else:
             results = [_compile_module_job(path, workdir, use_cache, objflags, known_structs,
-                                           dep_fps[path], cross_snapshot=cross_snapshot)
+                                           dep_fps[path])
                        for path in modules]
 
         # Cross-module generic FREE FUNCTION instances (bug:CODEGEN_stdlib_
@@ -1834,7 +1667,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                 _inst = instance_jobs[_ipath]
                 _ires = _compile_module_job(
                     _ipath, workdir, use_cache, objflags, known_structs,
-                    dep_fps[_ipath], _inst, cross_snapshot)
+                    dep_fps[_ipath], _inst)
                 if _ires[4] is not None:
                     print("  instances for %s: not emitted (%s)"
                           % (os.path.basename(_ipath), _ires[4]), file=sys.stderr)
@@ -2014,8 +1847,6 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                     cas.stats['hits'] += 1
                     _publish_bytes(cached_dylib, out)
                     _arch_or_die(out, arch, 'cached dylib')
-                    if stamp_key:
-                        _write_stamp(out, stamp_key)
                     return out
                 cas.stats['misses'] += 1
 
@@ -2061,19 +1892,17 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                                arch=arch)
             subprocess.run(link, check=True)
             _arch_or_die(staged, arch, 'linked dylib')
-            shutil.move(staged, out)
+            os.replace(staged, out)
             # Publish the linked dylib to the shared CAS so future builds skip the
             # link (even on use_cache=False runs: the fresh link is the correct
             # artifact). Inside the lock, so the latecomer above finds it.
             with open(out, 'rb') as f:
                 cas.publish(link_key, '.dylib', f.read())
-            if stamp_key:
-                _write_stamp(out, stamp_key)
             return out
 
 
-def _dylink(gcc, out: str, objs: list, undefined=False, rpath=None,
-            extra_libs=None, link_driver=None, install_name=None, arch=None):
+def _dylink(gcc, out, objs, undefined=False, rpath=None, extra_libs=None,
+            link_driver=None, install_name=None, arch=None):
     """Platform dylib link command. undefined=True allows unresolved symbols
     (resolved at load from other dylibs, via dyld dynamic lookup).
 
@@ -2198,7 +2027,7 @@ def runtime_dylib(gcc: str = None, flags: tuple = (), arch: str = None) -> str:
     os.makedirs(os.path.dirname(out), exist_ok=True)
     # Everything below happens inside a staging DIRECTORY that is removed on the
     # way out, whether the build succeeded or raised. Only the finished dylib
-    # leaves (`shutil.move(staged, out)`), and without `_staging_dir` the eight
+    # leaves (`os.replace(staged, out)`), and without `_staging_dir` the eight
     # runtime objects, the reflection table's generated C and its object, and
     # the linked dylib itself sit in `$TMPDIR` for the life of the machine —
     # ~520 kB per COLD build, which per-test CAS homes make routine. The
@@ -2206,7 +2035,7 @@ def runtime_dylib(gcc: str = None, flags: tuple = (), arch: str = None) -> str:
     # build's, and a stale directory is worth less than a cleanup error masking
     # it. `formal/build.py::_publish_signed_image` is the same shape.
     # The work directory holds the runtime objects, the generated reflection C
-    # and its object, and the staged dylib — and `shutil.move` below moves only
+    # and its object, and the staged dylib — and `os.replace` below moves only
     # the dylib out, so nothing else removes `wd` unless this does. It is per
     # COLD CAS (a cache hit returned above), and this tree has many callers with
     # a fresh `GMOJO_HOME` per test, so the leak measured ~500 kB per cold build
@@ -2249,7 +2078,7 @@ def runtime_dylib(gcc: str = None, flags: tuple = (), arch: str = None) -> str:
         subprocess.run(_dylink(cc, staged, objs, undefined=False, link_driver=cxx,
                                install_name='@rpath/' + name, arch=arch), check=True)
         _arch_or_die(staged, arch, 'linked runtime dylib')
-        shutil.move(staged, out)
+        os.replace(staged, out)
         return out
 
 
@@ -2380,7 +2209,7 @@ def optional_runtime_dylib(unit: str, arch: str = None) -> str:
             raise RuntimeError(
                 f"optional runtime unit {unit!r} link failed{hint}: {msg}") from e
         _arch_or_die(staged, arch, 'linked optional runtime dylib')
-        shutil.move(staged, out)
+        os.replace(staged, out)
         try:
             import formal.build as _FB
             if not os.path.exists(_FB.dylib_manifest_path(out)):
@@ -2421,7 +2250,7 @@ def runtime_export_entries(gcc: str, objs: list) -> tuple:
         `_X`, and `reflect.export_csym` resolved the entry to some OTHER
         symbol. Nothing is missing; the shared export-csym rule is computing
         a Mojo overload-mangled name for a C prototype. This is a real,
-        currently-live defect measured on this tree: of `fire_runtime.h`'s 909
+        currently-live defect measured on this tree: of `fire_runtime.h`'s 856
         entry points, only a handful survive `build_stdlib()`'s `nm`
         cross-check, and the rest are dropped for exactly this reason. So the
         stdlib dylib has never advertised most of the runtime entry points it
@@ -2593,8 +2422,18 @@ def format_export_report(total: int, misresolved: list, undefined: list) -> list
 _REPORT_CAP = 24
 
 
-def _runtime_header_entries() -> list:
-    """Every entry point the runtime headers advertise, one per name."""
+def build_stdlib(out: str = DEFAULT_OUT, use_cache: bool = True, jobs: int = 1,
+                 arch: str = None) -> str:
+    """Build the monolithic stdlib dylib from all auto-discovered library modules.
+
+    `arch` names the architecture the dylib is for; the default output NAME
+    gains it as well, because `build/libmojostdlib.dylib` is a fixed path and
+    two architectures writing to it would make the second build's success
+    depend on which ran last. The name is only defaulted when the caller did
+    not ask for a specific `out`."""
+    arch = normalize_arch(arch)
+    if out == DEFAULT_OUT:
+        out = os.path.join(HERE, 'build', f'libmojostdlib.{arch}.dylib')
     rt_exports = []
     seen = set()
     for hdr in _RUNTIME_HEADERS:
@@ -2602,149 +2441,6 @@ def _runtime_header_entries() -> list:
             if e['name'] not in seen:
                 seen.add(e['name'])
                 rt_exports.append(e)
-    return rt_exports
-
-
-def _runtime_tree_digest() -> str:
-    """Content digest of every file under `runtime/`.
-
-    `cas.compiler_fingerprint()` folds in `fire_runtime.c`/`.h` and the two
-    Metal files, but `build()` also compiles `runtime_units()` (the coroutine
-    and async units, `fire_re_engine.inc`, ...) and reads the optional-unit
-    headers. A currency key that trusted only the fingerprint would serve a
-    dylib after one of those changed, so the whole directory is hashed. It is
-    1.3 MB, ~0.02 s."""
-    parts = ['mojo-runtime-tree-v1']
-    for dirpath, dirnames, filenames in os.walk(RUNTIME):
-        dirnames.sort()
-        for name in sorted(filenames):
-            p = os.path.join(dirpath, name)
-            rel = os.path.relpath(p, RUNTIME).replace(os.sep, '/')
-            try:
-                parts.append(rel + '\x1f' + cas.file_digest(p))
-            except OSError:
-                parts.append(rel + '\x1f' + 'unreadable')
-    return cas._hash(*parts)
-
-
-def stdlib_dylib_currency_key(arch: str) -> str:
-    """The digest of every input the stdlib dylib's bytes are derived from.
-
-    Everything `build()` reads is represented here: the compiler sources and
-    the runtime files (`compiler_fingerprint`), the whole `runtime/` tree, the
-    stdlib sources (`stdlib_fingerprint`), the toolchain and object flags, the
-    target architecture, and the header entries the link key folds in. The
-    whole point is that this is CHEAP compared with `build()`: it hashes
-    sources, while `build()` computes 664 module keys and runs `nm` over every
-    object, which is what made a `fire.py build` of a three-line program take
-    the same time as a stdlib build (and made `silentnoop`'s first case
-    exhaust its 300 s budget)."""
-    gcc = find_gcc()
-    objflags = _OBJ_FLAGS + arch_flags(arch)
-    # The link key folds `extra_exports` in, so the currency key must too. A
-    # plain loop rather than a nested comprehension: this file is in `mojoc`'s
-    # own compile closure (`cas.selfhost_inputs()`).
-    export_rows = []
-    for e in _runtime_header_entries():
-        pairs = []
-        for k in sorted(e.keys()):
-            pairs.append(k + '=' + str(e[k]))
-        export_rows.append('\x1e'.join(pairs))
-    exports = '\x1d'.join(sorted(export_rows))
-    return cas._hash(
-        'mojo-stdlib-dylib-current-v1', cas.ABI_VERSION,
-        cas.compiler_fingerprint(), cas.stdlib_fingerprint(),
-        _runtime_tree_digest(), cas.toolchain_fingerprint(gcc, objflags),
-        normalize_arch(arch), exports)
-
-
-def _stamp_path(out: str) -> str:
-    return out + '.current'
-
-
-def _stamp_is_current(out: str, key: str) -> bool:
-    """Whether `out` is the artifact `key` names, by its own bytes.
-
-    The digest half is not decoration: the stamp and the dylib are two files,
-    and a concurrent build from a different key can replace one between the
-    two reads. A mismatch rebuilds, which is always safe."""
-    try:
-        with open(_stamp_path(out)) as f:
-            lines = f.read().split()
-    except OSError:
-        return False
-    if len(lines) != 2 or lines[0] != key:
-        return False
-    try:
-        return lines[1] == cas.file_digest(out)
-    except OSError:
-        return False
-
-
-def _write_stamp(out: str, key: str) -> None:
-    """Record `key` and the artifact's digest beside `out`, atomically.
-
-    Callers hold `_OutputLock(out)`: the stamp describes the bytes at `out`,
-    so writing it outside the install lock could pair one build's key with a
-    racing build's artifact."""
-    row = key + '\n' + cas.file_digest(out) + '\n'
-    p = _stamp_path(out)
-    tmp = p + '.tmp.%d' % os.getpid()
-    with open(tmp, 'w') as f:
-        f.write(row)
-    shutil.move(tmp, p)
-
-
-def stdlib_dylib(out: str = None, arch: str = None, jobs: int = 1) -> str:
-    """The stdlib dylib `fire.py build` LINKS AGAINST, built on first use.
-
-    This is `build_stdlib()` plus a currency stamp, and the difference is
-    measured rather than cosmetic. `driver.compile_program` asks for this
-    library on EVERY build, and `build_stdlib()` answers by re-deriving all
-    664 module keys and running `nm` on every object even when every one of
-    them is a CAS hit — ~3 minutes on a loaded gate box for a program that
-    itself compiles in a second. That cost is invisible when a checkout has a
-    warm artifact, which is why it went unnoticed: the job that DID notice,
-    `silentnoop`, builds 26 programs with a 300 s budget each, and in a fresh
-    tree (the integrator's `masterred_` snapshot) the first one was charged
-    for the whole stdlib and timed out.
-
-    The stamp names the inputs (`stdlib_dylib_currency_key`) and the
-    artifact's own digest. A matching stamp means the artifact at `out` is
-    already the one those inputs produce, so there is nothing to derive. Any
-    input change, a missing stamp, or an artifact whose bytes disagree sends
-    it through `build_stdlib()`.  `tools/stdlib_dylib_ratchet.py` calls
-    `build_stdlib()` and not this function, so the `skip <module>:` lines it
-    reads are still produced by a real build every time it runs.
-
-    `out` is defaulted exactly as `build_stdlib()`'s is, per arch."""
-    arch = normalize_arch(arch)
-    if out is None:
-        out = os.path.join(HERE, 'build', f'libmojostdlib.{arch}.dylib')
-    key = stdlib_dylib_currency_key(arch)
-    if _stamp_is_current(out, key):
-        return out
-    built = build_stdlib(out=out, use_cache=True, jobs=jobs, arch=arch,
-                          stamp_key=key)
-    return built
-
-
-def build_stdlib(out: str = DEFAULT_OUT, use_cache: bool = True, jobs: int = 1,
-                 arch: str = None, stamp_key: str = None) -> str:
-    """Build the monolithic stdlib dylib from all auto-discovered library modules.
-
-    `arch` names the architecture the dylib is for; the default output NAME
-    gains it as well, because `build/libmojostdlib.dylib` is a fixed path and
-    two architectures writing to it would make the second build's success
-    depend on which ran last. The name is only defaulted when the caller did
-    not ask for a specific `out`.
-
-    `stamp_key` is passed through to `build()` and written beside `out` with
-    the artifact's digest inside the install lock; see `stdlib_dylib()`."""
-    arch = normalize_arch(arch)
-    if out == DEFAULT_OUT:
-        out = os.path.join(HERE, 'build', f'libmojostdlib.{arch}.dylib')
-    rt_exports = _runtime_header_entries()
     # track_local_deps=False: every module here IS a stdlib module, and the
     # whole stdlib closure is already folded into each one's key via
     # cas.stdlib_fingerprint(). Per-module local-dep tracking would only
@@ -2752,8 +2448,7 @@ def build_stdlib(out: str = DEFAULT_OUT, use_cache: bool = True, jobs: int = 1,
     # cold rebuild. It exists for `fire dylib` on a PROJECT's own file set
     # (BUG-2026-032), reached via driver.compile_dylib -> build(...).
     return build(stdlib_modules(), out, use_cache=use_cache, extra_exports=rt_exports,
-                 jobs=jobs, track_local_deps=False, arch=arch,
-                 stamp_key=stamp_key)
+                 jobs=jobs, track_local_deps=False, arch=arch)
 
 
 def main():

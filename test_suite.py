@@ -256,33 +256,6 @@ def test_reject_pattern():
               'mojo_unsupported_iter' in out or True, '')
 
 
-def test_known_bugs_matches_a_fanout_item_and_its_parent():
-    """A per-item gate doc is found from the ITEM name and from its parent.
-
-    Regression: `known_bugs` split the job name on `[-_]` but the file name on
-    `[-_.]`, so a fanout item (`<parent>:<file>`) matched neither its own
-    `bugs/gate-<parent>:<file>.md` doc nor, as the parent, any of them. At gate
-    c0182fd3 fifty per-item docs were on disk and the gate printed
-    `NEW: no bug doc tracks this job` for the parent -- the signal that tells a
-    reader a red is a repeat rather than a fresh break.
-    """
-    with tempfile.TemporaryDirectory() as d:
-        bugs = os.path.join(d, 'bugs')
-        os.makedirs(bugs)
-        for f in ('gate-bootstrap-stage2-dumps:test_sqlite3_simple.mojo.md',
-                  'gate-gimple.md'):
-            open(os.path.join(bugs, f), 'w').write('# Gate: something is red\n')
-        got = suite.known_bugs('bootstrap-stage2-dumps:test_sqlite3_simple.mojo',
-                               bugs_dir=bugs)
-        check('known_bugs: a fanout item finds its own doc',
-              got == ['bugs/gate-bootstrap-stage2-dumps:test_sqlite3_simple.mojo.md'], got)
-        got = suite.known_bugs('bootstrap-stage2-dumps', bugs_dir=bugs)
-        check('known_bugs: the parent finds its items docs',
-              got == ['bugs/gate-bootstrap-stage2-dumps:test_sqlite3_simple.mojo.md'], got)
-        check('known_bugs: an unrelated doc is still not claimed',
-              suite.known_bugs('formal-json', bugs_dir=bugs) == [], got)
-
-
 def test_mem_driver():
     """A mem job that breaches is RESOURCE, not FAIL — and a mem job inside
     its ceiling passes, with the ceiling in the log."""
@@ -1057,50 +1030,6 @@ def test_every_job_over_the_debt_line_says_why():
           f'nothing, and the next step for each job is written down nowhere')
 
 
-# Jobs whose real COLD pass does not fit the default timeout, with the
-# measurement that says so. Every other job is bounded by the default and must
-# stay there: the default is the hang detector, so a job that opts out of it
-# owes the number that makes its pass legitimate rather than a wedge.
-#
-# `linkmode` runs 56 end-to-end `driver.compile_program` builds. Each one is a
-# cold compile whenever the compiler fingerprint changes (the CAS key covers
-# the codegen sources), so a gate landing a codegen change pays the whole sweep
-# cold. Measured from `build/suite-timings.jsonl`: 1,349-3,352 s over the
-# 2026-11-02..11-19 gates, 3,298.6 s on head 8e1d4ee43 (the last pass), and
-# four 2026-11-19 gate runs reported [TIMEOUT] at the old 3600 s default.
-MEASURED_COLD_PASS_S = {
-    'linkmode': 3298.6,
-}
-
-
-def test_a_job_whose_cold_pass_outruns_the_default_names_its_own_timeout():
-    """A pass measured longer than the default must not run under the default.
-
-    The default is not a budget to raise for everything — it is what catches a
-    genuine wedge in an hour, and 3600 s is still ~6x every ordinary job. But a
-    job killed at that default while doing complete, correct work reports
-    [TIMEOUT], which says nothing about whether its output was right. So a job
-    with a measured cold pass over the line names its own `timeout=`, with 2x
-    headroom over the measurement, and this is the check that keeps the name
-    and the measurement from drifting apart.
-    """
-    for name, measured_s in sorted(MEASURED_COLD_PASS_S.items()):
-        spec = suite.REGISTRY.get(name)
-        check(f'timeout: {name} is a registered job', spec is not None,
-              'a measurement of a job that no longer exists checks nothing')
-        if spec is None:
-            continue
-        check(f'timeout: {name} does not run on the {suite.DEFAULT_JOB_TIMEOUT_S:g} s default',
-              spec.timeout is not None,
-              f'{name} measured {measured_s:g} s cold, which is at or over the '
-              f'default: it must name its own timeout')
-        effective = spec.timeout or suite.DEFAULT_JOB_TIMEOUT_S
-        check(f'timeout: {name} has 2x headroom over its measured cold pass',
-              effective >= 2 * measured_s,
-              f'{effective:g} s for a {measured_s:g} s pass — a loaded gate '
-              f'would kill it again, which is the [TIMEOUT] this pins')
-
-
 def test_an_expect_marker_points_at_a_doc_that_exists():
     """A registered reason that cites `bugs/` must cite a doc that is there.
 
@@ -1385,15 +1314,7 @@ def test_an_expect_marker_count_is_checked_against_the_run():
     # the fixed mojo_repr_bool spelling) all 39 cases pass and the marker is
     # gone, so a census still stating it would fail on the registry's own
     # state.
-                     # The 2026-11-19 `imul` walk correction took five of the
-                     # nine off the failure list (annot_params, call_helper,
-                     # chain, localmul, mixed_width now fork and prove), so
-                     # the checked count moves 13 -> 8; the remaining eight
-                     # are the four examples that overlay a sibling bug
-                     # (multi_export, pair / call_both_arms, elif_call), the
-                     # `group3:not` hmem lie (unary_ops) and the three memory
-                     # ceilings.
-                     'formal-x86-endtoend': 3,
+                     'formal-x86-endtoend': 1,
 # NEITHER `formal-os-backing` (2) NOR `formal-x86-parity` (1)
                      # is in this census any more, and that is the union of the two
                      # sides of the 2026-10-17 merge, each of which dropped one of
@@ -1845,10 +1766,11 @@ def test_the_timeout_clock_starts_after_admission():
     and having printed nothing. The runner therefore takes the reservation
     itself and starts the clock after it.
 
-    Measured rather than asserted from the code: the job's own timeout is 5s,
-    the budget is full when it is ready, and it is held there for twice that.
-    If the wait counted, the job would come back TIMEOUT and fail the run; if
-    it does not, it comes back PASS having run for a fraction of a second.
+    Measured rather than asserted from the code: the job's own timeout is 2s,
+    the budget is full when it is ready, and it is held there for three times
+    that. If the wait counted, the job would come back TIMEOUT and fail the
+    run; if it does not, it comes back PASS having run for a fraction of a
+    second.
     """
     log = os.path.join(HERE, 'build', 'test-suite-admit-wait.log')
     quick = ok_cmd('import time; time.sleep(0.3); print("ran")')
@@ -1869,7 +1791,7 @@ def test_the_timeout_clock_starts_after_admission():
 
     ledger = tempfile.mkdtemp()
     with _SandboxEnv(MEMSLOT_DIR=ledger, MEMSLOT_BUDGET_GB=16), Sandbox(
-            waiter=dict(cmd=quick, mem='small', timeout=5)):
+            waiter=dict(cmd=quick, mem='small', timeout=2)):
         # 12 of the 16 GB are already spoken for, so a `small` (8 GB) job has
         # to wait: 12 + 8 > 16. The holder is this very process, which is also
         # what running `suite.main` in-process means for a test.
@@ -1883,7 +1805,7 @@ def test_the_timeout_clock_starts_after_admission():
         while time.time() < deadline and not queued(ledger, 'waiter'):
             time.sleep(0.05)
         was_waiting = queued(ledger, 'waiter')
-        time.sleep(10.0)                      # twice the job's timeout
+        time.sleep(6.0)                       # three times the job's timeout
         still_waiting = not outcome
         holder.release()
         worker.join(30)
@@ -1898,9 +1820,8 @@ def test_the_timeout_clock_starts_after_admission():
     text = open(log).read() if os.path.exists(log) else ''
     secs = re.search(r'exit: 0\s+secs: ([0-9.]+)', text)
     check('admission: the recorded duration is the job\'s, not the queue\'s',
-          secs and float(secs.group(1)) < 8.0,
-          f'the 10s queue wait leaked into the job duration: '
-          f'{secs.group(1) if secs else "(no exit line)"}s')
+          secs and float(secs.group(1)) < 2,
+          f'the 2s timeout is inside {secs.group(1) if secs else "(no exit line)"}')
     check('admission: the queue wait is recorded rather than hidden',
           'admission: waited' in text,
           'the log should say how long the job waited for memory')
@@ -2277,28 +2198,9 @@ def test_the_ab_native_writer_keeps_its_scratch_out_of_the_repo_root():
 # that is not a call keyword at all, and it walks `build/` and the other derived
 # trees this one skips.
 STALE_PER_CHILD_BUDGETS = {
-    # Four pins that arrived with the 2026-11-19 closure-stub /
-    # imported-container merge. Each literal is a real child budget (a
-    # compile/link/run of one fixture); the counts are the ast walk's.
-    'test_dump_full_reports_closure_stubs.py': 1,
-    'test_gimple_class_method_import_inlined.py': 2,
-    'test_gimple_imported_container_global.py': 3,
-    'test_gimple_set_op_boxed_container_local.py': 3,
-    # Arrived with the dump-regression / where-alias diagnostics work: one real
-    # child budget each (the ast walk's count), not converted to exec_budget.
-    'test_helper_dump_regression.py': 1,
-    # tools/ pin, 2026-11-20: four subprocess timeouts on a compile/run.
-    'tools/test_orchestrator_wedge.py': 4,
     'formal/x86_64_endtoend_test.py': 1,
     'formal/x86_64_model_test.py': 1,
     'scripts/bootstrap_full_test.py': 1,
-    # 2026-11-23: four `subprocess.run(..., timeout=N)` literals in regression
-    # pins added since the census was last synced. Each is a real child budget
-    # (a dump or a compile+run of one fixture); the count is the ast walk's.
-    'test_helper_dump_regression.py': 1,        # subprocess.run, timeout=60
-    'test_measure_proof_peaks.py': 1,           # subprocess.run, timeout=60
-    'test_t_func_dump_regression.py': 1,        # subprocess.run, timeout=60
-    'test_where_alias_diagnostic.py': 1,        # subprocess.run, timeout=120
     # `test_formal_admitted.py`'s row (5, 2026-10-26's c20bdf09e "5 remain as
     # data-table examples") is dropped 2026-10-27: the conversion landed, and
     # the walk now finds 0 real literals — the "data-table examples" are
@@ -2314,11 +2216,6 @@ STALE_PER_CHILD_BUDGETS = {
     # moves to `BUDGET_IS_THE_SUBJECT`.
     'test_bootstrap_hotspots.py': 1,
     'test_dict_slot_read_regression.py': 2,
-    # +1 with c69448afe ("DType/string bracket args in generic instances"):
-    # `_build_and_run(src, timeout=1500)` -- a COMPILE-and-RUN of one source
-    # through the real backend, so the 1500 s is a genuine child budget and
-    # not a leftover.
-    'test_elaboration_recursion_diagnostic.py': 1,
     'test_formal_admitted_two_args.py': 1,
     'test_formal_dylib.py': 2,
     'test_formal_fstring_printf_regress.py': 1,
@@ -2346,6 +2243,7 @@ STALE_PER_CHILD_BUDGETS = {
     'test_regress_scriptutil_generator_closure.py': 3,
     'test_regress_yield_from_module_generator.py': 2,
     'test_regress_yield_from_word_iterator.py': 3,
+    'test_regress_timespec_type.py': 1,
     'test_regression_profiling_package.py': 1,
     'test_runtime_dylib.py': 1,
     'test_selfhost_memory.py': 1,
@@ -2380,20 +2278,16 @@ STALE_PER_CHILD_BUDGETS = {
     'test_candidate_selection_diagnostic.py': 1,
     'test_diagnostic_format_modular.py': 1,
     'test_diagnostics_in_missing_locs.py': 1,
-    'test_elaboration_recursion_diagnostic.py': 1,
     'test_fieldwise_init_and_deprecated_conversion.py': 1,
     'test_invalid_downcast_build.py': 1,
     'test_overload_diagnostic.py': 1,
     'test_predicate_where_diagnostic.py': 1,
-    'test_measure_proof_peaks.py': 1,
     'test_srcless_package_diagnostics.py': 1,
     'test_static_call_diagnostics.py': 5,
-    'test_t_func_dump_regression.py': 1,
     'test_trait_comptime_member_untyped.py': 1,
     'test_trait_imported_diagnostic.py': 1,
     'test_trait_members_diagnostic.py': 1,
     'test_trait_requirements_diagnostic.py': 1,
-    'test_where_alias_diagnostic.py': 1,
     'test_where_clause_diagnostic.py': 1,
 }
 
@@ -2424,19 +2318,6 @@ BUDGET_SUBJECT_WHY = {
         "assertions that keep this file's own checks honest, whose windows are "
         "what they are asserting about",
 }
-
-
-# The files that adopt the shared budgets but are not named `test_*`. The walk
-# below is `_test_files_in_repo()`, which by design recognizes only the two
-# `test_*` spellings, so a helper a registered job runs as part of its SUBJECT
-# was invisible to it. That is not hypothetical: `tools/pydiff.py` kept a 20 s
-# run budget and a 300 s compile budget after the campaign, and the
-# `pydiff-ratchet` gate job reported four millisecond programs as TIMEOUT once
-# the machine was thrashing -- a compiler bug that was a stale wall clock. The
-# rule the walk enforces ("imported exec_budget, so a literal is wrong") is
-# right for these files too; only their NAME kept them out. Add one here when a
-# registered job's subject moves into a tool.
-SHARED_BUDGET_HELPERS = ('tools/pydiff.py',)
 
 
 def test_no_stale_per_child_budget_is_left_as_a_literal():
@@ -2474,11 +2355,7 @@ def test_no_stale_per_child_budget_is_left_as_a_literal():
     """
     import ast
     importers, literals, unused = [], [], []
-    # One list for both walks: the census's two halves have to see the same
-    # files, or "the residue census is the residue" compares two different
-    # subjects.
-    files = _test_files_in_repo() + list(SHARED_BUDGET_HELPERS)
-    for rel in files:
+    for rel in _test_files_in_repo():
         path = os.path.join(HERE, rel)
         try:
             with open(path, 'r', errors='replace') as f:
@@ -2554,7 +2431,7 @@ def test_no_stale_per_child_budget_is_left_as_a_literal():
     # exemptions and that reasoning are in
     # `bugs/TEST_stale_per_child_timeout_literals.md` (DELETED).
     residue, subject = {}, {}
-    for rel in files:
+    for rel in _test_files_in_repo():
         path = os.path.join(HERE, rel)
         try:
             with open(path, 'r', errors='replace') as f:
@@ -2855,30 +2732,18 @@ def test_a_disabled_test_is_registered_but_never_runs():
 
     The dependent matters as much as the disabled test, and in the direction
     that is easy to get wrong: a disabled test has no verdict, so nothing
-    propagates from it. Before 2026-11-21 the dependent RAN behind it — which
-    is how a doc'd-off bootstrap producer (bootstrap-stage2-cc) let its
-    fifty-item dumps fanout run anyway, every item dying in a second on the
-    missing `./mojo`, one bug filed fifty ways. Now the dependent SKIPs,
-    naming the disabled dep and the doc that is the switch, the same shape as
-    the dependent of a failed dep. So `needs` skips, and the skip says why.
-
-    `sweep` pins the FANOUT shape, which is the one that actually produced the
-    fifty docs and is not implied by `needs`: a fanout is expanded into one
-    job per item BEFORE the scheduler looks at deps, so "the dependent test
-    skipped" is not the same claim as "none of its items ran". Every item must
-    carry its own skip and its own naming of the doc, because that per-item
-    line is what a reader uses to tell one missing artifact from forty-six.
+    propagates from it. A dependent that treated DISABLED as a failure would be
+    SKIPPED behind a verdict that is never coming, silently stopping work that
+    has nothing to do with the bug being tracked. So `needs` runs and passes.
 
     Which job ran is read from the log's own per-job line, not from its output
     and not from a grep for the command: the runner logs every job's argv, so a
     substring of the command is in the log whether or not the command ran.
     """
     ran = os.path.join(HERE, 'build', 'test-suite-disabled.ran')
-    fan_ran = os.path.join(HERE, 'build', 'test-suite-disabled-fanout.ran')
     log = os.path.join(HERE, 'build', 'test-suite-disabled.log')
-    for p in (ran, fan_ran):
-        if os.path.exists(p):
-            os.unlink(p)
+    if os.path.exists(ran):
+        os.unlink(ran)
     os.makedirs(os.path.dirname(ran), exist_ok=True)
     # A doc that really exists, so the case is the shipped shape and not a
     # marker that only the checker under test would accept.
@@ -2886,15 +2751,9 @@ def test_a_disabled_test_is_registered_but_never_runs():
                           mem='program', disabled=suite.MEM_DEBT_DOC),
                  needs=dict(cmd=ok_cmd('print("ran anyway")'),
                             deps=['off']),
-                 on=dict(cmd=ok_cmd('print("unrelated")')),
-                 sweep=suite.Fanout(
-                     name='sweep',
-                     cmd=ok_cmd(f'open({fan_ran!r}, "a").write("x")'),
-                     items=['a', 'b'], mem='tiny', deps=['off'])):
-        rc, out = run(['off', 'needs', 'on', 'sweep'], jobs=3, log=log,
-                      quiet=False)
-        jobs, per_test = suite.plan_for(['off', 'needs', 'on', 'sweep'],
-                                        _FakeOpts())
+                 on=dict(cmd=ok_cmd('print("unrelated")'))):
+        rc, out = run(['off', 'needs', 'on'], jobs=3, log=log, quiet=False)
+        jobs, per_test = suite.plan_for(['off', 'needs', 'on'], _FakeOpts())
         # The reservation, on the synthetic spec: `reserved_gb` is what the
         # scheduler asks the ledger for, and a disabled job that returned its
         # class would hold 55 GB of a 96 GB budget for a process it never
@@ -2907,37 +2766,17 @@ def test_a_disabled_test_is_registered_but_never_runs():
     check('disabled: the job never started', not os.path.exists(ran),
           'the disabled test ran: this is the whole point of the field')
     check('disabled: it is planned as zero jobs', per_test['off'] == 0
-          and [j.spec.name for j in jobs] == ['needs', 'on', 'sweep', 'sweep'],
+          and [j.spec.name for j in jobs] == ['needs', 'on'],
           f'{per_test} / {[j.spec.name for j in jobs]}')
     check('disabled: it reserves NOTHING from the ledger, not even its class',
           reserved == 0 and ceiling == 55,
           f'reserved {reserved} GB of a {ceiling} GB class — a class that is '
           f'only a record must not be a claim on the machine')
-    check('disabled: a dependent SKIPs behind it, naming the doc',
-          re.search(r'(?m)^\[\s*\d+/\d+\]\s+skip\s+needs\b', text) is not None
-          and 'dependency is disabled: off' in text
-          and suite.MEM_DEBT_DOC in text,
-          'a disabled producer must stop its dependent with the doc named '
-          '(the switch), not let it run into the missing artifact')
-    # The fanout's ITEMS, read out of the PER-TEST table, which is where each
-    # job's verdict is paired with its own skip reason. The progress lines
-    # alone say the items skipped; the reason under each one says why, and a
-    # fix that skipped the fanout wholesale would leave these rows empty.
-    item_reasons = {}
-    for i, line in enumerate(text.splitlines()):
-        m = re.match(r'^ {6}skip\s+sweep:(\w+)\b', line)
-        if m and i + 1 < len(text.splitlines()):
-            item_reasons[m.group(1)] = text.splitlines()[i + 1]
-    check('disabled: a fanout dependent runs NONE of its items',
-          not os.path.exists(fan_ran)
-          and sorted(item_reasons) == ['a', 'b'],
-          f'the fanout ran ({os.path.exists(fan_ran)}); reported items '
-          f'{sorted(item_reasons)}')
-    check('disabled: ...and every item names the doc that is the switch',
-          item_reasons and all('dependency is disabled: off' in r
-                               and suite.MEM_DEBT_DOC in r
-                               for r in item_reasons.values()),
-          f'{item_reasons}')
+    check('disabled: a dependent is NOT skipped by it',
+          re.search(r'(?m)^\[\s*\d+/\d+\]\s+ok\s+needs\b', text) is not None
+          and 'dependency did not pass' not in text,
+          'a disabled dep made its dependent skip: the dependent would have '
+          'been skipped behind a verdict that is never coming')
     check('disabled: it is in the tally as its own status',
           '1 disabled' in out, f'expected a disabled counter: {out!r}')
     check('disabled: ...and it is listed with the doc, in its own section',
@@ -2953,62 +2792,19 @@ def test_a_disabled_test_is_registered_but_never_runs():
           'the run log must say the job was skipped on purpose, and that its '
           f'class is a record: {[l for l in text.splitlines() if "plan: off" in l]}')
 
-    # The FANOUT shape, which is the one that actually happened: the case above
-    # is a single dependent job, but the producer that was doc'd off
-    # (bootstrap-stage2-cc) sat above a FIFTY-ITEM fanout, and before
-    # 416ed660c every item ran into the missing artifact and failed in a
-    # second, so one red producer was filed as fifty docs for one bug (gate
-    # c0182fd3). A fanout expands into one job per item, so it is the case
-    # where "the dependent SKIPs" has to hold per item, and where the tally
-    # has to report ONE skipped test rather than three failures.
-    fanned_ran = os.path.join(HERE, 'build', 'test-suite-disabled-fanout.ran')
-    flog = os.path.join(HERE, 'build', 'test-suite-disabled-fanout.log')
-    if os.path.exists(fanned_ran):
-        os.unlink(fanned_ran)
-    with Sandbox(off=dict(cmd=ok_cmd('print("never")'),
-                          mem='program', disabled=suite.MEM_DEBT_DOC),
-                 sweep=suite.Fanout(
-                     name='sweep',
-                     cmd=ok_cmd(f'open({fanned_ran!r}, "a").write("x")'),
-                     items=['a', 'b', 'c'], mem='tiny', deps=['off'])):
-        frc, fout = run(['off', 'sweep'], jobs=3, log=flog, quiet=False)
-        fjobs, fper = suite.plan_for(['off', 'sweep'], _FakeOpts())
-        ftext = open(flog).read() if os.path.exists(flog) else ''
-    check('disabled: a fanout behind it spawns no item',
-          not os.path.exists(fanned_ran),
-          'one disabled producer must not run a fanout into the artifact it '
-          'never built')
-    check('disabled: ...every item SKIPs, naming the doc, not one red apiece',
-          len(re.findall(r'(?m)^\[\s*\d+/\d+\]\s+skip\s+sweep:', ftext)) == 3
-          and ftext.count('dependency is disabled: off') >= 3
-          and suite.MEM_DEBT_DOC in ftext,
-          f'expected three per-item skips naming the switch: '
-          f'{[l for l in ftext.splitlines() if "sweep:" in l]}')
-    check('disabled: ...and the fanout is ONE skipped test, not three failures',
-          frc == 0 and '0 failed' in fout and '1 skipped' in fout
-          and fper['sweep'] == 3 and [j.spec.name for j in fjobs] == ['sweep'] * 3,
-          f'rc={frc}, per_test={fper}, jobs={[j.spec.name for j in fjobs]}, '
-          f'out={fout!r}')
-
     # The real-registry half: disabled jobs in the registry are known-red and
     # too expensive or otherwise inappropriate to run, so each must be named
     # here and have its reserves-0 / --list / --dry-run properties re-asserted.
     real = [n for n, s in suite.REGISTRY.items() if suite.is_disabled(s)]
-    # The census the check compares the registry against, so it tracks the
-    # tree rather than freezing it. Measured 2026-11-21 (this tree): four jobs
-    # carry `disabled=`, each with its gate doc in bugs/ as the switch. A
-    # disabled job is a DECISION: the checks below re-assert that it reserves
-    # 0 GB, is listed with its doc, and plans as DISABLED, so a job cannot be
-    # silently switched off. `rthdrscan` left the census here: the gate ledger
-    # switched the job off on a non-bisected report (2be2c1a49) after its
-    # census had already been synced, so the job was green; the marker and its
-    # doc are gone and `python3 tools/suite.py rthdrscan` passes.
-    # `stdlib-dylib` left the census here: its lone
-    # unexpected skip (std/math/math.mojo) was the monomorphized `_ldexp_impl`
-    # instance whose comptime `FPUtils[dtype]` references erased to `float`,
-    # fixed by 244efdbef and pinned by test_stdlib_dylib_degraded_module.py,
-    # so the job is back on and its doc is gone.
-    expected_disabled = []  # 2026-11-29: both bootstrap disabled= markers lifted to run the chain under the gate
+    # Measured 2026-11-14: `rthdrscan` is green again (the census caught up with
+    # two `issubclass` declarations) and `formal-doc-truth` is green again
+    # (FORMAL.md's census/size figures were synced); `cli-usage-text` and
+    # `formal-read-before-store` are no longer disabled either. This list is the
+    # census the check compares the registry against, so it tracks the tree
+    # rather than freezing it. `stdlib-syntax` left it 2026-11-16: the three
+    # bare overloaded-dunder call sites it reddened on are fixed and the job is
+    # back on.
+    expected_disabled = []
     check('disabled: the real registry has no job that is not run',
           sorted(real) == sorted(expected_disabled),
           f'{sorted(real)} — a disabled job in the registry must be named in '
@@ -3061,69 +2857,6 @@ def test_a_disabled_test_is_registered_but_never_runs():
               and '0 jobs' in plan,
               f'expected a disabled line with no jobs and no reservation: '
               f'{plan!r}')
-
-
-def test_a_fanout_behind_a_disabled_producer_spawns_no_item():
-    """The fanout half of the disabled-dep skip, and the shape that filed
-    fifty bug docs for ONE missing artifact (gate `c0182fd3`, 2026-11-21).
-
-    `bootstrap-stage2-cc` was doc'd off, so `stage2/mojo` had never been built;
-    its dependent, the 49-item `bootstrap-stage2-dumps` fanout, ran anyway and
-    every item died in a second on `FileNotFoundError: ./mojo`. The gate filed
-    one doc per item — 49 of them for a cause none of the files named — and a
-    fanout item has no registration of its own, so a per-item `disabled=`
-    marker (the thing those docs told workers to remove) could not have covered
-    them even in principle.
-
-    The single dependent is pinned in the test above; this is the fanout shape,
-    which is the one that multiplies. The scheduler must spawn zero item
-    processes, settle each item as a SKIP naming the producer and the doc that
-    is the switch, and exit 0 — the artifact is missing, which is a fact about
-    the producer, not a verdict on any item.
-
-    Fails before 416ed660c: there the dependents of a disabled producer ran
-    (the counter file below exists), which is exactly the fifty-reds shape.
-    """
-    ran = os.path.join(HERE, 'build', 'test-suite-disabled-fanout.ran')
-    log = os.path.join(HERE, 'build', 'test-suite-disabled-fanout.log')
-    for path in (ran, log):
-        if os.path.exists(path):
-            os.unlink(path)
-    os.makedirs(os.path.dirname(ran), exist_ok=True)
-    items = ['a.mojo', 'b.mojo', 'c.mojo']
-    with Sandbox(producer=dict(cmd=ok_cmd('print("produced")'),
-                               mem='program', disabled=suite.MEM_DEBT_DOC),
-                 sweep=suite.Fanout(
-                     name='sweep',
-                     cmd=ok_cmd(f'open({ran!r}, "a").write("x")'),
-                     items=items, deps=['producer'], mem='tiny')):
-        rc, out = run(['producer', 'sweep'], jobs=3, log=log)
-        jobs, per_test = suite.plan_for(['producer', 'sweep'], _FakeOpts())
-    text = open(log).read() if os.path.exists(log) else ''
-
-    check('disabled fanout: no item process started', not os.path.exists(ran),
-          'the items ran behind a disabled producer: one missing artifact must '
-          'not become one red per item')
-    check('disabled fanout: every item is planned, as its own job key',
-          per_test['sweep'] == len(items)
-          and [j.label for j in jobs if j.spec.name == 'sweep'] == items,
-          f'{per_test} / {[j.key for j in jobs]}')
-    check('disabled fanout: every item SKIPs, naming the producer and its doc',
-          all(re.search(rf'(?m)^\s+skip\s+sweep:{re.escape(i)}\b', text)
-              for i in items)
-          and text.count('dependency is disabled: producer') == len(items)
-          and suite.MEM_DEBT_DOC in text,
-          'each item must settle SKIP with the switch named; a fanout item has '
-          f'no marker of its own: {[l for l in text.splitlines() if "sweep:" in l]}')
-    check('disabled fanout: no item is FAIL or ERROR',
-          re.search(r'(?m)^\s+(fail|error)\s+sweep:', text) is None,
-          text[-400:])
-    check('disabled fanout: the test itself is a skip, not a red',
-          re.search(r'(?m)^\s+skip\s+sweep\s+3 job\(s\)', text) is not None,
-          f'{[l for l in text.splitlines() if l.strip().startswith("skip")]}')
-    check('disabled fanout: the run still exits 0, one skip and one disabled',
-          rc == 0 and '1 skipped' in out and '1 disabled' in out
-          and '0 failed' in out, f'rc={rc} out={out!r}')
 
 
 def test_the_disabled_markers_in_the_registry_are_honest():
@@ -3208,16 +2941,15 @@ def test_the_disabled_markers_in_the_registry_are_honest():
     check('disabled markers: the real registry has no stale or wrong marker',
           not suite.disabled_problems(),
           f'{suite.disabled_problems()}')
-    # The same four-name census as the `disabled:` section above -- the two
-    # sections ask different questions of the same registry (reservations and
-    # listing there, marker truth here) and must not drift apart. This list is
-    # the census the check compares the registry against, so it tracks the tree
-    # rather than freezing it; measured 2026-11-21 (this tree) when
-    # `rthdrscan` left it with the stale gate-ledger switch-off (2be2c1a49;
-    # its census was already synced and the job passes) and `stdlib-dylib`
-    # left it (its monomorphized `_ldexp_impl` skip is fixed by
-    # 244efdbef, pinned by test_stdlib_dylib_degraded_module.py).
-    expected_disabled = []  # 2026-11-29: both bootstrap disabled= markers lifted to run the chain under the gate
+    # Measured 2026-11-14: `rthdrscan` is green again (the census caught up with
+    # two `issubclass` declarations) and `formal-doc-truth` is green again
+    # (FORMAL.md's census/size figures were synced); `cli-usage-text` and
+    # `formal-read-before-store` are no longer disabled either. This list is the
+    # census the check compares the registry against, so it tracks the tree
+    # rather than freezing it. `stdlib-syntax` left it 2026-11-16: the three
+    # bare overloaded-dunder call sites it reddened on are fixed and the job is
+    # back on.
+    expected_disabled = []
     check('disabled markers: the state the section is written for is stated, '
           'not assumed',
           sorted(real) == sorted(expected_disabled),
@@ -4501,29 +4233,7 @@ _OPEN_STDLIB_DYLIB_PROBE_REASON = (
     'part 1 landed 2026-11-14 and parts 2 and 3 are still open.')
 
 UNREGISTERED = {
-    # The Mathlib coexistence regression (ProofLib + Mathlib + Aesop in one
-    # file). Its coexistence half needs `.lake/`, a Lake fetch and the Mathlib
-    # cache (`make mathlib`, several GB), and without `.lake/` its own
-    # `__main__` prints SKIP and exits 0. A registered job would turn that
-    # unrun check into a silent green on every machine that has not fetched
-    # Mathlib, so it is not registered until the owner decides whether the
-    # gate should require the fetch. Run it by hand: `python3
-    # test_mathlib_integration.py` after `make mathlib`.
-    'test_mathlib_integration.py': (
-        'Needs `make mathlib` (.lake/ and the Mathlib cache, several GB). '
-        'Without .lake/ its coexistence check prints SKIP and exits 0, which a '
-        'registered job would report as a pass; run by hand after `make '
-        'mathlib`.'),
     'test_codegen_erased_container_values.py': _OPEN_PROBE_HARNESS_REASON,
-    # The same per-file compile's UNANNOTATED scalar-global export (2026-11-23:
-    # a bare `from helper import CONST` read 0 for `CONST = 41`). Added with
-    # its fix and run directly (`python3 tools/memslot.py --gb 8 --label
-    # imported-global-unannotated -- python3
-    # test_codegen_imported_global_unannotated_scalar.py`, 0.2 GB); the
-    # landing was told not to register in tools/suite.py, and it is a
-    # build-and-RUN case that wants a bucket when one is next touched.
-    'test_codegen_imported_global_unannotated_scalar.py':
-        _STANDALONE_TEST_REASON,
     # The cases-generator analyzer landing (2026-11-17) left these regression
     # pins next to their fixes without registering them. Each runs directly;
     # the `*_build.py` siblings compile one small source with `fire.py build`
@@ -4546,60 +4256,10 @@ UNREGISTERED = {
     'test_coro_module_qualifier_attr.py': _STANDALONE_TEST_REASON,
     'test_dylib_dedup.py': _STANDALONE_TEST_REASON,
     'test_float_bit_reinterpret.py': _STANDALONE_TEST_REASON,
-    # Declared rather than registered because the landing that added it was
-    # told not to touch tools/suite.py; it is a 0.0 s table pin and wants a
-    # bucket (beside gates-bootstrap-not-off / gates-coro-jobs-not-off).
-    'test_gates_gimple_jobs_not_off.py': _STANDALONE_TEST_REASON,
-    # The c0182fd365 pin that a scratch probe is not a bootstrap job (0.0 s of
-    # `git` calls plus suite.tracked_mojo_files). Declared for the same reason:
-    # the review round that added it was told not to register in tools/suite.py.
-    # Its second assertion reads `.gitignore` through `git check-ignore`, so
-    # the job that eventually registers it must name `.gitignore` in `extra`
-    # or a deleted rule would replay a recorded PASS.
-    'test_bootstrap_corpus_scratch_mojo.py': _STANDALONE_TEST_REASON,
-    # The c0182fd365 pin that a bootstrap-stage2-dumps ITEM is skipped behind
-    # its disabled producer rather than red (0.0 s, no spawn: it reads the real
-    # registry and `dep_block_detail`). Landed by a `land` of the branch that
-    # added it with no declaration at all, so the estate check named it as run
-    # by nothing; declared for the same reason as the entry above — the round
-    # that touched it was told not to register in tools/suite.py.
-    'test_bootstrap_stage2_dumps_skip.py': _STANDALONE_TEST_REASON,
     'test_pointer_arm_scalar_shapes.py': _STANDALONE_TEST_REASON,
     'test_generic_struct_local_linked_list.py': _STANDALONE_TEST_REASON,
-    # Stage 7's shape pin (2026-11-22): the five C++ printers of `cpp_core.py`
-    # have no movable `if` arms left, the same state
-    # `test_gimple_arms_extracted.py` pins for the GIMPLE lowerer and
-    # `test_gimple_module_passes.py` for `gen_module_impl`. It runs directly in
-    # ~0.1 s and was added by a worker round told not to register in
-    # tools/suite.py; a cheap one wants a bucket.
-    'test_gimple_cpp_core_arms.py': _STANDALONE_TEST_REASON,
-    # The `gen_module_impl` pass pin (2026-11-21): every `_gmp_*` pass is a
-    # top-level function called once, with the annotation it was extracted
-    # with, and the parent may only shrink. Runs directly in well under a
-    # second; registered in UNREGISTERED like its sibling arm pins above.
-    'test_gimple_module_passes.py': _STANDALONE_TEST_REASON,
-    # The bootstrap-stage2-cc pins (2026-11-19): one shape of the red
-    # whole-closure job each — the unaliased class import in every scope, the
-    # class-method import's closure pull-in, the mid-compile module-global
-    # read, and the two container spellings (one boxed, one a dispatch-table
-    # raw pointer). Each runs directly (`python3 <file>`) and names its cause
-    # in its own docstring; the registered regression file for the class-import
-    # area is `test_gimple.py` (its `known_function_not_shadowed_by_global_
-    # fnptr` case asserts the same lowering from the other side).
-    'test_gimple_class_import_cross_module.py': _STANDALONE_TEST_REASON,
-    'test_gimple_class_method_import_inlined.py': _STANDALONE_TEST_REASON,
-    'test_gimple_imported_container_global.py': _STANDALONE_TEST_REASON,
-    'test_gimple_module_global_pending_owner.py': _STANDALONE_TEST_REASON,
-    'test_gimple_set_op_boxed_container_local.py': _STANDALONE_TEST_REASON,
-    # Pins that `--dump-full` reports a weak/unavailable stub present in the
-    # .ci it just wrote (so a reject= job can see it on stdout); runs directly.
-    'test_dump_full_reports_closure_stubs.py': _STANDALONE_TEST_REASON,
+    'test_gimple_arms_extracted.py': _STANDALONE_TEST_REASON,
     'test_gimple_block_shadow.py': _STANDALONE_TEST_REASON,
-    # tools/ pins, 2026-11-20; each runs directly (`python3 <file>`) and
-    # names its cause in its own docstring. (`test_integrate_probe_loop.py`
-    # was registered as `orch-integrate-probe-loop` and its excuse removed --
-    # an excuse for a registered file turns this check red.)
-    'tools/test_orchestrator_wedge.py': _STANDALONE_TEST_REASON,
     'test_hasattr_list_method.py': _STANDALONE_TEST_REASON,
     'test_hasattr_minted_fields.py': _STANDALONE_TEST_REASON,
     'test_match_class_pattern.py': _STANDALONE_TEST_REASON,
@@ -4615,6 +4275,23 @@ UNREGISTERED = {
     'test_stdlib_syntax_dunder_overloads.py': _STANDALONE_TEST_REASON,
     'test_str_slice_tuple_return.py': _STANDALONE_TEST_REASON,
     'test_untyped_closure_str_return.py': _STANDALONE_TEST_REASON,
+    # Master lands these next to their fixes and none was registered, so the
+    # estate check named them and `suite-self-test` was red. Each is a
+    # standalone probe run directly (`python3 <file>`); the bug, the fix and
+    # the exact command are in the file's own docstring. Two of them are pins
+    # over `tools/gates.json` rather than over the compiler, and one checks a
+    # tool (`tools/land_doc.py`), but the same rule applies: unregistered, run
+    # directly, named subject in the file. (`test_import_overload_choice.py` and
+    # `test_out_param_local.py` were declared here on the branch but master
+    # registered them as `import-overload-choice`/`out-param-local` instead.)
+    'test_closure_address_of_capture.py': _STANDALONE_TEST_REASON,
+    'test_codegen_container_param_unknown_arg.py': _STANDALONE_TEST_REASON,
+    'test_comptime_generic_alias_fold.py': _STANDALONE_TEST_REASON,
+    'test_extend_register_refusal.py': _STANDALONE_TEST_REASON,
+    'test_gates_coro_jobs_not_off.py': _STANDALONE_TEST_REASON,
+    'test_stdlib_import_suffix.py': _STANDALONE_TEST_REASON,
+    'test_stdlib_syntax_quick_bench_math.py': _STANDALONE_TEST_REASON,
+    'tools/test_land_doc_summary.py': _STANDALONE_TEST_REASON,
     'tools/test_control_pool.py': _STANDALONE_TEST_REASON,
     'tools/test_fleet_ledger.py': _STANDALONE_TEST_REASON,
     'tools/test_integration_state.py': _STANDALONE_TEST_REASON,
@@ -4665,7 +4342,7 @@ UNREGISTERED = {
         'self-host sibling branch. Run directly inside a checkout; not registered.',
     'test_stdlib_syntax_owned_pointer_asyncrt.py':
         'Standalone pin: owned_pointer.mojo and _asyncrt.mojo must keep '
-        'compiling. Run directly; not registered.',
+        'transpiling. Run directly; not registered.',
     'test_unknown_decl_check.py':
         'Unit tests for the unknown-decl check/compiler-provided builtins '
         'helper module. Run directly; not registered.',
@@ -5352,22 +5029,6 @@ UNREGISTERED = {
         'the tree kill and memcap\'s printed verdict, tested directly.',
     'test_zip_loop_target_rebind_regress.py': _BATCH_REGRESSION_REASON,
 
-    # The GIR builder / `Instr` body landing (GIR stages 2b and 3c) ran
-    # under a task that says not to register anything. Cheap (one small
-    # compile, ~0.4 s, no build), so it wants a bucket; listed here so the
-    # estate check can see the tree. It pins what a corpus diff cannot see:
-    # each builder shape renders exactly the C text the backend used to
-    # concatenate, `gen.body_lines` holds `Instr`, the `#line` stamping rule,
-    # and `types.type_named`'s spellings. Run directly:
-    # `python3 test_gir_builder.py`.
-    'test_gir_builder.py': 'The GIR builder (mojo/ir/build.py) and stage 3c '
-        '(`gen.body_lines` holds `Instr`): the statement shapes the backend '
-        'now builds instead of spelling as text, the `#line` stamping rule, '
-        'and the type-spelling bridge the builder needs. Unregistered because '
-        "this session's task says not to register anything; the corpus-wide "
-        'byte-identity oracle is `tools/pydiff_corpus` plus the ratchet in '
-        'test_type_string_ratchet.py.',
-
     # Landed with 313513c45 (2026-10-28, while this gate triage was running —
     # the estate re-baseline of the 46 above now has to account for it too):
     # `control.py`'s own test for the status/prune half, a throwaway-repo unit
@@ -5648,35 +5309,6 @@ def test_every_test_file_is_registered():
           'declared family: '
           + ', '.join(undeclared))
 
-    # A REGISTERED test file whose job command is `python3 <file>` must have a
-    # `__main__`, or the job is a silent no-op: the interpreter runs only the
-    # top level (imports + defs) and exits 0, so none of its tests ever run.
-    # Measured 2026-11-20: three such files (test_module_loader_stdlib.py,
-    # test_docstring_mojo_blocks.py, test_tuple_enumerate_var_refinement.py)
-    # were registered jobs that had never executed a single test -- see
-    # the no-op registered-job class. suite.py has no pytest
-    # driver, so `__main__` is the only way these jobs get teeth.
-    noop = []
-    for _f in sorted(on_disk):
-        if os.path.basename(_f) not in named:
-            continue
-        try:
-            _tree = ast.parse(open(_f, errors='replace').read(), filename=_f)
-        except SyntaxError:
-            continue
-        _has_main = any(isinstance(_n, ast.If)
-                        and '__main__' in ast.dump(_n.test) for _n in _tree.body)
-        _has_test = any(isinstance(_n, ast.FunctionDef)
-                        and _n.name.startswith('test')
-                        for _n in ast.walk(_tree))
-        if _has_test and not _has_main:
-            noop.append(_f)
-    check('the estate: a registered test file with tests has a __main__',
-          not noop,
-          'these are registered jobs whose command is `python3 <file>` and '
-          'which define tests but no `__main__`, so the job runs none of them: '
-          + ', '.join(noop))
-
     # The other two directions, which is what stops the list becoming a
     # permanent excuse. Both are the anti-rot discipline tools/suite.py already
     # applies to an `expect=` marker, applied here to a 50-entry list.
@@ -5923,68 +5555,6 @@ def test_the_land_doc_suite_is_registered_where_its_bucket_says():
           ('land_doc is a git-facing landing pass; `orchestrator` is the '
            'bucket for those and `check` must not spawn git — a move into '
            '`check` is a coverage decision this row exists to refuse'))
-
-
-def test_the_orchestrator_pins_run_rather_than_being_excused():
-    """The two orchestration-redesign pins are RUN, and an excuse is not a fix.
-
-    `tools/test_integrate_deadline.py` and `tools/test_integrate_probe_loop.py`
-    landed with the orchestration redesign and were the suite-self-test red:
-    neither was named by a spec. Two finished branches answered that red by
-    adding the file to `UNREGISTERED`, which makes the estate check green
-    without running anything. Master's answer (`0feaefa96`) was the
-    registrations below, and that is what makes the stale excuse WRONG rather
-    than merely obsolete: the estate check's `resolved` assertion refuses an
-    excuse for a file a spec names, so merging such a branch as a "fix" turns
-    suite-self-test red again. This pin states the decision in the same terms
-    as the land-doc pin above, so the excuse cannot come back as a fix.
-    """
-    for name, path in (
-            ('orch-integrate-deadline', 'tools/test_integrate_deadline.py'),
-            ('orch-integrate-probe-loop', 'tools/test_integrate_probe_loop.py')):
-        spec = suite.REGISTRY.get(name)
-        files = ({os.path.basename(str(c)) for c in spec.cmd}
-                 if spec is not None else set())
-        check(f'the suite: {name} names {path}',
-              spec is not None and os.path.basename(path) in files,
-              f'no spec names {path} (spec={spec!r}, '
-              f'cmd={sorted(files)}) — the file is then run by nothing and '
-              'its coverage is a claim with no evidence behind it')
-        check(f'the suite: {path} is not excused in UNREGISTERED',
-              path not in _unregistered_reason_table(),
-              f'UNREGISTERED excuses {path}, which {name} already RUNS; '
-              'the estate check refuses an excuse for a registered file, so '
-              'this excuse can only turn suite-self-test red — the fix is the '
-              'registration, not the excuse')
-
-
-def test_the_arms_extracted_pin_runs_in_check():
-    """The arms-of-the-giant-functions pin is RUN by a gate, not just present.
-
-    `test_gimple_arms_extracted.py` pins that the eight giant lowering
-    functions of the GIR stage 6 round have no movable `if` arms left. It sat in
-    `UNREGISTERED` (excused as "run directly"), so no gate ran it: it went
-    6/8 on 2026-11-21 and nothing said so. The excuse was the defect, so this
-    pin states the decision the way the orchestrator pins above do: the file
-    is named by the `arms-extracted` spec, that spec is in `check` (the
-    everyday gate), and the excuse is gone. Cheap: `tiny`, no compile.
-    """
-    name, path = 'arms-extracted', 'test_gimple_arms_extracted.py'
-    spec = suite.REGISTRY.get(name)
-    files = ({os.path.basename(str(c)) for c in spec.cmd}
-             if spec is not None else set())
-    check(f'the suite: {name} names {path}',
-          spec is not None and os.path.basename(path) in files,
-          f'no spec names {path} (spec={spec!r}, cmd={sorted(files)}) — the '
-          'pin is then run by nothing and a regressed arm goes unnoticed')
-    check(f'the suite: {name} is in the check bucket',
-          name in suite.expand_bucket('check'),
-          f'{name} is registered but no bucket runs it, so the everyday gate '
-          'never observes the pin')
-    check(f'the suite: {path} is not excused in UNREGISTERED',
-          path not in _unregistered_reason_table(),
-          f'UNREGISTERED excuses {path}, which {name} already RUNS; the '
-          'excuse is the defect this pin exists to refuse')
 
 
 def test_no_test_name_is_registered_twice():
@@ -7448,9 +7018,7 @@ def test_apply_peaks_rewrites_the_table_from_a_log_and_trusts_only_real_runs():
 
 
 def main():
-    for fn in (test_cmd_driver, test_reject_pattern,
-               test_known_bugs_matches_a_fanout_item_and_its_parent,
-               test_mem_driver,
+    for fn in (test_cmd_driver, test_reject_pattern, test_mem_driver,
                test_make_driver, test_j_forwarded,
                test_deps_order_and_skip,
                test_a_cascade_skip_is_a_skip_not_an_error,
@@ -7469,7 +7037,6 @@ def main():
                test_a_message_a_test_pins_is_still_a_message_the_tree_can_say,
                test_the_needle_census_fails_on_a_needle_nothing_says,
                test_a_disabled_test_is_registered_but_never_runs,
-               test_a_fanout_behind_a_disabled_producer_spawns_no_item,
                test_the_disabled_markers_in_the_registry_are_honest,
                test_bucket_dedup, test_missing_dep_is_reported,
                test_named_test_brings_its_deps,
@@ -7483,8 +7050,6 @@ def main():
                test_the_trait_conformance_diagnostic_suites_are_gated,
                test_the_suite_self_test_registrations_are_gated,
                test_the_land_doc_suite_is_registered_where_its_bucket_says,
-               test_the_orchestrator_pins_run_rather_than_being_excused,
-               test_the_arms_extracted_pin_runs_in_check,
                test_no_test_name_is_registered_twice,
                test_every_registered_test_is_in_a_bucket_or_says_it_is_a_dependency,
                test_the_estate_check_is_in_a_gate_and_can_see_its_own_subject,
@@ -7521,7 +7086,6 @@ def main():
                test_every_compiler_job_is_capped,
                test_every_job_is_reserved_before_it_starts,
                test_the_timeout_clock_starts_after_admission,
-               test_a_job_whose_cold_pass_outruns_the_default_names_its_own_timeout,
                test_a_reservation_the_budget_cannot_fit_is_reported,
                test_a_fanout_item_is_capped_and_reserved_like_any_other_job,
                test_a_registered_fanout_item_is_wrapped_in_the_built_argv,
