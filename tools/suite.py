@@ -4311,6 +4311,9 @@ test('dylib-generic-instances', [PY, 'test_dylib_generic_instances.py'],
 test('gates-bootstrap-not-off', [PY, 'test_gates_bootstrap_jobs_not_off.py'],
      mem='tiny',
      desc='GATE_red_recover-land_2026-11-02-part5-part3: no gates.json OFF pattern may name a bootstrap gate job')
+test('gates-runtime-not-off', [PY, 'test_gates_runtime_jobs_not_off.py'],
+     mem='tiny',
+     desc='GATE_recover_land_remainder-part5: no gates.json OFF pattern may name a runtime/utility job')
 test('done-ratchet-landing', [PY, 'tools/test_done_ratchet_landing.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('modular', [PY, 'tools/test_modular.py'], mem='tiny',
@@ -5173,6 +5176,7 @@ BUCKETS = {
 # for the one entry it adds.
 BUCKETS['check'].append('binding-evidence')
 BUCKETS['check'].append('gates-bootstrap-not-off')
+BUCKETS['check'].append('gates-runtime-not-off')
 BUCKETS['check'].append('dylib-generic-instances')
 BUCKETS['check'].append('interp-list-ctor')
 BUCKETS['check'].append('module-globals-compiled')
