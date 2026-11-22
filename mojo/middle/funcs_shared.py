@@ -2592,6 +2592,17 @@ def module_member_is_struct(gen, module_name: str, member_name: str) -> bool:
     return _module_member_home(gen, module_name, member_name, 'struct') is not None
 
 
+def module_member_is_generator(gen, module_name: str, member_name: str) -> bool:
+    """Is `<module_name>.<member_name>` a generator (or async) function of the
+    module the alias names?"""
+    _found = module_member_function_csym(gen, module_name, member_name)
+    if _found is None:
+        return False
+    _fs = _found[3]
+    return bool(getattr(_fs, 'is_generator', False)
+                or getattr(_fs, 'is_async', False))
+
+
 def _record_csym_variadic_slots(gen, sym: str, fs) -> None:
     """The `*args` / `**kwargs` slots of a module member called by its C
     symbol, in the tables a call binds against (`module_gen` fills them for
