@@ -26,7 +26,10 @@ New method added to `TestBridgeSimpset`:
 
 ## Notes
 
-- Touches `formal/arm64_proof_gen.py::_gen_universal_e2e_cfg` only; uses existing `Rec1GlueGenAdvances`, `go_exit_cbz_taken`/`fall`, `hprior` machinery.
+- Touches `formal/arm64_proof_gen.py::_gen_universal_e2e_cfg` (the walk) and adds
+  `_gen_block_walk_lemmas` beside `_gen_run_cert` (the per-block `_adv`/`_eq`
+  emission); uses existing `Rec1GlueGenAdvances`, `go_exit_cbz_taken`/`fall`,
+  `hprior` machinery.
 
 ## Status 2026-11-23 (round 1 of the split doc, `work-8058`): measured, root
 ## cause restated, implementation guide; no emitter change landed
@@ -251,3 +254,130 @@ Existing pins must keep passing unchanged:
   `test_formal_eval_eq_mojo_bridge.py::_generate`; the per-fixture declaration
   census was read from the generated `.lean` text.
 - No Lean verdict was produced or needed: no emitter change landed.
+
+## Status 2026-11-23 (round 2, `work-8066`): the ADVANCE half of the chain is
+## per block; the walk still splits per leaf, and Done-when still fails
+
+Round 1's design listed four steps and said 1-3 are preparation and step 4 is
+the fix.  **Step 3 is in the tree**: every block that carries a
+`{name}_bN_runs`/`_mid` certificate now also declares, beside it,
+
+    theorem {name}_bN_adv (st : Arm64State) (g : Nat) (hpc : st.pc = <entry>)
+        [(hjump : <RET side condition>)] [(svc_write_assumed : <the assumed site>)] :
+        arm64_go_exit st code exit (m + g) = arm64_go_exit (<exit_expr>) code exit g
+
+    theorem {name}_bN_eq (st : Arm64State) (s' : Arm64State) (hpc : st.pc = <entry>)
+        [hjump] [svc]
+        (h : arm64_runs code m st = some s') :
+        s' = (<exit_expr>)
+
+`_adv` is one `rec1_glue_gen` application to the block's own `_runs`/`_mid`;
+`_eq` is the one `injection` the run identity needs (`Option.some.inj` on
+`hcert.symm.trans h`).  `emit_block` now CITES them: the per-visit `hexit`
+`simp`, the inline `rec1_glue_gen … (_mid …)` and the inline
+`injection hrun.symm.trans hcert` are gone from the walk, which keeps only the
+`hcert`/`hrun_ex` binding the value flow needs.
+
+Measured on `bigbody` (64 leaves, generation only, no Lean):
+
+| quantity | before | after |
+|---|---|---|
+| proof lines | 55 788 | 55 346 |
+| inline `rec1_glue_gen` in the walk | 894 | 0 |
+| `rec1_glue_gen` declarations | 894 | 30 (one `_adv` per certified block) |
+| inline `injection hrun…` in the walk | 901 | 0 (7 remain in `emit_runs`, untouched) |
+| per-visit `hexit` `simp`s | 894 | 0 |
+
+`ifonly`/`condassign`/`elif3` regenerate with 4/4/8 `_adv` and 4/4/8 `_eq`, and
+no inline application.  This is round 1's cost item 3 ("the advance —
+`hcert`/`hrun_ex`/`hsid`/`h_adv` plus the inline `rec1_glue_gen` application,
+894 times") discharged for its `rec1_glue_gen`/`_mid`/`injection` half.
+
+Pinned by the new
+`test_formal_eval_eq_mojo_bridge.py::TestBridgeSimpset::test_the_block_advance_and_identity_are_declared_per_block`
+(one `_adv`/`_eq` per certificate, generic in `(st) (g)`, the `(m + g)` fuel
+split, no inline application in the body, and the RET case's `hjump` premise
+passed by the visit).  `test_formal_call_proof_gen.py`'s
+`test_the_block_certificate_uses_the_walk_s_hypothesis` was updated where its
+assertion named the old mid call site (`… st hpc hexit svc_write_assumed` now
+lives in `_adv`; the visit passes the assumption to `_adv`).
+
+### What still has to happen (unchanged from round 1 unless noted)
+
+1. **Step 1** (per-block `_sum_` state summaries) and **step 2** (per-block
+   generic `_cond`/`_prior`) are NOT landed.  They are what removes the
+   per-leaf terminal flow (cost item 1) and the `hcond`/`hprior` closure
+   (item 2), which are the two remaining exponential terms.
+2. **Step 4** (the walk) is NOT landed: the DFS is still one `by_cases` per
+   condition with the whole continuation re-emitted per leaf.  `_adv`/`_eq` are
+   exactly what it composes, so step 4 is now a loop over `blocks` that chains
+   `_adv` (and closes each cbz with `go_exit_cbz_taken`/`fall`), plus the
+   deferred branch value at the terminal.
+3. The doc's own `## Done when` test
+   (`test_the_universal_proof_walks_blocks_once_not_per_leaf`) is still not
+   written and still cannot pass: (a) one `hcond`/`hprior` pair per
+   (block, branch), (b) a single chain, (c) `n_hcert == n_adv` over the whole
+   chain are all step 1/2/4 properties.  The cost assertions (d) (occurrence
+   count vs the declared def set: 45 184 occurrences today) and (e) (`cond6`
+   proof bytes ≤ 2 MiB: 5.37 MB today, 5.57 MB before this round) are also
+   still red by construction — this round's change moves neither, and
+   deliberately does not claim to.
+4. **Library half**: `lib/Refine.lean`'s `walk_sound`/`block_refines` stubs are
+   still stubs (round 1's measurement), and step 4 needs the block-sequence
+   walk lemma there.  Not claimed by another lane when this round started.
+
+### Verification this round (real Lean verdicts, not only text)
+
+`lib/ProofLib.olean` was built by the suite's `ensure_library` during the first
+run of this round (19 MB, a few minutes), so this round DID get kernel verdicts:
+
+- `python3 tools/memslot.py --gb 8 --label bridge -- python3 -m pytest
+  test_formal_eval_eq_mojo_bridge.py -k "not BridgeTypechecks" -q` =>
+  `37 passed, 1 deselected, 80 subtests passed`, 77 s, peak 2.2 GB.  (The 7
+  tests that skipped in round 1 because there was no `.olean` now run.)
+- `python3 tools/memslot.py --gb 8 --label callproof -- python3 -m pytest
+  test_formal_call_proof_gen.py -q` => `305 passed, 827 subtests passed`,
+  903 s, peak 3.5 GB.  That file is where the walk's shapes are pinned, and it
+  includes the Lean verdict for `sgt8`/`sle8`/`ug8` — three TYPED narrow
+  parameters whose walk carries the `(nw : n < …)` hypothesis — so the `_adv`/
+  `_eq` emission is kernel-checked on a typed program as well as an untyped one.
+- Whole generated proofs, checked directly with `lean` (LEAN_PATH = this
+  tree's `lib`), 0 errors, 0 `sorry`, ≤ 2.1 GB: `ifonly` rc=0 48.6 s,
+  `condassign` rc=0 34.7 s, `elif3` rc=0 55.4 s (4 leaves),
+  `formal/examples/call_both_arms` rc=0 38.0 s (a same-image call, so the walk's
+  return continuation is covered too).
+- Two corpus shapes that do NOT typecheck here were measured AGAINST THE
+  PRE-CHANGE GENERATOR (a `git archive HEAD` copy, same `lib/`), and both are
+  identical before and after, i.e. not this change:
+  `formal/examples/count` fails 9 `Tactic rfl failed` in the loop-contract
+  section (`EXPECTED_FAILURES["count"]` already names it), and
+  `struct_method` is REFUSED by `_cfg_decomposition_refusal` (no proof
+  generated).
+- **`bigbody` cannot be checked in this lane**: its proof breached the 8 GB
+  ceiling (memcap killed it; the sixth round measured 10.9 GB for it).  It is
+  the integrator's heavy check, unchanged by this round.
+
+### Round 1's proposed light witness (f) does not work: measured
+
+Round 1 proposed a 4-condition fixture (`cond4`, 16 leaves) as "the cheapest
+Lean witness", expecting "seconds at < 1 GB".  Measured: `cond4` breached the
+8 GB ceiling after > 7 min CPU, and the PRE-CHANGE generator's `cond2` (4
+leaves, 7 330 lines) checks in 114 s and its `cond3` (8 leaves, 11 637 lines)
+in 370 s at 6.1 GB — so the `condN` fixture family is expensive by construction,
+not because of this change (which makes the same proof smaller: `bigbody`
+55 788 -> 55 346 lines, 5.57 -> 5.37 MB).  The usable light witnesses are
+`elif3` (4 leaves, 55 s) and the 2-leaf fixtures; a "4-condition cheap witness"
+has to be re-measured before it gates step 4, and the honest figure for a
+16-leaf proof today is "over the light lane's budget".
+
+### Next step (concrete, in order)
+
+1. Land step 1 for the registers the terminal flow reads (`x0` and, per block,
+   the registers the block writes): `{name}_bN_sum_{reg}`, proof `simp only`
+   over that block's own `_qS/_qT` defs — no path, no `hsid` chain.  Pin it as
+   one declaration per (block, written register).
+2. Land step 2's generic `_cond` for blocks whose terminator is the `if`'s own
+   branch, keeping the short-circuit `_sc_self`/`_sc_ctx` sites per path (the
+   `either.mojo` counterexample in round 1's step 2).
+3. Then step 4's loop behind `_WALK_COMPOSITIONAL`, with the three call sites
+   unswitched until the corpus is re-measured.

@@ -177,6 +177,22 @@ def _theorem_block(text, name):
     return m.group(0) if m else ""
 
 
+def _lemmas(text, name):
+    """`{theorem name: text}` for every `theorem {name}_*` the file declares.
+
+    A generated proof is one declaration per line-start `theorem`; the next
+    declaration (or EOF) ends the entry.  Used where a count of declarations —
+    or what one declaration's statement says — is the property under test."""
+    out = {}
+    starts = [(m.start(), m.group(1))
+              for m in re.finditer(r"^theorem (\S+)", text, re.M)]
+    for i, (pos, thm) in enumerate(starts):
+        end = starts[i + 1][0] if i + 1 < len(starts) else len(text)
+        if thm.startswith(name + "_"):
+            out[thm] = text[pos:end]
+    return out
+
+
 class TestBridgeSimpset(unittest.TestCase):
     """`sKey` has to be reachable from the bridge's simp set."""
 
@@ -409,6 +425,99 @@ class TestBridgeSimpset(unittest.TestCase):
             f"{n_hcert} run-certificate `hcert`s for {n_adv} advances: a "
             f"certificate is emitted that no advance cites, or an advance "
             f"has no certificate to cite")
+
+    def test_the_block_advance_and_identity_are_declared_per_block(self):
+        """The block's advance and identity are DECLARED once, not per visit.
+
+        A visit to a block used to inline the block's advance — `rec1_glue_gen`
+        applied to the block's own `_runs`/`_mid` certificates, plus the
+        `hexit` `simp` discharging the exit-avoidance premise — and re-derive
+        the visit's run identity with `injection hrun.symm.trans hcert`.  Both
+        are facts about the BLOCK, generic in its entry state (`_runs` is
+        generic in `st`, `_mid` in `st` and the exit address), so each is now
+        declared once beside the certificate as `{name}_bN_adv` /
+        `{name}_bN_eq` and the visit cites it.
+
+        Measured on `bigbody` (64 leaves): 894 inline `rec1_glue_gen`
+        applications and 901 inline `injection`s before; 30 and 0 after — one
+        application per certified block, none in the walk.  This is the
+        advance half of the compositional walk the enclosing doc asks for: the
+        lemma a chain over the block sequence composes is exactly `_adv`, so
+        the property pinned here (one advance per block, none inline) is what
+        that chain starts from rather than the whole of it.
+        """
+        text = _read(self.proofs["bigbody"])
+        lemmas = _lemmas(text, "bigbody")
+        n_runs = sum(1 for k in lemmas
+                     if re.fullmatch(r"bigbody_b\d+_runs", k))
+        advs = {k: v for k, v in lemmas.items()
+                if re.fullmatch(r"bigbody_b\d+_adv", k)}
+        eqs = {k: v for k, v in lemmas.items()
+               if re.fullmatch(r"bigbody_b\d+_eq", k)}
+        self.assertGreater(n_runs, 1, "bigbody declares no block certificates")
+        self.assertEqual(len(advs), n_runs,
+                         f"{len(advs)} `_adv` lemmas for {n_runs} block "
+                         f"certificates: the advance is not one per block")
+        self.assertEqual(len(eqs), n_runs,
+                         f"{len(eqs)} `_eq` lemmas for {n_runs} block "
+                         f"certificates")
+        # Generic in the entry state, with the `m + g` fuel split a chain
+        # composes on: `g` is the fuel the caller still has (and which it
+        # spends itself), `m` the straight-line run this block executes.
+        for name, block in sorted(advs.items()):
+            with self.subTest(lemma=name):
+                self.assertIn("(st : Arm64State) (g : Nat) (hpc : st.pc = ",
+                              block,
+                              "an `_adv` lemma is not generic in the entry "
+                              "state and the remaining fuel")
+                self.assertRegex(
+                    block,
+                    r"arm64_go_exit st bigbody_code \d+ \(\d+ \+ g\) =",
+                    "an `_adv` lemma does not state the `(m + g)` fuel split "
+                    "the chain composes")
+        for name, block in sorted(eqs.items()):
+            with self.subTest(lemma=name):
+                self.assertIn("(st : Arm64State) (s' : Arm64State) "
+                              "(hpc : st.pc = ", block,
+                              "an `_eq` lemma is not generic in the entry and "
+                              "run-exit states")
+        # One `rec1_glue_gen` application per block, and the body derives
+        # neither the advance nor the identity again.
+        self.assertEqual(
+            len(re.findall(r"^\s+exact rec1_glue_gen ", text, re.M)), n_runs,
+            "a `rec1_glue_gen` application is declared that is not the one "
+            "`_adv` per block")
+        body = text[text.index("theorem bigbody_compiles_correctly_universal"):]
+        self.assertEqual(
+            body.count("rec1_glue_gen"), 0,
+            "the universal body still applies `rec1_glue_gen` inline: the "
+            "block's `_adv` lemma is what a visit cites")
+        self.assertEqual(
+            len(re.findall(r"bigbody_b\d+_mid\b", body)), 0,
+            "the universal body still cites a block's `_mid` exit-avoidance "
+            "certificate inline; that application is inside `_adv` now")
+        self.assertEqual(
+            body.count("injection"), 0,
+            "the universal body still re-derives a run identity by "
+            "`injection`; the block's `_eq` lemma is that fact")
+        self.assertGreaterEqual(
+            len(re.findall(r"bigbody_b\d+_adv\b", body)), n_runs,
+            "the body cites fewer advances than there are blocks")
+        # A RET block's advance cannot be unconditional: whether `x30` holds
+        # the address that jumps out is a fact about the ENTRY state, which
+        # only the path knows, so it is a premise and the visit passes its
+        # own.  `ifonly` has two such blocks (one per `return`).
+        ret = _read(self.proofs["ifonly"])
+        self.assertRegex(
+            ret,
+            r"(?m)^theorem ifonly_b\d+_adv \(st : Arm64State\) \(g : Nat\)"
+            r" \(hpc : st\.pc = \d+\)\n    \(hjump : ",
+            "a RET block's advance does not take the jump side condition as "
+            "a premise")
+        self.assertRegex(
+            ret,
+            r"ifonly_b\d+_adv [^\n]* hpc_\d+ hjump_\d+",
+            "a visit does not pass the RET block's `hjump` to its advance")
 
 
 class TestBridgeTypechecks(unittest.TestCase):

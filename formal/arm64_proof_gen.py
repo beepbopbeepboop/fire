@@ -7131,6 +7131,74 @@ def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
     return "\n".join(L), f"{S}_runs", f"{S}_mid", exit_expr, def_names, (idx_last == 0)
 
 
+def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str,
+                           run_pcs: list, exit_pc: int, code_name: str,
+                           is_ret: bool, svc_hyp: tuple | None) -> str:
+    """Emit one block's GENERIC advance and identity lemmas.
+
+    `_gen_run_cert` proves the block's run certificate at an arbitrary entry
+    state but the universal walk then re-applies `rec1_glue_gen`/`_mid` at
+    every VISIT of the block -- once per CFG path, which is 894 applications on
+    `bigbody`.  Its statements are already generic in the state (and `_mid` in
+    the exit address), so both halves fold into ONE theorem per block:
+
+      {S}_adv  arm64_go_exit st code exit (m + g)
+                 = arm64_go_exit (exit_expr) code exit g
+      {S}_eq   arm64_runs code m st = some s' -> s' = (exit_expr)
+
+    `_adv` is the compositional step (a caller prepends it to its own fuel
+    chain), `_eq` is the run's identity: the walk binds a run-exit state by
+    `rcases` and then has to say it IS `exit_expr`, which it did per visit with
+    `injection hrun.symm.trans hcert`; one `injection` per block is the same
+    fact.  Both are stated at `exit_pc`, the only exit address this walk has
+    (see `emit_block`'s `EXIT`).
+
+    `svc_hyp` is the `(name, type)` of the one `svc_write_assumed` binder the
+    certificate carries when a step of this run uses an assumed write; it is
+    threaded through both lemmas so a visit cites them with the same argument
+    the certificate itself took.  `is_ret` adds the RET jump side condition as
+    a premise: the address in `x30` is a fact about the entry state that only
+    the caller's path knows, so it cannot be stated here.
+
+    The two proofs are the certificate's own applications and nothing else: no
+    block defs are unfolded, so the cost is the one `rec1_glue_gen`/`_mid`
+    instantiation the visit used to pay, now paid once.
+    """
+    m = len(run_pcs)
+    pcs = ", ".join(str(pc) for pc in run_pcs)
+    entry = run_pcs[0]
+    svc_binder = (f"\n    ({svc_hyp[0]} : {svc_hyp[1]})" if svc_hyp else "")
+    svc_arg = f" {svc_hyp[0]}" if svc_hyp else ""
+    hjump_binder = ""
+    hjump_arg = ""
+    if is_ret:
+        hjump_binder = (f"\n    (hjump : ({S}_qS{m - 1} st).x30.toNat "
+                        f"≠ {run_pcs[-1]})")
+        hjump_arg = " hjump"
+    out = []
+    A = out.append
+    A("/-- The block's advance: one `rec1_glue_gen` application for every "
+      "visit. -/")
+    A(f"theorem {S}_adv (st : Arm64State) (g : Nat) (hpc : st.pc = {entry})"
+      f"{hjump_binder}{svc_binder} :")
+    A(f"    arm64_go_exit st {code_name} {exit_pc} ({m} + g) =")
+    A(f"      arm64_go_exit ({exit_expr}) {code_name} {exit_pc} g := by")
+    A(f"  have hexit : ∀ p ∈ [{pcs}], p ≠ {exit_pc} := by simp")
+    A(f"  exact rec1_glue_gen {code_name} {exit_pc} {m} g st ({exit_expr})")
+    A(f"    ({cert_name} st hpc{hjump_arg}{svc_arg})")
+    A(f"    ({mid_name} {exit_pc} st hpc hexit{svc_arg})")
+    A("")
+    A("/-- The block's identity: the run-exit state a visit binds is "
+      "`exit_expr`. -/")
+    A(f"theorem {S}_eq (st : Arm64State) (s' : Arm64State) (hpc : st.pc = {entry})"
+      f"{hjump_binder}{svc_binder}")
+    A(f"    (h : arm64_runs {code_name} {m} st = some s') :")
+    A(f"    s' = ({exit_expr}) := by")
+    A(f"  have hcert := {cert_name} st hpc{hjump_arg}{svc_arg}")
+    A("  exact (Option.some.inj (hcert.symm.trans h)).symm")
+    return "\n".join(out)
+
+
 def _gen_halt_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
                    exit_pc: int, code_name: str = None, sr_name: str = None,
                    leaders=frozenset(), svc_assumed: dict[int, tuple[str, str]] | None = None):
@@ -10397,6 +10465,15 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         A(f"/-- Block {bi}: start={block['start']:#x} kind={block['kind']} "
           f"({len(block['instrs'])} instructions, run={len(run_pcs)}) -/")
         A(defs_text)
+        # The block's generic advance and identity, beside the certificate they
+        # are made of.  One pair per block, not per visit: `emit_block` cites
+        # them instead of re-applying `rec1_glue_gen`/`_mid` at every path.  The
+        # certificate binds the walk's `svc_write_assumed` hypothesis when a step
+        # of this run uses an assumed write, and the lemmas carry the same
+        # binder (they are proved BY that certificate, so they need it too).
+        A(_gen_block_walk_lemmas(
+            f"{name}_b{bi}", cert_name, mid_name, exit_expr, run_pcs, exit_pc,
+            code_name, is_ret, _svc_hyp if _svc_assumed_for(run_pcs) else None))
         A("")
     A("")
 
@@ -10856,7 +10933,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         # `[]` for every function whose parameters are 64 bits wide, which is
         # all of the corpus but `sgt8`/`sle8`/`ug8`/`n8`.
         _narrow_simp = list(ctx.get("narrow_simp") or ())
-        EXIT = ctx.get("exit", exit_pc)
+        # The walk's exit address.  This used to be a `ctx` knob, but nothing
+        # ever set it, and the per-block advance/identity lemmas are stated at
+        # `exit_pc` (they are emitted beside the certificates, before any path
+        # context exists), so the walk has exactly one exit address and this
+        # reads it from the one place that defines it.
+        EXIT = exit_pc
         is_contract = ctx.get("is_contract", False)
         exit_cond = "by omega"
         block = blocks[bi]
@@ -10966,8 +11048,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
               f"arm64_runs {C} {m_run} ({state}) = some s := "
               f"⟨({exit_state}), hcert_{bi}⟩")
             A(f"{IND}rcases hrun_ex_{bi} with ⟨s_{bi}, hrun_{bi}⟩")
-            A(f"{IND}have hsid_{bi} : s_{bi} = ({exit_state}) := by")
-            A(f"{IND}  injection hrun_{bi}.symm.trans hcert_{bi}")
+            # The run's identity is the block's `_eq`, proved once with the one
+            # `injection` the certificate needs; per visit it is an application.
+            _hjump_arg = f" hjump_{bi}" if is_ret else ""
+            A(f"{IND}have hsid_{bi} : s_{bi} = ({exit_state}) :=")
+            A(f"{IND}  {name}_b{bi}_eq ({state}) s_{bi} hpc_{bi}"
+              f"{_hjump_arg}{_svc_arg} hrun_{bi}")
             # Make this block's identity/unfolding available to the
             # continuation's value-flow proofs (path-scoped).
             #
@@ -10995,15 +11081,22 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
                 A(f"{IND}  rw [hx30_{bi}]")
                 A(f"{IND}  rfl")
                 s_pc_facts[bi] = f"hpc_r_{bi}"
-            hexit_ty = f"∀ p ∈ [{', '.join(str(pc) for pc in run_pcs)}], p ≠ {EXIT}"
-            A(f"{IND}have hexit_{bi} : {hexit_ty} := by simp "
-              f"-- value flow: return address not among block addresses")
+            # The advance is the block's `_adv` lemma, emitted once beside its
+            # certificate: the `rec1_glue_gen`/`_mid` application, and the
+            # `hexit` `simp` that discharges the exit-avoidance premise, used to
+            # be re-derived at every visit (`bigbody` pays them 894 times on 64
+            # paths).  The fuel split is `m + g` on the LEMMA and folded onto the
+            # visit's fuel here, in the lemma's own hypothesis: rewriting the
+            # GOAL's fuel would also hit the `(fuel - m)` occurrence nested
+            # inside it (`fuel = 200000 + 41*n` occurs in `200000 + 41*n - 11`),
+            # which is what `rw [show fuel = m + (fuel - m)]` did -- measured as
+            # an unsolved `arm64_go_exit … = arm64_go_exit …` on `sgt8`.
             A(f"{IND}have h_adv_{bi} : arm64_go_exit ({state}) {C} {EXIT} {fuel_n}")
             A(f"{IND}    = arm64_go_exit s_{bi} {C} {EXIT} {fuel_next} := by")
-            A(f"{IND}  have hg := rec1_glue_gen {C} {EXIT} {m_run} {fuel_next} "
-              f"({state}) s_{bi} hrun_{bi} ({mid_name} {EXIT} ({state}) hpc_{bi} hexit_{bi}{_svc_arg})")
+            A(f"{IND}  have hg := {name}_b{bi}_adv ({state}) {fuel_next} hpc_{bi}"
+              f"{_hjump_arg}{_svc_arg}")
             A(f"{IND}  rw [show {m_run} + {fuel_next} = {fuel_n} from by omega] at hg")
-            A(f"{IND}  exact hg")
+            A(f"{IND}  rw [hg, hsid_{bi}]")
             A(f"{IND}rw [h_adv_{bi}]")
         else:
             s_bi = state

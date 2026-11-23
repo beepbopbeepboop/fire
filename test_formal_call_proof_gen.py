@@ -11172,8 +11172,14 @@ class TestSvcWriteAssumedUniversalWalk(unittest.TestCase):
         self.assertIn("f_b0_runs _ hpc_0 hjump_0 svc_write_assumed", out,
             "the assumption does not reach the block certificate's call site")
         self.assertIn("f_b0_mid 268435468", out)
-        self.assertIn("hpc_0 hexit_0 svc_write_assumed", out,
+        self.assertIn(
+            "(f_b0_mid 268435468 st hpc hexit svc_write_assumed)", out,
             "the mid certificate's call site drops the assumption")
+        self.assertIn("f_b0_adv", out)
+        self.assertRegex(
+            out, r"f_b0_adv [^\n]* svc_write_assumed",
+            "the walk's visit does not pass the assumption to the block's "
+            "advance lemma, which is where `_mid` is applied now")
 
     def test_an_unrewritten_x0_is_refused_and_the_refusal_names_it(self):
         # <base> svc; base+4 add x1, x0, x2 (reads the byte count); base+8 ret
