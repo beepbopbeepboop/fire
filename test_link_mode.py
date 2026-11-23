@@ -1650,61 +1650,6 @@ def test_inlined_module_method_declarations_agree_after_cleanup() -> bool:
     return ok
 
 
-def test_imported_method_declarations_use_the_definition_signature() -> bool:
-    """An imported class's method that RETURNS A CAPTURED NESTED FUNCTION is
-    lowered as `MojoBoundMethod *` by the module that defines it, but the
-    importer re-derived the method's signature from ITS OWN state and emitted
-    `int64_t` for the same symbol — in two places, and either one alone is a
-    hard gcc "conflicting types" in the shared translation unit:
-
-      * the imported-struct extern pass
-        (`gen_module_impl`'s `_imported_typedef_structs` walk), which a
-        `from mod import Class` registers the class into, and
-      * `_emit_struct_method_prototypes`, which the ROOT also runs for a
-        materialized imported struct because the root is the only gen that
-        emits `_mojo_getattr_<Struct>`.
-
-    Real case: Python 3.15 rewrote `Lib/glob.py` so `_GlobberBase`'s
-    `special_selector`/`literal_selector`/`wildcard_selector`/
-    `recursive_selector` return captured nested generator functions; the
-    `globcompiled` gate job then failed to build (`conflicting types for
-    'glob__GlobberBase_special_selector'; have 'MojoBoundMethod *(…)'`).
-    The answer travels in `_home_struct_method_sigs`, published by the
-    definition and read by both declaration sites.
-
-    Runtime side: `c.answer(10)` must print CPython's `11` — a declaration
-    that merely tolerates the mismatch (an `int64_t` prototype the call site
-    then passes to `mojo_bound_method_call_N`) would run rather than fail, so
-    the value is asserted too."""
-    pkg = {
-        'seldecl.py': (
-            'class C:\n'
-            '    def mk(self, n):\n'
-            '        def inner(x):\n'
-            '            return x + n\n'
-            '        return inner\n'
-            '\n'
-            '    def answer(self, n):\n'
-            '        f = self.mk(n)\n'
-            '        return f(1)\n'
-        ),
-        'maindecl.py': (
-            'from seldecl import C\n'
-            '\n'
-            'c = C()\n'
-            'print(c.answer(10))\n'
-        ),
-    }
-    with tempfile.TemporaryDirectory() as td:
-        rc, stdout = _build_and_run(pkg, 'maindecl.py', td)
-        py_rc, py_stdout = _cpython_run(td, 'maindecl.py')
-    ok = rc == 0 and stdout == py_stdout
-    if not ok:
-        print(f"  ✗ imported_method_declarations_use_the_definition_signature: "
-              f"rc={rc} stdout={stdout!r} cpython={py_stdout!r}")
-    return ok
-
-
 def test_dotted_sibling_import_qualifier_agrees() -> bool:
     """`from p.sub import tri` — a DOTTED module name — at MODULE scope, and
     again from inside a function. The mangled symbol's two halves come from
@@ -2068,10 +2013,8 @@ def test_failed_import_attempt_does_not_poison_later_spelling() -> bool:
     ((int64_t,int64_t,char*)) while the real definition is
     `parser__regexes__ind_0f1876` — implicit declaration plus seven
     dangling toplevels in the generated C (the fixed tree unifies all 35
-    `_ind` references on 0f1876; see build/remes/r16fix3.log. The whole file
-    that exposed it, `Tools/c-analyzer/c_parser/parser/__init__.py`, now
-    compiles AND LINKS (2026-12-01) — the guard-poisoning fix below is one of
-    the pieces that got it there).
+    `_ind` references on 0f1876; see build/remes/r16fix3.log and
+    bugs/hard/COMPILE_FAIL_Tools_c-analyzer_c_parser_parser___init__.md).
 
     The fix (mojo/backend_gimple/emit_resolve.py, `_compile_imported_module`
     except handler) snapshots the attempt's guard entries, its
@@ -2142,68 +2085,6 @@ def test_failed_import_attempt_does_not_poison_later_spelling() -> bool:
     if not ok:
         print(f"  ✗ failed_import_attempt_does_not_poison_later_spelling: "
               f"rc={rc} stdout={stdout!r} (CPython rc={py_rc} {py_stdout!r})")
-    return ok
-
-
-def test_uncompiled_module_marker_raises_from_a_sibling_module() -> bool:
-    """A Python-stdlib module imported at the TOP LEVEL of a SIBLING module
-    (`argparse`) must stay LOUD: calling into it raises the named
-    NotImplementedError, not a silent scalar stub.
-
-    The marker raise is pinned for a top-level import in the PROGRAM's own
-    file (`test_gimple_runner.py::gimple_argparse_parse_args_pin`), but the
-    closure path had a second way to lose it. `_gmp_compile_imports` adds
-    every ATTEMPTED module name — including names with no `.py`/`.mojo`
-    source anywhere on this checkout's search path, which is every real
-    Python stdlib module — to `_compiled_modules` BEFORE
-    `_compile_imported_module` answers `(None, [])` for it, and
-    `_uncompiled_module_marker` reads that set as "this module's code is in
-    the unit". So `argparse.ArgumentParser(...)` took the scalar stub that
-    echoes the receiver (a literal 0), and the first attribute read on the
-    result died with an `AttributeError` naming no module at all. Measured
-    on the linked c-analyzer binary (`fire.py build` of
-    `Tools/c-analyzer/c_analyzer/__main__.py`): the crash was
-    `AttributeError: add_argument` inside `add_file_filtering_cli`, three
-    frames below an `argparse.ArgumentParser(...)` that had silently bound
-    0 in `parse_args`.
-
-    The fix unmarks a name nothing on the search path defines (only the
-    NO-SOURCE case: a `.mojoc` signature artifact and a rolled-back failed
-    attempt both resolved a real file and keep today's behaviour). This
-    fixture is the minimal mirror: the import is top-level in a sibling
-    module and the call happens inside that module's function, so the raise
-    must survive the do-imports closure, and CPython runs the same source
-    only to prove the fixture is a valid program (it never reaches the
-    `argparse` call's success path in our build).
-    """
-    pkg = {
-        'mk/__init__.py': '',
-        'mk/helper.py': (
-            'import argparse\n'
-            '\n'
-            'def build():\n'
-            '    return argparse.ArgumentParser(prog="x")\n'
-        ),
-        'mk/main.py': (
-            'from . import helper as h\n'
-            '\n'
-            'def main():\n'
-            '    try:\n'
-            '        h.build()\n'
-            '    except NotImplementedError as e:\n'
-            '        print("loud:", e)\n'
-            '\n'
-            'main()\n'
-        ),
-    }
-    with tempfile.TemporaryDirectory() as td:
-        rc, stdout = _build_and_run(pkg, 'mk/main.py', td)
-    want = ("loud: NotImplementedError: argparse.ArgumentParser: "
-            "module 'argparse' is not compiled into this binary\n")
-    ok = rc == 0 and stdout == want
-    if not ok:
-        print(f"  ✗ uncompiled_module_marker_raises_from_a_sibling_module: "
-              f"rc={rc} stdout={stdout!r}")
     return ok
 
 
@@ -2592,11 +2473,7 @@ def test_nested_def_is_not_a_module_level_fn_export() -> bool:
                                                 filename='a_os.py')
         i = code.index('void * _mk (void)\n{')
         mk_body = code[i:code.index('\n}', i)]
-        # The `_funcptr_` static's spelling now carries the lifted name's
-        # DEFINING-module tag (`closures.closure_lift_tag`), so match the
-        # symbol by its composed suffix; the assertion's subject — the body
-        # reads the LIFTED CLOSURE, not the module global — is unchanged.
-        module_side_ok = (re.search(r'_funcptr_\w*_mk_f', mk_body) is not None
+        module_side_ok = ('_funcptr__mk_f' in mk_body
                           and '_root_globals.f' not in mk_body)
     except Exception as e:
         mk_body = f'<exception {type(e).__name__}: {str(e)[:80]}>'
@@ -3185,12 +3062,10 @@ CASES = [
     test_module_scoped_cross_module_struct_ctor_both_import_spellings,
     test_module_scoped_cross_module_ctor_arg_through_a_param,
     test_inlined_module_method_declarations_agree_after_cleanup,
-    test_imported_method_declarations_use_the_definition_signature,
     test_dotted_sibling_import_qualifier_agrees,
     test_builtin_open_is_not_ambiguous_from_transitive_siblings,
     test_unannotated_param_with_disagreeing_call_sites,
     test_failed_import_attempt_does_not_poison_later_spelling,
-    test_uncompiled_module_marker_raises_from_a_sibling_module,
     test_imported_function_trailing_default_argument_is_padded,
     test_same_module_call_to_generic_with_default_binds_instantiation,
     test_two_modules_specialize_one_generic_differently,

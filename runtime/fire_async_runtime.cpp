@@ -14,27 +14,13 @@
 #include <queue>
 #include <vector>
 #include <unordered_map>
-#include <unordered_set>
 
 #include <stdio.h>
 #include <time.h>
 #include <unistd.h>
 #include <sys/types.h>
-#include <sys/time.h>
-#include <errno.h>
-#include <string.h>
-
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) || defined(__DragonFly__)
-/* BSD/macOS: use kqueue */
 #include <sys/event.h>
-#define MOJO_HAVE_KQUEUE 1
-#elif defined(__linux__)
-/* Linux: use epoll */
-#include <sys/epoll.h>
-#define MOJO_HAVE_EPOLL 1
-#else
-#error "Unsupported platform: need kqueue or epoll"
-#endif
+#include <sys/time.h>
 
 namespace {
 
@@ -57,26 +43,9 @@ struct ReactorReg {
 };
 
 std::vector<mojo_coro_handle> g_ready;
-/* Handles currently sitting in g_ready. mojo_async_schedule_ready is
- * idempotent while a handle is queued: queueing the same handle twice
- * would resume it twice with no suspension in between (prematurely
- * resuming a coroutine that re-suspended on a timer, or resuming a
- * completed one -- both UB for std::coroutine_handle) -- and the
- * dynamic-await path legitimately re-schedules a handle that a
- * create_task-style producer already queued (the continuation is
- * registered by the awaiter, the wakeup must not be duplicated). */
-std::unordered_set<mojo_coro_handle> g_queued;
 std::priority_queue<TimerEntry, std::vector<TimerEntry>, TimerLater> g_timers;
 std::unordered_map<int, ReactorReg> g_read_regs;
 std::unordered_map<int, ReactorReg> g_write_regs;
-/* Type-erased per-handle operations for stored compiled-async handles
- * (`await c` / `await self.c`) -- see mojo_dyn_async_ops_t in the header.
- * Keyed by coroutine-frame address; an entry lives from the handle's
- * `{base}_start` registration until the erased awaiter that consumed it
- * unregisters it (immediately before destroying the frame). */
-std::unordered_map<void *, mojo_dyn_async_ops_t> g_dyn_async_ops;
-
-#if MOJO_HAVE_KQUEUE
 int g_kq = -1;
 
 int ensure_kqueue() {
@@ -85,16 +54,6 @@ int ensure_kqueue() {
     }
     return g_kq;
 }
-#elif MOJO_HAVE_EPOLL
-int g_epoll_fd = -1;
-
-int ensure_epoll() {
-    if (g_epoll_fd < 0) {
-        g_epoll_fd = epoll_create1(EPOLL_CLOEXEC);
-    }
-    return g_epoll_fd;
-}
-#endif
 
 void resume_handle(mojo_coro_handle h) {
     std::coroutine_handle<>::from_address(h).resume();
@@ -111,7 +70,7 @@ bool reactor_has_registrations() {
 void drain_due_timers() {
     uint64_t now = mojo_async_now_ns();
     while (!g_timers.empty() && g_timers.top().wake_time_ns <= now) {
-        mojo_async_schedule_ready(g_timers.top().handle);
+        g_ready.push_back(g_timers.top().handle);
         g_timers.pop();
     }
 }
@@ -122,24 +81,15 @@ extern "C" {
 
 void mojo_async_init(void) {
     g_ready.clear();
-    g_queued.clear();
-    g_dyn_async_ops.clear();
     while (!g_timers.empty()) {
         g_timers.pop();
     }
     g_read_regs.clear();
     g_write_regs.clear();
-#if MOJO_HAVE_KQUEUE
     if (g_kq >= 0) {
         close(g_kq);
         g_kq = -1;
     }
-#elif MOJO_HAVE_EPOLL
-    if (g_epoll_fd >= 0) {
-        close(g_epoll_fd);
-        g_epoll_fd = -1;
-    }
-#endif
 }
 
 void mojo_async_shutdown(void) {
@@ -153,9 +103,6 @@ uint64_t mojo_async_now_ns(void) {
 }
 
 void mojo_async_schedule_ready(mojo_coro_handle h) {
-    if (!h) return;
-    if (g_queued.count(h)) return;
-    g_queued.insert(h);
     g_ready.push_back(h);
 }
 
@@ -164,41 +111,22 @@ void mojo_async_schedule_timer(mojo_coro_handle h, uint64_t wake_time_ns) {
 }
 
 void mojo_async_register_read(int fd, mojo_coro_handle h) {
-#if MOJO_HAVE_KQUEUE
     ensure_kqueue();
     struct kevent kev;
     EV_SET(&kev, fd, EVFILT_READ, EV_ADD | EV_ONESHOT, 0, 0, NULL);
     kevent(g_kq, &kev, 1, NULL, 0, NULL);
     g_read_regs[fd] = ReactorReg{h};
-#elif MOJO_HAVE_EPOLL
-    ensure_epoll();
-    struct epoll_event ev;
-    ev.events = EPOLLIN | EPOLLET | EPOLLONESHOT;
-    ev.data.fd = fd;
-    epoll_ctl(g_epoll_fd, EPOLL_CTL_ADD, fd, &ev);
-    g_read_regs[fd] = ReactorReg{h};
-#endif
 }
 
 void mojo_async_register_write(int fd, mojo_coro_handle h) {
-#if MOJO_HAVE_KQUEUE
     ensure_kqueue();
     struct kevent kev;
     EV_SET(&kev, fd, EVFILT_WRITE, EV_ADD | EV_ONESHOT, 0, 0, NULL);
     kevent(g_kq, &kev, 1, NULL, 0, NULL);
     g_write_regs[fd] = ReactorReg{h};
-#elif MOJO_HAVE_EPOLL
-    ensure_epoll();
-    struct epoll_event ev;
-    ev.events = EPOLLOUT | EPOLLET | EPOLLONESHOT;
-    ev.data.fd = fd;
-    epoll_ctl(g_epoll_fd, EPOLL_CTL_ADD, fd, &ev);
-    g_write_regs[fd] = ReactorReg{h};
-#endif
 }
 
 void mojo_async_cancel(int fd) {
-#if MOJO_HAVE_KQUEUE
     if (g_kq >= 0) {
         struct kevent kevs[2];
         int n = 0;
@@ -212,13 +140,6 @@ void mojo_async_cancel(int fd) {
             kevent(g_kq, kevs, n, NULL, 0, NULL);
         }
     }
-#elif MOJO_HAVE_EPOLL
-    if (g_epoll_fd >= 0) {
-        if (g_read_regs.count(fd) || g_write_regs.count(fd)) {
-            epoll_ctl(g_epoll_fd, EPOLL_CTL_DEL, fd, NULL);
-        }
-    }
-#endif
     g_read_regs.erase(fd);
     g_write_regs.erase(fd);
 }
@@ -232,10 +153,6 @@ void mojo_async_run_until_complete(void) {
         while (!g_ready.empty()) {
             mojo_coro_handle h = g_ready.front();
             g_ready.erase(g_ready.begin());
-            /* Unmark BEFORE resuming: the resumed coroutine may
-             * legitimately re-queue itself (or be re-queued by an
-             * awaiter it wakes) during this resume. */
-            g_queued.erase(h);
             resume_handle(h);
         }
 
@@ -243,7 +160,7 @@ void mojo_async_run_until_complete(void) {
             break; /* genuinely nothing left to do */
         }
 
-        /* Fold the next timer deadline into the kevent()/epoll_wait() wait timeout — the
+        /* Fold the next timer deadline into the kevent() wait timeout — the
          * standard reactor pattern: block until whichever comes first, a
          * registered fd becoming ready or the next timer firing. If there
          * are no timers at all, wait indefinitely (NULL timeout) until a
@@ -259,7 +176,6 @@ void mojo_async_run_until_complete(void) {
             timeoutp = &ts_timeout;
         }
 
-#if MOJO_HAVE_KQUEUE
         /* Even a purely timer-driven wait (no fds registered at all) goes
          * through kevent() on a lazily-created, empty kqueue: it behaves
          * exactly like a plain timed sleep in that case (0 events, returns
@@ -273,55 +189,17 @@ void mojo_async_run_until_complete(void) {
             if (events[i].filter == EVFILT_READ) {
                 auto it = g_read_regs.find(fd);
                 if (it != g_read_regs.end()) {
-                    mojo_async_schedule_ready(it->second.handle);
+                    g_ready.push_back(it->second.handle);
                     g_read_regs.erase(it);
                 }
             } else if (events[i].filter == EVFILT_WRITE) {
                 auto it = g_write_regs.find(fd);
                 if (it != g_write_regs.end()) {
-                    mojo_async_schedule_ready(it->second.handle);
+                    g_ready.push_back(it->second.handle);
                     g_write_regs.erase(it);
                 }
             }
         }
-#elif MOJO_HAVE_EPOLL
-        ensure_epoll();
-        struct epoll_event events[16];
-        int timeout_ms = -1;
-        if (timeoutp) {
-            uint64_t total_ns = (uint64_t)timeoutp->tv_sec * 1000000000ull + (uint64_t)timeoutp->tv_nsec;
-            timeout_ms = (int)((total_ns + 999999) / 1000000); /* round up to ms */
-        }
-        int n = epoll_wait(g_epoll_fd, events, 16, timeout_ms);
-        for (int i = 0; i < n; i++) {
-            int fd = events[i].data.fd;
-            uint32_t ev = events[i].events;
-            if (ev & EPOLLIN) {
-                auto it = g_read_regs.find(fd);
-                if (it != g_read_regs.end()) {
-                    mojo_async_schedule_ready(it->second.handle);
-                    g_read_regs.erase(it);
-                    /* Re-arm for oneshot */
-                    struct epoll_event ev2;
-                    ev2.events = EPOLLIN | EPOLLET | EPOLLONESHOT;
-                    ev2.data.fd = fd;
-                    epoll_ctl(g_epoll_fd, EPOLL_CTL_MOD, fd, &ev2);
-                }
-            }
-            if (ev & EPOLLOUT) {
-                auto it = g_write_regs.find(fd);
-                if (it != g_write_regs.end()) {
-                    mojo_async_schedule_ready(it->second.handle);
-                    g_write_regs.erase(it);
-                    /* Re-arm for oneshot */
-                    struct epoll_event ev2;
-                    ev2.events = EPOLLOUT | EPOLLET | EPOLLONESHOT;
-                    ev2.data.fd = fd;
-                    epoll_ctl(g_epoll_fd, EPOLL_CTL_MOD, fd, &ev2);
-                }
-            }
-        }
-#endif
 
         drain_due_timers();
     }
@@ -408,28 +286,6 @@ void mojo_coro_destroy_generic(int64_t handle) {
     if (handle == 0) return;
     std::coroutine_handle<>::from_address(
         reinterpret_cast<void *>(handle)).destroy();
-}
-
-/* --- Type-erased operations for a stored compiled-async handle ---
- * See the mojo_dyn_async_ops_t doc comment in the header. Registration
- * happens exactly once per handle, from the producing unit's
- * `{base}_start` wrapper; re-registering the same address (a fresh
- * frame allocated where a destroyed one used to live) simply replaces
- * the stale record. */
-
-void mojo_dyn_async_register(void *handle, const mojo_dyn_async_ops_t *ops) {
-    if (!handle || !ops) return;
-    g_dyn_async_ops[handle] = *ops;
-}
-
-const mojo_dyn_async_ops_t *mojo_dyn_async_lookup(void *handle) {
-    auto it = g_dyn_async_ops.find(handle);
-    if (it == g_dyn_async_ops.end()) return nullptr;
-    return &it->second;
-}
-
-void mojo_dyn_async_unregister(void *handle) {
-    g_dyn_async_ops.erase(handle);
 }
 
 /* --- AsyncRT_DeviceContext_enqueueHostFunction(Range) — deliberate

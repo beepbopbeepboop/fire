@@ -32,12 +32,6 @@ from fire_compiler import (
 import mojo.middle.metal_ops as mops
 import gimple_codegen as gimple_ctypes
 
-# MSL (Metal Shading Language) scalar spellings. Not C types: they name the
-# GPU source language's types, so the type-string ratchet's C spellings do not
-# apply and they are listed once here.
-_MSL_INT_SPELLINGS = ('uint', 'int', 'long')
-_MSL_FLOAT_SPELLINGS = ('float', 'half')
-
 
 class MetalUnsupported(Exception):
     """A construct with no honest MSL lowering. Carries the reason, because
@@ -129,8 +123,8 @@ class MetalEmitter:
                 pt = self._ptypes.get(_as_str(base.name))
                 if pt and pt.endswith('*'):
                     elem = pt[:-1].strip().split()[-1]
-                    em = mops.msl_type('int64_t' if elem in _MSL_INT_SPELLINGS else elem)
-                    if em in _MSL_FLOAT_SPELLINGS:
+                    em = mops.msl_type('int64_t' if elem in ('int', 'uint') else elem)
+                    if em in ('float', 'half'):
                         return em
                     if em:
                         return em
@@ -159,7 +153,7 @@ class MetalEmitter:
             # A generated index parameter is a `uint`, which is an INTEGER;
             # defaulting it to float would put the 2^24 precision cliff on
             # every global index.
-            if nm in self._ptypes and self._ptypes[nm] in _MSL_INT_SPELLINGS:
+            if nm in self._ptypes and self._ptypes[nm] in ('uint', 'int', 'long'):
                 return 'int'
             return self._ltypes.get(nm, 'float')
         if isinstance(node, MemberExpr):

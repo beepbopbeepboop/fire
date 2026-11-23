@@ -296,34 +296,6 @@ def _extract_gpu_flags(args: list):
     return auto_gpu, remaining
 
 
-def _extract_gpu_target(args: list):
-    """Pull `--gpu-target=<name>` (or `--gpu-target <name>`) out of an argument list.
-
-    Returns (gpu_target, remaining_args). 'metal' is the default; 'nvidia'
-    selects the NVIDIA PTX codegen path. Last occurrence wins.
-    """
-    gpu_target = 'metal'
-    remaining = []
-    i = 0
-    while i < len(args):
-        a = args[i]
-        if a == '--gpu-target' and i + 1 < len(args):
-            gpu_target = args[i + 1]
-            i += 2
-            continue
-        if a.startswith('--gpu-target='):
-            gpu_target = a.split('=', 1)[1]
-            i += 1
-            continue
-        remaining.append(a)
-        i += 1
-    if gpu_target not in ('metal', 'nvidia'):
-        print(f"error: unknown gpu-target '{gpu_target}' "
-              f"(expected metal|nvidia)", file=sys.stderr)
-        sys.exit(2)
-    return gpu_target, remaining
-
-
 def _extract_formal_flags(args: list):
     """`--formal`, `--no-prove`, `--check-contracts`, `--loop-invariants`,
     `--opt`, and the rest.
@@ -931,27 +903,11 @@ def interpret_and_execute(src_code, filename=None, argv=None, diagnostic_format=
             # An unknown declaration in Mojo source is a diagnostic, not a
             # crash: print the modular-format block (file:line:col, the
             # source line, the caret) and no Python traceback.
-            from myinterpreter import mojo_diagnostic
             diag = mojo_diagnostic(e, filename, src_code, diagnostic_format)
             if diag is not None:
                 print(diag, file=sys.stderr)
                 exit_code.append(1)
                 return
-            # CPython 3.11+'s traceback module generates AttributeError suggestions
-            # from the exception's `name` and `obj` attributes. We set these in
-            # _tag_attribute_error for our own suggestion logic, but we don't
-            # want the traceback module to use them (we print our own suggestion
-            # in the "Error:" line). So we temporarily remove them before printing
-            # the traceback.
-            _saved_name = getattr(e, 'name', None)
-            _saved_obj = getattr(e, 'obj', None)
-            _saved_self_obj = getattr(e, 'self_obj', None)
-            if _saved_name is not None:
-                delattr(e, 'name')
-            if _saved_obj is not None:
-                delattr(e, 'obj')
-            if _saved_self_obj is not None:
-                delattr(e, 'self_obj')
             if msg != base_msg:
                 # A 3.15 suggestion was appended — CPython prints it on the
                 # exception's own final line, so the traceback's last line
@@ -1131,17 +1087,14 @@ def link_executable(objs, exe_file, extra_ldflags=None, cxx=False):
     unaffected — only the final link driver choice changes. Defaults to
     cxx=False (gcc), so build_executable's ordinary all-C link is unchanged."""
     driver = _GXX_BIN if cxx else _GCC_BIN
-    # fire_runtime.c uses math functions (pow, rint, nearbyint, floor, fmod, etc.)
-    # so -lm is always needed when linking with the Mojo runtime.
-    ldflags = ['-lm'] + list(extra_ldflags or [])
-    link_cmd = [driver, "-o", exe_file] + list(objs) + ldflags
+    link_cmd = [driver, "-o", exe_file] + list(objs) + list(extra_ldflags or [])
     return subprocess.run(link_cmd, capture_output=True, text=True)
 
 
 def build_executable(input_file: str, src: str, output: str = None,
                      opt_flag: str = None, debug_flag: str = None,
                      quiet: bool = False,
-                     auto_gpu: bool = True, gpu_target: str = "metal") -> bool:
+                     auto_gpu: bool = True) -> bool:
     """Compile Mojo source to executable using GIMPLE codegen.
 
     **Every intermediate goes in a scratch directory this call OWNS, beside the
@@ -1229,10 +1182,10 @@ def build_executable(input_file: str, src: str, output: str = None,
         if gimple_codegen.module_may_have_supported_generator(src, filename=input_file):
             c_code, cpp_code = gimple_codegen.compile_to_gimple_with_cpp(
                 src, do_imports=True, filename=input_file,
-                link_objects_out=sibling_cpp_objs, auto_gpu=auto_gpu, gpu_target=gpu_target)
+                link_objects_out=sibling_cpp_objs, auto_gpu=auto_gpu)
         else:
             c_code = gimple_codegen.compile_to_gimple_cached(
-                src, do_imports=True, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
+                src, do_imports=True, filename=input_file, auto_gpu=auto_gpu)
         ci_file = basename + ".ci"
         with open(ci_file, "w") as f:
             f.write(c_code)
@@ -1375,7 +1328,7 @@ def build_executable(input_file: str, src: str, output: str = None,
                     lib_dir = os.path.dirname(lib_dir)
             py_lib = matches[0] if matches else ""
 
-            py_ldflags = [f"-L{configdir}", "-ldl", py_lib, "-lm"]
+            py_ldflags = [f"-L{configdir}", "-ldl", py_lib]
             if _IS_DARWIN:
                 py_ldflags.append("-framework")
                 py_ldflags.append("CoreFoundation")
@@ -1486,7 +1439,6 @@ def main():
     # flags, so it is stripped from argv before `program_args = sys.argv[2:]`
     # and never reaches the executed program as an argument of its own.
     auto_gpu, rest = _extract_gpu_flags(rest)
-    gpu_target, rest = _extract_gpu_target(rest)
     diagnostic_format, rest = _extract_diagnostic_format(rest)
     rest = _extract_use_mlir_diagnostics(rest, diagnostic_format)
     werror, rest = _extract_werror(rest)
@@ -1795,7 +1747,7 @@ def main():
         if rc is None:
             success = build_executable(input_file, src, output=build_output,
                                        opt_flag=opt_flag, debug_flag=debug_flag,
-                                       auto_gpu=auto_gpu, gpu_target=gpu_target)
+                                       auto_gpu=auto_gpu)
             rc = 0 if success else 1
         sys.exit(rc)
 
@@ -1816,7 +1768,7 @@ def main():
             return
         import gimple_codegen
         c_code = gimple_codegen.compile_to_gimple_parallel_frozen(
-            src, do_imports=True, filename=input_file, auto_gpu=auto_gpu, gpu_target=gpu_target)
+            src, do_imports=True, filename=input_file, auto_gpu=auto_gpu)
         f_out = open(basename + ".ci", "w")
         f_out.write(c_code)
         f_out.close()
@@ -1901,7 +1853,7 @@ def main():
                 try:
                     c_code = gimple_codegen.compile_to_gimple(
                         src, do_imports=False, filename=input_file,
-                        auto_gpu=auto_gpu, gpu_target=gpu_target)
+                        auto_gpu=auto_gpu)
                 except Exception as e:
                     print("compile_to_gimple failed: " + str(e), file=sys.stderr)
                     import traceback; traceback.print_exc(file=sys.stderr)

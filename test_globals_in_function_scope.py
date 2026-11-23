@@ -70,7 +70,7 @@ def _build_and_run(ci: str, td: str) -> str:
                         RUNTIME_C],
                        capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
     assert r.returncode == 0, r.stderr
-    r = subprocess.run([gcc, '-o', exe, c_o, rt_o, '-lm'], capture_output=True,
+    r = subprocess.run([gcc, '-o', exe, c_o, rt_o], capture_output=True,
                        text=True, timeout=COMPILE_TIMEOUT_S)
     assert r.returncode == 0, r.stderr + '\n---\n' + ci
     r = subprocess.run([exe], capture_output=True, text=True,

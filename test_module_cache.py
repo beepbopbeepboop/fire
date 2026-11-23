@@ -11,7 +11,6 @@ import sys
 import shutil
 import tempfile
 import subprocess
-import platform
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME = os.path.join(HERE, 'runtime')
@@ -118,7 +117,7 @@ def test_stage1_extern_boundary(wd):
         subprocess.run([GCC, '-fgimple', f'-I{RUNTIME}', '-c', '-o', co, cc], check=True)
         subprocess.run([GCC, '-fgimple', f'-I{RUNTIME}', '-c', '-o', lo, lc], check=True)
         exe = os.path.join(wd, 'c1')
-        subprocess.run([GCC, '-o', exe, co, lo, os.path.join(RUNTIME, 'fire_runtime.c'), '-lm'], check=True)
+        subprocess.run([GCC, '-o', exe, co, lo, os.path.join(RUNTIME, 'fire_runtime.c')], check=True)
         check("stage1: linked client+artifact runs (cross-boundary call)",
               _run(exe).stdout.startswith('s1'))
     finally:
@@ -229,7 +228,7 @@ def test_stage4_reflection(wd):
         '    fn1 f=(fn1)t->syms[i].addr; printf("%lld\\n",(long long)f(99)); return 0; }\n'
         '  return 4; }\n')
     exe = os.path.join(wd, 'poly')
-    r = subprocess.run([GCC, f'-I{HERE}', '-o', exe, cprog, '-lm'], capture_output=True, text=True)
+    r = subprocess.run([GCC, f'-I{HERE}', '-o', exe, cprog], capture_output=True, text=True)
     if r.returncode != 0:
         check("stage4: polyglot C consumer builds", False, r.stderr[:200]); return
     check("stage4: pure-C consumer reads table + calls by addr → 99",
@@ -252,7 +251,7 @@ def test_stage5_monomorphization(wd):
                            'extern int64_t s5_id_1_T_5_Int64(int64_t);\n'
                            'int main(void){printf("%lld\\n",(long long)s5_id_1_T_5_Int64(7));return 0;}\n')
     exe = os.path.join(wd, 'um')
-    subprocess.run([GCC, '-o', exe, cmain, o1, os.path.join(RUNTIME, 'fire_runtime.c'), '-lm'], check=True)
+    subprocess.run([GCC, '-o', exe, cmain, o1, os.path.join(RUNTIME, 'fire_runtime.c')], check=True)
     check("stage5: cached instantiation links + runs", _run(exe).stdout.strip() == '7')
 
 
@@ -598,7 +597,7 @@ def test_elaboration_failure_is_not_cached(wd):
 
 
 def test_elaboration_failure_is_a_failed_verdict(wd):
-    """`compile_stdlib.compile_file` reports a degraded elaboration as FAILED.
+    """`compile_stdlib.transpile_file` reports a degraded elaboration as FAILED.
 
     The sweep's verdict used to be gcc's opinion of the produced C only, so
     `std/simd.mojo` counted as `passed` while the compiler printed that its C
@@ -628,9 +627,9 @@ def test_elaboration_failure_is_a_failed_verdict(wd):
     open(path, 'w').write("fn el_verdict_probe():\n    pass\n")
     compile_stdlib.compile_module_to_c_cached = _degraded
     try:
-        ok, msg, _cg, _gcc, refusals = compile_stdlib.compile_file(path)
+        ok, msg, _cg, _gcc, refusals = compile_stdlib.transpile_file(path)
         check("verdict: a module built through a failed elaboration is NOT a pass",
-              not ok, "compile_file counted a degraded module as PASSED")
+              not ok, "transpile_file counted a degraded module as PASSED")
         check("verdict: ... and the FAILED reason names the degradation",
               bool(msg) and 'elaboration' in msg
               and 'advance without converging' in msg,
@@ -782,7 +781,7 @@ def test_elaboration_overload(wd):
                        check=True)
         exe = os.path.join(wd, 'ovl_client')
         subprocess.run([GCC, '-o', exe, co] + list(objs) + list(dylibs)
-                       + [os.path.join(RUNTIME, 'fire_runtime.c'), '-lm'], check=True)
+                       + [os.path.join(RUNTIME, 'fire_runtime.c')], check=True)
         r = _run(exe)
         check("slice4: ... and the linked client runs the Int64 overload",
               r.stdout.strip() == '105', f"stdout={r.stdout!r} rc={r.returncode}")
@@ -860,7 +859,7 @@ def test_elaboration_refusal_is_not_console_noise(wd):
     on. The detail belongs to the run's log (module name + reason, kept
     here in `refusal_log()` / `last_degradations()` for the driver to
     write), and the console keeps a count — which `compile_stdlib.
-    compile_file` carries back as its fifth return element, alongside the
+    transpile_file` carries back as its fifth return element, alongside the
     FAILED verdict the same refusal produces.
 
     bug:CODEGEN_stdlib_run_prints_elaboration_refusals."""
@@ -930,13 +929,13 @@ def test_elaboration_refusal_is_not_console_noise(wd):
             # And the channel the sweep's console count line is built on. The
             # same call takes the verdict, so the degraded module is FAILED and
             # its reason still reaches the count/log channel.
-            ok, _msg, _cg, _gcc, refusals = compile_stdlib.compile_file(path)
+            ok, _msg, _cg, _gcc, refusals = compile_stdlib.transpile_file(path)
             check("refusal: the sweep's per-module channel carries the refusal",
                   any(reason in r for r in refusals),
-                  f"compile_file -> ok={ok}, msg={_msg}, refusals={refusals[:1]}")
+                  f"transpile_file -> ok={ok}, msg={_msg}, refusals={refusals[:1]}")
             check("refusal: ... and the sweep counts that module FAILED",
                   not ok and 'elaboration' in (_msg or ''),
-                  f"compile_file -> ok={ok}, msg={_msg}")
+                  f"transpile_file -> ok={ok}, msg={_msg}")
         finally:
             bsd._stdlib_compile_cache.clear()
             os.remove(path)
@@ -1019,7 +1018,6 @@ def test_reflected_struct_import(wd):
             link_cmd.extend([rt, f'-Wl,-rpath,{os.path.dirname(rt)}'])
         link_cmd.extend(dylibs)
         link_cmd.extend([f'-Wl,-rpath,{os.path.dirname(d)}' for d in dylibs])
-        link_cmd.append('-lm')
         subprocess.run(link_cmd, check=True)
         check("reflect: client links the dylib's struct methods and runs",
               _run(exe).stdout.startswith('rs'))
@@ -1160,7 +1158,6 @@ def test_module_qualified_struct_symbols(wd):
             link_cmd.extend([rt, f'-Wl,-rpath,{os.path.dirname(rt)}'])
         link_cmd.extend(dylibs)
         link_cmd.extend([f'-Wl,-rpath,{os.path.dirname(d)}' for d in dylibs])
-        link_cmd.append('-lm')
         subprocess.run(link_cmd, check=True)
         check(f"abi: client calling {modname}'s Shape.area() gets its own correct value",
               _run(exe).stdout.startswith('qc'))
@@ -1321,8 +1318,7 @@ def test_sb1_cross_module_same_c_param_overload_mangling(wd):
         check(f"SB-1: {name} codegen and reflect.py agree on the qualified symbol",
               codegen_syms == refl_syms, f"{codegen_syms} vs {refl_syms}")
 
-    dylib_ext = '.dylib' if platform.system() == 'Darwin' else '.so'
-    dylib = os.path.join(wd, f'libsb1{dylib_ext}')
+    dylib = os.path.join(wd, 'libsb1.dylib')
     bsd.build([path_a, path_b], dylib, link_runtime=True, use_cache=False)
     syms = bsd._defined_symbols(GCC, dylib)
     scale_syms = sorted(s for s in syms if 'scale' in s)
@@ -1351,12 +1347,7 @@ def test_sb1_cross_module_same_c_param_overload_mangling(wd):
         if rt:
             link_cmd.extend([rt, f'-Wl,-rpath,{os.path.dirname(rt)}'])
         link_cmd.extend(dylibs)
-        if dylibs:
-            link_cmd.extend([f'-Wl,-rpath,{os.path.dirname(d)}' for d in dylibs])
-        # Also link against the dylib we built for this test
-        link_cmd.append(dylib)
-        link_cmd.append(f'-Wl,-rpath,{os.path.dirname(dylib)}')
-        link_cmd.append('-lm')
+        link_cmd.extend([f'-Wl,-rpath,{os.path.dirname(d)}' for d in dylibs])
         subprocess.run(link_cmd, check=True)
         check(f"SB-1: client calling {modname}'s sb1_scale() gets its own correct value",
               _run(exe).stdout.startswith('qc'))
@@ -2030,7 +2021,7 @@ def test_type_param_markers_and_simd_unification(wd):
           el.unbound_type_parameter(_dflt, ['2']) is None
           and el.bind_type_args(_dflt, ['2']) == {'x': '2', 'y': '4'})
     # The generic-struct binder, measured on std/collections/span.mojo's head
-    # (the unimported prelude `sort` bug, binder defects 1-4). The
+    # (bugs/mid/CODEGEN_prelude_sort_is_not_resolved.md, binder defects 1-4). The
     # synthetic head has the same shape: a `//`-deduced `mut`, an origin whose
     # annotation names `mut` inside brackets, a `*`, and a leading-dot enum
     # default.
@@ -2040,21 +2031,11 @@ def test_type_param_markers_and_simd_unification(wd):
     check("binder#1: a default is split at a top-level `=`, not inside `Origin[mut=mut]`",
           'origin' not in _sd and _sd.get('address_space') == '.GENERIC'
           and el.type_param_kinds(_span)[1:3] == ['type', 'type'])
-    # A leading-dot CAPITAL member (`.GENERIC`) is provable: the member's own
-    # name is the argument, as the stdlib spells it (240333e0d, which needed
-    # this to elaborate Span). A lowercase member (`.lower`) is as likely a
-    # method reference, and a bare `.` is nothing, so both stay unprovable.
-    # The old reason for refusing this shape was that the QUALIFIED spelling
-    # `AddressSpace.GENERIC` made std's Pointer instance fail gcc; this returns
-    # the bare member name, not the qualified one, so that case is not what
-    # this assertion pins. Pointer's own elaboration is covered by the stdlib
-    # compile instead: `compile_stdlib.py` (job `stdlib-syntax`) compiles the
-    # whole tree, std/memory/pointer.mojo included, and passed under this rule
-    # on 2026-12-01 with the same skip set as HEAD.
-    check("binder#2: a leading-dot capital enum default is provable as its member name",
-          el._default_type_arg(_sd['address_space']) == 'GENERIC'
-          and el._default_type_arg('.lower') is None
-          and el._default_type_arg('.') is None)
+    # A leading-dot default (`.GENERIC`) stays UNPROVABLE on purpose: qualifying
+    # it to `AddressSpace.GENERIC` made std's Pointer instance elaborate and
+    # gcc reject its body (test_module_cache/stdlib: std/memory/pointer.mojo).
+    check("binder#2: a leading-dot enum default is not provable as an argument",
+          el._default_type_arg(_sd['address_space']) is None)
     _lit = ('struct S[mut: Bool, //, T: AnyType, origin: Origin[mut=mut], *,\n'
             '         address_space: Int = 0]:\n    pass\n')
     check("binder#3: a short bracket deduces the `//` prefix from its origin",

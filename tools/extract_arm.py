@@ -57,7 +57,7 @@ What the tool checks, and refuses on:
     the arm's body was.
 
 It does not run any test. After using it, the generated C for a corpus must
-be byte-identical (see the GIR plan, section 4).
+be byte-identical (see doc/GIR.md, section 4).
 """
 import ast
 import sys

@@ -2988,12 +2988,6 @@ def external_call_return_kind(text):
     """
     if not text:
         return None
-    
-    # Handle "void *" return type directly (not a valid identifier for annotation_base_name)
-    text_stripped = text.strip()
-    if text_stripped in ("void *", "void*", "None", "NoneType"):
-        return EXTERN_RETURN_WORD
-    
     base = annotation_base_name(text)
     if base is None:
         return None
@@ -3642,10 +3636,6 @@ def external_call_result_value_kind(call):
         representation, the same `%s` and `strcmp`, with a truthiness that is
         the pointer's own NULL test rather than a `strlen` (`POINTER_KIND`'s own
         comment carries the measured SIGSEGV that separates the two);
-      * a declared `void *` return is an OPAQUE HANDLE — a C struct pointer we
-        cannot inspect, so `OPAQUE_HANDLE_KIND`. Its truthiness is NULL-check,
-        and it can be passed to other C functions or stored, but NO string or
-        container operations are valid;
       * every other declaration (a wider pointee, an integer, a struct this path
         cannot word) is None, which leaves the caller's existing answer exactly
         where it was.
@@ -3673,12 +3663,6 @@ def external_call_result_value_kind(call):
     text = type_expr_text(items[1])
     if text is None:
         return None
-    
-    # Handle "void *" return type directly (not a valid identifier for annotation_base_name)
-    text_stripped = text.strip()
-    if text_stripped in ("void *", "void*", "None", "NoneType"):
-        return OPAQUE_HANDLE_KIND
-    
     base = annotation_base_name(text)
     if base is None:
         return None
@@ -3687,14 +3671,7 @@ def external_call_result_value_kind(call):
     if base in POINTER_TYPE_CTORS:
         if annotation_type_arg_base(text, 0) in BYTE_POINTER_ELEMENTS:
             return POINTER_KIND
-        # Check for void* (opaque handle) - base is "Pointer" and arg is "void" or "NoneType"
-        arg_base = annotation_type_arg_base(text, 0)
-        if arg_base in ("void", "NoneType", "None"):
-            return OPAQUE_HANDLE_KIND
         return None
-    # Handle direct "void" return type (not wrapped in Pointer[...])
-    if base in ("void", "NoneType", "None"):
-        return OPAQUE_HANDLE_KIND
     return None
 
 

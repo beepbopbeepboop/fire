@@ -1108,7 +1108,6 @@ class Assembler:
         """(sym_name, abs_pos_of_instruction, instr_len, instr_kind) where
         instr_kind is 'call'."""
         self._org = 0
-        self.skip_adrp_resolution: bool = False  # For object file emission
 
     def org(self, addr: int):
         self._org = addr
@@ -1237,9 +1236,6 @@ class Assembler:
                 self.sections["text"][idx:idx + 4] = struct.pack(
                     "<i", offset)
             elif kind == "rip":
-                if self.skip_adrp_resolution:
-                    # Leave RIP-relative as placeholder for linker to resolve via Mach-O relocations
-                    continue
                 # A RIP-relative displacement runs from the end of the 7-byte
                 # LEA that carries it.
                 offset = target - (pos + 4)
@@ -1247,16 +1243,7 @@ class Assembler:
                     f"rip-relative offset out of range: {offset}"
                 self.sections["text"][idx:idx + 4] = struct.pack(
                     "<i", offset)
-        if self.skip_adrp_resolution:
-            # Keep rip relocs for Mach-O object file emission -- and `j32`,
-            # which is how a local `call`/`jmp` reaches a label in this object.
-            # Without it the object has no relocation recording that reference,
-            # and `-dead_strip` removes the function it aims at (see
-            # `x86_64_codegen._build_object_file`).
-            self.relocs = [(k, l, p) for k, l, p in self.relocs
-                           if k in ("rip", "j32")]
-        else:
-            self.relocs.clear()
+        self.relocs.clear()
 
     def resolve_extern(self, target_addrs: dict[str, int]):
         """Patch extern call sites to reach a linker-provided target.

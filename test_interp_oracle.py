@@ -443,7 +443,26 @@ def main():
     except TypeError as e:
         print(e)
 ''',
-    
+    # Python 3.15 adds `frozendict` as a builtin immutable mapping type.
+    # The interpreter must expose it and preserve CPython's behavior/repr.
+    "frozendict_builtin_basic": '''\
+def main():
+    d = frozendict({"b": 2, "a": 1})
+    print(len(d))
+    print(d["a"])
+    print(d.get("c", 9))
+    print("a" in d)
+    print("z" in d)
+    print(list(d))
+    print(list(d.keys()))
+    print(list(d.values()))
+    print(list(d.items()))
+    e = frozendict(a=3)
+    print(e["a"])
+    print(frozendict())
+    print(frozendict(d))
+    print(d == frozendict({"b": 2, "a": 1}))
+''',
     # A class's own `__str__` / `__repr__` must be called by `str()`, `print()`
     # and `repr()`. The interpreter's MojoInstance only consulted Mojo's
     # `write_to` / `write_repr_to`, so these printed `<Item instance>`.
@@ -472,42 +491,6 @@ def main():
     print(repr(Item(2)))
     print(str(OnlyRepr(3)))
     print(repr(OnlyRepr(4)))
-''',
-    # INTEGER OVERFLOW rows — the interpreter int64-wrap divergence, fixed
-    # 2026-12-06 (pinned by test_runtime_diff's `int_overflow_unbounded`
-    # row): the interpreter used to WRAP `+ - * ** & | ^ <<` (and unary
-    # `- ~`) to signed int64 — `2 ** 100` printed 0, `3 ** 40` printed the
-    # wrapped residue, `1 << 63` printed INT64_MIN — while `//`, `%` and
-    # `>>` beside them stayed bare Python. Integer arithmetic is unbounded
-    # here (CPython semantics); these rows pin the interpreter against the
-    # oracle. They live HERE rather than in test_runtime_diff because the
-    # COMPILED path used to be wrong on the shift and INT64_MIN//-1 rows —
-    # that gap landed 2026-12-06 (kind-dispatched shift helpers + the
-    # -1-divisor guards), and the same shapes now also run three-engine in
-    # test_runtime_diff's int_overflow_unbounded. The `~(2 ** 40)` row
-    # stays interpreter-only: it was parked here while the compiled path
-    # was wrong on `~` of a bignum (fixed 2026-12-07, f0556ffb3 — the
-    # kind-dispatched helpers; the compiled path answers `~(2 ** 40)` and
-    # `~(2 ** 100)` exactly now, and the three-engine int_overflow_unbounded
-    # row already pins the `~` family). Per this file's
-    # own guidance, a shape the compiled path does not (yet) handle belongs
-    # here; promote rows to runtime_diff as those bugs land. The `+ - * **`
-    # rows, where both engines were already right, are pinned there instead
-    # (int_overflow_unbounded).
-    "int_overflow_unbounded_shifts_and_div_m1": '''\
-def main():
-    print(1 << 63)
-    print(1 << 64)
-    print((-9223372036854775807 - 1) // -1)
-    print((-9223372036854775807 - 1) % -1)
-    print(2 ** 100)
-    print(3 ** 40)
-    x = 1
-    for _ in range(40):
-        x = x * 3
-    print(x)
-    print(-(2 ** 63))
-    print(~(2 ** 40))
 ''',
 }
 
@@ -707,28 +690,6 @@ def main():
     print(widen[3](5, 7))
     print(call_it(widen[3], 5, 7))
 ''', '510\n510\n'),
-    # Python 3.15 adds `frozendict` as a builtin immutable mapping type.
-    # The interpreter must expose it and preserve CPython's behavior/repr.
-    # (The empty one repr's as `frozendict()` on 3.15.2 -- the old
-    # `frozendict({})` snapshot predates the host frozendict.)
-    "frozendict_builtin_basic": ('''\
-def main():
-    d = frozendict({"b": 2, "a": 1})
-    print(len(d))
-    print(d["a"])
-    print(d.get("c", 9))
-    print("a" in d)
-    print("z" in d)
-    print(list(d))
-    print(list(d.keys()))
-    print(list(d.values()))
-    print(list(d.items()))
-    e = frozendict(a=3)
-    print(e["a"])
-    print(frozendict())
-    print(frozendict(d))
-    print(d == frozendict({"b": 2, "a": 1}))
-''', '2\n1\n9\nTrue\nFalse\n[\'b\', \'a\']\n[\'b\', \'a\']\n[2, 1]\n[(\'b\', 2), (\'a\', 1)]\n3\nfrozendict()\nfrozendict({\'b\': 2, \'a\': 1})\nTrue\n'),
 }
 
 

@@ -218,91 +218,6 @@ def find_lean(repo_root: str | None = None) -> str | None:
     return None
 
 
-def fetch_mathlib(repo_root: str | None = None, timeout_s: float = 3600.0) -> None:
-    """Fetch and build Mathlib for this checkout: `lake update`, then the cache.
-
-    The one place Lake is started, which is what `make mathlib` runs through
-    `tools/fetch_mathlib.py`. Lake is not a proof run, so it takes no proof
-    bounds, but it is bounded by wall time and killed as a process group, the
-    same way `run_lean` bounds Lean. Raises RuntimeError on the first failing
-    step, naming it.
-    """
-    root = repo_root or _ROOT
-    for step in (["lake", "update"], ["lake", "exe", "cache", "get"]):
-        # Popen in its own session, as run_lean does, so a timeout kills the
-        # group this call started and nothing else.
-        proc = subprocess.Popen(step, cwd=root, start_new_session=True)
-        try:
-            rc = proc.wait(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            with contextlib.suppress(ProcessLookupError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait()
-            raise RuntimeError(f"{' '.join(step)} ran past {timeout_s:.0f}s")
-        if rc != 0:
-            raise RuntimeError(f"{' '.join(step)} exited {rc}")
-
-
-def mathlib_lean_path(lib_dir: str) -> list:
-    """The Lake build dirs that make `import Mathlib` / `import Aesop` resolve.
-
-    This tree does not build its own proof library with Lake — `lib/*.olean`
-    are managed by `ensure_library` — but Mathlib is far too large to carry in
-    `lib/`, so it is fetched and built once by the Lake project in
-    `lakefile.toml` (`lake update` + `lake exe cache get`) into `.lake/`.
-    Every consumer that composes a `LEAN_PATH` appends this list, so the
-    presence of Mathlib is decided in ONE place instead of three.
-
-    The directories are `packages/<dep>/.lake/build/lib/lean` for Mathlib and
-    its transitively required packages (Aesop, Batteries, Qq, …).  Enumerated
-    from disk rather than hard-coded: the dependency set is Mathlib's, and a
-    literal list here would go stale the moment its manifest changes.  An
-    absent `.lake/` yields `[]`, which is exactly the pre-Mathlib search path —
-    so a tree that has not fetched it still checks the proofs it did before.
-
-    `lib_dir` is `<repo>/lib`; the repo root is its parent.  Taking the same
-    argument every caller already has is what keeps this from needing a second
-    spelling of "where the repo is".
-    """
-    root = os.path.dirname(os.path.abspath(lib_dir))
-    lake = os.path.join(root, ".lake")
-    out = []
-    packages = os.path.join(lake, "packages")
-    try:
-        names = sorted(os.listdir(packages))
-    except OSError:
-        names = []
-    for name in names:
-        d = os.path.join(packages, name, ".lake", "build", "lib", "lean")
-        if os.path.isdir(d):
-            out.append(d)
-    build = os.path.join(lake, "build", "lib", "lean")
-    if os.path.isdir(build):
-        out.append(build)
-    return out
-
-
-def lean_path(lib_dir: str, *before: str, after=()) -> str:
-    """`LEAN_PATH` = `before`, then `lib`, then Mathlib's build dirs, then `after`.
-
-    One composition function for the four sites that build a search path
-    (`_run_lean`, `print_axioms`, `library_census`, `ensure_library`), so a
-    future dependency like Mathlib cannot be added to three of them and missed
-    in the fourth — the failure that would be a proof checked against a
-    different import set than the census reports.
-
-    `before` is for the proof's OWN directory (it must come first so a sibling
-    module shadows the library, the property `_proof_search_digest` is about);
-    `after` is for an inherited `LEAN_PATH`, which is a fallback and must not
-    outrank the tree's own modules.
-    """
-    parts = [os.path.abspath(p) for p in before if p]
-    parts.append(os.path.abspath(lib_dir))
-    parts.extend(mathlib_lean_path(lib_dir))
-    parts.extend(os.path.abspath(p) for p in after if p)
-    return os.pathsep.join(parts)
-
-
 # ── The launcher: the ONE way this tree runs Lean ──────────────────────────
 #
 # The numbers and the measurements behind them are in this module's docstring;
@@ -376,43 +291,6 @@ LEAN_THREADS = 4
 LEAN_MEMORY_MB = 6144          # one generated proof
 LIBRARY_MEMORY_MB = 12288      # one lib/*.olean build
 LEAN_HEARTBEATS = 200000
-#: Per-proof ceiling overrides: example stem -> `-M` in MB.
-#: Starts empty in part 1; part 3 fills the three memory-ceiling stems.
-#: `proof_memory_mb()` consults it; everything else keeps `LEAN_MEMORY_MB`.
-#: Only `wide_recv` fits under 8192 MB (peak 6349 MB → ceil_to_512 = 8192 MB).
-#: The other two stems exceed the ceiling and are filed as a separate bug.
-PROOF_MEMORY_MB: dict[str, int] = {
-    "wide_recv": 8192,
-}
-#: The memory-ceiling policy (part 3, bug FORMAL_x86_endtoend_memory_ceiling-part3):
-#: a proof's `-M` ceiling is `ceil_to_512(peak_rss_mb * CEILING_MARGIN)`, floored
-#: at `LEAN_MEMORY_MB`, and never raised above `CEILING_MAX_MB`. The margin and
-#: the rounding are this part's own chosen numbers; they are named here so the
-#: doc and the code cannot drift apart, not inlined.
-CEILING_MARGIN = 1.25
-CEILING_MAX_MB = 8192
-
-
-def ceil_to_512(mb: float | int) -> int:
-    """Round a memory figure UP to the next whole 512 MB ceiling step."""
-    mb = int(round(float(mb)))
-    return int(((mb + 511) // 512) * 512)
-
-
-def proof_ceiling_mb(peak_rss_mb: float | int) -> int | None:
-    """The `-M` ceiling a memory-ceiling proof should be given.
-
-    `ceil_to_512(peak_rss_mb * CEILING_MARGIN)`, rounded up to a whole 512 MB
-    and floored at `LEAN_MEMORY_MB`. Returns `None` when the ceiling that would
-    be needed exceeds `CEILING_MAX_MB` -- such a proof must not be raised into
-    the ceiling range, and its residual is filed as a bug doc (part 3, "Done
-    when", last clause).
-    """
-    ceiling = max(int(ceil_to_512(float(peak_rss_mb) * CEILING_MARGIN)),
-                  LEAN_MEMORY_MB)
-    if ceiling > CEILING_MAX_MB:
-        return None
-    return ceiling
 # How often each bound is checked. The wall clock is free, so it is read often;
 # the CPU walk costs one `ps` (~50-100 ms on this platform), so it is not.
 _WALL_POLL_S = 0.25
@@ -436,20 +314,6 @@ def lean_flags(mem_mb: int | None = None, heartbeats: int | None = None,
     return ["-j", str(LEAN_THREADS if threads is None else threads),
             "-M", str(LEAN_MEMORY_MB if mem_mb is None else mem_mb),
             "-T", str(LEAN_HEARTBEATS if heartbeats is None else heartbeats)]
-
-
-def proof_memory_mb(proof_path: str) -> int:
-    """The `-M` ceiling for ONE generated proof, by its stem.
-
-    `PROOF_MEMORY_MB[stem]` when the stem has an entry (a proof that measured
-    over the corpus default), else `LEAN_MEMORY_MB`.  This is the ONE place a
-    proof file is mapped to its `-M`: every `mem_mb is None` caller goes
-    through here, so a raised value cannot be replayed under an old ceiling
-    (`proof_verdict_key` folds it in) and an explicit `mem_mb` still wins
-    because callers resolve it themselves and never reach here.
-    """
-    stem = os.path.splitext(os.path.basename(proof_path))[0]
-    return int(PROOF_MEMORY_MB.get(stem, LEAN_MEMORY_MB))
 
 
 def library_bounds() -> tuple:
@@ -1443,7 +1307,7 @@ def library_census(lean: str, lib_dir: str, timeout: int | None = None,
             # ProofLib from the CAS, then reported X86/work/Refine as
             # UNMEASURED — a third silent way for the census to shrink to
             # whatever happened to be cached.
-            env["LEAN_PATH"] = lean_path(lib_dir, td)
+            env["LEAN_PATH"] = os.pathsep.join((td, os.path.abspath(lib_dir)))
             for stem in todo:
                 src = os.path.join(td, stem + ".lean")
                 if not os.path.isfile(src):
@@ -1599,8 +1463,8 @@ def print_axioms(lean: str, lib_dir: str, imports, names,
         return (LeanRun(None, "", "", "lean not found (see ./lean-toolchain)",
                         0.0, 0.0, 0, 0), {})
     env = os.environ.copy()
-    env["LEAN_PATH"] = lean_path(
-        lib_dir, after=(env["LEAN_PATH"],) if env.get("LEAN_PATH") else ())
+    env["LEAN_PATH"] = os.pathsep.join((os.path.abspath(lib_dir),
+                                        env.get("LEAN_PATH", "")))
     with scratch_dir("print-axioms") as td:
         source = os.path.join(td, "axioms.lean")
         with open(source, "w", encoding="utf-8") as f:
@@ -1711,7 +1575,7 @@ def ensure_library(lean: str, lib_dir: str, timeout: int | None = None,
     else:
         build_cpu = cpu_s if cpu_s is not None else library_bounds()[1]
     env = os.environ.copy()
-    env["LEAN_PATH"] = lean_path(lib_dir)
+    env["LEAN_PATH"] = lib_dir
 
     def ensure_one(stem):
         source = os.path.join(lib_dir, stem + ".lean")
@@ -1949,7 +1813,7 @@ def lean_version(lean: str, timeout: float = 120.0) -> str:
 # replayed for another's. Keyed on the directory's CONTENTS
 # (`_proof_search_digest`) rather than on its path: see that function for why
 # hashing the path would be worse than the hole.
-_VERDICT_VERSION = b"formal-proof-verdict-v6"
+_VERDICT_VERSION = b"formal-proof-verdict-v5"
 # -1 in the `lib_sorries` field, distinct from 0: "not measured" and "measured,
 # no holes" are different facts and the report prints them differently.
 _LIB_UNMEASURED = -1
@@ -2013,11 +1877,9 @@ def _proof_search_digest(proof_path: str) -> bytes:
     return b"\0".join(parts) + b"\0"
 
 
-def proof_verdict_key(proof_path: str, lib_dir: str, lean: str,
-                       mem_mb: int | None = None) -> str:
+def proof_verdict_key(proof_path: str, lib_dir: str, lean: str) -> str:
     import cas
-    mb = proof_memory_mb(proof_path) if mem_mb is None else int(mem_mb)
-    parts = [_VERDICT_VERSION, lean_version(lean).encode(), str(mb).encode()]
+    parts = [_VERDICT_VERSION, lean_version(lean).encode()]
     for stem in LIBRARY_MODULES:
         parts.append(stem.encode())
         olean = os.path.join(lib_dir, stem + ".olean")
@@ -2025,16 +1887,6 @@ def proof_verdict_key(proof_path: str, lib_dir: str, lean: str,
     with open(proof_path, "rb") as f:
         parts.append(f.read())
     parts.append(_proof_search_digest(proof_path))
-    # Mathlib's build dirs are part of the search path now, so their presence
-    # or absence changes what `import Mathlib` / `import Aesop` resolves to.
-    # Keyed on the DIRECTORIES and not their contents: hashing Mathlib's
-    # several-GB of `.olean` on every verdict would cost more than the check.
-    # The v6 `_VERDICT_VERSION` bump is what retires the verdicts recorded
-    # before Mathlib existed — those are the "unknown tactic `aesop`" failures
-    # this change makes re-checkable, and a content-keyed CAS would otherwise
-    # replay them forever.
-    parts.append(("mathlib:" + os.pathsep.join(mathlib_lean_path(lib_dir)))
-                 .encode("utf-8", "replace"))
     return "proof/" + cas.hash_parts(*parts)
 
 
@@ -2052,8 +1904,7 @@ Census = collections.namedtuple(
 
 
 def proof_census(proof_path: str, repo_root: str | None = None,
-                 timeout: float | None = None, cpu_s: float | None = None,
-                 mem_mb: int | None = None) -> Census:
+                 timeout: float | None = None, cpu_s: float | None = None) -> Census:
     """`(ok, detail, cached, n_sorries, lib_sorries, lib_detail, lines)`.
 
     `check_proof_cached` is this with the census rendered; it exists separately
@@ -2090,7 +1941,7 @@ def proof_census(proof_path: str, repo_root: str | None = None,
     except Exception as e:
         return census(False, f"proof library build failed: {e}", False, 0, {})
     try:
-        key = proof_verdict_key(proof_path, lib_dir, lean, mem_mb)
+        key = proof_verdict_key(proof_path, lib_dir, lean)
     except OSError as e:
         return census(False, f"proof file unreadable: {e}", False, 0, {})
     # Measured AFTER the library is current and BEFORE the verdict is read, so
@@ -2107,7 +1958,7 @@ def proof_census(proof_path: str, repo_root: str | None = None,
         lib = _lib_from_record(lib, lib_sorries, lib_detail)
         return census(ok, detail, True, n_sorries, lib)
     ok, detail, n_sorries, exceeded = _run_lean(proof_path, lib_dir, lean,
-                                                wall_s, cpu_s, mem_mb)
+                                                wall_s, cpu_s)
     lib_sorries, lib_detail = _lib_totals(lib)
     if not exceeded:
         _publish_verdict(key, ok, n_sorries, lib_sorries, lib_detail, detail)
@@ -2333,8 +2184,7 @@ def _emit_census(lines: list) -> None:
 
 
 def check_proof_cached(proof_path: str, repo_root: str | None = None,
-                       timeout: float | None = None,
-                       mem_mb: int | None = None) -> tuple:
+                       timeout: float | None = None) -> tuple:
     """check_proof, memoised on the exact inputs. Third element is True on a
     cache hit (nothing was run); fourth is the number of declarations that
     admitted a `sorry` (see `_run_lean`). Both verdicts are cached: a
@@ -2357,22 +2207,19 @@ def check_proof_cached(proof_path: str, repo_root: str | None = None,
     `PASS`, and the instrument that was supposed to prevent that was itself
     unread. See `Census` and `_emit_census`.
     """
-    c = proof_census(proof_path, repo_root, timeout, mem_mb=mem_mb)
+    c = proof_census(proof_path, repo_root, timeout)
     _emit_census(c.lines)
     return c.ok, c.detail, c.cached, c.n_sorries
 
 
 def check_proof(proof_path: str, repo_root: str | None = None,
-                timeout: float | None = None,
-                mem_mb: int | None = None) -> tuple[bool, str]:
-    ok, detail, _, _ = check_proof_cached(proof_path, repo_root, timeout,
-                                          mem_mb=mem_mb)
+                timeout: float | None = None) -> tuple[bool, str]:
+    ok, detail, _, _ = check_proof_cached(proof_path, repo_root, timeout)
     return ok, detail
 
 
 def _run_lean(proof_path: str, lib_dir: str, lean: str, wall_s: float,
-              cpu_s: float | None = None,
-              mem_mb: int | None = None) -> tuple:
+              cpu_s: float | None = None) -> tuple:
     """`(ok, detail, n_sorries, exceeded)`.
 
     The fourth element is the bound this run broke, or `None`. It is a separate
@@ -2436,11 +2283,10 @@ def _run_lean(proof_path: str, lib_dir: str, lean: str, wall_s: float,
     # `proof_verdict_key` could not see at all — is keyed on its CONTENTS by
     # `_proof_search_digest`. The absolute path below is the half that fixes the
     # run; the key is the half that stops the wrong answer from outliving it.
-    env["LEAN_PATH"] = lean_path(
-        lib_dir, os.path.dirname(os.path.abspath(proof_path)))
-    mb = proof_memory_mb(proof_path) if mem_mb is None else mem_mb
+    env["LEAN_PATH"] = os.pathsep.join(
+        (os.path.dirname(os.path.abspath(proof_path)), os.path.abspath(lib_dir)))
     result = run_lean(lean, [os.path.basename(proof_path)], env=env,
-                      wall_s=wall_s, cpu_s=cpu_s, mem_mb=mb,
+                      wall_s=wall_s, cpu_s=cpu_s,
                       cwd=os.path.dirname(os.path.abspath(proof_path)))
     if result.exceeded:
         return False, result.exceeded, None, result.exceeded

@@ -578,7 +578,7 @@ def test_dyld_refuses_the_other_architectures_dylib():
 # ── 6. the header carries no declaration it cannot keep ────────────────────
 
 # Declared for GENERATED code to call and defined by whoever LINKS the image —
-# for these, by the self-hosted compiler's own compiled fire_compiler.py.
+# for these, by the self-hosted compiler's own transpiled fire_compiler.py.
 # See the note in fire_runtime.h. A declaration with no definition is a link
 # failure for everyone else, so the exception is named rather than assumed.
 _LINKER_SUPPLIED = frozenset({'py_tokenize'})
@@ -729,12 +729,7 @@ def test_stdlib_dylib_default_output_carries_the_arch():
     dylib had, one level up and one caller away."""
     import inspect
     src = inspect.getsource(bsd.build_stdlib)
-    # The default name gained an EXTENSION variable (`_dylib_ext()`, so a
-    # non-Darwin host spells `.so`/`.dll`), so the arch is followed by
-    # `{ext}` rather than the literal `.dylib`. The property under test is
-    # unchanged: the architecture is part of the name the caller gets when it
-    # did not choose one.
-    check("f'libmojostdlib.{arch}" in src,
+    check('f\'libmojostdlib.{arch}.dylib\'' in src,
           'build_stdlib() puts the architecture in its default output name')
     check('DEFAULT_OUT' in src and 'out == DEFAULT_OUT' in src,
           "build_stdlib() only rewrites the path when the caller did not choose one")

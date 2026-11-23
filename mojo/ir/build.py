@@ -1,5 +1,5 @@
 """The builder: the lowering code CALLS a statement shape instead of
-spelling it as C text (GIR stage 2b).
+spelling it as C text (doc/GIR.md, stage 2b).
 
 Every function here appends one `Instr` to `gen.body_lines`; the four
 function-assembly sites print the list (`Instr.line()`).  A statement built
@@ -31,13 +31,13 @@ is counted by test_type_string_ratchet.py, and a site that calls one of these
 is not.
 
 This module is in the compiler's own import closure, so it stays in the
-self-hostable subset (the self-hostable-code rule): plain functions and classes, every
+self-hostable subset (doc/GIR.md rule 2): plain functions and classes, every
 field annotated in `__init__`, no closures, no lambdas, no `re`, no tuple
 unpacking, no `getattr`, no generators.
 """
 from __future__ import annotations
 
-from mojo.ir.instr import AsmStmt, Ex, Instr, ex_var
+from mojo.ir.instr import Ex, Instr, ex_var
 from mojo.ir.types import type_named
 
 
@@ -53,21 +53,18 @@ def raw(gen, text: str) -> Instr:
     return i
 
 
-def append(gen: GimpleGen, instr: Instr, stamp: bool = True) -> None:
+def append(gen, instr: Instr) -> None:
     """Append `instr` to the body being lowered, stamped with the `#line`
     directive of the innermost source statement (the rule the text emitter
-    used to apply on its own).  `stamp=False` skips the directive; a label
-    is the one caller that does, because it opens a block.
+    used to apply on its own).
 
     It also CLEARS `gen._last_was_terminal`: the text emitter did that for
     every ordinary statement, and the readers of the flag (the implicit
     return and the scope-exit frees) mean "the next thing is reachable".
     A family that moved without this would silently turn the statement
-    after a jump into a block terminator, dropping an emitted `return`.
-    A label is no exception: it is a jump target, so what follows it is
-    reachable again."""
+    after a jump into a block terminator, dropping an emitted `return`."""
     d = gen._stmt_line_directive
-    if stamp and d:
+    if d:
         text = instr.line()
         if text.strip() and not text.lstrip().startswith('#'):
             gen.body_lines.append(_opaque(d))
@@ -137,19 +134,7 @@ def label(gen, name: str, freq_hint: str = '') -> None:
     i.label = name
     if freq_hint:
         i.text = '  /* ' + freq_hint + ' */'
-    append(gen, i, False)
-
-
-def asm_stmt(gen, template: str, outputs: list, inputs: list, volatile: bool) -> Instr:
-    """A GCC `__asm__` statement (`AsmStmt`): `outputs` and `inputs` are
-    `AsmOperand`s. It prints flush-left, as the text it replaces always did;
-    an indented asm would be a deliberate change to the emitted C, not a
-    refactor."""
-    i = Instr('asm')
-    i.asm = AsmStmt(template, outputs, inputs, volatile)
-    i.indent = 0
-    append(gen, i)
-    return i
+    gen.body_lines.append(i)
 
 
 def comment(gen, text: str, indent: int = 2) -> None:
@@ -168,7 +153,7 @@ def cond_br(gen, cond: str, then_label: str, else_label: str = '') -> None:
     `if (cond) goto then_label; else goto else_label;`.
 
     This is the shape raw GIMPLE accepts; an `if` with any other body is not
-    valid in a `__GIMPLE`-tagged function (GIR stage 2a).  An exit
+    valid in a `__GIMPLE`-tagged function (doc/GIR.md, stage 2a).  An exit
     that leaves a try/with frame goes through `gen._cond_goto` /
     `gen._goto` instead, which run the frame's teardown."""
     i = Instr('cgoto')

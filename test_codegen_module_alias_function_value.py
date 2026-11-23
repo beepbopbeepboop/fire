@@ -32,7 +32,7 @@ CALL path uses (`funcs_shared.register_module_member_function`), so
 `_func_csym` gets the definer's qualifier + overload suffix and the
 `_gmp_emit_imported_symbol_stubs` pass emits the matching extern. A member
 the aliased module only RE-EXPORTS is resolved through the same hop walk
-(`_find_symbol_home_pair`), for both the VALUE and the
+(`_find_symbol_home_module` with `want_name`), for both the VALUE and the
 CALL spelling, including a re-export that RENAMES
 (`from impl import double_it as dt`).
 

@@ -28,229 +28,226 @@ New method added to `TestBridgeSimpset`:
 
 - Touches `formal/arm64_proof_gen.py::_gen_universal_e2e_cfg` only; uses existing `Rec1GlueGenAdvances`, `go_exit_cbz_taken`/`fall`, `hprior` machinery.
 
-## Status 2026-11-27: design guide (planning round, no generator change landed)
+## Status 2026-11-23 (round 1 of the split doc, `work-8058`): measured, root
+## cause restated, implementation guide; no emitter change landed
 
-Measured by reading `emit_block` (`formal/arm64_proof_gen.py` ~10850-12290) and
-generating a two-`if` fixture (`def two(n)`, 6 707 lines) and `bigbody`.
+No code changed this round.  The measurement below re-answers the doc's own
+question (`is the DFS per leaf the cost, and can a declaration-count assertion
+see the fix?`) and the answer changes the plan, so it is recorded here rather
+than re-derived next round.  The named command still does not pass.
 
-**What is already generic.** Every per-block `…_bN_runs` / `…_bN_mid` is
-quantified over the entry state (`∀ st, st.pc = start → …`), and `rec1_glue_gen`,
-`go_exit_cbz_taken/fall`, `go_exit_step` take the state as an argument. So the
-control walk has no need to be re-derived per path. What is per path is the
-emitter's recursion, which instantiates them at a path-specific state term.
+### What was measured (this tree, HEAD `07514d385`, generator only, no Lean)
 
-**Shape that composes (control half).** For an acyclic, call-free walk, per block
-`k` in reverse topological order emit
-`def R_k (s) : State` (the block's `qS` run, then `if cond then R_taken … else R_fall …`;
-`R` of a `RET` block is its run state), `def c_k (s) : Nat` (instructions consumed on
-that path), and one theorem
-`T_k : ∀ s f, s.pc = start_k → need_k ≤ f → arm64_go_exit s C EXIT f = arm64_go_exit (R_k s) C EXIT (f - c_k s)`
-plus `c_k s ≤ need_k` (one `split <;> omega`). `T_k` is `rec1_glue_gen` +
-`go_exit_cbz_*` + the IH `T_taken`/`T_fall`; a join block's `T_join` is used by both
-arms, so the declaration count is linear in blocks. Fuel is `∀ f ≥ need_k`, not an
-exact literal, because path costs differ at a join.
+Generation is cheap (`_generate` on all four fixtures in 2.4 s, 0.1 GB), so the
+growth curve is measurable directly.  `condK` is the `bigbody` program shape
+(`PROGRAMS["bigbody"]`) with K independent `if (n & 2**k) == 2**k` arms, so
+K = 6 is `bigbody` itself:
 
-**Why that alone does not close the bug (the wall).** The walk also carries VALUE
-facts the generic-state form cannot see:
-1. the `RET`'s `x30 = EXIT` (`hx30_k`) comes from the prologue's stack slot
-   surviving every block on the path;
-2. the stack-floor guard's dead trap arm (`_dead_edges`, `hguard_k`) is closed from
-   the concrete `Arm64State.init` memory;
-3. `hcond_k`/`hprior_k` tie each branch to the SOURCE condition on `n` and need the
-   path's `s_k` chain unfolded.
-These need a join invariant `Inv_k s` (slot holds EXIT, `s.sp`, locals' registers
-relate to `n`), stated per block, preserved by each block's `qS` chain, and used as
-premises of `T_k`. That is the "contract-shaped" proof in the part1 doc's step 2,
-and it is the real work: designing `Inv_k` per block from `_frame_read_addrs` /
-`_var_regs`, then re-deriving `_emit_terminal_flow` over `R_0 init` instead of over
-a path's `hsid` chain (64 leaves of terminal value flow remain for `bigbody`, now
-without the 894 advances).
+| K | proof lines | `have` | `hcond_` | `hprior_` | `hcert_` | `by_cases` | names inside terminal simp sets |
+|---|---|---|---|---|---|---|---|
+| 1 | 3 923 | 1 466 | 1 | 1 | 8 | 10 | 178 |
+| 2 | 7 329 | 2 893 | 3 | 5 | 25 | 31 | 548 |
+| 3 | 11 636 | 4 686 | 7 | 13 | 66 | 82 | 1 448 |
+| 4 | 18 482 | 7 473 | 15 | 29 | 163 | 205 | 3 664 |
+| 5 | 30 768 | 12 410 | 31 | 61 | 388 | 496 | 8 736 |
+| 6 | 55 788 | 22 361 | 63 | 125 | 901 | 1 171 | 20 544 |
 
-**Ordering constraint measured in earlier rounds.** `bigbody` dies at
-`bigbody_b40_self1` in the block-theorem PREFIX, before the universal theorem is
-read (third-round table). A compositional universal theorem cannot turn the named
-command green until the prefix is under the ceiling (part1 / parent doc's item 1,
-hoisting the `qS_k` chain facts). Do that first, then this.
+`bigbody` today: 55 788 lines, 1 156 theorems, 472 defs, 22 361 `have`s, 894
+`rec1_glue_gen` advances, 384 `by_cases` (= 6 conditions x 64 leaves).  The
+universal theorem body alone is 38 408 lines / 4.32 MB of the file's 5.57 MB
+(78 %); the largest single terminal `simp +decide only [...]` set is **321
+names / 5 135 bytes**.  Every quantity that is not the block count doubles per
+condition (`hcert` 163 -> 388 -> 901, ~x2.3/condition), which is the doc's
+claim, now with numbers.
 
-**Plan, files and tests.**
-1. Hoist per-block `qS_k` simplifications (`_gen_block_run`-side, parent doc item 1),
-   Lean-free pin + `bigbody` prefix measured under 6 GB.
-2. New `_gen_universal_walk_compositional` beside `_gen_universal_e2e_cfg` (not
-   inlined into its 3 200 lines), selected only for acyclic, call-free, non-contract
-   walks; `_gen_universal_e2e_cfg` keeps the DFS as fallback.
-3. Prototype in Lean by hand on `two` first (check with `lean`, ~minutes), then
-   `ifonly`/`condassign`/`elif3`, then `bigbody`.
-4. Add `TestBridgeSimpset.test_the_universal_proof_walks_blocks_once_not_per_leaf`
-   only together with the emitter, asserting per-block `T_k` count == block count
-   and that no `hsid_` chain is duplicated; the Lean half (`TestBridgeTypechecks`)
-   is what proves soundness, the text test alone would not.
+The universal theorem body references 301 **distinct** qS/qT names but
+**40 838 occurrences** of them (plus 4 346 `hsid_*` occurrences): the same
+chain is re-spelled once per leaf, which is why a distinct-name assertion would
+pass today and a total-occurrence one is the honest cost proxy (see Tests (d)).
 
-### Measurement 2026-11-27: the prefix alone fits; it is the universal theorem that breaks the budget
+The three path-dependent re-emissions per leaf are, in cost order:
 
-`bigbody`'s generated proof cut at line 15 126 (everything before
-`theorem bigbody_compiles_correctly_universal`, i.e. all 41 block certificates,
-`bigbody_prog`; the universal theorem's 38 000 lines dropped) checks CLEAN under
-`lean -j 4 -M 6144 -T 200000` with `lib/ProofLib.olean`: **0 errors, peak 4.7 GB
-(memcap), exit 0**. So the earlier "wall is in the block-theorem prefix" reading
-was the prefix's 4.7 GB baseline plus the universal theorem's growth hitting the
-ceiling at the first declaration after the baseline, not the prefix failing by
-itself. Consequence for the order above: step 1 (prefix hoist) is headroom, not a
-precondition; the compositional universal walk (step 2) is the fix, and it has
-~1.4 GB to live in at the current prefix cost. (Use the elan toolchain `lean`,
-`formal.lean.find_lean`, not `~/bin/lean`: the latter reports an incompatible
-`ProofLib.olean` header.)
+1. the terminal value flow -- one `simp +decide only [every hsid on the path,
+   every qS/qT on the path, arm64_reg, ...]` per leaf.  `qS_k` embeds
+   `qS_{k-1}`, so this term's work is quadratic in path length and it runs
+   2^K times;
+2. `hprior_<block>_<var>` (125 declarations on `bigbody`) and `hcond_<bi>` (63)
+   -- each proved by `rw [hsid_<pb>]; simp only [<that block's whole qS/qT
+   chain>, ...]`;
+3. the advance -- `hcert`/`hrun_ex`/`hsid`/`h_adv` plus the inline
+   `rec1_glue_gen` application, 894 times.
 
-## Status 2026-11-27 (later): compositional walk LANDED DISABLED; control half proven, value flow open
+### The trap in this doc's `## Acceptance` (a decision, not a detail)
 
-**Landed in `formal/arm64_proof_gen.py`** (`_gen_wp_walk`, wired into
-`_gen_universal_e2e_cfg` before the theorem header; off by default,
-`_WP_MIN_PATHS = 10**9`; enable with `_WP_MIN_PATHS = 5`). Per reachable block `k`:
-`def …_wp_k n s : Prop` (weakest precondition = the control structure), and
-`theorem …_T_k : ∀ s f, s.pc = start_k → need_k ≤ f → wp_k n s → match go_exit …`.
-A conditional whose two arms are straight (`seq`/`b`) chains to a common join is a
-DIAMOND: `wp_k n s := wp_join n (M_k (run_exit s))` with `def M_k t := if cond then
-armA t else armB t`, and each arm block gets `…_R_q` (a go_exit transport lemma);
-so a join's `T_j` is proved once. Dead guard edges become a conjunct, dead `cbz`
-arms `False`, the trap `BL` arm `True` (`none` arm), halt blocks use their halts
-certificate. Declined (falls back to the per-path walk): loops, calls, contracts,
-short-circuit conds, `svc` assumptions, multi-arg entries, frame/fuel variants.
-`lib/ProofLib.lean` gained `arm64_ite_<field>` (44), `arm64_ite_mem`,
-`mem_read_u64_ite`, `mem_write_u64_ite` (not `@[simp]`; the olean was rebuilt).
+(a)-(c) are all assertions about **declaration counts**.  The cheapest way to
+satisfy all three is to thread one symbolic state per block and merge a branch
+as `if c then sT else sF`.  That emission declares each advance, `hcond` and
+`hprior` once per block -- linear counts, a textually perfect "single chain" --
+while its *state terms* are nested `if`s with 2^K leaves.  Elaboration and
+kernel cost is exactly what the underlying bug is about (`bigbody` needs
+10.9 GB / >7200 s CPU to check, measured in the sixth round), so that emission
+can pass this doc's Done-when while making the wall no better -- and the
+term-doubling makes "worse" the likelier outcome.  The named test therefore
+needs a cost assertion that a term-exponential emission cannot satisfy;
+proposed shape in "Tests" below.
 
-**Measured (elan `lean`, `-M 6144`, olean built; harness: generate with
-`G._WP_MIN_PATHS=1`):**
-* `two` (2 `if`s): whole file checks, 0 sorry, 19 s, 3.5 GB peak.
-* `bigbody` (6 `if`s): file 53 534 -> ~15 950 lines; the prefix + every `T_k`/`R_k`
-  check (50 s, 4.9 GB peak). Only the terminal `hw : wp_0 n init` fails.
-* 3 `if`s: fully proved, 30 s. 4 `if`s: terminal `simp` exceeds the step budget;
-  at 6 `if`s with `maxSteps := 2e7` it exceeds 12 GB.
+### The machinery the doc cites does not exist yet (measured)
 
-**What is open (the next step, in order):**
-1. The terminal tactic. With ONE merged state the goal reduces to exactly the
-   source values (`(if n &&& 1 = 1 then 1 else 0) + … = mojo n`), so the value
-   flow IS compositional, but normalizing it in one `simp` blows up with the
-   number of diamonds. The last edit (uncommitted-untested at commit time) unfolds
-   ONE layer at a time (`repeat' first | apply And.intro | (rw [wp_k]; simp [...,
-   defs of block k, M_k, arm defs])`) so each `simp` sees a small normalized
-   state; check it on `ifs4`/`bigbody` first (`ifs$k` = k independent
-   `if (n & 2**i)` bodies, see the scratch `mk.py` recipe: `b_i = 1/0` locals,
-   `return b1 + … + bk`). If a layer still blows up, factor the merge's memory
-   (`mem_write_u64_ite` exists; the read side may need a `mem_read_u64` over
-   `mem_write_u64 (ite …)` lemma) or normalize the merged state with a named
-   lemma per block instead of `simp`.
-2. Then set `_WP_MIN_PATHS = 5`, add the Lean-free pin
-   `test_the_universal_proof_walks_blocks_once_not_per_leaf` (count of `_T_` theorems
-   == reachable blocks, no `hsid_` chain duplicated) and run
-   `test_formal_eval_eq_mojo_bridge.py` (Lean half) for the four fixtures.
-3. Corpus: every program with >= 5 CFG paths switches to this emission, so run the
-   arm64 formal sweep (`formal_sweep`, the integrator's) before leaving it on.
+- `lib/Refine.lean::walk_sound` is a stub: it binds `p`, `fuel`, `hstart`,
+  `hterm` and proves `arm64_go_exit st p.code p.exit fuel = some st` by
+  `exact hterm`.  The "generic CFG traversal" is not implemented.
+- `lib/Refine.lean::block_refines` is `hflow` (the simulation step is the
+  hypothesis).
+- `lib/Contracts.lean::runs_to_body` is the dylib lane and is **straight-line
+  only**: `ExportBody` holds one `Refine.Block` for an export's whole body and
+  `runs_to_body` composes `pcs.length` steps, so it cannot compose a branchy
+  CFG.  It is not the walk the doc needs.
 
-### Update 2026-11-27 (last measurement of the session): layer-at-a-time unfold, 4 `if`s
+So part2 owes a library half (a walk lemma and a state-summary lemma in
+`lib/Refine.lean`), not only a generator change.
 
-The terminal tactic now unfolds ONE layer per step (`repeat' first | apply And.intro
-| (simp only [wp_k]; try simp (disch := decide) [..., defs of block k, M_k, arms])`;
-`simp only`, not `rw`, because `rw`'s failed matches unfold both heads' bodies and
-hit the heartbeat budget). On the 4-`if` program this ELABORATES (no tactic error,
-~75 s) but the kernel then reports `(kernel) excessive memory consumption` on the
-universal theorem (6.0 GB peak): the `simp` proof terms over the growing merged
-state are too big to re-check. 3 `if`s still fits (4.3 GB total, prefix included).
-So the elaboration wall is gone and the remaining wall is KERNEL proof-term size.
-Next candidates, cheapest first: (a) make each layer its own top-level theorem
-`…_V_k : wp_k n s → (stated about the NORMALIZED state)` so the kernel checks one
-small term per layer instead of one big one; (b) state the merged state's
-field values as named lemmas per block (the invariant), proved once by `simp`, and
-rewrite with them; (c) replace `simp` by `rfl`/`decide` where the layer is closed
-arithmetic. Test on `ifs4` then `bigbody` (`_WP_MIN_PATHS` is still disabled).
+### Design the next round should execute (least-risk first; each step ships)
 
-### Update 2026-11-27 (very last): the kernel wall is proof-term DEPTH, not just size
+The sound way to get constant-size states -- and the only way that actually
+shrinks the wall -- is to stop folding the *path's* qS chain and instead carry
+a **per-block state summary**.  Each step below is generic in the block's
+*entry state*, so it is declared once per block, and each is provable from
+facts the file already emits.
 
-`ifs4` re-run with the generated-proof ceiling lifted (`-M 24000`, 30 GB memcap):
-it does not pass either, it fails with `(kernel) deep recursion detected` after
-121 s and 10.3 GB. So raising the memory budget is NOT a way out: the one-theorem
-chain of per-layer `simp` rewrites nests too deeply for the kernel. The split has
-to be real, one top-level declaration per layer, which means each layer's
-statement must be writable by the generator WITHOUT running `simp`. That needs
-a per-block invariant stated in closed form (what each merged state's register
-and stack-slot values are, as functions of `n`), e.g. emitted from the same
-per-block effect the run certificates already carry (`…_qS/qT` over a symbolic
-entry whose fields are named hypotheses), and then `V_k : Inv_k s -> Inv_next
-(M_k (e s))` proved once per block by `simp`. This is the "contract-shaped"
-design from the first guide; the measurements above are why it is required
-rather than optional. Do not retry bigger budgets, `maxSteps`, or one-theorem
-normalization.
+1. **Per-block effect summaries** (`{name}_b{bi}_sum_{loc}`), for each
+   register/flag the walk can need, generic in `s`:
+   `theorem {name}_b{bi}_sum_x20 (s) (hpc : s.pc = <entry>) :
+   ({name}_b{bi}_qT{m} s).x20 = <closed expression in s>`.  Proof: `simp only`
+   over the block's OWN qS/qT defs (the block's own section, max 24 transitions
+   on `bigbody`), no path.
+2. **Per-block condition fact** (`{name}_b{bi}_cond`), generic in `s`:
+   `(arm64_matches_condition idx (<the block's branch state>).nzcv = true) ↔
+   (<_src>)` under the register hypotheses the current per-path `hcond_<bi>`
+   takes from `hprior_*` (`hx19 : s.x19 = n`, ...).  Condition blocks in the
+   corpus: `bigbody` has 12 `cbz` blocks (the 7 source `if`s plus 5 stack-floor
+   guards), and the three fixtures have 2/2/4.  Only the source ones carry an
+   `hcond`.  This replaces the 63
+   `hcond`/125 `hprior` bodies above; the per-visit site becomes one line that
+   cites it after `rw [hsid_<bi>]`.  **Two shapes must not be generalised:**
+   when the branch is a short-circuit `and`/`or`'s own edge or the merge block,
+   `_sc_self`/`_sc_ctx` (in the cbz arm) pick the source operand and polarity
+   PER PATH -- `_cset_bi` is searched backwards along *this* path and its
+   `_cset_blk` may differ between paths (the `either.mojo` counterexample in
+   the source comment).  Those sites keep the per-path closure; only a block
+   whose terminator is the `if`'s own branch, with the cset in the same block
+   (every `bigbody`/fixture condition), gets the generic form.
+   `{name}_b{bi}_prior_{var}` is the same idea for the register facts:
+   `(s.xR = v) -> ((<exit_expr s>).xR = v)` per (block, var), one per block.
+3. **Per-block advance + identity** (`{name}_b{bi}_adv`, `{name}_b{bi}_eq`),
+   generic in `s` and `f`.  `{name}_b{bi}_runs`/`_mid` are *already* generic in
+   `st` (read out of the emitted text: `theorem bigbody_b2_runs (st : Arm64State)
+   (hpc : st.pc = 4294968500) : arm64_runs bigbody_code 24 st = some
+   ({ bigbody_b2_qT23 st with pc := 4294968596 })`, and `bigbody_b2_mid`
+   takes `(exit) (st) (hpc) (hexit)`), so step 3 is a two-line wrapper and its
+   statement is fixed by them:
 
-### Experiment 2026-11-27: hoisting each layer into an aux theorem (`layer` tactic)
+   ```
+   theorem bigbody_b2_adv (st : Arm64State) (f : Nat) (hpc : st.pc = 4294968500) :
+       arm64_go_exit st bigbody_code 4294970629 (f + 24) =
+         arm64_go_exit ({ bigbody_b2_qT23 st with pc := 4294968596 })
+           bigbody_code 4294970629 f := by
+     have hexit : ∀ p ∈ [4294968500, ..., 4294968592], p ≠ 4294970629 := by simp
+     have hg := rec1_glue_gen bigbody_code 4294970629 24 f st _
+       (bigbody_b2_runs st hpc) (bigbody_b2_mid 4294970629 st hpc hexit)
+     rw [show 24 + f = f + 24 from by omega] at hg
+     exact hg
+   ```
 
-Instead of stating each layer by hand, a small meta tactic hoists the proof step a
-tactic block produced into its own `mkAuxTheorem` (so the kernel checks one
-shallow theorem per layer and the main term is a chain of applications). It
-compiles on `lean` 4.32.2 and works on a toy goal (`example … := by layer (simp
-only [Nat.add_zero]); exact ⟨h, trivial⟩`):
+   and `{name}_b{bi}_eq : ∀ (st) (s') , arm64_runs C m st = some s' ->
+   s' = <exit_expr st>` (one `injection`, replacing today's per-visit
+   `hsid_<bi> := by injection ...`).  This is the advance half of the target
+   chain and makes `n_hcert == n_adv == #blocks` true by construction.
+   Steps 1-3 also give step 2 its concrete statement: the visited `hcond_2`
+   today is `(arm64_matches_condition 1 s_2.nzcv = true) ↔ ¬(((n &&& 1) = 1))`
+   with `s_2 = { bigbody_b2_qT23 st with pc := ... }`, proved by
+   `rw [hsid_2]; simp only [<b2 defs>, hprior_0_n, ...]`.  The generic form
+   states the same thing over `st` directly and needs `(hx19 : st.x19 = n)`
+   instead of `hprior_0_n`, so its proof is the SAME `simp only` with the
+   `rw [hsid_2]` step deleted; the per-visit site becomes
+   `have hcond_2 := bigbody_b2_cond n <state> <hpc> <hprior>`.
+   **Steps 1-3 are preparation, not the fix**: with them the DFS still emits
+   per-leaf site lines and the per-leaf terminal flow, so the doc's Done-when
+   cannot pass until step 4 lands.  Land them as infrastructure with their own
+   pins, not as a fix for this doc.
+4. **The walk**: replace `emit_block`'s recursion (`formal/arm64_proof_gen.py`,
+   `_gen_universal_e2e_cfg` L9 940-L13 157; `emit_block` L10 835-L13 157, a
+   2 322-line closure) with a loop over the topological block order carrying
+   `(state, fuel, inv)` per block, `inv` being the fold of step 1's summaries.
+   At a `cbz` block emit both `go_exit_cbz_taken`/`fall` edges and establish
+   the *same* next invariant on both arms with
+   `simp [hsrc_<bi>, hcond_<bi>, {name}_b{bi}_sum_*]`; the continuation below
+   the merge is emitted ONCE.  The terminal flow becomes
+   `simp only [inv, mojo, {name}_go, arm64_reg, ...]` with `inv` constant-size
+   instead of the path's 321-dictionary of qS/qT names.
 
-```lean
-open Lean Elab Tactic Meta in
-elab "layer " t:tacticSeq : tactic => do
-  let g ← getMainGoal
-  g.withContext do
-    let gty ← g.getType
-    let g' ← mkFreshExprSyntheticOpaqueMVar gty (← g.getTag)
-    let rest ← getGoals
-    setGoals [g'.mvarId!]
-    evalTactic t
-    let gs ← getGoals
-    let v ← instantiateMVars g'
-    let gsE := gs.map mkMVar
-    let lctx ← getLCtx
-    let used ← do
-      let mut st : CollectFVars.State := {}
-      st := collectFVars st (← instantiateMVars gty)
-      st := collectFVars st v
-      for e in gsE do st := collectFVars st (← instantiateMVars (← inferType e))
-      pure st.fvarSet
-    let mut fvs : Array Expr := #[]
-    for d in lctx do
-      if !d.isImplementationDetail && used.contains d.fvarId then fvs := fvs.push d.toExpr
-    let allArgs := fvs ++ gsE
-    let aux ← mkAuxTheorem (← mkForallFVars allArgs gty) (← mkLambdaFVars allArgs v)
-    g.assign (mkAppN aux allArgs)
-    setGoals (gs ++ rest)
-```
+Ordering: 1, 2, 3 land *inside* the existing DFS (each independently pinnable;
+the three fixtures keep typechecking), 4 lands last behind a module-level flag
+(`_WALK_COMPOSITIONAL`) so a regression bisects to the switchover.  Do not
+edit `_gen_run_cert`'s block-prefix emission: that section is part1's lane
+(`bug:FORMAL_eval_eq_mojo_bridge_red_on_head-part1`).  `_gen_universal_e2e_cfg`
+has three call sites that must keep the old shape until they are moved
+deliberately: `generate_arm64_proof` (L16 096, the ordinary arm64 lane -- every
+proof in `formal/examples/`, so step 4's real gate is the integrator's
+`formal_sweep`, not the three fixtures), `_frame_section` (L16 974, methods with
+a frame contract) and `_dylib_total_proof` (L17 279, the dylib halts theorem).
+`emit_runs` (L12 291, ~600 lines) is the RECURSION contract's separate per-path
+`arm64_runs` DFS: `bigbody` is not recursive and does not use it, but recursive
+functions' contracts do, so step 4 must either cover it (it composes
+`arm64_runs` along one path and is the easier half) or state in its commit why
+it is out of scope.
 
-Applied to every layer of the 4-`if` proof (`| (layer (simp only [wp_k]; try simp …))`)
-it does NOT fix it: the failures move INSIDE single layers (`(kernel) excessive
-memory consumption` on the aux theorem of a layer, plus one `maxRecDepth`). So the
-per-layer `simp` proofs are themselves too heavy for the kernel once the state
-carries the full write-chain memory and the 44-field record, which means the
-invariant approach (state only what each layer changes, as closed forms over `n`)
-is required, not just a split. Evidence the heavy part is the memory term: the
-guard/flag reasoning is closed arithmetic and cheap; every layer re-proves
-`mem_read_u64 (mem_write_u64 …)` address side conditions with `disch := decide`
-over the whole chain. Next experiment: give `simp` a SMALL memory by abstracting
-the stack frame as named slots (`mem_write_u64`'s base as a variable `m0` with the
-read-after-write facts for the frame slots proved once), so layers rewrite over
-`m0` plus a handful of writes instead of a growing lambda chain.
+### Tests that will prove it
 
-### Experiment 2026-11-27 (b): straight-line `layer` script, `-M 24000` — a SINGLE layer already fails
+`TestBridgeSimpset.test_the_universal_proof_walks_blocks_once_not_per_leaf`
+(the doc's Done-when) with (a)(b)(c) **plus**:
 
-The `repeat'` loop was replaced by a straight-line script (one `layer (simp only
-[wp_k]; try simp …)` per block in chain order, `try (apply And.intro;
-rotate_left)` after each; `swap` is Mathlib, use `rotate_left`). On the 4-`if`
-program with the ceiling lifted (`-M 24000`, 14.6 GB, 364 s) the failures are
-`(kernel) deep recursion detected` on the aux theorems of the FIRST layers
-(lines 11074, 11076: blocks 0 and the first diamond), plus one `maxRecDepth` at a
-later line. With `-M 6144` the same layers report `excessive memory` instead.
-Both readings say the same thing: the cost is inside ONE layer's `simp` proof
-(the prologue / first diamond), not in how many layers there are, so splitting
-the chain further cannot fix it. The prologue stores `b1..b4 = 0`, so layer 0's
-term already carries a ~15-write `mem_write_u64` chain and `simp (disch :=
-decide)` proves one address inequality per link per read; `two`/3 `if`s fit,
-4 do not.
+- (d) **cost**: count *occurrences*, not distinct names -- today the universal
+  theorem body mentions 301 distinct qS/qT names but **40 838 times** (64
+  leaves x ~321, plus the `hsid_*` uses: 4 346 occurrences), so a distinct-name
+  assertion would pass today and prove nothing.  Read the declared set from the
+  file (`def {name}_b\d+_q[ST]\d+`) and assert
+  `len(re.findall(r"\b(?:{name}_b\d+_q[ST]\d+|hsid_\d+)\b", body))
+   <= 4 * n_declared` (today 45 184 vs 1 204).  A per-leaf emission fails it; a
+  term-exponential `if`-merged chain fails it too, because its terms still
+  spell each leaf's chain out.
+- (e) **term size ratchet**: `cond6`'s generated proof bytes <= 2 MiB (today
+  5.57 MB).  A declaration-count-only change cannot pass this while keeping
+  the if-nested states.
+- (f) a **4-condition fixture** (`cond4`, 18 482 lines today) gets a fresh Lean
+  verdict in `TestBridgeTypechecks` (`check_proof_cached`, no cache).  A
+  4-condition proof checks in seconds at <1 GB -- the three existing fixtures
+  measured 0.5-2.2 GB -- so this is the cheapest Lean witness that the walk
+  composes, whereas `bigbody` needs the 16 GB / 14 400 s CPU the sixth round
+  measured.  `bigbody` stays text-only in the light loop and is the
+  integrator's heavy check.
 
-Next, in order (each a 2-minute Lean run on `ifs4` with only layer 0 kept and the
-rest `sorry`): (1) bisect which lemma in the layer-0 simp set makes the term deep
-by dropping `mem_read_after_write_u64_ne`/`…_two_writes_same`/the `arm64_ite_*`
-group; (2) replace `disch := decide` by a discharger that proves the address
-inequality by `omega` on the toNat arithmetic (shallow proof) and check kernel
-depth; (3) if the chain itself is the problem, abstract the prologue's stores as
-named slots so layer 0 normalizes `mem_write_u64` over a variable base. Do not
-retry more splitting or bigger `-M`.
+Existing pins must keep passing unchanged:
+`test_the_block_advance_applies_its_runs_certificate_once` (n_hcert == n_adv),
+`test_the_code_image_is_read_per_block_not_walked_flat`,
+`test_the_decode_lemmas_stop_at_the_executable_region`,
+`test_step_lemma_facts_are_decided_and_decoded_not_recomputed`.
+
+### Decisions this round does not make
+
+1. Is the sharpened Done-when above (cost assertion + a 4-condition Lean
+   verdict) accepted for part2?  Without it, a term-exponential emission passes
+   the doc as written and the memory wall it exists for is untouched.
+2. Is `lib/Refine.lean` (walk + state summaries) part2's lane?  It is not
+   claimed by any other worker as of 2026-11-23; it is the library half of this
+   doc and step 4 cannot be stated without it.
+
+### Verified this round
+
+- `python3 tools/memslot.py --gb 8 --label bridge-nobt -- python3 -m pytest
+  test_formal_eval_eq_mojo_bridge.py -k "not BridgeTypechecks" -q` =>
+  `29 passed, 7 skipped, 1 deselected, 8 subtests passed in 4.05 s`, peak
+  0.5 GB.  The 7 skips are the Lean-dependent classes in this environment.
+- The growth table above is a fresh generation of `cond1`..`cond6` through
+  `test_formal_eval_eq_mojo_bridge.py::_generate`; the per-fixture declaration
+  census was read from the generated `.lean` text.
+- No Lean verdict was produced or needed: no emitter change landed.

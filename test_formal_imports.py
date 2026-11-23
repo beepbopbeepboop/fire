@@ -226,7 +226,7 @@ def fresh_cas():
 
 def build(root, name, expect_ok=True, arch=None):
     out = os.path.join(root, name)
-    argv = ["build", "--formal", "--no-prove", "-n", "10", "-o", out]
+    argv = ["build", "--formal", "--no-prove", "-o", out]
     if arch:
         argv.append(f"--backend={arch}")
     argv.append(os.path.join(root, name.replace(".aout", ".mojo")))
@@ -521,14 +521,11 @@ def test_dependencies_linked_first(tmpdir, _shared):
     fresh_cas()
     _result, out = build(root, "prog.aout")
     r = subprocess.run(["otool", "-L", out], capture_output=True, text=True)
-    # Look for the actual dylib names in the @rpath entries
-    lines = [l for l in r.stdout.splitlines() if "@rpath/" in l and ".dylib" in l]
+    lines = [l for l in r.stdout.splitlines() if "formal-imports" in l]
     check(len(lines) == 2, f"expected both module dylibs on the link line, "
                            f"got {lines}")
-    # Extract just the dylib name from @rpath/name.dylib
-    leaf_name = os.path.basename(module_dylib("leaf"))
-    pkg_name = os.path.basename(module_dylib("pkg"))
-    check(leaf_name in lines[0] and pkg_name in lines[1],
+    check(os.path.basename(module_dylib("leaf")) in lines[0]
+          and os.path.basename(module_dylib("pkg")) in lines[1],
           f"dependencies must be linked before their dependents; got {lines}")
 
 
@@ -2076,12 +2073,7 @@ CAPABILITY_SIBLINGS = {
     "_socket": ("socket", "unreachable"),
     "_warnings": ("warnings", "unreachable"),
     "_locale": ("locale", "unreachable"),
-    # `asyncio` became `admitted` on 2026-12-01 (a source with three declared
-    # contracts), and `capability_sibling_tier` maps an admitted sibling to
-    # `modelled` rather than to itself — the private name has no source of its
-    # own. That is the `_ctypes` shape one row down: the capability is
-    # reachable in principle, and nothing here implements the accelerator.
-    "_asyncio": ("asyncio", "modelled"),
+    "_asyncio": ("asyncio", "unreachable"),
     "_bisect": ("bisect", "modelled"),
     "_ctypes": ("ctypes", "modelled"),        # `admitted` -> reachable, not absent
 }
@@ -2293,15 +2285,9 @@ def test_every_name_has_one_named_verdict_and_no_answer_is_an_absence(
          "a source AND `@admitted` contracts for the operations whose answer is "
          "a host fact"),
         ("copy", "written", "formal/hostmods/copy.mojo answers it"),
-        # `asyncio` sat in `HOST_UNREACHABLE` until 2026-12-01 and moved to
-        # `HOST_ADMITTED` when `formal/hostmods/asyncio.mojo` landed with three
-        # declared contracts: the event loop and a thread ARE objects this
-        # image does not have, and the module answers under trust anyway. The
-        # object half of the old row is still true — which is why the answer is
-        # `admitted` and not `written`.
-        ("asyncio", "admitted",
-         "a source AND `@admitted` contracts for the event loop and task "
-         "scheduling, whose answers this image cannot compute"),
+        ("asyncio", "unreachable",
+         "in HOST_UNREACHABLE: an event loop and a thread are objects this "
+         "image does not have"),
         ("binascii", "unclassified",
          "CPython ships it, no source here, no tier: the queue "
          "`FORMAL_stdlib_module_names_are_not_classified.md` carries"),
