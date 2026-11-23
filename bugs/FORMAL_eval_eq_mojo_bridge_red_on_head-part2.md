@@ -381,3 +381,83 @@ has to be re-measured before it gates step 4, and the honest figure for a
    `either.mojo` counterexample in round 1's step 2).
 3. Then step 4's loop behind `_WALK_COMPOSITIONAL`, with the three call sites
    unswitched until the corpus is re-measured.
+
+## Status 2026-11-23 (round 3, `work-8078`): step 1's RHS is settled by reading
+## the emitted defs; design fixed, nothing landed in the emitter
+
+Planning round (output 3).  The Done-when test still cannot pass and no emitter
+change is made.  What this round pins is the one fact step 1 depends on, measured
+on a fresh `ifonly` generation (`formal.build.compile_formal`, `prove=True`,
+no Lean run), so the next round does not have to re-derive it.
+
+### Measured
+
+- A block's run-exit state is `{ <B>_qT<m-1> st with pc := <exit> }`:
+  `ifonly_b0_runs` (9 steps) has `= some ({ ifonly_b0_qT8 st with pc := 4294968440 })`,
+  and `ifonly_b0_eq` states `s' = ({ ifonly_b0_qT8 st with pc := 4294968440 })`.
+  Every register the block writes is therefore a field of one of that block's
+  OWN `_qT{k}` defs, and every def's body is already emitted as Lean text.
+- Each `_qT{k}` body is a single state update of the form
+  `arm64_set_reg r (qS{k} st) <expr>` (or a `{ (qS{k} st) with sp := …, mem := … }`
+  for stores, or `… with nzcv := arm64_subs_flags …` for flag setters), and
+  `_qS{k}` is `{ _qT{k-1} st with pc := <next> }`.  So the value of register `r`
+  after the block is fixed by the LAST def in the block that writes `r`; every
+  read inside that def is a reference to an earlier `_qS`/`_qT` of the same block.
+- The `ifonly` block 0 writes x29, x30 (the frame store), x19, x20, x17, x16, sp
+  and nzcv (`qT0` ... `qT8`).  The last writer of x20 is `ifonly_b0_qT2`, of x19
+  `qT3`, of x17 `qT8` (via `qT5`, `qT4`, `qT7`).
+
+### Why step 1 is NOT a `simp only` over the path (correction to round 2's wording)
+
+Round 2 says `{name}_bN_sum_{reg}` is "proof `simp only` over that block's own
+`_qS/_qT` defs".  That is right for the PROOF and wrong for the STATEMENT if
+the statement is written as `arm64_reg r (exit st) = arm64_reg r (exit st)`
+(tautology, pins nothing).  The statement must name the value without naming
+the exit state:
+
+    theorem {name}_bN_sum_x{r} (st : Arm64State) (hpc : st.pc = <entry>)
+        [hjump] [svc] :
+        arm64_reg {r} ({name}_bN_exit st) = <last-writer expr over st>
+
+where `<last-writer expr>` is the text of the last `_qT{k}` body that writes
+`r`, with its `(qS{k} st)` references kept as they are (they are the block's
+own defs, constant per block, NOT a path).  Its proof is the same
+`rw [{name}_bN_runs …]`-then-`simp only [{name}_bN_qS*, {name}_bN_qT*, arm64_reg, arm64_set_reg]`
+the `_runs` proof already uses.  A register the block does not write needs no
+summary: its value is `arm64_reg r st` by the same unfolding, and the walk
+already has that fact from `_qS0`.
+
+### Implementation plan for step 1 (exact)
+
+1. `formal/arm64_proof_gen.py::_gen_run_cert`: it already builds the per-step
+   `_qT{k}` bodies as strings.  Record, per block, `last_writer[r] = (k, body)`
+   for each written register (the register field the body's `arm64_set_reg r`
+   or `with x…` names; stores and flag setters write `sp`/`mem`/`nzcv` and are
+   summarised for `sp` and `nzcv` only if the walk reads them).  Return it as a
+   fifth/sixth value, or derive it from `words` in a helper beside
+   `_gen_block_walk_lemmas`: do NOT parse the emitted Lean text.
+2. `_gen_block_walk_lemmas` (the round 2 helper) emits, per (block, written reg
+   the walk reads: at least `x0`, per the terminal value flow), one
+   `{S}_sum_x{r}` theorem with the statement above.  `S` is `{name}_bN`.
+3. Proof text: `rw [{S}_runs st hpc …]` then `simp only [<the block's own qS/qT
+   names>, arm64_reg, arm64_set_reg]`; if the simp leaves a goal, the `hsid`
+   chain is NOT the fallback — report it.
+4. Pins (text, in `test_formal_eval_eq_mojo_bridge.py::TestBridgeSimpset`,
+   beside the round 2 `_adv`/`_eq` pin): (i) one `_sum_x0` per certified block
+   that writes `x0`, (ii) its RHS mentions no `_exit` / no `hsid_`, (iii) its
+   statement is generic in `(st)`.
+5. Light Lean witness: `ifonly` (2 leaves, ~50 s, < 2 GB) checked with `lean`
+   directly, LEAN_PATH = this tree's `lib`, after `_sum_x0` lands.  That is the
+   only kernel verdict this step needs; `bigbody` stays the integrator's check.
+
+### Decisions this round does not make (unchanged from round 2)
+
+- Whether the walk (step 4) is the part2 lane's to write, and whether
+  `lib/Refine.lean`'s `walk_sound` stub is part2's (round 1 decision 2).
+- Whether the sharpened Done-when (round 1 decision 1) is accepted.
+
+### Verified this round
+
+- `python3 .tmp/gen_ifonly.py` (generation only, scratch script under
+  `.tmp/`, git-ignored): `ifonly` generated, 3 401 lines, `ifonly_b0_qT0`..`qT8`,
+  `ifonly_b0_runs` / `_adv` / `_eq` as quoted above.  No Lean run, no code change.
