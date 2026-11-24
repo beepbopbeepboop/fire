@@ -519,6 +519,78 @@ class TestBridgeSimpset(unittest.TestCase):
             r"ifonly_b\d+_adv [^\n]* hpc_\d+ hjump_\d+",
             "a visit does not pass the RET block's `hjump` to its advance")
 
+    def test_the_state_summaries_are_declared_per_block_for_x0(self):
+        """One `{S}_sum_x0` per certified block that writes x0, and nothing else.
+
+        The compositional walk (step 1 of
+        bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md) composes the
+        value flow from per-block facts, not from the path's re-spelled chain.
+        The fact it needs is the block's x0 effect: `arm64_reg 0 (exit state)
+        = <the last writer of x0, over the block's own defs>`.  It is generic
+        in the entry state, proved from the block's own `_qS/_qT` defs -- no
+        path, no `hsid` chain -- so the walk can cite it as a constant-size
+        fact instead of re-unfolding the path.
+
+        Three pins, all text: (i) one theorem per certified block that writes
+        x0 (derived from the defs text, not from the walk's own accounting);
+        (ii) the theorem mentions no `_exit`/`hsid_` -- the RHS is the block's
+        own last-writer expression; (iii) the statement is generic in `st` --
+        no concrete state literal, no `Arm64State.init`.
+
+        The walk does NOT cite these yet: the DFS still re-emits the value
+        flow per leaf, so they are preparatory declarations (step 4 is what
+        wires them in).  This pins the shape that step 4 composes.
+        """
+        text = _read(self.proofs["bigbody"])
+        lemmas = _lemmas(text, "bigbody")
+        # The blocks with a runs certificate, and the x0-writing spellings
+        # `_step_rhs` emits (a `arm64_set_reg 0` application, including the
+        # record-update form a pair load produces).
+        n_runs = sum(1 for k in lemmas
+                     if re.fullmatch(r"bigbody_b\d+_runs", k))
+        self.assertGreater(n_runs, 1, "bigbody declares no block certificates")
+        x0_blocks = set()
+        for m in re.finditer(
+                r"def bigbody_b(\d+)_qT\d+ \(st : Arm64State\) : Arm64State "
+                r"(?::=|->)\n(.*?)\n(?=def |theorem |/--|$)",
+                text, re.S):
+            bi, body = int(m.group(1)), m.group(2)
+            if "arm64_set_reg 0 " in body or "x0 :=" in body:
+                x0_blocks.add(bi)
+        sums = {k: v for k, v in lemmas.items()
+                if re.fullmatch(r"bigbody_b\d+_sum_x0", k)}
+        sum_blocks = {int(re.fullmatch(r"bigbody_b(\d+)_sum_x0", k).group(1))
+                      for k in sums}
+        self.assertEqual(
+            sum_blocks, x0_blocks,
+            "the `_sum_x0` theorems are not one per certified block that "
+            "writes x0: missing " + str(sorted(x0_blocks - sum_blocks))
+            + ", unexpected " + str(sorted(sum_blocks - x0_blocks)))
+        self.assertGreater(len(sums), 0, "bigbody emits no `_sum_x0` at all")
+        # One per block, no duplicates.
+        self.assertEqual(len(sums), len(sum_blocks),
+                         "duplicate `_sum_x0` theorems for one block")
+        for name, block in sorted(sums.items()):
+            with self.subTest(lemma=name):
+                self.assertRegex(
+                    block,
+                    r"theorem bigbody_b\d+_sum_x0 \(st : Arm64State\)"
+                    r" \(hpc : st\.pc = \d+\) :",
+                    "the summary is not generic in the entry state: it does "
+                    "not bind `st` as a free variable with the entry pc fact")
+                self.assertNotRegex(
+                    block, r"Arm64State\.init",
+                    "the summary's statement specialises the entry state")
+                self.assertNotRegex(
+                    block, r"_exit\b|hsid_",
+                    "the summary's RHS mentions `_exit` or an `hsid_` fact: "
+                    "the RHS is the block's own last-writer expression over "
+                    "the block's own defs, never the path")
+                self.assertRegex(
+                    block, r"arm64_reg 0 \(",
+                    "the summary does not state an `arm64_reg 0` read of the "
+                    "exit state")
+
 
 class TestBridgeTypechecks(unittest.TestCase):
     """The bridge must actually close, with no hole left behind."""

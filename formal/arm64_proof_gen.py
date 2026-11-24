@@ -6416,12 +6416,37 @@ def _lean_paren_end(s: str, i: int) -> int:
     return -1
 
 
+def _lean_brace_end(s: str, i: int) -> int:
+    """Index just past the `}` matching the `{` at `s[i]`, or -1 if unbalanced."""
+    depth = 0
+    while i < len(s):
+        if s[i] == "{":
+            depth += 1
+        elif s[i] == "}":
+            depth -= 1
+            if depth == 0:
+                return i + 1
+        i += 1
+    return -1
+
+
 def _lean_term_end(s: str, i: int) -> int:
-    """Index just past the Lean term starting at `s[i]` (one paren group or atom)."""
+    """Index just past the Lean term starting at `s[i]` (one paren group, one
+    brace group or one atom).
+
+    The brace group is the `Arm64State` record update the flag-setting forms
+    spell their state as -- `arm64_set_reg 0 { s with nzcv := … } <value>` --
+    so a reader that only handled the paren group read the value of an
+    `arm64_set_reg` whose state argument is a record update as a `{ … }`
+    atom and returned garbage for it (measured on `bnot_align`'s block 2).
+    """
     while i < len(s) and s[i] == " ":
         i += 1
     if i < len(s) and s[i] == "(":
         end = _lean_paren_end(s, i)
+        return len(s) if end < 0 else end
+    if i < len(s) and s[i] == "{":
+        end = _lean_brace_end(s, i)
         return len(s) if end < 0 else end
     j = i
     while j < len(s) and s[j] not in " )":
@@ -7129,6 +7154,77 @@ def _gen_run_cert(name: str, words: dict, base: int, tag: str, run_pcs: list,
             A("    exact hk")
     def_names = [f"{S}_qS0", f"{S}_qT0"] + [f"{S}_qS{k}" for k in range(1, m)] + [f"{S}_qT{k}" for k in range(1, m)]
     return "\n".join(L), f"{S}_runs", f"{S}_mid", exit_expr, def_names, (idx_last == 0)
+
+
+def _gen_block_state_summaries(name: str, words: dict, tag: str,
+                               run_pcs: list, exit_expr: str,
+                               regs=(0,)) -> str:
+    """Emit one `{S}_sum_x{r}` theorem per register the block writes.
+
+    The per-block state summary the compositional walk composes (step 1 of
+    `bugs/FORMAL_eval_eq_mojo_bridge_red_on_head-part2.md`): a fact about the
+    value the block leaves in a register, generic in the entry state, proved
+    from the block's OWN `_qS/_qT` defs -- no path, no `hsid` chain.  A
+    summary the terminal value flow can cite is a constant-size fact about
+    the block's effect, where today's flow re-spells the whole path.
+
+    The statement is `arm64_reg {r} ({exit_expr}) = <last-writer expr>`, where
+    `<last-writer expr>` is the text of the LAST step of the block whose
+    effect writes `r` (`_written_expr` reads the `_step_rhs` spelling), with
+    its `({S}_qS{k} st)` references kept as they are.  A register the block
+    writes but `_written_expr` cannot read is SKIPPED, not stated falsely --
+    a summary the walk cannot use would be worse than none.  Nothing is
+    emitted when no register is summarised, so a block with nothing to say
+    gets no dead declarations.
+
+    `regs` is the set of registers to summarise.  The terminal value flow
+    reads x0, so the walk asks for exactly that today; the helper is generic
+    over registers so a later step can add one without a second
+    implementation.  `exit_expr` is `_gen_run_cert`'s run-exit state
+    expression, used verbatim -- it is already generic in `st`.
+
+    Deliberately NOT wired to the walk yet: the DFS still re-emits the value
+    flow per leaf, so these declarations are unused by the proof body.  They
+    are emitted beside the certificate and the `_adv`/`_eq` pair they are the
+    preparation for; the walk (step 4) cites them instead of re-unfolding the
+    path.
+    """
+    S = f"{name}_{tag}"
+    m = len(run_pcs)
+    last_writer = {}
+    for k, pc in enumerate(run_pcs):
+        w = words[pc]
+        idx = _step_branch_index(w)
+        rhs = _step_rhs(w, idx)
+        if rhs is None:
+            continue
+        wr = _regs_written(w, idx)
+        if wr is None:
+            continue
+        for r in wr:
+            if r not in regs:
+                continue
+            expr = _written_expr(rhs, r)
+            if expr is None:
+                continue
+            expr = re.sub(r"\bs\b", f"({S}_qS{k} st)", expr)
+            last_writer[r] = expr
+    if not last_writer:
+        return ""
+    def_names = ([f"{S}_qS0", f"{S}_qT0"]
+                 + [f"{S}_qS{k}" for k in range(1, m)]
+                 + [f"{S}_qT{k}" for k in range(1, m)])
+    out = []
+    A = out.append
+    for r in sorted(last_writer):
+        A("/-- The block's x" + str(r) + " summary: the value the block "
+          "leaves in x" + str(r) + ". -/")
+        A(f"theorem {S}_sum_x{r} (st : Arm64State) (hpc : st.pc = {run_pcs[0]}) :")
+        A(f"    arm64_reg {r} ({exit_expr}) = {last_writer[r]} := by")
+        A("  simp only [" + ", ".join(def_names) + ", arm64_reg, arm64_set_reg, "
+          "arm64_set_reg_reg_eq]")
+        A("")
+    return "\n".join(out)
 
 
 def _gen_block_walk_lemmas(S: str, cert_name: str, mid_name: str, exit_expr: str,
@@ -10474,6 +10570,12 @@ def _gen_universal_e2e_cfg(name: str, code: bytes, base: int, func_entry: int,
         A(_gen_block_walk_lemmas(
             f"{name}_b{bi}", cert_name, mid_name, exit_expr, run_pcs, exit_pc,
             code_name, is_ret, _svc_hyp if _svc_assumed_for(run_pcs) else None))
+        # The block's register summaries, beside the advance/identity they
+        # prepare: one `_sum_x{r}` per written register the walk reads (x0
+        # today), generic in the entry state, proved from the block's own defs.
+        # Not wired to the walk yet -- the DFS still re-emits the value flow.
+        A(_gen_block_state_summaries(
+            name, words, f"b{bi}", run_pcs, exit_expr))
         A("")
     A("")
 

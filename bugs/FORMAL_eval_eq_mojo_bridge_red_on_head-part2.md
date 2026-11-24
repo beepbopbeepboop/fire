@@ -461,3 +461,100 @@ already has that fact from `_qS0`.
 - `python3 .tmp/gen_ifonly.py` (generation only, scratch script under
   `.tmp/`, git-ignored): `ifonly` generated, 3 401 lines, `ifonly_b0_qT0`..`qT8`,
   `ifonly_b0_runs` / `_adv` / `_eq` as quoted above.  No Lean run, no code change.
+
+## Status 2026-11-23 (round 4): step 1 landed -- per-block `_sum_x0` summaries
+## beside the certificates; the walk is unchanged and Done-when still fails
+
+Step 1 of the design is in the tree.  `_gen_block_state_summaries` (beside
+`_gen_block_walk_lemmas`) emits, per certified block that writes `x0`, one
+
+    theorem {name}_b{bi}_sum_x0 (st : Arm64State) (hpc : st.pc = <entry>) :
+        arm64_reg 0 (<exit_expr>) = <last-writer expr over the block's own defs>
+
+where `<last-writer expr>` is the text of the LAST step of the block whose
+effect writes `x0` (`_written_expr` reads the `_step_rhs` spelling), with its
+`({S}_qS{k} st)` references kept as they are.  The proof is
+`simp only [<the block's own qS/qT defs>, arm64_reg, arm64_set_reg,
+arm64_set_reg_reg_eq]` -- no path, no `hsid` chain, no `_runs` application
+(the fact is a pure equation over the defs, true for any `st`).  Nothing is
+emitted for a block that writes no summaryable `x0` (a block with nothing to
+say gets no dead declarations); a register the block writes but `_written_expr`
+cannot read is SKIPPED, not stated falsely.  x0 is the register the terminal
+value flow reads, so that is the set the walk asks for today; the helper is
+generic over registers so a later step can add one without a second
+implementation.
+
+The declarations are NOT wired to the walk: the DFS still re-emits the value
+flow per leaf, so the terminal flow keeps its 321-dictionary of qS/qT names.
+They are preparation for step 4, exactly as round 1's design orders.
+
+### Two bugs this round fixed in the helpers
+
+1. `_lean_term_end` did not handle the `{ ... }`-led first term of an
+   `arm64_set_reg r <record-update> <value>` body -- the spelling the
+   flag-setting forms emit (`arm64_set_reg 0 { s with nzcv := … } (…)`).  It
+   read the `{ ... }` group as an atom and stopped at the first space, so
+   `_written_expr` returned garbage for a block whose last `x0` writer was an
+   `ADDS`/`SUBS`-with-flags instruction (measured on `bnot_align`'s block 2:
+   the generated theorem read `arm64_reg 0 (…) = (main_b2_qS6 st) with nzcv
+   := … } (arm64_reg 0 …)`, a syntax error Lean rejects).  The fix adds
+   `_lean_brace_end` and routes a `{`-led term through it.  The x16 reg chain
+   (`_emit_reg_chain`) never hit the broken case -- every corpus x16 writer
+   spells its state argument as a paren group -- so the fix changes no existing
+   text.  It is what lets the x0 summary be stated honestly for flag-setting
+   blocks at all.
+2. No other helper changed.  `_gen_run_cert`, `_gen_block_walk_lemmas` and
+   the DFS are untouched; the emission site only ADDS the summaries beside the
+   `_adv`/`_eq` pair.
+
+### Measured on this tree (generation only, no Lean except the one light witness)
+
+`bigbody` (64 leaves): 30 `_runs` certificates, 28 blocks write `x0`, 28
+`_sum_x0` theorems -- one per x0-writing block, none for the prologue (b0,
+frame stores only) or the epilogue (b40, frame restores).  The file grows from
+5.37 MB to 5.38 MB.  `ifonly`: 3 summaries (b2/b3/b4); `condassign`: 3 (b2/b3/b4);
+`elif3`: 7 (b2/b3/b4/b5/b6/b7/b8); `bnot_align`: 3 (b2/b3/b4), the block whose
+last x0 writer is the flag-setting `ADDS`.  The pin
+`test_the_state_summaries_are_declared_per_block_for_x0` derives the expected
+set from the defs text (`arm64_set_reg 0 ` / `x0 :=` in any `_qT` body) and
+requires exactly one theorem per such block, RHS-free of `_exit`/`hsid_`,
+generic in `st`, and a literal `arm64_reg 0 (` read of the exit state.
+
+### Light Lean witness (the doc's step-1 witness, run)
+
+`lib/ProofLib.olean` was built by `ensure_library` (one ~80 s build, a few GB),
+then `lean .tmp/sumgen-ol3qb0zz/ifonly_proof.lean` (LEAN_PATH = this tree's
+`lib`) => rc=0, 0 errors, 0 sorries reported.  That is the ifonly proof as
+emitted by the updated generator, `_sum_x0` theorems included.  `bigbody`
+stays the integrator's check (it breached the 8 GB ceiling in round 2 and
+needs the same 10.9 GB).  `bnot_align` (arm64) checked rc=0 with its
+`_sum_x0` in place -- the one corpus shape whose x0 writer is the
+`{`-led spelling.
+
+### What still has to happen (unchanged from round 3)
+
+1. **Step 2** (per-block generic `_cond`) is NOT landed.  It is what removes
+   the `hcond`/`hprior` closure (cost item 2).
+2. **Step 4** (the walk) is NOT landed: the DFS is still one `by_cases` per
+   condition with the whole continuation re-emitted per leaf.  The `_sum_x0`
+   summaries are exactly what it composes at the terminal flow.
+3. The doc's Done-when test is still not written and still cannot pass.  The
+   cost assertions (d)/(e) are still red by construction.
+4. **Library half**: `lib/Refine.lean`'s `walk_sound`/`block_refines` stubs
+   are still stubs (round 1's measurement); step 4 needs the block-sequence
+   walk lemma there.  Not claimed by another lane when this round started.
+
+### Verification this round
+
+- `python3 tools/memslot.py --gb 8 --label full -- python3 -m pytest
+  test_formal_eval_eq_mojo_bridge.py -k "not BridgeTypechecks" -q` =>
+  `38 passed, 1 deselected, 108 subtests passed` (includes
+  `TestBitwiseNotTheRunTestTypechecks`, which exercises the `_lean_term_end`
+  fix end-to-end: `bnot_align` on arm64 and x86_64, `bnot` on both).  The
+  7-8 Lean-dependent tests in the `BridgeTypechecks` class stay deselected:
+  they check `bigbody`, which this lane cannot check.
+- `python3 tools/memslot.py --gb 8 --label callproof -- python3 -m pytest
+  test_formal_call_proof_gen.py -k "UniversalWalk or walk" -q` =>
+  `10 passed, 295 deselected`.
+- Lean (rc=0): the updated `ifonly` proof and the updated `bnot_align` proof,
+  both as generated by the updated generator.
