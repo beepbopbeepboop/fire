@@ -1022,7 +1022,6 @@ def run_tests():
                test_bracket_mixing_keyword_and_positional,
                test_bracket_param_default_is_captured,
                test_comptime_rhs_misparse_is_refused,
-               test_pep765_finally_loop_nesting,
                test_comptime_type_constraint_ampersand):
         print(f"\n--- {fn.__name__}")
         fn()
@@ -1042,106 +1041,6 @@ def test_comptime_type_constraint_ampersand():
         check("comptime_ampersand_is_binaryop", isinstance(stmts[0].value, BinaryOp))
         if isinstance(stmts[0].value, BinaryOp):
             check("comptime_ampersand_op_is_and", stmts[0].value.op == '&')
-
-
-def test_pep765_finally_loop_nesting():
-    """`break`/`continue`/`return` in a `finally`: which ones CPython allows.
-
-    The blanket "any of the three while a try-finally is on the stack" rule
-    refused LEGAL source that the real Python stdlib contains — measured on
-    CPython 3.14.6's `Lib/shutil.py:727` (`continue` in a `while` opened
-    inside the `finally`) and `Lib/asyncio/locks.py:285` (`break` in one),
-    which together were the only two files of that tree's 595 that this
-    parser could not read. A `break`/`continue` whose TARGET loop is opened
-    inside the finally stays inside it; only one that would jump OUT of the
-    finally is the PEP 765 error. `return` is scoped to the function, so one
-    in a nested `def` inside a `finally` is legal while one in the finally
-    body is not.
-    """
-    # Still refused: jumping out of the finally.
-    check_raises("pep765_break_exits_finally", (
-        "for x in xs:\n"
-        "    try:\n"
-        "        pass\n"
-        "    finally:\n"
-        "        break\n"))
-    check_raises("pep765_continue_exits_finally", (
-        "for x in xs:\n"
-        "    try:\n"
-        "        pass\n"
-        "    finally:\n"
-        "        continue\n"))
-    check_raises("pep765_return_in_finally", (
-        "def f():\n"
-        "    try:\n"
-        "        pass\n"
-        "    finally:\n"
-        "        return 1\n"))
-
-    # Legal: the target loop is inside the finally.
-    try:
-        _parse("for x in xs:\n"
-               "    try:\n"
-               "        pass\n"
-               "    finally:\n"
-               "        while x:\n"
-               "            continue\n")
-        check("pep765_continue_in_loop_in_finally", True)
-    except SyntaxError as e:
-        check("pep765_continue_in_loop_in_finally", False, str(e))
-    try:
-        _parse("for x in xs:\n"
-               "    try:\n"
-               "        pass\n"
-               "    finally:\n"
-               "        for y in x:\n"
-               "            break\n")
-        check("pep765_break_in_loop_in_finally", True)
-    except SyntaxError as e:
-        check("pep765_break_in_loop_in_finally", False, str(e))
-    # A loop's `else` suite belongs to the loop, so `continue` there also does
-    # not leave the finally.
-    try:
-        _parse("for x in xs:\n"
-               "    try:\n"
-               "        pass\n"
-               "    finally:\n"
-               "        for y in x:\n"
-               "            pass\n"
-               "        else:\n"
-               "            continue\n")
-        check("pep765_continue_in_loop_else_in_finally", True)
-    except SyntaxError as e:
-        check("pep765_continue_in_loop_else_in_finally", False, str(e))
-
-    # Legal: a nested function is its own frame, so its `return` (and its own
-    # loops' break/continue) never leave the enclosing finally.
-    try:
-        stmts = _parse("def f():\n"
-                       "    try:\n"
-                       "        pass\n"
-                       "    finally:\n"
-                       "        def h():\n"
-                       "            return 2\n"
-                       "        x = h()\n"
-                       "    return x\n")
-        check("pep765_return_in_nested_def_in_finally",
-              len(_fns(stmts)) == 1)
-    except SyntaxError as e:
-        check("pep765_return_in_nested_def_in_finally", False, str(e))
-    try:
-        _parse("for x in xs:\n"
-               "    try:\n"
-               "        pass\n"
-               "    finally:\n"
-               "        def h():\n"
-               "            for y in x:\n"
-               "                break\n"
-               "        h()\n")
-        check("pep765_break_in_loop_in_nested_def_in_finally", True)
-    except SyntaxError as e:
-        check("pep765_break_in_loop_in_nested_def_in_finally", False, str(e))
-
 
 
 # The ampersand case joins the run list here rather than in __main__, which

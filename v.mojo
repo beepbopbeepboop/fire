@@ -1,9 +1,10 @@
-enum Mistyped:
-    a, b
+__enum Mistyped(ImplicitlyCopyable, Writable):
+    case a
+    case b(Int)
 
     comptime _enum_is_exhaustive = 5
 
 
 def main():
-    var value: Mistyped = Mistyped.b
-    return 0
+    var value: Mistyped = .b(1)
+    print(value, Mistyped.a)

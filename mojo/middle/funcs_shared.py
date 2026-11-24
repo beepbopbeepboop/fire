@@ -9,8 +9,8 @@ from __future__ import annotations
 from __future__ import annotations
 import os
 import re
-from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_dict, _as_list, _pair_key, _as_structdef_node, _as_funcdef_node, conv_is_read_only, conv_is_exclusive, conv_is_transfer
-from fire_compiler import split_top_level_commas, _ann_absent
+from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_dict, _pair_key, _as_structdef_node, _as_funcdef_node, conv_is_read_only, conv_is_exclusive, conv_is_transfer
+from fire_compiler import split_top_level_commas
 import ast_rewriter
 import regex_compile
 import mlir
@@ -32,8 +32,6 @@ import mojo.middle.coro as _coro
 # in full, and why a function-local `import X` survives where `from X import
 # NAME` cannot, is in `mojo/middle/methods_shared.py`'s header comment.
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.module_parse import parse_module_file, parse_module_source
-from mojo.tsolve.summarize import ModuleFile
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 # NOT `from mojo.middle.module_shared import module_qualifier` here:
@@ -112,19 +110,7 @@ def _resolve_reexported_closure_func(gen, module: str, name: str, _depth: int = 
     _stmts = None
     try:
         _pi = gen._parsed_import(module)
-        # An if/else rather than `_pi[2] if _pi else None`: the ternary's
-        # None arm makes the codegen treat the result as a MIXED word and
-        # mark it a tagged box, and this function's `_stmts` is also bound to
-        # a list below (`parse_module_source`), so the store refused the whole
-        # module ("a name bound to a container ... and also to a tagged
-        # generator word ... refused"). The two branch stores keep the
-        # subscript's own word type (a list pointer slot) and the None as the
-        # NULL of that slot -- the DECISION's refs-only rule -- and the
-        # closure stops falling back to source for this module.
-        if _pi:
-            _stmts = _pi[2]
-        else:
-            _stmts = None
+        _stmts = _pi[2] if _pi else None
     except Exception:
         _stmts = None
     if not _stmts:
@@ -140,7 +126,8 @@ def _resolve_reexported_closure_func(gen, module: str, name: str, _depth: int = 
             if _mp:
                 with open(_mp) as _mf:
                     _msrc = _mf.read()
-                _stmts = parse_module_source(_msrc, _mp)
+                _stmts = gimple_ctypes.ast_rewriter.rewrite(
+                    gimple_ctypes.Parser(gimple_ctypes.py_tokenize(_msrc)).parse_module())
                 gen._imported_src_cache[module] = (_mp, _msrc, _stmts)
         except Exception:
             _stmts = None
@@ -171,52 +158,6 @@ def _signature_ctypes(gen, params, node, self_struct=None, sentinel='...') -> li
       func_param_types, 'MojoList *' for emitted declarations), and the rest
       collapse into it.
     """
-    # The self-hosted compiler's frozen `class GimpleGen` signature table is
-    # AUTHORITATIVE, and this is the definition-side half of that promise.
-    # `_selfhost_gimplegen_frozen_sigs` computes each method's C signature once
-    # (annotations, delegate target, call-site inference, then the parameter's
-    # own default VALUE: a `= False` default is `_Bool`) and
-    # `gen_module_impl` installs it for the method EXTERNS. The DEFINITION's
-    # prototype is built HERE, from `_signature_ctypes`, which inferred the
-    # same parameter `int64_t` (no annotation, and the call-site evidence is a
-    # word) — so `fire.ci` carried two prototypes for the same symbol and gcc
-    # refused the whole closure: `conflicting types for
-    # 'GimpleGen__pack_kwargs_slot_call'; have '... _Bool ...'` (extern) vs
-    # `'... int64_t ...'` (definition), and the same for
-    # `GimpleGen__pack_vararg_trailing_params` (measured 2026-11-28 on the
-    # whole-closure dump; both were already present at HEAD, so no commit
-    # introduced them). Answering the frozen row here makes the definition,
-    # the extern and every call site hash and emit the same list by
-    # construction.
-    #
-    # Only a callable method of the synthetic GimpleGen struct has a row; the
-    # table is None unless this process registered the class (the self-host
-    # root compile), so a plain user compile is untouched. GimpleGen's methods
-    # are unique Python method names (no overload ids), which is why the key is
-    # the bare `GimpleGen_<name>`.
-    _fz_sigs = getattr(gen, '_selfhost_gimplegen_sigs', None)
-
-    # The DEFINITION of a GimpleGen method reaches this function from
-    # `_def_param_ctypes`/`_commit_home_def_pts` with NO `self_struct` (the
-    # caller has a FunctionDef, not a StructDef), but `_current_struct_name`
-    # IS set while that method's body is being emitted. Without this second
-    # test the definition kept its own inference (`int64_t` for a
-    # `= False` parameter and for `arg_pairs`) while the extern used the
-    # frozen row (`_Bool`, `MojoList *`): the same symbol with two
-    # prototypes, which is a hard gcc error in the whole closure.
-    if (not (self_struct and _as_str(self_struct) == 'GimpleGen')
-            and _fz_sigs
-            and _as_str(getattr(gen, '_current_struct_name', '')) == 'GimpleGen'):
-        self_struct = 'GimpleGen'
-    if _fz_sigs and self_struct and _as_str(self_struct) == 'GimpleGen':
-        _fz_row = _fz_sigs.get(f"GimpleGen_{_as_str(node.name)}")
-        if _fz_row:
-            _fz_list = _as_list(_fz_row[1])
-            _fz_out = []
-            for _fz_i in range(len(_fz_list)):
-                _fz_out.append(_as_str(_fz_list[_fz_i]))
-            if _fz_out:
-                return _fz_out
     has_kw = False
     for _hk0 in (params or []):
         if _hk0[0].startswith('**'):
@@ -405,7 +346,7 @@ def param_binding_ctype(gen, func_name: str, pname: str, ctype: str) -> str:
     """
     _bound = (getattr(gen, '_inferred_var_types', None) or {}).get(
         func_name, {}).get(pname)
-    if (gimple_ctypes.TypeLattice.is_set(_bound) or gimple_ctypes.TypeLattice.is_dict(_bound) or gimple_ctypes.TypeLattice.is_list(_bound)) and _bound != ctype:
+    if _bound in ('MojoDict *', 'MojoList *', 'MojoSet *') and _bound != ctype:
         return _bound
     # ...and the third estimator: what every call site of this function
     # actually PASSES. `_infer_param_types` sees the body and nothing else, and
@@ -430,14 +371,14 @@ def param_binding_ctype(gen, func_name: str, pname: str, ctype: str) -> str:
     _xcf = _pct.get(func_name)
     if _xcf is not None:
         _xc = _xcf.get(pname)
-    if (gimple_ctypes.TypeLattice.is_set(_xc) or gimple_ctypes.TypeLattice.is_dict(_xc) or gimple_ctypes.TypeLattice.is_list(_xc)) and _xc != ctype:
+    if _xc in ('MojoDict *', 'MojoList *', 'MojoSet *') and _xc != ctype:
         # Apply unanimous container evidence when usage left the slot at the
         # int64_t default, but preserve scalar (char* / double) or struct
         # conclusions.
-        if (gimple_ctypes.TypeLattice.is_int_word(ctype) or gimple_ctypes.TypeLattice.is_no_type(ctype)):
+        if gimple_ctypes.TypeLattice.is_int_word_or_unsolved(ctype):
             return _xc
         return _xc
-    if not (gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_dict(ctype) or gimple_ctypes.TypeLattice.is_list(ctype)):
+    if ctype not in ('MojoDict *', 'MojoList *', 'MojoSet *'):
         return ctype
     return ctype
 
@@ -453,18 +394,7 @@ _REF_SCALAR_CSET = frozenset({
 
 def param_aug_rebinding_ctype(gen, func, pname: str, base_ctype: str):
     """The widened C type a parameter's single slot needs after its body
-    REBINDS it with an augmented assignment, or the EMPTY STRING.
-
-    The miss is `''`, never `None`, and that is load-bearing on the compiled
-    path: every caller tests "did it widen?" on the returned WORD, and a
-    `None` from an unannotated function whose other arm is a string came back
-    as the shared None box (non-NULL) — `param_aug_rebinding_ctype`'s sloppy
-    miss therefore retyped EVERY unannotated parameter as the box pointer, and
-    the signature came out `char *` where the reference's `int64_t` is right
-    (lldb-measured on `def g(a): return a + 1`; the same class as
-    `_try_lower_constrained`'s miss). Callers test
-    `len(_as_str(answer)) > 0`, the spelling the cache-hit path below already
-    uses for exactly this reason.
+    REBINDS it with an augmented assignment, or None.
 
     A parameter is one C variable for its whole life, so `def f(x): x /= 2`
     cannot declare a fresh local for the result: the type has to be the
@@ -486,23 +416,16 @@ def param_aug_rebinding_ctype(gen, func, pname: str, base_ctype: str):
     same question several times and a large body walk is not free.
     """
     if not pname or pname.startswith('*') or not base_ctype:
-        return ''
+        return None
     if not gimple_ctypes.TypeLattice.is_numeric(base_ctype):
-        return ''
+        return None
     cache = getattr(gen, '_param_aug_rebind_cache', None)
     if cache is None:
         cache = {}
         gen._param_aug_rebind_cache = cache
-    key = (id(func) * 2 + 1, _as_str(pname), _as_str(base_ctype))
+    key = (id(func), _as_str(pname), _as_str(base_ctype))
     if key in cache:
-        # `_as_str` + `len`, not `cache[key] if cache[key] else None`: the compiled
-        # compiler reads the slot as a bare word and tests `!= 0`, so the cached `''` (the
-        # "no widening" answer) was a non-null pointer and came back as the type `''`
-        # for every unannotated parameter from the second query on.
-        _hit = _as_str(cache[key])
-        if len(_hit) > 0:
-            return _hit
-        return ''
+        return cache[key] if cache[key] else None
     # The walk is per FUNCTION, not per parameter: a signature pass resolves
     # every parameter of every function, and re-walking a large body once
     # per parameter would make this quadratic. `by_name` records every
@@ -559,153 +482,13 @@ def param_aug_rebinding_ctype(gen, func, pname: str, base_ctype: str):
         _t = _aug_assign_value_type(gen, _an, base_ctype)
         found = _t if found is None else gimple_ctypes.TypeLattice.join(found, _t)
     widened = None
-    _has_wide = False
     if found is not None:
         _join = gimple_ctypes.TypeLattice.join(base_ctype, found)
         if (_join != base_ctype
                 and gimple_ctypes.TypeLattice.is_numeric(_join)):
             widened = _join
-            _has_wide = True
-    cache[key] = widened if _has_wide else ''
-    return widened if _has_wide else ''
-
-
-def _erased_note_param_instance(gen, pname, ptype) -> None:
-    """Record, for an ERASED fat-pointer parameter (`span: Span[X, o]`), the
-    MATERIALIZED instance whose methods this unit can call.
-
-    `Span[...]` erases to one `Span *` C type everywhere — the decision part 5's
-    plan calls A, and the reason the caller's extern and the callee's definition
-    agree without either spelling the instance name. That leaves the method CALL
-    with no instance: `span.unsafe_ptr()` composed the builtin
-    `Span_unsafe_ptr`, which nothing defines (`U _Span_unsafe_ptr` in the
-    `_quicksort` object). So the receiver's instance is recorded here, under the
-    parameter's C value name, and `emit_methods._lower_struct_method_call`
-    composes the instance's own symbol for it.
-
-    Only fires when this unit KNOWS the struct's source
-    (`_imported_generic_structs`, filled for an isolated instantiation by
-    `monomorphize.instantiate`'s `generic_struct_paths`) — an ordinary module
-    has no such registration for `Span` and is therefore untouched.
-
-    Every argument must be concrete: a still-generic `Span[Self.T, origin]`
-    inside a definition-site body would monomorphize against placeholders."""
-    if not isinstance(ptype, str):
-        return
-    # `Self` in a METHOD of an erased fat-pointer struct IS the enclosing
-    # instance (`__copyinit__(out self, *, rhs: Self)`, `__moveinit__`): the C
-    # type is the builtin `Span *`, and without this the call on `rhs` composed
-    # the builtin `Span_unsafe_ptr` — the last reference of it in the Span
-    # instance unit (measured: `_t15 = Span_unsafe_ptr (rhs)`).
-    if ptype.strip() == 'Self':
-        _encl_self = _as_str(getattr(gen, '_current_struct_name', '') or '').lstrip('_')
-        for _fam in gimple_ctypes.ERASED_SPAN_STRUCTS:
-            if _encl_self.startswith(_fam + '_'):
-                _sm = getattr(gen, '_erased_receiver_instances', None)
-                if _sm is None:
-                    _sm = {}
-                    gen._erased_receiver_instances = _sm
-                _sm[_as_str(pname).lstrip('*')] = _encl_self
-                return
-        return
-    if '[' not in ptype:
-        return
-    base = ptype.split('[', 1)[0].strip()
-    if base not in gimple_ctypes.ERASED_SPAN_STRUCTS:
-        return
-    if base not in (getattr(gen, '_imported_generic_structs', None) or {}):
-        return
-    inner = ptype[ptype.find('[') + 1:]
-    if inner.endswith(']'):
-        inner = inner[:-1]
-    args = [a.strip() for a in gimple_ctypes._split_top_level_commas(inner)
-            if a.strip()]
-    if not args:
-        return
-    # A `_` WILDCARD argument (`other: Span[Self.T, _]`, monomorphized to
-    # `Span[Int, _]`) is the ERASED origin: the annotation deliberately says the
-    # origin does not matter. The receiver is a `Span *` either way, so the
-    # instance to call is the ENCLOSING one whenever this is the same base —
-    # which is exactly the Span instance unit's own name (`_current_struct_name`
-    # during method emission). Without this the mention was not concrete and
-    # every call on it kept the builtin `Span_unsafe_ptr` (a name nothing
-    # defines: `U _Span_unsafe_ptr`, measured).
-    if any(a == '_' for a in args):
-        _encl = _as_str(getattr(gen, '_current_struct_name', '') or '')
-        if not (_encl.startswith(base + '_')
-                or _encl.startswith('_' + base + '_')):
-            return
-        _m = getattr(gen, '_erased_receiver_instances', None)
-        if _m is None:
-            _m = {}
-            gen._erased_receiver_instances = _m
-        _m[_as_str(pname).lstrip('*')] = _encl.lstrip('_')
-        return
-    for a in args:
-        if not gimple_exprtypes._is_concrete_type_arg(a):
-            return
-    try:
-        cname = gen._ensure_generic_struct(base, args)
-    except Exception:
-        cname = None
-    if not cname:
-        return
-    _m = getattr(gen, '_erased_receiver_instances', None)
-    if _m is None:
-        _m = {}
-        gen._erased_receiver_instances = _m
-    _m[_as_str(pname).lstrip('*')] = _as_str(cname)
-
-
-def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
-    """Apply DEFAULT-VALUE evidence to an unannotated parameter's C type.
-
-    The default expression is type evidence exactly as strong as an
-    annotation for the omitted-argument case: every call site that omits the
-    param gets the literal padded in (`_default_expr_to_pair`), and the
-    literal has an unambiguous C representation. Only fires on the unresolved
-    generic `int64_t` box (or, for a `bytes` default, on a weak usage-
-    inferred `char *`), so explicit annotations and stronger inference keep
-    their precedence.
-
-    Extracted because TWO halves of one signature consult it: `_param_ctype`
-    for the definition and `module_gen`'s forward-declaration pass for the
-    prototype. They must answer identically or gcc rejects the pair with
-    "conflicting types" (measured on `add_output_cli(parser, *,
-    default='summary')`: `int64_t` prototype against a `char *` definition).
-    """
-    _pdflt = (defaults or {}).get(_as_str(pname).lstrip('*'))
-    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
-            and isinstance(_pdflt, StringLiteral)):
-        # A `b'...'` default is a `bytes` param; a plain string default is a
-        # `str` (char *). bytes must NOT be conflated with str — b[i] is an
-        # int, not a 1-char string.
-        return 'MojoBytes *' if getattr(_pdflt, 'is_bytes', False) else 'char *'
-    if (ptype is None and gimple_ctypes.TypeLattice.is_cstr(ctype)
-            and isinstance(_pdflt, StringLiteral)
-            and getattr(_pdflt, 'is_bytes', False)):
-        # A `b'...'` default outranks a usage-inferred `char *` (len(b) is
-        # the only body signal for many bytes params and resolves to str).
-        return 'MojoBytes *'
-    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
-            and isinstance(_pdflt, FloatLiteral)):
-        # `scale=0.5` is a float parameter; the int64_t box padded the
-        # omitted argument with the literal's bits as an integer.
-        return 'double'
-    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
-            and isinstance(_pdflt, (DictExpr, TupleExpr, ListExpr, SetExpr))):
-        # A container-literal default states the container kind. A
-        # tuple/list is a MojoList (NOT the dict answer): `no_mangle=()`
-        # against a definition that inferred `MojoList *` from
-        # `set(no_mangle)` was a "conflicting types" that took out
-        # bootstrap-stage2-cc, selfhost, mojoc and stdlib-syntax together.
-        _pdflt_name = type(_pdflt).__name__
-        if _pdflt_name in ('TupleExpr', 'ListExpr'):
-            return 'MojoList *'
-        if _pdflt_name == 'SetExpr':
-            return 'MojoSet *'
-        return 'MojoDict *'
-    return ctype
+    cache[key] = widened if widened else ''
+    return widened
 
 
 def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
@@ -723,16 +506,12 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # self-hosted backend, so `pname in it` lowered to the `/* TODO: 'in'
     # for int64_t */` no-op and no usage-inferred type was ever found.
     ctype = None
-    # `_ann_absent`: an absent annotation is the word 0 in the compiled compiler, so `ptype is None` never held
-    # and every unannotated free-function parameter was int64_t at its definition (prototype said char *).
-    if _ann_absent(ptype) and hasattr(gen, '_inferred_param_types'):
+    if ptype is None and hasattr(gen, '_inferred_param_types'):
         func_key: str
         func_key = node.name
         _ipt_fn = gen._inferred_param_types.get(func_key)
         if _ipt_fn is not None and pname in _ipt_fn:
-            _ipt_v = _as_str(_ipt_fn[pname])
-            if len(_ipt_v) > 0:
-                ctype = _ipt_v
+            ctype = _ipt_fn[pname]
     # An UNANNOTATED generator parameter that usage inference could not type
     # takes the unanimous kind its call sites pass, when the whole-module
     # scan recorded one, instead of the generic int64_t box. coro's
@@ -743,7 +522,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # `os.path.join` yields were char *. Usage inference that DID type the
     # param wins (ctype is set above); a conflicted or untypable slot is
     # absent from the registry and keeps the box.
-    if ctype is None and _ann_absent(ptype):
+    if ctype is None and ptype is None:
         _ck = _coro._CALLSITE_PARAM_KINDS.get(node.name, {}).get(pname)
         if isinstance(_ck, str) and _ck in _coro._KIND_TO_SLOT_CTYPE:
             ctype = _coro._KIND_TO_SLOT_CTYPE[_ck]
@@ -751,14 +530,6 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
             ctype = 'int64_t'
     if ctype is None:
         ctype = gen._resolve_type(ptype)
-    # An erased `Span[...]` parameter of an ISOLATED instantiation: the C type
-    # stays the builtin `Span *` (the ABI every call site already uses), and
-    # what is recorded is which materialized instance this receiver is, so the
-    # method calls on it can name that instance's symbols instead of the
-    # builtin `Span_<method>` nothing defines. Only possible where the unit
-    # knows the struct's source (`mm.instantiate`'s `generic_struct_paths`,
-    # part 5's step 3), which is exactly what the guard below tests.
-    _erased_note_param_instance(gen, pname, ptype)
     # An UNANNOTATED parameter whose declared default value is a string
     # literal IS a string parameter. The default expression is type
     # evidence exactly as strong as an annotation for the omitted-
@@ -775,8 +546,71 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # keep their existing precedence. param_defaults is keyed by the
     # bare declared name (the parser stores no star prefixes there),
     # matching how dup_def_signature_key looks the same table up.
-    ctype = _default_literal_param_ctype(
-        ctype, pname, ptype, getattr(node, 'param_defaults', None) or {})
+    _pdflt = (getattr(node, 'param_defaults', None) or {}).get(pname.lstrip('*'))
+    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
+            and isinstance(_pdflt, StringLiteral)):
+        # A `b'...'` default makes the param a `bytes` param; a plain string
+        # default makes it a `str` (char *) param. bytes must NOT be
+        # conflated with str — b[i] is an int, not a 1-char string.
+        ctype = 'MojoBytes *' if getattr(_pdflt, 'is_bytes', False) else 'char *'
+    elif (ptype is None and gimple_ctypes.TypeLattice.is_cstr(ctype)
+          and isinstance(_pdflt, StringLiteral) and getattr(_pdflt, 'is_bytes', False)):
+        # A `b'...'` default is unambiguous `bytes` evidence and must win
+        # over a weak usage-inferred `char *` — `len(b)` alone (the only
+        # body signal for many bytes params) resolves to str, which would
+        # then pass a real `MojoBytes *` argument into a `char *` slot and
+        # `strlen()` the struct (non-deterministic length). An explicit
+        # annotation still takes precedence (ptype is not None there).
+        ctype = 'MojoBytes *'
+    elif (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
+          and isinstance(_pdflt, FloatLiteral)):
+        # The float half of the same rule: `scale=0.5` is a float parameter.
+        # Left as the int64_t box, an omitted argument was padded with the
+        # literal's bits as an integer. Generator parameters follow the same
+        # rule (cpp_async's parameter loop reaches it through this resolver).
+        ctype = 'double'
+    elif (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
+          and isinstance(_pdflt, (DictExpr, TupleExpr, ListExpr, SetExpr))):
+        # The CONTAINER-literal half of the rule the two branches above
+        # state for strings: an unannotated parameter whose declared
+        # default is a `{}` / `[]` / `set()` literal IS a container
+        # parameter, by exactly the same "the default expression is type
+        # evidence as strong as an annotation" argument (an omitted
+        # argument gets the literal itself padded in, and the literal has
+        # an unambiguous C representation).
+        #
+        # Without it the param stays the generic `int64_t` box and every
+        # real container operation on it is either a coercion of a
+        # pointer through a scalar (silently wrong) or a hard error --
+        # `def updated_env(updates={})` in
+        # `Tools/wasm/wasi/__main__.py` fed that box straight into
+        # `mojo_dict_union(env_defaults | os.environ | updates)` as
+        # argument 2, an `int64_t` where a `MojoDict *` is expected.
+        #
+        # A tuple/list default is a MojoList, so it must NOT take this
+        # branch's MojoDict answer. `('gen', 'self')` is the case that
+        # mattered: `_selfhost_fn_reassigns_method(_fn, _pnames=('gen',
+        # 'self'))` kept the int64_t box, the call site padded the omitted
+        # default as a real `(MojoList *)0`, and gcc rejected the self-host
+        # closure with "passing argument 2 ... makes integer from pointer
+        # without a cast". `GimpleGen.__init__(..., no_mangle=(), ...)` is
+        # the same bug with a worse outcome: the definition inferred
+        # `MojoList *` from `set(no_mangle)` while the declaration said
+        # `int64_t`, and gcc's "conflicting types" took out
+        # bootstrap-stage2-cc, selfhost, mojoc, silentnoop and
+        # stdlib-syntax together.
+        #
+        # Fires ONLY on the unresolved generic box (`ctype ==
+        # 'int64_t'`), so an explicit annotation and any usage- or
+        # cross-call-inferred type keep their existing precedence --
+        # same guard the `StringLiteral` branch above uses.
+        _pdflt_name = type(_pdflt).__name__
+        if _pdflt_name in ('TupleExpr', 'ListExpr'):
+            ctype = 'MojoList *'
+        elif _pdflt_name == 'SetExpr':
+            ctype = 'MojoSet *'
+        else:
+            ctype = 'MojoDict *'
     # Compile-time string types (StaticString, StringLiteral, StringRef,
     # StringSlice) are REAL strings in this codegen — a NUL-terminated
     # `char *`. The general resolver boxes them as opaque int64_t handles
@@ -795,7 +629,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # stdlib-dylib red). One statement of the rule, three readers.
     if is_bare_string_param_annotation(ptype):
         ctype = param_annotation_ctype(ptype)
-    if gimple_ctypes.TypeLattice.is_void(ctype):
+    if ctype == 'void':
         # _mojo_type('None') correctly maps NoneType -> void for RETURN
         # types, but a named PARAMETER can never be typed void in a
         # multi-argument C signature (only the sole, unnamed `(void)` no-
@@ -823,7 +657,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # resolver (or `_inferred_param_types`, which `module_gen`'s
     # `_gmh_reconcile_augmented_param_types` fills from the same rule).
     _aug_wide = param_aug_rebinding_ctype(gen, node, pname, ctype)
-    if len(_as_str(_aug_wide)) > 0:
+    if _aug_wide is not None:
         ctype = _aug_wide
     # An ANNOTATED parameter whose BODY stores a value of another kind cannot
     # keep the annotation's C type for its whole life. `def f(x: str): x =
@@ -1062,8 +896,18 @@ def _resolved_export_entry(gen, module: str, name: str, info):
         return info
     _ret = _as_str(info.get('c_return_type') or 'int64_t')
     if _fn.return_type:
-        # The definer's own answer (see annotated_return_ctype).
-        _ret = annotated_return_ctype(gen, _fn)
+        _ret = gen._resolve_type(_fn.return_type)
+        if (isinstance(_ret, str) and _ret.startswith('MojoTuple_')
+                and not _body_builds_struct_tuple(
+                        getattr(_fn, 'body', None))):
+            # The same body-sensitive decision the defining unit's own
+            # resolution makes (see module_gen's all-functions loop): a
+            # `-> Tuple[...]` return built as a RUNTIME (list-backed) tuple
+            # literal is a `MojoList *`, not the synthesized by-value struct
+            # — the re-emitted extern must agree with the instance TU's
+            # prototype (measured 2026-10-21 part 4 integration on
+            # `split`'s `-> Tuple[String, String]`).
+            _ret = 'MojoList *'
     _pts = gen._signature_ctypes(_fn.params, _fn)
     _cparams = []
     for _i, _cpt in enumerate(_pts):
@@ -1179,18 +1023,6 @@ def register_imported_symbol(gen, name: str, info: dict,
     # re-dispatched bare call found nothing and emitted a weak 0-returning
     # stub), and master, which had no such registration, was green.
     _c_ret = _info.get('c_return_type')
-    # A `global_var` export is a module-level VARIABLE (`_SIGNED: dict = {..}`
-    # in generated_dispatch.py), not a function. Its `c_return_type` is the
-    # global's C type, and recording it here as a FUNCTION return type made
-    # `calls_shared._callable_value_symbol` answer "a function value" for every
-    # alias of it: `class TypeLattice: _FLOAT = _GD_FLOAT` emitted a
-    # file-scope `static void * _funcptr__FLOAT = (void *)_FLOAT;` in the
-    # whole-closure translation unit, where `_FLOAT` is not declared
-    # ("'_FLOAT' undeclared here", the three group D gcc errors). The global
-    # itself is typed through `imported_symbols` / `_global_var_types`, which
-    # this guard leaves alone.
-    if _info.get('kind') == 'global_var':
-        _c_ret = None
     if _c_ret and not _info.get('c_return_type_is_default'):
         if isinstance(_c_ret, str) and _c_ret.startswith('MojoTuple_'):
             # Part 4 (measured 2026-10-21 integration, `split`'s
@@ -1289,12 +1121,13 @@ def register_module_member_function(gen, module_name: str, member_name: str,
     # only in the re-exporting namespace; `impl` exports `double_it`, and
     # the export lookup below — and the mangled symbol `_func_csym` builds
     # from the registered entry — are keyed on the DEFINER's spelling.
-    # `_find_symbol_home_pair` answers both halves from the same hop walk the module-only
+    # `want_name` answers both halves from the same hop walk the module-only
     # question uses, so the two cannot drift.
     _def_name = member_name
     _defining = None
     try:
-        _home = _find_symbol_home_pair(gen, sub_ref, member_name, 'fn')
+        _home = gen._find_symbol_home_module(sub_ref, member_name, 'fn',
+                                             want_name=True)
     except Exception:
         _home = None
     if _home:
@@ -1329,19 +1162,6 @@ def register_module_member_function(gen, module_name: str, member_name: str,
     return sub_ref, _raw
 
 
-def annotated_return_ctype(gen, fn_node) -> str:
-    """The C return type of an ANNOTATED function, as its definer publishes it
-    (the GIR type solver precision fix, 4.4): the annotation resolved by the backend, except a
-    `MojoTuple_*` whose body builds a RUNTIME (list-backed) tuple literal is `MojoList *` (the
-    by-value struct is only for a body that builds the struct). An importer's early decision and
-    the definer's own record both call this, so the two cannot disagree by construction."""
-    ret = gen._resolve_type(fn_node.return_type)
-    if (isinstance(ret, str) and ret.startswith('MojoTuple_')
-            and not _body_builds_struct_tuple(getattr(fn_node, 'body', None))):
-        return 'MojoList *'
-    return ret
-
-
 def sanitize_module_qualifier(gen, q) -> str:
     """The C qualifier a module's free functions carry in THIS compile: the
     `module_qualifier` string rule, with the per-compile
@@ -1356,40 +1176,6 @@ def sanitize_module_qualifier(gen, q) -> str:
     key = module_qualifier(q)
     resolved = gen._inline_module_qualifiers.get(key, key)
     return module_qualifier(resolved)
-
-
-_SELF_POINTER_STRUCTS = ('UnsafePointer', 'OwnedPointer', 'ArcPointer', 'Pointer')
-
-
-def self_pointer_return_ctype(struct_name: str, ret_ann) -> str | None:
-    """`'<Struct> *'` when `ret_ann` is a bracketed generic instantiation of the
-    struct's OWN pointer-family type, else None.
-
-    ONE definition because TWO passes must agree on it: the signature pre-pass
-    (`module_gen`'s per-method loop, which registers `func_return_types`) and
-    the definition pass (`emit_funcs._gen_struct_method`, which computes the
-    body's `func_ret_type` and re-registers it).  When the pre-pass answered
-    `_resolve_type`'s hardcoded `int64_t *` and the definition answered
-    `Pointer *`, a call emitted BEFORE that method's definition (a sibling
-    method earlier in the same module) created its result temp as `int64_t *`
-    and gcc refused the assignment:
-
-        int64_t * _t45;
-        _t45 = std_memory_pointer_Pointer_unsafe_bitcast (self);   /* Pointer * */
-        error: assignment to 'int64_t *' from incompatible pointer type 'Pointer *'
-
-    Measured at `std/memory/pointer.mojo:1429/1441/1855`.
-
-    Deliberately NARROW — the same four structs and the same "own base name"
-    test the definition pass uses. A broader rule in `_resolve_type` was tried
-    and broke sibling parameters and the boxed `SIMD` returns."""
-    if not isinstance(ret_ann, str):
-        return None
-    if ret_ann.split('[', 1)[0].strip() != struct_name:
-        return None
-    if struct_name not in _SELF_POINTER_STRUCTS:
-        return None
-    return struct_name + ' *'
 
 
 def _module_member_home(gen, module_name: str, member_name: str, kind: str):
@@ -1409,7 +1195,8 @@ def _module_member_home(gen, module_name: str, member_name: str, kind: str):
             if not _defining:
                 return None
             return sub_ref, _as_str(_defining), member_name
-        _home = _find_symbol_home_pair(gen, sub_ref, member_name, kind)
+        _home = gen._find_symbol_home_module(sub_ref, member_name, kind,
+                                             want_name=True)
     except Exception:
         return None
     if not _home or not _as_str(_home[0]):
@@ -1473,10 +1260,6 @@ def module_member_function_csym(gen, module_name: str, member_name: str):
             _pts = gen._home_signature_ctypes(definer, fs)
         suffix = _as_str(gen.overload_suffix_for(_pts))
         sym = (qualifier + '_' + base if qualifier else base) + suffix
-    gen._csym_bare[_as_str(sym)] = _as_str(def_name)
-    _fd = param_default_pairs(getattr(fs, 'param_defaults', None) or {})
-    if len(_fd) > 0:
-        gen._csym_defaults[_as_str(sym)] = _fd
     return sym, definer, def_name, fs
 
 
@@ -1627,179 +1410,6 @@ def _definer_committed_pts(gen, qualifier: str, def_name: str,
     return list(_committed)
 
 
-def body_returns_mixed_word(gen, body) -> bool:
-    """Does the function whose body is `body` return the TAGGED WORD?
-
-    Inference decides it per BODY: `_infer_return_type` widens a return slot
-    that mixes a pointer with a value no pointer can hold (or a scalar beside
-    `None`) to `int64_t` and records the body's identity in
-    `_mixed_return_bodies`, and the return emitter then boxes every arm
-    (`return None` is the shared None box, not 0). The answer is the
-    membership test, after asking inference once for a body it has not seen,
-    so a call site emitted before the definition cannot miss it.
-
-    The one question two callers ask: `module_gen`'s per-callee name set
-    (`_ret_may_hold_mixed`, the functions of this compile), and
-    `register_module_member_value` below (the functions of a MODULE reached
-    as `<alias>.<fn>`, which the call names by C symbol, not by that set's
-    bare names)."""
-    if body is None:
-        return False
-    if gimple_exprtypes._nid(body) not in gen._mixed_return_bodies:
-        try:
-            gen._infer_return_type(body)
-        except Exception:
-            return False
-    return gimple_exprtypes._nid(body) in gen._mixed_return_bodies
-
-
-def _struct_derives_from(gen, sub: str, base: str) -> bool:
-    """Is struct `sub` a (transitive) subclass of struct `base`, by the
-    compile's own `_struct_bases` table."""
-    _seen: dict = {}
-    _todo: list = [sub]
-    while _todo:
-        _cur = _as_str(_todo.pop())
-        if _cur in _seen:
-            continue
-        _seen[_cur] = True
-        if _cur == base and _cur != sub:
-            return True
-        if _cur in gen._struct_bases:
-            for _b in gen._struct_bases[_cur]:
-                _todo.append(_as_str(_b))
-    return False
-
-
-def _arm_is_struct_union_call(gen, arm, owner: str, known: set) -> bool:
-    """Is the return arm expression a call to a function or method already
-    recorded as returning a struct union (`known`: the names set)?"""
-    if not isinstance(arm, CallExpr):
-        return False
-    _fn = arm.func
-    if isinstance(_fn, IdentExpr):
-        return _as_str(_fn.name) in known
-    if isinstance(_fn, MemberExpr) and isinstance(_fn.obj, IdentExpr):
-        _on = _as_str(_fn.obj.name)
-        _m = _as_str(_fn.member)
-        if _on == 'self' and owner != '':
-            return (owner + '_' + _m) in known
-        if _on == 'self':
-            for _k in known:
-                if _as_str(_k).endswith('_' + _m):
-                    return True
-    return False
-
-
-def returns_struct_union(gen, acc: list, arms: list, owner: str, known: set) -> bool:
-    """Does a function with these return arms return a RAW struct pointer of
-    one of several unrelated struct types?
-
-    `TypeLattice.join` of two distinct pointers is the plain word `int64_t`, so
-    the function is emitted returning a word and every caller reads the result
-    as an integer: `append` records an int slot kind and `repr` of the list
-    prints addresses (stage2's `.ast` was `[4365682528]`). The value is a RAW
-    struct pointer, not a box, so this is NOT the tagged-word case
-    (`body_returns_mixed_word`): the return emitter must not box it. Callers
-    mark the call RESULT (`_word_mark_struct_union`).
-
-    Every arm must be a registered struct pointer, a CALL to a callee already
-    recorded in `known` (a union passes through `return self.parse_x()`; the
-    caller iterates to a fixpoint), a container pointer (`MojoList *`,
-    `MojoDict *`, `MojoSet *`: `_parse_stmt` returns a node, a LIST of nodes, or
-    `None`) or a `None` literal. A scalar or a string anywhere makes it another
-    decision. It is a union when at least one arm is a struct pointer or a union
-    call AND either a union call or an unknown word arm is present, or two or more
-    distinct KINDS remain:
-    unrelated struct roots (a base and its subclass are one) plus distinct
-    container types. A single struct type beside `None` is not a union: the join
-    answers that pointer type itself.
-
-    `acc` and `arms` are `_collect_return_types`'s parallel lists."""
-    if len(acc) == 0 or len(acc) != len(arms):
-        return False
-    _names: dict = {}
-    _order: list = []
-    _containers: dict = {}
-    _calls = 0
-    _unknown = 0
-    for _i in range(len(acc)):
-        _ts = _as_str(acc[_i])
-        _arm = arms[_i]
-        if _arm is None or gen._is_none_literal(_arm):
-            continue
-        if gimple_ctypes.TypeLattice.ends_in_star(_ts):
-            _sn = _as_str(_ts[:-2].strip())
-            if _sn in gen.struct_field_types:
-                if _sn not in _names:
-                    _names[_sn] = True
-                    _order.append(_sn)
-                continue
-            if (gimple_ctypes.TypeLattice.is_list(_ts) or gimple_ctypes.TypeLattice.is_dict(_ts)
-                    or gimple_ctypes.TypeLattice.is_set(_ts)):
-                _containers[_ts] = True
-                continue
-        if _arm_is_struct_union_call(gen, _arm, owner, known):
-            _calls += 1
-            continue
-        # A word-typed arm that is a call, a name, a field or an element read: the
-        # inference lost what it holds (`return left`, `return self.parse_x()`
-        # of a word-returning callee), so it MAY be a raw struct pointer. A
-        # literal or arithmetic is a real scalar and disqualifies the function.
-        if (gimple_ctypes.TypeLattice.is_word(_ts)
-                and (isinstance(_arm, CallExpr) or isinstance(_arm, IdentExpr)
-                     or isinstance(_arm, MemberExpr) or isinstance(_arm, SubscriptExpr))):
-            _unknown += 1
-            continue
-        return False
-    if len(_order) == 0 and _calls == 0:
-        return False
-    if _calls > 0 or _unknown > 0:
-        return True
-    _roots = 0
-    for _n in _order:
-        _derived = False
-        for _o in _order:
-            if _o != _n and _struct_derives_from(gen, _n, _o):
-                _derived = True
-        if not _derived:
-            _roots += 1
-    return (_roots + len(_containers)) >= 2
-
-
-def callee_return_slot_unknown(gen, name: str) -> bool:
-    """Is `name` an unannotated function of ANOTHER module, whose return slot
-    this compile cannot vouch for?
-
-    Whether a return slot is the tagged word (`return None` is the None box,
-    not 0) is decided where the function is DEFINED, from that unit's own
-    parameter and local type tables (`_gmp_collect_boxed_return_names`). An
-    importer re-deriving it from ITS tables can answer differently for the
-    same body -- `return cands[0]` is a value word when nothing is known of
-    `cands`, and no evidence at all when the importer typed `cands` -- and a
-    sibling in an import cycle (`emit_exprs` <-> `emit_methods`) may not have
-    been decided yet. `_ret_may_hold_mixed` therefore cannot say that a
-    foreign callee is NOT tagged, and reading its None box as the pointer its
-    C type says crashed the compiled compiler (`(pick(...) or {}).get(k)`).
-
-    The honest answer for such a callee is a word of unknown kind; the caller
-    marks the result dyn so every consumer asks the runtime. Not in the
-    question: a function of the module being compiled (its own decision is
-    `_ret_may_hold_mixed`), a local of that name, an annotated return (the
-    annotation IS the C type), and a name no other module defines (an
-    ambiguous home resolves to no module, hence no definition)."""
-    if name in gen.var_types or name in getattr(gen, '_local_top_level_func_names', ()):
-        return False
-    _home = _as_dict(getattr(gen, '_imported_func_home', None) or {}).get(name)
-    if not _home:
-        return False
-    _stmts = gen._parsed_import(_as_str(_home))[2] or []
-    for _st in _stmts:
-        if isinstance(_st, FunctionDef) and _as_str(_st.name) == name:
-            return getattr(_st, 'return_type', None) is None
-    return False
-
-
 def register_module_member_value(gen, module_name: str, member_name: str):
     """`(c_symbol, defined_name)` for the module-member function VALUE
     `<alias>.<member>`, registering its extern under the C SYMBOL, or None
@@ -1819,30 +1429,6 @@ def register_module_member_value(gen, module_name: str, member_name: str):
     if _found is None:
         return None
     sym, definer, def_name, _fs = _found
-    # A member whose return slot is the tagged word (a `None` arm beside a
-    # value arm) is called by its C SYMBOL, so the bare-name set
-    # `module_gen` built (`_ret_may_hold_mixed`) never matches the call. Without
-    # the symbol in it the result is read as the pointer the callee's arms
-    # joined to and a `None` box is taken for a truthy dict
-    # (`(m.pick(c) or {}).get(k)` read the box as a MojoDict). An annotated
-    # return type is the C return type and is not a tagged word, exactly as
-    # `module_gen` skips it for this compile's own functions.
-    #
-    # The decision is recorded per body OBJECT, and `_fs` is the reader's
-    # separate parse of the definer, so it is the definer's COMPILED
-    # definition (`_module_stmts`, the objects the return emitter and
-    # `_gmp_collect_boxed_return_names` keyed) that must be asked; `_fs` is the
-    # answer only for a module this compile never lowered.
-    _def_node = _fs
-    for _ms in _as_list((getattr(gen, '_module_stmts', None) or {}).get(definer) or []):
-        if isinstance(_ms, FunctionDef) and _as_str(_ms.name) == def_name:
-            _def_node = _ms
-            break
-    if (getattr(_def_node, 'return_type', None) is None
-            and body_returns_mixed_word(gen, getattr(_def_node, 'body', None))):
-        _mixed_syms = getattr(gen, '_ret_may_hold_mixed', None)
-        if _mixed_syms is not None:
-            _mixed_syms.add(sym)
     _syms = _as_dict(gen.imported_symbols)
     if sym in _syms:
         return sym, def_name
@@ -1865,7 +1451,8 @@ def register_module_member_value(gen, module_name: str, member_name: str):
     # own `int64_t` is only a default for an unannotated `def`; left in place
     # it declares `int64_t sym (void)` against a definition that returns
     # `MojoList *` (measured: `import fgn_b; fgn_b.make()` conflicting types).
-    _measured_ret = gen._home_def_return_type_of(sanitize_module_qualifier(gen, definer), def_name)
+    _measured_ret = _as_dict(getattr(gen, '_home_def_return_types', None)).get(
+        _pair_key(sanitize_module_qualifier(gen, definer), def_name))
     if _measured_ret:
         _ret = _as_str(_measured_ret)
         _entry['c_return_type'] = _ret
@@ -1937,18 +1524,7 @@ def _module_defines_symbol(gen, module: str, name: str, kind: str) -> bool:
     return False
 
 def _find_symbol_home_module(gen, module: str, name: str, kind: str, depth: int = 0,
-                              want_abs: bool = False) -> str | None:
-    """The module ref that defines `name`: the first half of
-    `_find_symbol_home_pair`'s answer, or None when no reachable module does. See that
-    function for what the ref means and what `want_abs` selects."""
-    _pair = _find_symbol_home_pair(gen, module, name, kind, depth, want_abs)
-    if not _pair:
-        return None
-    return _as_str(_pair[0])
-
-
-def _find_symbol_home_pair(gen, module: str, name: str, kind: str, depth: int = 0,
-                           want_abs: bool = False):
+                              want_abs: bool = False, want_name: bool = False):
     """The module ref whose own source DIRECTLY defines top-level `name`,
     starting from `module` and following its `from X import name` statements
     transitively (re-export chains). None if no reachable module defines it
@@ -1964,16 +1540,14 @@ def _find_symbol_home_pair(gen, module: str, name: str, kind: str, depth: int = 
     ref resolved against the IMPORTING module is a different file whenever
     the hop chain is more than one level deep).
 
-    The answer is `(module, defined_name)` — the name the walk's LAST hop
-    exported, which differs from the caller's `name` exactly when a re-export
-    RENAMES (`from impl import double_it as dt` binds `dt` locally but the
-    defining module knows the symbol as `double_it`, and both the export
-    lookup and the mangled symbol are keyed on the DEFINER's spelling) — or
-    the EMPTY tuple when nothing defines it. ONE shape on every path: this used
-    to answer the bare module string unless a flag asked for the
-    pair, so the self-hosted compiler (one C return type per function) read a
-    string through a tuple's slots and crashed (`_module_member_home`).
-    `_find_symbol_home_module` is the module-only view.
+    `want_name` answers with `(module, defined_name)` instead of the module
+    alone — the name the walk's LAST hop exported, which differs from the
+    caller's `name` exactly when a re-export RENAMES (`from impl import
+    double_it as dt` binds `dt` locally but the defining module knows the
+    symbol as `double_it`, and both the export lookup and the mangled
+    symbol are keyed on the DEFINER's spelling). The walk itself is the
+    same, which is why this is a mode of this function rather than a
+    second copy of the hop logic.
 
     Why this exists: the module a client imports a symbol FROM and the
     module that DEFINES it are two different modules whenever the former
@@ -2024,7 +1598,7 @@ def _find_symbol_home_pair(gen, module: str, name: str, kind: str, depth: int = 
     is a second belt.
     """
     if depth > 5 or not module:
-        return ()
+        return None
     cache = _as_dict(gen._struct_home_cache)
     # String key, not a (kind, module, name) tuple: a 3-tuple set-key
     # coerces to a boxed int64_t on the self-hosted path, so `key in cache`
@@ -2033,16 +1607,18 @@ def _find_symbol_home_pair(gen, module: str, name: str, kind: str, depth: int = 
     key = kind + '\x1f' + module + '\x1f' + name
     if want_abs:
         key = key + '\x1fabs'
+    if want_name:
+        key = key + '\x1fname'
     if key in cache:
-        return _as_list(cache[key])
-    cache[key] = ()
+        return cache[key]
+    cache[key] = None
     if _module_defines_symbol(gen, module, name, kind):
-        _home = (module, name)
+        _home = (module, name) if want_name else module
         cache[key] = _home
         return _home
     _path, _src, stmts = gen._parsed_import(module)
     if not stmts:
-        return ()
+        return None
     for st in stmts:
         if not isinstance(st, gimple_ctypes.FromImportStmt):
             continue
@@ -2053,15 +1629,19 @@ def _find_symbol_home_pair(gen, module: str, name: str, kind: str, depth: int = 
             # Recurse with `name` unchanged — a star import never renames —
             # and keep the cycle/depth guards the walk already has.
             sub = gen._abs_module(st.module, module) if st.module.startswith('.') else st.module
-            r = _find_symbol_home_pair(gen, sub, name, kind, depth + 1,
-                                       want_abs=want_abs)
+            r = _find_symbol_home_module(gen, sub, name, kind, depth + 1,
+                                         want_abs=want_abs, want_name=want_name)
             if r:
-                # Both halves through `_as_str`: a tuple read back through a
-                # recursive call is not statically a string on the self-hosted path.
-                _rm = _as_str(r[0])
-                if not want_abs and st.module.startswith('.'):
-                    _rm = _as_str(st.module)
-                _raw = (_rm, _as_str(r[1]))
+                if want_name:
+                    # Both halves through `_as_str`: a tuple read back
+                    # through a recursive call's `object` return is not
+                    # statically a string on the self-hosted path.
+                    _rm = _as_str(r[0])
+                    if not want_abs and st.module.startswith('.'):
+                        _rm = _as_str(st.module)
+                    _raw = (_rm, _as_str(r[1]))
+                else:
+                    _raw = r if want_abs else (st.module if st.module.startswith('.') else r)
                 cache[key] = _raw
                 return _raw
             continue
@@ -2071,8 +1651,8 @@ def _find_symbol_home_pair(gen, module: str, name: str, kind: str, depth: int = 
             if (alias or nm) != name:
                 continue
             sub = gen._abs_module(st.module, module) if st.module.startswith('.') else st.module
-            r = _find_symbol_home_pair(gen, sub, nm, kind, depth + 1,
-                                       want_abs=want_abs)
+            r = _find_symbol_home_module(gen, sub, nm, kind, depth + 1,
+                                         want_abs=want_abs, want_name=want_name)
             if r:
                 # `r` is the spelling the NEXT hop used to reach the
                 # definition, which for a relative hop is absolute
@@ -2082,15 +1662,18 @@ def _find_symbol_home_pair(gen, module: str, name: str, kind: str, depth: int = 
                 # differ. `r == sub` (the non-relative, therefore identical
                 # case) is by far the common one and is left untouched. With
                 # `want_abs` the caller asked for the parseable spelling, so
-                # `r` is already the answer. The pair answers both halves:
+                # `r` is already the answer. `want_name` answers both halves:
                 # the same module spelling, and the name THIS hop exported.
-                _rm = _as_str(r[0])
-                if not want_abs and st.module.startswith('.'):
-                    _rm = _as_str(st.module)
-                _raw = (_rm, _as_str(r[1]))
+                if want_name:
+                    _rm = _as_str(r[0])
+                    if not want_abs and st.module.startswith('.'):
+                        _rm = _as_str(st.module)
+                    _raw = (_rm, _as_str(r[1]))
+                else:
+                    _raw = r if want_abs else (st.module if st.module.startswith('.') else r)
                 cache[key] = _raw
                 return _raw
-    return ()
+    return None
 
 def _module_attr_module(gen, module: str, attr: str):
     """The MODULE ref that `module`'s own namespace binds `attr` to, or
@@ -2909,13 +2492,13 @@ def _struct_method_qualifier(gen, struct_name: str) -> str:
     # identifier. _func_qualifier (the free-function analog of this
     # method) already sanitizes for exactly this reason (BUG-2026-049);
     # this struct-method sibling was missed at the time, so a struct
-    # DEFINED in a dotted-package module (e.g. `compiler.ast_rewrite`)
-    # got an unsanitized qualifier like "compiler.ast_rewrite" here,
+    # DEFINED in a dotted-package module (e.g. `transpiler.ast_rewrite`)
+    # got an unsanitized qualifier like "transpiler.ast_rewrite" here,
     # producing an invalid C function name
-    # (`compiler.ast_rewrite_Rewriter__rewrite_param_list_ids`) that
+    # (`transpiler.ast_rewrite_Rewriter__rewrite_param_list_ids`) that
     # GCC's parser chokes on at the literal '.' — and, once desynced,
     # goes on to misparse unrelated later lines in the same function
-    # (BUG-2026-052: the "'compiler' undeclared" errors reported deep
+    # (BUG-2026-052: the "'transpiler' undeclared" errors reported deep
     # inside a docstring are that parser desync, not a real reference to
     # an undefined symbol). See _func_qualifier's own comment for the
     # same fix applied to the free-function case.
@@ -3264,21 +2847,7 @@ def _ris_base(ann) -> str:
     return ann.split('[', 1)[0].split('.')[0].strip() if isinstance(ann, str) else ''
 
 # --- dependency _scan_from_imports_flat (from gimple_gen_funcs.py) ---
-# Source text -> its `from X import ...` list. `_find_generic_source` asks once per (module, name, kind) it
-# hops through, and each ask re-split and re-stripped the whole source line by line (millions of permanent
-# strings in a whole-closure compile). Callers only read the list.
-_FROM_IMPORTS_MEMO: dict[str, list] = {}
-
-
 def _scan_from_imports_flat(src: str) -> list:
-    if src in _FROM_IMPORTS_MEMO:
-        return _FROM_IMPORTS_MEMO[src]
-    res: list = _scan_from_imports_flat_uncached(src)
-    _FROM_IMPORTS_MEMO[src] = res
-    return res
-
-
-def _scan_from_imports_flat_uncached(src: str) -> list:
     """Every `from X import ...` in `src` as a flat list
     [mod0, names0, mod1, names1, ...] — a flat list (not a list of
     2-tuples, not a tuple return) so the self-hosted backend can iterate
@@ -3487,7 +3056,8 @@ def _selfhost_parsed_source(_f: str) -> list:
         try:
             with open(_f) as _fh:
                 _src = _fh.read()
-            _entry = parse_module_source(_src, _f)
+            _entry = ast_rewriter.rewrite(
+                Parser(py_tokenize(_src)).with_filename(_f).parse_module())
         except Exception:
             _entry = _PARSE_FAILED
         _SELFHOST_PARSE_CACHE[_ck] = _entry
@@ -3509,40 +3079,3 @@ def _selfhost_files_key(_files: list) -> str:
 # Result cache for the passes above, keyed `<pass>#<files fingerprint>`.
 _SELFHOST_EXTRA_FIELD_CACHE: dict = {}
 
-
-class ClosureLoader:
-    """The `load(ref, importer_path)` the whole-closure type solver uses
-    (bugs/GIR_type_solver.md, 2.3).
-
-    It returns the file `_compile_imported_module` compiles for `ref`: the first
-    existing candidate of `_module_candidate_paths_from`, the same lookup the compile
-    uses, parsed by the same helper. A precompiled `.mojoc` artifact, or no candidate
-    at all, is an external module: None. The solver and the compile therefore see
-    one tree per module."""
-
-    def __init__(self, gen):
-        self.gen: object = gen
-        # path -> the statements first parsed for it. The solver asks once per import STATEMENT of
-        # every module in the closure and keeps only the first tree it gets for a path (a later answer
-        # for a path it has seen is read for `.path` and dropped), so every repeat ask used to parse
-        # the whole file again, into a tree nobody read. The compiled binary never frees it.
-        # (Only the statement list is kept: the ModuleFile wrapper is built fresh per ask, exactly as
-        # before; handing one stored ModuleFile back through a dict made the compiled solver's
-        # `res.path` read fail with `AttributeError: path`.)
-        self._parsed: dict[str, list] = {}
-
-    def _stmts_for(self, path: str) -> list:
-        if path in self._parsed:
-            return self._parsed[path]
-        stmts: list = parse_module_file(path)
-        self._parsed[path] = stmts
-        return stmts
-
-    def resolve(self, ref: str, importer_path: str):
-        """A ModuleFile for `ref` as the compile would load it, or None (external)."""
-        for path in self.gen._module_candidate_paths_from(ref, importer_path):
-            if os.path.exists(path):
-                if path.endswith('.mojoc'):
-                    return None
-                return ModuleFile(os.path.abspath(path), self._stmts_for(path))
-        return None

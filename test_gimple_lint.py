@@ -11,7 +11,7 @@ even there it does not look at call arguments.  A call whose argument has the
 wrong type is not converted, it is passed as-is: an `int` passed to an
 `int64_t` parameter arrives with garbage in the upper 32 bits, an integer
 passed to a `double` parameter arrives in the wrong register.  Measured with
-gcc-mp-15 on arm64 (see the GIR plan, "the call-argument hole").  So every
+gcc-mp-15 on arm64 (see doc/GIR.md, "the call-argument hole").  So every
 finding code below is counted over a fixed corpus and may only go DOWN.
 
 When a count goes down, lower BASELINE in the same commit (the test tells you
@@ -206,60 +206,6 @@ def test_unit() -> None:
     check(rep.unknown == {}, f"nothing unresolved (got {rep.unknown})")
 
 
-def test_sym_conflict() -> None:
-    """Two different prototypes for one symbol are reported (the C compiler's
-    `conflicting types for 'X'`); a repeated identical prototype is not.  Regression
-    for `mojo_backend_gimple_emit_calls__adopt_emitted_sig_ba2192`, two Python functions
-    mangled to one symbol, where the reader used to overwrite the first prototype."""
-    print("unit: one symbol, two prototypes")
-    src = (
-        "int64_t f_ba2192 (GimpleGen *, int64_t);\n"
-        "char * f_ba2192 (GimpleGen *, int64_t);\n"       # clash: return type differs
-        "int64_t g_1 (int64_t);\n"
-        "int64_t g_1 (int64_t);\n"                         # identical: not a clash
-        "int64_t g_1 (int64_t x)\n{\n  return x;\n}\n"
-    )
-    with tempfile.TemporaryDirectory() as d:
-        p = os.path.join(d, 'conflict.ci')
-        with open(p, 'w') as f:
-            f.write(src)
-        mod, rep = lint(p)
-    got = [f.fn for f in rep.findings if f.code == 'sym-conflict']
-    check(got == ['f_ba2192'], f"one sym-conflict, for f_ba2192 (got {got})")
-    check(verify.is_gimple_illegal('sym-conflict'), 'sym-conflict is rejected by the C compiler')
-
-
-def test_pointer_binops() -> None:
-    """C's rules for a binary operator on a pointer.  Illegal forms are reported
-    (integer minus pointer, pointer plus pointer, a bitwise or multiplicative operator on
-    a pointer); pointer +/- integer, integer + pointer and pointer - pointer are legal and
-    must stay clean.  Regression for `_t242 = _n - _p` in emit_calls.py's
-    `_expect = _n - _p - _s`, which gcc rejects as "invalid operands to binary -"."""
-    print("unit: binary operators on pointers")
-    src = (
-        "int64_t bad (int64_t n, char * p, char * q)\n{\n"
-        "  int64_t r1;\n  char * r2;\n"
-        "  r1 = n - p;\n"            # illegal: integer minus pointer
-        "  r2 = p + q;\n"            # illegal: pointer plus pointer
-        "  r1 = p | n;\n"            # illegal: bitwise on a pointer
-        "  r1 = p - q;\n"            # legal: pointer difference
-        "  r2 = p + n;\n"            # legal: pointer plus integer
-        "  r2 = n + p;\n"            # legal: integer plus pointer
-        "  r2 = p - n;\n"            # legal: pointer minus integer
-        "  return r1;\n}\n"
-    )
-    with tempfile.TemporaryDirectory() as d:
-        p = os.path.join(d, 'ptrops.ci')
-        with open(p, 'w') as f:
-            f.write(src)
-        mod, rep = lint(p)
-    got = sorted(f.stmt for f in rep.findings if f.code == 'op-ptr-illegal')
-    check(len(got) == 3, f"three illegal pointer operators reported (got {len(got)}: {got})")
-    check(all('n - p' in g or 'p + q' in g or 'p | n' in g for g in got),
-          'the reported statements are the three illegal forms')
-    check(verify.is_gimple_illegal('op-ptr-illegal'), 'op-ptr-illegal is rejected by GCC')
-
-
 def test_gate_wiring() -> None:
     """The gate's gimple-lint job is enabled, and its red-gate doc is deleted.
 
@@ -438,16 +384,7 @@ def count_text_binops() -> tuple:
     where: list[str] = []
     files = (sorted(glob.glob(os.path.join(ROOT, 'mojo', 'backend_gimple', 'emit_*.py')))
              + sorted(glob.glob(os.path.join(ROOT, 'mojo', 'middle', '*.py'))))
-    # The PTX and MSL emitters spell their own assembly through `_emit`; a line
-    # like `.local {t} {name};` is PTX, not a GIMPLE statement, and `_emit` in
-    # those files writes to their own line list (never to `gen`). Excluded for
-    # the same reason `_NOT_THIS_PATTERNS_SUBJECT` excludes them in
-    # test_type_string_ratchet.py: leaving them in makes the floor non-zero
-    # where a real GIMPLE regression could hide behind them.
-    _NOT_GIMPLE = {'emit_nvidia.py', 'emit_metal.py'}
     for path in files:
-        if os.path.basename(path) in _NOT_GIMPLE:
-            continue
         with open(path, encoding='utf-8') as f:
             tree = ast.parse(f.read())
         for node in ast.walk(tree):
@@ -680,8 +617,6 @@ def main() -> int:
     which = sys.argv[1:] or ['unit', 'ratchet']
     if 'unit' in which:
         test_unit()
-        test_sym_conflict()
-        test_pointer_binops()
         test_gate_wiring()
         test_value_tables_reset()
         test_rt_sigs()

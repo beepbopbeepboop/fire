@@ -33,13 +33,14 @@ expression this pass does not model, and an alias it cannot resolve must leave
 its consumers undecided rather than become a false positive.
 """
 
+import builtins as _py_builtins
 import dataclasses
 import functools
 import os
 import re
 
 import fire_compiler as N
-from fire_compiler import _COMPTIME_TYPE_FUNCS, _BUILTIN_NAMES
+from fire_compiler import _COMPTIME_TYPE_FUNCS
 
 # Fields whose IdentExpr (directly, or inside a tuple/list target) is a
 # declaration rather than a read.
@@ -101,39 +102,7 @@ _COMPILE_TIME_INTRINSICS = frozenset({
 
 _RUNTIME_NAMES = frozenset({
     'self', 'Self', '__file__', '__name__', '__init__', '__class__',
-}) | _KEYWORDS | _COMPILE_TIME_INTRINSICS | _BUILTIN_NAMES  # direct import: `getattr(N, ...)` on a module is a dynamic lookup in the compiled compiler (None/True/... read as undeclared)
-
-# Python's builtin names, as `dir(builtins)` lists them (generated from CPython 3.14). A literal,
-# not `dir(...)` at run time: the self-hosted compiled compiler has no host builtins module to
-# enumerate, so `issubclass`, `Exception`, ... read as undeclared there.
-_PY_BUILTIN_NAMES = frozenset({
-    'ArithmeticError', 'AssertionError', 'AttributeError', 'BaseException', 'BaseExceptionGroup',
-    'BlockingIOError', 'BrokenPipeError', 'BufferError', 'BytesWarning', 'ChildProcessError',
-    'ConnectionAbortedError', 'ConnectionError', 'ConnectionRefusedError', 'ConnectionResetError',
-    'DeprecationWarning', 'EOFError', 'Ellipsis', 'EncodingWarning', 'EnvironmentError',
-    'Exception', 'ExceptionGroup', 'False', 'FileExistsError', 'FileNotFoundError',
-    'FloatingPointError', 'FutureWarning', 'GeneratorExit', 'IOError', 'ImportCycleError',
-    'ImportError', 'ImportWarning', 'IndentationError', 'IndexError', 'InterruptedError',
-    'IsADirectoryError', 'KeyError', 'KeyboardInterrupt', 'LookupError', 'MemoryError',
-    'ModuleNotFoundError', 'NameError', 'None', 'NotADirectoryError', 'NotImplemented',
-    'NotImplementedError', 'OSError', 'OverflowError', 'PendingDeprecationWarning',
-    'PermissionError', 'ProcessLookupError', 'PythonFinalizationError', 'RecursionError',
-    'ReferenceError', 'ResourceWarning', 'RuntimeError', 'RuntimeWarning', 'StopAsyncIteration',
-    'StopIteration', 'SyntaxError', 'SyntaxWarning', 'SystemError', 'SystemExit', 'TabError',
-    'TimeoutError', 'True', 'TypeError', 'UnboundLocalError', 'UnicodeDecodeError',
-    'UnicodeEncodeError', 'UnicodeError', 'UnicodeTranslateError', 'UnicodeWarning', 'UserWarning',
-    'ValueError', 'Warning', 'ZeroDivisionError', '_IncompleteInputError', '__build_class__',
-    '__debug__', '__doc__', '__import__', '__lazy_import__', '__loader__', '__name__',
-    '__package__', '__spec__', 'abs', 'aiter', 'all', 'anext', 'any', 'ascii', 'bin', 'bool',
-    'breakpoint', 'bytearray', 'bytes', 'callable', 'chr', 'classmethod', 'compile', 'complex',
-    'copyright', 'credits', 'delattr', 'dict', 'dir', 'divmod', 'enumerate', 'eval', 'exec', 'exit',
-    'filter', 'float', 'format', 'frozendict', 'frozenset', 'getattr', 'globals', 'hasattr', 'hash',
-    'help', 'hex', 'id', 'input', 'int', 'isinstance', 'issubclass', 'iter', 'len', 'license',
-    'list', 'locals', 'map', 'max', 'memoryview', 'min', 'next', 'object', 'oct', 'open', 'ord',
-    'pow', 'print', 'property', 'quit', 'range', 'repr', 'reversed', 'round', 'sentinel', 'set',
-    'setattr', 'slice', 'sorted', 'staticmethod', 'str', 'sum', 'super', 'tuple', 'type', 'vars',
-    'zip',
-})
+}) | _KEYWORDS | _COMPILE_TIME_INTRINSICS | frozenset(getattr(N, '_BUILTIN_NAMES', ()))
 
 _STDLIB_DECL_RE = re.compile(
     r'^(?:def|fn|struct|trait|class|alias|comptime|var)\s+([A-Za-z_]\w*)'
@@ -185,18 +154,15 @@ def _compiler_runtime_names() -> frozenset:
     declaration". Read lazily because gimple_codegen imports this module at
     load time.
     """
-    # Name imports, not `import gimple_codegen` + attribute reads: a function-local
-    # module import is a null module in the compiled compiler, so `issubclass` & co.
-    # (supplied by _KNOWN_SIGS) read as undeclared there.
-    from gimple_codegen import GimpleGen, _RUNTIME_FUNCS
+    import gimple_codegen
     from mojo.middle.rt_sigs import RT_SIGS
-    return (frozenset(GimpleGen._KNOWN_SIGS) | frozenset(RT_SIGS)
-            | frozenset(_RUNTIME_FUNCS))
+    return (frozenset(gimple_codegen.GimpleGen._KNOWN_SIGS) | frozenset(RT_SIGS)
+            | frozenset(gimple_codegen._RUNTIME_FUNCS))
 
 
 def _known_names() -> frozenset:
     import module_loader
-    return (_PY_BUILTIN_NAMES | _RUNTIME_NAMES
+    return (frozenset(dir(_py_builtins)) | _RUNTIME_NAMES
             | _compiler_runtime_names()
             | _stdlib_declared_names(module_loader.STDLIB_PATH))
 

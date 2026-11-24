@@ -7,7 +7,7 @@ body is the same syntax tree.  It refuses an arm that reads a name its parent
 has not bound on every path, binds a name the parent reads later, or calls a
 nested function; a remaining `NO` arm is the tool's own verdict, not a todo.
 
-This pins the stage-7 SHAPE step for `mojo/backend_gimple/cpp_core.py` (the GIR stage-7 notes,
+This pins the stage-7 SHAPE step for `mojo/backend_gimple/cpp_core.py` (GIR.md,
 "Stage 7. Other printers"): the C++ coroutine lowering's five dispatch
 functions are split along their `isinstance` arms, which is exactly the unit a
 later step makes return an IR expression instead of C++ text.  It is the same
@@ -64,18 +64,18 @@ PARENTS = [
         '_cpx_walrus', '_cpx_call_expr', '_cpx_slice_expr',
         '_cpx_subscript_expr', '_cpx_await_expr',
     ]),
-    ('_cpp_stmt', 'list[Instr]', 73, [
+    ('_cpp_stmt', 'list[str]', 73, [
         '_cps_expr_stmt', '_cps_assign_stmt', '_cps_var_decl',
         '_cps_aug_assign', '_cps_while_stmt', '_cps_if_stmt',
         '_cps_return_stmt', '_cps_multi_assign_stmt', '_cps_import_stmt',
     ]),
-    ('_cpp_with_stmt', 'list[Instr]', 256, [
+    ('_cpp_with_stmt', 'list[str]', 256, [
         '_cpw_async_with',
     ]),
-    ('_cpp_yield_from', 'list[Instr]', 595, [
+    ('_cpp_yield_from', 'list[str]', 595, [
         '_cpy_handle_local', '_cpy_unsupported_shape',
     ]),
-    ('_cpp_for_stmt', 'list[Instr]', 456, [
+    ('_cpp_for_stmt', 'list[str]', 456, [
         '_cpf_word_iterable', '_cpf_param_call', '_cpf_generator_handle',
         '_cpf_simple_target_call_iterable', '_cpf_call_iterable',
         '_cpf_list_iter_cursor', '_cpf_named_target',
@@ -182,7 +182,7 @@ def main() -> int:
     # arm, so each helper is pinned here with text operands directly.
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     from mojo.backend_gimple import cpp_core as _C
-    from mojo.ir.instr import ex_text as _ex, Instr as _Instr
+    from mojo.ir.instr import ex_text as _ex
     text_cases = [
         (_C._cpp_assign_line('x', '1', '  '), '  x = 1;'),
         (_C._cpp_assign_line(_ex('x'), _ex('y'), ''), 'x = y;'),
@@ -248,7 +248,7 @@ def main() -> int:
         def _cpp_struct_ptr_local(self, name):
             return False
         def _cpp_in_link(self, a, an, b, bn, negate=False):
-            return _C.ex_text(f"in({a.show()},{b.show()})")
+            return f"in({a},{b})"
 
     _iv = lambda v: _N.IntLiteral(value=v)
     _walrus_name = _N.BinaryOp(op=':=', left=_N.IdentExpr(name='q'), right=_iv(3))
@@ -482,9 +482,6 @@ def main() -> int:
         # An arm returns its `Ex`; the C text it renders to is what these cases pin.
         if isinstance(got, _Ex):
             got = got.show()
-        # A statement helper returns its `Instr`; the line it prints is `.line()`.
-        elif isinstance(got, _Instr):
-            got = got.line()
         if got != want:
             failures.append(f'IR helper text: got {got!r}, want {want!r}')
 

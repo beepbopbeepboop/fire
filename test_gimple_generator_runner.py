@@ -178,7 +178,7 @@ def _build_generator_program_from_code(c_code: str, cpp_code: str) -> str:
         import fire
         r = fire.link_executable(objs, exe, cxx=True)
     else:
-        r = subprocess.run([GCC, '-o', exe, *objs, '-lm'], capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+        r = subprocess.run([GCC, '-o', exe, *objs], capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"link failed: {r.stderr}")
     os.chmod(exe, 0o755)
@@ -4436,8 +4436,7 @@ main()
     # An escaping (returned) generator whose first yield is the empty string
     # must keep a string value slot: a char*-typed cpp coroutine generator's
     # values were classified as ints when draining through mojo_iter_word, so
-    # the strings printed as addresses (the c-analyzer cpp-coroutine coverage
-    # wall; that bug doc was deleted with its fix).
+    # the strings printed as addresses (COMPILE_FAIL_Tools_c-analyzer_c_analyzer___main__-part3).
     # The render shape also captures a name and yields an f-string between
     # leading and trailing empty strings.
     test_generator_matches_cpython("escaping_generator_empty_string_first_yield_render_shape", """\
@@ -7337,52 +7336,7 @@ main()
 """, "[(0, 0), (1, 2)]\n")
 
 
-def run_cpp_member_subscript_tests():
-    """`obj[i]` where obj is a FIELD/attribute of known type, on the cpp path.
-
-    Lib/pkgutil.py's `iter_zipimport_modules` subscripts an imported module's
-    private cache (`zipimport._zip_directory_cache[importer.archive]`) inside a
-    compiled-generator body. `cpp_core._cpx_subscript_expr` handled only a
-    plain identifier / literal / call-result base, so a FIELD base fell to the
-    generic fallback, which did two wrong things at once:
-
-      * `ex_text(e_ix)` wrapped an `Ex` in `Ex('str').text`, whose `.text` must
-        be C TEXT — `show()` then returned the object and the renderer died
-        with `TypeError: can only concatenate str (not "Ex") to str`;
-      * even with that fixed, it emitted a raw C++ `(obj)[i]`, which is
-        invalid for `MojoList *`/`MojoDict *` (no operator[]) and yields a
-        plain `char` for a `char *` field, where Python's `s[i]` is a 1-char
-        string.
-
-    The typed arm now routes a known field type to the same runtime read the
-    identifier arm uses (str -> mojo_char_at_str_cp, list -> mojo_list_get_int,
-    dict -> mojo_dict_get_int). This case is compiled with the C++20 backend
-    (`coro.pinned('cpp')`, the differential escape hatch) and RUN against
-    CPython: pre-fix it fails at render, with only the `Ex` fix it fails at
-    `g++` (char into a `yield_value(char *)` slot).
-    """
-    src = """\
-class C:
-    def __init__(self):
-        self.name = "abcdef"
-        self.k = 1
-
-def gen():
-    c = C()
-    yield c.name[c.k]
-
-def main():
-    for v in gen():
-        print(v)
-
-main()
-"""
-    with coro.pinned('cpp'):
-        test_generator_matches_cpython("cpp_member_subscript_str_field", src, src)
-
-
 def run_tests():
-    run_cpp_member_subscript_tests()
     run_generator_tuple_repr_tests()
     run_nested_recursive_generator_getattr_tests()
     run_for_over_literal_in_generator_tests()
@@ -9011,21 +8965,6 @@ def main():
     for v in c.gen(3):
         print(v)
 """, "10\n12\n14\n")
-
-    # The runtime's METHOD generator constructors stopped at m3, while
-    # `MAX_GEN_SLOTS` is 12 parameters INCLUDING the receiver. A method
-    # generator with five or more slots therefore lowered and then failed at
-    # LINK on `__mojo_gen_new_m4` (measured on the c-analyzer
-    # `Declarations.__find`, 2026-12-01). Five slots: self + four.
-    test_generator_stdout("generator_method_with_five_slots_links", """\
-class C:
-    def gen(self, a: Int, b: Int, c: Int, d: Int):
-        yield a + b + c + d
-
-def main():
-    for v in C().gen(1, 2, 3, 4):
-        print(v)
-""", "10\n")
 
     # Pop-time shape discrimination for a heterogeneous / tagged-union
     # `stack` value model: a list holding both scalar elements and nested

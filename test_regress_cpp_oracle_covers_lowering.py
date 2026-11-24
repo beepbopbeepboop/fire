@@ -175,7 +175,7 @@ def main() -> int:
             if cpp_default.strip():
                 failures.append(
                     'the DEFAULT coroutine backend now emits a companion for %s '
-                    '(%d chars); re-derive GIR stage 7 and whether the '
+                    '(%d chars); re-derive doc/GIR.md stage 7 and whether the '
                     'second corpus is still needed before moving it into the '
                     'first one' % (rel, len(cpp_default)))
 

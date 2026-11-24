@@ -1,6 +1,6 @@
 """mojo.ir -- the typed IR for the gimple backend.
 
-The short version:
+Read doc/GIR.md first.  The short version:
 
   types.py    one `Type` object per C type (interned).  The ONLY place that
               knows which conversions GIMPLE allows without a cast.

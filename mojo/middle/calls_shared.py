@@ -9,7 +9,7 @@ from __future__ import annotations
 from __future__ import annotations
 import os
 import re
-from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _as_dict, _sms_key, conv_is_read_only, _float_c_literal
+from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _sms_key, conv_is_read_only, _float_c_literal
 import regex_compile
 import mlir
 from mojo.middle.types import *  # noqa: F401,F403
@@ -28,7 +28,6 @@ from mojo.middle.solvers import *  # noqa: F401,F403
 # `import X` survives where `from X import NAME` cannot, is in
 # `mojo/middle/methods_shared.py`'s header comment.
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 # The one answer to "`<alias>.<member>` as a function value" (see its
@@ -126,20 +125,6 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
         if _rtf is not None and node.obj.name not in getattr(gen, 'var_types', ()):
             if cxx:
                 return ('void *', f'(void *){_rtf}')
-            if _rtf in _RUNTIME_CALLABLE_DATA_SYMBOLS:
-                # A runtime callable stored as a GLOBAL DATA WORD, not a C
-                # function: `fire_runtime.h` declares
-                # `extern void *mojo_csv_reader_w;` and the runtime fills it
-                # at init. The word's VALUE is the callable, so this must be
-                # a load, not the `_funcptr_` route below — that route emits
-                # `static void * _funcptr_mojo_csv_reader_w = (void *)
-                # mojo_csv_reader_w;` at file scope, and a global's value is
-                # not a constant expression ("initializer element is not
-                # constant" for every TU that used csv.reader as a value,
-                # e.g. c_parser/datafiles.py through `_tables.read_table`'s
-                # `_get_reader=csv.reader` default). The load is also what
-                # the C++ companion and `_default_expr_to_pair` already do.
-                return ('void *', gen._new_val('void *', _rtf))
             gen._funcptr_builtins_needed.add(_rtf)
             return ('void *', f'_funcptr_{_rtf}')
     _fname = None
@@ -205,20 +190,11 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
     # mangled `*args` method is registered under the mangled symbol and a plain
     # top-level function under its own name. A module member is looked up by
     # its symbol only: its source name belongs to the importer's namespace.
-    # Membership then indexing, never `.get(...)` + `is not None`: a miss is the
-    # shared None box, a non-zero word on the self-hosted path, so every
-    # callable-by-name looked "variadic" and `_vshape[0]` subscripted the box
-    # (TypeError: object is not subscriptable, module_loader.py under stage2).
-    _vshapes: dict = _as_dict(getattr(gen, '_variadic_func_shape', None) or {})
-    _vkey: str = ''
-    if _target in _vshapes and _vshapes[_target]:
-        _vkey = _target
-    elif _c_name in _vshapes and _vshapes[_c_name]:
-        _vkey = _c_name
-    elif (not _module_member) and _fname in _vshapes and _vshapes[_fname]:
-        _vkey = _fname
-    if _vkey != '':
-        _vshape = _vshapes[_vkey]
+    _vshapes = getattr(gen, '_variadic_func_shape', None) or {}
+    _vshape = _vshapes.get(_target) or _vshapes.get(_c_name)
+    if _vshape is None and not _module_member:
+        _vshape = _vshapes.get(_fname)
+    if _vshape is not None:
         # The address of a function is not a legal GIMPLE operand either as
         # `&f` (no unary `&` in the grammar) or as `(void *)f` ("invalid
         # operand in unary operation"); read the `static void * _funcptr_`
@@ -329,7 +305,7 @@ def _callable_param_ret_types(gen, fn_node) -> dict:
         if not isinstance(_d, gimple_ctypes.IdentExpr):
             continue
         _rt = gen.func_return_types.get(_as_str(_d.name))
-        if _rt and not gimple_ctypes.TypeLattice.is_void(_rt):
+        if _rt and _rt != 'void':
             _out[_pn] = _rt
     return _out
 
@@ -364,7 +340,7 @@ def _is_pointer_ctype(param_ctype) -> bool:
     if not param_ctype:
         return False
     _t = param_ctype if isinstance(param_ctype, str) else str(param_ctype)
-    return gimple_ctypes.TypeLattice.ends_with_star(_t)
+    return _t.endswith('*')
 
 
 def _null_default_pair(param_ctype, int_ctype: str = 'int') -> tuple:
@@ -390,64 +366,6 @@ def _as_cstr(param_ctype):
     text) rather than a str; `str()` keeps the comparison in
     `_is_pointer_ctype` meaningful instead of raising."""
     return param_ctype if isinstance(param_ctype, str) else str(param_ctype)
-
-
-_MODULE_CONST_TABLE: dict = {}
-
-
-def _module_const_table(stmts) -> dict:
-    """The module's foldable top-level constants, built once per statement list.
-
-    `module_shared._gmi_toplevel_host_const_bindings` is the ONE collector for
-    `NAME = <foldable>` / `comptime NAME = <value>` at module scope (the import
-    closure already folds through it), so a default resolved here cannot
-    disagree with the values the rest of the lowering sees. Keyed by the
-    statement list's identity, the same memo convention
-    `literal_bindings.binding_index` uses: one compile keeps one parsed list
-    per module, so a repeated key is the same module, never a stale one."""
-    _key = id(stmts)
-    _hit = _MODULE_CONST_TABLE.get(_key)
-    if _hit is not None:
-        return _hit
-    from mojo.middle.module_shared import _gmi_toplevel_host_const_bindings
-    _vals = _gmi_toplevel_host_const_bindings(stmts)
-    _MODULE_CONST_TABLE[_key] = _vals
-    return _vals
-
-
-def _folded_const_default_pair(gen, node):
-    """`(ctype, rvalue)` when a default is a FOLDABLE module-level constant
-    (`def scale(x, factor=BASE)`, `hi=BASE * 2`), else None.
-
-    Python evaluates a default ONCE, at `def` time; a module-level constant's
-    value at that point is exactly what its top-level assignment folded to
-    (the same table the import closure folds with). The fallthrough convention
-    — an "unrepresentable default" becomes 0 — was silently wrong here:
-    `params/34_default_from_constant` compiled `scale(3)` as `3 * 0 = 0` (CPython
-    12) and `clamp(20)` as 0 (CPython 8), with no diagnostic at any stage.
-
-    Only IMMUTABLE values are folded (the collector's own rule). A MUTABLE
-    default — `def push(x, bucket=[])` — must NOT be folded to a constant: in
-    Python one object is shared by every call, which needs def-time evaluation
-    (params/06), not a value this function can spell."""
-    if not isinstance(node, (IdentExpr, BinaryOp, UnaryOp)):
-        return None
-    _stmts = getattr(gen, '_current_module_stmts', None)
-    if not _stmts:
-        return None
-    import mojo.middle.comptime as _comptime_eval
-    _v = _comptime_eval.eval_const(node, _module_const_table(_stmts))
-    if _v is None:
-        return None
-    if isinstance(_v, bool):
-        return ('_Bool', '1' if _v else '0')
-    if isinstance(_v, int):
-        return ('int', str(_v))
-    if isinstance(_v, float):
-        return ('double', _float_c_literal(_v))
-    if isinstance(_v, str):
-        return ('char *', f'"{gimple_ctypes._c_escape(_v)}"')
-    return None
 
 
 def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
@@ -517,16 +435,6 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
         return ('double', _float_c_literal(_dflt.value))
     if isinstance(_dflt, gimple_ctypes.IntLiteral):
         return ('int', str(_dflt.value))
-    # A MUTABLE container default (`def push(item, bucket=[])`): the def site
-    # lowered it ONCE into a static cell (`_emit_default_cell_inits`), and
-    # every call that omits the argument reads that same object. Python shares
-    # one default value across calls, so building a fresh literal here (or, as
-    # the fallthrough did, passing NULL) is wrong: the NULL crashed the first
-    # `bucket.append` (params/06). The lookup is by the DEFAULT NODE's
-    # identity, which is the only handle a padding site has.
-    _cell = (getattr(gen, '_dflt_cells', None) or {}).get(id(_dflt))
-    if _cell is not None:
-        return _cell
     if isinstance(_dflt, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr, gimple_ctypes.SetExpr, gimple_ctypes.DictExpr)):
         # part 4 (measured 2026-10-22, _progress's `_get_terminal_size()`):
         # a tuple-literal default padded into a call whose param is a
@@ -543,30 +451,10 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
         if _pc.startswith('MojoTuple_'):
             return gen.lower_expr(_dflt)
         return _null_default_pair(param_ctype, int_ctype='int64_t')
-    if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name == 'True':
+    if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name in ('True',):
         return ('int', '1')
-    if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name == 'False':
+    if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name in ('False', 'None'):
         return _null_default_pair(param_ctype)
-    if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name == 'None':
-        # A `None` default on a WORD parameter must pad to a boxed None
-        # (`mojo_box_none()`), not the integer 0: `mojo_word_is_none(0)` is FALSE,
-        # so a callee that tests `if fix is None` (read_table's `_normalize_fix_read`)
-        # fell through to the `else: raise NotImplementedError(fix)` arm and raised
-        # with an empty message. An EXPLICIT `None` argument already lowers to
-        # `mojo_box_none()`; this makes the OMITTED default agree.
-        if not _is_pointer_ctype(param_ctype):
-            if cxx:
-                return (param_ctype, 'mojo_box_none()')
-            # GIMPLE call arguments must be names or constants: the call goes into a temp (the way an
-            # explicit `None` argument is lowered), else gcc reports "invalid argument to gimple call".
-            return (param_ctype, gen._call_expr('int64_t', 'mojo_box_none', []))
-        return _null_default_pair(param_ctype)
-    # A default that is a FOLDABLE module-level constant (`factor=BASE`,
-    # `hi=LIMIT`). Before this the fallthrough below turned it into 0 —
-    # params/34 measured `scale(3)` printing 0 for CPython's 12.
-    _cp = _folded_const_default_pair(gen, _dflt)
-    if _cp is not None:
-        return _cp
     # A `module.attr` default (`def probe(x, *, g=os.walk)`) is a reference to
     # something this compile cannot resolve: whether `os.walk` was translated
     # into this translation unit at all is a property of the whole import
@@ -587,7 +475,9 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
     # `mojo_module_not_compiled`: a name that resolved to nothing here.
     #
     # Scoped to MemberExpr on purpose. A bare `IdentExpr` default
-    # (`g=some_helper`) has its own arm below.
+    # (`g=some_helper`) is NOT routed here: a module-level constant lowers to
+    # an int64 and is indistinguishable at this point from a function, and 0
+    # is already the right answer for a constant this compile could not see.
     if (isinstance(_dflt, gimple_ctypes.MemberExpr)
             and isinstance(_dflt.obj, gimple_ctypes.IdentExpr)):
         _nm = f'{_dflt.obj.name}.{_dflt.member}'
@@ -601,31 +491,6 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
                              gen._intern_string(gimple_ctypes._c_escape(_nm)))
         gen._rt_void('mojo_set_unavailable_callable_name', [_slit])
         return ('void *', gen._rt_call('void *', 'mojo_unavailable_callable_ptr', []))
-    # A bare `IdentExpr` default that NAMES THIS MODULE'S GLOBAL
-    # (`BASE = 4` then `def scale(x, factor=BASE)`) lowers to an ordinary read
-    # of that global, which is exactly what the function BODY would emit for
-    # the same name. It used to fall through to the "no value" pair below, so
-    # every omitted argument arrived as 0: `scale(3)` printed 0 where CPython
-    # prints 12, and `clamp(20)` printed 0 instead of `LIMIT`
-    # (params/34). The read is emitted here (not folded to a literal) for the
-    # same reason every other default is evaluated at its call site: the
-    # value may be a str/float/container, and the global's own C type is what
-    # the callee's parameter coercion already expects.
-    #
-    # The gate is `bare_global_read_plan`, the ONE predicate that decides
-    # whether a bare name lowers to a module-global field read, so this arm
-    # cannot disagree with the body's own reads. A name that is not a global
-    # (a closure variable of the defining scope, an unresolvable builtin)
-    # keeps the previous null answer rather than being lowered against a name
-    # the call site may not be able to see.
-    if isinstance(_dflt, gimple_ctypes.IdentExpr):
-        from mojo.middle.module_shared import bare_global_read_plan
-        try:
-            _wins = bare_global_read_plan(gen, _dflt.name)[0]
-        except Exception:
-            _wins = False
-        if _wins:
-            return gen.lower_expr(_dflt)
     return _null_default_pair(param_ctype)
 
 # `module.attr` callables the runtime implements, as function VALUES (the
@@ -638,16 +503,6 @@ _RUNTIME_CALLABLE_VALUES = {
     'csv.reader': 'mojo_csv_reader_w',
 }
 
-# The entries above that are declared as GLOBAL DATA (`void *` variables the
-# runtime initializes), not C functions. `runtime/fire_runtime.h`:
-# `extern void *mojo_csv_reader_w;` — so a use site must LOAD the word, and
-# a file-scope `static void * _funcptr_... = (void *)<name>;` initializer is
-# not a constant expression. Every other entry names a real function whose
-# address is constant. Membership is spelled out rather than inferred: the
-# distinction is a property of the runtime's declaration, which a compile
-# cannot see.
-_RUNTIME_CALLABLE_DATA_SYMBOLS = frozenset(('mojo_csv_reader_w',))
-
 def _resolve_overload(gen, candidates: list, args: list, kwargs: list | None) -> dict | None:
     """Pick the candidate overload matching a call site's argument count/
     types, from a list of signature dicts as built by the Pass 2b-bis
@@ -656,7 +511,7 @@ def _resolve_overload(gen, candidates: list, args: list, kwargs: list | None) ->
 
     Mirrors real Mojo's observed overload resolution closely enough for
     already-valid, already-typechecked source (which is all this compiler
-    ever compiles — genuine ambiguity is a hard error in real Mojo, so a
+    ever transpiles — genuine ambiguity is a hard error in real Mojo, so a
     real call site should never present one): filter by arity range
     (accounting for default parameters), then by keyword-argument names,
     then score remaining candidates by per-position exact C-type match.
@@ -784,7 +639,7 @@ def _resolve_overload(gen, candidates: list, args: list, kwargs: list | None) ->
                     f"candidates={[c['overload_id'] for c in ties]}")
     return ties[0]
 
-def _pack_kwargs_dict(gen, kwarg_pairs, kwarg_exprs=None) -> str:
+def _pack_kwargs_dict(gen, kwarg_pairs) -> str:
     """Build a real MojoDict from a call site's LITERAL keyword arguments,
     for a callee whose `**kwargs` parameter is a concrete `MojoDict *`
     (see _func_kwargs_slot / gen_func's param loop).
@@ -793,28 +648,14 @@ def _pack_kwargs_dict(gen, kwarg_pairs, kwarg_exprs=None) -> str:
     (ctype, value) pair — re-lowering here would emit the argument
     expression's side effects a second time.
 
-    `kwarg_exprs` maps each name to the ORIGINAL expression node, when the
-    caller still has it. That is what lets the store go through the ONE
-    shared dict store (`emit_dict_int_value_store`), whose None/bool arms are
-    decided from the EXPRESSION: `None` and `False` both lower to the bare
-    word 0, and a nested container lowers to a pointer, so the lowered C type
-    alone cannot tell `describe(x=None)` (a `None` slot) from
-    `describe(x=0)` (an int slot) or `nested={"k": 0}` (a dict slot) from
-    `count=-1`. Without the node, every one of those was stored with
-    mojo_dict_set_int: `kwargs.items()` then reported `x 0` / `nested
-    <address>` where CPython prints `x None` / `nested {'k': 0}`
-    (`funcs/26_kwargs_sorted_items`).
-
-    With no node map (a forwarding dict whose caller did not keep the AST)
-    the type-only dispatch below is unchanged: string values go through
-    mojo_dict_set_str so the dict's own value type is right (mojo_dict_set_int
-    would store the char* as an integer and later read it back as one),
-    doubles through mojo_dict_set_double, everything else — ints, pointers —
-    through mojo_dict_set_int."""
+    String values go through mojo_dict_set_str so the dict's own value
+    type is right (mojo_dict_set_int would store the char* as an integer
+    and later read it back as one), doubles through mojo_dict_set_double.
+    Everything else — ints, pointers — goes through mojo_dict_set_int, which _emit_call coerces,
+    matching how `d[k] = v` already lowers a subscript store."""
     d = gen._rt_call('MojoDict *', 'mojo_dict_new', [])
     _val_ty = ''
     _kwp = kwarg_pairs if kwarg_pairs else {}
-    _kwx = kwarg_exprs if kwarg_exprs else {}
     for kname in _kwp:
         # Index the (ctype, value) pair, NOT `kt, kv = _kwp[kname]`: on the
         # self-hosted path the 2-tuple unpack lowers `_kwp[kname]` through
@@ -826,13 +667,6 @@ def _pack_kwargs_dict(gen, kwarg_pairs, kwarg_exprs=None) -> str:
         kt = _as_str(_pair[0])
         kv = _pair[1]
         _val_ty = kt if not _val_ty or _val_ty == kt else 'int64_t'
-        if kname in _kwx:
-            # The one store: a str, a None, a bool, a double, a struct and a
-            # box-holding word each pick their own setter/kind there.
-            gen._emit_dict_int_value_store(
-                d, 'char *', f'"{gimple_ctypes._c_escape(kname)}"',
-                kt, kv, _kwx[kname])
-            continue
         if gimple_ctypes.TypeLattice.is_cstr(kt):
             gen._emit_call('void', '', 'mojo_dict_set_str',
                             [('MojoDict *', d), ('char *', f'"{gimple_ctypes._c_escape(kname)}"'),
@@ -899,7 +733,7 @@ def _ref_scalar_param_ctype(chosen: dict, index: int):
     ct = _cts[index]
     if not (isinstance(ct, str) and gimple_ctypes.TypeLattice.ends_in_star(ct)):
         return None
-    if gimple_ctypes._base_ctype(ct) not in _REF_SCALAR_CSET:
+    if ct[:-2] not in _REF_SCALAR_CSET:
         return None
     if not isinstance(_convs, (list, tuple)) or index >= len(_convs):
         return None
@@ -920,12 +754,11 @@ def _ref_scalar_lvalue_pair(gen, arg_node, ctype) -> tuple:
     measured call sites all pass locals, so the box is the honest fallback
     (today's value semantics for that argument, no worse than the old
     by-value param) rather than a guess about a temporary's lifetime."""
-    ctype = gimple_ctypes._elem_name(ctype)
-    if isinstance(arg_node, IdentExpr) and _elem_name(gen.var_types.get(arg_node.name)):
+    if isinstance(arg_node, IdentExpr) and gen.var_types.get(arg_node.name):
         cname = (getattr(gen, '_c_names', None) or {}).get(arg_node.name, arg_node.name)
         return (ctype, f'&{cname}')
     at, av = gen.lower_expr(arg_node)
-    elem = gimple_ctypes._elem_type(_elem_name(ctype))
+    elem = ctype[:-2]
     tmp = gen._new_val(elem, av)
     return (ctype, f'&{tmp}')
 
@@ -1198,7 +1031,7 @@ def _struct_operator_receiver(gen, op: str, left_node, aug: bool) -> str | None:
     if aug:
         dunder = '__i' + dunder[2:]
     qt = _as_str(gen._quick_type(left_node))
-    if not gimple_ctypes.TypeLattice.ends_in_star(qt) or (gimple_ctypes.TypeLattice.is_voidp(qt) or gimple_ctypes.TypeLattice.is_list(qt) or gimple_ctypes.TypeLattice.is_cstr(qt) or gimple_ctypes.TypeLattice.is_dict(qt) or gimple_ctypes.TypeLattice.is_str(qt) or gimple_ctypes.TypeLattice.is_set(qt)):
+    if not gimple_ctypes.TypeLattice.ends_in_star(qt) or qt in ('char *', 'void *', 'MojoList *', 'MojoDict *', 'MojoSet *', 'MojoStr *'):
         return None
     sname = gimple_exprtypes._struct_name_of(qt)
     if sname not in gen.struct_field_types:

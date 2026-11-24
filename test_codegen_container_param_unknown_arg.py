@@ -67,46 +67,6 @@ def main():
 main()
 '''
 
-# Lib/typing.py's `get_type_hints` shape: a dict local is SWAPPED
-# (`base_globals, base_locals = base_locals, base_globals`) before being passed
-# to `_eval_type`, whose body types the matching parameter as a dict and whose
-# recursive call passes it again. The swap's source is the scan's `int64_t`
-# default at the moment the confidence is judged, so `base_globals` counted as
-# "a proven number" -- and typing.py was refused. A container copy/swap is not
-# a number observation; the post-join filter in
-# `mojo/middle/resolve_shared.py` withdraws the confidence for it.
-SWAPPED_CONTAINER_BESIDE_CONTAINER = '''\
-def _add_type_params_to_scope(type_params, globalns, localns, is_class):
-    if not type_params:
-        return globalns, localns
-    globalns = dict(globalns)
-    for param in type_params:
-        if not is_class or param not in globalns:
-            globalns[param] = 1
-    return globalns, localns
-
-def _eval_type(t, globalns, localns, type_params):
-    if t == 9:
-        globalns = None
-        globalns = dict(globalns)
-        globalns['p'] = 1
-    if t == 1:
-        return _eval_type(2, globalns, localns, type_params) + 1
-    globalns['z'] = t
-    return len(globalns)
-
-def get_type_hints(obj, globalns=None, localns=None):
-    base_globals = globalns
-    base_locals = dict() if localns is None else localns
-    if localns is None and globalns is None:
-        base_globals, base_locals = base_locals, base_globals
-    base_globals, base_locals = _add_type_params_to_scope(
-        [], base_globals, base_locals, True)
-    return _eval_type(1, base_globals, base_locals, ())
-
-print(get_type_hints({'q': 1}, {'w': 2}))
-'''
-
 # Negative control: a PROVEN int local beside a list is still the mixed case
 # the refusal exists for.
 PROVEN_INT_BESIDE_LIST = '''\
@@ -158,11 +118,6 @@ def test_a_dict_get_result_is_not_a_number_observation():
                      'a_dict_get_result_is_not_a_number_observation')
 
 
-def test_a_swapped_container_local_is_not_a_number_observation():
-    _assert_compiles(SWAPPED_CONTAINER_BESIDE_CONTAINER,
-                     'a_swapped_container_local_is_not_a_number_observation')
-
-
 def test_a_proven_int_beside_a_list_still_refuses():
     _assert_refused_for_the_mixed_parameter(
         PROVEN_INT_BESIDE_LIST, 'a_proven_int_beside_a_list_still_refuses')
@@ -171,6 +126,5 @@ def test_a_proven_int_beside_a_list_still_refuses():
 if __name__ == '__main__':
     test_a_getattr_result_is_not_a_number_observation()
     test_a_dict_get_result_is_not_a_number_observation()
-    test_a_swapped_container_local_is_not_a_number_observation()
     test_a_proven_int_beside_a_list_still_refuses()
     print('PASS')

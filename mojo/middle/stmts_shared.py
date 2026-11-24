@@ -28,8 +28,6 @@ from mojo.middle.solvers import *  # noqa: F401,F403
 # `import X` survives where `from X import NAME` cannot, is in
 # `mojo/middle/methods_shared.py`'s header comment.
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name
-from mojo.middle.types import _elem_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 
@@ -75,7 +73,7 @@ def _annotation_container_elem_type(gen, ann, ctype: str) -> str | None:
     inline copies had also drifted — the no-initializer one tested
     `ctype == 'MojoList *'` and so answered for a list but not a set.
     """
-    if not (gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_list(ctype)):
+    if ctype not in ('MojoList *', 'MojoSet *'):
         return None
     # A typed `str` view before any string operation: `ann` arrives
     # unannotated (a str, None or an AST node), and on a bare word the
@@ -298,8 +296,7 @@ def _assign_target(gen, tgt, et, ev):
             # module GLOBALS: `_write_dest` routes the store to the globals
             # struct, and a `_toplevel` local of the same name would only
             # shadow nothing. The value is coerced to the field's own C type.
-            # The owner-first destination type (one rule for every store; see gimple_codegen).
-            _gdt = gen._global_dst_ctype(tgt.name)
+            _gdt = gen._global_c_decl_types.get(tgt.name) or gen._global_var_types[tgt.name]
             gen._safe_coerce_emit(et, _gdt, ev, gen._write_dest(tgt.name))
             return
         if tgt.name not in gen.var_types:
@@ -337,14 +334,7 @@ def _assign_target(gen, tgt, et, ev):
         # `_word_bind_box`, not `_word_may_be_box`: the unbox is this NAME's
         # representation decision, and a box that arrived through a plain copy
         # does not make it (see `mojo/middle/valueinfo.py`'s bind/read split).
-        _keep_none_box = (_as_str(tgt.name) in getattr(gen, '_tuple_none_targets', ()))
-        if _keep_none_box and gimple_ctypes.TypeLattice.is_word(et):
-            # An unpack slot whose kind is `none` IS the shared None box; the
-            # generic `mojo_unbox_plain` below would flatten it to 0.
-            gen._word_mark_tagged(_as_str(tgt.name))
-            gen._word_mark_boxed(_as_str(tgt.name))
-            gen._dyn_word_locals.add(_as_str(tgt.name))
-        elif gimple_ctypes.TypeLattice.is_word(et) and gen._word_bind_box(ev):
+        if gimple_ctypes.TypeLattice.is_word(et) and gen._word_bind_box(ev):
             _un = gen._new_temp('int64_t')
             gen._rt_into(_un, 'mojo_unbox_plain', [f"{ev}"])
             if gen._word_is_dyn(ev):
@@ -361,16 +351,16 @@ def _assign_target(gen, tgt, et, ev):
             if gen._word_is_tagged(ev):
                 gen._word_mark_tagged(_un)
                 if (isinstance(tgt, IdentExpr)
-                        and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, _as_str(tgt.name), 'int64_t'))):
+                        and gimple_ctypes.TypeLattice.is_word(gen.var_types.get(_as_str(tgt.name), 'int64_t'))):
                     _tn = _as_str(tgt.name)
                     gen._word_mark_tagged(_tn)
                     gen._word_mark_boxed(_tn)
             ev = _un
-        gen._track_pointer_actual_type(tgt.name, _elem_name(gen.var_types[tgt.name]), ev, et)
-        gen._safe_coerce_emit(et, _elem_name(gen.var_types[tgt.name]), ev, gen._write_dest(tgt.name))
+        gen._track_pointer_actual_type(tgt.name, gen.var_types[tgt.name], ev, et)
+        gen._safe_coerce_emit(et, gen.var_types[tgt.name], ev, gen._write_dest(tgt.name))
         # A word of unknown kind landing in an int64_t local: the local is
         # that word now (see `_dyn_word_locals`).
-        if gen._word_is_dyn(ev) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, tgt.name)):
+        if gen._word_is_dyn(ev) and gimple_ctypes.TypeLattice.is_word(gen.var_types[tgt.name]):
             gen._dyn_word_locals.add(tgt.name)
         else:
             gen._dyn_word_locals.discard(tgt.name)
@@ -390,7 +380,7 @@ def _assign_target(gen, tgt, et, ev):
         # self.tell`). A later `f()` must dispatch dynamically: a bound
         # method needs `self` re-supplied, a plain fnptr must not. Record
         # the name so _lower_call routes it through mojo_maybe_bound_call_N.
-        if gimple_ctypes.TypeLattice.is_bound_method(et) and not gimple_ctypes.TypeLattice.is_bound_method(gimple_ctypes._var_of(gen, tgt.name)):
+        if et == 'MojoBoundMethod *' and gen.var_types.get(tgt.name) != 'MojoBoundMethod *':
             gen._bm_tainted_locals.add(tgt.name)
             _brt = gen._bound_method_ret_types.get(ev)
             if _brt:
@@ -408,7 +398,7 @@ def _assign_target(gen, tgt, et, ev):
         for i, sub in enumerate(tgt.elements):
             idx64 = gen._cast('int64_t', f"{i}")
             elem_type = gen._elem_of(lp)
-            suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, lp))
+            suf = gimple_ctypes.TypeLattice.list_suffix(elem_type)
             set_et = elem_type if elem_type != 'unknown' else 'int64_t'
             sev = gen._rt_call(set_et, f"mojo_list_get_{suf}", [lp, f"{idx64}"])
             # No element record for the unpacked value at all: each slot is a
@@ -441,11 +431,11 @@ def _assign_target(gen, tgt, et, ev):
         _tmp = f"_unpk{gen._shadow_seq_box[0]}"
         _tt = et if et else 'int64_t'
         gen._declare_var(_tmp, _tt)
-        gen._safe_coerce_emit(et, _elem_name(gen.var_types[_tmp]), ev, gen._write_dest(_tmp))
-        if gen._word_is_dyn(ev) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, _tmp)):
+        gen._safe_coerce_emit(et, gen.var_types[_tmp], ev, gen._write_dest(_tmp))
+        if gen._word_is_dyn(ev) and gimple_ctypes.TypeLattice.is_word(gen.var_types[_tmp]):
             gen._dyn_word_locals.add(_tmp)
         if ev in gen._elem_types:
-            _elem_put(gen, _tmp, gen._elem_types[ev])
+            gen._elem_types[_tmp] = gen._elem_types[ev]
         gen._gen_stmt_AssignStmt(gimple_ctypes.AssignStmt(
             target=tgt,
             value=gimple_ctypes.IdentExpr(name=_tmp, line=getattr(tgt, 'line', 0)),

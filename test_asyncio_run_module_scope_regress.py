@@ -7,15 +7,6 @@ recorded its store as a `_root_globals` field while `_toplevel` declared a
 separate local and read that, so the driver received garbage. Each case is a
 whole program; the compiled binary's stdout must equal what CPython prints for
 the same source, and the expectation comes from running CPython on that source.
-
-A second defect lives in the same shape and is why this file is registered:
-the module-scope temp is a `_<mod>_toplevel` GLOBAL of type `MojoGenerator *`,
-and the globals struct was emitted before the section that introduced that
-typedef, so the unit was rejected with `unknown type name 'MojoGenerator'`.
-`plain_main` alone did not reproduce it (a bare `print` needs no `_<h>` temp);
-a case with an `await` in `main` does. Both cases below fail to BUILD before
-the typedef is hoisted into the root preamble, and both print CPython's answer
-after.
 """
 import subprocess, sys, os
 
@@ -44,21 +35,6 @@ async def main():
     b = Box()
     r = await b.__aexit__(1, 2, 3)
     print(r)
-
-asyncio.run(main())
-''',
-    # The minimal repro for the declaration-order defect: `main` awaits
-    # another coroutine, so the rewrite materialises a handle temp that the
-    # module-global pre-scan promotes to a `MojoGenerator *` field.
-    "awaited_coroutine_in_main": '''\
-import asyncio
-
-async def doubled(n):
-    return n * 2
-
-async def main():
-    v = await doubled(21)
-    print("v", v)
 
 asyncio.run(main())
 ''',

@@ -123,29 +123,12 @@ def _wrap_signed64(v: int) -> int:
             return v
         if _neg and _l <= '9223372036854775808':
             return v
-    # Wider than int64: wrap modulo 2**64 on the DECIMAL TEXT with two 32-bit limbs, so no
-    # operand ever exceeds ~2**36 and nothing here needs a bignum. (The compiled path used to
-    # take `int('1844...')` to -1 and then crash in the bignum subtract, so the former
-    # `v % 2**64` branch was only ever right under CPython.) Limbs are built from 65536 * 65536
-    # because a literal wider than `int` is itself unsafe self-hosted.
-    _m16 = 65536
-    _m32 = _m16 * _m16
-    _hi = 0
-    _lo = 0
-    for _ch in _l:
-        _lo = _lo * 10 + (ord(_ch) - 48)
-        _hi = (_hi * 10 + _lo // _m32) % _m32
-        _lo = _lo % _m32
-    if _neg:
-        # two's-complement negate the 64-bit pair
-        _nb = 0
-        if _lo != 0:
-            _nb = 1
-        _lo = (_m32 - _lo) % _m32
-        _hi = (_m32 - _hi - _nb) % _m32
-    if _hi >= _m32 // 2:
-        _hi = _hi - _m32
-    return _hi * _m32 + _lo
+    # CPython-only bignum: wrap modulo 2**64, then to signed.
+    _two64 = int('18446744073709551616')
+    v = v % _two64
+    if v >> 63:
+        v = v - _two64
+    return v
 
 def _signed_int64(value: int) -> int:
     return _wrap_signed64(value)
@@ -230,21 +213,6 @@ def _parse_int_literal(text: str) -> int:
             d = 0
         v = v * base + d
         i = i + 1
-    # A literal short enough that it cannot overflow int64 IS its value; asking `_wrap_signed64`
-    # would run `str(v)` on it, and compiled, `str()` of an integer WORD whose value equals a
-    # registered list's address renders that LIST (`_container_key_str`, a quadratic string
-    # build): one such literal held the whole-closure run at 100% CPU for over an hour (6413 of
-    # 6413 samples under parse_int_literal -> _wrap_signed64 -> str). Digits per base that always
-    # fit: 18 decimal, 15 hex (60 bits), 20 octal (60 bits), 62 binary.
-    _fits = 18
-    if base == 16:
-        _fits = 15
-    elif base == 8:
-        _fits = 20
-    elif base == 2:
-        _fits = 62
-    if n <= _fits:
-        return v
     return _wrap_signed64(v)
 
 @dataclass
@@ -326,34 +294,9 @@ class StringLiteral:
 
 @dataclass
 class TstringLiteral:
-    """Template string literal (PEP 750 t-string).
-    
-    Stores the parsed template parts as a list of tuples:
-    - ('lit', literal_text, '', '') for literal string parts
-    - ('expr', expr_text, format_spec, conversion) for interpolation parts
-    """
-    parts: list  # List of (kind, text, spec, conv) tuples
+    value: str
     line: int = 0
     col: int = 0
-    
-    @property
-    def value(self) -> str:
-        """For backward compatibility - reconstruct the raw t-string text."""
-        # This is used by code that expects a string value
-        # We reconstruct a representation for debugging
-        result = []
-        for kind, text, spec, conv in self.parts:
-            if kind == 'lit':
-                result.append(text)
-            else:
-                s = '{' + text
-                if conv:
-                    s += '!' + conv
-                if spec:
-                    s += ':' + spec
-                s += '}'
-                result.append(s)
-        return 't"""' + ''.join(result) + '"""'
 
 def is_fstring_literal(node) -> bool:
     """True iff `node` is a `StringLiteral` this parser built from an
@@ -961,17 +904,6 @@ class StructDef:
     # base is unconditional. Kept separate so readers of `bases` (names only)
     # are unchanged.
     base_constraints: list = field(default_factory=list)
-    # Parallel to `bases`: the base list AS SPELLED, one entry per base —
-    # `enum.Enum` for `class K(enum.Enum):`, `Enum` for a bare `class K(Enum):`.
-    # `bases` keeps the TRAILING name only (deliberate: it is what makes
-    # `commondialog.Dialog` resolve), which throws the qualifier away and makes
-    # `enum.Enum` indistinguishable from this module's own `Enum`. The compiled
-    # inheritance merge needs the distinction (see
-    # `gimple_codegen._merge_struct_inheritance`): a DOTTED base names another
-    # module's class, and a base defined LATER in the same file cannot be a
-    # base at all (Python binds bases at class-creation time). Read by that
-    # merge only; every name reader still uses `bases`.
-    base_qualifiers: list = field(default_factory=list)
     # Keyword arguments in the class/struct base list, e.g.
     # `class M(TypedDict, extra_items=bool, closed=True):` (PEP 728/692).
     # Each entry is (name, value_expr).  The parser used to consume and
@@ -2297,21 +2229,6 @@ def decoded_literal(lit) -> str:
     the source wrote a backslash."""
     if isinstance(lit, str):
         return lit
-    # Handle TstringLiteral - reconstruct the template text
-    if hasattr(lit, 'parts'):
-        result = []
-        for kind, text, spec, conv in lit.parts:
-            if kind == 'lit':
-                result.append(text)
-            else:
-                s = '{' + text
-                if conv:
-                    s += '!' + conv
-                if spec:
-                    s += ':' + spec
-                s += '}'
-                result.append(s)
-        return ''.join(result)
     if getattr(lit, "is_raw", False):
         return lit.value
     return decode_c_escapes(lit.value)
@@ -2733,10 +2650,6 @@ def _docstring_block_abs_loc(block, node_line: int, node_col: int):
     return (block.line + node_line - 1, node_col)
 
 
-# filename -> mtime at which `_check_docstring_self_imports` last passed it.
-_SELF_IMPORT_CHECKED: dict[str, float] = {}
-
-
 def _check_docstring_self_imports(stmts, filename) -> None:
     """Reject `import X` / `from X import ...` (and equivalent self-imports)
     inside mojo docstring code blocks of module X."""
@@ -2744,15 +2657,6 @@ def _check_docstring_self_imports(stmts, filename) -> None:
     module_name = _module_name_from_filename(filename)
     if not module_name:
         return
-    # Each file is parsed once per importer that asks for it, so this check (a re-read of the
-    # file plus a docstring scan and a re-parse of every example block) ran again for text it
-    # had already passed. A file this call has passed, unchanged since, is not looked at again;
-    # a file that FAILS raises before anything is recorded, so a refusal is never skipped.
-    _stamp = -1.0
-    if filename and os.path.exists(filename):
-        _stamp = os.path.getmtime(filename)
-        if filename in _SELF_IMPORT_CHECKED and _SELF_IMPORT_CHECKED[filename] == _stamp:
-            return
     try:
         from mojo.middle.docstring_blocks import extract_module_docstring_mojo_blocks
     except Exception:
@@ -2794,8 +2698,6 @@ def _check_docstring_self_imports(stmts, filename) -> None:
                     abs_line, abs_col = _docstring_block_abs_loc(block, ln or 1, col or 1)
                     loc = f"{filename}:{abs_line}:{abs_col}: " if filename else f"{abs_line}:{abs_col}: "
                     raise SyntaxError(f"{loc}error: module '{module_name}' cannot import itself")
-    if _stamp >= 0.0:
-        _SELF_IMPORT_CHECKED[filename] = _stamp
 
 
 def _module_function_defs(stmts) -> dict:
@@ -3090,7 +2992,7 @@ def _check_mlir_type_argument_calls(stmts, filename) -> None:
             work.append((child_content, {**table, **child_bindings}))
 
 
-def _mlir_argument_refused(value, table: dict, param_type=None):
+def _mlir_argument_refused(value, table, param_type=None):
     """Whether a call argument must be refused at an MLIR parameter: a
     literal of one of _MLIR_REFUSED_LITERALS, an identifier the scope table
     resolves to a primitive value type, or an identifier holding an MLIR
@@ -3192,38 +3094,11 @@ def py_tokenize(src: str) -> list[Token]:
     return py_tokenize_named(src, "")
 
 
-# The token list of every source text this process has tokenized, keyed by the text.
-#
-# A whole-closure compile asks for the same file's tokens over and over: measured on
-# `--dump-full fire.py`, 29,970 tokenize calls over 312M characters, of which only 4,331
-# sources were distinct and 93% of the characters were a repeat (the closure loader
-# re-parsing each module per importer, `_parsed_import` per query). The self-hosted binary
-# never frees, and the scan below allocates a string per character, so each repeat was
-# about a gigabyte-scale permanent leak (the whole run reached the 96 GB ceiling).
-#
-# The cached list is handed out WHOLE: every caller gives it to `Parser`, which only reads
-# its tokens and never edits the list or a token. A source that does not tokenize raises
-# before anything is stored, so a refusal (which names `filename`) is never replayed under
-# a different file name.
-_TOKENIZE_CACHE: dict[str, list[Token]] = {}
-
-
 def py_tokenize_named(src: str, filename: str) -> list[Token]:
     """`py_tokenize(src)`, with `filename` used only to prefix an
     "unterminated string literal" diagnostic; pass `""` and the message
     carries `line:col:` alone. Same shape as `Parser._loc`, so a lexer
-    refusal reads exactly like the parser's own.
-
-    Memoized on the source text (see `_TOKENIZE_CACHE`)."""
-    if src in _TOKENIZE_CACHE:
-        return _TOKENIZE_CACHE[src]
-    toks: list[Token] = _py_tokenize_named_uncached(src, filename)
-    _TOKENIZE_CACHE[src] = toks
-    return toks
-
-
-def _py_tokenize_named_uncached(src: str, filename: str) -> list[Token]:
-    """The scan itself, with no memo."""
+    refusal reads exactly like the parser's own."""
     import re
     string_cache = {}
     # Kept pairs from the backslash join below, restored into the STRING token
@@ -3649,14 +3524,8 @@ def _py_tokenize_named_uncached(src: str, filename: str) -> list[Token]:
         # string concatenation that continues on a following, more-indented line
         # (`"a"\n "b"`). Record it so the next physical line suppresses INDENT.
         _last_tok = None
-        # Walk back by index: `reversed(out)` builds a reversed COPY of the whole token
-        # list per physical line (quadratic over a file; the compiled compiler spent most
-        # of its tokenizer time in that copy).
-        _bk = len(out) - 1
-        while _bk >= 0:
-            _t = out[_bk]
+        for _t in reversed(out):
             if _t.kind in ("NEWLINE", "INDENT", "DEDENT"):
-                _bk -= 1
                 continue
             _last_tok = _t
             break
@@ -3807,29 +3676,6 @@ _BUILTIN_TRAITS = {
     'Comparable', 'Indexer', 'Absable', 'Powable', 'Roundable',
 }
 
-_AST_FIELD_NAMES: dict[type, list] = {}
-
-
-def _ast_field_names(node) -> list:
-    """The dataclass field NAMES of an AST node, cached per class; `[]` for anything that is not a
-    dataclass instance (a string, an int, None).
-
-    Whole-AST passes read a node's children through this, not through `dataclasses.fields(node)` (a
-    fresh list per node) or `node.__dict__` (a fresh dict of every field per node, plus a list and a
-    tuple per field from `.items()`): compiled, none of those is ever freed, and a pass runs it once
-    per node of the whole program. Same fields in the same order as `dataclasses.fields`; the AST
-    classes are dataclasses and no pass hangs a node-valued attribute outside their fields."""
-    _nc = type(node)
-    if _nc in _AST_FIELD_NAMES:
-        return _as_list(_AST_FIELD_NAMES[_nc])
-    _names: list = []
-    if dataclasses.is_dataclass(node):
-        for _f in dataclasses.fields(node):
-            _names.append(_f.name if hasattr(_f, 'type') else _f)
-    _AST_FIELD_NAMES[_nc] = _names
-    return _names
-
-
 def _scan_yield_bearing(node, out_ids):
     """Walk `node`'s subtree collecting id() of every statement/expression
     node that has a YieldExpr/YieldFromExpr reachable within it, WITHOUT
@@ -3860,9 +3706,9 @@ def _scan_yield_bearing(node, out_ids):
         for item in node:
             if _scan_yield_bearing(item, out_ids):
                 found = True
-    else:
-        for _fname in _ast_field_names(node):
-            if _scan_yield_bearing(getattr(node, _fname), out_ids):
+    elif dataclasses.is_dataclass(node):
+        for f in dataclasses.fields(node):
+            if _scan_yield_bearing(getattr(node, f.name), out_ids):
                 found = True
     if found:
         out_ids.add(id(node))
@@ -4533,13 +4379,7 @@ def _namedtuple_spec(call, target: str):
     if call.kwargs or len(call.args) != 2:
         return None
     typename, spec = call.args
-    if not isinstance(typename, StringLiteral):
-        return None
-    # A typed `str` view: an erased element has no static kind, so a method
-    # call on it would resolve at run time (the compiled compiler has no such
-    # lookup for `isidentifier`).
-    _tn_text: str = _as_str(typename.value)
-    if not _tn_text.isidentifier():
+    if not isinstance(typename, StringLiteral) or not typename.value.isidentifier():
         return None
     if isinstance(spec, StringLiteral):
         names = spec.value.replace(',', ' ').split()
@@ -4548,10 +4388,9 @@ def _namedtuple_spec(call, target: str):
         names = [e.value for e in spec.elements]
     else:
         return None
-    for _n in names:
+    for n in names:
         # Python's namedtuple refuses a leading underscore (rename=False) and
         # a non-identifier at run time; here both are a refusal, not a guess.
-        n: str = _as_str(_n)
         if not n.isidentifier() or n.startswith('_') or n == 'self':
             return None
     if len(set(names)) != len(names):
@@ -4559,74 +4398,13 @@ def _namedtuple_spec(call, target: str):
     return target, names, typename.value
 
 
-def _nt_spec_names(node, known_fields):
-    """The field NAMES a `namedtuple(...)` spec expression denotes, or None.
-
-    Handles the literal spellings `_namedtuple_spec` already accepted
-    (`'a b'`, `['a', 'b']`, `('a', 'b')`) AND the two computed shapes real
-    stdlib code uses:
-
-      * `('frame',) + Traceback._fields` — a concatenation, resolved when every
-        side resolves (nested `+` included);
-      * `X._fields` — the field tuple of a namedtuple THIS module already
-        lowered, read from `known_fields` (name -> names). CPython's `_fields`
-        is exactly that tuple, so this is the value, not a guess.
-
-    Returning None leaves the assignment alone, which the compiled path still
-    refuses by name (never a guess)."""
-    if isinstance(node, StringLiteral) and not node.is_bytes:
-        return node.value.replace(',', ' ').split()
-    if isinstance(node, (ListExpr, TupleExpr)):
-        out = []
-        for e in (node.elements or []):
-            if not isinstance(e, StringLiteral):
-                return None
-            out.append(e.value)
-        return out
-    if isinstance(node, BinaryOp) and node.op == '+':
-        l = _nt_spec_names(node.left, known_fields)
-        if l is None:
-            return None
-        r = _nt_spec_names(node.right, known_fields)
-        if r is None:
-            return None
-        return list(l) + list(r)
-    if (isinstance(node, MemberExpr) and node.member == '_fields'
-            and isinstance(node.obj, IdentExpr)):
-        _k = _as_str(node.obj.name)
-        if _k in known_fields:
-            return list(known_fields[_k])
-    return None
-
-
-def _nt_spec_literal(names) -> TupleExpr:
-    """A `('a', 'b')` TupleExpr of StringLiterals for the field `names`, so a
-    resolved spec REPLACES the computed expression in the tree (see
-    `desugar_namedtuples`): leaving `Traceback._fields` in place made the
-    tuple-op scan below report a `_fields` read on a namedtuple value, which
-    the lowered class cannot serve."""
-    els = [StringLiteral(value=n) for n in names]
-    return TupleExpr(elements=els)
-
-
 def _namedtuple_arg_type(e):
     """The Mojo type of a LITERAL constructor argument, or None when the
-    argument is not a literal this can type (a name, a call, a container...)."""
+    argument is not a literal this can type (a name, a call, a float...)."""
     if isinstance(e, IntLiteral):
         return 'int'
     if isinstance(e, UnaryOp) and e.op == '-' and isinstance(e.operand, IntLiteral):
         return 'int'
-    if isinstance(e, FloatLiteral):
-        # A float literal IS type evidence, and the one spelling `_resolve_type`
-        # maps to `double` is `float` (measured: `x: float` emits `double x;`,
-        # the same as `x: Float64`). Before this the only float field a lowered
-        # namedtuple could have was the `int` default, so every `LinearRegression
-        # (slope=0.1, intercept=1.5)` was refused outright — statistics.py:97's
-        # module-level example call is exactly that. A unary minus over one is
-        # the same kind (`slope=-0.5`).
-        return 'float'
-    if (isinstance(e, UnaryOp) and e.op == '-' and isinstance(e.operand, FloatLiteral)):
-        return 'float'
     if isinstance(e, StringLiteral) and not e.is_bytes:
         return 'str'
     return None
@@ -4651,121 +4429,30 @@ def _all_nodes(stmts: list) -> list:
 
 def _namedtuple_field_types(nodes: list, name: str, fields: list) -> list:
     """The Mojo type of each field of namedtuple `name`, read off every call
-    in the module that constructs it or calls `._replace`.
-
-    Evidence is a LITERAL argument: `int`/`str`/`float` is a fact about the
-    value. Everything else (a name, a call, a container, a ternary) is left
-    untyped, which the class builder spells as the kind-neutral `int` word —
-    the runtime renders such a word by its own kind (`mojo_cstr_or_int_str`),
-    the same representation every unannotated parameter and class field in
-    this codegen already has. Such a field used to be a named REFUSAL, and
-    that refusal is what kept selectors.py (`SelectorKey(fileobj,
-    self._fileobj_lookup(fileobj), events, data)`), unittest/util.py
-    (`_Mismatch(cnt_s, cnt_t, elem)`) and statistics.py's `LinearRegression
-    (slope=..., intercept=...)` out of the compiled stdlib (bug:
-    COMPILE_FAIL_collections___init__). Keyword arguments are matched to
-    fields by NAME (Python's own rule); an unknown name or a field given twice
-    is still refused, because that is a program CPython itself rejects.
+    in the module that constructs it or calls `._replace`. Each argument must
+    be a literal of one consistent type per field; anything else is a named
+    refusal, because the compiled path cannot type a field from a value it
+    cannot see (and an untyped field is one type for ALL instances, so a
+    mixed int/str field would silently print its ints as strings).
 
     A namedtuple that is never constructed defaults its fields to `int`: no
     value ever reaches them."""
     kinds: list = [None] * len(fields)
 
-    def _field_index(nm) -> int:
-        # An explicit scan, not `fields.index(nm)`: this file is compiled by
-        # the self-hosted backend for --dump-full, where a str-keyed list
-        # `.index` is not one of the shapes the lowering vouches for (the same
-        # reason the surrounding code avoids `any(<genexpr>)`).
-        for _i in range(len(fields)):
-            if fields[_i] == nm:
-                return _i
-        return -1
-
     def note(call, what: str):
-        # `*`/`**` splats are `UnaryOp` nodes INSIDE `args` (the parser never
-        # puts them in `kwargs`), so their arity and types are a RUN-TIME fact:
-        # the CALL is what binds them now (`emit_calls._bind_call_with_star_
-        # splat` checks the length against the constructor's parameter list and
-        # raises CPython's TypeError). This pass only TYPES the fields, so it
-        # types what is still visible — the literal arguments before the splat
-        # and a literal keyword whose name is a field — and leaves the rest the
-        # kind-neutral word, exactly as it does for any other non-literal
-        # argument. (platform.py's `IOSVersionInfo(*result)` and ssl.py's
-        # `DefaultVerifyPaths(..., *parts)` are the two stdlib shapes.)
-        _splat_op = ''
-        for _a in (call.args or []):
-            if isinstance(_a, UnaryOp) and _a.op in ('*', '**'):
-                _splat_op = _a.op
-                break
-        if _splat_op != '':
-            if what == 'constructing':
-                for _ai, _a in enumerate(call.args or []):
-                    if isinstance(_a, UnaryOp) and _a.op in ('*', '**'):
-                        break
-                    _t = _namedtuple_arg_type(_a)
-                    if _t is not None and _ai < len(fields) and kinds[_ai] is None:
-                        kinds[_ai] = _t
-                for _kwi in range(len(call.kwargs or [])):
-                    _kwp = call.kwargs[_kwi]
-                    _kwn = (_kwp[0] if isinstance(_kwp[0], str)
-                            else getattr(_kwp[0], 'name', None))
-                    _kidx = _field_index(_kwn)
-                    if _kidx < 0:
-                        continue
-                    _t = _namedtuple_arg_type(_kwp[1])
-                    if _t is not None and kinds[_kidx] is None:
-                        kinds[_kidx] = _t
-            return
-        # Positional slots first, then keywords by NAME — `namedtuple` is
-        # Python's `collections.namedtuple`, so a keyword must name a field and
-        # no field may be given twice. Anything else (a name that is not a
-        # field, a repeat) keeps the hard refusal: those are programs CPython
-        # would raise TypeError on, not shapes to guess about.
-        slots: list = [None] * len(fields)
-        if len(call.args) > len(fields):
+        if call.kwargs or len(call.args) != len(fields):
             raise RuntimeError(
-                f'cannot compile module: {what} {name} with {len(call.args)} '
-                f'positional arguments; the compiled path lowers namedtuple '
-                f'{name} only with its {len(fields)} fields '
+                f'cannot compile module: {what} {name} with keyword or wrong-arity '
+                f'arguments; the compiled path lowers namedtuple {name} only with '
+                f'its {len(fields)} fields positionally '
                 '(bug:COMPILE_FAIL_collections___init__)')
         for i, a in enumerate(call.args):
-            slots[i] = a
-        # Index, not `for kw, a in (call.kwargs or [])`: a 2-tuple unpack over
-        # list elements boxes both slots to int64_t once this file is compiled
-        # by the self-hosted backend, which would make every keyword look
-        # unknown and refuse a valid construction there.
-        for _kwi in range(len(call.kwargs or [])):
-            _kwp = call.kwargs[_kwi]
-            kw = _kwp[0]
-            a = _kwp[1]
-            kn = kw if isinstance(kw, str) else getattr(kw, 'name', None)
-            _ki = _field_index(kn)
-            if _ki < 0 or slots[_ki] is not None:
-                raise RuntimeError(
-                    f'cannot compile module: {what} {name} with keyword {kn!r}, '
-                    f'which is not one of its {len(fields)} fields or is given '
-                    'twice; the compiled path lowers namedtuple keyword '
-                    'arguments by field name only '
-                    '(bug:COMPILE_FAIL_collections___init__)')
-            slots[_ki] = a
-        _unfilled = False
-        for _si in range(len(slots)):
-            if slots[_si] is None:
-                _unfilled = True
-        if _unfilled:
-            raise RuntimeError(
-                f'cannot compile module: {what} {name} without a value for '
-                f'every one of its {len(fields)} fields; the compiled path '
-                'lowers namedtuple construction only when every field is '
-                'given (bug:COMPILE_FAIL_collections___init__)')
-        for i, a in enumerate(slots):
             t = _namedtuple_arg_type(a)
             if t is None:
-                # Not a literal: the field keeps the kind-neutral word (see
-                # this function's docstring). A field that IS typed by some
-                # other site's literal keeps that answer — a literal is a fact
-                # about the value, an opaque expression is not.
-                continue
+                raise RuntimeError(
+                    f'cannot compile module: {what} {name} with a non-literal argument '
+                    f'for field {fields[i]!r}; the compiled path types a namedtuple '
+                    'field only from literals (bug:COMPILE_FAIL_collections___init__)')
             if kinds[i] is None:
                 kinds[i] = t
             elif kinds[i] != t:
@@ -4823,16 +4510,18 @@ _NT_TUPLE_BUILTINS = frozenset((
 _NT_TUPLE_MEMBERS = frozenset(('_asdict', '_make', '_fields', '_field_defaults'))
 
 
-def _namedtuple_value_names(nodes: list, name: str) -> set:
-    """The local names that hold a value of namedtuple `name` SOMEWHERE in
-    this module: a `name(...)` construction, a `._replace(...)` of one, the
-    name it is assigned to, or a parameter annotated `name`.
+def _namedtuple_tuple_use(nodes: list, name: str):
+    """A description of the first place a value of namedtuple `name` is used as
+    a TUPLE (indexed, unpacked, iterated, passed to a tuple builtin, or given a
+    tuple-only member), or None.
 
-    Tracking is by name across the whole module, so a name that is a
-    namedtuple value anywhere is treated as one everywhere — a false
-    positive, never a silent miss. Shared by `_namedtuple_tuple_use` (which
-    refuses the tuple operations the lowered class cannot serve) and
-    `_rewrite_namedtuple_unpacks` (which lowers the one it can)."""
+    A value is one built by a `name(...)` call or a `._replace(...)` of one,
+    the name it is assigned to, or a parameter annotated `name`. Tracking is by
+    name across the whole module, so a name that is a namedtuple value anywhere
+    is checked everywhere: a false refusal, never a silent one. A value that
+    reaches a tuple operation WITHOUT passing through one of those names (an
+    element of a container, a field of another struct) is not seen here; that
+    gap is recorded in bug:COMPILE_FAIL_collections___init__."""
     tracked: set = set()
 
     def is_value(e):
@@ -4857,38 +4546,14 @@ def _namedtuple_value_names(nodes: list, name: str) -> set:
                     and n.target.name not in tracked and is_value(n.value)):
                 tracked.add(n.target.name)
                 changed = True
-    return tracked
-
-
-def _namedtuple_tuple_use(nodes: list, name: str):
-    """A description of the first place a value of namedtuple `name` is used as
-    a TUPLE (indexed, iterated, passed to a tuple builtin, or given a
-    tuple-only member), or None.
-
-    UNPACKING is not in this list: `_rewrite_namedtuple_unpacks` lowers it into
-    field reads (`a, b = point` → `_nt = point; a = _nt.a; b = _nt.b`), which
-    the lowered class CAN serve, with CPython's ValueError when the target
-    count does not match the field count. Everything else here reads the
-    struct's storage as a tuple, which no lowering can fix: `p[0]` printed a
-    stack address with exit 0, `len(p)` was 0.
-
-    A value that reaches a tuple operation WITHOUT passing through one of the
-    tracked names (an element of a container, a field of another struct) is not
-    seen here; that gap is recorded in bug:COMPILE_FAIL_collections___init__."""
-    tracked = _namedtuple_value_names(nodes, name)
-
-    def is_value(e):
-        if isinstance(e, CallExpr):
-            if isinstance(e.func, IdentExpr) and e.func.name == name:
-                return True
-            if isinstance(e.func, MemberExpr) and e.func.member == '_replace':
-                return is_value(e.func.obj)
-            return False
-        return isinstance(e, IdentExpr) and e.name in tracked
-
     for n in nodes:
         if isinstance(n, SubscriptExpr) and is_value(n.obj):
             return 'indexing'
+        if isinstance(n, AssignStmt) and isinstance(n.target, (TupleExpr, ListExpr)) \
+                and is_value(n.value):
+            return 'unpacking'
+        if isinstance(n, MultiAssignStmt) and is_value(n.value):
+            return 'unpacking'
         if isinstance(n, ForStmt) and is_value(n.iterable):
             return 'iterating over'
         if isinstance(n, CallExpr) and isinstance(n.func, IdentExpr) \
@@ -4918,57 +4583,7 @@ def desugar_namedtuples(stmts: list) -> list:
     # Cleared in place, not rebound: gimple_codegen imports this list by name,
     # so a rebound global would leave its copy pointing at the previous call's.
     del DESUGARED_NAMEDTUPLE_NAMES[:]
-    # Resolve a COMPUTED spec (`('frame',) + Traceback._fields`) to the literal
-    # tuple it denotes, in source order, before the main loop and before any
-    # tuple-op scan: `_fields` of a namedtuple this module already lowered is a
-    # known value, but the class this pass emits has named fields only, so the
-    # scan below would refuse the read. Rewriting the spec argument removes the
-    # read from the tree entirely and lets `_namedtuple_spec` accept the same
-    # literal it always did. (Measured: inspect.py:1616's `_FrameInfo`, the one
-    # stdlib site; the modules that read `_fields` at RUN time, platform.py's
-    # `cls._fields`, are a different question this does not touch.)
-    _nt_known: dict = {}
-    for _st0 in stmts:
-        # A CLASS whose base is a namedtuple this module lowered INHERITS its
-        # `_fields` (a tuple subclass cannot add slots), so `class
-        # Traceback(_Traceback):` makes `Traceback._fields` the base's list —
-        # inspect.py:1616's spec refers to the subclass, not to `_Traceback`.
-        if isinstance(_st0, StructDef) and len(_st0.bases or []) == 1:
-            _b0 = _as_str(_st0.bases[0])
-            if _b0 in _nt_known:
-                _nt_known[_as_str(_st0.name)] = list(_nt_known[_b0])
-            continue
-        if not (isinstance(_st0, AssignStmt) and isinstance(_st0.target, IdentExpr)
-                and isinstance(_st0.value, CallExpr)):
-            continue
-        _c0 = _st0.value
-        _fn0 = _c0.func
-        _is_nt0 = ((isinstance(_fn0, IdentExpr) and _fn0.name == 'namedtuple')
-                   or (isinstance(_fn0, MemberExpr) and _fn0.member == 'namedtuple'
-                       and isinstance(_fn0.obj, IdentExpr)
-                       and _fn0.obj.name == 'collections'))
-        if not _is_nt0 or len(_c0.args or []) != 2:
-            continue
-        _names0 = _nt_spec_names(_c0.args[1], _nt_known)
-        if _names0 is None:
-            continue
-        _ok0 = True
-        for _n0 in _names0:
-            if not isinstance(_n0, str):
-                _ok0 = False
-            else:
-                _n0s: str = _as_str(_n0)
-                if (not _n0s.isidentifier() or _n0s.startswith('_')
-                        or _n0s == 'self'):
-                    _ok0 = False
-        if not _ok0:
-            continue
-        _c0.args[1] = _nt_spec_literal(_names0)
-        _nt_known[_as_str(_st0.target.name)] = list(_names0)
-    # Built at the first namedtuple, not up front: it walks every node of the module, and most
-    # modules have none. Compiled, that walk allocated a field-name list per node, never freed.
-    nodes: list = []
-    _nodes_built = False
+    nodes = _all_nodes(stmts)
     for i, st in enumerate(stmts):
         if not (isinstance(st, AssignStmt) and isinstance(st.target, IdentExpr)
                 and isinstance(st.value, CallExpr)):
@@ -4979,9 +4594,6 @@ def desugar_namedtuples(stmts: list) -> list:
         name = spec[0]
         fields = spec[1]
         shown = spec[2]
-        if not _nodes_built:
-            nodes = _all_nodes(stmts)
-            _nodes_built = True
         types = _namedtuple_field_types(nodes, name, fields)
         use = _namedtuple_tuple_use(nodes, name)
         if use is not None:
@@ -5271,17 +4883,6 @@ def _as_str(e: object) -> str:
     return e
 
 
-def _ann_absent(a: object) -> bool:
-    """True when a parameter's annotation slot (`params[i][1]`) says "no annotation".
-
-    `a is None` alone is not enough on the self-hosted compiled path: an absent
-    annotation reaches a tuple element as the word 0 (None and 0 share bits, GIR
-    stage 5c), and `0 is None` is false there, so every unannotated parameter
-    read as annotated (empty `_cur_untyped_params`, truthiness as `word != 0`).
-    A real annotation is a non-empty string or an AST node, both truthy."""
-    return a is None or not a
-
-
 def _as_set(e: object) -> set:
     """`MojoSet *` view of a value the compiled backend erased to int64_t
     (e.g. a `set` slot round-tripped through a returned tuple / a
@@ -5555,10 +5156,6 @@ class Parser:
     _pending_decs: list
     _comptime_rhs_failures: list
     _struct_param_names: list
-    # PEP 765 context stack (set in __init__); declared so the compiled Parser struct has the field.
-    _try_finally_stack: list
-    # Lexical loop nesting depth; see `self._loop_depth` in __init__.
-    _loop_depth: int
     _known_traits: set
     _lazy_import_blockers: list
     # Recovered parse diagnostics (see `self.errors = []` in __init__).
@@ -5610,38 +5207,6 @@ class Parser:
         # still what part 3 of that doc has to replace.
         self._comptime_rhs_failures: list = []
         self._struct_param_names = []
-        # Stack of try-finally contexts for PEP 765: disallow return/break/continue
-        # that would exit a finally block. Each entry is
-        # (try line, finally line, enclosing loop depth).
-        #
-        # The loop depth is what distinguishes the two shapes CPython treats
-        # differently, and conflating them refused real, legal stdlib source:
-        #
-        #   finally:
-        #       while stack:            # loop OPENED INSIDE the finally
-        #           if done: continue   # legal: targets that inner loop
-        #
-        #   finally:
-        #       for x in xs: break      # legal, same reason
-        #
-        # versus a `break`/`continue` in the finally body itself, which targets
-        # a loop ENCLOSING the try and so would jump out of the finally — the
-        # only shape PEP 765 (an error since Python 3.15) forbids. Measured on
-        # CPython 3.14.6's `Lib/shutil.py:727` (`continue` in a `while` inside
-        # a `finally`) and `Lib/asyncio/locks.py:285` (`break` in a `while`
-        # inside a `finally`); both are legal Python and both were refused by
-        # the blanket check, which is why the c-analyzer closure could not even
-        # PARSE its way past `shutil`.
-        #
-        # `return` is unaffected by loop depth — any return in a finally body
-        # leaves the function through that finally — but it is still scoped to
-        # the FUNCTION: a nested `def` inside a finally is a separate frame,
-        # so `_parse_funcdef` saves and clears this stack around the body.
-        self._try_finally_stack: list = []
-        # Number of lexical loops currently being parsed; incremented around a
-        # while/for body and its `else` suite (which belongs to the loop, so a
-        # `break` there targets the same loop).
-        self._loop_depth = 0
         # `struct Box[T: Movable]:` — a generic TYPE parameter bound by a
         # trait, syntactically identical to `struct SIMD[width: Int]:`'s
         # genuine comptime VALUE parameter (`name: Ident` either way). This
@@ -6031,26 +5596,7 @@ class Parser:
             ret = self._parse_type_ann()
         self._expect("COLON")
         self._lazy_import_blockers.append("functions")
-        # A nested function is its own frame: `return` inside it returns from
-        # IT, not from the function whose `finally` lexically encloses the
-        # `def`, and a `break`/`continue` in it targets one of ITS loops. Both
-        # CPython answers ("legal") fall out of clearing the try-finally stack
-        # and the loop depth here — without this, `def g(): return 2` written
-        # inside a `finally` was refused as "return not allowed inside a
-        # 'finally' block" although the return never leaves that finally.
-        _saved_try_finally = self._try_finally_stack
-        _saved_loop_depth = self._loop_depth
-        self._try_finally_stack = []
-        self._loop_depth = 0
-        # try/finally, not straight-line restore: `parse_module(recover=True)`
-        # (the LSP's diagnostic path) catches a body's SyntaxError and keeps
-        # parsing the NEXT statement, so leftover state from the refused body
-        # would make every later statement look like it is inside that finally.
-        try:
-            body = self._parse_block()
-        finally:
-            self._try_finally_stack = _saved_try_finally
-            self._loop_depth = _saved_loop_depth
+        body = self._parse_block()
         self._lazy_import_blockers.pop()
         is_generator, yield_bearing_node_ids = _detect_generator(body)
         return FunctionDef(name=name, params=params, return_type=ret,
@@ -6233,7 +5779,6 @@ class Parser:
         # consumers that need them (e.g. TypedDict/PEP 728) can read them.
         bases = []
         base_constraints = []
-        base_qualifiers = []
         class_keywords = []
         if self._peek().kind == "LPAREN":
             self._advance()
@@ -6249,19 +5794,7 @@ class Parser:
                     break
                 if t.kind == "COMMA" and depth == 1:
                     self._advance(); expect_name = True; continue
-                # A `KW` token is a qualifier root when the next token is a
-                # DOT: `class KIND(enum.Enum)` — `enum` is in `_KEYWORDS` (the
-                # enum DECLARATION keyword), so it lexes as KW and this branch
-                # skipped it, losing the qualifier and leaving `bases` /
-                # `base_qualifiers` as if the source had written bare `Enum`.
-                # That is the c-analyzer KIND/Enum confusion: `Enum` is also a
-                # class in that file, and the compiled merge then grafted the
-                # local one on. Only a KW followed by DOT is taken, so a real
-                # keyword in the base list is still not a base NAME.
-                if (depth == 1 and expect_name
-                        and (t.kind == "NAME"
-                             or (t.kind == "KW"
-                                 and self._peek(1).kind == "DOT"))):
+                if depth == 1 and expect_name and t.kind == "NAME":
                     nxt = self._peek(1)
                     is_kwarg = nxt.kind in ("ASSIGN", "EQUAL") or (
                         nxt.kind == "OP" and nxt.value == "=")
@@ -6291,12 +5824,10 @@ class Parser:
                     # compiled struct from the imported commondialog
                     # module) — see COMPILE_FAIL_tkinter_filedialog.
                     last_name = t.value
-                    _base_parts = [t.value]
                     self._advance()
                     while self._peek().kind == "DOT" and self._peek(1).kind == "NAME":
                         self._advance()  # consume DOT
                         last_name = self._peek().value
-                        _base_parts.append(last_name)
                         self._advance()  # consume NAME
                     where_text = ""
                     # Conditional conformance: `Trait where conforms_to(T, X)`
@@ -6307,7 +5838,6 @@ class Parser:
                         where_text = _expr_constraint_text(where_expr)
                     bases.append(last_name)
                     base_constraints.append((last_name, where_text))
-                    base_qualifiers.append(".".join(_base_parts))
                     expect_name = False
                     continue
                 self._advance()
@@ -6513,7 +6043,6 @@ class Parser:
                          comptime_member_wheres=comptime_member_wheres,
                          bases=bases,
                          base_constraints=base_constraints,
-                         base_qualifiers=base_qualifiers,
                          keywords=class_keywords,
                          bracket_params=bracket_params,
                          type_param_names=type_param_names,
@@ -6634,7 +6163,7 @@ class Parser:
         value = None
         if self._peek().kind == "ASSIGN":
             self._advance()
-            value = self._parse_expr(0)
+            value = self._parse_expr()
         return (t.value, value)
 
     def _build_enum_struct(self, name, members, decs):
@@ -6803,13 +6332,8 @@ class Parser:
         if self._is_kw("else"):
             self._advance(); self._expect("COLON"); else_body = self._parse_block()
         finally_body = None
-        _has_finally = False
         if self._is_kw("finally"):
-            _has_finally = True
-            # Push try-finally context for PEP 765 check BEFORE parsing finally body
-            self._try_finally_stack.append((line, self._peek().line if self._peek() else line, self._loop_depth))
             self._advance(); self._expect("COLON"); finally_body = self._parse_block()
-            self._try_finally_stack.pop()
         self._lazy_import_blockers.pop()
         return TryStmt(body=body, handlers=handlers,
                        else_body=else_body, finally_body=finally_body,
@@ -7114,9 +6638,7 @@ class Parser:
                     if self._peek().kind in ("NEWLINE", "DEDENT", "EOF", "SEMICOLON"):
                         break
                     elems.append(self._parse_expr(0))
-                # Separate local — `_parse_return`'s reassignment join.
-                tuple_expr = TupleExpr(elements=elems)
-                return tuple_expr
+                expr = TupleExpr(elements=elems)
             return expr
         except (SyntaxError, ValueError, TypeError, AttributeError,
                 IndexError, KeyError) as e:
@@ -7262,7 +6784,15 @@ class Parser:
             elifs, else_body = [], None
             while self._is_kw("elif"):
                 self._advance()
-                ec = self._parse_if_cond()
+                t2 = self._peek()
+                if t2.kind == "NAME" and t2.value == "case":
+                    self._advance()
+                    p = self._parse_expr(0)
+                    self._expect("ASSIGN")
+                    v = self._parse_expr(0)
+                    ec = MatchCaseIf(pattern=p, value=v)
+                else:
+                    ec = self._parse_expr(0)
                 self._expect("COLON"); eb = self._parse_block()
                 elifs.append((ec, eb))
             if self._is_kw("else"):
@@ -7277,7 +6807,15 @@ class Parser:
         elifs, else_body = [], None
         while self._is_kw("elif"):
             self._advance()
-            ec = self._parse_if_cond()
+            t2 = self._peek()
+            if t2.kind == "NAME" and t2.value == "case":
+                self._advance()
+                p = self._parse_expr(0)
+                self._expect("ASSIGN")
+                v = self._parse_expr(0)
+                ec = MatchCaseIf(pattern=p, value=v)
+            else:
+                ec = self._parse_expr(0)
             self._expect("COLON"); eb = self._parse_block()
             elifs.append((ec, eb))
         if self._is_kw("else"):
@@ -7312,12 +6850,7 @@ class Parser:
             target = "(" + ", ".join(names) + ")"
         self._expect("KW","in"); iterable=self._parse_expr(0)
         self._expect("COLON")
-        self._loop_depth += 1
-        try:
-            body = self._parse_block()
-        finally:
-            self._loop_depth -= 1
-        return ComptimeForStmt(target=target,iterable=iterable,body=body)
+        return ComptimeForStmt(target=target,iterable=iterable,body=self._parse_block())
 
     def _parse_pass(self):
         t = self._peek()
@@ -7327,12 +6860,6 @@ class Parser:
     def _parse_return(self):
         t = self._peek()
         self._expect("KW", 'return')
-        # PEP 765: Disallow return that would exit a finally block. Loop depth
-        # does not matter here (any return in a finally body leaves through it)
-        # and the stack is cleared inside a nested `def`, so mere presence is
-        # the whole test.
-        if self._try_finally_stack:
-            raise SyntaxError(f"{self._filename}:{t.line}:{t.col}: 'return' not allowed inside a 'finally' block")
         if self._peek().kind in ("NEWLINE","EOF","DEDENT"):
             return ReturnStmt(value=None, line=t.line, col=t.col)
         expr = self._parse_expr(0)
@@ -7375,27 +6902,11 @@ class Parser:
         return RaiseStmt(value=val)
 
     def _parse_break(self):
-        t = self._peek()
         self._expect("KW", 'break')
-        # PEP 765: Disallow break that would exit a finally block. A `break`
-        # for a loop OPENED inside the finally body (`for x in xs: break` in a
-        # `finally:`) stays inside it and is legal — see `_loop_depth`'s
-        # comment in `__init__`.
-        if self._try_finally_stack:
-            _try_line, _finally_line, _finally_loop_depth = self._try_finally_stack[-1]
-            if self._loop_depth <= _finally_loop_depth:
-                raise SyntaxError(f"{self._filename}:{t.line}:{t.col}: 'break' not allowed inside a 'finally' block")
         return BreakStmt()
 
     def _parse_continue(self):
-        t = self._peek()
         self._expect("KW", 'continue')
-        # PEP 765: Disallow continue that would exit a finally block (same
-        # loop-depth rule as `_parse_break` above).
-        if self._try_finally_stack:
-            _try_line, _finally_line, _finally_loop_depth = self._try_finally_stack[-1]
-            if self._loop_depth <= _finally_loop_depth:
-                raise SyntaxError(f"{self._filename}:{t.line}:{t.col}: 'continue' not allowed inside a 'finally' block")
         return ContinueStmt()
 
     def _parse_assert(self, is_comptime=False):
@@ -7512,12 +7023,7 @@ class Parser:
                 prec = _PREC.get(t.value, -1)
                 if prec < min_prec: break
                 op = self._advance().value
-                # `**` is RIGHT-associative (`2 ** 3 ** 2` is 512, not 64),
-                # the one binary operator Python treats that way. Parsing the
-                # right side at `prec + 1` made this parser left-associative,
-                # so the compiled answer for `2 ** 3 ** 2` was 64. Every other
-                # operator keeps the left-associative +1.
-                right = self._parse_expr(prec if op == '**' else prec + 1)
+                right = self._parse_expr(prec + 1)
                 if op == ":=" and isinstance(left, IdentExpr):
                     left = WalrusExpr(name=left.name, value=right)
                 else:
@@ -7548,18 +7054,7 @@ class Parser:
             return AwaitExpr(value=self._parse_unary(), line=t.line, col=t.col)
         if t.kind == "OP" and t.value in ("-", "+", "~"):
             self._advance()
-            # Python's grammar puts `**` TIGHTER than a prefix unary sign:
-            # `-2 ** 2` is `-(2 ** 2)` = -4, not `(-2) ** 2` = 4. Parsing the
-            # operand with `_parse_unary` alone left the `**` to the OUTER
-            # expression loop, which then folded it over the already-negated
-            # operand — the compiled answer was 4 (flow/19_int_floor_mod_
-            # negative's `-2 ** 2`). `_parse_expr(_PREC['**'])` consumes a
-            # power here and still stops before every looser operator
-            # (`-a * b` stays `(-a) * b`), and the right operand of `**` can
-            # itself start with a unary sign because `_parse_expr` begins with
-            # `_parse_unary` (`2 ** -1` still parses).
-            return UnaryOp(op=t.value,
-                           operand=self._parse_expr(_PREC['**']))
+            return UnaryOp(op=t.value, operand=self._parse_unary())
         # Handle == prefix in match patterns like case == x
         if t.kind == "OP" and t.value == "==":
             self._advance()
@@ -8162,37 +7657,10 @@ class Parser:
             i += 2
         return ''.join(out)
 
-    def _escape_literal_braces(self, text: str) -> str:
-        """Double every brace in `text` except those inside a named-character
-        escape (backslash, N, then braces around a name), which stays intact.
-        A scan rather than an re.sub with a lambda reading m.group(1) and
-        m.group(2): the compiled re.sub callback is handed only the matched
-        text (group 0), so a callback using other groups cannot be lowered."""
-        _out = ''
-        _n = len(text)
-        _i = 0
-        while _i < _n:
-            _c = text[_i]
-            if _c == '\\' and _i + 2 < _n and text[_i + 1] == 'N' and text[_i + 2] == '{':
-                _j = _i + 3
-                while _j < _n and text[_j] != '{' and text[_j] != '}':
-                    _j += 1
-                if _j < _n and text[_j] == '}':
-                    _out += text[_i:_j + 1]
-                    _i = _j + 1
-                    continue
-            if _c == '{' or _c == '}':
-                _out += _c + _c
-            else:
-                _out += _c
-            _i += 1
-        return _out
-
     def _merge_string_literals(self, raws: list, line: int, col: int):
         """Fold a run of adjacent implicitly-concatenated STRING tokens
-        into one StringLiteral or TstringLiteral. If any is a t-string the
-        result is a TstringLiteral with parsed parts; if any is an f-string
-        the result is a single f-string; otherwise it is a plain string."""
+        into one StringLiteral. If any is an f/t-string the result is a
+        single f-string (`f<q>...<q>`); otherwise it is a plain string."""
         _any_ft = False
         for _r in raws:
             if self._raw_string_is_ftstring(_r):
@@ -8236,106 +7704,22 @@ class Parser:
             if not self._raw_string_is_ftstring(_r):
                 if self._raw_string_is_raw(_r):
                     _inner = _inner.replace('\\', '\\\\')
-                _inner = self._escape_literal_braces(_inner)
+                _inner = re.sub(r'(\\N\{[^{}]*\})|([{}])',
+                                lambda _m: _m.group(1) if _m.group(1)
+                                else _m.group(2) * 2,
+                                _inner)
             _merged += _inner
-        if _is_t:
-            # Parse the merged t-string content into structured parts
-            parts = self._parse_tstring_parts(_merged)
-            return TstringLiteral(parts, line=line, col=col)
         _dq3 = '"' * 3
         _sq3 = "'" * 3
-        _prefix = 'f'
+        _prefix = 't' if _is_t else 'f'
         if _dq3 not in _merged:
             return StringLiteral(_prefix + _dq3 + _merged + _dq3, line=line, col=col,
-                                 is_interpolated=True, is_tstring=False)
+                                 is_interpolated=True, is_tstring=_is_t)
         if _sq3 not in _merged:
             return StringLiteral(_prefix + _sq3 + _merged + _sq3, line=line, col=col,
-                                 is_interpolated=True, is_tstring=False)
+                                 is_interpolated=True, is_tstring=_is_t)
         return StringLiteral(_prefix + '"' + _merged.replace('"', '\\"') + '"',
-                             line=line, col=col, is_interpolated=True, is_tstring=False)
-
-    def _parse_tstring_parts(self, inner: str) -> list:
-        """Parse t-string body into list of (kind, text, spec, conv) tuples.
-        
-        Same parsing logic as _parse_fstring_parts in resolve_shared.py.
-        kind is 'lit' for literal text, 'expr' for interpolation expressions.
-        """
-        parts: list = []
-        i = 0
-        buf = []
-        while i < len(inner):
-            c = inner[i]
-            if c == '{':
-                if i + 1 < len(inner) and inner[i+1] == '{':
-                    buf.append('{'); i += 2; continue
-                if buf:
-                    parts.append(('lit', ''.join(buf), '', '')); buf = []
-                i += 1
-                depth = 1
-                expr_chars = []
-                _q = ''
-                while i < len(inner) and depth > 0:
-                    ch = inner[i]
-                    if _q != '':
-                        if ch == _q:
-                            _q = ''
-                    elif ch == '"' or ch == "'":
-                        _q = ch
-                    elif ch == '{': depth += 1
-                    elif ch == '}': depth -= 1
-                    if depth > 0:
-                        expr_chars.append(ch)
-                    i += 1
-                expr_src = ''.join(expr_chars)
-                # Split the expression from its optional format spec / conversion
-                _spec = ''
-                _conv = ''
-                _depth = 0
-                _q = ''
-                for _k, _ch in enumerate(expr_src):
-                    if _q != '':
-                        if _ch == _q:
-                            _q = ''
-                    elif _ch == '"' or _ch == "'":
-                        _q = _ch
-                    elif _ch in '([{':
-                        _depth += 1
-                    elif _ch in ')]}':
-                        _depth -= 1
-                    elif _ch == ':' and _depth == 0:
-                        _spec = expr_src[_k + 1:]
-                        expr_src = expr_src[:_k]
-                        break
-                    elif (_ch == '!' and _depth == 0
-                          and not expr_src[_k + 1:_k + 2] == '='):
-                        # `!=` is the operator, not a `!r` conversion.
-                        _conv = expr_src[_k + 1:]
-                        expr_src = expr_src[:_k]
-                        # `{x!r:>8}`: the spec follows the conversion.
-                        _cc = _conv.find(':')
-                        if _cc >= 0:
-                            _spec = _conv[_cc + 1:]
-                            _conv = _conv[:_cc]
-                        break
-                # Check for self-documenting form BEFORE parsing conversion/spec
-                # Self-documenting: expression ends with '=' (but not '==', '!=', '<=', '>=')
-                _selfdoc_check = expr_src.rstrip()
-                _is_selfdoc = (_selfdoc_check.endswith('=') and 
-                              _selfdoc_check[-2:] not in ('==', '!=', '<=', '>=')
-                              and len(_selfdoc_check) > 1)
-                
-                if _is_selfdoc:
-                    expr_src = _selfdoc_check[:-1]  # Remove the '='
-                    _conv = '='  # special marker for self-documenting
-                
-                parts.append(('expr', expr_src.strip(), _spec, _conv))
-            elif c == '}' and i + 1 < len(inner) and inner[i+1] == '}':
-                buf.append('}'); i += 2
-            else:
-                buf.append(c); i += 1
-        if buf:
-            parts.append(('lit', ''.join(buf), '', ''))
-        return parts
+                             line=line, col=col, is_interpolated=True, is_tstring=_is_t)
 
     def _parse_primary(self):
         t = self._peek()
@@ -8403,16 +7787,11 @@ class Parser:
             if self._raw_string_is_bytes(_raw0):
                 return StringLiteral(self._decode_bytes_literal(_raw0),
                                      line=line, col=col, is_bytes=True)
-            if self._raw_string_is_tstring(_raw0):
-                # Single t-string: parse into TstringLiteral with structured parts
-                inner = self._string_literal_inner(_raw0)
-                parts = self._parse_tstring_parts(inner)
-                return TstringLiteral(parts, line=line, col=col)
             return StringLiteral(self._strip_string_prefix_and_quotes(_raw0),
                                  line=line, col=col,
                                  is_raw=self._raw_string_is_raw(_raw0),
                                  is_interpolated=self._raw_string_is_ftstring(_raw0),
-                                 is_tstring=False)
+                                 is_tstring=self._raw_string_is_tstring(_raw0))
         if t.kind == "LBRACKET": return self._parse_list_or_compr()
         if t.kind == "LBRACE": return self._parse_dict_or_set()
         if t.kind == "LPAREN":
@@ -9907,7 +9286,7 @@ class Parser:
                 parts.append(self._advance().value)
         return " ".join(parts)
 
-    def _parse_unpack_target(self) -> str:
+    def _parse_unpack_target(self):
         """Parse a single unpacking-target element, supporting nested tuples:
         (a, (b, c)) and a single starred element within a comma-list
         (`a, *rest`), matching Python's extended-unpacking grammar. The
@@ -10048,12 +9427,7 @@ class Parser:
         silently inert."""
         self._advance()          # skip LPAREN
         args = []
-        # Two parallel lists, not a dict: nearly every call has no keyword at all, and an empty
-        # dict is the heaviest empty container in the compiled compiler (this ran once per call
-        # expression parsed, and nothing frees it). A repeated name keeps its FIRST position and
-        # takes the LAST value, exactly as the dict did.
-        kw_names = []
-        kw_vals = []
+        keywords = {}
         while self._peek().kind != "RPAREN":
             # Handle unpacking (*expr / **expr). Don't consume the
             # star(s) here — let _parse_expr (via _parse_unary) wrap
@@ -10070,12 +9444,7 @@ class Parser:
             elif self._peek().kind in ("NAME", "KW") and self._peek(1).kind == "ASSIGN":
                 keyword_name = self._advance().value  # get keyword name
                 self._advance()  # skip =
-                _kw_expr = self._parse_expr(0)  # parse and store value
-                if keyword_name in kw_names:
-                    kw_vals[kw_names.index(keyword_name)] = _kw_expr
-                else:
-                    kw_names.append(keyword_name)
-                    kw_vals.append(_kw_expr)
+                keywords[keyword_name] = self._parse_expr(0)  # parse and store value
             else:
                 first_tok = self._peek()
                 first = self._parse_expr(0)
@@ -10098,8 +9467,8 @@ class Parser:
         # self-hosted trap (same family as `''.join(<genexpr>)`):
         # the compiled result erased to the garbage non-list 1.
         kwargs_list = []
-        for _ki in range(len(kw_names)):
-            kwargs_list.append((kw_names[_ki], kw_vals[_ki]))
+        for _kw_name, _kw_val in keywords.items():
+            kwargs_list.append((_kw_name, _kw_val))
         return args, kwargs_list
 
     def _parse_decorator_args(self, dec_name: str):
@@ -10390,19 +9759,6 @@ class Parser:
             return YieldExpr(value=None, line=line, col=col)
         val = self._parse_expr(0)
         # Implicit tuple: yield a, b, c — same convention as `return a, b`.
-        #
-        # A SEPARATE local for the tuple, never `val = TupleExpr(...)`: this is
-        # `_parse_return`'s documented reassignment join, and here it also read
-        # `val.line`/`val.col` AFTER the reassignment. `val` was first an
-        # opaquely boxed `_parse_expr` result (compiled as int64_t); joining
-        # that assignment site with a real `TupleExpr *` made the local's C
-        # type `TupleExpr *`, so the two reads went through that layout against
-        # whatever struct the box really held, and the emitted `TupleExpr`
-        # carried a garbage `elements` list. Measured on the self-hosted
-        # compiler: `def f(node): yield 1, 2` crashed its `.ast` dump with
-        # SIGSEGV inside `_mojo_repr_list` (the repr walked the corrupt list's
-        # slot kinds), which is why every `bootstrap-stage2-dumps` run over
-        # `fire_compiler.py` died.
         if self._peek().kind == "COMMA":
             elements = [val]
             while self._peek().kind == "COMMA":
@@ -10411,8 +9767,7 @@ class Parser:
                         "RBRACKET", "RBRACE", "COLON", "SEMICOLON"):
                     break
                 elements.append(self._parse_expr(0))
-            tuple_expr = TupleExpr(elements=elements, line=val.line, col=val.col)
-            return YieldExpr(value=tuple_expr, line=line, col=col)
+            val = TupleExpr(elements=elements, line=val.line, col=val.col)
         return YieldExpr(value=val, line=line, col=col)
 
     def _parse_expr_or_yield(self) -> object:
@@ -11182,9 +10537,7 @@ class Parser:
                         self._advance()
                         if self._peek().kind == "NEWLINE": break
                         rhs.append(self._parse_expr(0))
-                    # Separate local — `_parse_return`'s reassignment join.
-                    tuple_value = TupleExpr(elements=rhs)
-                    return VarDecl(name=",".join(names), type_ann=None, value=tuple_value)
+                    value = TupleExpr(elements=rhs)
                 return VarDecl(name=",".join(names), type_ann=None, value=value)
             else:
                 # No assignment, treat as error or incomplete
@@ -11206,38 +10559,35 @@ class Parser:
                     if self._peek().kind in ("NEWLINE", "DEDENT", "EOF"):
                         break
                     rhs_elements.append(self._parse_expr(0))
-                # Separate local — `_parse_return`'s reassignment join.
-                tuple_value = TupleExpr(elements=rhs_elements)
-                return VarDecl(name=name, type_ann=type_ann, value=tuple_value)
+                value = TupleExpr(elements=rhs_elements)
         return VarDecl(name=name, type_ann=type_ann, value=value)
 
-    def _parse_if_cond(self):
-        """The condition of an `if`/`elif`: an ordinary expression, or the
-        `case <pattern> = <value>` form (a `MatchCaseIf`). One function with one
-        binding per caller, NOT two bindings of one local: a local bound to a
-        `MatchCaseIf` in one arm and to `_parse_expr`'s result in the other is typed
-        by its FIRST binding in the self-hosted compiler, so the `(cond, body)` tuple
-        built from it recorded a `MatchCaseIf` element repr and a stage2 `.ast` printed
-        every elif's BinaryOp with a MatchCaseIf's field names."""
+    def _parse_if(self):
+        self._expect("KW", "if")
         t = self._peek()
         if t.kind == "NAME" and t.value == "case":
             self._advance()  # consume 'case'
             pattern = self._parse_expr(0)
             self._expect("ASSIGN")
             value = self._parse_expr(0)
-            return MatchCaseIf(pattern=pattern, value=value)
-        return self._parse_expr(0)
-
-    def _parse_if(self):
-        self._expect("KW", "if")
-        cond = self._parse_if_cond()
+            cond = MatchCaseIf(pattern=pattern, value=value)
+        else:
+            cond = self._parse_expr(0)
         self._expect("COLON")
         body = self._parse_block()
         elifs, else_body = [], None
         self._skip_newlines()
         while self._is_kw("elif"):
             self._advance()
-            ec = self._parse_if_cond()
+            t2 = self._peek()
+            if t2.kind == "NAME" and t2.value == "case":
+                self._advance()
+                p = self._parse_expr(0)
+                self._expect("ASSIGN")
+                v = self._parse_expr(0)
+                ec = MatchCaseIf(pattern=p, value=v)
+            else:
+                ec = self._parse_expr(0)
             self._expect("COLON"); eb = self._parse_block()
             elifs.append((ec, eb))
             self._skip_newlines()
@@ -11248,18 +10598,22 @@ class Parser:
 
     def _parse_while(self):
         self._expect("KW", "while")
-        cond = self._parse_if_cond()
+        t = self._peek()
+        if t.kind == "NAME" and t.value == "case":
+            self._advance()
+            pattern = self._parse_expr(0)
+            self._expect("ASSIGN")
+            value = self._parse_expr(0)
+            cond = MatchCaseIf(pattern=pattern, value=value)
+        else:
+            cond = self._parse_expr(0)
         self._expect("COLON")
-        self._loop_depth += 1
-        try:
-            body = self._parse_block()
-            else_body = None
-            self._skip_newlines()
-            if self._is_kw("else"):
-                self._advance(); self._expect("COLON")
-                else_body = self._parse_block()
-        finally:
-            self._loop_depth -= 1
+        body = self._parse_block()
+        else_body = None
+        self._skip_newlines()
+        if self._is_kw("else"):
+            self._advance(); self._expect("COLON")
+            else_body = self._parse_block()
         return WhileStmt(condition=cond, body=body, else_body=else_body)
 
     def _is_match_stmt(self):
@@ -11466,15 +10820,11 @@ class Parser:
                 elems.append(self._parse_expr(0))
             iterable = TupleExpr(elements=elems)
         self._expect("COLON")
-        self._loop_depth += 1
-        try:
-            body = self._parse_block()
-            else_body = None
-            if self._is_kw("else"):
-                self._advance(); self._expect("COLON")
-                else_body = self._parse_block()
-        finally:
-            self._loop_depth -= 1
+        body = self._parse_block()
+        else_body = None
+        if self._is_kw("else"):
+            self._advance(); self._expect("COLON")
+            else_body = self._parse_block()
         return ForStmt(target=target, iterable=iterable, body=body, else_body=else_body,
                        line=_for_tok.line, col=_for_tok.col)
 

@@ -150,7 +150,7 @@ def build_and_run(name, files, entry, work):
     exe = os.path.join(work, 'out.exe')
     link = subprocess.run(
         [find_gcc(), '-fgimple', f'-I{RUNTIME}', '-o', exe, c_file,
-         os.path.join(RUNTIME, 'fire_runtime.c'), '-lm'],
+         os.path.join(RUNTIME, 'fire_runtime.c')],
         capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
     if link.returncode != 0:
         return c_src, None, link.stderr

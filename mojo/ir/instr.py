@@ -17,11 +17,9 @@ Ex.kind
   'call'   a (callee), args
   'bin'    op, a, b
   'cond'   a ? b : c
-  'brace'  a, args, tight             `a{args}` (tight) or `a{ args }` -- a braced construction
   'comma'  a, b                       `a, b` inside a parenthesized comma expression
   'lambda' text (return C type), body   `[&]() -> text { body }()`; body is Instr
   'closure' name (params), text, body  `[&](params) -> text { body }`, a lambda value
-  'cat'    args                       the parts of a text-and-operand line, printed back to back
   'opaque' ty                         something the reader does not model
 
 Instr.kind
@@ -35,16 +33,11 @@ Instr.kind
   'if'     rhs (condition)            `if (c) {` -- opens a block
   'else'                              `else {`
   'elseif' rhs (condition)            `else if (c) {`
-  'endelse'                           `} else {` -- closes a block and opens its `else` on one line
-  'try'                               `try {`
-  'catch' rhs (exception decl)        `catch (<decl>) {`
-  'catch_rethrow'                     `catch (...) { throw; }` -- a one-line catch-all that rethrows
   'end'                               `}` -- closes a block
   'scope_open' rhs (guard name)        `_MojoScopeExit <g>([&]() {` -- a finally guard opens
   'scope_close'                       `});` -- the finally guard closes
   'ifbody' rhs (condition), body      `if (c) <body>` -- one-statement body
   'opaque' text                       not three-address; not checked
-  'asm'    asm (an AsmStmt)           a GCC `__asm__` statement; not three-address; not checked
 """
 from __future__ import annotations
 
@@ -61,7 +54,6 @@ class Ex:
         self.suffix: str = ''
         self.arrow: bool = False
         self.tight: bool = False    # `f(...)` rather than `f (...)`
-        self.capture: str = '&'     # 'closure': the capture spec, `[&]` by default
         self.ty: Type = VOID
         self.a: Ex = self          # self = "absent"; keeps the field typed
         self.b: Ex = self
@@ -90,15 +82,6 @@ class Ex:
             return 'co_await ' + self.a.show()
         if k == 'comma':
             return self.a.show() + ', ' + self.b.show()
-        if k == 'brace':
-            # `T{a, b}` (tight) or `T{ a, b }`: a C++ braced construction; `a` is the type/callee text.
-            brace_parts: list[str] = []
-            for x in self.args:
-                brace_parts.append(x.show())
-            inner = ', '.join(brace_parts)
-            if self.tight:
-                return self.a.show() + '{' + inner + '}'
-            return self.a.show() + '{ ' + inner + ' }'
         if k == 'paren':
             # A parenthesized operand: `(a)`.
             return '(' + self.a.show() + ')'
@@ -116,34 +99,20 @@ class Ex:
             return self.a.show() + ' ? ' + self.b.show() + ' : ' + self.c.show()
         if k == 'closure':
             # `[&](params) -> T { stmt }`: a lambda VALUE, passed on rather than called in place;
-            # `name` is its parameter list text, `text` its return type ('' = none), `capture` its capture (default '&').
-            head = '[' + self.capture + '](' + self.name + ')' + (' -> ' + self.text if self.text else '')
-            return head + ' { ' + _join_nonempty(self.body) + ' }'
+            # `name` is its parameter list text, `text` its return type ('' = none).
+            head = '[&](' + self.name + ')' + (' -> ' + self.text if self.text else '')
+            parts = [st.show() for st in self.body]
+            return head + ' { ' + ' '.join(p for p in parts if p != '') + ' }'
         if k == 'lambda':
             # `[&]() -> T { stmt stmt }()`: a call-once lambda; `text` is T's C spelling,
             # or '' for a lambda with no return type (`[&]() { ... }()`). An empty
             # statement (an opaque block that came out empty) takes no separator.
             head = '[&]() -> ' + self.text if self.text else '[&]()'
-            return head + ' { ' + _join_nonempty(self.body) + ' }()'
-        if k == 'cat':
-            cat_parts: list[str] = []
-            for x in self.args:
-                cat_parts.append(x.show())
-            return ''.join(cat_parts)
+            parts = [st.show() for st in self.body]
+            return head + ' { ' + ' '.join(p for p in parts if p != '') + ' }()'
         if k == 'none':
             return ''
         return '<opaque>'
-
-
-def _join_nonempty(stmts: list) -> str:
-    """The statements' text joined by one space, leaving out the empty ones (a lambda body
-    whose opaque block came out empty takes no separator)."""
-    kept: list[str] = []
-    for st in stmts:
-        text = st.show()
-        if text != '':
-            kept.append(text)
-    return ' '.join(kept)
 
 
 def ex_var(name: str) -> Ex:
@@ -177,55 +146,6 @@ def ex_deref(a: Ex) -> Ex:
     return e
 
 
-def ex_cat(*parts) -> Ex:
-    """The parts printed back to back, with no separator: each an Ex, or text (an `ex_text` leaf).
-
-    For a line that is partly text and partly an operand, so the operand stays an Ex until the
-    statement helper renders it."""
-    e = Ex('cat')
-    args: list[Ex] = []
-    for p in parts:
-        if isinstance(p, Ex):
-            args.append(p)
-        else:
-            args.append(ex_text(p))
-    e.args = args
-    return e
-
-
-class AsmOperand:
-    """One operand of a GCC inline-asm statement: the constraint string
-    (`"=r"`, `"r"`) and the C expression it binds (a temp, a variable)."""
-
-    def __init__(self, constraint: str, expr: str):
-        self.constraint: str = constraint
-        self.expr: str = expr
-
-    def show(self) -> str:
-        return f'"{self.constraint}" ({self.expr})'
-
-
-class AsmStmt:
-    """A GCC `__asm__` statement. `template` is already in GCC's `%N` form.
-
-    `outputs` is empty for a void asm and holds one operand otherwise;
-    `inputs` holds one operand per runtime argument, in order."""
-
-    def __init__(self, template: str, outputs: list, inputs: list, volatile: bool):
-        self.template: str = template
-        self.outputs: list = outputs
-        self.inputs: list = inputs
-        self.volatile: bool = volatile
-
-    def show(self) -> str:
-        head = '__asm__ ' + ('volatile' if self.volatile else '') + '("' + self.template + '" : '
-        ins = ', '.join(op.show() for op in self.inputs)
-        if self.outputs:
-            outs = ', '.join(op.show() for op in self.outputs)
-            return head + outs + ' : ' + ins + ' : );'
-        return head + ': ' + ins + ' : );'
-
-
 class Instr:
     def __init__(self, kind: str):
         self.kind: str = kind
@@ -235,7 +155,6 @@ class Instr:
         self.label: str = ''
         self.label2: str = ''
         self.text: str = ''
-        self.asm: AsmStmt | None = None   # the statement of kind 'asm'
         self.note: str = ''         # trailing comment, `  /* ... */`
         # Statement indent.  A block's body is still a flat list of
         # instructions here (an emitting site opens it and closes it), so the
@@ -297,15 +216,6 @@ class Instr:
             return 'else {'
         if k == 'elseif':
             return 'else if (' + self.rhs.show() + ') {'
-        if k == 'endelse':
-            return '} else {'
-        if k == 'try':
-            return 'try {'
-        if k == 'catch':
-            # `catch (_MojoCppExc &e) {`: the handler of a `try` (the rhs is the exception declaration).
-            return 'catch (' + self.rhs.show() + ') {'
-        if k == 'catch_rethrow':
-            return 'catch (...) { throw; }'
         if k == 'scope_open':
             # `_MojoScopeExit <guard>([&]() {`: a scope guard whose body (a `finally`) is a capturing lambda.
             return '_MojoScopeExit ' + self.rhs.show() + '([&]() {'
@@ -316,12 +226,10 @@ class Instr:
             return '}'
         if k == 'ifbody':
             return 'if (' + self.rhs.show() + ') ' + self.body.show()
-        if k == 'asm':
-            return self.asm.show()
         return self.text
 
     def line(self) -> str:
-        """The statement as the gimple backend prints it (GIR stage 3c).
+        """The statement as the gimple backend prints it (doc/GIR.md, stage 3c).
 
         `show()` renders the statement itself; this adds what a C body needs
         around it, so the function-assembly sites print a body with one rule
@@ -339,19 +247,6 @@ class Instr:
         if self.kind == 'label':
             return '\n' + self.show() + self.text
         return ' ' * self.indent + self.show()
-
-
-def render_lines(lines) -> list[str]:
-    """The one rendering edge for a function body (GIR stage 7 T5): a mixed list of statement
-    `Instr` and raw C text lines, as the text lines a function body prints. An `Instr` is rendered by
-    `Instr.line()` (its own indent, a label at column 0); a `str` is already text and passes through."""
-    out: list[str] = []
-    for ln in lines:
-        if isinstance(ln, Instr):
-            out.append(ln.line())
-        else:
-            out.append(ln)
-    return out
 
 
 class Sig:
@@ -388,5 +283,3 @@ class Module:
         self.consts: dict[str, bool] = {}     # macro / enumerator names
         self.functions: list[Function] = []
         self.skipped: int = 0                 # top-level items not modelled
-        # (name, out_line, first, second): one symbol declared with two different prototypes
-        self.conflicts: list[tuple] = []

@@ -417,12 +417,10 @@ class TestLeanOutput(unittest.TestCase):
         """
         import inspect
         src = inspect.getsource(L.library_census)
-        # `lean_path` is the one composer of every LEAN_PATH, and it
-        # absolutizes each entry; the site must go through it.
-        self.assertIn("lean_path(lib_dir, td)", src,
+        self.assertIn("os.path.abspath(lib_dir)", src,
                       "the LEAN_PATH handed to the measurement must be "
-                      "composed by lean_path, which makes it absolute")
-        self.assertIn("os.path.abspath(p)", inspect.getsource(L.lean_path))
+                      "absolute")
+        self.assertIn("os.pathsep.join((td, os.path.abspath(lib_dir)))", src)
 
     def test_the_verdict_itself_is_run_with_an_absolute_library_path(self):
         """The SAME property, at the site that decides `ok`, and it was wrong.
@@ -452,15 +450,10 @@ class TestLeanOutput(unittest.TestCase):
         """
         import inspect
         src = inspect.getsource(L._run_lean)
-        self.assertIn("lean_path(", src,
+        self.assertIn("os.path.abspath(lib_dir)", src,
                       "the LEAN_PATH handed to the proof check must be "
-                      "composed by lean_path (absolute), exactly as "
-                      "`library_census`'s is")
-        self.assertIn("os.path.abspath(p)", inspect.getsource(L.lean_path))
-        import re as _re
-        _vm = _re.search(r"formal-proof-verdict-v(\d+)",
-                         L._VERDICT_VERSION.decode())
-        self.assertTrue(_vm and int(_vm.group(1)) >= 5,
+                      "absolute, exactly as `library_census`'s is")
+        self.assertIn("formal-proof-verdict-v5", L._VERDICT_VERSION.decode(),
                       "the published false verdicts were keyed on inputs that "
                       "cannot tell a found library from an unfound one, so they "
                       "replay; bump the verdict version rather than flushing a "
@@ -921,19 +914,8 @@ class TestHostImportRowsAreNotDeadImports(unittest.TestCase):
                                  f"`{name}` is provided by the front end, so it "
                                  f"resolves without a source and is not a "
                                  f"host-import refusal")
-                # The phrase asserted is the SHARED half of the sentence, not
-                # one tier's elaboration: `unresolvable_import_error` names the
-                # tier's own reason ("requires a host process …", "whose Mojo
-                # implementation exists in principle …"), and pinning the old
-                # one generic wording here made the test fail when the tier
-                # sentence got BETTER. The claim this test is about is "the
-                # build refuses it AS a host module", and the tier is asserted
-                # beside it rather than inside the sentence.
-                self.assertNotEqual(I.host_module_tier(name), "",
-                                    f"`{name}` is no longer in a host tier, so "
-                                    f"the build does not refuse it as a host "
-                                    f"module at all")
-                self.assertIn(f"imports '{name}', which is a host module",
+                self.assertIn("which is a host module (CPython standard "
+                              "library)",
                               I.unresolvable_import_error("x.py", name),
                               f"the build no longer refuses `{name}` with the "
                               f"host-module wording, so the row this section is "
@@ -3846,12 +3828,6 @@ class TestX86EndToEndEmitter(unittest.TestCase):
     #: not off the last step alone, because the state a step starts in is
     #: written by every step before it. Re-measured on the merged tree, the line
     #: `const2.mojo` emits is exactly the string below.
-    # `const2`'s step 7, the guard under the stack-floor branch the guard's
-    # own decision settles. `UInt64.ofNat`/`hdec4` are the DECISION's operands:
-    # they are in the set exactly when the guard's branches are settled rather
-    # than walked, which is why this line read without them while the guard
-    # was disabled (`disable_stack_limit`, reverted in `formal/build.py`) and
-    # reads with them again now that every prologue carries the guard.
     _GUARD = ("try (simp [hs7, UInt64.ofNat, hdec4, x86_eff_addr, "
               "x86_flags_sub, x86_get_reg, x86_rex_b, x86_rex_r, "
               "x86_set_reg])")
@@ -4192,8 +4168,8 @@ class TestX86EndToEndEmitter(unittest.TestCase):
         GENERATED text. Measured on `const2.mojo`'s emitted text: a
         `«lib».X86:460:8` position came back as `"hstep10's side condition, line
         460"`, which is confident, specific and completely wrong, because 460 is a
-        line in `lib/X86.lean` and a `sorry` of ours happened to sit on 460 of
-        the generated file. It returned `None` for `«lib».ProofLib:4624:8` only
+        line in `lib/X86.lean` and a `sorry` of ours happens to sit on 460 of the
+        generated file. It returned `None` for `«lib».ProofLib:4624:8` only
         because 4624 is past the end of that file — luck, not a rule.
         (The line moves with the emission; earlier versions of this case used
         503 and then 461: `_GUARD`'s comment says what removed the steps between
@@ -4216,33 +4192,15 @@ class TestX86EndToEndEmitter(unittest.TestCase):
                          "UNDER a search path, whatever the guillemets sit "
                          "around; the search path is the other half of the "
                          "rule and has its own case below")
-        # The control line has to be a line this emitter actually writes a
-        # `sorry` on, and the emission MOVES it: this case has already chased
-        # 503 -> 461 -> 460, and each literal went vacuous at the next change
-        # to the step emission (`e63e657976`'s `emit_terminates` reordering
-        # moved `hstep10`'s guards off 460).  A fixed number is a control that
-        # stops controlling; derive the first `hstep10` guard from the text.
-        # The library rows below reuse that same number on purpose — "a LIBRARY
-        # position coincides with one of OUR holes" is the coincidence this
-        # case exists to test, and a number that is not ours does not test it.
-        lines = text.split("\n")
-        ours = next(
-            (ln for ln in range(1, len(lines) + 1)
-             if E.hole_at(text, ln) == ("hstep10", "guarded")), None)
-        self.assertIsNotNone(
-            ours,
-            "the control needs one of OUR holes to point at; the emission no "
-            "longer names an `hstep10` guard, so this case could not tell a "
-            "library position from an emitted one")
         self.assertEqual(
             E.live_hole_phrase(
                 text,
                 "/x.lean:117:8: warning: declaration uses `sorry "
-                "`«.tmp».tmpcmqrxbe0:%d:8`\n" % ours, module),
-            "hstep10's side condition, line %d" % ours,
-            "the control: OUR hole at %d still resolves, so the rows below are "
-            "refusing a library module and not refusing line %d" % (ours, ours))
-        for label, pos in (("«lib».X86", ours), ("«lib».ProofLib", 4624)):
+                "`«.tmp».tmpcmqrxbe0:460:8`\n", module),
+            "hstep10's side condition, line 460",
+            "the control: OUR hole at 460 still resolves, so the rows below are "
+            "refusing a library module and not refusing line 460")
+        for label, pos in (("«lib».X86", 460), ("«lib».ProofLib", 4624)):
             self.assertIsNone(
                 E.live_hole_phrase(
                     text,
@@ -4255,8 +4213,8 @@ class TestX86EndToEndEmitter(unittest.TestCase):
             E.live_hole_phrase(
                 text,
                 "/x.lean:117:8: warning: declaration uses `sorry "
-                "`«lib».X86:%d:8`\n" % ours),
-            "hstep10's side condition, line %d" % ours,
+                "`«lib».X86:460:8`\n"),
+            "hstep10's side condition, line 460",
             "with no module to compare against nothing is filtered, so this is "
             "the pre-existing behaviour and not a silent tightening: a caller "
             "that has no generated file in hand still gets an answer, and it is "

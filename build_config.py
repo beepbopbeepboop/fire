@@ -128,18 +128,34 @@ _OPTIONAL_RUNTIME_UNITS = (
     ('zlib', 'fire_zlib.c', 'fire_zlib.h', '-lz', 'zlib1g-dev', '', ''),
     ('ssl', 'fire_ssl.c', 'fire_ssl.h', '-lssl -lcrypto', 'libssl-dev', '', ''),
     ('ncurses', 'fire_ncurses.c', 'fire_ncurses.h', '-lncurses', 'libncurses-dev', '', ''),
-    # GPU offload: Metal (Apple). Objective-C because gimple has no
-    # @autoreleasepool / id<MTLLibrary> -- this unit is the ONLY place
-    # Metal is touched, reached from generated C through the plain C API.
+    # GPU offload. The odd one out in this table on purpose: it is
+    # Objective-C, because the generated `.ci` is compiled `gcc -fgimple -x c`
+    # and gimple has no `@autoreleasepool` / `id<MTLLibrary>` -- so this unit
+    # is the ONLY place Metal is touched, reached from generated C through the
+    # plain C API in its header. Hence the per-unit compiler and flags
+    # (fields 5 and 6): the portable gcc-mp-15 this build uses everywhere else
+    # rejects the file outright ("expected identifier or '(' before '^' token"
+    # from NSObjCRuntime.h, and no -fobjc-arc at all), and ARC is load-bearing
+    # rather than stylistic -- the device/library/queue are file-scope
+    # statics, and without ARC they are autoreleased and can be freed under
+    # the library while a later dispatch still uses them.
+    #
+    # Linking Foundation+Metal only when the generated C actually references
+    # mojo_metal_* is the same rule as every row above: a program with no
+    # kernels must not acquire a GPU-framework dependency.
+    #
+    # The `mojo_metal_` PREFIX is load-bearing, not a naming preference.
+    # `referenced_optional_runtime_units` probes the generated C for the unit's
+    # namespace, and this registry's own source is inlined into every module
+    # that imports build_config -- so a namespace of `fire_metal_` matches this
+    # table's own `'fire_metal.m'` / `'fire_metal.h'` filename strings as a
+    # prefix, and every such module then drags Metal onto its link line.
+    # Measured, not predicted: test_sqlite3_runtime.py's "compiling a module
+    # that imports build_config pulls in NO optional unit (their symbols are in
+    # the generated C only as string data)" check fails on it. `mojo_<lib>_` is
+    # the convention every other row already follows, so the C API follows it.
     ('metal', 'fire_metal.m', 'fire_metal.h',
      '-framework Foundation -framework Metal', '', 'clang', '-fobjc-arc'),
-    # GPU offload: CUDA (NVIDIA). Plain C, links against the CUDA driver.
-    # The PTX source is compiled at load time by the driver (cuModuleLoadData),
-    # so no offline ptxas/nvlink step is needed. The generated C references
-    # mojo_cuda_* symbols, so this unit is pulled in exactly when a module
-    # has NVIDIA-target kernels.
-    ('cuda', 'fire_cuda.c', 'fire_cuda.h',
-     '-lcuda', 'cuda-toolkit', '', ''),
 )
 
 

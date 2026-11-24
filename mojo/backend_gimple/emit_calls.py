@@ -8,7 +8,6 @@ references are qualified (single-emission closure rule).
 """
 from __future__ import annotations
 
-from fire_compiler import _ann_absent
 import os
 import re
 
@@ -34,8 +33,6 @@ import regex_compile
 import mlir
 import mojo.backend_gimple.device_glue as _gmi_glue
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _var_put
-from mojo.middle.types import _elem_name, _elem_put
 import mojo.ir.build as build
 import mojo.middle.simd_width as _simd_width
 import mojo.middle.float8_dtype as _float8_dtype
@@ -47,7 +44,6 @@ from fire_compiler import is_fstring_literal, decode_c_escapes
 from mojo.middle.exprtypes import _walk_ast_invalidate
 import mojo.middle.itcursor as itc
 import mojo.middle.lambdareduce as _gld
-import mojo.middle.loops_shared as _gls
 import mojo.middle.iter_factory as iter_factory
 import gimple_codegen
 import mojo.backend_gimple.emit_exprs as gex
@@ -60,9 +56,7 @@ import mojo.backend_gimple.emit_calls as ggc
 # weak stub returning NULL — see runtime/fire_runtime.c _globals.)
 from mojo.middle.calls_shared import *  # noqa: F401,F403
 from mojo.middle.types import _SCALAR_INT_TYPES, _SCALAR_FLOAT_TYPES  # underscore: `import *` won't carry them
-from mojo.middle.funcs_shared import _find_symbol_home_module, callee_return_slot_unknown, param_default_pairs
-import mojo.middle.funcs_shared as _gfs  # `_resolve_struct_cname`: the module-qualified class identity
-from fire_compiler import _as_dict
+from mojo.middle.funcs_shared import _find_symbol_home_module
 from mojo.middle.calls_shared import (
     _is_pointer_ctype, _null_default_pair,
     _as_str, _build_call_args_for_candidate, _callable_default_generator,
@@ -72,9 +66,6 @@ from mojo.middle.calls_shared import (
 )
 from mojo.middle.stmts_shared import _annotation_container_elem_type
 from mojo.middle.methods_shared import _is_selfhost_source_file
-
-# `isinstance(x, bool)`'s SOURCE spelling: a Python type name, not a C type.
-_PY_BOOL_TYPE_NAME = 'bool'
 
 def _module_generic_function_names(gen) -> set:
     """Names of this module's top-level generic FUNCTIONS (a `comptime_params`
@@ -145,10 +136,10 @@ def _pack_generator_star_args(gen, arg_pairs: list, star: int) -> list:
     for _gi in range(len(arg_pairs) - star):
         _gt = _as_str(arg_pairs[star + _gi][0])
         _gv = _as_str(arg_pairs[star + _gi][1])
-        _kind_bytes.append(_append_vararg_element(gen, _lst, _gt, _gv))
+        _append_vararg_element(gen, _lst, _gt, _gv)
+        _kind_bytes.append(_vararg_elem_kind(_gt))
     if _kind_bytes:
         _pack_vararg_kinds(gen, _lst, ''.join(_kind_bytes))
-    _mark_varargs_pack(gen, _lst)
     return _fixed + [('MojoList *', _lst)]
 
 
@@ -175,29 +166,8 @@ def _call_has_double_star_spread(node) -> bool:
 def _callee_expected_params(gen, fname, fname_raw):
     """The C parameter types the callee `fname_raw` (emitted as `fname`)
     expects, or an empty list when nothing is known about it."""
-    # EXACT-SYMBOL signature from the emitted record FIRST. The declaration
-    # gcc checks this call against is the one the DEFINING unit emitted
-    # (`_emitted_sym_sigs`, keyed by the mangled symbol); every other tier
-    # below answers a NAME question, which is wrong whenever two modules in
-    # one closure define the same bare name and can be a pre-emission guess.
-    # A record miss (definition outside this closure, or not yet emitted)
-    # keeps the existing tiers untouched. No name-keyed fallback here: the
-    # lookup is the emitted symbol itself.
+    # Function-local import: gimple_gen_funcs already imports this module.
     import mojo.backend_gimple.emit_funcs as _ggf_eff
-    _rec = (getattr(gen, '_emitted_sym_sigs', None) or {}).get(_as_str(fname))
-    if _rec is not None:
-        _rec_pts = []
-        _rpl = _rec[1] or []
-        _rpi = 0
-        while _rpi < len(_rpl):
-            _rec_pts.append(_as_str(_rpl[_rpi]))
-            _rpi = _rpi + 1
-        return _rec_pts
-    # A sole local definition answers with its OWN ctypes — the same list its
-    # prototype/symbol were built from, immune to a foreign homonym's slot.
-    _sole_pts = _sole_local_def_params(gen, fname_raw)
-    if _sole_pts is not None:
-        return [_as_str(_p) for _p in _sole_pts]
     # For a call this module resolved to ONE of its own same-named free
     # functions, the arity/coercion contract is THAT overload's, not the
     # canonical first declaration's: `_effective_param_types(fname_raw)` reads
@@ -216,7 +186,7 @@ def _callee_expected_params(gen, fname, fname_raw):
         expected_params = gen._KNOWN_SIGS[fname_raw][1]
     elif not expected_params and fname in gen._KNOWN_SIGS:
         # `fname_raw` (the ORIGINAL Python name, e.g. 'eval') is never
-        # itself a _KNOWN_SIGS key — only its `BUILTIN_VALUE_MAP`-renamed
+        # itself a _KNOWN_SIGS key — only its BUILTIN_VALUE_MAP-renamed
         # C symbol ('mojo_eval') is. Python's 1-arg `eval(expr)` (the
         # overwhelmingly common form; globals/locals default to the
         # caller's own scope) called this renamed 3-arg C function with
@@ -228,104 +198,6 @@ def _callee_expected_params(gen, fname, fname_raw):
         # not just "doesn't crash."
         expected_params = gen._KNOWN_SIGS[fname][1]
     return expected_params
-
-
-def _sole_local_def_params(gen, fname_raw: str):
-    """The parameter ctypes of the ONE top-level definition of `fname_raw` in
-    this unit, or None.
-
-    The twin of `_sole_local_def_symbol` for ARITY/coercion: a same-named
-    homonym in another module overwrites the shared name-keyed slot
-    (`func_param_types['read_known']` = the 3-parameter
-    `c_analyzer/datafiles.read_known`), so a call to the NO-ARG local
-    `read_known()` was padded to three phantom arguments:
-    `too many arguments to function '_analyzer_read_known'; expected 0,
-    have 3`. The local definition's own `_def_param_ctypes` — the exact list
-    its prototype and symbol were built from — is the authority. Overload
-    sets stay with the argument-typed chooser.
-    """
-    _ov = getattr(gen, '_local_def_overloads', None) or {}
-    _nodes = _ov.get(fname_raw)
-    if not _nodes or len(_nodes) != 1:
-        return None
-    try:
-        import mojo.backend_gimple.emit_funcs as _ggf_sole
-        return _ggf_sole._def_param_ctypes(gen, _nodes[0])
-    except Exception:
-        return None
-
-
-def _adopt_emitted_sig(gen, fname) -> str | None:
-    """Make this symbol's CALL SITE coerce against the definition's EMITTED
-    signature.
-
-    `_emit_call` coerces every argument against `gen.func_param_types[fname]`
-    (it is the table it falls back to after the runtime/libc signature maps),
-    so storing the recorded list there is what makes the emitted call agree
-    with the extern/prototype the same TU declares — the corpus's
-    `conflicting types` family was fixed by the record, and the call sites then
-    disagreed with the corrected declarations (measured 2026-12-03: 7
-    "passing argument ... makes integer from pointer" errors). Keyed by the
-    EXACT mangled symbol; a miss changes nothing. Returns the recorded RETURN
-    ctype (so the caller's result temp is the definition's), or None.
-
-    The list is rebuilt element by element: the record lives in a dict of
-    tuples, whose value type erases on the self-hosted path.
-    """
-    _rec = (getattr(gen, '_emitted_sym_sigs', None) or {}).get(_as_str(fname))
-    if _rec is None:
-        return None
-    _pts = []
-    _pl = _rec[1] or []
-    _i = 0
-    while _i < len(_pl):
-        _pts.append(_as_str(_pl[_i]))
-        _i = _i + 1
-    # The packing sentinel is not a type: a `*args` slot is `'...'` in the
-    # name-keyed entry (or the mangled signature, which `_emit_call` also
-    # consults) and `'MojoList *'` in the emitted record. `_emit_call` packs the
-    # call's loose positionals only while the sentinel is there, so adopting the
-    # record's concrete spelling over it left `a.h(x, 1)` calling the one-slot
-    # `a_h(MojoList *)` with two arguments (gcc: "too many arguments to function
-    # 'cas__hash'"). Keep the sentinel at every position that carries it.
-    _old = gen.func_param_types.get(_as_str(fname))
-    _msig = (getattr(gen, '_mangled_signature_ctypes', None) or {}).get(_as_str(fname))
-    _keep = None
-    if _old is not None and len(_old) > 0 and _as_str(_old[len(_old) - 1]) == '...':
-        _keep = _old
-    elif _msig is not None and len(_msig) > 0 and _as_str(_msig[len(_msig) - 1]) == '...':
-        _keep = _msig
-    if _keep is not None and len(_keep) == len(_pts):
-        _j = 0
-        while _j < len(_pts):
-            if _as_str(_keep[_j]) == '...':
-                _pts[_j] = '...'
-            _j = _j + 1
-    gen.func_param_types[_as_str(fname)] = _pts
-    return _as_str(_rec[0])
-
-
-def _raw_gimple_operand(gen, ctype: str, val: str) -> str:
-    """`val` as a raw-GIMPLE OPERAND: loaded into a local when it is a GLOBAL
-    DECL.
-
-    `-fgimple` rejects a cast whose operand is a file-scope VAR_DECL ("invalid
-    operand in unary operation") — and a global decl as a call operand
-    ("invalid argument to gimple call"). Both spellings the tree already had
-    to work around: `emit_exprs._note_func_value` (a function value passed to
-    `mojo_func_note`) and `_callable_value_symbol`'s variadic arm. This is the
-    third one, measured on the c-analyzer corpus: a function-valued DEFAULT
-    padded into a call that has a `**dict` spread arrives from
-    `_default_expr_to_pair` as the bare `static void * _funcptr_<sym>`
-    spelling, and the padding cast it directly —
-
-        _t10 = (int64_t)_funcptr__parse_files;   /* "invalid operand ..." */
-
-    `_ensure_local` loads the global into a temp of the SAME type (a legal
-    assignment, unlike pointer-to-integer), so the cast that follows has a
-    register for its operand. A local, a literal and a call result are
-    returned unchanged, so this adds a temp only where GIMPLE demands one."""
-    return gen._ensure_local(ctype, val)
 
 
 def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
@@ -364,29 +236,6 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     #   - a callee whose parameter names are not known statically;
     #   - more positional arguments than named slots;
     #   - a `double` parameter (no runtime pop for it yet).
-    # A `*` spread of a LITERAL beside the `**` one: its arity is a
-    # compile-time fact, so its elements become positional argument NODES and
-    # the call binds by name like any other -- `add3(*[], **kwargs)` and
-    # `label(*["a", "-"], **{"tail": ""})` are ordinary Python. Before this
-    # the whole call declined to the fallback, which passed the spread list as
-    # parameter 0 (a pointer printed for `add3(*[], **kwargs)`, funcs/28). A
-    # spread whose arity is not literal still declines, as does a literal that
-    # itself contains a starred element.
-    if has_star_spread:
-        _expanded = []
-        for _a in pos_nodes:
-            if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '*':
-                _op = _a.operand
-                if not isinstance(_op, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
-                    return None
-                for _el in list(_op.elements):
-                    if isinstance(_el, gimple_ctypes.UnaryOp) and _as_str(_el.op) in ('*', '**'):
-                        return None
-                    _expanded.append(_el)
-            else:
-                _expanded.append(_a)
-        pos_nodes = _expanded
-        has_star_spread = False
     if len(spread_args) != 1 or has_star_spread:
         return None
     if not param_names or not expected_params or len(param_names) != len(expected_params):
@@ -451,52 +300,12 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # _func_kwargs_slot is the C signature slot index of MojoDict* for **kwargs.
     # A positional arg should not go there unless callee expects it (rare). We
     # follow normal rule: fill slots in order up to kwslot/nparams.
-    #
-    # A callee that ALSO declares a real `*args` pack owns a slot of its own,
-    # and every positional argument from that slot on is an ELEMENT of the
-    # pack, never the pack's own value. Without this the `*x` spread's
-    # already-packable list was bound to the first parameter after the fixed
-    # prefix (`configure("g", *[9, 8], **{"x": 1})` put the two-element list
-    # in `retries`, params/30). The pack is the one place a starred argument
-    # belongs; positional pairs after it are appended into the same list, and
-    # a lone list pair that IS the star passes through (it already has the
-    # right shape, and re-wrapping it would box the pointer as one element).
-    _var_slot = None
-    if kwslot is not None and kwslot >= 0:
-        _var_slot = gen._func_vararg_slot.get(fname_raw)
-        if _var_slot is None:
-            _var_slot = gen._func_vararg_slot.get(fname)
-        if _var_slot is None and gen._func_kwargs_has_vararg.get(
-                fname_raw, gen._func_kwargs_has_vararg.get(fname, False)):
-            _var_slot = kwslot - 1
     for _i in range(nparams):
         if pos_i >= len(pos_pairs):
             break
         if kwslot is not None and _i == kwslot and kwslot >= 0:
             # if kwslot is also where positional filling would go, still fill? no,
             # **kwargs slot isn't a positional param. skip it.
-            continue
-        if _var_slot is not None and _i == _var_slot:
-            _rest = pos_pairs[pos_i:]
-            _rest_nodes = pos_nodes[pos_i:] if len(pos_nodes) == len(pos_pairs) else []
-            _starred = (len(_rest_nodes) == 1
-                        and isinstance(_rest_nodes[0], gimple_ctypes.UnaryOp)
-                        and _rest_nodes[0].op == '*'
-                        and gimple_ctypes.TypeLattice.is_list(_as_str(_rest[0][0])))
-            if _starred:
-                _pl = _rest[0][1]
-            else:
-                _pl = gen._rt_call('MojoList *', 'mojo_list_new', [])
-                _pl_kinds = []
-                for _pp in _rest:
-                    _pt = _as_str(_pp[0])
-                    _pv = _as_str(_pp[1])
-                    _pl_kinds.append(_append_vararg_element(gen, _pl, _pt, _pv))
-                if _pl_kinds:
-                    _pack_vararg_kinds(gen, _pl, ''.join(_pl_kinds))
-            _mark_varargs_pack(gen, _pl)
-            bound[_var_slot] = ('MojoList *', _pl)
-            pos_i = len(pos_pairs)
             continue
         bound[_i] = pos_pairs[pos_i]
         pos_i += 1
@@ -529,7 +338,7 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
 
     # Prepare spread dict (copy so pops don't mutate original in unexpected ways).
     _spr_t, _spr_v = gen.lower_expr(spread_args[0])
-    if not gimple_ctypes.TypeLattice.is_dict(_spr_t):
+    if _spr_t != 'MojoDict *':
         _spr_v = gen._cast('MojoDict *', _spr_v)
     _dvar = gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_spr_v}"])
 
@@ -576,9 +385,7 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
             _dct = _dv_pair[0]
             _dcv = _dv_pair[1]
             if not gimple_ctypes.TypeLattice.is_word(_dct):
-                # The default may be a function VALUE, whose pair carries the
-                # bare `_funcptr_<sym>` global (see `_raw_gimple_operand`).
-                _dcv = gen._cast('int64_t', _raw_gimple_operand(gen, _dct, _dcv))
+                _dcv = gen._cast('int64_t', _dcv)
             _val = gen._call_expr('int64_t', 'mojo_dict_pop_int',
                                   [('MojoDict *', _dvar), ('char *', _key), ('int64_t', _dcv)])
             # Cast back to expected param type if needed.
@@ -629,383 +436,6 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     return bound
 
 
-def _call_splat_parts(args):
-    """`(prefix, op, operand, suffix)` for a call whose POSITIONAL argument
-    list contains exactly one `*`/`**` splat, or None when there is none or
-    more than one.
-
-    The parser puts splats INSIDE `args` as `UnaryOp(op='*'|'**')` (never in
-    `kwargs`), so `f(a, *xs, b)` is `[a, UnaryOp*, b]`. Two splats are not
-    split here: their combined arity is a function of two runtime values, and
-    the binder below only proves the arity when there is one."""
-    _at = -1
-    for _i in range(len(args or [])):
-        _a = args[_i]
-        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) in ('*', '**'):
-            if _at >= 0:
-                return None
-            _at = _i
-    if _at < 0:
-        return None
-    return (list(args[:_at]), _as_str(args[_at].op), args[_at].operand,
-            list(args[_at + 1:]))
-
-
-def _splat_element_pair(gen, lst_v: str, idx: int, pctype: str):
-    """Element `idx` of the list `lst_v`, read as the parameter C type
-    `pctype` needs: the str/double accessor for those, the int64 word
-    otherwise (`_emit_call` coerces a word to the declared pointer/scalar)."""
-    _ix = gen._new_val('int64_t', str(idx))
-    if gimple_ctypes.TypeLattice.is_cstr(pctype):
-        return ('char *', gen._rt_call('char *', 'mojo_list_get_str',
-                                       [f"{lst_v}", _ix]))
-    if gimple_ctypes.TypeLattice.is_double(pctype):
-        return ('double', gen._rt_call('double', 'mojo_list_get_double',
-                                       [f"{lst_v}", _ix]))
-    return ('int64_t', gen._rt_call('int64_t', 'mojo_list_get_int',
-                                    [f"{lst_v}", _ix]))
-
-
-def _bind_call_with_dict_splat(gen, prefix, operand, kwargs, pnames, pctypes,
-                               defaults, what: str):
-    """`C(1, **kw)` — the positional prefix, then the dict's entries bound by
-    parameter NAME, with CPython's two errors.
-
-    Values come from the dict at run time (`mojo_dict_contains` /
-    `mojo_dict_pop_*`), so the parameter list is the only static fact this
-    needs. A required parameter the dict does not carry raises CPython's
-    "missing required positional argument"; a key left over after every
-    parameter was popped raises "unexpected keyword argument" (the entry that
-    was not a parameter; the message does not name it, the TypeError does).
-    Returns None when the splat is not a dict at all."""
-    _dt, _dv = gen.lower_expr(operand)
-    _dat = gen._get_actual_type(_dt, _dv)
-    if not (gimple_ctypes.TypeLattice.is_dict(_dt)
-            or gimple_ctypes.TypeLattice.is_dict(_dat)):
-        return None
-    if not gimple_ctypes.TypeLattice.is_dict(_dt):
-        _dv = gen._cast('MojoDict *', _dv)
-    _dv = gen._ensure_local('MojoDict *', _dv)
-    # Pop from a COPY: `mojo_dict_pop_*` REMOVES the key, and the argument is
-    # the CALLER's dict — CPython's `f(**kw)` does not mutate `kw`, and the
-    # same dict is routinely passed twice (`print(C(**kw).a, C(**kw).b)`
-    # emptied it on the first call and then failed the required-argument
-    # check on the second). The function-level `**` binder copies for exactly
-    # this reason; this one did not.
-    _dv = gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_dv}"])
-    _n = len(pnames)
-    _p = len(prefix)
-    if _p > _n:
-        _emit_binding_type_error(
-            gen, '%s() takes %d positional argument%s but %d were given' % (
-                what, _n, '' if _n == 1 else 's', _p))
-        return [('int64_t', gen._new_val('int64_t', '0')) for _ in range(_n)]
-    # Explicit keywords beside the `**` splat are MERGED into the copy
-    # (CPython binds them together); a name on both sides is a TypeError.
-    # Doing the merge first makes the presence/pop/leftover rules below the
-    # single rule for both sources, which is how the function-level `**`
-    # binder does it too. Refusing the shape instead (the first version of
-    # this) turned json.py's and textwrap.py's constructors into compile
-    # errors -- both were previously reported clean.
-    for _kwi in range(len(kwargs or [])):
-        _kwp = kwargs[_kwi]
-        _kn = (_kwp[0] if isinstance(_kwp[0], str)
-               else getattr(_kwp[0], 'name', None))
-        _kns = _as_str(_kn)
-        _kidx = -1
-        for _i in range(_n):
-            if _as_str(pnames[_i]) == _kns:
-                _kidx = _i
-                break
-        if _kidx < 0:
-            _emit_binding_type_error(
-                gen, "%s() got an unexpected keyword argument '%s'" % (
-                    what, _kns))
-            continue
-        _has_kw = gen._call_expr(
-            'int', 'mojo_dict_contains',
-            [('MojoDict *', _dv), ('char *', f'"{_kns}"')])
-        _bb_dup = gen._new_bb()
-        _bb_kw = gen._new_bb()
-        gen._cond_goto(_has_kw, _bb_dup, _bb_kw)
-        gen._emit_label(_bb_dup)
-        _emit_binding_type_error(
-            gen, "%s() got multiple values for argument '%s'" % (what, _kns))
-        gen._emit_label(_bb_kw)
-        _kvt, _kvv = gen.lower_expr(_kwp[1])
-        # `_rt_void` takes the runtime call's VALUE strings (its own
-        # `_repr_fix_args` re-types scalars from the headers); the
-        # `(ctype, value)` pair spelling belongs to `gen._call_expr`.
-        if gimple_ctypes.TypeLattice.is_cstr(_kvt):
-            gen._rt_void('mojo_dict_set_str',
-                         [f"{_dv}", f'"{_kns}"', _kvv])
-        elif gimple_ctypes.TypeLattice.is_double(_kvt):
-            gen._rt_void('mojo_dict_set_double',
-                         [f"{_dv}", f'"{_kns}"', _kvv])
-        else:
-            _kwv = (_kvv if gimple_ctypes.TypeLattice.is_word(_kvt)
-                    else gen._cast(
-                        'int64_t', _raw_gimple_operand(gen, _kvt, _kvv)))
-            gen._rt_void('mojo_dict_set_int',
-                         [f"{_dv}", f'"{_kns}"', _kwv])
-    _bound = [None] * _n
-    for _i in range(_p):
-        _bound[_i] = gen.lower_expr(prefix[_i])
-    for _i in range(_p, _n):
-        _pn = _as_str(pnames[_i])
-        _pct = _as_str(pctypes[_i])
-        # Presence first: a required parameter the dict lacks must raise, not
-        # receive the null default (`_null_default_pair`) silently.
-        if (defaults or {}).get(_pn) is None:
-            _has = gen._call_expr('int', 'mojo_dict_contains',
-                                  [('MojoDict *', _dv), ('char *', f'"{_pn}"')])
-            _bb_bad = gen._new_bb()
-            _bb_ok = gen._new_bb()
-            gen._cond_goto(_has, _bb_ok, _bb_bad)
-            gen._emit_label(_bb_bad)
-            _emit_binding_type_error(
-                gen, "%s() missing 1 required positional argument: '%s'" % (
-                    what, _pn))
-            gen._emit_label(_bb_ok)
-        if gimple_ctypes.TypeLattice.is_cstr(_pct):
-            _dv2 = gen._call_expr('char *', 'mojo_dict_pop_str',
-                                  [('MojoDict *', _dv), ('char *', f'"{_pn}"'),
-                                   ('char *', '0')])
-            _bound[_i] = ('char *', _dv2)
-        elif gimple_ctypes.TypeLattice.is_double(_pct):
-            _dv2 = gen._call_expr('double', 'mojo_dict_pop_double',
-                                  [('MojoDict *', _dv), ('char *', f'"{_pn}"'),
-                                   ('double', '0.0')])
-            _bound[_i] = ('double', _dv2)
-        else:
-            _dv2 = gen._call_expr('int64_t', 'mojo_dict_pop_int',
-                                  [('MojoDict *', _dv), ('char *', f'"{_pn}"'),
-                                   ('int64_t', '0')])
-            _bound[_i] = ('int64_t', _dv2)
-    # Every parameter was popped: a key still in the dict is not a parameter.
-    _left = gen._rt_call('int64_t', 'mojo_dict_len', [f"{_dv}"])
-    _zero = gen._new_val('int64_t', '0')
-    _has_left = gen._cmp(_left, '!=', _zero)
-    _bb_u = gen._new_bb()
-    _bb_done = gen._new_bb()
-    gen._cond_goto(_has_left, _bb_u, _bb_done)
-    gen._emit_label(_bb_u)
-    _emit_binding_type_error(
-        gen, '%s() got an unexpected keyword argument' % what)
-    gen._emit_label(_bb_done)
-    return _bound
-
-
-def _bind_call_with_star_splat(gen, args, kwargs, pnames, pctypes, defaults,
-                               what: str):
-    """Arg pairs for a call whose positional list carries ONE `*iterable`
-    splat, bound to the callee's KNOWN parameter list (`pnames`/`pctypes`), or
-    None when this cannot bind it safely.
-
-    Why this exists: the ordinary path lowers a `*xs` argument as the
-    iterable VALUE, so `C(*[1,2])` on a two-field class called
-    `C___init__(c, xs, 0)` — the list bound to `a`, `b` padded with 0. A
-    silent wrong answer for every class (measured before this; CPython prints
-    `1 2`).
-
-    Two shapes, both with CPython's binding rules and its TypeError:
-
-    * a LITERAL list/tuple splat — the arity is a compile-time fact, so the
-      elements are expanded into the positional slots and every error
-      (too many, unexpected keyword, duplicate, missing) is decided here;
-    * any other iterable — the arity is a runtime value, so the length is
-      checked against the slots the splat must fill (`mojo_list_len` ==
-      nparams - fixed) with a real catchable `TypeError` on a mismatch, and
-      each element is read with the accessor its parameter type needs.
-      A keyword argument beside a RUNTIME splat is refused: whether it
-      duplicates a splat-filled slot depends on the splat's length, and this
-      binder does not emit the per-slot dynamic decision (`f(*[], x=1)` must
-      bind `x`, `f(*[1], x=1)` must raise).
-
-    Returns None (the caller keeps its old path) only when the shape is not
-    a splice this binder can judge: no splat, a `**` splat, an unknown or
-    vararg parameter list."""
-    _parts = _call_splat_parts(args)
-    if _parts is None:
-        return None
-    _prefix, _op, _operand, _suffix = _parts
-    if _op == '**':
-        return _bind_call_with_dict_splat(
-            gen, _prefix, _operand, kwargs, pnames, pctypes, defaults, what)
-    if _op != '*':
-        return None
-    if not pnames or not pctypes or len(pnames) != len(pctypes):
-        return None
-    for _pn in pnames:
-        _pname_s = _as_str(_pn)      # not `_p`: that name is the int prefix count below
-        if _pname_s.startswith('*'):
-            return None          # a `*args`/`**kwargs` pack owns the surplus
-    _n = len(pnames)
-    _p = len(_prefix)
-    _s = len(_suffix)
-    _bound = [None] * _n
-
-    if isinstance(_operand, (ListExpr, TupleExpr)):
-        _nodes = _prefix + list(_operand.elements) + _suffix
-        if len(_nodes) > _n:
-            _emit_binding_type_error(
-                gen, '%s() takes %d positional argument%s but %d were given' % (
-                    what, _n, '' if _n == 1 else 's', len(_nodes)))
-            return [('int64_t', gen._new_val('int64_t', '0')) for _ in range(_n)]
-        for _i, _a in enumerate(_nodes):
-            _bound[_i] = gen.lower_expr(_a)
-        _splat_fills = []        # no runtime middle slots in the literal arm
-    else:
-        if kwargs:
-            raise RuntimeError(
-                'cannot compile module: a call to %s with a `*` splat of a '
-                'non-literal iterable AND keyword arguments cannot be bound '
-                'statically: whether a keyword duplicates a splat-filled slot '
-                'depends on the splat\'s length' % what)
-        if _p + _s > _n:
-            _emit_binding_type_error(
-                gen, '%s() takes %d positional argument%s but at least %d '
-                'were given' % (what, _n, '' if _n == 1 else 's', _p + _s))
-            return [('int64_t', gen._new_val('int64_t', '0')) for _ in range(_n)]
-        _expect = _n - _p - _s
-        _lt, _lv = gen.lower_expr(_operand)
-        # A tuple lowers to a real `MojoList *` in this codegen (marked as a
-        # tuple), so `is_list` is the one predicate for both spellings. The
-        # operand is often a WORD slot rather than a `MojoList *` — a module
-        # global's declared type is `int64_t` (`xs = [1, 2]`), and so is an
-        # unannotated parameter — so the recorded ACTUAL type is asked too,
-        # and the word is cast to the list pointer the runtime calls take.
-        _lat = gen._get_actual_type(_lt, _lv)
-        if gimple_ctypes.TypeLattice.is_list(_lat):
-            _lv = gen._cast('MojoList *', _lv)
-        elif not gimple_ctypes.TypeLattice.is_list(_lt):
-            return None          # a non-list iterable keeps its own handling
-        _lv = gen._ensure_local(_lt, _lv)
-        _nlen = gen._rt_call('int64_t', 'mojo_list_len', [f"{_lv}"])
-        _exp_v = gen._new_val('int64_t', str(_expect))
-        _bb_bad = gen._new_bb()
-        _bb_ok = gen._new_bb()
-        _cmp = gen._cmp(_nlen, '!=', _exp_v)
-        gen._cond_goto(_cmp, _bb_bad, _bb_ok)
-        gen._emit_label(_bb_bad)
-        _tot = gen._binop('int64_t', _nlen, '+',
-                          gen._new_val('int64_t', str(_p + _s)))
-        _tot_s = gen._rt_call('char *', 'mojo_cstr_or_int_str', [f"{_tot}"])
-        _m1 = gen._rt_call(
-            'char *', 'mojo_str_cat',
-            [gen._intern_string(gimple_ctypes._c_escape(
-                '%s() takes %d positional argument%s but ' % (
-                    what, _n, '' if _n == 1 else 's'))), _tot_s])
-        _msg = gen._rt_call('char *', 'mojo_str_cat',
-                            [_m1, gen._intern_string(' were given')])
-        gen._emit_call('void', '', 'mojo_raise_type_error', [('char *', _msg)])
-        gen._emit_label(_bb_ok)
-        for _i, _a in enumerate(_prefix):
-            _bound[_i] = gen.lower_expr(_a)
-        for _j in range(_s):
-            _bound[_n - _s + _j] = gen.lower_expr(_suffix[_j])
-        for _j in range(_expect):
-            _bound[_p + _j] = _splat_element_pair(
-                gen, _lv, _j, _as_str(pctypes[_p + _j]))
-        _splat_fills = list(range(_p, _p + _expect))
-
-    # Keyword arguments, by NAME, with CPython's two errors.
-    for _kn, _kv in (kwargs or []):
-        _ks = _as_str(_kn)
-        _ki = -1
-        for _i in range(_n):
-            if _as_str(pnames[_i]) == _ks:
-                _ki = _i
-                break
-        if _ki < 0:
-            _emit_binding_type_error(
-                gen, "%s() got an unexpected keyword argument '%s'" % (what, _ks))
-            continue
-        if _ki in _splat_fills or _bound[_ki] is not None:
-            _emit_binding_type_error(
-                gen, "%s() got multiple values for argument '%s'" % (what, _ks))
-            continue
-        _bound[_ki] = gen.lower_expr(_kv)
-
-    # Anything still unbound is a real default or a missing-argument error.
-    _missing = []
-    for _i in range(_n):
-        if _bound[_i] is not None:
-            continue
-        _dn = _as_str(pnames[_i])
-        _dflt = (defaults or {}).get(_dn)
-        if _dflt is not None:
-            _bound[_i] = gen._default_expr_to_pair(
-                _dflt, param_ctype=_as_str(pctypes[_i]))
-        else:
-            _missing.append(_dn)
-    if _missing:
-        _emit_binding_type_error(
-            gen, '%s() missing %d required positional argument%s: %s' % (
-                what, len(_missing), '' if len(_missing) == 1 else 's',
-                ', '.join(repr(_m) for _m in _missing)))
-        for _i in range(_n):
-            if _bound[_i] is None:
-                _bound[_i] = _null_default_pair(_as_str(pctypes[_i]))
-    return [_bound[_i] for _i in range(_n)]
-
-
-def _box_generator_start_args(gen, node: gimple_ctypes.CallExpr, api: dict,
-                              fname_raw: str, arg_pairs: list,
-                              pnames: list, slot_ctypes: list = None) -> list:
-    """Box a generator construction's arguments exactly as an ordinary call's
-    are, before `<base>_start(args...)` is emitted.
-
-    A generator's parameters are ordinary `int64_t` slots under the same
-    per-body inference an ordinary function's are, and the callee body tests
-    them with the SAME codegen. But this path built its pairs with
-    `gen.lower_expr(a)` and handed them straight to `_call_expr`, skipping the
-    `_box_float_call_args`/`_box_param_call_args` pair every ordinary call
-    makes. A literal `None` bound for a parameter the body tests with
-    `is None` therefore reached the body as the bare word 0, while the body
-    lowers that test to `mojo_word_is_none(x)` — and `mojo_word_is_none(0)` is
-    FALSE. Real: CPython's `glob.py`, `_iterdir(dirname, dir_fd, dironly)`,
-    always called with `dir_fd=None`; the body's `if dir_fd is not None:`
-    answered True, took the fd branch, and `os.scandir` got the integer 0 as a
-    pathname. The enclosing `except OSError: return` swallowed it, so a
-    recursive `glob('**')` silently yielded nothing (globcompiled).
-
-    The boxed-parameter sets come from the ORIGINAL `FunctionDef` the api
-    carries (`api['func_node']`, recorded by `coro.register`): the lowered
-    body's `_param_box_names` row describes `__mgco_<g>_body` and its single
-    frame handle, not the source parameters.
-
-    Positional, after the caller's padding, so slot `i` is the callee
-    parameter `pnames[i]`; `_box_param_call_args` owns the keyword/spread
-    alignment and the omitted-default arm. `arg_nodes` is the call site's own
-    `node.args`, which the boxing needs to tell a literal `None`/`False` from
-    a value that merely lowered to the same word."""
-    arg_pairs = ginf._box_float_call_args(gen, fname_raw, arg_pairs)
-    _fn = api.get('func_node')
-    if _fn is None:
-        return ginf._box_param_call_args(gen, fname_raw, arg_pairs,
-                                         getattr(node, 'args', None),
-                                         getattr(node, 'kwargs', None),
-                                         pnames=pnames,
-                                         slot_ctypes=slot_ctypes)
-    try:
-        _bnames = ginf.param_boxed_names(gen, _fn, fname_raw)
-    except Exception:
-        _bnames = set()
-    try:
-        _bdefs = ginf.param_tagged_defaults(
-            _fn, ginf.param_default_none_names(gen, _fn, fname_raw))
-    except Exception:
-        _bdefs = {}
-    return ginf._box_param_call_args(gen, fname_raw, arg_pairs,
-                                     getattr(node, 'args', None),
-                                     getattr(node, 'kwargs', None),
-                                     pnames=pnames,
-                                     boxed_names=_bnames,
-                                     boxed_defaults=_bdefs,
-                                     slot_ctypes=slot_ctypes)
-
-
 def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
                                fname_raw: str) -> str:
     """Shared lowering for every bare-call CONSTRUCTION of a compiled
@@ -1047,9 +477,6 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
         arg_pairs = _spread_pairs
         if _gen_star is not None:
             arg_pairs = _pack_generator_star_args(gen, arg_pairs, _gen_star)
-        arg_pairs = _box_generator_start_args(gen, node, api, fname_raw,
-                                              arg_pairs, _gen_pnames,
-                                              _gen_expected)
         ginf._tag_mixed_list_call_args(gen, fname_raw, arg_pairs)
         return _finish_generator_start(gen, api, arg_pairs)
 
@@ -1126,63 +553,8 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
             gen.lower_expr(_ke)
     if _gen_star is not None:
         arg_pairs = _pack_generator_star_args(gen, arg_pairs, _gen_star)
-    arg_pairs = _box_generator_start_args(gen, node, api, fname_raw,
-                                          arg_pairs, _gen_pnames,
-                                          _gen_expected)
     ginf._tag_mixed_list_call_args(gen, fname_raw, arg_pairs)
     return _finish_generator_start(gen, api, arg_pairs)
-
-
-def _generator_api_for_call(gen, fname_raw: str):
-    """(api, came_from_an_import_binding) for constructing `fname_raw`.
-
-    A compiled generator reached through an import — its own name or an
-    alias (`from c_parser import parse_files as _parse_files`) — is bound in
-    `_imported_generator_bindings` by the FromImportStmt pass, keyed by the
-    LOCAL spelling and holding the DEFINING module's own api. That binding
-    must win over `_generator_api`, which is a bare-name table shared by the
-    whole compile and therefore collides whenever two sibling modules define
-    the same name.
-
-    Measured on the c-analyzer corpus: `c_common/scriptutil.py` defines
-    `_parse_files(filenames)`, while `cpython/_parser.py` imports
-    `c_parser.parse_files as _parse_files` and calls it with a `**dict`
-    spread plus explicit keyword-only arguments (`match_kind`,
-    `get_file_preprocessor`, `file_maxsizes`). The bare-name entry answered
-    with scriptutil's api, whose `param_names` are `['filenames']`, so the
-    `**dict` binder refused `match_kind` — from the FALSE premise that the
-    callee has no such parameter — and `._parser` fell back to
-    interpretation (the link's `__parser_parse_files_*` undefined symbol).
-    The defining module's api carries the real names.
-
-    A name THIS module defines at top level keeps winning: a local `def
-    _parse_files` is a different function from an import of the same name,
-    and the local definition is the one a call in this module means."""
-    _imp = getattr(gen, '_imported_generator_bindings', {}).get(fname_raw)
-    if (_imp is not None
-            and fname_raw not in getattr(gen, '_local_top_level_func_names', ())):
-        return _imp, True
-    return gen._generator_api.get(fname_raw), False
-
-
-def _emit_imported_generator_start(gen, node, api: dict, fname_raw: str):
-    """Construct a generator handle whose api came from the WHOLE-PROGRAM
-    registry (`_imported_generator_bindings`, fed by `_generator_home_api`),
-    seeding this gen's per-symbol tables from it first.
-
-    A foreign api's `params`/`defaults` were registered in the DEFINING
-    temp_gen's own dicts, so the call's padding and default filling cannot
-    see them here. `setdefault`, never overwrite: a same-named local
-    definition must keep its own entries. One implementation for the
-    alias-first branch and the fallback binding branch in `_lower_call`, so
-    the two cannot drift."""
-    gen.func_param_types.setdefault(
-        f"{api['base']}_start", list(api.get('params') or []))
-    if api.get('defaults'):
-        gen._func_param_defaults.setdefault(
-            f"{api['base']}_start", list(api['defaults']))
-    return 'MojoGenerator *', _emit_generator_start_call(
-        gen, node, api, fname_raw)
 
 
 def _record_generator_value_kind(api: dict) -> None:
@@ -1278,12 +650,12 @@ def _tagged_word_value(gen, node) -> str:
     as its pointer). Used for a `next(it, default)` default on a tagged
     generator, whose result is read through the same word."""
     if (isinstance(node, gimple_ctypes.NoneLiteral)
-            or (isinstance(node, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(node.name))):
+            or (isinstance(node, gimple_ctypes.IdentExpr) and node.name == 'None')):
         return gen._call_expr('int64_t', 'mojo_box_none', [])
     dt, dv = gen.lower_expr(node)
     if gimple_ctypes.TypeLattice.is_double(dt):
         return gen._call_expr('int64_t', 'mojo_box_from_double', [('double', dv)])
-    if (gimple_ctypes.TypeLattice.is_bool(dt) or gimple_ctypes.TypeLattice.is_cpp_bool(dt)):
+    if dt in ('_Bool', 'bool'):
         return gen._call_expr('int64_t', 'mojo_box_from_bool', [('int64_t', dv)])
     w = gen._new_temp('int64_t')
     gen._safe_coerce_emit(dt, 'int64_t', dv, w)
@@ -1351,7 +723,7 @@ def _gen_slot_box(gen, st: str, sv: str, vct: str) -> str:
     generator bit-casts (its `<base>_value`/`__mojo_gen_arg_d` counterparts
     memcpy the bits back out, exactly as the start-call site does for a
     double PARAMETER — see gimple_gen_coro's arg_fwd)."""
-    if gimple_ctypes.TypeLattice.is_double(vct) and (gimple_ctypes.TypeLattice.is_double(st) or gimple_ctypes.TypeLattice.is_c_float(st)):
+    if gimple_ctypes.TypeLattice.is_double(vct) and st in ('double', 'float'):
         box = gen._new_temp('int64_t')
         raw = gen._new_val('double', sv)
         gen._rt_void('__builtin_memcpy', [f"&{box}", f"&{raw}", '8'])
@@ -1359,7 +731,7 @@ def _gen_slot_box(gen, st: str, sv: str, vct: str) -> str:
     return gen._to_int64(st, sv)
 
 
-def _lower_generator_send(gen, node: gimple_ctypes.CallExpr, av: str, api: dict) -> tuple[str, str]:
+def _lower_generator_send(gen, node, av: str, api: dict) -> tuple[str, str]:
     """`g.send(v)` — resume the generator, handing it `v` as the value of
     the `yield` expression it is suspended on. Real Python's semantics,
     including the StopIteration on exhaustion (the generator protocol's
@@ -1387,7 +759,7 @@ def _lower_generator_send(gen, node: gimple_ctypes.CallExpr, av: str, api: dict)
         arg = node.args[0]
         if (gimple_ctypes.TypeLattice.is_word(vct)
                 and (isinstance(arg, gimple_ctypes.NoneLiteral)
-                     or (isinstance(arg, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(arg.name)))):
+                     or (isinstance(arg, gimple_ctypes.IdentExpr) and arg.name == 'None'))):
             # `g.send(None)` on an int-valued generator ('i' or 'w', both
             # int64_t): the same None box a plain resume sends (coro.py's
             # trampoline), not the raw 0 that `x = yield` reads as zero.
@@ -1419,7 +791,7 @@ def _lower_generator_send(gen, node: gimple_ctypes.CallExpr, av: str, api: dict)
     return vct, result
 
 
-def _lower_generator_throw(gen, node: gimple_ctypes.CallExpr, av: str, api: dict) -> tuple[str, str]:
+def _lower_generator_throw(gen, node, av: str, api: dict) -> tuple[str, str]:
     """`g.throw(Exc[, exc[, tb]])` — raise `Exc` inside the generator at its
     suspend point, exactly as if its body had raised it there. If the body
     catches it and yields again, that value is returned; if the exception
@@ -1538,18 +910,6 @@ def _lower_pointer_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     base = node.func.obj.name
     ptr_ctype = gen._resolve_type(f"{base}[{elem_ann}]") if elem_ann else 'int64_t *'
     if not node.args:
-        # The `to=` keyword form (`Pointer[T](to=x)`) points AT the
-        # argument's storage; delegate to the one lowering that knows how
-        # (the same one the unbracketed `Pointer(to=x)` spelling uses).
-        # Before this, the bracket spelling dropped every keyword and
-        # returned a NULL pointer: std's `Span.as_ref` is exactly
-        # `Self._PointerType(to=self._data[unsafe_offset=0])`, so every
-        # span's `as_ref` was NULL and std.builtin.sort read and wrote
-        # nothing.
-        if (getattr(node, 'kwargs', None) or []):
-            _kw_r = _lc_pointer_ctor_to_kwarg(gen, node)
-            if _kw_r is not None:
-                return _kw_r
         # UnsafePointer[T]() — no-arg form: a null pointer.
         return ptr_ctype, gen._new_val(ptr_ctype, f"({ptr_ctype})0")
     at, av = gen.lower_expr(node.args[0])
@@ -1822,7 +1182,7 @@ def _lower_dealloc_thin_allocation(gen, node: gimple_ctypes.CallExpr):
             and len(kw) == 1 and kw[0][0] == 'unsafe_owned_ptr'):
         return None
     pt, pv = gen.lower_expr(kw[0][1])
-    if not gimple_ctypes.TypeLattice.ends_with_star(pt):
+    if not pt.endswith('*'):
         return None
     gen._emit_call('void', '', 'free', [(pt, pv)])
     return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
@@ -1840,7 +1200,7 @@ def _future_done_callback_kind_tag(cb_ctype: str) -> int:
            runtime/fire_runtime.h's mojo_bound_method_call_1.
     Keyed off the lowered C type -- authoritative for both a syntactic
     `self.cb` and a capturing closure passed by name."""
-    return 1 if gimple_ctypes.TypeLattice.is_bound_method(cb_ctype) else 0
+    return 1 if cb_ctype == 'MojoBoundMethod *' else 0
 
 
 def _lower_future_done_callback(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
@@ -2026,7 +1386,7 @@ def _lower_siter_enum_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]
     `_gen_for_struct_iter`'s multi-target unpack against the record's
     2-slot `multi_args` (count, element)."""
     at, av = gen.lower_expr(node.args[0])
-    if not gimple_ctypes.TypeLattice.is_siter_bytes(at):
+    if at != '_SIterBytes *':
         return None
     start = '0'
     if len(node.args) >= 2:
@@ -2165,7 +1525,7 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
             if _ainf['kind'] == 'set':
                 # the same insertion-order materialization the return-
                 # value subpath feeds (`mojo_set_to_list`)
-                if not gimple_ctypes.TypeLattice.is_set(_cont_t):
+                if _cont_t != 'MojoSet *':
                     return None
                 _set_list = gen._call_expr('MojoList *', 'mojo_set_to_list',
                                            [('MojoSet *', _cont_v)])
@@ -2240,7 +1600,7 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
             _cont_t = gen._get_actual_type(_cont_t, _cont_v)
             _cont_arg = _arg_node
             if _ainf['kind'] == 'set':
-                if not gimple_ctypes.TypeLattice.is_set(_cont_t):
+                if _cont_t != 'MojoSet *':
                     return None
                 _set_list = gen._call_expr('MojoList *', 'mojo_set_to_list',
                                            [('MojoSet *', _cont_v)])
@@ -2338,7 +1698,7 @@ def _lower_factory_call(gen, node: gimple_ctypes.CallExpr, rec: dict) -> tuple[s
         # the converted list replaces the container expression for the inner
         # construction below. The wrapped list is the TU's documented
         # in-TU-iterator leak class (the owned inner never frees it).
-        if not gimple_ctypes.TypeLattice.is_set(cont_t):
+        if cont_t != 'MojoSet *':
             return None
         _set_list = gen._call_expr('MojoList *', 'mojo_set_to_list',
                                    [('MojoSet *', cont_v)])
@@ -2498,7 +1858,7 @@ def _class_struct_of_arg(gen, a) -> str:
     return None
 
 
-def _lower_class_attr_builtin(gen, node: gimple_ctypes.CallExpr, fn):
+def _lower_class_attr_builtin(gen, node, fn):
     """The four attribute builtins on a class. A name the class body declares (a class-level
     attribute, a method) keeps its static meaning; anything else is the run-time class table."""
     struct = _class_struct_of_arg(gen, node.args[0])
@@ -2580,7 +1940,7 @@ def _lower_type_new(gen, node, args=None, meta=None):
         # into the table
         try:
             nst, nsv = gen.lower_expr(ns_n)
-            if gimple_ctypes.TypeLattice.is_dict(nst):
+            if nst == 'MojoDict *':
                 ns_dict = nsv
             else:
                 # Be very permissive for custom dict subclasses (e.g. EnumDict):
@@ -2727,7 +2087,7 @@ def _lower_bitcast_call(gen, node):
     if target is None:
         return None
     at, av = gen.lower_expr(node.args[0])
-    if (gimple_ctypes.TypeLattice.is_double(at) or gimple_ctypes.TypeLattice.is_c_float(at)):
+    if at in ('float', 'double'):
         # float -> float: the same bits, already the right type.
         if at == target:
             return target, av
@@ -2857,38 +2217,18 @@ def _constrained_compile_error(gen, node, msg, cond_node=None):
     raise RuntimeError(f'{loc}constraint failed: {msg}')
 
 
-def _try_lower_constrained(gen,
-                            node: gimple_ctypes.CallExpr) -> tuple:
+def _try_lower_constrained(gen, node: gimple_ctypes.CallExpr) -> tuple:
     """Compile-time diagnostic for `constrained[cond, msg]()` / `constrained(cond, msg)`.
 
     The Mojo builtin `constrained` is a compile-time check: a provably-false
     condition must fail compilation with a diagnostic. Returns a lowered
     no-op result when handled (condition false -> raises; unknown/true -> no-op),
-    or the integer `0` to fall through to normal call lowering.
-
-    The miss sentinel is the INTEGER `0`, and BOTH halves are load-bearing on
-    the compiled path. Two callers (this module's `_lower_call` and
-    `emit_stmts._gen_stmt_ExprStmt`) test the result with `if result:`, which
-    compiles to a plain `result != 0`, so the miss must be the zero WORD:
-    `None` became the shared None box (non-zero) in a slot whose other arms
-    are tuples, and `()` became a heap MojoList pointer (also non-zero). With
-    either, the caller returned BEFORE its `print`/call lowering on every
-    statement-position call and the compiled compiler emitted a lone
-    `(int64_t)0` for `print(1)` / `len(x)` / `f()` (lldb-measured: both
-    `isinstance` checks pass, the callee returns a non-zero word, and
-    `_lower_call`/`_gen_print` are never entered).
-
-    The CALLER-side `if cond_node is None:` is gone for the same reason: a
-    bare 0 word is not the None box, so that test read every non-constrained
-    call as a constrained one, evaluated its `None` condition and returned a
-    REAL tuple for it. Detection is now an explicit `_is_constrained` flag set
-    only by the name match.
+    or None to fall through to normal call lowering.
     """
     func = node.func
     cond_node = None
     msg_node = None
     name = None
-    _is_constrained = False
     if isinstance(func, gimple_ctypes.SubscriptExpr):
         base = func.obj
         if isinstance(base, gimple_ctypes.IdentExpr):
@@ -2896,7 +2236,6 @@ def _try_lower_constrained(gen,
         elif isinstance(base, gimple_ctypes.MemberExpr):
             name = _as_str(base.member)
         if name == 'constrained':
-            _is_constrained = True
             idx = func.index
             if isinstance(idx, (gimple_ctypes.TupleExpr, gimple_ctypes.ListExpr)):
                 elems = list(getattr(idx, 'elements', []) or [])
@@ -2908,24 +2247,22 @@ def _try_lower_constrained(gen,
                 msg_node = elems[1]
     elif isinstance(func, gimple_ctypes.IdentExpr) and _as_str(func.name) == 'constrained':
         # Paren form: constrained(cond, msg)
-        _is_constrained = True
         if node.args:
             cond_node = node.args[0]
         if len(node.args) > 1:
             msg_node = node.args[1]
     elif isinstance(func, gimple_ctypes.MemberExpr) and _as_str(func.member) == 'constrained':
-        _is_constrained = True
         if node.args:
             cond_node = node.args[0]
         if len(node.args) > 1:
             msg_node = node.args[1]
-    if not _is_constrained:
-        return 0
+    if cond_node is None:
+        return None
     # Only treat as the compile-time builtin when not shadowed by a local.
     if name is None:
         name = 'constrained'
     if gen._locally_binds_name(name):
-        return 0
+        return None
     try:
         import mojo.middle.comptime as _comptime_eval
         cvals = getattr(gen, '_comptime_vals', {}) or {}
@@ -3167,7 +2504,7 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             and _as_str(node.args[1].value) == '__dict__'
             and len(node.args) == 3):
         ot, ov = gen.lower_expr(node.args[0])
-        vp = gen._new_val('void *', ov if gimple_ctypes.TypeLattice.is_voidp(ot) else f'(void *){ov}')
+        vp = gen._new_val('void *', ov if ot == 'void *' else f'(void *){ov}')
         gen._asdict_dispatch_needed.add(1)
         _res = gen._new_temp('MojoDict *')
         _isdc = gen._call_expr('int', '_mojo_dispatch_is_dataclass', [('void *', vp)])
@@ -3179,7 +2516,7 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         gen._goto(_bb_e)
         gen._emit_label(_bb_n)
         _dt, _dv = gen.lower_expr(node.args[2])
-        if gimple_ctypes.TypeLattice.is_dict(_dt):
+        if _dt == 'MojoDict *':
             gen._copy(f"{_res}", _dv)
         else:
             _dvw = gen._to_int64(_dt, _dv)
@@ -3268,7 +2605,7 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                     _boxed_ft = gen.struct_field_types[_gsn].get(_attr)
         if _boxed_ft is not None:
             ot, ov = (_gattr_ot, _gattr_ov) if _gattr_ot else gen.lower_expr(node.args[0])
-            if (gimple_ctypes.TypeLattice.is_c_int(ot) or gimple_ctypes.TypeLattice.is_char(ot)):
+            if ot in ('int', 'char'):
                 ov = gen._cast('int64_t', f"{ov}")
             vp = gen._cast('void *', f"{ov}")
             _nothrow3 = len(node.args) >= 3
@@ -3319,7 +2656,7 @@ def _lc_getattr(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         # the default's domain) — see fix commit
         # residual 2: not a missing ternary, a missing CAST, in the
         # opposite direction from the one that branch was looking for.
-        _res = dt if (gimple_ctypes.TypeLattice.is_cstr(dt) or gimple_ctypes.TypeLattice.is_double(dt)) else 'int64_t'
+        _res = dt if dt in ('char *', 'double') else 'int64_t'
         if not gimple_ctypes.TypeLattice.is_word(_res):
             raw_dt = dv
         else:
@@ -3379,7 +2716,7 @@ def _lc_sum_one(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # MojoDict*/MojoSet* argument was reinterpreted as a list header
     # (the exact R2-violation shape) rather than just an ad-hoc cast
     # in this codegen.
-    if gimple_ctypes.TypeLattice.is_bytes(at):
+    if at == 'MojoBytes *':
         # Iterating `bytes` yields its INTEGERS, so this is a sum of
         # byte values. Materializing it as a list first would WORK but
         # allocate a container to throw away; before this case existed
@@ -3391,23 +2728,10 @@ def _lc_sum_one(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if not gimple_ctypes.TypeLattice.is_list(at):
         av = gen._materialize_as_list(at, av)
         at = 'MojoList *'
-    _esum = gimple_ctypes._elem_stored(gen, av)
-    if gimple_ctypes.TypeLattice.is_double(_esum):
-        acast = av if gimple_ctypes.TypeLattice.is_voidp(at) else gen._cast('void *', f"{av}")
+    if gimple_ctypes.TypeLattice.is_double(gen._elem_types.get(av)):
+        acast = av if at == 'void *' else gen._cast('void *', f"{av}")
         return 'double', gen._call_expr('double', 'mojo_sum_double', [('void *', acast)])
-    if (gimple_ctypes.TypeLattice.is_word(_esum)
-            or _esum is None
-            or gen._word_has_slot_kinds(_as_str(av))):
-        # An element kind that is a run-time fact (an untyped `list` parameter,
-        # a mixed literal): add each slot by its OWN kind. A double slot summed
-        # through `mojo_sum` contributed its IEEE-754 bits (`average([2.5, 0])`
-        # printed 2e18, flow/23_mixed_int_float); the answer is a word, marked
-        # dynamic so print and arithmetic ask its kind.
-        acast = av if gimple_ctypes.TypeLattice.is_voidp(at) else gen._cast('void *', f"{av}")
-        _sw = gen._call_expr('int64_t', 'mojo_sum_word', [('void *', acast)])
-        gen._word_mark_dyn(_sw)
-        return 'int64_t', _sw
-    acast = av if gimple_ctypes.TypeLattice.is_voidp(at) else gen._cast('void *', f"{av}")
+    acast = av if at == 'void *' else gen._cast('void *', f"{av}")
     return 'int64_t', gen._call_expr('int64_t', 'mojo_sum', [('void *', acast)])
 
 
@@ -3418,7 +2742,7 @@ def _lc_hash(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     ht, hv = gen.lower_expr(node.args[0])
     if gimple_ctypes.TypeLattice.is_int_word_or_bool(ht):
         return 'int64_t', gen._to_int64(ht, hv)
-    if (gimple_ctypes.TypeLattice.is_str(ht) or gimple_ctypes.TypeLattice.is_cstr(ht)):
+    if ht in ('char *', 'MojoStr *'):
         hv = gen._stringify_value(ht, hv) if not gimple_ctypes.TypeLattice.is_cstr(ht) else hv
         return 'int64_t', gen._call_expr('int64_t', 'mojo_hash_str', [('char *', hv)])
     _sn_hash = gimple_exprtypes._struct_name_of(ht) if isinstance(ht, str) and gimple_ctypes.TypeLattice.ends_in_star(ht) else ''
@@ -3452,18 +2776,18 @@ def _lc_bytearray_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     at, av = gen.lower_expr(node.args[0])
     for _extra in node.args[1:]:
         gen.lower_expr(_extra)
-    if gimple_ctypes.TypeLattice.is_bytes(at):
+    if at == 'MojoBytes *':
         _b = gen._call_expr('MojoBytes *', 'mojo_bytearray_copy', [('MojoBytes *', av)])
-    elif gimple_ctypes.TypeLattice.is_memoryview(at):
+    elif at == 'MojoMemoryView *':
         _b = gen._call_expr('MojoBytes *', 'mojo_memoryview_tobytes',
                             [('MojoMemoryView *', av)])
-    elif (gimple_ctypes.TypeLattice.is_str(at) or gimple_ctypes.TypeLattice.is_cstr(at)):
+    elif at in ('char *', 'MojoStr *'):
         sv = av if gimple_ctypes.TypeLattice.is_cstr(at) else gen._stringify_value(at, av)
         enc = gen._new_val('char *', gen._intern_string('utf-8'))
         err = gen._new_val('char *', gen._intern_string('strict'))
         _b = gen._call_expr('MojoBytes *', 'mojo_bytes_from_str',
                             [('char *', sv), ('char *', enc), ('char *', err)])
-    elif (gimple_ctypes.TypeLattice.is_voidp(at) or gimple_ctypes.TypeLattice.is_set(at) or gimple_ctypes.TypeLattice.is_dict(at) or gimple_ctypes.TypeLattice.is_list(at)):
+    elif at in ('MojoList *', 'MojoDict *', 'MojoSet *', 'void *'):
         # `bytearray(a_dict)`/`bytearray(a_set)` of ints - same real
         # Python shape as bytes() above.
         lv = gen._materialize_as_list(at, av)
@@ -3474,36 +2798,6 @@ def _lc_bytearray_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         _b = gen._call_expr('MojoBytes *', 'mojo_bytes_zeros', [('int64_t', nv)])
     return 'MojoBytes *', gen._call_expr(
         'MojoBytes *', 'mojo_bytearray_mark', [('MojoBytes *', _b)])
-
-
-def _python_repr_text(text: str) -> str:
-    """CPython's `repr()` of a str for the characters a C string cannot
-    carry (only the NUL is handled specially by the caller; the rest of the
-    literal repr stays on the runtime path).
-
-    The quote choice and the escapes are CPython's own rule: single quotes
-    unless the text contains a single quote and no double quote; backslash,
-    the quote, `\n`/`\r`/`\t` and every other non-printable ASCII byte are
-    escaped, the last group as a hex escape."""
-    _q = '"' if ("'" in text and '"' not in text) else "'"
-    _out = [_q]
-    for _ch in text:
-        if _ch == '\\':
-            _out.append('\\\\')
-        elif _ch == _q:
-            _out.append('\\' + _ch)
-        elif _ch == '\n':
-            _out.append('\\n')
-        elif _ch == '\r':
-            _out.append('\\r')
-        elif _ch == '\t':
-            _out.append('\\t')
-        elif _ch < ' ' or _ch == '\x7f':
-            _out.append('\\x%02x' % ord(_ch))
-        else:
-            _out.append(_ch)
-    _out.append(_q)
-    return ''.join(_out)
 
 
 def _lc_bytes_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
@@ -3519,22 +2813,22 @@ def _lc_bytes_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         # `bytes(<X(bytes) instance>)` -> a plain copy of its payload.
         av = gen._new_val('MojoBytes *', f"{av}->_data")
         at = 'MojoBytes *'
-    if gimple_ctypes.TypeLattice.is_bytes(at):
+    if at == 'MojoBytes *':
         # A real independent copy: the arg may be a bytearray (same C
         # type), and `bytes(ba)` must not alias its mutable buffer.
         return 'MojoBytes *', gen._call_expr(
             'MojoBytes *', 'mojo_bytes_copy', [('MojoBytes *', av)])
-    if gimple_ctypes.TypeLattice.is_memoryview(at):
+    if at == 'MojoMemoryView *':
         return 'MojoBytes *', gen._call_expr(
             'MojoBytes *', 'mojo_memoryview_tobytes', [('MojoMemoryView *', av)])
-    if (gimple_ctypes.TypeLattice.is_str(at) or gimple_ctypes.TypeLattice.is_cstr(at)):
+    if at in ('char *', 'MojoStr *'):
         sv = av if gimple_ctypes.TypeLattice.is_cstr(at) else gen._stringify_value(at, av)
         enc = gen._new_val('char *', gen._intern_string('utf-8'))
         err = gen._new_val('char *', gen._intern_string('strict'))
         return 'MojoBytes *', gen._call_expr(
             'MojoBytes *', 'mojo_bytes_from_str',
             [('char *', sv), ('char *', enc), ('char *', err)])
-    if (gimple_ctypes.TypeLattice.is_voidp(at) or gimple_ctypes.TypeLattice.is_set(at) or gimple_ctypes.TypeLattice.is_dict(at) or gimple_ctypes.TypeLattice.is_list(at)):
+    if at in ('MojoList *', 'MojoDict *', 'MojoSet *', 'void *'):
         # `bytes(a_dict)`/`bytes(a_set)` of ints is real Python (an
         # iterable of ints is a valid bytes() source; a dict's own
         # iteration yields its keys) — DESIGN.html R1/R5, shares
@@ -3719,7 +3013,7 @@ def _lc_next_struct_protocol(gen, node: gimple_ctypes.CallExpr) -> tuple[str, st
                 _nfn = gen._struct_method_csym(_ftype, '__next__', '')
                 if _nfn in gen.func_return_types:
                     _nvct = gen.func_return_types[_nfn]
-                    if gimple_ctypes.TypeLattice.is_void(_nvct):
+                    if _nvct == 'void':
                         _nvct = 'int64_t'
                     _lval = f'{_obj_v}->{_fld}'
                     return _nvct, gen._call_expr(
@@ -3766,7 +3060,7 @@ def _lc_next_with_default(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] 
     One arm of `_lower_call`, which tests the condition and calls this."""
     at, av = gen.lower_expr(node.args[0])
     at = gen._get_actual_type(at, av)
-    if gimple_ctypes.TypeLattice.is_generator(at):
+    if at == 'MojoGenerator *':
         api = gen._generator_var_api.get(av)
         if api is not None:
             base, vct = api['base'], api['value_ctype']
@@ -3906,13 +3200,13 @@ def _lc_non_ident_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # bracket-argument case it shares a node type with.
     if isinstance(node.func, (gimple_ctypes.CallExpr, gimple_ctypes.LambdaExpr)):
         _callee_t, _callee_v = gen.lower_expr(node.func)
-        if gimple_ctypes.TypeLattice.is_bound_method(_callee_t):
+        if _callee_t == 'MojoBoundMethod *':
             # `factory()(...)` where the factory returns a capturing
             # closure: its return type rides on the CallExpr node, the
             # same way the bare-pointer arm below reads it.
             return gen._lower_bound_method_call_value(
                 _callee_v, node, getattr(node.func, '_callable_ret', 'int64_t'))
-        if gimple_ctypes.TypeLattice.is_voidp(_callee_t) or gimple_ctypes.TypeLattice.is_int_word_or_bool(_callee_t):
+        if _callee_t == 'void *' or gimple_ctypes.TypeLattice.is_int_word_or_bool(_callee_t):
             # `factory()(...)`, where the factory returns a callable: the
             # callee's own return type rides on its CallExpr node (see
             # `lower_expr`'s own comment) because the result has already
@@ -4013,27 +3307,11 @@ def _lc_non_ident_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                  # read is still a potential first-class callable, and the
                  # runtime helper dispatches on the value's actual tag, so
                  # attempt the call instead of stubbing it to 0.
-                 or node.func.obj.name in getattr(gen, '_global_var_types', {})
-                 # A LOCAL list/tuple of callables — `ops = make_ops();
-                 # ops[1](-1)`, where `make_ops` returns three nested defs
-                 # (funcs/35) — is the same first-class callee read. The
-                 # store that put the closures in it happened inside the
-                 # CALLEE, so no store-site table here names the local. A
-                 # local whose static type really IS `MojoList *` is
-                 # distinguishable from the `re._RE.finditer(src)` shape the
-                 # paragraph above warns about: there the base is a bare
-                 # int64_t word whose real kind is not a container, and
-                 # lowering it speculatively duplicated a generator's call.
-                 # Subscripting a real list cannot be that mistake; the
-                 # element arrives as the int64_t word every closure is
-                 # stored as, and `mojo_fnptr_call_N` dispatches its bound
-                 # method.
-                 or gimple_ctypes.TypeLattice.is_list(
-                     _elem_name(gen.var_types.get(node.func.obj.name))))):
+                 or node.func.obj.name in getattr(gen, '_global_var_types', {}))):
         _callee_t, _callee_v = gen.lower_expr(node.func)
-        if gimple_ctypes.TypeLattice.is_bound_method(_callee_t):
+        if _callee_t == 'MojoBoundMethod *':
             return gen._lower_bound_method_call_value(_callee_v, node)
-        if gimple_ctypes.TypeLattice.is_voidp(_callee_t) or gimple_ctypes.TypeLattice.is_int_word_or_bool(_callee_t):
+        if _callee_t == 'void *' or gimple_ctypes.TypeLattice.is_int_word_or_bool(_callee_t):
             # A dict's own value type is a single slot, so what the
             # callables stored in it were recorded as is usable only when
             # it is UNANIMOUS, which is the same "unanimity or nothing"
@@ -4063,28 +3341,8 @@ def _lc_non_ident_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 # whole-program table can answer here. Same two-table
                 # shape as `_lower_fnptr_call`'s global callee lookup.
                 _vt = gen._global_container_callable_ret.get(node.func.obj.name)
-            # A LITERAL key names ONE dict entry, and its callable's return
-            # type was recorded at the store (the container-wide rule forgets
-            # every entry once two return kinds appear; funcs/08's table of
-            # lambdas has five). This is the specific answer, so it wins.
-            _kidxn = getattr(node.func, 'index', None)
-            if isinstance(_kidxn, gimple_ctypes.StringLiteral):
-                _kv_tbl: dict = gen._dict_key_callable_ret
-                _kv_key: str = (_as_str(node.func.obj.name) + '\x00'
-                                + _as_str(getattr(_kidxn, 'value', '')))
-                if _kv_key in _kv_tbl:
-                    _kvt = _kv_tbl[_kv_key]
-                    if _kvt:
-                        _vt = _kvt
             if not _vt:
                 _vt = 'int64_t'
-            # Stage 5c: a container holding a callable whose lifted body
-            # returns a scalar beside None. Mark the element VALUE so
-            # `_lower_fnptr_call_value` marks the call result a tagged word
-            # (`ops[3](7, 0)` -> None, not 0).
-            if (getattr(gen, '_container_callable_tagged', None) or {}).get(
-                    node.func.obj.name):
-                gen._callable_tagged.add(_as_str(_callee_v))
             return gen._lower_fnptr_call_value(_callee_t, _callee_v, node, _vt)
     if isinstance(node.func, gimple_ctypes.SubscriptExpr):
         # A bracket-parametrized call to a function that needs
@@ -4243,18 +3501,6 @@ def _lc_pointer_ctor_to_kwarg(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
         _tname = ''
         if _is_ident:
             _tname = _as_str(_as_ident_node(_to_expr).name)
-        # `Pointer(to=p[unsafe_offset=n])` / `Pointer(to=p[])`: the `to=`
-        # argument DESIGNATES an lvalue, so its address is the element's
-        # address — not a value load, and not the honest NULL an
-        # unaddressable temp gets below. std's `Span.as_ref` is
-        # `Self._PointerType(to=self._data[unsafe_offset=0])`, which used to
-        # lower to `(int64_t *)0`: every span's `as_ref` was NULL, so the
-        # sort that starts `span.as_ref()` read and wrote nothing.
-        if isinstance(_to_expr, gimple_ctypes.SubscriptExpr):
-            _ot_e, _ov_e = gen.lower_expr(_to_expr.obj)
-            _pe = gmp._pointer_element_address(gen, _to_expr, _ot_e, _ov_e)
-            if _pe is not None:
-                return _pe[0], _pe[1]
         # A name this closure CAPTURES BY VALUE lives in its environment, not in a C
         # local of this function: its address is the address of the env field. The
         # bare name here is `&base` with no `base` in scope (a nested def's
@@ -4265,15 +3511,7 @@ def _lc_pointer_ctor_to_kwarg(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
                 _fld = gimple_ctypes._c_field_name(_tname)
                 _ptr_ct = f'{_cap_t} *'
                 return _ptr_ct, gen._new_val(_ptr_ct, f'&{gen._env_param}->{_fld}')
-        if _is_ident and _tname in gen._addressed_locals and not (
-                gen._env_param and _tname in gen._captures):
-            # A CAPTURE is excluded: its storage is the closure environment's
-            # field, so `gen._c_names` has no entry for the bare name and the
-            # `.get(..., tname)` fallback emitted an UNDECLARED identifier
-            # (`_t14 = a2;` in test_variadic's `make_elem_ptr`, whose `a2` is
-            # `_env->a2`). A captured POINTER falls through to
-            # `gen.lower_expr`, which answers the env field; a captured
-            # scalar was already answered as `&_env->field` above.
+        if _is_ident and _tname in gen._addressed_locals:
             at = gen._type_of(_tname)
             av = gen._c_names.get(_tname, _tname)
         else:
@@ -4337,46 +3575,6 @@ def _lc_pointer_ctor_to_kwarg(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
     return None
 
 
-def _is_function_ctype(ctype: str) -> bool:
-    """Check if a C type represents a function pointer (e.g., function-typed comptime param)."""
-    return ctype.endswith('(*)') or '(*' in ctype
-
-def _is_type_ctype(ctype: str) -> bool:
-    """Check if a C type represents a type parameter (like DType)."""
-    return gimple_ctypes.TypeLattice.is_type_param(ctype)
-
-def _is_function_value(node, gen) -> bool:
-    """Check if a bracket argument AST node is a function value."""
-    if isinstance(node, gimple_ctypes.IdentExpr):
-        name = node.name
-        # Check if it's a locally bound function
-        if name in gen._comptime_vals:
-            return True
-        # Check if it's a known function
-        if name in gen.func_return_types:
-            return True
-    if isinstance(node, gimple_ctypes.MemberExpr):
-        # Could be a method reference like `obj.method`
-        return True
-    return False
-
-def _is_type_value(node, gen) -> bool:
-    """Check if a bracket argument AST node is a type value."""
-    if isinstance(node, gimple_ctypes.IdentExpr):
-        name = node.name
-        # Check if it's a known type name
-        if name in gen.struct_field_types:
-            return True
-        if name in gimple_ctypes._TYPE_MAP:
-            return True
-    if isinstance(node, gimple_ctypes.MemberExpr):
-        if isinstance(node.obj, gimple_ctypes.IdentExpr):
-            # Could be `DType.float32` or similar
-            if node.obj.name in ('DType', 'dtype'):
-                return True
-    return False
-
-
 def _lc_generic_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """`obj.method[T](...)`: a method call with explicit type arguments.
 
@@ -4402,22 +3600,6 @@ def _lc_generic_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str
         elems = [val for nm, val in _bracket_attrs if nm is None]
     else:
         elems = idx.elements if isinstance(idx, gimple_ctypes.TupleExpr) else [idx]
-    # Special case: if there's exactly one bracket argument and it's a subscript
-    # expression with multiple type arguments, and the target method expects
-    # multiple comptime parameters, unpack the inner type arguments.
-    # This handles patterns like `def_py_init[_raising_py_init_wrapper[T, init_func]]()`
-    # where the inner subscript has multiple type args that should be forwarded
-    # as separate bracket arguments to the outer method.
-    if (len(elems) == 1 and isinstance(elems[0], gimple_ctypes.SubscriptExpr)
-            and orders_by_oid):
-        _inner_sub = elems[0]
-        _inner_idx = _inner_sub.index
-        _inner_elems = _inner_idx.elements if isinstance(_inner_idx, gimple_ctypes.TupleExpr) else [_inner_idx]
-        # Check if any candidate expects multiple bracket params
-        _multi_param = any(len(order) > 1 for order in orders_by_oid.values())
-        if _multi_param and len(_inner_elems) > 1:
-            # Use the inner type arguments as the bracket arguments
-            elems = _inner_elems
     if orders_by_oid:
         # Which sibling overload does this call site's bracket-
         # argument COUNT match?
@@ -4435,126 +3617,6 @@ def _lc_generic_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str
                     _arg = elems[i]
                 if _arg is not None and _arg not in extra_args:
                     extra_args.append(_arg)
-            # Fallback: check method signature directly for function-typed params
-            # (threaded list may be empty for monomorphized structs)
-            _key = gmp._gmm_sms_key(_struct_name, method_name)
-            _signatures = gen._struct_method_signatures.get(_key, [])
-            for _s in _signatures:
-                if _as_str(_s.get('overload_id', '')) == oid:
-                    _param_ctypes = _s.get('param_ctypes', [])
-                    _param_names = _s.get('param_names', [])
-                    _n_bracket = len(elems) + len(_kw_bracket)
-                    for i, cp_name in enumerate(order):
-                        if i < _n_bracket and i < len(_param_ctypes):
-                            _param_ctype = _param_ctypes[i]
-                            if _is_function_ctype(_param_ctype):
-                                # This is a function-typed comptime param, forward the bracket arg
-                                if i < len(elems):
-                                    _arg = elems[i]
-                                    if _arg is not None and _arg not in extra_args:
-                                        extra_args.append(_arg)
-                    break
-        elif len(_candidates) > 1:
-            # Multiple overloads with same bracket arg count — try to
-            # disambiguate by matching bracket argument kinds to parameter
-            # types (e.g. function-typed params vs type params vs values).
-            _key = gmp._gmm_sms_key(_struct_name, method_name)
-            _signatures = gen._struct_method_signatures.get(_key, [])
-            # Get comptime param info for this method
-            _comptime_order = gen._method_comptime_param_order.get((_struct_name, method_name), {}).get(_candidates[0], []) if _candidates else []
-            _threaded_func = gen._method_threaded_comptime_params.get((_struct_name, method_name), {})
-            _best_oid = None
-            _best_score = -1
-            for _oid in _candidates:
-                # Find signature for this overload
-                _sig = None
-                for _s in _signatures:
-                    if _as_str(_s.get('overload_id', '')) == _oid:
-                        _sig = _s
-                        break
-                if _sig is None:
-                    continue
-                _param_ctypes = _sig.get('param_ctypes', [])
-                # Get comptime param order for this specific overload
-                _comptime_order = gen._method_comptime_param_order.get((_struct_name, method_name), {}).get(_oid, [])
-                _threaded = _threaded_func.get(_oid, [])
-                _n_bracket = len(elems) + len(_kw_bracket)
-                _score = 0
-                for i, _elem in enumerate(elems):
-                    if i < _n_bracket:
-                        # This is a comptime bracket parameter
-                        if i < len(_comptime_order):
-                            _cp_name = _comptime_order[i]
-                            if _cp_name in _threaded:
-                                # Function-typed comptime param
-                                if _is_function_value(_elem, gen):
-                                    _score += 10
-                                else:
-                                    _score += 1
-                            else:
-                                # Type parameter
-                                if _is_type_value(_elem, gen):
-                                    _score += 10
-                                else:
-                                    _score += 1
-                        else:
-                            # No comptime param info — weak match
-                            _score += 1
-                    elif i < len(_param_ctypes):
-                        # Runtime parameter
-                        _param_ctype = _param_ctypes[i]
-                        if _is_function_ctype(_param_ctype):
-                            if _is_function_value(_elem, gen):
-                                _score += 10
-                        elif _is_type_ctype(_param_ctype):
-                            if _is_type_value(_elem, gen):
-                                _score += 10
-                        else:
-                            _score += 1
-                # Also score keyword bracket args
-                for _kn, _kv in _kw_bracket.items():
-                    # Check if it's a comptime param
-                    if _kn in _comptime_order:
-                        _kn_idx = _comptime_order.index(_kn)
-                        if _kn in _threaded:
-                            if _is_function_value(_kv, gen):
-                                _score += 10
-                            else:
-                                _score += 1
-                        else:
-                            if _is_type_value(_kv, gen):
-                                _score += 10
-                            else:
-                                _score += 1
-                    else:
-                        # Runtime kwarg
-                        try:
-                            _param_idx = _sig.get('param_names', []).index(_kn)
-                            if _param_idx < len(_param_ctypes):
-                                _param_ctype = _param_ctypes[_param_idx]
-                                if _is_function_ctype(_param_ctype) and _is_function_value(_kv, gen):
-                                    _score += 10
-                                elif _is_type_ctype(_param_ctype) and _is_type_value(_kv, gen):
-                                    _score += 10
-                                else:
-                                    _score += 1
-                        except ValueError:
-                            pass
-                if _score > _best_score:
-                    _best_score = _score
-                    _best_oid = _oid
-            if _best_oid is not None:
-                oid = _best_oid
-                order = orders_by_oid[oid]
-                threaded = gen._method_threaded_comptime_params.get((_struct_name, method_name), {}).get(oid, [])
-                for i, cp_name in enumerate(order):
-                    if cp_name not in threaded:
-                        continue
-                    _arg = _kw_bracket.get(cp_name)
-                    if _arg is None and i < len(elems):
-                        _arg = elems[i]
-                    if _arg is not None and _arg not in extra_args:
-                        extra_args.append(_arg)
     if method_name in ('to_endian', 'from_endian', 'as_bytes', 'from_bytes'):
         for _e in elems:
             if _e in extra_args:
@@ -4685,7 +3747,7 @@ def _lc_pointer_bitcast(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] | 
             and _bc_ann.split('[', 1)[0].strip() in ('UnsafePointer', 'OwnedPointer', 'ArcPointer', 'Pointer'))
         if _bc_target and _bc_ptr_ctor_target:
             _bc_target = f'{_bc_target} *'
-        elif _bc_target and not gimple_ctypes.TypeLattice.ends_in_star(_bc_target) and not gimple_ctypes.TypeLattice.is_void(_bc_target):
+        elif _bc_target and not gimple_ctypes.TypeLattice.ends_in_star(_bc_target) and _bc_target != 'void':
             _bc_target = f'{_bc_target} *'
         if _bc_target and _bc_target != _bc_ot:
             return _bc_target, gen._cast(_bc_target, _bc_ov)
@@ -4715,7 +3777,7 @@ def _lc_member_callee_builtins(gen, node: gimple_ctypes.CallExpr) -> tuple[str, 
                 _tmp = gen._new_val('int64_t', '0')
                 gen._rt_void('memcpy', [f"&{_tmp}", f"&{_vv}", '8'])
                 _vval = _tmp
-            elif (gimple_ctypes.TypeLattice.is_str(_vt) or gimple_ctypes.TypeLattice.is_cstr(_vt)):
+            elif _vt in ('char *', 'MojoStr *'):
                 _vkind = '2'
                 _vval = gen._new_val('int64_t', f'(int64_t)(intptr_t){_vv}')
             elif isinstance(node.args[1], (gimple_ctypes.NoneLiteral,)) or (
@@ -4797,7 +3859,7 @@ def _lc_async_closure_subscript_call(gen, node: gimple_ctypes.CallExpr) -> tuple
             for cap_name, _cap_ctype in _api2['captures'][len(_cp_list):]:
                 arg_pairs2.append(gen.lower_expr(gimple_ctypes.IdentExpr(name=cap_name)))
             handle2 = gen._call_expr('MojoAsync *', f"{_api2['base']}_start", arg_pairs2)
-            if not gimple_ctypes.TypeLattice.is_void(_api2['value_ctype']):
+            if _api2['value_ctype'] != 'void':
                 raise RuntimeError(
                     "cannot compile module: call to nested async "
                     f"function {node.func.obj.name!r} whose result "
@@ -4932,8 +3994,7 @@ def _lc_type_new(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     elif isinstance(_m, gimple_ctypes.IdentExpr):
         # Accept EnumType/metaclasses from enum module
         _mname = _as_str(_m.name)
-        if (_mname in ('EnumType', 'EnumMeta', 'NamedTupleMeta', '_TypedDictMeta')
-                or _mname.endswith(('EnumType', 'EnumMeta', 'NamedTupleMeta', 'TypedDictMeta'))
+        if (_mname in ('EnumType', 'EnumMeta') or _mname.endswith(('EnumType', 'EnumMeta'))
                 or 'Enum' in str(_mname) or 'Flag' in str(_mname)
                 or 'IntFlag' in str(_mname) or str(_mname).endswith('_mcls')
                 or 'EnumType' in _mname):
@@ -4989,7 +4050,7 @@ def _lcx_fromkeys_callee(gen, node: gimple_ctypes.CallExpr, fname_raw: str) -> t
                 _tmp = gen._new_val('int64_t', '0')
                 gen._rt_void('memcpy', [f"&{_tmp}", f"&{_vv}", '8'])
                 _vval = _tmp
-            elif (gimple_ctypes.TypeLattice.is_str(_vt) or gimple_ctypes.TypeLattice.is_cstr(_vt)):
+            elif _vt in ('char *', 'MojoStr *'):
                 _vkind = '2'
                 _vval = gen._new_val('int64_t', f'(int64_t)(intptr_t){_vv}')
             elif isinstance(node.args[1], (gimple_ctypes.NoneLiteral,)) or (
@@ -5104,7 +4165,7 @@ def _lcx_generic_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] | No
                 gen.lower_expr(_kw[1])
             except Exception:
                 pass
-        _zv = '0.0' if (gimple_ctypes.TypeLattice.is_fp16(_target) or gimple_ctypes.TypeLattice.is_double(_target) or gimple_ctypes.TypeLattice.is_c_float(_target)) else '0'
+        _zv = '0.0' if _target in ('float', 'double', '__fp16') else '0'
         return _target, gen._cast(_target, f"{_zv}")
     if base in ('Array', 'FixedSizeArray'):
         # Array/FixedSizeArray constructor: produce a tracked MojoList *
@@ -5133,13 +4194,13 @@ def _lcx_generic_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] | No
                 _rt = None
             if _rt and not gimple_ctypes.TypeLattice.is_word(_rt):
                 _elem_ct = _rt
-        if gimple_ctypes.TypeLattice.is_c_float(_elem_ct):
+        if _elem_ct == 'float':
             _elem_ct = 'double'
         t = gen._rt_call('MojoList *', 'mojo_list_new', [])
         if hasattr(gen, '_note_fresh_result'):
             gen._note_fresh_result(t)
         if _elem_ct:
-            _elem_put(gen, t, _elem_ct)
+            gen._elem_types[t] = _elem_ct
         # Determine fill value and element count N when statically known.
         _fill_node = None
         for _kw in (getattr(node, 'kwargs', None) or []):
@@ -5247,12 +4308,11 @@ def _lcx_generic_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] | No
             # `Set[Int](1, 2, 3)` in test/collections/test_set — the
             # pre-fix loop evaluated the arguments and DROPPED them,
             # silently constructing an empty set).
-            ginf.note_set_elem_kind(gen, t, ginf.set_elem_kind_byte(_as_str(at)))
             if gimple_ctypes.TypeLattice.is_int_word_or_bool(at):
                 gen._rt_void('mojo_set_add_int', [t, f"{av}"])
             elif gimple_ctypes.TypeLattice.is_cstr(at):
                 gen._rt_void('mojo_set_add_str', [t, f"{av}"])
-            elif gimple_ctypes.TypeLattice.is_bytes(at):
+            elif at == 'MojoBytes *':
                 gen._rt_void('mojo_set_add_bytes', [t, f"{av}"])
             # Any other element type has no runtime add in this
             # runtime: the argument stays evaluated but unadded (the
@@ -5393,7 +4453,7 @@ def _lcx_subscript_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] 
     return None
 
 
-def _root_function_def(gen, name: str) -> FunctionDef:
+def _root_function_def(gen, name: str):
     """The one top-level FunctionDef a call to NAME reaches, or None.
 
     A name this module defines is read from its own top-level statements; an
@@ -5448,7 +4508,7 @@ def _lower_out_param_call(gen, node):
     _first_tmp = None
     for _p in _params:
         _pn = _as_str(_p[0])
-        _pt = _as_str(_p[1]) if len(_p) > 1 and not _ann_absent(_p[1]) else ''
+        _pt = _as_str(_p[1]) if len(_p) > 1 and _p[1] is not None else ''
         if _convs.get(_pn) != 'out':
             _args.append(next(_pos))
             continue
@@ -5468,42 +4528,6 @@ def _lower_out_param_call(gen, node):
     return gen.lower_expr(gimple_ctypes.IdentExpr(_first_tmp))
 
 
-def _lc_repr_arm(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
-    """The repr()/str() call arm: lower the argument and answer the runtime repr/str of it.
-
-    One arm of `_lower_call`, which tests the condition and calls this."""
-    # `repr(None)` is "None": the literal lowers to the integer word 0,
-    # so the generic int path spelled it "0" (str(None) has the same
-    # guard right below).
-    if gen._is_none_literal(node.args[0]):
-        return 'char *', gen._new_val('char *', gen._intern_string('None'))
-    # A string LITERAL containing a NUL cannot travel as a C string at
-    # all (every reader stops at the NUL): `repr("\x00")` printed `''`.
-    # The text is a compile-time constant, so Python's own repr is
-    # computed here instead of asking the runtime to re-read a truncated
-    # string. Only the NUL case is folded — every other literal relies on
-    # the runtime's quoting, which is already exact.
-    _rlit = node.args[0]
-    if (isinstance(_rlit, gimple_ctypes.StringLiteral)
-            and not getattr(_rlit, 'is_bytes', False)):
-        _rtxt = decode_c_escapes(_as_str(getattr(_rlit, 'value', '')))
-        if '\x00' in _rtxt:
-            # `_c_escape` must NOT see the repr's own backslashes: it
-            # turns a raw NUL into a C octal escape, and the string then
-            # ends at that NUL again (`repr("\x00")` printed `'`). The
-            # repr text keeps the two characters `\` `x`, so the
-            # backslash is doubled for the C source first.
-            _rtext = _python_repr_text(_rtxt).replace('\\', '\\\\')
-            return 'char *', gen._new_val(
-                'char *', gen._intern_string(
-                    gimple_ctypes._c_escape(_rtext)))
-    rat, rav = gen.lower_expr(node.args[0])
-    # The operand NODE as well as its lowered type: a bool's C type here
-    # is a plain `int`, so `repr(b)` for a `b = True` printed `1` unless
-    # the node is consulted too (see is_python_bool_expr).
-    return 'char *', gen._repr_value(rat, rav, node.args[0])
-
-
 def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     _out_call = _lower_out_param_call(gen, node)
     if _out_call is not None:
@@ -5511,12 +4535,6 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (isinstance(node.func, gimple_ctypes.IdentExpr)
             and re.match(r'^__mojo_tuple_box_\d+$', _as_str(node.func.name))):
         return _lower_tuple_box_call(gen, node)
-    # std.sys.inlined_assembly: handle inline assembly calls directly
-    if (isinstance(node.func, gimple_ctypes.SubscriptExpr)
-            and isinstance(node.func.obj, gimple_ctypes.IdentExpr)
-            and _as_str(node.func.obj.name) == 'inlined_assembly'):
-        gimple_ctypes._debug_note(f'_lower_call: calling _lower_inlined_assembly_call at line {node.line}')
-        return _lower_inlined_assembly_call(gen, node)
     # Module-scope `globals()`: the compiled namespace is the module's own
     # globals struct and its earlier bindings are statically known, so answer
     # it here instead of letting it reach the unknown-builtin weak stub (which
@@ -5537,7 +4555,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if ginf.is_typing_cast_call(gen, node):
         return ginf.lower_typing_cast_call(gen, node)
     _c = _try_lower_constrained(gen, node)
-    if _c:
+    if _c is not None:
         return _c
     _dealloc = gen._lower_dealloc_thin_allocation(node)
     if _dealloc is not None:
@@ -5554,7 +4572,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         _ch = gen._call_expr('MojoList *', 'mojo_list_new', [])
         for _ca in node.args:
             _cat, _cav = gen.lower_expr(_ca)
-            if gimple_ctypes.TypeLattice.is_generator(_cat) and _cav in gen._generator_var_api:
+            if _cat == 'MojoGenerator *' and _cav in gen._generator_var_api:
                 _capi = gen._generator_var_api[_cav]
                 _cvk = {'int64_t': 0, '_Bool': 1, 'double': 2, 'char *': 3}.get(
                     _as_str(_capi.get('value_ctype') or 'int64_t'))
@@ -5870,7 +4888,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         _rt0, _rv0 = gen.lower_expr(node.args[0].func.obj)
         if gimple_ctypes.TypeLattice.is_cstr(_rt0):
             _at0, _av0 = gen.lower_expr(node.args[0])
-            if gimple_ctypes.TypeLattice.is_siter_bytes(_at0):
+            if _at0 == '_SIterBytes *':
                 _lc = _lower_siter_collect_list(gen, _av0)
                 if _lc is not None:
                     return _lc
@@ -6097,7 +5115,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             and node.func.name == 'Set' and len(node.args) == 1
             and len(node.kwargs or []) == 0):
         at, av = gen.lower_expr(node.args[0])
-        if gimple_ctypes.TypeLattice.is_set(at):
+        if at == 'MojoSet *':
             t = gen._rt_call('MojoSet *', 'mojo_set_copy', [f"{av}"])
             gen._note_fresh_result(t)
             return 'MojoSet *', t
@@ -6192,7 +5210,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     _acl_key = (gen.current_func_name, fname_raw)
     if _acl_key in gen._async_closure_api:
         handle, vct = gen._lower_async_closure_construct(_acl_key, node)
-        if not gimple_ctypes.TypeLattice.is_void(vct):
+        if vct != 'void':
             raise RuntimeError(
                 "cannot compile module: call to nested async closure "
                 f"{fname_raw!r} whose result is consumed as a value "
@@ -6221,26 +5239,9 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if _ng_key in gen._nested_generator_api:
         return 'MojoGenerator *', _emit_nested_generator_start_call(
             gen, node, gen._nested_generator_api[_ng_key])
-    # An IMPORT of another module's compiled generator, under its own name or
-    # an alias (`from c_parser import parse_files as _parse_files`): the
-    # whole-program binding is keyed by the LOCAL name and carries the
-    # DEFINING module's own api. It must win over the bare-name table, which
-    # is shared by the whole compile and therefore collides whenever two
-    # siblings define the same generator name. Measured on the c-analyzer
-    # corpus: `c_common/scriptutil.py`'s own `_parse_files(filenames)` (one
-    # parameter) shadowed `c_parser.parse_files(filenames, *, match_kind,
-    # get_file_preprocessor, file_maxsizes)` under the alias `_parse_files`;
-    # the `**dict` binder then read the WRONG callee's parameter names,
-    # refused the explicit `match_kind`, and `cpython/_parser.py` fell back
-    # to interpretation (link-mode: `_parse_files` undefined). A name THIS
-    # module defines at top level keeps winning, so a local `def parse_files`
-    # is unaffected.
-    _call_api, _call_api_from_import = _generator_api_for_call(gen, fname_raw)
-    if _call_api is not None and _call_api_from_import:
-        return _emit_imported_generator_start(gen, node, _call_api, fname_raw)
-    if _call_api is not None:
+    if fname_raw in gen._generator_api:
         return 'MojoGenerator *', _emit_generator_start_call(
-            gen, node, _call_api, fname_raw)
+            gen, node, gen._generator_api[fname_raw], fname_raw)
     # A coroutine nested INSIDE an ordinary function (`@parameter async def
     # wrapper()` / a nested `async def gen()`), whose call site coro.py's
     # `_rewrite_asyncio_run` has ALREADY rewritten from the bare name to
@@ -6268,7 +5269,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     _ss_base = (fname_raw[:-len('_start')] if fname_raw.endswith('_start')
                 else None)
     if (_ss_base is not None and _ss_base in gen._generator_api
-            and gimple_ctypes.TypeLattice.is_generator(gen.func_return_types.get(fname_raw))):
+            and gen.func_return_types.get(fname_raw) == 'MojoGenerator *'):
         return 'MojoGenerator *', _emit_generator_start_call(
             gen, node, gen._generator_api[_ss_base], _ss_base)
     # The same construction under its SYMBOL name, `__mgco_<name>_start`:
@@ -6280,7 +5281,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # dropping 2 and 3. Matched on the api's own `base`, the one the
     # coroutine's `_start` symbol was emitted under.
     if (fname_raw.endswith('_start')
-            and gimple_ctypes.TypeLattice.is_generator(gen.func_return_types.get(fname_raw))):
+            and gen.func_return_types.get(fname_raw) == 'MojoGenerator *'):
         _sym_api = _generator_api_for_start_symbol(gen, fname_raw)
         if _sym_api is not None:
             return 'MojoGenerator *', _emit_generator_start_call(
@@ -6303,12 +5304,17 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # params were registered in the DEFINING temp_gen's own dicts), so the
     # binding's own 'params'/'defaults' snapshot seeds THIS gen's dicts
     # before emission — setdefault, never overwrite: a same-named local
-    # definition must keep winning (the alias-first branch above handles an
-    # unshadowed import binding; this one keeps the historical fallback for
-    # a binding whose local name is also bound here).
+    # definition must keep winning (it takes the _generator_api branch
+    # above first anyway).
     _imp_gen_api = getattr(gen, '_imported_generator_bindings', {}).get(fname_raw)
     if _imp_gen_api is not None:
-        return _emit_imported_generator_start(gen, node, _imp_gen_api, fname_raw)
+        gen.func_param_types.setdefault(
+            f"{_imp_gen_api['base']}_start", list(_imp_gen_api.get('params') or []))
+        if _imp_gen_api.get('defaults'):
+            gen._func_param_defaults.setdefault(
+                f"{_imp_gen_api['base']}_start", list(_imp_gen_api['defaults']))
+        return 'MojoGenerator *', _emit_generator_start_call(
+            gen, node, _imp_gen_api, fname_raw)
     # Step B (revised — see bugs/CODEGEN_compiled_async_eager_execution_
     # semantic_mismatch.md): `f()` where `f` is a supported compiled
     # async function, with its result actually CONSUMED as a value
@@ -6388,7 +5394,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         _it_inner = node.args[0].args[0]
         if isinstance(_it_inner, gimple_ctypes.IdentExpr):
             _it_name = _it_inner.name
-            _it_at = (_elem_name(gen.var_types.get(_it_name))
+            _it_at = (gen.var_types.get(_it_name)
                       or getattr(gen, '_global_var_types', {}).get(_it_name)
                       or getattr(gen, '_actual_types', {}).get(_it_name) or '')
         else:
@@ -6396,7 +5402,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 _it_at = gen._quick_type(_it_inner)
             except Exception:
                 _it_at = ''
-        if (gimple_ctypes.TypeLattice.is_set(_it_at) or gimple_ctypes.TypeLattice.is_list(_it_at)):
+        if _it_at in ('MojoSet *', 'MojoList *'):
             return _lower_next_iter_container(gen, node)
     # `next(it)` / `next(it, default)` on a resumable list-iterator local
     # (bound earlier by `it = iter(<list>)`, tracked in `_list_iter_cursor`).
@@ -6412,20 +5418,10 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         return _lower_next_iter_cursor(
             gen, node, itc.cursor_for(gen, gen._cname(node.args[0].name)),
             node.args)
-    # `next(<bare list>)`: map/filter materialize to a list but Python still
-    # treats the binding as a single-pass iterator. Bind its cursor on first
-    # use, so a later `list(it)` consumes the tail, not the whole list again.
-    if (fname_raw == 'next' and 1 <= len(node.args) <= 2
-            and isinstance(node.args[0], gimple_ctypes.IdentExpr)
-            and not gen._locally_binds_name('next')):
-        if _bare_list_is_single_pass(gen, node.args[0].name):
-            return _lower_next_iter_cursor(
-                gen, node, _bind_bare_list_cursor(gen, node.args[0].name),
-                node.args)
     if fname_raw == 'next' and len(node.args) == 1:
         at, av = gen.lower_expr(node.args[0])
         at = gen._get_actual_type(at, av)
-        if gimple_ctypes.TypeLattice.is_generator(at):
+        if at == 'MojoGenerator *':
             api = gen._generator_var_api.get(av)
             if api is not None:
                 return _lower_generator_next(gen, av, api)
@@ -6491,7 +5487,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # obj(args) → obj.__call__(args).
     if (fname_raw in gen.var_types and fname_raw not in gen.func_return_types
             and fname_raw not in gen._global_inline_defs):
-        _csn = gimple_exprtypes._struct_name_of(_elem_name(gen.var_types[fname_raw]))
+        _csn = gimple_exprtypes._struct_name_of(gen.var_types[fname_raw])
         if _csn and _csn in getattr(gen, '_callable_structs', set()):
             _cm = gimple_ctypes.MemberExpr(obj=node.func, member='__call__',
                              line=getattr(node, 'line', 0))
@@ -6510,8 +5506,8 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         if gen.emit_entry_points:
             fname_raw = '_gimple_main'
         else:
-            import mojo.backend_gimple.emit_funcs as _ggf_ownmain
-            fname_raw = _ggf_ownmain._module_main_symbol(gen.module_name)
+            _mod_id = gen.module_name.replace('.', '_').replace('-', '_') if gen.module_name else ''
+            fname_raw = f"_{_mod_id}_main" if _mod_id else '_lib_main'
         # _lower_named_call's missing-arg padding (below, via
         # self.func_param_types.get(fname_raw, [])) looks up the
         # RENAMED symbol, but _collect_function_param_types registered
@@ -6522,7 +5518,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         # same call written as a bare top-level statement (a separate,
         # unaffected code path). Only reachable as a *nested* call
         # (`sys.exit(main())`, `identity(main())`, ...) — found via
-        # mojolib BUG-2026-032's compiler.mojo. Mirror the arity under
+        # mojolib BUG-2026-032's transpiler.mojo. Mirror the arity under
         # the new key too, so the lookup below succeeds either way.
         if 'main' in gen.func_param_types and fname_raw not in gen.func_param_types:
             gen.func_param_types[fname_raw] = gen.func_param_types['main']
@@ -6555,7 +5551,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             and fname_raw not in gen._builtin_method_values
             and fname_raw not in getattr(gen, '_bm_tainted_locals', ())):
         _own_ct = gen._global_var_types.get(fname_raw, '')
-        if gimple_ctypes.TypeLattice.is_bound_method(gen._get_actual_type(_own_ct, fname_raw)):
+        if gen._get_actual_type(_own_ct, fname_raw) == 'MojoBoundMethod *':
             return gen._lower_bound_method_call(fname_raw, node, _own_ct)
         if _callee_is_fnptr_value(gen, fname_raw):
             return gen._lower_fnptr_call(fname_raw, _own_ct, node)
@@ -6583,7 +5579,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             and not gen._locally_binds_name('index')
             and 'index' not in gen.imported_symbols):
         _ix_t, _ix_v = gen.lower_expr(node.args[0])
-        if (gimple_ctypes.TypeLattice.is_word(_ix_t) or gimple_ctypes.TypeLattice.is_c_int(_ix_t) or gimple_ctypes.TypeLattice.is_i8(_ix_t) or gimple_ctypes.TypeLattice.is_i16(_ix_t) or gimple_ctypes.TypeLattice.is_i32(_ix_t) or gimple_ctypes.TypeLattice.is_u8(_ix_t) or gimple_ctypes.TypeLattice.is_u16(_ix_t) or gimple_ctypes.TypeLattice.is_u32(_ix_t) or gimple_ctypes.TypeLattice.is_uword(_ix_t) or gimple_ctypes.TypeLattice.is_bool(_ix_t)):
+        if (gimple_ctypes.TypeLattice.is_int(_ix_t) or gimple_ctypes.TypeLattice.is_bool(_ix_t)):
             return 'int64_t', gen._coerce_to_type(_ix_t, 'int64_t', _ix_v)
     # BUG-2026-028: `addr(x)` had NO real lowering at all — any call fell
     # through to a declared-but-never-defined variadic stub
@@ -6612,9 +5608,9 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # (this codebase's strings are plain bytes, not full Unicode).
     if fname_raw == 'ord' and len(node.args) == 1:
         at, av = gen.lower_expr(node.args[0])
-        if gimple_ctypes.TypeLattice.is_char(at):
+        if at == 'char':
             return 'int64_t', gen._cast('int64_t', f"{av}")
-        if not (gimple_ctypes.TypeLattice.is_str(at) or gimple_ctypes.TypeLattice.is_cstr(at)):
+        if at not in ('char *', 'MojoStr *'):
             av = gen._cast('char *', gen._ensure_local(at, av))
         return 'int64_t', gen._call_expr('int64_t', 'mojo_ord', [('char *', av)])
     if fname_raw == 'chr' and len(node.args) == 1:
@@ -6632,7 +5628,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         if at in _int_types:
             return at, av
         dv = av if gimple_ctypes.TypeLattice.is_double(at) else gen._cast('double', f"{av}")
-        if gimple_ctypes.TypeLattice.is_c_float(at):
+        if at == 'float':
             dv = gen._cast('double', f"{av}")
         res = gen._new_val('double', f'floor({dv})')
         return 'int64_t', gen._cast('int64_t', f"{res}")
@@ -6691,17 +5687,14 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # 2-argument form used to fall through to BUILTIN_VALUE_MAP's `mojo_zip`
     # with its arguments UNMATERIALIZED, so a generator argument was walked
     # as if it were a list header (a hard crash).
-    if (fname_raw == 'zip' and len(node.args) >= 1
+    if (fname_raw == 'zip' and len(node.args) >= 2
             and not gen._locally_binds_name('zip')):
         return _lower_builtin_zip_n(gen, node)
-    # map(f, xs[, ys, ...]) / filter(f, xs) in VALUE position. Intercepted
-    # when the name does NOT resolve to a real user/stdlib function, mirroring
-    # the `reversed` gate below. `filter` implements one iterable (Python's
-    # own arity) and refuses the rest honestly; `map` takes any number, since
-    # an unsupported arity used to fall through to the identity stub and
-    # return the FIRST iterable as the answer (see _lower_builtin_map).
-    if (fname_raw in ('map', 'filter') and len(node.args) >= 2
-            and (fname_raw == 'map' or len(node.args) == 2)
+    # map(f, xs) / filter(f, xs) in VALUE position. Intercepted only when the
+    # name does NOT resolve to a real user/stdlib function, mirroring the
+    # `reversed` gate below, and only for the one-iterable forms the lowering
+    # implements (both refuse anything else honestly).
+    if (fname_raw in ('map', 'filter') and len(node.args) == 2
             and not gen._locally_binds_name(fname_raw)
             and fname_raw not in gen.func_return_types
             and fname_raw not in getattr(gen, '_imported_func_home', ())
@@ -6757,7 +5750,16 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # mistaken for a number. Found via fire.py's own `--dump`'s
     # `repr(ast)` on a parsed AST list.
     if fname_raw == 'repr' and node.args:
-        return _lc_repr_arm(gen, node)
+        # `repr(None)` is "None": the literal lowers to the integer word 0,
+        # so the generic int path spelled it "0" (str(None) has the same
+        # guard right below).
+        if gen._is_none_literal(node.args[0]):
+            return 'char *', gen._new_val('char *', gen._intern_string('None'))
+        rat, rav = gen.lower_expr(node.args[0])
+        # The operand NODE as well as its lowered type: a bool's C type here
+        # is a plain `int`, so `repr(b)` for a `b = True` printed `1` unless
+        # the node is consulted too (see is_python_bool_expr).
+        return 'char *', gen._repr_value(rat, rav, node.args[0])
 
     # bytes(...): construct a MojoBytes value.
     #   bytes()            -> empty
@@ -6785,9 +5787,9 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (fname_raw == 'memoryview' and not gen._locally_binds_name('memoryview')
             and len(node.args) == 1):
         at, av = gen.lower_expr(node.args[0])
-        if gimple_ctypes.TypeLattice.is_memoryview(at):
+        if at == 'MojoMemoryView *':
             return 'MojoMemoryView *', av
-        if gimple_ctypes.TypeLattice.is_bytes(at):
+        if at == 'MojoBytes *':
             return 'MojoMemoryView *', gen._call_expr(
                 'MojoMemoryView *', 'mojo_memoryview_from_bytes', [('MojoBytes *', av)])
         # unknown/opaque — coerce through MojoBytes*
@@ -6861,31 +5863,12 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             err = err_v if gimple_ctypes.TypeLattice.is_cstr(err_t) else gen._coerce_to_type(err_t, 'char *', err_v)
         else:
             err = gen._intern_string('strict')
-        if gimple_ctypes.TypeLattice.is_bytes(et):
+        if et == 'MojoBytes *':
             return 'char *', gen._call_expr('char *', 'mojo_bytes_decode',
                                             [('MojoBytes *', ev), ('char *', enc), ('char *', err)])
         # a value whose kind only the runtime knows (a bytes or a str word)
         return 'char *', gen._call_expr('char *', 'mojo_str_from_word',
                                         [('int64_t', gen._to_int64(et, ev)), ('char *', enc), ('char *', err)])
-
-    # divmod(a, b) with a FLOAT operand: Python's float divmod is
-    # `(floor(a / b), a - floor(a / b) * b)` with the remainder taking the
-    # DIVISOR's sign. The generic entry point below declares both parameters
-    # `int64_t`, so `divmod(17.5, 5)` truncated its arguments and answered
-    # `(3, 2)` where CPython answers `(3.0, 2.5)` (flow/24); the pair also
-    # carries a per-slot kinds row so repr keeps the `.0`.
-    if (fname_raw == 'divmod' and len(node.args) == 2
-            and not gen._locally_binds_name('divmod')):
-        _dla, _dlv = gen.lower_expr(node.args[0])
-        _dlb, _dlv2 = gen.lower_expr(node.args[1])
-        if (gimple_ctypes.TypeLattice.is_double(_dla)
-                or gimple_ctypes.TypeLattice.is_c_float(_dla)
-                or gimple_ctypes.TypeLattice.is_double(_dlb)
-                or gimple_ctypes.TypeLattice.is_c_float(_dlb)):
-            return 'MojoList *', gen._call_expr(
-                'MojoList *', 'mojo_divmod_double',
-                [('double', gen._coerce_to_type(_as_str(_dla), 'double', _as_str(_dlv))),
-                 ('double', gen._coerce_to_type(_as_str(_dlb), 'double', _as_str(_dlv2)))])
 
     # pow(base, exp, mod): real Python's 3-arg modular-exponentiation
     # form -- integer semantics, entirely distinct from the ordinary
@@ -6905,39 +5888,6 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         return 'int64_t', gen._call_expr(
             'int64_t', 'mojo_pow_mod',
             [('int64_t', bv), ('int64_t', ev), ('int64_t', mv)])
-
-    # pow(int, non-negative int) is an INTEGER in Python; the libc
-    # `pow(double, double)` `_KNOWN_SIGS` entry below answered a double, so
-    # `print(pow(2, 10))` printed `1024.0` (min/minmax_args). mojo_ipow is the
-    # same repeated-squaring loop the `**` operator already uses; it is only
-    # valid for a non-negative exponent (a negative one is a FLOAT in Python,
-    # `pow(2, -1) == 0.5`, which the double path below still answers).
-    #
-    # The exponent is CONSTANT-FOLDED, not required to be an IntLiteral: a
-    # spelled-out constant expression (`pow(3, -1 + 3)`) is just as provably
-    # non-negative, and without the fold it took the double path and printed
-    # `9.0` where CPython prints `9` (flow/24). A genuinely runtime exponent
-    # still takes the double path, since its sign is a runtime fact this
-    # static dispatch cannot branch on.
-    _pow_exp_const = None
-    if fname_raw == 'pow' and len(node.args) == 2:
-        if isinstance(node.args[1], gimple_ctypes.IntLiteral):
-            _pow_exp_const = node.args[1].value
-        else:
-            try:
-                from mojo.middle.comptime import eval_const_int as _pow_ev_int
-                _pow_exp_const = _pow_ev_int(node.args[1], {})
-            except Exception:
-                _pow_exp_const = None
-    if (fname_raw == 'pow' and len(node.args) == 2
-            and _pow_exp_const is not None and _pow_exp_const >= 0):
-        _pb, _pv = gen.lower_expr(node.args[0])
-        if gimple_ctypes.TypeLattice.is_int_word(_pb):
-            _pe = gen.lower_expr(node.args[1])
-            return 'int64_t', gen._call_expr(
-                'int64_t', 'mojo_ipow',
-                [('int64_t', gen._to_int64(_pb, _pv)),
-                 ('int64_t', gen._to_int64(_pe[0], _pe[1]))])
 
     # hash(x): was previously only a bare, never-defined forward
     # declaration (`_util_pairs`'s preamble stub) — compiled fine but
@@ -6993,7 +5943,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             and isinstance(node.args[1], gimple_ctypes.StringLiteral)
             and _as_str(node.args[1].value) == '__dict__'):
         ot, ov = gen.lower_expr(node.args[0])
-        vp = gen._new_val('void *', ov if gimple_ctypes.TypeLattice.is_voidp(ot) else f'(void *){ov}')
+        vp = gen._new_val('void *', ov if ot == 'void *' else f'(void *){ov}')
         _isdc = gen._call_expr('int', '_mojo_dispatch_is_dataclass', [('void *', vp)])
         return '_Bool', gen._cmp(_isdc, '!=', '0')
     # Builtin containers (MojoList*, MojoDict*, MojoSet*, MojoStr*,
@@ -7028,7 +5978,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             and not gen._locally_binds_name('hasattr')):
         ot, ov = gen.lower_expr(node.args[0])
         at, av = gen.lower_expr(node.args[1])
-        vp = gen._new_val('void *', ov if gimple_ctypes.TypeLattice.is_voidp(ot) else f'(void *){ov}')
+        vp = gen._new_val('void *', ov if ot == 'void *' else f'(void *){ov}')
         ap = av if gimple_ctypes.TypeLattice.is_cstr(at) else gen._cast('char *', f"{av}")
         build.assign(gen, f'_mojo_getattr_missed', f'0')
         build.assign(gen, f'_mojo_getattr_nothrow', f'1')
@@ -7046,25 +5996,6 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             and not gen._locally_binds_name('enumerate')):
         return _lower_builtin_enumerate_value(gen, node)
 
-    # format(value, spec) is the builtin form of `{value:spec}`; reuse the
-    # same runtime format-spec engine the f-string lowering calls. Without
-    # this it fell through to the generic unknown-call stub and printed
-    # "format: unavailable in compiled mode" (strings/09).
-    if (fname_raw == 'format' and len(node.args) == 2
-            and not gen._locally_binds_name('format')):
-        _pairs = [gen.lower_expr(a) for a in node.args]
-        _vt, _vv = _pairs[0]
-        _st, _sv = _pairs[1]
-        if gimple_ctypes.TypeLattice.is_cstr(_st):
-            if _vt in gimple_ctypes._FLOAT_TYPES:
-                return 'char *', gen._call_expr('char *', 'mojo_fmt_float',
-                    [('double', gen._cast('double', _vv)), ('char *', _sv)])
-            if _vt in gimple_ctypes._SIGNED_INT_TRUE_DIV_TYPES:
-                return 'char *', gen._call_expr('char *', 'mojo_fmt_int',
-                    [('int64_t', gen._to_int64(_vt, _vv)), ('char *', _sv)])
-            if gimple_ctypes.TypeLattice.is_cstr(_vt):
-                return 'char *', gen._call_expr('char *', 'mojo_fmt_str',
-                    [('char *', _vv), ('char *', _sv)])
     # Trivial builtins: lower_expr all args, call runtime fn
     _SIMPLE_BUILTINS = {
         'str':       ('char *',  'mojo_str'),
@@ -7110,7 +6041,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if fname_raw == 'vars' and len(node.args) == 1:
         at, av = gen.lower_expr(node.args[0])
         gen._asdict_dispatch_needed.add(1)
-        vp = av if gimple_ctypes.TypeLattice.is_voidp(at) else gen._cast('void *', f"{av}")
+        vp = av if at == 'void *' else gen._cast('void *', f"{av}")
         return 'MojoDict *', gen._call_expr(
             'MojoDict *', '_mojo_dispatch_asdict', [('void *', vp)])
     if fname_raw == 'getattr' and len(node.args) >= 2:
@@ -7154,12 +6085,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         if gen._rt_classes_made:
             # a run-time class's metaclass / an instance's class, else the struct tag
             return 'int64_t', gen._call_expr('int64_t', 'mojo_type_of', [('int64_t', av64)])
-        _tn_tag = gen._rt_call('int64_t', 'mojo_read_type_tag_safe', [f"{av64}"])
-        # `type(x).__name__` reads only the TAG, and a tag cannot tell a string
-        # word from an integer one — the word can, so carry it across (see
-        # `_lme_name_member`'s tag path).
-        gen._type_tag_words[_as_str(_tn_tag)] = av64
-        return 'int64_t', _tn_tag
+        return 'int64_t', gen._rt_call('int64_t', 'mojo_read_type_tag_safe', [f"{av64}"])
     if fname_raw == 'setattr' and len(node.args) >= 3:
         pairs = [gen.lower_expr(a) for a in node.args[:3]]
         return gen._void_call('_mojo_dispatch_setattr', pairs)
@@ -7208,25 +6134,6 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         _lcm_ctor = getattr(gen, '_local_cname_map', None)
         if _lcm_ctor and _fname_ctor in _lcm_ctor:
             _fname_ctor = _lcm_ctor[_fname_ctor]
-    # ...and the module THIS module's own `from M import K` bound the name
-    # from. `struct_field_types`/`_imported_struct_home` are keyed by bare name
-    # across the whole compile, so when two modules define the same class the
-    # bare name is the FIRST one processed — and `import m1` alone (which does
-    # not bind `K`) is enough to make m1's class win. A bare `K(1, 2)` in a
-    # module whose own `from m2 import K` brought m2's class must construct
-    # m2's, which the collision pass renamed `m2_K`; without this the call
-    # bound m1's one-argument `__init__` and gcc rejected the unit with "too
-    # many arguments to function 'm1_K___init__'" (bugs/CODEGEN_import_name_
-    # resolves_to_a_same_named_class_elsewhere.md). Only a name this module
-    # ITSELF imported is remapped, and only when the home-qualified cname is
-    # one this compile really has a layout for.
-    _own_home_ctor = (getattr(gen, '_own_imported_struct_home', None) or {}).get(_fname_ctor) \
-        or (getattr(gen, '_own_imported_struct_home', None) or {}).get(fname_raw)
-    if _own_home_ctor and _fname_ctor not in getattr(gen, '_local_struct_names', ()):
-        _homed_ctor = _gfs._resolve_struct_cname(gen, _fname_ctor, _own_home_ctor)
-        if (_homed_ctor and _homed_ctor != _fname_ctor
-                and _homed_ctor in gen.struct_field_types):
-            _fname_ctor = _homed_ctor
     if _fname_ctor in gen.struct_field_types:
         # `node.kwargs` (a direct CallExpr field read) NOT
         # `getattr(node, 'kwargs', None)` — the 3-arg getattr lowers to a
@@ -7270,7 +6177,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # must be a `MojoList *` (see _lower_bare_list_ctor for the measured
     # integer erasure this replaces).
     if (fname_raw == 'List'
-            and (gimple_ctypes.TypeLattice.is_word(_ctor_rt) or gimple_ctypes.TypeLattice.is_no_type(_ctor_rt))
+            and gimple_ctypes.TypeLattice.is_word_or_unsolved(_ctor_rt)
             and fname_raw not in gen.var_types
             and fname_raw not in gen.func_param_types
             and fname_raw not in gen.struct_field_types
@@ -7347,8 +6254,8 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if fname_raw in gen._builtin_method_values:
         return gen._lower_builtin_bound_method_call(fname_raw, node)
 
-    _fname_var_ctype = _elem_name(gen.var_types.get(fname_raw)) or gen._global_var_types.get(fname_raw, '')
-    if gimple_ctypes.TypeLattice.is_bound_method(gen._get_actual_type(_fname_var_ctype, fname_raw)):
+    _fname_var_ctype = gen.var_types.get(fname_raw) or gen._global_var_types.get(fname_raw, '')
+    if gen._get_actual_type(_fname_var_ctype, fname_raw) == 'MojoBoundMethod *':
         return gen._lower_bound_method_call(fname_raw, node, _fname_var_ctype)
 
     # A local that has held a `MojoBoundMethod *` in at least one branch
@@ -7509,7 +6416,7 @@ def _lower_builtin_len(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         # freed here. This is the builtin call only: the same `mojo_list_len`
         # also backs truthiness tests, whose operand the caller may reuse, which
         # is why the free lives in this lowering and not in the runtime call.
-        _len_fresh = ((gimple_ctypes.TypeLattice.is_set(at) or gimple_ctypes.TypeLattice.is_dict(at) or gimple_ctypes.TypeLattice.is_list(at))
+        _len_fresh = (at in ('MojoList *', 'MojoDict *', 'MojoSet *')
                       and gen._is_fresh_container_operand(node.args[0], av))
         _len_t = gen._new_val('int64_t', _LEN_FNS[at])
         if _len_fresh:
@@ -7532,13 +6439,7 @@ def _lower_builtin_len(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         if (isinstance(_lit, gimple_ctypes.StringLiteral)
                 and not getattr(_lit, 'is_interpolated', False)
                 and not getattr(_lit, 'is_bytes', False)):
-            # A raw literal keeps its backslashes as characters, and the
-            # compiled string pool emits them doubled; decoding C escapes
-            # here counted r"\n" as one character where CPython says two.
-            if getattr(_lit, 'is_raw', False):
-                _cp = len(_lit.value)
-            else:
-                _cp = len(decode_c_escapes(_lit.value))
+            _cp = len(decode_c_escapes(_lit.value))
             return 'int64_t', gen._new_val('int64_t', str(_cp))
         # A word of unknown kind (`'w'` — bytes value, or `or` of bytes that
         # yields a word): dispatch at runtime through `mojo_len_word`.
@@ -7604,10 +6505,10 @@ def _lower_builtin_len(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         if gimple_ctypes.TypeLattice.is_cstr(actual):
             cp = gen._cast('char *', av)
             return 'int64_t', gen._call_expr('int64_t', 'mojo_strlen', [('char *', cp)])
-        if gimple_ctypes.TypeLattice.is_dict(actual):
+        if actual == 'MojoDict *':
             dp = gen._coerce_to_type('int64_t', 'MojoDict *', av)
             return 'int64_t', gen._rt_call('int64_t', 'mojo_dict_len', [dp])
-        if gimple_ctypes.TypeLattice.is_set(actual):
+        if actual == 'MojoSet *':
             sp = gen._coerce_to_type('int64_t', 'MojoSet *', av)
             return 'int64_t', gen._rt_call('int64_t', 'mojo_set_len', [sp])
         if gimple_ctypes.TypeLattice.is_list(actual):
@@ -7645,8 +6546,7 @@ def _lower_builtin_len(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     return 'int64_t', gen._new_val('int64_t', f'(int64_t)0  /* len() on unsupported type {at} */')
 
 
-def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
-                         obj_node=None) -> str:
+def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str) -> str:
     """Emit the check for `isinstance(x, SingleType)` and return a _Bool
     value name. Factored out of _lower_builtin_isinstance so `isinstance(x,
     (A, B, ...))` (a tuple of types) can OR together one of these per
@@ -7717,7 +6617,7 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
         # SomeNodeType)` during `fire_compiler._scan_yield_bearing`'s
         # generic recursive walk) as well as a semantically wrong result
         # even when it happened not to fault. Statically false, no read.
-        if (gimple_ctypes.TypeLattice.is_set(obj_type) or gimple_ctypes.TypeLattice.is_dict(obj_type) or gimple_ctypes.TypeLattice.is_cstr(obj_type) or gimple_ctypes.TypeLattice.is_list(obj_type)):
+        if obj_type in ('char *', 'MojoList *', 'MojoSet *', 'MojoDict *'):
             return gen._new_val('_Bool', '0')
         if gimple_ctypes.TypeLattice.ends_in_star(obj_type):
             ov_local = gen._ensure_local(obj_type, obj_val)
@@ -7801,25 +6701,10 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
     # self-hosted compiler's generic AST walks, which then pruned every child.
     # The runtime answers it instead (`mojo_isinstance_p`'s int arm).
     _ov_name = _as_str(obj_val)
-    _unknown_word = (gimple_ctypes.TypeLattice.is_c_int(type_name) and gimple_ctypes.TypeLattice.is_word(obj_type)
+    _unknown_word = (type_name == 'int' and gimple_ctypes.TypeLattice.is_word(obj_type)
                      and (gen._word_is_dyn(_ov_name)
                           or _ov_name in gen._dyn_word_locals
-                          or _ov_name in gen._cur_untyped_params))
-    # `isinstance(True, bool)`: a BoolLiteral lowers to a plain C `int` (the
-    # same word an integer literal takes), so the C-type table cannot tell
-    # the two apart and the runtime stub answered False -- where CPython says
-    # True for the literal and False for the int 1 (flow/33's
-    # `not isinstance(item, bool)` then counted a True as an int). The
-    # SOURCE expression's static type can tell: ask `_quick_type`, which
-    # answers `_Bool` for a bool literal and for every name it inferred as a
-    # bool.
-    if obj_node is not None and type_name == _PY_BOOL_TYPE_NAME:
-        try:
-            _bq = _as_str(gen._quick_type(obj_node))
-        except Exception:
-            _bq = ''
-        if gimple_ctypes.TypeLattice.is_bool(_bq):
-            return gen._new_val('_Bool', '1')
+                          or _ov_name in getattr(gen, '_cur_untyped_params', ())))
     if type_name in _SCALAR_TYPE_MATCH and not _unknown_word:
         if obj_type in _SCALAR_TYPE_MATCH[type_name]:
             # `isinstance(t, list)` where `t` may be a TUPLE. A tuple is a
@@ -7872,7 +6757,7 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
             # Python 3.15: `dict` and `frozendict` share MojoDict * but are
             # disjoint types (a frozendict is NOT a dict instance). The
             # frozen flag decides, so the static non-null shortcut is wrong.
-            if gimple_ctypes.TypeLattice.is_dict(obj_type) and type_name in ('dict', 'frozendict'):
+            if obj_type == 'MojoDict *' and type_name in ('dict', 'frozendict'):
                 res = gen._new_temp('int')
                 iv = gen._cast('int64_t', obj_val)
                 gen._rt_into(res, 'mojo_isinstance_p', [iv, f"{type_id}"])
@@ -7912,15 +6797,15 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
         # registered bytes object, so the probe changes no str's answer —
         # exactly the way the `int64_t`-word arm below already goes to
         # `mojo_isinstance_p`.
-        if type_name in ('bytes', 'bytearray') and (gimple_ctypes.TypeLattice.is_voidp(obj_type) or gimple_ctypes.TypeLattice.is_cstr(obj_type)):
+        if type_name in ('bytes', 'bytearray') and obj_type in ('char *', 'void *'):
             res = gen._new_temp('int')
             iv = gen._cast('int64_t', obj_val)
             gen._rt_into(res, 'mojo_isinstance_p', [iv, f"{type_id}"])
             return gen._cast('_Bool', res)
-        if not (gimple_ctypes.TypeLattice.is_word(obj_type) or gimple_ctypes.TypeLattice.is_voidp(obj_type) or gimple_ctypes.TypeLattice.is_no_type(obj_type)):
+        if not (gimple_ctypes.TypeLattice.is_word(obj_type) or gimple_ctypes.TypeLattice.is_voidp(obj_type) or gimple_ctypes.TypeLattice.is_unsolved(obj_type)):
             return gen._new_val('_Bool', '(_Bool)0')
     res = gen._new_temp('int')
-    if (gimple_ctypes.TypeLattice.is_voidp(obj_type) or gimple_ctypes.TypeLattice.is_list(obj_type) or gimple_ctypes.TypeLattice.is_cstr(obj_type) or gimple_ctypes.TypeLattice.is_dict(obj_type) or gimple_ctypes.TypeLattice.is_set(obj_type)) or gimple_ctypes.TypeLattice.ends_in_star(obj_type):
+    if obj_type in ('char *', 'void *', 'MojoDict *', 'MojoList *', 'MojoSet *') or gimple_ctypes.TypeLattice.ends_in_star(obj_type):
         iv  = gen._cast('int64_t', obj_val)
         # `mojo_isinstance_p` (int64_t arg), NOT `mojo_isinstance((int)iv)`:
         # the old cast truncated the pointer to 32 bits so the runtime's
@@ -7960,8 +6845,7 @@ def _lower_builtin_isinstance(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
     t = gen._new_temp('_Bool')
     _single_tn = _isinstance_type_name(type_arg)
     if _single_tn is not None:
-        cmp_t = gen._isinstance_one_type(obj_type, obj_val, _single_tn,
-                                         obj_node=node.args[0])
+        cmp_t = gen._isinstance_one_type(obj_type, obj_val, _single_tn)
         gen._cast_into(t, '_Bool', f"{cmp_t}")
     elif isinstance(type_arg, gimple_ctypes.TupleExpr):
         # isinstance(x, (A, B, ...)) — OR together a per-alternative check
@@ -7980,8 +6864,7 @@ def _lower_builtin_isinstance(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
             # printed the string's ADDRESS — `_t19 = 40139116528 | _t18;`.
             # A raw heap address in emitted code is both invalid C and a
             # per-run difference, since addresses move under ASLR.
-            one = _as_str(gen._isinstance_one_type(obj_type, obj_val, _alt_tn,
-                                                   obj_node=node.args[0]))
+            one = _as_str(gen._isinstance_one_type(obj_type, obj_val, _alt_tn))
             # `|` not `||`: GIMPLE rejects a raw `||` token in a plain
             # assignment RHS ("not valid in GIMPLE") — only simple binary
             # ops are allowed. Bitwise OR on two already-computed _Bool
@@ -8101,7 +6984,7 @@ def _issubclass_refuse_known_nonclass(gen, node, ctype: str) -> None:
     a class word, and the class table already answers 0 for a word that is not
     a class. Literals are refused by their AST shape before lowering.
     """
-    if (gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_dict(ctype) or gimple_ctypes.TypeLattice.is_list(ctype)):
+    if ctype in ('MojoList *', 'MojoDict *', 'MojoSet *'):
         _issubclass_refuse(gen, node, f"statically typed {ctype}")
     if gimple_ctypes.TypeLattice.ends_in_star(ctype) and ctype[:-2] in getattr(gen, 'struct_field_types', {}):
         _issubclass_refuse(gen, node, f"an instance of {ctype[:-2]}")
@@ -8194,73 +7077,6 @@ def _lower_builtin_issubclass(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
     return '_Bool', t
 
 
-def _bare_list_is_single_pass(gen, name) -> bool:
-    """True when `name` is a bare list local bound by `map`/`filter`/`filterfalse`
-    (see `_bind_bare_list_cursor`). A predicate on purpose: the caller used to take the
-    record from `_bind_bare_list_cursor`, which answered None for every other name, and
-    the compiled build does not test that None-or-record result with `is not None`
-    (the `KeyError: cursor` the stage-2 dump of myinterpreter.py hit)."""
-    if name not in itc.single_pass_names(getattr(gen, '_cur_func_body', None)):
-        return False
-    _at = gen._get_actual_type(_elem_name(gen.var_types.get(name, 'int64_t')),
-                               gen._cname(name))
-    return gimple_ctypes.TypeLattice.is_list(_at)
-
-
-def _bind_bare_list_cursor(gen, name) -> dict:
-    """Bind a resumable cursor for a bare `MojoList *` local, lazily.
-    Only called once `_bare_list_is_single_pass` has said yes.
-
-    `map(f, xs)` and `filter(f, xs)` materialize to a list (see
-    `_lower_builtin_map`), so `it = map(...)` is a LIST local that Python
-    still treats as a single-pass iterator. `next(it)` used to refuse: the
-    cursor registry only knew cursors bound by `it = iter(<list>)`. Bind one
-    on first `next()` here, so the following `list(it)` reads what is LEFT.
-
-    Only a name bound from `map`/`filter`/`filterfalse` qualifies. A plain
-    list local is NOT an iterator (`next(xs)` raises TypeError in CPython),
-    and answering it with the first element is the silent wrong value the
-    refusal in `_lc_next_word_receiver` exists to prevent. A non-list name is
-    left alone -- the other next() arms decide it.
-    """
-    _cname = gen._cname(name)
-    _rec = itc.cursor_for(gen, _cname)
-    if _rec is not None:
-        return _rec
-    _cur = gen._new_temp('int64_t')
-    gen._cast_into(_cur, 'int64_t', '0')
-    _full = gen._call_expr('int64_t', 'mojo_list_len', [('MojoList *', _cname)])
-    _elem = gen._elem_of(_cname) or 'int64_t'
-    _rec = {'kind': 'list', 'src': _cname, 'cursor': _cur, 'full': _full,
-            'elem': _elem, 'vct': itc.slot_ctype(_elem)}
-    gen._list_iter_cursor[_cname] = _rec
-    return _rec
-
-
-def _materialize_cursor_remaining(gen, rec) -> tuple[str, str]:
-    """`list(it)` where `it` has a live cursor: the UNCONSUMED tail only."""
-    _res = gen._rt_call('MojoList *', 'mojo_list_new', [])
-    _cur = rec['cursor']
-    _n = gen._new_val('int64_t', rec['full'])
-    _bc = gen._new_bb(); _bb = gen._new_bb(); _bd = gen._new_bb()
-    gen._goto(_bc)
-    gen._emit_label(_bc)
-    gen._cond_goto(gen._cmp(_cur, '<', _n), _bb, _bd)
-    gen._emit_label(_bb)
-    _vct, _val = itc.read_at(gen, rec, _cur)
-    if gimple_ctypes.TypeLattice.is_cstr(_vct):
-        gen._rt_void('mojo_list_append_str', [_res, _val])
-    elif gimple_ctypes.TypeLattice.is_double(_vct):
-        gen._rt_void('mojo_list_append_double', [_res, _val])
-    else:
-        gen._rt_void('mojo_list_append_int', [_res, gen._to_int64(_vct, _val)])
-    gen._copy(_cur, gen._inc_val(_cur))
-    gen._goto(_bc)
-    gen._emit_label(_bd)
-    _elem_put(gen, _res, rec.get('elem') or 'int64_t')
-    return 'MojoList *', _res
-
-
 def _lower_next_iter_cursor(gen, node, rec, args) -> tuple[str, str]:
     """`next(it)` / `next(it, default)` on a resumable iterator local (see
     `_try_bind_iter_cursor`), and the `it.__next__()` spelling of the same
@@ -8341,7 +7157,7 @@ def _lower_next_over_comprehension(gen, node: gimple_ctypes.CallExpr) -> tuple[s
     gen._cond_goto(have, bb_have, bb_empty)
 
     gen._emit_label(bb_have)
-    suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, lv))
+    suf = gimple_ctypes.TypeLattice.list_suffix(elem)
     if suf == 'str':
         first = gen._rt_call('char *', 'mojo_list_get_str', [lv, zero])
         gen._safe_coerce_emit('char *', elem, first, result)
@@ -8422,17 +7238,14 @@ def _lower_next_iter_container(gen, node: gimple_ctypes.CallExpr) -> tuple[str, 
         _dict_items_val = gen._dict_items_val_elems[av] or 'int64_t'
     else:
         elem = gen._elem_of(av) or 'int64_t'
-    suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, av))
-    if gimple_ctypes.TypeLattice.is_set(at):
+    suf = gimple_ctypes.TypeLattice.list_suffix(elem)
+    if at == 'MojoSet *':
         src = gen._rt_call('MojoList *', 'mojo_set_to_list', [av])
     else:
         src = av
     result = gen._new_temp(elem)
     if _dict_items_val is not None:
-        # Slot 0 is the key OBJECT, so its type is the dict's key domain — not
-        # the `char *` this recorded unconditionally (`_dict_key_list_elem`).
-        _dik, _ = ginf._dict_key_list_elem(gen, av)
-        gen._tuple_slot_types[result] = [_dik, _dict_items_val]
+        gen._tuple_slot_types[result] = ['char *', _dict_items_val]
     n_t = gen._rt_call('int64_t', 'mojo_list_len', [f"{src}"])
     zero = gen._new_val('int64_t', "(int64_t)0")
     have = gen._cmp(n_t, '>', zero)
@@ -8521,7 +7334,7 @@ def _lower_next_struct_iter(gen, node: gimple_ctypes.CallExpr, recv_t: str,
             f"one-argument form inside a `with assert_raises()` / "
             f"try-except, or a `for` loop.")
     vct = gen.func_return_types.get(next_fn, 'int64_t')
-    if gimple_ctypes.TypeLattice.is_void(vct):
+    if vct == 'void':
         vct = 'int64_t'
     return vct, gen._call_expr(vct, next_fn, [(recv_t, recv_v)])
 
@@ -8532,7 +7345,7 @@ def _lower_builtin_all_any(gen, fname_raw: str, node: gimple_ctypes.CallExpr) ->
     at, av = gen.lower_expr(node.args[0])
     _refuse_namedtuple_tuple_use(gen, at, f'calling {fname_raw} on')
     t = gen._new_temp('int')
-    if gimple_ctypes.TypeLattice.is_bytes(at):
+    if at == 'MojoBytes *':
         # Checked BEFORE the pointer branch below, which `at.endswith(' *')`
         # would otherwise claim: a `bytes` value is a `MojoBytes *`, and it
         # was being handed to _materialize_as_list, which built an EMPTY
@@ -8543,7 +7356,7 @@ def _lower_builtin_all_any(gen, fname_raw: str, node: gimple_ctypes.CallExpr) ->
         # because the representation is not a MojoList.
         bf = 'mojo_bytes_all' if fname_raw == 'all' else 'mojo_bytes_any'
         gen._emit_call('int', t, bf, [('MojoBytes *', av)])
-    elif (gimple_ctypes.TypeLattice.is_list(at) or gimple_ctypes.TypeLattice.is_dict(at) or gimple_ctypes.TypeLattice.is_set(at)
+    elif (gimple_ctypes.TypeLattice.is_list(at) or at == 'MojoDict *' or at == 'MojoSet *'
           or (gimple_ctypes.TypeLattice.is_int_word_or_bool(at) or gimple_ctypes.TypeLattice.is_cstr(at) or gimple_ctypes.TypeLattice.is_str(at))
           or gimple_ctypes.TypeLattice.ends_in_star(at)):
         # DESIGN.html R1/R5: dict/set materialization (all(d)/any(s) over a
@@ -8625,47 +7438,10 @@ def _callable_return_elem_type(gen, fn_expr) -> str:
     return 'int64_t'
 
 
-def _bind_callable_param_types(gen, fn_expr, types: list) -> dict:
-    """Bind a callable EXPRESSION's own parameter NAMES to the types their
-    arguments have at this synthesized call, in POSITIONAL order, and record
-    the same types ON THE NODE so the lifted function it becomes is given
-    them too. `types` is per parameter; a parameter past the end keeps
-    `int64_t`.
-
-    One consumer of the mechanism, two spellings of the binding: the
-    single-iterable `map`/`filter` path passes one type for every parameter
-    (`_bind_callable_element_param`), the multi-iterable `map(f, xs, ys)`
-    passes one per iterable, because `a` and `b` really are read from
-    different lists (see `_lower_builtin_map`).
-
-    The rest of the contract is `_bind_callable_element_param`'s: the live
-    `var_types` binding keeps a lambda's FORWARD DECLARATION in step with its
-    definition (a container-typed param declared `int64_t f(int64_t)` in one
-    place and `int64_t f(MojoList *)` in the other is a GCC "conflicting
-    types"), and the node stamp (`_call_site_param_types`) carries the fact
-    about THIS call to the lifted function, whose own parameter resolution is
-    usage-based. Plain loops, NOT comprehensions: a comprehension whose
-    target unpacks a `list[tuple[str, str]]` boxes BOTH slots to int64_t on
-    the self-hosted compiled path (see `_lower_LambdaExpr`'s own `syn_params`
-    loop for the same reason)."""
-    saved: dict = {}
-    if isinstance(fn_expr, gimple_ctypes.LambdaExpr):
-        _stamp: dict = {}
-        _i = 0
-        for _pn, _pd in fn_expr.params:
-            _t = types[_i] if _i < len(types) else 'int64_t'
-            saved[_pn] = _elem_name(gen.var_types.get(_pn, None))
-            _var_put(gen, _pn, _t)
-            _stamp[_pn] = _t
-            _i = _i + 1
-        fn_expr._call_site_param_types = _stamp
-    return saved
-
-
 def _bind_callable_element_param(gen, fn_expr, kelem_t: str) -> dict:
-    """Bind EVERY parameter of `fn_expr` to the element type `kelem_t` for
-    the duration of one synthesized call, and record that type ON THE NODE so
-    the lifted function it becomes can be given it too.
+    """Bind `fn_expr`'s own parameter NAMES to the element type `kelem_t`
+    for the duration of one synthesized call, and record that type ON THE
+    NODE so the lifted function it becomes can be given it too.
 
     Two consumers, one binding:
 
@@ -8695,15 +7471,23 @@ def _bind_callable_element_param(gen, fn_expr, kelem_t: str) -> dict:
     `_lower_LambdaExpr` may lift each one separately. Same convention as
     `node._callable_ret`.
 
+    Plain loops, NOT comprehensions: a comprehension whose target unpacks a
+    `list[tuple[str, str]]` boxes BOTH slots to int64_t on the self-hosted
+    compiled path (see `_lower_LambdaExpr`'s own `syn_params` loop for the
+    same reason).
+
     Returns the saved `var_types` entries for
     `_unbind_callable_element_param`, and `{}` for a non-lambda callee.
     """
-    if not isinstance(fn_expr, gimple_ctypes.LambdaExpr):
-        return {}
-    _types: list = []
-    for _pn, _pd in fn_expr.params:
-        _types.append(kelem_t)
-    return _bind_callable_param_types(gen, fn_expr, _types)
+    saved: dict = {}
+    if isinstance(fn_expr, gimple_ctypes.LambdaExpr):
+        _stamp: dict = {}
+        for _pn, _pd in fn_expr.params:
+            saved[_pn] = gen.var_types.get(_pn, None)
+            gen.var_types[_pn] = kelem_t
+            _stamp[_pn] = kelem_t
+        fn_expr._call_site_param_types = _stamp
+    return saved
 
 
 def _unbind_callable_element_param(gen, fn_expr, saved: dict) -> None:
@@ -8714,7 +7498,7 @@ def _unbind_callable_element_param(gen, fn_expr, saved: dict) -> None:
         if _old_t is None:
             gen.var_types.pop(_pn, None)
         else:
-            _var_put(gen, _pn, _old_t)
+            gen.var_types[_pn] = _old_t
 
 
 def _carry_elem_types(gen, src: str, dst: str) -> None:
@@ -8731,7 +7515,7 @@ def _carry_elem_types(gen, src: str, dst: str) -> None:
     if src == dst:
         return
     if src in gen._elem_types:
-        _elem_put(gen, dst, gen._elem_types[src])
+        gen._elem_types[dst] = gen._elem_types[src]
     if src in gen._nested_elem_types:
         gen._nested_elem_types[dst] = gen._nested_elem_types[src]
 
@@ -8766,7 +7550,7 @@ def _resolve_container_kind(gen, at: str, av: str) -> tuple[str, str]:
     """
     if gimple_ctypes.TypeLattice.is_int_word_or_voidp(at):
         _known = gen._actual_types.get(av) or ''
-        if (gimple_ctypes.TypeLattice.is_set(_known) or gimple_ctypes.TypeLattice.is_dict(_known) or gimple_ctypes.TypeLattice.is_list(_known)):
+        if _known in ('MojoList *', 'MojoSet *', 'MojoDict *'):
             _cast = gen._coerce_to_type(at, _known, av)
             _carry_elem_types(gen, av, _cast)
             return _known, _cast
@@ -8775,8 +7559,7 @@ def _resolve_container_kind(gen, at: str, av: str) -> tuple[str, str]:
 
 def _build_per_element_list(gen, fn_expr, it_val: str, elem: str | None,
                             keep: str = 'map',
-                            var_prefix: str = '_fcall_elem',
-                            more: list = None):
+                            var_prefix: str = '_fcall_elem'):
     """New MojoList built by applying `fn_expr` to each element of `it_val`,
     selected by `keep`:
 
@@ -8804,111 +7587,37 @@ def _build_per_element_list(gen, fn_expr, it_val: str, elem: str | None,
     appends — and both append the INPUT element, never the verdict: appending
     the verdict (as `'map'` does with its result) made
     `filter(lambda v: v > 1, [1, 2, 3])` produce `[1, 1]`.
-
-    `more` is the `(value, element type)` of every FURTHER iterable of a
-    multi-iterable `map` (`map(f, xs, ys)`), in source order after `it_val`:
-    the callee is called with ONE argument per iterable, bound positionally
-    like Python's own `map`, and the walk stops at the SHORTEST input, which
-    is `zip`'s rule. `keep` only ever reads the first iterable (filter takes
-    exactly one), so it ignores `more`.
     """
     _keeps_element = keep in ('truthy', 'falsy')
-    # The iterables in Python's order: the callee binds its parameters to
-    # them positionally, so this order is part of the semantics.
-    _iters: list = [(it_val, elem)]
-    if more:
-        for _m in more:
-            _iters.append(_m)
-    _n_iter = len(_iters)
     # Unique per call: `_declare_var` is first-decl-wins, so two `map`/`filter`
     # calls in one function would otherwise share the first one's element type
     # and emit a conflicting-types error.
-    _base = f'{var_prefix}_{gen.temp_counter}'
+    _kvar = f'{var_prefix}_{gen.temp_counter}'
     gen.temp_counter += 1
-    # One element local and one element C type per iterable. `_first_t` is
-    # also the INPUT element's type the keep-element append reads.
-    _vars: list = []
-    _ctypes: list = []
-    _reads64: list = []
-    _kinded_flags: list = []
-    _first_t = 'int64_t'
-    for _i in range(_n_iter):
-        _iv = _as_str(_iters[_i][0])
-        _ie = _iters[_i][1]
-        _kt = 'int64_t'
-        if gimple_ctypes.TypeLattice.is_double(_ie):
-            _kt = 'double'
-        elif _ie and gimple_ctypes.TypeLattice.ends_in_star(_ie):
-            _kt = _ie
-        # A list that describes its slots PER SLOT (a heterogeneous literal,
-        # a `struct.unpack` of a mixed format, a copy of one) has no single
-        # element accessor: the promoted element type says `char *` for
-        # `[1, "a", None]`, and reading the int slot through it handed the
-        # callee `(char *)-1` (funcs/16's `map(lambda x: str(x) + "!", ...)`
-        # printed `''` for both the 1 and the None). The kinded read is the
-        # one rule the `for` statement, `enumerate` and the comprehension
-        # clause already share (`loops_shared.loop_elem_needs_kinded_read`);
-        # the loop variable is then the kind-neutral word, which is what the
-        # callee's parameter is stamped with below.
-        _kinded = _gls.loop_elem_needs_kinded_read(gen, _iv, _iv)
-        if _kinded:
-            _kt = 'int64_t'
-        if _i == 0:
-            _first_t = _kt
-        _vars.append(f'{_base}_{_i}')
-        _ctypes.append(_kt)
-        _kinded_flags.append(_kinded)
+    _kelem_t = 'int64_t'
+    if gimple_ctypes.TypeLattice.is_double(elem):
+        _kelem_t = 'double'
+    elif elem and gimple_ctypes.TypeLattice.ends_in_star(elem):
+        _kelem_t = elem
     res = gen._new_temp('MojoList *')
     gen._rt_into(res, 'mojo_list_new', [])
-    # The shortest input decides the walk (zip's rule).
-    klen = gen._rt_call('int64_t', 'mojo_list_len', [_as_str(_iters[0][0])])
-    for _i in range(1, _n_iter):
-        _nl = gen._rt_call('int64_t', 'mojo_list_len', [_as_str(_iters[_i][0])])
-        _cmp = gen._cmp(_nl, '<', klen)
-        klen = gen._select_val('int64_t', '_Bool', _cmp, _nl, klen)
+    klen = gen._rt_call('int64_t', 'mojo_list_len', [it_val])
     kidx = gen._new_val('int64_t', '(int64_t)0')
     bb_cond = gen._new_bb(); bb_body = gen._new_bb(); bb_after = gen._new_bb()
     gen._loop_head(kidx, klen, bb_cond, bb_body, '', bb_after, False)
-    for _i in range(_n_iter):
-        _iv = _as_str(_iters[_i][0])
-        _kt = _ctypes[_i]
-        _kv = _vars[_i]
-        _read64 = gen._rt_call('int64_t', 'mojo_list_get_int', [_iv, kidx])
-        _reads64.append(_read64)
-        if _kinded_flags[_i]:
-            # The same read the `for` statement takes (`_gen_for_list`'s tagged
-            # read): a plain `mojo_list_get_boxed` leaves an int slot's ZERO
-            # bare, and the one ambiguous word is then None/absent to every
-            # kind test -- `filter(lambda x: isinstance(x, int), [0, 1])`
-            # dropped the 0 (funcs/17). A list of CALLABLES keeps the plain
-            # read for the reason `_gen_for_list` documents: its int slot is a
-            # function pointer and the integer VALUE box would be called.
-            if gen._container_callable_ret.get(_iv):
-                _read = gen._rt_call('int64_t', 'mojo_list_get_boxed', [_iv, kidx])
-            else:
-                _read = gen._rt_call('int64_t', 'mojo_list_get_boxed_tagged',
-                                     [_iv, kidx])
-        elif gimple_ctypes.TypeLattice.is_double(_kt):
-            _read = gen._rt_call('double', 'mojo_list_get_double', [_iv, kidx])
-        elif gimple_ctypes.TypeLattice.is_word(_kt):
-            _read = _read64
-        else:
-            _read = gen._coerce_to_type('int64_t', _kt, _read64)
-        gen._declare_var(_kv, _kt)
-        gen._copy(f"{gen._cname(_kv)}", f"{_read}")
-        if _kinded_flags[_i]:
-            # The element is a word whose kind only the box carries: mark it so
-            # the callee's body (and this loop's own consumers) dispatch on it
-            # (`mojo_str_word_fresh` for `str(x)`, `mojo_add_words` for `+`).
-            gen._word_mark_boxed(_kv)
-            gen._word_mark_dyn(_kv)
-    _saved_param_types = _bind_callable_param_types(gen, fn_expr, _ctypes)
+    _read64 = gen._rt_call('int64_t', 'mojo_list_get_int', [it_val, kidx])
+    if gimple_ctypes.TypeLattice.is_double(_kelem_t):
+        _read = gen._rt_call('double', 'mojo_list_get_double', [it_val, kidx])
+    elif gimple_ctypes.TypeLattice.is_word(_kelem_t):
+        _read = _read64
+    else:
+        _read = gen._coerce_to_type('int64_t', _kelem_t, _read64)
+    gen._declare_var(_kvar, _kelem_t)
+    gen._copy(f"{gen._cname(_kvar)}", f"{_read}")
+    _saved_param_types = _bind_callable_element_param(gen, fn_expr, _kelem_t)
     try:
-        _call_args: list = []
-        for _i in range(_n_iter):
-            _call_args.append(gimple_ctypes.IdentExpr(_vars[_i]))
         kret_t, kret_v = gen.lower_expr(gimple_ctypes.CallExpr(
-            func=fn_expr, args=_call_args,
+            func=fn_expr, args=[gimple_ctypes.IdentExpr(_kvar)],
             line=getattr(fn_expr, 'line', 0), col=getattr(fn_expr, 'col', 0)))
     finally:
         _unbind_callable_element_param(gen, fn_expr, _saved_param_types)
@@ -8916,75 +7625,30 @@ def _build_per_element_list(gen, fn_expr, it_val: str, elem: str | None,
         # The predicate's verdict selects the element; `'falsy'` is
         # `itertools.filterfalse`, which keeps exactly the elements whose
         # verdict is FALSE, so its yes-branch is the negated test.
-        #
-        # A verdict that is a WORD OF UNKNOWN KIND (`lambda x: x` — the
-        # element itself, whose kind the runtime knows: "" is a string
-        # pointer, 0.0 a double box, None the None box) is tested with
-        # PYTHON truthiness (`mojo_truthy_word`), not `word != 0`: an empty
-        # string is a live non-zero pointer, so `filter(lambda x: x, [0, 1,
-        # -2, "", "x", None, False, 7])` kept the `""` (funcs/17).
-        _verdict = kret_v
-        if (gimple_ctypes.TypeLattice.is_word(kret_t)
-                and gen._word_is_dyn(kret_v)):
-            _verdict = gen._rt_call('int', 'mojo_truthy_word', [kret_v])
         bb_yes = gen._new_bb(); bb_no = gen._new_bb()
         if keep == 'falsy':
-            _t = gen._cmp(f'({_verdict})', '==', '0')
+            _t = gen._cmp(f'({kret_v})', '==', '0')
         else:
-            _t = gen._cmp(f'({_verdict})', '!=', '0')
+            _t = gen._cmp(f'({kret_v})', '!=', '0')
         gen._cond_goto(_t, bb_yes, bb_no)
         gen._emit_label(bb_yes)
-        if gimple_ctypes.TypeLattice.is_double(_first_t):
+        if gimple_ctypes.TypeLattice.is_double(_kelem_t):
             gen._void_call('mojo_list_append_double',
-                           [('MojoList *', res), ('double', gen._cname(_vars[0]))])
-        elif gimple_ctypes.TypeLattice.is_word(_first_t):
-            if _kinded_flags[0]:
-                # The element is a tagged word: append it as the word so the
-                # list records each slot's kind. `append_int` unboxed the 0's
-                # integer VALUE box and the row-less result then printed that
-                # slot through the None-sentinel heuristic (`[None, 1, -2,
-                # False, 7]`, funcs/17).
-                gen._void_call('mojo_list_append_word',
-                               [('MojoList *', res),
-                                ('int64_t', gen._cname(_vars[0]))])
-                gen._struct_slot_kinds[res] = ginf._RuntimeKinded(['int', 'str'])
-                gen._word_mark_slot_kinds(res)
-            else:
-                gen._void_call('mojo_list_append_int',
-                               [('MojoList *', res), ('int64_t', gen._cname(_vars[0]))])
+                           [('MojoList *', res), ('double', gen._cname(_kvar))])
+        elif gimple_ctypes.TypeLattice.is_word(_kelem_t):
+            gen._void_call('mojo_list_append_int',
+                           [('MojoList *', res), ('int64_t', gen._cname(_kvar))])
         else:
             # A container element keeps its pointer: the accessor hands back
             # an int64_t slot, which is exactly what the append takes.
             gen._void_call('mojo_list_append_int',
-                           [('MojoList *', res),
-                            ('int64_t', _as_str(_reads64[0]))])
+                           [('MojoList *', res), ('int64_t', _read64)])
         gen._emit_label(bb_no)
     elif gimple_ctypes.TypeLattice.is_cstr(kret_t):
         gen._void_call('mojo_list_append_str', [('MojoList *', res), ('char *', kret_v)])
     else:
         _kret = gen._to_int64(kret_t, kret_v)
         gen._void_call('mojo_list_append_int', [('MojoList *', res), ('int64_t', _kret)])
-    # The RESULT's element type is what the append arm just stored, which is
-    # the one fact the caller cannot re-derive: `map`'s callee returns through
-    # a function VALUE, and `list()` copies this record onto the copy it
-    # builds (`_lower_ctor_from_iterable`'s `_copy_src` hand-off), so a record
-    # of `int64_t` for a string-returning callee printed `list(map(lambda s:
-    # s.upper(), xs))` as the elements' ADDRESSES (funcs/16). The verdict is
-    # this function's own — `kret_t` from the call it lowered — not a second
-    # guess made by the caller.
-    _res_elem = 'int64_t'
-    if _keeps_element:
-        _res_elem = _first_t
-    elif gimple_ctypes.TypeLattice.is_cstr(kret_t):
-        _res_elem = 'char *'
-    elif gimple_ctypes.TypeLattice.is_double(kret_t):
-        _res_elem = 'double'
-    elif gimple_ctypes.TypeLattice.is_bool(kret_t):
-        # A predicate (`map(lambda x: x == 0, ...)`) returns a Python bool:
-        # the slot holds 0/1, so only the recorded kind can make the repr say
-        # True/False (`mojo_repr_list_bools`, funcs/16's last line).
-        _res_elem = '_Bool'
-    _elem_put(gen, res, _res_elem)
     gen._loop_tail(kidx, bb_cond, '', bb_after, False)
     return res
 
@@ -8995,32 +7659,21 @@ def _lower_builtin_map(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     what every call site in this codebase consumes — the same trade
     `_lower_builtin_reversed` documents for `reversed`.
 
-    Python's multi-iterable form (`map(f, xs, ys)`) is lowered too: the walk
-    stops at the shortest input and `f` is called with one argument per
-    iterable, bound positionally. Before this it fell through to
-    BUILTIN_VALUE_MAP's `mojo_map`, which is an identity STUB — so
-    `list(map(lambda a, b: a + b, [1, 2, 3], [10, 20, 30]))` printed the
-    FIRST list, `[1, 2, 3]`, where CPython prints `[11, 22, 33]` (funcs/16).
-    A silent wrong answer is worse than `_lower_builtin_map`'s old honest
-    refusal, which is why the gate below now admits every arity.
+    Python allows several iterables (`map(f, xs, ys)`); only the one-iterable
+    form is lowered, and the rest is an honest refusal rather than a silent
+    wrong answer.
     """
-    if len(node.args) < 2:
+    if len(node.args) != 2:
         raise RuntimeError(
-            f"map() with {len(node.args)} argument(s) is not supported "
-            f"(map(f, xs[, ys, ...]))")
+            f"map() with {len(node.args)} iterables is not supported yet "
+            f"(only map(f, xs))")
     fn_expr = node.args[0]
-    _more: list = []
-    _at, _av = gen.lower_expr(node.args[1])
-    if not gimple_ctypes.TypeLattice.is_list(_at):
-        _av = gen._materialize_as_list(_at, _av)
-    for _ai in range(2, len(node.args)):
-        _bt, _bv = gen.lower_expr(node.args[_ai])
-        if not gimple_ctypes.TypeLattice.is_list(_bt):
-            _bv = gen._materialize_as_list(_bt, _bv)
-        _more.append((_bv, gen._elem_of(_bv)))
-    elem = gen._elem_of(_av)
-    res = _build_per_element_list(gen, fn_expr, _av, elem, var_prefix='_map_elem',
-                                  more=_more)
+    at, av = gen.lower_expr(node.args[1])
+    if not gimple_ctypes.TypeLattice.is_list(at):
+        av = gen._materialize_as_list(at, av)
+    elem = gen._elem_of(av)
+    res = _build_per_element_list(gen, fn_expr, av, elem, var_prefix='_map_elem')
+    gen._elem_types[res] = _callable_return_elem_type(gen, fn_expr)
     return 'MojoList *', res
 
 
@@ -9071,7 +7724,7 @@ def _lower_predicate_filter(gen, node: gimple_ctypes.CallExpr, keep: str,
     res = _build_per_element_list(gen, fn_expr, av, elem, keep=keep,
                                   var_prefix='_filter_elem')
     if elem and not gimple_ctypes.TypeLattice.is_word(elem):
-        _elem_put(gen, res, elem)
+        gen._elem_types[res] = elem
     return 'MojoList *', res
 
 
@@ -9115,26 +7768,13 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
         _kelem_t = 'double'
     elif elem and gimple_ctypes.TypeLattice.ends_in_star(elem):
         _kelem_t = elem
-    # A list that records its OWN per-slot kinds (a set materialized by
-    # `mojo_set_to_list`, a heterogeneous literal) must be read BOXED: its
-    # `_elem_of` is one uniform ctype — `char *` for a set holding a string
-    # beside an int and a None — so the plain accessor below read the int 0
-    # and the None word as a NULL `char *`, every key became "", and the
-    # `key=str` order was the input order (`sorted({0, "", None},
-    # key=str)`, containers/26_set_add_discard). The boxed word keeps each
-    # slot's kind, and `str()` renders it by that kind (see
-    # `_stringify_value`'s `_word_may_be_box` arm).
-    _kinds_vals = gen._word_has_slot_kinds(av)
-    if _kinds_vals:
-        _kelem_t = 'int64_t'
     keys = gen._new_temp('MojoList *')
     gen._rt_into(keys, 'mojo_list_new', [])
     klen = gen._rt_call('int64_t', 'mojo_list_len', [av])
     kidx = gen._new_val('int64_t', '(int64_t)0')
     bb_cond = gen._new_bb(); bb_body = gen._new_bb(); bb_after = gen._new_bb()
     gen._loop_head(kidx, klen, bb_cond, bb_body, '', bb_after, False)
-    _read64 = gen._rt_call('int64_t', 'mojo_list_get_boxed' if _kinds_vals
-                           else 'mojo_list_get_int', [av, kidx])
+    _read64 = gen._rt_call('int64_t', 'mojo_list_get_int', [av, kidx])
     if gimple_ctypes.TypeLattice.is_double(_kelem_t):
         _read = gen._rt_call('double', 'mojo_list_get_double', [av, kidx])
     elif gimple_ctypes.TypeLattice.is_word(_kelem_t):
@@ -9142,8 +7782,6 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
     else:
         _read = gen._coerce_to_type('int64_t', _kelem_t, _read64)
     gen._declare_var(_kvar, _kelem_t)
-    if _kinds_vals:
-        gen._word_mark_boxed(gen._cname(_kvar))
     gen._copy(f"{gen._cname(_kvar)}", f"{_read}")
     # The element is a TUPLE when the list records per-slot types for its
     # elements. Bind that record to the lambda's own parameter name for the
@@ -9155,11 +7793,6 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
     # keyed by value name, and a parameter name is not unique across the
     # functions one compile emits.
     _elem_slots = gen._tuple_slot_types.get(av)
-    if _elem_slots is None:
-        # A named local bound to a list literal of same-shape tuples (see
-        # resolve_shared._list_literal_tuple_slots): its slot types are the
-        # static record the lambda's tuple parameter reads through.
-        _elem_slots = gen._prepass_local_tuple_slots.get(av)
     _slot_param = ''
     _slot_had = False
     _slot_old = None
@@ -9192,15 +7825,7 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
         # `s` the call itself was just made with.
         if (isinstance(key_expr, gimple_ctypes.LambdaExpr) and not gimple_ctypes.TypeLattice.is_cstr(kret_t)
                 and gimple_ctypes.TypeLattice.is_cstr(gen._quick_type(key_expr.body))):
-            # A WORD result may be a str BOX (the lambda's `p[0]` is a boxed
-            # read when the tuple records per-slot kinds), and a raw cast would
-            # key the sort on the box's memory. `mojo_word_cstr_value` unboxes
-            # a str box to its pointer and passes a bare pointer through.
-            if gimple_ctypes.TypeLattice.is_word(kret_t):
-                kret_v = gen._call_expr('char *', 'mojo_word_cstr_value',
-                                        [('int64_t', kret_v)])
-            else:
-                kret_v = gen._coerce_to_type(kret_t, 'char *', kret_v)
+            kret_v = gen._coerce_to_type(kret_t, 'char *', kret_v)
             kret_t = 'char *'
     finally:
         _unbind_callable_element_param(gen, key_expr, _saved_param_types)
@@ -9225,18 +7850,12 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
     _key_kind = ''
     if gimple_ctypes.TypeLattice.is_cstr(kret_t):
         gen._void_call('mojo_list_append_str', [('MojoList *', keys), ('char *', kret_v)])
-        _elem_put(gen, keys, 'char *')
+        gen._elem_types[keys] = 'char *'
         _key_kind = "'p'"
     elif kret_t in gimple_ctypes._FLOAT_TYPES:
         _kdbl = kret_v if gimple_ctypes.TypeLattice.is_double(kret_t) else gen._coerce_to_type(kret_t, 'double', kret_v)
         gen._void_call('mojo_list_append_double', [('MojoList *', keys), ('double', _kdbl)])
         _key_kind = "'d'"
-    elif gimple_ctypes.TypeLattice.is_list(kret_t):
-        # A tuple or list key: appended as the container, recorded under the nested kind so
-        # the ordering is elementwise. Appended by address, its order was the allocation order.
-        _kcont = gen._coerce_to_type(kret_t, 'MojoList *', kret_v)
-        gen._void_call('mojo_list_append_list_key', [('MojoList *', keys), ('MojoList *', _kcont)])
-        _key_kind = "'l'"
     else:
         kret = gen._to_int64(kret_t, kret_v)
         gen._void_call('mojo_list_append_int', [('MojoList *', keys), ('int64_t', kret)])
@@ -9286,28 +7905,20 @@ def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool):
         res_t, res_v = res
         out = gen._call_expr('MojoList *', 'mojo_list_reversed', [(res_t, res_v)])
         if elem and not gimple_ctypes.TypeLattice.is_word(elem):
-            _elem_put(gen, out, elem)
+            gen._elem_types[out] = elem
         return 'MojoList *', out
 
     res = gen._call_expr('MojoList *', 'mojo_sorted_by_keys',
                          [('MojoList *', av), ('MojoList *', keys_val),
                           ('int', '1' if reverse else '0')])
     if elem and not gimple_ctypes.TypeLattice.is_word(elem):
-        _elem_put(gen, res, elem)
+        gen._elem_types[res] = elem
     # sorted() only reorders: the pair shape of a `d.items()` list and the
     # slot types of a list of tuples ride along, so `for k, v in sorted(
     # d.items(), key=...)` unpacks with the same accessors `for k, v in
     # d.items()` does.
     if av in gen._dict_items_val_elems:
         gen._dict_items_val_elems[res] = gen._dict_items_val_elems[av]
-    # ...and the KEY half of the pair shape, on the same route: slot 0's
-    # accessor is decided from these two sets (`_tuple_unpack_slot_elems`), so
-    # a keyed sort of an int- or tuple-keyed `.items()` list must carry them or
-    # the unpack reads an integer key as a `char *`.
-    if av in gen._dict_items_int_keys:
-        gen._dict_items_int_keys.add(res)
-    if av in gen._dict_items_mixed_keys:
-        gen._dict_items_mixed_keys.add(res)
     if av in gen._nested_elem_types:
         gen._nested_elem_types[res] = gen._nested_elem_types[av]
     return 'MojoList *', res
@@ -9323,40 +7934,14 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
     the first element of the keys' DESCENDING stable order and `min` of the
     ascending one, which is the first extreme element, as Python returns."""
     key_expr = None
-    default_expr = None
     for _k, _v in (getattr(node, 'kwargs', []) or []):
         if _k == 'key':
             key_expr = _v
-        elif _k == 'default':
-            default_expr = _v
     at, av = _as_str(arg_pairs[0][0]), _as_str(arg_pairs[0][1])
-    # `min(a, b, key=f)` — the MULTI-ARGUMENT form: the key is applied to
-    # each ARGUMENT (not to the elements of an iterable) and the extreme
-    # ARGUMENT is returned unchanged. It used to fall through to the scalar
-    # ternary fold, which ignores keywords, so `min((2, 9), (2, 3), key=lambda
-    # t: t[1])` answered the packed list's address (funcs/18 printed `0` for
-    # CPython's `(2, 3)`). Packing the arguments into one list with their
-    # per-slot kinds lets the same key/sort/select tail answer it, and the
-    # kinded read keeps each argument's own type (a str argument stays a
-    # string, a tuple stays a list).
-    _packed_args = len(arg_pairs) > 1
-    _elem = None
-    if _packed_args:
-        _lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
-        _kbytes: list = []
-        for _ap in arg_pairs:
-            _kbytes.append(_append_vararg_element(
-                gen, _lst, _as_str(_ap[0]), _as_str(_ap[1])))
-        _pack_vararg_kinds(gen, _lst, ''.join(_kbytes))
-        gen._word_mark_slot_kinds(_lst)
-        av = _lst
-        _elem = 'int64_t'
-    else:
-        at, av = _resolve_container_kind(gen, at, av)
-        if at not in _LIST_CTYPES:
-            av = gen._materialize_as_list(at, av)
-        _elem = gen._elem_of(av)
-    elem = _elem
+    at, av = _resolve_container_kind(gen, at, av)
+    if at not in _LIST_CTYPES:
+        av = gen._materialize_as_list(at, av)
+    elem = gen._elem_of(av)
     keys_val = _build_sort_keys(gen, av, elem, key_expr)
     if keys_val == 'NULL':
         return None
@@ -9364,43 +7949,6 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
                          [('MojoList *', av), ('MojoList *', keys_val),
                           ('int', '1' if fname_raw == 'max' else '0')])
     zero = gen._new_val('int64_t', '(int64_t)0')
-    if default_expr is not None:
-        # `min(xs, key=f, default=d)` / `max(...)`: the default answers an
-        # EMPTY iterable. Without this arm the keyword was dropped and the
-        # element read below indexed slot 0 of an empty sorted list, answering
-        # 0 (containers/29's `max([], default=...)` sibling; measured with
-        # `min([], key=abs, default=5)`). Both branch values are the same
-        # KINDED WORD the unkeyed arm builds — the winning element's own kind
-        # from `mojo_list_get_boxed`, the default's from `box_word_value` —
-        # because the winner is the argument itself in Python, not a value
-        # converted to the list's element type.
-        dt, dv = gen.lower_expr(default_expr)
-        res = gen._new_temp('int64_t')
-        n = gen._new_temp('int64_t')
-        gen._rt_into(n, 'mojo_list_len', [f"{srt}"])
-        empty = gen._cmp(n, '==', zero)
-        bb_empty = gen._new_bb(); bb_value = gen._new_bb(); bb_after = gen._new_bb()
-        gen._cond_goto(empty, bb_empty, bb_value)
-        gen._emit_label(bb_empty)
-        _dv, _ = ginf.box_word_value(gen, default_expr, dt, dv)
-        gen._copy(res, _dv)
-        gen._goto(bb_after)
-        gen._emit_label(bb_value)
-        _w = gen._call_expr('int64_t', 'mojo_list_get_boxed',
-                            [('MojoList *', srt), ('int64_t', zero)])
-        gen._copy(res, _w)
-        gen._goto(bb_after)
-        gen._emit_label(bb_after)
-        gen._word_mark_boxed(res)
-        gen._word_mark_dyn(res)
-        return 'int64_t', res
-    if _packed_args:
-        # The winning ARGUMENT, by its own runtime kind.
-        _pw = gen._call_expr('int64_t', 'mojo_list_get_boxed',
-                             [('MojoList *', srt), ('int64_t', zero)])
-        gen._word_mark_boxed(_pw)
-        gen._word_mark_dyn(_pw)
-        return 'int64_t', _pw
     if gimple_ctypes.TypeLattice.is_float(elem):
         return 'double', gen._call_expr('double', 'mojo_list_get_double',
                                         [('MojoList *', srt), ('int64_t', zero)])
@@ -9465,23 +8013,14 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
             # struct FIELD lives in _field_dict_val_types, not the local
             # _dict_val_types map keyed by var/temp name.
             _fsn = gimple_exprtypes._struct_name_of(
-                _elem_name(gen.var_types.get(arg0.func.obj.obj.name, '')))
+                gen.var_types.get(arg0.func.obj.obj.name, ''))
             if _fsn:
                 _siv = gen._field_dict_val_types.get(_fsn, {}).get(arg0.func.obj.member)
         # 'mixed' is the store-side join of a dict whose values disagree: it is
         # no C type, and its items carry the boxed word (as `_dict_val_of` says).
-        if _siv in ('mixed', 'mixedbox'):
+        if _siv == 'mixed':
             _siv = 'int64_t'
         gen._dict_items_val_elems[t] = _siv or 'int64_t'
-        # ...and the KEY half, which `mojo_dict_items` now records per pair
-        # (integer / None / tuple objects beside str). The pair walkers ask
-        # these two sets for slot 0's accessor, so leaving them unset here
-        # would type an integer or tuple key as `char *` — the SIGSEGV shape
-        # the whole change exists to avoid.
-        if ginf._dict_key_int(gen, ov_v) or ginf._dict_key_int(gen, ov_c):
-            gen._dict_items_int_keys.add(t)
-        elif ginf._dict_key_runtime_kinded(gen, ov_v) or ginf._dict_key_runtime_kinded(gen, ov_c):
-            gen._dict_items_mixed_keys.add(t)
         return 'MojoList *', t
 
     at, av = gen.lower_expr(arg0)
@@ -9498,7 +8037,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
     # garbage and could segfault; and sorting a list-of-strings by its
     # char* pointer values gives a non-deterministic, non-alphabetical
     # order that diverges from `python3 fire.py --dump` output).
-    if gimple_ctypes.TypeLattice.is_set(at):
+    if at == 'MojoSet *':
         t = gen._call_expr('MojoList *', 'mojo_set_sorted', [(at, av)])
         # sorted() only reorders — carry the set's element type onto the
         # result list (mirrors the MojoList branch below), or a later
@@ -9507,21 +8046,13 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
         # sorted(self._struct_allocs_needed):` -> `_alloc_<decimal>`).
         _se = gen._elem_of(av)
         if _se and not gimple_ctypes.TypeLattice.is_word(_se):
-            _elem_put(gen, t, _se)
+            gen._elem_types[t] = _se
         return 'MojoList *', t
-    if gimple_ctypes.TypeLattice.is_dict(at):
+    if at == 'MojoDict *':
         t = gen._call_expr('MojoList *', 'mojo_dict_sorted_keys', [(at, av)])
-        # `sorted(d)` is `sorted(d.keys())`, so it takes the same key-domain
-        # element type `_lower_dict_method`'s `keys` arm records — the runtime
-        # half (`mojo_dict_sorted_keys` → `mojo_list_sorted_str`) already
-        # orders by the per-slot kinds row, and this is what makes the RESULT
-        # readable as the objects that row describes.
-        _ke, _kk = ginf._dict_key_list_elem(gen, av)
-        _elem_put(gen, t, _ke)
-        if _kk:
-            gen._word_mark_slot_kinds(t)
+        gen._elem_types[t] = 'char *'   # dict keys are always strings
         return 'MojoList *', t
-    if gimple_ctypes.TypeLattice.is_bytes(at):
+    if at == 'MojoBytes *':
         # Iterating `bytes` yields its INTEGERS, so `sorted(b'cba')` is
         # `[97, 98, 99]`. Not routed through the branch below on purpose:
         # that one hands a non-MojoList to _materialize_as_list and then to
@@ -9529,9 +8060,9 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
         # bytes object SEGFAULTED (rc -11), reading the MojoBytes struct's
         # first words as a data pointer and length.
         t = gen._call_expr('MojoList *', 'mojo_bytes_sorted_list', [(at, av)])
-        _elem_put(gen, t, 'int64_t')
+        gen._elem_types[t] = 'int64_t'
         return 'MojoList *', t
-    if gimple_ctypes.TypeLattice.is_list(at) and gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._elem_type_of(gen, av)):
+    if gimple_ctypes.TypeLattice.is_list(at) and gimple_ctypes.TypeLattice.is_cstr(gen._elem_of(av)):
         t = gen._call_expr('MojoList *', 'mojo_list_sorted_str', [(at, av)])
     else:
         # The element contract is evidence the CONTAINER kind does not give:
@@ -9557,7 +8088,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
             at = 'MojoList *'
         if gimple_ctypes.TypeLattice.is_cstr(_elem_before):
             t = gen._call_expr('MojoList *', 'mojo_list_sorted_str', [(at, av)])
-            _elem_put(gen, t, 'char *')
+            gen._elem_types[t] = 'char *'
         else:
             # Tell the runtime what the slots HOLD, exactly as the method
             # path already does (emit_methods' `l.sort()` arm). Without it
@@ -9571,7 +8102,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
                 _ek = gen._elem_of(av)
             _ekind = '0'
             if not gimple_ctypes.TypeLattice.is_word(_ek) or gen._elem_types.get(av):
-                _eb = gimple_ctypes.TypeLattice.slot_kind_byte(gimple_ctypes._elem_type_of(gen, av))
+                _eb = gimple_ctypes.TypeLattice.slot_kind_byte(_ek)
                 _ekind = gimple_ctypes.TypeLattice.slot_kind_const(_eb)
             t = gen._call_expr('MojoList *', 'mojo_sorted_kind',
                                [(at, av), ('int', _ekind)])
@@ -9581,30 +8112,8 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
     if gimple_ctypes.TypeLattice.is_list(at) and av in gen._nested_elem_types:
         gen._nested_elem_types[t] = gen._nested_elem_types[av]
     if gimple_ctypes.TypeLattice.is_list(at) and av in gen._elem_types:
-        _elem_put(gen, t, gen._elem_types[av])
+        gen._elem_types[t] = gen._elem_types[av]
     return 'MojoList *', t
-
-
-def _zip_elem_kind(gen, arg_node, arg_val: str):
-    """The one-byte slot kind a zip input yields, or None when unknown.
-
-    From the list's statically recorded element type (`_elem_types`), which
-    covers a list literal and a comprehension; a runtime row would be exact
-    too, but the per-slot kind the pair needs at index i is per ELEMENT, and a
-    uniform static element type is the shape every zip input in practice has.
-    None (unknown) keeps `mojo_zip`'s kind-less behaviour."""
-    _et = gen._elem_types.get(_as_str(arg_val))
-    if not _et:
-        return None
-    # A list that carries its OWN per-slot kinds row (`[None, False]`, a mixed
-    # literal) says more than its promoted element type: the row is per SLOT,
-    # and the kind-less `mojo_zip` reads it for each element. Answering the
-    # promoted 'i' here forced both pair slots to int and `zip("ab", [None,
-    # False])` printed `[('a', 0), ('b', 0)]` (funcs/37).
-    if gen._word_has_slot_kinds(_as_str(arg_val)):
-        return None
-    _b = gimple_ctypes.TypeLattice.slot_kind_byte(_as_str(_et))
-    return _b if _b in ('i', 'd', 'p', 's', 'b', 'l') else None
 
 
 def _lower_builtin_zip_n(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
@@ -9622,25 +8131,6 @@ def _lower_builtin_zip_n(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             av = gen._materialize_as_list(at, av)
             at = 'MojoList *'
         arg_pairs.append((at, av))
-    # A ONE-input zip (`zip(names)`) yields one-slot tuples; the two-input
-    # chain below passed a 0 second operand and produced an empty list.
-    if len(node.args) == 1:
-        _k1 = _zip_elem_kind(gen, node.args[0], arg_pairs[0][1])
-        return 'void *', gen._call_expr('void *', 'mojo_zip1_kinds', [
-            arg_pairs[0], ('char', "'" + (_k1 or 'i') + "'")])
-    # A TWO-input zip whose element kinds are statically known builds each
-    # pair under its own per-slot kinds, so an integer 0 slot renders `0`
-    # rather than the generic walker's None (`containers/31_zip_range_negstep`).
-    # An unknown kind keeps `mojo_zip` (today's generic behaviour).
-    if len(node.args) == 2:
-        _ka = _zip_elem_kind(gen, node.args[0], arg_pairs[0][1])
-        _kb = _zip_elem_kind(gen, node.args[1], arg_pairs[1][1])
-        if _ka is not None and _kb is not None:
-            acc_v = gen._call_expr('void *', 'mojo_zip2_kinds', [
-                arg_pairs[0], arg_pairs[1],
-                ('char', "'" + (_ka or 'i') + "'"),
-                ('char', "'" + (_kb or 'i') + "'")])
-            return 'void *', acc_v
     # Fold left: mojo_zip(mojo_zip(a,b), c)
     acc_v = gen._call_expr('void *', 'mojo_zip', [arg_pairs[0], arg_pairs[1]])
     for ap in arg_pairs[2:]:
@@ -9682,24 +8172,24 @@ def _lower_builtin_reversed(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str
         # through so a later `for x in ...` / `for a, b in ...` binds slots
         # with the right accessor (mirrors _lower_builtin_sorted).
         if av in gen._elem_types:
-            _elem_put(gen, cp, gen._elem_types[av])
+            gen._elem_types[cp] = gen._elem_types[av]
         if av in gen._nested_elem_types:
             gen._nested_elem_types[cp] = gen._nested_elem_types[av]
         return 'MojoList *', cp
-    if (gimple_ctypes.TypeLattice.is_str(at) or gimple_ctypes.TypeLattice.is_cstr(at)):
+    if at in ('char *', 'MojoStr *'):
         sv = av if gimple_ctypes.TypeLattice.is_cstr(at) else gen._stringify_value(at, av)
         return 'char *', gen._call_expr('char *', 'mojo_cstr_reverse', [('char *', sv)])
-    if gimple_ctypes.TypeLattice.is_bytes(at):
+    if at == 'MojoBytes *':
         return 'MojoBytes *', gen._call_expr(
             'MojoBytes *', 'mojo_bytes_reverse', [('MojoBytes *', av)])
-    if gimple_ctypes.TypeLattice.is_dict(at):
+    if at == 'MojoDict *':
         # `reversed(dict)` iterates keys in reverse-insertion order; the
         # generic dict iteration path already walks keys, and for the
         # common `for k in reversed(d):` consumption order rarely matters
         # to correctness of a compile check. Reverse a key list copy.
         _keys = gen._call_expr('MojoList *', 'mojo_dict_keys', [('MojoDict *', av)])
         gen._emit_call('void', '', 'mojo_list_reverse', [('MojoList *', _keys)])
-        _elem_put(gen, _keys, 'char *')
+        gen._elem_types[_keys] = 'char *'
         return 'MojoList *', _keys
     if gimple_ctypes.TypeLattice.is_int_word_or_voidp(at):
         # A BOXED handle: an unannotated parameter, a comprehension result,
@@ -9727,7 +8217,7 @@ def _lower_builtin_reversed(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str
         gen._emit_call('void', '', 'mojo_list_reverse', [('MojoList *', cp)])
         _e = gen._elem_of(_lp)
         if _e:
-            _elem_put(gen, cp, _e)
+            gen._elem_types[cp] = _e
         _n = gen._nested_elem_types.get(_lp)
         if _n:
             gen._nested_elem_types[cp] = _n
@@ -9785,18 +8275,6 @@ def _lower_builtin_enumerate_value(gen, node: gimple_ctypes.CallExpr) -> tuple[s
                 start = gen._to_int64(st, sv)
     av = gen._materialize_as_list(at, av)
     elem = gen._elem_of(av)
-    # When the list's slots are described per slot at RUNTIME (a mixed
-    # literal, a value whose element type nothing recorded), the pair's second
-    # slot is the value's KINDED WORD, appended with `mojo_list_append_word` so
-    # the pair's own kinds row records what it holds. Reading with the int
-    # accessor recorded the list-wide element type on the pair instead, so
-    # `list(enumerate(["", 0, None]))` printed `[(0, ''), (1, ''), (2, '')]`
-    # — the None and the int 0 both read back through the string accessor
-    # (containers/30). Same rule as the `for`-statement enumerate; see
-    # `loop_elem_needs_kinded_read`.
-    _kinded_elem = ginf.loop_elem_needs_kinded_read(gen, at, av)
-    if _kinded_elem:
-        elem = 'int64_t'
     res = gen._new_temp('MojoList *')
     gen._rt_into(res, 'mojo_list_new', [])
     len64 = gen._rt_call('int64_t', 'mojo_list_len', [av])
@@ -9815,33 +8293,25 @@ def _lower_builtin_enumerate_value(gen, node: gimple_ctypes.CallExpr) -> tuple[s
     pair = gen._new_temp('MojoList *')
     gen._rt_into(pair, 'mojo_list_new', [])
     gen._void_call('mojo_list_append_int', [('MojoList *', pair), ('int64_t', idx)])
-    if _kinded_elem:
-        # The value's own kind (a str/int/None/double slot of a mixed list)
-        # travels into the pair's kinds row, so every later read of the pair
-        # asks the runtime rather than the list-wide type. One read, not a
-        # get_int beside it: that accessor is the WRONG read for these slots.
-        boxed = gen._rt_call('int64_t', 'mojo_list_get_boxed', [av, pos])
-        gen._void_call('mojo_list_append_word', [('MojoList *', pair), ('int64_t', boxed)])
-    else:
-        raw = gen._rt_call('int64_t', 'mojo_list_get_int', [av, pos])
-        # `mojo_list_get_int` already hands back the element's stored word
-        # (a list boxes container pointers as int64), so the old double cast
-        # was value-identical to a copy — but it is a NESTED cast, and gcc
-        # -fgimple rejects nested casts in a conversion statement inside
-        # `__GIMPLE`-tagged functions (`expected expression before '(' token`
-        # at the inner cast; the tag rule is `'' if gen._func_used_setjmp
-        # else '__GIMPLE '`, so every no-setjmp method is affected). Measured
-        # 2026-10-25: Lib/mailbox.py:942/986/1432/1433 — four
-        # `_generate_toc`-family methods of the `dict(enumerate(zip(...)))`
-        # row — fail on exactly this line; the identity copy emits the same
-        # bits and parses as gimple.
-        boxed = gen._new_val('int64_t', raw)
-        gen._void_call('mojo_list_append_int', [('MojoList *', pair), ('int64_t', boxed)])
+    raw = gen._rt_call('int64_t', 'mojo_list_get_int', [av, pos])
+    # `mojo_list_get_int` already hands back the element's stored word
+    # (a list boxes container pointers as int64), so the old double cast
+    # was value-identical to a copy — but it is a NESTED cast, and gcc
+    # -fgimple rejects nested casts in a conversion statement inside
+    # `__GIMPLE`-tagged functions (`expected expression before '(' token`
+    # at the inner cast; the tag rule is `'' if gen._func_used_setjmp
+    # else '__GIMPLE '`, so every no-setjmp method is affected). Measured
+    # 2026-10-25: Lib/mailbox.py:942/986/1432/1433 — four
+    # `_generate_toc`-family methods of the `dict(enumerate(zip(...)))`
+    # row — fail on exactly this line; the identity copy emits the same
+    # bits and parses as gimple.
+    boxed = gen._new_val('int64_t', raw)
+    gen._void_call('mojo_list_append_int', [('MojoList *', pair), ('int64_t', boxed)])
     gen._void_call('mojo_mark_as_tuple', [('MojoList *', pair)])
     # The pair's SECOND slot holds the element, so record its type or a
     # consumer reads a string back as a raw integer.
     if elem and not gimple_ctypes.TypeLattice.is_word(elem):
-        _elem_put(gen, pair, elem)
+        gen._elem_types[pair] = elem
     # The pair pointer rides out as a word; the cast is HOISTED into a
     # pre-declared temp: gcc -fgimple rejects a cast sitting inside a
     # call's argument list in `__GIMPLE`-tagged functions (single or
@@ -9871,7 +8341,7 @@ def _lower_builtin_enumerate_value(gen, node: gimple_ctypes.CallExpr) -> tuple[s
     # bound to under an `_elem_types` guard, so without this entry a
     # `z = enumerate(x); print(z)` lost the pair typing and fell back to
     # the generic repr (which printed the first index as `None`).
-    _elem_put(gen, res, 'MojoList *')
+    gen._elem_types[res] = 'MojoList *'
     return 'MojoList *', res
 
 
@@ -9923,7 +8393,7 @@ def _lower_bare_list_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if _length is not None and _fill is not None:
         _ft, _fv = gen.lower_expr(_fill)
         _ft = gen._get_actual_type(_ft, _fv) or _ft
-        if gimple_ctypes.TypeLattice.is_c_float(_ft):
+        if _ft == 'float':
             _ft = 'double'
         # A named temp, not `_ensure_local`: a literal fill has no name of
         # its own, and the comprehension's element is an IdentExpr.
@@ -10023,13 +8493,13 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
             and len(_arg0.args) == 1
             and not gen._locally_binds_name('reversed')):
         _rit, _riv = gen.lower_expr(_arg0.args[0])
-        if gimple_ctypes.TypeLattice.is_bytes(_rit):
+        if _rit == 'MojoBytes *':
             return 'MojoList *', gen._call_expr(
                 'MojoList *', 'mojo_bytes_reversed_list', [('MojoBytes *', _riv)])
     if kind == 'set':
         _st, _av = gen.lower_expr(_arg0)
         _at = gen._get_actual_type(_st, _av) or _st
-        if gimple_ctypes.TypeLattice.is_set(_at):
+        if _at == 'MojoSet *':
             if gimple_ctypes.TypeLattice.is_int_word(_st):
                 # A module-GLOBAL set reads back BOXED: the C storage is an
                 # int64_t word carrying the pointer, the real kind recoverable
@@ -10053,7 +8523,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
             # would emit its side effects twice). A name registered in
             # `var_types` lowers straight back to itself with this ctype, so
             # the comprehension's cast block neither needs nor fires.
-            _var_put(gen, _av, _st)
+            gen.var_types[_av] = _st
             _arg0 = gimple_ctypes.IdentExpr(_av, node.line, node.col)
         elif (_at in _COMPREHENSION_ITER_TYPES
               and not isinstance(_arg0, gimple_ctypes.CallExpr)):
@@ -10080,7 +8550,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
             # Python yields for set(<dict>); an unregistered handle goes
             # through the R5 runtime kind registries).
             _ml = gen._materialize_as_list(_at, _av)
-            _var_put(gen, _ml, 'MojoList *')
+            gen.var_types[_ml] = 'MojoList *'
             _arg0 = gimple_ctypes.IdentExpr(_ml, node.line, node.col)
     # `list` and `tuple` both walk their argument through the comprehension
     # below, which dispatches on the argument's STATIC type and has no arm for
@@ -10114,11 +8584,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
     # returned from a function) while the runtime does. Only for `list` — a
     # `set` re-reads its elements through the set's own per-slot accessors and
     # genuinely produces a different container.
-    # '' = no source (a value temp is never empty), NOT `None`: an optional str held as
-    # an unknown word on the self-hosted path made the `in gen._elem_types` tests below
-    # hash the word, never find the source, and the copy lost its element type
-    # (`a == list((1, 2, 3))` compared with the 'unknown elements' code).
-    _copy_src: str = ''
+    _copy_src = None
     if kind == 'list' or kind == 'tuple':
         _ct, _cv = gen.lower_expr(_arg0)
         if gimple_ctypes.TypeLattice.is_list(_ct):
@@ -10126,7 +8592,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
             # re-lowering `node.args[0]` (which would emit its side effects
             # twice); a name registered in `var_types` lowers straight back to
             # itself with this ctype.
-            _var_put(gen, _cv, _ct)
+            gen.var_types[_cv] = _ct
             _arg0 = gimple_ctypes.IdentExpr(_cv, node.line, node.col)
             if kind == 'list':
                 _copy_src = _cv
@@ -10148,7 +8614,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
             # through `mojo_list_get_str` and stopped compiling.
             _ml = gen._materialize_as_list(
                 gen._get_actual_type(_ct, _cv) or _ct, _cv)
-            _var_put(gen, _ml, 'MojoList *')
+            gen.var_types[_ml] = 'MojoList *'
             _arg0 = gimple_ctypes.IdentExpr(_ml, node.line, node.col)
             if kind == 'list':
                 _copy_src = _ml
@@ -10161,7 +8627,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
     # that promoted type as its element repr, which then wins over the kinds
     # row at print time. Nothing is lost by skipping the walk: a copy holds
     # the same words, and the copy's kinds row is the same row.
-    if _copy_src != '' and gen._word_has_slot_kinds(_copy_src):
+    if _copy_src is not None and gen._word_has_slot_kinds(_copy_src):
         _cp = gen._call_expr('MojoList *', 'mojo_list_copy',
                              [('MojoList *', _copy_src)])
         gen._word_mark_slot_kinds(_cp)
@@ -10189,7 +8655,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
     # because both are the same shape: the comprehension has just built a
     # FRESH container, and one property of the source it cannot know has to
     # be copied across by hand.
-    if _copy_src != '' and _copy_src != res:
+    if _copy_src is not None and _copy_src != res:
         gen._emit_call('void', '', 'mojo_list_inherit_kinds',
                        [('MojoList *', res), ('MojoList *', _copy_src)])
         # Carry the compile-time element / nested-element typing across the
@@ -10207,7 +8673,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
         # made `list(t)` of a mixed `struct.unpack` result print its slots as
         # raw IEEE-754 bits, since the copy's repr then had no element type.)
         if _copy_src in gen._elem_types:
-            _elem_put(gen, res, gen._elem_types[_copy_src])
+            gen._elem_types[res] = gen._elem_types[_copy_src]
         else:
             gen._elem_types.pop(res, None)
         if _copy_src in gen._struct_slot_kinds:
@@ -10256,7 +8722,7 @@ def _lower_builtin_dict(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     t = gen._new_temp('MojoDict *')
     if gimple_ctypes.TypeLattice.is_list(at):
         gen._emit_call('MojoDict *', t, 'mojo_dict_from_pairs', [('MojoList *', av)])
-    elif gimple_ctypes.TypeLattice.is_int_word(at) or not gimple_ctypes.TypeLattice.ends_in_star(at) or gimple_ctypes.TypeLattice.is_voidp(at):
+    elif gimple_ctypes.TypeLattice.is_int_word(at) or not gimple_ctypes.TypeLattice.ends_in_star(at) or at == 'void *':
         raw = gen._coerce_to_type(at, 'MojoDict *', av)
         gen._emit_call('MojoDict *', t, 'mojo_dict_copy', [('MojoDict *', raw)])
         av = raw
@@ -10293,14 +8759,14 @@ def _lower_builtin_frozendict(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
         t = gen._new_temp('MojoDict *')
         if gimple_ctypes.TypeLattice.is_list(at):
             gen._emit_call('MojoDict *', t, 'mojo_frozendict_from_pairs', [('MojoList *', av)])
-        elif gimple_ctypes.TypeLattice.is_dict(at):
+        elif at == 'MojoDict *':
             gen._emit_call('MojoDict *', t, 'mojo_frozendict_from_dict', [('MojoDict *', av)])
-        elif gimple_ctypes.TypeLattice.is_int_word(at) or not gimple_ctypes.TypeLattice.ends_in_star(at) or gimple_ctypes.TypeLattice.is_voidp(at):
+        elif gimple_ctypes.TypeLattice.is_int_word(at) or not gimple_ctypes.TypeLattice.ends_in_star(at) or at == 'void *':
             raw = gen._coerce_to_type(at, 'MojoDict *', av)
             gen._emit_call('MojoDict *', t, 'mojo_frozendict_from_dict', [('MojoDict *', raw)])
         else:
             gen._emit_call('MojoDict *', t, 'mojo_frozendict_from_dict', [(at, av)])
-        if gimple_ctypes.TypeLattice.is_dict(at):
+        if at == 'MojoDict *':
             import mojo.backend_gimple.emit_infra as _gdi
             _gdi._copy_dict_metadata(gen, t, av)
         return 'MojoDict *', t
@@ -10309,7 +8775,7 @@ def _lower_builtin_frozendict(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
         t = gen._new_temp('MojoDict *')
         if gimple_ctypes.TypeLattice.is_list(at):
             gen._emit_call('MojoDict *', t, 'mojo_frozendict_from_pairs', [('MojoList *', av)])
-        elif gimple_ctypes.TypeLattice.is_dict(at):
+        elif at == 'MojoDict *':
             gen._emit_call('MojoDict *', t, 'mojo_frozendict_from_dict', [('MojoDict *', av)])
         else:
             raw = gen._coerce_to_type(at, 'MojoDict *', av)
@@ -10321,7 +8787,7 @@ def _lower_builtin_frozendict(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
                                                                   line=node.line, col=node.col),
                                       _kw_val)
         gen._emit_call('void', '', 'mojo_dict_set_frozen', [('MojoDict *', t), ('int', '1')])
-        if gimple_ctypes.TypeLattice.is_dict(at):
+        if at == 'MojoDict *':
             import mojo.backend_gimple.emit_infra as _gdi
             _gdi._copy_dict_metadata(gen, t, av)
         return 'MojoDict *', t
@@ -10352,12 +8818,6 @@ def _lower_builtin_list(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # `list(z)`-ed fine. Consume it with the same materializer print()
     # uses. The module-global read-back arrives boxed — resolve the
     # actual type first (mirrors _lower_builtin_len's identical handling).
-    if (_kind == 'list' and len(node.args) == 1
-            and isinstance(node.args[0], gimple_ctypes.IdentExpr)
-            and not gen._locally_binds_name('list')):
-        _cur_rec = itc.cursor_for(gen, gen._cname(node.args[0].name))
-        if _cur_rec is not None:
-            return _materialize_cursor_remaining(gen, _cur_rec)
     if _kind == 'list' and len(node.args) == 1:
         _lat, _lav = gen.lower_expr(node.args[0])
         _refuse_namedtuple_tuple_use(gen, _lat, 'calling list on')
@@ -10403,18 +8863,7 @@ def _lower_self_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # "" when outside a method body) before any body lowering.
     sname = _as_str(gen._current_struct_name)
     if sname:
-        # A struct whose `{sname}___new` THIS unit will not emit: an in-TU
-        # materialized struct (`_intu_structs`), and also an ELABORATED
-        # INSTANCE whose object carries no `__new__` at all — std's `Span` is
-        # the measured case (66 defined symbols, none named `new`), where the
-        # stub call left `_Span_1_T_3_Int_…___new` undefined at link. Both are
-        # constructed inline the way a call site would: allocation + the
-        # `__init__` overload the real argument types select.
-        _sbase = _as_str(sname).split('_', 1)[0]
-        _no_new = (_sbase in gimple_ctypes.ERASED_SPAN_STRUCTS
-                   and (sname + '___new') not in
-                   (getattr(gen, 'func_return_types', None) or {}))
-        if sname in getattr(gen, '_intu_structs', {}) or _no_new:
+        if sname in getattr(gen, '_intu_structs', {}):
             # An in-TU materialized struct has no separately-compiled object
             # defining `<sname>___new` — the stub declaration would be a
             # dangling link reference even in a body nothing calls (measured
@@ -10503,31 +8952,7 @@ def _lower_scalar_ctor(gen, fname_raw: str, ctype: str, node: gimple_ctypes.Call
     if node.args:
         at, av = gen.lower_expr(node.args[0])
         for xa in node.args[1:]: gen.lower_expr(xa)
-        # BUG-2026-035 residual D: an INTEGER scalar cast (`Int64(x)`,
-        # `Int(x)`, ...) of an fw-evidenced argument is itself an fw temp —
-        # the cast reinterprets/value-converts a proven plain int64, it
-        # cannot manufacture a box. This is what makes case15/17's
-        # `Int64(Int(a) + 1)` and the game's `var h = Int(chunk_key & MASK)`
-        # chains native end to end. Function-level import: emit_exprs
-        # imports THIS module at module level, so the reverse edge must be
-        # late-bound (the same pattern `_lower_floordiv` uses for ginf).
-        if gimple_ctypes.TypeLattice.is_int_word(ctype):
-            from mojo.backend_gimple import emit_exprs as _gex_fw
-            # allow_const=False: `Int64(8)` must NOT record (a constant is a
-            # value, not a contract — `var x = Int64(8)` would seed an fw
-            # mutable local whose later multiply must still box), while
-            # `Int64(a)` / `Int64(h)` (contract-evidenced argument) do.
-            # A census-seeded single-store constant ALSO records: the cast
-            # is the fixed-width BOUNDARY (the result is a fixed-width
-            # value downstream, where wrapping is the contract), so the
-            # census-proven argument's plainness propagates — the
-            # bitwise recorder's exclusion stays (no boundary, no seed:
-            # `var r = m & 255` must not start a wrapping native chain).
-            if (_gex_fw._fw_evidenced_operand(gen, node.args[0], at, av,
-                                              allow_const=False)
-                    or _gex_fw._fw_census_evidenced(gen, node.args[0], at, av)):
-                gen._fw_temps.add(t)
-        if gimple_ctypes.TypeLattice.ends_in_star(at) and (gimple_ctypes.TypeLattice.is_fp16(ctype) or gimple_ctypes.TypeLattice.is_bool(ctype) or gimple_ctypes.TypeLattice.is_double(ctype) or gimple_ctypes.TypeLattice.is_c_float(ctype)):
+        if gimple_ctypes.TypeLattice.ends_in_star(at) and ctype in ('float', 'double', '__fp16', '_Bool'):
             # `Float64(some_struct)`/`Bool(some_struct)` is a genuinely
             # different call shape from `Int64(some_struct)` below — real
             # Mojo source uses it to invoke a `__float__`/conversion method
@@ -10574,7 +8999,7 @@ def _lower_scalar_ctor(gen, fname_raw: str, ctype: str, node: gimple_ctypes.Call
             # 2026-10-21 part 4 integration).
             _b64 = gen._to_int64(_bt, _bv)
             _b64v = gen._new_val('int64_t', _b64)
-            if (gimple_ctypes.TypeLattice.is_fp16(ctype) or gimple_ctypes.TypeLattice.is_double(ctype) or gimple_ctypes.TypeLattice.is_c_float(ctype)):
+            if ctype in ('float', 'double', '__fp16'):
                 if _py_box_is_double_bits(gen, _pyv, _b64):
                     # The double bits land in their own `double` temp — a
                     # cast may not be applied to a call expression in raw
@@ -10733,7 +9158,7 @@ def _lower_recursive_self_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr
     env_type = gen.func_param_types.get(lifted, ['void *'])[0]
     full_arg_pairs = [(env_type, env_var)] + arg_pairs
     fname_c  = gimple_ctypes._safe_name(lifted)
-    if gimple_ctypes.TypeLattice.is_void(ret_type):
+    if ret_type == 'void':
         return gen._void_call(fname_c, full_arg_pairs)
     return ret_type, gen._call_expr(ret_type, fname_c, full_arg_pairs)
 
@@ -10781,12 +9206,12 @@ def _build_outer_closure_env(gen, ci):
                     tmp = gen._new_val(fct, f'{_cur_env}->{fld}')
                 build.assign(gen, f'{new_env}->{fld}', f'{tmp}')
             elif vname in gen.var_types:
-                if _boxed_capture_applies(gen, vname):
-                    _boxed = _boxed_capture_source(gen, vname, fct)
+                _boxed = _boxed_capture_source(gen, vname, fct)
+                if _boxed is not None:
                     gen._safe_coerce_emit(_boxed[0], fct, _boxed[1],
                                           f'{new_env}->{fld}')
                 else:
-                    gen._safe_coerce_emit(_elem_name(gen.var_types.get(vname, vtype)), fct,
+                    gen._safe_coerce_emit(gen.var_types.get(vname, vtype), fct,
                                           gen._write_dest(vname),
                                           f'{new_env}->{fld}')
         return new_env
@@ -10824,7 +9249,7 @@ def _lower_outer_closure_call(gen, fname_raw: str, ci, node: gimple_ctypes.CallE
         full_arg_pairs = [(f'{ci.env_struct} *', _build_outer_closure_env(gen, ci))] + arg_pairs
     else:
         full_arg_pairs = arg_pairs
-    if gimple_ctypes.TypeLattice.is_void(ret_type):
+    if ret_type == 'void':
         return gen._void_call(fname_c, full_arg_pairs)
     return ret_type, gen._call_expr(ret_type, fname_c, full_arg_pairs)
 
@@ -10879,7 +9304,7 @@ def _bind_closure_kwargs(gen, ci, node, arg_pairs):
     # side-effectful keyword expression a second time.
     node._kw_lowered = kwarg_dict
     _dflt_by_name = {}
-    for _dpn, _ddv in _pdefs_for(gen, lifted, ''):
+    for _dpn, _ddv in (gen._func_param_defaults.get(lifted) or []):
         _dflt_by_name[_dpn] = _ddv
     while len(arg_pairs) < user_param_count:
         _pname = param_names[len(arg_pairs)]
@@ -11004,19 +9429,7 @@ def _pack_closure_star_slots(gen, ci, node: gimple_ctypes.CallExpr, arg_pairs: l
 
 
 def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
-    # The REGISTERED closure's lifted name, not a fresh composition: the name
-    # now carries its DEFINING module's tag (`closures.closure_lift_tag`), so
-    # `f'{current_func_name}_{fname_raw}'` spelled an untagged symbol the
-    # definition never emits — measured by `test_ambiguous_import_diagnostic`'s
-    # `test_lifted_closure_sees_enclosing_function_import`: the body called
-    # `outer_inner ()` while the definition was `imports_main_outer_inner`.
-    # The registry is keyed by the enclosing function name and holds the SAME
-    # `ClosureInfo` the definition and prototype were emitted from.
-    _ci_here = (gen._all_closures.get(gen.current_func_name, {}) or {}).get(fname_raw)
-    if _ci_here is not None:
-        lifted = _as_str(_ci_here.lifted_name)
-    else:
-        lifted = f'{gen.current_func_name}_{fname_raw}'
+    lifted   = f'{gen.current_func_name}_{fname_raw}'
     env_var  = gen._closure_envs[fname_raw]
     ret_type = gen.func_return_types.get(lifted, 'int64_t')
     arg_pairs = [gen.lower_expr(a) for a in node.args]
@@ -11031,6 +9444,7 @@ def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tu
     # non-null pointer -> truthy in the self-hosted backend, so a bare
     # check wrongly prepended an empty env arg (`outer_inner (, x)`).
     _has_env = len(env_var) > 0
+    _ci_here = (gen._all_closures.get(gen.current_func_name, {}) or {}).get(fname_raw)
     if _ci_here is not None:
         arg_pairs = _bind_closure_kwargs(gen, _ci_here, node, arg_pairs)
         arg_pairs = _pack_closure_star_slots(gen, _ci_here, node, arg_pairs)
@@ -11043,7 +9457,7 @@ def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tu
         full_arg_pairs = [(env_type, env_var)] + arg_pairs
     else:
         full_arg_pairs = arg_pairs
-    if gimple_ctypes.TypeLattice.is_void(ret_type):
+    if ret_type == 'void':
         return gen._void_call(fname_c, full_arg_pairs)
     t = gen._call_expr(ret_type, fname_c, full_arg_pairs)
     # A lifted CLOSURE whose `return`s — or whose RETURNED LOCAL — produce
@@ -11081,14 +9495,7 @@ def _ast_child_nodes(value, out: list) -> None:
     Appends to a caller-supplied list rather than yielding, because this file
     is in the subset the self-hosted compiler lowers and that subset has no
     generators (see CLAUDE.md / test_selfhost.py)."""
-    # `not value` as well as `is None`: a field a node does not have comes back
-    # from the compiled `getattr(n, name, None)` as the NULL word, which is not
-    # the boxed `None` the identity test knows. It was pushed as a node, its 50
-    # field reads each answered NULL again and pushed 50 more, and the stack
-    # grew exponentially until the machine ran out of memory (any lambda: the
-    # `key=` of `sorted`/`.sort()`). Every falsy value is a leaf or an empty
-    # container with nothing to append, so nothing a Python run pushes is lost.
-    if value is None or not value or isinstance(value, (str, bytes, int, float)):
+    if value is None or isinstance(value, (str, bytes, int, float)):
         return
     if isinstance(value, (list, tuple)):
         for _x in value:
@@ -11200,20 +9607,7 @@ def _lambda_site(node) -> str:
     return f"line {_l}" if _l else "an unknown line"
 
 
-def _boxed_capture_applies(gen, name: str) -> bool:
-    """True when `name` is a local of the enclosing function that is heap-boxed
-    for a by-reference closure capture, and is not itself a capture. A
-    PREDICATE, not an Optional return: the self-hosted binary reads
-    `x is not None` on an Optional result as true for a miss, so callers test
-    this and only then ask `_boxed_capture_source` (see that docstring)."""
-    if name not in gen._boxed_mut_locals:
-        return False
-    if name in gen._captures:
-        return False
-    return True
-
-
-def _boxed_capture_source(gen, name: str, field_ctype: str) -> tuple[str, str]:
+def _boxed_capture_source(gen, name: str, field_ctype: str):
     """(C type, C value) to store for capturing `name`, when `name` is a
     local of the ENCLOSING function that is heap-boxed because a nested
     closure captures it by reference (`gen._boxed_mut_locals`), else None.
@@ -11233,12 +9627,9 @@ def _boxed_capture_source(gen, name: str, field_ctype: str) -> tuple[str, str]:
     The value text is a register temp for the by-value case: a store of
     `*k` straight into an env field would be a memory-to-memory assignment,
     which GIMPLE does not allow."""
-    # Only valid when `_boxed_capture_applies(gen, name)`. It used to return
-    # None for a name that is not boxed and every caller tested `is not None`;
-    # on the self-hosted path that test is true for a miss, so the caller
-    # unpacked a non-tuple (TypeError: object is not iterable on
-    # module_loader.py). The test is the predicate above now.
-    _pointee = gen._boxed_mut_locals[name]
+    _pointee = gen._boxed_mut_locals.get(name)
+    if _pointee is None or name in gen._captures:
+        return None
     _box = gen._cname(name)
     if gimple_ctypes.TypeLattice.ends_in_star(_as_str(field_ctype)):
         return f'{_pointee} *', _box
@@ -11300,85 +9691,21 @@ def _env_field_value(gen, name: str, field_ctype: str,
         if _as_str(_cap_t) == _ft:
             return _cap_v
         return gen._coerce_to_type(_as_str(_cap_t), _ft, _cap_v)
-    if _boxed_capture_applies(gen, name):
-        _boxed = _boxed_capture_source(gen, name, _ft)
+    _boxed = _boxed_capture_source(gen, name, _ft)
+    if _boxed is not None:
         return gen._coerce_to_type(_boxed[0], _ft, _boxed[1])
     if gimple_ctypes.TypeLattice.ends_in_star(_ft):
-        _local_t = _as_str(_elem_name(gen.var_types.get(name, 'int64_t')))
+        _local_t = _as_str(gen.var_types.get(name, 'int64_t'))
         if gimple_ctypes.TypeLattice.ends_in_star(_local_t):
             return gen._coerce_to_type(_local_t, _ft, name)
         box = gen._new_temp(_ft)
         build.assign(gen, f'{box}', f'({_ft}) &{name}')
         return box
-    _src_t = _as_str(_elem_name(gen.var_types.get(name, 'int64_t')))
+    _src_t = _as_str(gen.var_types.get(name, 'int64_t'))
     if _src_t == _ft:
         return name
     return gen._coerce_to_type(_src_t, _ft, name)
 
-
-
-def _append_value_is_text(gen, node) -> bool:
-    """Does `node` lower to a `char *` even though `_quick_type` cannot say so?
-
-    `_quick_type` answers a best-effort C type WITHOUT evaluating, and it does
-    not know the two shapes whose result is a string by their own lowering:
-    `type(x).__name__` (a MemberExpr over the `type` builtin) and the string
-    builtins. `seen.append(type(x).__name__)` therefore looked like an int64_t
-    append to the capture seed (funcs/34)."""
-    if (isinstance(node, gimple_ctypes.MemberExpr)
-            and _as_str(node.member) == '__name__'
-            and isinstance(node.obj, gimple_ctypes.CallExpr)
-            and isinstance(node.obj.func, gimple_ctypes.IdentExpr)
-            and _as_str(node.obj.func.name) == 'type'):
-        return True
-    if (isinstance(node, gimple_ctypes.CallExpr)
-            and isinstance(node.func, gimple_ctypes.IdentExpr)
-            and _as_str(node.func.name) in ('str', 'repr', 'chr', 'hex', 'oct', 'bin')
-            and not gen._locally_binds_name(_as_str(node.func.name))):
-        return True
-    return False
-
-
-def _seed_captured_append_kinds(gen, lam_node) -> None:
-    """Record the ELEMENT kind a lambda's `capture.append(<value>)` gives a
-    captured list, on the ENCLOSING function's record.
-
-    A captured `seen = []` is built by the enclosing function and appended by
-    the lifted lambda. The lifted body is emitted AFTER the enclosing
-    function (gen_module flushes `_lambda_parts` later), so the append's own
-    `_elem_put` lands too late to choose the enclosing `print(seen)`'s repr —
-    which used the empty literal's `int64_t` DEFAULT and printed the appended
-    strings' addresses (`mojo_repr_list_ints`, funcs/34). The kind is a
-    compile-time fact about the lambda's source, so it is read here, at the
-    point the enclosing function still has time to use it.
-
-    Only a capture whose recorded element type is the empty-literal default
-    is updated: a list that already has positive evidence (`[1, 2]`, an
-    appended int) keeps it, so this cannot turn a real int list into a str
-    one. Only the two kinds with no int64_t spelling need the record."""
-    if getattr(gen, '_env_param', ''):
-        # We are INSIDE a lifted closure ourselves: the names belong to this
-        # body's own scope, whose records are already the right ones.
-        return
-    for _n in gimple_exprtypes._walk_ast([lam_node.body]):
-        if not (isinstance(_n, gimple_ctypes.CallExpr)
-                and isinstance(_n.func, gimple_ctypes.MemberExpr)
-                and _as_str(_n.func.member) == 'append'
-                and isinstance(_n.func.obj, gimple_ctypes.IdentExpr)
-                and getattr(_n, 'args', None)):
-            continue
-        _cap = _as_str(_n.func.obj.name)
-        _cur = gimple_ctypes._elem_name(gen._elem_types.get(_cap))
-        if not (gimple_ctypes.TypeLattice.is_int_word_or_none(_cur)
-                    or gimple_ctypes.TypeLattice.is_no_type(_cur)):
-            continue
-        _an = _n.args[0]
-        _vt = _as_str(gen._quick_type(_an) or '')
-        if (gimple_ctypes.TypeLattice.is_cstr(_vt)
-                or _append_value_is_text(gen, _an)):
-            _elem_put(gen, _cap, 'char *')
-        elif gimple_ctypes.TypeLattice.is_double(_vt):
-            _elem_put(gen, _cap, 'double')
 
 
 def _lower_LambdaExpr(gen, node) -> tuple:
@@ -11397,8 +9724,6 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     # lowered after that point would see an empty map even though the scan
     # already classified it. The stamp is set on the node once, at the
     # enclosing function's `_reset_func`, and persists.
-    # A captured `acc = []` the lambda appends to (see the helper's own note).
-    _seed_captured_append_kinds(gen, node)
     _bl = getattr(node, '_bound_local', None)
     if _bl:
         # Record the reduction under the LOCAL's name. The call site reads
@@ -11491,18 +9816,6 @@ def _lower_LambdaExpr(gen, node) -> tuple:
         return_type=None,
         body=syn_body,
     )
-    # Which parameters the body only ever asks the KIND of (`isinstance(x, T)`,
-    # `type(x)`). A call through an ordinary def boxes those at the call site
-    # (`_box_param_call_args`), but a lambda is not in `_param_box_names` — it
-    # has no FunctionDef in the module — so the answer is stamped on the NODE
-    # and `_lower_fnptr_call_value` reads it for this reference (funcs/17's
-    # `filter(lambda x: isinstance(x, int), vals)`).
-    try:
-        _kt = ginf.param_kind_test_names(gen, syn_def)
-    except Exception:
-        _kt = set()
-    if _kt:
-        node._kind_tested_params = _kt
 
     # Infer param types from captures + existing var_types context.
     # `node.params` elements are (pname, default_value_AST_or_None) —
@@ -11561,7 +9874,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
         if pname in _supplied_params:
             continue
         if isinstance(default, gimple_ctypes.IdentExpr) and default.name in gen.var_types:
-            captures.append((pname, _elem_name(gen.var_types[default.name])))
+            captures.append((pname, gen.var_types[default.name]))
 
     # A lambda's own parameter is physically `int64_t` whatever it is handed
     # (`_gen_lifted_closure`'s definition types an unannotated one that way,
@@ -11681,7 +9994,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     # builder.
     _capture_types = []
     for _cn in _captured:
-        _ct = _elem_name(gen.var_types.get(_cn, 'int64_t'))
+        _ct = gen.var_types.get(_cn, 'int64_t')
         if (gimple_ctypes.TypeLattice.is_number_scalar(_ct)
                 or gimple_ctypes.TypeLattice.is_char(_ct)
                 or gimple_ctypes.TypeLattice.ends_in_star(_ct)):
@@ -11759,7 +10072,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
                 pass
         # Lambda params: second element is default value (AST node), not a type annotation.
         if pname in gen.var_types:
-            param_ctypes.append(_elem_name(gen.var_types[pname]))
+            param_ctypes.append(gen.var_types[pname])
         else:
             param_ctypes.append('int64_t')
     gen.func_param_types[lifted_name] = param_ctypes
@@ -11926,7 +10239,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
         # The env leads, matching both `_gen_lifted_closure`'s real
         # definition and the "self, then N ordinary args" convention
         # mojo_bound_method_call_N calls through.
-        params_str = f'{_env_struct} * _env' + (', ' + params_str if not gimple_ctypes.TypeLattice.is_void(params_str) else '')
+        params_str = f'{_env_struct} * _env' + (', ' + params_str if params_str != 'void' else '')
     # Mirror the DEFINITION's own parameter resolution, which
     # `_gen_lifted_closure` caches in `ci.inferred_params` for precisely this
     # purpose. `param_ctypes` above is an INDEPENDENT computation, and the two
@@ -12164,7 +10477,7 @@ def _lower_async_closure_construct(gen, key: tuple, node: gimple_ctypes.CallExpr
     _async_closure_api's registration in gen_module and this call
     site's caller in _lower_call. Returns (handle_expr, value_ctype);
     the caller decides whether consuming that handle as a value is
-    allowed (only when gimple_ctypes.TypeLattice.is_void(value_ctype) — see the caller)."""
+    allowed (only when value_ctype == 'void' — see the caller)."""
     api = gen._async_closure_api[key]
     arg_pairs = [gen.lower_expr(a) for a in node.args]
     for cap_name, cap_ctype in api['captures']:
@@ -12201,7 +10514,7 @@ def _emit_asyncio_run_drive(gen, base: str, vct: str, arg_pairs: list) -> tuple[
     gen._rt_void(f"{base}_destroy", [handle])
     gen._rt_void('mojo_raise', [])
     gen._emit_label(bb_ok)
-    if gimple_ctypes.TypeLattice.is_void(vct):
+    if vct == 'void':
         gen._rt_void(f"{base}_destroy", [handle])
         return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
     result = gen._rt_call(vct, f"{base}_value", [handle])
@@ -12209,7 +10522,7 @@ def _emit_asyncio_run_drive(gen, base: str, vct: str, arg_pairs: list) -> tuple[
     return vct, result
 
 
-def _lower_inlined_lambda_call(gen, lam, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
+def _lower_inlined_lambda_call(gen, lam, node) -> tuple[str, str]:
     """Lower `f(args)` where `f` is a beta-reducible capturing lambda, by
     binding the lambda's parameters to the arguments as ordinary locals of
     the CURRENT scope and lowering its body expression right there.
@@ -12250,7 +10563,7 @@ def _callee_is_fnptr_value(gen, fname_raw: str) -> bool:
     name is a call to a symbol that does not exist. Both the expression and
     the statement call paths ask this, so a discarded `step(7)` at module
     scope and `print(step(7))` lower the same way."""
-    _ctype = _elem_name(gen.var_types.get(fname_raw)) or gen._global_var_types.get(fname_raw, '')
+    _ctype = gen.var_types.get(fname_raw) or gen._global_var_types.get(fname_raw, '')
     return (fname_raw in gen.var_types) or (
         (gimple_ctypes.TypeLattice.is_int_word_or_voidp(_ctype) or gimple_ctypes.TypeLattice.is_bool(_ctype))
         and fname_raw not in gen._mangled_funcs
@@ -12265,12 +10578,8 @@ def _lower_fnptr_call(gen, fname_raw: str, var_ctype: str,
     cast-and-call in a single expression.  All args are widened to int64_t;
     the result is then narrowed to the expected return type.
     """
-    # The arguments are lowered ONCE, by the value-based twin this delegates
-    # to below (`_lower_fnptr_call_value`). Lowering them here as well
-    # evaluated every argument TWICE: `return f(f(x))` called `f(x)` twice, a
-    # discarded call plus the real one — `twice(lambda s: s + "!", "hi")`
-    # printed "!!" and a side-effecting argument ran twice (funcs/31).
-    # `n` was computed from that list and never used.
+    arg_pairs = [gen.lower_expr(a) for a in node.args]
+    n = len(arg_pairs)
     # Load the raw function pointer value.
     # For captured vars, _lower_IdentExpr reads from _env->name.
     # For a module-level GLOBAL not shadowed by a same-named local (the
@@ -12359,20 +10668,6 @@ def _pad_lambda_defaults(gen, node: gimple_ctypes.CallExpr,
         before. It is not padded with 0: this function fixes a value the
         source states, and inventing one for a source that states none would
         turn a visible failure into a silent answer.
-
-    A parameter whose default is an IDENTIFIER bound in the enclosing scope
-    (`lambda e, self=self: ...`, `lambda x=n: ...`) is the ONE case left to
-    the lambda's ENV: `_lower_LambdaExpr` stores that value in the env struct
-    under the parameter's name, so the lifted body reads it from there, and
-    the env field and a call-site argument would name the same slot (the env
-    read wins, silently overriding the value the program passed — the
-    measured `lambda x=n, *a: x + a[0]` printed 8 for CPython's 5). Such a
-    parameter is padded only while NO call site supplies it, which is what
-    makes the idiom work. A default that is a LITERAL or any other expression
-    is NOT captured, so it is padded at each call that omits it: without
-    that, `power = lambda x, k=2: x ** k; power(3)` called a two-parameter C
-    function with ONE argument and `k` took whatever the ABI left there
-    (funcs/09 printed `-278600621316844415`).
     """
     if getattr(node, 'kwargs', None):
         return
@@ -12383,44 +10678,12 @@ def _pad_lambda_defaults(gen, node: gimple_ctypes.CallExpr,
     if _lam is None:
         return
     _supplied = _gld.params_supplied_at_calls(gen, _lam)
-    _n_pos = len(getattr(node, 'args', None) or [])
-    _params = list(getattr(_lam, 'params', None) or [])
-    if any(not isinstance(_pn, str) or _pn.startswith('*') for _pn, _ in _params):
-        return
-    # Which parameter slots this call CONTRIBUTES an argument for: supplied
-    # positionally, or padded below. The C signature is positional, so a
-    # skipped ENV parameter that precedes a contributing one still needs a
-    # PLACEHOLDER here — `r_dup`'s `lambda x, y=n, z=10` called as `e(4)`
-    # passed (4, 10) and `z`'s 10 landed in `y`'s slot (the body's env read
-    # of `y` hid that, and `z` took garbage: a pointer printed for 17).
-    _contributes = []
-    for _i, (_pn0, _pd0) in enumerate(_params):
-        if _i < _n_pos:
-            _contributes.append(True)
+    for _pname, _pdefault in (getattr(_lam, 'params', None) or []):
+        if not isinstance(_pname, str) or _pname.startswith('*'):
+            return
+        if _pname in _supplied:
             continue
-        _cap0 = (isinstance(_pd0, gimple_ctypes.IdentExpr)
-                 and _as_str(_pd0.name) in gen.var_types)
-        if (_cap0 and _pn0 not in _supplied) or _pd0 is None:
-            _contributes.append(False)
-            continue
-        _contributes.append(True)
-    _idx = 0
-    for _pi, (_pname, _pdefault) in enumerate(_params):
-        _here = _idx < _n_pos
-        _idx = _idx + 1
-        if _here:
-            # Supplied by THIS call, positionally.
-            continue
-        # An identifier default bound in the enclosing scope
-        # (`lambda e, self=self: ...`) rides in the lambda's ENV, and the
-        # lifted body reads it from there: padding it would only pass a
-        # value nothing reads. Left to the env whenever no call site passes
-        # it by name, exactly as before.
-        if not _contributes[_pi]:
-            if any(_contributes[_pi + 1:]):
-                # Later parameters DO contribute: keep their positions by
-                # passing a placeholder THIS slot's body never reads.
-                arg_pairs.append(('int64_t', gen._new_val('int64_t', '(int64_t)0')))
+        if _pdefault is None:
             continue
         _dt, _dv = gen.lower_expr(_pdefault)
         if not gimple_ctypes.TypeLattice.is_word(_dt):
@@ -12445,7 +10708,7 @@ def _lower_fnptr_spread_call(gen, fp_type: str, fp_raw: str, node: gimple_ctypes
     a double (`mojo_list_append_double_kinded` records the 'd' kind of THAT slot
     at run time, so it may sit before or after a `*` spread whose length is
     unknown here; `mojo_dict_set_double` for a keyword)."""
-    if not gimple_ctypes.TypeLattice.is_voidp(fp_type):
+    if fp_type != 'void *':
         fp_void = gen._cast('void *', fp_raw)
     else:
         fp_void = fp_raw
@@ -12476,7 +10739,7 @@ def _lower_fnptr_spread_call(gen, fp_type: str, fp_raw: str, node: gimple_ctypes
         ret_type = gen._callable_ret_types.get(fp_raw, ret_type)
     _fn = gen._cast('int64_t', f"{fp_void}")
     raw_t = gen._rt_call('int64_t', 'mojo_dyn_call', [_fn, _a, f"{_k}"])
-    if gimple_ctypes.TypeLattice.is_void(ret_type):
+    if ret_type == 'void':
         return 'int', gen._new_val('int', '0')
     if gimple_ctypes.TypeLattice.is_word(ret_type):
         gen._word_mark_dyn(raw_t)
@@ -12521,7 +10784,7 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     _pad_lambda_defaults(gen, node, arg_pairs)
     n = len(arg_pairs)
     # Cast to void * so the runtime helper receives a stable pointer type.
-    if not gimple_ctypes.TypeLattice.is_voidp(fp_type):
+    if fp_type != 'void *':
         fp_void = gen._cast('void *', fp_raw)
     else:
         fp_void = fp_raw
@@ -12532,107 +10795,13 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     # in `f'(int64_t){av}'` as a decimal address — confirmed via a real
     # --dump-full fire.py determinism diff at myinterpreter.py:1027's
     # `return func(interpreter, *args, **kwargs)`.
-    # Which of THIS callee's parameters only ever ask the value's KIND
-    # (`isinstance(x, T)` / `type(x)`) — stamped by `_lower_LambdaExpr`, and
-    # resolvable here for a lambda the enclosing body binds to a local.
-    _lam_node = None
-    if isinstance(node.func, gimple_ctypes.LambdaExpr):
-        _lam_node = node.func
-    elif isinstance(node.func, gimple_ctypes.IdentExpr):
-        try:
-            _lam_node = _gld.lambda_bound_to(gen, _as_str(node.func.name))
-        except Exception:
-            _lam_node = None
-    _kt_names = (set(getattr(_lam_node, '_kind_tested_params', ()) or ())
-                 if _lam_node is not None else set())
-    _kt_slots: set = set()
-    if _kt_names:
-        _psi = 0
-        for _pn, _pd in (getattr(_lam_node, 'params', None) or []):
-            if _as_str(_pn) in _kt_names:
-                _kt_slots.add(_psi)
-            _psi += 1
-    # A FUNCTION-VALUE PARAMETER bound (at some call site) to a lambda whose
-    # body only asks a value's KIND: the forwarding call must keep the tagged
-    # word, because unboxing it is what made `type(x).__name__` say "int" for
-    # a False that crossed `for_each`'s callback (funcs/34). See
-    # `infra_infer.callback_kind_param_names`.
-    _kind_fwd = (isinstance(node.func, gimple_ctypes.IdentExpr)
-                 and _as_str(node.func.name)
-                 in ((getattr(gen, '_param_callback_kind', None) or {}).get(
-                     _as_str(gen.current_func_name)) or ()))
-    _node_args = list(getattr(node, 'args', None) or [])
-    _aligned = len(_node_args) == len(arg_pairs)
     widened = []
-    for _ai in range(len(arg_pairs)):
-        _ap = arg_pairs[_ai]
+    for _ap in arg_pairs:
         at, av = _as_str(_ap[0]), _as_str(_ap[1])
-        _anode = _node_args[_ai] if (_aligned and _ai < len(_node_args)) else None
-        # Both special arms run BEFORE the C-type split below: `None` and a
-        # bool LITERAL lower to the C type `int`, not the word, so a test on
-        # `is_word(at)` never saw them (funcs/06's `is_zero(None)` was passed
-        # as `mojo_unbox_plain(0)` and `x == 0` answered True).
-        if _ai in _kt_slots:
-            # The parameter asks the value's KIND, so it must NOT be unboxed:
-            # a bare 0 is also the NULL/None word, so `isinstance(0, int)`
-            # answered False for both the int 0 and False (funcs/17's filter).
-            # A LITERAL int/bool/None has no address to preserve and is boxed
-            # explicitly (the integer VALUE box, so a literal 0 keeps its
-            # tag). Everything else passes through as it already is: a struct
-            # instance is recognised by its own type tag, a str by the
-            # string registry, a container by its registry — and boxing an
-            # unknown word would tag a POINTER as an integer (`check(o)` over
-            # a list of instances answered "unrelated", classes/26).
-            _bw, _bt = av, at
-            _is_lit = (_anode is not None
-                       and (gen._is_none_literal(_anode)
-                            or isinstance(_anode,
-                                          (gimple_ctypes.BoolLiteral,
-                                           gimple_ctypes.IntLiteral))))
-            if _is_lit:
-                _bw, _bt = ginf.box_word_value(gen, _anode, at, av,
-                                               kind_word=True)
-            elif gimple_ctypes.TypeLattice.is_double(at):
-                _bw, _bt = ginf.box_word_value(gen, _anode, at, av)
-            widened.append(gen._cast('int64_t', _bw))
-            continue
-        if (_anode is not None
-                and (gen._is_none_literal(_anode)
-                     or isinstance(_anode, gimple_ctypes.BoolLiteral))):
-            # A None / bool LITERAL argument: its bare word is the integer 0,
-            # so the BOX is the value — the callee's `x == 0` then answers
-            # False for None and True for False.
-            _bw, _bt = ginf.box_word_value(gen, _anode, at, av)
-            widened.append(gen._cast('int64_t', _bw))
-            continue
-        if gimple_ctypes.TypeLattice.is_double(at):
-            # A double has no int64_t spelling: the `mojo_unbox_plain((int64_t)
-            # <double>)` below truncates it to the integer (funcs/06's
-            # `concat(0, 0.5)` answered 0). The word functions dispatch on a
-            # double BOX, which is how every other tagged word carries one.
-            _bw, _bt = ginf.box_word_value(gen, _anode, at, av)
-            widened.append(gen._cast('int64_t', _bw))
-            continue
-        if _kind_fwd:
-            # Pass the tagged word through untouched (a bare word is its own
-            # box here): the callee's body dispatches on the kind.
-            widened.append(gen._cast('int64_t', av))
-            continue
         if gimple_ctypes.TypeLattice.is_word(at):
-            # The callee's C ABI is positional and typed, and the call site
-            # cannot see it: a tagged word's BOX is not the value a
-            # `char *`/int parameter wants. Both lanes fixed this shape; the
-            # unbox is applied to EVERY word argument (identity for one that
-            # is not a box), which is what the params lane measured for a
-            # container element read out of a list, and it keeps a None box
-            # (a kind test inside the callee) and a double box (no word
-            # spelling) rather than flattening them.
-            widened.append(gen._call_expr(
-                'int64_t', 'mojo_fnptr_unbox_arg', [('int64_t', av)]))
+            widened.append(av)
         else:
-            widened.append(gen._call_expr(
-                'int64_t', 'mojo_unbox_plain',
-                [('int64_t', gen._cast('int64_t', f"{av}"))]))
+            widened.append(gen._cast('int64_t', f"{av}"))
     # The callee's real return type: what the caller knew, else what the
     # callable VALUE carries from where it was materialized. Both must be
     # settled BEFORE the helper is chosen — the helper's own return type is
@@ -12659,7 +10828,7 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     else:
         helper = f'mojo_fnptr_call_{min(n, 8)}'
         call_args = [fp_void] + widened[:8]
-    if gimple_ctypes.TypeLattice.is_void(ret_type):
+    if ret_type == 'void':
         # `void` still has to be CALLED, so it goes through the int64_t
         # helper and discards the result.
         gen._rt_void(helper, call_args)
@@ -12686,24 +10855,8 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
                            [('void *', fp_void)] + [('int64_t', w) for w in widened[:4]])
         return 'double', t
     raw_t = gen._rt_call('int64_t', helper, call_args)
-    if gimple_ctypes.TypeLattice.is_bool(ret_type):
-        # A callee this call site KNOWS returns a bool: `mojo_fpret` may have
-        # boxed it (the runtime cannot tell a typed call site from a
-        # forwarding one), and every consumer of a `_Bool` value here expects
-        # the plain 0/1 word — the print arm CASTS it, so a box would read as
-        # its non-null address and a False printed True (funcs/06, funcs/16,
-        # funcs/17 regressed before this). Unbox, keeping the old contract.
-        _unb = gen._rt_call('int64_t', 'mojo_box_int', [f"{raw_t}"])
-        return '_Bool', gen._cast('_Bool', _unb)
     if gimple_ctypes.TypeLattice.is_word(ret_type):
-        if _as_str(fp_raw) in getattr(gen, '_callable_tagged', ()):
-            # Stage 5c: the callee's lifted body returns a scalar beside None,
-            # so the word is a tagged box (None on one path), not an unknown
-            # plain word.
-            gen._word_mark_boxed(raw_t)
-            gen._word_mark_tagged(raw_t)
-        else:
-            gen._word_mark_dyn(raw_t)   # nothing says what the callee returns: a word of unknown kind
+        gen._word_mark_dyn(raw_t)   # nothing says what the callee returns: a word of unknown kind
     # Calling a HIGHER-ORDER PARAMETER whose declared default is a compiled
     # generator of this compile (`def walk_tree(root, *, walk=_walk_tree)`
     # — Tools/c-analyzer/c_common/fsutil.py's whole idiom, and the shape
@@ -12732,7 +10885,7 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     if _cpt and gimple_ctypes.TypeLattice.is_word(ret_type):
         if gimple_ctypes.TypeLattice.is_double(_cpt):
             return 'double', gen._cast('double', raw_t)
-        if not gimple_ctypes.TypeLattice.is_void(_cpt):
+        if _cpt != 'void':
             return _cpt, gen._cast(_cpt, raw_t)
     _cap_api = (getattr(gen, '_callable_param_gen_api', None) or {}).get(fp_raw)
     if _cap_api is not None:
@@ -12787,13 +10940,6 @@ def _box_escaping_dict_slot_read(gen, enode, vtype: str, v: str) -> tuple[str, s
     if _kk == 'str':
         v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed',
                            [('MojoDict *', _dv), ('char *', _kv)])
-    elif _kk == 'word':
-        # The recorded key is the raw word, not a char* (BUG-2026-032): the
-        # `_kw` twin dispatches on the word's kind and boxes the same slot the
-        # char* spelling produces. The char* spelling cast the int64 key to a
-        # C string pointer and dereferenced it — the segfault this bug is.
-        v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_kw',
-                           [('MojoDict *', _dv), ('int64_t', _kv)])
     elif _kk == 'bytes':
         v = gen._call_expr('int64_t', 'mojo_dict_slot_boxed_bytes',
                            [('MojoDict *', _dv), ('MojoBytes *', _kv)])
@@ -12863,12 +11009,14 @@ def lower_call_args(gen, args: list) -> list:
             # incomplete typedef 'MojoGenerator'"). It is materialized as a
             # list below and that list is unpacked.
             _qt = _as_str(gen._quick_type(a.operand) or '')
-            if (gimple_ctypes.TypeLattice.ends_in_star(_qt) and not (gimple_ctypes.TypeLattice.is_voidp(_qt) or gimple_ctypes.TypeLattice.is_list(_qt) or gimple_ctypes.TypeLattice.is_cstr(_qt) or gimple_ctypes.TypeLattice.is_dict(_qt) or gimple_ctypes.TypeLattice.is_generator(_qt) or gimple_ctypes.TypeLattice.is_set(_qt))):
+            if (gimple_ctypes.TypeLattice.ends_in_star(_qt) and _qt not in (
+                    'MojoList *', 'MojoDict *', 'MojoSet *', 'void *', 'char *',
+                    'MojoGenerator *')):
                 _lt, _lv = gen.lower_expr(a)
                 out.append(_box_escaping_dict_slot_read(gen, a, _lt, _lv))
                 continue
             _st, _sv = gen.lower_expr(a.operand)
-            if gimple_ctypes.TypeLattice.is_generator(_as_str(_st)):
+            if _as_str(_st) == 'MojoGenerator *':
                 # `_quick_type` is only a hint and may not have known the
                 # operand's type, so the lowered type is the authority.
                 _sv = gen._materialize_as_list(_st, _as_str(_sv))
@@ -12881,67 +11029,17 @@ def lower_call_args(gen, args: list) -> list:
                     _et, _ev = gen._tuple_elem_value(_st, _sv, _i)
                     out.append(_box_escaping_dict_slot_read(gen, None, _et, _ev))
                 continue
-            # A LIST/TUPLE LITERAL of statically known length is the same
-            # evidence as a tuple with recorded slots: `f(*[1, 2])` passes the
-            # two elements, not the list. Left as the single pass-through
-            # pair, a callee's SECOND parameter received the list itself
-            # (`configure("g", *[9, 8], **{"x": 1})` bound `retries` to
-            # `[9, 8]`, params/30) and a fixed-arity callee got one argument
-            # where CPython passes two. The elements are lowered from their
-            # own nodes, once each, in source order.
-            _lit_els = getattr(a.operand, 'elements', None)
-            if (_lit_els is not None
-                    and isinstance(a.operand, (gimple_ctypes.ListExpr,
-                                               gimple_ctypes.TupleExpr))):
-                for _el in _lit_els:
-                    _lt2, _lv2 = gen.lower_expr(_el)
-                    out.append(_note_literal_arg_node(
-                        gen, _el,
-                        _box_escaping_dict_slot_read(gen, _el, _lt2, _lv2)))
-                continue
             # Unknown arity: the single pass-through pair the spread path
             # expects, built from the operand already lowered rather than
             # lowering it a second time.
             out.append((_st, _sv))
             continue
         _lt, _lv = gen.lower_expr(a)
-        out.append(_note_literal_arg_node(
-            gen, a, _box_escaping_dict_slot_read(gen, a, _lt, _lv)))
+        out.append(_box_escaping_dict_slot_read(gen, a, _lt, _lv))
     return out
 
 
-def _note_literal_arg_node(gen, node, pair) -> tuple:
-    """Record that the argument pair `pair` was lowered from `node` and return
-    the pair to use, for the `None`/bool LITERAL shapes whose Python kind
-    survives in no C type (`None` is the word 0 and `False` the word 0 too).
-
-    Only those two shapes are recorded: the table is read by
-    `_append_vararg_element` when a call's extra positional arguments are
-    packed into a `*args` list, and a `None`/`False` there used to become an
-    int slot (`*[None, False]` printed `['0', '0']`, funcs/27). Recording
-    every argument would keep one entry per call-argument temp for a whole
-    compile; these two are the only ones the packer cannot classify from the
-    C type.
-
-    The pair is given a TEMP first: a literal lowers to the bare word `"0"`,
-    which is not unique (every `None` and every `False` shares it, so the
-    table answered one for the other) and is not a legal GIMPLE call argument
-    anyway."""
-    if not (gen._is_none_literal(node)
-            or isinstance(node, gimple_ctypes.BoolLiteral)):
-        return pair
-    _ct, _cv = _as_str(pair[0]), _as_str(pair[1])
-    if not _cv.startswith('_t'):
-        _cv = gen._new_val(_ct, _cv)
-    _tbl = getattr(gen, '_literal_arg_nodes', None)
-    if _tbl is None:
-        _tbl = {}
-        gen._literal_arg_nodes = _tbl
-    _tbl[_cv] = node
-    return (_ct, _cv)
-
-
-def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fname, fname_raw,
+def _expand_sole_spread_into_fixed_slots(gen, node, fname, fname_raw,
                                           arg_pairs, expected_params):
     """`f(*iterable)` against a callee with KNOWN, FIXED positional params
     (no `*args`/`**kwargs` of its own — those forwarding shapes are
@@ -12956,133 +11054,78 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     garbage, and the loop silently ran zero times because
     opendir(list-pointer-as-path) fails.
 
-    EVERY argument is packed into one fresh list in source order first — a
-    positional argument as one element, a `*spread` as its own elements
-    (`mojo_args_extend_word`) — and that list is then expanded across ALL
-    fixed slots, each guarded by an in-range check: slot i past the list's
-    end falls back to the callee's own recorded parameter DEFAULT (same
-    _func_param_defaults source the missing-argument padding loops use),
-    else a typed zero — mirroring `convertdir(dir)` leaving dirprefix/
-    nameprefix/comments at their defaults. Surplus elements beyond the fixed
-    slots are ignored, matching _lower_named_call's documented surplus-drop
-    convention.
+    Expands the spread across ALL fixed slots, each guarded by an in-range
+    check: slot i past the list's end falls back to the callee's own
+    recorded parameter DEFAULT (same _func_param_defaults source the
+    missing-argument padding loops use), else a typed zero — mirroring
+    `convertdir(dir)` leaving dirprefix/nameprefix/comments at their
+    defaults. Surplus list elements beyond the fixed slots are ignored,
+    matching _lower_named_call's documented surplus-drop convention.
 
-    The packing is what makes MORE THAN ONE spread work: the old shape was
-    "some leading positionals, then exactly one `*`", so `add3(*[1], *[2,
-    3])` passed the two LISTS as parameters 0 and 1 and left `c` at 0 —
-    printed `[1, 2, 3]` for CPython's `6` (funcs/28). A positional argument
-    after a spread is appended in order for the same reason.
-
-    `arg_pairs` are the ALREADY-lowered argument pairs, so no argument's side
-    effects are emitted twice; each is appended with the accessor its C type
-    needs (`_append_vararg_element`) and read back per the PARAMETER's type.
-
-    Narrow shape on purpose: at least one '*'-spread, no '**'-spread, no
-    literal keyword args, and only concrete fixed C param types. Returns
-    arg_pairs unchanged for every other shape.
+    Narrow shape on purpose: exactly one '*'-spread as the SOLE positional
+    argument, no '**'-spread, no literal keyword args, and only concrete
+    fixed C param types. Returns arg_pairs unchanged for every other shape.
 
     Shared by `_lower_named_call` (value-consuming call sites) and
     _gen_stmt_ExprStmt's statement-level twin (bare, value-discarding
     calls — which never reach _lower_named_call at all)."""
+    # The spread may also be the LAST of several positional arguments
+    # (`_coerce_to_bytes(gen, *arg_pairs[0])`): the arguments before it fill
+    # the leading slots one-for-one, and the spread's elements fill the rest.
+    # A spread whose arity `lower_call_args` could not see (a subscript of a
+    # list of tuples) used to pass through as ONE pair -- the tuple itself in
+    # the second slot and nothing in the third -- so the compiled compiler's
+    # bytes-method lowering coerced `(MojoBytes *)` of an empty value.
     _nargs = len(node.args)
     if not (_nargs >= 1
+            and isinstance(node.args[_nargs - 1], gimple_ctypes.UnaryOp)
+            and node.args[_nargs - 1].op == '*'
             and not getattr(node, 'kwargs', None)
             and expected_params
-            and len(arg_pairs) == _nargs):
+            and len(arg_pairs) == _nargs
+            and _nargs <= len(expected_params)):
         return arg_pairs
     # An explicit loop, not `any(<generator>)`: the compiled compiler has no
     # generators, the `any` answered False there, and a `*parts` forward to a
     # varargs callee was expanded into a slot typed `...`.
     for _ep in expected_params:
         _eps = _as_str(_ep)
-        if '...' in _eps:
+        if '...' in _eps or gimple_ctypes.TypeLattice.is_list(_eps) or _eps == 'MojoDict *':
             return arg_pairs
-    _has_star = False
-    _has_dstar = False
-    for _ea in node.args:
-        if isinstance(_ea, gimple_ctypes.UnaryOp) and _ea.op == '*':
-            _has_star = True
-        elif isinstance(_ea, gimple_ctypes.UnaryOp) and _ea.op == '**':
-            _has_dstar = True
-    if not (_has_star or _has_dstar):
+    for _ea in node.args[:_nargs - 1]:
+        if isinstance(_ea, gimple_ctypes.UnaryOp) and (_ea.op == '*' or _ea.op == '**'):
+            return arg_pairs
+    _lead = _nargs - 1
+    _sp_t = _as_str(arg_pairs[_lead][0]) if arg_pairs else ''
+    if not gimple_ctypes.TypeLattice.is_list(_sp_t) and not gimple_ctypes.TypeLattice.is_word(_sp_t):
         return arg_pairs
-    # A callee that itself declares `*args` and/or `**kwargs` needs the
-    # CALLER-SIDE binder: its fixed slots are filled from the packed
-    # positionals and the REMAINDER is its vararg tuple, while a `**spread`
-    # supplies keywords by name. The plain slot expansion below cannot
-    # express either (it bails on a `MojoList *`/`MojoDict *` parameter), so
-    # `configure("g", *[9, 8], **{"x": 1})` passed the whole list as the
-    # first fixed slot (params/30).
-    _kwslot_x = gen._func_kwargs_slot.get(fname)
-    if _kwslot_x is None:
-        _kwslot_x = gen._func_kwargs_slot.get(fname_raw, -1)
-    _layout_n = _kwslot_x + 1 if _kwslot_x >= 0 else len(expected_params)
-    _slot_names_x, _star_slot_x = _callee_slot_layout(gen, fname_raw, _layout_n)
-    if _slot_names_x is not None and _star_slot_x >= 0:
-        _bound_x = _bind_spread_vararg_call(
-            gen, fname, fname_raw, node, arg_pairs, _kwslot_x,
-            _slot_names_x, _star_slot_x)
-        if _bound_x is not None:
-            return _bound_x
-    for _ep in expected_params:
-        _eps = _as_str(_ep)
-        if gimple_ctypes.TypeLattice.is_list(_eps) or gimple_ctypes.TypeLattice.is_dict(_eps):
-            return arg_pairs
-    if not _has_star:
-        return arg_pairs
-    # Pack every argument in source order into one list. A spread contributes
-    # its elements, whose own kinds `mojo_args_extend_word` preserves by
-    # appending each `mojo_box_word` (a str/None/bool element stays tagged);
-    # a positional argument is appended through its own accessor. NO static
-    # kinds row: a spread's length is unknown here, so a
-    # one-byte-per-argument row would describe the wrong slots. The slot
-    # reads below are type-directed (`mojo_list_get_str` / `_get_double` /
-    # `_get_int`), which do not need the row.
-    _lst_v = gen._rt_call('MojoList *', 'mojo_list_new', [])
-    # The `**` spread (if any) is the KEYWORD source, not a positional: its
-    # pair is set aside and read by parameter name below.
-    _dstar_at = -1
-    _kwp = None
-    for _ai in range(_nargs):
-        _an = node.args[_ai]
-        if isinstance(_an, gimple_ctypes.UnaryOp) and _an.op == '**':
-            _dstar_at = _ai
-            if _ai < len(arg_pairs):
-                _kwp = arg_pairs[_ai]
-    _kwnames = None
-    if _kwp is not None:
-        _kwnames, _ = _callee_slot_layout(gen, fname_raw, len(expected_params))
-        if _kwnames is None or not gimple_ctypes.TypeLattice.is_dict(_as_str(_kwp[0])):
-            return arg_pairs
-    for _ai in range(_nargs):
-        if _ai == _dstar_at:
-            continue
-        _an = node.args[_ai]
-        _at = _as_str(arg_pairs[_ai][0])
-        _av = _as_str(arg_pairs[_ai][1])
-        if isinstance(_an, gimple_ctypes.UnaryOp) and _an.op == '*':
-            _w = _av if gimple_ctypes.TypeLattice.is_word(_at) else gen._cast('int64_t', f"{_av}")
-            if gimple_ctypes.TypeLattice.is_word(_at):
-                # A word of unknown kind (a tuple read out of a list of
-                # tuples): `_materialize_as_list` asks the runtime what the
-                # word is, the same view a `for` over it gets.
-                _w = _as_str(gen._materialize_as_list('int64_t', _w))
-            gen._rt_void('mojo_args_extend_word', [_lst_v, f"{_w}"])
-        else:
-            _append_vararg_element(gen, _lst_v, _at, _av, _an)
-    _dflts = _pdefs_for(gen, fname, fname_raw)
+    # `_as_str`: the spread list's C-expr and each `expected_params` element
+    # re-box to int64_t when read out of a tuple / `enumerate` pair on the
+    # self-hosted path — the emitted `mojo_list_get_int (<list>, i)` list
+    # handle and the `(<ptype>)<raw>` cast type then came out as decimal heap
+    # addresses, different every run.
+    _lst_v = _as_str(arg_pairs[_lead][1])
+    if gimple_ctypes.TypeLattice.is_word(_sp_t):
+        # A word of unknown kind (a tuple read out of a list of tuples):
+        # `_materialize_as_list` asks the runtime what the word is, the same
+        # view a `for` over it gets.
+        _lst_v = _as_str(gen._materialize_as_list('int64_t', _lst_v))
+    _dflts = gen._func_param_defaults.get(fname) or \
+        gen._func_param_defaults.get(fname_raw) or []
     _first_dflt = len(expected_params) - len(_dflts)
     _expanded: list = []
-    for _pos in range(len(expected_params)):
+    for _lp in range(_lead):
+        _expanded.append(arg_pairs[_lp])
+    for _pos in range(_lead, len(expected_params)):
         _ptype = _as_str(expected_params[_pos])
-        _idx64 = gen._cast('int64_t', f"{_pos}")
+        _idx64 = gen._cast('int64_t', f"{_pos - _lead}")
         _len64 = gen._call_expr('int64_t', 'mojo_list_len',
                                  [('MojoList *', _lst_v)])
         _inrange = gen._cmp(f"{_idx64}", '<', _len64)
         _bb_in, _bb_out, _bb_merge = gen._new_bb(), gen._new_bb(), gen._new_bb()
         # Result slot declared once, assigned in both branches (GIMPLE:
         # no phi nodes / no ternaries across divergent types).
-        _slot = gen._new_temp(_ptype if not gimple_ctypes.TypeLattice.is_voidp(_ptype) else 'int64_t')
+        _slot = gen._new_temp(_ptype if _ptype != 'void *' else 'int64_t')
         gen._cond_goto(_inrange, f"{_bb_in}", f"{_bb_out}")
         gen._emit_label(_bb_in)
         if gimple_ctypes.TypeLattice.is_cstr(_ptype):
@@ -13100,37 +11143,6 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
         _dv = None
         if _dflts and 0 <= _pos - _first_dflt < len(_dflts):
             _dv = _dflts[_pos - _first_dflt][1]
-        if _kwp is not None and _kwnames is not None and _pos < len(_kwnames):
-            # `describe(text, *args, **kwargs)`: the parameter's keyword may
-            # come from the FORWARDED dict, which no compile-time binding can
-            # see. Ask the dict at run time, and fall back to the default when
-            # the name is absent. Without this arm the fixed-slot expansion
-            # bailed on the `**` spread and the generic call path passed the
-            # dict/list themselves as positional arguments (params/20's
-            # `wrap("y", "-", 2)` — `describe` received the whole *args tuple
-            # as `sep` and the kwargs dict as `count`).
-            _pn2 = _as_str(_kwnames[_pos])
-            _has2 = gen._rt_call('int', 'mojo_dict_contains',
-                                 [_as_str(_kwp[1]), gen._intern_string(_pn2)])
-            _bb_read2, _bb_def2, _bb_done2 = (gen._new_bb(), gen._new_bb(),
-                                              gen._new_bb())
-            gen._cond_goto(f"{_has2} != 0", _bb_read2, _bb_def2)
-            gen._emit_label(_bb_read2)
-            if gimple_ctypes.TypeLattice.is_cstr(_ptype):
-                gen._rt_into(_slot, 'mojo_dict_get_str',
-                             [_as_str(_kwp[1]), gen._intern_string(_pn2)])
-            elif gimple_ctypes.TypeLattice.is_double(_ptype):
-                gen._rt_into(_slot, 'mojo_dict_get_double',
-                             [_as_str(_kwp[1]), gen._intern_string(_pn2)])
-            else:
-                _raw2 = gen._rt_call('int64_t', 'mojo_dict_get_int',
-                                     [_as_str(_kwp[1]), gen._intern_string(_pn2)])
-                build.assign(gen, _slot,
-                             (f"({_ptype}){_raw2}"
-                              if not gimple_ctypes.TypeLattice.is_word(_ptype)
-                              else f"{_raw2}"))
-            gen._goto(_bb_done2)
-            gen._emit_label(_bb_def2)
         _dt, _dval = gen._default_expr_to_pair(_dv)
         if gimple_ctypes.TypeLattice.is_cstr(_ptype):
             if not gimple_ctypes.TypeLattice.is_cstr(_dt):
@@ -13145,9 +11157,6 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
                          (f"({_ptype}){_dval}"
                           if not gimple_ctypes.TypeLattice.is_word(_ptype)
                           else f"(int64_t){_dval}"))
-        if _kwp is not None and _kwnames is not None and _pos < len(_kwnames):
-            gen._goto(_bb_done2)
-            gen._emit_label(_bb_done2)
         gen._goto(f"{_bb_merge}")
         gen._emit_label(_bb_merge)
         _expanded.append((_ptype, _slot))
@@ -13173,15 +11182,14 @@ def _vararg_elem_kind(ctype: str) -> str:
         return 'p'
     if gimple_ctypes.TypeLattice.is_double(ctype):
         return 'd'
-    if gimple_ctypes.TypeLattice.is_bytes(ctype):
+    if ctype == 'MojoBytes *':
         return 's'
-    if (gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_dict(ctype) or gimple_ctypes.TypeLattice.is_list(ctype)):
+    if ctype in ('MojoList *', 'MojoDict *', 'MojoSet *'):
         return 'l'
     return 'i'
 
 
-def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str,
-                           node=None) -> str:
+def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str) -> None:
     """Append ONE packed `*args` element to the packed `MojoList *` `lst`
     through the accessor its own C type needs — `mojo_list_append_str` for a
     `char *`, `mojo_list_append_double` for a double, `mojo_list_append_int`
@@ -13195,30 +11203,6 @@ def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str,
     `_pack_vararg_trailing_params`, `_pack_kwargs_slot_call` and
     `_pack_generator_star_args` — the generator arm's own copy of the
     str/double/int dispatch is what this consolidated (see its docstring)."""
-    # The element's source node decides whether the WORD it lowers to is the
-    # whole story: a `None`/`False` argument is a 0 word under a kind only the
-    # AST still knows (`*[None, False]` into a `*args` pack packed two int
-    # slots, so `[str(i) for i in items]` printed `['0', '0']` where CPython
-    # prints `['None', 'False']`, funcs/27). `lower_call_args` records the
-    # node of every argument it lowers for this lookup; a node passed
-    # explicitly wins.
-    if node is None:
-        node = (getattr(gen, '_literal_arg_nodes', None) or {}).get(cvalue)
-    if node is not None and gen._is_none_literal(node):
-        # A `None` argument in the pack is the shared None box, appended under
-        # its own slot kind; the callee's `*args` is slot-kinded
-        # (`_reset_func`), so `args[i]` reads it back as None, not 0.
-        _nw = gen._call_expr('int64_t', 'mojo_box_none', [])
-        gen._rt_void('mojo_list_append_word', [lst, f"{_nw}"])
-        return 'n'
-    if isinstance(node, gimple_ctypes.BoolLiteral):
-        # A bool's slot is its own kind for the same reason: `False` is the
-        # word 0, which an 'i' slot prints as `0` and a `None` slot IS None.
-        _bw = gen._call_expr(
-            'int64_t', 'mojo_box_from_bool',
-            [('int64_t', gen._to_int64('_Bool', cvalue))])
-        gen._rt_void('mojo_list_append_word', [lst, f"{_bw}"])
-        return 'b'
     if gimple_ctypes.TypeLattice.is_cstr(ctype):
         gen._rt_void('mojo_list_append_str', [lst, f"{cvalue}"])
     elif gimple_ctypes.TypeLattice.is_double(ctype):
@@ -13226,235 +11210,6 @@ def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str,
     else:
         cvalue = gen._coerce_to_type(ctype, 'int64_t', cvalue)
         gen._rt_void('mojo_list_append_int', [lst, f"{cvalue}"])
-    return _vararg_elem_kind(ctype)
-
-
-def _mark_varargs_pack(gen, lst: str) -> None:
-    """Mark a freshly packed `*args` list as a TUPLE (`mojo_mark_as_tuple`).
-
-    Python's `*args` parameter is a tuple, and a tuple is a `MojoList`
-    carrying that marker in this value model — so without the mark
-    `print(args)` said `[]` where CPython says `()`, and
-    `isinstance(args, list)` said True. Measured: params/30's
-    `configure("a")` printed `extra 0 []`.
-
-    Called AFTER the last element is appended, never before: every mutating
-    list entry point refuses a marked list (that is how `tuple` immutability
-    is enforced), so a mark placed before the fills would make the pack's
-    own construction raise."""
-    gen._rt_void('mojo_mark_as_tuple', [lst])
-
-
-def _pdefs_for(gen, k1, k2) -> list:
-    """`gen._func_param_defaults[k1]`, else `[k2]`, else `[]`: the recorded `(name, default)` pairs of a callee.
-
-    Presence tests into a typed local instead of `d.get(a) or d.get(b) or []` at every call site: an untyped
-    `.get()` miss is the truthy None box in the compiled compiler, so that chain stopped at the miss and the
-    loop that followed iterated a None (SEGV in mojo_list_get_boxed, bootstrap-stage2-dumps:myinterpreter.py)."""
-    _tbl: dict = gen._func_param_defaults
-    _a: str = _as_str(k1)
-    _b: str = _as_str(k2)
-    out: list = []
-    if _a in _tbl:
-        out = _tbl[_a]
-    elif _b and _b in _tbl:
-        out = _tbl[_b]
-    return out
-
-
-def _bind_vararg_spread_call(gen, node: CallExpr, fname, fname_raw, arg_pairs: list, kwarg_dict: dict,
-                             kwarg_exprs=None):
-    """`f(a, *xs, **kw)` for a callee that declares BOTH a real `*args` pack
-    and `**kwargs`: bind the spread's elements where a positional list of them
-    would go, put whatever overflows the named slots in the PACK, and the
-    `**` mapping in the dict slot.
-
-    Returns the completed `(arg_pairs, {})`, or None when the shape is not one
-    this binder owns (so the caller keeps the previous behaviour). The shape
-    has to be owned somewhere: the ordinary path bails out on ANY spread
-    (`_pack_kwargs_slot_call` returns early), so `configure("g", *[9, 8],
-    **{"x": 1})` handed the two-element list to `retries` and never built a
-    pack at all — CPython prints `retries 9` (params/30) — and
-    `_try_lower_call_with_dict_spreads` declines a variadic callee at all (it
-    needs one concrete name per C slot, and the pack and the dict have none).
-
-    How the elements are placed, which is exactly Python's own rule:
-
-      * every positional argument before the spread fills the slots before the
-        pack, in order (missing ones from their declared defaults);
-      * the spread's elements CONTINUE that positional sequence — a
-        statically known literal (`*[9, 8]`) therefore fills `retries` with 9
-        and puts 8 in the pack — and anything past the pack's own slot is
-        appended to the pack;
-      * an unknown-length operand (`*xs`) is the pack itself, which is only
-        expressible when the positional prefix already fills every named slot
-        before it (otherwise the split point is a run-time fact).
-
-    The narrow shaped refusals are all "return None": several `*` or `**`
-    spreads, a spread after the `**`, positional args after the spread, an
-    unknown-length spread that cannot be placed, and a callee whose two
-    variadic slots were never registered.
-    """
-    if not (getattr(node, 'args', None) and arg_pairs):
-        return None
-    _kwslot = gen._func_kwargs_slot.get(fname)
-    if _kwslot is None:
-        _kwslot = gen._func_kwargs_slot.get(fname_raw, -1)
-    if _kwslot < 0:
-        return None
-    _vslot = gen._func_vararg_slot.get(fname)
-    if _vslot is None:
-        _vslot = gen._func_vararg_slot.get(fname_raw)
-    if _vslot is None:
-        return None
-    # `lower_call_args` expands a `*<literal>` into ONE PAIR PER ELEMENT, so
-    # the node -> pair mapping is a span per argument node, not 1:1.
-    _spans = []
-    _pi = 0
-    _nargs: list = node.args
-    for _ai in range(len(_nargs)):
-        _an = _nargs[_ai]
-        _n = 1
-        if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '*':
-            _els = getattr(_an.operand, 'elements', None)
-            if (_els is not None
-                    and isinstance(_an.operand, (gimple_ctypes.ListExpr,
-                                                 gimple_ctypes.TupleExpr))):
-                _n = len(_els)
-        _spans.append((_ai, _pi, _n))
-        _pi += _n
-    if _pi != len(arg_pairs):
-        return None
-    _star_i = -1
-    _star_start = -1
-    _dstar_i = -1
-    _dstar_start = -1
-    for _sp in _spans:
-        _ai = _sp[0]
-        _st0 = _sp[1]
-        _an = _nargs[_ai]
-        if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '*':
-            if _star_i >= 0:
-                return None
-            _star_i = _ai
-            _star_start = _st0
-        elif isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '**':
-            if _dstar_i >= 0:
-                return None
-            _dstar_i = _ai
-            _dstar_start = _st0
-    if _star_i < 0:
-        return None
-    if _dstar_i >= 0 and _dstar_i < _star_i:
-        return None
-    for _ci in range(len(_nargs)):
-        if _ci > _star_i and _ci != _dstar_i:
-            return None
-    if _dstar_i >= 0:
-        _dt = _as_str(arg_pairs[_dstar_start][0])
-        if not (gimple_ctypes.TypeLattice.is_dict(_dt)
-                or gimple_ctypes.TypeLattice.is_voidp(_dt)
-                or gimple_ctypes.TypeLattice.is_word(_dt)):
-            return None
-    # The callee's concrete parameter names (`*args`/`**kwargs` removed) sit
-    # at C slots 0.._vslot-1 and then one slot LATER than their index, because
-    # the pack owns a slot of its own.
-    # Presence tests into typed locals, not `d.get(a) or d.get(b) or []`: an untyped `.get()` miss is the
-    # truthy None box in the compiled compiler, so the `or` chain stopped at it and the loop below iterated
-    # a None (SEGV in mojo_list_get_boxed, bootstrap-stage2-dumps:myinterpreter.py).
-    _pnames_tbl: dict = gen._func_param_names
-    _names: list = []
-    if _as_str(fname) in _pnames_tbl:
-        _names = _pnames_tbl[_as_str(fname)]
-    elif _as_str(fname_raw) in _pnames_tbl:
-        _names = _pnames_tbl[_as_str(fname_raw)]
-    _ptypes = _callee_expected_params(gen, fname, fname_raw)
-    _dflts = {}
-    _pdefs_tbl: dict = gen._func_param_defaults
-    _pdefs_key: str = ''
-    if _as_str(fname) in _pdefs_tbl:
-        _pdefs_key = _as_str(fname)
-    elif _as_str(fname_raw) in _pdefs_tbl:
-        _pdefs_key = _as_str(fname_raw)
-    if _pdefs_key:
-        _pdl: list = _pdefs_tbl[_pdefs_key]
-        for _td in _pdl:
-            if isinstance(_td, tuple) and len(_td) == 2:
-                _dflts[_as_str(_td[0])] = _td[1]
-    if not _dflts:
-        _tfd = (getattr(gen, '_analysis_funcs', None) or {}).get(_as_str(fname_raw))
-        for _tpn, _tpd in (getattr(_tfd, 'param_defaults', None) or {}).items():
-            _dflts[_as_str(_tpn)] = _tpd
-
-    def _slot_pair(_slot):
-        """Value for C slot `_slot`: its keyword when the call names it, else
-        its declared default, else a typed null — the order `_lnc_pad_args`
-        uses."""
-        _ni = _slot if _slot < _vslot else _slot - 1
-        _pn2 = _as_str(_names[_ni]) if _ni < len(_names) else ''
-        if _pn2 and _pn2 in kwarg_dict:
-            return kwarg_dict.pop(_pn2)
-        _ct2 = _ptypes[_slot] if _slot < len(_ptypes) else 'int64_t'
-        if _pn2 and _pn2 in _dflts:
-            return gen._default_expr_to_pair(_dflts[_pn2], param_ctype=_ct2)
-        if _is_pointer_ctype(_ct2):
-            return _null_default_pair(_ct2)
-        return ('int', '0')
-
-    _pre = list(arg_pairs[:_star_start])
-    _star_pairs = arg_pairs[_star_start:_star_start + (
-        _spans[_star_i][2])]
-    _runtime_list = (len(_star_pairs) == 1
-                     and gimple_ctypes.TypeLattice.is_list(_as_str(_star_pairs[0][0])))
-    if _runtime_list:
-        # `*xs` with a length only the runtime knows: it can BE the pack, and
-        # only when the positional prefix already fills every named slot
-        # before it — otherwise which element goes to which slot is a runtime
-        # fact this binder cannot split.
-        if len(_pre) != _vslot:
-            return None
-        _pack_v = _star_pairs[0][1]
-    else:
-        _seq = _pre + list(_star_pairs)
-        if len(_seq) < _vslot:
-            while len(_seq) < _vslot:
-                _seq.append(_slot_pair(len(_seq)))
-            _pack_v = None
-        else:
-            _over = _seq[_vslot:]
-            _seq = _seq[:_vslot]
-            if not _over:
-                _pack_v = None
-            else:
-                _pack_v = gen._rt_call('MojoList *', 'mojo_list_new', [])
-                _pk = []
-                for _pp in _over:
-                    _pk.append(_append_vararg_element(
-                        gen, _pack_v, _as_str(_pp[0]), _as_str(_pp[1])))
-                if _pk:
-                    _pack_vararg_kinds(gen, _pack_v, ''.join(_pk))
-        _pre = _seq
-    if _pack_v is None:
-        _pack_v = gen._rt_call('MojoList *', 'mojo_list_new', [])
-    _mark_varargs_pack(gen, _pack_v)
-    _tail = []
-    for _slot in range(_vslot + 1, _kwslot):
-        _tail.append(_slot_pair(_slot))
-    # The `**` mapping, merged with the call's literal keywords (a literal
-    # keyword wins — Python's own rule for `f(**d, x=1)`).
-    _kd = None
-    if _dstar_i >= 0:
-        _kd = gen._rt_call('MojoDict *', 'mojo_dict_copy',
-                           [f"{_as_str(arg_pairs[_dstar_start][1])}"])
-    if kwarg_dict:
-        _lit = gen._pack_kwargs_dict(kwarg_dict, kwarg_exprs)
-        if _kd is None:
-            _kd = _lit
-        else:
-            gen._rt_void('mojo_dict_update', [_kd, _lit])
-    if _kd is None:
-        _kd = gen._rt_call('MojoDict *', 'mojo_dict_new', [])
-    return _pre + [('MojoList *', _pack_v)] + _tail + [('MojoDict *', _kd)], {}
 
 
 def _pack_vararg_kinds(gen, lst: str, kinds: str) -> None:
@@ -13546,7 +11301,8 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
     _sentinel_idx = _vararg_ptypes.index('...')
     _n_fixed2 = _sentinel_idx
     _trailing_ptypes = _vararg_ptypes[_sentinel_idx + 1:]
-    _trailing_dflts = _pdefs_for(gen, fname, fname_raw)
+    _trailing_dflts = (gen._func_param_defaults.get(fname)
+                       or gen._func_param_defaults.get(fname_raw) or [])
     _trailing_names_defaults = (_trailing_dflts[-len(_trailing_ptypes):]
                                 if _trailing_ptypes else [])
     _fixed2 = arg_pairs[:_n_fixed2]
@@ -13556,10 +11312,10 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
     for _v2i in range(len(_vararg2)):
         _at2 = _as_str(_vararg2[_v2i][0])
         _av2 = _as_str(_vararg2[_v2i][1])
-        _kind_bytes2.append(_append_vararg_element(gen, _lst2, _at2, _av2))
+        _append_vararg_element(gen, _lst2, _at2, _av2)
+        _kind_bytes2.append(_vararg_elem_kind(_at2))
     if _kind_bytes2:
         _pack_vararg_kinds(gen, _lst2, ''.join(_kind_bytes2))
-    _mark_varargs_pack(gen, _lst2)
     _trailing_pairs = []
     for _i2, _tpt in enumerate(_trailing_ptypes):
         _tname = (_trailing_names_defaults[_i2][0]
@@ -13770,61 +11526,21 @@ class _NamedSlotFill:
         self.left_kwargs = rest
 
 
-def _callee_slot_layout(gen, fname_raw: str, n_expected: int):
-    """`(names, star_slot)` for a free function this compile defines: the
-    parameter names positionally aligned with the emitted C parameter list,
-    INCLUDING the `*args` slot (one `MojoList *`) and the `**kwargs` slot (one
-    `MojoDict *`), plus the C index of the `*args` slot (-1 when there is
-    none); `(None, -1)` when the definition is not in this compile or the two
-    lists disagree in length.
-
-    `_func_param_names` records only the ORDINARY parameters — for
-    `def configure(name, retries=3, *extra, verbose=False, **options)` it is
-    `['name', 'retries', 'verbose']` — so it cannot be aligned with the five
-    C slots. The packing below needs exactly that alignment: without it the
-    empty `*extra` list was appended AFTER the named-slot fill had already
-    used slot 2 for `verbose`, and `configure(name="d", color=None)` passed
-    the list as `verbose` and `verbose`'s False as `extra` (the callee then
-    crashed printing a list where it expected a bool: params/30)."""
-    _fd = _root_function_def(gen, fname_raw)
-    if _fd is None:
-        return None, -1
-    _names: list = []
-    _star = -1
-    for _p in (getattr(_fd, 'params', None) or []):
-        _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
-        if _pn.startswith('**'):
-            _names.append(_pn[2:])
-            continue
-        if _pn.startswith('*'):
-            if _star < 0:
-                _star = len(_names)
-            _names.append(_pn[1:])
-            continue
-        _names.append(_pn)
-    if len(_names) != n_expected:
-        return None, -1
-    return _names, _star
-
-
 def _fill_named_slots_before_kwargs(gen, fname, fname_raw, fixed_pairs: list,
-                                    n_fixed: int, kwarg_dict: dict, names: list = None):
+                                    n_fixed: int, kwarg_dict: dict):
     """Bind the named parameters `len(fixed_pairs) .. n_fixed-1` of a callee
     that also takes `**kwargs`: from the call's keyword of that name, else
     from the parameter's default. Returns a `_NamedSlotFill`, or None when the
     callee's parameter names are not known or a parameter has neither (the
-    caller then keeps what it had).
-
-    `names` are the C-slot-aligned parameter names when the caller already
-    has them (`_callee_slot_layout`), else `_func_param_names`."""
-    _names = names if names is not None else (
-        gen._func_param_names.get(fname_raw)
-        or gen._func_param_names.get(fname) or [])
+    caller then keeps what it had)."""
+    _names = (gen._func_param_names.get(fname_raw)
+              or gen._func_param_names.get(fname) or [])
     _ptypes = _callee_expected_params(gen, fname, fname_raw)
     if len(_names) < n_fixed:
         return None
     _dflt_by_name = {}
-    for _d in _pdefs_for(gen, fname, fname_raw):
+    for _d in (gen._func_param_defaults.get(fname)
+               or gen._func_param_defaults.get(fname_raw) or []):
         if isinstance(_d, tuple) and len(_d) == 2:
             _dflt_by_name[_as_str(_d[0])] = _d[1]
     _taken = set()
@@ -13854,161 +11570,8 @@ def _fill_named_slots_before_kwargs(gen, fname, fname_raw, fixed_pairs: list,
     return _NamedSlotFill(_pairs, _rest)
 
 
-def _bind_spread_vararg_call(gen, fname, fname_raw, node: CallExpr, arg_pairs: list,
-                             kwslot: int, slot_names: list, star_slot: int,
-                             kwarg_exprs=None):
-    """`f(..., *xs, **kw)` against a callee that declares `*args` and/or
-    `**kwargs`, bound to its own C slots; returns the new `arg_pairs` (with
-    the trailing `**kwargs` dict last), or None when the shape is not one
-    this binder can express.
-
-    Python binds the call's POSITIONAL arguments (the written ones and the
-    elements of every `*spread`, in source order) to the callee's parameters
-    left to right, and everything past the last fixed one becomes the
-    `*args` tuple. A `**spread` supplies keyword arguments by name.
-
-    The packing skipped this shape entirely (`call_has_spread` returned the
-    pairs unchanged), so `configure("g", *[9, 8], **{"x": 1})` handed the
-    whole list to `retries` and an EMPTY extra tuple where CPython binds
-    retries=9, extra=(8,) (params/30).
-
-    Each fixed slot is read under a runtime in-range test (the packed
-    argument count is a runtime fact), then from the keyword dict by the
-    parameter's own name, then from its default — the same three sources
-    `_expand_sole_spread_into_fixed_slots` uses for a spread-only callee.
-    Every branch assigns the SAME slot temp and converges, because this
-    target has no phi nodes.
-    """
-    _ptypes_raw = _callee_expected_params(gen, fname, fname_raw)
-    if not _ptypes_raw:
-        return None
-    _ptypes: list = _ptypes_raw
-    if len(_ptypes) != len(slot_names):
-        return None
-    _nargs: list = node.args
-    # Locate the `**` spread among the lowered pairs (the parser keeps it in
-    # `node.args` as a `**` UnaryOp, and arg_pairs is 1:1 with node.args
-    # here). Its pair is the keyword source; every other pair contributes to
-    # the positional pack.
-    _kw_pair = None
-    _dstar_idx = -1
-    for _ai in range(len(_nargs)):
-        _an = _nargs[_ai]
-        if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '**':
-            if _dstar_idx >= 0 or _ai >= len(arg_pairs):
-                return None
-            _dstar_idx = _ai
-            _kw_pair = arg_pairs[_ai]
-    if _kw_pair is not None and not gimple_ctypes.TypeLattice.is_dict(_as_str(_kw_pair[0])):
-        return None
-    _kwv = _as_str(_kw_pair[1]) if _kw_pair is not None else ''
-    _lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
-    _kind_bytes = []
-    for _ai in range(len(arg_pairs)):
-        if _ai == _dstar_idx:
-            continue
-        _apr: list = arg_pairs[_ai]
-        _at = _as_str(_apr[0])
-        _av = _as_str(_apr[1])
-        _an = _nargs[_ai]
-        if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '*':
-            _w = _av if gimple_ctypes.TypeLattice.is_word(_at) else gen._cast('int64_t', f"{_av}")
-            if gimple_ctypes.TypeLattice.is_word(_at):
-                _w = gen._materialize_as_list('int64_t', _w)
-            gen._rt_void('mojo_args_extend_word', [_lst, f"{_w}"])
-            continue
-        _append_vararg_element(gen, _lst, _at, _av, _an)
-        _kind_bytes.append(_vararg_elem_kind(_at))
-    if _kind_bytes:
-        _pack_vararg_kinds(gen, _lst, ''.join(_kind_bytes))
-    _dflt_by_name = {}
-    for _dp in _pdefs_for(gen, fname, fname_raw):
-        if isinstance(_dp, tuple) and len(_dp) == 2:
-            _dflt_by_name[_as_str(_dp[0])] = _dp[1]
-    _n_fixed = star_slot if star_slot >= 0 else kwslot
-    # `kwslot < 0` means the callee has a `*args` but NO `**kwargs`: its C
-    # parameter list ends at the packed list (plus any keyword-only params),
-    # and there is no dict to append.
-    _has_kwdict = kwslot >= 0
-    _trail_end = kwslot if _has_kwdict else len(_ptypes)
-    _expanded = []
-    for _pos in range(_n_fixed):
-        _ptype = _as_str(_ptypes[_pos])
-        _pn = _as_str(slot_names[_pos])
-        _idx64 = gen._cast('int64_t', f"{_pos}")
-        _len64 = gen._rt_call('int64_t', 'mojo_list_len', [_lst])
-        _bb_in, _bb_kw, _bb_read = gen._new_bb(), gen._new_bb(), gen._new_bb()
-        _bb_dflt, _bb_done = gen._new_bb(), gen._new_bb()
-        _slot = gen._new_temp(_ptype if not gimple_ctypes.TypeLattice.is_voidp(_ptype) else 'int64_t')
-        gen._cond_goto(f"{_idx64} < {_len64}", _bb_in, _bb_kw)
-        gen._emit_label(_bb_in)
-        _read_from = None
-        if gimple_ctypes.TypeLattice.is_cstr(_ptype):
-            gen._rt_into(_slot, 'mojo_list_get_str', [_lst, _idx64])
-        elif gimple_ctypes.TypeLattice.is_double(_ptype):
-            gen._rt_into(_slot, 'mojo_list_get_double', [_lst, _idx64])
-        else:
-            _raw = gen._rt_call('int64_t', 'mojo_list_get_int', [_lst, _idx64])
-            build.assign(gen, _slot,
-                         (f"({_ptype}){_raw}" if not gimple_ctypes.TypeLattice.is_word(_ptype)
-                          else f"{_raw}"))
-        gen._goto(_bb_done)
-        gen._emit_label(_bb_kw)
-        if _kw_pair is not None and _pn in _dflt_by_name:
-            _has = gen._rt_call('int', 'mojo_dict_contains',
-                                [_kwv, gen._intern_string(_pn)])
-            gen._cond_goto(f"{_has} != 0", _bb_read, _bb_dflt)
-        else:
-            gen._goto(_bb_dflt)
-        gen._emit_label(_bb_read)
-        if gimple_ctypes.TypeLattice.is_cstr(_ptype):
-            gen._rt_into(_slot, 'mojo_dict_get_str', [_kwv, gen._intern_string(_pn)])
-        elif gimple_ctypes.TypeLattice.is_double(_ptype):
-            gen._rt_into(_slot, 'mojo_dict_get_double', [_kwv, gen._intern_string(_pn)])
-        else:
-            _raw = gen._rt_call('int64_t', 'mojo_dict_get_int',
-                                [_kwv, gen._intern_string(_pn)])
-            build.assign(gen, _slot,
-                         (f"({_ptype}){_raw}" if not gimple_ctypes.TypeLattice.is_word(_ptype)
-                          else f"{_raw}"))
-        gen._goto(_bb_done)
-        gen._emit_label(_bb_dflt)
-        if _pn in _dflt_by_name:
-            _dtp, _dval = gen._default_expr_to_pair(_dflt_by_name[_pn], param_ctype=_ptype)
-        elif _is_pointer_ctype(_ptype):
-            _dval = '0'
-        else:
-            _dval = '0'
-        gen._copy(_slot, f"{_dval}")
-        gen._goto(_bb_done)
-        gen._emit_label(_bb_done)
-        _expanded.append((_ptype, _slot))
-    # The `*args` tuple is the packed arguments from the first vararg slot on.
-    _trailing = []
-    if star_slot >= 0:
-        _len2 = gen._rt_call('int64_t', 'mojo_list_len', [_lst])
-        _start = gen._cast('int64_t', f"{_n_fixed}")
-        _rest = gen._rt_call('MojoList *', 'mojo_list_slice', [_lst, _start, _len2])
-        _trailing.append(('MojoList *', _rest))
-        # Keyword-only parameters between `*args` and `**kwargs`: the keyword
-        # naming one is not expressible here (the parser puts written keywords
-        # in `node.kwargs`, and this binder owns only the `**` spread), so
-        # each takes its recorded default.
-        for _pos in range(star_slot + 1, _trail_end):
-            _ptype = _as_str(_ptypes[_pos])
-            _pn = _as_str(slot_names[_pos])
-            if _pn not in _dflt_by_name:
-                return None
-            _trailing.append(gen._default_expr_to_pair(_dflt_by_name[_pn],
-                                                      param_ctype=_ptype))
-    if not _has_kwdict:
-        return _expanded + _trailing
-    _dict_pair = _kw_pair if _kw_pair is not None else (
-        'MojoDict *', gen._pack_kwargs_dict({}, kwarg_exprs))
-    return _expanded + _trailing + [_dict_pair]
-
 def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
-                           call_has_spread=False, kwarg_exprs=None):
+                           call_has_spread=False):
     """Pack a call's LITERAL keyword arguments into the callee's own `**kwargs`
     slot (a real `MojoDict *`), and its surplus positionals into the `*args`
     list when it has one. A no-op unless `_func_kwargs_slot` records a
@@ -14021,32 +11584,10 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
     `go(1, scale=2)` as a statement passed the raw keyword VALUE where the
     `MojoDict *` belongs (`(MojoDict *)2.5`, a gcc error for a float; a wild
     dict pointer for an int). Returns `(arg_pairs, kwarg_dict)`; the dict is
-    emptied once packed.
-
-    A call that is BOTH a `**d` spread and carries literal keywords —
-    `describe(**extra, o=[])` — is the exception to "no packing with a
-    spread": the forwarded dict already sits at the callee's `**kwargs` slot
-    (the last arg_pairs entry), and Python's answer is a NEW mapping of
-    `d`'s entries plus the literal ones. Without this the literal keywords
-    were silently DROPPED (the packing below is skipped for a spread and the
-    arity already matched, so no padding ran), and `describe(**extra,
-    o=[])` reported 2 entries where CPython reports 3
-    (`funcs/26_kwargs_sorted_items`). Guarded on the forwarded dict being
-    EXACTLY at the kwargs slot, so a literal keyword that names a fixed
-    parameter is still bound to that parameter by the padding path."""
+    emptied once packed."""
     _kwslot_for_pack = gen._func_kwargs_slot.get(fname)
     if _kwslot_for_pack is None:
         _kwslot_for_pack = gen._func_kwargs_slot.get(fname_raw, -1)
-    if (call_has_spread and kwarg_dict and _kwslot_for_pack >= 0
-            and len(arg_pairs) == _kwslot_for_pack + 1
-            and gimple_ctypes.TypeLattice.is_dict(_as_str(arg_pairs[-1][0]))):
-        _lit = gen._pack_kwargs_dict(kwarg_dict, kwarg_exprs)
-        _dst = gen._rt_call('MojoDict *', 'mojo_dict_copy',
-                            [_as_str(arg_pairs[-1][1])])
-        gen._rt_void('mojo_dict_update', [_dst, _lit])
-        arg_pairs = list(arg_pairs)
-        arg_pairs[-1] = ('MojoDict *', _dst)
-        kwarg_dict = {}
     if _kwslot_for_pack >= 0 and not call_has_spread:
         # Whether the callee ALSO declares a real `*args` before its
         # `**kwargs` (the `f(self, *args, **kwargs)` forwarding pattern,
@@ -14062,28 +11603,9 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
         # populate `_func_kwargs_slot` without its sibling.
         _has_vararg = gen._func_kwargs_has_vararg.get(
             fname, gen._func_kwargs_has_vararg.get(fname_raw, True))
-        # The C-slot layout, when the definition is in this compile. It names
-        # slot 2 of `def configure(name, retries=3, *extra, verbose=False,
-        # **options)` as the `*args` list and slot 3 as `verbose`, which is
-        # what lets the fill/default/trailing steps below put each value in
-        # ITS OWN slot. See `_callee_slot_layout` for the measured swap this
-        # prevents (params/30).
-        _slot_names, _star_slot = (None, -1)
-        if _has_vararg:
-            _slot_names, _star_slot = _callee_slot_layout(
-                gen, fname_raw, _kwslot_for_pack + 1)
-        # `_n_fixed` is the number of parameters BEFORE the `*args` slot. The
-        # old arithmetic (`kwslot - 1`) also counted every keyword-only
-        # parameter that sits BETWEEN `*args` and `**kwargs`, so for
-        # configure it was 3 instead of 2 and `verbose`'s default was filled
-        # into the `extra` list slot.
-        if _star_slot >= 0:
-            _n_fixed = _star_slot
-        else:
-            _n_fixed = (max(0, _kwslot_for_pack - 1) if _has_vararg
-                        else _kwslot_for_pack)
+        _n_fixed = max(0, _kwslot_for_pack - 1) if _has_vararg else _kwslot_for_pack
         _fixed_pairs = arg_pairs[:_n_fixed]
-        _vararg_pairs = arg_pairs[_n_fixed:] if _has_vararg else []
+        _vararg_pairs = arg_pairs[_n_fixed:]
         # Fewer positionals than named parameters before the `*args`/`**kw`
         # slots: each missing one is bound by its keyword if the call names
         # it, else by its default. Without this the packed dict was passed
@@ -14092,57 +11614,22 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
         # `outer(x, group=7)` received `kw == 5` and crashed on first use).
         if len(_fixed_pairs) < _n_fixed:
             _fill = _fill_named_slots_before_kwargs(
-                gen, fname, fname_raw, _fixed_pairs, _n_fixed, kwarg_dict,
-                _slot_names)
+                gen, fname, fname_raw, _fixed_pairs, _n_fixed, kwarg_dict)
             if _fill is not None:
                 _fixed_pairs = _fill.slot_pairs
                 kwarg_dict = _fill.left_kwargs
-        # The keyword-only parameters AFTER `*args` and before `**kwargs` are
-        # their own C slots between the packed list and the dict. They are
-        # filled like any named slot: by the keyword naming them, else their
-        # default. Leaving them to the generic padding loop put them after
-        # the dict (slot 3 held the dict, slot 4 `verbose`'s default, and
-        # the call had one argument too many and the wrong ones).
-        _trailing_pairs = []
-        _trailing_left = {}
-        if _star_slot >= 0 and _slot_names is not None:
-            _tptypes = _callee_expected_params(gen, fname, fname_raw)
-            _tdflt = {}
-            for _td in _pdefs_for(gen, fname, fname_raw):
-                if isinstance(_td, tuple) and len(_td) == 2:
-                    _tdflt[_as_str(_td[0])] = _td[1]
-            for _si in range(_star_slot + 1, _kwslot_for_pack):
-                _sn = _as_str(_slot_names[_si])
-                _spt = _tptypes[_si] if _si < len(_tptypes) else 'int64_t'
-                if _sn in kwarg_dict:
-                    _trailing_pairs.append(kwarg_dict[_sn])
-                elif _sn in _tdflt:
-                    _trailing_pairs.append(
-                        gen._default_expr_to_pair(_tdflt[_sn], param_ctype=_spt))
-                else:
-                    # A required keyword-only parameter the call omits: the
-                    # call-site TypeError check (`_direct_call_binding_message`)
-                    # has already raised for this shape, so the word here only
-                    # keeps the C valid on the never-taken path.
-                    _trailing_pairs.append(
-                        (_spt, '0') if _is_pointer_ctype(_spt) else ('int', '0'))
-            for _tk in kwarg_dict:
-                if _as_str(_tk) not in _slot_names[_star_slot + 1:_kwslot_for_pack]:
-                    _trailing_left[_tk] = kwarg_dict[_tk]
-            kwarg_dict = _trailing_left
-        _packed_dict_pair = ('MojoDict *',
-                             gen._pack_kwargs_dict(kwarg_dict, kwarg_exprs))
+        _packed_dict_pair = ('MojoDict *', gen._pack_kwargs_dict(kwarg_dict))
         if _has_vararg:
             _lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
             _kind_bytes = []
             for _kp in range(len(_vararg_pairs)):
                 _at = _as_str(_vararg_pairs[_kp][0])
                 _av = _as_str(_vararg_pairs[_kp][1])
-                _kind_bytes.append(_append_vararg_element(gen, _lst, _at, _av))
+                _append_vararg_element(gen, _lst, _at, _av)
+                _kind_bytes.append(_vararg_elem_kind(_at))
             if _kind_bytes:
                 _pack_vararg_kinds(gen, _lst, ''.join(_kind_bytes))
-            arg_pairs = _fixed_pairs + [('MojoList *', _lst)] \
-                + _trailing_pairs + [_packed_dict_pair]
+            arg_pairs = _fixed_pairs + [('MojoList *', _lst), _packed_dict_pair]
         else:
             # No `*args` slot at all: any leftover positional args (a
             # real Python-level TypeError against a kwargs-only
@@ -14152,8 +11639,6 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
             # than silently discarding them, mirroring `_fixed_pairs`'
             # existing "leave it to the generic arity/coercion handling
             # further down" convention for a genuinely malformed call.
-            _packed_dict_pair = ('MojoDict *',
-                                 gen._pack_kwargs_dict(kwarg_dict, kwarg_exprs))
             arg_pairs = _fixed_pairs + _vararg_pairs + [_packed_dict_pair]
         kwarg_dict = {}
 
@@ -14178,11 +11663,10 @@ def _lnc_bool(gen, arg_pairs: list) -> tuple[str, str] | None:
         gen._binop_into(_b, _n, '!=', _z)
         return '_Bool', _b
     if (gimple_ctypes.TypeLattice.is_cstr(_bt)
-            or (gimple_ctypes.TypeLattice.is_double(_bt) or gimple_ctypes.TypeLattice.is_c_float(_bt))
+            or _bt in ('double', 'float')
             or (gimple_ctypes.TypeLattice.is_word(_bt) and (
                 gen._word_is_dyn(_bv) or _bv in gen._dyn_word_locals
-                or _bv in gen._cur_untyped_params
-                or ginf.mixed_box_name(gen, _as_str(_bv))))) :
+                or _bv in getattr(gen, '_cur_untyped_params', ())))) :
         # A string's truth is its length, a float's is `x != 0.0` (not
         # "its integer part is nonzero"), and a word of unknown kind's is
         # whatever the runtime finds there -- the one place that answers
@@ -14192,17 +11676,6 @@ def _lnc_bool(gen, arg_pairs: list) -> tuple[str, str] | None:
         # compiled compiler (the pointer is not 0), and every dict loop
         # was lowered as an Int-keyed one.
         return '_Bool', gen._ensure_bool_cond(_bt, _bv)
-    if gimple_ctypes.TypeLattice.ends_in_star(_bt):
-        # A user-class instance with `__bool__`/`__len__` answers through the
-        # object's protocol, exactly as `if obj:` does (`_ensure_bool_cond`
-        # is the one place that rule lives). `classes/33`'s `bool(empty)`
-        # printed the integer `1` because it fell through to the generic
-        # `mojo_make_bool((int)ptr)` conversion below.
-        _sn = gimple_exprtypes._struct_name_of(_bt)
-        if _sn:
-            _tb = ginf.struct_instance_truthiness(gen, _sn, _bt, _bv)
-            if _tb is not None:
-                return '_Bool', _tb
     return None
 
 
@@ -14226,10 +11699,7 @@ def _lnc_int(gen, arg_pairs: list) -> tuple[str, str] | None:
     # load_raw_data: `stats[key.strip()] += int(value)`.
     if gimple_ctypes.TypeLattice.is_int_word_or_bool(at) and gimple_ctypes.TypeLattice.is_cstr(gen._actual_types.get(av)):
         cp = gen._cast('char *', f"{av}")
-        _mk = gen._call_expr('int64_t', 'mojo_make_int', [('char *', cp)])
-        gen._word_mark_int_word(_mk)
-        gen._word_mark_boxed(_mk)
-        return 'int64_t', _mk
+        return 'int64_t', gen._call_expr('int64_t', 'mojo_make_int', [('char *', cp)])
     if gimple_ctypes.TypeLattice.is_double(at):
         return 'int64_t', gen._cast('int64_t', f"{av}")
     # A word of UNKNOWN KIND in an int64_t slot: the old pass-through
@@ -14264,13 +11734,8 @@ def _lnc_int(gen, arg_pairs: list) -> tuple[str, str] | None:
         # None -- or raising `unhashable type: 'list'` when a prior line made
         # the token's kind visible.
         gen._word_mark_int_word(_iow)
-        # `int(<str>)` is unbounded in Python: the parse hands back an 'I' box
-        # when the digits do not fit int64_t (strings/33). The int record above
-        # keeps dict-key/range dispatch; this one makes every renderer ask the
-        # box (`_gen_print`'s may-be-box arm, `mojo_repr_int`'s own box arm).
-        gen._word_mark_boxed(_iow)
         return 'int64_t', _iow
-    if (gimple_ctypes.TypeLattice.is_c_int(at) or gimple_ctypes.TypeLattice.is_bool(at)):
+    if at in ('int', '_Bool'):
         return 'int64_t', gen._cast('int64_t', f"{av}")
     return None
 
@@ -14286,60 +11751,18 @@ def _lnc_minmax(gen, fname_raw: str, arg_pairs: list) -> tuple[str, str] | None:
     # it fell through to the scalar ternary-fold below, which returned
     # the coroutine handle itself as the "maximum" (a hard crash on the
     # next use).
-    if gimple_ctypes.TypeLattice.is_list(at) or gimple_ctypes.TypeLattice.is_dict(at) or gimple_ctypes.TypeLattice.is_set(at) \
-            or gimple_ctypes.TypeLattice.is_generator(at) \
-            or gimple_ctypes.TypeLattice.is_cstr(at) \
+    if gimple_ctypes.TypeLattice.is_list(at) or at == 'MojoDict *' or at == 'MojoSet *' \
+            or at == 'MojoGenerator *' \
             or gimple_ctypes.TypeLattice.is_int_word_or_voidp(at):
         # `min(a_dict)`/`max(a_set)` is real Python (min/max KEY, or
         # element) — DESIGN.html R1/R5, shares _materialize_as_list.
-        #
-        # A `str` is in this list for the same reason: Python iterates it as
-        # 1-char strings, and _materialize_as_list's `char *` arm builds
-        # exactly that list. Without the case `min("hello")` lowered to
-        # `mojo_min(_slit_...)` — the string POINTER handed to a function that
-        # reads its argument as a `MojoList *` header — so `print(min("hello"),
-        # max("hello"))` SIGSEGV'd inside `_mojo_sort_kind` (containers/29).
-        # (The one-arg `_STRINGY` fold below cannot take it: that arm is the
-        # two-or-more-argument lexicographic compare.)
         lp = gen._materialize_as_list(at, av)
-        # The ELEMENT type of the list actually being scanned, not of `av`:
-        # for a dict/set/generator that is the materialized view, and for a
-        # str it is the char list `_materialize_as_list` just built (whose
-        # element record is 'char *'). Reading it off `av` missed both — a
-        # str's own name records nothing, so `min("hello")` would have kept
-        # the unkinded int compare even once materialized.
-        _ek = gimple_ctypes._elem_type_of(gen, lp)
-        if gimple_ctypes.TypeLattice.is_double(_ek):
-            # A MIXED numeric list's winner keeps its OWN kind: Python returns
-            # the winning argument, not a value converted to the list's
-            # promoted type, so `max([3, 3.0, 2])` is the int 3 while the
-            # double-typed call below can only answer 3.0 (containers/29).
-            # `_word_has_slot_kinds` is exactly "this value's slots disagree",
-            # which is the only case where the promoted type is not the
-            # answer; a homogeneous float list keeps the plain double call.
-            if gen._word_has_slot_kinds(_as_str(av)) or gen._word_has_slot_kinds(_as_str(lp)):
-                return _lnc_minmax_word(gen, fname_raw, lp)
+        if gimple_ctypes.TypeLattice.is_double(gen._elem_of(av)):
             return 'double', gen._call_expr(
                 'double', f"mojo_{fname_raw}_double", [('void *', lp)])
-        # The element kind the call site knows (a tuple or str list): a tuple records no per-slot
-        # kind, so the runtime cannot order it by content. 'l' tuples, 'p' strings.
-        _kc = 'l' if (_ek and gimple_ctypes.TypeLattice.is_list(_ek)) else (
-            'p' if (_ek and gimple_ctypes.TypeLattice.is_cstr(_ek)) else None)
-        if _kc is not None:
-            # The RESULT of min/max over a str or tuple list is a WORD that
-            # holds that element: the runtime returns the slot's own pointer.
-            # Declaring it int64_t made a consumer treat a str result as an
-            # integer -- `min(["b","a"]), max(["b","a"])` built a tuple whose
-            # slots were int64_t, so its repr printed the two string POINTERS
-            # as decimals. The C type is the codegen's statement about what
-            # the word is, and for these two kinds it is the pointer.
-            _rt = 'MojoList *' if _kc == 'l' else 'char *'
-            _rv = gen._call_expr(
-                'int64_t', f"mojo_{fname_raw}_kinded", [('void *', lp), ('int', f"'{_kc}'")])
-            return _rt, gen._cast(_rt, _rv)
         return 'int64_t', gen._call_expr(
             'int64_t', f"mojo_{fname_raw}", [('void *', lp)])
-    if gimple_ctypes.TypeLattice.is_bytes(at):
+    if at == 'MojoBytes *':
         # Iterating `bytes` yields its INTEGERS, so `max(b'abc')` is the
         # largest byte value, 99. The `MojoList *` list above is not in
         # this branch's condition, so a bytes argument fell to the
@@ -14350,77 +11773,6 @@ def _lnc_minmax(gen, fname_raw: str, arg_pairs: list) -> tuple[str, str] | None:
         return 'int64_t', gen._call_expr(
             'int64_t', f'mojo_bytes_{fname_raw}', [('MojoBytes *', av)])
     return None
-
-
-def _lnc_minmax_word(gen, fname_raw: str, lp: str) -> tuple[str, str]:
-    """`min(list)`/`max(list)` answered as the winning slot's own KINDED WORD.
-
-    `mojo_min_word`/`mojo_max_word` return `mojo_list_get_boxed`'s answer for
-    the winning slot: a bare int verbatim, every other kind a box the print and
-    repr paths already spell by its kind. That is what Python returns — the
-    argument itself — where a value converted to the list's element type loses
-    the kind. The caller marks the result the same way `_gen_for_list` marks a
-    loop target read from a kind-mixed list, so every consumer asks the word
-    rather than trusting one C type.
-
-    One arm of `_lnc_minmax`, which tests the condition and calls this."""
-    _t = gen._call_expr('int64_t', f"mojo_{fname_raw}_word", [('void *', lp)])
-    gen._word_mark_boxed(_t)
-    gen._word_mark_dyn(_t)
-    return 'int64_t', _t
-
-
-def _lnc_minmax_default(gen, fname_raw: str, node, arg_pairs: list):
-    """`min(xs, default=d)` / `max(xs, default=d)`: the default only when the iterable is EMPTY.
-
-    The keyword used to be dropped entirely, so `max([], default="none")`
-    compiled to a plain `mojo_max` over an empty list and printed `0`
-    (containers/29). Both sides of the branch are the same KINDED WORD —
-    the extreme's own kind from `mojo_min_word`/`_max_word`, the default's from
-    the shared `box_word_value` — because the two can be of different types
-    (`max(xs, default=None)` over a list of strings), and a single C type for
-    the result is exactly the guess that would lose one of them. Returns None
-    for an argument shape `_lnc_minmax` does not own, so the ordinary paths
-    decide it.
-
-    One arm of `_lower_named_call`, which tests the condition and calls this."""
-    at, av = arg_pairs[0]
-    if not (gimple_ctypes.TypeLattice.is_list(at) or gimple_ctypes.TypeLattice.is_dict(at)
-            or gimple_ctypes.TypeLattice.is_set(at)
-            or gimple_ctypes.TypeLattice.is_generator(at)
-            or gimple_ctypes.TypeLattice.is_cstr(at)
-            or gimple_ctypes.TypeLattice.is_int_word_or_voidp(at)):
-        return None
-    default_expr = None
-    for _k, _v in (getattr(node, 'kwargs', []) or []):
-        if _k == 'default':
-            default_expr = _v
-    if default_expr is None:
-        return None
-    dt, dv = gen.lower_expr(default_expr)
-    lp = gen._materialize_as_list(at, av)
-    res = gen._new_temp('int64_t')
-    n = gen._new_temp('int64_t')
-    gen._rt_into(n, 'mojo_list_len', [f"{lp}"])
-    zero = gen._new_val('int64_t', '(int64_t)0')
-    empty = gen._cmp(n, '==', zero)
-    bb_empty = gen._new_bb(); bb_value = gen._new_bb(); bb_after = gen._new_bb()
-    gen._cond_goto(empty, bb_empty, bb_value)
-    gen._emit_label(bb_empty)
-    # The default as the same kinded word the non-empty arm answers with: a
-    # str/float/bool/None is BOXED by its kind (so print/repr read it back as
-    # that value), an int is its own word, a container its pointer.
-    _dv, _ = ginf.box_word_value(gen, default_expr, dt, dv)
-    gen._copy(res, _dv)
-    gen._goto(bb_after)
-    gen._emit_label(bb_value)
-    _w = gen._call_expr('int64_t', f"mojo_{fname_raw}_word", [('void *', lp)])
-    gen._copy(res, _w)
-    gen._goto(bb_after)
-    gen._emit_label(bb_after)
-    gen._word_mark_boxed(res)
-    gen._word_mark_dyn(res)
-    return 'int64_t', res
 
 
 def _lnc_abs(gen, arg_pairs: list) -> tuple[str, str] | None:
@@ -14441,16 +11793,15 @@ def _lnc_abs(gen, arg_pairs: list) -> tuple[str, str] | None:
         # through to the libc `abs`, which truncates to int: `abs(-3.5)`
         # returned `3` where CPython returns `3.5`. Wrong with no error
         # at all -- the one failure mode a test suite catches last --
-        # and every float `abs()` in the tree hit it.
-        #
-        # Through `mojo_abs_double` (fabs), NOT the inline conditional
-        # negation this used to emit: `-0.0 < 0` is false, so the inline
-        # answered `-0.0` where CPython's `abs(-0.0)` is `0.0`
-        # (flow/24). The double round-trip is exact for every float type
-        # here (abs only clears a sign bit), so no precision is lost.
+        # and every float `abs()` in the tree hit it. Same inline shape
+        # as the integer case, in the argument's own floating type so a
+        # `float`/`__fp16` keeps its precision instead of being widened
+        # and narrowed again.
         v = gen._ensure_local(at, av)
-        return at, gen._cast(at, gen._call_expr(
-            'double', 'mojo_abs_double', [('double', gen._cast('double', v))]))
+        zero = gen._new_val(at, '(%s)0' % at)
+        neg = gen._cmp(v, '<', zero)
+        negv = gen._new_val(at, f'-{v}')
+        return at, gen._new_val(at, f'{neg} ? {negv} : {v}')
     if at in _SCALAR_INT_TYPES or at == 'long long' or gimple_ctypes.TypeLattice.ends_in_star(at):
         v = gen._ensure_local('int64_t', av if not gimple_ctypes.TypeLattice.ends_in_star(at)
                                else gen._cast('int64_t', f"{av}"))
@@ -14461,120 +11812,14 @@ def _lnc_abs(gen, arg_pairs: list) -> tuple[str, str] | None:
     return None
 
 
-
-def _imported_function_param_defaults(gen, bare_name: str) -> list:
-    """`[(name, default_node), ...]` of the free function `bare_name` as the
-    module this compile pinned for it defines it; `[]` for no pin, an ambiguous
-    one, a function with no defaults, or an overload set.
-
-    `_func_param_defaults` is keyed by the C symbol (`<qualifier>_<name><hash>`)
-    and filled while the definer compiles, so a call site whose hash was taken
-    earlier, or whose module compiled first in an import cycle, found nothing
-    and padded `0`/NULL: the self-hosted compiler lost `indent: int = 2` of
-    `build.assign(...)` and wrote every statement at column 0. The pin
-    (`_note_own_func_home`) is made by the call's own `<alias>.<fn>` or
-    `from M import fn` resolution, before the call lowers."""
-    if bare_name in gen._local_top_level_func_names:
-        # A def of this module's own answers the bare name (its defaults are
-        # registered by its own pass); the pin below may name a homonym.
-        return []
-    _ref = None
-    _stack = gen._import_scope_stack
-    for _si in range(len(_stack) - 1, -1, -1):
-        _frame = _as_dict(_stack[_si])
-        if bare_name in _frame:
-            _ref = _as_str(_frame[bare_name])
-            break
-    if _ref is None:
-        _own = _as_dict(gen._own_imported_func_home)
-        if bare_name in _own:
-            _ref = _as_str(_own[bare_name])
-    if not _ref or _ref == gimple_codegen._AMBIGUOUS_FUNC_HOME:
-        return []
-    _stmts = gen._parsed_import(_ref)[2] or []
-    _defs = [s for s in _stmts
-             if isinstance(s, gimple_ctypes.FunctionDef) and _as_str(s.name) == bare_name]
-    if len(_defs) != 1:
-        return []
-    return param_default_pairs(getattr(_defs[0], 'param_defaults', None) or {})
-
-
-def _lnc_keyword_only_check(gen, fname_raw: str, node) -> tuple[str, str] | None:
-    """Refuse a call that violates the callee's KEYWORD-ONLY parameters, the
-    way CPython does: a positional argument for a parameter declared after a
-    bare `*`, or a required keyword-only parameter the call never names.
-
-    Both facts are static once the callee's declaration is known, so this is a
-    compile-time decision and the emitted code is the runtime's own TypeError
-    (`mojo_raise_type_error`), which the enclosing `try`/`except TypeError`
-    catches exactly as it would from CPython. Before this the surplus
-    positional arguments were silently DROPPED (the arity truncation) and a
-    missing one arrived as 0, so `area(3, 4)` and `area(height=2)` against
-    `def area(*, width, height=1)` both printed a number (params/08).
-
-    Returns a `(ctype, value)` pair when it raised — the caller returns it
-    instead of emitting the call. Only a plain, uniquely named, undecorated
-    callee of THIS module is asked (`_analysis_funcs`); anything else keeps the
-    previous behaviour, which is the same conservative line every other
-    signature-based padding site draws.
-    """
-    _fn = (getattr(gen, '_analysis_funcs', None) or {}).get(_as_str(fname_raw))
-    if _fn is None:
-        return None
-    _kwonly = [gimple_ctypes._as_str(_k) for _k in (getattr(_fn, 'kwonly', None) or [])]
-    if not _kwonly:
-        return None
-    _params = getattr(_fn, 'params', None) or []
-    _n_pos = 0
-    _has_star_args = False
-    for _p in _params:
-        _pn = gimple_ctypes._as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
-        if _pn.startswith('*'):
-            if not _pn.startswith('**'):
-                _has_star_args = True
-            break
-        _n_pos += 1
-    _kwargs = {gimple_ctypes._as_str(_kn) for _kn, _ke in (getattr(node, 'kwargs', None) or [])}
-    _msg = None
-    # A `*args` pack absorbs every surplus positional, so only the bare-`*`
-    # spelling can reject one.
-    if not _has_star_args and len(getattr(node, 'args', None) or []) > _n_pos:
-        _msg = (f"{_as_str(fname_raw)}() takes {_n_pos} positional argument"
-                f"{'' if _n_pos == 1 else 's'} but {len(node.args)} were given")
-    if _msg is None:
-        _dflts = getattr(_fn, 'param_defaults', None) or {}
-        _missing = [k for k in _kwonly
-                    if k not in _kwargs and _dflts.get(k) is None]
-        if _missing:
-            _msg = (f"{_as_str(fname_raw)}() missing required keyword-only "
-                    f"argument: '{_missing[0]}'")
-    if _msg is None:
-        return None
-    gen._emit_call('void', '', 'mojo_raise_type_error',
-                   [('char *', gen._intern_string(gimple_ctypes._c_escape(_msg)))])
-    return 'int64_t', gen._new_val('int64_t', '0')
-
-
 def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_spread: bool, arg_pairs: list, expected_params: list, fname: str, kwarg_dict: dict) -> tuple[str, str] | None:
     """`f(...)` that supplies fewer positional arguments than the callee declares: pads each missing slot with the parameter's recorded default, or a typed NULL for a pointer parameter.
 
     One arm of `_lower_named_call`, which tests the condition and calls this."""
-    # The ORIGINAL keyword expressions, so a literal kwarg whose lowered type
-    # is ambiguous (`None`/`False`/a nested container) is stored with its real
-    # kind by the one shared dict store (see `_pack_kwargs_dict`). Without a
-    # map this padding path asks for the type-only dispatch, which stores
-    # every `None` as int 0 and every nested dict as its address — and the
-    # name `kwarg_exprs` was previously read HERE, where nothing bound it
-    # (a NameError on the self-hosted closure's padding path).
-    _kwx: dict = {}
-    for _kwn_x, _kexpr_x in (getattr(node, 'kwargs', None) or []):
-        _kwx[_as_str(_kwn_x)] = _kexpr_x
     kwarg_values = list(kwarg_dict.values()) if kwarg_dict else []
     # Free-function param defaults: `def greet(name: String = "world")`
     # called as `greet()` must pad with "world", not NULL/0.
-    _dflts = _pdefs_for(gen, fname, fname_raw)
-    if not _dflts:
-        _dflts = _as_dict(gen._csym_defaults).get(fname) or _imported_function_param_defaults(gen, fname_raw)
+    _dflts = gen._func_param_defaults.get(fname) or gen._func_param_defaults.get(fname_raw) or []
     _dflt_by_pos = {pn: _dv for pn, _dv in _dflts}
     # `param_defaults` only holds entries for params THAT HAVE one,
     # starting at the first defaulted position — i.e. the last
@@ -14607,7 +11852,7 @@ def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_s
     # forwarded dict aside here so it lands at its own slot below
     # instead of a freshly-packed empty one.
     _fwd_kw_pair = None
-    if (_call_has_spread and arg_pairs and gimple_ctypes.TypeLattice.is_dict(arg_pairs[-1][0])
+    if (_call_has_spread and arg_pairs and arg_pairs[-1][0] == 'MojoDict *'
             and node.args and isinstance(node.args[-1], gimple_ctypes.UnaryOp)
             and node.args[-1].op == '**'
             and 0 <= len(arg_pairs) - 1 < _kw_slot):
@@ -14629,9 +11874,7 @@ def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_s
             continue
         if _kw_slot >= 0 and _pos == _kw_slot:
             arg_pairs.append(_fwd_kw_pair if _fwd_kw_pair is not None
-                              else ('MojoDict *',
-                                    gen._pack_kwargs_dict(kwarg_dict,
-                                                          _kwx)))
+                              else ('MojoDict *', gen._pack_kwargs_dict(kwarg_dict)))
             kwarg_values = []
             _pos += 1
             continue
@@ -14722,55 +11965,10 @@ def _lnc_unknown(gen, fname_raw: str, fname: str) -> tuple[str, str] | None:
         # never-called placeholders are unaffected either way).
         # Confirmed empirically via the full quality gate (compile_
         # stdlib.py 664/664 unchanged, 0 new skips) before landing.
-        # A name imported from a module this closure DOES compile can still
-        # reach this arm in a temp_gen that has not registered the import's
-        # signature yet, while another temp_gen emits the real call. The stub
-        # then gets `int64_t fire_compiler__as_list_9f63a2 (...)` and the
-        # DEFINITION `MojoList * ... (int64_t)` is a hard "conflicting types"
-        # error — and every call site in the first temp_gen is typed
-        # `int64_t`, which is the cascade of "assignment to 'MojoList *' from
-        # 'int64_t'" throughout the closure (`_as_list` alone accounts for most
-        # of them). Ask the definer's own published return type; use it for
-        # the stub (a matching-return, no-prototype weak definition is
-        # compatible with the real prototype) and keep the int64_t default
-        # only when nothing is known.
-        _stub_rt = 'int64_t'
-        _stub_sig = '...'
-        _decl_only = False
-        try:
-            _home_rt = gen._func_return_type_for_call(fname_raw, '')
-        except Exception:
-            _home_rt = ''
-        if (isinstance(_home_rt, str) and _home_rt
-                and not gimple_ctypes.TypeLattice.is_word(_home_rt)
-                and not _home_rt.startswith('MojoTuple_')):
-            _stub_rt = _home_rt
-            # ...and the DEFINER's parameter list, because this gcc reads a
-            # bare `(...)` as a NON-VARIADIC zero-parameter prototype in C23:
-            # `MojoList *f(...)` then conflicts with the real
-            # `MojoList *f(int64_t)`. With both halves known the symbol IS
-            # defined somewhere in this closure, so the entry here must be a
-            # DECLARATION: a weak DEFINITION beside the strong one in one TU
-            # is `redefinition of ...` (gcc 15), and the declaration is what
-            # gives the call sites in this region the right return type (the
-            # `_as_list` cascade). The weak body remains for a genuinely
-            # unresolved name, where nothing else defines it.
-            try:
-                import mojo.backend_gimple.emit_funcs as _ggf_hp
-                _home_pts = _ggf_hp._effective_param_types(gen, fname_raw)
-            except Exception:
-                _home_pts = None
-            if _home_pts and '...' not in [_as_str(_hp) for _hp in _home_pts]:
-                _stub_sig = ', '.join([_as_str(_hp) for _hp in _home_pts])
-                _decl_only = True
-        if _decl_only:
-            _stub_decl = (f'#ifndef {_stub_key}\n#define {_stub_key}\n'
-                          f'extern {_stub_rt} {fname} ({_stub_sig});\n#endif')
-        else:
-            _stub_decl = (f'#ifndef {_stub_key}\n#define {_stub_key}\n'
-                          f'__attribute__((weak)) {_stub_rt} {fname} ({_stub_sig}) '
-                          f'{{ mojo_print ((char *)"{fname_raw}: unavailable in compiled mode"); '
-                          f'return ({_stub_rt})0; }}\n#endif')
+        _stub_decl = (f'#ifndef {_stub_key}\n#define {_stub_key}\n'
+                      f'__attribute__((weak)) int64_t {fname} (...) '
+                      f'{{ mojo_print ((char *)"{fname_raw}: unavailable in compiled mode"); '
+                      f'return (int64_t)0; }}\n#endif')
     if _stub_decl not in gen._elaborated_externs:
         gen._elaborated_externs.append(_stub_decl)
     return None
@@ -14782,30 +11980,6 @@ def _local_overload_call_symbol(gen, fname_raw: str, node: gimple_ctypes.CallExp
     if not nodes or len(nodes) < 2:
         return None
     return _choose_overload_symbol(gen, fname_raw, node, nodes, None)
-
-
-def _sole_local_def_symbol(gen, fname_raw: str):
-    """The emitted symbol of the ONE top-level definition of `fname_raw` in
-    this unit, or None.
-
-    `_func_csym(name)` hashes `_overload_suffix(name)`, a NAME-keyed answer: a
-    homonym in another module (c_analyzer/datafiles.read_known(infile,
-    extracolumns, relroot) vs cpython/_analyzer.read_known()) overwrites the
-    shared param slot, so a call inside the NO-ARG definition's own module
-    hashed the OTHER signature's suffix and emitted
-    `_analyzer_read_known_dd0393` against the definition's
-    `_analyzer_read_known` — `implicit declaration of function ...; did you
-    mean '_analyzer_read_known'?`. `_def_sym_by_id` is the map the definition,
-    its prototype and `func_return_types` were built from, so a call that
-    resolves through it names the SAME symbol by construction (single-def
-    names only; an overload set goes through the argument-typed chooser).
-    """
-    _ov = getattr(gen, '_local_def_overloads', None) or {}
-    _nodes = _ov.get(fname_raw)
-    if not _nodes or len(_nodes) != 1:
-        return None
-    _sym = (getattr(gen, '_def_sym_by_id', None) or {}).get(id(_nodes[0]))
-    return _as_str(_sym) if _sym else None
 
 
 def _imported_overload_home_module(gen, fname_raw: str):
@@ -14875,7 +12049,7 @@ def _imported_overload_call_symbol(gen, fname_raw: str, node: gimple_ctypes.Call
         # A literal lowers to C `int`; Mojo's Int (and every integer parameter) is
         # the 64-bit word. Both are the same argument for this choice.
         _c = gimple_ctypes.c_client_callable_ctype(t)
-        return 'int64_t' if gimple_ctypes.TypeLattice.is_c_int(_c) else _c
+        return 'int64_t' if _c == 'int' else _c
     _want = [_norm(t) for t in arg_ctypes]
     _exact = []
     for h in _fit:
@@ -15042,276 +12216,6 @@ def _choose_overload_symbol(gen, fname_raw: str, node, nodes, home):
     return _sym
 
 
-def _direct_call_binding_error(gen, fname_raw: str, node) -> tuple[str, str] | None:
-    """CPython's own argument-BINDING errors at a call site, for a direct call
-    to a function THIS module defines: too many positional arguments, or a
-    keyword the function does not accept.
-
-    Without this both shapes silently succeeded. `make_box(w, *, h=1)` called
-    `make_box(2, 3)` bound 3 to `h` positionally — the surplus-positional
-    convention the rest of this file follows — where CPython raises TypeError,
-    and `join_all(*parts, sep=" ")` called `join_all("a", "b", "c", sepp="x")`
-    dropped the misspelled keyword and ran the call. Both printed a line and
-    exited 0 instead of reaching the program's `except TypeError` arm
-    (funcs/29).
-
-    Only the shapes whose arity is a COMPILE-TIME fact are judged:
-
-      * a `*`/`**` spread makes the positional count a runtime value, so such
-        a call is left alone (the spread binders own it);
-      * a callee declaring `*args` accepts any positional surplus (`'...'` in
-        its recorded C parameter list) and is judged only for keywords;
-      * a callee with a `**kwargs` slot accepts any keyword;
-      * an overload set is keyed last-def-wins in `_func_param_names` (the
-        same rule the interpreter binds by), so this is the arity the call
-        resolves to.
-
-    The raise is `mojo_raise_type_error`, the same call `_lower_container_ord_
-    refusal` makes for CPython's other TypeError shapes: it longjmps into the
-    innermost try frame, so `except TypeError` catches it. The never-taken word
-    returned beside it keeps the expression typechecking. Called AFTER the
-    arguments are lowered, because Python evaluates them before binding.
-    """
-    _msg = _direct_call_binding_message(gen, fname_raw, node)
-    if not _msg:
-        return None
-    return _emit_binding_type_error(gen, _msg)
-
-
-def _direct_call_binding_message(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> str:
-    """The TypeError text CPython would raise for this direct call, or ''.
-
-    Split from `_direct_call_binding_error` because a bare statement call
-    (`_gen_stmt_ExprStmt`) never reaches `_lower_named_call` and has to ask
-    the same question before it lowers the arguments itself."""
-    # Presence test + indexed read, never `.get(k)`: on the self-hosted path a
-    # miss of an untyped `.get` is the shared None BOX (non-null, truthy), so
-    # `not _names` was false for every callee this module does not define and
-    # `len(_names)` below dereferenced it (SIGSEGV on the first bare call to a
-    # builtin such as `print`).
-    if fname_raw not in gen._func_param_names:
-        return ''
-    _names: list = gen._func_param_names[fname_raw]
-    if not _names:
-        return ''
-    # `_func_param_names` is built from THIS module's `all_functions`, so a
-    # hit already means "a definition of this translation unit"; its key is
-    # the SOURCE name while `func_return_types` is keyed by the mangled
-    # symbol, so that table cannot answer this question.
-    # A typed receiver and a typed local, not `node.args or []` over an
-    # untyped `node`: that ternary erases to a word the compiled loop then
-    # walked as a list (nondeterministic SIGSEGV, 'iiii...' as the list).
-    _cargs: list = node.args
-    _ckwargs: list = node.kwargs
-    for _a in _cargs:
-        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) in ('*', '**'):
-            return ''
-    _kwonly: set = set()
-    if fname_raw in gen._func_kwonly:
-        _kwonly = gen._func_kwonly[fname_raw]
-    _has_star = False
-    if fname_raw in gen.func_param_types:
-        _has_star = '...' in gen.func_param_types[fname_raw]
-    if not _has_star:
-        # A callee with `*args` accepts any positional surplus, and its
-        # concrete C signature no longer carries the `'...'` sentinel once the
-        # forward declaration is finalized (see `_pack_vararg_trailing_
-        # params`). Ask the definition itself, or `configure("c", 1, 2, 3,
-        # mode="fast")` raised a spurious "takes 2 positional arguments but 4
-        # were given" (params/30) before the callee could pack its varargs.
-        _fdv = _root_function_def(gen, fname_raw)
-        for _pv in (getattr(_fdv, 'params', None) or []):
-            _pvs = _as_str(_pv[0] if isinstance(_pv, (tuple, list)) else _pv)
-            if _pvs.startswith('*') and not _pvs.startswith('**'):
-                _has_star = True
-                break
-    _has_kwargs = fname_raw in gen._func_kwargs_slot
-    _n_pos = len(_names) - len(_kwonly)
-    _nargs = len(_cargs)
-    if not _has_star and _nargs > _n_pos:
-        return '%s() takes %d positional argument%s but %d %s given' % (
-            _as_str(fname_raw), _n_pos, '' if _n_pos == 1 else 's',
-            _nargs, 'was' if _nargs == 1 else 'were')
-    if not _has_kwargs:
-        for _kn, _kv in _ckwargs:
-            if _as_str(_kn) not in _names:
-                return "%s() got an unexpected keyword argument '%s'" % (
-                    _as_str(fname_raw), _as_str(_kn))
-    # A REQUIRED keyword-only parameter the call names nowhere: CPython raises
-    # TypeError, and the padding loop used to supply 0 instead (its positional
-    # `_first_dflt` arithmetic cannot see that `*, width, height=1` has a
-    # required param BEFORE a defaulted one), so `area(height=2)` computed
-    # `0 * 2` and the program just ended where CPython prints the caught
-    # handler's line (params/08, `width missing`).
-    #
-    # The signature is read from the callee's own FunctionDef — `kwonly` and
-    # `param_has_default` are the parser's declarations, so this cannot drift
-    # from what the binder does. Only a *required* keyword-only name can be
-    # "missing" here: a positional one is covered by the pad-with-0 convention
-    # (a call the compile cannot see the argument for), which is deliberately
-    # left alone, and a `**kwargs` callee accepts anything by name.
-    if _kwonly and not _has_kwargs:
-        _given = set()
-        for _kn, _kv in _ckwargs:
-            _given.add(_as_str(_kn))
-        _fd = _root_function_def(gen, fname_raw)
-        _has_dflt = getattr(_fd, 'param_has_default', None) if _fd is not None else None
-        if _has_dflt is None:
-            _has_dflt = {}
-            for _pn, _dv in _pdefs_for(gen, fname_raw, ''):
-                _has_dflt[_as_str(_pn)] = True
-        _missing = []
-        for _kn in _kwonly:
-            _kn = _as_str(_kn)
-            if _kn not in _given and not _has_dflt.get(_kn):
-                _missing.append("'%s'" % _kn)
-        if _missing:
-            if len(_missing) == 1:
-                return "%s() missing 1 required keyword-only argument: %s" % (
-                    _as_str(fname_raw), _missing[0])
-            return "%s() missing %d required keyword-only arguments: %s" % (
-                _as_str(fname_raw), len(_missing),
-                ', '.join(_missing[:-1]) + ' and ' + _missing[-1])
-    return ''
-
-
-def _emit_binding_type_error(gen, msg: str) -> tuple[str, str]:
-    """Emit `raise TypeError(msg)` at a call site and hand back the never-taken
-    word the surrounding expression still typechecks with."""
-    _m = gen._intern_string(gimple_ctypes._c_escape(msg))
-    gen._emit_call('void', '', 'mojo_raise_type_error', [('char *', _m)])
-    return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
-
-
-def _lnc_min_max_strings_arm(gen, fname_raw: str, node: gimple_ctypes.CallExpr, arg_pairs: list) -> tuple[str, str]:
-    """The min/max-over-strings arm: compare two string-like operands with mojo_cstr_cmp and pick the smaller/larger by `min` vs `max`.
-
-    One arm of `_lower_named_call`, which tests the condition and calls this."""
-    op = '<' if fname_raw == 'min' else '>'
-    # LITERAL-ONLY call: the winner is known here, so return THAT
-    # argument as itself, with its own kind. Python's `max(1.5, 2)` is
-    # the int 2 (the winning argument is returned unchanged), and the
-    # double promotion below can only answer `2.0`
-    # (CODEGEN_minmax_mixed_result_kind's probe). Fold at compile time;
-    # the runtime promotion still covers non-literal operands, whose
-    # winner is not a compile-time fact.
-    def _num_lit(node):
-        if isinstance(node, gimple_ctypes.IntLiteral):
-            return node.value
-        if isinstance(node, gimple_ctypes.FloatLiteral):
-            return float(node.value)
-        if isinstance(node, gimple_ctypes.BoolLiteral):
-            return int(node.value)
-        if (isinstance(node, gimple_ctypes.UnaryOp) and node.op in ('-', '+')
-                and isinstance(node.operand, (gimple_ctypes.IntLiteral,
-                                              gimple_ctypes.FloatLiteral))):
-            _v = node.operand.value
-            return (-_v if node.op == '-' else _v)
-        return None
-    _lits = [_num_lit(_an) for _an in (node.args or [])]
-    if node.args and all(_lv is not None for _lv in _lits):
-        _best_i = 0
-        for _li in range(1, len(_lits)):
-            if ((_lits[_li] < _lits[_best_i]) if fname_raw == 'min'
-                    else (_lits[_li] > _lits[_best_i])):
-                _best_i = _li
-        _win = node.args[_best_i]
-        if isinstance(_win, gimple_ctypes.BoolLiteral):
-            return '_Bool', gen._new_val('_Bool', '1' if _win.value else '0')
-        if isinstance(_win, gimple_ctypes.FloatLiteral):
-            return 'double', gen._new_val('double', repr(float(_win.value)))
-        # int / bool / signed literal: an integer, printed as Python does
-        return 'int64_t', gen._new_val('int64_t', str(int(_lits[_best_i])))
-    # A DOUBLE argument makes the whole comparison (and the answer) a
-    # float: Python's `min(3, 2.5)` is 2.5, and comparing the double's
-    # IEEE bits as an int64_t ordered every negative float after every
-    # positive one. The int fold below truncated it to `2`. Promote
-    # every operand the same way the ordinary binary-op tail does
-    # (int → double is exact up to 2**53) and return a double.
-    #
-    # However, if any operand may be a boxed integer ('I' box) or dyn,
-    # we must NOT cast to double (that reinterprets the box pointer bits
-    # as a double, giving garbage). Instead, we box statically-float
-    # operands to 'd' boxes via mojo_box_from_double, compare through
-    # mojo_cmp_ord (which handles bigint-vs-double exactly via
-    # _bi_cmp_double), and let the ternary select the winning WORD.
-    # The return type widens from 'double' to the word (int64_t).
-    if any(t in gimple_ctypes._FLOAT_TYPES for t, _ in arg_pairs):
-        # Check if any operand may be a box or dyn — if so, use word-based comparison
-        _may_be_box_or_dyn = False
-        for _t, _v in arg_pairs:
-            _vs = _as_str(_v)
-            if (gimple_ctypes.TypeLattice.is_word(_t)
-                    and (gen._word_may_be_box(_vs) or gen._word_is_dyn(_vs))):
-                _may_be_box_or_dyn = True
-                break
-        if _may_be_box_or_dyn:
-            # Box statically-float operands to 'd' boxes, keep word operands as-is
-            def _as_word(t, v):
-                _v = _as_str(v)
-                if gimple_ctypes.TypeLattice.is_double(t):
-                    return gen._call_expr('int64_t', 'mojo_box_from_double', [('double', _v)])
-                if gimple_ctypes.TypeLattice.is_float(t):
-                    # float -> double -> box
-                    _d = gen._cast('double', _v)
-                    return gen._call_expr('int64_t', 'mojo_box_from_double', [('double', _d)])
-                if gimple_ctypes.TypeLattice.is_word(t):
-                    return _v
-                return gen._cast('int64_t', _v)
-            acc = _as_word(_as_str(arg_pairs[0][0]), arg_pairs[0][1])
-            for _ap in arg_pairs[1:]:
-                bv = _as_word(_as_str(_ap[0]), _ap[1])
-                _ca, _cb = _as_str(acc), _as_str(bv)
-                # Compare through mojo_cmp_ord — handles 'I' vs 'd' exactly
-                _ordv = gen._call_expr('int', 'mojo_cmp_ord',
-                                       [('int64_t', _ca), ('int64_t', _cb),
-                                        ('int64_t', str(gex._ORD_CMP_OPS[op]))])
-                cond = gen._binop('_Bool', f'{_ordv}', '!=', '0')
-                acc = gen._new_val('int64_t', f'{cond} ? {_ca} : {_cb}')
-            return 'int64_t', acc
-        # Pure float case: no boxes/dyn, safe to use native double comparison
-        def _as_dbl(t, v):
-            _v = _as_str(v)
-            return _v if gimple_ctypes.TypeLattice.is_double(t) else gen._cast('double', _v)
-        acc = _as_dbl(_as_str(arg_pairs[0][0]), arg_pairs[0][1])
-        for _ap in arg_pairs[1:]:
-            bv = _as_dbl(_as_str(_ap[0]), _ap[1])
-            cond = gen._binop('_Bool', _as_str(acc), f"{op}", f"{bv}")
-            acc = gen._new_val('double', f'{cond} ? {_as_str(acc)} : {bv}')
-        return 'double', acc
-    def _as_i64(t, v):
-        # `_as_str(v)`: `v` is a C-expr string, but reading it out of the
-        # 2-tuple (`arg_pairs[k][1]`) re-boxes the slot to int64_t on the
-        # self-hosted path, so `f'(int64_t){v}'` emitted `(int64_t)<addr>`
-        # (a live heap pointer as a GIMPLE integer constant) — different
-        # every run. Index, don't unpack, and re-tag the slot.
-        _v = _as_str(v)
-        return _v if gimple_ctypes.TypeLattice.is_word(t) else gen._cast('int64_t', _v)
-    acc = _as_i64(_as_str(arg_pairs[0][0]), arg_pairs[0][1])
-    for _ap in arg_pairs[1:]:
-        bv = _as_i64(_as_str(_ap[0]), _ap[1])
-        # A may-be-box / dyn operand makes the native `<`/`>` below compare
-        # the box's WORD — an 'I' box compares as its limb-vector POINTER
-        # (`min(2 ** 100, 2 ** 99)` answered by heap address, `max(-2 ** 100,
-        # -5)` kept the more negative bignum). `mojo_cmp_ord` answers the
-        # ordering _Bool directly and exactly (the same helper the `<`/`>`
-        # operator tail routes through — the 2026-12-06 cmp-order fix). The
-        # ternary itself only SELECTS words, so it stays as it was. Plain
-        # int operands keep the native comparison — exact for plain words,
-        # and the hot loop pays nothing.
-        _ca, _cb = _as_str(acc), _as_str(bv)
-        if (gen._word_may_be_box(_ca) or gen._word_may_be_box(_cb)
-                or gen._word_is_dyn(_ca) or gen._word_is_dyn(_cb)):
-            _ordv = gen._call_expr('int', 'mojo_cmp_ord',
-                                   [('int64_t', _ca), ('int64_t', _cb),
-                                    ('int64_t', str(gex._ORD_CMP_OPS[op]))])
-            cond = gen._binop('_Bool', f'{_ordv}', '!=', '0')
-        else:
-            cond = gen._binop('_Bool', _ca, f"{op}", _cb)
-        acc = gen._new_val('int64_t', f'{cond} ? {_ca} : {_cb}')
-    return 'int64_t', acc
-
-
 def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """Final dispatch for user-defined and C stdlib functions."""
     # `_locally_binds_name` gate: BUILTIN_VALUE_MAP's entries (open,
@@ -15344,10 +12248,6 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # straight to it, bypassing BUILTIN_VALUE_MAP entirely, whenever this
     # module locally binds the name.
     _over_sym = _local_overload_call_symbol(gen, fname_raw, node)
-    if _over_sym is None:
-        # A sole local definition: name the symbol its own emitter chose, not
-        # the name-keyed suffix a foreign homonym may have poisoned.
-        _over_sym = _sole_local_def_symbol(gen, fname_raw)
     if _over_sym is None:
         _over_sym = _imported_overload_call_symbol(gen, fname_raw, node)
     if _over_sym:
@@ -15391,23 +12291,6 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     else:
         # _func_csym applies the same overload suffix the definition used.
         fname = gen.BUILTIN_VALUE_MAP.get(fname_raw, gen._func_csym(fname_raw))
-    if _as_str(fname_raw) == 'main' and fname == 'main':
-        # A function whose REAL name is `main`, defined in an imported module:
-        # `gen_func` emits it under `_<module>_main` (see
-        # `_module_main_symbol`), while `_func_csym` pins `main` unmangled, so
-        # this call site used to emit a bare `main (…)` no unit declares —
-        # measured `implicit declaration of function 'main'` for
-        # `from helper import main; main(7)`. An ALIAS to `main`
-        # (`from X import Y as main`) has `original_name != 'main'` and keeps
-        # the `_unresolved_import_main` branch below.
-        import mojo.backend_gimple.emit_funcs as _ggf_mainsym
-        _imp_main = _ggf_mainsym.imported_main_symbol(gen, 'main')
-        if _imp_main:
-            fname = _imp_main
-        elif getattr(gen, 'emit_entry_points', False) and 'main' in gen.func_return_types:
-            # THIS module defines `main` and emits the C entry point; the
-            # definition was renamed to `_gimple_main` (`gen_func`).
-            fname = '_gimple_main'
     if fname == 'main' and fname_raw in gen._unresolved_import_aliases:
         # See bugs/hard/CODEGEN_aliased_external_import_no_backing_
         # symbol.md: `from X import Y as main; main()` — 'main' is kept
@@ -15452,14 +12335,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # choice for a name only one module defines — there the two agree.
     # Nothing consults the bare slot before this that a per-definition answer
     # would contradict, so the whole correction is this one lookup order.
-    _adopted_ret = _adopt_emitted_sig(gen, fname)
-    if _adopted_ret is not None:
-        # The definition's emitted return type — the same declaration the
-        # extern/prototype now uses. A miss keeps the established lookup.
-        ret_type = _adopted_ret
-    else:
-        ret_type = gen.func_return_types.get(
-            fname, gen.func_return_types.get(fname_raw, 'int64_t'))
+    ret_type = gen.func_return_types.get(
+        fname, gen.func_return_types.get(fname_raw, 'int64_t'))
 
     # Self-host hardcoded functions declared via concrete prototypes in
     # gen_module's `_is_selfhost_file` block.  Their return types are not
@@ -15536,31 +12413,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         if fname not in gen._renamed_builtin_calls:
             gen._renamed_builtin_calls[fname] = ret_type
 
-    # A GENERIC the unit registered but could not elaborate, in an ISOLATED
-    # INSTANCE unit: its type arguments are unbound there (a method-level
-    # `[U: Copyable]` inside a struct instance), so no instance can exist and
-    # the imported-symbol extern below is a name nothing defines — measured as
-    # `U _unsafe_memcpy` from std's `Span` (`unsafe_init_copy_from[U]`'s
-    # `unsafe_memcpy(dest=…, src=…, count=…)`). An honest weak stub — which a
-    # real definition still overrides — is the answer, exactly as the
-    # unknown-name path gives for a name nothing in the compile defines.
-    if (fname_raw in getattr(gen, '_imported_generics', {})
-            and fname_raw not in gen.func_return_types
-            and getattr(gen, '_is_elaborated_instantiation', False)):
-        for _ga in node.args:
-            gen.lower_expr(_ga)
-        for _gk, _ge in (getattr(node, 'kwargs', None) or []):
-            gen.lower_expr(_ge)
-        _stub_r = _lnc_unknown(gen, fname_raw, fname)
-        if _stub_r is not None:
-            return _stub_r
     _args = node.args
-    # A keyword-only violation is a static fact about the callee, decided
-    # BEFORE any argument is lowered only for the raise itself; the arguments
-    # are still evaluated (CPython evaluates them before binding), so the
-    # check runs after `arg_pairs` exists, just below.
-    _kwonly_raise = None
-    if (gimple_ctypes.TypeLattice.is_cpp_bool(fname_raw) and len(_args) == 1 and not node.kwargs
+    if (fname_raw == 'bool' and len(_args) == 1 and not node.kwargs
             and not gen._locally_binds_name('bool')):
         _args = [_truthy_operand(_args[0])]
     # A call-site `**dict` spread binds by parameter NAME with runtime
@@ -15576,7 +12430,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         _spread_bound = _try_lower_call_with_dict_spreads(
             gen, node, fname, fname_raw,
             _callee_expected_params(gen, fname, fname_raw),
-            _pdefs_for(gen, fname, fname_raw),
+            (gen._func_param_defaults.get(fname)
+             or gen._func_param_defaults.get(fname_raw) or []),
             (gen._func_param_names.get(fname_raw)
              or gen._func_param_names.get(fname) or []),
             kwslot=_sb_kwslot, for_generator_start=False)
@@ -15584,22 +12439,9 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         arg_pairs = _spread_bound
     else:
         arg_pairs = lower_call_args(gen, _args)
-    # CPython's own argument-binding errors, for the shapes whose arity is a
-    # compile-time fact (funcs/29). AFTER the arguments are lowered, because
-    # Python evaluates them before it binds. See
-    # `_direct_call_binding_error`'s docstring for the shapes left alone.
-    _bind_err = _direct_call_binding_error(gen, fname_raw, node)
-    if _bind_err is not None:
-        return _bind_err
     if fname_raw in ('min', 'max', 'iter') and not gen._locally_binds_name(fname_raw):
         for _at, _ in arg_pairs:
             _refuse_namedtuple_tuple_use(gen, _at, f'calling {fname_raw} on')
-    # The arguments are evaluated; Python then binds them, and a keyword-only
-    # violation is a TypeError at that point (see the helper).
-    if _spread_bound is None:
-        _kwonly_raise = _lnc_keyword_only_check(gen, fname_raw, node)
-        if _kwonly_raise is not None:
-            return _kwonly_raise
     # `PythonObject(<int literal>)` (2026-10-21 part 4, further,
     # test_python_object): the constructor's C extern is VARIADIC
     # (`int64_t PythonObject (int64_t, ...)` — a named dummy before the
@@ -15640,7 +12482,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
                 # temp form (`_tN = (int64_t)42;`) is valid raw GIMPLE
                 # in both tagged and untagged functions.
                 _av = gen._cast('int64_t', f"{_av}")
-            elif (gimple_ctypes.TypeLattice.is_double(_at) or gimple_ctypes.TypeLattice.is_c_float(_at)):
+            elif _at in ('double', 'float'):
                 _av = f'mojo_double_to_bits(({_av}))'
             _wid.append((_at, _av))
         # The runtime definition is `PythonObject(int64_t _first, ...)`:
@@ -15692,22 +12534,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     if _spread_bound is not None:
         _call_has_spread = False
     else:
-        # `f(a, *xs, **kw)` against a callee with BOTH variadic slots: the
-        # pack and the mapping are each at a known slot, so the spread can be
-        # bound rather than falling through to positional padding (see
-        # `_bind_vararg_spread_call`).
-        _vsb = None
-        if _call_has_spread:
-            _vsb = _bind_vararg_spread_call(
-                gen, node, fname, fname_raw, arg_pairs, kwarg_dict,
-                {_ggc_as_str(_kn): _ke for _kn, _ke in kwargs})
-        if _vsb is not None:
-            arg_pairs, kwarg_dict = _vsb
-            _call_has_spread = False
-        else:
-            arg_pairs, kwarg_dict = gen._pack_kwargs_slot_call(
-                fname, fname_raw, arg_pairs, kwarg_dict, _call_has_spread,
-                {_ggc_as_str(_kn): _ke for _kn, _ke in kwargs})
+        arg_pairs, kwarg_dict = gen._pack_kwargs_slot_call(
+            fname, fname_raw, arg_pairs, kwarg_dict, _call_has_spread)
 
     # `def f(fixed, *args, trailing_kwonly=default, ...)` — a vararg
     # followed by more (keyword-only) params but no `**kwargs`; see
@@ -15752,19 +12580,6 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         _arm_r = _lnc_pad_args(gen, fname_raw, node, _call_has_spread, arg_pairs, expected_params, fname, kwarg_dict)
         if _arm_r is not None:
             return _arm_r
-    if kwarg_dict and not arg_pairs:
-        # An ALL-KEYWORD call to a callee whose parameter list this unit does
-        # not know: the generic path declined (e.g. `unsafe_memcpy(dest=…,
-        # src=…, count=…)` in std.memory, whose instance could not be
-        # elaborated inside an isolated instantiation), `expected_params` is
-        # empty, and every keyword argument used to be dropped — the call was
-        # emitted as the bare `unsafe_memcpy ()` of a variadic extern, a
-        # silent miscompile and one of the undefined symbols that stopped
-        # `sort(p)` linking (CODEGEN_prelude_sort_is_not_resolved, part 5).
-        # Pass the values in the order WRITTEN: a call written out of the
-        # callee's declaration order then fails at gcc (visible), which is
-        # strictly better than silently passing nothing.
-        arg_pairs = list(kwarg_dict.values())
 
     # Arity parity with myinterpreter.py (BUG-2026-024 follow-up,
     # test_primal_mod/test_refined_storage_mod): the interpreter binds
@@ -15826,15 +12641,11 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # the compiled tokenizer's `\x1f` escape decoded to `\x01`. Ahead of the
     # arity truncation below, which would cut it to `mojo_make_int`'s one
     # parameter.
-    if (gimple_ctypes.TypeLattice.is_c_int(fname_raw) and len(arg_pairs) == 2
+    if (fname_raw == 'int' and len(arg_pairs) == 2
             and gimple_ctypes.TypeLattice.is_word_or_cstr(arg_pairs[0][0])
             and not gen._locally_binds_name('int')):
-        _ap__ist: list = arg_pairs[0]  # index, not unpack: a pair read as one value is a str in the compiled compiler
-        _ist = _ap__ist[0]
-        _isv = _ap__ist[1]
-        _ap__ibt: list = arg_pairs[1]  # index, not unpack: a pair read as one value is a str in the compiled compiler
-        _ibt = _ap__ibt[0]
-        _ibv = _ap__ibt[1]
+        _ist, _isv = arg_pairs[0]
+        _ibt, _ibv = arg_pairs[1]
         if not gimple_ctypes.TypeLattice.is_cstr(_ist):
             _isv = gen._cast('char *', gen._ensure_local(_ist, _isv))
         if not gimple_ctypes.TypeLattice.is_word(_ibt):
@@ -15859,16 +12670,14 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # behavior. A bare int arg (the common case) is unaffected: this
     # only intercepts when the argument ISN'T already int-shaped.
     if fname_raw in ('exit', 'quit') and len(arg_pairs) == 1:
-        _ap__ex_t: list = arg_pairs[0]  # index, not unpack: a pair read as one value is a str in the compiled compiler
-        _ex_t = _ap__ex_t[0]
-        _ex_v = _ap__ex_t[1]
+        _ex_t, _ex_v = arg_pairs[0]
         if not gimple_ctypes.TypeLattice.is_int_word_or_bool(_ex_t):
             _msg = gen._stringify_value(_ex_t, _ex_v)
             gen._emit_call('void', '', 'mojo_print_stderr', [('char *', _msg)])
             gen._rt_void('exit', ['1'])
             return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
 
-    if gimple_ctypes.TypeLattice.is_c_int(fname_raw) and len(arg_pairs) > 1:
+    if fname_raw == 'int' and len(arg_pairs) > 1:
         arg_pairs = arg_pairs[:1]
 
     # abs of an integer → inline `x < 0 ? -x : x`.
@@ -15897,7 +12706,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         # walker hit its int-vs-pointer heuristic on the boxed 0 and printed
         # the None sentinel.
         _rng = gen._call_expr('MojoList *', fname, arg_pairs)
-        _elem_put(gen, _rng, 'int64_t')
+        gen._elem_types[_rng] = 'int64_t'
         return 'MojoList *', _rng
 
     # Single-arg min()/max() is ALWAYS the "reduce over an iterable" form in
@@ -15907,23 +12716,12 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # list handle as a "numeric arg" and hand it straight back unchanged
     # (returning the list POINTER as the min/max value — garbage). Real in an
     # A3 stack-switch generator body: `yield min(xs)` on an unannotated param.
-    # `min(a, b, key=f)` is the multi-argument form of the same question, and
-    # `_lower_minmax_keyed` owns both (see its own comment).
-    if (fname_raw in ('min', 'max') and arg_pairs
+    if (fname_raw in ('min', 'max') and len(arg_pairs) == 1
             and not gen._locally_binds_name(fname_raw)
             and 'key' in {k for k, _ in getattr(node, 'kwargs', []) or []}):
         _kr = _lower_minmax_keyed(gen, fname_raw, node, arg_pairs)
         if _kr is not None:
             return _kr
-    # `min(xs, default=d)`/`max(xs, default=d)` — an empty iterable answers
-    # the default. Checked before the plain arm below, which ignores every
-    # keyword but `key` and so answered 0 for `max([], default="none")`.
-    if (fname_raw in ('min', 'max') and len(arg_pairs) == 1
-            and not gen._locally_binds_name(fname_raw)
-            and 'default' in {k for k, _ in getattr(node, 'kwargs', []) or []}):
-        _dr = _lnc_minmax_default(gen, fname_raw, node, arg_pairs)
-        if _dr is not None:
-            return _dr
     if (fname_raw in ('min', 'max') and len(arg_pairs) == 1
             and not gen._locally_binds_name(fname_raw)
             and 'key' not in {k for k, _ in getattr(node, 'kwargs', []) or []}):
@@ -15938,7 +12736,21 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             'int8_t', 'uint8_t', 'size_t', 'long', 'short')
     if (fname_raw in ('min', 'max') and arg_pairs
             and all(t in _NUM for t, _ in arg_pairs)):
-        return _lnc_min_max_strings_arm(gen, fname_raw, node, arg_pairs)
+        op = '<' if fname_raw == 'min' else '>'
+        def _as_i64(t, v):
+            # `_as_str(v)`: `v` is a C-expr string, but reading it out of the
+            # 2-tuple (`arg_pairs[k][1]`) re-boxes the slot to int64_t on the
+            # self-hosted path, so `f'(int64_t){v}'` emitted `(int64_t)<addr>`
+            # (a live heap pointer as a GIMPLE integer constant) — different
+            # every run. Index, don't unpack, and re-tag the slot.
+            _v = _as_str(v)
+            return _v if gimple_ctypes.TypeLattice.is_word(t) else gen._cast('int64_t', _v)
+        acc = _as_i64(_as_str(arg_pairs[0][0]), arg_pairs[0][1])
+        for _ap in arg_pairs[1:]:
+            bv = _as_i64(_as_str(_ap[0]), _ap[1])
+            cond = gen._binop('_Bool', _as_str(acc), f"{op}", f"{bv}")
+            acc = gen._new_val('int64_t', f'{cond} ? {_as_str(acc)} : {bv}')
+        return 'int64_t', acc
 
     # min/max over string-ish (char* and/or single-char) args → same
     # ternary-fold approach as the numeric case above, but lexicographic
@@ -15984,55 +12796,6 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             acc = gen._new_val('char *', f'{cond} ? {cv} : {_as_str(acc)}')
         return 'char *', acc
 
-    # min/max over TWO OR MORE LISTS (`min([3, 1], [2, 9])`): Python compares
-    # them LEXICOGRAPHICALLY, element by element, and answers the winning
-    # argument itself. The generic arms below cannot: the numeric fold reads
-    # each argument as an int (a `MojoList *` pointer compared by address),
-    # and the "unsupported types" refusal answered a literal 0 -- CPython
-    # prints `[2, 9]` (flow/24). `mojo_list_cmp` is the same three-way
-    # predicate the `<` operator already uses for two lists, so the ordering
-    # rule (including an unorderable element pair, which raises TypeError)
-    # cannot drift between the two. The element codes come from the SAME
-    # `_eq_elem_code` the operator path uses: 0 when the list carries its own
-    # per-slot kinds row, else the list-wide element type.
-    if (fname_raw in ('min', 'max') and len(arg_pairs) >= 2
-            and not gen._locally_binds_name(fname_raw)
-            and all(gimple_ctypes.TypeLattice.is_list(t) for t, _ in arg_pairs)):
-        acc = _as_str(arg_pairs[0][1])
-        for _ap in arg_pairs[1:]:
-            cv = _as_str(_ap[1])
-            _ea = gex._eq_elem_code(gen, 'list', acc)
-            _eb = gex._eq_elem_code(gen, 'list', cv)
-            _cmp_i = gen._call_expr(
-                'int', 'mojo_list_cmp',
-                [('MojoList *', acc), ('MojoList *', cv),
-                 ('int', str(int(_ea))), ('int', str(int(_eb))),
-                 ('int', '0')])
-            _cmp64 = gen._cast('int64_t', _cmp_i)
-            _lzero = gen._new_val('int64_t', '(int64_t)0')
-            # min replaces the accumulator when it sorts AFTER the candidate,
-            # max when it sorts before; ties keep the first argument, as in
-            # the numeric and string folds.
-            _replace = '>' if fname_raw == 'min' else '<'
-            _cond = gen._binop('_Bool', f"{_cmp64}", f"{_replace}", _lzero)
-            acc = gen._new_val('MojoList *', f'{_cond} ? {cv} : {acc}')
-        return 'MojoList *', acc
-
-    # min/max with unsupported types (e.g., struct pointers like SIMD):
-    # Don't fall through to generic call which would incorrectly call
-    # mojo_min/mojo_max(void *args) with multiple arguments.
-    if fname_raw in ('min', 'max') and arg_pairs:
-        # Check if we've handled this case above (numeric, string)
-        all_numeric = all(t in _NUM for t, _ in arg_pairs)
-        all_stringy = all(t in _STRINGY for t, _ in arg_pairs)
-        if not all_numeric and not all_stringy:
-            # Emit a clear compile-time error instead of generating invalid code
-            build.comment(gen, f'/* min/max: unsupported argument types {[t for t, _ in arg_pairs]} */')
-            # Use a sentinel value to avoid the generic call path
-            dummy = gen._new_val('int64_t', '(int64_t)0')
-            build.comment(gen, '/* ERROR: min/max not supported for these types */')
-            return 'int64_t', dummy
-
     # int(x) — direct cast for already-numeric types. Only a STRING
     # argument (`int("42")`) should route through the mojo_make_int
     # runtime helper (parses digits, _KNOWN_SIGS declares it as
@@ -16051,16 +12814,14 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # toward zero, matching Python's `int(float)` semantics, so a
     # straight cast is correct here — mirrors the analogous `float(x)`
     # direct-cast special case immediately below.
-    if gimple_ctypes.TypeLattice.is_c_int(fname_raw) and len(arg_pairs) == 1:
+    if fname_raw == 'int' and len(arg_pairs) == 1:
         _arm_r = _lnc_int(gen, arg_pairs)
         if _arm_r is not None:
             return _arm_r
 
     # float(x) — direct cast for numeric types
-    if gimple_ctypes.TypeLattice.is_c_float(fname_raw) and arg_pairs:
-        _ap_at: list = arg_pairs[0]  # index, not unpack: a pair read as one value is a str in the compiled compiler
-        at = _ap_at[0]
-        av = _ap_at[1]
+    if fname_raw == 'float' and arg_pairs:
+        at, av = arg_pairs[0]
         # Same boxed-string trap as int() above: `(double)<char*>` casts
         # pointer BITS, silently producing garbage; parse instead.
         if gimple_ctypes.TypeLattice.is_int_word_or_bool(at) and gimple_ctypes.TypeLattice.is_cstr(gen._actual_types.get(av)):
@@ -16084,17 +12845,12 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # `_ensure_bool_cond` already implements for if/while conditions via
     # _CONTAINER_LEN_FN, but a bool() CALL was the one path that never
     # used it). Mirror that here so both paths agree.
-    if gimple_ctypes.TypeLattice.is_cpp_bool(fname_raw) and len(arg_pairs) == 1:
-        # `bool(None)` is False, not the integer 0 the literal lowers to
-        # (stage 5c; `strings/17_str_repr_bool_none`). A None-valued NAME is
-        # covered by `_lnc_bool`'s mixed-box arm.
-        if node.args and gen._is_none_literal(node.args[0]):
-            return '_Bool', gen._new_val('_Bool', '0')
+    if fname_raw == 'bool' and len(arg_pairs) == 1:
         _arm_r = _lnc_bool(gen, arg_pairs)
         if _arm_r is not None:
             return _arm_r
 
-    if gimple_ctypes.TypeLattice.is_void(ret_type):
+    if ret_type == 'void':
         return gen._void_call(fname, arg_pairs)
     # `node.args` positionally, so an argument coercion can tell what each
     # argument MEANT (see `_emit_call`'s `arg_nodes`).
@@ -16110,38 +12866,11 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         gen._word_mark_boxed(t)
         gen._word_mark_tagged(t)
         return ret_type, t
-    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
-            and fname_raw in getattr(gen, '_ret_struct_union', ())):
-        # The callee's returns mix UNRELATED struct pointers
-        # (`funcs_shared.returns_struct_union`): the word holds a RAW struct
-        # pointer, which is neither an integer nor a box. `append` and
-        # `repr` must dispatch on the object's own type tag.
-        gen._word_mark_struct_union(t)
-    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
-            and callee_return_slot_unknown(gen, _as_str(fname_raw))):
-        # A callee of another module whose return slot this compile cannot
-        # vouch for (see `callee_return_slot_unknown`): a word of unknown kind.
-        # Here, not in `lower_expr`'s CallExpr arm, because a module-qualified
-        # call (`gmp.f(x)`) is re-dispatched as a bare-name call and only
-        # reaches this point.
-        gen._word_mark_dyn(t)
-    if (gimple_ctypes.TypeLattice.is_int_word(_as_str(ret_type))
-            and fname_raw in getattr(gen, '_ret_refs_names', ())):
-        # A refs-only return slot (stage 5c rule 1): the bare 0 IS None.
-        gen._word_mark_refs_none(t)
-        return ret_type, t
     # A multi-value return's per-slot types, carried across the call (see
     # gen._return_slot_types's declaration). Same reason and same shape as
     # the `_return_elem_types` block just below: the callee's slot types are
     # keyed by ITS internal value, so they have to be re-keyed by this
     # result for `a, b = f()` to read slot 0 with slot 0's type.
-    if fname_raw in getattr(gen, '_ret_boxed_word_funcs', ()):
-        # The callee returns a word of unknown kind (see emit_stmts' return
-        # handler): the result carries a kind, so `is None`/print/arithmetic
-        # must ask it rather than read the word's bits.
-        gen._word_mark_boxed(t)
-        gen._word_mark_maybe_none(t)
-        gen._word_mark_dyn(t)
     if fname_raw in gen._return_slot_types:
         gen._tuple_slot_types[t] = gen._return_slot_types[fname_raw]
     if fname_raw in getattr(gen, '_return_runtime_kinded', ()):
@@ -16176,16 +12905,14 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         _pt_idx = getattr(gen, '_passthrough_param_idx', {}).get(fname_raw)
         _pt_arg = None
         if _pt_idx is not None and _pt_idx < len(arg_pairs):
-            _ap__pt_at: list = arg_pairs[_pt_idx]  # index, not unpack: a pair read as one value is a str in the compiled compiler
-            _pt_at = _ap__pt_at[0]
-            _pt_av = _ap__pt_at[1]
-            if (gimple_ctypes.TypeLattice.is_set(_pt_at) or gimple_ctypes.TypeLattice.is_dict(_pt_at) or gimple_ctypes.TypeLattice.is_list(_pt_at)) \
+            _pt_at, _pt_av = arg_pairs[_pt_idx]
+            if _pt_at in ('MojoList *', 'MojoSet *', 'MojoDict *') \
                     and _pt_av in gen._elem_types:
                 _pt_arg = gen._elem_types[_pt_av]
         if _pt_arg is not None:
-            _elem_put(gen, t, _pt_arg)
+            gen._elem_types[t] = _pt_arg
         else:
-            _elem_put(gen, t, gen._return_elem_types[fname_raw])
+            gen._elem_types[t] = gen._return_elem_types[fname_raw]
         if gimple_ctypes.TypeLattice.is_list(ret_type):
             gen._actual_types[t] = ret_type
         elif gimple_ctypes.TypeLattice.is_int_word(ret_type) \
@@ -16224,7 +12951,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # direct generator call's own call-site recording (see _lower_call's
     # generator branch). See bugs/CODEGEN_compiled_generator_not_first_
     # class_value.md.
-    if gimple_ctypes.TypeLattice.is_generator(ret_type):
+    if ret_type == 'MojoGenerator *':
         _gf = gen._fn_returns_generator.get(fname_raw)
         if _gf is not None and _gf in gen._generator_api:
             gen._generator_var_api[t] = gen._generator_api[_gf]
@@ -16296,21 +13023,9 @@ def _lower_varargs_pack(gen, pack_args: list) -> tuple:
     if len(lowered) == 1 and gimple_ctypes.TypeLattice.is_list(lowered[0][0]):
         return lowered[0]
     lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
-    for _vi in range(len(lowered)):
-        atype = _as_str(lowered[_vi][0])
-        aval = _as_str(lowered[_vi][1])
-        if _vi < len(pack_args) and gen._is_none_literal(pack_args[_vi]):
-            # A `None` in the pack is the shared None box, appended under its
-            # own slot kind; the callee's `*args` is slot-kinded
-            # (`_reset_func`), so `args[i]` reads it back as None, not 0.
-            _nw = gen._call_expr('int64_t', 'mojo_box_none', [])
-            gen._void_call('mojo_list_append_word', [('MojoList *', lst),
-                                                     ('int64_t', _nw)])
-            gen._word_mark_slot_kinds(lst)
-            continue
+    for atype, aval in lowered:
         aval = gen._coerce_to_type(atype, 'int64_t', aval)
         gen._rt_void('mojo_list_append_int', [lst, f"{aval}"])
-    _mark_varargs_pack(gen, lst)
     return ('MojoList *', lst)
 
 
@@ -16395,44 +13110,14 @@ def _lower_struct_constructor(gen, struct_name: str,
     # (see `_emit_call`'s `arg_nodes`).
     _arg_nodes = [None] + list(args) if args else None
     _init_candidates = gen._struct_method_signatures.get(_sms_key(struct_name, '__init__'))
-    # A `*iterable` splat: the field list is known from the struct's own
-    # `__init__` signature, so bind the iterable's elements to it (see
-    # `_bind_call_with_star_splat`). Resolved BEFORE `_resolve_overload`,
-    # whose arity test cannot see through a splat (its length is a runtime
-    # value), which is how the splat used to fall to the single-signature
-    # path and pass the LIST as field 0 with the rest padded to 0.
-    if _init_candidates and len(_init_candidates) == 1 \
-            and not _init_candidates[0].get('has_varargs'):
-        _splat_cand = _init_candidates[0]
-        _splat_pairs = _bind_call_with_star_splat(
-            gen, args, kwargs, list(_splat_cand.get('param_names') or []),
-            list(_splat_cand.get('param_ctypes') or []),
-            gen._struct_init_defaults.get(struct_name, {}),
-            what=_as_str(struct_name))
-        if _splat_pairs is not None:
-            init_fname = gen._struct_method_csym(
-                struct_name, '__init__', _splat_cand['overload_id'])
-            _iinit = _as_str(struct_name) + '___init__'
-            if (getattr(gen, '_param_box_names', None) or {}).get(_iinit):
-                _splat_pairs = ginf._box_param_call_args(
-                    gen, _iinit, _splat_pairs, list(args), kwargs,
-                    (getattr(gen, '_method_param_names', None) or {}).get(_iinit))
-            gen._emit_call('void', '', init_fname,
-                           [(f"{struct_name} *", t)] + _splat_pairs, _arg_nodes)
-            return ctype, t
     if _init_candidates:
         _chosen = gen._resolve_overload(_init_candidates, args, kwargs)
         if _chosen is not None:
             init_fname = gen._struct_method_csym(struct_name, '__init__', _chosen['overload_id'])
-            _iinit = _as_str(struct_name) + '___init__'
-            _ipairs = gen._build_call_args_for_candidate(
-                _chosen, args, kwargs,
-                gen._struct_init_defaults.get(struct_name, {}))
-            if (getattr(gen, '_param_box_names', None) or {}).get(_iinit):
-                _ipairs = ginf._box_param_call_args(
-                    gen, _iinit, _ipairs, list(args), kwargs,
-                    (getattr(gen, '_method_param_names', None) or {}).get(_iinit))
-            arg_pairs = [(f"{struct_name} *", t)] + _ipairs
+            arg_pairs = [(f"{struct_name} *", t)] + \
+                gen._build_call_args_for_candidate(
+                    _chosen, args, kwargs,
+                    gen._struct_init_defaults.get(struct_name, {}))
             gen._emit_call('void', '', init_fname, arg_pairs, _arg_nodes)
             return ctype, t
         # No candidate could be resolved — either no candidate's arity fits
@@ -16546,17 +13231,6 @@ def _lower_struct_constructor(gen, struct_name: str,
         # arg_pairs, so a cross-module `Class(module_name=<boxed local>,
         # aset={..})` passed an int64_t into `char *` / a MojoSet* into
         # `int64_t` uncast (GCC -Wint-conversion, hard error under -fgimple).
-        # Stage 5c: a `__init__` parameter tagged at its call sites (a
-        # `None`/bool literal, or mixed kinds) is boxed by kind here exactly
-        # as a method/function call's argument is; the ctor path built the
-        # pairs itself and skipped `_box_param_call_args`.
-        _iinit2 = _as_str(struct_name) + '___init__'
-        if (getattr(gen, '_param_box_names', None) or {}).get(_iinit2):
-            _ipairs2 = ginf._box_param_call_args(
-                gen, _iinit2, arg_pairs[1:], list(args), kwargs,
-                (getattr(gen, '_method_param_names', None) or {}).get(_iinit2)
-                or init_pnames or None)
-            arg_pairs = [arg_pairs[0]] + _ipairs2
         _init_full = gen.func_param_types.get(init_fname, [])
         if len(_init_full) == len(arg_pairs):
             for _ai in range(1, len(arg_pairs)):
@@ -16681,7 +13355,7 @@ def _lower_struct_constructor(gen, struct_name: str,
             _lelem = gen._elem_of(_span_list) or 'int64_t'
             _lptr = _lelem + ' *'
             _lval = _lraw
-            if not gimple_ctypes.TypeLattice.is_word_ptr(_lptr):
+            if _lptr != 'int64_t *':
                 _lval = gen._cast(_lptr, _lraw)
             _dct = gen.struct_field_types.get('Span', {}).get('_data') or 'char *'
             _dbuf = _lval if _dct == _lptr else gen._cast(_dct, f"{_lval}")
@@ -16690,7 +13364,7 @@ def _lower_struct_constructor(gen, struct_name: str,
             build.assign(gen, f'{t}->_len', f'{_llen}')
             elem_ct = _lelem
         elif 'ptr' in kw and isinstance(kw['ptr'], gimple_ctypes.IdentExpr):
-            ptr_ct = _elem_name(gen.var_types.get(kw['ptr'].name))
+            ptr_ct = gen.var_types.get(kw['ptr'].name)
             if ptr_ct:
                 elem_ct = gimple_ctypes._elem_type(ptr_ct)
         elif 'list' in kw and isinstance(kw['list'], gimple_ctypes.IdentExpr):
@@ -16698,7 +13372,7 @@ def _lower_struct_constructor(gen, struct_name: str,
         elif args and isinstance(args[0], gimple_ctypes.IdentExpr):
             elem_ct = gen._elem_types.get(args[0].name)
         if elem_ct:
-            _elem_put(gen, t, elem_ct)
+            gen._elem_types[t] = elem_ct
     return ctype, t
 
 
@@ -16861,36 +13535,6 @@ def _mark_unknown_list_elem(gen, list_val: str, t: str) -> None:
         gen._word_mark_dyn(t)
 
 
-def _record_dict_read_src(gen, t: str, dict_val: str, key_val: str, key_ctype: str) -> None:
-    """Remember where a dict read's value came from, so an identity test against None
-    can re-read the entry with every kind boxed (`mojo_dict_subscript_tagged`). The
-    re-read is only ever emitted for a `None` literal comparison, which has no side
-    effects, so the dict is unchanged between the read and the test."""
-    if getattr(gen, '_dict_read_src', None) is None:
-        gen._dict_read_src = {}
-    gen._dict_read_src[_as_str(t)] = (_as_str(dict_val), _as_str(key_val), _as_str(key_ctype))
-
-
-def _tagged_dict_reread(gen, dsrc) -> str:
-    """Re-read a `_record_dict_read_src` entry with every kind boxed — the ONE
-    spelling of that re-read, shared by the None-identity, double-equality and
-    truthiness consumers (four call sites across two files had each grown their
-    own copy).
-
-    The recorded key is the entry's `char *` key, or — for a WORD key (the raw
-    source word of a `_char_to_cstr(word_ok=True)` placeholder, recorded with
-    ctype 'int64_t') — the word itself, in which case the `_kw` twin dispatches
-    on the word's kind. Spelling a word key through the char* reader cast the
-    word to a C string pointer and dereferenced it: the `is None` / `==` /
-    truthiness crash class of BUG-2026-032."""
-    _dd, _dk, _dkt = dsrc
-    if gimple_ctypes.TypeLattice.is_int_word(_dkt):
-        return gen._call_expr('int64_t', 'mojo_dict_subscript_tagged_kw',
-                              [('MojoDict *', _dd), ('int64_t', _dk)])
-    return gen._call_expr('int64_t', 'mojo_dict_subscript_tagged',
-                          [('MojoDict *', _dd), (_dkt, _dk)])
-
-
 def _mark_unknown_dict_value(gen, dict_val: str, t: str, key_val: str = None, key_kind: str = None) -> None:
     """`d[k]` read through the int view of a dict whose VALUE type was
     never recorded is a word of unknown kind -- the measured case is the
@@ -16904,22 +13548,6 @@ def _mark_unknown_dict_value(gen, dict_val: str, t: str, key_val: str = None, ke
     recover it (None/True/1.5, etc.) instead of printing the raw int64_t word."""
     if dict_val not in gen._dict_val_types:
         gen._word_mark_dyn(t)
-    # The accessor is `mojo_dict_subscript_boxed`, which answers a kind-4
-    # slot (a stored `None`) with the SHARED NONE BOX and every other slot
-    # with its own word. A dict whose recorded domain is a SCALAR (or a
-    # scalar beside a reference, stored 'mixed') therefore spells its None
-    # as that box, and `d[k] is None` must ask the box's kind rather than
-    # compare the word with 0: the box's address is non-zero, so
-    # `{"tags": None}["tags"] is None` printed False
-    # (containers/39_list_of_dicts). `_dict_slot_none_is_box` is the one
-    # rule for that domain test: a REFERENCES-only domain's None is NULL and
-    # an unrecorded one is silence (stage 5c rule 1 / rule 3), and marking
-    # those made `d[k] is None` False for a NULL struct pointer (the
-    # `pick(d, "b")` deref). The flag only changes the None
-    # identity/equality gate; `mojo_word_is_none` is a registry test that
-    # answers False for an int 0, a string pointer and the double/bool boxes.
-    if ginf._dict_slot_none_is_box(gen, dict_val):
-        gen._word_mark_maybe_none(t)
     _dsr = getattr(gen, '_dict_slot_reads', None)
     if _dsr is None:
         return
@@ -16930,14 +13558,6 @@ def _mark_unknown_dict_value(gen, dict_val: str, t: str, key_val: str = None, ke
         if _cks is not None:
             _cks.pop(key_val, None)
         _dsr[t] = (dict_val, key_val, 'str')
-    elif key_kind == 'word' and key_val is not None:
-        # The key is a raw machine WORD, not a char*: the source word of a
-        # `_char_to_cstr(word_ok=True)` placeholder (BUG-2026-032). Recording
-        # it under the 'str' kind made every consumer of this record spell the
-        # read through the char* runtime fn and cast the word to `char *` —
-        # the int64 key dereferenced as a C string. The kind tells them to
-        # emit the `_kw` twin, which dispatches on the word's own kind.
-        _dsr[t] = (dict_val, key_val, 'word')
     elif key_kind == 'bytes' and key_val is not None:
         _dsr[t] = (dict_val, key_val, 'bytes')
     elif key_kind == 'none':
@@ -16982,7 +13602,7 @@ def _ls_pointer_arith(gen, iv, ot, ov) -> tuple[str, str]:
     """`x[i]` where `x` is a pointer to a struct: a tracked element type on a raw span reads one tracked element through the scaled-arithmetic helper, and every other pointer reads its element size by byte arithmetic.
 
     One arm of `_lower_subscript`, which tests the condition and calls this."""
-    tracked = gimple_ctypes._elem_name(gen._elem_types.get(ov))
+    tracked = gen._elem_types.get(ov)
     # ANY tracked element type, not only a known struct. Gating on
     # `tracked in gen.struct_field_types` made the tracked path
     # unreachable for every SCALAR span, so `span[2]` on a `Span([1,2,3])`
@@ -17021,7 +13641,7 @@ def _ls_pointer_arith(gen, iv, ot, ov) -> tuple[str, str]:
         gen._ptr_helpers_needed.add(et)
         idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
         addr = gen._rt_call(ftype, f"_mojo_at_{cn}", [f"{dp}", idx64])
-        if gimple_ctypes.TypeLattice.is_void(et):
+        if et == 'void':
             return ftype, addr
         t = gen._new_val(et, f"*{addr}")
         return et, t
@@ -17050,42 +13670,10 @@ def _ls_pointer_arith(gen, iv, ot, ov) -> tuple[str, str]:
     return ot, addr
 
 
-def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]:
-    """`x[i]` where `x` is an int, int64_t or bool word: a word of unknown kind dispatches on its runtime kind here, a tagged word there, and an untagged word is read as a list of boxed values.
+def _ls_scalar_word(gen, idx_type, iv, ot, ov) -> tuple[str, str]:
+    """`x[i]` where `x` is an int, int64_t or bool word: a tagged word dispatches on its runtime kind, and an untagged word is read as a list of boxed values.
 
     One arm of `_lower_subscript`, which tests the condition and calls this."""
-    # A STATICALLY-KNOWN CONTAINER type (recorded in `_actual_types` — e.g. the
-    # boxed word a preceding `grid[i]` returned, whose real type is the inner
-    # `MojoList *`) is NOT an unknown-kind word. `grid[0][0]` reached here with
-    # `actual_type == 'MojoList *'` AND `_word_is_dyn(ov) == True` (the boxed
-    # read marks the word dyn), so the dyn branch below intercepted it and read
-    # through `mojo_word_subscript` — which, for a nested float list, hands back
-    # the int slot / box instead of the double. Reading the known list type with
-    # its own element accessor (below, the same list arm the untagged path uses)
-    # is the correct answer. Once `actual_type` is a list/dict/set, fall through
-    # to that typed handling below instead of the runtime dispatch.
-    _known_actual = gen._get_actual_type(ot, ov)
-    _known_container = (gimple_ctypes.TypeLattice.is_list(_known_actual)
-                        or gimple_ctypes.TypeLattice.is_dict(_known_actual)
-                        or gimple_ctypes.TypeLattice.is_set(_known_actual))
-    # A WORD OF UNKNOWN KIND — an unannotated parameter, a dyn local, a
-    # dict-slot read — may hold a list, a str, a bytes or a dict, and the
-    # subscript lowering used to guess `MojoList ` for it. That guess was a
-    # SIGSEGV for every string receiver: `mojo_list_get_untyped` on a
-    # `char *` reads the string's own bytes as a list header (measured:
-    # `def by_last(s): return s[-1]` called with a word from `sorted(...,
-    # key=by_last)`, and `lambda w: w[-1:]`, funcs corpus 2026-12-02).
-    # `mojo_word_subscript` is the same runtime dispatcher `mojo_len_word`
-    # and `mojo_word_slice` already provide for this value model, and it
-    # raises TypeError for a scalar receiver instead of reading its heap
-    # cell as a container. Checked FIRST because unlike the tagged arm below
-    # there is no box to read a kind from: the name is the only evidence.
-    if not _known_container and obj_node is not None and _is_dyn_word_operand(gen, obj_node, ov):
-        _wi = gen._to_int64(idx_type, iv)
-        _wt = gen._call_expr('int64_t', 'mojo_word_subscript',
-                             [('int64_t', ov), ('int64_t', _wi)])
-        gen._word_mark_dyn(_wt)
-        return 'int64_t', _wt
     # A TAGGED word (`_tagged_word_vals`: the result of a float+pointer
     # mixed return, or a kind-mixed yield) may hold a list/tuple, a str,
     # a bytes or a scalar. Its kind is a runtime fact, so the subscript is
@@ -17093,7 +13681,7 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
     # container from the erased int64_t — a guess that read a str's bytes
     # as a list header. A list slot's float comes back BOXED, which is the
     # same tagged word the rest of this path already consumes.
-    if not _known_container and gen._word_is_tagged(ov):
+    if gen._word_is_tagged(ov):
         _wi = gen._to_int64(idx_type, iv)
         _wt = gen._call_expr('int64_t', 'mojo_word_subscript',
                              [('int64_t', ov), ('int64_t', _wi)])
@@ -17137,9 +13725,9 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
     # ambiguous), and `pat.fields[fname]` with `fname` a dict key then
     # fell to the MojoList* fallback below, reinterpreting the dict
     # header as a list and faulting inside mojo_list_get_int.
-    _idx_is_str = ((gimple_ctypes.TypeLattice.is_str(idx_type) or gimple_ctypes.TypeLattice.is_cstr(idx_type))
+    _idx_is_str = (idx_type in ('char *', 'MojoStr *')
                    or gimple_ctypes.TypeLattice.is_cstr(gen._get_actual_type(idx_type, iv)))
-    if gimple_ctypes.TypeLattice.is_dict(actual_type) or (_idx_is_str and not (gimple_ctypes.TypeLattice.is_set(actual_type) or gimple_ctypes.TypeLattice.is_list(actual_type))):
+    if actual_type == 'MojoDict *' or (_idx_is_str and actual_type not in ('MojoList *', 'MojoSet *')):
         # Dict subscript: int64_t → MojoDict *
         dp = gen._coerce_to_type(ot, 'MojoDict *', gen._ensure_local(ot, ov))
         # Propagate dict value type from source (ov) so _dict_val_of
@@ -17149,13 +13737,6 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
             gen._dict_val_types[dp] = gen._dict_val_types[ov]
         # Ensure index is char * for dict access (all dict keys are strings in runtime)
         idx_type_for_dict, idx_for_dict = gen._char_to_cstr(idx_type, iv, True, True)
-        # A word key's registration is CONSUMED by the call below (`_apply_kw_keys`
-        # renames it to the `_kw` twin and deletes the entry), so its word-ness is
-        # captured HERE: the record below carries the raw word under the 'word'
-        # kind, and every consumer of the record (the escape re-emission, str,
-        # repr) emits the `_kw` spelling instead of casting the word to `char *`
-        # and dereferencing it (BUG-2026-032).
-        _word_key = gen._kw_key_src.get(_as_str(idx_for_dict))
         val_ctype = gen._dict_val_of(dp)
         if gimple_ctypes.TypeLattice.is_double(val_ctype):
             t = gen._call_expr('double', 'mojo_dict_subscript_double', [('MojoDict *', dp), (idx_type_for_dict, idx_for_dict)])
@@ -17168,12 +13749,7 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
             if _cks is not None:
                 _cks.pop(idx_for_dict, None)
         t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed', [('MojoDict *', dp), (idx_type_for_dict, idx_for_dict)])
-        if _word_key is not None:
-            _mark_unknown_dict_value(gen, dp, t, _word_key, 'word')
-            _record_dict_read_src(gen, t, dp, _word_key, 'int64_t')
-        else:
-            _mark_unknown_dict_value(gen, dp, t, idx_for_dict, 'str')
-            _record_dict_read_src(gen, t, dp, idx_for_dict, idx_type_for_dict)
+        _mark_unknown_dict_value(gen, dp, t, idx_for_dict, 'str')
         return 'int64_t', t
     # Otherwise treat as MojoList* stored as int; cast and subscript
     lp = gen._coerce_to_type(ot, 'MojoList *', gen._ensure_local(ot, ov))
@@ -17182,7 +13758,7 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
     # This is critical for nested list access: when lp came from arr[i], we need to know
     # what elements lp contains so subsequent accesses like lp[j] use the right function
     if ov in gen._elem_types:
-        _elem_put(gen, lp, gen._elem_types[ov])
+        gen._elem_types[lp] = gen._elem_types[ov]
     if ov in gen._nested_elem_types:
         gen._nested_elem_types[lp] = gen._nested_elem_types[ov]
     # The same list, cast: it keeps the per-slot kinds the word carried (a
@@ -17197,9 +13773,9 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
     if not elem or gimple_ctypes.TypeLattice.is_word(elem):
         # Check if ov came from a subscript that returned a list with tracked nested elements
         if ov in gen._elem_types:
-            elem = _elem_name(gen._elem_types[ov])
+            elem = gen._elem_types[ov]
         elif ov in gen._nested_elem_types:
-            elem = _elem_name(gen._nested_elem_types[ov])
+            elem = gen._nested_elem_types[ov]
     # A list that records its own per-slot kinds (a mixed literal, a slice of
     # one, a module global holding one) reads each slot through the boxed
     # accessor, as the direct list branch does: its tracked element type is
@@ -17243,9 +13819,9 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]
                 gen._tuple_slot_types[cast_t] = gen._tuple_slot_types[ov]
                 gen._tuple_slot_types[t] = gen._tuple_slot_types[ov]
             if ov in gen._nested_elem_types:
-                _elem_put(gen, cast_t, gen._nested_elem_types[ov])
-                _elem_put(gen, t, gen._nested_elem_types[ov])
-        if gimple_ctypes.TypeLattice.is_dict(elem) and ov in gen._dict_val_types:
+                gen._elem_types[cast_t] = gen._nested_elem_types[ov]
+                gen._elem_types[t] = gen._nested_elem_types[ov]
+        if elem == 'MojoDict *' and ov in gen._dict_val_types:
             gen._dict_val_types[cast_t] = gen._dict_val_types[ov]
         return elem, cast_t
     _mark_unknown_list_elem(gen, lp, t)
@@ -17260,7 +13836,7 @@ def _ls_dict(gen, idx_type, iv, ov) -> tuple[str, str]:
     # `_char_to_cstr` on a `MojoBytes *` would cast the POINTER to char*
     # and probe for that address, which never matches what the write side
     # stored. Keyed by content, exactly like the str path.
-    if gimple_ctypes.TypeLattice.is_bytes(idx_type):
+    if idx_type == 'MojoBytes *':
         val_ctype = gen._dict_val_of(ov)
         _mixed = gen._dict_val_mixed(ov)
         if gimple_ctypes.TypeLattice.is_cstr(val_ctype) and not _mixed:
@@ -17269,13 +13845,6 @@ def _ls_dict(gen, idx_type, iv, ov) -> tuple[str, str]:
         if gimple_ctypes.TypeLattice.is_double(val_ctype) and not _mixed:
             return 'double', gen._call_expr('double', 'mojo_dict_subscript_bytes_double',
                                             [('MojoDict *', ov), ('MojoBytes *', iv)])
-        if gimple_ctypes.TypeLattice.is_bytes(val_ctype) and not _mixed:
-            # A bytes VALUE stored under a bytes key: the slot holds the
-            # `MojoBytes *` word. The boxed reader raises for a miss (the
-            # subscript contract) and hands back the int slot's own word.
-            _raw_b = gen._call_expr('int64_t', 'mojo_dict_subscript_bytes_boxed',
-                                    [('MojoDict *', ov), ('MojoBytes *', iv)])
-            return val_ctype, gen._cast(val_ctype, _raw_b)
         t = gen._call_expr('int64_t', 'mojo_dict_subscript_bytes_boxed',
                            [('MojoDict *', ov), ('MojoBytes *', iv)])
         _mark_unknown_dict_value(gen, ov, t, iv, 'bytes')
@@ -17290,19 +13859,16 @@ def _ls_dict(gen, idx_type, iv, ov) -> tuple[str, str]:
     if gimple_ctypes.TypeLattice.is_cstr(val_ctype) and not _mixed:
         t = gen._call_expr('char *', 'mojo_dict_subscript_str', [('MojoDict *', ov), (idx_type, iv)])
         return 'char *', t
-    if (gimple_ctypes.TypeLattice.is_set(val_ctype) or gimple_ctypes.TypeLattice.is_dict(val_ctype)
-            or gimple_ctypes.TypeLattice.is_list(val_ctype) or gimple_ctypes.TypeLattice.is_bytes(val_ctype)):
+    if val_ctype in ('MojoDict *', 'MojoList *', 'MojoSet *'):
         # Pointer value stored boxed as int64_t; recover the real type so a
-        # later v[k2] / v.get(...) dispatches on the right container. BYTES
-        # is the same shape: its slot holds the `MojoBytes *` word, and a
-        # `char *`-only read printed a set repr for it (`print(d["a"])`).
+        # later v[k2] / v.get(...) dispatches on the right container.
         raw = gen._call_expr('int64_t', 'mojo_dict_subscript_int', [('MojoDict *', ov), (idx_type, iv)])
         t = gen._cast(val_ctype, raw)
         # `d[k]` where `d: dict[K, dict[K2, V2]]` — carry V2 onto the inner
         # dict temp so `d[k][k2]` / `d[k].items()` type right (bug: every
         # `member in gen.struct_field_types[sn]` no-op'd on an int64_t).
         _nd = gen._dict_nested_val_types.get(ov)
-        if _nd and gimple_ctypes.TypeLattice.is_dict(val_ctype):
+        if _nd and val_ctype == 'MojoDict *':
             gen._dict_val_types[t] = _nd
         return val_ctype, t
     # Keep the key alive for later slot-repr/boxing lookups (recorded below).
@@ -17314,20 +13880,9 @@ def _ls_dict(gen, idx_type, iv, ov) -> tuple[str, str]:
     # renamed to the `_kw` twin, which reads it by content. Recording the
     # slot read below under the key's CHARACTERS would make a later read of
     # the same name (`print(x)`) look the tuple up by its pointer, and miss.
-    # The WORD is captured before the call consumes the registration
-    # (`_apply_kw_keys` deletes the entry): the tagged re-read's record then
-    # carries the word with an 'int64_t' key type, and its consumers emit the
-    # `_kw` twin instead of casting the word to `char *` (the `is None` /
-    # `==` / truthiness crash class of BUG-2026-032). The `_dsr` record below
-    # stays skipped for word keys on purpose: the unrecorded fall-through
-    # reads the boxed word the subscript already returned, which carries the
-    # same kind.
-    _word_key = gen._kw_key_src.get(_as_str(iv))
+    _word_key = _as_str(iv) in gen._kw_key_src
     t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed', [('MojoDict *', ov), (idx_type, iv)])
-    if _word_key is not None:
-        _record_dict_read_src(gen, t, ov, _word_key, 'int64_t')
-    else:
-        _record_dict_read_src(gen, t, ov, iv, idx_type)
+    if not _word_key:
         _mark_unknown_dict_value(gen, ov, t, iv, 'str' if gimple_ctypes.TypeLattice.is_cstr(idx_type) else None)
     return 'int64_t', t
 
@@ -17355,11 +13910,6 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
             idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
             if gimple_ctypes.TypeLattice.is_double(_skd):
                 return 'double', gen._rt_call('double', 'mojo_list_get_double_checked', [f"{ov}", idx64])
-            if _skd == 'none' or _skd == 'n':
-                t = gen._rt_call('int64_t', 'mojo_list_get_boxed', [f"{ov}", idx64])
-                gen._word_mark_boxed(t)
-                gen._word_mark_tagged(t)
-                return 'int64_t', t
             if _skd == 'bytes':
                 return _list_slot_bytes(gen, ov, idx64)
             if _skd == 'str':
@@ -17372,15 +13922,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                 # came back through a `return`
                 # (`gen._return_value_slot_kinds`).
                 return 'char *', gen._rt_call('char *', 'mojo_list_get_str_checked', [f"{ov}", idx64])
-            # The slot's kind IS an int, so `is None` on it is False -- but
-            # the lowered test is `word == 0`, which is TRUE for the int 0.
-            # Marking the read "may be the None box" routes the identity
-            # test through `mojo_word_is_none`, whose raw-word answer is the
-            # correct False (`swap(None, 0)[0] is None` printed True,
-            # params/13_return_tuple_unpack).
-            _it = gen._rt_call('int64_t', 'mojo_list_get_int_checked', [f"{ov}", idx64])
-            gen._word_mark_maybe_none(_it)
-            return 'int64_t', _it
+            return 'int64_t', gen._rt_call('int64_t', 'mojo_list_get_int_checked', [f"{ov}", idx64])
     # A tuple (or any list with per-slot C types recorded) subscripted at
     # a compile-time constant index: the slot's own C type is the answer.
     # This must run BEFORE the generic `_maybe_kinds_vals` boxed read,
@@ -17392,13 +13934,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
     # slot`). `_tuple_slot_types` carries the static C type; use it and
     # propagate the slot value's nested tracking the same way the uniform
     # pointer-element path does below.
-    # Membership on the typed `dict[str, list]` field, not `getattr(..., {}).get(ov)`:
-    # an untyped `.get` miss is the shared None BOX (non-zero), so on the self-hosted
-    # path every list took this arm with a garbage slot row and read `argv[0]` of a
-    # `List[String]` through the int accessor instead of the str one.
-    _ts: list = []
-    if ov in gen._tuple_slot_types:
-        _ts = gen._tuple_slot_types[ov]
+    _ts = getattr(gen, '_tuple_slot_types', {}).get(ov)
     if _ts and isinstance(node.index, gimple_ctypes.IntLiteral):
         _si = node.index.value
         if 0 <= _si < len(_ts):
@@ -17408,28 +13944,12 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                 return 'double', gen._rt_call('double', 'mojo_list_get_double_checked', [f"{ov}", idx64])
             if gimple_ctypes.TypeLattice.is_cstr(_sct):
                 return 'char *', gen._rt_call('char *', 'mojo_list_get_str_checked', [f"{ov}", idx64])
-            if gimple_ctypes.TypeLattice.is_bytes(_sct):
+            if _sct == 'MojoBytes *':
                 return _list_slot_bytes(gen, ov, idx64)
             if gimple_ctypes.TypeLattice.is_bool(_sct):
                 return '_Bool', gen._cast(
                     '_Bool',
                     gen._rt_call('int64_t', 'mojo_list_get_int_checked', [f"{ov}", idx64]))
-            # A WORD slot of a tuple whose kinds are a RUNTIME row (a
-            # returned tuple, a heterogeneous literal) must be read BOXED,
-            # exactly as the `_word_has_slot_kinds` arm below does: this
-            # static record only names the C type, and for a mixed tuple the
-            # None slot is the shared box while the int slot is a bare word.
-            # The plain read handed both back as 0, so `swap(None, 0)[0] is
-            # None` (a bare 0) compared TRUE (params/13_return_tuple_unpack).
-            # The boxed read is the identity for an int slot, and the
-            # maybe-none mark routes the identity test through the box's
-            # kind instead of `word == 0`.
-            if (gimple_ctypes.TypeLattice.is_word(_sct)
-                    and gen._word_has_slot_kinds(ov)):
-                t = gen._rt_call('int64_t', 'mojo_list_get_boxed', [f"{ov}", idx64])
-                gen._word_mark_boxed(t)
-                gen._word_mark_maybe_none(t)
-                return 'int64_t', t
             t = gen._rt_call('int64_t', 'mojo_list_get_int_checked', [f"{ov}", idx64])
             if _sct and gimple_ctypes.TypeLattice.ends_in_star(_sct):
                 gen._actual_types[t] = _sct
@@ -17440,19 +13960,18 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                         gen._tuple_slot_types[cast_t] = gen._tuple_slot_types[ov]
                         gen._tuple_slot_types[t] = gen._tuple_slot_types[ov]
                     if ov in gen._nested_elem_types:
-                        _elem_put(gen, cast_t, gen._nested_elem_types[ov])
-                        _elem_put(gen, t, gen._nested_elem_types[ov])
+                        gen._elem_types[cast_t] = gen._nested_elem_types[ov]
+                        gen._elem_types[t] = gen._nested_elem_types[ov]
                     else:
-                        _elem_put(gen, t, gen._elem_types.get(ov, 'int64_t'))
-                        if (gimple_ctypes.TypeLattice.is_word(gimple_ctypes._elem_stored(gen, t))
-                                and ov in gen._elem_types):
-                            _elem_put(gen, cast_t, gen._elem_types[ov])
-                if gimple_ctypes.TypeLattice.is_dict(_sct) and ov in gen._dict_val_types:
+                        gen._elem_types[t] = gen._elem_types.get(ov, 'int64_t')
+                        if gimple_ctypes.TypeLattice.is_word(gen._elem_types[t]) and ov in gen._elem_types:
+                            gen._elem_types[cast_t] = gen._elem_types[ov]
+                if _sct == 'MojoDict *' and ov in gen._dict_val_types:
                     gen._dict_val_types[cast_t] = gen._dict_val_types[ov]
                 return _sct, cast_t
             _mark_unknown_list_elem(gen, ov, t)
             return 'int64_t', t
-    suf  = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, ov))
+    suf  = gimple_ctypes.TypeLattice.list_suffix(elem)
     idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
     # A list that records its OWN per-slot kinds, read at an index that is
     # not a compile-time constant, is the one read with no static answer:
@@ -17470,17 +13989,6 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
     if gen._word_has_slot_kinds(ov):
         t = gen._rt_call('int64_t', 'mojo_list_get_boxed', [f"{ov}", idx64])
         gen._word_mark_boxed(t)
-        # An int slot comes back as its raw word (not a box), so the
-        # identity test must ask the runtime rather than compare the word
-        # with 0 (see the static-kind arm above; same defect).
-        gen._word_mark_maybe_none(t)
-        # A list-of-lists slot: the boxed read hands back the inner list's
-        # container pointer, so the word keeps the inner list's type and its
-        # element type. Without it `grid[0][0]` read a double row through
-        # `mojo_list_get_int` (the ints' accessor) and returned its raw bits.
-        if elem and gimple_ctypes.TypeLattice.is_list(elem) and ov in gen._nested_elem_types:
-            gen._actual_types[t] = elem
-            _elem_put(gen, t, gen._nested_elem_types[ov])
         return 'int64_t', t
     if gimple_ctypes.TypeLattice.is_double(suf):
         t = gen._rt_call('double', 'mojo_list_get_double_checked', [f"{ov}", idx64])
@@ -17488,27 +13996,6 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
     if suf == 'str':
         t = gen._rt_call('char *', 'mojo_list_get_str_checked', [f"{ov}", idx64])
         return 'char *', t
-    if gen._elem_types.get(ov) is None and not (elem and gimple_ctypes.TypeLattice.ends_in_star(elem)):
-        # A list whose element kind was never recorded here (a parameter such
-        # as `def f(args: list)`, or a slice of one): the static answer is
-        # "unknown", so the RUNTIME kind is the only true one. The plain
-        # `mojo_list_get_int_checked` returned the bare slot word, which made
-        # a str slot an int when it was re-appended (`rest.append(args[i])`
-        # in fire.py's `_extract_diagnostic_format` stored `--dump-full` as an
-        # int, and `'--dump-full' in sys.argv` then skipped it). The boxed
-        # read keeps the kind; the assignment keeps the box too (see
-        # `_untyped_elem_box` in emit_stmts `_gen_stmt_AssignStmt`).
-        t = gen._rt_call('int64_t', 'mojo_list_get_untyped', [f"{ov}", idx64])
-        # The same element with a None kept as its box, for an equality against
-        # a box (emit_exprs' box-eq arm): the unwrapped word cannot say None.
-        _keep = gen._rt_call('int64_t', 'mojo_list_get_untyped_keep_none', [f"{ov}", idx64])
-        if getattr(gen, '_untyped_keep_none', None) is None:
-            gen._untyped_keep_none = {}
-        gen._untyped_keep_none[_as_str(t)] = _keep
-        gen._word_mark_boxed(t)
-        gen._word_mark_maybe_none(t)
-        gen._word_mark_dyn(t)
-        return 'int64_t', t
     t = gen._rt_call('int64_t', 'mojo_list_get_int_checked', [f"{ov}", idx64])
     # Return the actual pointer type for pointer elements (MojoDict*,
     # MojoList*, MojoSet*) so downstream consumers (subscript, method
@@ -17530,17 +14017,16 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                 gen._tuple_slot_types[cast_t] = gen._tuple_slot_types[ov]
                 gen._tuple_slot_types[t] = gen._tuple_slot_types[ov]
             if ov in gen._nested_elem_types:
-                _elem_put(gen, cast_t, gen._nested_elem_types[ov])
-                _elem_put(gen, t, gen._nested_elem_types[ov])
+                gen._elem_types[cast_t] = gen._nested_elem_types[ov]
+                gen._elem_types[t] = gen._nested_elem_types[ov]
             else:
-                _elem_put(gen, t, gen._elem_types.get(ov, 'int64_t'))
-                if (gimple_ctypes.TypeLattice.is_word(gimple_ctypes._elem_stored(gen, t))
-                        and ov in gen._elem_types):
-                    _elem_put(gen, cast_t, gen._elem_types[ov])
+                gen._elem_types[t] = gen._elem_types.get(ov, 'int64_t')
+                if gimple_ctypes.TypeLattice.is_word(gen._elem_types[t]) and ov in gen._elem_types:
+                    gen._elem_types[cast_t] = gen._elem_types[ov]
         # For MojoDict* elements, propagate dict value type from the
         # container (list variable) so subsequent ["key"] subscript
         # dispatches to mojo_dict_get_str instead of mojo_dict_get_int.
-        if gimple_ctypes.TypeLattice.is_dict(elem) and ov in gen._dict_val_types:
+        if elem == 'MojoDict *' and ov in gen._dict_val_types:
             gen._dict_val_types[cast_t] = gen._dict_val_types[ov]
         return elem, cast_t
     _mark_unknown_list_elem(gen, ov, t)
@@ -17581,7 +14067,6 @@ def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov) -> tuple[str, str]:
         return 'int64_t', res
     t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed',
                        [('MojoDict *', dp), (kt, kv)])
-    _record_dict_read_src(gen, t, dp, kv, kt)
     _mark_unknown_dict_value(gen, dp, t, kv, 'str')
     return 'int64_t', t
 
@@ -17692,32 +14177,6 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     ot, ov = gen.lower_expr(node.obj)
     _refuse_namedtuple_tuple_use(gen, ot, 'indexing')
 
-    # A POINTER element designator: `p[unsafe_offset=n]` and the dereference
-    # `p[]`. `unsafe_offset=` is an ELEMENT index (its own bracket keyword,
-    # not the `byte=` slice keyword), and `p[]` is element 0. The receiver
-    # may already be one ERASED `int64_t` word, so the element size comes
-    # from the PROVEN Mojo pointer type. Without this the word took the
-    # scalar-word arm below (`_ls_scalar_word`), i.e. the pointer was read as
-    # a `MojoList *`: `array[unsafe_offset=j]` became
-    # `mojo_list_get_int((MojoList *)array, j)` (measured in
-    # std.builtin.sort's `_insertion_sort`).
-    if (isinstance(node.obj, (gimple_ctypes.IdentExpr, gimple_ctypes.MemberExpr,
-                              gimple_ctypes.CallExpr))
-            and (getattr(node, 'attrs', None)
-                 or (isinstance(node.index, gimple_ctypes.IntLiteral)
-                     and getattr(node.index, 'raw', None) == ''))):
-        _pe = gmp._pointer_element_address(gen, node, ot, ov)
-        if _pe is not None:
-            _pe_t, _pe_a, _pe_elem = _pe
-            # A STRUCT element is carried as its ADDRESS in this codegen; a
-            # by-value load would be cast back to a pointer at the method
-            # call and gcc rejects that ("cannot convert to a pointer
-            # type", measured on std/random's
-            # `_get_global_random_state()[].seed(...)`).
-            if gmp._elem_is_struct_ctype(_pe_elem):
-                return _pe_t, _pe_a
-            return _pe_elem, gen._new_val(_pe_elem, f'*{_pe_a}')
-
     # `self.prop[key]` where `prop` is a 0-arg property/method accessed
     # without call syntax lowers `self.prop` alone to a deferred,
     # uncalled `MojoBoundMethod *` value (see _lower_bound_method_
@@ -17737,7 +14196,7 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     # an inherited `@property` defined on the base class — the
     # subscript's own object expression is a bare, uncalled bound
     # method the same way any deferred `f = self.method` reference is.
-    if gimple_ctypes.TypeLattice.is_bound_method(ot):
+    if ot == 'MojoBoundMethod *':
         ot, ov = gmp._auto_invoke_bound_method_value(gen, ov)
 
     idx_type, iv  = gen.lower_expr(node.index)
@@ -17795,12 +14254,12 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     if gimple_ctypes.TypeLattice.is_list(ot):
         return _ls_list(gen, node, iv, ov)
 
-    if gimple_ctypes.TypeLattice.is_str(ot):
+    if ot == 'MojoStr *':
         idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
         t = gen._rt_call('char *', 'mojo_char_at_str_cp', [f"mojo_str_data({ov})", idx64])
         return 'char *', t
 
-    if gimple_ctypes.TypeLattice.is_bytes(ot):
+    if ot == 'MojoBytes *':
         # b[i] -> int 0-255 (never a 1-char str; bytes is not conflated
         # with str). Negative index handled in mojo_bytes_get. An
         # out-of-range index RAISES (the _checked helper): it used to answer
@@ -17810,13 +14269,13 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
         t = gen._rt_call('int64_t', 'mojo_bytes_get_checked', [f"{ov}", idx64])
         return 'int64_t', t
 
-    if gimple_ctypes.TypeLattice.is_memoryview(ot):
+    if ot == 'MojoMemoryView *':
         # mv[i] -> int (1-D byte view). Negative index handled in the helper.
         idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
         t = gen._rt_call('int64_t', 'mojo_memoryview_get', [f"{ov}", idx64])
         return 'int64_t', t
 
-    if gimple_ctypes.TypeLattice.is_dict(ot) and gen._is_none_literal(node.index):
+    if ot == 'MojoDict *' and gen._is_none_literal(node.index):
         # `d[None]`: the None-key entry (keykind 3), not the integer-0 one.
         val_ctype = gen._dict_val_of(ov)
         _mixed = gen._dict_val_mixed(ov)
@@ -17828,7 +14287,7 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
         _mark_unknown_dict_value(gen, ov, t, None, 'none')
         return 'int64_t', t
 
-    if gimple_ctypes.TypeLattice.is_dict(ot):
+    if ot == 'MojoDict *':
         return _ls_dict(gen, idx_type, iv, ov)
 
     # Opaque Python object (typed as int) — treat as MojoList via cast
@@ -17841,21 +14300,7 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     # down, which assumes its receiver is a real pointer and errors trying to
     # dereference a bare _Bool.
     if gimple_ctypes.TypeLattice.is_int_word_or_bool(ot):
-        # A WORD that is really a returned TUPLE: `r = f()` where `f`'s body
-        # returns `a, b` of mixed C types leaves `r` typed as a word (the
-        # callee's C return type is `MojoList *`, but the caller's static
-        # type for the handle is the erased one). `_tuple_slot_types` records
-        # the per-slot C types, and only `_ls_list` consults them -- the
-        # scalar-word arm reads the slot through `mojo_list_get_boxed`, so a
-        # `char *` slot came back as its raw pointer and `r[0] + r[1]`
-        # printed `8744529064` instead of `ab`. Coerce to the container and
-        # hand it to the list arm with the slot record carried across.
-        _tsv = gen._tuple_slot_types.get(_as_str(ov))
-        if _tsv:
-            _lp = gen._coerce_to_type(ot, 'MojoList *', gen._ensure_local(ot, ov))
-            gen._tuple_slot_types.setdefault(_as_str(_lp), _tsv)
-            return _ls_list(gen, node, iv, _lp)
-        return _ls_scalar_word(gen, idx_type, iv, ot, ov, node.obj)
+        return _ls_scalar_word(gen, idx_type, iv, ot, ov)
 
     # Struct pointer subscript: Span[i] → Span->_data[i] etc. Guarded to
     # EXACTLY one level of pointer (`ot[:-2]` itself must not also end in
@@ -17909,13 +14354,13 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     # bound to a temp: that temp is dead on this path, and a dead assignment
     # in the generated C is a reader's false lead about what the subscript
     # costs (it is how the leak below survived a reading of the C).
-    if gimple_ctypes.TypeLattice.is_char(et):
+    if et == 'char':
         # Codepoint-aware indexing
         return 'char *', gen._rt_call('char *', 'mojo_char_at_str_cp', [f"{ov}", idx64])
     gen._ptr_helpers_needed.add(et)
     addr = gen._rt_call(ot, f"_mojo_at_{cn}", [f"{ov}", idx64])
     # Can't dereference void* (no element type); return the pointer itself
-    if gimple_ctypes.TypeLattice.is_void(et):
+    if et == 'void':
         return ot, addr
     # Struct types: return int64_t (opaque handle) — can't cast struct→int64_t in GIMPLE
     if et in gen.struct_field_types:
@@ -18071,11 +14516,11 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         ov = gen._new_val('MojoBytes *', f"{ov}->_data")
         ot = 'MojoBytes *'
 
-    if gimple_ctypes.TypeLattice.is_str(ot):
+    if ot == 'MojoStr *':
         t = gen._rt_call('MojoStr *', 'mojo_str_slice', [f"{ov}", f"{start_v}", f"{stop_v}"])
         return 'MojoStr *', t
 
-    if gimple_ctypes.TypeLattice.is_bytes(ot):
+    if ot == 'MojoBytes *':
         if getattr(node, 'step', None) is not None:
             _kt, kv = gen.lower_expr(node.step)
             step_v = gen._to_int64(_kt, kv)
@@ -18098,7 +14543,7 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
         t = gen._rt_call('MojoBytes *', 'mojo_bytes_slice', [f"{ov}", f"{bstart_v}", f"{stop_v}", step_v])
         return 'MojoBytes *', t
 
-    if gimple_ctypes.TypeLattice.is_memoryview(ot):
+    if ot == 'MojoMemoryView *':
         # mv[a:b] -> a sub-view into the SAME buffer (no copy). Step not
         # supported for a non-contiguous view; sentinel start like bytes.
         bstart_v = 'MOJO_SLICE_STOP_OMITTED' if node.start is None else start_v
@@ -18143,10 +14588,10 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
             return 'MojoList *', t
         # propagate elem type
         if ov in gen._elem_types:
-            _elem_put(gen, t, gen._elem_types[ov])
+            gen._elem_types[t] = gen._elem_types[ov]
         return 'MojoList *', t
 
-    if gimple_ctypes.TypeLattice.is_span(ot):
+    if ot == 'Span *':
         # Span is the fat-pointer {_data, _len} struct (see _mojo_type's
         # Span/StringSlice branch) — slicing it means allocating a new Span
         # whose _data is advanced by `start` bytes and whose _len is
@@ -18220,77 +14665,3 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
     add_t = gen._binop('int64_t', f"{cast_t}", '+', f"{sv_cast}")
     gen._cast_into(t, ot, add_t)
     return ot, t
-
-
-def _lower_inlined_assembly_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
-    """Lower a call to std.sys.inlined_assembly to GCC inline assembly.
-
-    The call structure:
-      inlined_assembly[
-          "asm string",      # asm template with $0, $1 for operands
-          result_type,       # NoneType for void, or a type for output
-          constraints="...", # LLVM-style constraint string (optional)
-          has_side_effect=..., # boolean (optional)
-      ](*args)
-
-    The type parameters are in the SubscriptExpr's index (a TupleExpr).
-    The runtime arguments are in node.args.
-    """
-    gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: called at line {node.line}')
-    func = node.func
-    if not isinstance(func, gimple_ctypes.SubscriptExpr):
-        gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: not a SubscriptExpr')
-        return None
-    gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: is SubscriptExpr')
-
-    index = func.index
-    if not isinstance(index, gimple_ctypes.TupleExpr):
-        gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: index not TupleExpr')
-        return None
-
-    elements = index.elements
-    if len(elements) < 2:
-        gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: not enough elements: {len(elements)}')
-        return None
-
-    # Extract type parameters
-    # elements[0] = asm template (StringLiteral)
-    # elements[1] = result_type (IdentExpr or other type)
-    # elements[2] = constraints (StringLiteral, optional)
-    # elements[3] = has_side_effect (BoolLiteral, optional)
-
-    asm_template = None
-    result_type = 'void'
-    constraints = ""
-    has_side_effect = True
-
-    # asm template (required)
-    if isinstance(elements[0], gimple_ctypes.StringLiteral):
-        asm_template = elements[0].value
-
-    # result_type
-    if len(elements) > 1:
-        if isinstance(elements[1], gimple_ctypes.IdentExpr):
-            result_type_name = elements[1].name
-            if result_type_name == 'NoneType':
-                result_type = 'void'
-            else:
-                result_type = gen._resolve_type(result_type_name)
-        else:
-            # Try to resolve the type
-            result_type = gen._resolve_type(elements[1])
-
-    # constraints (optional)
-    if len(elements) > 2 and isinstance(elements[2], gimple_ctypes.StringLiteral):
-        constraints = elements[2].value
-
-    # has_side_effect (optional)
-    if len(elements) > 3 and isinstance(elements[3], gimple_ctypes.BoolLiteral):
-        has_side_effect = elements[3].value
-
-    gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: asm_template={asm_template}, constraints={constraints}, has_side_effect={has_side_effect}, result_type={result_type}')
-
-    return ginf._emit_inline_asm(
-        gen, asm_template, constraints, has_side_effect, result_type,
-        lambda: [gen.lower_expr(arg)[1] for arg in node.args],
-        '/* inlined_assembly: no asm template */')

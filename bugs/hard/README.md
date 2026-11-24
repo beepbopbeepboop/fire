@@ -7,16 +7,13 @@ deleted in the same commit, as for any bug.
 | doc | what it needs | for |
 |---|---|---|
 | `CODEGEN_stdlib_dylib_lazy_undefined_refs.md` | see doc | workers |
-| `CODEGEN_async_with_is_lowered_as_sync_with_on_the_stack_switch_path.md` | see doc | workers |
-| `CODEGEN_python_stdlib_closure_compilation.md` | see doc | workers |
 | `COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md` | see doc | workers |
+| `COMPILE_FAIL_Tools_c-analyzer_c_analyzer___main__.md` | see doc | workers |
+| `COMPILE_FAIL_Tools_c-analyzer_c_parser_parser___init__.md` | see doc | workers |
 | `DIAGNOSTICS_missing_validation_modular.md` | see doc | workers |
 | `GATE_recover_land_remainder.md` | see doc | workers |
 | `GATE_red_recover-land_2026-11-02-part5.md` | see doc | workers |
 | `GATE_red_recover-land_2026-11-02-part5-part2.md` | see doc | workers |
 | `GPU_offload_validation_modular.md` | see doc | workers |
-| `GPU_offload_validation_nvidia.md` | see doc | workers |
 | `CODEGEN_selfhost_stage2_attributeerror_comptimevar_node.md` | see doc | workers |
 | `FORMAL_eval_eq_mojo_bridge_red_on_head.md` | see doc | workers |
-| `FORMAL_x86_endtoend_memory_ceiling.md` | see doc | workers |
-| `GIR_selfhost_compiled_output_diverges.md` | see doc | workers |

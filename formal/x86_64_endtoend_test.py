@@ -2782,17 +2782,6 @@ def _tree(code, info, shapes):
     """
     base, entry = info["base_addr"], info["func_offset"]
     by_addr = {base + i.offset: (i, f, r) for i, f, r in shapes}
-    # The addresses of calls to symbols OUTSIDE this image, from the codegen's
-    # own table. The system-linker path leaves an extern call's rel32 as ZERO
-    # (ld64 fills it through the relocation and a `__TEXT,__stubs` trampoline),
-    # so reading the target out of the encoding answers `addr + 5` -- the next
-    # instruction, which IS in `by_addr`. The walker then follows it as a
-    # "callee"; that instruction ends in a `ret` whose continuation the caller
-    # never had a frame for, and the whole body came back as
-    # "the callee's ret returns into the caller and the continuation does not
-    # walk". The extern table is the authority for "this call leaves the image",
-    # in both link modes.
-    _extern_pcs = {c["addr"] for c in (info.get("extern_calls") or ())}
     deep = max(256, sys.getrecursionlimit() - 200)
 
     def done(node, abs_, after=None):
@@ -2981,7 +2970,7 @@ def _tree(code, info, shapes):
             if off + 5 <= 0:
                 return None
             target = addr + 5 + off
-            if addr in _extern_pcs or target not in by_addr:
+            if target not in by_addr:
                 # **A CALL THAT LEAVES THE IMAGE IS A LEAF, and the halt address
                 # is the CALL's own address** -- the same answer the arm64
                 # generator gives, in `_call_boundary`'s "opaque" kind and

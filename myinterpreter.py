@@ -6,7 +6,7 @@ This allows us to run Mojo code by:
 2. Executing AST via this interpreter
 3. Comparing output to verify correctness
 
-Eventually will be compiled to .mojo for full bootstrap.
+Eventually will be transpiled to .mojo for full bootstrap.
 """
 
 import sys
@@ -1658,8 +1658,8 @@ def _static_call_records(stmts, filename, source=''):
                 for cond in (clause if isinstance(clause, list) else [clause]):
                     rec = None
                     if _static_cond_false(cond, env):
-                        _wmsg, rec = where_violation_record(filename, c, (cfile, c.line),
-                                                            cond, n, bare)
+                        rec = where_violation_record(filename, c, (cfile, c.line),
+                                                     cond, n, bare)[1]
                     else:
                         rec = _predicate_call_record(filename, c, cfile, cond, env, n, bare)
                     if rec is not None:
@@ -2998,17 +2998,6 @@ class MojoFunction:
                             f"argument: '{param}'")
                     raise TypeError(
                         f"{self.name}() missing required argument: '{param}'")
-        # Surplus positionals with no `*rest` to absorb them: CPython raises
-        # here, and a keyword-only parameter is exactly what makes them
-        # surplus (`def area(*, width, height=1)` called as `area(3, 4)`).
-        # The old answer bound nothing and ran the body with the defaults, so
-        # the call silently "worked" (params/08; the compiled path dropped the
-        # extras the same way and now raises too, through
-        # `_lnc_keyword_only_check`).
-        if _pos_i < len(args) and not _var_pos_name:
-            raise TypeError(
-                f"{self.name}() takes {_pos_i} positional argument"
-                f"{'' if _pos_i == 1 else 's'} but {len(args)} were given")
         # Leftover positionals -> `*rest`; leftover keywords -> `**kw`. Built
         # with plain loops rather than a slice/comprehension: this file is
         # itself self-hosted, and plain loops are what that compiler lowers
@@ -5660,124 +5649,6 @@ class MojoString(str):
         return list(self)
 
 
-class MojoInterpolation:
-    """Represents a single interpolation in a template string (PEP 750).
-    
-    Matches the Python 3.16 string.templatelib.Interpolation interface:
-    - value: the evaluated expression value
-    - expression: the source text of the expression
-    - conversion: 'r', 's', 'a', or None
-    - format_spec: the format specifier string
-    - self_documenting: bool, whether this is a self-documenting interpolation ({x=})
-    """
-    __match_args__ = ('value', 'expression', 'conversion', 'format_spec', 'self_documenting')
-    
-    def __init__(self, value, expression, conversion, format_spec, self_documenting=False):
-        self.value = value
-        self.expression = expression
-        self.conversion = conversion
-        self.format_spec = format_spec
-        self.self_documenting = self_documenting
-    
-    def __repr__(self):
-        return (f"Interpolation({self.value!r}, {self.expression!r}, "
-                f"{self.conversion!r}, {self.format_spec!r}, "
-                f"self_documenting={self.self_documenting!r})")
-    
-    def __eq__(self, other):
-        if not isinstance(other, MojoInterpolation):
-            return False
-        return (self.value == other.value and
-                self.expression == other.expression and
-                self.conversion == other.conversion and
-                self.format_spec == other.format_spec and
-                self.self_documenting == other.self_documenting)
-
-
-class MojoTemplate:
-    """Template string object (PEP 750).
-    
-    Matches the Python 3.16 string.templatelib.Template interface:
-    - strings: tuple of literal string parts
-    - interpolations: tuple of MojoInterpolation objects
-    - values: tuple of evaluated expression values
-    """
-    def __init__(self, *parts, interpreter=None):
-        # parts alternate between strings and interpolations
-        self.strings = []
-        self.interpolations = []
-        for i, part in enumerate(parts):
-            if i % 2 == 0:
-                self.strings.append(part)
-            else:
-                self.interpolations.append(part)
-        self.strings = tuple(self.strings)
-        self.interpolations = tuple(self.interpolations)
-        self._interpreter = None
-    
-    def set_interpreter(self, interpreter):
-        """Set the interpreter for evaluating nested templates."""
-        self._interpreter = interpreter
-    
-    @property
-    def values(self):
-        return tuple(interp.value for interp in self.interpolations)
-    
-    def __iter__(self):
-        # Iterate alternating strings and interpolations
-        for i in range(len(self.strings)):
-            yield self.strings[i]
-            if i < len(self.interpolations):
-                yield self.interpolations[i]
-    
-    def __str__(self):
-        # For display purposes, show as Template(strings=..., interpolations=...)
-        return (f"Template(strings={self.strings}, "
-                f"interpolations={self.interpolations})")
-
-    def to_string(self, interpreter) -> str:
-        """Evaluate the template to a string using the given interpreter."""
-        # Evaluate each interpolation and build the final string
-        # self.strings and self.interpolations are tuples that alternate
-        # self.strings[0] is the first literal, then interpolation[0], then strings[1], etc.
-        parts = []
-        for i in range(len(self.strings)):
-            # Add the literal string part
-            parts.append(self.strings[i])
-            # Add the interpolation if there is one
-            if i < len(self.interpolations):
-                interp = self.interpolations[i]
-                # Evaluate the interpolation value
-                value = interp.value
-                # If the value is another MojoTemplate, evaluate it recursively
-                if isinstance(value, MojoTemplate):
-                    value = value.to_string(interpreter)
-                # Apply conversion
-                conv = getattr(interp, 'conversion', None)
-                spec = getattr(interp, 'format_spec', '')
-                if conv == 'r':
-                    display = repr(value)
-                elif conv == 'a':
-                    from myinterpreter import _ascii_repr
-                    display = _ascii_repr(value)
-                else:
-                    display = str(value)
-                # Apply format spec
-                if interp.format_spec:
-                    display = self._apply_fstring_format_spec(display, interp.format_spec)
-                parts.append(display)
-        return ''.join(parts)
-    
-    def __repr__(self):
-        return str(self)
-    
-    def __eq__(self, other):
-        if not isinstance(other, MojoTemplate):
-            return False
-        return (self.strings == other.strings and
-                self.interpolations == other.interpolations)
-
-
 class _MojoBoolType:
     MIN = False
     MAX = True
@@ -8405,11 +8276,6 @@ class Interpreter:
         elif op == '&':
             return current & rhs
         elif op == '|':
-            if isinstance(current, set):
-                # `s |= t` is `set.__ior__`: it adds to the SAME set, which an alias
-                # observes. (A frozenset is not a `set`, so it still rebinds.)
-                current |= rhs
-                return current
             return current | rhs
         elif op == '^':
             return current ^ rhs
@@ -8852,12 +8718,12 @@ class Interpreter:
                         if getattr(pval, '_is_some', False) or getattr(type(pval), '__name__', '') == 'Some':
                             matched = True
                             break
-                        if getattr(pval, '_is_none', False) or getattr(type(pval), '__name__', '') == 'NoneType' or subject is None:
-                            if subject is None or getattr(subject, '_is_none', False):
+                        if getattr(pval, '_is_none', False) or getattr(type(pval), '__name__', '') == 'NoneType' or value is None:
+                            if value is None or getattr(value, '_is_none', False):
                                 matched = True
                                 break
                             try:
-                                if subject is None or str(subject) == 'None':
+                                if value is None or str(value) == 'None':
                                     matched = True
                                     break
                             except Exception:
@@ -8874,17 +8740,17 @@ class Interpreter:
                                 args = getattr(pattern, 'args', []) or []
                                 if args:
                                     try:
-                                        if isinstance(subject, object) and hasattr(subject, '_value'):
-                                            payload = subject._value
-                                        elif hasattr(subject, 'value'):
-                                            payload = getattr(subject, 'value')
+                                        if isinstance(value, object) and hasattr(value, '_value'):
+                                            payload = value._value
+                                        elif hasattr(value, 'value'):
+                                            payload = getattr(value, 'value')
                                             if callable(payload):
                                                 try:
                                                     payload = payload()
                                                 except Exception:
                                                     pass
                                         else:
-                                            payload = subject
+                                            payload = value
                                         CONV = {'ref', 'out', 'mut', 'var', 'inout', 'borrowed', 'owned', 'deinit', 'read', 'imm'}
                                         bound = False
                                         for i, subpat in enumerate(args):
@@ -8930,7 +8796,7 @@ class Interpreter:
                                         pass
                                 break
                             if func.path == 'None':
-                                if subject is None or getattr(subject, '_is_none', False):
+                                if value is None or getattr(value, '_is_none', False):
                                     matched = True
                                     break
                                 continue
@@ -9636,7 +9502,7 @@ class Interpreter:
                         self._name = name
                         self.args = args
                     def __repr__(self):
-                        return f'.{self._name}{self.args}'
+                        return f'.{name}{args}'
                 # But we need to know if it's Some with args - this is tricky
                 # For pattern matching, return a callable or special marker
                 if name == 'Some':
@@ -9719,35 +9585,8 @@ class Interpreter:
         raise NameError(f"{self._loc(expr)}'super' used outside of struct method with a base class")
 
     def eval_IntLiteral(self, expr):
-        """Evaluate integer literal.
-        
-        If the literal has raw source text and the wrapped value differs from
-        the exact parse of the raw text, parse the raw text exactly
-        (Python ints are unbounded here).
-        """
-        raw = getattr(expr, 'raw', '')
-        value = expr.value
-        if raw:
-            # Parse the raw text exactly using Python's unbounded int
-            # and compare with the wrapped value
-            try:
-                text = raw.replace('_', '')
-                base = 10
-                body = text
-                if len(text) >= 2 and text[:1] == '0':
-                    p = text[1:2]
-                    if p == 'x' or p == 'X':
-                        base = 16; body = text[2:]
-                    elif p == 'o' or p == 'O':
-                        base = 8; body = text[2:]
-                    elif p == 'b' or p == 'B':
-                        base = 2; body = text[2:]
-                exact = int(body, base)
-                if exact != value:
-                    return exact
-            except ValueError:
-                pass
-        return value
+        """Evaluate integer literal."""
+        return expr.value
 
     def eval_FloatLiteral(self, expr):
         """Evaluate float literal."""
@@ -9818,76 +9657,6 @@ class Interpreter:
                 return MojoString(value)
             return MojoString(result)
         return MojoString(N.decoded_literal(expr))
-
-    def eval_TstringLiteral(self, expr):
-        """Evaluate a template string literal (PEP 750 t-string).
-        
-        Returns a MojoTemplate object with strings and interpolations.
-        Each interpolation contains the evaluated value, expression text,
-        conversion, and format spec.
-        """
-        parts = expr.parts  # List of (kind, text, spec, conv) tuples
-        template_parts = []
-        
-        for kind, text, spec, conv in parts:
-            if kind == 'lit':
-                template_parts.append(text)
-            else:  # 'expr'
-                # Evaluate the expression text
-                try:
-                    value = self._eval_tstring_expr(text)
-                except Exception:
-                    # Graceful degradation - use the expression text as value
-                    value = text
-                
-                # Handle self-documenting form (conv == '=')
-                is_selfdoc = (conv == '=')
-                if is_selfdoc:
-                    conv = 'r'  # self-doc uses !r conversion
-                
-                # If the value is a MojoTemplate, keep it as is (will be evaluated later)
-                # The outer template's to_string method will handle nested templates
-                # if isinstance(value, MojoTemplate):
-                #     value = value.to_string(self)
-                
-                # Apply conversion if specified
-                if conv == 'r':
-                    display_value = repr(value)
-                elif conv == 'a':
-                    display_value = _ascii_repr(value)
-                else:
-                    display_value = str(value)
-                
-                # Apply format spec if specified
-                if spec:
-                    display_value = self._apply_fstring_format_spec(display_value, spec)
-                
-                interp = MojoInterpolation(
-                    value=value,
-                    expression=text,
-                    conversion=conv if conv else None,
-                    format_spec=spec if spec else '',
-                    self_documenting=is_selfdoc
-                )
-                
-                template_parts.append(interp)
-        
-        # Ensure template has trailing empty string (len(strings) == len(interpolations) + 1)
-        if template_parts and not isinstance(template_parts[-1], str):
-            template_parts.append('')
-        
-        return MojoTemplate(*template_parts, interpreter=self)
-
-    def _eval_tstring_expr(self, expr_text: str):
-        """Evaluate an expression from a t-string interpolation.
-        
-        Uses the interpreter's own tokenizer and parser to evaluate the expression.
-        """
-        from fire_compiler import py_tokenize, Parser
-        tokens = list(py_tokenize(expr_text))
-        parser = Parser(tokens)
-        ast = parser._parse_expr(0)
-        return self.eval_expr(ast)
 
     def _format_fstring_body(self, body: str) -> str:
         # Parse an f-string body (prefix/quotes already stripped) into its
@@ -10000,10 +9769,6 @@ class Interpreter:
         # and silently fail once compiled.
         expr_text, conv, spec = self._split_fstring_field(field)
         value = self._eval_fstring_expr(expr_text)
-        # Handle MojoTemplate objects by converting to string
-        from myinterpreter import MojoTemplate
-        if isinstance(value, MojoTemplate):
-            value = value.to_string(self)
         if conv == 'r':
             text = repr(value)
         elif conv == 'a':
@@ -10161,15 +9926,6 @@ class Interpreter:
 
     @staticmethod
     def _wrap_int(v):
-        """Codegen-typing artifact for the `/` arm ONLY (see that arm's
-        comment): a call whose result the self-hosted codegen can type as a
-        word, an identity for non-ints. It is NOT a semantic — integer
-        arithmetic in this interpreter is UNBOUNDED (CPython semantics).
-        The `+ - * ** & | ^ <<` and unary `- ~` sites that used to call it
-        wrapped every overflowing result to signed int64 while `//`, `%`
-        and `>>` beside them stayed bare — the interpreter int64-wrap
-        divergence, fixed 2026-12-06 and pinned by the int_overflow rows
-        in test_interp_oracle / test_runtime_diff."""
         if isinstance(v, int) and not isinstance(v, bool):
             return N._signed_int64(v)
         return v
@@ -10245,7 +10001,7 @@ class Interpreter:
             # unresolved symbol (missing/unshimmed import, unknown attribute).
             # It subclasses int, so `str + stub` would raise TypeError (can
             # only concatenate str, not "_AutoStubValue") — mojolib BUG-2026-029,
-            # hit when the compiler concatenates an unresolved value into a
+            # hit when the transpiler concatenates an unresolved value into a
             # string. Degrade gracefully instead, matching _AutoStubValue's
             # whole design: treat the unresolved operand as an empty string in
             # a string-concatenation context so the program keeps running.
@@ -10253,47 +10009,28 @@ class Interpreter:
                 return MojoString(left)
             if isinstance(left, _AutoStubValue) and isinstance(right, str):
                 return MojoString(right)
-            # Integer arithmetic is UNBOUNDED here (CPython semantics). The
-            # `_wrap_int` that used to sit on `+ - * ** & | ^ <<` (and unary
-            # `- ~`) wrapped every result to signed int64 while `//`, `%`
-            # and `>>` beside them stayed bare — the interpreter int64-wrap
-            # divergence, fixed 2026-12-06 (pinned by the int_overflow rows
-            # in test_interp_oracle / test_runtime_diff). It had diverged
-            # from CPython, from the compiled path (unbounded by
-            # CODEGEN_arbitrary_precision stages 1-2, pinned by
-            # tools/pydiff_corpus/) and from itself; no corpus row carried
-            # an overflowing shape, which is why it survived. The `/` arm
-            # below KEEPS its wrap call — that one is a codegen-typing
-            # artifact, an identity for non-ints, not a semantic.
-            return left + right
-        elif op == '-': return left - right
-        elif op == '*': return left * right
+            return self._wrap_int(left + right)
+        elif op == '-': return self._wrap_int(left - right)
+        elif op == '*': return self._wrap_int(left * right)
         elif op == '/':
             if isinstance(left, (str, MojoString)) and isinstance(right, (str, MojoString)):
                 return MojoString(os.path.join(str(left), str(right)))
-            # `/` keeps its `_wrap_int` call — and this is the ONE arm that
-            # keeps it: a bare `return left / right` emits `mojo_div_double`
-            # (double) into a return slot the str branch types as
-            # `MojoString *` — gcc: "makes pointer from ... double" (no
-            # double->pointer cast under -fgimple). `_wrap_int` is a
-            # @staticmethod identity for non-int (a `/` result is a float),
-            # so Python semantics are unchanged — it only gives codegen a
-            # call whose result it can type as a word. The semantic wraps on
-            # `+ - * ** & | ^ <<` and unary `- ~` were REMOVED (the
-            # interpreter int64-wrap divergence, fixed 2026-12-06 — pinned
-            # by the int_overflow rows in test_interp_oracle /
-            # test_runtime_diff); if a bare `+`/`*`/`&` arm ever hits the
-            # same codegen-typing shape, the fix is a NON-semantic identity
-            # wrapper or a codegen typing fix, never the wrap back.
+            # `_wrap_int` like every other arithmetic op above: a bare
+            # `return left / right` emits `mojo_div_double` (double) into a
+            # return slot the str branch types as `MojoString *` — gcc:
+            # "makes pointer from ... double" (no double->pointer cast under
+            # -fgimple). `_wrap_int` is a @staticmethod identity for non-int
+            # (a `/` result is a float), so Python semantics are unchanged —
+            # it only gives codegen a call whose result it can type as a word.
             return self._wrap_int(left / right)
         elif op == '//': return left // right
         elif op == '%': return left % right
-        elif op == '**': return left ** right
+        elif op == '**': return self._wrap_int(left ** right)
         elif op in _COMPARE_OPS: return self._apply_compare_op(op, left, right)
-        elif op == '&': return left & right
-        elif op == '|': return left | right
-        elif op == '^': return left ^ right
-        elif op == '<<': return left << right
+        elif op == '&': return self._wrap_int(left & right)
+        elif op == '|': return self._wrap_int(left | right)
+        elif op == '^': return self._wrap_int(left ^ right)
+        elif op == '<<': return self._wrap_int(left << right)
         elif op == '>>': return left >> right
         else:
             raise NotImplementedError(f"{self._loc(expr)}Binary operator {op!r} not implemented")
@@ -10344,9 +10081,9 @@ class Interpreter:
         """Compute a unary operator's result from an already-evaluated
         operand. Factored out of eval_UnaryOp as its own named step."""
         op = expr.op
-        if op == '-': return -operand
+        if op == '-': return self._wrap_int(-operand)
         elif op == '+': return +operand
-        elif op == '~': return ~operand
+        elif op == '~': return self._wrap_int(~operand)
         elif op == '^':
             return operand
         elif op == 'not': return not operand
