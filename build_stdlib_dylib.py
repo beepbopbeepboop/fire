@@ -2046,8 +2046,8 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             return out
 
 
-def _dylink(gcc, out, objs, undefined=False, rpath=None, extra_libs=None,
-            link_driver=None, install_name=None, arch=None):
+def _dylink(gcc, out: str, objs: list, undefined=False, rpath=None,
+            extra_libs=None, link_driver=None, install_name=None, arch=None):
     """Platform dylib link command. undefined=True allows unresolved symbols
     (resolved at load from other dylibs, via dyld dynamic lookup).
 

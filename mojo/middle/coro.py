@@ -5738,7 +5738,7 @@ def _tagged_nested_box(inner, cvar: str, kind: str, env) -> N.CallExpr:
     return _call(f'__mojo_tuple_box_tag_{len(inner.elements)}', args)
 
 
-def _rewrite_expr(node, cvar: str, kind: str, env=None):
+def _rewrite_expr(node, cvar: str, kind: str, env: dict = None):
     """Recursively replace YieldExpr with a call to the kind-specific yield
     shim. Returns the (possibly new) node."""
     env = env or {}

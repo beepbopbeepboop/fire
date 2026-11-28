@@ -873,24 +873,18 @@ class and table: the definition's list went from
 The whole-closure dump and the probe build remain the acceptance (the owner's `make bootstrap` is the gate).
 
 **Still red in that build (measured 2026-11-28, whole-closure dump + `gcc-mp-15 -fgimple`):**
-37 gcc errors, down from 91 before the stub fix below and from the prototype conflict that stopped the
-build outright. The remaining entries are, by class:
-- **Extracted-helper symbol-hash mismatches** (call site and definition infer different parameter types —
-  the class `bugs/GIR_type_solver.md`'s S4 takes over): `_dylink` (build_stdlib_dylib.py),
-  `_ancestors_with_paths` / `_unify_param_ann` (elaborate.py), `_mlir_argument_refused` (fire_compiler.py),
-  `_seed_out_res_factory` (elab_intu.py), `_cpp_instr` (cpp_core.py), `_scan_expr`
-  (ownership_destruct.py), `_rewrite_expr` (coro.py), `_append` (mojo/ir/build.py). Each also produces an
-  `int`-returned call assigned to a pointer at the call site (the cascade; the dominant one, `_as_list`,
-  is fixed).
-- **`Instr *` from `int`** (9×, cpp_core.py): the `_cpp_instr` mismatch above plus its call sites.
-- **`_Bool = 0` stores** (`non-trivial conversion in 'integer_cst'`, comptime_fn.py ×2, coro.py ×1): a
-  `_Bool` temp receives a bare `0` instead of the explicit cast `_new_val`/`_cast_into` is supposed to
-  emit.
-- **Imported class shape** (myinterpreter.py): `unknown_decl_check__Scan__value/node/...` undeclared —
-  an imported class instance whose own per-file typedef is the opaque `{int64_t __mojo_type_id; int
-  _dummy;}`; the fields are not published (the cross-module H2 item of the stage-5c doc). Same class:
-  `Elaborator___init__` / `ConformancePredicate___init__` / `Elaborator_elaborate_overload_call` called
-  with no declaration.
+12 gcc errors, down from 37 and from the 91 measured before the annotation batch. The remaining entries
+are two classes plus two single sites:
+- **Imported class shape** (8): `myinterpreter.py`'s `unknown_decl_check__Scan__value/node/strs/
+  bind_alias_target/__init__` undeclared (an imported class instance whose own per-file typedef is the
+  opaque `{int64_t __mojo_type_id; int _dummy;}` — its fields are not published), and
+  `Elaborator___init__`, `Elaborator_elaborate_overload_call`, `ConformancePredicate___init__` called
+  with no declaration in `emit_infra.py`. This is the cross-module H2 item of the stage-5c doc: the
+  class's shape (fields and method externs) has to be exported to the importing unit.
+- **Extracted-helper symbol-hash mismatch** (2): `_seed_out_res_factory` (elab_intu.py, whose call site
+  also assigns the `int`-returned call to a `MojoDict *`) and `_offload_module_inner` (offload.py). The
+  class `bugs/GIR_type_solver.md`'s S4 takes over; both have many parameters whose call-site inference
+  and definition inference disagree.
 - `emit_calls.py:13494` (`passing argument 3 of mojo_list_set_str from incompatible pointer type`).
 
 Fixed since the earlier measurement, each measured:
@@ -898,16 +892,20 @@ Fixed since the earlier measurement, each measured:
 - the `funcs_shared` source-inclusion fallback (the ternary-tagged capture);
 - `comptime_fn.py:175`'s parenthesised unary-minus operand;
 - `module_gen.py:15144`'s transitive-capture seed (`_bound`/`_vn`);
-- `_literal_needs_kinds` / `_walk_func_stmts` container annotations and `mixed_field_names`'s `object`
-  annotation (one suffix on both sides);
-- the unknown-call stub (`_lnc_unknown`): it declared `int64_t f(...)` for a name whose definer returns
-  a container, which both conflicted with the real `MojoList * f(int64_t)` and typed every call site in
-  that region `int64_t` (the 22-error module_gen cascade). It now asks the definer's published return
-  type and parameter list: with both known the symbol IS defined in the closure, so the entry is an
-  `extern` declaration with the real prototype (a weak definition beside the strong one is a
-  `redefinition of ...` in one TU under gcc 15); a genuinely unresolved name keeps the weak
-  `int64_t` body. Total closure errors 91 → 37; the corpus also gained two programs from it
-  (`flow/07_eq_none_mixed`, `strings/03_fstring_str_bool_none`).
+- `_literal_needs_kinds` / `_walk_func_stmts` / `mixed_field_names` annotations (one suffix on both
+  sides) and the unknown-call stub (`_lnc_unknown`) reading the definer's prototype — together the
+  91 → 37 step;
+- the `_Bool = 0` stores: three constant-folding sites in `_lower_binary_tail`
+  (`_lbt_is`'s bool-vs-non-bool arm, `_lbt_none_eq`'s `None == None` and unresolved-pointer arms) used
+  `gen._copy(_BoolTemp, '0')`, which emits a bare `_tN = 0;` — a `non-trivial conversion in
+  'integer_cst'` under `-fgimple`. They now go through `gen._cast_into(_t, '_Bool', ...)`;
+- the extracted-helper container annotations: `_cpp_instr(rhs: object)`, `_rewrite_expr(env: dict)`,
+  `_scan_expr(funcs: dict, methods: dict)`, `_dylink(out: str, objs: list)`,
+  `_mlir_argument_refused(table: dict)`, `_unify_param_ann(pnames: list)`,
+  `_ancestors_with_paths(base_name: str, base_where: str, trait_bases: dict, cache: dict,
+  path: list)` and `mojo/ir/build.append(gen: GimpleGen)`. Each publishes the type BOTH halves already
+  resolved in the closure, so the call site and the definition hash one suffix; this removed the
+  entire `Instr *`/`_cpp_instr` group and the rest of the S4-class mismatches, 34 → 12.
 
 The closure oracle (`tools/c_oracle.py check --closure`) and the probe build report the rest per round; they
 are the next self-host work items, not stage 5c.

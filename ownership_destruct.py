@@ -497,7 +497,7 @@ def _call_arg_is_safe(idx: int, in_closure: bool, is_whitelisted_builtin: bool, 
     return _param_is_nonescaping(callee, param_names[real_idx], funcs, methods, facts)
 
 
-def _scan_expr(node, facts: _FuncFacts, funcs, methods, in_closure=False):
+def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=False):
     """Visits every expression node reachable from `node`. THE CORE
     SOUNDNESS RULE (fixed 2026-09-15 after a real, reproducible self-host
     crash — see the "IMPORTANT correctness fix" note in the module

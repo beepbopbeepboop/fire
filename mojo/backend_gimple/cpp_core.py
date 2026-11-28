@@ -2723,7 +2723,7 @@ def _cpp_list_literal_arg_expr(gen, lit) -> Ex:
     return lam
 
 
-def _cpp_instr(kind: str, rhs=None) -> Instr:
+def _cpp_instr(kind: str, rhs: object = None) -> Instr:
     """One statement of a lambda body: `kind` with its expression `rhs` (an Ex or text)."""
     ins = Instr(kind)
     if rhs is not None:

@@ -4871,7 +4871,7 @@ def _lbt_identity(gen, op: str, lt: str, lv: str, rt: str, rv: str,
         _rb = gimple_exprtypes.is_python_bool_expr(gen, right_node)
         if _lb != _rb:
             _t = gen._new_temp('_Bool')
-            gen._copy(_t, '0' if op == 'is' else '1')
+            gen._cast_into(_t, '_Bool', '0' if op == 'is' else '1')
             return '_Bool', _t
     c_op = '==' if op == 'is' else '!='
     # Identity is on the slot's WORD, not on the box a heterogeneous slot
@@ -4924,7 +4924,7 @@ def _lbt_none_eq(gen, op: str, left_node, lt: str, lv: str, right_node, rt: str,
         # gate step reports (checked_run's "self-host compile/link
         # regressed").
         _ans = 1 if op == '==' else 0
-        gen._copy(_t, f"{_ans}")
+        gen._cast_into(_t, '_Bool', f"{_ans}")
         return '_Bool', _t
     if gimple_ctypes.TypeLattice.is_cstr(_ptr_ty):
         # Same shape as the `is`/`is not` pointer-identity case below
@@ -4974,7 +4974,7 @@ def _lbt_none_eq(gen, op: str, left_node, lt: str, lv: str, right_node, rt: str,
             # Named local, not an in-f-string conditional — see the
             # identical arm above for why.
             _ans = 1 if op == '!=' else 0
-            gen._copy(_t, f"{_ans}")
+            gen._cast_into(_t, '_Bool', f"{_ans}")
             return '_Bool', _t
     return None
 

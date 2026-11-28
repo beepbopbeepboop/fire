@@ -2992,7 +2992,7 @@ def _check_mlir_type_argument_calls(stmts, filename) -> None:
             work.append((child_content, {**table, **child_bindings}))
 
 
-def _mlir_argument_refused(value, table, param_type=None):
+def _mlir_argument_refused(value, table: dict, param_type=None):
     """Whether a call argument must be refused at an MLIR parameter: a
     literal of one of _MLIR_REFUSED_LITERALS, an identifier the scope table
     resolves to a primitive value type, or an identifier holding an MLIR

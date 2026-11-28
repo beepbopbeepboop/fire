@@ -1680,7 +1680,8 @@ def _constraint_implies_text(derived_text, base_text, trait_bases, cache):
     return _atom_implies(da, ba, trait_bases, cache)
 
 
-def _ancestors_with_paths(base_name, base_where, trait_bases, cache, path=None) -> list:
+def _ancestors_with_paths(base_name: str, base_where: str, trait_bases: dict,
+                         cache: dict, path: list = None) -> list:
     """[(ancestor, where_text, path_names)] for all reachable ancestors including
     base, preorder. An eager LIST, not a generator: this module is in the
     self-host closure, and a recursive `yield from` generator is one neither the
@@ -3236,7 +3237,7 @@ _LIST_MOJO_RE = re.compile(r'List\[(.+)\]')
 _LITERAL_DTYPE = {'Int': 'Int64', 'UInt': 'UInt64', 'Float64': 'Float64'}
 
 
-def _unify_param_ann(ann, pnames, arg_ctype, arg_mojo=None) -> dict:
+def _unify_param_ann(ann, pnames: list, arg_ctype, arg_mojo=None) -> dict:
     """{type-param: concrete value} from unifying ONE parameter's declared type
     annotation against ONE argument's actual C type, or `{}` when the shape is
     not one we can prove.

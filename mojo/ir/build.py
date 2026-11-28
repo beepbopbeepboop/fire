@@ -53,7 +53,7 @@ def raw(gen, text: str) -> Instr:
     return i
 
 
-def append(gen, instr: Instr, stamp: bool = True) -> None:
+def append(gen: GimpleGen, instr: Instr, stamp: bool = True) -> None:
     """Append `instr` to the body being lowered, stamped with the `#line`
     directive of the innermost source statement (the rule the text emitter
     used to apply on its own).  `stamp=False` skips the directive; a label
