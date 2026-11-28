@@ -167,6 +167,7 @@ strings/11_percent_format_d_s.py
 strings/13_str_format_positional.py
 strings/16_str_repr_floats.py
 strings/17_str_repr_bool_none.py
+strings/21_print_args_sep_end.py
 strings/22_split_variants.py
 strings/23_join_strip.py
 strings/24_startswith_find.py

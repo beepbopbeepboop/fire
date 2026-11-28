@@ -10701,7 +10701,11 @@ def _gen_print(gen, args: list, kwargs: list = None):
         if end_node is not None:
             _emit_end(print_fn)
         else:
-            _emit_literal_print('', print_fn)
+            # Bare `print()` is a newline, not an empty write: the previous
+            # empty string made `print("x", end="")` followed by `print()`
+            # emit "x" with no line break at all (strings/21). Non-empty
+            # print() calls reach _emit_end, which already prints '\n'.
+            _emit_literal_print('\\n', print_fn)
         return
     # Through the module object `ggc` (imported at the top of this file), not a
     # function-local `from ... import`: the self-hosted C compiler saw the local
@@ -11039,7 +11043,13 @@ def _gen_print(gen, args: list, kwargs: list = None):
         if not gimple_ctypes.TypeLattice.is_bool(_stat) and args and i < len(args):
             if gimple_exprtypes.is_python_bool_expr(gen, args[i]):
                 _stat = '_Bool'
-        if gimple_ctypes.TypeLattice.is_cstr(atype):
+        if i < len(args) and gen._is_none_literal(args[i]):
+            # A literal None lowers to the word 0, which the numeric arm
+            # below prints as "0". Python's str(None) is "None" — and the
+            # existing NULL-arm of mojo_print already says "None" for a
+            # container miss, so make the literal agree with it.
+            _emit_literal_print('None', print_fn)
+        elif gimple_ctypes.TypeLattice.is_cstr(atype):
             gen._rt_void(print_fn, [f"{aval}"])
         elif gimple_ctypes.TypeLattice.is_int_word(atype) and gen._word_may_be_box(aval):
             # A slot read out of a heterogeneous list at a NON-constant index
