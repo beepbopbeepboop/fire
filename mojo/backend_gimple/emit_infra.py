@@ -5934,7 +5934,7 @@ def mixed_field_read(gen, struct_name, member) -> bool:
     return (sn + '\x1f' + _as_str(member)) in _mc
 
 
-def mixed_field_names(struct, gen=None) -> frozenset:
+def mixed_field_names(struct: object, gen: object = None) -> frozenset:
     """The fields of `struct` that hold a `None` literal AND a scalar across
     the struct's methods (`self.<f> = None` beside `self.<f> = 42`): the
     box-holding kind, because a bare word would read the `None` back as the
