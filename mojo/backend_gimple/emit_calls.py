@@ -6014,6 +6014,25 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             and not gen._locally_binds_name('enumerate')):
         return _lower_builtin_enumerate_value(gen, node)
 
+    # format(value, spec) is the builtin form of `{value:spec}`; reuse the
+    # same runtime format-spec engine the f-string lowering calls. Without
+    # this it fell through to the generic unknown-call stub and printed
+    # "format: unavailable in compiled mode" (strings/09).
+    if (fname_raw == 'format' and len(node.args) == 2
+            and not gen._locally_binds_name('format')):
+        _pairs = [gen.lower_expr(a) for a in node.args]
+        _vt, _vv = _pairs[0]
+        _st, _sv = _pairs[1]
+        if gimple_ctypes.TypeLattice.is_cstr(_st):
+            if _vt in gimple_ctypes._FLOAT_TYPES:
+                return 'char *', gen._call_expr('char *', 'mojo_fmt_float',
+                    [('double', gen._cast('double', _vv)), ('char *', _sv)])
+            if _vt in gimple_ctypes._SIGNED_INT_TRUE_DIV_TYPES:
+                return 'char *', gen._call_expr('char *', 'mojo_fmt_int',
+                    [('int64_t', gen._to_int64(_vt, _vv)), ('char *', _sv)])
+            if gimple_ctypes.TypeLattice.is_cstr(_vt):
+                return 'char *', gen._call_expr('char *', 'mojo_fmt_str',
+                    [('char *', _vv), ('char *', _sv)])
     # Trivial builtins: lower_expr all args, call runtime fn
     _SIMPLE_BUILTINS = {
         'str':       ('char *',  'mojo_str'),

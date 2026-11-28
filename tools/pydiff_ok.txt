@@ -161,6 +161,7 @@ strings/05_fstring_width.py
 strings/06_fstring_align.py
 strings/07_fstring_precision.py
 strings/08_fstring_zero_pad.py
+strings/09_fstring_hex_bin.py
 strings/10_fstring_conversions.py
 strings/11_percent_format_d_s.py
 strings/13_str_format_positional.py
