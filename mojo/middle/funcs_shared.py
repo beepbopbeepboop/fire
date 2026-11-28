@@ -9,7 +9,7 @@ from __future__ import annotations
 from __future__ import annotations
 import os
 import re
-from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_dict, _pair_key, _as_structdef_node, _as_funcdef_node, conv_is_read_only, conv_is_exclusive, conv_is_transfer
+from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, Parser, py_tokenize, _as_str, _as_dict, _as_list, _pair_key, _as_structdef_node, _as_funcdef_node, conv_is_read_only, conv_is_exclusive, conv_is_transfer
 from fire_compiler import split_top_level_commas
 import ast_rewriter
 import regex_compile
@@ -159,6 +159,39 @@ def _signature_ctypes(gen, params, node, self_struct=None, sentinel='...') -> li
       func_param_types, 'MojoList *' for emitted declarations), and the rest
       collapse into it.
     """
+    # The self-hosted compiler's frozen `class GimpleGen` signature table is
+    # AUTHORITATIVE, and this is the definition-side half of that promise.
+    # `_selfhost_gimplegen_frozen_sigs` computes each method's C signature once
+    # (annotations, delegate target, call-site inference, then the parameter's
+    # own default VALUE: a `= False` default is `_Bool`) and
+    # `gen_module_impl` installs it for the method EXTERNS. The DEFINITION's
+    # prototype is built HERE, from `_signature_ctypes`, which inferred the
+    # same parameter `int64_t` (no annotation, and the call-site evidence is a
+    # word) — so `fire.ci` carried two prototypes for the same symbol and gcc
+    # refused the whole closure: `conflicting types for
+    # 'GimpleGen__pack_kwargs_slot_call'; have '... _Bool ...'` (extern) vs
+    # `'... int64_t ...'` (definition), and the same for
+    # `GimpleGen__pack_vararg_trailing_params` (measured 2026-11-28 on the
+    # whole-closure dump; both were already present at HEAD, so no commit
+    # introduced them). Answering the frozen row here makes the definition,
+    # the extern and every call site hash and emit the same list by
+    # construction.
+    #
+    # Only a callable method of the synthetic GimpleGen struct has a row; the
+    # table is None unless this process registered the class (the self-host
+    # root compile), so a plain user compile is untouched. GimpleGen's methods
+    # are unique Python method names (no overload ids), which is why the key is
+    # the bare `GimpleGen_<name>`.
+    _fz_sigs = getattr(gen, '_selfhost_gimplegen_sigs', None)
+    if _fz_sigs and self_struct and _as_str(self_struct) == 'GimpleGen':
+        _fz_row = _fz_sigs.get(f"GimpleGen_{_as_str(node.name)}")
+        if _fz_row:
+            _fz_list = _as_list(_fz_row[1])
+            _fz_out = []
+            for _fz_i in range(len(_fz_list)):
+                _fz_out.append(_as_str(_fz_list[_fz_i]))
+            if _fz_out:
+                return _fz_out
     has_kw = False
     for _hk0 in (params or []):
         if _hk0[0].startswith('**'):

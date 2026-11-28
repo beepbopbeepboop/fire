@@ -483,7 +483,7 @@ stage 7 has an oracle before it has a builder.
   parameter is classified by the argument kinds at its call sites. Details and the next slice are in
   `bugs/mid/GIR_stage5c_none_representation.md`.
   *Measured 2026-11-28.* Every corpus program whose FIRST differing line was a `None` representation
-  is closed, and the corpus is at **178 OK / 93 WRONG** of 288 (it was 60 OK of the 240 programs
+  is closed, and the corpus is at **180 OK / 91 WRONG** of 288 (it was 60 OK of the 240 programs
   measured when stage 5c started).
   The last group was the CONTAINER-slot one: a tuple target over an iterable whose item slots are a
   runtime fact now reads them boxed; the `**kwargs` dict stores by expression kind (`None`, a bool
@@ -851,6 +851,22 @@ presence bits (11-01), the IR (11-13..11-21), stage 5c tagged parameters (11-20.
 
 `tools/selfhost_probe.py` is how the compiled compiler is debugged: build the binary once, diff its `.ci` against the
 reference's per probe in seconds, and run `lldb` with ASLR ON.
+
+**2026-11-28: the closure's `GimpleGen` prototype conflict is fixed.** `fire.ci` carried TWO prototypes for the
+same synthetic method and gcc refused the whole closure before any probe could run: the method extern said
+`GimpleGen__pack_kwargs_slot_call (..., MojoDict *, _Bool, int64_t)` while the definition said `(..., int64_t,
+int64_t, int64_t)` (and the same for `_pack_vararg_trailing_params`; both were present at HEAD, so no commit
+introduced them). The frozen `class GimpleGen` signature table
+(`emit_funcs._selfhost_gimplegen_frozen_sigs`, which types a `= False` default as `_Bool`) was installed for the
+method EXTERNS but never for the DEFINITION, whose parameter list comes from
+`funcs_shared._signature_ctypes`. That function now answers the frozen row for a `GimpleGen` method when the
+table exists (the self-host root compile), so the definition, the extern and every call site read the same list
+by construction. Measured on the real class and table: the definition's list went from
+`[GimpleGen *, int64_t, int64_t, int64_t, MojoDict *, int64_t, int64_t]` to the extern's
+`[GimpleGen *, int64_t, int64_t, MojoList *, MojoDict *, _Bool, int64_t]` (and likewise for
+`_pack_vararg_trailing_params`). A small root that imports `gimple_codegen` and the backend emits matching
+extern/definition pairs for both methods, and the override is exercised 2,520 times in that dump. The
+whole-closure dump and the probe build remain the acceptance (the owner's `make bootstrap` is the gate).
 
 The type solver (`bugs/GIR_type_solver.md`) is the long-term direction for every signature, field and local type
 (stages S1-S6). S1 is the first consumer. S4 takes over the overload hash's parameter types, and S6 is the unboxing stage.

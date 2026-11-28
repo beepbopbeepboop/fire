@@ -1229,8 +1229,16 @@ no longer None-related (see below).
   (`classes/21_str_and_repr`). The `'p'` arm is `mojo_repr_str`; the `'s'`
   arm keeps the already-quoted bytes repr.
 
-**Measured** on the shared tree (this round's final tree): see the commit's
-message for the corpus/stdlib/runner figures. `classes/21`'s remaining diff is
+**Measured** on the shared tree (`61acd3130` plus the regenerated runtime
+signature table): corpus 288 programs - **OK 180** / WRONG 91 / CRASH 13 /
+ERROR 2 / GCC 2; `compile_stdlib.py -j 8` 610 passed / 0 failed;
+`test_gimple_runner.py` 688 passed / 0 failed; `test_pydiff_ratchet.py` 175
+listed / 0 failures (180 after the follow-up ratchet update);
+`test_runtime_header_scan.py` 84/84. Re-running `tools/gen_rt_sigs.py` for the
+four new entry points also refreshed unrelated stale rows, which is why the
+corpus is two above the 178 the branch reached before the regeneration
+(`classes/02_mixed_field_types` and `params/25_int_float_division` pass
+consistently, three runs each). `classes/21`'s remaining diff is
 the compiler's deliberate reflective FIELD dump for a struct with no
 `__repr__` (`Plain(5)`) where CPython prints `<... object at 0x...>`; that is
 a documented deviation of this backend (the same dump is what makes
