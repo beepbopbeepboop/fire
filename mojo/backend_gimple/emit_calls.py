@@ -12179,10 +12179,55 @@ def _lnc_unknown(gen, fname_raw: str, fname: str) -> tuple[str, str] | None:
         # never-called placeholders are unaffected either way).
         # Confirmed empirically via the full quality gate (compile_
         # stdlib.py 664/664 unchanged, 0 new skips) before landing.
-        _stub_decl = (f'#ifndef {_stub_key}\n#define {_stub_key}\n'
-                      f'__attribute__((weak)) int64_t {fname} (...) '
-                      f'{{ mojo_print ((char *)"{fname_raw}: unavailable in compiled mode"); '
-                      f'return (int64_t)0; }}\n#endif')
+        # A name imported from a module this closure DOES compile can still
+        # reach this arm in a temp_gen that has not registered the import's
+        # signature yet, while another temp_gen emits the real call. The stub
+        # then gets `int64_t fire_compiler__as_list_9f63a2 (...)` and the
+        # DEFINITION `MojoList * ... (int64_t)` is a hard "conflicting types"
+        # error — and every call site in the first temp_gen is typed
+        # `int64_t`, which is the cascade of "assignment to 'MojoList *' from
+        # 'int64_t'" throughout the closure (`_as_list` alone accounts for most
+        # of them). Ask the definer's own published return type; use it for
+        # the stub (a matching-return, no-prototype weak definition is
+        # compatible with the real prototype) and keep the int64_t default
+        # only when nothing is known.
+        _stub_rt = 'int64_t'
+        _stub_sig = '...'
+        _decl_only = False
+        try:
+            _home_rt = gen._func_return_type_for_call(fname_raw, '')
+        except Exception:
+            _home_rt = ''
+        if (isinstance(_home_rt, str) and _home_rt
+                and not gimple_ctypes.TypeLattice.is_word(_home_rt)
+                and not _home_rt.startswith('MojoTuple_')):
+            _stub_rt = _home_rt
+            # ...and the DEFINER's parameter list, because this gcc reads a
+            # bare `(...)` as a NON-VARIADIC zero-parameter prototype in C23:
+            # `MojoList *f(...)` then conflicts with the real
+            # `MojoList *f(int64_t)`. With both halves known the symbol IS
+            # defined somewhere in this closure, so the entry here must be a
+            # DECLARATION: a weak DEFINITION beside the strong one in one TU
+            # is `redefinition of ...` (gcc 15), and the declaration is what
+            # gives the call sites in this region the right return type (the
+            # `_as_list` cascade). The weak body remains for a genuinely
+            # unresolved name, where nothing else defines it.
+            try:
+                import mojo.backend_gimple.emit_funcs as _ggf_hp
+                _home_pts = _ggf_hp._effective_param_types(gen, fname_raw)
+            except Exception:
+                _home_pts = None
+            if _home_pts and '...' not in [_as_str(_hp) for _hp in _home_pts]:
+                _stub_sig = ', '.join([_as_str(_hp) for _hp in _home_pts])
+                _decl_only = True
+        if _decl_only:
+            _stub_decl = (f'#ifndef {_stub_key}\n#define {_stub_key}\n'
+                          f'extern {_stub_rt} {fname} ({_stub_sig});\n#endif')
+        else:
+            _stub_decl = (f'#ifndef {_stub_key}\n#define {_stub_key}\n'
+                          f'__attribute__((weak)) {_stub_rt} {fname} ({_stub_sig}) '
+                          f'{{ mojo_print ((char *)"{fname_raw}: unavailable in compiled mode"); '
+                          f'return ({_stub_rt})0; }}\n#endif')
     if _stub_decl not in gen._elaborated_externs:
         gen._elaborated_externs.append(_stub_decl)
     return None
