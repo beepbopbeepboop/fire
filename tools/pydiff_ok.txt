@@ -52,6 +52,7 @@ flow/03_chained_and_or.py
 flow/04_ternary_mixed_types.py
 flow/05_chained_comparisons.py
 flow/06_is_none.py
+flow/07_eq_none_mixed.py
 flow/08_while_break_continue.py
 flow/10_nested_break.py
 flow/11_range_step_countdown.py

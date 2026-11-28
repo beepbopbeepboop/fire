@@ -4846,10 +4846,21 @@ def _lbt_dict_union(gen, lt: str, lv: str, rt: str, rv: str) -> tuple[str, str]:
     return 'MojoDict *', t
 
 
-def _lbt_identity(gen, op: str, lt: str, lv: str, rt: str, rv: str) -> tuple[str, str]:
+def _lbt_identity(gen, op: str, lt: str, lv: str, rt: str, rv: str,
+                  left_node=None, right_node=None) -> tuple[str, str]:
     """`a is b` / `a is not b`: identity compares the slot's word, not the box a heterogeneous container read may hand back, so a None slot is its raw null word.
 
     One arm of `_lower_binary_tail`, which tests the condition and calls this."""
+    if left_node is not None and right_node is not None:
+        # A bool value is one of two Python singletons; int 0 / 1 and None
+        # are OTHER objects even though this backend lowers them to the same
+        # word. `_bool_valued` is the only evidence a bare name holds one.
+        _lb = gimple_exprtypes.is_python_bool_expr(gen, left_node)
+        _rb = gimple_exprtypes.is_python_bool_expr(gen, right_node)
+        if _lb != _rb:
+            _t = gen._new_temp('_Bool')
+            gen._copy(_t, '0' if op == 'is' else '1')
+            return '_Bool', _t
     c_op = '==' if op == 'is' else '!='
     # Identity is on the slot's WORD, not on the box a heterogeneous slot
     # read may hand back (see `mojo_box_word`): `t[1] is None` for a None
@@ -6212,7 +6223,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
 
     # is / is not → pointer identity
     if op in ('is', 'is not'):
-        return _lbt_identity(gen, op, lt, lv, rt, rv)
+        return _lbt_identity(gen, op, lt, lv, rt, rv, left_node, right_node)
 
     # Fallback: catch string concatenation that wasn't handled above
     if op == '+' and gimple_ctypes.TypeLattice.is_cstr(lt) and gimple_ctypes.TypeLattice.is_cstr(rt):
