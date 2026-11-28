@@ -1998,18 +1998,16 @@ test('selfhost-sig-types-declared',
      desc='every struct type a _SELFHOST_SIGS row names is declared in a '
           'compiler-source module that does not define it (WordFacts: the '
           'mojoc / stdlib-dylib `unknown type name` failure)')
-# Landed with the `_as_list` fix (2026-11-28). `emit_funcs._gen_struct_method`
-# reads the frozen `GimpleGen` row only on a self-host root compile, so the
-# whole-closure `--dump-full fire.py` executed a name the module never imported
-# and silently rolled the `gimple_codegen` module compile back to source
-# inclusion. A NameError in an unreached branch is not a compile error, so no
-# other job could see it; this one asks the question directly (0.1 GB, ~2.5 s,
-# no build, no cache).
+# Every global name a compiler source reads must be bound somewhere. A
+# `NameError` in a branch only the whole-closure dump reaches is not a compile
+# error anywhere else, so it silently rolled a module compile back to source
+# inclusion (the closure's `_as_list` / `kwarg_exprs`). 0.1 GB, ~2.5 s, no
+# build, no cache.
 test('compiler-source-names-bound',
      [PY, 'test_compiler_source_names_bound.py'], mem='tiny',
      desc='every global name a compiler source reads is bound at module scope '
-          '(the closure\'s `_as_list` / `kwarg_exprs` NameErrors: a module '
-          'compile silently rolled back to source inclusion)')
+          '(a NameError here silently rolls a closure module compile back to '
+          'source inclusion)')
 test('runtimediff', [PY, 'test_runtime_diff.py'], mem='tiny', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'test_runtime_diff.py'],

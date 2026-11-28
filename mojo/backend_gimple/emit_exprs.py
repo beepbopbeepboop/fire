@@ -3815,8 +3815,9 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
             ot, obj_v = gen.lower_expr(node.left.obj)
             _, idx_v = gen.lower_expr(node.left.index)
             if gimple_ctypes.TypeLattice.is_list(ot):
+                from mojo.backend_gimple.emit_stmts import _list_store_suffix
                 elem = gen._elem_of(obj_v)
-                suf  = gimple_ctypes.TypeLattice.list_suffix(elem)
+                suf  = _list_store_suffix(gen, vtype, elem, vv)
                 idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
                 ev_cast = gen._cast_for_list(vtype, vv, suf)
                 gen._rt_void(f"mojo_list_set_{suf}", [obj_v, idx64, ev_cast])

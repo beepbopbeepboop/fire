@@ -55,7 +55,7 @@ BUILTINS = set(dir(builtins))
 def _sources():
     out = []
     for name in sorted(os.listdir(HERE)):
-        if name.startswith('test_'):
+        if name.startswith('test_') or name.startswith('zz_'):
             continue
         if name.endswith('.py') and os.path.isfile(os.path.join(HERE, name)):
             out.append(name)

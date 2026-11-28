@@ -12047,18 +12047,20 @@ def _imported_function_param_defaults(gen, bare_name: str) -> list:
     return param_default_pairs(getattr(_defs[0], 'param_defaults', None) or {})
 
 
-def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_spread: bool, arg_pairs: list, expected_params: list, fname: str, kwarg_dict: dict, kwarg_exprs: dict | None = None) -> tuple[str, str] | None:
+def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_spread: bool, arg_pairs: list, expected_params: list, fname: str, kwarg_dict: dict) -> tuple[str, str] | None:
     """`f(...)` that supplies fewer positional arguments than the callee declares: pads each missing slot with the parameter's recorded default, or a typed NULL for a pointer parameter.
 
-    One arm of `_lower_named_call`, which tests the condition and calls this.
-    `kwarg_exprs` is that caller's `{name: original expression node}` map,
-    threaded straight into `_pack_kwargs_dict` when the padding reaches the
-    callee's `**kwargs` slot. The dict store's None/bool/nested-container arm
-    is decided from the EXPRESSION (a `None` and a `0` both lower to the bare
-    word 0, a nested container to a pointer), so a slot packed here must carry
-    the nodes, not only the lowered pairs. The name had no binding anywhere in
-    this module before (`compiler-source-names-bound` is the census that found
-    it), so reaching the branch at all was a NameError."""
+    One arm of `_lower_named_call`, which tests the condition and calls this."""
+    # The ORIGINAL keyword expressions, so a literal kwarg whose lowered type
+    # is ambiguous (`None`/`False`/a nested container) is stored with its real
+    # kind by the one shared dict store (see `_pack_kwargs_dict`). Without a
+    # map this padding path asks for the type-only dispatch, which stores
+    # every `None` as int 0 and every nested dict as its address — and the
+    # name `kwarg_exprs` was previously read HERE, where nothing bound it
+    # (a NameError on the self-hosted closure's padding path).
+    _kwx: dict = {}
+    for _kwn_x, _kexpr_x in (getattr(node, 'kwargs', None) or []):
+        _kwx[_as_str(_kwn_x)] = _kexpr_x
     kwarg_values = list(kwarg_dict.values()) if kwarg_dict else []
     # Free-function param defaults: `def greet(name: String = "world")`
     # called as `greet()` must pad with "world", not NULL/0.
@@ -12121,7 +12123,7 @@ def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_s
             arg_pairs.append(_fwd_kw_pair if _fwd_kw_pair is not None
                               else ('MojoDict *',
                                     gen._pack_kwargs_dict(kwarg_dict,
-                                                          kwarg_exprs)))
+                                                          _kwx)))
             kwarg_values = []
             _pos += 1
             continue
@@ -12823,19 +12825,12 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # unresolved/imported names with no recorded signature.
     _call_has_spread = any(isinstance(_a, gimple_ctypes.UnaryOp) and _a.op in ('*', '**')
                            for _a in node.args)
-    # The ORIGINAL keyword expression nodes, by name. `_pack_kwargs_dict`'s
-    # None/bool/nested-container arm is decided from the EXPRESSION (a `None`
-    # and a `0` both lower to the bare word 0, a nested container to a
-    # pointer), so every site that packs the callee's `**kwargs` slot needs
-    # this map alongside the lowered (ctype, value) pairs — built once here
-    # rather than per site.
-    _kwarg_exprs = {_ggc_as_str(_kn): _ke for _kn, _ke in kwargs}
     if _spread_bound is not None:
         _call_has_spread = False
     else:
         arg_pairs, kwarg_dict = gen._pack_kwargs_slot_call(
             fname, fname_raw, arg_pairs, kwarg_dict, _call_has_spread,
-            _kwarg_exprs)
+            {_ggc_as_str(_kn): _ke for _kn, _ke in kwargs})
 
     # `def f(fixed, *args, trailing_kwonly=default, ...)` — a vararg
     # followed by more (keyword-only) params but no `**kwargs`; see
@@ -12877,7 +12872,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         node, fname, fname_raw, arg_pairs, expected_params)
 
     if len(expected_params) > 0 and len(arg_pairs) < len(expected_params):
-        _arm_r = _lnc_pad_args(gen, fname_raw, node, _call_has_spread, arg_pairs, expected_params, fname, kwarg_dict, _kwarg_exprs)
+        _arm_r = _lnc_pad_args(gen, fname_raw, node, _call_has_spread, arg_pairs, expected_params, fname, kwarg_dict)
         if _arm_r is not None:
             return _arm_r
 
