@@ -217,6 +217,20 @@ def _gen_stmt_FunctionDef(gen, node: FunctionDef):
                 else:
                     tmp = gen._new_val(_fct, f"{gen._env_param}->{gimple_ctypes._c_field_name(vname)}")
                 build.assign(gen, f'{env_var}->{gimple_ctypes._c_field_name(vname)}', f'{tmp}')
+            elif (vname not in gen.var_types
+                  and vname not in (getattr(gen, '_captures', None) or {})):
+                # A TRANSITIVE capture: the name is the nested closure's OWN
+                # local that a function nested INSIDE it captures
+                # (`_arm_is_scalar`'s `_vn`/`_bound`, read by its `_visit`).
+                # The cell has to live in THIS env for the grandchild, but the
+                # enclosing function has no such variable to copy: reading the
+                # parent's name emitted `_t61 = _bound;` for a C variable that
+                # does not exist, and the whole closure refused to compile
+                # (`_bound`/`_vn` undeclared, module_gen.py:15144). The child
+                # assigns every such local before any closure reads it, so a
+                # zero of the field type is the correct initial cell.
+                build.assign(gen, f"{env_var}->{gimple_ctypes._c_field_name(vname)}",
+                             f"({_fct})0")
             else:
                 # Use _safe_coerce_emit to handle int→int64_t and other conversions.
                 # A heap-boxed local's var_types entry is the BOX's pointer type,

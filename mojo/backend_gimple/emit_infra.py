@@ -4701,7 +4701,7 @@ def tagged_recv_name(gen, name) -> bool:
                for v in values)
 
 
-def _walk_func_stmts(stmts, visit, into_defs=False):
+def _walk_func_stmts(stmts: list, visit, into_defs=False):
     """Call `visit` on every statement of a function body, nested bodies
     included. By default a nested `def` is skipped whole (its locals are its
     own); `into_defs=True` also visits the `def` and walks its body, for a

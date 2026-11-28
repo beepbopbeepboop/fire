@@ -8631,7 +8631,7 @@ def _provably_int_word(gen, el, ev: str) -> bool:
     return gen._word_is_int_word(ev)
 
 
-def _literal_needs_kinds(gen, elem: str, kinds: str, lowered=None, is_tuple=False) -> bool:
+def _literal_needs_kinds(gen, elem: str, kinds: str, lowered: list = None, is_tuple=False) -> bool:
     """Whether a list/tuple LITERAL must record `mojo_list_set_kinds`.
 
     Two independent reasons, both of which the runtime already supports:

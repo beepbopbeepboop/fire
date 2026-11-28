@@ -874,16 +874,23 @@ The whole-closure dump and the probe build remain the acceptance (the owner's `m
 
 **Still red in that build (measured 2026-11-28, after the prototype fix):** the closure's own C compiles with
 other gcc errors, each a separate defect and none introduced by the fix:
-`cpp_core.py:2720` (`assignment to 'Instr *' from 'int'`), `elab_intu.py:1728` and `offload.py:1834` and
-`emit_exprs.py:8274` and `emit_infra.py:1982` and `build_stdlib_dylib.py:2027` (a call to an extracted helper
-whose symbol hash differs from the definition's — the class `GIR_type_solver.md` S4 takes over),
-`emit_infra.py:5931/6006` (`mixed_field_names` hash mismatch plus a conflicting return type),
-`module_gen.py:15144` (`_bound` / `_vn` undeclared), `emit_calls.py:13494` (`mojo_list_set_str` argument).
-`comptime_fn.py:175` (`expected expression before '('`) is FIXED: `_tagged_unary_neg` spelled
-`-(<temp>)`, and a parenthesised expression is not a legal gimple operand; it is `-<temp>` now and a
-single-module dump of `comptime_fn.py` compiles clean under `gcc-mp-15 -fgimple`. The closure
-oracle (`tools/c_oracle.py check --closure`) and the probe build report them per round; they are the next
-self-host work items, not stage 5c.
+`cpp_core.py:2720` (`assignment to 'Instr *' from 'int'`), `elab_intu.py:1728`, `offload.py:1834`,
+`emit_infra.py:5931/6006` and `build_stdlib_dylib.py:2027` (a call to an extracted helper whose symbol hash
+differs from the definition's — the class `GIR_type_solver.md` S4 takes over; the `mixed_field_names` one is a
+`gen` parameter typed `GimpleGen *` at one site and `int64_t` at the other), and `emit_calls.py:13494`
+(`mojo_list_set_str` argument). Fixed since that measurement:
+- `comptime_fn.py:175`: `_tagged_unary_neg` spelled `-(<temp>)`, and a parenthesised expression is not a
+  legal gimple operand; it is `-<temp>` now. A single-module dump compiles clean under `gcc-mp-15 -fgimple`.
+- `module_gen.py:15144` (`_bound` / `_vn` undeclared): a TRANSITIVE capture — the nested closure's own local
+  that a function nested INSIDE it captures. The env seeding read the enclosing function's variable, which
+  does not exist; the field is now seeded with a zero of its type and the child assigns it before any use.
+- `emit_exprs.py:8274` and `emit_infra.py:1982`: a container parameter the definer's body infers as a list
+  (`_literal_needs_kinds`'s `lowered`, `_walk_func_stmts`'s `stmts`) but the callers' text scan read as a
+  word. Annotated `list` so BOTH sides hash `MojoList *` — the convention stage 6 already uses for list/dict
+  parameters. Computed suffixes: `_literal_needs_kinds` call/def both the list form, `_walk_func_stmts`
+  `['MojoList *','int64_t','int64_t']` = `_283e7b` for the definition and every caller.
+The closure oracle (`tools/c_oracle.py check --closure`) and the probe build report the rest per round; they
+are the next self-host work items, not stage 5c.
 
 The type solver (`bugs/GIR_type_solver.md`) is the long-term direction for every signature, field and local type
 (stages S1-S6). S1 is the first consumer. S4 takes over the overload hash's parameter types, and S6 is the unboxing stage.
