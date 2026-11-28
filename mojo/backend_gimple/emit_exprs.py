@@ -1507,9 +1507,14 @@ def _tagged_unary_neg(gen, val: str) -> str:
     g = gen._call_expr('int64_t', 'mojo_none_unary_guard',
                        [('int64_t', val), ('char *', '"-"')])
     ibx = gen._call_expr('int64_t', 'mojo_box_int', [('int64_t', g)])
-    ires = gen._new_val('int64_t', f'-({_as_str(ibx)})')
+    # `-{name}`, not `-({name})`: a parenthesised expression is not a legal
+    # gimple OPERAND, so the whole closure refused to compile at the
+    # `return -v` this lowers (`comptime_fn.py:175: expected expression
+    # before '(' token`). The tree's other negations spell it without the
+    # parens (emit_calls's `negv = gen._new_val(at, f'-{v}')`).
+    ires = gen._new_val('int64_t', f'-{_as_str(ibx)}')
     dbx = gen._call_expr('double', 'mojo_box_double', [('int64_t', g)])
-    dres = gen._new_val('double', f'-({_as_str(dbx)})')
+    dres = gen._new_val('double', f'-{_as_str(dbx)}')
     t = gen._call_expr('int64_t', 'mojo_float_arith_select', [
         ('int64_t', _as_str(g)),
         ('int64_t', '0'),

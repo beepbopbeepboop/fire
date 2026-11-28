@@ -878,8 +878,10 @@ other gcc errors, each a separate defect and none introduced by the fix:
 `emit_exprs.py:8274` and `emit_infra.py:1982` and `build_stdlib_dylib.py:2027` (a call to an extracted helper
 whose symbol hash differs from the definition's — the class `GIR_type_solver.md` S4 takes over),
 `emit_infra.py:5931/6006` (`mixed_field_names` hash mismatch plus a conflicting return type),
-`module_gen.py:15144` (`_bound` / `_vn` undeclared), `emit_calls.py:13494` (`mojo_list_set_str` argument),
-`comptime_fn.py:175` (`expected expression before '('`). The closure
+`module_gen.py:15144` (`_bound` / `_vn` undeclared), `emit_calls.py:13494` (`mojo_list_set_str` argument).
+`comptime_fn.py:175` (`expected expression before '('`) is FIXED: `_tagged_unary_neg` spelled
+`-(<temp>)`, and a parenthesised expression is not a legal gimple operand; it is `-<temp>` now and a
+single-module dump of `comptime_fn.py` compiles clean under `gcc-mp-15 -fgimple`. The closure
 oracle (`tools/c_oracle.py check --closure`) and the probe build report them per round; they are the next
 self-host work items, not stage 5c.
 
