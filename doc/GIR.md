@@ -888,7 +888,11 @@ value-annotated return needs the definition's own inference, and a wrong guess i
 conflicting-types error.
 
 **The artifact also carries NO weak "unavailable in compiled mode" stub DEFINITION any more**
-(measured 2026-11-28, same dump): `tools/c_oracle.py`'s own `STUB` regex finds 0. The last four were
+(measured 2026-11-28, same dump): `tools/c_oracle.py`'s own `STUB` regex finds 0, and
+`python3 tools/c_oracle.py check --base ba5afb8d4 --closure` prints
+`closure dump: no new stubs (0, base 0)` — the four-stub bug doc's own Done-when. (That check's
+non-zero exit is its corpus-hash half: hundreds of commits of expected C differences against the
+2026-11-21 base, not stubs.) The last four were
 module-level GLOBALS stubbed as functions in sections that merely inherited the ROOT's shared
 `imported_symbols` entry (`PRESENCE_WORD`, `_IDENT_CHARS`, `_NONE_TYPE_MARKER`,
 `_WALK_AST_MAX_DEPTH` — the four names a since-deleted closure-stub bug doc carried).
