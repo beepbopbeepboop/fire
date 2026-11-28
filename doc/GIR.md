@@ -872,66 +872,74 @@ class and table: the definition's list went from
 `_pack_vararg_trailing_params`); in the small root the emitted prototype is now the extern's `_Bool` form.
 The whole-closure dump and the probe build remain the acceptance (the owner's `make bootstrap` is the gate).
 
-**The whole-closure C now COMPILES (measured 2026-11-28):** `python3 fire.py --dump-full fire.py`
-then `gcc-mp-15 -x c -fgimple -fsyntax-only -Iruntime -I. fire.ci` exits **0 with 0 errors** (91 at
-the start of this session, 7 at the previous commit). The dump itself prints no
-`# ERROR: compiling imported module` line and peaks at 8.3 GB (19.6 GB before `_as_list` was bound).
+**Still red in that build (measured 2026-11-28a, whole-closure dump + `gcc-mp-15 -fgimple`):**
+7 gcc errors, down from 12 (and 91 at the start of this session). The remaining entries:
+- **Imported class reached by MODULE ALIAS** (3): `Elaborator___init__`,
+  `Elaborator_elaborate_overload_call`, `ConformancePredicate___init__` called with no declaration in
+  `emit_infra.py`. The classes ARE materialized (fields and typedef are real) and their methods ARE emitted —
+  under their home-qualified names (`elaborate_Elaborator___init__`,
+  `mojo_middle_comptime_ConformancePredicate___init__`) — but the call site is lowered while
+  `_imported_struct_home` has no entry for the class, so `_struct_method_csym` composes the BARE name. The
+  call is inside a function-local `import elaborate` (`comptime_eval` is a module-scope alias), and the
+  class's materialization happens in another temp_gen/order. Next step: record the home from the module
+  alias at the call site (the `mod.Class` spelling names it) or from the shared export registry before the
+  constructor lowers.
+- **`_seed_out_res_factory`** (2: the implicit call and the `int`-result assignment to a `MojoDict *`),
+  **`_offload_module_inner`** (1): call-site vs definition parameter-list inference still disagree; the
+  many-parameter S4 class.
+- **`mojo_list_set_str` argument** (1, `lower_struct_constructor`): `arg_pairs[_ai] = (_want, _cv)` — the
+  tuple `(_want, _cv)` is built as a (str, str) tuple and the store into `arg_pairs` picks `set_str` while
+  the value is the tuple's `MojoList *`. `_list_store_suffix` (this round) now prefers an int-word slot when
+  the lowered value is a container or its temp is declared one, which fixed a corpus program
+  (`strings/21_print_args_sep_end`) but not this site — the tuple's lowered TYPE here reports `char *`
+  (the joined slot type) while its temp is `MojoList *`, so the store path never sees a container.
 
-The last class fixed: a module-alias call to an ANNOTATED (`-> None`) sibling helper emitted before
-its definition (`emit_infra.push_emit_frame` / `restore_func_state`). The imported-symbol stub pass
-skips a name this TU defines (`inline_defined`) — a second, independently-typed declaration once
-contradicted a definition — and `_early_forwarders` emits its bridge beside the DEFINITION, i.e.
-after the call. `_sibling_member_decl` now emits the `extern` for the symbol the call will name,
-before the bodies, from the caller's own hashed parameter list and the definer's `-> None`
-annotation (the one return type that needs no body inference). Narrow on purpose: an unannotated or
-value-annotated return needs the definition's own inference, and a wrong guess is a hard
-conflicting-types error.
+Fixed since the earlier measurement, each measured:
+- the `GimpleGen` prototype conflict; the `funcs_shared` source-inclusion fallback;
+  `comptime_fn.py:175`'s operand; `module_gen.py:15144`'s transitive-capture seed;
+  `_literal_needs_kinds` / `_walk_func_stmts` / `mixed_field_names` annotations; the unknown-call stub's
+  definer prototype (91 -> 37);
+- the `_Bool = 0` stores (three constant-fold sites now `_cast_into(_t, '_Bool', ...)`) and eight
+  extracted-helper container/`object` annotations (`_cpp_instr`, `_rewrite_expr`, `_scan_expr`, `_dylink`,
+  `_mlir_argument_refused`, `_unify_param_ann`, `_ancestors_with_paths`, `build.append`) — 37 -> 12;
+- the **getattr arm declaration guard** (12 -> 7): `_emit_reflection_dispatch` now skips a bound-method arm
+  when its symbol has no prototype in this TU. The arm table is SHARED across temp_gens, so the gen that
+  emits `_mojo_getattr_<S>` can hold an arm recorded by a gen whose prototype line was not kept; naming it
+  was the five `unknown_decl_check__Scan__value/...` undeclared errors. The miss falls through to
+  `mojo_obj_getattr`, exactly as an absent arm does.
 
-**Still open on the self-host path (none of these is a gcc error):**
-- 24 weak "unavailable in compiled mode" stub DEFINITIONS remain IN the artifact, including the four
-  `bugs/mid/GIR_selfhost_four_new_closure_stubs.md` names (`PRESENCE_WORD`, `_IDENT_CHARS`,
-  `_NONE_TYPE_MARKER`, `_WALK_AST_MAX_DEPTH`). They link (weak), but a run that reaches one gets 0
-  where the reference gets the constant; `tools/c_oracle.py check --closure` against `ba5afb8d4` is
-  the check, and it is the next self-host work item.
-- Stage 4 step 2 (`_elem_types` -> `Type`, guide in `bugs/hard/GIR_stage4_one_type_vocabulary.md`)
-  and stage 7 T8 (this document's own retirement) remain, per their own sections.
-- `make bootstrap` is the owner's acceptance and has not been run by an agent.
+**2026-11-28b: the module compile is no longer rolled back, and the residual set is one class.**
+`--dump-full fire.py` printed `# ERROR: compiling imported module 'gimple_codegen' ... name '_as_list' is
+not defined` and produced its artifact through the inline source-inclusion FALLBACK. The read is
+`emit_funcs._gen_struct_method`'s frozen-`GimpleGen` row; `_as_list` reached the module only through a
+`from mojo.middle.funcs_shared import *`, and a star import does not bind underscore names. The read is
+on the self-host-only branch (the frozen row is installed only for a `fire.py`/`fire_compiler.py` root),
+so nothing but `--dump-full fire.py` executes it, and the four sibling instances of the same defect class
+are `emit_calls._lnc_pad_args`'s `kwarg_exprs`, `driver._compile_optional_unit`'s
+`optional_unit_cc`/`optional_unit_cc_flags`, and `myinterpreter`'s `execute_MatchStmt` (`value`) and
+`Variant.__repr__` (`args`). The pin is the `compiler-source-names-bound` job (0.1 GB / 2.5 s: `symtable`
+over every compiler source, `from x import *` resolved to its exact export set); it reports all six names
+on the pre-fix tree and none now. The rollback was also expensive and dusty: the pre-fix dump peaked at
+19.3 GB because the failed module is compiled TWICE (the error line appears twice — once from the
+absolute path and once from `./gimple_codegen.py`), the same dump now peaks at 8.9 GB, and the 3
+hash-mismatch errors it listed
+(`_seed_out_res_factory`, `_offload_module_inner`) were artifacts of the re-include (it shares its caller's
+inferred parameter types), not independent bugs. Two further fixes landed: `_list_store_suffix` now decides
+the plain `AssignStmt` list store too (the constructor-argument `arg_pairs[_ai] = (_want, _cv)` shape —
+`mojo_list_set_str`'s incompatible argument), and a class constructed through a module alias in a module
+compiled BEFORE its definer (`ginf._RuntimeKinded([...])`, 8 sites lowered as a bare call whose name is also
+the typedef) is materialized from its home at the call site.
 
-Fixed in this round, each measured:
-- **The compiler-source `NameError` that silently rolled `gimple_codegen` back to source inclusion**
-  (`emit_funcs._gen_struct_method` read `_as_list`, which the module never imported; the closure printed
-  one `# ERROR: compiling imported module` line and built the rest of the TU through the inline
-  fallback). With the import fixed, the closure has NO module-compile error, and `gimple_codegen`
-  compiles as a real module: peak memory 19.6 GB -> 8.2 GB, artifact 149.9 MB -> 154.0 MB. The same
-  audit found and fixed five more unbound compiler-source names (`emit_calls._lnc_pad_args`'s
-  `kwarg_exprs`, `driver._compile_optional_unit`'s `optional_unit_cc`/`optional_unit_cc_flags`,
-  `myinterpreter.Variant.__repr__`'s `name`/`args`, `myinterpreter.execute_MatchStmt`'s eleven `value`
-  reads, and `emit_methods`' five `funcs_shared` registrars + `cpp_core._MISSING`); the new
-  `compiler-source-names-bound` job in `check` pins the class.
-- **Module-alias class construction** (`elaborate.Elaborator()`, `comptime_eval.
-  ConformancePredicate(...)`, `ginf._RuntimeKinded([...])`): the class's home is now pinned from the
-  alias at the call site (`_note_module_alias_struct_home`), the StructDef is queued for the caller's
-  section (`_ensure_struct_typedef_for_home`, also driven from the single symbol composer
-  `_struct_method_csym`), so the qualified call has the qualified prototype emitted ahead of it.
-- **The committed-definition signature is tier 0 for a local name** (`_local_def_pts`): once the
-  definition has been emitted in the TU, every later call site names AND coerces against that exact
-  signature. `_seed_out_res_factory` had been called with seven bare words against `_Work *`/
-  `MojoDict *`/`char *`/`ModuleEntry *` parameters; it now agrees by construction.
-- **`_offload_module_inner`**: the two sinks are annotated `dict` (they are dicts; the callers say
-  `dict | None`), so the definition and the call sites hash one list.
-- **`_RuntimeKinded`, a list-subclass marker**: a container subclass reached through a module alias has
-  no C representation of its own; lowering it per-symbol was the last 10 errors. It now lowers to the
-  falsy sentinel the previous weak stub returned (which every consumer already reads as "no static
-  kinds table"), after evaluating its argument. A real run-time list marker is a separate item.
-- **List-slot stores** (`_list_store_suffix`): the accessor now takes the value's lowered type AND its
-  temp's declared type into account, and every list-store site in `emit_stmts`/`emit_exprs` uses it.
-  The whole closure's `mojo_list_set_str` argument error is gone.
-
-Earlier in the session, each measured: the `GimpleGen` prototype conflict; the `funcs_shared`
-source-inclusion fallback; `comptime_fn.py:175`'s operand; `module_gen.py:15144`'s transitive-capture
-seed; `_literal_needs_kinds`/`_walk_func_stmts`/`mixed_field_names` annotations; the unknown-call
-stub's definer prototype (91 -> 37); three `_Bool` constant folds and eight extracted-helper
-annotations (37 -> 12); and the getattr-arm declaration guard (12 -> 7).
+The residual 7 are ONE class: a cross-module symbol used before any declaration reaches the TU.
+`emit_stmts.py:7075` / `emit_calls.py:10382` call the definer's `_early_forwarders` bridge
+(`..._push_emit_frame_ba2192`, `..._restore_func_state_...`), which is emitted AT the definition — later in
+the TU than the calling module; and `emit_infra.py:8167` / `11458` call
+`elaborate_Elaborator___init__` / `..._elaborate_overload_call` / `comptime_ConformancePredicate___init__`
+(home-qualified now, but with no prototype, because the imported-struct method prototypes are emitted by
+`_imported_typedef_structs`' pass, which has already run when a call site materializes the class), plus the
+"conflicting types" that the implicit declaration then causes at `comptime_fn.py:717`. Both are declaration
+ordering, not signature inference: the signatures exist (`func_return_types`/`func_param_types` hold them),
+they just need to reach `_elaborated_externs`, which `module_gen` emits before a fragment's bodies.
 
 The closure oracle (`tools/c_oracle.py check --closure`) and the probe build report the rest per round; they
 are the next self-host work items, not stage 5c.

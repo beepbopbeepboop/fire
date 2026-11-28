@@ -65,11 +65,66 @@ the pattern is what to look for in the next one):
 - an annotated `self.f: T = call()` field typed from the value (erased) instead of the annotation;
 - order dependence inside the import cycle (presence bits, parameter hashes).
 
-## Next step (updated 2026-11-28)
+## Next step (updated 2026-11-28b)
 
-The closure's own C no longer compiles, so the binary cannot be rebuilt to
-re-probe items 1-5 at all. That is upstream of every item below and is the
-next step, in this order:
+**Measured: the closure now compiles every module — zero `# ERROR: compiling
+imported module` lines — and gcc reports 7 errors, a DIFFERENT 7.** Landed this
+round:
+- `emit_funcs._gen_struct_method`'s frozen-`GimpleGen` row read `_as_list`,
+  which a `from mojo.middle.funcs_shared import *` does not bind (star imports
+  skip underscore names). Its `NameError` failed the whole `gimple_codegen`
+  module compile and was rolled back to inline source inclusion; that fallback
+  is what made the pre-round dump peak at 19.3 GB (it compiles the failed
+  module twice), and it HID the real
+  cross-module errors behind three bare-name and three hash-mismatch errors of
+  its own. With the import fixed the dump is 8.9 GB / ~10 min and reports no
+  module compile error.
+- `_list_store_suffix` now also decides the plain `AssignStmt` list store (the
+  constructor-argument `arg_pairs[_ai] = (_want, _cv)` shape): the
+  `mojo_list_set_str` argument error is gone.
+- A class constructed through a module alias in a module that compiles BEFORE
+  its definer (`ginf._RuntimeKinded([...])`) is materialized from its home at
+  the call site instead of lowering a bare function call that collides with
+  the typedef (`expected expression before '_RuntimeKinded'`, 8 sites).
+- The same census found and fixed four sibling unbound names, all pinned by
+  the new `compiler-source-names-bound` job (0.1 GB / 2.5 s: `symtable` over
+  every compiler source, star imports resolved to their exact export set):
+  `emit_calls._lnc_pad_args`'s `kwarg_exprs`,
+  `driver._compile_optional_unit`'s `optional_unit_cc`/`optional_unit_cc_flags`,
+  `myinterpreter`'s `execute_MatchStmt` (`value`) and `Variant.__repr__`
+  (`args`).
+
+The residual 7 (measured 2026-11-28, `--dump-full fire.py` + `gcc-mp-15 -Os
+-fgimple -c`) are now ONE class — a cross-module symbol USED before any
+declaration reaches the TU:
+- `emit_stmts.py:7075` / `emit_calls.py:10382`: `..._push_emit_frame_ba2192`
+  and `..._restore_func_state_...`. The definer's `_early_forwarders` bridge
+  is emitted at the DEFINITION, later in the TU than the calling module's
+  text. Either pin the two signatures (`_SELFHOST_SIGS` row +
+  `_NO_OVERLOAD_MANGLE` + the preamble forward declaration
+  `_gmp_forward_selfhost_syms` emits) or append the bridge's prototype to the
+  CALLER's `_elaborated_externs`, which is emitted before that fragment's
+  bodies (see `module_gen`'s `for _decl in self._elaborated_externs`).
+- `emit_infra.py:8167` / `11458` (one of them also fails the assignment of the
+  call's `int` result to a `MojoDict *`): `elaborate_Elaborator___init__`,
+  `..._elaborate_overload_call` and `comptime_ConformancePredicate___init__`
+  are now spelled with their HOME qualifier — the materialization above fixed
+  the home — but no prototype precedes the call, because the imported-struct
+  method prototypes are emitted by `_imported_typedef_structs`' pass, which
+  has already run by the time a call site materializes the class. Emit the
+  extern from the call site (`func_return_types`/`func_param_types` hold the
+  real signature) into `_elaborated_externs`;
+  `comptime_fn.py:717`'s "conflicting types" (a real prototype against the
+  implicit one) goes with it.
+
+Nothing above is the S4 type-solver class any more. The three hash mismatches
+this doc listed before (`_seed_out_res_factory`, `_offload_module_inner`) were
+consequences of the inline re-include — a re-included module shares its
+caller's inferred parameter types — and disappeared with it, so they were
+never independent bugs.
+(Previous text, 2026-11-28a:) The closure's own C no longer compiles, so the
+binary cannot be rebuilt to re-probe items 1-5 at all. That is upstream of
+every item below and is the next step, in this order:
 1. the extracted-helper symbol-hash mismatches (`elab_intu.py:1728`,
    `offload.py:1834`, `emit_exprs.py:8274`, `emit_infra.py:1982` and
    `5931/6006`, `build_stdlib_dylib.py:2027`) — the call site and the

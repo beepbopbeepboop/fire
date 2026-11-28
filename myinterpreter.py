@@ -8718,6 +8718,10 @@ class Interpreter:
                         if getattr(pval, '_is_some', False) or getattr(type(pval), '__name__', '') == 'Some':
                             matched = True
                             break
+                        # `subject` (NOT a `value` local): this arm compares
+                        # the pattern against the value being matched, and the
+                        # old spelling named nothing at all — a NameError the
+                        # moment a `.Some`/`.None` case pattern was reached.
                         if getattr(pval, '_is_none', False) or getattr(type(pval), '__name__', '') == 'NoneType' or subject is None:
                             if subject is None or getattr(subject, '_is_none', False):
                                 matched = True
@@ -9502,6 +9506,10 @@ class Interpreter:
                         self._name = name
                         self.args = args
                     def __repr__(self):
+                        # `self`, not the enclosing function's `name`/`args`:
+                        # `args` named nothing at all here (a NameError the
+                        # moment this repr was ever called), and `name` was a
+                        # closure capture of the same value `self._name` holds.
                         return f'.{self._name}{self.args}'
                 # But we need to know if it's Some with args - this is tricky
                 # For pattern matching, return a callable or special marker

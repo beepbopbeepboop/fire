@@ -27,8 +27,7 @@ from fire_compiler import (
     GlobalStmt, DelStmt, MatchStmt,
     StructDef, TraitDef,
     YieldExpr, YieldFromExpr, AwaitExpr,
-    Parser, py_tokenize, _as_str, _as_dict, _as_list, _pair_key,
-    _as_structdef_node, _as_funcdef_node,
+    Parser, py_tokenize, _as_str, _as_dict, _as_list, _pair_key, _as_structdef_node, _as_funcdef_node,
     for_target_is_tuple, for_target_names,
     _as_comptimevar_node, _as_intlit_node, _as_boollit_node,
 )
@@ -2360,22 +2359,6 @@ def _local_def_pts(gen, bare_name: str) -> list | None:
     the `..._7a6366` definition — "implicit declaration of function" at
     g++). Only the defining unit ever writes here (only it has the node),
     and a miss falls through to the prior tiers unchanged."""
-    # The EMITTED definition outranks this unit's registration-time snapshot.
-    # Another section of the same whole-closure TU can have emitted the
-    # definition already, with the refined list (`_commit_home_def_pts`), and
-    # a call site compiled now must both NAME and COERCE against that exact
-    # signature. The committing gen corrects its own memo in place; a
-    # different gen sharing the whole-program store cannot, which is how the
-    # closure emitted `_seed_out_res_factory_9a8914 (GimpleGen *, _Work *,
-    # ..., MojoDict *, ..., char *, ModuleEntry *, ...)` called with seven
-    # bare int64_t words.
-    _st = getattr(gen, '_home_def_param_types', None)
-    if _st:
-        _ck = _pair_key(_func_qualifier(gen, bare_name), bare_name)
-        if _ck in getattr(gen, '_home_def_pts_committed', ()):
-            _cv = _st.get(_ck)
-            if _cv:
-                return list(_cv)
     m = getattr(gen, '_local_def_param_types', None)
     if m is None:
         return None
@@ -3187,36 +3170,24 @@ def _overload_suffix(gen, bare_name: str) -> str:
     # SUFFIX the same per-module truth.
     _pts = _effective_param_types_hash(gen, bare_name)
     _sfx = gen.overload_suffix_for(_pts)
-    # `_effective_param_types_hash` prefers the EMITTED definition's
-    # committed signature for this name (`_local_def_pts`'s tier-0 read), so
-    # a call site compiled after the definition names and coerces against
-    # the one symbol that exists, even when its own memo is stale.
     _note_early_def_pts(gen, bare_name, _pts, _sfx)
     return _sfx
 
 
 def _note_early_def_pts(gen, bare_name: str, pts, suffix: str) -> None:
-    """Remember the parameter list a call site hashed for a function whose
-    DEFINITION has not been emitted yet.
+    """Remember the parameter list a call site hashed for an IMPORTED function
+    whose definition has not been emitted yet.
 
     Inside an import cycle an importer can be compiled before its definer; it
     hashes the definer's parameters from the snapshot (`int64_t` for a
     parameter only the definer's call sites refine), and the definer then emits
     its own, different suffix: an undefined symbol at link. The definer reads
     this record in `_early_forwarders` and also defines the suffix the earlier
-    call sites named.
-
-    A LOCAL name is recorded too, which used to be skipped ("this unit is the
-    definer"). Being the definer does not make the two lists equal: the
-    memoized local signature a call site hashes (`_local_def_pts`) can predate
-    the emit-time refinement the definition itself commits
-    (`_commit_home_def_pts`), so a call site emitted BEFORE the definition
-    still names a suffix nothing defines. Measured in the whole closure:
-    `_seed_out_res_factory` exists as `_9a8914` (`_Work *`/`MojoDict *`/...)
-    while its call site in the same file, fifty lines above it, named
-    `_2f7fd5`. `_early_forwarders` drops an entry whose suffix EQUALS the
-    definition's own, so a matching local call site still costs no shim."""
+    call sites named. A name this unit defines itself is the definer, not an
+    importer, and is skipped."""
     if not pts or suffix == '':
+        return
+    if _local_def_pts(gen, bare_name) is not None:
         return
     _key = _pair_key(_func_qualifier(gen, bare_name), bare_name)
     if _key in gen._home_def_pts_committed:
@@ -3236,15 +3207,12 @@ def _early_forwarders(gen, node, safe: str, ret_type: str, def_pts: list) -> lis
     _own = _as_str(gen.overload_suffix_for(def_pts))
     _out: list = []
     _eks: list = []
-    # Filter BEFORE sorting: every local call site now records an entry (see
-    # `_note_early_def_pts`), so the whole table is large and only this
-    # definition's own entries can match.
     for _ek0 in gen._early_def_pts_used.keys():
-        _ek1 = _as_str(_ek0)
-        if _ek1.startswith(_key + '\x1f'):
-            _eks.append(_ek1)
+        _eks.append(_as_str(_ek0))
     _eks.sort()
     for _ek in _eks:
+        if not _ek.startswith(_key + '\x1f'):
+            continue
         _sfx = _ek[len(_key) + 1:]
         if _sfx == _own or not _own or _sfx == '' or not safe.endswith(_own):
             continue
@@ -5767,85 +5735,6 @@ def _register_imported_generic_structs(gen, stmts: list) -> None:
 
 
 
-def _ensure_struct_typedef_for_home(gen, module: str, name: str) -> None:
-    """Queue the imported class's StructDef for THIS section's prototype pass.
-
-    Qualifying a cross-module struct-method call is only half of the fix: C
-    has no two-pass declarations, and the class's methods are DEFINED in the
-    home module's own section, which the whole-closure TU can place after the
-    caller. Without a prototype in front of the call, gcc reads the qualified
-    symbol as an implicit `int` function and reports `conflicting types` when
-    the definition arrives. The imported-struct extern loop
-    (gen_module_impl's `_imported_typedef_structs` walk) emits exactly these
-    prototypes — but it only walks structs registered for THIS section, and a
-    class reached by MODULE ALIAS has its fields registered by the bare-name
-    path, which does not append the StructDef. Append it here.
-
-    Idempotent by name; a no-op when the home source cannot supply a
-    StructDef (the call then keeps the previous, honest failure)."""
-    try:
-        _td = getattr(gen, '_imported_typedef_structs', None)
-        if _td is None:
-            return
-        for _s0 in _td:
-            if _as_str(_as_structdef_node(_s0).name) == name:
-                return
-        _sdef = None
-        try:
-            _sdef = gen._find_imported_struct(module, name)
-        except Exception:
-            _sdef = None
-        if _sdef is None:
-            # `_find_imported_struct` answers only for a module the loader
-            # has already materialized in this gen; `imported_symbols` can
-            # name a module whose source is in the parse cache but not in
-            # that registry yet. Fall back to the parsed source itself.
-            try:
-                _stmts0 = gen._parsed_import(module)[2] or []
-            except Exception:
-                _stmts0 = []
-            for _c0 in _stmts0:
-                if (isinstance(_c0, gimple_ctypes.StructDef)
-                        and _as_str(_c0.name) == name):
-                    _sdef = _c0
-                    break
-        if _sdef is None:
-            try:
-                _hm = gen._find_struct_home_module(module, name)
-            except Exception:
-                _hm = None
-            if _hm:
-                try:
-                    _sdef = gen._find_imported_struct(_as_str(_hm), name)
-                except Exception:
-                    _sdef = None
-        if _sdef is None:
-            return
-        _ms = []
-        try:
-            gen._struct_method_overload_ids(_sdef)
-            _ms = _sdef.methods
-        except Exception:
-            _ms = []
-        _td.append(gimple_ctypes.StructDef(
-            name=name, fields=_sdef.fields, methods=_ms))
-    except Exception:
-        pass
-
-
-def _note_struct_typedef_once(gen, name: str, module: str) -> None:
-    """`_ensure_struct_typedef_for_home`, memoized by name — this rides the
-    struct-method symbol composer, which every call site invokes."""
-    _done = getattr(gen, '_alias_typedef_done', None)
-    if _done is None:
-        _done = set()
-        gen._alias_typedef_done = _done
-    if name in _done:
-        return
-    _done.add(name)
-    _ensure_struct_typedef_for_home(gen, module, name)
-
-
 def _struct_method_csym(gen, struct_name: str, method_name: str, overload_id: str) -> str:
     """The one composer every struct-method symbol site should call:
     {qualifier_}StructName_method{overload_id}, qualifier omitted when
@@ -5857,13 +5746,6 @@ def _struct_method_csym(gen, struct_name: str, method_name: str, overload_id: st
     lookup still keyed by the historical bare mangled string keeps
     resolving — no call site needs a simultaneous flag-day rename."""
     qualifier = gen._struct_method_qualifier(struct_name)
-    if qualifier and struct_name not in getattr(gen, '_local_struct_names', ()):
-        # A QUALIFIED symbol means the struct belongs to another module, so
-        # this section needs a prototype for it (see
-        # `_ensure_struct_typedef_for_home`).
-        _hm = (getattr(gen, '_imported_struct_home', None) or {}).get(struct_name)
-        if _hm:
-            _note_struct_typedef_once(gen, struct_name, _as_str(_hm))
     bare = f"{struct_name}_{gimple_ctypes._safe_name(method_name)}{overload_id}"
     if not qualifier:
         return bare

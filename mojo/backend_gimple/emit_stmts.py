@@ -99,17 +99,15 @@ def _list_store_suffix(gen, vtype: str, elem: str, vname: str = '') -> str:
     'mojo_list_set_str' from incompatible pointer type`. When the VALUE is a
     container, its own type is the exact answer: the slot is an int word.
     `vname` covers the case the LOWERED type does not: a tuple expression
-    reports whatever the JOINED type of its elements is (a `(str, str)` pair
-    reports `char *`) while its temp is declared `MojoList *`, and the
-    declaration is what the C compiler sees. So the declaration is consulted
-    whenever it is known, not only for a word-typed value. Elsewhere the
-    list's recorded element type decides, as before."""
+    reports a word type while its temp is declared `MojoList *`, and the
+    declaration is what the C compiler sees. Elsewhere the list's recorded
+    element type decides, as before."""
     if (gimple_ctypes.TypeLattice.is_list(vtype)
             or gimple_ctypes.TypeLattice.is_dict(vtype)
             or gimple_ctypes.TypeLattice.is_set(vtype)
             or gimple_ctypes.TypeLattice.is_bytes(vtype)):
         return 'int'
-    if vname:
+    if vname and gimple_ctypes.TypeLattice.is_word(vtype):
         _decl = _as_str(gen.var_types.get(_as_str(vname)) or '')
         if (_decl and (gimple_ctypes.TypeLattice.is_list(_decl)
                        or gimple_ctypes.TypeLattice.is_dict(_decl)
@@ -2772,6 +2770,17 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 return
         if gimple_ctypes.TypeLattice.is_list(ot):
             elem = gen._elem_of(obj_v)
+            # The same slot-write decision the augmented/multi-assign paths
+            # already make: a CONTAINER value is a pointer WORD, and the
+            # list's tracked element type can have been promoted to `char *`
+            # by a heterogeneous literal. `arg_pairs[_ai] = (_want, _cv)`
+            # (the constructor-argument coerce loop in emit_calls.py) is the
+            # measured case: the tuple's lowered TYPE is the joined `char *`
+            # slot type while its temp is a `MojoList *`, so the plain
+            # `list_suffix(elem)` answer stored the tuple's address through
+            # `mojo_list_set_str` — the last whole-closure gcc error of that
+            # shape. `_list_store_suffix` reads the VALUE's own type and its
+            # temp's DECLARATION, which is what the C compiler sees.
             suf  = _list_store_suffix(gen, vtype, elem, v)
             idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
             ev_cast = gen._cast_for_list(vtype, v, suf)
@@ -2888,7 +2897,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                         elif obj_v in gen._nested_elem_types:
                             elem = gen._nested_elem_types[obj_v]
                     elem = elem or 'int64_t'
-                    suf = _list_store_suffix(gen, vtype, elem, v)
+                    suf = gimple_ctypes.TypeLattice.list_suffix(elem)
                     ev_cast = gen._cast_for_list(vtype, v, suf)
                     gen._rt_void(f"mojo_list_set_{suf}", [f"{lp}", f"{idx64}", ev_cast])
                 else:
@@ -2939,7 +2948,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                             elif isinstance(_bft, str) and gimple_ctypes.TypeLattice.is_list(_bft):
                                 _blist = f"{obj_v}->{gimple_ctypes._safe_field(_bf)}"
                                 elem_b = gen._elem_of(_blist) or gen._elem_types.get(_blist) or 'int64_t'
-                                suf_b = _list_store_suffix(gen, vtype, elem_b, v)
+                                suf_b = gimple_ctypes.TypeLattice.list_suffix(elem_b)
                                 idx64_b = gen._cast('int64_t', idx_v)
                                 ev_cast_b = gen._cast_for_list(vtype, v, suf_b)
                                 gen._rt_void(f"mojo_list_set_{suf_b}", [_blist, f"{idx64_b}", ev_cast_b])
@@ -2958,7 +2967,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                                 elif gimple_ctypes.TypeLattice.is_list(_bft):
                                     _blist = f"{obj_v}->{gimple_ctypes._safe_field(_bf)}"
                                     elem_b = gen._elem_of(_blist) or gen._elem_types.get(_blist) or 'int64_t'
-                                    suf_b = _list_store_suffix(gen, vtype, elem_b, v)
+                                    suf_b = gimple_ctypes.TypeLattice.list_suffix(elem_b)
                                     idx64_b = gen._cast('int64_t', idx_v)
                                     ev_cast_b = gen._cast_for_list(vtype, v, suf_b)
                                     gen._rt_void(f"mojo_list_set_{suf_b}", [_blist, f"{idx64_b}", ev_cast_b])
@@ -3523,7 +3532,7 @@ def _gen_stmt_AugAssignStmt(gen, node):
                 ip = gen._cast('int64_t', f"{obj_v}")
                 lp = gen._coerce_to_type('int64_t', 'MojoList *', ip)
                 elem = gen._elem_of(obj_v)
-                suf = _list_store_suffix(gen, vtype, elem, v)
+                suf = gimple_ctypes.TypeLattice.list_suffix(elem)
                 idx64 = gen._new_val('int64_t', f"(int64_t) {idx_v}")
                 gen._rt_void(f"mojo_list_set_{suf}", [lp, idx64, f"{v}"])
         elif (isinstance(ot, str)
