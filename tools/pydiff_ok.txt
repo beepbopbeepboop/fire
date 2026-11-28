@@ -1,5 +1,6 @@
 # Programs in tools/pydiff_corpus that match CPython. May only grow.
 classes/01_basic_class.py
+classes/02_mixed_field_types.py
 classes/03_none_field_later_set.py
 classes/04_list_field_append.py
 classes/05_return_values.py
@@ -143,6 +144,7 @@ params/18_recursion_fib.py
 params/21_early_returns.py
 params/22_return_list_built_in_loop.py
 params/24_result_used_as_index.py
+params/25_int_float_division.py
 params/26_negative_floor_mod.py
 params/28_compose_named_functions.py
 params/31_varargs_sum.py

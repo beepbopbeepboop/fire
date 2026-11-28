@@ -1941,7 +1941,16 @@ _STATIC_TYPE_NAMES = {
     'SetExpr': 'set', 'NoneLiteral': 'NoneType',
 }
 _STATIC_CTYPE_NAMES = {'double': 'float', '_Bool': 'bool',
-                       'MojoDict *': 'dict', 'MojoSet *': 'set'}
+                       'MojoDict *': 'dict', 'MojoSet *': 'set',
+                       # A value whose C type is the word or a container
+                       # still has a Python type name. int64_t is ambiguous
+                       # in GENERAL (it also carries erased pointers), but
+                       # `type(x).__name__` had no answer at all for it and
+                       # printed the "<type>" placeholder, which is always
+                       # wrong. Literal/tuple shapes are named earlier, so
+                       # those keep their exact names.
+                       'int64_t': 'int', 'int': 'int',
+                       'MojoList *': 'list'}
 
 
 def _static_type_name(gen, arg) -> str:
