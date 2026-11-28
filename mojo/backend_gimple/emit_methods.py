@@ -113,15 +113,68 @@ def _dict_val_domain(ctype):
 # `_lower_method_call` below and `_struct_cname_by_id` in
 # GimpleGen.__init__.
 from mojo.middle.funcs_shared import _ctor_cname_via_module, _resolve_struct_cname
+# The module-member registry and the qualified-receiver resolvers. These were
+# read without being imported here — a NameError on any path that reached
+# them (the `mod.Class` dispatcher, the two-hop module call, the sibling
+# registration), invisible until one ran. Named explicitly rather than by a
+# star import: underscore-free names WOULD come through `import *`, which is
+# exactly why the omission went unnoticed.
 from mojo.middle.funcs_shared import (
-    module_member_is_struct, module_receiver_ref, register_module_member_function,
-    register_module_member_value, resolve_module_attr_ref)
+    _module_member_home, module_member_is_struct,
+    register_module_member_function, register_module_member_value,
+    resolve_module_attr_ref, module_receiver_ref,
+)
+
 
 # Sentinel for "this api entry has no `receiver` key at all", so a
 # missing key is distinguishable from a recorded empty string (which is a
 # real, meaningful verdict: a @staticmethod generator method has no receiver).
-# Same object identity the sibling consumer in cpp_core.py uses.
-_MISSING = object()
+# Imported from cpp_core at the one use site (module scope would cycle: that
+# module imports this one). The previous local `object()` here was a DIFFERENT
+# sentinel from the one cpp_core records, so the identity test could never
+# match.
+def _note_module_alias_struct_home(gen, binding: str, member: str) -> None:
+    """Pin `_imported_struct_home[member]` to the module a `binding.member`
+    reference resolves through.
+
+    A class reached by MODULE ALIAS (`elaborate.Elaborator()`,
+    `comptime_eval.ConformancePredicate(...)`) has no `from X import C`
+    registration, so `_imported_struct_home` has no entry for it in the
+    caller's temp_gen. The DEFINING module still emits the class's methods
+    under its home-qualified symbols (`elaborate_Elaborator___init__`) because
+    `_local_struct_names` wins there, and the call site then composed the BARE
+    `Elaborator___init__` — three implicit-declaration errors in the whole
+    closure. The receiver names the home, so record it before the constructor
+    or class-method call composes the symbol. `setdefault` keeps a genuine
+    `from X import C` registration (and a local class of the same name, which
+    `_struct_method_qualifier` checks first anyway) authoritative."""
+    _home = getattr(gen, '_imported_struct_home', None)
+    if not _home or not binding or not member:
+        return
+    if member in _home:
+        _ensure_module_alias_struct_typedef(gen, _as_str(_home[member]), member)
+        return
+    try:
+        _e = (getattr(gen, 'imported_symbols', None) or {}).get(binding)
+    except Exception:
+        _e = None
+    _m = _e.get('module') if isinstance(_e, dict) else None
+    if _m:
+        try:
+            _home[member] = _as_str(_m)
+        except Exception:
+            pass
+        _ensure_module_alias_struct_typedef(gen, _as_str(_m), member)
+
+
+def _ensure_module_alias_struct_typedef(gen, module: str, name: str) -> None:
+    """Queue the class's StructDef for THIS section's prototype pass.
+
+    One implementation, in emit_funcs (shared with `_struct_method_csym`,
+    which is the composer every call site goes through); this wrapper exists
+    so `_note_module_alias_struct_home` reads as one decision.
+    """
+    _ggf._ensure_struct_typedef_for_home(gen, module, name)
 
 
 # Module aliases bound in this compiler's own backend sources that name a
@@ -542,6 +595,47 @@ def _selfhost_sibling_member_kind(gen, module_name: str, method_name: str):
             or method_name in getattr(gen, 'func_return_types', {})):
         return 'func'
     return 'other'
+
+
+def _selfhost_container_subclass_marker(gen, module_name: str,
+                                       member_name: str) -> bool:
+    """Is `<module>.<member>` a class in a self-host sibling module whose base
+    is a builtin CONTAINER (`class _RuntimeKinded(list)`)?
+
+    Such a class has no C representation of its own. The value must stay the
+    container, and the subclass TAG is what a consumer tests
+    (`isinstance(kinds, _RuntimeKinded)` = "this list's slot kinds are only
+    known at run time"). A whole-closure compile cannot carry that tag on a
+    MojoList, and the weak stub this call used to reach answered a falsy 0 —
+    which every consumer already treats as "no static table" (`if not kinds:
+    return None` in `_struct_slot_kind_bytes`). The caller lowers the
+    construction to that same sentinel, so the compiled behavior does not move;
+    a real run-time list marker is a separate item (see doc/GIR.md)."""
+    _cache = getattr(gen, '_container_subclass_marker_cache', None)
+    if _cache is None:
+        _cache = {}
+        gen._container_subclass_marker_cache = _cache
+    _ck = module_name + '.' + member_name
+    if _ck in _cache:
+        return _cache[_ck]
+    _hit = False
+    try:
+        _hm = _module_member_home(gen, module_name, member_name, 'struct')
+        if not _hm:
+            _cache[_ck] = False
+            return False
+        _sd = gen._find_imported_struct(_as_str(_hm[1]), member_name)
+        if _sd is None:
+            return False
+        for _b in (getattr(_sd, 'bases', None) or []):
+            if _as_str(_b) in ('list', 'dict', 'set', 'frozenset',
+                               'tuple', 'str', 'bytes'):
+                _hit = True
+                break
+    except Exception:
+        return False
+    _cache[_ck] = _hit
+    return _hit
 
 
 def _register_sibling_module_member(gen, module_name: str, method_name: str,
@@ -3132,6 +3226,7 @@ def _lmc_generator_method(gen, node: gimple_ctypes.CallExpr, _gm_api, _recv_ot_r
     # recorded at registration — is the authority; a MISSING key is
     # refused rather than guessed, because guessing wrong here is a
     # silent argument shift.
+    from mojo.backend_gimple.cpp_core import _MISSING
     _gm_rcv = _gm_api.get('receiver', _MISSING)
     if _gm_rcv is _MISSING:
         raise gimple_exprtypes._UnsupportedGeneratorShape(
@@ -3372,6 +3467,16 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
     # generalized). Gated to this compiler's own `gimple*.py` sources
     # so it can never intercept a real stdlib module method.
     if _selfhost_sibling_member_kind(gen, module_name, method_name) is not None:
+        if _selfhost_container_subclass_marker(gen, module_name, method_name):
+            # A container-subclass marker (see the helper) is not a function
+            # and not a plain struct: constructing it into a struct pointer
+            # would hand a non-list to code that calls `set(kinds)`/
+            # `''.join(kinds)`. Lower to the falsy sentinel the consumers
+            # already read as "runtime kinds", after evaluating the argument
+            # for its side effects.
+            for _rk_a in node.args:
+                gen.lower_expr(_rk_a)
+            return 'int64_t', gen._new_val('int64_t', '0')
         # Pin the member's home to the sibling module the alias names AND
         # register the member itself, so bare-name resolution below can
         # qualify it even when that module is compiled later in a cycle
@@ -4938,6 +5043,24 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         gen._void_call('mojo_frame_clear', [('int64_t', gen._to_int64(_fc_t, _fc_v))])
         return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
 
+    # A compiler-internal container-subclass MARKER reached through a module
+    # alias (`ginf._RuntimeKinded(['int', 'str'])`): the class subclasses a
+    # builtin container, so the compiled value must stay a container and the
+    # subclass tag — which a MojoList cannot carry — is what the consumer
+    # tests to mean "no static kinds table". The weak stub this call used to
+    # reach answered a falsy 0, which those consumers already read as the same
+    # thing (`if not kinds: return None`), so lower to that sentinel and keep
+    # the compiled behavior exactly. See
+    # `_selfhost_container_subclass_marker`; a real run-time list marker is a
+    # separate item.
+    if (isinstance(func.obj, gimple_ctypes.IdentExpr)
+            and func.obj.name in gen.imported_symbols
+            and _selfhost_container_subclass_marker(gen, func.obj.name,
+                                                    func.member)):
+        for _rk_a in node.args:
+            gen.lower_expr(_rk_a)
+        return 'int64_t', gen._new_val('int64_t', '0')
+
     # `mod_a.Dialog(...)` — a QUALIFIED CONSTRUCTOR CALL: the receiver names
     # a real module marker and the member names a real, already-inlined
     # STRUCT, so this is `Dialog(...)` reached through its owning module,
@@ -4985,6 +5108,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         # `_alloc_`/`_init_`/`sizeof` trio for a type nothing defines,
         # which is what broke the stdlib sweep's `fmt.FormatStruct(...)` /
         # `fmt.Repr(...)` / `testing.assert_raises(...)` call sites.
+        _note_module_alias_struct_home(gen, func.obj.name, func.member)
         return gen._lower_struct_constructor(
             _ctor_cname_via_module(gen, func.obj.name, func.member),
             node.args, node.kwargs)
@@ -5008,6 +5132,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             and _qrecv.member in gen.struct_field_types
             and _qrecv.member not in gen.var_types
             and module_member_is_struct(gen, _qrecv.obj.name, _qrecv.member)):
+        _note_module_alias_struct_home(gen, _qrecv.obj.name, _qrecv.member)
         _qcls = _as_str(_ctor_cname_via_module(gen, _qrecv.obj.name, _qrecv.member))
         if _qcls in gen.struct_field_types:
             _qfunc = gimple_ctypes.MemberExpr(

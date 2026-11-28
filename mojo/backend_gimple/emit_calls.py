@@ -12051,6 +12051,16 @@ def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_s
     """`f(...)` that supplies fewer positional arguments than the callee declares: pads each missing slot with the parameter's recorded default, or a typed NULL for a pointer parameter.
 
     One arm of `_lower_named_call`, which tests the condition and calls this."""
+    # The ORIGINAL keyword expressions, so a literal kwarg whose lowered type
+    # is ambiguous (`None`/`False`/a nested container) is stored with its real
+    # kind by the one shared dict store (see `_pack_kwargs_dict`). Without a
+    # map this padding path asks for the type-only dispatch, which stores
+    # every `None` as int 0 and every nested dict as its address — and the
+    # name `kwarg_exprs` was previously read HERE, where nothing bound it
+    # (a NameError on the self-hosted closure's padding path).
+    _kwx: dict = {}
+    for _kwn_x, _kexpr_x in (getattr(node, 'kwargs', None) or []):
+        _kwx[_as_str(_kwn_x)] = _kexpr_x
     kwarg_values = list(kwarg_dict.values()) if kwarg_dict else []
     # Free-function param defaults: `def greet(name: String = "world")`
     # called as `greet()` must pad with "world", not NULL/0.
@@ -12113,7 +12123,7 @@ def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_s
             arg_pairs.append(_fwd_kw_pair if _fwd_kw_pair is not None
                               else ('MojoDict *',
                                     gen._pack_kwargs_dict(kwarg_dict,
-                                                          kwarg_exprs)))
+                                                          _kwx)))
             kwarg_values = []
             _pos += 1
             continue

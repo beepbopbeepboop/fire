@@ -8718,12 +8718,12 @@ class Interpreter:
                         if getattr(pval, '_is_some', False) or getattr(type(pval), '__name__', '') == 'Some':
                             matched = True
                             break
-                        if getattr(pval, '_is_none', False) or getattr(type(pval), '__name__', '') == 'NoneType' or value is None:
-                            if value is None or getattr(value, '_is_none', False):
+                        if getattr(pval, '_is_none', False) or getattr(type(pval), '__name__', '') == 'NoneType' or subject is None:
+                            if subject is None or getattr(subject, '_is_none', False):
                                 matched = True
                                 break
                             try:
-                                if value is None or str(value) == 'None':
+                                if subject is None or str(subject) == 'None':
                                     matched = True
                                     break
                             except Exception:
@@ -8740,17 +8740,17 @@ class Interpreter:
                                 args = getattr(pattern, 'args', []) or []
                                 if args:
                                     try:
-                                        if isinstance(value, object) and hasattr(value, '_value'):
-                                            payload = value._value
-                                        elif hasattr(value, 'value'):
-                                            payload = getattr(value, 'value')
+                                        if isinstance(subject, object) and hasattr(subject, '_value'):
+                                            payload = subject._value
+                                        elif hasattr(subject, 'value'):
+                                            payload = getattr(subject, 'value')
                                             if callable(payload):
                                                 try:
                                                     payload = payload()
                                                 except Exception:
                                                     pass
                                         else:
-                                            payload = value
+                                            payload = subject
                                         CONV = {'ref', 'out', 'mut', 'var', 'inout', 'borrowed', 'owned', 'deinit', 'read', 'imm'}
                                         bound = False
                                         for i, subpat in enumerate(args):
@@ -8796,7 +8796,7 @@ class Interpreter:
                                         pass
                                 break
                             if func.path == 'None':
-                                if value is None or getattr(value, '_is_none', False):
+                                if subject is None or getattr(subject, '_is_none', False):
                                     matched = True
                                     break
                                 continue
@@ -9502,7 +9502,7 @@ class Interpreter:
                         self._name = name
                         self.args = args
                     def __repr__(self):
-                        return f'.{name}{args}'
+                        return f'.{self._name}{self.args}'
                 # But we need to know if it's Some with args - this is tricky
                 # For pattern matching, return a callable or special marker
                 if name == 'Some':

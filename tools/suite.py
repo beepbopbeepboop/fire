@@ -478,6 +478,9 @@ MEASURED_PEAK_GB = {
     # process tree (550.7 s; an earlier partial run read 9.2 GB).
     'mojoc':                       (9.5, 'measured'),
     'stdlib-syntax':               (1.5,  'measured'),
+    # 2026-11-28: a pure-Python `symtable` read of the compiler's own sources,
+    # no build and no subprocess; 0.1 GB, 2.5 s.
+    'compiler-source-names-bound': (0.1,  'measured'),
     # 5.58 GB was this job's number until 2026-11-21, when the cause was found
     # rather than just measured: a single case compiled the compiler's WHOLE
     # import closure (147 MB of C, 681 s, 8.06 GB cold). It now compiles the
@@ -1995,6 +1998,16 @@ test('selfhost-sig-types-declared',
      desc='every struct type a _SELFHOST_SIGS row names is declared in a '
           'compiler-source module that does not define it (WordFacts: the '
           'mojoc / stdlib-dylib `unknown type name` failure)')
+# Every global name a compiler source reads must be bound somewhere. A
+# `NameError` in a branch only the whole-closure dump reaches is not a compile
+# error anywhere else, so it silently rolled a module compile back to source
+# inclusion (the closure's `_as_list` / `kwarg_exprs`). 0.1 GB, ~2.5 s, no
+# build, no cache.
+test('compiler-source-names-bound',
+     [PY, 'test_compiler_source_names_bound.py'], mem='tiny',
+     desc='every global name a compiler source reads is bound at module scope '
+          '(a NameError here silently rolls a closure module compile back to '
+          'source inclusion)')
 test('runtimediff', [PY, 'test_runtime_diff.py'], mem='tiny', cache=True,
      extra=GIMPLE_SOURCES + ['fire_compiler.py', 'myinterpreter.py', 'fire.py',
                              'test_runtime_diff.py'],
@@ -5611,6 +5624,7 @@ BUCKETS['check'].append('bootstrap-stage2-dumps-t-print')
 BUCKETS['check'].append('type-lattice-predicates')
 BUCKETS['check'].append('mojoc-implicit-default-conformance')
 BUCKETS['check'].append('trait-comptime-member-conformance-diagnostic')
+BUCKETS['check'].append('compiler-source-names-bound')
 
 # A name that is both a bucket and a test would make `suite.py <name>` mean
 # whichever one won the lookup, silently. There is no good reason to want one,

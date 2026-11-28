@@ -27,6 +27,7 @@ import build_stdlib_dylib as bsd
 import gimple_codegen
 from gimple_codegen import compile_linked
 from build_config import (find_gcc, find_gxx,
+                          optional_unit_cc, optional_unit_cc_flags,
                           optional_unit_compile_failed, optional_unit_libs,
                           optional_unit_source,
                           referenced_optional_runtime_units)
