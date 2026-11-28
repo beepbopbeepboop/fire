@@ -872,22 +872,30 @@ class and table: the definition's list went from
 `_pack_vararg_trailing_params`); in the small root the emitted prototype is now the extern's `_Bool` form.
 The whole-closure dump and the probe build remain the acceptance (the owner's `make bootstrap` is the gate).
 
-**Still red in that build (measured 2026-11-28, whole-closure dump + `gcc-mp-15 -fgimple`):**
-2 gcc errors, down from 7 at the previous commit (12, then 37, then 91 earlier in the session). Both
-are the SAME shape — a call before the declaration of a sibling module's free function:
+**The whole-closure C now COMPILES (measured 2026-11-28):** `python3 fire.py --dump-full fire.py`
+then `gcc-mp-15 -x c -fgimple -fsyntax-only -Iruntime -I. fire.ci` exits **0 with 0 errors** (91 at
+the start of this session, 7 at the previous commit). The dump itself prints no
+`# ERROR: compiling imported module` line and peaks at 8.3 GB (19.6 GB before `_as_list` was bound).
 
-- `mojo_backend_gimple_emit_infra_push_emit_frame` (`emit_stmts.py:7066`) and
-  `mojo_backend_gimple_emit_infra_restore_func_state` (`emit_calls.py:10382`): "implicit declaration of
-  function". The symbols are RIGHT (`_ba2192` on the call), and the definition/bridge exists later in the
-  TU (`emit_infra`'s section follows `emit_stmts`'s/`emit_calls`'s); only a prototype is missing before
-  the use. `_gmp_emit_imported_symbol_stubs` deliberately skips a symbol this TU defines
-  (`inline_defined`) — a second, independently-typed declaration once contradicted a definition — and
-  `_early_forwarders` emits the `_ba2192` bridge beside the DEFINITION, i.e. after the call. Next step:
-  have the caller's section emit the declaration/forwarder for the suffix IT hashed
-  (`_note_early_def_pts`'s own record at the call site), typed from the definer's `FunctionDef` the
-  way `module_member_function_csym` builds the symbol, into `_elaborated_externs` (spliced into
-  `parts` before the bodies). The return type is the one thing the call site cannot see without the
-  definition node; both of these are `-> None`, so `void`.
+The last class fixed: a module-alias call to an ANNOTATED (`-> None`) sibling helper emitted before
+its definition (`emit_infra.push_emit_frame` / `restore_func_state`). The imported-symbol stub pass
+skips a name this TU defines (`inline_defined`) — a second, independently-typed declaration once
+contradicted a definition — and `_early_forwarders` emits its bridge beside the DEFINITION, i.e.
+after the call. `_sibling_member_decl` now emits the `extern` for the symbol the call will name,
+before the bodies, from the caller's own hashed parameter list and the definer's `-> None`
+annotation (the one return type that needs no body inference). Narrow on purpose: an unannotated or
+value-annotated return needs the definition's own inference, and a wrong guess is a hard
+conflicting-types error.
+
+**Still open on the self-host path (none of these is a gcc error):**
+- 24 weak "unavailable in compiled mode" stub DEFINITIONS remain IN the artifact, including the four
+  `bugs/mid/GIR_selfhost_four_new_closure_stubs.md` names (`PRESENCE_WORD`, `_IDENT_CHARS`,
+  `_NONE_TYPE_MARKER`, `_WALK_AST_MAX_DEPTH`). They link (weak), but a run that reaches one gets 0
+  where the reference gets the constant; `tools/c_oracle.py check --closure` against `ba5afb8d4` is
+  the check, and it is the next self-host work item.
+- Stage 4 step 2 (`_elem_types` -> `Type`, guide in `bugs/hard/GIR_stage4_one_type_vocabulary.md`)
+  and stage 7 T8 (this document's own retirement) remain, per their own sections.
+- `make bootstrap` is the owner's acceptance and has not been run by an agent.
 
 Fixed in this round, each measured:
 - **The compiler-source `NameError` that silently rolled `gimple_codegen` back to source inclusion**

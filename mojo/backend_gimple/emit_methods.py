@@ -120,9 +120,10 @@ from mojo.middle.funcs_shared import _ctor_cname_via_module, _resolve_struct_cna
 # star import: underscore-free names WOULD come through `import *`, which is
 # exactly why the omission went unnoticed.
 from mojo.middle.funcs_shared import (
-    _module_member_home, module_member_is_struct,
-    register_module_member_function, register_module_member_value,
-    resolve_module_attr_ref, module_receiver_ref,
+    _module_member_home, module_member_function_csym,
+    module_member_is_struct, register_module_member_function,
+    register_module_member_value, resolve_module_attr_ref,
+    module_receiver_ref,
 )
 
 
@@ -595,6 +596,51 @@ def _selfhost_sibling_member_kind(gen, module_name: str, method_name: str):
             or method_name in getattr(gen, 'func_return_types', {})):
         return 'func'
     return 'other'
+
+
+def _sibling_member_decl(gen, module_name: str, member_name: str) -> None:
+    """Declare a `-> None` sibling member in THIS section before its call.
+
+    The inliner places an inlined sibling module's code AFTER the importer's,
+    so `ginf.push_emit_frame(...)` can precede its definition by thousands of
+    lines. `_gmp_emit_imported_symbol_stubs` deliberately skips a name this TU
+    defines (`inline_defined`) — a second, independently-typed declaration
+    once contradicted a definition — and `_early_forwarders` emits its bridge
+    beside the DEFINITION (after the call). Measured in the whole closure: the
+    two remaining gcc errors were exactly this shape.
+
+    Deliberately narrow: ONLY an explicit `-> None` annotation, whose emitted
+    return type is `void` without any body inference. An unannotated or
+    value-annotated return needs the definition's own inference (or a type the
+    caller may not know), and a wrong guess is a hard conflicting-types error.
+    The parameter list is the one the call site hashes, and the symbol is the
+    one the call will name, so the declaration and the bridge/definition it
+    faces agree by construction; `_elaborated_externs` is spliced into `parts`
+    before the function bodies."""
+    try:
+        _mm = module_member_function_csym(gen, module_name, member_name)
+        if not _mm:
+            return
+        _fs = _mm[3]
+        _ra = getattr(_fs, 'return_type', None)
+        if _ra is None:
+            return
+        if not (isinstance(_ra, gimple_ctypes.NoneLiteral)
+                or _as_str(_ra) in ('None', 'NoneType')):
+            return
+        _sym = _as_str(gen._func_csym(member_name))
+        _pts = _ggf._effective_param_types(gen, member_name)
+        if not _pts:
+            return
+        _params = ', '.join([_as_str(_p) for _p in _pts])
+        if not _params or '...' in _params:
+            return
+        _decl = f"extern void {_sym} ({_params});"
+        _elab = getattr(gen, '_elaborated_externs', None)
+        if _elab is not None and _decl not in _elab:
+            _elab.append(_decl)
+    except Exception:
+        pass
 
 
 def _selfhost_container_subclass_marker(gen, module_name: str,
@@ -3490,6 +3536,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
         # `_register_sibling_module_member`'s own docstring for why
         # `_note_own_func_home` alone is not enough.
         _register_sibling_module_member(gen, module_name, method_name)
+        _sibling_member_decl(gen, module_name, method_name)
         # A LOCAL of the member's own name (`label` the parameter beside
         # `build.label(gen, label, ...)`) would answer the bare name: the
         # re-dispatched call became a call THROUGH the local, a function-pointer
