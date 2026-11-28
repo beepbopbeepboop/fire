@@ -65,9 +65,28 @@ the pattern is what to look for in the next one):
 - an annotated `self.f: T = call()` field typed from the value (erased) instead of the annotation;
 - order dependence inside the import cycle (presence bits, parameter hashes).
 
-## Next step (updated)
+## Next step (updated 2026-11-28)
 
-Item 1 first (every function is wrong until it is fixed), then 2 and 3.
+The closure's own C no longer compiles, so the binary cannot be rebuilt to
+re-probe items 1-5 at all. That is upstream of every item below and is the
+next step, in this order:
+1. the extracted-helper symbol-hash mismatches (`elab_intu.py:1728`,
+   `offload.py:1834`, `emit_exprs.py:8274`, `emit_infra.py:1982` and
+   `5931/6006`, `build_stdlib_dylib.py:2027`) — the call site and the
+   definition infer different parameter types, which is
+   `bugs/GIR_type_solver.md`'s S4 class; fix one shape at a time and record
+   each in `doc/GIR.md`'s inventory;
+2. `module_gen.py:15144`'s `_bound` / `_vn` undeclared (a codegen bug, not a
+   hash one);
+3. `emit_calls.py:13494`'s `mojo_list_set_str` argument and `cpp_core.py:2720`'s
+   `Instr *` from `int`.
+`comptime_fn.py:175` (a parenthesised unary-minus operand) is FIXED
+(`_tagged_unary_neg` spells `-<temp>`), and the `GimpleGen` prototype conflict
+that failed the build before this is fixed in `funcs_shared._signature_ctypes`
++ `emit_funcs._gen_struct_method` (both read the frozen row; see
+`doc/GIR.md`). Once the closure compiles and the probe binary builds again,
+item 1 (the empty parameter signature) is the first runtime divergence to
+re-probe, then 2 and 3.
 (Old text:) Reduce item 3 first (it makes every function body empty): probe `def g(a): return a` /
 `def g(a): return 1`, find which return expression kinds are lost, then break in `gen_func` (lldb on
 `mojo_backend_gimple_emit_funcs_gen_func_*`) and read the `ret_type` and the lowered return value.
