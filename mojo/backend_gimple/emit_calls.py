@@ -6476,7 +6476,13 @@ def _lower_builtin_len(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         if (isinstance(_lit, gimple_ctypes.StringLiteral)
                 and not getattr(_lit, 'is_interpolated', False)
                 and not getattr(_lit, 'is_bytes', False)):
-            _cp = len(decode_c_escapes(_lit.value))
+            # A raw literal keeps its backslashes as characters, and the
+            # compiled string pool emits them doubled; decoding C escapes
+            # here counted r"\n" as one character where CPython says two.
+            if getattr(_lit, 'is_raw', False):
+                _cp = len(_lit.value)
+            else:
+                _cp = len(decode_c_escapes(_lit.value))
             return 'int64_t', gen._new_val('int64_t', str(_cp))
         # A word of unknown kind (`'w'` — bytes value, or `or` of bytes that
         # yields a word): dispatch at runtime through `mojo_len_word`.

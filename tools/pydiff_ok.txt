@@ -182,5 +182,6 @@ strings/34_int_base_float.py
 strings/35_bool_of_strings.py
 strings/36_build_string_loop.py
 strings/37_multiline_strings.py
+strings/38_escapes_len.py
 strings/39_char_count_dict.py
 strings/40_word_methods_mixed.py
