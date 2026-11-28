@@ -5026,8 +5026,8 @@ class GimpleGen:
     def _default_expr_to_pair(self, _dflt, cxx: bool = False, param_ctype=None) -> tuple:
         return ggc._default_expr_to_pair(self, _dflt, cxx=cxx, param_ctype=param_ctype)
 
-    def _pack_kwargs_slot_call(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread=False):
-        return ggc._pack_kwargs_slot_call(self, fname, fname_raw, arg_pairs, kwarg_dict, call_has_spread)
+    def _pack_kwargs_slot_call(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread=False, kwarg_exprs=None):
+        return ggc._pack_kwargs_slot_call(self, fname, fname_raw, arg_pairs, kwarg_dict, call_has_spread, kwarg_exprs)
 
     def _pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict: dict, call_has_spread=False):
         return ggc._pack_vararg_trailing_params(self, fname, fname_raw, arg_pairs, kwarg_dict, call_has_spread)
@@ -5044,8 +5044,8 @@ class GimpleGen:
     def _lower_varargs_pack(self, pack_args: list) -> tuple:
         return ggc._lower_varargs_pack(self, pack_args)
 
-    def _pack_kwargs_dict(self, kwarg_pairs) -> str:
-        return ggc._pack_kwargs_dict(self, kwarg_pairs)
+    def _pack_kwargs_dict(self, kwarg_pairs, kwarg_exprs=None) -> str:
+        return ggc._pack_kwargs_dict(self, kwarg_pairs, kwarg_exprs)
 
     def _build_call_args_for_candidate(self, chosen: dict, args: list, kwargs: list | None, defaults: dict | None=None) -> list:
         return ggc._build_call_args_for_candidate(self, chosen, args, kwargs, defaults)

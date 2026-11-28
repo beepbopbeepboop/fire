@@ -8997,6 +8997,7 @@ def _lower_set_literal(gen, node: gimple_ctypes.SetExpr) -> tuple[str, str]:
             gen._elem_types[t] = elem
     for el in node.elements:
         if _is_none_literal(el):
+            ginf.note_set_elem_kind(gen, t, 'n')
             gen._emit_call('void', '', 'mojo_set_add_none', [('MojoSet *', t)])
             continue
         et, ev = gen.lower_expr(el)
@@ -9004,9 +9005,11 @@ def _lower_set_literal(gen, node: gimple_ctypes.SetExpr) -> tuple[str, str]:
             # A bytes element needs its own set slot domain (tag 2), not the
             # int slot that stores raw pointers — otherwise `{b'a'}` and
             # `{b'a'}` are two different sets and `b'a' in s` never matches.
+            ginf.note_set_elem_kind(gen, t, 's')
             gen._emit_call('void', '', 'mojo_set_add_bytes',
                            [('MojoSet *', t), ('MojoBytes *', ev)])
         elif gimple_ctypes.TypeLattice.is_cstr(et):
+            ginf.note_set_elem_kind(gen, t, 'p')
             gen._emit_call('void', '', 'mojo_set_add_str', [('MojoSet *', t), ('char *', ev)])
         elif gimple_ctypes.TypeLattice.is_word(et) and not _provably_int_word(gen, el, ev):
             # `{_hn}` of a word of unknown kind: see mojo_set_add_word. Under
@@ -9014,8 +9017,10 @@ def _lower_set_literal(gen, node: gimple_ctypes.SetExpr) -> tuple[str, str]:
             # the self-hosted compiler's exception-descendant names sorted by
             # address and its `except (A, B, ...)` tag tests came out in a
             # different order from the reference compiler's.
+            ginf.note_set_elem_kind(gen, t, 'w')
             gen._emit_call('void', '', 'mojo_set_add_word', [('MojoSet *', t), ('int64_t', ev)])
         else:
+            ginf.note_set_elem_kind(gen, t, ginf.set_elem_kind_byte(et))
             ev64 = gen._to_int64(et, ev)
             gen._emit_call('void', '', 'mojo_set_add_int', [('MojoSet *', t), ('int64_t', ev64)])
     gen._note_fresh_result(t)

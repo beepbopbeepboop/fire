@@ -1160,3 +1160,79 @@ total 1009 → 1011, `--fix` refreshed the quoted figures.
 - `classes/21_str_and_repr` is a repr-QUOTING diff (`Point('a', None)`), not
   the None representation.
 The owner's `make bootstrap` remains the acceptance.
+
+## Status 2026-11-28 (the last container/set/kwargs None rows, and set.remove)
+
+The three first-diff `None` programs the previous entry left open are fixed,
+plus the `params/13` tuple-subscript corner; `classes/21`'s remaining diff is
+no longer None-related (see below).
+
+- **A tuple-target over an iterable whose item slots are only a RUNTIME fact
+  reads them BOXED.** `for k, v in pairs` with `pairs` a parameter (or any
+  value nothing has recorded slot types for) read both slots with
+  `mojo_list_get_int`; the item tuple's own kinds row — which travels with
+  the value — was never asked. The `_gen_for_list` tuple arm and the
+  comprehension twin now include "no slot record at all" in the condition
+  that selects the boxed reader (`mojo_list_get_boxed`, the identity for an
+  int slot), so `[("a", 1), ("b", None), ("c", "")]` unpacks `None` and `""`
+  as themselves and the dict-of-lists value list keeps their kinds
+  (`containers/20_dict_of_lists`; its `['']` group printed the empty string's
+  address for the same reason).
+- **A nested container slot read from such a tuple is marked
+  `boxed_container`**, the registry-dispatching renderer: `print(v)` of a dict
+  value from `sorted(kwargs.items())` went through
+  `mojo_cstr_or_int_str`, whose only container arm is a LIST, and printed the
+  dict's address (`nested 4310705712`).
+- **The `**kwargs` dict stores by EXPRESSION kind.** `_pack_kwargs_dict` had
+  only the lowered C type, and `None`, `False`, the integer 0 and a nested
+  container all lower to words that type cannot distinguish. It now takes the
+  original keyword-expression nodes and routes each value through the ONE
+  shared dict store (`emit_dict_int_value_store`), whose None/bool/word/
+  struct arms decide from the shape — `describe(x=None, y=False)` prints
+  `x None` / `y False`, `nested={"k": 0}` prints the dict
+  (`funcs/26_kwargs_sorted_items`). Both call paths (value and bare
+  statement) pass the node map.
+- **`f(**d, k=v)` merges instead of dropping the literal keywords.**
+  `_pack_kwargs_slot_call` treated any spread as "no packing"; with the
+  forwarded dict already at the callee's `**kwargs` slot, the literal
+  keywords were silently lost (`describe(**extra, o=[])` reported 2 entries
+  where CPython reports 3). The forwarded dict is now copied and the literal
+  keywords merged into it (`mojo_dict_copy` + `mojo_dict_update`), guarded on
+  the dict being exactly at that slot so a keyword naming a fixed parameter
+  still binds there.
+- **A set's elements keep their slot domains when materialized.** The
+  runtime `mojo_set_to_list` read tag 0 as int and EVERY other tag as a
+  string, so `None` became `""` and a bytes element a str; it now pushes each
+  element under its own kind through `_list_word_push`. A set whose `.add`
+  sites disagree in kind is marked per-slot (`ginf.note_set_elem_kind`, the
+  same "mixed literal" concept the list literal uses), and the key builder of
+  `sorted(x, key=f)` reads a per-slot-kinded list BOXED: `sorted({0, "",
+  None}, key=str)` now orders `['', 0, None]` instead of three empty keys
+  (`containers/26_set_add_discard`).
+- **`set.remove(x)` is implemented.** It had NO lowering at all and fell to
+  the dummy `0` stub — the argument was evaluated and the element stayed, so
+  `s.remove(None)` left `len(s)` at 3. Four runtime helpers
+  (`mojo_set_remove_{int,str,none,word}`) are discard + CPython's
+  `KeyError` when absent, and the method arm dispatches like `discard` with
+  the None domain explicit (`None` lowers to the bare 0, a different slot).
+- **A tuple word slot with a runtime kinds row is read boxed and marked
+  maybe-None.** `_ls_list`'s static per-slot-type arm (`_tuple_slot_types`,
+  which a returned tuple carries) shadowed the runtime-kinds arm and read
+  slot 0 with the plain accessor; `swap(None, 0)[0] is None` compared
+  `word == 0` and answered True. The read is `mojo_list_get_boxed` when the
+  list is kinded, and the static-kind int arm marks the result maybe-None, so
+  the identity test asks `mojo_word_is_none` (`params/13_return_tuple_unpack`).
+- **`repr()` of a kind-'p' BOX quotes it.** `mojo_repr_word` delegated every
+  box to `mojo_repr_boxed`, which is str() semantics by contract, so
+  `repr(self.x)` of a str field stored from an unannotated parameter printed
+  `Point(a, None)` where CPython prints `Point('a', None)`
+  (`classes/21_str_and_repr`). The `'p'` arm is `mojo_repr_str`; the `'s'`
+  arm keeps the already-quoted bytes repr.
+
+**Measured** on the shared tree (this round's final tree): see the commit's
+message for the corpus/stdlib/runner figures. `classes/21`'s remaining diff is
+the compiler's deliberate reflective FIELD dump for a struct with no
+`__repr__` (`Plain(5)`) where CPython prints `<... object at 0x...>`; that is
+a documented deviation of this backend (the same dump is what makes
+`repr(ast)` readable in the compiler's own tools), not a None-representation
+bug, and is left as-is.

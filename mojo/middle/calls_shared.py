@@ -639,7 +639,7 @@ def _resolve_overload(gen, candidates: list, args: list, kwargs: list | None) ->
                     f"candidates={[c['overload_id'] for c in ties]}")
     return ties[0]
 
-def _pack_kwargs_dict(gen, kwarg_pairs) -> str:
+def _pack_kwargs_dict(gen, kwarg_pairs, kwarg_exprs=None) -> str:
     """Build a real MojoDict from a call site's LITERAL keyword arguments,
     for a callee whose `**kwargs` parameter is a concrete `MojoDict *`
     (see _func_kwargs_slot / gen_func's param loop).
@@ -648,14 +648,28 @@ def _pack_kwargs_dict(gen, kwarg_pairs) -> str:
     (ctype, value) pair — re-lowering here would emit the argument
     expression's side effects a second time.
 
-    String values go through mojo_dict_set_str so the dict's own value
-    type is right (mojo_dict_set_int would store the char* as an integer
-    and later read it back as one), doubles through mojo_dict_set_double.
-    Everything else — ints, pointers — goes through mojo_dict_set_int, which _emit_call coerces,
-    matching how `d[k] = v` already lowers a subscript store."""
+    `kwarg_exprs` maps each name to the ORIGINAL expression node, when the
+    caller still has it. That is what lets the store go through the ONE
+    shared dict store (`emit_dict_int_value_store`), whose None/bool arms are
+    decided from the EXPRESSION: `None` and `False` both lower to the bare
+    word 0, and a nested container lowers to a pointer, so the lowered C type
+    alone cannot tell `describe(x=None)` (a `None` slot) from
+    `describe(x=0)` (an int slot) or `nested={"k": 0}` (a dict slot) from
+    `count=-1`. Without the node, every one of those was stored with
+    mojo_dict_set_int: `kwargs.items()` then reported `x 0` / `nested
+    <address>` where CPython prints `x None` / `nested {'k': 0}`
+    (`funcs/26_kwargs_sorted_items`).
+
+    With no node map (a forwarding dict whose caller did not keep the AST)
+    the type-only dispatch below is unchanged: string values go through
+    mojo_dict_set_str so the dict's own value type is right (mojo_dict_set_int
+    would store the char* as an integer and later read it back as one),
+    doubles through mojo_dict_set_double, everything else — ints, pointers —
+    through mojo_dict_set_int."""
     d = gen._rt_call('MojoDict *', 'mojo_dict_new', [])
     _val_ty = ''
     _kwp = kwarg_pairs if kwarg_pairs else {}
+    _kwx = kwarg_exprs if kwarg_exprs else {}
     for kname in _kwp:
         # Index the (ctype, value) pair, NOT `kt, kv = _kwp[kname]`: on the
         # self-hosted path the 2-tuple unpack lowers `_kwp[kname]` through
@@ -667,6 +681,13 @@ def _pack_kwargs_dict(gen, kwarg_pairs) -> str:
         kt = _as_str(_pair[0])
         kv = _pair[1]
         _val_ty = kt if not _val_ty or _val_ty == kt else 'int64_t'
+        if kname in _kwx:
+            # The one store: a str, a None, a bool, a double, a struct and a
+            # box-holding word each pick their own setter/kind there.
+            gen._emit_dict_int_value_store(
+                d, 'char *', f'"{gimple_ctypes._c_escape(kname)}"',
+                kt, kv, _kwx[kname])
+            continue
         if gimple_ctypes.TypeLattice.is_cstr(kt):
             gen._emit_call('void', '', 'mojo_dict_set_str',
                             [('MojoDict *', d), ('char *', f'"{gimple_ctypes._c_escape(kname)}"'),

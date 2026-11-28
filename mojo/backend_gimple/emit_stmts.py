@@ -6356,6 +6356,11 @@ def _gen_stmt_ExprStmt(gen, node):
         # Handle keyword arguments for regular function calls
         kwargs = getattr(node.value, 'kwargs', []) or []
         kwarg_dict = {kname: gen.lower_expr(kexpr) for kname, kexpr in kwargs}
+        # The ORIGINAL nodes, for the same reason the value-receiving call
+        # path keeps them: `None`/`False`/a container lower to words the C
+        # type cannot distinguish, and `_pack_kwargs_dict` needs the
+        # expression to pick the kind-aware setter.
+        _kwarg_exprs = {kname: kexpr for kname, kexpr in kwargs}
 
         # `def f(fixed, *args, trailing_kwonly=default, ...)` called as
         # a bare, value-discarding statement (e.g. importlib/_bootstrap.
@@ -6371,7 +6376,8 @@ def _gen_stmt_ExprStmt(gen, node):
         _call_has_spread = any(isinstance(_a, gimple_ctypes.UnaryOp) and _a.op in ('*', '**')
                                for _a in node.value.args)
         arg_pairs, kwarg_dict = gen._pack_kwargs_slot_call(
-            fname, raw_name, arg_pairs, kwarg_dict, _call_has_spread)
+            fname, raw_name, arg_pairs, kwarg_dict, _call_has_spread,
+            _kwarg_exprs)
         arg_pairs, kwarg_dict = gen._pack_vararg_trailing_params(
             fname, raw_name, arg_pairs, kwarg_dict, _call_has_spread)
 

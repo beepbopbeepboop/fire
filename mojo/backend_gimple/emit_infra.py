@@ -516,6 +516,15 @@ def _reset_func(gen, body: list = None, params: list = None,
     # can ask the runtime (`mojo_dict_repr_slot`) instead of printing the raw
     # int64_t word. Cleared/overwritten on reassignment.
     gen._dict_slot_reads: dict = {}
+    # name of a SET -> the element kinds its `.add(...)` call sites added, in
+    # source order. Kept so a set that ends up mixing kinds (an int beside a
+    # string and a None) can be marked as described PER SLOT rather than by
+    # one uniform element type: `sorted(s, key=str)` then reads each element
+    # by its own kind instead of trusting the LAST add's ctype (which read
+    # the int 0 and the None word as a NULL string — containers/26). The
+    # kinds are STATIC per call site, so a loop's one `add` contributes one
+    # entry; only "are they all the same?" is ever asked.
+    gen._set_elem_kinds: dict = {}
     # Values and locals known to hold a CLASS made at run time (`type(n, bases, ns)`) or an
     # INSTANCE of one (a call of such a class): `('v', temp)` / `('l', local)` -> 'class' |
     # 'inst'. A method call or `isinstance` on them goes to the class table, never to the
@@ -1079,6 +1088,7 @@ class FuncState:
         self.fs_dyn_word_locals: set = set()
         self.fs_dict_get_boxed_temps: set = set()
         self.fs_dict_slot_reads: dict = {}
+        self.fs_set_elem_kinds: dict = {}
         self.fs_rtobj_kinds: dict = {}
         self.fs_struct_formats: dict = {}
         self.fs_generator_var_api: dict = {}
@@ -1198,6 +1208,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_dyn_word_locals = gen._dyn_word_locals
     st.fs_dict_get_boxed_temps = gen._dict_get_boxed_temps
     st.fs_dict_slot_reads = gen._dict_slot_reads
+    st.fs_set_elem_kinds = gen._set_elem_kinds
     st.fs_rtobj_kinds = gen._rtobj_kinds
     st.fs_struct_formats = gen._struct_formats
     st.fs_generator_var_api = gen._generator_var_api
@@ -1327,6 +1338,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._dyn_word_locals = st.fs_dyn_word_locals
     gen._dict_get_boxed_temps = st.fs_dict_get_boxed_temps
     gen._dict_slot_reads = st.fs_dict_slot_reads
+    gen._set_elem_kinds = st.fs_set_elem_kinds
     gen._rtobj_kinds = st.fs_rtobj_kinds
     gen._struct_formats = st.fs_struct_formats
     gen._generator_var_api = st.fs_generator_var_api
@@ -4884,7 +4896,7 @@ def _mixed_scalar_binding_kind(gen, value, dict_val_types) -> str | None:
     # `"ab" * 3` out).
     _ak = arith_expr_kind(gen, value)
     if _ak is not None:
-        return 'double' if _ak == 'float' else 'int'
+        return 'double' if gimple_ctypes.TypeLattice.is_float(_ak) else 'int'
     if not t:
         return None
     if gimple_ctypes.TypeLattice.is_cstr(t):
@@ -6875,6 +6887,17 @@ def _convert_container_kind(gen, dst_type: str, src_type: str, value: str):
         return None
     if gimple_ctypes.TypeLattice.is_list(dst_type) and gimple_ctypes.TypeLattice.is_set(src_type):
         res = gen._call_expr('MojoList *', 'mojo_set_to_list', [('MojoSet *', value)])
+        # A set whose adds DISAGREE on the element kind has no single C
+        # element type; `mojo_set_to_list` records each slot's kind on the
+        # list instead, and marking it here is what makes the consumers that
+        # can read per slot (the key builder of a keyed sort, a computed
+        # subscript) ask the runtime rather than trust one accessor. Setting
+        # `_elem_types` as well would hand them the LAST kind added, which is
+        # how a mixed set's elements all read as their string pointer
+        # (`containers/26_set_add_discard`).
+        if gen._word_has_slot_kinds(value):
+            gen._word_mark_slot_kinds(res)
+            return res
         _e = gen._elem_of(value)
         if _e:
             gen._elem_types[res] = _e
@@ -7027,6 +7050,14 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
         return _dk
     if gimple_ctypes.TypeLattice.is_set(src_type):
         _sl = gen._call_expr('MojoList *', 'mojo_set_to_list', [('MojoSet *', value)])
+        # A set whose adds DISAGREE on the element kind is described per slot
+        # by the row `mojo_set_to_list` writes; marking the result tells the
+        # consumers that can read per slot to ask the runtime, and the
+        # uniform type below must NOT be set for it (it is the LAST kind
+        # added, and trusting it read an int 0 as a NULL string).
+        if gen._word_has_slot_kinds(value):
+            gen._word_mark_slot_kinds(_sl)
+            return _sl
         # Carry the set's element type onto the list, exactly as the dict
         # branch just above does for its keys. `set.to_list` only reboxes;
         # without this the list is untyped and every later consumer reads
@@ -8527,12 +8558,19 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
         # `Properties.dump`'s `[f"{key}: {value}" for (key, value) in
         # simple_properties.items()]` printed `tier: 0` / `escapes: 1` where
         # the `for` spelling prints `tier: None` / `escapes: False`.
+        slot_types = gen._tuple_slot_types.get(_iv)
+        pair_elem = gen._nested_elem_types.get(_iv, 'int64_t')
+        # Mirror `_gen_for_list`'s identical widening: NOTHING recorded this
+        # iterable's item slots (a parameter / call result), so the item may
+        # be a tuple whose slots' kinds are a RUNTIME fact (its kinds row
+        # travels with the value). `mojo_list_get_boxed` is the accessor that
+        # is right for both an int slot (identical word) and a None/str one.
         _compr_boxed_slots = (gen._word_has_slot_kinds(_iv)
                               or gen._word_has_slot_kinds(_as_str(_iv))
                               or is_dict_items
-                              or _as_str(_iv) in gen._dict_items_val_elems)
-        slot_types = gen._tuple_slot_types.get(_iv)
-        pair_elem = gen._nested_elem_types.get(_iv, 'int64_t')
+                              or _as_str(_iv) in gen._dict_items_val_elems
+                              or (slot_types is None
+                                  and _iv not in gen._nested_elem_types))
         slot_elems = []
         for i, vn in enumerate(var_names):
             if is_dict_items:
@@ -8631,6 +8669,10 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
                     # `mojo_repr_boxed` arm.
                     raw = gen._rt_call('int64_t', 'mojo_list_get_boxed', [_p, f"{i}"])
                     gen._word_mark_boxed(cv)
+                    # A nested container slot is its bare pointer, not a box;
+                    # the registry dispatch is the renderer that knows a dict
+                    # from an int (see `_gen_for_list`'s identical mark).
+                    gen._word_mark_boxed_container(cv)
                     build.assign(gen, f'{cv}', f'{raw}')
                 else:
                     raw = gen._rt_call('int64_t', 'mojo_list_get_int', [_p, f"{i}"])
@@ -9488,6 +9530,45 @@ def emit_dict_int_value_store(gen, dict_val: str, key_ctype: str, key_val: str,
     gen._emit_call('void', '', 'mojo_dict_set_' + _bs + _suffix,
                    [('MojoDict *', dict_val), (key_ctype, key_val),
                     ('int64_t', vv64)])
+
+
+def set_elem_kind_byte(ctype: str) -> str:
+    """The one-byte element kind an `.add(x)` / set-literature element
+    contributes, in the MOJO_KIND_* style the kinds rows use ('w' = a word
+    whose kind only the runtime knows). Used only to decide whether a set's
+    adds AGREE; the exact row is written by the runtime
+    (`mojo_set_to_list`)."""
+    if gimple_ctypes.TypeLattice.is_cstr(ctype):
+        return 'p'
+    if gimple_ctypes.TypeLattice.is_bytes(ctype):
+        return 's'
+    if gimple_ctypes.TypeLattice.is_double(ctype):
+        return 'd'
+    if gimple_ctypes.TypeLattice.is_bool(ctype):
+        return 'b'
+    if gimple_ctypes.TypeLattice.is_int_word(ctype):
+        return 'i'
+    return 'w'
+
+
+def note_set_elem_kind(gen, set_name: str, kind: str) -> None:
+    """Record that `set_name` received an element of `kind` (see
+    `set_elem_kind_byte`). When a set's adds DISAGREE, it is marked as a
+    container whose slots carry their own kinds: `mojo_set_to_list` writes
+    that exact row at run time, and a consumer that can read per slot (the
+    key builder of a keyed sort) then asks the runtime instead of trusting
+    the last kind's uniform accessor. That trust is what made all three
+    elements of `{0, "", None}` stringify as "" and left
+    `sorted(s, key=str)` in input order (`containers/26_set_add_discard`)."""
+    _nm = _as_str(set_name)
+    _ks = gen._set_elem_kinds.get(_nm)
+    if _ks is None:
+        _ks = []
+        gen._set_elem_kinds[_nm] = _ks
+    if kind not in _ks:
+        _ks.append(kind)
+    if len(_ks) > 1:
+        gen._word_mark_slot_kinds(_nm)
 
 
 # ── module-scope `globals()` ────────────────────────────────────────────────

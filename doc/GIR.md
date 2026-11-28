@@ -482,6 +482,18 @@ stage 7 has an oracle before it has a builder.
   every read is box-aware. If it has no informative evidence, nothing changes. An unannotated
   parameter is classified by the argument kinds at its call sites. Details and the next slice are in
   `bugs/mid/GIR_stage5c_none_representation.md`.
+  *Measured 2026-11-28.* Every corpus program whose FIRST differing line was a `None` representation
+  is closed, and the corpus is at **178 OK / 93 WRONG** of 288 (it was 60 OK of the 240 programs
+  measured when stage 5c started).
+  The last group was the CONTAINER-slot one: a tuple target over an iterable whose item slots are a
+  runtime fact now reads them boxed; the `**kwargs` dict stores by expression kind (`None`, a bool
+  and a nested container each keep their slot) and `f(**d, k=v)` merges instead of dropping `k`; a
+  set's materialized list keeps each element's domain (so `sorted({0, "", None}, key=str)` orders
+  `['', 0, None]`), and `set.remove` is implemented instead of silently doing nothing. What remains
+  is not a `None` representation: `classes/21_str_and_repr`'s `Plain` line is this backend's
+  deliberate reflective field dump for a class that defines no `__repr__` (CPython's default object
+  repr is `<... object at 0x...>`), and the cross-module per-file half is H2 in the stage-5c doc
+  (needs a build-order decision; not reachable from the corpus, which is single-file).
 - **Stage 6, counted loops (started 2026-11-14).** `gen._loop_head(idx, n,
   bb_cond, bb_body, bb_post, bb_after, stmt)` and `gen._loop_tail(idx,
   bb_cond, bb_post, bb_after, stmt)` (`emit_resolve.py`) are the skeleton of

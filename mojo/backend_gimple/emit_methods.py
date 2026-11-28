@@ -7567,6 +7567,11 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
     if method == 'add' and args:
         if (isinstance(args[0], gimple_ctypes.NoneLiteral)
                 or (isinstance(args[0], gimple_ctypes.IdentExpr) and args[0].name == 'None')):
+            # None is its own slot domain (tag 3), so it contributes a kind
+            # like every other add: `{0, None}` must be known to be MIXED or
+            # the materialized list is read through one uniform accessor and
+            # the 0 becomes a NULL string.
+            ginf.note_set_elem_kind(gen, ov, 'n')
             return gen._void_call('mojo_set_add_none', [('MojoSet *', ov)])
         at, av = gen.lower_expr(args[0])
         # Record the set's element type on the RECEIVER the same way a
@@ -7586,15 +7591,19 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
             # bytes elements live in their own slot domain (set tag 2), so
             # `s.add(b'a')` twice is still one element and `b'a' in s` hits —
             # an int slot would store the raw pointer and give both failures.
+            ginf.note_set_elem_kind(gen, ov, 's')
             if gimple_ctypes.TypeLattice.is_word_or_none(gen._elem_of(ov)):
                 gen._elem_types[ov] = 'MojoBytes *'
             return gen._void_call('mojo_set_add_bytes', [('MojoSet *', ov), ('MojoBytes *', av)])
         at, av = _set_str_elem_arg(gen, ov, at, av)
         if gimple_ctypes.TypeLattice.is_cstr(at):
+            ginf.note_set_elem_kind(gen, ov, 'p')
             return gen._void_call('mojo_set_add_str', [('MojoSet *', ov), ('char *', av)])
         if gimple_ctypes.TypeLattice.is_word(at) and not gen._word_is_int_word(av):
             # A word of unknown kind: see mojo_set_add_word.
+            ginf.note_set_elem_kind(gen, ov, 'w')
             return gen._void_call('mojo_set_add_word', [('MojoSet *', ov), ('int64_t', av)])
+        ginf.note_set_elem_kind(gen, ov, ginf.set_elem_kind_byte(at))
         av64 = gen._to_int64(at, av)
         return gen._void_call('mojo_set_add_int', [('MojoSet *', ov), ('int64_t', av64)])
     if method == 'discard' and args:
@@ -7606,6 +7615,27 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
             return gen._void_call('mojo_set_discard_word', [('MojoSet *', ov), ('int64_t', av)])
         av64 = gen._to_int64(at, av)
         return gen._void_call('mojo_set_discard_int', [('MojoSet *', ov), ('int64_t', av64)])
+    if method == 'remove' and args:
+        # `set.remove(x)` is discard + KeyError when absent. There was NO
+        # arm here at all: the call fell to the dummy `0` stub, so it
+        # evaluated its argument and silently did nothing — `s.remove(None)`
+        # left the element in place and `len(s)` unchanged
+        # (`containers/26_set_add_discard`, exit 0). Same accessor dispatch
+        # as `discard` above, with the `_none` domain handled explicitly:
+        # `None` lowers to the bare word 0, which the int arm would discard
+        # as the integer (a different slot domain).
+        if (isinstance(args[0], gimple_ctypes.NoneLiteral)
+                or (isinstance(args[0], gimple_ctypes.IdentExpr)
+                    and gimple_ctypes.TypeLattice.is_none_type(args[0].name))):
+            return gen._void_call('mojo_set_remove_none', [('MojoSet *', ov)])
+        at, av = gen.lower_expr(args[0])
+        at, av = _set_str_elem_arg(gen, ov, at, av)
+        if gimple_ctypes.TypeLattice.is_cstr(at):
+            return gen._void_call('mojo_set_remove_str', [('MojoSet *', ov), (at, av)])
+        if gimple_ctypes.TypeLattice.is_word(at) and not gen._word_is_int_word(av):
+            return gen._void_call('mojo_set_remove_word', [('MojoSet *', ov), ('int64_t', av)])
+        av64 = gen._to_int64(at, av)
+        return gen._void_call('mojo_set_remove_int', [('MojoSet *', ov), ('int64_t', av64)])
     if method == 'copy':
         return 'MojoSet *', gen._call_expr('MojoSet *', 'mojo_set_copy', [('MojoSet *', ov)])
     if method == 'clear':

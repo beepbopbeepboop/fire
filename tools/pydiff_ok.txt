@@ -35,6 +35,8 @@ containers/10_list_reverse_sort.py
 containers/11_in_list_needles.py
 containers/13_dict_empty.py
 containers/14_dict_str_int.py
+containers/20_dict_of_lists.py
+containers/26_set_add_discard.py
 containers/27_len_empty_kinds.py
 containers/28_list_equality_compare.py
 containers/31_zip_range_negstep.py
@@ -48,6 +50,7 @@ flow/02_and_or_operands.py
 flow/03_chained_and_or.py
 flow/04_ternary_mixed_types.py
 flow/05_chained_comparisons.py
+flow/06_is_none.py
 flow/08_while_break_continue.py
 flow/10_nested_break.py
 flow/11_range_step_countdown.py
@@ -64,6 +67,7 @@ flow/32_state_machine.py
 flow/34_none_then_list.py
 flow/35_global_constants.py
 flow/37_while_digits.py
+flow/38_short_circuit_side_effects.py
 funcs/01_nested_read_outer.py
 funcs/02_nonlocal_counter.py
 funcs/03_make_adder_factory.py
@@ -74,6 +78,7 @@ funcs/19_gen_loop_yield.py
 funcs/20_gen_list_and_next.py
 funcs/21_gen_two_yields_return.py
 funcs/22_gen_with_args.py
+funcs/26_kwargs_sorted_items.py
 funcs/27_normal_plus_varargs.py
 funcs/32_recursion_accumulator.py
 funcs/33_mutual_recursion_even_odd.py
@@ -130,6 +135,7 @@ params/07_kwargs_order.py
 params/09_empty_vs_full_list.py
 params/11_return_int_or_none.py
 params/12_return_str_or_none.py
+params/13_return_tuple_unpack.py
 params/14_list_of_strings_vs_ints.py
 params/16_bool_and_or_chain.py
 params/17_recursion_factorial.py

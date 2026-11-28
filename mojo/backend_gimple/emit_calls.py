@@ -4316,6 +4316,7 @@ def _lcx_generic_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] | No
             # `Set[Int](1, 2, 3)` in test/collections/test_set — the
             # pre-fix loop evaluated the arguments and DROPPED them,
             # silently constructing an empty set).
+            ginf.note_set_elem_kind(gen, t, ginf.set_elem_kind_byte(_as_str(at)))
             if gimple_ctypes.TypeLattice.is_int_word_or_bool(at):
                 gen._rt_void('mojo_set_add_int', [t, f"{av}"])
             elif gimple_ctypes.TypeLattice.is_cstr(at):
@@ -7836,13 +7837,26 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
         _kelem_t = 'double'
     elif elem and gimple_ctypes.TypeLattice.ends_in_star(elem):
         _kelem_t = elem
+    # A list that records its OWN per-slot kinds (a set materialized by
+    # `mojo_set_to_list`, a heterogeneous literal) must be read BOXED: its
+    # `_elem_of` is one uniform ctype — `char *` for a set holding a string
+    # beside an int and a None — so the plain accessor below read the int 0
+    # and the None word as a NULL `char *`, every key became "", and the
+    # `key=str` order was the input order (`sorted({0, "", None},
+    # key=str)`, containers/26_set_add_discard). The boxed word keeps each
+    # slot's kind, and `str()` renders it by that kind (see
+    # `_stringify_value`'s `_word_may_be_box` arm).
+    _kinds_vals = gen._word_has_slot_kinds(av)
+    if _kinds_vals:
+        _kelem_t = 'int64_t'
     keys = gen._new_temp('MojoList *')
     gen._rt_into(keys, 'mojo_list_new', [])
     klen = gen._rt_call('int64_t', 'mojo_list_len', [av])
     kidx = gen._new_val('int64_t', '(int64_t)0')
     bb_cond = gen._new_bb(); bb_body = gen._new_bb(); bb_after = gen._new_bb()
     gen._loop_head(kidx, klen, bb_cond, bb_body, '', bb_after, False)
-    _read64 = gen._rt_call('int64_t', 'mojo_list_get_int', [av, kidx])
+    _read64 = gen._rt_call('int64_t', 'mojo_list_get_boxed' if _kinds_vals
+                           else 'mojo_list_get_int', [av, kidx])
     if gimple_ctypes.TypeLattice.is_double(_kelem_t):
         _read = gen._rt_call('double', 'mojo_list_get_double', [av, kidx])
     elif gimple_ctypes.TypeLattice.is_word(_kelem_t):
@@ -7850,6 +7864,8 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
     else:
         _read = gen._coerce_to_type('int64_t', _kelem_t, _read64)
     gen._declare_var(_kvar, _kelem_t)
+    if _kinds_vals:
+        gen._word_mark_boxed(gen._cname(_kvar))
     gen._copy(f"{gen._cname(_kvar)}", f"{_read}")
     # The element is a TUPLE when the list records per-slot types for its
     # elements. Bind that record to the lambda's own parameter name for the
@@ -11703,7 +11719,7 @@ def _fill_named_slots_before_kwargs(gen, fname, fname_raw, fixed_pairs: list,
 
 
 def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
-                           call_has_spread=False):
+                           call_has_spread=False, kwarg_exprs=None):
     """Pack a call's LITERAL keyword arguments into the callee's own `**kwargs`
     slot (a real `MojoDict *`), and its surplus positionals into the `*args`
     list when it has one. A no-op unless `_func_kwargs_slot` records a
@@ -11716,10 +11732,32 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
     `go(1, scale=2)` as a statement passed the raw keyword VALUE where the
     `MojoDict *` belongs (`(MojoDict *)2.5`, a gcc error for a float; a wild
     dict pointer for an int). Returns `(arg_pairs, kwarg_dict)`; the dict is
-    emptied once packed."""
+    emptied once packed.
+
+    A call that is BOTH a `**d` spread and carries literal keywords —
+    `describe(**extra, o=[])` — is the exception to "no packing with a
+    spread": the forwarded dict already sits at the callee's `**kwargs` slot
+    (the last arg_pairs entry), and Python's answer is a NEW mapping of
+    `d`'s entries plus the literal ones. Without this the literal keywords
+    were silently DROPPED (the packing below is skipped for a spread and the
+    arity already matched, so no padding ran), and `describe(**extra,
+    o=[])` reported 2 entries where CPython reports 3
+    (`funcs/26_kwargs_sorted_items`). Guarded on the forwarded dict being
+    EXACTLY at the kwargs slot, so a literal keyword that names a fixed
+    parameter is still bound to that parameter by the padding path."""
     _kwslot_for_pack = gen._func_kwargs_slot.get(fname)
     if _kwslot_for_pack is None:
         _kwslot_for_pack = gen._func_kwargs_slot.get(fname_raw, -1)
+    if (call_has_spread and kwarg_dict and _kwslot_for_pack >= 0
+            and len(arg_pairs) == _kwslot_for_pack + 1
+            and gimple_ctypes.TypeLattice.is_dict(_as_str(arg_pairs[-1][0]))):
+        _lit = gen._pack_kwargs_dict(kwarg_dict, kwarg_exprs)
+        _dst = gen._rt_call('MojoDict *', 'mojo_dict_copy',
+                            [_as_str(arg_pairs[-1][1])])
+        gen._rt_void('mojo_dict_update', [_dst, _lit])
+        arg_pairs = list(arg_pairs)
+        arg_pairs[-1] = ('MojoDict *', _dst)
+        kwarg_dict = {}
     if _kwslot_for_pack >= 0 and not call_has_spread:
         # Whether the callee ALSO declares a real `*args` before its
         # `**kwargs` (the `f(self, *args, **kwargs)` forwarding pattern,
@@ -11750,7 +11788,8 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
             if _fill is not None:
                 _fixed_pairs = _fill.slot_pairs
                 kwarg_dict = _fill.left_kwargs
-        _packed_dict_pair = ('MojoDict *', gen._pack_kwargs_dict(kwarg_dict))
+        _packed_dict_pair = ('MojoDict *',
+                             gen._pack_kwargs_dict(kwarg_dict, kwarg_exprs))
         if _has_vararg:
             _lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
             _kind_bytes = []
@@ -12047,7 +12086,9 @@ def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_s
             continue
         if _kw_slot >= 0 and _pos == _kw_slot:
             arg_pairs.append(_fwd_kw_pair if _fwd_kw_pair is not None
-                              else ('MojoDict *', gen._pack_kwargs_dict(kwarg_dict)))
+                              else ('MojoDict *',
+                                    gen._pack_kwargs_dict(kwarg_dict,
+                                                          kwarg_exprs)))
             kwarg_values = []
             _pos += 1
             continue
@@ -12708,7 +12749,8 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         _call_has_spread = False
     else:
         arg_pairs, kwarg_dict = gen._pack_kwargs_slot_call(
-            fname, fname_raw, arg_pairs, kwarg_dict, _call_has_spread)
+            fname, fname_raw, arg_pairs, kwarg_dict, _call_has_spread,
+            {_ggc_as_str(_kn): _ke for _kn, _ke in kwargs})
 
     # `def f(fixed, *args, trailing_kwonly=default, ...)` — a vararg
     # followed by more (keyword-only) params but no `**kwargs`; see
@@ -14147,7 +14189,15 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                 # came back through a `return`
                 # (`gen._return_value_slot_kinds`).
                 return 'char *', gen._rt_call('char *', 'mojo_list_get_str_checked', [f"{ov}", idx64])
-            return 'int64_t', gen._rt_call('int64_t', 'mojo_list_get_int_checked', [f"{ov}", idx64])
+            # The slot's kind IS an int, so `is None` on it is False -- but
+            # the lowered test is `word == 0`, which is TRUE for the int 0.
+            # Marking the read "may be the None box" routes the identity
+            # test through `mojo_word_is_none`, whose raw-word answer is the
+            # correct False (`swap(None, 0)[0] is None` printed True,
+            # params/13_return_tuple_unpack).
+            _it = gen._rt_call('int64_t', 'mojo_list_get_int_checked', [f"{ov}", idx64])
+            gen._word_mark_maybe_none(_it)
+            return 'int64_t', _it
     # A tuple (or any list with per-slot C types recorded) subscripted at
     # a compile-time constant index: the slot's own C type is the answer.
     # This must run BEFORE the generic `_maybe_kinds_vals` boxed read,
@@ -14175,6 +14225,22 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                 return '_Bool', gen._cast(
                     '_Bool',
                     gen._rt_call('int64_t', 'mojo_list_get_int_checked', [f"{ov}", idx64]))
+            # A WORD slot of a tuple whose kinds are a RUNTIME row (a
+            # returned tuple, a heterogeneous literal) must be read BOXED,
+            # exactly as the `_word_has_slot_kinds` arm below does: this
+            # static record only names the C type, and for a mixed tuple the
+            # None slot is the shared box while the int slot is a bare word.
+            # The plain read handed both back as 0, so `swap(None, 0)[0] is
+            # None` (a bare 0) compared TRUE (params/13_return_tuple_unpack).
+            # The boxed read is the identity for an int slot, and the
+            # maybe-none mark routes the identity test through the box's
+            # kind instead of `word == 0`.
+            if (gimple_ctypes.TypeLattice.is_word(_sct)
+                    and gen._word_has_slot_kinds(ov)):
+                t = gen._rt_call('int64_t', 'mojo_list_get_boxed', [f"{ov}", idx64])
+                gen._word_mark_boxed(t)
+                gen._word_mark_maybe_none(t)
+                return 'int64_t', t
             t = gen._rt_call('int64_t', 'mojo_list_get_int_checked', [f"{ov}", idx64])
             if _sct and gimple_ctypes.TypeLattice.ends_in_star(_sct):
                 gen._actual_types[t] = _sct
@@ -14214,6 +14280,10 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
     if gen._word_has_slot_kinds(ov):
         t = gen._rt_call('int64_t', 'mojo_list_get_boxed', [f"{ov}", idx64])
         gen._word_mark_boxed(t)
+        # An int slot comes back as its raw word (not a box), so the
+        # identity test must ask the runtime rather than compare the word
+        # with 0 (see the static-kind arm above; same defect).
+        gen._word_mark_maybe_none(t)
         return 'int64_t', t
     if gimple_ctypes.TypeLattice.is_double(suf):
         t = gen._rt_call('double', 'mojo_list_get_double_checked', [f"{ov}", idx64])

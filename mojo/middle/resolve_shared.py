@@ -2349,9 +2349,9 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
                 _has_flt = False
                 for _kk in _ks:
                     _kk = _as_str(_kk)
-                    if _kk == 'int':
+                    if gimple_ctypes.TypeLattice.is_int(_kk):
                         _has_int = True
-                    elif _kk == 'float':
+                    elif gimple_ctypes.TypeLattice.is_float(_kk):
                         _has_flt = True
                 _str_word_conflict = _has_int or _has_flt
             except Exception:

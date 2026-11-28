@@ -9627,6 +9627,45 @@ void mojo_set_discard_str(MojoSet *s, char *v)
     _set_erase_slot(s, idx);
 }
 
+/* `set.remove(x)`: the DISCARD plus the half discard deliberately leaves out
+   — Python answers a missing element with `KeyError`, not a no-op. The codegen
+   had no lowering for `remove` at all (it fell to the dummy `0` stub), so
+   `s.remove(x)` evaluated its argument and did NOTHING: the element stayed and
+   `len(s)` was unchanged (`containers/26_set_add_discard`'s `s.remove(None)`
+   left the set at three elements instead of two, exit 0). One helper per
+   storage domain, mirroring the discard/contains pairs above; the message is
+   the element's own spelling, built on the stack because
+   `mojo_raise_key_error` copies it (and never returns). */
+void mojo_set_remove_int(MojoSet *s, int64_t v)
+{
+    if (!mojo_set_contains_int(s, v)) {
+        char buf[32];
+        snprintf(buf, sizeof buf, "%lld", (long long)v);
+        mojo_raise_key_error(buf);
+    }
+    mojo_set_discard_int(s, v);
+}
+
+void mojo_set_remove_str(MojoSet *s, char *v)
+{
+    if (!mojo_set_contains_str(s, v)) mojo_raise_key_error(v ? v : (char *)"None");
+    mojo_set_discard_str(s, v);
+}
+
+void mojo_set_remove_none(MojoSet *s)
+{
+    if (!mojo_set_contains_none(s)) mojo_raise_key_error((char *)"None");
+    mojo_set_discard_none(s);
+}
+
+void mojo_set_remove_word(MojoSet *s, int64_t w)
+{
+    if (!mojo_set_contains_word(s, w)) {
+        mojo_raise_key_error(mojo_cstr_or_int_str(w));
+    }
+    mojo_set_discard_word(s, w);
+}
+
 /* ── int/str view equivalence ──────────────────────────────────────────
  * MojoList and MojoDict each store one value word per entry, so their
  * `_get_int` / `_get_str` accessors are just two VIEWS of the same
@@ -17593,10 +17632,27 @@ MojoList *mojo_set_to_list(MojoSet *s) {
     int64_t *order = mojo_set_order_indices(s);
     for (int64_t oi = 0; oi < s->used; oi++) {
         int64_t i = order[oi];
+        /* Each element under the kind its SLOT TAG records, not the two-way
+         * int/str split this used to make: tag 3 (None) landed in the str
+         * arm and became the empty string, and tag 2 (bytes) became a plain
+         * str. That made `sorted({0, "", None}, key=str)` build the keys
+         * from words it could not tell apart — 0, the None word and a NULL
+         * str all compared as "" — and `sorted(s)` then rendered None as ''
+         * (`containers/26_set_add_discard`). `_list_word_push` writes the
+         * per-slot kinds row (the SAME representation a mixed list literal
+         * records), so every downstream reader — `mojo_list_get_boxed`, the
+         * container repr, a sort — sees the element's real kind; a copy or a
+         * sort inherits the row through `mojo_list_inherit_kinds`. */
         if (s->slots[i].tag == 0)
-            mojo_list_append_int(out, s->slots[i].val_i);
+            _list_word_push(out, 'i', s->slots[i].val_i, 'i');
+        else if (s->slots[i].tag == 2) {
+            MojoBytes *b = mojo_set_val_bytes(s, i);
+            _list_word_push(out, 's', (int64_t)(uintptr_t)b, 'i');
+        }
+        else if (s->slots[i].tag == 3)
+            _list_word_push(out, 'n', 0, 'i');
         else
-            mojo_list_append_str(out, s->slots[i].val_s);
+            _list_word_push(out, 'p', (int64_t)(uintptr_t)s->slots[i].val_s, 'i');
     }
     free(order);
     return out;
@@ -19167,6 +19223,21 @@ char *mojo_repr_word(int64_t v)
     if (mojo_is_re_match(v)) return mojo_re_match_repr(v);
     if (mojo_is_registered_bytes(v)) return mojo_bytes_repr((MojoBytes *)(intptr_t)v);
     if (!mojo_is_boxed(v) && mojo_boxed_is_str(v)) return mojo_repr_str((char *)(intptr_t)v);
+    /* A kind-'p' BOX is a str, and repr() QUOTES it; `mojo_repr_boxed` is
+     * str() semantics by contract (its callers are print/str/f-strings), so
+     * delegating a boxed str to it returned the bare text. `repr(self.x)` on
+     * a struct field holding a str printed `Point(a, None)` where CPython
+     * prints `Point('a', None)` (classes/21_str_and_repr): the field was
+     * stored from an unannotated parameter, which stage 5c hands over as the
+     * kind-'p' box. A kind-'s' box keeps `mojo_repr_boxed`'s bytes spelling,
+     * which is already the quoted `b'...'` form. */
+    if (mojo_is_boxed(v)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)v;
+        if (bx->kind == 'p')
+            return mojo_repr_str((char *)(intptr_t)bx->bits);
+        if (bx->kind == 's')
+            return mojo_bytes_repr((MojoBytes *)(intptr_t)bx->bits);
+    }
     return mojo_repr_boxed(v);
 }
 

@@ -2078,6 +2078,13 @@ MojoSet *mojo_set_copy(MojoSet *s);
 void     mojo_set_update(MojoSet *dst, MojoSet *src);
 void     mojo_set_discard_int(MojoSet *s, int64_t v);
 void     mojo_set_discard_str(MojoSet *s, char *v);
+/* `set.remove(x)`: discard when present, CPython's KeyError when absent
+ * (discard's documented difference). The codegen had no `remove` lowering and
+ * silently dropped the call. */
+void     mojo_set_remove_int(MojoSet *s, int64_t v);
+void     mojo_set_remove_str(MojoSet *s, char *v);
+void     mojo_set_remove_none(MojoSet *s);
+void     mojo_set_remove_word(MojoSet *s, int64_t w);
 /* A WORD of unknown kind (an `int64_t` the codegen could not type: a
  * value read out of a heterogeneous dict, an untyped loop variable). A
  * word that is soundly a string (`mojo_boxed_is_str`) is the string's own

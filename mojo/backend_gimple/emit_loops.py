@@ -2692,7 +2692,21 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
         _tuple_boxed_slots = (gen._word_has_slot_kinds(it_val)
                               or gen._word_has_slot_kinds(_as_str(it_val))
                               or it_val in gen._dict_items_val_elems
-                              or _as_str(it_val) in gen._dict_items_val_elems)
+                              or _as_str(it_val) in gen._dict_items_val_elems
+                              # NOTHING has recorded this iterable's item
+                              # slots (it arrived as a parameter or a call
+                              # result), so the item may be a tuple that
+                              # records its slots' kinds at RUNTIME -- a
+                              # tuple literal of mixed kinds does, and its
+                              # kinds row travels with the value through
+                              # calls. The boxed reader answers an int slot
+                              # with the identical word and every other slot
+                              # by its kind, so it is right either way;
+                              # without this `for k, v in pairs` over
+                              # [("a", 1), ("b", None), ("c", "")] read the
+                              # None as 0 and the "" as its address
+                              # (`containers/20_dict_of_lists`).
+                              or _fl_no_slot_record)
 
         def _emit_target_assign(ptr, vn, i, slot_elem, boxed_slots):
             """Assign slot `i` of the tuple at `ptr` to target name `vn` —
@@ -2738,6 +2752,17 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                 # slot BOXED so the target is spelled by its kind.
                 raw = gen._rt_call('int64_t', 'mojo_list_get_boxed', [_as_str(ptr), f"{i}"])
                 gen._word_mark_boxed(cvn)
+                # ...and a nested CONTAINER slot comes back from
+                # `mojo_list_get_boxed` as its bare POINTER (the runtime
+                # returns 'l' slots unboxed), so a `print(v)` of a dict value
+                # in `sorted(kwargs.items())` fell through to
+                # `mojo_cstr_or_int_str`, whose only container arm is a LIST —
+                # `nested 4310705712` where CPython prints `nested {'k': 0}`.
+                # The container-kind dispatch is the one renderer that asks the
+                # three registries, and its scalar fallback is the ordinary
+                # decimal/kind spelling, so it is right for an int slot too
+                # (`funcs/26_kwargs_sorted_items`).
+                gen._word_mark_boxed_container(cvn)
                 gen._copy(f"{cvn}", raw)
             else:
                 raw = gen._rt_call('int64_t', 'mojo_list_get_int', [_as_str(ptr), f"{i}"])
