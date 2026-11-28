@@ -155,6 +155,7 @@ params/38_mutual_recursion.py
 params/39_sorted_copy_vs_inplace.py
 strings/01_fstring_ints.py
 strings/02_fstring_floats.py
+strings/03_fstring_str_bool_none.py
 strings/04_fstring_expressions.py
 strings/05_fstring_width.py
 strings/06_fstring_align.py

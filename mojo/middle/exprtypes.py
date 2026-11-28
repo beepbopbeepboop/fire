@@ -819,6 +819,14 @@ def is_python_bool_expr(gen, node) -> bool:
 
     Best-effort by contract: a node nothing can type simply answers False,
     which is the pre-existing behaviour of every caller."""
+    # `and`/`or` return one of their OPERANDS, not a bool. When only one
+    # operand is bool-valued, the result can be a string/None/list, and
+    # formatting it as a bool printed the pointer's truthiness ("True")
+    # instead of the selected value (`off or 'fallback'` -> "fallback").
+    _op = getattr(node, 'op', None)
+    if _op in ('and', 'or') and hasattr(node, 'left') and hasattr(node, 'right'):
+        return (is_python_bool_expr(gen, node.left)
+                and is_python_bool_expr(gen, node.right))
     if isinstance(node, BoolLiteral):
         return True
     if isinstance(node, IdentExpr) and node.name in getattr(gen, '_bool_valued', ()):

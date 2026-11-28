@@ -3943,8 +3943,19 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
         #   bool or  ptr  -> short-circuit stores a truthy bool    -> unsafe
         _lp = gimple_ctypes.TypeLattice.ends_in_star(ltype)
         _rp = isinstance(_rq, str) and gimple_ctypes.TypeLattice.ends_in_star(_rq)
-        _bool_merge = ((_lp and gimple_ctypes.TypeLattice.is_bool(_rq))
-                       or (gimple_ctypes.TypeLattice.is_bool(ltype) and _rp and node.op == 'or'))
+        # A STRING is different: its VALUE is almost always wanted
+        # (`off or 'fallback'`, `path or '-O0'`). Coercing it to a bool threw
+        # the string away and answered True for every non-empty one. Use the
+        # mixed-word path below instead, which keeps the selected value:
+        # the bool arm boxes itself and the str arm is a pointer, and prints
+        # and comparisons ask the runtime for the word's kind.
+        _bool_ptr = ((_lp and gimple_ctypes.TypeLattice.is_bool(_rq))
+                     or (gimple_ctypes.TypeLattice.is_bool(ltype) and _rp and node.op == 'or'))
+        _bool_str = ((gimple_ctypes.TypeLattice.is_bool(ltype)
+                      and gimple_ctypes.TypeLattice.is_cstr(_rq))
+                     or (gimple_ctypes.TypeLattice.is_cstr(ltype)
+                         and gimple_ctypes.TypeLattice.is_bool(_rq)))
+        _bool_merge = _bool_ptr and not _bool_str
         if _bool_merge:
             res_type = '_Bool'
         # A string on one side and a word of unknown kind on the other
@@ -3962,9 +3973,10 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
                   or gimple_ctypes.TypeLattice.is_c_int(ltype))
         _rword = (gimple_ctypes.TypeLattice.is_word(_rq)
                   or gimple_ctypes.TypeLattice.is_c_int(_rq))
-        _mixed_word = (not _bool_merge
-                       and ((gimple_ctypes.TypeLattice.is_cstr(ltype) and _rword)
-                            or (_lword and gimple_ctypes.TypeLattice.is_cstr(_rq))))
+        _mixed_word = ((not _bool_merge
+                        and ((gimple_ctypes.TypeLattice.is_cstr(ltype) and _rword)
+                             or (_lword and gimple_ctypes.TypeLattice.is_cstr(_rq))))
+                       or (_bool_str and not _bool_merge))
         # A `_Bool` against a word of unknown kind (`gen.is_generator or
         # getattr(fn, 'is_async', False)`): the result is a word that holds
         # the bool OR the attribute, so it is one of unknown kind too. And a
