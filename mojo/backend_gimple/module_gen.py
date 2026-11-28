@@ -12009,6 +12009,29 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
         # so test `_sn` — this loop's own key — and not `safe`.
         if _sn in self._imported_global_accessors:
             continue
+        # A module-level GLOBAL is never a function, whatever section is being
+        # emitted. Its only correct lowering is the defining module's
+        # `<mod>__mojo_global_get_<name>` accessor; a weak
+        # `int64_t NAME (...)` definition here is dead code in the artifact and
+        # a silent 0 if anything ever reached it. The whole closure carried
+        # exactly four of these — `PRESENCE_WORD`, `_IDENT_CHARS`,
+        # `_NONE_TYPE_MARKER`, `_WALK_AST_MAX_DEPTH` (the four names a
+        # since-deleted closure-stub bug doc carried) — because
+        # `imported_symbols` is the ROOT's shared table and this pass walks it
+        # in EVERY section, while `_imported_global_accessors` is per-gen and
+        # only a module that actually READS the global registers one. The four
+        # reads all go through their accessors in their own sections; the
+        # stubs were emitted in unrelated sections that merely inherited the
+        # entries. A read in a gen with no accessor is a hard, honest
+        # undeclared-symbol error at that read site, which is the disposition
+        # the accessor-map comment above already chose over a wrong 0.
+        # The test is the export entry's own SHAPE (`c_return_type` and no
+        # `signature`) as well as its `kind`, because a function-scoped import
+        # scan can copy the entry without `kind`.
+        if (sym_info.get('kind') == 'global_var'
+                or (sym_info.get('c_return_type') is not None
+                    and not sym_info.get('signature'))):
+            continue
         # The `'signature' not in sym_info` escape hatch is LOAD-BEARING, not
         # an oversight: for a symbol this whole program defines but the module
         # being emitted only IMPORTS, the definition's own forward-declaration

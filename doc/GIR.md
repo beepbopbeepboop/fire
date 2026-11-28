@@ -887,14 +887,19 @@ annotation (the one return type that needs no body inference). Narrow on purpose
 value-annotated return needs the definition's own inference, and a wrong guess is a hard
 conflicting-types error.
 
+**The artifact also carries NO weak "unavailable in compiled mode" stub DEFINITION any more**
+(measured 2026-11-28, same dump): `tools/c_oracle.py`'s own `STUB` regex finds 0. The last four were
+module-level GLOBALS stubbed as functions in sections that merely inherited the ROOT's shared
+`imported_symbols` entry (`PRESENCE_WORD`, `_IDENT_CHARS`, `_NONE_TYPE_MARKER`,
+`_WALK_AST_MAX_DEPTH` — the four names a since-deleted closure-stub bug doc carried).
+`_gmp_emit_imported_symbol_stubs` now skips every global-shaped entry, whatever section emits it: a
+global's only lowering is its defining module's accessor, the four read sites all use theirs, and a
+read in a gen that could not register one is a hard undeclared-symbol error at that site rather than
+a wrong 0.
+
 **Still open on the self-host path (none of these is a gcc error):**
-- 24 weak "unavailable in compiled mode" stub DEFINITIONS remain IN the artifact, including the four
-  `bugs/mid/GIR_selfhost_four_new_closure_stubs.md` names (`PRESENCE_WORD`, `_IDENT_CHARS`,
-  `_NONE_TYPE_MARKER`, `_WALK_AST_MAX_DEPTH`). They link (weak), but a run that reaches one gets 0
-  where the reference gets the constant; `tools/c_oracle.py check --closure` against `ba5afb8d4` is
-  the check, and it is the next self-host work item.
-- Stage 4 step 2 (`_elem_types` -> `Type`, guide in `bugs/hard/GIR_stage4_one_type_vocabulary.md`)
-  and stage 7 T8 (this document's own retirement) remain, per their own sections.
+- Stage 4 step 2 (`_elem_types` -> `Type`, guide in `bugs/hard/GIR_stage4_one_type_vocabulary.md`).
+- Stage 7 T8: this document's own retirement, gated on the stages above it.
 - `make bootstrap` is the owner's acceptance and has not been run by an agent.
 
 Fixed in this round, each measured:

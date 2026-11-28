@@ -34,7 +34,9 @@ main tree with `python3 tools/suite.py -j1 mojoc selfhost` (no clean export need
 - The suite's interpreter here is python 3.15 (`/opt/homebrew/opt/python@3.15`); the direct builds in
   the earlier sessions used 3.14. Same answers so far; keep it in mind if a difference appears.
 - Closure dump with weak stubs (`PRESENCE_WORD`, `_IDENT_CHARS`, `_NONE_TYPE_MARKER`,
-  `_WALK_AST_MAX_DEPTH`) is a separate defect: `bugs/mid/GIR_selfhost_four_new_closure_stubs.md`.
+  `_WALK_AST_MAX_DEPTH`) was a separate defect: module-level globals stubbed as functions in sections
+  that inherited the ROOT's shared `imported_symbols` entry. Fixed 2026-11-28 (the stub pass now skips
+  every global-shaped entry; the closure's own `STUB` census is 0).
 
 ## Status
 
