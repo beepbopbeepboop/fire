@@ -7039,7 +7039,10 @@ int64_t mojo_ord(char *s) {
      * < 0x110000 on any target this runs on). */
     if (v <= 0x10FFFFULL) return (int64_t)v;
     if (!s[0]) return 0;
-    return (int64_t)(unsigned char)s[0];
+    /* A str is UTF-8, and ASCII is only the 1-byte case: the byte read here
+     * answered 0xC3 (195) for "é" where Python's ord() is 233. Delegate to
+     * the codepoint decoder the codepoint-iterator helpers already use. */
+    return mojo_str_first_codepoint(s);
 }
 
 char *mojo_chr(int64_t code) {

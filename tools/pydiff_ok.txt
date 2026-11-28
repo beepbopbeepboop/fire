@@ -176,6 +176,7 @@ strings/27_count_zfill_justify.py
 strings/28_partition_splitlines.py
 strings/29_slicing.py
 strings/31_in_concat_repeat.py
+strings/32_ord_chr_iterate.py
 strings/34_int_base_float.py
 strings/35_bool_of_strings.py
 strings/36_build_string_loop.py
