@@ -6041,10 +6041,33 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     seen_varargs = False
     _m_boxed = ((getattr(gen, '_param_box_names', None) or {}).get(
         method_full_name) or ())
+    # The self-hosted compiler's frozen `class GimpleGen` signature table is
+    # authoritative for this synthetic class, exactly as it is for the method
+    # EXTERNS (`gen_module_impl`'s `_imported_typedef_structs` loop installs
+    # the same rows). The definition's parameter loop below otherwise prefers
+    # `func_param_types[<Struct>_<method>]`, which a pass can have filled
+    # before the table existed / with its own inference — that is how
+    # `GimpleGen__pack_kwargs_slot_call` got an `int64_t call_has_spread`
+    # definition and a `_Bool` extern (two prototypes, a hard gcc error in
+    # the whole closure; `_pack_vararg_trailing_params` was the same).
+    # Reading the row HERE, where the emitted prototype is built, makes the
+    # definition agree by construction.
+    _fz_pcs = None
+    if _as_str(struct_name) == 'GimpleGen':
+        _fz_all = getattr(gen, '_selfhost_gimplegen_sigs', None)
+        if _fz_all:
+            _fz_row = _fz_all.get(f"GimpleGen_{_as_str(node.name)}")
+            if _fz_row:
+                _fz_pcs = _as_list(_fz_row[1])
     for i, (pname, ptype) in enumerate(node.params):
         # Strip Mojo parameter modifiers (inout, borrowed, etc.)
         bare = gimple_ctypes._strip_mojo_param_modifiers(pname.lstrip('*'))
-        if pname == 'self':
+        _fz_ctype = None
+        if _fz_pcs is not None and i < len(_fz_pcs):
+            _fz_ctype = _as_str(_fz_pcs[i])
+        if _fz_ctype is not None:
+            ctype = _fz_ctype
+        elif pname == 'self':
             ctype = f"{struct_name} *"
         elif pname.startswith('**'):
             # **kwargs: a real MojoDict* parameter (forwarding pattern)

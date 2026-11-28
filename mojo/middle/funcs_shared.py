@@ -112,7 +112,19 @@ def _resolve_reexported_closure_func(gen, module: str, name: str, _depth: int = 
     _stmts = None
     try:
         _pi = gen._parsed_import(module)
-        _stmts = _pi[2] if _pi else None
+        # An if/else rather than `_pi[2] if _pi else None`: the ternary's
+        # None arm makes the codegen treat the result as a MIXED word and
+        # mark it a tagged box, and this function's `_stmts` is also bound to
+        # a list below (`parse_module_source`), so the store refused the whole
+        # module ("a name bound to a container ... and also to a tagged
+        # generator word ... refused"). The two branch stores keep the
+        # subscript's own word type (a list pointer slot) and the None as the
+        # NULL of that slot -- the DECISION's refs-only rule -- and the
+        # closure stops falling back to source for this module.
+        if _pi:
+            _stmts = _pi[2]
+        else:
+            _stmts = None
     except Exception:
         _stmts = None
     if not _stmts:
@@ -183,6 +195,19 @@ def _signature_ctypes(gen, params, node, self_struct=None, sentinel='...') -> li
     # are unique Python method names (no overload ids), which is why the key is
     # the bare `GimpleGen_<name>`.
     _fz_sigs = getattr(gen, '_selfhost_gimplegen_sigs', None)
+
+    # The DEFINITION of a GimpleGen method reaches this function from
+    # `_def_param_ctypes`/`_commit_home_def_pts` with NO `self_struct` (the
+    # caller has a FunctionDef, not a StructDef), but `_current_struct_name`
+    # IS set while that method's body is being emitted. Without this second
+    # test the definition kept its own inference (`int64_t` for a
+    # `= False` parameter and for `arg_pairs`) while the extern used the
+    # frozen row (`_Bool`, `MojoList *`): the same symbol with two
+    # prototypes, which is a hard gcc error in the whole closure.
+    if (not (self_struct and _as_str(self_struct) == 'GimpleGen')
+            and _fz_sigs
+            and _as_str(getattr(gen, '_current_struct_name', '')) == 'GimpleGen'):
+        self_struct = 'GimpleGen'
     if _fz_sigs and self_struct and _as_str(self_struct) == 'GimpleGen':
         _fz_row = _fz_sigs.get(f"GimpleGen_{_as_str(node.name)}")
         if _fz_row:

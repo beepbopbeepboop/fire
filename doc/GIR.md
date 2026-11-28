@@ -861,12 +861,27 @@ introduced them). The frozen `class GimpleGen` signature table
 method EXTERNS but never for the DEFINITION, whose parameter list comes from
 `funcs_shared._signature_ctypes`. That function now answers the frozen row for a `GimpleGen` method when the
 table exists (the self-host root compile), so the definition, the extern and every call site read the same list
-by construction. Measured on the real class and table: the definition's list went from
+by construction. Two sites are covered because the DEFINITION reaches the signature from two places:
+`_signature_ctypes` (the symbol suffix and the shared registry; its `self_struct` is None on the
+`_def_param_ctypes` path, so `gen._current_struct_name == 'GimpleGen'` is the second gate) and the
+prototype loop in `emit_funcs._gen_struct_method`, which otherwise prefers
+`func_param_types[<Struct>_<method>]` and can be filled by an earlier inference. Measured on the real
+class and table: the definition's list went from
 `[GimpleGen *, int64_t, int64_t, int64_t, MojoDict *, int64_t, int64_t]` to the extern's
 `[GimpleGen *, int64_t, int64_t, MojoList *, MojoDict *, _Bool, int64_t]` (and likewise for
-`_pack_vararg_trailing_params`). A small root that imports `gimple_codegen` and the backend emits matching
-extern/definition pairs for both methods, and the override is exercised 2,520 times in that dump. The
-whole-closure dump and the probe build remain the acceptance (the owner's `make bootstrap` is the gate).
+`_pack_vararg_trailing_params`); in the small root the emitted prototype is now the extern's `_Bool` form.
+The whole-closure dump and the probe build remain the acceptance (the owner's `make bootstrap` is the gate).
+
+**Still red in that build (measured 2026-11-28, after the prototype fix):** the closure's own C compiles with
+other gcc errors, each a separate defect and none introduced by the fix:
+`cpp_core.py:2720` (`assignment to 'Instr *' from 'int'`), `elab_intu.py:1728` and `offload.py:1834` and
+`emit_exprs.py:8274` and `emit_infra.py:1982` and `build_stdlib_dylib.py:2027` (a call to an extracted helper
+whose symbol hash differs from the definition's — the class `GIR_type_solver.md` S4 takes over),
+`emit_infra.py:5931/6006` (`mixed_field_names` hash mismatch plus a conflicting return type),
+`module_gen.py:15144` (`_bound` / `_vn` undeclared), `emit_calls.py:13494` (`mojo_list_set_str` argument),
+`comptime_fn.py:175` (`expected expression before '('`). The closure
+oracle (`tools/c_oracle.py check --closure`) and the probe build report them per round; they are the next
+self-host work items, not stage 5c.
 
 The type solver (`bugs/GIR_type_solver.md`) is the long-term direction for every signature, field and local type
 (stages S1-S6). S1 is the first consumer. S4 takes over the overload hash's parameter types, and S6 is the unboxing stage.
