@@ -873,39 +873,40 @@ class and table: the definition's list went from
 The whole-closure dump and the probe build remain the acceptance (the owner's `make bootstrap` is the gate).
 
 **Still red in that build (measured 2026-11-28, whole-closure dump + `gcc-mp-15 -fgimple`):**
-12 gcc errors, down from 37 and from the 91 measured before the annotation batch. The remaining entries
-are two classes plus two single sites:
-- **Imported class shape** (8): `myinterpreter.py`'s `unknown_decl_check__Scan__value/node/strs/
-  bind_alias_target/__init__` undeclared (an imported class instance whose own per-file typedef is the
-  opaque `{int64_t __mojo_type_id; int _dummy;}` — its fields are not published), and
-  `Elaborator___init__`, `Elaborator_elaborate_overload_call`, `ConformancePredicate___init__` called
-  with no declaration in `emit_infra.py`. This is the cross-module H2 item of the stage-5c doc: the
-  class's shape (fields and method externs) has to be exported to the importing unit.
-- **Extracted-helper symbol-hash mismatch** (2): `_seed_out_res_factory` (elab_intu.py, whose call site
-  also assigns the `int`-returned call to a `MojoDict *`) and `_offload_module_inner` (offload.py). The
-  class `bugs/GIR_type_solver.md`'s S4 takes over; both have many parameters whose call-site inference
-  and definition inference disagree.
-- `emit_calls.py:13494` (`passing argument 3 of mojo_list_set_str from incompatible pointer type`).
+7 gcc errors, down from 12 (and 91 at the start of this session). The remaining entries:
+- **Imported class reached by MODULE ALIAS** (3): `Elaborator___init__`,
+  `Elaborator_elaborate_overload_call`, `ConformancePredicate___init__` called with no declaration in
+  `emit_infra.py`. The classes ARE materialized (fields and typedef are real) and their methods ARE emitted —
+  under their home-qualified names (`elaborate_Elaborator___init__`,
+  `mojo_middle_comptime_ConformancePredicate___init__`) — but the call site is lowered while
+  `_imported_struct_home` has no entry for the class, so `_struct_method_csym` composes the BARE name. The
+  call is inside a function-local `import elaborate` (`comptime_eval` is a module-scope alias), and the
+  class's materialization happens in another temp_gen/order. Next step: record the home from the module
+  alias at the call site (the `mod.Class` spelling names it) or from the shared export registry before the
+  constructor lowers.
+- **`_seed_out_res_factory`** (2: the implicit call and the `int`-result assignment to a `MojoDict *`),
+  **`_offload_module_inner`** (1): call-site vs definition parameter-list inference still disagree; the
+  many-parameter S4 class.
+- **`mojo_list_set_str` argument** (1, `lower_struct_constructor`): `arg_pairs[_ai] = (_want, _cv)` — the
+  tuple `(_want, _cv)` is built as a (str, str) tuple and the store into `arg_pairs` picks `set_str` while
+  the value is the tuple's `MojoList *`. `_list_store_suffix` (this round) now prefers an int-word slot when
+  the lowered value is a container or its temp is declared one, which fixed a corpus program
+  (`strings/21_print_args_sep_end`) but not this site — the tuple's lowered TYPE here reports `char *`
+  (the joined slot type) while its temp is `MojoList *`, so the store path never sees a container.
 
 Fixed since the earlier measurement, each measured:
-- the `GimpleGen` prototype conflict (definition and extern both read the frozen row);
-- the `funcs_shared` source-inclusion fallback (the ternary-tagged capture);
-- `comptime_fn.py:175`'s parenthesised unary-minus operand;
-- `module_gen.py:15144`'s transitive-capture seed (`_bound`/`_vn`);
-- `_literal_needs_kinds` / `_walk_func_stmts` / `mixed_field_names` annotations (one suffix on both
-  sides) and the unknown-call stub (`_lnc_unknown`) reading the definer's prototype — together the
-  91 → 37 step;
-- the `_Bool = 0` stores: three constant-folding sites in `_lower_binary_tail`
-  (`_lbt_is`'s bool-vs-non-bool arm, `_lbt_none_eq`'s `None == None` and unresolved-pointer arms) used
-  `gen._copy(_BoolTemp, '0')`, which emits a bare `_tN = 0;` — a `non-trivial conversion in
-  'integer_cst'` under `-fgimple`. They now go through `gen._cast_into(_t, '_Bool', ...)`;
-- the extracted-helper container annotations: `_cpp_instr(rhs: object)`, `_rewrite_expr(env: dict)`,
-  `_scan_expr(funcs: dict, methods: dict)`, `_dylink(out: str, objs: list)`,
-  `_mlir_argument_refused(table: dict)`, `_unify_param_ann(pnames: list)`,
-  `_ancestors_with_paths(base_name: str, base_where: str, trait_bases: dict, cache: dict,
-  path: list)` and `mojo/ir/build.append(gen: GimpleGen)`. Each publishes the type BOTH halves already
-  resolved in the closure, so the call site and the definition hash one suffix; this removed the
-  entire `Instr *`/`_cpp_instr` group and the rest of the S4-class mismatches, 34 → 12.
+- the `GimpleGen` prototype conflict; the `funcs_shared` source-inclusion fallback;
+  `comptime_fn.py:175`'s operand; `module_gen.py:15144`'s transitive-capture seed;
+  `_literal_needs_kinds` / `_walk_func_stmts` / `mixed_field_names` annotations; the unknown-call stub's
+  definer prototype (91 -> 37);
+- the `_Bool = 0` stores (three constant-fold sites now `_cast_into(_t, '_Bool', ...)`) and eight
+  extracted-helper container/`object` annotations (`_cpp_instr`, `_rewrite_expr`, `_scan_expr`, `_dylink`,
+  `_mlir_argument_refused`, `_unify_param_ann`, `_ancestors_with_paths`, `build.append`) — 37 -> 12;
+- the **getattr arm declaration guard** (12 -> 7): `_emit_reflection_dispatch` now skips a bound-method arm
+  when its symbol has no prototype in this TU. The arm table is SHARED across temp_gens, so the gen that
+  emits `_mojo_getattr_<S>` can hold an arm recorded by a gen whose prototype line was not kept; naming it
+  was the five `unknown_decl_check__Scan__value/...` undeclared errors. The miss falls through to
+  `mojo_obj_getattr`, exactly as an absent arm does.
 
 The closure oracle (`tools/c_oracle.py check --closure`) and the probe build report the rest per round; they
 are the next self-host work items, not stage 5c.

@@ -2450,6 +2450,18 @@ def _emit_reflection_dispatch(self, parts):
         if gimple_ctypes.TypeLattice.is_cstr(self.func_return_types.get(
                 self._struct_method_csym(_sn, '__repr__', ''))):
             field_repr_names.add(_sn)
+    # ONE concatenation of this translation unit's already-emitted text, for
+    # the bound-method arm guard below. An arm table is SHARED across the
+    # temp_gens (`emit_resolve` aliases `_getattr_method_arms` onto the root),
+    # so the gen that emits `_mojo_getattr_<S>` can hold an arm recorded by a
+    # DIFFERENT gen whose prototype line was not kept in the TU (a module
+    # whose compile is rolled back, or a struct whose methods were
+    # prototype-only there). Referencing such a symbol is a hard "undeclared"
+    # error in the closure (`unknown_decl_check__Scan__value`, measured
+    # 2026-11-28); the arm must exist only when the TU actually declares it.
+    _emitted_txt = ''
+    for _et_part in parts:
+        _emitted_txt = _emitted_txt + _as_str(_et_part)
     for sn in reflect_structs:
         fields = self.struct_field_types.get(sn, {})
         _mm_arms_sn = self._getattr_method_arms.get(_as_str(sn))
@@ -2584,6 +2596,12 @@ def _emit_reflection_dispatch(self, parts):
                 # prototype-only — the two class tables already skip these,
                 # this arm did not).
                 if _mm_sym in self._prototype_only_syms:
+                    continue
+                # No prototype for the symbol exists in this TU (see
+                # `_emitted_txt` above): skip the arm rather than name an
+                # undeclared function. The miss falls through to
+                # `mojo_obj_getattr`, the same answer an absent arm has.
+                if _mm_sym not in _emitted_txt:
                     continue
                 get_lines.append(
                     f'  if (strcmp(attr, "{_mm_attr}") == 0) '
