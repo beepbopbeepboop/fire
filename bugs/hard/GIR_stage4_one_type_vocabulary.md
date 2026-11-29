@@ -686,3 +686,28 @@ programs identical C++; whole closure 0 module errors / 0 stubs / `gcc -fgimple`
 
 This is the prerequisite for stage-4 step 3 (`var_types` -> `Type`): its table is read by several of
 these predicates, and they now answer identically for both forms.
+
+### 2026-11-28: step 3 (`var_types`) L0 measured — the census and the landing plan
+
+Census (AST over `mojo/**/*.py` + `gimple_codegen.py`, subscript writers only): **93**
+`X.var_types[k] = v` sites — `gen` 56, `self` 25, `ctx` 12 — plus the root
+`var_types.update(...)`/`clear`/`pop` sites. RHS shapes: 22 string LITERALS in four spellings
+(`MojoList *` 9, `char *` 5, `int64_t` 4, `MojoDict *` 4), every one round-tripping through
+`type_named(...).name` (measured: 0 failures); 71 DERIVED values — `Name` 36, `Call` 15,
+`Subscript` 9, `JoinedStr` 7, `BoolOp` 2, `BinOp` 1, `IfExp` 1. The `JoinedStr` class is the one
+that needs an explicit `.name` if it interpolates a stored element/var type.
+
+Landing order, the same one that worked for `_elem_types`:
+1. **W0** — `_var_put(gen, name, value)` in `mojo/middle/types.py` (`str` -> canonical `.name`,
+   `Type` -> `.name`, `None` -> pop), all 93 writers routed through it. Byte-identical by the
+   literal round-trip measurement above; verify with the oracle.
+2. **W1** — `_var_of(gen, name) -> Type` for the predicate consumers (L4 made the predicates answer
+   for both forms); the C-type sinks (`_new_temp`, `_cast`, `_declare_var`, `_coerce_to_type`,
+   `_safe_coerce_emit`, `_new_val`) already normalize through `_elem_name`, so a `Type` reaching them
+   is safe. The remaining string consumers are the `+ ' *'`/`[:-2]`/`.startswith(...)`/dict-key
+   edges — the same classes catalogued for `_elem_types` in L3.
+3. **W2** — flip `_var_put` to store `Type`; run the oracle, the closure and the stdlib sweep. The
+   closure is the only check that sees the self-hosted f-string/`_as_str` class.
+
+No writer was touched in this round, so the table is unchanged; this is the measured start of
+step 3, whose prerequisite L4 landed in the same commit.

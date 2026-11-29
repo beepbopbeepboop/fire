@@ -917,8 +917,10 @@ a wrong 0.
   610/0, corpus 186/85, runner 688/0. **Stage-4 step 2 is complete**, and **L4 (the predicate
   tail) is landed**: the 21 exact-spelling `TypeLattice` predicates now read
   `_elem_name(t) == '<spelling>'` and `check_type_inputs` pins `Type` vs spelling over
-  `WIDE_PROBES`. Next is **stage-4 step 3 (`var_types` -> `Type`)**. Details in
-  `bugs/hard/GIR_stage4_one_type_vocabulary.md`.
+  `WIDE_PROBES`. **Stage-4 step 3 (`var_types` -> `Type`) is started**: its L0 census is measured
+  (93 subscript writers — `gen` 56, `self` 25, `ctx` 12; 22 literal RHS in four spellings, all
+  round-tripping; 71 derived) and the landing order is W0 (a `_var_put` writer chokepoint) -> W1
+  (`_var_of`) -> W2 (the flip). Details in `bugs/hard/GIR_stage4_one_type_vocabulary.md`.
 - Stage 7 T8: this document's own retirement, gated on the stages above it.
 - `make bootstrap` is the owner's acceptance and has not been run by an agent.
 
