@@ -40,6 +40,7 @@ import mlir
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
@@ -1480,7 +1481,7 @@ def _lower_WalrusExpr(gen, node) -> tuple[str, str]:
     if node.name in getattr(gen, '_boxed_mut_locals', {}):
         dst = gen._boxed_mut_locals[node.name]
     else:
-        dst = gen.var_types[node.name]
+        dst = _elem_name(gen.var_types[node.name])
     gen._safe_coerce_emit(vtype, dst, vv, gen._write_dest(node.name))
     return dst, gen._write_dest(node.name)
 
@@ -1638,7 +1639,7 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
     # Pointer dereference * on a known pointer type
     if node.op == '*':
         if gimple_ctypes.TypeLattice.ends_in_star(ot):
-            elem_type = ot[:-2].strip() or 'int64_t'
+            elem_type = gimple_ctypes._base_ctype(ot) or 'int64_t'
             if gimple_ctypes.TypeLattice.is_void(elem_type):
                 elem_type = 'int64_t'
             # Struct types: return int64_t (opaque handle) — can't cast struct to int64_t in GIMPLE
@@ -3831,7 +3832,7 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
                 # Track that this variable holds this type for concatenation detection
                 if gimple_ctypes.TypeLattice.is_cstr(vtype):
                     gen._actual_types[nm] = 'char *'
-            dst = gen.var_types[nm]
+            dst = _elem_name(gen.var_types[nm])
             gen._safe_coerce_emit(vtype, dst, vv, nm)
             # Update actual type tracking for string types
             if gimple_ctypes.TypeLattice.is_c_int(dst) and gimple_ctypes.TypeLattice.is_cstr(vtype):
@@ -5533,8 +5534,8 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # A list local may be boxed as int64_t (the slice pre-pass hint is the
     # machine word when the sliced object's type isn't yet known); _actual_types
     # records the real MojoList*. Resolve through it so list+list still concats.
-    alt = gen._actual_types.get(lv, gen.var_types.get(lv, lt))
-    art = gen._actual_types.get(rv, gen.var_types.get(rv, rt))
+    alt = gen._actual_types.get(lv, _elem_name(gen.var_types.get(lv, lt)))
+    art = gen._actual_types.get(rv, _elem_name(gen.var_types.get(rv, rt)))
     if op == '+' and gimple_ctypes.TypeLattice.is_list(alt) and gimple_ctypes.TypeLattice.is_list(art):
         lcast = lv if gimple_ctypes.TypeLattice.is_list(lt) else gen._coerce_to_type(lt, 'MojoList *', lv)
         rcast = rv if gimple_ctypes.TypeLattice.is_list(rt) else gen._coerce_to_type(rt, 'MojoList *', rv)
@@ -7336,7 +7337,7 @@ def _definitive_binding_type(gen, name) -> str | None:
         return None
     if name in getattr(gen, '_global_var_types', {}):
         return None
-    ctype = gen.var_types.get(name)
+    ctype = _elem_name(gen.var_types.get(name))
     if gimple_ctypes.TypeLattice.is_bool(ctype):
         return 'Bool'
     if gimple_ctypes.TypeLattice.is_double(ctype):
@@ -7493,9 +7494,9 @@ def _lower_in_impl(gen, node: gimple_ctypes.BinaryOp, negate: bool) -> tuple[str
     # is now correct, but the declared local is still int64_t at the C
     # level, so callees expecting a real char*/pointer need an explicit
     # cast, not just the corrected bookkeeping type.
-    if gimple_ctypes.TypeLattice.is_cstr(xt) and gimple_ctypes.TypeLattice.is_word(gen.var_types.get(xv)):
+    if gimple_ctypes.TypeLattice.is_cstr(xt) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, xv)):
         xv = gen._cast('char *', xv)
-    elif gimple_ctypes.TypeLattice.ends_in_star(xt) and not gimple_ctypes.TypeLattice.is_cstr(xt) and gimple_ctypes.TypeLattice.is_word(gen.var_types.get(xv)):
+    elif gimple_ctypes.TypeLattice.ends_in_star(xt) and not gimple_ctypes.TypeLattice.is_cstr(xt) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, xv)):
         xv = gen._cast(xt, xv)
     return gen._lower_in_impl_values(xt, xv, node.right, negate,
                                      x_is_none=is_none_needle(gen, node.left),
@@ -7605,7 +7606,7 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
     # rv itself is still declared int64_t at the C level even after the
     # logical-type resolution above (only the bookkeeping dict changed) —
     # cast it to the real pointer type, same idiom as _gen_for_set/_gen_for_dict.
-    if gimple_ctypes.TypeLattice.ends_in_star(rt) and gimple_ctypes.TypeLattice.is_word(gen.var_types.get(rv)):
+    if gimple_ctypes.TypeLattice.ends_in_star(rt) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, rv)):
         rv = gen._cast(rt, rv)
     # A BOX-HOLDING needle (`x_is_word`: a mixed-kind local or a parameter
     # whose annotation the body contradicts) carries its kind in the box, and
@@ -7822,7 +7823,7 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
             cv = gen._cast('char', f"{xv}")
             needle = gen._call_expr('char *', 'mojo_char_to_str', [('char', cv)])
         gen._emit_call('int', ti, 'mojo_str_contains', [('char *', rv), ('char *', needle)])
-    elif (gimple_ctypes.TypeLattice.ends_in_star(rt) and rt[:-2] in gen.struct_field_types
+    elif (gimple_ctypes.TypeLattice.ends_in_star(rt) and gimple_ctypes._base_ctype(rt) in gen.struct_field_types
           and _in_defines_contains(gen, rt[:-2]) is not None):
         # `x in obj` with a user struct pointer: call the struct's
         # `__contains__` statically, the same rule `len(obj)` follows
@@ -9538,7 +9539,7 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
         gen._compr_set_loop(node, gen0, res, res_type, it_val)
     elif gimple_ctypes.TypeLattice.is_bytes(it_type):
         _bytes_list = gen._materialize_as_list(it_type, it_val)
-        gen.var_types[_bytes_list] = 'MojoList *'
+        _var_put(gen, _bytes_list, 'MojoList *')
         gen._compr_list_loop(node, gen0, res, res_type, _bytes_list)
     elif gimple_ctypes.TypeLattice.is_generator(it_type):
         gen._compr_generator_loop(node, gen0, res, res_type, it_val)
@@ -9554,7 +9555,7 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
         # (DESIGN.html R1/R5), which asks the runtime kind registries instead
         # of guessing, and walk the resulting list.
         _opaque_list = gen._materialize_as_list(it_type, it_val)
-        gen.var_types[_opaque_list] = 'MojoList *'
+        _var_put(gen, _opaque_list, 'MojoList *')
         gen._compr_list_loop(node, gen0, res, res_type, _opaque_list)
     else:
         build.comment(gen, f"/* TODO: comprehension over {it_type} */")

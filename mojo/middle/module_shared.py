@@ -82,6 +82,7 @@ from mojo.middle.closures import (
 # `mojo/middle/methods_shared.py`'s header comment for the whole rule.
 from mojo.middle.funcs_shared import _selfhost_parsed_source
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _var_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 # Memo for _gmi_collect_self_assigns (PERF_struct_self_assign_scan_uncached)
@@ -1109,10 +1110,10 @@ def _gmi_phase17_collect_appends(self, _node_list: list, _append_hits: dict,
                 _p17_saved = self.var_types
                 _p17_mark = self._scan_scratch_top
                 self.var_types = self._scratch_dict_copy(_p17_saved)
-                self.var_types['self'] = _as_str(_n.name) + ' *'
+                _var_put(self, 'self', _as_str(_n.name) + ' *')
                 for _p17_pn, _p17_pt in (_p17_m.params or []):
                     if _p17_pt:
-                        self.var_types[_as_str(_p17_pn)] = _mojo_type(_p17_pt)
+                        _var_put(self, _as_str(_p17_pn), _mojo_type(_p17_pt))
                 _gmi_phase17_collect_appends(
                     self, _p17_m.body or [], _append_hits, _store_hits)
                 self.var_types = _p17_saved
@@ -1124,10 +1125,10 @@ def _gmi_phase17_collect_appends(self, _node_list: list, _append_hits: dict,
             self.var_types = self._scratch_dict_copy(_saved)
             for _pname, _ptype in (_n.params or []):
                 if _ptype:
-                    self.var_types[_pname] = _mojo_type(_ptype)
+                    _var_put(self, _pname, _mojo_type(_ptype))
             for _lname, _ltype in self._infer_local_var_types(_as_funcdef_node(_n)).items():
                 if _lname not in self.var_types:
-                    self.var_types[_lname] = _ltype
+                    _var_put(self, _lname, _ltype)
             _gmi_phase17_collect_appends(self, _n.body or [], _append_hits, _store_hits)
             self.var_types = _saved
             self._scan_scratch_top = _scratch_mark_17
@@ -1435,7 +1436,7 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
                         and isinstance(_ann_sf, str)):
                     _aft = self._resolve_type(_ann_sf)
                     if (isinstance(_aft, str) and gimple_ctypes.TypeLattice.ends_in_star(_aft)
-                            and _aft[:-2].strip() in self.struct_field_types):
+                            and gimple_ctypes._base_ctype(_aft) in self.struct_field_types):
                         ft = _aft
                 _updates.append((fn, ft))
                 # `self._str_pool: dict[str, str] = {}` in

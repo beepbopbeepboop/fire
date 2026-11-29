@@ -14,6 +14,22 @@ way two types disagree.  No other module may decide type compatibility.
 from __future__ import annotations
 
 
+def ends_in_star_spelling(s: str) -> bool:
+    """`s` is a POINTER spelling: at least one trailing `*` over a non-empty
+    base. Spacing-insensitive, so the canonical `char **` that `type_named`
+    produces and the codegen's older `char * *` both answer True, and a bare
+    `*`/` *` (not a type) answers False.
+
+    The single definition of the test: `Type.ends_in_star` and
+    `TypeLattice.ends_in_star` both call it, so the `Type` form and the
+    spelling form cannot drift (the drift is what made `char **` a struct
+    name `char*` in the `std/os/os.mojo` `List[String]` elaboration).
+    """
+    if not s or not s.endswith('*'):
+        return False
+    return bool(s.rstrip('*').strip())
+
+
 class Type:
     """One C type.
 
@@ -60,8 +76,8 @@ class Type:
         return '*' in self.name
 
     def ends_in_star(self) -> bool:
-        """The spelling ENDS in ` *` (TypeLattice.ends_in_star's test)."""
-        return self.name.endswith(' *')
+        """The spelling is a pointer (TypeLattice.ends_in_star's test)."""
+        return ends_in_star_spelling(self.name)
 
     def is_void(self) -> bool:
         return self.kind == 'void'

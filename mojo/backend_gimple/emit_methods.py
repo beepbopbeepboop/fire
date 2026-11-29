@@ -34,6 +34,7 @@ import mlir
 import mojo.backend_gimple.emit_funcs as _ggf
 from fire_compiler import _as_set
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _elem_name
 from mojo.middle.types import _elem_put
 import mojo.ir.build as build
 from mojo.middle.exprtypes import _walk_ast
@@ -1766,7 +1767,7 @@ def _struct_attr_format(gen, member_node):
     attr = member_node.member
     if isinstance(owner, gimple_ctypes.IdentExpr):
         cands = []
-        vt = gen.var_types.get(owner.name)
+        vt = _elem_name(gen.var_types.get(owner.name))
         if isinstance(vt, str) and gimple_ctypes.TypeLattice.ends_in_star(vt):
             cands.append(vt[:-2])
         if owner.name == 'self':
@@ -2227,7 +2228,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
 
     One arm of `_lower_method_call`, which tests the condition and calls this."""
     # Load the object into a properly-typed local (GIMPLE: no compound exprs).
-    if ot != gen.var_types.get(ov, ot):
+    if ot != _elem_name(gen.var_types.get(ov, ot)):
         ov_local = gen._cast(ot, f"{ov}")
     else:
         ov_local = gen._ensure_local(ot, ov)
@@ -3395,7 +3396,7 @@ def _lmc_native_future_api(gen, node: gimple_ctypes.CallExpr, func, method: str,
     if (not isinstance(_fut_recv_sem, str)
             or not (gimple_ctypes.TypeLattice.is_set(_fut_recv_sem) or gimple_ctypes.TypeLattice.is_dict(_fut_recv_sem) or gimple_ctypes.TypeLattice.is_list(_fut_recv_sem))):
         if isinstance(_fut_recv_obj, gimple_ctypes.IdentExpr):
-            _fut_recv_sem = (gen.var_types.get(_fut_recv_obj.name)
+            _fut_recv_sem = (_elem_name(gen.var_types.get(_fut_recv_obj.name))
                              or gen._global_var_types.get(_fut_recv_obj.name)
                              or _fut_recv_sem)
         elif (isinstance(_fut_recv_obj, gimple_ctypes.MemberExpr)
@@ -5909,13 +5910,13 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
 
     # Check if the value is a temp variable — if so, get its real type from var_types
     if ov.startswith('_t') and hasattr(gen, 'var_types') and ov in gen.var_types:
-        ot = gen.var_types[ov]
+        ot = _elem_name(gen.var_types[ov])
     # Also check for regular variables
     elif isinstance(func.obj, gimple_ctypes.IdentExpr):
         _vname = func.obj.name
         _vtype = None
         if hasattr(gen, 'var_types'):
-            _vtype = gen.var_types.get(_vname)
+            _vtype = _elem_name(gen.var_types.get(_vname))
         if not _vtype and hasattr(gen, '_global_var_types'):
             _vtype = gen._global_var_types.get(_vname)
         if not _vtype and hasattr(gen, '_inferred_var_types'):
@@ -8026,7 +8027,7 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
             av = gen._new_val(at, f'{av}')
         loaded_args.append(av)
     arg_vals = loaded_args
-    stored_type = gen.var_types.get(ov, 'char *')
+    stored_type = _elem_name(gen.var_types.get(ov, 'char *'))
     if gimple_ctypes.TypeLattice.is_word(stored_type):
         cstr_ov = gen._cast('char *', ov)
     else:

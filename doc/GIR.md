@@ -1,7 +1,7 @@
 # GIR: a typed IR for the gimple backend
 
-Status (2026-11-23): stages 0, 1, 2a, 2b, 3a, 3b, 3c, 5a, 5b and 6 are landed, and stage 7 T1-T6 are done. Stage 4
-(types) and stage 5c (None) are the open stages. This file is the plan and the rules. Read it
+Status (2026-11-28): stages 0, 1, 2a, 2b, 3a, 3b, 3c, 4, 5a, 5b and 6 are landed, and stage 7 T1-T6 are
+done. Stage 5c (None) is the open stage. This file is the plan and the rules. Read it
 before changing anything under `mojo/backend_gimple/` or `mojo/ir/`.
 
 ## 1. What is wrong today (measured 2026-11-13)
@@ -917,10 +917,18 @@ a wrong 0.
   610/0, corpus 186/85, runner 688/0. **Stage-4 step 2 is complete**, and **L4 (the predicate
   tail) is landed**: the 21 exact-spelling `TypeLattice` predicates now read
   `_elem_name(t) == '<spelling>'` and `check_type_inputs` pins `Type` vs spelling over
-  `WIDE_PROBES`. **Stage-4 step 3 (`var_types` -> `Type`) is started**: its L0 census is measured
+  `WIDE_PROBES`. **Stage-4 step 3 (`var_types` -> `Type`) is complete**: its L0 census is measured
   (93 subscript writers — `gen` 56, `self` 25, `ctx` 12; 22 literal RHS in four spellings, all
-  round-tripping; 71 derived) and the landing order is W0 (a `_var_put` writer chokepoint) -> W1
-  (`_var_of`) -> W2 (the flip). Details in `bugs/hard/GIR_stage4_one_type_vocabulary.md`.
+  round-tripping; 71 derived) and the landing order was W0 (a `_var_put` writer chokepoint) -> W1
+  (`_var_of`) -> W2 (the flip). **W0, W1 and W2 have landed**: all 93 subscript writers route
+  through `_var_put` and the dict-merge writers through `_var_update`/`_var_setdefault`; `_var_of`
+  feeds the 55 predicate reads the `Type` and the 108 text reads take `_elem_name`; `_var_put` now
+  STORES the `Type`, so **stage-4 step 3 is complete**. The flip's one measured hazard — the
+  canonical `char **` spelling reaching the `[:-2]` struct-name idiom, which broke 5 stdlib files —
+  is fixed at the root with `_base_ctype`, a shared `ends_in_star_spelling`, and `_struct_name_of`
+  stripping every trailing star; the remaining ~90 double-pointer-only `[:-2]` sites are recorded
+  as a hardening pass, not a blocker. Details in
+  `bugs/hard/GIR_stage4_one_type_vocabulary.md`.
 - Stage 7 T8: this document's own retirement, gated on the stages above it.
 - `make bootstrap` is the owner's acceptance and has not been run by an agent.
 

@@ -33,6 +33,7 @@ import regex_compile
 import mlir
 import mojo.backend_gimple.device_glue as _gmi_glue
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put
 import mojo.ir.build as build
 import mojo.middle.simd_width as _simd_width
@@ -5404,7 +5405,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         _it_inner = node.args[0].args[0]
         if isinstance(_it_inner, gimple_ctypes.IdentExpr):
             _it_name = _it_inner.name
-            _it_at = (gen.var_types.get(_it_name)
+            _it_at = (_elem_name(gen.var_types.get(_it_name))
                       or getattr(gen, '_global_var_types', {}).get(_it_name)
                       or getattr(gen, '_actual_types', {}).get(_it_name) or '')
         else:
@@ -5506,7 +5507,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # obj(args) → obj.__call__(args).
     if (fname_raw in gen.var_types and fname_raw not in gen.func_return_types
             and fname_raw not in gen._global_inline_defs):
-        _csn = gimple_exprtypes._struct_name_of(gen.var_types[fname_raw])
+        _csn = gimple_exprtypes._struct_name_of(_elem_name(gen.var_types[fname_raw]))
         if _csn and _csn in getattr(gen, '_callable_structs', set()):
             _cm = gimple_ctypes.MemberExpr(obj=node.func, member='__call__',
                              line=getattr(node, 'line', 0))
@@ -6292,7 +6293,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if fname_raw in gen._builtin_method_values:
         return gen._lower_builtin_bound_method_call(fname_raw, node)
 
-    _fname_var_ctype = gen.var_types.get(fname_raw) or gen._global_var_types.get(fname_raw, '')
+    _fname_var_ctype = _elem_name(gen.var_types.get(fname_raw)) or gen._global_var_types.get(fname_raw, '')
     if gimple_ctypes.TypeLattice.is_bound_method(gen._get_actual_type(_fname_var_ctype, fname_raw)):
         return gen._lower_bound_method_call(fname_raw, node, _fname_var_ctype)
 
@@ -7135,7 +7136,7 @@ def _bind_bare_list_cursor(gen, name):
     _rec = itc.cursor_for(gen, _cname)
     if _rec is not None:
         return _rec
-    _at = gen._get_actual_type(gen.var_types.get(name, 'int64_t'), _cname)
+    _at = gen._get_actual_type(_elem_name(gen.var_types.get(name, 'int64_t')), _cname)
     if not gimple_ctypes.TypeLattice.is_list(_at):
         return None
     _cur = gen._new_temp('int64_t')
@@ -7578,8 +7579,8 @@ def _bind_callable_element_param(gen, fn_expr, kelem_t: str) -> dict:
     if isinstance(fn_expr, gimple_ctypes.LambdaExpr):
         _stamp: dict = {}
         for _pn, _pd in fn_expr.params:
-            saved[_pn] = gen.var_types.get(_pn, None)
-            gen.var_types[_pn] = kelem_t
+            saved[_pn] = _elem_name(gen.var_types.get(_pn, None))
+            _var_put(gen, _pn, kelem_t)
             _stamp[_pn] = kelem_t
         fn_expr._call_site_param_types = _stamp
     return saved
@@ -7593,7 +7594,7 @@ def _unbind_callable_element_param(gen, fn_expr, saved: dict) -> None:
         if _old_t is None:
             gen.var_types.pop(_pn, None)
         else:
-            gen.var_types[_pn] = _old_t
+            _var_put(gen, _pn, _old_t)
 
 
 def _carry_elem_types(gen, src: str, dst: str) -> None:
@@ -8123,7 +8124,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
             # struct FIELD lives in _field_dict_val_types, not the local
             # _dict_val_types map keyed by var/temp name.
             _fsn = gimple_exprtypes._struct_name_of(
-                gen.var_types.get(arg0.func.obj.obj.name, ''))
+                _elem_name(gen.var_types.get(arg0.func.obj.obj.name, '')))
             if _fsn:
                 _siv = gen._field_dict_val_types.get(_fsn, {}).get(arg0.func.obj.member)
         # 'mixed' is the store-side join of a dict whose values disagree: it is
@@ -8667,7 +8668,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
             # would emit its side effects twice). A name registered in
             # `var_types` lowers straight back to itself with this ctype, so
             # the comprehension's cast block neither needs nor fires.
-            gen.var_types[_av] = _st
+            _var_put(gen, _av, _st)
             _arg0 = gimple_ctypes.IdentExpr(_av, node.line, node.col)
         elif (_at in _COMPREHENSION_ITER_TYPES
               and not isinstance(_arg0, gimple_ctypes.CallExpr)):
@@ -8694,7 +8695,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
             # Python yields for set(<dict>); an unregistered handle goes
             # through the R5 runtime kind registries).
             _ml = gen._materialize_as_list(_at, _av)
-            gen.var_types[_ml] = 'MojoList *'
+            _var_put(gen, _ml, 'MojoList *')
             _arg0 = gimple_ctypes.IdentExpr(_ml, node.line, node.col)
     # `list` and `tuple` both walk their argument through the comprehension
     # below, which dispatches on the argument's STATIC type and has no arm for
@@ -8740,7 +8741,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
             # re-lowering `node.args[0]` (which would emit its side effects
             # twice); a name registered in `var_types` lowers straight back to
             # itself with this ctype.
-            gen.var_types[_cv] = _ct
+            _var_put(gen, _cv, _ct)
             _arg0 = gimple_ctypes.IdentExpr(_cv, node.line, node.col)
             if kind == 'list':
                 _copy_src = _cv
@@ -8762,7 +8763,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
             # through `mojo_list_get_str` and stopped compiling.
             _ml = gen._materialize_as_list(
                 gen._get_actual_type(_ct, _cv) or _ct, _cv)
-            gen.var_types[_ml] = 'MojoList *'
+            _var_put(gen, _ml, 'MojoList *')
             _arg0 = gimple_ctypes.IdentExpr(_ml, node.line, node.col)
             if kind == 'list':
                 _copy_src = _ml
@@ -9365,7 +9366,7 @@ def _build_outer_closure_env(gen, ci):
                     gen._safe_coerce_emit(_boxed[0], fct, _boxed[1],
                                           f'{new_env}->{fld}')
                 else:
-                    gen._safe_coerce_emit(gen.var_types.get(vname, vtype), fct,
+                    gen._safe_coerce_emit(_elem_name(gen.var_types.get(vname, vtype)), fct,
                                           gen._write_dest(vname),
                                           f'{new_env}->{fld}')
         return new_env
@@ -9856,13 +9857,13 @@ def _env_field_value(gen, name: str, field_ctype: str,
     if _boxed is not None:
         return gen._coerce_to_type(_boxed[0], _ft, _boxed[1])
     if gimple_ctypes.TypeLattice.ends_in_star(_ft):
-        _local_t = _as_str(gen.var_types.get(name, 'int64_t'))
+        _local_t = _as_str(_elem_name(gen.var_types.get(name, 'int64_t')))
         if gimple_ctypes.TypeLattice.ends_in_star(_local_t):
             return gen._coerce_to_type(_local_t, _ft, name)
         box = gen._new_temp(_ft)
         build.assign(gen, f'{box}', f'({_ft}) &{name}')
         return box
-    _src_t = _as_str(gen.var_types.get(name, 'int64_t'))
+    _src_t = _as_str(_elem_name(gen.var_types.get(name, 'int64_t')))
     if _src_t == _ft:
         return name
     return gen._coerce_to_type(_src_t, _ft, name)
@@ -10035,7 +10036,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
         if pname in _supplied_params:
             continue
         if isinstance(default, gimple_ctypes.IdentExpr) and default.name in gen.var_types:
-            captures.append((pname, gen.var_types[default.name]))
+            captures.append((pname, _elem_name(gen.var_types[default.name])))
 
     # A lambda's own parameter is physically `int64_t` whatever it is handed
     # (`_gen_lifted_closure`'s definition types an unannotated one that way,
@@ -10155,7 +10156,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     # builder.
     _capture_types = []
     for _cn in _captured:
-        _ct = gen.var_types.get(_cn, 'int64_t')
+        _ct = _elem_name(gen.var_types.get(_cn, 'int64_t'))
         if (gimple_ctypes.TypeLattice.is_number_scalar(_ct)
                 or gimple_ctypes.TypeLattice.is_char(_ct)
                 or gimple_ctypes.TypeLattice.ends_in_star(_ct)):
@@ -10233,7 +10234,7 @@ def _lower_LambdaExpr(gen, node) -> tuple:
                 pass
         # Lambda params: second element is default value (AST node), not a type annotation.
         if pname in gen.var_types:
-            param_ctypes.append(gen.var_types[pname])
+            param_ctypes.append(_elem_name(gen.var_types[pname]))
         else:
             param_ctypes.append('int64_t')
     gen.func_param_types[lifted_name] = param_ctypes
@@ -10724,7 +10725,7 @@ def _callee_is_fnptr_value(gen, fname_raw: str) -> bool:
     name is a call to a symbol that does not exist. Both the expression and
     the statement call paths ask this, so a discarded `step(7)` at module
     scope and `print(step(7))` lower the same way."""
-    _ctype = gen.var_types.get(fname_raw) or gen._global_var_types.get(fname_raw, '')
+    _ctype = _elem_name(gen.var_types.get(fname_raw)) or gen._global_var_types.get(fname_raw, '')
     return (fname_raw in gen.var_types) or (
         (gimple_ctypes.TypeLattice.is_int_word_or_voidp(_ctype) or gimple_ctypes.TypeLattice.is_bool(_ctype))
         and fname_raw not in gen._mangled_funcs
@@ -13697,7 +13698,7 @@ def _lower_struct_constructor(gen, struct_name: str,
             build.assign(gen, f'{t}->_len', f'{_llen}')
             elem_ct = _lelem
         elif 'ptr' in kw and isinstance(kw['ptr'], gimple_ctypes.IdentExpr):
-            ptr_ct = gen.var_types.get(kw['ptr'].name)
+            ptr_ct = _elem_name(gen.var_types.get(kw['ptr'].name))
             if ptr_ct:
                 elem_ct = gimple_ctypes._elem_type(ptr_ct)
         elif 'list' in kw and isinstance(kw['list'], gimple_ctypes.IdentExpr):

@@ -42,6 +42,8 @@ from fire_compiler import (
 import regex_compile
 import mlir
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _elem_name
+from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_put
 from mojo.middle.module_parse import parse_module_source
 import mojo.middle.solvers as gimple_solvers
@@ -2347,7 +2349,7 @@ def _new_temp(gen, ctype: str) -> str:
     gen.temp_counter += 1
     name = f"_t{gen.temp_counter}"
     gen.decls.append(f"  {gimple_ctypes._c_var_decl(ctype, name)};")
-    gen.var_types[name] = ctype
+    _var_put(gen, name, ctype)
     return name
 
 
@@ -2618,7 +2620,7 @@ def _widen_operand(gen, want: str, v: str) -> str:
     declared scalar type differs from `want` in class or width (`int` in an
     `int64_t` sum, an integer in a `double` product, a `_Bool` in integer
     arithmetic).  Pointers, literals and expressions are returned unchanged."""
-    dt = gen.var_types.get(v)
+    dt = _elem_name(gen.var_types.get(v))
     if dt is None:
         return v
     dts: str = _as_str(dt)
@@ -2645,8 +2647,8 @@ def _binop_operands(gen, ctype: str, a: str, op: str, b: str) -> list:
     a = _as_str(a)
     b = _as_str(b)
     if op in _C_COMPARE_OPS:
-        at = gen.var_types.get(a)
-        bt = gen.var_types.get(b)
+        at = _elem_name(gen.var_types.get(a))
+        bt = _elem_name(gen.var_types.get(b))
         if at is not None and bt is not None:
             ats: str = _as_str(at)
             bts: str = _as_str(bt)
@@ -2697,7 +2699,7 @@ def _cmp(gen, a: str, op: str, b: str) -> str:
 def _binop_into(gen, dst: str, a: str, op: str, b: str) -> None:
     """`dst = a op b;` into an existing variable; see `_binop`."""
     dst = _as_str(dst)
-    dt = gen.var_types.get(dst)
+    dt = _elem_name(gen.var_types.get(dst))
     dts: str = '' if dt is None else _as_str(dt)
     parts: list = _binop_operands(gen, dts, a, op, b)
     build.binop_into(gen, dst, _as_str(parts[0]), op, _as_str(parts[1]))
@@ -2765,8 +2767,8 @@ def _copy(gen, dst: str, src: str) -> None:
     know the two types to get a statement GCC's verifier accepts."""
     dst = _as_str(dst)
     src = _as_str(src)
-    dt = gen.var_types.get(dst)
-    st = gen.var_types.get(src)
+    dt = _elem_name(gen.var_types.get(dst))
+    st = _elem_name(gen.var_types.get(src))
     if dt is not None and st is not None:
         dts: str = _as_str(dt)
         sts: str = _as_str(st)
@@ -5021,7 +5023,7 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
         val_names = [v.strip() for v
                      in gen._split_top_level_comma(val_var[1:-1].strip())]
         val_var = gen._new_temp('int64_t')
-        gen.var_types[val_var] = 'int64_t'
+        _var_put(gen, val_var, 'int64_t')
     else:
         gi.append((val_var, ginf._compr_bind_target(gen, _as_str(val_var),
                                                elem if elem else 'int64_t')))
@@ -5049,7 +5051,7 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
     suf = gimple_ctypes.TypeLattice.list_suffix(elem) if elem else 'int'
     # An element whose kind nothing recorded is a word of unknown kind (see
     # `_dyn_word_locals`), exactly as in the `for` statement's enumerate.
-    if (not elem or gimple_ctypes.TypeLattice.is_word(elem)) and gimple_ctypes.TypeLattice.is_word(gen.var_types.get(val_var)):
+    if (not elem or gimple_ctypes.TypeLattice.is_word(elem)) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, val_var)):
         gen._dyn_word_locals.add(_as_str(val_var))
     if gimple_ctypes.TypeLattice.is_double(suf):
         gen._rt_into(val_c, 'mojo_list_get_double', [it_val, idx64])
@@ -5080,7 +5082,7 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
                 continue
             gi.append((_vn, ginf._compr_bind_target(gen, _vn, _pair_elem)))
             _vc = gen._cname(_vn)
-            _vt = gen.var_types.get(_vn, _pair_elem)
+            _vt = _elem_name(gen.var_types.get(_vn, _pair_elem))
             if _pair_suf == 'str':
                 _sv = gen._rt_call('char *', 'mojo_list_get_str', [_pair_ptr, f"{_vi}"])
                 if gimple_ctypes.TypeLattice.is_cstr(_vt):
