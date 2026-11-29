@@ -16106,6 +16106,8 @@ def main():
                   test_none_vs_zero_distinguished,
                   test_optional_int_param_none_check_keeps_its_none_arm,
                   test_dict_get_unknown_domain_into_a_list_local,
+                  test_none_dict_slot_read_is_none,
+                  test_none_list_search_sees_kinds,
                   test_textwrap_dedent_matches_cpython,
                   test_mixed_return_none_string_and_set_arms,
                   test_none_held_in_local_with_if_join_is_none_needle,
@@ -16846,6 +16848,58 @@ def main():
     r = t.lookup("a")
     print(len(r), r[1])
     print(len(t.lookup("b")))
+main()
+""")
+
+
+def test_none_list_search_sees_kinds():
+    """`l.index(None)`, `l.count(None)` and `l.remove(None)` scan the list's
+    kinds row. Before this they lowered to the int siblings with the None
+    literal's 0 word, so an int 0 AHEAD of the None matched first:
+    `(0, "", None, "abc").index(None)` answered 0 where CPython answers 2
+    (corpus `containers/12_in_tuple_str_dict`), and `count` would over-count.
+    The kinds row is the only thing that can tell the two slots apart -- the
+    word is the same -- so the runtime scans it, the same test
+    `mojo_list_contains_none` already uses for `None in l`."""
+    test_gimple_matches_cpython("gimple_none_list_search_sees_kinds", """\
+def main():
+    t = (0, "", None, "abc")
+    print(t.index(None))
+    print(t.count(None))
+    xs = [0, None]
+    print(xs.index(None), xs.count(None))
+    xs.remove(None)
+    print(xs)
+    ys = [None, 0, None]
+    print(ys.count(None))
+    ys.remove(None)
+    print(ys)
+    print(ys.count(None))
+main()
+""")
+
+
+def test_none_dict_slot_read_is_none():
+    """`d[k]` of a dict whose value type is unknown reads through
+    `mojo_dict_subscript_boxed`, which answers a stored `None` with the
+    shared None box and every other slot with its own word. The identity
+    test must ask that box's kind: the word compare `x == 0` said False
+    for the box (its address is non-zero), so `{"tags": None}["tags"] is
+    None` was False (corpus `containers/39_list_of_dicts`). The non-None
+    slots pin the other direction -- an int 0, a string, a bool and a
+    list are not the None box."""
+    test_gimple_matches_cpython("gimple_none_dict_slot_read_is_none", """\
+def main():
+    d = {"a": 0, "b": 1.5, "c": "x", "d": True, "e": None, "f": [1]}
+    print(d["e"] is None)
+    print(d["e"] is not None)
+    print(d["e"] == None)
+    print(d["a"] is None)
+    print(d["c"] is None)
+    print(d["d"] is None)
+    print(d["f"] is None)
+    print(d["a"] == 0)
+    print(d["e"])
 main()
 """)
 

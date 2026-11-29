@@ -7639,11 +7639,20 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
     if method == 'copy':
         return 'MojoList *', gen._rt_call('MojoList *', 'mojo_list_copy', [ov])
     if method == 'remove' and args:
+        if _is_none_literal(args[0]):
+            # `l.remove(None)` scans the kinds row: the None slot is 'n', and
+            # the int 0 that shares its word is not it.
+            return gen._void_call('mojo_list_remove_none', [('MojoList *', ov)])
         at, av = gen.lower_expr(args[0])
         if gimple_ctypes.TypeLattice.is_cstr(at):
             return gen._void_call('mojo_list_remove_str', [('MojoList *', ov), ('char *', av)])
         return gen._void_call('mojo_list_remove_int', [('MojoList *', ov), (at, av)])
     if method == 'index' and args:
+        if _is_none_literal(args[0]):
+            # The kinds row names the None slots; the old `_int` call compared
+            # the needle's 0 word and found the first int 0 instead
+            # (`t.index(None)` over `(0, "", None, "abc")` answered 0).
+            return 'int64_t', gen._call_expr('int64_t', 'mojo_list_index_none', [('MojoList *', ov)])
         at, av = gen.lower_expr(args[0])
         if gimple_ctypes.TypeLattice.is_cstr(at):
             return 'int64_t', gen._call_expr('int64_t', 'mojo_list_index_str', [('MojoList *', ov), ('char *', av)])
@@ -7658,6 +7667,9 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
         # count slots; the bytes one is needed because a bytes needle is a
         # boxed pointer, and comparing that as a raw slot would compare
         # addresses (see mojo_list_contains_bytes's own comment).
+        if _is_none_literal(args[0]):
+            # Same kinds-row rule as index: `[0, None].count(None)` is 1.
+            return 'int64_t', gen._call_expr('int64_t', 'mojo_list_count_none', [('MojoList *', ov)])
         at, av = gen.lower_expr(args[0])
         if gimple_ctypes.TypeLattice.is_cstr(at):
             return 'int64_t', gen._call_expr('int64_t', 'mojo_list_count_str', [('MojoList *', ov), ('char *', av)])

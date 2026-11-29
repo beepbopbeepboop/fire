@@ -2798,6 +2798,12 @@ def _elem_of(gen, name: str) -> str:
 
 _DICT_VAL_INT_MARKER = 'int'
 _DICT_VAL_MIXED_MARKER = 'mixed'
+# A dict whose values disagree AND whose `None` was stored as the shared BOX
+# (the store that recorded it boxed it). 'mixed' alone is not that evidence:
+# a pointer-valued slot spells None as NULL, and a merely-seeded 'int64_t'
+# domain is silence (stage 5c rule 1 / rule 3), so only this marker makes a
+# read of the slot ask the box's kind.
+_DICT_VAL_MIXEDBOX_MARKER = 'mixedbox'
 
 
 def _dict_val_of(gen, name: str) -> str:
@@ -2826,15 +2832,41 @@ def _dict_val_of(gen, name: str) -> str:
     a C variable comes through here.
     """
     vt = gen._dict_val_types.get(name, 'int64_t')
-    # 'mixed' is the store-side join for a dict whose values disagree: it is no C type, so a declaration gets the word.
+    # 'mixed'/'mixedbox' are the store-side join for a dict whose values
+    # disagree: neither is a C type, so a declaration gets the word.
     return 'int64_t' if (vt == _DICT_VAL_INT_MARKER
-                         or vt == _DICT_VAL_MIXED_MARKER) else vt
+                         or vt == _DICT_VAL_MIXED_MARKER
+                         or vt == _DICT_VAL_MIXEDBOX_MARKER) else vt
 
 
 def _dict_val_mixed(gen, name: str) -> bool:
     """True when the dict's stores disagree on value type (see the store in emit_stmts). Its reads must not use a
-    typed accessor: each slot carries its own kind, and only the boxed read keeps it."""
-    return gen._dict_val_types.get(name) == 'mixed'
+    typed accessor: each slot carries its own kind, and only the boxed read keeps it. Both markers answer: 'mixed'
+    (no `None` observed) and 'mixedbox' (`None` observed and stored as the shared box)."""
+    return gen._dict_val_types.get(name) in (_DICT_VAL_MIXED_MARKER,
+                                             _DICT_VAL_MIXEDBOX_MARKER)
+
+
+def _dict_slot_none_is_box(gen, name: str) -> bool:
+    """Whether a READ of `name`'s value slot can hold the None BOX.
+
+    The DECISION (doc/GIR.md stage 5c) splits by what the slot holds: a slot
+    whose observed values are scalars (or a scalar beside a reference) spells
+    None as the shared box, so its read is a box-holding word and
+    `d[k] is None` must ask the box's kind. A REFERENCES-only slot spells None
+    as NULL, and an UNKNOWN domain is silence (rule 3) -- for both, the word
+    compare is the right test, and a box read would say False for a live None.
+
+    The evidence is the `'mixedbox'` domain marker, written by exactly the two
+    places that know a `None` was stored AS THE BOX: a literal with a None
+    value (`exprtypes.dict_literal_val_ctype`) and a store whose kind is
+    'none' (`_join_dict_store`). A plain 'mixed' (a pointer beside another
+    kind) and a merely-recorded scalar domain are not evidence: the first
+    attempt marked every boxed read, and `pick(d, "b")` over a dict of erased
+    struct pointers saw `d[k] is None` False and dereferenced the NULL on
+    `d[k].v`.
+    """
+    return gen._dict_val_types.get(name) == _DICT_VAL_MIXEDBOX_MARKER
 
 
 def _dict_val_is_known(gen, name: str) -> bool:
@@ -5610,6 +5642,11 @@ def _pv_collect_tagged(gen, bodies: list, structs: dict, defs: dict,
     it turned an annotated `bool` parameter's `False` into the boxed-True path
     (`gimple_bool_annotated_parameter`)."""
     out: dict = {}
+    # The None half, kept apart from the bool half: a parameter that receives
+    # an explicit `None` at a call site is rule-2 evidence for the FIELD it is
+    # stored into (`param_value_class`), while a bool literal is a scalar.
+    none_out: dict = {}
+    gen._pv_param_none_literal = none_out
     _annot: dict = {}
     for _k in defs:
         _fn = defs[_k]
@@ -5646,10 +5683,14 @@ def _pv_collect_tagged(gen, bodies: list, structs: dict, defs: dict,
                     continue
                 if _pv_is_tagged_literal(call.args[i]):
                     out[param_value_key(callee, names[i])] = 1
+                if _pv_is_none_node(call.args[i]):
+                    none_out[param_value_key(callee, names[i])] = 1
             for kw in (getattr(call, 'kwargs', None) or []):
                 kn = _as_str(kw[0])
                 if kn in names and kn not in _ann and _pv_is_tagged_literal(kw[1]):
                     out[param_value_key(callee, kn)] = 1
+                if kn in names and kn not in _ann and _pv_is_none_node(kw[1]):
+                    none_out[param_value_key(callee, kn)] = 1
     return out
 
 
@@ -5988,9 +6029,22 @@ def mixed_field_names(struct: object, gen: object = None) -> frozenset:
             # None/bool literal for) makes the field box-holding too: the
             # field can receive the None box even though no literal `None` is
             # stored here (`Point(x, None)` -> `self.y = y`).
-            if _bit == 0 and isinstance(found[i][1], gimple_ctypes.IdentExpr):
+            #
+            # A `scalar` store counts as well when the parameter receives an
+            # actual `None` LITERAL at a call site -- `Cell(None)` beside
+            # `Cell(1)` over `self.value = value` is rule 2 for the FIELD even
+            # though the parameter's non-None class is scalar (corpus
+            # classes/37_identity_vs_equality). A `refs` store is excluded:
+            # its None is the NULL word (rule 1), so boxing the field would
+            # break a pointer read.
+            if _bit in (0, 2) and isinstance(found[i][1], gimple_ctypes.IdentExpr) \
+                    and gen is not None:
                 _sn = _as_str(found[i][1].name)
-                if gen is not None and _sn in param_mixed_field_names(gen, ckey):
+                if _sn in param_none_literal_names(gen, ckey):
+                    _bit = 4
+                elif _bit == 0 and _sn in param_mixed_field_names(gen, ckey):
+                    # The old rule, unchanged for an unproven store: a tagged
+                    # parameter's box can reach an otherwise unknown slot.
                     _bit = 4
             stores[fname] = _as_int(stores[fname]) | _bit
     out: list = []
@@ -6088,6 +6142,25 @@ def collect_mixed_field_param_names(gen, all_structs) -> dict:
         out[_as_str(_tk)] = 1
     gen._param_mixed_field_names = out
     return out
+
+
+def param_none_literal_names(gen, callee_key) -> set:
+    """The parameters of `callee_key` that receive an explicit `None` LITERAL
+    at some call site (`_pv_collect_tagged`'s None half, kept apart from the
+    bool half so a bool argument does not change a field's representation).
+
+    Read by `mixed_field_names`: `Cell(None)` beside `Cell(1)` over
+    `self.value = value` is rule 2 evidence for the FIELD even though the
+    parameter's own non-None class is `'scalar'` (that classification
+    deliberately ignores `None` arguments)."""
+    tbl = _as_dict(getattr(gen, '_pv_param_none_literal', None) or {})
+    pre = _as_str(callee_key) + _PV_SEP
+    got: set = set()
+    for k in tbl:
+        _k = _as_str(k)
+        if _k.startswith(pre):
+            got.add(_k[len(pre):])
+    return got
 
 
 def param_mixed_field_names(gen, callee_key) -> set:

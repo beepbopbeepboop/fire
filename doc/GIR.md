@@ -483,8 +483,12 @@ stage 7 has an oracle before it has a builder.
   parameter is classified by the argument kinds at its call sites. Details and the next slice are in
   `bugs/mid/GIR_stage5c_none_representation.md`.
   *Measured 2026-11-28.* Every corpus program whose FIRST differing line was a `None` representation
-  is closed, and the corpus is at **180 OK / 91 WRONG** of 288 (it was 60 OK of the 240 programs
-  measured when stage 5c started).
+  is closed, and the corpus is at **191 OK / 80 WRONG** of 288 (it was 60 OK of the 240 programs
+  measured when stage 5c started). The last round closed the `None`-beside-0 cases left in the
+  slots: a `None` stored in a dict (the read now asks the slot's kind, behind the `'mixedbox'`
+  domain marker so a NULL pointer's None is not mistaken for it), a `None` ARGUMENT stored into a
+  field, `index`/`count`/`remove(None)` on a kind-mixed list, and one int-slot equality for
+  `in`/`count`/`index`/`remove` so the integer 0 no longer matches a `None` slot.
   The last group was the CONTAINER-slot one: a tuple target over an iterable whose item slots are a
   runtime fact now reads them boxed; the `**kwargs` dict stores by expression kind (`None`, a bool
   and a nested container each keep their slot) and `f(**d, k=v)` merges instead of dropping `k`; a

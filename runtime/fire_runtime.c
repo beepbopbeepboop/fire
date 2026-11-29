@@ -3981,22 +3981,35 @@ int mojo_list_contains_none(MojoList *l)
  *        `0 in ["a", None]` is False.
  * A list with no kinds row reads every slot as 'i', so it is compared as the
  * words it holds, the same answer mojo_list_contains_int gives. */
+/* One slot's Python `==` against an INT needle, by the slot's kind:
+ *   'i'  an int slot         -- word equality;
+ *   'b'  a bool slot         -- word equality too: Python's `0 == False`;
+ *   'd'  a double slot       -- numeric equality, exact (d must be an
+ *                               integral value in int64_t range that is v;
+ *                               the range test keeps the cast defined and
+ *                               NaN fails it);
+ *   other (str, bytes, list, None, an object word) -- never equal to an int.
+ * A list with no kinds row reads every slot as 'i', so it compares the words
+ * it holds, the same answer the per-domain helpers gave. ONE definition, so
+ * `in`, `count`, `index` and `remove` cannot disagree about a slot: `0`
+ * counted the `None` slot of `[3, 0, 0, None]` before this
+ * (containers/09_list_remove_index_count). */
+static int _list_slot_equals_int(MojoList *l, int64_t i, int64_t v)
+{
+    char k = mojo_list_slot_kind(l, i);
+    if (k == 'i' || k == 'b') return l->data[i] == v;
+    if (k == 'd') {
+        double d = mojo_double_from_bits(l->data[i]);
+        return d >= -9223372036854775808.0 && d < 9223372036854775808.0
+               && (double)(int64_t)d == d && (int64_t)d == v;
+    }
+    return 0;
+}
+
 int mojo_list_contains_mixed_int(MojoList *l, int64_t v)
 {
-    for (int64_t i = 0; i < l->len; i++) {
-        char k = mojo_list_slot_kind(l, i);
-        if (k == 'i') {
-            if (l->data[i] == v) return 1;
-        } else if (k == 'd') {
-            double d = mojo_double_from_bits(l->data[i]);
-            /* Exact: d equals v only if d is an integral value in int64_t
-             * range and that integer is v. The range test keeps the
-             * (int64_t) cast defined; NaN fails it. */
-            if (d >= -9223372036854775808.0 && d < 9223372036854775808.0
-                    && (double)(int64_t)d == d && (int64_t)d == v)
-                return 1;
-        }
-    }
+    for (int64_t i = 0; i < l->len; i++)
+        if (_list_slot_equals_int(l, i, v)) return 1;
     return 0;
 }
 
@@ -4035,7 +4048,20 @@ int mojo_list_contains_mixed_double(MojoList *l, double v)
 int64_t mojo_list_count_int(MojoList *l, int64_t v)
 {
     int64_t n = 0;
-    for (int64_t i = 0; i < l->len; i++) if (l->data[i] == v) n++;
+    for (int64_t i = 0; i < l->len; i++)
+        if (_list_slot_equals_int(l, i, v)) n++;
+    return n;
+}
+
+/* `l.count(None)`: a None slot is the one the kinds row names 'n'. The row,
+ * not the word, because an int 0 and None share the word -- `[0, None]`
+ * answered 2 before this (containers/12_in_tuple_str_dict). */
+int64_t mojo_list_count_none(MojoList *l)
+{
+    int64_t n = 0;
+    if (!l) return 0;
+    for (int64_t i = 0; i < l->len; i++)
+        if (mojo_list_slot_kind(l, i) == 'n') n++;
     return n;
 }
 
@@ -15239,6 +15265,8 @@ void mojo_list_remove_str(MojoList *l, const char *v) {
     for (int64_t i = 0; i < l->len; i++) {
         char *s = (char *)l->data[i];
         if (s && strcmp(s, v) == 0) {
+            /* Same kinds-row shift as mojo_list_remove_none. */
+            _kinds_remove_byte(l, i);
             for (int64_t j = i; j < l->len - 1; j++)
                 l->data[j] = l->data[j+1];
             l->len--;
@@ -15250,7 +15278,31 @@ void mojo_list_remove_int(MojoList *l, int64_t v) {
     if (!l) return;
     mojo_require_mutable_list(l, "remove");
     for (int64_t i = 0; i < l->len; i++) {
-        if (l->data[i] == v) {
+        if (_list_slot_equals_int(l, i, v)) {
+            /* The kinds row must shift with the data (see
+             * mojo_list_remove_none): a kind-mixed list's row otherwise
+             * describes the slot BEFORE the removed one. */
+            _kinds_remove_byte(l, i);
+            for (int64_t j = i; j < l->len - 1; j++)
+                l->data[j] = l->data[j+1];
+            l->len--;
+            return;
+        }
+    }
+}
+/* `l.remove(None)`: the kinds row names the None slot, so an int 0 ahead of
+ * it is not removed (same reason as mojo_list_count_none). A no-op when the
+ * list holds no None, like its int/str siblings (their ValueError-on-absent
+ * is a separate, pre-existing gap). The DATA shift must be paired with a
+ * kinds-row shift: without it the row still described the old slots, and
+ * `[None, 0, None].remove(None)` then read the surviving 0 as 'n' and the
+ * None as 'i' (printed `[None, 0]` instead of `[0, None]`). */
+void mojo_list_remove_none(MojoList *l) {
+    if (!l) return;
+    mojo_require_mutable_list(l, "remove");
+    for (int64_t i = 0; i < l->len; i++) {
+        if (mojo_list_slot_kind(l, i) == 'n') {
+            _kinds_remove_byte(l, i);
             for (int64_t j = i; j < l->len - 1; j++)
                 l->data[j] = l->data[j+1];
             l->len--;
@@ -15275,7 +15327,17 @@ int64_t mojo_list_index_str(MojoList *l, const char *v) {
 int64_t mojo_list_index_int(MojoList *l, int64_t v) {
     if (!l) return -1;
     for (int64_t i = 0; i < l->len; i++) {
-        if (l->data[i] == v) return i;
+        if (_list_slot_equals_int(l, i, v)) return i;
+    }
+    return -1;
+}
+/* `l.index(None)`: the kinds row says which slot is the None box, so the
+ * int 0 that shares its word is skipped (`t.index(None)` over
+ * `(0, "", None, "abc")` answered 0, containers/12_in_tuple_str_dict). */
+int64_t mojo_list_index_none(MojoList *l) {
+    if (!l) return -1;
+    for (int64_t i = 0; i < l->len; i++) {
+        if (mojo_list_slot_kind(l, i) == 'n') return i;
     }
     return -1;
 }

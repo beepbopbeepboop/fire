@@ -1031,6 +1031,9 @@ int mojo_list_contains_none(MojoList *l);
  * that type is first defined. */
 int64_t   mojo_list_count_int(MojoList *l, int64_t v);
 int64_t   mojo_list_count_str(MojoList *l, char *v);
+/* `l.count(None)` / `l.index(None)` / `l.remove(None)`: the kinds row names
+ * the None slots, because an int 0 shares the word (see the definitions). */
+int64_t   mojo_list_count_none(MojoList *l);
 
 /* Item mutation and extra accessors */
 void     mojo_list_set_int(MojoList *l, int64_t i, int64_t v);
@@ -1831,8 +1834,10 @@ void        mojo_list_reverse(MojoList *l);
 void        mojo_list_clear(MojoList *l);
 void        mojo_list_remove_str(MojoList *l, const char *v);
 void        mojo_list_remove_int(MojoList *l, int64_t v);
+void        mojo_list_remove_none(MojoList *l);
 int64_t     mojo_list_index_str(MojoList *l, const char *v);
 int64_t     mojo_list_index_int(MojoList *l, int64_t v);
+int64_t     mojo_list_index_none(MojoList *l);
 int64_t     MojoList_index(MojoList *l, int v);
 
 /* Generic Python-object attribute accessor (used by GIMPLE codegen for
