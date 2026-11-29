@@ -287,7 +287,7 @@ def program_stdout(mojo_src: str):
             fh.write(c_src)
         cc = subprocess.run(
             [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-             os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+             os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
             capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
         if cc.returncode != 0:
             errs = [ln for ln in cc.stderr.splitlines() if ' error:' in ln]
@@ -1786,7 +1786,7 @@ def pick_lit(a):
     return 7
 
 class P:
-    def __init__(self, x: String):
+    def __init__(self, x: str):
         self.x = x
 
 def keep(a):
@@ -2363,7 +2363,7 @@ def test_inlined_def_only_module_registers_no_toplevel_without_a_body():
             fh.write(c_src)
         cc = subprocess.run(
             [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-             os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+             os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
             capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
         if cc.returncode != 0:
             print(f"FAIL  {name}: gcc -fgimple failed:\n"
@@ -7135,7 +7135,7 @@ async def f(x):
 """), 'async_function_with_scalar_param_compiles')
 
     _run_isolated(lambda: test("async_function_with_nonscalar_param", """\
-async def f(x: String) -> String:
+async def f(x: str) -> String:
     return x
 """), 'async_function_with_nonscalar_param')
 
@@ -10055,7 +10055,7 @@ main()
                 fh.write(c_src)
             cc = subprocess.run(
                 [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                 os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                 os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                 capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if cc.returncode != 0:
                 return ('BUILD-FAILED', cc.stderr)
@@ -11268,7 +11268,7 @@ print("%r" % p)
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     print(f"FAIL  {name} [{mode}]: gcc -fgimple failed:\n"
@@ -11412,7 +11412,7 @@ print("%r" % p)
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     print(f"FAIL  {name} [{mode}]: gcc -fgimple failed:\n"
@@ -11503,7 +11503,7 @@ print("%r" % p)
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     print(f"FAIL  {name} [{mode}]: gcc -fgimple failed:\n"
@@ -11696,7 +11696,7 @@ print("%r" % p)
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     return (f"{label} [{mode}]: gcc -fgimple failed:\n"
@@ -13450,7 +13450,7 @@ outer([10, 20, 30])
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -13576,7 +13576,7 @@ print([y for y in [(1,), (2,)]])
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -13696,7 +13696,7 @@ print(resumes_after_next([7, 8, 9]))
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -13794,7 +13794,7 @@ print(one([3, 9, 2]), two(3, 9), three(1, 7, 4), R().read1(3))
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -13905,7 +13905,7 @@ relay('hi')
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -14036,7 +14036,7 @@ relay_s({7})
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -14126,7 +14126,7 @@ C().sort()
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -14413,7 +14413,7 @@ inside()
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -14537,7 +14537,7 @@ print({'p': 1} | {'q': 2})
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -14659,7 +14659,7 @@ print(sorted(e({'k': 1}).items()))
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -14809,7 +14809,7 @@ strings(['a', 'b'])
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -14949,7 +14949,7 @@ report()
                     cc = subprocess.run(
                         [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe,
                          c_file,
-                         os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                         os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                         capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                     if cc.returncode != 0:
                         errs = [ln for ln in cc.stderr.splitlines()
@@ -15039,7 +15039,7 @@ walk_span()
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -15188,7 +15188,7 @@ walk_span()
                 fh.write(c_src)
             cc = subprocess.run(
                 [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
-                 os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                 os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                 capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if cc.returncode != 0:
                 print(f"FAIL  {name}: gcc -fgimple failed:\n"
@@ -15487,7 +15487,7 @@ print(run('x/y.txt'))
                     fh.write(c_src)
                 cc = subprocess.run(
                     [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, cf,
-                     os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                     os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                     capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
                 if cc.returncode != 0:
                     errs = [ln for ln in cc.stderr.splitlines()
@@ -15940,7 +15940,7 @@ main()
             exe = os.path.join(td, 'regex_tables.exe')
             cc = subprocess.run(
                 [GCC, '-fgimple', '-x', 'c', f'-I{_RUNTIME_INC}', '-o', exe,
-                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                 capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if cc.returncode != 0:
                 errs = [ln for ln in cc.stderr.splitlines() if ' error:' in ln]
@@ -16108,7 +16108,7 @@ main()
             exe = os.path.join(td, 'regex_method_scan.exe')
             cc = subprocess.run(
                 [GCC, '-fgimple', '-x', 'c', f'-I{_RUNTIME_INC}', '-o', exe,
-                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                 capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if cc.returncode != 0:
                 errs = [ln for ln in cc.stderr.splitlines() if ' error:' in ln]
@@ -16195,7 +16195,7 @@ main()
             exe = os.path.join(td, 'named_cb_re_sub.exe')
             cc = subprocess.run(
                 [GCC, '-fgimple', '-x', 'c', f'-I{_RUNTIME_INC}', '-o', exe,
-                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                 capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if cc.returncode != 0:
                 errs = [ln for ln in cc.stderr.splitlines() if ' error:' in ln]
@@ -16448,7 +16448,7 @@ def main():
             exe = os.path.join(td, 'bare_list.exe')
             cc = subprocess.run(
                 [GCC, '-fgimple', '-x', 'c', f'-I{_RUNTIME_INC}', '-o', exe,
-                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c')],
+                 c_file, os.path.join(_RUNTIME_INC, 'fire_runtime.c'), '-lm'],
                 capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if cc.returncode != 0:
                 errs = [ln for ln in cc.stderr.splitlines() if ' error:' in ln]
