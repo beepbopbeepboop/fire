@@ -39,8 +39,6 @@ import ast_rewriter
 import mlir
 import regex_compile
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name
-from mojo.middle.types import _var_put, _var_update, _var_setdefault
 from mojo.middle.types import _elem_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
@@ -1129,7 +1127,7 @@ def _infer_return_maybe_kinds(gen, body, params=None,
             except (TypeError, IndexError):
                 continue
             if isinstance(_ptype, str) and _ptype:
-                _var_put(gen, _as_str(_pname), gimple_ctypes._mojo_type(_ptype))
+                gen.var_types[_as_str(_pname)] = gimple_ctypes._mojo_type(_ptype)
 
     def _valued(node) -> bool:
         """Does this EXPRESSION produce a value whose per-slot kinds were
@@ -1298,7 +1296,7 @@ def _infer_multi_kind_return(gen, body, params=None,
             except (TypeError, IndexError):
                 continue
             if isinstance(_ptype, str) and _ptype:
-                _var_put(gen, _as_str(_pname), gimple_ctypes._mojo_type(_ptype))
+                gen.var_types[_as_str(_pname)] = gimple_ctypes._mojo_type(_ptype)
     _saved_cur = getattr(gen, 'current_func_name', '')
     _saved_body = getattr(gen, '_cur_func_body', None)
     kinds: set = set()
@@ -11782,7 +11780,7 @@ def _gmh_phase17_value_type(self, _value):
     elif (isinstance(_value, MemberExpr) and isinstance(_value.obj, IdentExpr)
             and gimple_exprtypes.is_bound_method_value(
                 self, _value,
-                _elem_name(self.var_types.get(_value.obj.name))
+                self.var_types.get(_value.obj.name)
                 or self._global_var_types.get(_value.obj.name, ''))):
         # `f = m.method`: the value is the bound method itself. `_quick_type`
         # answers with the method's RETURN type, which declared the slot
@@ -12774,16 +12772,16 @@ def _gmp_infer_return_types_late(self, all_functions: list) -> None:
                 ptype = _p3b_params[_p3bi][1]
                 bare = pname.lstrip('*')
                 if pname.startswith('*'):
-                    _var_put(self, bare, 'MojoList *')
+                    self.var_types[bare] = 'MojoList *'
                 elif ptype is None:
-                    _var_put(self, bare, self._inferred_param_types.get(_p3b_s.name, {}).get(bare)
+                    self.var_types[bare] = (self._inferred_param_types.get(_p3b_s.name, {}).get(bare)
                                             or self._resolve_type(ptype))
                 else:
-                    _var_put(self, bare, self._param_ctype(
-                        pname, ptype, _p3b_s))
+                    self.var_types[bare] = self._param_ctype(
+                        pname, ptype, _p3b_s)
             for _cln, _clt in self._closure_value_locals(_p3b_s.body).items():
                 if _cln not in self.var_types:
-                    _var_put(self, _cln, _clt)
+                    self.var_types[_cln] = _clt
             inferred = self._infer_return_type(_p3b_s.body, _p3b_s)
             if _p3b_s.name == 'main' and gimple_ctypes.TypeLattice.is_void(inferred):
                 inferred = 'int64_t'
@@ -13438,12 +13436,12 @@ def _gmp_infer_return_types(self, stmts: list, all_functions: list) -> None:
                 pname = _as_str(_p1_params[_p1i][0])
                 ptype = _p1_params[_p1i][1]
                 if pname.startswith('**'):
-                    _var_put(self, pname[2:], 'MojoDict *')
+                    self.var_types[pname[2:]] = 'MojoDict *'
                 elif pname.startswith('*'):
-                    _var_put(self, pname[1:], 'MojoList *')
+                    self.var_types[pname[1:]] = 'MojoList *'
                 else:
-                    _var_put(self, pname, self._param_ctype(
-                        pname, ptype, _as_s_p1))
+                    self.var_types[pname] = self._param_ctype(
+                        pname, ptype, _as_s_p1)
             inferred = self._infer_return_type(_as_s_p1.body, _as_s_p1)
             if _as_s_p1.name == 'main' and gimple_ctypes.TypeLattice.is_void(inferred):
                 inferred = 'int64_t'
@@ -14867,20 +14865,20 @@ def _gmp_infer_struct_method_return_types(self, all_structs_for_methods: list) -
                 _rpn = _as_str(_rpar[_ri][0])
                 _rpt = _rpar[_ri][1]
                 if _rpn.startswith('**'):
-                    _var_put(self, _rpn[2:], 'MojoDict *')
+                    self.var_types[_rpn[2:]] = 'MojoDict *'
                 elif _rpn.startswith('*'):
-                    _var_put(self, _rpn[1:], 'MojoList *')
+                    self.var_types[_rpn[1:]] = 'MojoList *'
                 elif _ri == 0 and _rpn in ('self', 'cls'):
-                    _var_put(self, _rpn, f"{_as_str(_rs.name)} *")
+                    self.var_types[_rpn] = f"{_as_str(_rs.name)} *"
                 elif _rpt is None and _rpn in _rref:
-                    _var_put(self, _rpn, _rref[_rpn])
+                    self.var_types[_rpn] = _rref[_rpn]
                 else:
-                    _var_put(self, _rpn, self._resolve_type(_rpt))
+                    self.var_types[_rpn] = self._resolve_type(_rpt)
             _rinf = self._infer_return_type(_rm.body, _rm)
             if (gimple_ctypes.TypeLattice.is_cstr(_rinf) or gimple_ctypes.TypeLattice.is_double(_rinf)):
                 self.func_return_types[_rkey] = _rinf
             self.var_types.clear()
-            _var_update(self, _saved_vt)
+            self.var_types.update(_saved_vt)
             self.current_func_name = _saved_fn
 
 
@@ -15101,12 +15099,12 @@ def _gmp_infer_unannotated_function_returns(self, all_functions: list) -> None:
                 ptype = _p23e_params[_p23ei][1]
                 bare = pname.lstrip('*')
                 if pname.startswith('*'):
-                    _var_put(self, bare, 'MojoList *')
+                    self.var_types[bare] = 'MojoList *'
                 elif ptype is None:
-                    _var_put(self, bare, self._inferred_param_types.get(s.name, {}).get(bare)
+                    self.var_types[bare] = (self._inferred_param_types.get(s.name, {}).get(bare)
                                              or self._resolve_type(ptype))
                 else:
-                    _var_put(self, bare, self._param_ctype(pname, ptype, s))
+                    self.var_types[bare] = self._param_ctype(pname, ptype, s)
             inferred = self._infer_return_type(s.body, s)
             if s.name == 'main' and gimple_ctypes.TypeLattice.is_void(inferred):
                 inferred = 'int64_t'
@@ -17275,7 +17273,7 @@ def gen_module_impl(self, stmts: list):
                             pname = _as_str(_p21_params[i][0])
                             ptype = _p21_params[i][1]
                             if pname == 'self':
-                                _var_put(self, pname, f"{s.name} *")
+                                self.var_types[pname] = f"{s.name} *"
                             elif (i == 0 and pname == 'cls'
                                     and _mangled_key in self._classmethod_names):
                                 # `cls`, a real @classmethod's implicit first
@@ -17297,7 +17295,7 @@ def gen_module_impl(self, stmts: list):
                                 # same way `self` is; only the seed was
                                 # missing. See CODEGEN_generator_function_
                                 # Lib_tarfile.
-                                _var_put(self, pname, f"{s.name} *")
+                                self.var_types[pname] = f"{s.name} *"
                             elif (ptype is None and (
                                     gimple_ctypes.TypeLattice.is_cstr(self._inferred_param_types.get(
                                         _mangled_key, {}).get(pname))
@@ -17305,11 +17303,11 @@ def gen_module_impl(self, stmts: list):
                                         _mangled_key, {}).get(pname)))):
                                 # A parameter every call site passes a string
                                 # (or float) for: the refinement Pass 1.3e made.
-                                _var_put(self, pname, self._inferred_param_types[
-                                    _mangled_key][pname])
+                                self.var_types[pname] = self._inferred_param_types[
+                                    _mangled_key][pname]
                             else:
-                                _var_put(self, pname, self._param_ctype(
-                                    pname, ptype, m))
+                                self.var_types[pname] = self._param_ctype(
+                                    pname, ptype, m)
                         # Seed inferred LOCAL var types (see
                         # `gimple_ctypes._seedable_local_ctype` for the rule
                         # and for why the three call sites share it):
@@ -17319,7 +17317,7 @@ def gen_module_impl(self, stmts: list):
                         try:
                             for _vn, _vt in self._infer_local_var_types(m).items():
                                 if gimple_ctypes._seedable_local_ctype(_vt):
-                                    _var_setdefault(self, _vn, _vt)
+                                    self.var_types.setdefault(_vn, _vt)
                         except Exception:
                             pass
                         inferred = self._infer_return_type(m.body, m)
@@ -17505,9 +17503,9 @@ def gen_module_impl(self, stmts: list):
                     _saved_var_types = self.var_types
                     _scratch_mark_sm: int = self._scan_scratch_top
                     self.var_types = self._scratch_dict_copy(_saved_var_types)
-                    _var_put(self, 'self', f"{s.name} *")
+                    self.var_types['self'] = f"{s.name} *"
                     for _pn, _pt in real_params:
-                        _var_put(self, _pn, self._resolve_type(_pt))
+                        self.var_types[_pn] = self._resolve_type(_pt)
                     # Seed inferred LOCAL variable types too, so a
                     # `return <local>` whose local holds a pointer value
                     # (`out = self._buf[a:]; out += chunk; return out` ->
@@ -17521,7 +17519,7 @@ def gen_module_impl(self, stmts: list):
                     try:
                         for _vn, _vt in self._infer_local_var_types(m).items():
                             if gimple_ctypes._seedable_local_ctype(_vt):
-                                _var_setdefault(self, _vn, _vt)
+                                self.var_types.setdefault(_vn, _vt)
                     except Exception:
                         pass
                     _ret_type = self._infer_return_type(m.body, m)

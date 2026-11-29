@@ -17,7 +17,6 @@ from ownership_check import _block_terminates
 from mojo.middle.types import *  # noqa: F401,F403
 from mojo.middle.types import _struct_value_codes  # underscore name: `import *` won't carry it
 from mojo.middle.types import _FOREIGN_CALLABLES  # underscore name: `import *` won't carry it
-from mojo.middle.types import _elem_name  # underscore name: `import *` won't carry it
 from mojo.middle.exprtypes import *  # noqa: F401,F403
 from mojo.middle.solvers import *  # noqa: F401,F403
 # NO module-level `import gimple_codegen` here: nothing in this file reads
@@ -42,7 +41,6 @@ from mojo.middle.solvers import *  # noqa: F401,F403
 # where `from X import NAME` cannot, is in
 # `mojo/middle/methods_shared.py`'s header comment.
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _var_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 from mojo.middle.boundnames import bound_name_set
@@ -57,9 +55,7 @@ def _type_of(gen, name: str) -> str:
         # capture mechanism's own `declared` dict does for the same
         # reason (see _gen_cpp_async_unit's docstring).
         return boxed[name]
-    # `var_types` stores the `Type` (stage 4 W2); this is the C-type SPELLING
-    # view every expression-type consumer still needs.
-    return gimple_ctypes._elem_name(gen.var_types.get(name, 'int64_t'))
+    return gen.var_types.get(name, 'int64_t')
 
 def _resolve_type(gen, ann: str | None) -> str:
     if ann == '_MojoFloat8Value':
@@ -2671,7 +2667,7 @@ def _generator_value_ctype_for_next(gen, arg):
                     return _e['value_ctype']
             return None
         if isinstance(arg.func, gimple_ctypes.MemberExpr) and isinstance(arg.func.obj, gimple_ctypes.IdentExpr):
-            _ot = _elem_name(gen.var_types.get(_as_str(arg.func.obj.name), ''))
+            _ot = _as_str(gen.var_types.get(_as_str(arg.func.obj.name), ''))
             if not gimple_ctypes.TypeLattice.ends_in_star(_ot):
                 return None
             _sn = gimple_exprtypes._struct_name_of(_ot)
@@ -2745,17 +2741,17 @@ def _collect_return_types(gen, stmts: list, acc: list, arms: list = None):
                 _nm = _key[2:]
                 if _nm not in _saved:
                     if _nm in gen.var_types:
-                        _saved[_nm] = _elem_name(gen.var_types[_nm])
+                        _saved[_nm] = gen.var_types[_nm]
                         _had.add(_nm)
                     else:
                         _saved[_nm] = None
-                _var_put(gen, _nm, _as_str(_nw[_ni][1]))
+                gen.var_types[_nm] = _as_str(_nw[_ni][1])
             try:
                 gen._collect_return_types(node.then_body, acc, arms)
             finally:
                 for _nm in _saved:
                     if _nm in _had:
-                        _var_put(gen, _nm, _saved[_nm])
+                        gen.var_types[_nm] = _saved[_nm]
                     else:
                         gen.var_types.pop(_nm, None)
             for _ec, eb in node.elifs:
@@ -2776,17 +2772,17 @@ def _collect_return_types(gen, stmts: list, acc: list, arms: list = None):
                     _nm = _key[2:]
                     if _nm not in _esaved:
                         if _nm in gen.var_types:
-                            _esaved[_nm] = _elem_name(gen.var_types[_nm])
+                            _esaved[_nm] = gen.var_types[_nm]
                             _ehad.add(_nm)
                         else:
                             _esaved[_nm] = None
-                    _var_put(gen, _nm, _as_str(_enw[_ni][1]))
+                    gen.var_types[_nm] = _as_str(_enw[_ni][1])
                 try:
                     gen._collect_return_types(eb, acc, arms)
                 finally:
                     for _nm in _esaved:
                         if _nm in _ehad:
-                            _var_put(gen, _nm, _esaved[_nm])
+                            gen.var_types[_nm] = _esaved[_nm]
                         else:
                             gen.var_types.pop(_nm, None)
             if node.else_body:
@@ -3578,7 +3574,7 @@ def _prebound_local_ctypes(gen, body: list) -> dict:
                 _v = _val
                 if isinstance(_v, gimple_ctypes.CallExpr):
                     _vt = gen._quick_type(_v)
-                    if gimple_ctypes.TypeLattice.ends_in_star(_vt) and gimple_ctypes._base_ctype(_vt) in gen.struct_field_types:
+                    if gimple_ctypes.TypeLattice.ends_in_star(_vt) and _vt[:-2].strip() in gen.struct_field_types:
                         cand = _vt
                     # `next(<generator>)` is a POINTER result that is not a
                     # struct -- `char *` for a string-yielding generator, and
@@ -4544,7 +4540,7 @@ def _resolve_member_expr_type(gen, node) -> str | None:
     if isinstance(node, gimple_ctypes.IdentExpr):
         # Base case: resolve identifier to its type
         if node.name in gen.var_types:
-            return _elem_name(gen.var_types[node.name])
+            return gen.var_types[node.name]
         # Check struct field types (class names)
         if node.name in gen.struct_field_types:
             return node.name + '*'

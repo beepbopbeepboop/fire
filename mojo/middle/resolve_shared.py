@@ -35,8 +35,6 @@ from mojo.middle.types import (  # underscore names: `import *` won't carry thes
     _body_builds_struct_tuple, _BUILTIN_SCALAR_RET_CTYPES,
 )
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name
-from mojo.middle.types import _var_put, _var_setdefault
 import mojo.middle.comptime as comptime_eval
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
@@ -277,9 +275,9 @@ def _quick_type_raw(gen, node) -> str:
         return 'MojoBytes *' if getattr(node, 'is_bytes', False) else 'char *'
     if isinstance(node, gimple_ctypes.IdentExpr):
         if node.name in gen.var_types:
-            # `var_types` holds the `Type` (stage 4 W2); a string can still be
-            # written by a closure scope merge, and every caller of this
-            # estimator treats the answer as text, so read the spelling.
+            # `var_types` is a C-type STRING table; a `Type` can leak in from
+            # a stage-4 element-type consumer that also declares a local, and
+            # every caller of this estimator treats the answer as text.
             return gimple_ctypes._elem_name(gen.var_types[node.name])
         if node.name == '__file__':
             # Mirrors _lower_IdentExpr's own '__file__' case, which always
@@ -539,14 +537,14 @@ def _quick_type_raw(gen, node) -> str:
                 and isinstance(node.args[0], gimple_ctypes.IdentExpr)
                 and isinstance(node.args[1], gimple_ctypes.StringLiteral)
                 and not gen._locally_binds_name('getattr')):
-            _gt = _elem_name(gen.var_types.get(node.args[0].name))
+            _gt = gen.var_types.get(node.args[0].name)
             # `isinstance(st, FunctionDef)` narrows `st` for the guarded body
             # (a loop variable's own type is the boxed word).
             _nrw = gen._narrowed_exprs.get(f'i:{node.args[0].name}')
             if _nrw is not None:
                 _gt = _as_str(_nrw[0])
             if isinstance(_gt, str) and gimple_ctypes.TypeLattice.ends_in_star(_gt):
-                _gf = (gen.struct_field_types.get(gimple_ctypes._base_ctype(_gt)) or {}).get(
+                _gf = (gen.struct_field_types.get(_gt[:-2].strip()) or {}).get(
                     node.args[1].value)
                 if isinstance(_gf, str) and _gf in gimple_ctypes._CONTAINER_KIND_TYPES:
                     return _gf
@@ -750,7 +748,7 @@ def _quick_type_raw(gen, node) -> str:
         # answered, not only plain identifiers already in var_types.
         _sot = ''
         if isinstance(node.func.obj, gimple_ctypes.IdentExpr):
-            _sot = _elem_name(gen.var_types.get(node.func.obj.name, ''))
+            _sot = gen.var_types.get(node.func.obj.name, '')
         if not (_sot and gimple_ctypes.TypeLattice.ends_in_star(_sot)):
             _sot = gen._quick_type(node.func.obj)
         if (not (isinstance(_sot, str) and gimple_ctypes.TypeLattice.ends_in_star(_sot))
@@ -1292,7 +1290,7 @@ def _quick_type_raw(gen, node) -> str:
             # in emit_calls.py's subscript lowering); the estimator has to
             # agree or the enclosing function's prototype contradicts its
             # own body.
-            if gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._var_of(gen, _as_str(obj.name))):
+            if gimple_ctypes.TypeLattice.is_cstr(_as_str(getattr(gen, 'var_types', {}).get(_as_str(obj.name)))):
                 return 'char *'
             # A TUPLE's own per-slot record answers the indexed slot's type.
             # The call site that binds a tuple element to a lambda parameter
@@ -1634,13 +1632,13 @@ def _infer_return_elem_type(gen, body, func_def=None,
     # return types of leaf helpers exported by gimple_ctypes.
     if func_def is not None:
         for pname, ptype in (func_def.params or []):
-            _var_put(gen, pname, gimple_ctypes._mojo_type(ptype)
+            gen.var_types[pname] = (gimple_ctypes._mojo_type(ptype)
                                     if ptype else 'int64_t')
     if _base_var_types is None:
         for k, v in gen.func_return_types.items():
-            _var_setdefault(gen, k, v)
+            gen.var_types.setdefault(k, v)
     for k, v in KNOWN_LEAF_RETS.items():
-        _var_setdefault(gen, k, v)
+        gen.var_types.setdefault(k, v)
     _scratch_et: dict = _scan_scratch_dict(gen)
     _scratch_et.update(_as_dict(_saved[1]))   # container elem types stay visible
     gen._elem_types = _scratch_et
@@ -1664,7 +1662,7 @@ def _infer_return_elem_type(gen, body, func_def=None,
                     if rt is None and callee in ('_mojo_type', '_c_escape', '_safe_name'):
                         rt = 'char *'
                     if rt:
-                        _var_put(gen, nd.target.name, rt)
+                        gen.var_types[nd.target.name] = rt
             elif isinstance(nd, gimple_ctypes.IfStmt):
                 _seed_scalar_assigns(nd.then_body)
                 for _, eb in (getattr(nd, 'elifs', None) or []):
@@ -2026,14 +2024,14 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
     for pname, ptype in (func.params or []):
         if pname not in gen.var_types:
             if ptype:
-                _var_put(gen, pname, gimple_ctypes._mojo_type(ptype))
+                gen.var_types[pname] = gimple_ctypes._mojo_type(ptype)
             else:
                 # Unannotated parameters default to the boxed int64_t word,
                 # matching the compiler's own param typing. Seeding them here
                 # (rather than leaving them to `_quick_type`'s unknown fallback)
                 # is what lets a confident-scalar test (`q = n + 0`) tell a
                 # real int parameter from an unresolved name.
-                _var_put(gen, pname, 'int64_t')
+                gen.var_types[pname] = 'int64_t'
     def collect_assigned_types(nodes: list):
         """Recursively scan statements and collect types assigned to variables."""
         for node in nodes:

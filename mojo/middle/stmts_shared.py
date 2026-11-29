@@ -28,7 +28,6 @@ from mojo.middle.solvers import *  # noqa: F401,F403
 # `import X` survives where `from X import NAME` cannot, is in
 # `mojo/middle/methods_shared.py`'s header comment.
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name
 from mojo.middle.types import _elem_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
@@ -361,16 +360,16 @@ def _assign_target(gen, tgt, et, ev):
             if gen._word_is_tagged(ev):
                 gen._word_mark_tagged(_un)
                 if (isinstance(tgt, IdentExpr)
-                        and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, _as_str(tgt.name), 'int64_t'))):
+                        and gimple_ctypes.TypeLattice.is_word(gen.var_types.get(_as_str(tgt.name), 'int64_t'))):
                     _tn = _as_str(tgt.name)
                     gen._word_mark_tagged(_tn)
                     gen._word_mark_boxed(_tn)
             ev = _un
-        gen._track_pointer_actual_type(tgt.name, _elem_name(gen.var_types[tgt.name]), ev, et)
-        gen._safe_coerce_emit(et, _elem_name(gen.var_types[tgt.name]), ev, gen._write_dest(tgt.name))
+        gen._track_pointer_actual_type(tgt.name, gen.var_types[tgt.name], ev, et)
+        gen._safe_coerce_emit(et, gen.var_types[tgt.name], ev, gen._write_dest(tgt.name))
         # A word of unknown kind landing in an int64_t local: the local is
         # that word now (see `_dyn_word_locals`).
-        if gen._word_is_dyn(ev) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, tgt.name)):
+        if gen._word_is_dyn(ev) and gimple_ctypes.TypeLattice.is_word(gen.var_types[tgt.name]):
             gen._dyn_word_locals.add(tgt.name)
         else:
             gen._dyn_word_locals.discard(tgt.name)
@@ -390,7 +389,7 @@ def _assign_target(gen, tgt, et, ev):
         # self.tell`). A later `f()` must dispatch dynamically: a bound
         # method needs `self` re-supplied, a plain fnptr must not. Record
         # the name so _lower_call routes it through mojo_maybe_bound_call_N.
-        if gimple_ctypes.TypeLattice.is_bound_method(et) and not gimple_ctypes.TypeLattice.is_bound_method(gimple_ctypes._var_of(gen, tgt.name)):
+        if gimple_ctypes.TypeLattice.is_bound_method(et) and not gimple_ctypes.TypeLattice.is_bound_method(gen.var_types.get(tgt.name)):
             gen._bm_tainted_locals.add(tgt.name)
             _brt = gen._bound_method_ret_types.get(ev)
             if _brt:
@@ -441,8 +440,8 @@ def _assign_target(gen, tgt, et, ev):
         _tmp = f"_unpk{gen._shadow_seq_box[0]}"
         _tt = et if et else 'int64_t'
         gen._declare_var(_tmp, _tt)
-        gen._safe_coerce_emit(et, _elem_name(gen.var_types[_tmp]), ev, gen._write_dest(_tmp))
-        if gen._word_is_dyn(ev) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, _tmp)):
+        gen._safe_coerce_emit(et, gen.var_types[_tmp], ev, gen._write_dest(_tmp))
+        if gen._word_is_dyn(ev) and gimple_ctypes.TypeLattice.is_word(gen.var_types[_tmp]):
             gen._dyn_word_locals.add(_tmp)
         if ev in gen._elem_types:
             _elem_put(gen, _tmp, gen._elem_types[ev])

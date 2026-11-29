@@ -33,6 +33,24 @@ typedef float mojo_float;
 typedef char* mojo_string;
 typedef void* mojo_any;
 
+/* The emitted C spells Mojo's Float16 as `__fp16`, the ARM half-precision
+ * keyword (also a Clang builtin on every target). GCC's x86 targets have no
+ * `__fp16`, but C23's `_Float16` — available from GCC 12 — is the same IEEE
+ * binary16, so give the spelling a definition there. Targets that already
+ * have the keyword (ARM/AArch64 GCC, every Clang) are left alone: `__fp16` is
+ * a real type there and cannot be redeclared. */
+#if !defined(__clang__) && !defined(__ARM_FP16_FORMAT_IEEE) \
+    && !defined(__ARM_FP16_FORMAT_ALTERNATIVE) && !defined(__aarch64__) \
+    && !defined(__arm__)
+#if defined(__FLT16_MANT_DIG__)
+typedef _Float16 __fp16;
+#else
+/* No `_Float16` (GCC < 12): keep the program compiling at single precision
+ * rather than failing every Float16 module on an old toolchain. */
+typedef float __fp16;
+#endif
+#endif
+
 static inline uint8_t mojo_uint8_from_int64(int64_t v) { return (uint8_t)v; }
 static inline uint16_t mojo_uint16_from_int64(int64_t v) { return (uint16_t)v; }
 static inline uint32_t mojo_uint32_from_int64(int64_t v) { return (uint32_t)v; }

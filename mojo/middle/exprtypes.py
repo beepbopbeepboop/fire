@@ -11,7 +11,6 @@ module-level constants are byte-identical to their originals.
 from __future__ import annotations
 import re
 from mojo.middle.types import TypeLattice, _LIBM_FN_RETVALS,_C_RESERVED_FUNCS, _FORCE_RENAME_RESERVED, _split_top_level_commas, _used_idents_node, _elem_name, _CPP_CALLABLE_CTYPE, _CPP_CALLABLE_CTYPE_1ARG, _CPP_CALLABLE_CTYPE_STARARGS, _CPP_CALLABLE_CTYPE_KWARGS, _CPP_CALLABLE_CTYPE_STAR_KW, _FLOAT_TYPES, _SIGNED_INT_TRUE_DIV_TYPES
-from mojo.middle.types import _base_ctype
 import dataclasses
 from fire_compiler import is_fstring_literal, for_target_names, AugAssignStmt, MultiAssignStmt, WalrusExpr, VarDecl, WithStmt, TryStmt, IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, IdentExpr, BinaryOp, UnaryOp, CompareChain, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, FunctionDef, ReturnStmt, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _as_set, _as_list, _signed_int64, ForStmt, IfStmt, MatchStmt, StructDef, AssignStmt
 _WALK_FIELD_NAMES_CACHE: dict[type, tuple] = {}
@@ -1018,7 +1017,7 @@ def _is_known_struct_ptr_ctype(ctype, known_structs) -> bool:
     `TypeLattice.ends_in_star(ctype) and ctype[:-2] in self.struct_field_types` check
     for a struct-typed generator PARAMETER — reused here rather than
     re-deriving a second notion of "is this really a struct pointer"."""
-    return known_structs is not None and isinstance(ctype, str) and TypeLattice.ends_in_star(ctype) and (_base_ctype(ctype) in known_structs)
+    return known_structs is not None and isinstance(ctype, str) and TypeLattice.ends_in_star(ctype) and (ctype[:-2] in known_structs)
 
 def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | None=None, async_api: dict | None=None, closure_api: dict | None=None, known_structs: frozenset | None=None, dict_val_types: dict | None=None, method_return_types: dict | None=None, fn_return_types: dict | None=None, self_struct_ctype: str | None=None, module_global_types: dict | None=None) -> str | None:
     """Best-effort scalar C++ type of a narrow-generator-body expression —
@@ -1149,7 +1148,7 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
             else:
                 recv_ctype = _infer_simple_expr_ctype(_next_arg, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, fn_return_types, self_struct_ctype=self_struct_ctype, module_global_types=module_global_types)
             if _is_known_struct_ptr_ctype(recv_ctype, known_structs):
-                rt = method_return_types.get(f'{_base_ctype(recv_ctype)}___next__')
+                rt = method_return_types.get(f'{recv_ctype[:-2]}___next__')
                 if TypeLattice.is_boxable(rt):
                     return rt
                 if _is_known_struct_ptr_ctype(rt, known_structs):
@@ -1173,7 +1172,7 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
             return known[e.func.name]
         if fn_return_types is not None:
             _frt = fn_return_types.get(e.func.name)
-            if isinstance(_frt, str) and (TypeLattice.is_boxable(_frt) or (TypeLattice.ends_in_star(_frt) and known_structs is not None and (_base_ctype(_frt) in known_structs))):
+            if isinstance(_frt, str) and (TypeLattice.is_boxable(_frt) or (TypeLattice.ends_in_star(_frt) and known_structs is not None and (_frt[:-2] in known_structs))):
                 return _frt
     if isinstance(e, CallExpr) and isinstance(e.func, MemberExpr):
         if isinstance(e.func.obj, MemberExpr) and isinstance(e.func.obj.obj, IdentExpr) and (e.func.obj.obj.name == 'os') and (e.func.obj.member == 'path'):
@@ -1219,7 +1218,7 @@ def _infer_simple_expr_ctype(e, known: dict | None=None, self_fields: dict | Non
         if method_return_types is not None and (not getattr(e, 'kwargs', None)) and (e.func.member != 'get'):
             recv_ctype = _infer_simple_expr_ctype(e.func.obj, known, self_fields, async_api, closure_api, known_structs, dict_val_types, method_return_types, module_global_types=module_global_types)
             if _is_known_struct_ptr_ctype(recv_ctype, known_structs):
-                rt = method_return_types.get(f'{_base_ctype(recv_ctype)}_{e.func.member}')
+                rt = method_return_types.get(f'{recv_ctype[:-2]}_{e.func.member}')
                 if TypeLattice.is_py_scalar(rt):
                     return rt
                 if _is_known_struct_ptr_ctype(rt, known_structs):
@@ -2086,7 +2085,7 @@ def dict_value_kind(gen, node):
     if _vt and (TypeLattice.is_list(_vt) or TypeLattice.is_dict(_vt)
                 or TypeLattice.is_set(_vt) or TypeLattice.is_bytes(_vt)):
         return _vt
-    if _vt and TypeLattice.ends_in_star(_vt) and gen.struct_field_types.get(_base_ctype(_vt)):
+    if _vt and TypeLattice.ends_in_star(_vt) and gen.struct_field_types.get(_vt[:-2].strip()):
         return _vt
     return None
 
@@ -2158,7 +2157,7 @@ def _dict_literal_first_sample_ctype(gen, pairs) -> str:
         # same reason: a ctype that merely ends in ` *` is a container or a
         # runtime type whose accessor rules are a separate question), so no
         # scalar, `char *`, bytes or container answer changes.
-        if TypeLattice.ends_in_star(_vt) and gen.struct_field_types.get(_base_ctype(_vt)):
+        if TypeLattice.ends_in_star(_vt) and gen.struct_field_types.get(_vt[:-2].strip()):
             return _vt
         return 'int64_t'
     return 'int64_t'
@@ -2195,14 +2194,7 @@ def _struct_name_of(ctype) -> str:
         s = s[6:]
     if s.startswith('struct '):
         s = s[7:]
-    # Strip every trailing `*`/space, not one `' *'` occurrence:
-    # `'char **'` (the canonical pointer-to-pointer spelling stage 4's
-    # `Type` -> `.name` view produces) and `'char * *'` (the codegen's older
-    # one) must both answer `'char'`. `replace(' *', '')` left `'char*'` for
-    # the former, which the method dispatcher then treated as a struct name.
-    while s and (s[-1] == '*' or s[-1] == ' '):
-        s = s[:-1]
-    return s.strip()
+    return s.replace(' *', '').strip()
 
 def is_bound_method_value(gen, node, obj_ctype: str) -> bool:
     """True when `node` is `recv.method` read as a VALUE (not called).
@@ -2269,7 +2261,7 @@ def struct_elem_repr_shim(gen, ctype) -> str:
         return ''
     if not ctype or not TypeLattice.ends_in_star(ctype):
         return ''
-    sn = _base_ctype(ctype)
+    sn = ctype[:-2].strip()
     if not sn or not _struct_name_of(ctype):
         return ''
     if not gen.struct_field_types.get(sn):

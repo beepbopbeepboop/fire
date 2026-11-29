@@ -28,7 +28,6 @@ from mojo.middle.solvers import *  # noqa: F401,F403
 # `import X` survives where `from X import NAME` cannot, is in
 # `mojo/middle/methods_shared.py`'s header comment.
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_name
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 # The one answer to "`<alias>.<member>` as a function value" (see its
@@ -755,7 +754,7 @@ def _ref_scalar_param_ctype(chosen: dict, index: int):
     ct = _cts[index]
     if not (isinstance(ct, str) and gimple_ctypes.TypeLattice.ends_in_star(ct)):
         return None
-    if gimple_ctypes._base_ctype(ct) not in _REF_SCALAR_CSET:
+    if ct[:-2] not in _REF_SCALAR_CSET:
         return None
     if not isinstance(_convs, (list, tuple)) or index >= len(_convs):
         return None
@@ -777,11 +776,11 @@ def _ref_scalar_lvalue_pair(gen, arg_node, ctype) -> tuple:
     (today's value semantics for that argument, no worse than the old
     by-value param) rather than a guess about a temporary's lifetime."""
     ctype = gimple_ctypes._elem_name(ctype)
-    if isinstance(arg_node, IdentExpr) and _elem_name(gen.var_types.get(arg_node.name)):
+    if isinstance(arg_node, IdentExpr) and gen.var_types.get(arg_node.name):
         cname = (getattr(gen, '_c_names', None) or {}).get(arg_node.name, arg_node.name)
         return (ctype, f'&{cname}')
     at, av = gen.lower_expr(arg_node)
-    elem = gimple_ctypes._elem_type(_elem_name(ctype))
+    elem = ctype[:-2]
     tmp = gen._new_val(elem, av)
     return (ctype, f'&{tmp}')
 
