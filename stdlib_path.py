@@ -29,6 +29,7 @@ import os
 _STDLIB_CHECKOUTS = (
     ('new-modular', 'Mojo/stdlib'),
     ('modular', 'mojo/stdlib'),
+    ('modular', 'Mojo/stdlib'),  # common case-insensitive variant
 )
 
 
@@ -46,7 +47,7 @@ def _find_stdlib_path() -> str:
     """Find stdlib path using multiple strategies.
 
     1. Check MOJO_STDLIB environment variable
-    2. Try each known checkout location (see _STDLIB_CHECKOUTS)
+    2. Try each known checkout location relative to home directory
     3. Search upward from current directory
     4. Return the first candidate (runtime handles a missing stdlib gracefully)
     """
@@ -56,9 +57,10 @@ def _find_stdlib_path() -> str:
         if os.path.isdir(path):
             return path
 
-    # Strategy 2: Known checkout locations, most-preferred first
+    # Strategy 2: Known checkout locations relative to home directory
+    home = os.path.expanduser('~')
     for checkout, rel in _STDLIB_CHECKOUTS:
-        abs_path = f'/Users/mrs/net/chatgpt/claude/{checkout}/{rel}'
+        abs_path = os.path.join(home, checkout, rel)
         if _is_stdlib_root(abs_path):
             return abs_path
 
@@ -73,5 +75,12 @@ def _find_stdlib_path() -> str:
         if cwd == '/':
             break
 
-    # Fallback: return the preferred path (runtime will handle missing stdlib gracefully)
-    return f'/Users/mrs/net/chatgpt/claude/{_STDLIB_CHECKOUTS[0][0]}/{_STDLIB_CHECKOUTS[0][1]}'
+    # Strategy 4: Common locations relative to home
+    for checkout, rel in _STDLIB_CHECKOUTS:
+        for base in (home, os.path.join(home, 'net'), os.path.join(home, 'src'), '/opt'):
+            abs_path = os.path.join(base, checkout, rel)
+            if _is_stdlib_root(abs_path):
+                return abs_path
+
+    # Fallback: return the first checkout under home (runtime will handle missing stdlib gracefully)
+    return os.path.join(home, _STDLIB_CHECKOUTS[0][0], _STDLIB_CHECKOUTS[0][1])
