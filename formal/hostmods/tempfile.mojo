@@ -448,7 +448,7 @@ struct TemporaryDirectory:
     var delete: Int = 1
     var name: str = ""
 
-    fn __enter__(self) -> str:
+    def __enter__(self) -> str:
         """Create the directory and hand its path to the `with`'s name.
 
         `gettempprefix()` when the caller gave no prefix, which is CPython's own
@@ -462,7 +462,7 @@ struct TemporaryDirectory:
         self.name = mkdtemp(p)
         return self.name
 
-    fn __exit__(self) -> int:
+    def __exit__(self) -> int:
         """Remove what `__enter__` created — the whole point of the class.
 
         `rmtree` and not `rmdir`: a temporary directory in this corpus is a
