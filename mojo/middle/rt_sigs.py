@@ -599,6 +599,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_list_get_kinds': ['char *', 'MojoList *'],
     'mojo_list_get_str': ['char *', 'MojoList *', 'int64_t'],
     'mojo_list_get_str_checked': ['char *', 'MojoList *', 'int64_t'],
+    'mojo_list_get_untyped': ['int64_t', 'MojoList *', 'int64_t'],
     'mojo_list_index_int': ['int64_t', 'MojoList *', 'int64_t'],
     'mojo_list_index_none': ['int64_t', 'MojoList *'],
     'mojo_list_index_str': ['int64_t', 'MojoList *', 'char *'],

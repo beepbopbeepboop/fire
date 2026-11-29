@@ -1474,6 +1474,35 @@ def _prepass_callee_key(gen, node) -> str | None:
             return f"{gen._prepass_struct}_{f.member}"
     return None
 
+def _list_literal_tuple_slots(gen, v):
+    """The per-slot C types of a list LITERAL whose elements are all tuple
+    literals of one arity, each slot having one type across the elements; None
+    otherwise. `[("bob", 3), ("al", 0)]` gives `["char *", "int64_t"]`.
+
+    The list's own element type is only `MojoList *` (a tuple is a list at the C
+    level), so without this record a key lambda `lambda p: p[0]` over such a
+    list could not tell its string slot from an int one."""
+    if not isinstance(v, gimple_ctypes.ListExpr) or not v.elements:
+        return None
+    arity = None
+    slots = None
+    for el in v.elements:
+        if not isinstance(el, gimple_ctypes.TupleExpr) or not el.elements:
+            return None
+        if any(isinstance(sub, gimple_ctypes.UnaryOp) and sub.op == '*' for sub in el.elements):
+            return None
+        if arity is None:
+            arity = len(el.elements)
+            slots = [set() for _ in range(arity)]
+        if len(el.elements) != arity:
+            return None
+        for i, sub in enumerate(el.elements):
+            slots[i].add(gen._quick_type(sub))
+    if any(len(ts) != 1 for ts in slots):
+        return None
+    return [next(iter(ts)) for ts in slots]
+
+
 def _collect_local_container_elems(gen, stmts: list) -> None:
     """Populate self._prepass_local_elems from a function's assignments:
     a named local holding a container literal / container-returning call,
@@ -1485,6 +1514,9 @@ def _collect_local_container_elems(gen, stmts: list) -> None:
                 e = gen._quick_container_elem(v)
                 if e is not None:
                     gen._prepass_local_elems[t.name] = e
+                _tslots = _list_literal_tuple_slots(gen, v)
+                if _tslots is not None:
+                    gen._prepass_local_tuple_slots[t.name] = _tslots
             elif isinstance(t, gimple_ctypes.TupleExpr):
                 # `xt, xv = <container-returning call>` — a tuple is
                 # homogeneous at the C level, so both targets get the
@@ -1502,6 +1534,9 @@ def _collect_local_container_elems(gen, stmts: list) -> None:
                 e = gen._quick_container_elem(node.value)
                 if e is not None:
                     gen._prepass_local_elems[node.name] = e
+                _tslots = _list_literal_tuple_slots(gen, node.value)
+                if _tslots is not None:
+                    gen._prepass_local_tuple_slots[node.name] = _tslots
         elif isinstance(node, gimple_ctypes.IfStmt):
             gen._collect_local_container_elems(node.then_body)
             for _, eb in node.elifs:
@@ -1649,6 +1684,7 @@ def _infer_return_elem_type(gen, body, func_def=None,
     _scratch_at.update(_as_dict(_saved[3]))
     gen._actual_types = _scratch_at
     gen._prepass_local_elems = {}
+    gen._prepass_local_tuple_slots = {}
     # Scalar assignment seeding: `ret = _mojo_type(...)` — record the
     # callee's registered return type for simple Ident targets so the
     # ReturnStmt element walk can type non-container locals. Container

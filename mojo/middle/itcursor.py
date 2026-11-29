@@ -220,6 +220,28 @@ ITER_NON_ESCAPING_CALLS = frozenset((
 _ESCAPING_ITER_CACHE: dict = {}
 
 
+# Builtins whose result is a single-pass iterator in Python, though this
+# codegen materializes them to a list. `next()` over a name bound from one of
+# these is a real iterator step; `next()` over any other list is a TypeError in
+# CPython and must not be answered as the first element.
+SINGLE_PASS_BUILDERS = frozenset(('map', 'filter', 'filterfalse'))
+
+
+def single_pass_names(body) -> set:
+    """Names bound by `name = map(...)` / `filter(...)` / `filterfalse(...)`
+    (bare, or as a `module.filterfalse(...)` member call) anywhere in `body`."""
+    out: set = set()
+    for _n in gimple_exprtypes._walk_ast(body or []):
+        if (type(_n).__name__ == 'AssignStmt' and type(_n.target).__name__ == 'IdentExpr'
+                and type(_n.value).__name__ == 'CallExpr'):
+            _f = _n.value.func
+            _fn = (_as_str(_f.name) if type(_f).__name__ == 'IdentExpr'
+                   else _as_str(_f.member) if type(_f).__name__ == 'MemberExpr' else '')
+            if _fn in SINGLE_PASS_BUILDERS:
+                out.add(_as_str(_n.target.name))
+    return out
+
+
 def escaping_iter_names(body) -> set:
     """Names bound by `name = iter(...)` in `body` that also appear as a bare
     argument of a call to a function other than the builtins above."""

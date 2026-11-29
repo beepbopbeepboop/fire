@@ -1785,11 +1785,20 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # A receive-only name (`x = yield`, every binding of it) keeps the
         # resume word's box too: `x = yield` after `next(it)` is the None box,
         # and the name must render it as None (`tagged_recv_name`).
+        # An element read of an UNTYPED list (`a = args[i]` on a `list`
+        # parameter) whose slot kind is only known at run time: the read is a
+        # box (`mojo_list_get_boxed`, `_ldm`-style dyn word). Unwrapping it
+        # with `mojo_box_word` at the bind leaves a str slot as a bare pointer,
+        # which every later `rest.append(a)` stores as an int. The name keeps
+        # the box and reads it by kind, like a tagged name.
+        _untyped_elem_box = (isinstance(node.value, gimple_ctypes.SubscriptExpr)
+                             and gimple_ctypes.TypeLattice.is_word(vtype)
+                             and gen._word_bind_box(v) and gen._word_is_dyn(v))
         _keep_tagged_box = (gimple_ctypes.TypeLattice.is_word(vtype)
                             and (gen._word_bind_tagged(v)
-                                 or _for_copy or _call_tagged)
+                                 or _for_copy or _call_tagged or _untyped_elem_box)
                             and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, tname, 'int64_t'))
-                            and (_call_tagged or _tern_none_rhs
+                            and (_call_tagged or _untyped_elem_box or _tern_none_rhs
                                  or _as_str(tname) in getattr(gen, '_tuple_none_targets', ())
                                  or ginf.tagged_next_bind_name(gen, _as_str(tname))
                                  or ginf.tagged_recv_name(gen, _as_str(tname))))
@@ -6605,17 +6614,21 @@ def _comptime_assert_fail(gen, node, msg):
         gimple_ctypes._debug_note(
             f'comptime assert false in runtime-degraded comptime-if branch: {msg}')
         return False
-    # A `comptime assert` in a function body (struct method, custom-self method,
-    # or regular function) is only meaningful when that specific function is
-    # called/instantiated. Failing module compilation on them breaks valid
-    # stdlib code (e.g. sys.info._macos_version has `comptime assert
-    # CompilationTarget.is_macos()` which is false on Linux but the function
-    # is only meant to be used on macOS). Defer the failure: emit a trap if
-    # the function is ever reached, record the diagnostic for callers.
-    _in_function = (getattr(gen, '_in_struct_method_body', 0) > 0
-                    or getattr(gen, '_in_custom_self_method', 0) > 0
-                    or getattr(gen, '_current_func_node', None) is not None)
-    if _in_function:
+    # A `comptime assert` is checked against the body it is written in. Its
+    # failure is DEFERRED (a trap in the body, the diagnostic recorded for the
+    # callers) only for a METHOD of a generic struct, or of an elaborated
+    # instance of one: Mojo checks such a method's assert only when that method
+    # is instantiated, and the SIMD/CoordLike methods carry asserts that are
+    # false for the instance but never called. Everywhere else the failure is a
+    # compile error. That includes a module-level function instance: it exists
+    # only because a call made it, so its provably false assert is diagnosed at
+    # the call (`f[1]()` with `comptime assert False` in `f`), and a generic
+    # function template with a provably false assert is not exempt either.
+    _in_method = (getattr(gen, '_in_struct_method_body', 0) > 0
+                  or getattr(gen, '_in_custom_self_method', 0) > 0)
+    _parametric = (getattr(gen, '_is_elaborated_instantiation', False)
+                   or bool(getattr(gen, '_current_struct_type_params', None)))
+    if _in_method and _parametric:
         _v = getattr(node, 'value', None)
         # Suppress literal `False` (poison-pill guards)
         if type(_v).__name__ == 'BoolLiteral' and getattr(_v, 'value', None) is False:
@@ -6672,29 +6685,6 @@ def _comptime_assert_fail(gen, node, msg):
     elif line:
         loc = f'{line}:{col}: '
     _text = f'{loc}comptime assertion failed: {msg}'
-    # A struct method of an ELABORATED INSTANCE is compiled with every other method
-    # of that instance, called or not, but Mojo checks a method's `comptime assert`
-    # only when that method is instantiated. `SIMD[.bfloat16, 2]` carries
-    # `__init__(value: Bool)` with `comptime assert Self.length == 1`: false for the
-    # instance, and the constructor is never called. So the failure is DEFERRED: the
-    # method body traps if it is ever reached, and the diagnostic is recorded against
-    # the method's C symbol (`gen._deferred_method_asserts`, published with the
-    # instance); a caller that actually calls that method raises it (`_emit_call`).
-    _csym = getattr(gen, '_current_method_csym', '')
-    if _in_method and _csym and getattr(gen, '_is_elaborated_instantiation', False):
-        gimple_ctypes._debug_note(
-            f'comptime assert false in an elaborated instance method, deferred to its callers: {msg}')
-        _deferred = getattr(gen, '_deferred_method_asserts', None) or {}
-        _deferred[_csym] = _text
-        gen._deferred_method_asserts = _deferred
-        gen._emit_call('void', '', 'mojo_print_stderr',
-                       [('char *', gen._new_val('char *', gen._intern_string(
-                           gimple_ctypes._c_escape(_text + '\n'))))])
-        gen._rt_void('__builtin_trap', [])
-        _bb_after = gen._new_bb()
-        gen._goto(_bb_after)
-        gen._emit_label(_bb_after)
-        return False
     raise RuntimeError(_text)
 
 

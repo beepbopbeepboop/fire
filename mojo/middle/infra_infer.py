@@ -2456,7 +2456,12 @@ def _untyped_param_mixed_kinds_cached(gen, pname: str, body) -> str | None:
     if cache is None:
         cache = {}
         gen._untyped_param_conflict_cache = cache
-    key = (id(body) if body is not None else None, _as_str(pname))
+    # The key is two STRINGS, not the body's raw address beside the name: an int
+    # slot holding a live container's address is read by the runtime as that
+    # container (a nested tuple), and a list cannot be a dict key -- on the
+    # self-hosted path that raised `unhashable type: 'list'` for every program
+    # with a function. The address is a unique spelling of the body's identity.
+    key = (str(id(body)) if body is not None else '<none>', _as_str(pname))
     got = cache.get(key)
     if got is not None:
         return got if got != '<none>' else None

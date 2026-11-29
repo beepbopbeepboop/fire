@@ -4464,7 +4464,7 @@ def _lcx_subscript_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] 
     return None
 
 
-def _root_function_def(gen, name: str):
+def _root_function_def(gen, name: str) -> FunctionDef:
     """The one top-level FunctionDef a call to NAME reaches, or None.
 
     A name this module defines is read from its own top-level statements; an
@@ -5435,7 +5435,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (fname_raw == 'next' and 1 <= len(node.args) <= 2
             and isinstance(node.args[0], gimple_ctypes.IdentExpr)
             and not gen._locally_binds_name('next')):
-        _bare = _bind_bare_list_cursor(gen, gen._cname(node.args[0].name))
+        _bare = _bind_bare_list_cursor(gen, node.args[0].name)
         if _bare is not None:
             return _lower_next_iter_cursor(gen, node, _bare, node.args)
     if fname_raw == 'next' and len(node.args) == 1:
@@ -7130,12 +7130,19 @@ def _bind_bare_list_cursor(gen, name):
     still treats as a single-pass iterator. `next(it)` used to refuse: the
     cursor registry only knew cursors bound by `it = iter(<list>)`. Bind one
     on first `next()` here, so the following `list(it)` reads what is LEFT.
-    A non-list name is left alone -- the other next() arms decide it.
+
+    Only a name bound from `map`/`filter`/`filterfalse` qualifies. A plain
+    list local is NOT an iterator (`next(xs)` raises TypeError in CPython),
+    and answering it with the first element is the silent wrong value the
+    refusal in `_lc_next_word_receiver` exists to prevent. A non-list name is
+    left alone -- the other next() arms decide it.
     """
     _cname = gen._cname(name)
     _rec = itc.cursor_for(gen, _cname)
     if _rec is not None:
         return _rec
+    if name not in itc.single_pass_names(getattr(gen, '_cur_func_body', None)):
+        return None
     _at = gen._get_actual_type(_elem_name(gen.var_types.get(name, 'int64_t')), _cname)
     if not gimple_ctypes.TypeLattice.is_list(_at):
         return None
@@ -7904,6 +7911,11 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
     # keyed by value name, and a parameter name is not unique across the
     # functions one compile emits.
     _elem_slots = gen._tuple_slot_types.get(av)
+    if _elem_slots is None:
+        # A named local bound to a list literal of same-shape tuples (see
+        # resolve_shared._list_literal_tuple_slots): its slot types are the
+        # static record the lambda's tuple parameter reads through.
+        _elem_slots = gen._prepass_local_tuple_slots.get(av)
     _slot_param = ''
     _slot_had = False
     _slot_old = None
@@ -7936,7 +7948,15 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
         # `s` the call itself was just made with.
         if (isinstance(key_expr, gimple_ctypes.LambdaExpr) and not gimple_ctypes.TypeLattice.is_cstr(kret_t)
                 and gimple_ctypes.TypeLattice.is_cstr(gen._quick_type(key_expr.body))):
-            kret_v = gen._coerce_to_type(kret_t, 'char *', kret_v)
+            # A WORD result may be a str BOX (the lambda's `p[0]` is a boxed
+            # read when the tuple records per-slot kinds), and a raw cast would
+            # key the sort on the box's memory. `mojo_word_cstr_value` unboxes
+            # a str box to its pointer and passes a bare pointer through.
+            if gimple_ctypes.TypeLattice.is_word(kret_t):
+                kret_v = gen._call_expr('char *', 'mojo_word_cstr_value',
+                                        [('int64_t', kret_v)])
+            else:
+                kret_v = gen._coerce_to_type(kret_t, 'char *', kret_v)
             kret_t = 'char *'
     finally:
         _unbind_callable_element_param(gen, key_expr, _saved_param_types)
@@ -14382,6 +14402,13 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
         # identity test must ask the runtime rather than compare the word
         # with 0 (see the static-kind arm above; same defect).
         gen._word_mark_maybe_none(t)
+        # A list-of-lists slot: the boxed read hands back the inner list's
+        # container pointer, so the word keeps the inner list's type and its
+        # element type. Without it `grid[0][0]` read a double row through
+        # `mojo_list_get_int` (the ints' accessor) and returned its raw bits.
+        if elem and gimple_ctypes.TypeLattice.is_list(elem) and ov in gen._nested_elem_types:
+            gen._actual_types[t] = elem
+            _elem_put(gen, t, gen._nested_elem_types[ov])
         return 'int64_t', t
     if gimple_ctypes.TypeLattice.is_double(suf):
         t = gen._rt_call('double', 'mojo_list_get_double_checked', [f"{ov}", idx64])
@@ -14389,6 +14416,21 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
     if suf == 'str':
         t = gen._rt_call('char *', 'mojo_list_get_str_checked', [f"{ov}", idx64])
         return 'char *', t
+    if gen._elem_types.get(ov) is None and not (elem and gimple_ctypes.TypeLattice.ends_in_star(elem)):
+        # A list whose element kind was never recorded here (a parameter such
+        # as `def f(args: list)`, or a slice of one): the static answer is
+        # "unknown", so the RUNTIME kind is the only true one. The plain
+        # `mojo_list_get_int_checked` returned the bare slot word, which made
+        # a str slot an int when it was re-appended (`rest.append(args[i])`
+        # in fire.py's `_extract_diagnostic_format` stored `--dump-full` as an
+        # int, and `'--dump-full' in sys.argv` then skipped it). The boxed
+        # read keeps the kind; the assignment keeps the box too (see
+        # `_untyped_elem_box` in emit_stmts `_gen_stmt_AssignStmt`).
+        t = gen._rt_call('int64_t', 'mojo_list_get_untyped', [f"{ov}", idx64])
+        gen._word_mark_boxed(t)
+        gen._word_mark_maybe_none(t)
+        gen._word_mark_dyn(t)
+        return 'int64_t', t
     t = gen._rt_call('int64_t', 'mojo_list_get_int_checked', [f"{ov}", idx64])
     # Return the actual pointer type for pointer elements (MojoDict*,
     # MojoList*, MojoSet*) so downstream consumers (subscript, method

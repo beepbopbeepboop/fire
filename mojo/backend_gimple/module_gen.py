@@ -765,16 +765,27 @@ def _gmi_apply_forwarded_param_evidence(gen, all_functions) -> None:
 
 
 
-def _free_func_param_ctypes(self, s) -> list:
+def _free_func_param_ctypes(self, s: FunctionDef) -> list:
     """`[self._param_ctype(pn, pt, s) for pn, pt in s.params]` as an
     EXPLICIT loop with a per-element unpack: the list-comprehension form
     with a 2-tuple target miscompiled in the self-hosted backend (the
     `pn`/`pt` slots boxed to int64_t), so `_param_ctype`'s
     `pname in _inferred_param_types[func_key]` lookup missed on the boxed
     key and every unannotated free-function parameter fell back to the
-    int64_t default even after usage inference had resolved it."""
+    int64_t default even after usage inference had resolved it.
+
+    `s.params` is read into a local and iterated directly, not as
+    `(s.params or [])`: the `or` expression dropped the element type the
+    FunctionDef field table records (a list of (name, type) tuples), so each
+    element was an untyped word and `_pn, _pt = _pp` unpacked it dynamically
+    -- on the self-hosted path that produced a list where the parameter name
+    belongs, and `_param_ctype` then hashed that list into its cache key
+    (`unhashable type: 'list'` on any program with a function)."""
     out: list = []
-    for _pp in (s.params or []):
+    _params = s.params
+    if _params is None:
+        return out
+    for _pp in _params:
         _pn, _pt = _pp
         out.append(self._param_ctype(_pn, _pt, s))
     return out
@@ -14134,6 +14145,10 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
         self._field_elem_types.setdefault('MatchStmt', {})['cases'] = 'MatchCase *'
         # `params` is a list of (name, annotation) STRING pairs — the element is
         # itself a 2-slot tuple, so the slot type goes in the nested table.
+        # The OUTER element is each parameter's (name, type) tuple, which is a
+        # MojoList at the C level; without it `for _pp in s.params` left `_pp`
+        # an untyped word and the unpack below was dynamic.
+        self._field_elem_types.setdefault('FunctionDef', {})['params'] = 'MojoList *'
         self._field_nested_elem_types.setdefault('FunctionDef', {})['params'] = 'char *'
         self._field_nested_elem_types.setdefault('LambdaExpr', {})['params'] = 'char *'
 

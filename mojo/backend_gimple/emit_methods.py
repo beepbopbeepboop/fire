@@ -5955,11 +5955,23 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         resolved_type = gen._resolve_member_expr_type(func.obj)
         if resolved_type:
             ot = resolved_type
-        elif gimple_ctypes.TypeLattice.ends_in_star(ot) and gimple_exprtypes._struct_name_of(ot) not in gen.struct_field_types:
+        elif (gimple_ctypes.TypeLattice.ends_in_star(ot)
+              and not (gimple_ctypes.TypeLattice.is_list(ot)
+                       or gimple_ctypes.TypeLattice.is_dict(ot)
+                       or gimple_ctypes.TypeLattice.is_set(ot)
+                       or gimple_ctypes.TypeLattice.is_bytes(ot))
+              and gimple_exprtypes._struct_name_of(ot) not in gen.struct_field_types):
             # Member expression on an unknown struct — we can't resolve
             # the field type, so treat the receiver as an opaque int64_t
             # to enable the container-method coercion below (e.g. for
             # self.items.append(Y) where items's List type is untracked).
+            # A receiver whose lowered type is ALREADY a builtin container
+            # (`sys.argv`, lowered to a MojoList * by mojo_get_argv) is not
+            # an unknown struct and is not degraded: the opaque-word arm
+            # below has no list arm for `pop`/`copy`, so `sys.argv.pop(1)`
+            # answered the str stub (`TODO: char*.pop`, 0) and removed
+            # nothing. That is the no-op fire.py's own `build`/`run`/
+            # `--dump-full` argv stripping hit in the self-hosted binary.
             ov_local = gen._ensure_local(ot, ov)
             ip = gen._new_temp('int64_t')
             gen._cast_into(ip, 'int64_t', ov_local)
@@ -6703,7 +6715,16 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
     # The no-default spelling raises KeyError in CPython; this model has no
     # such error and every mojo_dict_get_* already answers a miss with the
     # absent box, so it passes the same domain-specific zero.
-    _absent = 'NULL' if gimple_ctypes.TypeLattice.is_cstr(val_type) else ('0.0' if gimple_ctypes.TypeLattice.is_double(val_type) else '0')
+    # Materialised as a typed GIMPLE value, not the text `NULL` / `0.0`: the
+    # macro `NULL` is not a legal GIMPLE call argument ("invalid argument to
+    # gimple call"), which is what `os.environ.pop(k, None)` in mojo/middle/
+    # coro.py hit once a dict-typed `os.environ` receiver reached this arm.
+    if gimple_ctypes.TypeLattice.is_cstr(val_type):
+        _absent = gen._new_val('char *', '(char *)0')
+    elif gimple_ctypes.TypeLattice.is_double(val_type):
+        _absent = gen._new_val('double', '0.0')
+    else:
+        _absent = '0'
     if dflt_val is None or dflt_is_none:
         dflt_expr, dflt_ct = _absent, val_type
     elif gimple_ctypes.TypeLattice.is_cstr(val_type):

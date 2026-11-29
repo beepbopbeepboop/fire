@@ -1854,6 +1854,10 @@ class GimpleGen:
         # local container-element map + the struct whose methods are being
         # scanned (so `self.foo` resolves to the right {struct}_{method} key).
         self._prepass_local_elems: dict[str, str] = {}
+        # Per-slot C types of a local bound to a list LITERAL of same-shape tuples
+        # (`pairs = [("bob", 3), ("al", 0)]`), so `pairs.sort(key=lambda p: p[0])`
+        # reads each key slot with its own type. See `_list_literal_tuple_slots`.
+        self._prepass_local_tuple_slots: dict[str, list] = {}
         self._prepass_struct: str | None = None
         # Per-slot element types of a HETEROGENEOUS tuple literal temp (recorded
         # when _lower_tuple_literal stores elements by their own type, e.g.
