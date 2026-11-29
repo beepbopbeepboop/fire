@@ -4399,6 +4399,7 @@ EMITTER_BUILTINS = {
     "print": "print",
     "str": "str",
     "repr": "repr",
+    "bool": "bool",
     # `ord`, `chr` and `hash` are here for a reason that is not "the backend can
     # do them": ONE of them can and two cannot, and all three reached the LINKER
     # as dangling symbols before, because a name absent from this table is a

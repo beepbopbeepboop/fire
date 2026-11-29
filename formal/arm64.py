@@ -6,7 +6,7 @@ All ARM64 instructions are 4 bytes (32 bits), little-endian encoded.
 
 import struct
 
-from formal.model import CodegenError
+from formal.diagnostics import CodegenError
 
 # ARM64 register numbers
 # X0-X30: general purpose 64-bit registers

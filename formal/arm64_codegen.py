@@ -6907,6 +6907,22 @@ ctor_field_value=self._ctor_field_value_for(name),
             return
         raise CodegenError(M.text_builtin_refusal(name, args))
 
+    # ── bool ──────────────────────────────────────────────────────────────
+    #
+    # `bool(x)` — a compare against zero and a normalize. The result is 1 for
+    # any non-zero value and 0 for zero. This is exactly the same shape as the
+    # conditional selection `a != 0 ? 1 : 0` which both backends already have.
+    #
+
+    def _emit_bool(self, e: F.CallExpr) -> None:
+        args = list(e.args or [])
+        if len(args) != 1 or getattr(e, "kwargs", None):
+            raise CodegenError(M.text_builtin_refusal("bool", args))
+        self._emit_expr(args[0])
+        # CSET: X0 = (X0 != 0)
+        self.asm.emit(encode_cmp_xn_imm(0, 0))
+        self.asm.emit(encode_cset_xd_cond(0, "ne"))
+
     # ── print ────────────────────────────────────────────────────────────
 
     # ── what a value is, for the paths that must decide before emitting ──
@@ -12226,6 +12242,9 @@ ctor_field_value=self._ctor_field_value_for(name),
                 return
             if name in ("ord", "chr", "hash"):
                 self._emit_text_builtin(e, name)
+                return
+            if name == "bool":
+                self._emit_bool(e)
                 return
         if not is_extern_call and M.builtin_function(name) == "file_open":
             self._emit_open(e)
