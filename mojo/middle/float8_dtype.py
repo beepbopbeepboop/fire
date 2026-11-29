@@ -28,6 +28,8 @@ of the same dtype family; this module is the one both production engines read,
 so the interpreter and the compiled path cannot drift apart.
 """
 
+from __future__ import annotations
+
 #: The float8 family in `DType` order.
 FLOAT8_TYPE_NAMES = (
     'Float8_e3m4', 'Float8_e4m3fn', 'Float8_e4m3fnuz',
