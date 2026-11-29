@@ -332,7 +332,7 @@ def _try_bind_iter_cursor(gen, name, value, is_decl=False):
     # mojo_iter_word, which consume it from the same position.
     if (not _rebind and not is_decl and gimple_ctypes.TypeLattice.is_list(at)
             and itc.iter_name_escapes_into_call(gen._cur_func_body, name)
-            and not gimple_ctypes.TypeLattice.is_word_or_none(gen._elem_of(av))):
+            and not gimple_ctypes.TypeLattice.is_word_or_none(ginf._elem_type_of(gen, av))):
         # An iterator over strings/floats handed to a function: the word the callee
         # gets back from next() carries no kind, so it would print as an integer.
         # Refuse (the module falls back to source) rather than answer wrong.

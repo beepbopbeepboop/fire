@@ -1276,7 +1276,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                 # also bound to a generator handle: the list evidence is one binding's
                 _lp_known = None
             if (_lp_known is not None
-                    and gimple_ctypes.TypeLattice.is_cstr(gen._elem_of(_lp_known))
+                    and gimple_ctypes.TypeLattice.is_cstr(ginf._elem_type_of(gen, _lp_known))
                     and gimple_ctypes.TypeLattice.is_int_word_or_voidp(it_type)
                     and not _loop_var_used_as_object(node.body, var)):
                 # A word with STRING-LIST evidence can still be an OPEN FILE

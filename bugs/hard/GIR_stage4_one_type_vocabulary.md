@@ -564,3 +564,31 @@ Each class is byte-identical by construction and verifiable with `c_oracle check
 Landed from this attempt: `_elem_name` (the Type-or-string spelling helper every future text edge
 will use) and `_elem_of`'s acceptance of a `Type` value (answered by `.name`), so a later table flip
 does not have to touch it again. `_elem_of`'s return stays a spelling; the two annotations stay.
+
+### 2026-11-28: L3 steps 1-2 landed (the parallel `_elem_type_of` accessor)
+
+`emit_infra._elem_type_of(gen, name)` answers the element type as a `Type`
+(`type_named(_elem_of(...))`, with absence, `''` and `'unknown'` answering `int64_t` — the
+arithmetic default). It is named `_elem_type_of`, not the guide's `_elem_type`:
+`mojo.middle.types` already defines `_elem_type(ptr_type)`, and two sibling modules defining one
+bare free-function name makes the whole-closure compile's module-member call ambiguous ("error:
+import of '_elem_type' is ambiguous") — measured on the first dump after the patch, which rolled the
+`emit_methods` module compile back. The rename fixed it with no other change.
+
+The six `TypeLattice` predicate sites that read an element type through `_elem_of` now take the
+`Type`: `emit_calls` (`is_cstr` in `sorted`, `is_double` in the len/float path), `emit_loops`
+(`is_cstr`), `emit_stmts` (`is_word_or_none`), `emit_methods` (`is_word_or_none`, `is_cstr`). The
+predicates accept either form through `_as_type`, so no answer can move; the point is that those
+consumers no longer depend on the spelling, which is what lets the table flip at step 4.
+
+Verification (this tree):
+- `python3 tools/c_oracle.py check --base master` (`5a195361f`): all 288 programs identical C, all
+  35 coroutine programs identical C++.
+- six element-type-heavy corpus dumps byte-identical to the L1 baselines.
+- whole closure: 0 module-compile errors, 0 stubs, `gcc -x c -fgimple` **0 errors**, peak 8.5 GB.
+- `test_type_lattice_predicates.py`, `test_type_string_ratchet.py` pass; corpus 288 OK 186 /
+  WRONG 85 / CRASH 13 / ERROR 2 / GCC 2; compile_stdlib 610/0; runner 688/0.
+
+Next: step 3 — move the `list_suffix` / `slot_kind_byte` / kind-map consumers over `_elem_of` to
+`_elem_type_of` (the helpers are already `Type`-safe from L2); then step 4 — the table flip, with
+`_elem_of` becoming `.name` over `_elem_type_of` and the two annotations changing.

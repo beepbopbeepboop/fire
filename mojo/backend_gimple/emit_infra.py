@@ -2816,6 +2816,32 @@ def _elem_of(gen, name: str) -> str:
     return 'int64_t'
 
 
+def _elem_type_of(gen, name: str):
+    """The element type for `name` as a `Type` (GIR stage 4, L3 step 1).
+
+    Named `_elem_type_of`, not `_elem_type`: `mojo.middle.types` already has
+    an `_elem_type(ptr_type)` (the pointee of a C pointer type), and two
+    sibling modules defining one bare name makes the whole-closure compile's
+    module-member call ambiguous (`import of '_elem_type' is ambiguous`).
+
+    `_elem_of` answers the C SPELLING because most of its callers feed C-type
+    contexts (`_declare_var`'s ctype, `_cast`, `_actual_types`, `var_types`,
+    a subscript's result type). The consumers that want the type itself —
+    the `TypeLattice` predicates, `list_suffix`/`slot_kind_byte` and the kind
+    maps — accept either form through `_as_type`, so this hands them the
+    `Type` without touching a single C-type edge. Absence and the two
+    sentinels answer `int64_t`, exactly `_elem_of`'s arithmetic default.
+
+    This is the seam the corrected L3 plan converts consumer by consumer; when
+    no caller needs the spelling any more, `_elem_of` becomes `.name` over this
+    and the table flips to `Type` values.
+    """
+    _s = _elem_of(gen, name)
+    if not _s or _s == 'unknown':
+        return gir_types.type_named('int64_t')
+    return gir_types.type_named(_s)
+
+
 _DICT_VAL_INT_MARKER = 'int'
 _DICT_VAL_MIXED_MARKER = 'mixed'
 

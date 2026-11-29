@@ -8172,7 +8172,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
         t = gen._call_expr('MojoList *', 'mojo_bytes_sorted_list', [(at, av)])
         _elem_put(gen, t, 'int64_t')
         return 'MojoList *', t
-    if gimple_ctypes.TypeLattice.is_list(at) and gimple_ctypes.TypeLattice.is_cstr(gen._elem_of(av)):
+    if gimple_ctypes.TypeLattice.is_list(at) and gimple_ctypes.TypeLattice.is_cstr(ginf._elem_type_of(gen, av)):
         t = gen._call_expr('MojoList *', 'mojo_list_sorted_str', [(at, av)])
     else:
         # The element contract is evidence the CONTAINER kind does not give:
@@ -11955,7 +11955,7 @@ def _lnc_minmax(gen, fname_raw: str, arg_pairs: list) -> tuple[str, str] | None:
         # `min(a_dict)`/`max(a_set)` is real Python (min/max KEY, or
         # element) — DESIGN.html R1/R5, shares _materialize_as_list.
         lp = gen._materialize_as_list(at, av)
-        if gimple_ctypes.TypeLattice.is_double(gen._elem_of(av)):
+        if gimple_ctypes.TypeLattice.is_double(ginf._elem_type_of(gen, av)):
             return 'double', gen._call_expr(
                 'double', f"mojo_{fname_raw}_double", [('void *', lp)])
         return 'int64_t', gen._call_expr(

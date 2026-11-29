@@ -907,9 +907,11 @@ a wrong 0.
   verified byte-identical (`c_oracle check --base master`: all 288 + 35 programs identical). **L3's
   single-accessor flip was measured unsafe and re-planned**: all 59 `_elem_of` call sites feed C-type
   contexts (`_declare_var`, `_cast`, `_actual_types`, subscript results), so the `Type` form needs a
-  parallel `_elem_type` accessor and a per-class conversion, with `.name` at the remaining text
-  edges; the measurement and the four steps are in `bugs/hard/GIR_stage4_one_type_vocabulary.md`
-  ("L3 attempted, measured unsafe").
+  parallel accessor and a per-class conversion, with `.name` at the remaining text edges.
+  **Steps 1-2 have landed**: `_elem_type_of(gen, name)` (named so against `types._elem_type`) answers
+  the `Type`, and the six `TypeLattice` predicate sites over `_elem_of` now use it — byte-identical,
+  closure clean. Next are step 3 (the `list_suffix`/kind-map consumers) and step 4 (the table flip);
+  the measurements and steps are in `bugs/hard/GIR_stage4_one_type_vocabulary.md`.
 - Stage 7 T8: this document's own retirement, gated on the stages above it.
 - `make bootstrap` is the owner's acceptance and has not been run by an agent.
 

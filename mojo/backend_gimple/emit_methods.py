@@ -7765,7 +7765,7 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
             # `s.add(b'a')` twice is still one element and `b'a' in s` hits —
             # an int slot would store the raw pointer and give both failures.
             ginf.note_set_elem_kind(gen, ov, 's')
-            if gimple_ctypes.TypeLattice.is_word_or_none(gen._elem_of(ov)):
+            if gimple_ctypes.TypeLattice.is_word_or_none(ginf._elem_type_of(gen, ov)):
                 _elem_put(gen, ov, 'MojoBytes *')
             return gen._void_call('mojo_set_add_bytes', [('MojoSet *', ov), ('MojoBytes *', av)])
         at, av = _set_str_elem_arg(gen, ov, at, av)
@@ -7827,7 +7827,7 @@ def _set_str_elem_arg(gen, ov: str, at: str, av: str) -> tuple:
     compiler's `_extra_no_mangle.add(m['body_name'])` (coro.register) lost
     every generator body that way, and each one was then overload-mangled
     under a name its trampoline does not call."""
-    if gimple_ctypes.TypeLattice.is_word(at) and gimple_ctypes.TypeLattice.is_cstr(gen._elem_of(ov)):
+    if gimple_ctypes.TypeLattice.is_word(at) and gimple_ctypes.TypeLattice.is_cstr(ginf._elem_type_of(gen, ov)):
         return 'char *', gen._cast('char *', av)
     return at, av
 
