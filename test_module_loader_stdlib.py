@@ -29,6 +29,43 @@ def test_stdlib_checkout_prefers_new_modular_when_both_exist():
             os.environ["MOJO_STDLIB"] = old_env
 
 
+def test_stdlib_found_in_canonical_net_chatgpt_claude_layout(tmp_path, monkeypatch):
+    """The checkout under `~/net/chatgpt/claude` is still discovered.
+
+    Regression: making discovery purely home-relative looked only at
+    `~/new-modular/Mojo/stdlib` and missed the canonical layout two levels
+    deeper, so `compile_stdlib.py` failed with "stdlib path does not exist"
+    on every machine using that layout (the macOS build trees).
+    """
+    monkeypatch.delenv("MOJO_STDLIB", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    root = (tmp_path / "net" / "chatgpt" / "claude" / "new-modular"
+            / "Mojo" / "stdlib")
+    (root / "std").mkdir(parents=True)
+    found = module_loader._find_stdlib_path()
+    assert os.path.realpath(found) == os.path.realpath(root), found
+
+
+def test_stdlib_found_in_home_relative_layout_and_new_modular_wins(tmp_path,
+                                                                  monkeypatch):
+    """A `~/new-modular/Mojo/stdlib` (Linux) checkout is found and preferred.
+
+    The `modular` checkout also exists here, under the canonical directory, so
+    this pins the preference order across base directories: `new-modular` wins
+    wherever it lives, which is what the ABI-sensitive module-loading tests
+    rely on.
+    """
+    monkeypatch.delenv("MOJO_STDLIB", raising=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    old = (tmp_path / "net" / "chatgpt" / "claude" / "modular" / "mojo"
+           / "stdlib")
+    (old / "std").mkdir(parents=True)
+    new = tmp_path / "new-modular" / "Mojo" / "stdlib"
+    (new / "std").mkdir(parents=True)
+    found = module_loader._find_stdlib_path()
+    assert os.path.realpath(found) == os.path.realpath(new), found
+
+
 def test_call_initialized_global_export_takes_callee_return_type(tmp_path):
     """`var N = g()` exports the same C type the defining module gives its accessor.
 

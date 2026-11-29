@@ -143,32 +143,13 @@ by module_spec_gen.py. Do not edit manually; regenerate from spec instead.
 import os
 from pathlib import Path
 
+# The stdlib finder is the ONE definition in `stdlib_path` (a leaf module),
+# not a private copy here: a second hardcoded copy is exactly how the
+# discovery strategy drifted between callers.
+from stdlib_path import (_STDLIB_CHECKOUTS, _find_stdlib_path,  # noqa: F401
+                         _is_stdlib_root)
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-
-def _find_stdlib_path():
-    """Find stdlib path using multiple strategies."""
-    if 'MOJO_STDLIB' in os.environ:
-        path = os.environ['MOJO_STDLIB']
-        if os.path.isdir(path):
-            return path
-
-    checkouts = (('new-modular', 'Mojo/stdlib'), ('modular', 'mojo/stdlib'))
-    for checkout, rel in checkouts:
-        abs_path = f'/Users/mrs/net/chatgpt/claude/{{checkout}}/{{rel}}'
-        if os.path.isdir(os.path.join(abs_path, 'std')):
-            return abs_path
-
-    cwd = os.path.abspath(os.getcwd())
-    for _ in range(10):
-        for checkout, rel in checkouts:
-            candidate = os.path.join(cwd, checkout, *rel.split('/'))
-            if os.path.isdir(os.path.join(candidate, 'std')):
-                return candidate
-        cwd = os.path.dirname(cwd)
-        if cwd == '/':
-            break
-
-    return f'/Users/mrs/net/chatgpt/claude/{{checkouts[0][0]}}/{{checkouts[0][1]}}'
 
 STDLIB_PATH = _find_stdlib_path()
 TEST_PATH = os.path.join(HERE, 'runtime')

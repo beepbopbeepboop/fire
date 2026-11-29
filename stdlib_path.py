@@ -32,6 +32,21 @@ _STDLIB_CHECKOUTS = (
     ('modular', 'Mojo/stdlib'),  # common case-insensitive variant
 )
 
+# Directories a checkout may live under, most-preferred first. The first entry
+# is the layout this project has always been built against: the fire worktrees
+# and the Mojo checkouts both live under `~/net/chatgpt/claude`. The rest cover
+# a plain home-relative checkout (`~/new-modular/Mojo/stdlib`, the Linux
+# layout), a `~/net`/`~/src` checkout, and a system-wide one. The checkout is
+# the outer loop when searching these, so the preference in
+# `_STDLIB_CHECKOUTS` wins over the preference in this table.
+_STDLIB_BASE_DIRS = (
+    '~/net/chatgpt/claude',
+    '~',
+    '~/net',
+    '~/src',
+    '/opt',
+)
+
 
 def _is_stdlib_root(path):
     """True if `path` is a Mojo stdlib root rather than some same-named dir.
@@ -47,9 +62,9 @@ def _find_stdlib_path() -> str:
     """Find stdlib path using multiple strategies.
 
     1. Check MOJO_STDLIB environment variable
-    2. Try each known checkout location relative to home directory
+    2. Try each known checkout under each of `_STDLIB_BASE_DIRS`
     3. Search upward from current directory
-    4. Return the first candidate (runtime handles a missing stdlib gracefully)
+    4. Return the preferred candidate (runtime handles a missing stdlib gracefully)
     """
     # Strategy 1: Environment variable override
     if 'MOJO_STDLIB' in os.environ:
@@ -57,12 +72,15 @@ def _find_stdlib_path() -> str:
         if os.path.isdir(path):
             return path
 
-    # Strategy 2: Known checkout locations relative to home directory
-    home = os.path.expanduser('~')
+    # Strategy 2: Known checkout locations. The checkout is the outer loop so
+    # `new-modular` stays preferred over `modular` regardless of which base
+    # directory each lives in.
     for checkout, rel in _STDLIB_CHECKOUTS:
-        abs_path = os.path.join(home, checkout, rel)
-        if _is_stdlib_root(abs_path):
-            return abs_path
+        for base in _STDLIB_BASE_DIRS:
+            abs_path = os.path.join(os.path.expanduser(base), checkout,
+                                    *rel.split('/'))
+            if _is_stdlib_root(abs_path):
+                return abs_path
 
     # Strategy 3: Search upward from current working directory
     cwd = os.path.abspath(os.getcwd())
@@ -75,12 +93,8 @@ def _find_stdlib_path() -> str:
         if cwd == '/':
             break
 
-    # Strategy 4: Common locations relative to home
-    for checkout, rel in _STDLIB_CHECKOUTS:
-        for base in (home, os.path.join(home, 'net'), os.path.join(home, 'src'), '/opt'):
-            abs_path = os.path.join(base, checkout, rel)
-            if _is_stdlib_root(abs_path):
-                return abs_path
-
-    # Fallback: return the first checkout under home (runtime will handle missing stdlib gracefully)
-    return os.path.join(home, _STDLIB_CHECKOUTS[0][0], _STDLIB_CHECKOUTS[0][1])
+    # Fallback: the preferred checkout in the canonical base directory (the
+    # runtime handles a missing stdlib gracefully; compile_stdlib.py reports
+    # this path when it is absent).
+    return os.path.join(os.path.expanduser(_STDLIB_BASE_DIRS[0]),
+                        _STDLIB_CHECKOUTS[0][0], _STDLIB_CHECKOUTS[0][1])
