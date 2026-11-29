@@ -36,6 +36,7 @@ import ast_rewriter
 import regex_compile
 import mlir
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_put
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
@@ -1024,7 +1025,7 @@ def _gen_stmt_GlobalStmt(gen, node):
         # but do NOT let it shadow the global-access path: _func_declared_globals
         # is checked before var_types in the IdentExpr read/write paths.
         if name in gen._global_var_types and name not in gen.var_types:
-            gen.var_types[name] = gen._global_var_types[name]
+            _var_put(gen, name, gen._global_var_types[name])
 
 
 def _gen_stmt_NonlocalStmt(gen, node):
@@ -1285,7 +1286,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                     try:
                         _sv = gen._emit_string_literal(_v)
                         if (not gimple_ctypes.TypeLattice.is_cstr(gen.var_types.get(node.target))):
-                            gen.var_types[node.target] = 'char *'
+                            _var_put(gen, node.target, 'char *')
                         gen._safe_coerce_emit('char *', 'char *', _sv, node.target)
                     except Exception:
                         pass
@@ -1348,7 +1349,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                             try:
                                 _sv = gen._emit_string_literal(_v)
                                 if (not gimple_ctypes.TypeLattice.is_cstr(gen.var_types.get(_t))):
-                                    gen.var_types[_t] = 'char *'
+                                    _var_put(gen, _t, 'char *')
                                 gen._safe_coerce_emit('char *', 'char *', _sv, _t)
                             except Exception:
                                 pass
@@ -1399,7 +1400,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                         try:
                             _sv = gen._emit_string_literal(_v)
                             if (not gimple_ctypes.TypeLattice.is_cstr(gen.var_types.get(node.target))):
-                                gen.var_types[node.target] = 'char *'
+                                _var_put(gen, node.target, 'char *')
                             gen._safe_coerce_emit('char *', 'char *', _sv, node.target)
                         except Exception:
                             pass
@@ -1448,7 +1449,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                                 try:
                                     _sv = gen._emit_string_literal(_v)
                                     if (not gimple_ctypes.TypeLattice.is_cstr(gen.var_types.get(_t))):
-                                        gen.var_types[_t] = 'char *'
+                                        _var_put(gen, _t, 'char *')
                                     gen._safe_coerce_emit('char *', 'char *', _sv, _t)
                                 except Exception:
                                     pass
@@ -4339,7 +4340,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
             # and return inference must see that same type or the body's
             # `return selected` is typed by the annotation the body disproves.
             ctype = gen._param_ctype(pname, ptype, node)
-        gen.var_types[bare] = ctype
+        _var_put(gen, bare, ctype)
         # Register in _actual_types so _get_actual_type resolves the real
         # type for for-loop iterables and other dispatch paths.
         if not gimple_ctypes.TypeLattice.is_word(ctype):
@@ -4458,7 +4459,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
             gen.var_types = dict(_saved_vt_rt)
             for _cln, _clt in _closure_locals.items():
                 if _cln not in gen.var_types:
-                    gen.var_types[_cln] = _clt
+                    _var_put(gen, _cln, _clt)
             ret_type = gen._infer_return_type(node.body, node)
             gen.var_types = _saved_vt_rt
         else:
@@ -4520,7 +4521,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         if pname.startswith('**'):
             # **kwargs: a real MojoDict* parameter (the forwarding pattern; the
             # caller passes the dict directly since the parser flattens **spreads)
-            gen.var_types[bare] = 'MojoDict *'
+            _var_put(gen, bare, 'MojoDict *')
             param_strs.append(f"MojoDict * {bare}")
             continue
         if pname.startswith('*'):
@@ -4536,9 +4537,9 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         # in the signature, stored param types and the body's var type.
         ctype = gimple_ctypes.c_client_callable_ctype(ctype)
         safe_bare = gen._param_safe_name(bare)
-        gen.var_types[bare] = ctype
+        _var_put(gen, bare, ctype)
         if safe_bare != bare:
-            gen.var_types[safe_bare] = ctype
+            _var_put(gen, safe_bare, ctype)
             gen._c_names[bare] = safe_bare
         # A parameter some nested closure captures BY REFERENCE is declared
         # under a SECOND C name: the heap box (`_boxed_mut_locals`, seeded
@@ -6017,10 +6018,10 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         # Strip Mojo parameter modifiers (inout, borrowed, etc.)
         bare = gimple_ctypes._strip_mojo_param_modifiers(pname.lstrip('*'))
         if pname == 'self':
-            gen.var_types['self'] = f"{struct_name} *"
+            _var_put(gen, 'self', f"{struct_name} *")
             gen._actual_types['self'] = f"{struct_name} *"
         elif pname.startswith('*'):
-            gen.var_types[bare] = 'MojoList *'
+            _var_put(gen, bare, 'MojoList *')
             gen._actual_types[bare] = 'MojoList *'
         else:
             if ptype is None:
@@ -6034,7 +6035,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                     ctype = _refined
             else:
                 ctype = gen._param_ctype(pname, ptype, node)
-            gen.var_types[bare] = ctype
+            _var_put(gen, bare, ctype)
             if not gimple_ctypes.TypeLattice.is_word(ctype):
                 gen._actual_types[bare] = ctype
             pst = gen._param_struct_name(ptype)
@@ -6204,7 +6205,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
             ctype = f"{struct_name} *"
         elif pname.startswith('**'):
             # **kwargs: a real MojoDict* parameter (forwarding pattern)
-            gen.var_types[bare] = 'MojoDict *'
+            _var_put(gen, bare, 'MojoDict *')
             param_strs.append(f"MojoDict * {bare}")
             continue
         elif pname.startswith('*'):
@@ -6249,7 +6250,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         # coroutine units, but a C-emitted method spells it as the runtime's
         # boxed word.
         ctype = gimple_ctypes.c_client_callable_ctype(ctype)
-        gen.var_types[bare] = ctype
+        _var_put(gen, bare, ctype)
         # Register in _actual_types so _get_actual_type resolves the real
         # type for for-loop iterables and other dispatch paths. Must happen
         # for ALL params, not just the else branch, because GimpleGen
@@ -6266,7 +6267,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         safe_bare = gen._param_safe_name(bare)
         if safe_bare != bare:
             gen._c_names[bare] = safe_bare
-            gen.var_types[safe_bare] = ctype
+            _var_put(gen, safe_bare, ctype)
         # See the free-function path's identical branch: a by-reference
         # capture target is declared under a second C name so its heap box
         # can carry the source-level one.
@@ -6283,7 +6284,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     # _lower_call's "obj.method[...]" branch), so this signature and
     # that call-site lowering must stay in lockstep.
     for _cp_name in gen._method_threaded_comptime_params.get((struct_name, node.name), {}).get(overload_id, []):
-        gen.var_types[_cp_name] = 'int64_t'
+        _var_put(gen, _cp_name, 'int64_t')
         param_strs.append(f"int64_t {_cp_name}")
 
     params_str = ', '.join(param_strs) if param_strs else 'void'

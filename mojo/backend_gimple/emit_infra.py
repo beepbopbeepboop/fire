@@ -40,6 +40,7 @@ import mojo.backend_gimple.device_glue as _gmi_glue
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_is_tuple, for_target_single_name, for_target_names, target_slots, _as_list, _as_dict
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put
 import mojo.middle.lambdareduce as gimple_lambdareduce
 import mojo.middle.comptime as comptime_eval
@@ -6398,7 +6399,7 @@ def _declare_var(gen, name: str, ctype: str, elem: str | None = None, force: boo
         c_name = f"_shadow{gen._shadow_seq_box[0]}_{safe}"
         gen._c_names[name] = c_name
         gen.decls.append(f"  {ctype} {c_name};")
-        gen.var_types[name] = ctype
+        _var_put(gen, name, ctype)
         if elem is not None:
             _elem_put(gen, name, elem)
         else:
@@ -6413,7 +6414,7 @@ def _declare_var(gen, name: str, ctype: str, elem: str | None = None, force: boo
             c_name = re.sub(r'[^a-zA-Z0-9_]', '_', inner)
             gen._c_names[name] = c_name
             gen.decls.append(f"  {ctype} {c_name};")
-            gen.var_types[name] = ctype
+            _var_put(gen, name, ctype)
             if elem is not None:
                 _elem_put(gen, name, elem)
             return
@@ -6463,7 +6464,7 @@ def _declare_var(gen, name: str, ctype: str, elem: str | None = None, force: boo
         if c_name != name:
             gen._c_names[name] = c_name
         gen.decls.append(f"  {ctype} {c_name};")
-        gen.var_types[name] = ctype
+        _var_put(gen, name, ctype)
     if elem is not None:
         _elem_put(gen, name, elem)
 
@@ -6734,7 +6735,7 @@ def _seed_mut_captured_local_types(gen, func_name: str):
                 ctype = cap_types[mn]
                 gen._boxed_mut_locals[mn] = ctype
                 gen.decls.append(f"  {ctype} * {gen._cname(mn)};")
-                gen.var_types[mn] = f"{ctype} *"
+                _var_put(gen, mn, f"{ctype} *")
                 continue
             if mn not in gen.var_types:
                 ctype = cap_types[mn]
@@ -6761,7 +6762,7 @@ def _seed_mut_captured_local_types(gen, func_name: str):
         if _crn in gen._mut_boxed_param_c:
             gen._boxed_mut_locals[_crn] = ctype
             gen.decls.append(f"  {ctype} * {gen._cname(_crn)};")
-            gen.var_types[_crn] = f"{ctype} *"
+            _var_put(gen, _crn, f"{ctype} *")
             continue
         if _crn not in gen.var_types:
             gen._boxed_mut_locals[_crn] = ctype
@@ -9154,7 +9155,7 @@ def _restore_binding(gen, name, saved):
     if prev_type is None:
         gen.var_types.pop(_n, None)
     else:
-        gen.var_types[_n] = prev_type
+        _var_put(gen, _n, prev_type)
     if had_elem:
         _elem_put(gen, _n, prev_elem)
     else:

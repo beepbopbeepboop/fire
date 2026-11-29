@@ -33,6 +33,7 @@ import regex_compile
 import mlir
 import mojo.backend_gimple.device_glue as _gmi_glue
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put
 import mojo.ir.build as build
 import mojo.middle.simd_width as _simd_width
@@ -7579,7 +7580,7 @@ def _bind_callable_element_param(gen, fn_expr, kelem_t: str) -> dict:
         _stamp: dict = {}
         for _pn, _pd in fn_expr.params:
             saved[_pn] = gen.var_types.get(_pn, None)
-            gen.var_types[_pn] = kelem_t
+            _var_put(gen, _pn, kelem_t)
             _stamp[_pn] = kelem_t
         fn_expr._call_site_param_types = _stamp
     return saved
@@ -7593,7 +7594,7 @@ def _unbind_callable_element_param(gen, fn_expr, saved: dict) -> None:
         if _old_t is None:
             gen.var_types.pop(_pn, None)
         else:
-            gen.var_types[_pn] = _old_t
+            _var_put(gen, _pn, _old_t)
 
 
 def _carry_elem_types(gen, src: str, dst: str) -> None:
@@ -8667,7 +8668,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
             # would emit its side effects twice). A name registered in
             # `var_types` lowers straight back to itself with this ctype, so
             # the comprehension's cast block neither needs nor fires.
-            gen.var_types[_av] = _st
+            _var_put(gen, _av, _st)
             _arg0 = gimple_ctypes.IdentExpr(_av, node.line, node.col)
         elif (_at in _COMPREHENSION_ITER_TYPES
               and not isinstance(_arg0, gimple_ctypes.CallExpr)):
@@ -8694,7 +8695,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
             # Python yields for set(<dict>); an unregistered handle goes
             # through the R5 runtime kind registries).
             _ml = gen._materialize_as_list(_at, _av)
-            gen.var_types[_ml] = 'MojoList *'
+            _var_put(gen, _ml, 'MojoList *')
             _arg0 = gimple_ctypes.IdentExpr(_ml, node.line, node.col)
     # `list` and `tuple` both walk their argument through the comprehension
     # below, which dispatches on the argument's STATIC type and has no arm for
@@ -8740,7 +8741,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
             # re-lowering `node.args[0]` (which would emit its side effects
             # twice); a name registered in `var_types` lowers straight back to
             # itself with this ctype.
-            gen.var_types[_cv] = _ct
+            _var_put(gen, _cv, _ct)
             _arg0 = gimple_ctypes.IdentExpr(_cv, node.line, node.col)
             if kind == 'list':
                 _copy_src = _cv
@@ -8762,7 +8763,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
             # through `mojo_list_get_str` and stopped compiling.
             _ml = gen._materialize_as_list(
                 gen._get_actual_type(_ct, _cv) or _ct, _cv)
-            gen.var_types[_ml] = 'MojoList *'
+            _var_put(gen, _ml, 'MojoList *')
             _arg0 = gimple_ctypes.IdentExpr(_ml, node.line, node.col)
             if kind == 'list':
                 _copy_src = _ml

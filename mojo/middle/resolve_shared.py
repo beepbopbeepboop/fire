@@ -35,6 +35,7 @@ from mojo.middle.types import (  # underscore names: `import *` won't carry thes
     _body_builds_struct_tuple, _BUILTIN_SCALAR_RET_CTYPES,
 )
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _var_put
 import mojo.middle.comptime as comptime_eval
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
@@ -1632,7 +1633,7 @@ def _infer_return_elem_type(gen, body, func_def=None,
     # return types of leaf helpers exported by gimple_ctypes.
     if func_def is not None:
         for pname, ptype in (func_def.params or []):
-            gen.var_types[pname] = (gimple_ctypes._mojo_type(ptype)
+            _var_put(gen, pname, gimple_ctypes._mojo_type(ptype)
                                     if ptype else 'int64_t')
     if _base_var_types is None:
         for k, v in gen.func_return_types.items():
@@ -1662,7 +1663,7 @@ def _infer_return_elem_type(gen, body, func_def=None,
                     if rt is None and callee in ('_mojo_type', '_c_escape', '_safe_name'):
                         rt = 'char *'
                     if rt:
-                        gen.var_types[nd.target.name] = rt
+                        _var_put(gen, nd.target.name, rt)
             elif isinstance(nd, gimple_ctypes.IfStmt):
                 _seed_scalar_assigns(nd.then_body)
                 for _, eb in (getattr(nd, 'elifs', None) or []):
@@ -2024,14 +2025,14 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
     for pname, ptype in (func.params or []):
         if pname not in gen.var_types:
             if ptype:
-                gen.var_types[pname] = gimple_ctypes._mojo_type(ptype)
+                _var_put(gen, pname, gimple_ctypes._mojo_type(ptype))
             else:
                 # Unannotated parameters default to the boxed int64_t word,
                 # matching the compiler's own param typing. Seeding them here
                 # (rather than leaving them to `_quick_type`'s unknown fallback)
                 # is what lets a confident-scalar test (`q = n + 0`) tell a
                 # real int parameter from an unresolved name.
-                gen.var_types[pname] = 'int64_t'
+                _var_put(gen, pname, 'int64_t')
     def collect_assigned_types(nodes: list):
         """Recursively scan statements and collect types assigned to variables."""
         for node in nodes:

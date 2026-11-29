@@ -28,6 +28,7 @@ from fire_compiler import (
     for_target_names,
 )
 from mojo.middle.types import TypeLattice, _declared_vars_body, _mojo_type, _used_idents_node
+from mojo.middle.types import _var_put
 from mojo.middle.exprtypes import _walk_ast, is_bound_method_value
 from mojo.middle.solvers import ClosureInfo
 
@@ -293,14 +294,14 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                     if TypeLattice.is_void(t):
                         t = 'int64_t'
                     enriched_scope[name] = t
-                    ctx.var_types[name] = t
+                    _var_put(ctx, name, t)
             elif isinstance(bstmt, VarDecl):
                 if bstmt.name not in enriched_scope:
                     t = ctx._quick_type(bstmt.value) if bstmt.value else 'int64_t'
                     if TypeLattice.is_void(t):
                         t = 'int64_t'
                     enriched_scope[bstmt.name] = t
-                    ctx.var_types[bstmt.name] = t
+                    _var_put(ctx, bstmt.name, t)
             elif isinstance(bstmt, ForStmt):
                 # `loop_target_names` and NOT an `AssignStmt`-shaped arm: a
                 # `for i in …` binds `i` in the enclosing function exactly as
@@ -321,7 +322,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                 for _tgt in loop_target_names(bstmt.target):
                     if _tgt not in enriched_scope:
                         enriched_scope[_tgt] = 'int64_t'
-                        ctx.var_types[_tgt] = 'int64_t'
+                        _var_put(ctx, _tgt, 'int64_t')
             elif isinstance(bstmt, TryStmt):
                 # `except E as e:` binds `e` to the caught object. The
                 # handler body is already in this flattened list, but the
@@ -346,7 +347,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                             and len(_sft[_exc_name]) > 0):
                         _ht = _exc_name + ' *'
                     enriched_scope[_hn] = _ht
-                    ctx.var_types[_hn] = _ht
+                    _var_put(ctx, _hn, _ht)
         # A walrus target is a local binding in an EXPRESSION, not a
         # statement, so the arms above never type it and the class-capture box
         # fell back to `int64_t` even after the shared bound-name walk learned
@@ -365,7 +366,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                     if TypeLattice.is_void(_wt):
                         _wt = 'int64_t'
                     enriched_scope[_wname] = _wt
-                    ctx.var_types[_wname] = _wt
+                    _var_put(ctx, _wname, _wt)
         ctx.var_types = _saved_vt2
         # A class declared in this scope whose methods read `enclosing` names
         # captures them BY REFERENCE (`module_gen._gmi_capture_nested_class_
@@ -702,12 +703,12 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                 ctx.func_return_types[lifted] = ctx._resolve_type(inner.return_type)
             else:
                 for pname, ptype in inner_params:
-                    ctx.var_types[pname] = ctx._resolve_type(ptype)
+                    _var_put(ctx, pname, ctx._resolve_type(ptype))
                     if ptype is None and pname in ci.call_site_param_types:
-                        ctx.var_types[pname] = ci.call_site_param_types[pname]
+                        _var_put(ctx, pname, ci.call_site_param_types[pname])
                 for _cn, _ct in captures:
                     if _cn not in ctx.var_types:
-                        ctx.var_types[_cn] = _ct
+                        _var_put(ctx, _cn, _ct)
                 ctx.func_return_types[lifted] = ctx._infer_return_type(inner_body, inner)
                 ctx.var_types.clear()
             inner_scope = dict(enriched_scope)
@@ -900,12 +901,12 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                 if isinstance(stmt, VarDecl) and stmt.type_ann is not None:
                     t = _mojo_type(stmt.type_ann)
                     outer_scope[stmt.name] = t
-                    ctx.var_types[stmt.name] = t
+                    _var_put(ctx, stmt.name, t)
                 elif isinstance(stmt, AssignStmt) and isinstance(stmt.target, IdentExpr):
                     if stmt.target.name not in outer_scope:
                         t = ctx._quick_type(stmt.value)
                         outer_scope[stmt.target.name] = t
-                        ctx.var_types[stmt.target.name] = t
+                        _var_put(ctx, stmt.target.name, t)
             ctx.var_types = _saved_vt
             _scan_for_closures(ctx, s.name, outer_scope, s.body)
         elif isinstance(s, StructDef):
@@ -933,12 +934,12 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                     if isinstance(stmt, VarDecl) and stmt.type_ann is not None:
                         t = _mojo_type(stmt.type_ann)
                         outer_scope[stmt.name] = t
-                        ctx.var_types[stmt.name] = t
+                        _var_put(ctx, stmt.name, t)
                     elif isinstance(stmt, AssignStmt) and isinstance(stmt.target, IdentExpr):
                         if stmt.target.name not in outer_scope:
                             t = ctx._quick_type(stmt.value)
                             outer_scope[stmt.target.name] = t
-                            ctx.var_types[stmt.target.name] = t
+                            _var_put(ctx, stmt.target.name, t)
                 ctx.var_types = _saved_vt
                 _scan_for_closures(ctx, outer_name, outer_scope, method.body)
 

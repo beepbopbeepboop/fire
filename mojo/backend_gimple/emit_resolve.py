@@ -42,6 +42,7 @@ from fire_compiler import (
 import regex_compile
 import mlir
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_put
 from mojo.middle.module_parse import parse_module_source
 import mojo.middle.solvers as gimple_solvers
@@ -2347,7 +2348,7 @@ def _new_temp(gen, ctype: str) -> str:
     gen.temp_counter += 1
     name = f"_t{gen.temp_counter}"
     gen.decls.append(f"  {gimple_ctypes._c_var_decl(ctype, name)};")
-    gen.var_types[name] = ctype
+    _var_put(gen, name, ctype)
     return name
 
 
@@ -5021,7 +5022,7 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
         val_names = [v.strip() for v
                      in gen._split_top_level_comma(val_var[1:-1].strip())]
         val_var = gen._new_temp('int64_t')
-        gen.var_types[val_var] = 'int64_t'
+        _var_put(gen, val_var, 'int64_t')
     else:
         gi.append((val_var, ginf._compr_bind_target(gen, _as_str(val_var),
                                                elem if elem else 'int64_t')))

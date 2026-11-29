@@ -91,6 +91,34 @@ def _elem_type_of(gen, name: str):
     return gir_types.type_named(_as_str(v))
 
 
+def _var_put(gen, name: str, value) -> None:
+    """The ONE writer of `gen.var_types` (GIR stage 4, step 3, landing W0).
+
+    `var_types` maps a value name to its C type. W0 installs the chokepoint and
+    stores the value UNCHANGED; W2 flips that to the `Type` object.
+
+    Canonicalising the spelling here (through `type_named(v).name`) was
+    measured NOT byte-identical: the codegen's own pointer-to-pointer spelling
+    `'char * *'` normalises to `'char **'`, and the consumers that slice it
+    (`ot[:-2]`, `rstrip(' *')`, `_struct_name_of`) then misparse it — the
+    `std/os/os.mojo` generic `List[String]` elaboration emitted
+    `char*_unsafe_origin_cast` stubs and gcc refused the module (5 stdlib
+    files). The value is therefore kept as written until W2, where every reader
+    moves to the `Type` (`_var_of`) and the spelling stops mattering.
+
+    `None` is not an entry — absence is how "not declared" is said, and every
+    membership test (`name in gen.var_types`) means declared — so a `None`
+    write removes the key instead of storing a sentinel a reader would treat
+    as a C type.
+    """
+    if value is None:
+        gen.var_types.pop(name, None)
+        return
+    if isinstance(value, gir_types.Type):
+        gen.var_types[name] = value.name
+        return
+    gen.var_types[name] = value
+
 def _elem_name(elem) -> str:
     """The C spelling of an element type that may be a `Type` or a string.
 

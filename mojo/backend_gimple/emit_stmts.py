@@ -37,6 +37,7 @@ import mlir
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_is_tuple, for_target_single_name
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
@@ -3693,7 +3694,7 @@ def _redecl_upgrade_default(gen, name: str, ctype: str) -> None:
     and no-op, so `var_types` is what actually carries the new type.
     """
     c_name = gen._c_names.get(name, name)
-    gen.var_types[name] = ctype
+    _var_put(gen, name, ctype)
     gen._elem_types.pop(name, None)
     for _di in range(len(gen.decls)):
         _d = gen.decls[_di]
@@ -6936,7 +6937,7 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         # "Segfault root-caused" section for the full mechanism.
         had_var_type = bind_name in gen.var_types
         restore_var_type = gen.var_types.get(bind_name)
-        gen.var_types[bind_name] = exc_ctype
+        _var_put(gen, bind_name, exc_ctype)
         had_c_name = bind_name in gen._c_names
         restore_c_name = gen._c_names.get(bind_name)
 
@@ -6979,7 +6980,7 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         else:
             del gen._c_names[bind_name]
         if had_var_type:
-            gen.var_types[bind_name] = restore_var_type
+            _var_put(gen, bind_name, restore_var_type)
         else:
             del gen.var_types[bind_name]
         if added_except_as:

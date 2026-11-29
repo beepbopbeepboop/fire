@@ -711,3 +711,26 @@ Landing order, the same one that worked for `_elem_types`:
 
 No writer was touched in this round, so the table is unchanged; this is the measured start of
 step 3, whose prerequisite L4 landed in the same commit.
+
+### 2026-11-28: step 3 W0 landed — `_var_put` is the single writer of `var_types`
+
+`_var_put(gen, name, value)` (beside `_elem_put`) now owns all **93** subscript writers — module_gen
+23, emit_funcs 17, closures 12, emit_loops 10, emit_calls 6, emit_infra 6, infra_infer 4,
+module_shared 4, resolve_shared 4, emit_stmts 3, emit_exprs 2, emit_resolve 2. It stores the value
+UNCHANGED (a `Type` as its `.name`); `None` pops the key, because absence is how "not declared" is
+said and every `name in gen.var_types` test means declared.
+
+Canonicalising the spelling here (`type_named(v).name`) was measured NOT byte-identical and is
+dropped until W2: the codegen's own pointer-to-pointer spelling `'char * *'` normalises to
+`'char **'`, and the consumers that slice the spelling (`ot[:-2]`, `rstrip(' *')`,
+`_struct_name_of`) then misparse it — `std/os/os.mojo`'s generic `List[String]` elaboration emitted
+`char*_unsafe_origin_cast` stubs and gcc refused it (5 stdlib files). The exact spelling stops
+mattering at W2, when the readers move to the `Type`.
+
+Verification (this tree): `c_oracle check --base master` (`e0552f53`) — all 288 programs identical C
+and all 35 coroutine programs identical C++; six element-heavy dumps identical; whole closure 0
+module errors / 0 stubs / `gcc -fgimple` 0 errors (peak 9.0 GB); compile_stdlib 610/0; runner 688/0;
+the two type tests pass.
+
+Next: W1 (`_var_of(gen, name) -> Type` for the predicate consumers) then W2 (the flip), with the
+same verification.

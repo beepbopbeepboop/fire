@@ -41,6 +41,7 @@ from mojo.middle.solvers import *  # noqa: F401,F403
 # where `from X import NAME` cannot, is in
 # `mojo/middle/methods_shared.py`'s header comment.
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _var_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 from mojo.middle.boundnames import bound_name_set
@@ -2745,13 +2746,13 @@ def _collect_return_types(gen, stmts: list, acc: list, arms: list = None):
                         _had.add(_nm)
                     else:
                         _saved[_nm] = None
-                gen.var_types[_nm] = _as_str(_nw[_ni][1])
+                _var_put(gen, _nm, _as_str(_nw[_ni][1]))
             try:
                 gen._collect_return_types(node.then_body, acc, arms)
             finally:
                 for _nm in _saved:
                     if _nm in _had:
-                        gen.var_types[_nm] = _saved[_nm]
+                        _var_put(gen, _nm, _saved[_nm])
                     else:
                         gen.var_types.pop(_nm, None)
             for _ec, eb in node.elifs:
@@ -2776,13 +2777,13 @@ def _collect_return_types(gen, stmts: list, acc: list, arms: list = None):
                             _ehad.add(_nm)
                         else:
                             _esaved[_nm] = None
-                    gen.var_types[_nm] = _as_str(_enw[_ni][1])
+                    _var_put(gen, _nm, _as_str(_enw[_ni][1]))
                 try:
                     gen._collect_return_types(eb, acc, arms)
                 finally:
                     for _nm in _esaved:
                         if _nm in _ehad:
-                            gen.var_types[_nm] = _esaved[_nm]
+                            _var_put(gen, _nm, _esaved[_nm])
                         else:
                             gen.var_types.pop(_nm, None)
             if node.else_body:

@@ -39,6 +39,7 @@ from fire_compiler import for_target_is_tuple, for_target_names, target_slots
 import mojo.middle.iter_factory as iter_factory
 import mojo.middle.coro as coro_mod
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_put
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
@@ -3735,13 +3736,13 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
     _call_site_types = dict(ci.call_site_param_types)
     for pname, ptype in node.params:
         if pname in _lambda_capture_types:
-            gen.var_types[pname] = _lambda_capture_types[pname]
+            _var_put(gen, pname, _lambda_capture_types[pname])
         elif ptype is None and pname in inferred_params:
-            gen.var_types[pname] = inferred_params[pname]
+            _var_put(gen, pname, inferred_params[pname])
         elif ptype is None and pname in _call_site_types:
-            gen.var_types[pname] = _call_site_types[pname]
+            _var_put(gen, pname, _call_site_types[pname])
         else:
-            gen.var_types[pname] = gen._resolve_type(ptype)
+            _var_put(gen, pname, gen._resolve_type(ptype))
 
     # Seed captured variables into var_types so that calls to captured
     # function-pointer parameters (e.g. cmp_fn captured from outer scope)
@@ -3750,12 +3751,12 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
     # type must be visible here so the call-site path is taken.
     for cap_name, cap_type in ci.captures:
         if cap_name not in gen.var_types:
-            gen.var_types[cap_name] = cap_type
+            _var_put(gen, cap_name, cap_type)
 
     # re.sub callbacks: force match param to char * and return type to char *
     if ci.is_re_sub_callback and node.params:
         match_param = node.params[0][0]
-        gen.var_types[match_param] = 'char *'
+        _var_put(gen, match_param, 'char *')
 
     if node.return_type is not None:
         ret_type = gen._resolve_type(node.return_type)
@@ -3795,7 +3796,7 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
         if pname.startswith('**'):
             # **kwargs -> a real MojoDict* param (forwarding pattern)
             ctype = 'MojoDict *'
-            gen.var_types[bare] = ctype
+            _var_put(gen, bare, ctype)
             ci.inferred_params[pname] = ctype
             param_strs.append(f"{ctype} {bare}")
             continue
@@ -3805,7 +3806,7 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
                 continue
             seen_varargs = True
             ctype = 'MojoList *'
-            gen.var_types[bare] = ctype
+            _var_put(gen, bare, ctype)
             ci.inferred_params[pname] = ctype
             param_strs.append(f"{ctype} {bare}")
             continue
@@ -3832,7 +3833,7 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
             ctype = _call_site_types[pname]
         else:
             ctype = gen._param_ctype(pname, ptype, node)
-        gen.var_types[pname] = ctype
+        _var_put(gen, pname, ctype)
         ci.inferred_params[pname] = ctype   # cache for forward decl in Phase 2b
         # Rename C keywords / struct-typedef-colliding names used as
         # parameter names (e.g. 'default', 'asm', or a struct-name shadow
@@ -3840,7 +3841,7 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
         safe_bare = gen._param_safe_name(bare)
         if safe_bare != bare:
             gen._c_names[bare] = safe_bare
-            gen.var_types[bare] = ctype
+            _var_put(gen, bare, ctype)
         param_strs.append(f"{ctype} {safe_bare}")
     ci.inferred_ret = ret_type               # cache for forward decl in Phase 2b
     # Update func_return_types so callers generated after this closure see the right type

@@ -40,6 +40,7 @@ import mlir
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
@@ -9506,7 +9507,7 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
         gen._compr_set_loop(node, gen0, res, res_type, it_val)
     elif gimple_ctypes.TypeLattice.is_bytes(it_type):
         _bytes_list = gen._materialize_as_list(it_type, it_val)
-        gen.var_types[_bytes_list] = 'MojoList *'
+        _var_put(gen, _bytes_list, 'MojoList *')
         gen._compr_list_loop(node, gen0, res, res_type, _bytes_list)
     elif gimple_ctypes.TypeLattice.is_generator(it_type):
         gen._compr_generator_loop(node, gen0, res, res_type, it_val)
@@ -9522,7 +9523,7 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
         # (DESIGN.html R1/R5), which asks the runtime kind registries instead
         # of guessing, and walk the resulting list.
         _opaque_list = gen._materialize_as_list(it_type, it_val)
-        gen.var_types[_opaque_list] = 'MojoList *'
+        _var_put(gen, _opaque_list, 'MojoList *')
         gen._compr_list_loop(node, gen0, res, res_type, _opaque_list)
     else:
         build.comment(gen, f"/* TODO: comprehension over {it_type} */")
