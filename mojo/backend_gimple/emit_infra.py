@@ -6352,7 +6352,7 @@ def _declare_var(gen, name: str, ctype: str, elem: str | None = None, force: boo
     # TYPE text, and this backend erases an uninferable `str` to int64_t.
     # The `decls.append(f"  {ctype} {c_name};")` calls below would then
     # write the string's ADDRESS as the type — `47303466400 * _t34;`.
-    ctype = _as_str(ctype)
+    ctype = gimple_ctypes._elem_name(ctype)
     if force:
         # The shadow counter is `gen._shadow_seq_box`, NOT `temp_counter`.
         # `temp_counter` restarts at 0 in every function's prologue, and every
@@ -6915,6 +6915,11 @@ def _coerce_to_type(gen, src_type: str, dst_type: str, value: str) -> str:
     Works for ANY type pair without function-name awareness.
     Scales to 1M functions - ONE routine, not 1M special cases.
     """
+    # C-type chokepoint, like `_new_temp`: a caller may hold the element
+    # type as a `Type` (stage 4), and a declaration or cast written from the
+    # object would be its address.
+    src_type = gimple_ctypes._elem_name(src_type)
+    dst_type = gimple_ctypes._elem_name(dst_type)
     if src_type == dst_type:
         return value
 
@@ -10468,7 +10473,7 @@ def _tag_mixed_list_call_args(gen, callee: str, arg_pairs: list) -> None:
             continue
         if (not gimple_ctypes.TypeLattice.is_list(_as_str(gen._get_actual_type(_at, _av)))):
             continue
-        _et = _as_str(gen._elem_types.get(_as_str(_av)))
+        _et = _elem_name(gen._elem_types.get(_as_str(_av)))
         _kind = {'char *': 'p', 'double': 'd'}.get(_et)
         # A value that already carries a PER-SLOT kinds row (a heterogeneous
         # literal, or a list copied from one) must never be flattened to one

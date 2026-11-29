@@ -105,43 +105,35 @@ def _elem_name(elem) -> str:
 
 
 def _elem_put(gen, name: str, value) -> None:
-    """The ONE writer of `gen._elem_types` (GIR stage 4, step 2, landing L1).
+    """The ONE writer of `gen._elem_types` (GIR stage 4, step 2, L3 step 4).
 
-    `_elem_types` maps a value name to its ELEMENT C type. The migration will
-    make the value a `Type` (`mojo.ir.types`); this landing installs the single
-    writer, canonicalising the SPELLING through `type_named` and storing its
-    `.name`. That is byte-identical for every writer the table has today
-    (measured: all five literal spellings round-trip, and `type_named`'s
-    normalisation only touches spellings this table never holds), and it is the
-    one place a later landing flips to the `Type` object itself.
-
-    Storing the `Type` OBJECT here was measured and reverted: `Type` has no
-    `__str__`, so every `_as_str`/f-string read of the table in a section that
-    has not been flipped yet emits the object's repr into the C — four corpus
-    programs (`containers/04,05,06,07`) failed at
-    `_ptr_slot_in_range(Type)` before that. The reader flip is L3, with its
-    edges converted first; until then the table stays string-valued.
+    `_elem_types` maps a value name to its ELEMENT C type, stored as an
+    interned `Type` (`mojo.ir.types`) — the table's final representation.
+    Every spelling consumer reads the SPELLING through `_elem_of` (a `.name`
+    view over `_elem_type_of`), and every type consumer takes the `Type`, so
+    no reader needs the table's raw value as text.
 
     * `None` means "no element type": the key is REMOVED, because absence is
       how this table says it (`_declare_var`'s `elem is None` arm pops it);
-    * `''` and `'unknown'` are passed through unchanged: both are sentinels
-      the predicates already answer for, and normalising them through
-      `type_named` would invent a spelling;
-    * a `Type` is stored as its `.name` (already canonical);
-    * anything else is stored unchanged, so an unexpected value stays visible
-      instead of being silently turned into a name.
+    * `''` and `'unknown'` are stored as the strings they are: both are
+      sentinels the predicates answer for, and `type_named` would invent a
+      spelling for them;
+    * a `str` becomes `type_named(str)` (interned);
+    * a `Type` is stored as is; anything else is stored unchanged, so an
+      unexpected value stays visible instead of being silently turned into a
+      name.
     """
     if value is None:
         gen._elem_types.pop(name, None)
         return
     if isinstance(value, gir_types.Type):
-        gen._elem_types[name] = value.name
+        gen._elem_types[name] = value
         return
     if isinstance(value, str):
         if value == '' or value == 'unknown':
             gen._elem_types[name] = value
             return
-        gen._elem_types[name] = gir_types.type_named(value).name
+        gen._elem_types[name] = gir_types.type_named(value)
         return
     gen._elem_types[name] = value
 

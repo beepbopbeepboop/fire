@@ -2343,7 +2343,7 @@ def _new_temp(gen, ctype: str) -> str:
     # would have its ADDRESS written as the declaration's type:
     #     47303466400 * _t34;          /* should be `Parser * _t34;` */
     # which is invalid C and different on every run (ASLR).
-    ctype = _as_str(ctype)
+    ctype = gimple_ctypes._elem_name(ctype)
     gen.temp_counter += 1
     name = f"_t{gen.temp_counter}"
     gen.decls.append(f"  {gimple_ctypes._c_var_decl(ctype, name)};")
@@ -2598,14 +2598,15 @@ def _cast(gen, ctype: str, val: str) -> str:
     written type and converts to the LEFT side's type; a cast written as text
     could say one type and declare another).  Do not spell a cast as text
     inside `gen._new_val(...)` (doc/GIR.md, stage 2)."""
-    ctype = _as_str(ctype)
+    ctype = gimple_ctypes._elem_name(ctype)
     return gen._new_val(ctype, '(' + ctype + ')' + _as_str(val))
 
 
 def _cast_into(gen, dst: str, ctype: str, val: str) -> None:
     """`dst = (ctype) val;` into an existing temp, which must be declared
     `ctype`."""
-    build.cast_into(gen, _as_str(dst), _as_str(ctype), _as_str(val))
+    build.cast_into(gen, _as_str(dst), gimple_ctypes._elem_name(ctype),
+                    _as_str(val))
 
 
 _C_COMPARE_OPS: dict[str, bool] = {'==': True, '!=': True, '<': True, '>': True,
@@ -2835,8 +2836,8 @@ def _safe_coerce_emit(gen, src: str, dst: str, val: str, lhs: str) -> None:
     through register temps as required by GIMPLE."""
     # Same chokepoint guard as _new_temp: these two are C TYPE text, and an
     # erased one is emitted as its own address in the cast written below.
-    src = _as_str(src)
-    dst = _as_str(dst)
+    src = gimple_ctypes._elem_name(src)
+    dst = gimple_ctypes._elem_name(dst)
     # An erased/unknown type on either side is emitted as an EMPTY cast
     # `()val` (not even valid C). Common arrival: an unpack element whose
     # type could not be resolved. Fall back to int64_t, the lattice's own

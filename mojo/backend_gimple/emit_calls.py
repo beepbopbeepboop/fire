@@ -33,7 +33,7 @@ import regex_compile
 import mlir
 import mojo.backend_gimple.device_glue as _gmi_glue
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_put
+from mojo.middle.types import _elem_name, _elem_put
 import mojo.ir.build as build
 import mojo.middle.simd_width as _simd_width
 import mojo.middle.float8_dtype as _float8_dtype
@@ -13935,7 +13935,7 @@ def _ls_pointer_arith(gen, iv, ot, ov) -> tuple[str, str]:
     """`x[i]` where `x` is a pointer to a struct: a tracked element type on a raw span reads one tracked element through the scaled-arithmetic helper, and every other pointer reads its element size by byte arithmetic.
 
     One arm of `_lower_subscript`, which tests the condition and calls this."""
-    tracked = gen._elem_types.get(ov)
+    tracked = gimple_ctypes._elem_name(gen._elem_types.get(ov))
     # ANY tracked element type, not only a known struct. Gating on
     # `tracked in gen.struct_field_types` made the tracked path
     # unreachable for every SCALAR span, so `span[2]` on a `Span([1,2,3])`

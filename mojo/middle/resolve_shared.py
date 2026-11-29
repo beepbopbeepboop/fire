@@ -255,6 +255,18 @@ def _and_or_operand_type(gen, node) -> str:
 
 
 def _quick_type(gen, node) -> str:
+    """Estimate the C type of an expression without emitting code — a SPELLING.
+
+    Chokepoint guard, like `_new_temp`: the estimator's branches can return a
+    `Type` (stage 4's `join` answers the left `Type` when both sides are the
+    same object, and a table read can hand one back), while every caller
+    treats the answer as C-type TEXT (`ctype[:-2]`, `+ ' *'`, dict keys). One
+    wrapper keeps the `-> str` contract true instead of patching each caller.
+    """
+    return gimple_ctypes._elem_name(_quick_type_raw(gen, node))
+
+
+def _quick_type_raw(gen, node) -> str:
     """Estimate C type of an expression without emitting code."""
     if isinstance(node, gimple_ctypes.IntLiteral):    return 'int64_t'
     if isinstance(node, gimple_ctypes.FloatLiteral):  return 'double'
@@ -263,7 +275,10 @@ def _quick_type(gen, node) -> str:
         return 'MojoBytes *' if getattr(node, 'is_bytes', False) else 'char *'
     if isinstance(node, gimple_ctypes.IdentExpr):
         if node.name in gen.var_types:
-            return gen.var_types[node.name]
+            # `var_types` is a C-type STRING table; a `Type` can leak in from
+            # a stage-4 element-type consumer that also declares a local, and
+            # every caller of this estimator treats the answer as text.
+            return gimple_ctypes._elem_name(gen.var_types[node.name])
         if node.name == '__file__':
             # Mirrors _lower_IdentExpr's own '__file__' case, which always
             # yields a char* interned literal ("<bootstrap>") — without
@@ -449,7 +464,8 @@ def _quick_type(gen, node) -> str:
             if ((gimple_ctypes.TypeLattice.ends_in_star(lt) and gimple_ctypes.TypeLattice.is_bool(rt))
                     or (gimple_ctypes.TypeLattice.is_bool(lt) and gimple_ctypes.TypeLattice.ends_in_star(rt) and node.op == 'or')):
                 return '_Bool'
-            return gimple_ctypes.TypeLattice.join(lt, rt)
+            return gimple_ctypes._elem_name(
+                gimple_ctypes.TypeLattice.join(lt, rt))
         if node.op == '|':
             # `a | b` on two dicts is `dict.__or__`, and it MATERIALISES a
             # new `MojoDict *` — so a function whose whole body is
@@ -490,7 +506,8 @@ def _quick_type(gen, node) -> str:
             _rb, _ = _py_box_expr(gen, node.right)
             if not (_lb or _rb):
                 return _td
-        return gimple_ctypes.TypeLattice.join(lt, rt)
+        return gimple_ctypes._elem_name(
+            gimple_ctypes.TypeLattice.join(lt, rt))
     if isinstance(node, gimple_ctypes.CompareChain):
         # Same as any single comparison above: a chained comparison
         # (`a < b < c`) always yields a bool, regardless of the operand
@@ -500,8 +517,9 @@ def _quick_type(gen, node) -> str:
         if node.op == 'not': return '_Bool'
         return gen._quick_type(node.operand)
     if isinstance(node, gimple_ctypes.TernaryExpr):
-        return gimple_ctypes.TypeLattice.join(gen._quick_type(node.then_val),
-                                gen._quick_type(node.else_val))
+        return gimple_ctypes._elem_name(
+            gimple_ctypes.TypeLattice.join(gen._quick_type(node.then_val),
+                                           gen._quick_type(node.else_val)))
     if isinstance(node, gimple_ctypes.CallExpr) and isinstance(node.func, gimple_ctypes.IdentExpr):
         fname: str
         fname = node.func.name
@@ -1340,7 +1358,7 @@ def _infer_list_elem_type(gen, elements: list) -> str:
         if gimple_ctypes.TypeLattice.is_cstr(gen._quick_type(_op)):
             _spread_types.append('char *')
             continue
-        _oe = gen._elem_types.get(_as_str(_op.name))
+        _oe = gimple_ctypes._elem_name(gen._elem_types.get(_as_str(_op.name)))
         if _oe:
             _spread_types.append(_oe)
     # An explicit loop here too, and for the SAME reason as the `types` one

@@ -10,7 +10,7 @@ module-level constants are byte-identical to their originals.
 """
 from __future__ import annotations
 import re
-from mojo.middle.types import TypeLattice, _LIBM_FN_RETVALS,_C_RESERVED_FUNCS, _FORCE_RENAME_RESERVED, _split_top_level_commas, _used_idents_node, _CPP_CALLABLE_CTYPE, _CPP_CALLABLE_CTYPE_1ARG, _CPP_CALLABLE_CTYPE_STARARGS, _CPP_CALLABLE_CTYPE_KWARGS, _CPP_CALLABLE_CTYPE_STAR_KW, _FLOAT_TYPES, _SIGNED_INT_TRUE_DIV_TYPES
+from mojo.middle.types import TypeLattice, _LIBM_FN_RETVALS,_C_RESERVED_FUNCS, _FORCE_RENAME_RESERVED, _split_top_level_commas, _used_idents_node, _elem_name, _CPP_CALLABLE_CTYPE, _CPP_CALLABLE_CTYPE_1ARG, _CPP_CALLABLE_CTYPE_STARARGS, _CPP_CALLABLE_CTYPE_KWARGS, _CPP_CALLABLE_CTYPE_STAR_KW, _FLOAT_TYPES, _SIGNED_INT_TRUE_DIV_TYPES
 import dataclasses
 from fire_compiler import is_fstring_literal, for_target_names, AugAssignStmt, MultiAssignStmt, WalrusExpr, VarDecl, WithStmt, TryStmt, IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, IdentExpr, BinaryOp, UnaryOp, CompareChain, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, FunctionDef, ReturnStmt, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _as_set, _as_list, _signed_int64, ForStmt, IfStmt, MatchStmt, StructDef, AssignStmt
 _WALK_FIELD_NAMES_CACHE: dict[type, tuple] = {}
@@ -2068,7 +2068,7 @@ def dict_value_kind(gen, node):
         # dict stores a `MojoBytes *` and `.get`/`d[k]` need the bytes
         # readers (`len`, repr, `==`), not the `char *` ones.
         return 'MojoBytes *' if getattr(node, 'is_bytes', False) else 'char *'
-    _vt = gen._quick_type(node)
+    _vt = _elem_name(gen._quick_type(node))
     if _vt in _FLOAT_TYPES:
         return 'double'
     if TypeLattice.is_cstr(_vt):
@@ -2130,7 +2130,7 @@ def _dict_literal_first_sample_ctype(gen, pairs) -> str:
     for _pair in (pairs or ()):
         if _dict_literal_spread_operand(_pair[0]) is not None:
             continue
-        _vt = gen._quick_type(_pair[1])
+        _vt = _elem_name(gen._quick_type(_pair[1]))
         if _vt in _FLOAT_TYPES:
             return 'double'
         if TypeLattice.is_cstr(_vt):
@@ -2182,11 +2182,14 @@ def dict_literal_val_ctype(gen, pairs) -> str:
     return _dict_literal_first_sample_ctype(gen, pairs)
 
 
-def _struct_name_of(ctype: str) -> str:
+def _struct_name_of(ctype) -> str:
     """Extract the bare struct name from a C type like 'const Foo *' → 'Foo', or
     from its tag spelling 'struct Foo *' → 'Foo' (a struct private to another
-    unit is typed that way in an import signature)."""
-    s = ctype
+    unit is typed that way in an import signature).
+
+    `ctype` may be a `Type` (stage 4's element/type flow hands one over); a
+    text-only `.startswith` on it would raise."""
+    s = _elem_name(ctype)
     if s.startswith('const '):
         s = s[6:]
     if s.startswith('struct '):
@@ -2216,7 +2219,7 @@ def is_bound_method_value(gen, node, obj_ctype: str) -> bool:
             and node.member not in gen.struct_field_types.get(owner, {}))
 
 
-def struct_elem_repr_shim(gen, ctype: str) -> str:
+def struct_elem_repr_shim(gen, ctype) -> str:
     """`_mojo_elem_repr_<Struct>` for a CONTAINER-ELEMENT ctype, else ''.
 
     The one decision behind `mojo_list_set_elem_repr` (a list or tuple) and
@@ -2252,6 +2255,7 @@ def struct_elem_repr_shim(gen, ctype: str) -> str:
     first needed it: the two containers ask the same question about the same
     ctype, and a copy per container is how the two drifted before.
     """
+    ctype = _elem_name(ctype)
     if not (getattr(gen, 'emit_struct_defs', False)
             or getattr(gen, '_elem_repr_hosted', False)):
         return ''

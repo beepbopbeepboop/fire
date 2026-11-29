@@ -775,6 +775,7 @@ def _ref_scalar_lvalue_pair(gen, arg_node, ctype) -> tuple:
     measured call sites all pass locals, so the box is the honest fallback
     (today's value semantics for that argument, no worse than the old
     by-value param) rather than a guess about a temporary's lifetime."""
+    ctype = gimple_ctypes._elem_name(ctype)
     if isinstance(arg_node, IdentExpr) and gen.var_types.get(arg_node.name):
         cname = (getattr(gen, '_c_names', None) or {}).get(arg_node.name, arg_node.name)
         return (ctype, f'&{cname}')

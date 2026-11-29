@@ -623,3 +623,46 @@ errors / 0 stubs / gcc 0 errors (peak 8.5 GB); `test_type_lattice_predicates` an
 Next: step 4 — flip the table to `Type` and make `_elem_of` return `.name` over `_elem_type_of`;
 the audit list is every remaining string consumer (`_declare_var`, `_cast`, `_actual_types`,
 `var_types`, `_struct_name_of`, `_dict_subclass_of`, `_safe_coerce_emit`, subscript results).
+
+### 2026-11-28: L3 step 4 landed — `_elem_types` stores `Type` values (stage-4 step 2 complete)
+
+`_elem_put` stores the interned `Type` (the `''`/`'unknown'` sentinels remain strings; `None`
+pops); `_elem_of` is unchanged as the ONE spelling view (`Type -> .name`, absence -> `int64_t`),
+and the field annotation is `dict[str, gir_types.Type]`.
+
+The flip exposed three read classes, each found by measurement (corpus oracle, whole closure,
+stdlib sweep) and converted:
+
+1. **String/KIND reads of the raw value.** `_as_str` is IDENTITY for a `Type`, so
+   `_as_str(gen._elem_types.get(...))` produced a Type at the
+   `mojo_list_set_kinds_uniform` kind maps (`emit_infra`, `emit_stmts`, `emit_exprs`), the
+   `_TYPE_FLOAT` lookup in `emit_exprs` and `_static_type_name`'s quick-type read. Those use
+   `_elem_name` (`.name` for a Type, identity for a spelling).
+2. **C-TYPE sinks** normalize at the chokepoint: `_new_temp`, `_cast`, `_cast_into`,
+   `_safe_coerce_emit`, `_coerce_to_type` and `_declare_var`. A `Type` on a declaration/cast edge
+   is its spelling, never its address.
+3. **Type-inspecting helpers** normalize at entry: `_struct_name_of`, `dict_value_kind`,
+   `struct_elem_repr_shim`, `_static_type_name`, `_quick_type` (WRAPPED: its `join` branches can
+   return a `Type`, so the public estimator is now `_elem_name(_quick_type_raw(...))`), the spread
+   read in `_infer_list_elem_type`, `_ref_scalar_lvalue_pair`, and `_ls_pointer_arith`'s raw
+   `tracked` read.
+
+What the measurements caught, in order: the un-converted flip broke 12 corpus programs (3 with
+`'Type' object is not subscriptable`/`startswith` at `_struct_name_of`, `dict_value_kind`,
+`struct_elem_repr_shim`); the closure then failed 26 module compiles on
+`'Type' object is not subscriptable` (coro/cpp_core); the stdlib sweep failed 6 Span/vectorize
+modules with `unsupported operand type(s) for +: 'Type' and 'str'` (the `tracked` read); and the
+runner's `gimple_and_chain_bool_call_empty_list_caller` failed at `_quick_type`'s `join`.
+
+Verification on the final tree:
+- `c_oracle check --base master` (`739375523`): all 288 programs identical C, all 35 coroutine
+  programs identical C++.
+- whole closure: 0 module-compile errors, 0 stub definitions, `gcc -x c -fgimple` **0 errors**
+  (peak 8.6 GB); six element-heavy dumps byte-identical.
+- `test_type_lattice_predicates.py`, `test_type_string_ratchet.py` pass.
+- `compile_stdlib.py`: **610 passed / 0 failed**; corpus 288: OK 186 / WRONG 85 / CRASH 13 /
+  ERROR 2 / GCC 2; `test_gimple_runner.py`: **688 passed / 0 failed**.
+
+**Stage 4 step 2 (moving `_elem_types` to `Type`) is complete.** The remaining stage-4 work is
+step 3 (`var_types`), whose prerequisite is L4's predicate tail: 23 `TypeLattice` predicates still
+answer False for a `Type` where the spelling says True.

@@ -37,7 +37,7 @@ import mlir
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_is_tuple, for_target_single_name
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_put
+from mojo.middle.types import _elem_name, _elem_put
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 
@@ -3999,7 +3999,7 @@ def _gen_stmt_ReturnStmt(gen, node):
                 in getattr(gen, '_value_used_funcs', ())
                 and gimple_ctypes.TypeLattice.is_list(_as_str(gen._get_actual_type(vtype, v)))):
             _rk = {'char *': 'p', 'double': 'd'}.get(
-                _as_str(gen._elem_types.get(_as_str(v))))
+                _elem_name(gen._elem_types.get(_as_str(v))))
             if _rk:
                 gen._emit_call('void', '', 'mojo_list_set_kinds_uniform',
                                [('MojoList *', _as_str(v)), ('char', "'" + _rk + "'")])

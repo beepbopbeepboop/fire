@@ -908,12 +908,15 @@ a wrong 0.
   single-accessor flip was measured unsafe and re-planned**: all 59 `_elem_of` call sites feed C-type
   contexts (`_declare_var`, `_cast`, `_actual_types`, subscript results), so the `Type` form needs a
   parallel accessor and a per-class conversion, with `.name` at the remaining text edges.
-  **Steps 1-3 have landed**: `_elem_type_of(gen, name)` (in `mojo/middle/types.py`, named so against
-  `types._elem_type`) answers the `Type`; the six `TypeLattice` predicate sites and fourteen
-  `list_suffix`/`slot_kind_byte` consumers over `_elem_of` now use it — byte-identical, closure
-  clean. Next is step 4 (the table flip, with `_elem_of` returning `.name` and every remaining
-  C-type consumer taking it); the measurements and steps are in
-  `bugs/hard/GIR_stage4_one_type_vocabulary.md`.
+  **L3 is complete** (steps 1-4): `_elem_type_of(gen, name)` answers the `Type`; the
+  `TypeLattice` predicate and `list_suffix`/`slot_kind_byte` consumers take it; `_elem_put` now
+  stores `Type` values, `_elem_of` is the one `.name` spelling view, and the C-type sinks/helpers
+  (`_new_temp`, `_cast`, `_safe_coerce_emit`, `_coerce_to_type`, `_declare_var`,
+  `_struct_name_of`, `dict_value_kind`, `struct_elem_repr_shim`, `_quick_type`, ...) normalize
+  through `_elem_name`. Verified: oracle identical (288 + 35), closure 0 errors / 0 stubs, stdlib
+  610/0, corpus 186/85, runner 688/0. **Stage-4 step 2 is complete**; next is step 3
+  (`var_types`), whose prerequisite is L4's predicate tail (23 `TypeLattice` predicates answer
+  False for a `Type`). Details in `bugs/hard/GIR_stage4_one_type_vocabulary.md`.
 - Stage 7 T8: this document's own retirement, gated on the stages above it.
 - `make bootstrap` is the owner's acceptance and has not been run by an agent.
 

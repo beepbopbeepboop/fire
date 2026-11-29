@@ -40,7 +40,7 @@ import mlir
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_put
+from mojo.middle.types import _elem_name, _elem_put
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
@@ -1971,7 +1971,7 @@ def _static_type_name(gen, arg) -> str:
     if isinstance(arg, gimple_ctypes.StringLiteral):
         return 'bytes' if getattr(arg, 'is_bytes', False) else 'str'
     try:
-        _t = _as_str(gen._quick_type(arg))
+        _t = _elem_name(gen._quick_type(arg))
     except Exception:
         return ''
     if gimple_ctypes.TypeLattice.is_cstr(_t):
@@ -4468,7 +4468,7 @@ def _eq_elem_code(gen, kind: str, val: str) -> int:
     if kind == 'dict':
         et = _as_str(gen._dict_val_types.get(_v))
     else:
-        et = _as_str(gen._elem_types.get(_v))
+        et = _elem_name(gen._elem_types.get(_v))
     if not et:
         return 0
     if et in gimple_ctypes._TYPE_FLOAT:
@@ -8288,7 +8288,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
     # policy, because nothing there says it reaches a mixed parameter.
     for _nl_el, _nl_et, _nl_ev in lowered:
         if (isinstance(_nl_el, ListExpr)
-                and gimple_ctypes.TypeLattice.is_cstr(_as_str(gen._elem_types.get(_as_str(_nl_ev))))):
+                and gimple_ctypes.TypeLattice.is_cstr(_elem_name(gen._elem_types.get(_as_str(_nl_ev))))):
             gen._emit_call('void', '', 'mojo_list_set_kinds_uniform',
                            [('MojoList *', _as_str(_nl_ev)), ('char', "'p'")])
     # A literal that contains a spread must record its statically-known

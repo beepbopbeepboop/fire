@@ -41,6 +41,7 @@ import ownership_check
 import unknown_decl_check
 import mlir
 import mojo.middle.coro as gimple_gen_coro
+import mojo.ir.types as gir_types
 from mojo.middle.valueinfo import WordFacts
 import regex_compile
 from generated_dispatch import (
@@ -2474,7 +2475,7 @@ class GimpleGen:
         self._c_names: dict[str, str] = {}
         self._gimple_mut_ptr: dict[str, str] = {}
         self._boxed_mut_locals: dict[str, str] = {}
-        self._elem_types: dict[str, str] = {}
+        self._elem_types: dict[str, gir_types.Type] = {}
         # Unpack-result C value -> per-slot element kind ('int'/'double'/
         # 'bytes'), for a `struct.unpack(...)` tuple. A MojoList carries a
         # single element ctype, but a struct format has one kind PER SLOT
