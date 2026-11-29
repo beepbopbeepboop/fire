@@ -28,7 +28,8 @@ from fire_compiler import (
     for_target_names,
 )
 from mojo.middle.types import TypeLattice, _declared_vars_body, _mojo_type, _used_idents_node
-from mojo.middle.types import _var_put
+from mojo.middle.types import _elem_name
+from mojo.middle.types import _var_put, _var_update
 from mojo.middle.exprtypes import _walk_ast, is_bound_method_value
 from mojo.middle.solvers import ClosureInfo
 
@@ -272,7 +273,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
         """Scan a function/method body for nested FunctionDefs and register them as closures."""
         enriched_scope = dict(outer_scope)
         _saved_vt2 = dict(ctx.var_types)
-        ctx.var_types.update(outer_scope)
+        _var_update(ctx, outer_scope)
         for bstmt in _gmi_all_stmts_nonfunc(body):
             if isinstance(bstmt, AssignStmt) and isinstance(bstmt.target, IdentExpr):
                 name = bstmt.target.name
@@ -289,7 +290,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                             and isinstance(bstmt.value.obj, IdentExpr)
                             and is_bound_method_value(
                                 ctx, bstmt.value,
-                                ctx.var_types.get(bstmt.value.obj.name, ''))):
+                                _elem_name(ctx.var_types.get(bstmt.value.obj.name, '')))):
                         t = 'MojoBoundMethod *'
                     if TypeLattice.is_void(t):
                         t = 'int64_t'
@@ -896,7 +897,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                         if pname in _ipd and _as_str(_ipd[pname]) != '':
                             outer_scope[pname] = _as_str(_ipd[pname])
             _saved_vt = dict(ctx.var_types)
-            ctx.var_types.update(outer_scope)
+            _var_update(ctx, outer_scope)
             for stmt in s.body:
                 if isinstance(stmt, VarDecl) and stmt.type_ann is not None:
                     t = _mojo_type(stmt.type_ann)
@@ -929,7 +930,7 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
                 for _cp_name in ctx._method_threaded_comptime_params.get((s.name, method.name), {}).get(_oid, []):
                     outer_scope[_cp_name] = 'int64_t'
                 _saved_vt = dict(ctx.var_types)
-                ctx.var_types.update(outer_scope)
+                _var_update(ctx, outer_scope)
                 for stmt in method.body:
                     if isinstance(stmt, VarDecl) and stmt.type_ann is not None:
                         t = _mojo_type(stmt.type_ann)

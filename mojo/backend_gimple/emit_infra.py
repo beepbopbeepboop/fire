@@ -3108,7 +3108,7 @@ def _repr_fix_args(gen, fname: str, args: list) -> list:
             if p == '...':
                 params = []
             else:
-                d = gen.var_types.get(a)
+                d = _elem_name(gen.var_types.get(a))
                 if d is not None and (rt_call.arg_needs_repr_cast(p, _as_str(d))
                                       or rt_call.arg_needs_word_cast(p, _as_str(d))):
                     t = gen._new_temp(p)
@@ -4015,7 +4015,7 @@ def _declared_int_ctype(gen, val: str) -> str | None:
     their existing handling)."""
     if not val or not (val[0] in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_'):
         return None
-    declared = gen.var_types.get(val)
+    declared = _elem_name(gen.var_types.get(val))
     if declared is not None:
         return declared if declared in gimple_ctypes._SCALAR_INT_TYPES else None
     declared = gen._global_var_types.get(val)
@@ -4504,7 +4504,7 @@ def tagged_next_bind_name(gen, name, _seen=frozenset()) -> bool:
         # `param_ctypes = self._mangled_signature_ctypes.get(mangled)`), and
         # the store unwraps the word.
         if dict_get_call_is_tagged(gen, v):
-            _nt = _as_str(gen.var_types.get(_as_str(name)) or '')
+            _nt = _elem_name(gen.var_types.get(_as_str(name)))
             if gimple_ctypes.TypeLattice.ends_in_star(_nt) and not (gimple_ctypes.TypeLattice.is_const_cstr(_nt) or gimple_ctypes.TypeLattice.is_cstr(_nt)):
                 return False
             copies += 1
@@ -8651,7 +8651,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
                 return
             cv = gen._cname(vn)
             suf = gimple_ctypes.TypeLattice.list_suffix(se)
-            vt = gen.var_types.get(vn, se)
+            vt = _elem_name(gen.var_types.get(vn, se))
             if suf == 'str':
                 sub_str = gen._rt_call('char *', 'mojo_list_get_str', [_p, f"{i}"])
                 if gimple_ctypes.TypeLattice.is_cstr(vt):
@@ -8946,7 +8946,7 @@ def _compr_dict_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     gen._emit_label(bb_body)
     key_tmp = gen._rt_call('const char *', 'mojo_dict_iter_key', [iter_t])
     tgt = gen0.target
-    vt = gen.var_types.get(tgt, 'char *')
+    vt = _elem_name(gen.var_types.get(tgt, 'char *'))
     tgt_c = gen._cname(tgt)
     if (gimple_ctypes.TypeLattice.is_word(vt) or gimple_ctypes.TypeLattice.is_c_int(vt) or gimple_ctypes.TypeLattice.is_i32(vt)):
         vp = gen._cast('void *', key_tmp)
@@ -9073,7 +9073,7 @@ def _save_binding(gen, name):
     `_declare_var` writes: its C name, its type, and its element and actual
     types (each as present-or-absent, so a restore can tell "was absent" from
     "was None"). `_restore_binding` is its inverse."""
-    return (gen._c_names.get(name), gen.var_types.get(name),
+    return (gen._c_names.get(name), _elem_name(gen.var_types.get(name)),
             name in gen._elem_types, gen._elem_types.get(name),
             name in gen._actual_types, gen._actual_types.get(name))
 
@@ -12210,7 +12210,7 @@ def maybe_push_owned_local(gen, name: str, value=None) -> None:
             candidates.discard(name)
             gen._owned_str_elem_names.discard(name)
             return
-    ctype = gen.var_types.get(name)
+    ctype = _elem_name(gen.var_types.get(name))
     if not _container_keys_safe(gen, name, ctype):
         _drop_owned_candidate(gen, name)
         return
@@ -12303,7 +12303,7 @@ def _emit_owned_local_frees(gen):
     # `begin_function` rebuilds the candidate sets, so they are registered in
     # their own set and read here alongside them (see `_emit_mut_local_box_allocs`).
     for name in sorted(gen._owned_free_candidates | gen._owned_box_names):
-        ctype = gen.var_types.get(name)
+        ctype = _elem_name(gen.var_types.get(name))
         # A stack-allocated candidate (Phase 6) must be torn down via
         # `_destroy` (buffer-only), never `_free` — the struct itself
         # lives in this function's own stack frame, not on the heap; see

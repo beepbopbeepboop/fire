@@ -756,3 +756,55 @@ the two type tests pass.
 Next: **W2** — flip `_var_put` to store `Type`, convert the two `_as_str` text edges, then let the
 oracle/closure/stdlib find the remaining spelling consumers (the C-type sinks already normalize
 through `_elem_name`).
+
+### 2026-11-28: step 3 W2 landed — `var_types` holds the `Type` (step 3 complete)
+
+`_var_put` now stores `gir_types.type_named(value)` for a spelling and the object itself for a
+`Type`; `_var_of` answers the `Type` and `_elem_name` the spelling, so a reader says which it wants.
+The dict-merge writers that had bypassed the chokepoint now go through it too — `_var_update` for
+`ctx.var_types.update(outer_scope)` (3 sites in `closures.py`, the scratch-table restore in
+`module_gen`) and `_var_setdefault` for the six `setdefault` seeds (`module_gen` 2, `emit_funcs`,
+`resolve_shared` 2, plus `module_gen`'s rollback). Every entry is therefore the normalised `Type`
+whatever the writer held; `.clear()`/`.pop()`/`del` stay raw removal.
+
+Reader audit: **108** direct `var_types[...]`/`.get(...)` READ expressions across 15 files are
+wrapped in `_elem_name` (writes, membership tests and deletions untouched), and the two
+`_as_str(...)` TEXT edges (`infra_infer._type_of`, `emit_infra`'s `_ldm_get` guard) use it. Absence
+semantics are unchanged: `_elem_name(None)` is `None`, and `''`/`'unknown'` round-trip through
+`type_named` unchanged.
+
+The flip exposed ONE class of spelling bug, the same one W0's text canonicalisation measured: the
+canonical `Type.name` of a pointer-to-pointer is `char **`, where the codegen's older spelling was
+`char * *`, and every `x[:-2]` that meant "drop the one `' *'`" silently produced `char ` or
+`char*` instead. `std/os/os.mojo`'s `List[String]` elaboration then emitted
+`char*_unsafe_origin_cast` stubs and gcc refused it (5 stdlib files). Fixed at the root with one
+helper and one shared definition:
+
+- `_base_ctype(t)` — the type with EVERY trailing star removed — replaces the `[:-2].strip()`
+  struct-name idiom in `exprtypes` (5 sites), `calls_shared` (2), `resolve_shared`, `infra_infer`,
+  `module_shared`, `emit_exprs` (2). `_elem_type` keeps its one-level meaning and now drops the star
+  with `rstrip`, not a fixed `[:-2]`.
+- `_struct_name_of` strips every trailing star instead of one `' *'`, so a `char **` receiver no
+  longer becomes the struct name `char*`.
+- `TypeLattice.ends_in_star` and `Type.ends_in_star` share ONE rule,
+  `mojo/ir/types.ends_in_star_spelling`: a trailing `*` over a non-empty base is a pointer however
+  it is spaced, a bare `*` is not a type. Before this the `Type` form said False for the canonical
+  `char **` while the spelling form said True, which is the drift L4 exists to prevent.
+  `test_type_lattice_predicates.py`'s `ends_in_star` literal is widened with the same rule.
+
+Residual, measured and recorded rather than churned: about 90 `[:-2]` sites in the backend still
+assume the one-level `'X *'` spelling. For an `'X **'` input they compute `'X '` and then answer
+"not a struct named X", which is the same answer such a site gave before W2 for the double-pointer
+case it was never written for. None is exercised by a double pointer in the 288+35 oracle corpus,
+the 610-file stdlib sweep or the whole closure; converting them per site to `_base_ctype` /
+`_elem_type` is a hardening pass, not a W2 requirement.
+
+Verification (this tree): `c_oracle check --base master` (`8815f375`) — all 288 programs identical C
+and all 35 coroutine programs identical C++ to the base; six element-heavy dumps identical; whole
+closure rc=0, 154,199,643-byte artifact, **0** module-compile errors, **0** "unavailable in compiled
+mode" stubs, `gcc -x c -fgimple -fsyntax-only` **0** errors, peak 8.2 GB; `compile_stdlib.py` **610/0**;
+runner **688/0**; `test_type_lattice_predicates.py` and `test_type_string_ratchet.py` pass.
+
+**Stage-4 step 3 is complete.** Next open stage: 5c (`None` representation, see
+`bugs/mid/GIR_stage5c_none_representation.md`), then stage 7 T8 (retire `doc/GIR.md`), with
+`make bootstrap` as the owner's acceptance.

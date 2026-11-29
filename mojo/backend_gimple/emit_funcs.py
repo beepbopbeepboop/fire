@@ -36,7 +36,8 @@ import ast_rewriter
 import regex_compile
 import mlir
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _var_put
+from mojo.middle.types import _elem_name
+from mojo.middle.types import _var_put, _var_setdefault
 from mojo.middle.types import _elem_put
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
@@ -242,7 +243,7 @@ def _gen_stmt_FunctionDef(gen, node: FunctionDef):
                 if _boxed is not None:
                     local_type, cname = _boxed
                 else:
-                    local_type = gen.var_types.get(vname, vtype)
+                    local_type = _elem_name(gen.var_types.get(vname, vtype))
                     cname = gen._write_dest(vname)  # resolve capture path if nested
                 gen._safe_coerce_emit(local_type, _fct, cname, f"{env_var}->{gimple_ctypes._c_field_name(vname)}")
         gen._closure_envs[node.name] = env_var
@@ -262,7 +263,7 @@ def _gen_stmt_FunctionDef(gen, node: FunctionDef):
     # SIGBUS).
     if node.name in gen.var_types:
         _vt, _vv = gen._closure_value(node.name, ci)
-        gen._safe_coerce_emit(_vt, gen.var_types[node.name], _vv, gen._write_dest(node.name))
+        gen._safe_coerce_emit(_vt, _elem_name(gen.var_types[node.name]), _vv, gen._write_dest(node.name))
 
 
 def _gen_stmt_ImportStmt(gen, node):
@@ -1125,7 +1126,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
             # the destination type rather than re-derived per call site.
             # See bug:CODEGEN_imported_generic_never_elaborated_calls_
             # nothing_defines.md.
-            dst = gen.var_types.get(node.target) or 'int64_t'
+            dst = _elem_name(gen.var_types.get(node.target)) or 'int64_t'
             _ct_saved = (node.target in gen._comptime_vals,
                          gen._comptime_vals.get(node.target))
             i = start
@@ -1217,7 +1218,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                                   gen._comptime_vals.get(n)) for n in _names]
                     for _combo in _combs:
                         for _t, _v in zip(_names, _combo):
-                            _dst = gen.var_types.get(_t) or 'int64_t'
+                            _dst = _elem_name(gen.var_types.get(_t)) or 'int64_t'
                             gen._safe_coerce_emit(
                                 'int', _dst, str(_v), _t)
                             gen._comptime_vals[_t] = _v
@@ -1261,7 +1262,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                     break
                 cvals.append(_v)
         if all_ok and not for_target_is_tuple(node.target):
-            dst = gen.var_types.get(node.target)
+            dst = _elem_name(gen.var_types.get(node.target))
             if dst is None:
                 # The elements decide the loop variable's ctype (a string
                 # list is `char *`, not the old int64_t default — see
@@ -1340,7 +1341,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                 for _row in _rows:
                     for _t, _v in zip(_names, _row):
                         gen._comptime_vals[_t] = _v
-                        _dst = gen.var_types.get(_t) or 'int64_t'
+                        _dst = _elem_name(gen.var_types.get(_t)) or 'int64_t'
                         if isinstance(_v, bool):
                             gen._safe_coerce_emit('int', _dst, '1' if _v else '0', _t)
                         elif isinstance(_v, int) and not isinstance(_v, bool):
@@ -1376,7 +1377,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
             cvals = list(_resolved.keys()) if isinstance(_resolved, dict) else list(_resolved)
             elems = [None] * len(cvals)
             if not for_target_is_tuple(node.target):
-                dst = gen.var_types.get(node.target)
+                dst = _elem_name(gen.var_types.get(node.target))
                 if dst is None:
                     # The elements decide the loop variable's ctype (a string
                     # list is `char *`, not the old int64_t default — see
@@ -1440,7 +1441,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                     for _row in _rows:
                         for _t, _v in zip(_names, _row):
                             gen._comptime_vals[_t] = _v
-                            _dst = gen.var_types.get(_t) or 'int64_t'
+                            _dst = _elem_name(gen.var_types.get(_t)) or 'int64_t'
                             if isinstance(_v, bool):
                                 gen._safe_coerce_emit('int', _dst, '1' if _v else '0', _t)
                             elif isinstance(_v, int) and not isinstance(_v, bool):
@@ -6109,7 +6110,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         try:
             for _lvn, _lvt in gen._infer_local_var_types(node).items():
                 if gimple_ctypes._seedable_local_ctype(_lvt):
-                    gen.var_types.setdefault(_lvn, _lvt)
+                    _var_setdefault(gen, _lvn, _lvt)
         except Exception:
             pass
         ret_type = gen._infer_return_type(node.body, node)

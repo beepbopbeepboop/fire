@@ -94,17 +94,15 @@ def _elem_type_of(gen, name: str):
 def _var_put(gen, name: str, value) -> None:
     """The ONE writer of `gen.var_types` (GIR stage 4, step 3, landing W0).
 
-    `var_types` maps a value name to its C type. W0 installs the chokepoint and
-    stores the value UNCHANGED; W2 flips that to the `Type` object.
+    `var_types` maps a value name to its C type, stored as the `Type` object
+    (W2; W0 installed the chokepoint with the spelling).
 
-    Canonicalising the spelling here (through `type_named(v).name`) was
-    measured NOT byte-identical: the codegen's own pointer-to-pointer spelling
-    `'char * *'` normalises to `'char **'`, and the consumers that slice it
-    (`ot[:-2]`, `rstrip(' *')`, `_struct_name_of`) then misparse it — the
-    `std/os/os.mojo` generic `List[String]` elaboration emitted
-    `char*_unsafe_origin_cast` stubs and gcc refused the module (5 stdlib
-    files). The value is therefore kept as written until W2, where every reader
-    moves to the `Type` (`_var_of`) and the spelling stops mattering.
+    The spelling is no longer stored: canonicalising it as TEXT was measured
+    unsafe (the codegen's `'char * *'` normalises to `'char **'`, and the
+    consumers that slice it — `ot[:-2]`, `rstrip(' *')` — misparsed it, which
+    broke 5 stdlib files). Storing the interned `Type` and reading the
+    spelling only at a text edge (`.name` / `_elem_name`) makes the
+    representation explicit; `_var_of` is the Type accessor.
 
     `None` is not an entry — absence is how "not declared" is said, and every
     membership test (`name in gen.var_types`) means declared — so a `None`
@@ -115,7 +113,13 @@ def _var_put(gen, name: str, value) -> None:
         gen.var_types.pop(name, None)
         return
     if isinstance(value, gir_types.Type):
-        gen.var_types[name] = value.name
+        gen.var_types[name] = value
+        return
+    if isinstance(value, str):
+        if not value:
+            gen.var_types[name] = value
+            return
+        gen.var_types[name] = gir_types.type_named(value)
         return
     gen.var_types[name] = value
 
@@ -123,9 +127,9 @@ def _var_of(gen, name: str, default=None):
     """The C type `gen.var_types` records for `name`, as a `Type` (stage 4
     step 3, landing W1).
 
-    `var_types` stores SPELLINGS at W0/W1 and the `Type` object at W2; this
-    bridge answers the `Type` for either form so the `TypeLattice` predicates
-    can take the type itself without depending on which landing is in place.
+    `var_types` stores the `Type` object (W2); a spelling can still arrive
+    from a caller's `default`, so this answers the `Type` for either form and
+    the `TypeLattice` predicates never depend on which one they were handed.
     A missing name answers `default` — which may itself be a spelling — so the
     absent-key semantics callers rely on (`is_word_or_none(...)` answering
     False for an undeclared name) are preserved exactly: `None` stays `None`.
@@ -140,14 +144,51 @@ def _var_of(gen, name: str, default=None):
     return v
 
 
-def _elem_name(elem) -> str:
-    """The C spelling of an element type that may be a `Type` or a string.
+def _var_update(gen, mapping) -> None:
+    """Merge `mapping` into `gen.var_types` through `_var_put`.
 
-    The element-type table stores canonical spellings (`_elem_put`), while a
-    `Type` may appear there (and in a reader's hands) during stage 4's
-    migration. `.name` is the exact inverse of `type_named` for the
-    spellings this table holds, so a text edge takes this rather than
-    guessing."""
+    The dict-merge writers (a closure's `outer_scope`, the scratch table's
+    `func_return_types`) used `.update(...)`/`.setdefault(...)` and bypassed
+    the chokepoint, so they stored the raw spelling while every other entry
+    held the `Type`. Readers tolerate both through `_elem_name`, but "the
+    table holds the type" is a one-representation claim, so the merges go
+    through here too.
+    """
+    for k, v in (mapping or {}).items():
+        _var_put(gen, k, v)
+
+
+def _var_setdefault(gen, name, value) -> None:
+    """`var_types.setdefault` with the chokepoint's normalisation: write only
+    when the name has no entry at all, so an existing declaration wins."""
+    if name not in gen.var_types:
+        _var_put(gen, name, value)
+
+
+def _base_ctype(t) -> str:
+    """The type with EVERY trailing pointer star (and the spaces before them)
+    removed: `Span *` -> `Span`, `char **` -> `char`, `char * *` -> `char`.
+
+    The base-name view the struct-method/symbol composers want. The callers
+    used `spelling[:-2]`, which assumed the one `' *'` shape; stage 4's
+    `Type` -> `.name` view produces the canonical `char **`, where `[:-2]`
+    leaves `'char '` (and eats a character of `char*`). A `Type` input is
+    answered by its `.name`; the trailing-star strip is a loop so any depth
+    and any spacing agrees."""
+    s = _elem_name(t)
+    while s and (s[-1] == '*' or s[-1] == ' '):
+        s = s[:-1]
+    return s.strip()
+
+
+def _elem_name(elem) -> str:
+    """The C spelling of a value that may be a `Type` or a string.
+
+    The stage-4 tables now store the interned `Type` (`_elem_put`,
+    `_var_put`); a string can still arrive from a caller's default, a
+    spelling-defaulted scope merge, or a `Type`-unaware AST literal. `.name`
+    is the exact inverse of `type_named` for the spellings the tables hold,
+    so every text edge takes this rather than guessing."""
     if isinstance(elem, gir_types.Type):
         return elem.name
     return _as_str(elem)
@@ -372,7 +413,12 @@ class TypeLattice:
             return False
         if isinstance(t, gir_types.Type):
             return t.ends_in_star()
-        return t.endswith(' *')
+        # One definition, shared with `Type.ends_in_star`: a trailing `*` is a
+        # pointer however it is spaced. The old `endswith(' *')` rejected the
+        # canonical pointer-to-pointer spelling `char **` (and `char*`), which
+        # stage 4's `Type` -> name view now produces for a table that used to
+        # hold `char * *`.
+        return gir_types.ends_in_star_spelling(t)
 
     @classmethod
     def is_list(cls, t: str) -> bool:
@@ -2241,9 +2287,13 @@ def is_scalar_annotation(ann: str) -> bool:
     return _ct in _PTR_OUT_PARAM_SCALAR_ELEMS or TypeLattice.is_char(_ct)
 
 def _elem_type(ptr_type: str) -> str:
-    """Strip one level of pointer to get element type."""
+    """Strip one level of pointer to get element type.
+
+    Drops the trailing `*` and the spaces before it, not a fixed `[:-2]`:
+    with `ends_in_star` accepting the canonical `char **`/`char*` spellings,
+    `[:-2]` would leave `char ` (or eat a real character of `char*`)."""
     if TypeLattice.ends_in_star(ptr_type):
-        return ptr_type[:-2]
+        return ptr_type[:-1].rstrip()
     if '*' in ptr_type:
         return ptr_type.replace('*', '').strip()
     return 'int64_t'

@@ -27,6 +27,7 @@ sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(HERE, 'tools'))
 
 import mojo.middle.types as gimple_ctypes
+from mojo.ir.types import ends_in_star_spelling
 import type_string_codemod
 
 TL = gimple_ctypes.TypeLattice
@@ -228,7 +229,12 @@ LEGACY = {
     'is_word_or_unsolved': lambda t: (t is not None and t in ('int64_t', '', 'unknown')),
     'is_int_word_or_unsolved': lambda t: (t is not None and t in ('int', 'int64_t', '', 'unknown')),
     'is_pointer': lambda t: bool(t) and '*' in t,
-    'ends_in_star': lambda t: bool(t) and t.endswith(' *'),
+    # The pre-delegation literal, widened 2026-11-28 (GIR stage 4 W2): a
+    # trailing `*` is a pointer however it is spaced, so the canonical
+    # pointer-to-pointer spelling `char **` (which `type_named` produces for
+    # the codegen's `char * *`) answers True. A bare `*` is not a type.
+    'ends_in_star': lambda t: bool(t) and t.endswith('*')
+                            and bool(t.rstrip('*').strip()),
     'is_cpp_int_scalar': _lit('int', 'int64_t', '_Bool', 'bool'),
 }
 
@@ -341,7 +347,7 @@ def check_type_inputs():
         if ty.is_pointer() != ('*' in spelling):
             bad.append('Type.is_pointer(%r) disagrees with the spelling test'
                        % spelling)
-        if ty.ends_in_star() != spelling.endswith(' *'):
+        if ty.ends_in_star() != ends_in_star_spelling(spelling):
             bad.append('Type.ends_in_star(%r) disagrees with the spelling test'
                        % spelling)
     return bad

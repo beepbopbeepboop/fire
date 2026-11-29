@@ -42,6 +42,7 @@ from fire_compiler import (
 import regex_compile
 import mlir
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _elem_name
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_put
 from mojo.middle.module_parse import parse_module_source
@@ -2619,7 +2620,7 @@ def _widen_operand(gen, want: str, v: str) -> str:
     declared scalar type differs from `want` in class or width (`int` in an
     `int64_t` sum, an integer in a `double` product, a `_Bool` in integer
     arithmetic).  Pointers, literals and expressions are returned unchanged."""
-    dt = gen.var_types.get(v)
+    dt = _elem_name(gen.var_types.get(v))
     if dt is None:
         return v
     dts: str = _as_str(dt)
@@ -2646,8 +2647,8 @@ def _binop_operands(gen, ctype: str, a: str, op: str, b: str) -> list:
     a = _as_str(a)
     b = _as_str(b)
     if op in _C_COMPARE_OPS:
-        at = gen.var_types.get(a)
-        bt = gen.var_types.get(b)
+        at = _elem_name(gen.var_types.get(a))
+        bt = _elem_name(gen.var_types.get(b))
         if at is not None and bt is not None:
             ats: str = _as_str(at)
             bts: str = _as_str(bt)
@@ -2698,7 +2699,7 @@ def _cmp(gen, a: str, op: str, b: str) -> str:
 def _binop_into(gen, dst: str, a: str, op: str, b: str) -> None:
     """`dst = a op b;` into an existing variable; see `_binop`."""
     dst = _as_str(dst)
-    dt = gen.var_types.get(dst)
+    dt = _elem_name(gen.var_types.get(dst))
     dts: str = '' if dt is None else _as_str(dt)
     parts: list = _binop_operands(gen, dts, a, op, b)
     build.binop_into(gen, dst, _as_str(parts[0]), op, _as_str(parts[1]))
@@ -2766,8 +2767,8 @@ def _copy(gen, dst: str, src: str) -> None:
     know the two types to get a statement GCC's verifier accepts."""
     dst = _as_str(dst)
     src = _as_str(src)
-    dt = gen.var_types.get(dst)
-    st = gen.var_types.get(src)
+    dt = _elem_name(gen.var_types.get(dst))
+    st = _elem_name(gen.var_types.get(src))
     if dt is not None and st is not None:
         dts: str = _as_str(dt)
         sts: str = _as_str(st)
@@ -5081,7 +5082,7 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
                 continue
             gi.append((_vn, ginf._compr_bind_target(gen, _vn, _pair_elem)))
             _vc = gen._cname(_vn)
-            _vt = gen.var_types.get(_vn, _pair_elem)
+            _vt = _elem_name(gen.var_types.get(_vn, _pair_elem))
             if _pair_suf == 'str':
                 _sv = gen._rt_call('char *', 'mojo_list_get_str', [_pair_ptr, f"{_vi}"])
                 if gimple_ctypes.TypeLattice.is_cstr(_vt):

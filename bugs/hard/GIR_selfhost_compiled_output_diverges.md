@@ -104,11 +104,12 @@ anything declared it. What closed them (each a landed fix with its own pin):
   site in `emit_stmts`/`emit_exprs` uses it (the `mojo_list_set_str` argument error is gone).
 
 Next, in order:
-1. `tools/c_oracle.py check --closure` against `ba5afb8d4`: the artifact still carries 24 weak
-   "unavailable in compiled mode" stub DEFINITIONS, four of them the constants
-   `bugs/mid/GIR_selfhost_four_new_closure_stubs.md` names (`PRESENCE_WORD`, `_IDENT_CHARS`,
-   `_NONE_TYPE_MARKER`, `_WALK_AST_MAX_DEPTH`). They link but a run that reaches one reads 0 where the
-   reference reads the constant.
+1. `tools/c_oracle.py check --closure` against `ba5afb8d4`: the artifact still carried 24 weak
+   "unavailable in compiled mode" stub DEFINITIONS, four of them the module GLOBALS
+   `PRESENCE_WORD`, `_IDENT_CHARS`, `_NONE_TYPE_MARKER`, `_WALK_AST_MAX_DEPTH` (a global-shaped
+   entry was stubbed as a function in every section that inherited the root's `imported_symbols`;
+   it is now skipped, so a read in a gen that could not register one is a hard undeclared-symbol
+   error). That class is fixed: the 2026-11-28 census over the whole closure is **0** stubs.
 2. Then re-probe this doc's items 1-5 (the runtime divergences) with `tools/selfhost_probe.py`; a binary
    can now be built again, which is what items 1-5 were waiting for.
 3. `make bootstrap` remains the owner's acceptance (`bootstrap-verify` is the byte-for-byte stage1 ==

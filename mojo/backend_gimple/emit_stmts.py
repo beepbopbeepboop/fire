@@ -112,7 +112,7 @@ def _list_store_suffix(gen, vtype: str, elem: str, vname: str = '') -> str:
             or gimple_ctypes.TypeLattice.is_bytes(vtype)):
         return 'int'
     if vname:
-        _decl = _as_str(gen.var_types.get(_as_str(vname)) or '')
+        _decl = _as_str(_elem_name(gen.var_types.get(_as_str(vname))) or '')
         if (_decl and (gimple_ctypes.TypeLattice.is_list(_decl)
                        or gimple_ctypes.TypeLattice.is_dict(_decl)
                        or gimple_ctypes.TypeLattice.is_set(_decl)
@@ -407,7 +407,7 @@ def _maybe_narrow_genexp_local(gen, name, value) -> bool:
     if not (isinstance(name, str) and name in gen._genexp_narrow_names
             and _is_genexp(value)):
         return False
-    if (gen.var_types.get(name) is None
+    if (_elem_name(gen.var_types.get(name)) is None
             or gimple_ctypes.TypeLattice.is_list(gimple_ctypes._var_of(gen, name))):
         return False
     # Lower the genexp AS a list comprehension.
@@ -417,7 +417,7 @@ def _maybe_narrow_genexp_local(gen, name, value) -> bool:
         vtype, v = gen.lower_expr(value)
     finally:
         value.kind = _saved_kind
-    dst = gen.var_types[name]
+    dst = _elem_name(gen.var_types[name])
     gen._safe_coerce_emit(vtype, dst, v, gen._write_dest(name))
     elem = gen._elem_of(v)
     gen._genexp_list_locals[name] = elem if elem else 'int64_t'
@@ -565,8 +565,8 @@ def _gen_stmt_VarDecl(gen, node):
             if gimple_ctypes.TypeLattice.is_int_word(gimple_ctypes._var_of(gen, n)) and not gimple_ctypes.TypeLattice.is_int_word(et):
                 _redecl_upgrade_default(gen, n, et)
             gen._declare_var(n, et)
-            gen._safe_coerce_emit(et, gen.var_types[n], ev, gen._write_dest(n))
-            gen._track_pointer_actual_type(n, gen.var_types[n], ev, et)
+            gen._safe_coerce_emit(et, _elem_name(gen.var_types[n]), ev, gen._write_dest(n))
+            gen._track_pointer_actual_type(n, _elem_name(gen.var_types[n]), ev, et)
         return
     if node.type_ann in gen.struct_field_types and node.value is not None:
         layout = gen._struct_layout.get(node.name, gimple_solvers.LayoutSolver.HEAP)
@@ -601,7 +601,7 @@ def _gen_stmt_VarDecl(gen, node):
         ginf._bind_local_decl(gen, node.name, ctype)
         # Use the actual declared type (may differ if variable was already declared
         # in an earlier branch with a different inferred type)
-        actual_dst = gen.var_types.get(node.name, ctype)
+        actual_dst = _elem_name(gen.var_types.get(node.name, ctype))
         if _mixed_box:
             # Register the box-holding local so every consumer reads it by
             # kind (print/str/repr, `==`, arithmetic, `len`); see
@@ -825,7 +825,7 @@ def _gen_stmt_VarDecl(gen, node):
                       'MojoSet *': 'mojo_set_new ()'}.get(ctype)
             if _alloc is not None:
                 v = gen._new_val(ctype, _alloc)
-                actual_dst = gen.var_types.get(node.name, ctype)
+                actual_dst = _elem_name(gen.var_types.get(node.name, ctype))
                 if ((gen._in_toplevel_gen or node.name in getattr(gen, '_func_declared_globals', ()))
                         and node.name in gen._global_var_types):
                     actual_dst = gen._global_dst_ctype(node.name)
@@ -1581,7 +1581,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
     if (isinstance(node.target, gimple_ctypes.MemberExpr)
             and isinstance(node.target.obj, gimple_ctypes.IdentExpr)
             and getattr(node, 'value', None) is not None):
-        _sp_t = gen.var_types.get(node.target.obj.name, '')
+        _sp_t = _elem_name(gen.var_types.get(node.target.obj.name, ''))
         if not gimple_ctypes.TypeLattice.ends_in_star(_sp_t):
             _sp_t = gen.lower_expr(node.target.obj)[0]
         if gimple_ctypes.TypeLattice.ends_in_star(_sp_t):
@@ -1683,7 +1683,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # holds a list on another path: `dirs = _iglob(...)` / `dirs = [dirname]`,
         # then `for d in dirs`): the run time has to be told which generator it is
         # for the `for` over the word to drain it.
-        _tdecl = gen.var_types.get(tname)
+        _tdecl = _elem_name(gen.var_types.get(tname))
         if _tdecl is None and gimple_ctypes.TypeLattice.is_generator(vtype):
             # first assignment: the slot is declared from the pre-pass verdict
             if tname in ginf.mixed_container_locals(gen):
@@ -1798,7 +1798,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         # (`mojo_box_word`) exactly as every `.get` result was before the miss
         # gained the None representation. Only a tagged word the NAME-level
         # rule keeps as a box is a representation conflict and refused.
-        _declared_t = _as_str(gen.var_types.get(_as_str(tname)) or '')
+        _declared_t = _as_str(_elem_name(gen.var_types.get(_as_str(tname))) or '')
         _boxed_get_into_container = (
             gimple_ctypes.TypeLattice.ends_in_star(_declared_t)
             and not (gimple_ctypes.TypeLattice.is_const_cstr(_declared_t) or gimple_ctypes.TypeLattice.is_cstr(_declared_t))
@@ -1830,7 +1830,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                     f"{tname!r}: {ginf.mixed_name_non_int64_refusal(vtype)}")
             gen._stored_kinds[_sk_key] = vtype
         _orig_vtype = vtype
-        _decl_t_before = gen.var_types.get(tname)
+        _decl_t_before = _elem_name(gen.var_types.get(tname))
         if _mixed_box and not _keep_tagged_box:
             v, vtype = ginf.box_mixed_store(gen, node.value, vtype, v, tname)
             if gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, _as_str(tname), 'int64_t')):
@@ -2282,7 +2282,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         if tname in gen._boxed_mut_locals:
             dst = gen._boxed_mut_locals[tname]
         else:
-            dst = gen.var_types[tname]
+            dst = _elem_name(gen.var_types[tname])
 
         # `var x: Set[String] = {}` (or List/Dict-declared-elsewhere):
         # `{}`'s syntax can't express "empty set", so it always lowers to
@@ -4465,7 +4465,7 @@ def _gen_stmt_IfStmt(gen, node):
                                 pass
                             try:
                                 if bev in getattr(gen, 'var_types', {}) and gimple_ctypes._var_of(gen, bev) and (not gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, bev))):
-                                    btype = gen.var_types.get(bev)
+                                    btype = _elem_name(gen.var_types.get(bev))
                             except Exception:
                                 pass
                         try:
@@ -4568,7 +4568,7 @@ def _gen_stmt_IfStmt(gen, node):
                                         pass
                                     try:
                                         if bev in getattr(gen, 'var_types', {}) and gimple_ctypes._var_of(gen, bev) and (not gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, bev))):
-                                            btype = gen.var_types.get(bev)
+                                            btype = _elem_name(gen.var_types.get(bev))
                                     except Exception:
                                         pass
                                 try:
@@ -4728,7 +4728,7 @@ def _gen_stmt_IfStmt(gen, node):
             for k, v in state.items():
                 if v is not True or k in merged:
                     continue
-                _ct = _vt.get(k)
+                _ct = _elem_name(_vt.get(k))
                 if isinstance(_ct, str) and gimple_ctypes.TypeLattice.ends_with_star(_ct):
                     if all(st.get(k) is True for st in _branch_end_states):
                         merged[k] = True
@@ -4736,7 +4736,7 @@ def _gen_stmt_IfStmt(gen, node):
                     merged[k] = True
         for k, v in _flow_saved.items():
             if v is True and k not in merged:
-                _ct = _vt.get(k)
+                _ct = _elem_name(_vt.get(k))
                 if not (isinstance(_ct, str) and gimple_ctypes.TypeLattice.ends_with_star(_ct)):
                     merged[k] = True
         gen._flow_none_state = merged
@@ -5447,7 +5447,7 @@ def _gen_stmt_MatchStmt(gen, node):
                             at, av = gen.lower_expr(gimple_ctypes.MemberExpr(obj=subj_ref, member=attr_name))
                             if cname not in gen.var_types:
                                 gen._declare_var(cname, at)
-                            gen._safe_coerce_emit(at, gen.var_types.get(cname, at), av, cname)
+                            gen._safe_coerce_emit(at, _elem_name(gen.var_types.get(cname, at)), av, cname)
                     gen._goto(f"{arm_bb}")
                     cv = None
             elif kind in formal_model.MATCH_REFUSED_KINDS:
@@ -5624,7 +5624,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                 hint = gen._inferred_var_types.get(gen.current_func_name, {}).get(tname) \
                     if hasattr(gen, '_inferred_var_types') else None
                 gen._declare_var(tname, hint or vtype)
-            dst = gen.var_types[tname]
+            dst = _elem_name(gen.var_types[tname])
             gen._safe_coerce_emit(vtype, dst, v, gen._write_dest(tname))
         elif isinstance(target, gimple_ctypes.MemberExpr):
             ot, ov = gen.lower_expr(target.obj)
@@ -6259,7 +6259,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # never actually invoking the captured function at all. See
         # _lower_call's own identical guard a few hundred lines up for
         # the same fix already proven correct there.
-        _var_ctype = gen.var_types.get(raw_name, '')
+        _var_ctype = _elem_name(gen.var_types.get(raw_name, ''))
         # Statement-level twin of _lower_named_call's builtin-container
         # bound-method guard (`append = l.append; append(x)` with the
         # value discarded) — must precede the fnptr guard below for the
@@ -6936,7 +6936,7 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         # “setting/getting an arbitrary attribute on a generically-typed object”'s
         # "Segfault root-caused" section for the full mechanism.
         had_var_type = bind_name in gen.var_types
-        restore_var_type = gen.var_types.get(bind_name)
+        restore_var_type = _elem_name(gen.var_types.get(bind_name))
         _var_put(gen, bind_name, exc_ctype)
         had_c_name = bind_name in gen._c_names
         restore_c_name = gen._c_names.get(bind_name)
@@ -7558,7 +7558,7 @@ def _gen_stmt_WithStmt(gen, node):
                                        [('MojoGenerator *', ctx_v)])
                 if alias not in gen.var_types:
                     gen._declare_var(alias, 'int64_t')
-                gen._safe_coerce_emit('int64_t', gen.var_types[alias], val_t, alias)
+                gen._safe_coerce_emit('int64_t', _elem_name(gen.var_types[alias]), val_t, alias)
             _gctx_bases.append(base)
             _gctx_vs.append(ctx_v)
             _ctx_ts.append(ctx_t)
@@ -7578,7 +7578,7 @@ def _gen_stmt_WithStmt(gen, node):
                                        [('int64_t', _hw)])
                 if alias not in gen.var_types:
                     gen._declare_var(alias, 'int64_t')
-                gen._safe_coerce_emit('int64_t', gen.var_types[alias], val_t, alias)
+                gen._safe_coerce_emit('int64_t', _elem_name(gen.var_types[alias]), val_t, alias)
             else:
                 gen._emit_call('int64_t', '', 'mojo_gen_cm_enter', [('int64_t', _hw)])
             # Mark as generic generator-cm: use special sentinel base so
@@ -7657,7 +7657,7 @@ def _gen_stmt_WithStmt(gen, node):
             alias = _with_item_alias_name(item.alias)
             if alias not in gen.var_types:
                 gen._declare_var(alias, enter_ret_t)
-            gen._safe_coerce_emit(enter_ret_t, gen.var_types[alias], enter_v, alias)
+            gen._safe_coerce_emit(enter_ret_t, _elem_name(gen.var_types[alias]), enter_v, alias)
 
     # `with assert_raises():` — the items loop above already emitted the
     # marker CALL (driver-side `assert_raises` arms the expectation) and a

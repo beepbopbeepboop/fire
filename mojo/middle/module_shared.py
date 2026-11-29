@@ -1436,7 +1436,7 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
                         and isinstance(_ann_sf, str)):
                     _aft = self._resolve_type(_ann_sf)
                     if (isinstance(_aft, str) and gimple_ctypes.TypeLattice.ends_in_star(_aft)
-                            and _aft[:-2].strip() in self.struct_field_types):
+                            and gimple_ctypes._base_ctype(_aft) in self.struct_field_types):
                         ft = _aft
                 _updates.append((fn, ft))
                 # `self._str_pool: dict[str, str] = {}` in

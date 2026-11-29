@@ -1468,7 +1468,7 @@ def _lower_WalrusExpr(gen, node) -> tuple[str, str]:
     if node.name in getattr(gen, '_boxed_mut_locals', {}):
         dst = gen._boxed_mut_locals[node.name]
     else:
-        dst = gen.var_types[node.name]
+        dst = _elem_name(gen.var_types[node.name])
     gen._safe_coerce_emit(vtype, dst, vv, gen._write_dest(node.name))
     return dst, gen._write_dest(node.name)
 
@@ -1626,7 +1626,7 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
     # Pointer dereference * on a known pointer type
     if node.op == '*':
         if gimple_ctypes.TypeLattice.ends_in_star(ot):
-            elem_type = ot[:-2].strip() or 'int64_t'
+            elem_type = gimple_ctypes._base_ctype(ot) or 'int64_t'
             if gimple_ctypes.TypeLattice.is_void(elem_type):
                 elem_type = 'int64_t'
             # Struct types: return int64_t (opaque handle) — can't cast struct to int64_t in GIMPLE
@@ -3800,7 +3800,7 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
                 # Track that this variable holds this type for concatenation detection
                 if gimple_ctypes.TypeLattice.is_cstr(vtype):
                     gen._actual_types[nm] = 'char *'
-            dst = gen.var_types[nm]
+            dst = _elem_name(gen.var_types[nm])
             gen._safe_coerce_emit(vtype, dst, vv, nm)
             # Update actual type tracking for string types
             if gimple_ctypes.TypeLattice.is_c_int(dst) and gimple_ctypes.TypeLattice.is_cstr(vtype):
@@ -5502,8 +5502,8 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # A list local may be boxed as int64_t (the slice pre-pass hint is the
     # machine word when the sliced object's type isn't yet known); _actual_types
     # records the real MojoList*. Resolve through it so list+list still concats.
-    alt = gen._actual_types.get(lv, gen.var_types.get(lv, lt))
-    art = gen._actual_types.get(rv, gen.var_types.get(rv, rt))
+    alt = gen._actual_types.get(lv, _elem_name(gen.var_types.get(lv, lt)))
+    art = gen._actual_types.get(rv, _elem_name(gen.var_types.get(rv, rt)))
     if op == '+' and gimple_ctypes.TypeLattice.is_list(alt) and gimple_ctypes.TypeLattice.is_list(art):
         lcast = lv if gimple_ctypes.TypeLattice.is_list(lt) else gen._coerce_to_type(lt, 'MojoList *', lv)
         rcast = rv if gimple_ctypes.TypeLattice.is_list(rt) else gen._coerce_to_type(rt, 'MojoList *', rv)
@@ -7305,7 +7305,7 @@ def _definitive_binding_type(gen, name) -> str | None:
         return None
     if name in getattr(gen, '_global_var_types', {}):
         return None
-    ctype = gen.var_types.get(name)
+    ctype = _elem_name(gen.var_types.get(name))
     if gimple_ctypes.TypeLattice.is_bool(ctype):
         return 'Bool'
     if gimple_ctypes.TypeLattice.is_double(ctype):
@@ -7791,7 +7791,7 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
             cv = gen._cast('char', f"{xv}")
             needle = gen._call_expr('char *', 'mojo_char_to_str', [('char', cv)])
         gen._emit_call('int', ti, 'mojo_str_contains', [('char *', rv), ('char *', needle)])
-    elif (gimple_ctypes.TypeLattice.ends_in_star(rt) and rt[:-2] in gen.struct_field_types
+    elif (gimple_ctypes.TypeLattice.ends_in_star(rt) and gimple_ctypes._base_ctype(rt) in gen.struct_field_types
           and _in_defines_contains(gen, rt[:-2]) is not None):
         # `x in obj` with a user struct pointer: call the struct's
         # `__contains__` statically, the same rule `len(obj)` follows

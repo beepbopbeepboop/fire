@@ -39,7 +39,8 @@ import ast_rewriter
 import mlir
 import regex_compile
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _var_put
+from mojo.middle.types import _elem_name
+from mojo.middle.types import _var_put, _var_update, _var_setdefault
 from mojo.middle.types import _elem_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
@@ -11781,7 +11782,7 @@ def _gmh_phase17_value_type(self, _value):
     elif (isinstance(_value, MemberExpr) and isinstance(_value.obj, IdentExpr)
             and gimple_exprtypes.is_bound_method_value(
                 self, _value,
-                self.var_types.get(_value.obj.name)
+                _elem_name(self.var_types.get(_value.obj.name))
                 or self._global_var_types.get(_value.obj.name, ''))):
         # `f = m.method`: the value is the bound method itself. `_quick_type`
         # answers with the method's RETURN type, which declared the slot
@@ -14879,7 +14880,7 @@ def _gmp_infer_struct_method_return_types(self, all_structs_for_methods: list) -
             if (gimple_ctypes.TypeLattice.is_cstr(_rinf) or gimple_ctypes.TypeLattice.is_double(_rinf)):
                 self.func_return_types[_rkey] = _rinf
             self.var_types.clear()
-            self.var_types.update(_saved_vt)
+            _var_update(self, _saved_vt)
             self.current_func_name = _saved_fn
 
 
@@ -17318,7 +17319,7 @@ def gen_module_impl(self, stmts: list):
                         try:
                             for _vn, _vt in self._infer_local_var_types(m).items():
                                 if gimple_ctypes._seedable_local_ctype(_vt):
-                                    self.var_types.setdefault(_vn, _vt)
+                                    _var_setdefault(self, _vn, _vt)
                         except Exception:
                             pass
                         inferred = self._infer_return_type(m.body, m)
@@ -17520,7 +17521,7 @@ def gen_module_impl(self, stmts: list):
                     try:
                         for _vn, _vt in self._infer_local_var_types(m).items():
                             if gimple_ctypes._seedable_local_ctype(_vt):
-                                self.var_types.setdefault(_vn, _vt)
+                                _var_setdefault(self, _vn, _vt)
                     except Exception:
                         pass
                     _ret_type = self._infer_return_type(m.body, m)
