@@ -2,6 +2,7 @@
    include the allocation census at its end (under -DMOJO_ALLOC_CENSUS), before
    this file's system headers; the census is included below, last, instead. */
 #define FIRE_RUNTIME_C_TU
+#define _GNU_SOURCE
 #include "fire_runtime.h"
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +12,8 @@
 #include <inttypes.h>
 #include <stdarg.h>
 #include <ctype.h>
+#include <stdbool.h>
+#include <dlfcn.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <execinfo.h>
@@ -3109,7 +3112,6 @@ MojoVarargFn *mojo_vararg_fn_new(void *fn, void *self, int64_t n_fixed, int64_t 
  * address of a symbol in a loaded image (dladdr's dli_saddr), a vararg-wrapped
  * function or a bound method. A string, a container, a box, an int and a
  * heap pointer are none of those. */
-#include <dlfcn.h>
 int mojo_is_callable_word(int64_t v) {
     if (v < 65536) return 0;
     if (mojo_is_vararg_fn((void *)(intptr_t)v) || mojo_is_bound_method((void *)(intptr_t)v))

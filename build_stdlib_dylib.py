@@ -1642,7 +1642,7 @@ def _publish_bytes(src_path: str, out: str) -> None:
     `out` is a truncated Mach-O."""
     staged = out + '.incoming.' + str(os.getpid())
     shutil.copy(src_path, staged)
-    os.replace(staged, out)
+    shutil.move(staged, out)
 
 
 def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = False,
@@ -2051,7 +2051,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                                arch=arch)
             subprocess.run(link, check=True)
             _arch_or_die(staged, arch, 'linked dylib')
-            os.replace(staged, out)
+            shutil.move(staged, out)
             # Publish the linked dylib to the shared CAS so future builds skip the
             # link (even on use_cache=False runs: the fresh link is the correct
             # artifact). Inside the lock, so the latecomer above finds it.
@@ -2188,7 +2188,7 @@ def runtime_dylib(gcc: str = None, flags: tuple = (), arch: str = None) -> str:
     os.makedirs(os.path.dirname(out), exist_ok=True)
     # Everything below happens inside a staging DIRECTORY that is removed on the
     # way out, whether the build succeeded or raised. Only the finished dylib
-    # leaves (`os.replace(staged, out)`), and without `_staging_dir` the eight
+    # leaves (`shutil.move(staged, out)`), and without `_staging_dir` the eight
     # runtime objects, the reflection table's generated C and its object, and
     # the linked dylib itself sit in `$TMPDIR` for the life of the machine —
     # ~520 kB per COLD build, which per-test CAS homes make routine. The
@@ -2196,7 +2196,7 @@ def runtime_dylib(gcc: str = None, flags: tuple = (), arch: str = None) -> str:
     # build's, and a stale directory is worth less than a cleanup error masking
     # it. `formal/build.py::_publish_signed_image` is the same shape.
     # The work directory holds the runtime objects, the generated reflection C
-    # and its object, and the staged dylib — and `os.replace` below moves only
+    # and its object, and the staged dylib — and `shutil.move` below moves only
     # the dylib out, so nothing else removes `wd` unless this does. It is per
     # COLD CAS (a cache hit returned above), and this tree has many callers with
     # a fresh `GMOJO_HOME` per test, so the leak measured ~500 kB per cold build
@@ -2239,7 +2239,7 @@ def runtime_dylib(gcc: str = None, flags: tuple = (), arch: str = None) -> str:
         subprocess.run(_dylink(cc, staged, objs, undefined=False, link_driver=cxx,
                                install_name='@rpath/' + name, arch=arch), check=True)
         _arch_or_die(staged, arch, 'linked runtime dylib')
-        os.replace(staged, out)
+        shutil.move(staged, out)
         return out
 
 
@@ -2370,7 +2370,7 @@ def optional_runtime_dylib(unit: str, arch: str = None) -> str:
             raise RuntimeError(
                 f"optional runtime unit {unit!r} link failed{hint}: {msg}") from e
         _arch_or_die(staged, arch, 'linked optional runtime dylib')
-        os.replace(staged, out)
+        shutil.move(staged, out)
         try:
             import formal.build as _FB
             if not os.path.exists(_FB.dylib_manifest_path(out)):
@@ -2682,7 +2682,7 @@ def _write_stamp(out: str, key: str) -> None:
     tmp = p + '.tmp.%d' % os.getpid()
     with open(tmp, 'w') as f:
         f.write(row)
-    os.replace(tmp, p)
+    shutil.move(tmp, p)
 
 
 def stdlib_dylib(out: str = None, arch: str = None, jobs: int = 1) -> str:
