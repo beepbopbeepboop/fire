@@ -4607,7 +4607,7 @@ def _lower_container_eq(gen, op: str, lkind: str | None, lnode, lt: str, lv: str
     _c = _as_str(gen._call_expr('int', _fn, _args))
     # Through `_call_expr`, not spelled as text: `mojo_cmp_fold (int, int)`
     # takes the operator as a C `int` and `_opv` is an `int64_t` temp, and
-    # only the call chokepoint converts an argument (doc/GIR.md).
+    # only the call chokepoint converts an argument (the GIR plan).
     _fc = _as_str(gen._call_expr('int', 'mojo_cmp_fold',
                                  [('int', _c), ('int64_t', _opv)]))
     _t = gen._new_temp('_Bool')
@@ -8837,6 +8837,15 @@ def _lower_dict_literal(gen, node: gimple_ctypes.DictExpr) -> tuple[str, str]:
     # float store into the same dict would then join with it as 'mixed' (module-scope `d = {}; d[(1, 2)] = 9.5`).
     if node.pairs:
         gen._dict_val_types[t] = gimple_exprtypes.dict_literal_val_ctype(gen, node.pairs)
+        # A nested dict LITERAL value knows its own domain here and nowhere
+        # else: a later `d["k"]["j"]` reads the inner dict through the
+        # container arm, which can only carry what `_dict_nested_val_types`
+        # recorded (`None`-valued inner dicts are 'mixed', so the inner
+        # `is None` asks the slot's kind).
+        for _nk, _nv in node.pairs:
+            if isinstance(_nv, gimple_ctypes.DictExpr):
+                gen._dict_nested_val_types[t] = gimple_exprtypes.dict_literal_val_ctype(gen, _nv.pairs)
+                break
     for key_expr, val_expr in node.pairs:
         # A `**expr` pair MERGES; it is not a store. Treated as a store it put
         # the spread's own dict into the KEY slot and the None sentinel into

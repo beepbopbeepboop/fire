@@ -1,7 +1,7 @@
 # GIR stage 4: two type vocabularies disagree; decide the one before `var_types` holds `Type`
 
 Design work (hard class): decide this before any more stage-4 migration. Written 2026-11-23,
-reviewing stage 4 of `doc/GIR.md`.
+reviewing stage 4 of the GIR plan.
 
 ## The goal, and what exists
 
@@ -106,7 +106,7 @@ predicates go when their callers become `or` of class methods.
 
 ### 2026-11-28: step 2 implementation guide (`_elem_types` -> `Type`)
 
-Step 2, as `doc/GIR.md` states it: move ONE side table, `_elem_types`, so its values are `Type`.
+Step 2, as `the GIR plan` states it: move ONE side table, `_elem_types`, so its values are `Type`.
 `type_named` at the writers, `.name` at the text edge, then the predicates take the `Type`
 directly. This section is the executable plan: the census, the exact sites, the order of landings
 with the check each one runs, and the risks — each marked measured or open.
@@ -401,7 +401,7 @@ rewritten to presence tests, and the `_as_str`/f-string/`+`/lookup sites in the 
 1. `python3 tools/c_oracle.py check --base master` — byte-identical C on 285 pydiff + 35 cpp
    programs. This catches the `_TYPE_FLOAT` class and the `+` class.
 2. `python3 -c "import ast; ast.parse(open(f).read())"` over every touched file (the codemod
-   lesson in `doc/GIR.md` §5).
+   lesson in `the GIR plan` §5).
 3. `python3 test_type_lattice_predicates.py` and `python3 test_type_string_ratchet.py`
    (`--counts`, then lower `BASELINE` if any spelling test disappeared).
 4. `python3 test_gimple_runner.py` — full file; the cases that matter for this step are the ones
@@ -806,5 +806,5 @@ mode" stubs, `gcc -x c -fgimple -fsyntax-only` **0** errors, peak 8.2 GB; `compi
 runner **688/0**; `test_type_lattice_predicates.py` and `test_type_string_ratchet.py` pass.
 
 **Stage-4 step 3 is complete.** Next open stage: 5c (`None` representation, see
-`bugs/mid/GIR_stage5c_none_representation.md`), then stage 7 T8 (retire `doc/GIR.md`), with
+`bugs/mid/GIR_stage5c_none_representation.md`), then stage 7 T8 (retire the plan document), with
 `make bootstrap` as the owner's acceptance.

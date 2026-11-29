@@ -2072,13 +2072,13 @@ test('linkmode', [PY, 'test_link_mode.py'], cache=True, mem='tiny',
 test('no-new-casts', [PY, 'test_no_new_container_casts.py'], cache=True,
      mem='tiny', extra=GIMPLE_SOURCES + ['test_no_new_container_casts.py'],
      desc='grow-only allowlist on ad-hoc container casts (text scan)')
-# The typed-IR checker over real emitted code (doc/GIR.md). GCC verifies only
+# The typed-IR checker over real emitted code (the GIR plan). GCC verifies only
 # `__GIMPLE`-tagged functions and never a call's arguments, and a mismatched
 # argument is passed unconverted (an `int` for an `int64_t` parameter arrives
 # with garbage upper bits; measured with gcc-mp-15 on arm64). So this is the
 # only job that type-checks every statement the backend emits. Its BASELINE
 # counts may only shrink.
-# Stage 4 of doc/GIR.md: the count of string-typed type tests in the backend
+# Stage 4 of the GIR plan: the count of string-typed type tests in the backend
 # (`.endswith(' *')`, `== 'int64_t'`, ...) may only fall.
 test('type-string-ratchet', [PY, 'test_type_string_ratchet.py'], cache=True, mem='tiny',
      extra=GIMPLE_SOURCES + ['test_type_string_ratchet.py'],

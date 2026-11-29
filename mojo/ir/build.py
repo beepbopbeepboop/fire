@@ -1,5 +1,5 @@
 """The builder: the lowering code CALLS a statement shape instead of
-spelling it as C text (doc/GIR.md, stage 2b).
+spelling it as C text (GIR stage 2b).
 
 Every function here appends one `Instr` to `gen.body_lines`; the four
 function-assembly sites print the list (`Instr.line()`).  A statement built
@@ -31,7 +31,7 @@ is counted by test_type_string_ratchet.py, and a site that calls one of these
 is not.
 
 This module is in the compiler's own import closure, so it stays in the
-self-hostable subset (doc/GIR.md rule 2): plain functions and classes, every
+self-hostable subset (the self-hostable-code rule): plain functions and classes, every
 field annotated in `__init__`, no closures, no lambdas, no `re`, no tuple
 unpacking, no `getattr`, no generators.
 """
@@ -156,7 +156,7 @@ def cond_br(gen, cond: str, then_label: str, else_label: str = '') -> None:
     `if (cond) goto then_label; else goto else_label;`.
 
     This is the shape raw GIMPLE accepts; an `if` with any other body is not
-    valid in a `__GIMPLE`-tagged function (doc/GIR.md, stage 2a).  An exit
+    valid in a `__GIMPLE`-tagged function (GIR stage 2a).  An exit
     that leaves a try/with frame goes through `gen._cond_goto` /
     `gen._goto` instead, which run the frame's teardown."""
     i = Instr('cgoto')

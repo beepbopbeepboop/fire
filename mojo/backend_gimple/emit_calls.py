@@ -8129,7 +8129,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
                 _siv = gen._field_dict_val_types.get(_fsn, {}).get(arg0.func.obj.member)
         # 'mixed' is the store-side join of a dict whose values disagree: it is
         # no C type, and its items carry the boxed word (as `_dict_val_of` says).
-        if _siv == 'mixed':
+        if _siv in ('mixed', 'mixedbox'):
             _siv = 'int64_t'
         gen._dict_items_val_elems[t] = _siv or 'int64_t'
         return 'MojoList *', t
@@ -13882,6 +13882,22 @@ def _mark_unknown_dict_value(gen, dict_val: str, t: str, key_val: str = None, ke
     recover it (None/True/1.5, etc.) instead of printing the raw int64_t word."""
     if dict_val not in gen._dict_val_types:
         gen._word_mark_dyn(t)
+    # The accessor is `mojo_dict_subscript_boxed`, which answers a kind-4
+    # slot (a stored `None`) with the SHARED NONE BOX and every other slot
+    # with its own word. A dict whose recorded domain is a SCALAR (or a
+    # scalar beside a reference, stored 'mixed') therefore spells its None
+    # as that box, and `d[k] is None` must ask the box's kind rather than
+    # compare the word with 0: the box's address is non-zero, so
+    # `{"tags": None}["tags"] is None` printed False
+    # (containers/39_list_of_dicts). `_dict_slot_none_is_box` is the one
+    # rule for that domain test: a REFERENCES-only domain's None is NULL and
+    # an unrecorded one is silence (stage 5c rule 1 / rule 3), and marking
+    # those made `d[k] is None` False for a NULL struct pointer (the
+    # `pick(d, "b")` deref). The flag only changes the None
+    # identity/equality gate; `mojo_word_is_none` is a registry test that
+    # answers False for an int 0, a string pointer and the double/bool boxes.
+    if ginf._dict_slot_none_is_box(gen, dict_val):
+        gen._word_mark_maybe_none(t)
     _dsr = getattr(gen, '_dict_slot_reads', None)
     if _dsr is None:
         return

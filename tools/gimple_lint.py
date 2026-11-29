@@ -9,7 +9,7 @@ arguments.  This checks every three-address function, tagged or not.
     python3 tools/gimple_lint.py --code copy-int-narrow -v a.ci
     python3 tools/gimple_lint.py --json a.ci      # machine-readable counts
 
-Finding codes are documented in mojo/ir/verify.py and doc/GIR.md.
+Finding codes are documented in mojo/ir/verify.py and the GIR plan.
 Exit status: 0 always, unless --fail-on names a code that occurred.
 """
 from __future__ import annotations

@@ -9,7 +9,7 @@ Keys are dotted names as the source spells them after the module alias is resolv
 (`os.path.join` for `import os` then `os.path.join(...)`, or `from os.path import join`).
 Values are annotation text for `sty.from_annotation`.
 
-Plain dicts only: this module is compiled by the closure (doc/GIR.md rule 2).
+Plain dicts only: this module is compiled by the closure (the self-hostable-code rule).
 """
 
 FUNCS = {

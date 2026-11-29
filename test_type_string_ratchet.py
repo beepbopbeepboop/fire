@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Ratchets on the two remaining string-typed habits of the gimple backend
-(doc/GIR.md, stages 4 and 2b): string type tests, and statements spelled as text.
+(GIR stages 4 and 2b): string type tests, and statements spelled as text.
 
 The backend spells a type as a C string (`'int64_t'`, `'char *'`,
 `'MojoList *'`) and decides things by comparing those strings. Stage 4

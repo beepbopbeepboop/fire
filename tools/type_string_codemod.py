@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Rewrite C-type string tests into TypeLattice predicates (doc/GIR.md stage 4).
+"""Rewrite C-type string tests into TypeLattice predicates (GIR stage 4).
 
     python3 tools/type_string_codemod.py            # rewrite every module in place
     python3 tools/type_string_codemod.py --check    # list what would change, change nothing

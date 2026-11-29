@@ -11,7 +11,7 @@ even there it does not look at call arguments.  A call whose argument has the
 wrong type is not converted, it is passed as-is: an `int` passed to an
 `int64_t` parameter arrives with garbage in the upper 32 bits, an integer
 passed to a `double` parameter arrives in the wrong register.  Measured with
-gcc-mp-15 on arm64 (see doc/GIR.md, "the call-argument hole").  So every
+gcc-mp-15 on arm64 (see the GIR plan, "the call-argument hole").  So every
 finding code below is counted over a fixed corpus and may only go DOWN.
 
 When a count goes down, lower BASELINE in the same commit (the test tells you

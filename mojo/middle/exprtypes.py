@@ -2166,19 +2166,35 @@ def _dict_literal_first_sample_ctype(gen, pairs) -> str:
 
 def dict_literal_val_ctype(gen, pairs) -> str:
     """The dict VALUE ctype a `{k: v, ...}` literal stores under: the join of every value's known kind (see
-    `dict_value_kind`). 'mixed' when the values disagree, so reads take the boxed path. A literal whose values
-    are all unknown keeps the first-sample rule. Callers: `_lower_dict_literal` and `module_gen`'s cross-call
-    contract, which both use this one definition."""
+    `dict_value_kind`). 'mixed' when the values disagree, so reads take the boxed path; 'mixedbox' when a
+    `None` is one of them (its slot IS the shared box, which the identity read must ask -- see
+    `emit_infra._DICT_VAL_MIXEDBOX_MARKER`). A literal whose values are all unknown keeps the first-sample
+    rule. Callers: `_lower_dict_literal` and `module_gen`'s cross-call contract, which both use this one
+    definition."""
     kind = None
+    saw_none = False
     for _pair in (pairs or ()):
         if _dict_literal_spread_operand(_pair[0]) is not None:
             continue
-        kind = dict_kind_join(kind, dict_value_kind(gen, _pair[1]))
+        _vk = dict_value_kind(gen, _pair[1])
+        if _vk == 'none':
+            saw_none = True
+        kind = dict_kind_join(kind, _vk)
     if kind == 'mixed':
-        return 'mixed'
+        # A `None` among the values is the BOX (the literal stores it with
+        # `mojo_dict_set_none`), so reads must ask the slot's kind; that is
+        # 'mixedbox' (see `emit_infra._DICT_VAL_MIXEDBOX_MARKER`). A mix with
+        # no None ('mixed') reads as the boxed word too, but never claims
+        # its None convention.
+        return 'mixedbox' if saw_none else 'mixed'
     if TypeLattice.is_bool(kind):
         return 'int64_t'
-    if kind not in (None, 'none'):
+    if kind == 'none':
+        # Every value is `None`: the slot is kind 'n', so the read must take
+        # the boxed accessor and `d[k] is None` must ask the kind. The
+        # first-sample ctype below would claim an int domain.
+        return 'mixedbox'
+    if kind is not None:
         return kind
     return _dict_literal_first_sample_ctype(gen, pairs)
 

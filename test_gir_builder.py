@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The GIR builder and `Instr` bodies (doc/GIR.md, stages 2b and 3c).
+"""The GIR builder and `Instr` bodies (GIR stages 2b and 3c).
 
 Two things this pins, because both are invisible in the generated C and so
 neither can be caught by a corpus diff:

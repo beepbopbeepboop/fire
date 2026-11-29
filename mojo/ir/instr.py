@@ -284,7 +284,7 @@ class Instr:
         return self.text
 
     def line(self) -> str:
-        """The statement as the gimple backend prints it (doc/GIR.md, stage 3c).
+        """The statement as the gimple backend prints it (GIR stage 3c).
 
         `show()` renders the statement itself; this adds what a C body needs
         around it, so the function-assembly sites print a body with one rule
@@ -305,7 +305,7 @@ class Instr:
 
 
 def render_lines(lines) -> list[str]:
-    """The one rendering edge for a function body (doc/GIR.md, stage 7 T5): a mixed list of statement
+    """The one rendering edge for a function body (GIR stage 7 T5): a mixed list of statement
     `Instr` and raw C text lines, as the text lines a function body prints. An `Instr` is rendered by
     `Instr.line()` (its own indent, a label at column 0); a `str` is already text and passes through."""
     out: list[str] = []

@@ -1,6 +1,6 @@
 # GIR stage 5c: `None` is not the integer 0 (the representation decision)
 
-Plan source: `doc/GIR.md`, Stage 5c. Measured 2026-11-21:
+Plan source: the GIR stage-5c decision. Measured 2026-11-21:
 
     def pick(x): print(x is None)
     pick(0)      # CPython False, compiled True   (WRONG)
@@ -1244,3 +1244,77 @@ the compiler's deliberate reflective FIELD dump for a struct with no
 a documented deviation of this backend (the same dump is what makes
 `repr(ast)` readable in the compiler's own tools), not a None-representation
 bug, and is left as-is.
+
+## Status 2026-11-28 (a None in a dict slot; `index`/`count`/`remove(None)`; the kinds-row rule)
+
+The dict-value and list-search halves of `None` beside the integer 0. No program moved the other
+way; the two corpus programs this closes (`containers/12_in_tuple_str_dict`, `09_list_remove_index_count`)
+and two more (`containers/39_list_of_dicts`, `flow/40_bool_ops_in_loop`) were WRONG at HEAD.
+
+**`d[k] is None` on a dict whose value slot holds a `None`.** The read is
+`mojo_dict_subscript_boxed`, which answers a kind-4 slot (a stored `None`) with the shared None
+box, but the identity test compared the WORD with 0 — the box's address is non-zero, so
+`{"tags": None}["tags"] is None` was False. The read is now marked "may be the None box"
+(`FLAG_MAYBE_NONE`, the flag a kinded list's slot read already takes) — but only when the dict's
+domain says its `None` is a BOX: a new domain marker **`'mixedbox'`**, written by exactly the two
+places that know a `None` was stored as the box (a literal with a `None` value,
+`exprtypes.dict_literal_val_ctype`; a store whose kind is `'none'`, `_join_dict_store`).
+`_dict_val_mixed` accepts `'mixed'` and `'mixedbox'` (readers take the boxed accessor),
+`_dict_val_of` maps both to the word, and `resolve_shared`'s "names no C type" test and the
+`.items()` element type accept both. `_dict_slot_none_is_box` is the one rule for the read mark.
+
+Why not mark every boxed read (the first attempt, measured): a REFERENCES-only slot spells None as
+NULL, and a NULL word is not a box, so `word_is_none` said False for a live None —
+`pick(d, "b")` over a dict of erased struct pointers then dereferenced the NULL (`d[k].v`,
+AttributeError). A merely-recorded scalar domain is not evidence either (rule 3): a `dict`
+PARAMETER is seeded `'int64_t'` whatever it holds. Only the box-store evidence marks.
+
+A dict-literal VALUE now records its own domain in `_dict_nested_val_types`, so
+`{"inner": {"k": None}}["inner"]["k"] is None` is True (nothing recorded the inner literal's
+domain before).
+
+**A `None` ARGUMENT stored into a field is evidence for that field.** `Cell(None)` beside `Cell(1)`
+over `self.value = value`: the parameter's own non-None class is `'scalar'` (`param_value_class`
+deliberately ignores `None` arguments — that contract is tested), and the field had no `None` STORE,
+so it stayed an int word and `empty.value is None` was False (corpus
+`classes/37_identity_vs_equality`). `_pv_collect_tagged` now also records the `None`-literal
+argument keys apart from its bool half (`gen._pv_param_none_literal`), and `mixed_field_names` gives
+a `scalar` store of such a parameter the box bit (`param_none_literal_names`); a `refs` store is
+excluded — its None is the NULL word (rule 1).
+
+**`l.index(None)` / `l.count(None)` / `l.remove(None)`** lowered to the int siblings with the None
+literal's 0 word, so an int 0 AHEAD of the None matched first: `(0, "", None, "abc").index(None)`
+answered 0 (corpus `containers/12`). Three runtime helpers (`mojo_list_index_none`,
+`mojo_list_count_none`, `mojo_list_remove_none`) scan the kinds row — the same test
+`mojo_list_contains_none` already uses for `None in l`.
+
+**One int-slot equality for all four search methods.** `count`/`index`/`remove` compared raw words,
+so an int needle also matched a `None` slot whose word is 0: `count(0)` over
+`[3, 0, "x", 0, "", 3, None, False]` answered 4 where CPython answers 3
+(`containers/09_list_remove_index_count`). `_list_slot_equals_int` is now the ONE slot test
+('i'/'b' by word — Python's `0 == False`; 'd' by exact numeric equality; anything else never
+equal to an int), used by membership, count, index and remove so the four cannot disagree, and
+`remove_int`/`remove_str`/`remove_none` shift the kinds row with the data
+(`_kinds_remove_byte`) — without it `[None, 0, None].remove(None)` printed `[None, 0]`.
+
+**Measured.** Corpus (288 programs): OK **191**, WRONG 80, CRASH 13, ERROR 2, GCC 2 (was OK 186 /
+WRONG 85 at this round's start; the five that moved WRONG -> OK are 09, 12, 37, 39 and 40; 36's
+first diff moves past its `inventory["kiwi"] is None` line but the program is still WRONG on an
+empty-string membership). No corpus program's first differing line mentions `None` any more.
+`test_gimple_runner.py`: **690 passed, 0 failed** (the two new cases
+`gimple_none_dict_slot_read_is_none` and `gimple_none_list_search_sees_kinds`).
+`compile_stdlib.py -j 4`: **610 passed, 0 failed**. `c_oracle check --base db04119a8`: C differs
+for exactly 09, 12, 21, 36, 37, 39 and 40 — the programs that store a `None` into a dict or a
+field, or remove/search a mixed list (21's first diff is unchanged: its C changes, its verdict does
+not) — and all 35 coroutine C++ companions are identical. Runtime census: +3 declarations (the
+three `*_none` helpers; the equality helper is static); `test_runtime_header_scan.py --fix`
+refreshed the quoted figures. `test_gimple_lint.py`, `test_gimple_mixed_field_names.py`, the two
+type ratchets and `dangling_doc_refs --ratchet` all pass.
+
+**Still open (measured, not `None`):**
+- `d["b"] == 1.5` on a MIXED dict domain compares the boxed word with the double (a pre-existing
+  gap, wrong at HEAD too): `{"a": 0, "b": 1.5}["b"] == 1.5` is False. The mixed-parameter /
+  value-kind class, not the `None` representation.
+- `l.remove(x)` with `x` absent is a silent no-op (its int/str/None siblings alike) where CPython
+  raises ValueError — a pre-existing error-semantics gap.
+- The owner's `make bootstrap` remains the acceptance for the runtime and compiled-path changes.

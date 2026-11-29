@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Regression: the TypeLattice C-type predicates answer exactly their tuples.
 
-doc/GIR.md stage 4 replaces the backend's hand-written C-type membership tests
+GIR stage 4 replaces the backend's hand-written C-type membership tests
 (`t in ('int', 'int64_t', ...)`) with the named predicates in
 `mojo/middle/types.py`. A predicate that answers one value too many or too few
 silently changes generated C at every call site that uses it, so this pins the

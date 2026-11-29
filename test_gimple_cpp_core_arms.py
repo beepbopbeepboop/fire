@@ -7,7 +7,7 @@ body is the same syntax tree.  It refuses an arm that reads a name its parent
 has not bound on every path, binds a name the parent reads later, or calls a
 nested function; a remaining `NO` arm is the tool's own verdict, not a todo.
 
-This pins the stage-7 SHAPE step for `mojo/backend_gimple/cpp_core.py` (GIR.md,
+This pins the stage-7 SHAPE step for `mojo/backend_gimple/cpp_core.py` (the GIR stage-7 notes,
 "Stage 7. Other printers"): the C++ coroutine lowering's five dispatch
 functions are split along their `isinstance` arms, which is exactly the unit a
 later step makes return an IR expression instead of C++ text.  It is the same

@@ -6,7 +6,7 @@ are the road to one type solver that answers every signature, field and local ty
 the program. Unboxed code depends on that: a value can only be emitted unboxed when
 something has proved its type.
 
-Read `doc/GIR.md` §2 first. Rule 2 there (self-hostable code) applies to every file
+The GIR rule 2 (self-hostable code) applies to every file
 named here.
 
 ## 1. Why a solver, and why not the existing inference
@@ -37,7 +37,7 @@ per symbol, built from a lattice with a stated join.
 
 ## 2. The three IR forms
 
-All in a new package `mojo/tsolve/`. Every file follows `doc/GIR.md` rule 2: plain
+All in a new package `mojo/tsolve/`. Every file follows the self-hostable-code rule: plain
 classes, every field annotated in `__init__`, no closures, no lambdas, no `re`, no
 tuple unpacking, no `getattr`, no generators. `mojo/tsolve` must not import
 `gimple_codegen` or anything in `mojo/backend_gimple/`. It may import `fire_compiler`
@@ -290,7 +290,7 @@ Each stage is shippable on its own and has its own acceptance test.
   type is a scalar or a concrete container is declared with that C type; only `dyn`
   stays a boxed word. This is the performance stage. It replaces the name-keyed
   side tables (`_elem_types`, `_boxed_vals`, `_dyn_word_vals`, ...) that
-  `doc/GIR.md` §1 counts.
+  the GIR diagnosis counts.
 
 ## 4. Tests (`test_tsolve.py`, registered in the `check` bucket, `tiny`)
 

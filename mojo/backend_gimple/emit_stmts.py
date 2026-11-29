@@ -1013,13 +1013,23 @@ def _join_dict_store(gen, key: str, value_node, vtype: str):
     _seen_key = (_as_str(gen.current_func_name), _as_str(key))
     if _kind == 'none':
         gen._dict_none_seen.add(_seen_key)
-    if _kind is None or (_kind == 'none' and _prev_vt is None):
+    if _kind == 'none' and _prev_vt is None:
+        # The only thing this dict is known to hold is `None`, and the store
+        # boxed it (kind 'n'). 'mixedbox' is the answer that makes a read
+        # take the boxed accessor and `d[k] is None` ask the slot's kind
+        # instead of comparing the word with 0 (stage 5c).
+        gen._dict_val_types[key] = 'mixedbox'
+        return 'mixedbox'
+    if _kind is None:
         return None
     _joined_vt = gimple_exprtypes.dict_kind_join(_prev_vt, _kind)
     if gimple_ctypes.TypeLattice.is_bool(_joined_vt):
         _joined_vt = 'int64_t'
     if _seen_key in gen._dict_none_seen and _joined_vt not in (None, 'none'):
-        _joined_vt = 'mixed'
+        # A boxed `None` is one of the kinds this dict holds: only that
+        # fact makes the None convention the box (see
+        # `_DICT_VAL_MIXEDBOX_MARKER`).
+        _joined_vt = 'mixedbox'
     gen._dict_val_types[key] = _joined_vt
     return _joined_vt
 
