@@ -44,6 +44,19 @@ def _as_type(t):
     return gir_types.spelled(t)
 
 
+def _elem_name(elem) -> str:
+    """The C spelling of an element type that may be a `Type` or a string.
+
+    The element-type table stores canonical spellings (`_elem_put`), while a
+    `Type` may appear there (and in a reader's hands) during stage 4's
+    migration. `.name` is the exact inverse of `type_named` for the
+    spellings this table holds, so a text edge takes this rather than
+    guessing."""
+    if isinstance(elem, gir_types.Type):
+        return elem.name
+    return _as_str(elem)
+
+
 def _elem_put(gen, name: str, value) -> None:
     """The ONE writer of `gen._elem_types` (GIR stage 4, step 2, landing L1).
 

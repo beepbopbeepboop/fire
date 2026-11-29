@@ -534,3 +534,33 @@ Verification (all on the L1 tree):
 Next: L3 (`_elem_of` returns `Type`, the 30 truthiness sites become presence tests, the §4
 `_as_str`/f-string/`+`/lookup edges get `.name`, and the two annotations flip) with the guide's
 five-step verification. L2 is already in place for it.
+
+### 2026-11-28: L3 attempted, measured unsafe at the `_elem_of` seam — corrected plan
+
+Flipping `_elem_of` to return `Type` was implemented and measured before any landing. It breaks the
+backend's C-TYPE flow, not just the guide's ~50 text edges: all 59 call sites feed C-type contexts,
+e.g. `_declare_var(vn, elem)` (the loop variable's own ctype), `gen._cast(elem, t)`,
+`_actual_types[...] = elem`, a subscript read's result type (`_ls_list`/`_ls_dict` return it), and
+`_struct_name_of` / `_dict_subclass_of` / `_safe_coerce_emit`. Measured within minutes on
+`containers/06_nested_lists`: `TypeError: can only concatenate str (not "Type") to str` in `_cast`;
+`'Type' object has no attribute 'startswith'` in `_struct_name_of` (reached from
+`_lower_builtin_len` via `_dict_subclass_of`) and in `_safe_coerce_emit`; and the same class in a
+comprehension loop's `_declare_var`/coercion. `containers/06_nested_lists` broke within minutes;
+each fix exposed the next of the same class, and the others were not reached only because the first
+program already failed.
+
+**Corrected plan: the migration needs TWO accessors, not one flip.**
+`_elem_type(gen, name) -> Type` answers the predicate / `list_suffix` / kind-map consumers (they
+already accept either form through `_as_type`), while `_elem_of` keeps answering the SPELLING for
+the C-type flow. L3 then becomes a per-class conversion:
+1. add `_elem_type` (the `Type` answer; `_elem_of` is a thin `.name` over it);
+2. move the `TypeLattice` predicate call sites over `_elem_of` (the `is_cstr`/`is_double`/
+   `is_word_or_none`/`is_list` sites) to it — predicates answer the same, so byte-identical;
+3. move `list_suffix`/`slot_kind_byte`/kind-map consumers (L2 already made them `Type`-safe);
+4. only when no consumer needs a spelling, flip the table's values to `Type` and delete
+   `_elem_of`'s string form and the two annotations.
+Each class is byte-identical by construction and verifiable with `c_oracle check --base master`.
+
+Landed from this attempt: `_elem_name` (the Type-or-string spelling helper every future text edge
+will use) and `_elem_of`'s acceptance of a `Type` value (answered by `.name`), so a later table flip
+does not have to touch it again. `_elem_of`'s return stays a spelling; the two annotations stay.

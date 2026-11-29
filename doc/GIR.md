@@ -904,8 +904,12 @@ a wrong 0.
 **Still open on the self-host path (none of these is a gcc error):**
 - Stage 4 step 2: **L1 + L2 landed** (`_elem_put` is the single writer of `_elem_types` — all 159
   sites routed through it, canonical spellings — and `list_suffix`/`slot_kind_byte` accept a `Type`),
-  verified byte-identical (`c_oracle check --base master`: all 288 + 35 programs identical). Next is
-  L3, the reader flip, per `bugs/hard/GIR_stage4_one_type_vocabulary.md`.
+  verified byte-identical (`c_oracle check --base master`: all 288 + 35 programs identical). **L3's
+  single-accessor flip was measured unsafe and re-planned**: all 59 `_elem_of` call sites feed C-type
+  contexts (`_declare_var`, `_cast`, `_actual_types`, subscript results), so the `Type` form needs a
+  parallel `_elem_type` accessor and a per-class conversion, with `.name` at the remaining text
+  edges; the measurement and the four steps are in `bugs/hard/GIR_stage4_one_type_vocabulary.md`
+  ("L3 attempted, measured unsafe").
 - Stage 7 T8: this document's own retirement, gated on the stages above it.
 - `make bootstrap` is the owner's acceptance and has not been run by an agent.
 

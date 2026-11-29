@@ -40,7 +40,7 @@ import mojo.backend_gimple.device_glue as _gmi_glue
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_is_tuple, for_target_single_name, for_target_names, target_slots, _as_list, _as_dict
 import mojo.middle.types as gimple_ctypes
-from mojo.middle.types import _elem_put
+from mojo.middle.types import _elem_name, _elem_put
 import mojo.middle.lambdareduce as gimple_lambdareduce
 import mojo.middle.comptime as comptime_eval
 import mojo.middle.solvers as gimple_solvers
@@ -50,6 +50,7 @@ import mojo.middle.exprtypes as gimple_exprtypes
 import mojo.middle.float8_dtype as _float8_dtype
 import gimple_codegen
 import mojo.ir.build as build
+import mojo.ir.types as gir_types
 from mojo.ir.instr import render_lines
 from build_config import find_gxx, runtime_dir as _bc_runtime_dir
 import mojo.backend_gimple.emit_methods as gmp
@@ -2775,10 +2776,26 @@ def body_text(gen) -> list:
 
 
 def _elem_of(gen, name: str) -> str:
-    """Element type for a container variable."""
+    """Element type for a container variable — the C SPELLING.
+
+    Stage 4 step 2 measured the reader flip (`-> Type`) as unsafe at this
+    seam: all 59 call sites feed C-TYPE contexts (`_declare_var`'s ctype,
+    `_cast`, `_actual_types`, `var_types`, `_struct_name_of`/
+    `_dict_subclass_of`, a subscript's result type), not just the
+    `TypeLattice` predicates that already accept either form — four corpus
+    programs broke at `_cast`/`_safe_coerce_emit`/`_struct_name_of` within
+    minutes. The `Type` form therefore needs a SEPARATE accessor (or the
+    consumers converted first), not a change of this function's answer; see
+    the step-2 doc's L3 correction.
+
+    The table stores canonical spellings (`_elem_put`); a `Type` is accepted
+    too and answered by its `.name`, so a later landing that flips the table
+    itself does not have to touch this function again."""
     # First, check if this is an int64_t-stored pointer with tracked element type
     if name in gen._elem_types:
         _v = gen._elem_types[name]
+        if isinstance(_v, gir_types.Type):
+            return _elem_name(_v)
         # A writer that records "element type not known" as an explicit
         # None (`gen._elem_types[t] = gen._elem_types.get(src)`) leaves the
         # key present with no type; that is the same answer as no key.
