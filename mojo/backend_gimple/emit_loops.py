@@ -1276,7 +1276,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                 # also bound to a generator handle: the list evidence is one binding's
                 _lp_known = None
             if (_lp_known is not None
-                    and gimple_ctypes.TypeLattice.is_cstr(ginf._elem_type_of(gen, _lp_known))
+                    and gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._elem_type_of(gen, _lp_known))
                     and gimple_ctypes.TypeLattice.is_int_word_or_voidp(it_type)
                     and not _loop_var_used_as_object(node.body, var)):
                 # A word with STRING-LIST evidence can still be an OPEN FILE
@@ -2392,7 +2392,7 @@ def _gen_for_enumerate(gen, node):
     else:
         gen._copy(f"{cidx_var}", idx_t)
 
-    suf = gimple_ctypes.TypeLattice.list_suffix(elem) if elem else 'int'
+    suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, list_ptr))
     if val_is_tuple:
         # Get element as opaque int64_t for tuple unpacking below
         elem64 = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{list_ptr}", idx_t])
@@ -2806,7 +2806,7 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             _emit_target_assign(tuple_ptr, vn, slot_i, slot_elems[i], _tuple_boxed_slots)
     else:
         cvar = gen._cname(var)
-        suf = gimple_ctypes.TypeLattice.list_suffix(elem)
+        suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, it_val))
         # A list that records its OWN per-slot kinds (a `struct.unpack` of a
         # format that mixes int and float, a heterogeneous list literal) is
         # read through the runtime, which boxes a float slot so the loop

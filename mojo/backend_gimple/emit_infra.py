@@ -2782,64 +2782,17 @@ def _elem_of(gen, name: str) -> str:
     seam: all 59 call sites feed C-TYPE contexts (`_declare_var`'s ctype,
     `_cast`, `_actual_types`, `var_types`, `_struct_name_of`/
     `_dict_subclass_of`, a subscript's result type), not just the
-    `TypeLattice` predicates that already accept either form — four corpus
-    programs broke at `_cast`/`_safe_coerce_emit`/`_struct_name_of` within
-    minutes. The `Type` form therefore needs a SEPARATE accessor (or the
-    consumers converted first), not a change of this function's answer; see
-    the step-2 doc's L3 correction.
-
-    The table stores canonical spellings (`_elem_put`); a `Type` is accepted
-    too and answered by its `.name`, so a later landing that flips the table
-    itself does not have to touch this function again."""
-    # First, check if this is an int64_t-stored pointer with tracked element type
-    if name in gen._elem_types:
-        _v = gen._elem_types[name]
-        if isinstance(_v, gir_types.Type):
-            return _elem_name(_v)
-        # A writer that records "element type not known" as an explicit
-        # None (`gen._elem_types[t] = gen._elem_types.get(src)`) leaves the
-        # key present with no type; that is the same answer as no key.
-        if _v is None:
-            return 'int64_t'
-        # On the self-hosted path a metadata writer can leave an erased
-        # sentinel here (`-1` / a tiny value) — the slot was stored via
-        # `mojo_dict_set_int` after its value type unified to int64_t, so
-        # `mojo_dict_get_str` hands back a bogus `char *`. `_as_str` can't
-        # fix a genuine `-1`; `_declare_var`'s `mojo_str_cat` would then
-        # `strlen()` it (hard segfault on the single-TU `--dump
-        # myinterpreter.py`). Range-check the raw value; `isinstance`-gate
-        # keeps CPython (where `_as_int` is identity → a `str`) unaffected.
-        if not _ptr_slot_in_range(_v):
-            return 'int64_t'
-        return _as_str(_v)
-    # If no tracked element type, return default
-    return 'int64_t'
-
-
-def _elem_type_of(gen, name: str):
-    """The element type for `name` as a `Type` (GIR stage 4, L3 step 1).
-
-    Named `_elem_type_of`, not `_elem_type`: `mojo.middle.types` already has
-    an `_elem_type(ptr_type)` (the pointee of a C pointer type), and two
-    sibling modules defining one bare name makes the whole-closure compile's
-    module-member call ambiguous (`import of '_elem_type' is ambiguous`).
-
-    `_elem_of` answers the C SPELLING because most of its callers feed C-type
-    contexts (`_declare_var`'s ctype, `_cast`, `_actual_types`, `var_types`,
-    a subscript's result type). The consumers that want the type itself —
-    the `TypeLattice` predicates, `list_suffix`/`slot_kind_byte` and the kind
-    maps — accept either form through `_as_type`, so this hands them the
-    `Type` without touching a single C-type edge. Absence and the two
-    sentinels answer `int64_t`, exactly `_elem_of`'s arithmetic default.
-
-    This is the seam the corrected L3 plan converts consumer by consumer; when
-    no caller needs the spelling any more, `_elem_of` becomes `.name` over this
-    and the table flips to `Type` values.
+    `TypeLattice` predicates that already accept either form. The `Type` form
+    lives in `gimple_ctypes._elem_type_of` (L3 steps 1-3); this answers the
+    spelling that the C-type consumers need, and a `Type` value stored in the
+    table is answered by its `.name`.
     """
-    _s = _elem_of(gen, name)
-    if not _s or _s == 'unknown':
-        return gir_types.type_named('int64_t')
-    return gir_types.type_named(_s)
+    v = gimple_ctypes._elem_stored(gen, name)
+    if isinstance(v, gir_types.Type):
+        return _elem_name(v)
+    if v is None:
+        return 'int64_t'
+    return _as_str(v)
 
 
 _DICT_VAL_INT_MARKER = 'int'
@@ -8797,7 +8750,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     bb_cond = gen._new_bb(); bb_body = gen._new_bb()
     bb_post = gen._new_bb(); bb_after = gen._new_bb()
     gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
-    suf = gimple_ctypes.TypeLattice.list_suffix(elem)
+    suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, _iv))
     if gen._word_has_slot_kinds(_iv) and gimple_ctypes.TypeLattice.is_word(gen._type_of(_as_str(gen0.target))):
         # a list that carries its own per-slot kinds: read each slot as the box
         # the runtime hands back (a float / str slot is boxed), exactly as the

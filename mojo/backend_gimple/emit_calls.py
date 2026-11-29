@@ -7252,7 +7252,7 @@ def _lower_next_over_comprehension(gen, node: gimple_ctypes.CallExpr) -> tuple[s
     gen._cond_goto(have, bb_have, bb_empty)
 
     gen._emit_label(bb_have)
-    suf = gimple_ctypes.TypeLattice.list_suffix(elem)
+    suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, lv))
     if suf == 'str':
         first = gen._rt_call('char *', 'mojo_list_get_str', [lv, zero])
         gen._safe_coerce_emit('char *', elem, first, result)
@@ -7333,7 +7333,7 @@ def _lower_next_iter_container(gen, node: gimple_ctypes.CallExpr) -> tuple[str, 
         _dict_items_val = gen._dict_items_val_elems[av] or 'int64_t'
     else:
         elem = gen._elem_of(av) or 'int64_t'
-    suf = gimple_ctypes.TypeLattice.list_suffix(elem)
+    suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, av))
     if gimple_ctypes.TypeLattice.is_set(at):
         src = gen._rt_call('MojoList *', 'mojo_set_to_list', [av])
     else:
@@ -8172,7 +8172,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
         t = gen._call_expr('MojoList *', 'mojo_bytes_sorted_list', [(at, av)])
         _elem_put(gen, t, 'int64_t')
         return 'MojoList *', t
-    if gimple_ctypes.TypeLattice.is_list(at) and gimple_ctypes.TypeLattice.is_cstr(ginf._elem_type_of(gen, av)):
+    if gimple_ctypes.TypeLattice.is_list(at) and gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._elem_type_of(gen, av)):
         t = gen._call_expr('MojoList *', 'mojo_list_sorted_str', [(at, av)])
     else:
         # The element contract is evidence the CONTAINER kind does not give:
@@ -8212,7 +8212,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
                 _ek = gen._elem_of(av)
             _ekind = '0'
             if not gimple_ctypes.TypeLattice.is_word(_ek) or gen._elem_types.get(av):
-                _eb = gimple_ctypes.TypeLattice.slot_kind_byte(_ek)
+                _eb = gimple_ctypes.TypeLattice.slot_kind_byte(gimple_ctypes._elem_type_of(gen, av))
                 _ekind = gimple_ctypes.TypeLattice.slot_kind_const(_eb)
             t = gen._call_expr('MojoList *', 'mojo_sorted_kind',
                                [(at, av), ('int', _ekind)])
@@ -11955,7 +11955,7 @@ def _lnc_minmax(gen, fname_raw: str, arg_pairs: list) -> tuple[str, str] | None:
         # `min(a_dict)`/`max(a_set)` is real Python (min/max KEY, or
         # element) — DESIGN.html R1/R5, shares _materialize_as_list.
         lp = gen._materialize_as_list(at, av)
-        if gimple_ctypes.TypeLattice.is_double(ginf._elem_type_of(gen, av)):
+        if gimple_ctypes.TypeLattice.is_double(gimple_ctypes._elem_type_of(gen, av)):
             return 'double', gen._call_expr(
                 'double', f"mojo_{fname_raw}_double", [('void *', lp)])
         return 'int64_t', gen._call_expr(
@@ -14343,7 +14343,7 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                 return _sct, cast_t
             _mark_unknown_list_elem(gen, ov, t)
             return 'int64_t', t
-    suf  = gimple_ctypes.TypeLattice.list_suffix(elem)
+    suf  = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, ov))
     idx64 = gen._new_val('int64_t', f"(int64_t) {iv}")
     # A list that records its OWN per-slot kinds, read at an index that is
     # not a compile-time constant, is the one read with no static answer:

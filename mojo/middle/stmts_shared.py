@@ -407,7 +407,7 @@ def _assign_target(gen, tgt, et, ev):
         for i, sub in enumerate(tgt.elements):
             idx64 = gen._cast('int64_t', f"{i}")
             elem_type = gen._elem_of(lp)
-            suf = gimple_ctypes.TypeLattice.list_suffix(elem_type)
+            suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, lp))
             set_et = elem_type if elem_type != 'unknown' else 'int64_t'
             sev = gen._rt_call(set_et, f"mojo_list_get_{suf}", [lp, f"{idx64}"])
             # No element record for the unpacked value at all: each slot is a

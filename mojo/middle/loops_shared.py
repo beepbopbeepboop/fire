@@ -52,7 +52,7 @@ def _tuple_elem_value(gen, vtype: str, v: str, idx: int) -> tuple[str, str]:
     idx64 = gen._cast('int64_t', f"{idx}")
     if gimple_ctypes.TypeLattice.is_list(real):
         elem = gen._elem_of(v)
-        suf = gimple_ctypes.TypeLattice.list_suffix(elem)
+        suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, v))
         if vtype == real:
             lp = v
         else:
@@ -183,7 +183,7 @@ def _tuple_elem_value(gen, vtype: str, v: str, idx: int) -> tuple[str, str]:
         gen._word_mark_dyn(_ev)
         return 'int64_t', _ev
     elem = gen._elem_of(lp)
-    suf = gimple_ctypes.TypeLattice.list_suffix(elem) if elem else 'int'
+    suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, lp))
     if suf == 'str':
         return 'char *', gen._rt_call('char *', 'mojo_list_get_str', [f"{lp}", idx64])
     if gimple_ctypes.TypeLattice.is_double(suf):

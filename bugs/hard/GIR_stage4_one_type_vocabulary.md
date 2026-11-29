@@ -592,3 +592,34 @@ Verification (this tree):
 Next: step 3 — move the `list_suffix` / `slot_kind_byte` / kind-map consumers over `_elem_of` to
 `_elem_type_of` (the helpers are already `Type`-safe from L2); then step 4 — the table flip, with
 `_elem_of` becoming `.name` over `_elem_type_of` and the two annotations changing.
+
+### 2026-11-28: L3 step 3 landed (`list_suffix`/`slot_kind_byte` consumers take the `Type`)
+
+`_elem_type_of` moved from `emit_infra` to `mojo/middle/types.py` (so the middle tier can reach it),
+together with `_elem_stored` — the one reader that knows the table's three shapes (a `Type` passes
+through, `None`/the self-hosted erased-slot sentinel mean "nothing recorded", a spelling is returned
+as `_as_str` so `''`/`'unknown'` survive). `emit_infra._elem_of` is now a thin SPELLING view over it
+(`Type -> .name`, absence -> `int64_t`, sentinels passed through), so the two accessors cannot drift.
+
+Fourteen `list_suffix`/`slot_kind_byte` arguments that read an `_elem_of` result now pass
+`_elem_type_of(gen, <source>)`: `loops_shared` (`_tuple_elem_value` and its list arm),
+`stmts_shared` (list-pattern unpack), `emit_calls` (`min`/`max` cursor, `set` elements,
+`slot_kind_byte` in the cursor kinds, `_ls_list`), `emit_infra` (comprehension loop), `emit_stmts`
+(starred multi-assign), `emit_methods` (`set.update`, `insert`, `pop`) and `emit_loops`
+(`_gen_for_enumerate`, `_gen_for_list`).
+
+Left as spellings, each for a measured reason: `itcursor`'s cursor record (`rec['elem']` is also
+concatenated into `'<elem> *'` in the struct-pointer arm — converting the record is a data-model
+change, not this step); `emit_exprs`' list/tuple literal sites (their `elem` comes from
+`_infer_list_elem_type`, not this table); `emit_loops`' `_zip_longest` `seqs` tuples, the
+starred-slot `_se` and the `_gen_for_list` parameter path (the local is used as a C type at the same
+site, not only as a suffix selector).
+
+Verification (this tree): `c_oracle check --base master` (`5e6c20466`) — all 288 programs identical C,
+all 35 coroutine programs identical C++; six element-heavy dumps identical; whole closure 0 module
+errors / 0 stubs / gcc 0 errors (peak 8.5 GB); `test_type_lattice_predicates` and
+`test_type_string_ratchet` pass; corpus 186/85; compile_stdlib 610/0; runner 688/0.
+
+Next: step 4 — flip the table to `Type` and make `_elem_of` return `.name` over `_elem_type_of`;
+the audit list is every remaining string consumer (`_declare_var`, `_cast`, `_actual_types`,
+`var_types`, `_struct_name_of`, `_dict_subclass_of`, `_safe_coerce_emit`, subscript results).

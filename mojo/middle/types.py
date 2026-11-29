@@ -22,7 +22,7 @@ import os
 import re
 import sys
 import dataclasses
-from fire_compiler import split_top_level_commas, target_slots, for_target_is_tuple, for_target_names, for_target_single_name, IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, DottedLiteral, NoneLiteral, CastExpr, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, Generator, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, MatchCase, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, py_tokenize, Parser, _as_str, _as_int, _as_intlit_node, _as_boollit_node, _as_floatlit_node, _float_c_literal, _signed_int64, _signed_int64_c_literal, decode_c_escapes
+from fire_compiler import split_top_level_commas, target_slots, for_target_is_tuple, for_target_names, for_target_single_name, IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, DottedLiteral, NoneLiteral, CastExpr, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, Generator, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, MatchCase, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, py_tokenize, Parser, _as_str, _as_int, _as_intlit_node, _as_boollit_node, _as_floatlit_node, _float_c_literal, _signed_int64, _signed_int64_c_literal, decode_c_escapes, _ptr_slot_in_range
 from module_loader import load_module, get_symbol_type
 import ast_rewriter
 import mlir
@@ -42,6 +42,53 @@ def _as_type(t):
     if isinstance(t, gir_types.Type):
         return t
     return gir_types.spelled(t)
+
+
+def _elem_stored(gen, name: str):
+    """The stored element-type value for `name`, or `None` when nothing usable
+    is recorded (GIR stage 4).
+
+    Bridges the table's three shapes: a `Type` is returned as is; `None` and
+    the self-hosted erased-slot sentinel are "nothing recorded"; a spelling is
+    returned as `_as_str` (so `''`/`'unknown'` survive as the sentinels the
+    readers understand). The range guard is the self-hosted one documented in
+    `_elem_of`: a metadata slot whose dict value type unified to `int64_t`
+    hands back a tiny integer as `char *`, and `_declare_var`'s `mojo_str_cat`
+    would `strlen()` it.
+    """
+    if name not in gen._elem_types:
+        return None
+    v = gen._elem_types[name]
+    if isinstance(v, gir_types.Type):
+        return v
+    if v is None:
+        return None
+    if not _ptr_slot_in_range(v):
+        return None
+    return _as_str(v)
+
+
+def _elem_type_of(gen, name: str):
+    """The element type for `name` as a `Type` (GIR stage 4, L3 steps 1-3).
+
+    `_elem_of` (backend) answers the C SPELLING for the many consumers that
+    feed C-type contexts (`_declare_var`'s ctype, `_cast`, `_actual_types`,
+    a subscript's result type). The consumers that want the type itself —
+    the `TypeLattice` predicates, `list_suffix`/`slot_kind_byte` and the kind
+    maps — accept either form through `_as_type`, and this hands them the
+    `Type`. Absence and the two sentinels answer `int64_t`, exactly
+    `_elem_of`'s arithmetic default.
+
+    Lives here, not in `emit_infra`, so the middle tier
+    (`loops_shared`/`stmts_shared`/`itcursor`) can reach it without importing
+    the backend.
+    """
+    v = _elem_stored(gen, name)
+    if isinstance(v, gir_types.Type):
+        return v
+    if not v or v == 'unknown':
+        return gir_types.type_named('int64_t')
+    return gir_types.type_named(_as_str(v))
 
 
 def _elem_name(elem) -> str:
