@@ -490,7 +490,7 @@ MEASURED_PEAK_GB = {
     # compiler memory regression" was that ONE whole-closure compile, not a
     # drift in the builds this job exists to exercise.
     'sqliteruntime':               (0.7, 'measured'),
-    'bootstrap-stage1-transitive': (4.1, 'measured'),
+    'bootstrap-stage1-transitive': (8.6, 'measured'),   # 2026-11-29 gate: RESOURCE at 8 GB; a floor, not a verdict
     'bootstrap-stage2-cc':         (4.1, 'measured'),
     'bootstrap-stage2-dumps':      (0.7, 'measured'),   # per item
     'ptrreg':                      (0.4,  'measured'),
@@ -540,6 +540,7 @@ MEASURED_PEAK_GB = {
     # bucket. The two at 0.01 are under what a 0.5 s poll resolves across a
     # 0.5 s job, and are written down rather than rounded up to look measured.
     'arm64-encoders':      (0.04, 'measured'),   # 15.1 s of `as` round-trips
+    'dec-while-pattern':   (0.01, 'measured'),   # pure python, 0.0 GB under memcap
     'cli-usage-text':      (0.04, 'measured'),   # 1.1 s
     'ownership-destruct':  (0.01, 'measured'),   # 0.5 s, 113 fixture cases
     'x86-decode':          (0.01, 'measured'),   # 0.5 s, one round-trip check
@@ -2389,6 +2390,13 @@ test('examples-parse', [PY, 'test_examples_parse.py'], cache=True, mem='tiny',
 test('x86-examples', [PY, 'test_x86_64_examples.py'], mem='tiny',
      deps=['preflight'],
      desc='the x86-64 examples build, run and agree with the source')
+test('argv-list-pop', [PY, 'test_argv_list_pop.py'], mem='tiny', cache=True,
+     extra=['test_argv_list_pop.py', 'gimple_codegen.py'] + GIMPLE_SOURCES,
+     desc='sys.argv.pop(i) and dict.pop(k, None) lower to real operations, not a no-op or a NULL in GIMPLE')
+test('dec-while-pattern', [PY, 'test_dec_while_pattern.py'], mem='tiny',
+     deps=['preflight'],
+     desc='the while-decrement recognizer accepts exactly the spellings its '
+          'closed-form model and rfl bridge are sound for, and refuses the rest')
 test('arm64-encoders', [PY, 'test_arm64_encoders.py'], mem='tiny',
      deps=['preflight'],
      desc='every arm64 encoder: the immediate, the shifted, the REX forms')
@@ -2922,14 +2930,13 @@ CLOSURE_INCOMPLETE = r'# ERROR: compiling imported module|unavailable in compile
 SELFHOST_DUMP_REJECT = r'mojo_unsupported_iter|unavailable in compiled mode'
 test('bootstrap-stage1-transitive',
      [PY, '../fire.py', '--dump-full', '../' + MOJO_MAIN],
-     driver='mem', mem='small', cwd='stage1', env={'PYTHONPATH': '..'},
+     driver='mem', mem='module', cwd='stage1', env={'PYTHONPATH': '..'},
      deps=['bootstrap-stage1-dumps'], reject=CLOSURE_INCOMPLETE,
-     memwhy='measured 4.1 GB (2026-11-14 bootstrap run): the whole-closure '
-            'python dump peaks at 4.1 GB; 1.5x = 6.15 GB so `small` (8) is the '
-            'ratchet class, not `mid` (6). Over the 4 GB debt line — see '
+     memwhy='2026-11-29: the gate measured 8.6 GB peak against the `small` (8) '
+            'ceiling (RESOURCE). The whole-closure python dump grew past the 4.1 GB '
+            'measured on 2026-11-14, so `module` (24) holds it. See '
             + MEM_DEBT_DOC,
-     desc='stage1: the one transitive-closure fire.ci that stage2 compiles',
-     disabled='bugs/gate-bootstrap-stage1-transitive.md')
+     desc='stage1: the one transitive-closure fire.ci that stage2 compiles')
 
 # The gcc -O0 -fgimple compile of the 40 MB closure into a real binary. Its
 # artifact is cached by the content of stage1/fire.ci plus the runtime sources
@@ -2957,8 +2964,7 @@ test('bootstrap-stage2-cc', ['stage2/mojo'], driver='make', mem='small',
             '1.5x = 6.15 GB so `small` (8) is the ratchet class — `mid` (6) covers '
             'only 1.46x and the run was RESOURCE-capped at it. Over the 4 GB debt '
             'line — see ' + MEM_DEBT_DOC,
-     desc='gcc -fgimple + link: stage1/fire.ci -> stage2/mojo',
-     disabled='bugs/mid/gate-bootstrap-stage2-cc.md')
+     desc='gcc -fgimple + link: stage1/fire.ci -> stage2/mojo')
 
 # `tiny` (4), down from `module` (24): 0.5 GB measured PER ITEM, the only
 # fanout item peak in the table, so the ratchet assigns 0.75 GB. `module` was
@@ -4541,11 +4547,12 @@ test('python315-sentinel', [PY, 'test_python315_sentinel.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 test('qualified-member-no-leak', [PY, 'test_qualified_member_no_leak.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
-test('reg-formal-ast-bridge-two-arg', [PY, 'test_reg_formal_ast_bridge_two_arg.py'], mem='small',
-     memwhy='2026-11-15, memcap now measures FOOTPRINT: killed at the 4.1 GB '
-            '`tiny` ceiling in the `check` run, then 5.6 GB peak on a re-run '
-            '(that run FAILED on a Lean proof, so the peak is a floor, not a '
-            'verdict). `small` (8) covers it at 1.4x — see '
+test('reg-formal-ast-bridge-two-arg', [PY, 'test_reg_formal_ast_bridge_two_arg.py'], mem='module',
+     memwhy='2026-11-29: the gate measured 8.0 GB peak against the `small` (8) '
+            'ceiling and memcap killed it (RESOURCE). The footprint is a Lean '
+            'proof, and it grows with the proof census, so `module` (24) is '
+            'the class that holds it at 3x. Earlier readings: 4.1 GB '
+            '(killed at `tiny`), 5.6 GB floor on a failed re-run. See '
             + MEM_DEBT_DOC,
      desc='registered by the estate audit (every test file runs)')
 test('selfhost-debug-flag', [PY, 'test_selfhost_debug_flag.py'], mem='tiny',
@@ -5165,6 +5172,12 @@ BUCKETS = {
               # should be caught by.
               'cli-usage-text', 'ownership-destruct', 'md2html',
               'arm64-encoders',
+              # The while-decrement recognizer's soundness pins (a regression
+              # for the closed-form model and rfl bridge it gates). Pure python,
+              # 0.0 GB under memcap, and it was in NO bucket: the estate check
+              # named it.
+              'dec-while-pattern',
+              'argv-list-pop',
               # …and two more of the same kind, measured the same way before
               # being named. `new-syntax-parse` is the parser suite the whole
               # new-modular syntax landed with — registered 2026-09-30 with

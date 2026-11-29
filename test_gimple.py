@@ -14219,26 +14219,25 @@ print(list(itertools.filterfalse(lambda v: v == 'b', ['a', 'b', 'c'])))
         print(f"PASS  {name}")
         _PASS += 1
 
-    def test_next_over_a_filter_result_still_refuses_without_iter():
-        """The negative half of the pair above: `next(<filtered list>)` has no
-        lowering and must keep having none.
+    def test_next_over_a_plain_list_still_refuses_without_iter():
+        """The negative half of the pair below: a plain list is NOT an iterator.
 
-        In Python a list is NOT an iterator — `hasattr([], '__next__')` is
-        False; only `iter(x)` produces one — so `next(filter(f, xs))`'s
-        Mojo-side equivalent, `next(<the MojoList the filter built>)`, has no
-        honest value to return. A `next` over a `MojoList *` would answer the
-        first element instead, which compiles, runs, exits 0 and is wrong.
+        In Python `hasattr([], '__next__')` is False and `next([1, 2])` raises
+        TypeError; only `iter(x)` (or a map/filter binding, see the next test)
+        produces one. A `next` over a typed `MojoList *` local must therefore
+        have no lowering: answering it with the first element compiles, runs,
+        exits 0 and is wrong.
 
-        Pinned as a REFUSAL — the module falls back to source with a
-        diagnostic naming the shape — because the alternative assertion, a
+        Pinned as a REFUSAL -- the module falls back to source with a
+        diagnostic naming the shape -- because the alternative assertion, a
         value, would be pinning the very wrong answer this forbids.
         """
         global _PASS, _FAIL
-        name = "next_over_a_filter_result_still_refuses_without_iter"
+        name = "next_over_a_plain_list_still_refuses_without_iter"
         src = '''\
-def bare(xs, f):
-    it = filter(f, xs)
-    return next(it)
+def bare():
+    xs = [1, 2]
+    return next(xs)
 '''
         for mode, kwargs in (('single-TU', {'do_imports': True}),
                              ('link-mode', {'link_mode': True})):
@@ -14251,6 +14250,45 @@ def bare(xs, f):
                   f"TypeError")
             _FAIL += 1
             return
+        print(f"PASS  {name}")
+        _PASS += 1
+
+    def test_next_over_a_filter_binding_steps_the_single_pass_iterator():
+        """`it = filter(f, xs)` is a single-pass iterator in Python, so
+        `next(it)` is its first match. The codegen materializes the filter to
+        a list, so the cursor is bound on the first `next()` -- and it must
+        answer exactly what CPython does, including the element type."""
+        global _PASS, _FAIL
+        name = "next_over_a_filter_binding_steps_the_single_pass_iterator"
+        src = '''\
+def first_match(xs, f):
+    it = filter(f, xs)
+    return next(it)
+
+def first_word(words):
+    it = filter(lambda w: w != 'a', words)
+    return next(it)
+
+print(first_match([1, 2, 3, 4], lambda v: v > 2))
+print(first_word(['a', 'b', 'c']))
+'''
+        want = _cpython_stdout(src)
+        if want is None:
+            print(f"FAIL  {name}: CPython does not run the fixture")
+            _FAIL += 1
+            return
+        for mode in ('single-TU', 'link-mode'):
+            got = _compiled_stdout(src, mode)
+            if isinstance(got, tuple):
+                print(f"FAIL  {name} [{mode}]: gcc -fgimple failed:\n"
+                      f"{got[1][:800]}")
+                _FAIL += 1
+                return
+            if got != want:
+                print(f"FAIL  {name} [{mode}]: compiled stdout {got!r} != "
+                      f"CPython {want!r}")
+                _FAIL += 1
+                return
         print(f"PASS  {name}")
         _PASS += 1
 
@@ -15528,7 +15566,8 @@ print(run('x/y.txt'))
     _run_isolated(lambda: test_dict_literal_star_star_pair_merges_instead_of_storing(), 'test_dict_literal_star_star_pair_merges_instead_of_storing (line 12678)')
     _run_isolated(lambda: test_module_level_struct_global_keeps_its_type_in_a_container(), 'test_module_level_struct_global_keeps_its_type_in_a_container (line 12679)')
     _run_isolated(lambda: test_itertools_filterfalse_keeps_the_elements_whose_predicate_is_false(), 'test_itertools_filterfalse_keeps_the_elements_whose_predicate_is_false (line 12680)')
-    _run_isolated(lambda: test_next_over_a_filter_result_still_refuses_without_iter(), 'test_next_over_a_filter_result_still_refuses_without_iter (line 12681)')
+    _run_isolated(lambda: test_next_over_a_plain_list_still_refuses_without_iter(), 'test_next_over_a_plain_list_still_refuses_without_iter (line 12681)')
+    _run_isolated(lambda: test_next_over_a_filter_binding_steps_the_single_pass_iterator(), 'test_next_over_a_filter_binding_steps_the_single_pass_iterator')
     _run_isolated(lambda: test_unannotated_init_param_evidence_reaches_the_signature(), 'test_unannotated_init_param_evidence_reaches_the_signature (line 12682)')
     _run_isolated(lambda: test_next_inside_for_over_same_iterator_is_one_ahead(), 'test_next_inside_for_over_same_iterator_is_one_ahead (line 12683)')
     _run_isolated(lambda: test_iterator_cursor_len_is_remaining_and_dunder_next_advances(), 'test_iterator_cursor_len_is_remaining_and_dunder_next_advances (line 12684)')

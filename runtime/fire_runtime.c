@@ -885,8 +885,14 @@ void mojo_set_argv(int argc, const char **argv) {
         mojo_list_free(_mojo_argv_list);
     }
     _mojo_argv_list = mojo_list_new();
+    /* sys.argv is a list of STRINGS, and says so: each slot carries the 'p'
+     * kind. Appended as a bare word, every slot was an int to the runtime,
+     * so an untyped `for a in sys.argv` read `a` as a boxed int and
+     * `remaining.append(a)` stored it under the int kind; then `x in <that
+     * list>` (fire.py's `'--dump-full' in sys.argv` after the argv rebind)
+     * skipped every slot and the dump flags were never stripped. */
     for (int i = 0; i < argc; i++) {
-        mojo_list_append_str(_mojo_argv_list, argv[i]);
+        mojo_list_append_str_kinded(_mojo_argv_list, argv[i]);
     }
 }
 
@@ -2003,6 +2009,25 @@ int64_t mojo_list_get_boxed(MojoList *l, int64_t i)
         r->boxes[idx] = bx;
     }
     return (int64_t)(uintptr_t)r->boxes[idx];
+}
+
+/* The read an UNTYPED list element takes (`a = args[i]` on a `list` parameter):
+ * the same box `mojo_list_get_boxed` hands back, except that the two kinds whose
+ * raw word already means what the box means are unwrapped to it. A None box is
+ * the word 0 and a bool box its 0/1 -- the spellings an untyped compare has
+ * always used for them (`first_of(pair) is None` on a tuple's None slot). A str
+ * or float box is kept: its word alone is a bare pointer or bit pattern that a
+ * re-append or a repr cannot tell apart from an int, which is the loss this read
+ * exists to stop. */
+int64_t mojo_list_get_untyped(MojoList *l, int64_t i)
+{
+    int64_t w = mojo_list_get_boxed(l, i);
+    if (mojo_is_boxed(w)) {
+        char k = ((MojoBox *)(intptr_t)w)->kind;
+        if (k == 'n') return 0;
+        if (k == MOJO_KIND_BOOL) return ((MojoBox *)(intptr_t)w)->bits;
+    }
+    return w;
 }
 
 /* A double travels as its IEEE-754 BITS inside an int64_t — in a list slot

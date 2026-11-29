@@ -917,6 +917,7 @@ char *mojo_list_repr_elem(MojoList *l, int64_t v);
  * value that is only going to be printed. Boxes are cached per (list, slot),
  * so a loop boxes each slot once, and the cache is released with the list. */
 int64_t     mojo_list_get_boxed(MojoList *l, int64_t i);
+int64_t     mojo_list_get_untyped(MojoList *l, int64_t i);   /* an untyped element: the box, with None/bool unwrapped to their word */
 int         mojo_is_boxed(int64_t v);
 double      mojo_box_double(int64_t v);
 double      mojo_round_ndigits(double x, int64_t nd);   /* round(x, ndigits) of the exact binary value */
