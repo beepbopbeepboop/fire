@@ -119,6 +119,27 @@ def _var_put(gen, name: str, value) -> None:
         return
     gen.var_types[name] = value
 
+def _var_of(gen, name: str, default=None):
+    """The C type `gen.var_types` records for `name`, as a `Type` (stage 4
+    step 3, landing W1).
+
+    `var_types` stores SPELLINGS at W0/W1 and the `Type` object at W2; this
+    bridge answers the `Type` for either form so the `TypeLattice` predicates
+    can take the type itself without depending on which landing is in place.
+    A missing name answers `default` — which may itself be a spelling — so the
+    absent-key semantics callers rely on (`is_word_or_none(...)` answering
+    False for an undeclared name) are preserved exactly: `None` stays `None`.
+    """
+    v = gen.var_types.get(name, default)
+    if v is None or isinstance(v, gir_types.Type):
+        return v
+    if isinstance(v, str):
+        if not v:
+            return v
+        return gir_types.type_named(v)
+    return v
+
+
 def _elem_name(elem) -> str:
     """The C spelling of an element type that may be a `Type` or a string.
 

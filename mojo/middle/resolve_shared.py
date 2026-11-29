@@ -1291,7 +1291,7 @@ def _quick_type_raw(gen, node) -> str:
             # in emit_calls.py's subscript lowering); the estimator has to
             # agree or the enclosing function's prototype contradicts its
             # own body.
-            if gimple_ctypes.TypeLattice.is_cstr(_as_str(getattr(gen, 'var_types', {}).get(_as_str(obj.name)))):
+            if gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._var_of(gen, _as_str(obj.name))):
                 return 'char *'
             # A TUPLE's own per-slot record answers the indexed slot's type.
             # The call site that binds a tuple element to a lambda parameter

@@ -349,7 +349,7 @@ def _try_bind_iter_cursor(gen, name, value, is_decl=False):
         gen._copy(f"{gen._write_dest(name)}", _liw)
         gen._dyn_word_locals.add(name)
         return True
-    if _rebind and ((not gimple_ctypes.TypeLattice.is_list(gen.var_types.get(name))) or not gimple_ctypes.TypeLattice.is_list(at)):
+    if _rebind and ((not gimple_ctypes.TypeLattice.is_list(gimple_ctypes._var_of(gen, name))) or not gimple_ctypes.TypeLattice.is_list(at)):
         return False
     data = None
     if gimple_ctypes.TypeLattice.is_list(at):
@@ -408,7 +408,7 @@ def _maybe_narrow_genexp_local(gen, name, value) -> bool:
             and _is_genexp(value)):
         return False
     if (gen.var_types.get(name) is None
-            or gimple_ctypes.TypeLattice.is_list(gen.var_types.get(name))):
+            or gimple_ctypes.TypeLattice.is_list(gimple_ctypes._var_of(gen, name))):
         return False
     # Lower the genexp AS a list comprehension.
     _saved_kind = value.kind
@@ -562,7 +562,7 @@ def _gen_stmt_VarDecl(gen, node):
             # slot type was thrown away and the value was immediately
             # coerced BACK to int64_t on the store (a `Config *` slot read
             # through `(Config *)` then `(void *)` then `(int64_t)`).
-            if gimple_ctypes.TypeLattice.is_int_word(gen.var_types.get(n)) and not gimple_ctypes.TypeLattice.is_int_word(et):
+            if gimple_ctypes.TypeLattice.is_int_word(gimple_ctypes._var_of(gen, n)) and not gimple_ctypes.TypeLattice.is_int_word(et):
                 _redecl_upgrade_default(gen, n, et)
             gen._declare_var(n, et)
             gen._safe_coerce_emit(et, gen.var_types[n], ev, gen._write_dest(n))
@@ -1518,7 +1518,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                         # tagged read assignment fails to compile.
                         if tgt.name not in gen.var_types:
                             gen._declare_var(tgt.name, 'int64_t')
-                        elif (not gimple_ctypes.TypeLattice.is_word(gen.var_types.get(tgt.name))):
+                        elif (not gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, tgt.name))):
                             gen._declare_var(tgt.name, 'int64_t', force=True)
                         continue
                     # A nested-tuple / subscript target: best-effort int read
@@ -1743,7 +1743,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         _for_copy = (_copy_src is not None
                      and gimple_ctypes.TypeLattice.is_word(vtype)
                      and gen._word_bind_box(v)
-                     and gimple_ctypes.TypeLattice.is_word(gen.var_types.get(_copy_src))
+                     and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, _copy_src))
                      and ginf.tagged_for_target_name(gen, _copy_src))
         # A call to a float+pointer function is a tagged word too
         # (`lower_expr` marks its temp in `_tagged_word_vals`), and binding it
@@ -1778,7 +1778,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         _keep_tagged_box = (gimple_ctypes.TypeLattice.is_word(vtype)
                             and (gen._word_bind_tagged(v)
                                  or _for_copy or _call_tagged)
-                            and gimple_ctypes.TypeLattice.is_word(gen.var_types.get(tname, 'int64_t'))
+                            and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, tname, 'int64_t'))
                             and (_call_tagged or _tern_none_rhs
                                  or _as_str(tname) in getattr(gen, '_tuple_none_targets', ())
                                  or ginf.tagged_next_bind_name(gen, _as_str(tname))
@@ -1833,7 +1833,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         _decl_t_before = gen.var_types.get(tname)
         if _mixed_box and not _keep_tagged_box:
             v, vtype = ginf.box_mixed_store(gen, node.value, vtype, v, tname)
-            if gimple_ctypes.TypeLattice.is_word(gen.var_types.get(_as_str(tname), 'int64_t')):
+            if gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, _as_str(tname), 'int64_t')):
                 _keep_tagged_box = True
         # A tagged generator word cannot also hold a container/pointer value
         # (the box has no container constructor/kind). Name the binding, the
@@ -4464,7 +4464,7 @@ def _gen_stmt_IfStmt(gen, node):
                             except Exception:
                                 pass
                             try:
-                                if bev in getattr(gen, 'var_types', {}) and gen.var_types.get(bev) and (not gimple_ctypes.TypeLattice.is_word(gen.var_types.get(bev))):
+                                if bev in getattr(gen, 'var_types', {}) and gimple_ctypes._var_of(gen, bev) and (not gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, bev))):
                                     btype = gen.var_types.get(bev)
                             except Exception:
                                 pass
@@ -4567,7 +4567,7 @@ def _gen_stmt_IfStmt(gen, node):
                                     except Exception:
                                         pass
                                     try:
-                                        if bev in getattr(gen, 'var_types', {}) and gen.var_types.get(bev) and (not gimple_ctypes.TypeLattice.is_word(gen.var_types.get(bev))):
+                                        if bev in getattr(gen, 'var_types', {}) and gimple_ctypes._var_of(gen, bev) and (not gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, bev))):
                                             btype = gen.var_types.get(bev)
                                     except Exception:
                                         pass

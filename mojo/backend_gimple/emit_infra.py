@@ -6321,7 +6321,7 @@ def box_mixed_store(gen, value_node, vtype: str, v: str, name) -> tuple:
     keeps its own type and the caller's refusal decides it. The per-kind
     dispatch itself is `box_word_value` — the same one a call argument for a
     box-holding parameter goes through."""
-    if (not gimple_ctypes.TypeLattice.is_word(gen.var_types.get(_as_str(name), 'int64_t'))):
+    if (not gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, _as_str(name), 'int64_t'))):
         return v, vtype
     return box_word_value(gen, value_node, vtype, v)
 
@@ -12206,7 +12206,7 @@ def maybe_push_owned_local(gen, name: str, value=None) -> None:
         # A fresh STRING is owned only if no method call on it can hand back
         # the receiver itself (`t = s.strip()` may alias `s`): see
         # ownership_destruct.receiver_results_consumed.
-        if gimple_ctypes.TypeLattice.is_cstr(gen.var_types.get(name)) and not _string_uses_ok(gen._cur_func_body, name):
+        if gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._var_of(gen, name)) and not _string_uses_ok(gen._cur_func_body, name):
             candidates.discard(name)
             gen._owned_str_elem_names.discard(name)
             return

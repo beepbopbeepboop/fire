@@ -1285,7 +1285,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                 elif isinstance(_v, str):
                     try:
                         _sv = gen._emit_string_literal(_v)
-                        if (not gimple_ctypes.TypeLattice.is_cstr(gen.var_types.get(node.target))):
+                        if (not gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._var_of(gen, node.target))):
                             _var_put(gen, node.target, 'char *')
                         gen._safe_coerce_emit('char *', 'char *', _sv, node.target)
                     except Exception:
@@ -1348,7 +1348,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                         elif isinstance(_v, str):
                             try:
                                 _sv = gen._emit_string_literal(_v)
-                                if (not gimple_ctypes.TypeLattice.is_cstr(gen.var_types.get(_t))):
+                                if (not gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._var_of(gen, _t))):
                                     _var_put(gen, _t, 'char *')
                                 gen._safe_coerce_emit('char *', 'char *', _sv, _t)
                             except Exception:
@@ -1399,7 +1399,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                     elif isinstance(_v, str):
                         try:
                             _sv = gen._emit_string_literal(_v)
-                            if (not gimple_ctypes.TypeLattice.is_cstr(gen.var_types.get(node.target))):
+                            if (not gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._var_of(gen, node.target))):
                                 _var_put(gen, node.target, 'char *')
                             gen._safe_coerce_emit('char *', 'char *', _sv, node.target)
                         except Exception:
@@ -1448,7 +1448,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                             elif isinstance(_v, str):
                                 try:
                                     _sv = gen._emit_string_literal(_v)
-                                    if (not gimple_ctypes.TypeLattice.is_cstr(gen.var_types.get(_t))):
+                                    if (not gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._var_of(gen, _t))):
                                         _var_put(gen, _t, 'char *')
                                     gen._safe_coerce_emit('char *', 'char *', _sv, _t)
                                 except Exception:
@@ -4568,7 +4568,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         if _pp.startswith('*'):
             continue
         _gf = _pg_apis.get(_pb)
-        if _gf is not None and gimple_ctypes.TypeLattice.is_generator(gen.var_types.get(_pb)):
+        if _gf is not None and gimple_ctypes.TypeLattice.is_generator(gimple_ctypes._var_of(gen, _pb)):
             _api24 = gen._generator_api.get(_gf)
             if _api24 is not None:
                 gen._generator_var_api[gen._cname(_pb)] = _api24

@@ -920,9 +920,10 @@ a wrong 0.
   `WIDE_PROBES`. **Stage-4 step 3 (`var_types` -> `Type`) is started**: its L0 census is measured
   (93 subscript writers — `gen` 56, `self` 25, `ctx` 12; 22 literal RHS in four spellings, all
   round-tripping; 71 derived) and the landing order is W0 (a `_var_put` writer chokepoint) -> W1
-  (`_var_of`) -> W2 (the flip). **W0 has landed**: all 93 writers route through `_var_put`, which
-  stores the value unchanged — canonicalising was measured unsafe for the codegen's `'char * *'`
-  spelling (5 stdlib files). Details in `bugs/hard/GIR_stage4_one_type_vocabulary.md`.
+  (`_var_of`) -> W2 (the flip). **W0 and W1 have landed**: all 93 writers route through `_var_put`
+  (canonicalising was measured unsafe for the codegen's `'char * *'` spelling — 5 stdlib files), and
+  `_var_of` now feeds the 55 predicate reads of `var_types` the `Type` directly. Next is **W2**, the
+  flip. Details in `bugs/hard/GIR_stage4_one_type_vocabulary.md`.
 - Stage 7 T8: this document's own retirement, gated on the stages above it.
 - `make bootstrap` is the owner's acceptance and has not been run by an agent.
 

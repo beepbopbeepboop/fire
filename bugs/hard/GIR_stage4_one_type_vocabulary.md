@@ -734,3 +734,25 @@ the two type tests pass.
 
 Next: W1 (`_var_of(gen, name) -> Type` for the predicate consumers) then W2 (the flip), with the
 same verification.
+
+### 2026-11-28: step 3 W1 landed — `_var_of` bridges `var_types` for the predicates
+
+`_var_of(gen, name, default=None)` answers the recorded type as a `Type`, whether the table holds a
+spelling (W0/W1) or the object (W2); a missing name answers `default` — itself converted when it is a
+spelling — so the `is_word_or_none`-style absence semantics are unchanged. **55 predicate reads** of
+`var_types` now go through it (emit_loops 28, emit_stmts 8, emit_funcs 5, emit_exprs 3, stmts_shared
+3, emit_infra 1, emit_resolve 1, resolve_shared 1; the counts include the `_as_str(...)`-nested
+argument forms the flat scan could not rewrite).
+
+The remaining direct reads are: membership tests (`name in var_types`, unaffected by the flip), the
+two `_as_str(gen.var_types.get(...))` TEXT edges (`infra_infer` and `emit_infra` — W2 converts them
+to `_elem_name`), and `_global_var_types`, a separate side table out of this step's scope.
+
+Verification (this tree): `c_oracle check --base master` (`4fbfa055`) — all 288 programs identical C
+and all 35 coroutine programs identical C++; six element-heavy dumps identical; whole closure 0
+module errors / 0 stubs / `gcc -fgimple` 0 errors (peak 8.9 GB); compile_stdlib 610/0; runner 688/0;
+the two type tests pass.
+
+Next: **W2** — flip `_var_put` to store `Type`, convert the two `_as_str` text edges, then let the
+oracle/closure/stdlib find the remaining spelling consumers (the C-type sinks already normalize
+through `_elem_name`).
