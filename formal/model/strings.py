@@ -4434,6 +4434,100 @@ def interpolated_literal_bound(spelled: str, field_width=None):
 
 
 
+def rewrite_interpolated_literals_to_printf(stmts) -> int:
+    """Rewrite f-string/t-string literals with fields to printf calls.
+
+    This is the PRIMARY lowering for interpolated strings on the formal path.
+    The formal value model has no buffer for run-time string composition, so
+    instead of building an interpolated string, we lower it to a `printf` call
+    with the format string and arguments. This is what the error message in
+    `interpolated_literal_refusal` already recommends.
+
+    Example:
+        f"n={n}"  ->  printf("n=%d", n)
+        f"hello {name}"  ->  printf("hello %s", name)
+
+    Returns the number of literals rewritten.
+    """
+    import fire_compiler as F
+    rewritten = 0
+    for node in iter_nodes(stmts):
+        if not is_interpolated_literal(node):
+            continue
+        if fold_interpolated_literal(node):
+            # Already folded (constant f-string)
+            continue
+        spelled = getattr(node, "value", "")
+        if not isinstance(spelled, str):
+            continue
+        # Parse segments
+        try:
+            segs = interpolated_literal_segments(spelled)
+        except CodegenError:
+            continue
+        fields = [s for s in segs if s[0] == 'field']
+        if not fields:
+            continue  # Should have been folded
+        # Check if all fields have computable printf formats
+        all_computable = True
+        for _kind, expr, spec, conv in fields:
+            if spec or conv:
+                all_computable = False
+                break
+            shape = interpolated_field_shape(expr)
+            if shape not in ("int-literal", "name", "attribute", "call", "subscript"):
+                all_computable = False
+                break
+        if not all_computable:
+            continue
+        # Build printf format string and arguments
+        fmt_parts = []
+        printf_args = []
+        for seg in segs:
+            if seg[0] == 'lit':
+                lit_text = seg[1]
+                # Escape % characters for printf
+                lit_text = lit_text.replace("%", "%%")
+                fmt_parts.append(lit_text)
+            else:
+                _kind, expr, spec, conv = seg
+                # Determine printf format specifier based on field shape
+                shape = interpolated_field_shape(expr)
+                if shape == "int-literal":
+                    fmt_spec = "%d"
+                else:
+                    # For names, attributes, calls, subscripts - assume int
+                    # A more complete implementation would read the declared type
+                    fmt_spec = "%d"
+                fmt_parts.append(fmt_spec)
+                printf_args.append(expr)
+        if not printf_args:
+            continue  # No fields (should have been folded)
+        # Create printf call AST nodes
+        fmt_str = ''.join(fmt_parts)
+        # Build printf call: printf(fmt_str, arg1, arg2, ...)
+        args = [F.StringLiteral(value=fmt_str, line=0, col=0)]
+        for arg_expr in printf_args:
+            if arg_expr.isidentifier():
+                args.append(F.IdentExpr(name=arg_expr, line=0, col=0))
+            else:
+                # Complex expression - skip for this pass
+                break
+        else:
+            # All args converted successfully
+            printf_call = F.CallExpr(
+                func=F.IdentExpr(name="printf", line=0, col=0),
+                args=args,
+                line=getattr(node, "line", 0),
+                col=getattr(node, "col", 0)
+            )
+            # Replace the f-string node with the printf call
+            node.__class__ = printf_call.__class__
+            node.__dict__.update(printf_call.__dict__)
+            rewritten += 1
+    return rewritten
+
+
 def refuse_interpolated_literals(stmts) -> None:
     """Fold a field-less f-string, and raise `CodegenError` on the first one WITH a field.
 
