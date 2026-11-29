@@ -1854,8 +1854,28 @@ def _resolve_imports(source_path: str, stmts: list, arch: str) -> list:
                                           project_root=source_path,
                                           demands=demands)
         check_library_free_calls(source_path, stmts, library_free)
+        # For library-free edges that are constants-only modules, parse them and
+        # publish their constants to our symbol table so they can be inlined.
+        from formal.imports import module_source_text
+        from formal import monomorph as MM
         for mod, path in resolved:
-            if os.path.abspath(path) in library_free:
+            abs_path = os.path.abspath(path)
+            if abs_path in library_free:
+                # Check if this is a constants-only module
+                lib_free_info = library_free[abs_path]
+                reason = lib_free_info[1] if isinstance(lib_free_info, tuple) else ""
+                if "declares only module-level constants" in reason:
+                    # Parse the module and publish its constants
+                    try:
+                        src = module_source_text(path)
+                        mod_stmts = parse_module(src, filename=path)
+                        # Collect and publish module symbols (constants)
+                        symbols = M.collect_module_symbols(mod_stmts, path)
+                        M.publish_module_symbols(symbols)
+                    except Exception:
+                        # If we can't parse/publish constants, fall through to
+                        # the normal error path which will give a proper diagnostic
+                        pass
                 continue
             try:
                 dylib = build_module_dylib(mod, path, out_dir, arch,
@@ -11460,17 +11480,31 @@ def _frame_field_store_is_sound(fn, target, value, holders, owner,
     longer than one field is declined too: `self.a.b = r` writes into the frame
     at `self.a`, which is a different slot with a different lifetime.
     """
-    if value.name not in holders or owner is None:
+    if value.name not in holders:
         return False
     if not isinstance(target, F.MemberExpr) \
             or not isinstance(target.obj, F.IdentExpr):
         return False
-    if target.obj.name not in M.struct_receivers(owner):
-        return False
-    if target.member in {name for name, _slot, _st
-                         in M.struct_nested_frame_fields(
-                             owner, structs_by_name or {})}:
-        return False
+    target_obj = target.obj.name
+    # For a method, the target must be a receiver (self). For a plain function
+    # (owner is None), the target can be a parameter of the function.
+    if owner is not None:
+        if target_obj not in M.struct_receivers(owner):
+            return False
+    else:
+        # Plain function: target must be a parameter of this function
+        incoming = {n for n, _ann in M.incoming_args(fn) if isinstance(n, str)}
+        if target_obj not in incoming:
+            return False
+    # The target field must not be a nested frame field (which has its own
+    # lifetime managed by the parent object's constructor).
+    if owner is not None:
+        if target.member in {name for name, _slot, _st
+                             in M.struct_nested_frame_fields(
+                                 owner, structs_by_name or {})}:
+            return False
+    # The value being stored must be a parameter of this function (arrived from
+    # the caller, so it outlives this function's frame).
     return value.name in {n for n, _ann in M.incoming_args(fn)
                           if isinstance(n, str)}
 

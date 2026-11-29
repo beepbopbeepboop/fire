@@ -3994,6 +3994,7 @@ def library_free_edges(importer_path: str, stmts: list,
                     # program calls `base` as well as `g`.
                     if original and original not in defined:
                         edge[0].append((bound or original, original, spelled))
+
     out: dict = {}
     for key, (bound, keep) in edges.items():
         if keep or (demands or {}).get(key):
@@ -4017,7 +4018,35 @@ def library_free_edges(importer_path: str, stmts: list,
                         f"boundary symbol: each instantiation is, under its own "
                         f"mangled name, and no instantiation is demanded of it "
                         f"here")
+        elif _is_constants_only_module(key):
+            # Module declares only constants — no library needed, constants will
+            # be inlined at use sites.
+            out[key] = (bindings,
+                        f"this module declares only module-level constants — no "
+                        f"functions, structs, or templates. No library is needed; "
+                        f"constants are inlined at the use site.")
     return out
+
+
+def _is_constants_only_module(source_path: str) -> bool:
+    """True if the module declares only module-level constants (no functions,
+    structs, traits, or templates). Such modules need no library — their
+    constants can be inlined at the use site."""
+    try:
+        with open(source_path) as f:
+            text = f.read()
+    except OSError:
+        return False
+    try:
+        stmts = F.Parser(F.py_tokenize(text)).parse_module()
+    except Exception:
+        return False
+    for st in stmts:
+        if isinstance(st, (F.FunctionDef, F.StructDef, F.TraitDef)):
+            return False
+    # Also check for generic templates (comptime_params on functions)
+    # and comptime bindings that are not simple constants
+    return True
 
 
 def check_library_free_calls(importer_path: str, stmts: list,
