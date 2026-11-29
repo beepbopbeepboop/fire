@@ -6605,19 +6605,63 @@ def _comptime_assert_fail(gen, node, msg):
         gimple_ctypes._debug_note(
             f'comptime assert false in runtime-degraded comptime-if branch: {msg}')
         return False
-    # A literal `comptime assert False` in a struct method body is commonly
-    # a poison-pill / unsupported-path guard (e.g. sys.info._unsupported_target_error,
-    # CoordLike rejection methods, custom-self specialization overloads). These
-    # are only meaningful when that specific path is selected; failing module
-    # or template compilation on them breaks valid stdlib code. Computed-false
-    # asserts (condition evaluated false from comptime bindings) still fail.
-    _in_method = (getattr(gen, '_in_struct_method_body', 0) > 0
-                  or getattr(gen, '_in_custom_self_method', 0) > 0)
-    if _in_method:
+    # A `comptime assert` in a function body (struct method, custom-self method,
+    # or regular function) is only meaningful when that specific function is
+    # called/instantiated. Failing module compilation on them breaks valid
+    # stdlib code (e.g. sys.info._macos_version has `comptime assert
+    # CompilationTarget.is_macos()` which is false on Linux but the function
+    # is only meant to be used on macOS). Defer the failure: emit a trap if
+    # the function is ever reached, record the diagnostic for callers.
+    _in_function = (getattr(gen, '_in_struct_method_body', 0) > 0
+                    or getattr(gen, '_in_custom_self_method', 0) > 0
+                    or getattr(gen, '_current_func_node', None) is not None)
+    if _in_function:
         _v = getattr(node, 'value', None)
+        # Suppress literal `False` (poison-pill guards)
         if type(_v).__name__ == 'BoolLiteral' and getattr(_v, 'value', None) is False:
             gimple_ctypes._debug_note(
-                f'comptime assert(False) suppressed in struct/custom-self method: {msg}')
+                f'comptime assert(False) suppressed in function body: {msg}')
+            return False
+        # For computed-false asserts (e.g. CompilationTarget predicates), also
+        # defer: emit a trap and record for callers rather than failing the
+        # whole module.
+        _csym = getattr(gen, '_current_method_csym', '') or getattr(gen, '_func_csym', '')
+        loc = ''
+        fn = getattr(gen, '_current_filename', '') or ''
+        line = getattr(node, 'line', 0) or 0
+        col = getattr(node, 'col', 0) or 0
+        if fn and line:
+            loc = f'{fn}:{line}:{col}: '
+        elif line:
+            loc = f'{line}:{col}: '
+        _text = f'{loc}comptime assertion failed: {msg}'
+        if _csym and getattr(gen, '_is_elaborated_instantiation', False):
+            gimple_ctypes._debug_note(
+                f'comptime assert false in an elaborated instance method, deferred to its callers: {msg}')
+            _deferred = getattr(gen, '_deferred_method_asserts', None) or {}
+            _deferred[_csym] = _text
+            gen._deferred_method_asserts = _deferred
+            gen._emit_call('void', '', 'mojo_print_stderr',
+                           [('char *', gen._new_val('char *', gen._intern_string(
+                               gimple_ctypes._c_escape(_text + '\n'))))])
+            gen._rt_void('__builtin_trap', [])
+            _bb_after = gen._new_bb()
+            gen._goto(_bb_after)
+            gen._emit_label(_bb_after)
+            return False
+        # For non-elaborated functions, also defer: emit trap in the function
+        # body so it fails at runtime if called, but don't fail compilation.
+        if _csym:
+            _deferred = getattr(gen, '_deferred_method_asserts', None) or {}
+            _deferred[_csym] = msg
+            gen._deferred_method_asserts = _deferred
+            gen._emit_call('void', '', 'mojo_print_stderr',
+                           [('char *', gen._new_val('char *', gen._intern_string(
+                               gimple_ctypes._c_escape(msg + '\n'))))])
+            gen._rt_void('__builtin_trap', [])
+            _bb_after = gen._new_bb()
+            gen._goto(_bb_after)
+            gen._emit_label(_bb_after)
             return False
     loc = ''
     fn = getattr(gen, '_current_filename', '') or ''

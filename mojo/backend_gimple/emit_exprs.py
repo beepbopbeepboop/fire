@@ -210,6 +210,16 @@ _INT_ARITH_OPS = frozenset(('+', '-', '*', '/', '&', '|', '^', '~', '<<', '>>', 
 # The binary operators Python defines on integers as bit operations. Their
 # operands are never floats in a valid program (see `_lower_binary`).
 _BITWISE_INT_OPS = frozenset(('&', '|', '^', '<<', '>>'))
+# Integer C types narrower than `int`. `gcc -fgimple` applies NO integer
+# promotion to a unary operand, so `-x`/`~x` on one of these is "invalid
+# operand in unary operation" (a plain C compiler would promote it first).
+# `_Bool` is handled separately: `~` on it is Mojo's LOGICAL not
+# (`Bool.__invert__` xors with true), not a bit complement.
+_NARROW_UNARY_CTYPES = frozenset((
+    'char', 'signed char', 'unsigned char',
+    'short', 'unsigned short',
+    'int8_t', 'uint8_t', 'int16_t', 'uint16_t',
+))
 
 
 def _mark_known_int(gen, operand_vals: list, res_type: str,
@@ -692,7 +702,10 @@ def _lie_comptime_val(gen, name: str) -> tuple[str, str] | None:
     One arm of `_lower_IdentExpr`, which tests the condition and calls this."""
     _ct = gen._comptime_vals.get(name)
     if isinstance(_ct, bool):
-        return '_Bool', gen._new_val('_Bool', 'true' if _ct else 'false')
+        # `1`/`0`, not C's `true`/`false`: `_new_val` turns an integer literal
+        # into the `(_Bool)` cast GIMPLE needs, while `true` is only an
+        # identifier from <stdbool.h> (and a `(_Bool)1` without that include).
+        return '_Bool', gen._new_val('_Bool', '1' if _ct else '0')
     # `and not _ptr_slot_in_range(_ct)`: a comptime value that is a
     # STRING arrives natively as a boxed `char *`, and `isinstance(_,
     # int)` is TRUE for it — so the int branch ran and `str(_ct)`
@@ -1659,6 +1672,25 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
         ip = gen._cast('int64_t', ov)
         actual_ot = 'int64_t'
         actual_ov = ip
+    # gcc -fgimple does not apply C integer promotion to a unary operand, so
+    # `~`/`-` on a type narrower than `int` is "invalid operand in unary
+    # operation" (`bool.mojo`'s `~(self != rhs)` and `_swisstable.mojo`'s
+    # `~empty_mask` were the first two, found by the Linux stdlib sweep).
+    # Run the operator in a word and narrow the result back. `~` on a `_Bool`
+    # is Mojo's logical not, so it is a comparison against zero rather than a
+    # bit complement (a bit complement of 1 is -2, which reads back as true).
+    if c_op in ('-', '~') and gimple_ctypes.TypeLattice.is_bool(actual_ot):
+        if c_op == '~':
+            t = gen._new_temp('_Bool')
+            int_t = gen._cast('int', actual_ov)
+            gen._binop_into(f"{t}", f"{int_t}", '==', '0')
+            return '_Bool', t
+        actual_ot = 'int'
+        actual_ov = gen._cast('int', actual_ov)
+    elif c_op in ('-', '~') and actual_ot in _NARROW_UNARY_CTYPES:
+        wide = gen._cast('int64_t', actual_ov)
+        wide_res = gen._new_val('int64_t', f"{c_op}{wide}")
+        return actual_ot, gen._cast(actual_ot, wide_res)
     t = gen._new_val(actual_ot, f"{c_op}{actual_ov}")
     # `-n` / `~n` on a value already known to be an integer is another
     # integer, which is what makes `d[-1]` and `d[~n]` dict writes instead of
