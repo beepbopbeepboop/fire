@@ -29,18 +29,20 @@ class TestBootstrapStage2DumpsTPrint(unittest.TestCase):
             os.path.exists(os.path.join(HERE, STALE_DOC)),
             '%s still exists: the job is wrongly documented as red' % STALE_DOC)
 
-    def test_fanout_is_skipped_behind_disabled_cc(self):
-        """The fanout depends on the disabled producer and must skip, not run."""
+    def test_fanout_depends_on_cc(self):
+        """The fanout depends on the stage2 producer, so it runs only after it."""
         fanout = suite.REGISTRY.get('bootstrap-stage2-dumps')
         self.assertIsNotNone(fanout, 'bootstrap-stage2-dumps fanout not registered')
         self.assertIn('bootstrap-stage2-cc', fanout.deps,
                       'bootstrap-stage2-dumps must depend on bootstrap-stage2-cc')
 
-    def test_disabled_producer_is_the_switch(self):
+    def test_stage2_producer_is_enabled(self):
+        """bootstrap-stage2-cc is run under the gate (its disabled= marker was
+        lifted to run the bootstrap chain); the fanout therefore runs too."""
         cc_spec = suite.REGISTRY.get('bootstrap-stage2-cc')
         self.assertIsNotNone(cc_spec, 'bootstrap-stage2-cc not registered')
-        self.assertTrue(suite.is_disabled(cc_spec),
-                        'bootstrap-stage2-cc must be disabled')
+        self.assertFalse(suite.is_disabled(cc_spec),
+                         'bootstrap-stage2-cc must not carry a disabled marker')
 
 
 if __name__ == '__main__':

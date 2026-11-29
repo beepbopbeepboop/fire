@@ -1375,7 +1375,11 @@ AXIOM_CLOSURE = {
     # 2026-11-28: re-measured after the ProofLib proof commits since 273 (06b35f103
     # ite-state lemmas, 619b2cce9 decrement-while signed bridges with two bv_decide
     # reaches). Not Mathlib: Mathlib adds no ProofLib declarations.
-    "ProofLib": (320, 19, 295, 0, 6, 0),
+    # 2026-11-29: re-measured on HEAD (f69a4a9c2 and later) by `#print axioms`.
+    # 326 text theorems, 2 `private` (not asked), so 324 asked. The 2 extra
+    # reaches and 2 extra closure_only rows are the bridges landed since the
+    # 2026-11-28 pin, which 1eab6faca recorded as deliberately not yet pinned.
+    "ProofLib": (324, 21, 295, 0, 8, 0),
     "ProofLibSteps": (0, 0, 0, 0, 0, 0),
     "ProofLibSteps1": (22, 20, 2, 0, 0, 0),
     "ProofLibSteps2": (11, 9, 0, 0, 2, 0),

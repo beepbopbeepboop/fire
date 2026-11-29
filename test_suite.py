@@ -3008,10 +3008,7 @@ def test_a_disabled_test_is_registered_but_never_runs():
     # instance whose comptime `FPUtils[dtype]` references erased to `float`,
     # fixed by 244efdbef and pinned by test_stdlib_dylib_degraded_module.py,
     # so the job is back on and its doc is gone.
-    expected_disabled = [
-        'bootstrap-stage1-transitive',
-        'bootstrap-stage2-cc',
-    ]
+    expected_disabled = []  # 2026-11-29: both bootstrap disabled= markers lifted to run the chain under the gate
     check('disabled: the real registry has no job that is not run',
           sorted(real) == sorted(expected_disabled),
           f'{sorted(real)} — a disabled job in the registry must be named in '
@@ -3220,10 +3217,7 @@ def test_the_disabled_markers_in_the_registry_are_honest():
     # its census was already synced and the job passes) and `stdlib-dylib`
     # left it (its monomorphized `_ldexp_impl` skip is fixed by
     # 244efdbef, pinned by test_stdlib_dylib_degraded_module.py).
-    expected_disabled = [
-        'bootstrap-stage1-transitive',
-        'bootstrap-stage2-cc',
-    ]
+    expected_disabled = []  # 2026-11-29: both bootstrap disabled= markers lifted to run the chain under the gate
     check('disabled markers: the state the section is written for is stated, '
           'not assumed',
           sorted(real) == sorted(expected_disabled),
@@ -4507,6 +4501,19 @@ _OPEN_STDLIB_DYLIB_PROBE_REASON = (
     'part 1 landed 2026-11-14 and parts 2 and 3 are still open.')
 
 UNREGISTERED = {
+    # The Mathlib coexistence regression (ProofLib + Mathlib + Aesop in one
+    # file). Its coexistence half needs `.lake/`, a Lake fetch and the Mathlib
+    # cache (`make mathlib`, several GB), and without `.lake/` its own
+    # `__main__` prints SKIP and exits 0. A registered job would turn that
+    # unrun check into a silent green on every machine that has not fetched
+    # Mathlib, so it is not registered until the owner decides whether the
+    # gate should require the fetch. Run it by hand: `python3
+    # test_mathlib_integration.py` after `make mathlib`.
+    'test_mathlib_integration.py': (
+        'Needs `make mathlib` (.lake/ and the Mathlib cache, several GB). '
+        'Without .lake/ its coexistence check prints SKIP and exits 0, which a '
+        'registered job would report as a pass; run by hand after `make '
+        'mathlib`.'),
     'test_codegen_erased_container_values.py': _OPEN_PROBE_HARNESS_REASON,
     # The same per-file compile's UNANNOTATED scalar-global export (2026-11-23:
     # a bare `from helper import CONST` read 0 for `CONST = 41`). Added with
