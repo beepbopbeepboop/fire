@@ -309,6 +309,31 @@ def check_type_inputs():
             if got != want:
                 bad.append('%s(Type(%r))=%s but string=%s'
                            % (name, spelling, got, want))
+    # L4: the predicates whose body is one equality against a spelling (they
+    # predate the `_as_type` delegation the LEGACY set exercises). A `Type`
+    # must answer exactly as its own `.name` does; comparing against the RAW
+    # probe would confuse canonicalisation (`'char*'` -> `'char *'`) with a
+    # predicate disagreement.
+    _tail = (
+        'is_generator', 'is_async', 'is_bound_method', 'is_memoryview',
+        'is_struct_fmt', 'is_siter_bytes', 'is_module_loader', 'is_word_ptr',
+        'is_const_cstr', 'is_short', 'is_ushort', 'is_unsigned_int',
+        'is_fp16', 'is_none_type', 'is_c_int', 'is_i8', 'is_i16', 'is_i32',
+        'is_u16', 'is_u32', 'is_c_float',
+    )
+    for name in _tail:
+        fn = getattr(TL, name, None)
+        if fn is None:
+            bad.append('%s: missing from TypeLattice' % name)
+            continue
+        for spelling in probes:
+            if T.spelled(spelling) is T.OPAQUE:
+                continue
+            ty = T.type_named(spelling)
+            got, want = bool(fn(ty)), bool(fn(ty.name))
+            if got != want:
+                bad.append('%s(Type(%r))=%s but its spelling=%s'
+                           % (name, spelling, got, want))
     for spelling in probes:
         ty = T.type_named(spelling)
         if T.spelled(spelling) is T.OPAQUE:

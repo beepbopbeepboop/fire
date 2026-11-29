@@ -914,9 +914,11 @@ a wrong 0.
   (`_new_temp`, `_cast`, `_safe_coerce_emit`, `_coerce_to_type`, `_declare_var`,
   `_struct_name_of`, `dict_value_kind`, `struct_elem_repr_shim`, `_quick_type`, ...) normalize
   through `_elem_name`. Verified: oracle identical (288 + 35), closure 0 errors / 0 stubs, stdlib
-  610/0, corpus 186/85, runner 688/0. **Stage-4 step 2 is complete**; next is step 3
-  (`var_types`), whose prerequisite is L4's predicate tail (23 `TypeLattice` predicates answer
-  False for a `Type`). Details in `bugs/hard/GIR_stage4_one_type_vocabulary.md`.
+  610/0, corpus 186/85, runner 688/0. **Stage-4 step 2 is complete**, and **L4 (the predicate
+  tail) is landed**: the 21 exact-spelling `TypeLattice` predicates now read
+  `_elem_name(t) == '<spelling>'` and `check_type_inputs` pins `Type` vs spelling over
+  `WIDE_PROBES`. Next is **stage-4 step 3 (`var_types` -> `Type`)**. Details in
+  `bugs/hard/GIR_stage4_one_type_vocabulary.md`.
 - Stage 7 T8: this document's own retirement, gated on the stages above it.
 - `make bootstrap` is the owner's acceptance and has not been run by an agent.
 

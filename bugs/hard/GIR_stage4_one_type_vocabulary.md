@@ -666,3 +666,23 @@ Verification on the final tree:
 **Stage 4 step 2 (moving `_elem_types` to `Type`) is complete.** The remaining stage-4 work is
 step 3 (`var_types`), whose prerequisite is L4's predicate tail: 23 `TypeLattice` predicates still
 answer False for a `Type` where the spelling says True.
+
+### 2026-11-28: L4 landed (the predicate tail takes a `Type`)
+
+The 21 `TypeLattice` predicates whose body was one exact-spelling equality now read
+`_elem_name(t) == '<spelling>'` — `.name` for a `Type`, identity for a string — so a migrated table's
+`Type` gets the same answer its spelling does. The two sentinels (`is_unsolved`, `is_no_type`) needed
+no change: a `Type` is never `''`/`'unknown'`.
+
+`test_type_lattice_predicates.py::check_type_inputs` now also iterates those 21 predicates over
+`WIDE_PROBES`, comparing `fn(Type(s))` with `fn(Type(s).name)` — the canonical spelling. Comparing
+against the RAW probe would confuse `type_named`'s canonicalisation (`'char*'` -> `'char *'`) with a
+predicate disagreement.
+
+Verification (this tree): `test_type_lattice_predicates.py` and `test_type_string_ratchet.py` pass;
+`c_oracle check --base master` (`a933bb96`) — all 288 programs identical C and all 35 coroutine
+programs identical C++; whole closure 0 module errors / 0 stubs / `gcc -fgimple` 0 errors (peak
+8.2 GB); `compile_stdlib.py` 610/0; runner 688/0.
+
+This is the prerequisite for stage-4 step 3 (`var_types` -> `Type`): its table is read by several of
+these predicates, and they now answer identically for both forms.

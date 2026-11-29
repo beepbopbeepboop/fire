@@ -535,7 +535,7 @@ class TypeLattice:
         """`t` is exactly `MojoGenerator *`."""
         if not t:
             return False
-        return t == 'MojoGenerator *'
+        return _elem_name(t) == 'MojoGenerator *'
 
     @classmethod
     def is_async(cls, t: str) -> bool:
@@ -543,42 +543,42 @@ class TypeLattice:
         `MojoGenerator *`: a generator yields, an async runs)."""
         if not t:
             return False
-        return t == 'MojoAsync *'
+        return _elem_name(t) == 'MojoAsync *'
 
     @classmethod
     def is_bound_method(cls, t: str) -> bool:
         """`t` is exactly `MojoBoundMethod *`."""
         if not t:
             return False
-        return t == 'MojoBoundMethod *'
+        return _elem_name(t) == 'MojoBoundMethod *'
 
     @classmethod
     def is_memoryview(cls, t: str) -> bool:
         """`t` is exactly `MojoMemoryView *`."""
         if not t:
             return False
-        return t == 'MojoMemoryView *'
+        return _elem_name(t) == 'MojoMemoryView *'
 
     @classmethod
     def is_struct_fmt(cls, t: str) -> bool:
         """`t` is exactly `MojoStructFmt *` (the `struct` module's handle)."""
         if not t:
             return False
-        return t == 'MojoStructFmt *'
+        return _elem_name(t) == 'MojoStructFmt *'
 
     @classmethod
     def is_siter_bytes(cls, t: str) -> bool:
         """`t` is exactly `_SIterBytes *` (the bytes iterator handle)."""
         if not t:
             return False
-        return t == '_SIterBytes *'
+        return _elem_name(t) == '_SIterBytes *'
 
     @classmethod
     def is_module_loader(cls, t: str) -> bool:
         """`t` is exactly `ModuleLoader *`."""
         if not t:
             return False
-        return t == 'ModuleLoader *'
+        return _elem_name(t) == 'ModuleLoader *'
 
     @classmethod
     def is_word_ptr(cls, t: str) -> bool:
@@ -586,7 +586,7 @@ class TypeLattice:
         itself (`is_word`) and not any other pointer (`is_pointer`)."""
         if not t:
             return False
-        return t == 'int64_t *'
+        return _elem_name(t) == 'int64_t *'
 
     @classmethod
     def is_const_cstr(cls, t: str) -> bool:
@@ -594,28 +594,28 @@ class TypeLattice:
         signature declares. Distinct from `is_cstr`'s mutable `char *`."""
         if not t:
             return False
-        return t == 'const char *'
+        return _elem_name(t) == 'const char *'
 
     @classmethod
     def is_short(cls, t: str) -> bool:
         """`t` is exactly `short` (the C short spelling, not `int16_t`)."""
         if not t:
             return False
-        return t == 'short'
+        return _elem_name(t) == 'short'
 
     @classmethod
     def is_ushort(cls, t: str) -> bool:
         """`t` is exactly `unsigned short` (not `uint16_t`)."""
         if not t:
             return False
-        return t == 'unsigned short'
+        return _elem_name(t) == 'unsigned short'
 
     @classmethod
     def is_unsigned_int(cls, t: str) -> bool:
         """`t` is exactly `unsigned int` (not `uint32_t`)."""
         if not t:
             return False
-        return t == 'unsigned int'
+        return _elem_name(t) == 'unsigned int'
 
     @classmethod
     def is_fp16(cls, t: str) -> bool:
@@ -623,7 +623,7 @@ class TypeLattice:
         is the whole float class (`double`, `float`, `__fp16`)."""
         if not t:
             return False
-        return t == '__fp16'
+        return _elem_name(t) == '__fp16'
 
     @classmethod
     def is_none_type(cls, t: str) -> bool:
@@ -632,7 +632,7 @@ class TypeLattice:
         table entry (`None` itself) and from `is_void`."""
         if not t:
             return False
-        return t == 'None'
+        return _elem_name(t) == 'None'
 
     @classmethod
     def ends_with_star(cls, t: str) -> bool:
@@ -673,42 +673,42 @@ class TypeLattice:
         """`t` is exactly `int` (the 4-byte C int). `is_int_word` also takes `int64_t`."""
         if not t:
             return False
-        return t == 'int'
+        return _elem_name(t) == 'int'
 
     @classmethod
     def is_i8(cls, t: str) -> bool:
         """`t` is exactly `int8_t`."""
         if not t:
             return False
-        return t == 'int8_t'
+        return _elem_name(t) == 'int8_t'
 
     @classmethod
     def is_i16(cls, t: str) -> bool:
         """`t` is exactly `int16_t`."""
         if not t:
             return False
-        return t == 'int16_t'
+        return _elem_name(t) == 'int16_t'
 
     @classmethod
     def is_i32(cls, t: str) -> bool:
         """`t` is exactly `int32_t`."""
         if not t:
             return False
-        return t == 'int32_t'
+        return _elem_name(t) == 'int32_t'
 
     @classmethod
     def is_u16(cls, t: str) -> bool:
         """`t` is exactly `uint16_t`."""
         if not t:
             return False
-        return t == 'uint16_t'
+        return _elem_name(t) == 'uint16_t'
 
     @classmethod
     def is_u32(cls, t: str) -> bool:
         """`t` is exactly `uint32_t`."""
         if not t:
             return False
-        return t == 'uint32_t'
+        return _elem_name(t) == 'uint32_t'
 
     @classmethod
     def is_c_long(cls, t: str) -> bool:
@@ -749,7 +749,7 @@ class TypeLattice:
         """`t` is exactly `float` (not `double`, and not `__fp16`: `is_float` takes all three)."""
         if not t:
             return False
-        return t == 'float'
+        return _elem_name(t) == 'float'
 
     @classmethod
     def is_bool(cls, t: str) -> bool:
