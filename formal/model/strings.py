@@ -4446,28 +4446,44 @@ def rewrite_interpolated_literals_to_printf(stmts) -> int:
     Example:
         f"n={n}"  ->  printf("n=%d", n)
         f"hello {name}"  ->  printf("hello %s", name)
+        print(f"n={n}")  ->  printf("n=%d\\n", n)  (handled specially)
 
     Returns the number of literals rewritten.
     """
     import fire_compiler as F
     rewritten = 0
+    
+    # First pass: rewrite print(f"...") calls to printf(...) directly
     for node in iter_nodes(stmts):
-        if not is_interpolated_literal(node):
+        if not isinstance(node, F.CallExpr):
             continue
-        if fold_interpolated_literal(node):
-            # Already folded (constant f-string)
+        func = getattr(node, "func", None)
+        if not isinstance(func, F.IdentExpr) or func.name != "print":
             continue
-        spelled = getattr(node, "value", "")
+        # Check if any argument is an f-string with fields
+        has_fstring_arg = False
+        fstring_arg_idx = -1
+        for i, arg in enumerate(getattr(node, "args", []) or []):
+            if is_interpolated_literal(arg) and not fold_interpolated_literal(arg):
+                has_fstring_arg = True
+                fstring_arg_idx = i
+                break
+        if not has_fstring_arg:
+            continue
+        
+        # Rewrite the entire print(f"...") call to printf(...)
+        fstring_node = node.args[fstring_arg_idx]
+        spelled = getattr(fstring_node, "value", "")
         if not isinstance(spelled, str):
             continue
-        # Parse segments
         try:
             segs = interpolated_literal_segments(spelled)
         except CodegenError:
             continue
         fields = [s for s in segs if s[0] == 'field']
         if not fields:
-            continue  # Should have been folded
+            continue
+        
         # Check if all fields have computable printf formats
         all_computable = True
         for _kind, expr, spec, conv in fields:
@@ -4480,48 +4496,110 @@ def rewrite_interpolated_literals_to_printf(stmts) -> int:
                 break
         if not all_computable:
             continue
+        
         # Build printf format string and arguments
         fmt_parts = []
         printf_args = []
         for seg in segs:
             if seg[0] == 'lit':
                 lit_text = seg[1]
-                # Escape % characters for printf
                 lit_text = lit_text.replace("%", "%%")
                 fmt_parts.append(lit_text)
             else:
                 _kind, expr, spec, conv = seg
-                # Determine printf format specifier based on field shape
                 shape = interpolated_field_shape(expr)
                 if shape == "int-literal":
                     fmt_spec = "%d"
                 else:
-                    # For names, attributes, calls, subscripts - assume int
-                    # A more complete implementation would read the declared type
                     fmt_spec = "%d"
                 fmt_parts.append(fmt_spec)
                 printf_args.append(expr)
+        
         if not printf_args:
-            continue  # No fields (should have been folded)
-        # Create printf call AST nodes
+            continue
+        
+        # Add newline for print behavior
+        fmt_parts.append("\\n")
         fmt_str = ''.join(fmt_parts)
+        
         # Build printf call: printf(fmt_str, arg1, arg2, ...)
         args = [F.StringLiteral(value=fmt_str, line=0, col=0)]
         for arg_expr in printf_args:
             if arg_expr.isidentifier():
                 args.append(F.IdentExpr(name=arg_expr, line=0, col=0))
             else:
-                # Complex expression - skip for this pass
                 break
         else:
-            # All args converted successfully
+            # Replace the entire print call with printf call
             printf_call = F.CallExpr(
                 func=F.IdentExpr(name="printf", line=0, col=0),
                 args=args,
                 line=getattr(node, "line", 0),
                 col=getattr(node, "col", 0)
             )
-            # Replace the f-string node with the printf call
+            node.__class__ = printf_call.__class__
+            node.__dict__.update(printf_call.__dict__)
+            rewritten += 1
+    
+    # Second pass: rewrite remaining f-strings not in print calls
+    for node in iter_nodes(stmts):
+        if not is_interpolated_literal(node):
+            continue
+        if fold_interpolated_literal(node):
+            continue
+        spelled = getattr(node, "value", "")
+        if not isinstance(spelled, str):
+            continue
+        try:
+            segs = interpolated_literal_segments(spelled)
+        except CodegenError:
+            continue
+        fields = [s for s in segs if s[0] == 'field']
+        if not fields:
+            continue
+        all_computable = True
+        for _kind, expr, spec, conv in fields:
+            if spec or conv:
+                all_computable = False
+                break
+            shape = interpolated_field_shape(expr)
+            if shape not in ("int-literal", "name", "attribute", "call", "subscript"):
+                all_computable = False
+                break
+        if not all_computable:
+            continue
+        fmt_parts = []
+        printf_args = []
+        for seg in segs:
+            if seg[0] == 'lit':
+                lit_text = seg[1]
+                lit_text = lit_text.replace("%", "%%")
+                fmt_parts.append(lit_text)
+            else:
+                _kind, expr, spec, conv = seg
+                shape = interpolated_field_shape(expr)
+                if shape == "int-literal":
+                    fmt_spec = "%d"
+                else:
+                    fmt_spec = "%d"
+                fmt_parts.append(fmt_spec)
+                printf_args.append(expr)
+        if not printf_args:
+            continue
+        fmt_str = ''.join(fmt_parts)
+        args = [F.StringLiteral(value=fmt_str, line=0, col=0)]
+        for arg_expr in printf_args:
+            if arg_expr.isidentifier():
+                args.append(F.IdentExpr(name=arg_expr, line=0, col=0))
+            else:
+                break
+        else:
+            printf_call = F.CallExpr(
+                func=F.IdentExpr(name="printf", line=0, col=0),
+                args=args,
+                line=getattr(node, "line", 0),
+                col=getattr(node, "col", 0)
+            )
             node.__class__ = printf_call.__class__
             node.__dict__.update(printf_call.__dict__)
             rewritten += 1
