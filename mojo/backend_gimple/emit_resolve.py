@@ -42,6 +42,7 @@ from fire_compiler import (
 import regex_compile
 import mlir
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _elem_put
 from mojo.middle.module_parse import parse_module_source
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
@@ -5231,7 +5232,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         # `[None, 1, 2, 1, 2, 3, 2, 3, 4]`. Keyed on the pre-cast name,
         # which is what `lower_expr` registered.
         if _iv_raw in gen._elem_types:
-            gen._elem_types[res] = gen._elem_types[_iv_raw]
+            _elem_put(gen, res, gen._elem_types[_iv_raw])
         if _iv_raw in gen._nested_elem_types:
             gen._nested_elem_types[res] = gen._nested_elem_types[_iv_raw]
         # ...and the TUPLE per-slot types, which are a THIRD map and not part
@@ -5265,7 +5266,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         # `sorted({s for s in strs for c in s})` cannot type its result and
         # yields raw char* decimals (see that arm's comment).
         if _iv_raw in gen._elem_types:
-            gen._elem_types[res] = gen._elem_types[_iv_raw]
+            _elem_put(gen, res, gen._elem_types[_iv_raw])
         return
 
     if _inner is not None and node.kind == 'dict':
@@ -5350,7 +5351,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             ev_cast = temp
         gen._rt_void(f"mojo_list_append_{suf}", [res, f"{ev_cast}"])
         # Track element type so downstream for-loops use the right accessor
-        gen._elem_types[res] = et
+        _elem_put(gen, res, et)
         # A CALLABLE comprehension element, so `[f for ...][0](...)` can
         # dispatch. The literal and the `append` paths record through the
         # same helper, and a comprehension is the third way to build the list
@@ -5398,7 +5399,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
             # `char *`. Without it the unpack boxed them to `int64_t` and every
             # f-string over them printed an ADDRESS (`_t39 = (int64_t)5190...;`
             # where the reference prints `(int64_t)tokens;`).
-            gen._elem_types[res] = 'MojoList *'
+            _elem_put(gen, res, 'MojoList *')
             gen._nested_elem_types.setdefault(res, gen._elem_types[ev])
             if ev in gen._tuple_slot_types:
                 gen._tuple_slot_types[res] = gen._tuple_slot_types[ev]
@@ -5433,7 +5434,7 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         # was available; it just was not written down where the consumer
         # looks for it.
         if et and not gimple_ctypes.TypeLattice.is_word(et):
-            gen._elem_types[res] = et
+            _elem_put(gen, res, et)
     elif node.kind == 'dict':
         # The parser stores a dict comprehension as element=key_expr,
         # key=val_expr, so the pair handed over is (key, value) — the same

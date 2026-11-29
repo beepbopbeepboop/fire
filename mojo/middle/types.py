@@ -44,6 +44,48 @@ def _as_type(t):
     return gir_types.spelled(t)
 
 
+def _elem_put(gen, name: str, value) -> None:
+    """The ONE writer of `gen._elem_types` (GIR stage 4, step 2, landing L1).
+
+    `_elem_types` maps a value name to its ELEMENT C type. The migration will
+    make the value a `Type` (`mojo.ir.types`); this landing installs the single
+    writer, canonicalising the SPELLING through `type_named` and storing its
+    `.name`. That is byte-identical for every writer the table has today
+    (measured: all five literal spellings round-trip, and `type_named`'s
+    normalisation only touches spellings this table never holds), and it is the
+    one place a later landing flips to the `Type` object itself.
+
+    Storing the `Type` OBJECT here was measured and reverted: `Type` has no
+    `__str__`, so every `_as_str`/f-string read of the table in a section that
+    has not been flipped yet emits the object's repr into the C — four corpus
+    programs (`containers/04,05,06,07`) failed at
+    `_ptr_slot_in_range(Type)` before that. The reader flip is L3, with its
+    edges converted first; until then the table stays string-valued.
+
+    * `None` means "no element type": the key is REMOVED, because absence is
+      how this table says it (`_declare_var`'s `elem is None` arm pops it);
+    * `''` and `'unknown'` are passed through unchanged: both are sentinels
+      the predicates already answer for, and normalising them through
+      `type_named` would invent a spelling;
+    * a `Type` is stored as its `.name` (already canonical);
+    * anything else is stored unchanged, so an unexpected value stays visible
+      instead of being silently turned into a name.
+    """
+    if value is None:
+        gen._elem_types.pop(name, None)
+        return
+    if isinstance(value, gir_types.Type):
+        gen._elem_types[name] = value.name
+        return
+    if isinstance(value, str):
+        if value == '' or value == 'unknown':
+            gen._elem_types[name] = value
+            return
+        gen._elem_types[name] = gir_types.type_named(value).name
+        return
+    gen._elem_types[name] = value
+
+
 import mojo.ir.build as _ir_build
 import mojo.middle.simd_width as _simd_width
 import mojo.middle.float8_dtype as _float8_dtype
@@ -769,10 +811,16 @@ class TypeLattice:
 
     @classmethod
     def list_suffix(cls, elem: str) -> str:
-        """Select 'int'/'double'/'str' API suffix based on element C type."""
-        if elem in _TYPE_FLOAT:
+        """Select 'int'/'double'/'str' API suffix based on element C type.
+
+        `elem` may be a spelling string or a `Type` (stage 4 step 2: the
+        element-type table stores `Type`s). `_TYPE_FLOAT` is a set of
+        SPELLINGS, so the membership test reads `.name`; the predicates take
+        either form through `_as_type`."""
+        _elem = _as_type(elem)
+        if _elem.name in _TYPE_FLOAT:
             return 'double'
-        if cls.is_cstr(elem):
+        if cls.is_cstr(_elem):
             return 'str'
         return 'int'
 
@@ -790,14 +838,19 @@ class TypeLattice:
 
         `None` is NOT decided here — it is indistinguishable from 0 once
         lowered, so a caller that can still see the expression (a list
-        literal) detects it there, as _list_literal_slot_kind does."""
-        if elem in _TYPE_FLOAT:
+        literal) detects it there, as _list_literal_slot_kind does.
+
+        `elem` may be a spelling string or a `Type` (stage 4 step 2), so the
+        `_TYPE_FLOAT` membership reads `.name` and the predicates take
+        either form."""
+        _elem = _as_type(elem)
+        if _elem.name in _TYPE_FLOAT:
             return 'd'
-        if cls.is_cstr(elem) or cls.is_str(elem):
+        if cls.is_cstr(_elem) or cls.is_str(_elem):
             return 'p'
-        if cls.is_bytes(elem):
+        if cls.is_bytes(_elem):
             return 's'
-        if cls.is_list(elem) or cls.is_dict(elem) or cls.is_set(elem):
+        if cls.is_list(_elem) or cls.is_dict(_elem) or cls.is_set(_elem):
             return 'l'
         return 'i'
 

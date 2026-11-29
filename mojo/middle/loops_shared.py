@@ -33,6 +33,7 @@ from mojo.middle.solvers import *  # noqa: F401,F403
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_is_tuple, for_target_names
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _elem_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 
@@ -297,7 +298,7 @@ def _emit_starred_slot_list(gen, list_ptr: str, name: str, start: str,
     _nm = _as_str(name)
     gen._declare_var(_nm, 'MojoList *')
     if slot_elem and not gimple_ctypes.TypeLattice.is_word(slot_elem):
-        gen._elem_types[_nm] = slot_elem
+        _elem_put(gen, _nm, slot_elem)
     _dst = gen._cname(_nm)
     _lst = gen._new_temp('MojoList *')
     gen._rt_into(_lst, 'mojo_list_new', [])
@@ -336,7 +337,7 @@ def _emit_starred_slot_from_value(gen, name: str, value_ctype: str,
     _nm = _as_str(name)
     gen._declare_var(_nm, 'MojoList *')
     if slot_elem and not gimple_ctypes.TypeLattice.is_word(slot_elem):
-        gen._elem_types[_nm] = slot_elem
+        _elem_put(gen, _nm, slot_elem)
     _dst = gen._cname(_nm)
     _lst = gen._new_temp('MojoList *')
     gen._rt_into(_lst, 'mojo_list_new', [])
@@ -411,7 +412,7 @@ def _emit_starred_slot_from_cstr(gen, name: str, cstr: str, start, stop) -> None
     """
     _nm = _as_str(name)
     gen._declare_var(_nm, 'MojoList *')
-    gen._elem_types[_nm] = 'char *'
+    _elem_put(gen, _nm, 'char *')
     _dst = gen._cname(_nm)
     _lst = gen._new_temp('MojoList *')
     gen._rt_into(_lst, 'mojo_list_new', [])

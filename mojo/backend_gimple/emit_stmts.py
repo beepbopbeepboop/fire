@@ -37,6 +37,7 @@ import mlir
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_is_tuple, for_target_single_name
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _elem_put
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 
@@ -383,7 +384,7 @@ def _try_bind_iter_cursor(gen, name, value, is_decl=False):
         rec['data'] = data
     gen._list_iter_cursor[cname] = rec
     if elem and not gimple_ctypes.TypeLattice.is_word(elem):
-        gen._elem_types[cname] = elem
+        _elem_put(gen, cname, elem)
     return True
 
 
@@ -628,12 +629,12 @@ def _gen_stmt_VarDecl(gen, node):
             actual_dst = gen._global_dst_ctype(node.name)
         _record_bool_valued(gen, node.name, node.value)
         if (gimple_ctypes.TypeLattice.is_set(ctype) or gimple_ctypes.TypeLattice.is_list(ctype)) and v in gen._elem_types:
-            gen._elem_types[node.name] = gen._elem_types[v]
+            _elem_put(gen, node.name, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[node.name] = gen._nested_elem_types[v]
         if gimple_ctypes.TypeLattice.is_dict(ctype):
             if v in gen._elem_types:
-                gen._elem_types[node.name] = gen._elem_types[v]
+                _elem_put(gen, node.name, gen._elem_types[v])
                 if v in gen._nested_elem_types:
                     gen._nested_elem_types[node.name] = gen._nested_elem_types[v]
             if v in gen._dict_val_types:
@@ -642,7 +643,7 @@ def _gen_stmt_VarDecl(gen, node):
                     gen._dict_nested_val_types[node.name] = gen._dict_nested_val_types[v]
         # If value has element type tracking (e.g. split result), propagate to inferred var
         if node.type_ann is None and v in gen._elem_types:
-            gen._elem_types[node.name] = gen._elem_types[v]
+            _elem_put(gen, node.name, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[node.name] = gen._nested_elem_types[v]
         # Same propagation for a `struct.unpack(...)` result's PER-SLOT
@@ -722,7 +723,7 @@ def _gen_stmt_VarDecl(gen, node):
         if gimple_ctypes.TypeLattice.is_list(actual_dst) or gimple_ctypes.TypeLattice.is_set(actual_dst):
             _et = _annotation_container_elem_type(gen, node.type_ann, actual_dst)
             if _et and node.name not in gen._elem_types:
-                gen._elem_types[node.name] = _et
+                _elem_put(gen, node.name, _et)
         # `var s: Set[Int] = {}` — an empty `{}` display carries no evidence
         # for ANY container kind (an empty dict, list and set are equally
         # "nothing"), and its default lowering is a DICT, so coercing it to
@@ -801,7 +802,7 @@ def _gen_stmt_VarDecl(gen, node):
         # int-elements-read-back shape for a set.
         _et_noinit = _annotation_container_elem_type(gen, node.type_ann, ctype)
         if _et_noinit:
-            gen._elem_types[node.name] = _et_noinit
+            _elem_put(gen, node.name, _et_noinit)
         # Auto-allocate an empty container for a no-initializer binding
         # whose annotation resolves to a container pointer type -- both
         # the "()"-suffix idiom (`var x: list()`) and the bracketed
@@ -891,7 +892,7 @@ def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
         if v in gen._struct_field_owners:
             gen._struct_field_owners[tname] = list(gen._struct_field_owners[v])
         if gimple_ctypes.TypeLattice.is_list(dst) and v in gen._elem_types:
-            gen._elem_types[tname] = gen._elem_types[v]
+            _elem_put(gen, tname, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
         # The dict-value twin of the arm above. Without it this function's
@@ -926,7 +927,7 @@ def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
     elif gimple_ctypes.TypeLattice.ends_in_star(vtype):
         gen._actual_types[tname] = vtype
         if v in gen._elem_types:
-            gen._elem_types[tname] = gen._elem_types[v]
+            _elem_put(gen, tname, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
         if v in gen._dict_val_types:
@@ -951,14 +952,14 @@ def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
     if tname in gen._actual_types:
         actual_type = gen._actual_types[tname]
         if gimple_ctypes.TypeLattice.is_list(actual_type) and v in gen._elem_types:
-            gen._elem_types[tname] = gen._elem_types[v]
+            _elem_put(gen, tname, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
         elif gimple_ctypes.TypeLattice.is_dict(actual_type):
             if v in gen._elem_types:
-                gen._elem_types[tname] = gen._elem_types[v]
+                _elem_put(gen, tname, gen._elem_types[v])
                 if v in gen._nested_elem_types:
                     gen._nested_elem_types[tname] = gen._nested_elem_types[v]
             if v in gen._dict_val_types:
@@ -1077,7 +1078,7 @@ def _note_global_store_types(gen, tname: str, vtype: str, v: str,
                 gen._dict_nested_val_types[tname] = gen._dict_nested_val_types[v]
     elif gimple_ctypes.TypeLattice.is_list(vtype):
         if v in gen._elem_types:
-            gen._elem_types[tname] = gen._elem_types[v]
+            _elem_put(gen, tname, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
     if v in gen._actual_types:
@@ -1471,7 +1472,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                     gen._struct_slot_kinds.pop(star_v, None)
                 gen._elem_types.pop(star_v, None)
             else:
-                gen._elem_types[star_v] = elem_type
+                _elem_put(gen, star_v, elem_type)
             gen._assign_target(star_target, 'MojoList *', star_v)
             for j, tgt in enumerate(after):
                 j64 = gen._cast('int64_t', f"{j}")
@@ -2271,7 +2272,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             _ann_as = getattr(node, 'type_ann', None)
             _et = _annotation_container_elem_type(gen, _ann_as, ctype)
             if _et:
-                gen._elem_types[tname] = _et
+                _elem_put(gen, tname, _et)
         # A heap-boxed mutable capture: _write_dest returns `*name` (the
         # deref, pointee-typed lvalue), so the coercion target must be
         # the POINTEE ctype, not the box pointer ctype — otherwise the
@@ -2294,7 +2295,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             vtype, v = dst, _reified
 
         if (gimple_ctypes.TypeLattice.is_set(dst) or gimple_ctypes.TypeLattice.is_list(dst)) and v in gen._elem_types:
-            gen._elem_types[tname] = gen._elem_types[v]
+            _elem_put(gen, tname, gen._elem_types[v])
             if v in gen._nested_elem_types:
                 gen._nested_elem_types[tname] = gen._nested_elem_types[v]
             # Also propagate nested element types (for lists of lists)
@@ -2320,7 +2321,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 gen._tuple_slot_types[tname] = gen._tuple_slot_types[v]
         if gimple_ctypes.TypeLattice.is_dict(dst):
             if v in gen._elem_types:
-                gen._elem_types[tname] = gen._elem_types[v]
+                _elem_put(gen, tname, gen._elem_types[v])
                 if v in gen._nested_elem_types:
                     gen._nested_elem_types[tname] = gen._nested_elem_types[v]
             if v in gen._dict_val_types:
@@ -5581,7 +5582,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                             gen._dict_nested_val_types[tname] = gen._dict_nested_val_types[v]
                 elif gimple_ctypes.TypeLattice.is_list(vtype):
                     if v in gen._elem_types:
-                        gen._elem_types[tname] = gen._elem_types[v]
+                        _elem_put(gen, tname, gen._elem_types[v])
                         if v in gen._nested_elem_types:
                             gen._nested_elem_types[tname] = gen._nested_elem_types[v]
                 continue
@@ -5597,7 +5598,7 @@ def _gen_stmt_MultiAssignStmt(gen, node):
                             gen._dict_nested_val_types[tname] = gen._dict_nested_val_types[v]
                 elif gimple_ctypes.TypeLattice.is_list(vtype):
                     if v in gen._elem_types:
-                        gen._elem_types[tname] = gen._elem_types[v]
+                        _elem_put(gen, tname, gen._elem_types[v])
                         if v in gen._nested_elem_types:
                             gen._nested_elem_types[tname] = gen._nested_elem_types[v]
                 if gimple_ctypes.TypeLattice.ends_in_star(vtype) and v in gen._actual_types:

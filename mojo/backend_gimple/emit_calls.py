@@ -33,6 +33,7 @@ import regex_compile
 import mlir
 import mojo.backend_gimple.device_glue as _gmi_glue
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _elem_put
 import mojo.ir.build as build
 import mojo.middle.simd_width as _simd_width
 import mojo.middle.float8_dtype as _float8_dtype
@@ -4208,7 +4209,7 @@ def _lcx_generic_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str] | No
         if hasattr(gen, '_note_fresh_result'):
             gen._note_fresh_result(t)
         if _elem_ct:
-            gen._elem_types[t] = _elem_ct
+            _elem_put(gen, t, _elem_ct)
         # Determine fill value and element count N when statically known.
         _fill_node = None
         for _kw in (getattr(node, 'kwargs', None) or []):
@@ -7167,7 +7168,7 @@ def _materialize_cursor_remaining(gen, rec) -> tuple[str, str]:
     gen._copy(_cur, gen._inc_val(_cur))
     gen._goto(_bc)
     gen._emit_label(_bd)
-    gen._elem_types[_res] = rec.get('elem') or 'int64_t'
+    _elem_put(gen, _res, rec.get('elem') or 'int64_t')
     return 'MojoList *', _res
 
 
@@ -7609,7 +7610,7 @@ def _carry_elem_types(gen, src: str, dst: str) -> None:
     if src == dst:
         return
     if src in gen._elem_types:
-        gen._elem_types[dst] = gen._elem_types[src]
+        _elem_put(gen, dst, gen._elem_types[src])
     if src in gen._nested_elem_types:
         gen._nested_elem_types[dst] = gen._nested_elem_types[src]
 
@@ -7767,7 +7768,7 @@ def _lower_builtin_map(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         av = gen._materialize_as_list(at, av)
     elem = gen._elem_of(av)
     res = _build_per_element_list(gen, fn_expr, av, elem, var_prefix='_map_elem')
-    gen._elem_types[res] = _callable_return_elem_type(gen, fn_expr)
+    _elem_put(gen, res, _callable_return_elem_type(gen, fn_expr))
     return 'MojoList *', res
 
 
@@ -7818,7 +7819,7 @@ def _lower_predicate_filter(gen, node: gimple_ctypes.CallExpr, keep: str,
     res = _build_per_element_list(gen, fn_expr, av, elem, keep=keep,
                                   var_prefix='_filter_elem')
     if elem and not gimple_ctypes.TypeLattice.is_word(elem):
-        gen._elem_types[res] = elem
+        _elem_put(gen, res, elem)
     return 'MojoList *', res
 
 
@@ -7959,7 +7960,7 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
     _key_kind = ''
     if gimple_ctypes.TypeLattice.is_cstr(kret_t):
         gen._void_call('mojo_list_append_str', [('MojoList *', keys), ('char *', kret_v)])
-        gen._elem_types[keys] = 'char *'
+        _elem_put(gen, keys, 'char *')
         _key_kind = "'p'"
     elif kret_t in gimple_ctypes._FLOAT_TYPES:
         _kdbl = kret_v if gimple_ctypes.TypeLattice.is_double(kret_t) else gen._coerce_to_type(kret_t, 'double', kret_v)
@@ -8014,14 +8015,14 @@ def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool):
         res_t, res_v = res
         out = gen._call_expr('MojoList *', 'mojo_list_reversed', [(res_t, res_v)])
         if elem and not gimple_ctypes.TypeLattice.is_word(elem):
-            gen._elem_types[out] = elem
+            _elem_put(gen, out, elem)
         return 'MojoList *', out
 
     res = gen._call_expr('MojoList *', 'mojo_sorted_by_keys',
                          [('MojoList *', av), ('MojoList *', keys_val),
                           ('int', '1' if reverse else '0')])
     if elem and not gimple_ctypes.TypeLattice.is_word(elem):
-        gen._elem_types[res] = elem
+        _elem_put(gen, res, elem)
     # sorted() only reorders: the pair shape of a `d.items()` list and the
     # slot types of a list of tuples ride along, so `for k, v in sorted(
     # d.items(), key=...)` unpacks with the same accessors `for k, v in
@@ -8155,11 +8156,11 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
         # sorted(self._struct_allocs_needed):` -> `_alloc_<decimal>`).
         _se = gen._elem_of(av)
         if _se and not gimple_ctypes.TypeLattice.is_word(_se):
-            gen._elem_types[t] = _se
+            _elem_put(gen, t, _se)
         return 'MojoList *', t
     if gimple_ctypes.TypeLattice.is_dict(at):
         t = gen._call_expr('MojoList *', 'mojo_dict_sorted_keys', [(at, av)])
-        gen._elem_types[t] = 'char *'   # dict keys are always strings
+        _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if gimple_ctypes.TypeLattice.is_bytes(at):
         # Iterating `bytes` yields its INTEGERS, so `sorted(b'cba')` is
@@ -8169,7 +8170,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
         # bytes object SEGFAULTED (rc -11), reading the MojoBytes struct's
         # first words as a data pointer and length.
         t = gen._call_expr('MojoList *', 'mojo_bytes_sorted_list', [(at, av)])
-        gen._elem_types[t] = 'int64_t'
+        _elem_put(gen, t, 'int64_t')
         return 'MojoList *', t
     if gimple_ctypes.TypeLattice.is_list(at) and gimple_ctypes.TypeLattice.is_cstr(gen._elem_of(av)):
         t = gen._call_expr('MojoList *', 'mojo_list_sorted_str', [(at, av)])
@@ -8197,7 +8198,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
             at = 'MojoList *'
         if gimple_ctypes.TypeLattice.is_cstr(_elem_before):
             t = gen._call_expr('MojoList *', 'mojo_list_sorted_str', [(at, av)])
-            gen._elem_types[t] = 'char *'
+            _elem_put(gen, t, 'char *')
         else:
             # Tell the runtime what the slots HOLD, exactly as the method
             # path already does (emit_methods' `l.sort()` arm). Without it
@@ -8221,7 +8222,7 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
     if gimple_ctypes.TypeLattice.is_list(at) and av in gen._nested_elem_types:
         gen._nested_elem_types[t] = gen._nested_elem_types[av]
     if gimple_ctypes.TypeLattice.is_list(at) and av in gen._elem_types:
-        gen._elem_types[t] = gen._elem_types[av]
+        _elem_put(gen, t, gen._elem_types[av])
     return 'MojoList *', t
 
 
@@ -8315,7 +8316,7 @@ def _lower_builtin_reversed(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str
         # through so a later `for x in ...` / `for a, b in ...` binds slots
         # with the right accessor (mirrors _lower_builtin_sorted).
         if av in gen._elem_types:
-            gen._elem_types[cp] = gen._elem_types[av]
+            _elem_put(gen, cp, gen._elem_types[av])
         if av in gen._nested_elem_types:
             gen._nested_elem_types[cp] = gen._nested_elem_types[av]
         return 'MojoList *', cp
@@ -8332,7 +8333,7 @@ def _lower_builtin_reversed(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str
         # to correctness of a compile check. Reverse a key list copy.
         _keys = gen._call_expr('MojoList *', 'mojo_dict_keys', [('MojoDict *', av)])
         gen._emit_call('void', '', 'mojo_list_reverse', [('MojoList *', _keys)])
-        gen._elem_types[_keys] = 'char *'
+        _elem_put(gen, _keys, 'char *')
         return 'MojoList *', _keys
     if gimple_ctypes.TypeLattice.is_int_word_or_voidp(at):
         # A BOXED handle: an unannotated parameter, a comprehension result,
@@ -8360,7 +8361,7 @@ def _lower_builtin_reversed(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str
         gen._emit_call('void', '', 'mojo_list_reverse', [('MojoList *', cp)])
         _e = gen._elem_of(_lp)
         if _e:
-            gen._elem_types[cp] = _e
+            _elem_put(gen, cp, _e)
         _n = gen._nested_elem_types.get(_lp)
         if _n:
             gen._nested_elem_types[cp] = _n
@@ -8454,7 +8455,7 @@ def _lower_builtin_enumerate_value(gen, node: gimple_ctypes.CallExpr) -> tuple[s
     # The pair's SECOND slot holds the element, so record its type or a
     # consumer reads a string back as a raw integer.
     if elem and not gimple_ctypes.TypeLattice.is_word(elem):
-        gen._elem_types[pair] = elem
+        _elem_put(gen, pair, elem)
     # The pair pointer rides out as a word; the cast is HOISTED into a
     # pre-declared temp: gcc -fgimple rejects a cast sitting inside a
     # call's argument list in `__GIMPLE`-tagged functions (single or
@@ -8484,7 +8485,7 @@ def _lower_builtin_enumerate_value(gen, node: gimple_ctypes.CallExpr) -> tuple[s
     # bound to under an `_elem_types` guard, so without this entry a
     # `z = enumerate(x); print(z)` lost the pair typing and fell back to
     # the generic repr (which printed the first index as `None`).
-    gen._elem_types[res] = 'MojoList *'
+    _elem_put(gen, res, 'MojoList *')
     return 'MojoList *', res
 
 
@@ -8820,7 +8821,7 @@ def _lower_ctor_from_iterable(gen, kind: str, node: gimple_ctypes.CallExpr) -> t
         # made `list(t)` of a mixed `struct.unpack` result print its slots as
         # raw IEEE-754 bits, since the copy's repr then had no element type.)
         if _copy_src in gen._elem_types:
-            gen._elem_types[res] = gen._elem_types[_copy_src]
+            _elem_put(gen, res, gen._elem_types[_copy_src])
         else:
             gen._elem_types.pop(res, None)
         if _copy_src in gen._struct_slot_kinds:
@@ -13001,7 +13002,7 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         # walker hit its int-vs-pointer heuristic on the boxed 0 and printed
         # the None sentinel.
         _rng = gen._call_expr('MojoList *', fname, arg_pairs)
-        gen._elem_types[_rng] = 'int64_t'
+        _elem_put(gen, _rng, 'int64_t')
         return 'MojoList *', _rng
 
     # Single-arg min()/max() is ALWAYS the "reduce over an iterable" form in
@@ -13215,9 +13216,9 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
                     and _pt_av in gen._elem_types:
                 _pt_arg = gen._elem_types[_pt_av]
         if _pt_arg is not None:
-            gen._elem_types[t] = _pt_arg
+            _elem_put(gen, t, _pt_arg)
         else:
-            gen._elem_types[t] = gen._return_elem_types[fname_raw]
+            _elem_put(gen, t, gen._return_elem_types[fname_raw])
         if gimple_ctypes.TypeLattice.is_list(ret_type):
             gen._actual_types[t] = ret_type
         elif gimple_ctypes.TypeLattice.is_int_word(ret_type) \
@@ -13704,7 +13705,7 @@ def _lower_struct_constructor(gen, struct_name: str,
         elif args and isinstance(args[0], gimple_ctypes.IdentExpr):
             elem_ct = gen._elem_types.get(args[0].name)
         if elem_ct:
-            gen._elem_types[t] = elem_ct
+            _elem_put(gen, t, elem_ct)
     return ctype, t
 
 
@@ -14090,7 +14091,7 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov) -> tuple[str, str]:
     # This is critical for nested list access: when lp came from arr[i], we need to know
     # what elements lp contains so subsequent accesses like lp[j] use the right function
     if ov in gen._elem_types:
-        gen._elem_types[lp] = gen._elem_types[ov]
+        _elem_put(gen, lp, gen._elem_types[ov])
     if ov in gen._nested_elem_types:
         gen._nested_elem_types[lp] = gen._nested_elem_types[ov]
     # The same list, cast: it keeps the per-slot kinds the word carried (a
@@ -14151,8 +14152,8 @@ def _ls_scalar_word(gen, idx_type, iv, ot, ov) -> tuple[str, str]:
                 gen._tuple_slot_types[cast_t] = gen._tuple_slot_types[ov]
                 gen._tuple_slot_types[t] = gen._tuple_slot_types[ov]
             if ov in gen._nested_elem_types:
-                gen._elem_types[cast_t] = gen._nested_elem_types[ov]
-                gen._elem_types[t] = gen._nested_elem_types[ov]
+                _elem_put(gen, cast_t, gen._nested_elem_types[ov])
+                _elem_put(gen, t, gen._nested_elem_types[ov])
         if gimple_ctypes.TypeLattice.is_dict(elem) and ov in gen._dict_val_types:
             gen._dict_val_types[cast_t] = gen._dict_val_types[ov]
         return elem, cast_t
@@ -14331,12 +14332,12 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                         gen._tuple_slot_types[cast_t] = gen._tuple_slot_types[ov]
                         gen._tuple_slot_types[t] = gen._tuple_slot_types[ov]
                     if ov in gen._nested_elem_types:
-                        gen._elem_types[cast_t] = gen._nested_elem_types[ov]
-                        gen._elem_types[t] = gen._nested_elem_types[ov]
+                        _elem_put(gen, cast_t, gen._nested_elem_types[ov])
+                        _elem_put(gen, t, gen._nested_elem_types[ov])
                     else:
-                        gen._elem_types[t] = gen._elem_types.get(ov, 'int64_t')
+                        _elem_put(gen, t, gen._elem_types.get(ov, 'int64_t'))
                         if gimple_ctypes.TypeLattice.is_word(gen._elem_types[t]) and ov in gen._elem_types:
-                            gen._elem_types[cast_t] = gen._elem_types[ov]
+                            _elem_put(gen, cast_t, gen._elem_types[ov])
                 if gimple_ctypes.TypeLattice.is_dict(_sct) and ov in gen._dict_val_types:
                     gen._dict_val_types[cast_t] = gen._dict_val_types[ov]
                 return _sct, cast_t
@@ -14392,12 +14393,12 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                 gen._tuple_slot_types[cast_t] = gen._tuple_slot_types[ov]
                 gen._tuple_slot_types[t] = gen._tuple_slot_types[ov]
             if ov in gen._nested_elem_types:
-                gen._elem_types[cast_t] = gen._nested_elem_types[ov]
-                gen._elem_types[t] = gen._nested_elem_types[ov]
+                _elem_put(gen, cast_t, gen._nested_elem_types[ov])
+                _elem_put(gen, t, gen._nested_elem_types[ov])
             else:
-                gen._elem_types[t] = gen._elem_types.get(ov, 'int64_t')
+                _elem_put(gen, t, gen._elem_types.get(ov, 'int64_t'))
                 if gimple_ctypes.TypeLattice.is_word(gen._elem_types[t]) and ov in gen._elem_types:
-                    gen._elem_types[cast_t] = gen._elem_types[ov]
+                    _elem_put(gen, cast_t, gen._elem_types[ov])
         # For MojoDict* elements, propagate dict value type from the
         # container (list variable) so subsequent ["key"] subscript
         # dispatches to mojo_dict_get_str instead of mojo_dict_get_int.
@@ -14963,7 +14964,7 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
             return 'MojoList *', t
         # propagate elem type
         if ov in gen._elem_types:
-            gen._elem_types[t] = gen._elem_types[ov]
+            _elem_put(gen, t, gen._elem_types[ov])
         return 'MojoList *', t
 
     if gimple_ctypes.TypeLattice.is_span(ot):

@@ -36,6 +36,7 @@ import ast_rewriter
 import regex_compile
 import mlir
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _elem_put
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
@@ -4373,7 +4374,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         e = _as_str(_pe_v[0])
         ne = _as_str(_pe_v[1])
         if e:
-            gen._elem_types[_pe_bare] = e
+            _elem_put(gen, _pe_bare, e)
             if ne:
                 gen._nested_elem_types[_pe_bare] = ne
     # The CONTAINER-KIND half of that contract, and the reason it has to be
@@ -5938,7 +5939,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         _me = _as_str(_mpe_v[0])
         _mne = _as_str(_mpe_v[1])
         if _me:
-            gen._elem_types[_mbare] = _me
+            _elem_put(gen, _mbare, _me)
             if _mne:
                 gen._nested_elem_types[_mbare] = _mne
     # ...and the dict-VALUE half, same reason, same qualified key. Without it a

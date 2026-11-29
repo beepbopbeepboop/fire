@@ -40,6 +40,7 @@ import mojo.backend_gimple.device_glue as _gmi_glue
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_is_tuple, for_target_single_name, for_target_names, target_slots, _as_list, _as_dict
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _elem_put
 import mojo.middle.lambdareduce as gimple_lambdareduce
 import mojo.middle.comptime as comptime_eval
 import mojo.middle.solvers as gimple_solvers
@@ -745,7 +746,7 @@ def _reset_func(gen, body: list = None, params: list = None,
     for _gek in gen._global_elem_types:
         _gek_s = _as_str(_gek)
         if _gek_s not in _reset_locally_bound:
-            gen._elem_types[_gek_s] = _as_str(gen._global_elem_types[_gek])
+            _elem_put(gen, _gek_s, _as_str(gen._global_elem_types[_gek]))
     gen._nested_elem_types: dict[str, str] = {}
     # locals whose PythonObject box holds a double LITERAL's bits (part 4,
     # further, test_python_object): `var py_float = PythonObject(0.123...)`
@@ -2663,7 +2664,7 @@ def carry_value_info(gen, dst: str, src: str) -> None:
     if src == dst:
         return
     if src in gen._elem_types and dst not in gen._elem_types:
-        gen._elem_types[dst] = gen._elem_types[src]
+        _elem_put(gen, dst, gen._elem_types[src])
     if src in gen._nested_elem_types and dst not in gen._nested_elem_types:
         gen._nested_elem_types[dst] = gen._nested_elem_types[src]
     if src in gen._dict_val_types and dst not in gen._dict_val_types:
@@ -6403,7 +6404,7 @@ def _declare_var(gen, name: str, ctype: str, elem: str | None = None, force: boo
         gen.decls.append(f"  {ctype} {c_name};")
         gen.var_types[name] = ctype
         if elem is not None:
-            gen._elem_types[name] = elem
+            _elem_put(gen, name, elem)
         else:
             gen._elem_types.pop(name, None)
         return
@@ -6418,7 +6419,7 @@ def _declare_var(gen, name: str, ctype: str, elem: str | None = None, force: boo
             gen.decls.append(f"  {ctype} {c_name};")
             gen.var_types[name] = ctype
             if elem is not None:
-                gen._elem_types[name] = elem
+                _elem_put(gen, name, elem)
             return
         # Rename C keywords, macro names, and C library functions to avoid conflicts
         if name in gimple_ctypes._C_PARAM_EXTRA_KEYWORDS or name in gimple_ctypes._C_MACRO_NAMES:
@@ -6468,7 +6469,7 @@ def _declare_var(gen, name: str, ctype: str, elem: str | None = None, force: boo
         gen.decls.append(f"  {ctype} {c_name};")
         gen.var_types[name] = ctype
     if elem is not None:
-        gen._elem_types[name] = elem
+        _elem_put(gen, name, elem)
 
 
 def _write_dest(gen, name: str) -> str:
@@ -6900,11 +6901,11 @@ def _convert_container_kind(gen, dst_type: str, src_type: str, value: str):
             return res
         _e = gen._elem_of(value)
         if _e:
-            gen._elem_types[res] = _e
+            _elem_put(gen, res, _e)
         return res
     if gimple_ctypes.TypeLattice.is_list(dst_type) and gimple_ctypes.TypeLattice.is_dict(src_type):
         res = gen._call_expr('MojoList *', 'mojo_dict_keys', [('MojoDict *', value)])
-        gen._elem_types[res] = 'char *'
+        _elem_put(gen, res, 'char *')
         return res
     return None
 
@@ -6979,11 +6980,11 @@ def _generator_to_list(gen, value: str) -> str:
     elif (gimple_ctypes.TypeLattice.is_str(vct) or gimple_ctypes.TypeLattice.is_cstr(vct)):
         gen._void_call('mojo_list_append_str',
                        [('MojoList *', res), ('const char *', val)])
-        gen._elem_types[res] = 'char *'
+        _elem_put(gen, res, 'char *')
     elif gimple_ctypes.TypeLattice.is_double(vct):
         gen._void_call('mojo_list_append_double',
                        [('MojoList *', res), ('double', val)])
-        gen._elem_types[res] = 'double'
+        _elem_put(gen, res, 'double')
     else:
         boxed = gen._new_val('int64_t', gen._to_int64(vct, val))
         gen._void_call('mojo_list_append_int',
@@ -7046,7 +7047,7 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
         return value
     if gimple_ctypes.TypeLattice.is_dict(src_type):
         _dk = gen._call_expr('MojoList *', 'mojo_dict_keys', [('MojoDict *', value)])
-        gen._elem_types[_dk] = 'char *'  # dict keys are always strings
+        _elem_put(gen, _dk, 'char *')
         return _dk
     if gimple_ctypes.TypeLattice.is_set(src_type):
         _sl = gen._call_expr('MojoList *', 'mojo_set_to_list', [('MojoSet *', value)])
@@ -7067,7 +7068,7 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
         # argument to gimple call": mojo_dict_set_int takes char *).
         _se = gen._elem_of(value)
         if _se and not gimple_ctypes.TypeLattice.is_word(_se):
-            gen._elem_types[_sl] = _se
+            _elem_put(gen, _sl, _se)
         return _sl
     if gimple_ctypes.TypeLattice.is_generator(src_type):
         return _generator_to_list(gen, value)
@@ -7107,7 +7108,7 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
         # Bytes elements are always ints — record it so a consumer that
         # asks (enumerate's pair slot, set.update, star-unpack, ...) reads
         # the slots with the int accessor.
-        gen._elem_types[res] = 'int64_t'
+        _elem_put(gen, res, 'int64_t')
         return res
     if gimple_ctypes.TypeLattice.is_cstr(src_type):
         # A string iterates as 1-char strings (CPython). Build a MojoList of
@@ -7125,7 +7126,7 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
         gen._void_call('mojo_list_append_str',
                        [('MojoList *', res), ('char *', ch)])
         gen._loop_tail(idx, bb_cond, '', bb_after, False)
-        gen._elem_types[res] = 'char *'
+        _elem_put(gen, res, 'char *')
         return res
     if gimple_ctypes.TypeLattice.is_int_word_or_voidp(src_type) or gimple_ctypes.TypeLattice.ends_in_star(src_type):
         _td = _tagged_dyn_read(gen, value, 'list')
@@ -7634,20 +7635,20 @@ def _materialize_in_tu_wrapper(gen, csn: str, w: str) -> str:
     gen._void_call('mojo_raise', [])
     gen._emit_label(bb_after)
     if csn.startswith('_Enumerate'):
-        gen._elem_types[out] = 'MojoList *'
+        _elem_put(gen, out, 'MojoList *')
         gen._nested_elem_types[out] = ['int64_t', 'int64_t']
     elif _pair_by_value:
         # The by-value-tuple element is a runtime pair list (above): the
         # same pair tracking the `_Enumerate` branch sets, with the pair's
         # own per-slot element types from the tuple struct's field map.
-        gen._elem_types[out] = 'MojoList *'
+        _elem_put(gen, out, 'MojoList *')
         _fld_types = list((gen.struct_field_types.get(_ret) or {}).values())
         if len(_fld_types) == 2:
             gen._nested_elem_types[out] = _fld_types
         else:
             gen._nested_elem_types[out] = ['int64_t', 'int64_t']
     else:
-        gen._elem_types[out] = 'int64_t'
+        _elem_put(gen, out, 'int64_t')
     return out
 
 
@@ -8618,8 +8619,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
             for _bn in _compr_target_leaf_names(_cvn):
                 saved_slots.append((_bn, _compr_bind_target(gen, _bn, _cse)))
             if _czi == star_idx:
-                gen._elem_types[starred_slot_name(_as_str(var_names[_czi]))] = \
-                    _as_str(slot_elems[_czi])
+                _elem_put(gen, starred_slot_name(_as_str(var_names[_czi])), _as_str(slot_elems[_czi]))
         len64 = gen._rt_call('int64_t', 'mojo_list_len', [_iv])
         idx64 = gen._new_val('int64_t', '(int64_t)0')
         bb_cond = gen._new_bb(); bb_body = gen._new_bb()
@@ -9155,7 +9155,7 @@ def _restore_binding(gen, name, saved):
     else:
         gen.var_types[_n] = prev_type
     if had_elem:
-        gen._elem_types[_n] = prev_elem
+        _elem_put(gen, _n, prev_elem)
     else:
         gen._elem_types.pop(_n, None)
     # `_actual_types` too, because `_emit_slot_assign`'s string branch writes

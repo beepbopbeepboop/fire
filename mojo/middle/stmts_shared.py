@@ -28,6 +28,7 @@ from mojo.middle.solvers import *  # noqa: F401,F403
 # `import X` survives where `from X import NAME` cannot, is in
 # `mojo/middle/methods_shared.py`'s header comment.
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _elem_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 
@@ -443,7 +444,7 @@ def _assign_target(gen, tgt, et, ev):
         if gen._word_is_dyn(ev) and gimple_ctypes.TypeLattice.is_word(gen.var_types[_tmp]):
             gen._dyn_word_locals.add(_tmp)
         if ev in gen._elem_types:
-            gen._elem_types[_tmp] = gen._elem_types[ev]
+            _elem_put(gen, _tmp, gen._elem_types[ev])
         gen._gen_stmt_AssignStmt(gimple_ctypes.AssignStmt(
             target=tgt,
             value=gimple_ctypes.IdentExpr(name=_tmp, line=getattr(tgt, 'line', 0)),

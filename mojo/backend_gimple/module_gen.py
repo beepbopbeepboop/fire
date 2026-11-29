@@ -39,6 +39,7 @@ import ast_rewriter
 import mlir
 import regex_compile
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _elem_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 import mojo.middle.coro as gimple_gen_coro
@@ -8104,7 +8105,7 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                 if isinstance(v, (ListExpr, TupleExpr, SetExpr)) and v.elements:
                     _cel = self._infer_list_elem_type(v.elements)
                     if _cel and not gimple_ctypes.TypeLattice.is_word(_cel):
-                        self._elem_types[mangled] = _cel
+                        _elem_put(self, mangled, _cel)
                 # UPGRADE an already-registered instance field's type —
                 # do NOT create one for a pure class-level attribute. A
                 # container-valued class attr (`Parser._CONV_KWS = {...}`)
@@ -21190,7 +21191,7 @@ def gen_module_impl(self, stmts: list):
             _elt = self._quick_type(_value.elements[0])
             for _e in _value.elements[1:]:
                 _elt = TypeLattice.join(_elt, self._quick_type(_e))
-            self._elem_types[_gname] = _elt
+            _elem_put(self, _gname, _elt)
             self._global_elem_types[_gname] = _elt
         elif isinstance(_value, DictExpr) and _value.pairs:
             _vt = self._quick_type(_value.pairs[0][1])
@@ -21660,7 +21661,7 @@ def gen_module_impl(self, stmts: list):
         for _at in _gargs:
             _elt = _at if _elt is None else TypeLattice.join(_elt, _at)
         if _elt:
-            self._elem_types[_gname] = _elt
+            _elem_put(self, _gname, _elt)
             self._global_elem_types[_gname] = _elt
 
     # Dict analogue: a module dict built empty (`d = {}`) and filled by

@@ -40,6 +40,7 @@ import mlir
 # "unavailable in compiled mode" stub returning 0.
 from fire_compiler import for_target_is_tuple, for_target_single_name, _as_dict
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _elem_put
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
@@ -877,7 +878,7 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # the double-aware repr (see _list_repr_fn) — found via
     # `lst = [3.5, 2.5]; print(lst)` printing garbage/segfaulting.
     if name in gen._elem_types:
-        gen._elem_types[t] = gen._elem_types[name]
+        _elem_put(gen, t, gen._elem_types[name])
         # ... and the NESTED element typing with it. A module-level
         # `pairs = [[0, 7], [1, 8]]` records both on the global name
         # (see _gen_stmt_AssignStmt's store side), but only the flat
@@ -1053,7 +1054,7 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
         if _gsi.get('mk'):
             gen._word_mark_slot_kinds(t)
         if 'et' in _gsi:
-            gen._elem_types[t] = _gsi['et']
+            _elem_put(gen, t, _gsi['et'])
         if 'sk' in _gsi:
             gen._struct_slot_kinds[t] = _gsi['sk']
     return ctype, t
@@ -1367,7 +1368,7 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
         _lt = gen._coerce_to_type('char *', 'MojoList *', cname)
         _elem = gen._genexp_list_locals[name]
         if _elem and not gimple_ctypes.TypeLattice.is_word(_elem):
-            gen._elem_types[_lt] = _elem
+            _elem_put(gen, _lt, _elem)
         gen._actual_types[_lt] = 'MojoList *'
         return 'MojoList *', _lt
     if name in gen.var_types:
@@ -1878,7 +1879,7 @@ def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tu
     if gimple_ctypes.TypeLattice.is_list(field_type):
         stored = gen._field_elem_types.get(struct_name, {}).get(node.member)
         if stored:
-            gen._elem_types[t] = stored
+            _elem_put(gen, t, stored)
         _nested_e = gen._field_nested_elem_types.get(struct_name, {}).get(node.member)
         if _nested_e:
             gen._nested_elem_types[t] = _nested_e
@@ -1889,7 +1890,7 @@ def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tu
     elif gimple_ctypes.TypeLattice.is_set(field_type):
         stored = gen._field_elem_types.get(struct_name, {}).get(node.member)
         if stored:
-            gen._elem_types[t] = stored
+            _elem_put(gen, t, stored)
     elif gimple_ctypes.TypeLattice.is_dict(field_type):
         stored = gen._field_dict_val_types.get(struct_name, {}).get(node.member)
         _nested = gen._field_dict_nested_val_types.get(struct_name, {}).get(node.member)
@@ -2071,7 +2072,7 @@ def _lme_param_struct_field(gen, node, ot: str, ov) -> tuple[str, str]:
     if gimple_ctypes.TypeLattice.is_list(field_type):
         stored = gen._field_elem_types.get(_pst, {}).get(node.member)
         if stored:
-            gen._elem_types[t] = stored
+            _elem_put(gen, t, stored)
         # List-of-tuples field: carry the inner tuple's slot type so a
         # `for a, b in obj.field:` unpack reads real values, not boxed
         # ints (see `_field_nested_elem_types`).
@@ -2095,7 +2096,7 @@ def _lme_param_struct_field(gen, node, ot: str, ov) -> tuple[str, str]:
         # int-tagged slot and `name in s` never found the string.
         stored = gen._field_elem_types.get(_pst, {}).get(node.member)
         if stored:
-            gen._elem_types[t] = stored
+            _elem_put(gen, t, stored)
     return field_type, t
 
 
@@ -2568,7 +2569,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             if node.member in gen._dict_val_types:
                 gen._dict_val_types[t] = gen._dict_val_types[node.member]
             if node.member in gen._elem_types:
-                gen._elem_types[t] = gen._elem_types[node.member]
+                _elem_put(gen, t, gen._elem_types[node.member])
             safe_module = gimple_ctypes._c_field_name(_bound_mod) if _bound_mod else "root"
             field_ref = f"_{safe_module}_globals.{gimple_ctypes._c_field_name(node.member)}"
             if gimple_ctypes.TypeLattice.is_word(ctype) and gimple_ctypes.TypeLattice.ends_in_star(c_decl_type):
@@ -2603,7 +2604,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             if node.member in gen._dict_val_types:
                 gen._dict_val_types[t] = gen._dict_val_types[node.member]
             if node.member in gen._elem_types:
-                gen._elem_types[t] = gen._elem_types[node.member]
+                _elem_put(gen, t, gen._elem_types[node.member])
             # Same own-overlay-first resolution as the bare-name global-read
             # branch above — the submod.GLOBAL field load must agree with the
             # struct-field freeze for the exact same homonym reason.
@@ -2646,13 +2647,13 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             gen._rt_into(t, 'mojo_get_argv', [])
             build.comment(gen, '/* sys.argv from C */')
             # Track element type so subscript uses mojo_list_get_str
-            gen._elem_types[t] = 'char *'
+            _elem_put(gen, t, 'char *')
             return 'MojoList *', t
         if _canon == 'sys' and node.member == 'path':
             t = gen._new_temp('MojoList *')
             gen._rt_into(t, 'mojo_list_new', [])
             build.comment(gen, '/* sys.path stub */')
-            gen._elem_types[t] = 'char *'
+            _elem_put(gen, t, 'char *')
             return 'MojoList *', t
         if _canon == 'sys' and node.member == 'platform':
             # `sys.platform` was reachable only as a comptime CONSTANT, in a
@@ -2845,7 +2846,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                 # `_lower_list_method`) stayed invisible to every reader.
                 _ge = gen._elem_types.get(gname)
                 if _ge and not gimple_ctypes.TypeLattice.is_word(_ge):
-                    gen._elem_types[_gv] = _ge
+                    _elem_put(gen, _gv, _ge)
                     gen._actual_types[_gv] = 'MojoList *'
                 return gtype, _gv
             # Not declared in the class body: an attribute installed at run time
@@ -3758,7 +3759,7 @@ def _boxed_propagate_container_elems(gen, member: str, ft: str, t: str) -> None:
     if gimple_ctypes.TypeLattice.is_list(ft):
         _e = gen._known_field_elem_type(member)
         if _e:
-            gen._elem_types[t] = _e
+            _elem_put(gen, t, _e)
         _ne = gen._known_field_nested_elem_type(member)
         if _ne:
             gen._nested_elem_types[t] = _ne
@@ -4348,7 +4349,7 @@ def _lower_binary_set_op(gen, _fn: str, _la: str, _lb: str,
                           [('MojoSet *', _la), ('MojoSet *', _lb)]))
     _e = gen._elem_of(_ov_a) or gen._elem_of(_ov_b)
     if _e and not gimple_ctypes.TypeLattice.is_word(_e):
-        gen._elem_types[_res] = _e
+        _elem_put(gen, _res, _e)
     return 'MojoSet *', _res
 
 
@@ -5514,7 +5515,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         _free_r = gimple_ctypes.TypeLattice.is_list(rt) and lv != rv and gen._is_fresh_container_operand(right_node, rv)
         t = gen._rt_call('MojoList *', 'mojo_list_concat', [f"{lcast}", f"{rcast}"])
         if lcast in gen._elem_types:
-            gen._elem_types[t] = gen._elem_types[lcast]
+            _elem_put(gen, t, gen._elem_types[lcast])
         if _free_l:
             gen._free_fresh_container(lv, 'MojoList *')
         if _free_r:
@@ -5542,7 +5543,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         _free_r = lv != rv and gen._is_fresh_container_operand(right_node, rv)
         t = gen._rt_call('MojoList *', 'mojo_list_concat', [f"{lv}", f"{rv}"])
         if lv in gen._elem_types:
-            gen._elem_types[t] = gen._elem_types[lv]
+            _elem_put(gen, t, gen._elem_types[lv])
         _concat_result_kinds(t, lv, rv)
         if _free_l:
             gen._free_fresh_container(lv, 'MojoList *')
@@ -5559,7 +5560,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         rcast = gen._coerce_to_type(rt, 'MojoList *', rv)
         t = gen._rt_call('MojoList *', 'mojo_list_concat', [f"{lv}", f"{rcast}"])
         if lv in gen._elem_types:
-            gen._elem_types[t] = gen._elem_types[lv]
+            _elem_put(gen, t, gen._elem_types[lv])
         _concat_result_kinds(t, lv, rcast)
         return 'MojoList *', t
 
@@ -5576,7 +5577,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             rcast = gen._coerce_to_type(rt, 'MojoList *', rv)
         t = gen._rt_call('MojoList *', 'mojo_list_concat', [f"{lv}", f"{rcast}"])
         if lv in gen._elem_types:
-            gen._elem_types[t] = gen._elem_types[lv]
+            _elem_put(gen, t, gen._elem_types[lv])
         _concat_result_kinds(t, lv, rcast)
         return 'MojoList *', t
 
@@ -5593,7 +5594,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         lcast = gen._coerce_to_type(lt, 'MojoList *', lv)
         t = gen._rt_call('MojoList *', 'mojo_list_concat', [f"{lcast}", f"{rv}"])
         if rv in gen._elem_types:
-            gen._elem_types[t] = gen._elem_types[rv]
+            _elem_put(gen, t, gen._elem_types[rv])
         return 'MojoList *', t
 
     # MojoStr + MojoStr → mojo_str_concat
@@ -5829,7 +5830,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         # `mojo_list_get_double` vs `mojo_list_get_int` pick correctly on
         # every later subscript/iteration of the repeated list.
         if lv in gen._elem_types:
-            gen._elem_types[t] = gen._elem_types[lv]
+            _elem_put(gen, t, gen._elem_types[lv])
         if lv in gen._nested_elem_types:
             gen._nested_elem_types[t] = gen._nested_elem_types[lv]
         if lv in gen._dict_val_types:
@@ -6277,7 +6278,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     if op == '+' and gimple_ctypes.TypeLattice.is_list(lt) and gimple_ctypes.TypeLattice.is_list(rt):
         t = gen._rt_call('MojoList *', 'mojo_list_concat', [f"{lv}", f"{rv}"])
         if lv in gen._elem_types:
-            gen._elem_types[t] = gen._elem_types[lv]
+            _elem_put(gen, t, gen._elem_types[lv])
         return 'MojoList *', t
 
     # Path joining: Mojo uses `/` as the path-join operator (Path.__truediv__).
@@ -8112,7 +8113,7 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
     # that is `_gen_ReturnStmt`'s own guard; see bugs/
     # CODEGEN_comprehension_in_a_branch_loses_its_result_elem_type.
     if not (gimple_ctypes.TypeLattice.is_word(elem) and gen._literal_elements_include_none(node.elements)):
-        gen._elem_types[t] = elem
+        _elem_put(gen, t, elem)
     # Every element is itself a tuple/list literal with a homogeneous,
     # non-default element type: record that INNER slot type so a later
     # `for a, b in lst:` / `[x for a, b in lst]` unpacks each slot with the
@@ -9032,7 +9033,7 @@ def _lower_set_literal(gen, node: gimple_ctypes.SetExpr) -> tuple[str, str]:
     if node.elements:
         elem = gen._infer_list_elem_type(node.elements)
         if not gimple_ctypes.TypeLattice.is_word(elem):
-            gen._elem_types[t] = elem
+            _elem_put(gen, t, elem)
     for el in node.elements:
         if _is_none_literal(el):
             ginf.note_set_elem_kind(gen, t, 'n')
@@ -9081,7 +9082,7 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
     # int64_t, or _list_repr_fn would route it through
     # mojo_repr_list_ints and silently misprint that `None` as `0`.
     if not (gimple_ctypes.TypeLattice.is_word(elem) and gen._literal_elements_include_none(node.elements)):
-        gen._elem_types[t] = elem
+        _elem_put(gen, t, elem)
     # Every element is itself a tuple/list literal with a homogeneous,
     # non-default element type: record that INNER slot type so a later
     # `for a, b in lst:` / `[x for a, b in lst]` unpacks each slot with the
@@ -9389,7 +9390,7 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             _old_val = _inner_it_val
             _inner_it_val = gen._cast(_resolved, _inner_it_val)
             if _old_val in gen._elem_types:
-                gen._elem_types[_inner_it_val] = gen._elem_types[_old_val]
+                _elem_put(gen, _inner_it_val, gen._elem_types[_old_val])
             if _old_val in gen._nested_elem_types:
                 gen._nested_elem_types[_inner_it_val] = gen._nested_elem_types[_old_val]
         _inner_it_type = _resolved
@@ -9461,7 +9462,7 @@ def _lower_comprehension(gen, node: gimple_ctypes.Comprehension) -> tuple[str, s
             # name was tracked), silently defaulting the loop variable to
             # int64_t and corrupting any downstream string/struct access.
             if _old_it_val in gen._elem_types:
-                gen._elem_types[it_val] = gen._elem_types[_old_it_val]
+                _elem_put(gen, it_val, gen._elem_types[_old_it_val])
             if _old_it_val in gen._nested_elem_types:
                 gen._nested_elem_types[it_val] = gen._nested_elem_types[_old_it_val]
             if _old_it_val in gen._generator_var_api:

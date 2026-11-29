@@ -34,6 +34,7 @@ import mlir
 import mojo.backend_gimple.emit_funcs as _ggf
 from fire_compiler import _as_set
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _elem_put
 import mojo.ir.build as build
 from mojo.middle.exprtypes import _walk_ast
 import mojo.middle.solvers as gimple_solvers
@@ -1136,7 +1137,7 @@ def _lower_struct_subscript_dunder(gen, ot: str, ov: str, method: str,
         return 'int64_t', zero
     t = gen._call_expr(ret_type, mangled, all_pairs)
     if mangled in gen._return_elem_types:
-        gen._elem_types[t] = gen._return_elem_types[mangled]
+        _elem_put(gen, t, gen._return_elem_types[mangled])
     # The per-slot twin of the block above. A struct method that RETURNS a
     # heterogeneous tuple (`_ListIter.bounds` -> `(iter_len, {iter_len})` —
     # int slot + MojoSet* slot) records its per-slot ctypes at the return
@@ -1553,7 +1554,7 @@ def _struct_buffer_arg(gen, node_arg):
 
 def _struct_tag_unpack_result(gen, t, codes):
     gen._actual_types[t] = 'MojoList *'
-    gen._elem_types[t] = _struct_elem_ctype(codes)
+    _elem_put(gen, t, _struct_elem_ctype(codes))
     # Per-slot kinds, so a format that mixes ints and floats still reads
     # each slot with the right accessor (see _struct_slot_kinds). Recorded
     # for EVERY format, not just mixed ones: it is the precise answer, and
@@ -2063,7 +2064,7 @@ def _lower_re_dynamic_call(gen, node: gimple_ctypes.CallExpr, recv, method):
         r = gen._call_expr('int64_t', 'mojo_split_dyn',
                            [('int64_t', gen._to_int64('int64_t', recv)), ('int64_t', a0)])
         lt = gen._coerce_to_type('int64_t', 'MojoList *', r)
-        gen._elem_types[lt] = _re_result_elem(at)
+        _elem_put(gen, lt, _re_result_elem(at))
         return 'MojoList *', lt
     lst = gen._call_expr('MojoList *', 'mojo_list_new', [])
     # The subject decides the kind of the result: the first argument of
@@ -2102,11 +2103,11 @@ def _lower_re_dynamic_call(gen, node: gimple_ctypes.CallExpr, recv, method):
     if method in ('groups', 'findall', 'split'):
         lt = gen._coerce_to_type('int64_t', 'MojoList *', r)
         # A group's kind is the match's (not known statically): a str element.
-        gen._elem_types[lt] = 'char *' if method == 'groups' else _re_result_elem(subj_t)
+        _elem_put(gen, lt, 'char *' if method == 'groups' else _re_result_elem(subj_t))
         return 'MojoList *', lt
     if method == 'span':
         lt = gen._coerce_to_type('int64_t', 'MojoList *', r)
-        gen._elem_types[lt] = 'int64_t'
+        _elem_put(gen, lt, 'int64_t')
         return 'MojoList *', lt
     gen._word_mark_dyn(r)
     return 'int64_t', r
@@ -2166,7 +2167,7 @@ def _lower_re_module_call(gen, node: gimple_ctypes.CallExpr, method):
                                 ('int64_t', neg1), ('int64_t', md)])
     if method == 'findall':
         lt = gen._coerce_to_type('int64_t', 'MojoList *', r)
-        gen._elem_types[lt] = 'char *'
+        _elem_put(gen, lt, 'char *')
         return 'MojoList *', lt
     gen._word_mark_dyn(r)
     return 'int64_t', r
@@ -2712,7 +2713,7 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
                 gen._binop_into(_t_masked, _ov_cast, '&', '255ULL')
                 gen._cast_into(f"{b}", 'int64_t', _t_masked)
                 gen._rt_void('mojo_list_append_int', [t, f"{b}"])
-            gen._elem_types[t] = 'int64_t'
+            _elem_put(gen, t, 'int64_t')
             return 'MojoList *', t
         except Exception:
             pass
@@ -3782,7 +3783,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
             gen._cast_into(arg_cast, 'char *', f"{arg_val}")
             arg_val = arg_cast
         t = gen._call_expr('MojoList *', 'mojo_listdir', [('char *', arg_val)])
-        gen._elem_types[t] = 'char *'
+        _elem_put(gen, t, 'char *')
         return 'MojoList *', t
 
     # os.walk(top) / glob.glob(pat) / glob.iglob(pat): eager runtime
@@ -3799,10 +3800,10 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
         _wsym = 'mojo_os_walk' if method_name == 'walk' else 'mojo_glob'
         t = gen._call_expr('MojoList *', _wsym, [('char *', arg_val)])
         if method_name == 'walk':
-            gen._elem_types[t] = 'MojoList *'
+            _elem_put(gen, t, 'MojoList *')
             gen._tuple_slot_types[t] = ['char *', 'MojoList *', 'MojoList *']
         else:
-            gen._elem_types[t] = 'char *'
+            _elem_put(gen, t, 'char *')
         return 'MojoList *', t
 
     # sysconfig.get_config_var(name) — real Python signature returns
@@ -4449,7 +4450,7 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
                             [('MojoList *', lst), ('char *', root)])
             gen._emit_call('void', '', 'mojo_list_append_str',
                             [('MojoList *', lst), ('char *', '""')])
-            gen._elem_types[lst] = 'char *'
+            _elem_put(gen, lst, 'char *')
             return 'MojoList *', lst
         elif outer_member == 'split' and len(node.args) == 1:
             # os.path.split(p) -> the real (head, tail) pair, materialized
@@ -4487,7 +4488,7 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
                 return 'MojoList *', t
             t = gen._call_expr('MojoList *', 'int64_t_path_split',
                                 [(arg_type, arg_val)])
-            gen._elem_types[t] = 'char *'
+            _elem_put(gen, t, 'char *')
             return 'MojoList *', t
         elif outer_member == 'splitdrive' and len(node.args) == 1:
             # os.path.splitdrive(p) -> (drive, tail). POSIX: always
@@ -4497,7 +4498,7 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
             arg_type, arg_val = gen.lower_expr(node.args[0])
             t = gen._call_expr('MojoList *', 'int64_t_path_splitdrive',
                                 [(arg_type, arg_val)])
-            gen._elem_types[t] = 'char *'
+            _elem_put(gen, t, 'char *')
             return 'MojoList *', t
         elif outer_member == 'splitroot' and len(node.args) == 1:
             # os.path.splitroot(p) -> (drive, root, tail); POSIX
@@ -4506,7 +4507,7 @@ def _lmc_dotted_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, 
             arg_type, arg_val = gen.lower_expr(node.args[0])
             t = gen._call_expr('MojoList *', 'int64_t_path_splitroot',
                                 [(arg_type, arg_val)])
-            gen._elem_types[t] = 'char *'
+            _elem_put(gen, t, 'char *')
             return 'MojoList *', t
         elif outer_member == 'normcase' and len(node.args) == 1:
             # POSIX `normcase` is `os.fspath`: the path itself.
@@ -5537,7 +5538,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             ('const ReClassInfo *', classinfo_local),
             ('int', str(info['root'])), ('int', str(info['ngroups'])),
             ('char *', src_val)])
-        gen._elem_types[t] = 'char *'
+        _elem_put(gen, t, 'char *')
         return 'MojoList *', t
 
     # `m.group()`/`m.start()` where m is a regex-match for-loop variable
@@ -6618,7 +6619,7 @@ def _ldm_setdefault(gen, ov: str, args: list) -> tuple:
     # `.append(...)` / `[...]` resolves against the real runtime type.
     if not (gimple_ctypes.TypeLattice.is_number_scalar(dt) or gimple_ctypes.TypeLattice.is_no_type(dt)):
         typed = gen._cast(dt, raw)
-        gen._elem_types[typed] = gen._elem_types.get(dv, gen._elem_types.get(_gmm_as_str(raw)))
+        _elem_put(gen, typed, gen._elem_types.get(dv, gen._elem_types.get(_gmm_as_str(raw))))
         return dt, typed
     return 'int64_t', raw
 
@@ -6741,7 +6742,7 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
             if gimple_ctypes.TypeLattice.is_dict(val_type):
                 gen._dict_val_types[t] = _nd
             else:
-                gen._elem_types[t] = _nd
+                _elem_put(gen, t, _nd)
         return val_type, t
     return val_type, gen._call_expr(
         _rt[1], f'mojo_dict_pop{_sfx}_{_rt[0]}',
@@ -7011,7 +7012,7 @@ def _ldm_get(gen, ov: str, args: list) -> tuple:
                     # ELEMENT type of the container this .get() returns,
                     # so `d.get(k)[i]` / `for x in d.get(k)` reads with
                     # the right accessor rather than boxing the pointer.
-                    gen._elem_types[t] = _nd
+                    _elem_put(gen, t, _nd)
         # A value of a dict nobody recorded the value type of is a word of
         # unknown kind (`_mark_unknown_dict_value`'s rule for `d[k]`, here
         # for `.get`): its truth value, its str() and its == have to ask
@@ -7033,7 +7034,7 @@ def _ldm_get(gen, ov: str, args: list) -> tuple:
             if gimple_ctypes.TypeLattice.is_dict(val_type):
                 gen._dict_val_types[t] = _nd
             else:
-                gen._elem_types[t] = _nd
+                _elem_put(gen, t, _nd)
         return val_type, t
     else:
         if not gen._dict_val_is_known(ov):
@@ -7109,7 +7110,7 @@ def _ldm_values(gen, ov: str) -> tuple:
     # each element with `mojo_repr_int`, i.e. the struct's own pointer as a
     # decimal.
     if not (gimple_ctypes.TypeLattice.is_word(_vt) and gen._dict_val_repr.get(ov)) and _vt:
-        gen._elem_types[t] = _vt
+        _elem_put(gen, t, _vt)
     return 'MojoList *', t
 
 
@@ -7117,7 +7118,7 @@ def _lower_dict_method(gen, ov: str, method: str, args: list) -> tuple:
     """Lower MojoDict * method calls."""
     if method == 'keys':
         t = gen._rt_call('MojoList *', 'mojo_dict_keys', [ov])
-        gen._elem_types[t] = 'char *'
+        _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if method == 'values':
         return _ldm_values(gen, ov)
@@ -7321,7 +7322,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                                 ('char', "'p'"), ('char', "'" + _prior + "'")])
             else:
                 gen._emit_call('void', '', 'mojo_list_append_str', [('MojoList *', ov), ('char *', av)])
-            gen._elem_types[ov] = 'char *'
+            _elem_put(gen, ov, 'char *')
             # Propagate _field_elem_types for char * append (was missing
             # — the str path had no propagation, only the int path did).
             if ov in gen._struct_field_owners:
@@ -7464,7 +7465,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                              in getattr(gen, '_narrowed_exprs', {}))
             if (not _arg_narrowed) and (gimple_ctypes.TypeLattice.ends_in_star(at) or (gimple_ctypes.TypeLattice.is_word(at) and av in gen._actual_types and gimple_ctypes.TypeLattice.ends_in_star(gen._actual_types[av]))):
                 actual_elem = gen._actual_types.get(_gmm_as_str(av), at)
-                gen._elem_types[ov] = actual_elem
+                _elem_put(gen, ov, actual_elem)
                 if gimple_ctypes.TypeLattice.is_list(actual_elem) and av in gen._elem_types:
                     gen._nested_elem_types[ov] = gen._elem_types[av]
                 # Propagate to _field_elem_types when ov originated from a
@@ -7512,7 +7513,7 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
         if _ext_fresh:
             gen._free_fresh_container(av, 'MojoList *')
         if gimple_ctypes.TypeLattice.is_list(at) and av in gen._elem_types:
-            gen._elem_types[ov] = gen._elem_types[av]
+            _elem_put(gen, ov, gen._elem_types[av])
             if av in gen._nested_elem_types:
                 gen._nested_elem_types[ov] = gen._nested_elem_types[av]
         return 'int', gen._new_val('int', '0')
@@ -7758,14 +7759,14 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         # loop var then fed a mis-typed `name` into a dict lookup that
         # segfaulted in `strcmp`).
         if gimple_ctypes.TypeLattice.is_cstr(at) and ov not in gen._elem_types:
-            gen._elem_types[ov] = 'char *'
+            _elem_put(gen, ov, 'char *')
         if gimple_ctypes.TypeLattice.is_bytes(at):
             # bytes elements live in their own slot domain (set tag 2), so
             # `s.add(b'a')` twice is still one element and `b'a' in s` hits —
             # an int slot would store the raw pointer and give both failures.
             ginf.note_set_elem_kind(gen, ov, 's')
             if gimple_ctypes.TypeLattice.is_word_or_none(gen._elem_of(ov)):
-                gen._elem_types[ov] = 'MojoBytes *'
+                _elem_put(gen, ov, 'MojoBytes *')
             return gen._void_call('mojo_set_add_bytes', [('MojoSet *', ov), ('MojoBytes *', av)])
         at, av = _set_str_elem_arg(gen, ov, at, av)
         if gimple_ctypes.TypeLattice.is_cstr(at):
@@ -8239,10 +8240,10 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
             t = gen._call_expr('MojoList *', 'mojo_str_split_n',
                                [('char *', cstr_ov), (sep_type, sep_val),
                                 ('int64_t', gen._to_int64(_ms_t, _ms))])
-            gen._elem_types[t] = 'char *'
+            _elem_put(gen, t, 'char *')
             return 'MojoList *', t
         t = gen._call_expr('MojoList *', 'mojo_str_split', [('char *', cstr_ov), (sep_type, sep_val)])
-        gen._elem_types[t] = 'char *'
+        _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if method == 'rsplit':
         sep_type = arg_pairs[0][0] if arg_pairs else 'char *'
@@ -8250,17 +8251,17 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         maxsplit_val = arg_vals[1] if len(arg_vals) > 1 else '-1'
         t = gen._call_expr('MojoList *', 'mojo_str_rsplit',
                              [('char *', cstr_ov), (sep_type, sep_val), ('int64_t', maxsplit_val)])
-        gen._elem_types[t] = 'char *'
+        _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if method == 'splitlines':
         t = gen._call_expr('MojoList *', 'mojo_str_splitlines', [('char *', cstr_ov)])
-        gen._elem_types[t] = 'char *'
+        _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if method in ('partition', 'rpartition') and arg_vals:
         sep_type = arg_pairs[0][0] if arg_pairs else 'char *'
         fn = 'mojo_str_partition' if method == 'partition' else 'mojo_str_rpartition'
         t = gen._call_expr('MojoList *', fn, [('char *', cstr_ov), (sep_type, arg_vals[0])])
-        gen._elem_types[t] = 'char *'
+        _elem_put(gen, t, 'char *')
         return 'MojoList *', t
     if method == 'replace' and len(arg_vals) >= 2 and (
             len(arg_vals) >= 3 or any(_as_str(_kn) == 'count' for _kn, _kv in (kwargs or []))):
@@ -8762,7 +8763,7 @@ def _lower_bytes_method(gen, ov: str, method: str, args: list, kwargs=None) -> t
         t = gen._call_expr('MojoList *', 'mojo_bytes_split_max',
                            [('MojoBytes *', ov), ('MojoBytes *', sep),
                             ('int64_t', maxsplit), ('int', '1' if method == 'rsplit' else '0')])
-        gen._elem_types[t] = 'MojoBytes *'
+        _elem_put(gen, t, 'MojoBytes *')
         return 'MojoList *', t
     if method == 'splitlines':
         keepends = '0'
@@ -8773,13 +8774,13 @@ def _lower_bytes_method(gen, ov: str, method: str, args: list, kwargs=None) -> t
             keepends = gen._to_int64(*arg_pairs[0])
         t = gen._call_expr('MojoList *', 'mojo_bytes_splitlines_keep',
                            [('MojoBytes *', ov), ('int', keepends)])
-        gen._elem_types[t] = 'MojoBytes *'
+        _elem_put(gen, t, 'MojoBytes *')
         return 'MojoList *', t
     if method in ('partition', 'rpartition') and arg_pairs:
         sep = _coerce_to_bytes(gen, *arg_pairs[0])
         fn = 'mojo_bytes_rpartition' if method == 'rpartition' else 'mojo_bytes_partition'
         t = gen._call_expr('MojoList *', fn, [('MojoBytes *', ov), ('MojoBytes *', sep)])
-        gen._elem_types[t] = 'MojoBytes *'
+        _elem_put(gen, t, 'MojoBytes *')
         return 'MojoList *', t
 
     if method == 'join' and arg_pairs:
@@ -9974,7 +9975,7 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node) -> tuple
         gen._generator_value_owned[t] = True
 
     if mangled in gen._return_elem_types:
-        gen._elem_types[t] = gen._return_elem_types[mangled]
+        _elem_put(gen, t, gen._return_elem_types[mangled])
         if gimple_ctypes.TypeLattice.is_int_word(ret_type):
             gen._actual_types[t] = 'MojoList *'
     # The per-slot twin of the block above. A struct method that RETURNS a

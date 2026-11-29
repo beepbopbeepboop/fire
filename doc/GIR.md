@@ -902,7 +902,10 @@ read in a gen that could not register one is a hard undeclared-symbol error at t
 a wrong 0.
 
 **Still open on the self-host path (none of these is a gcc error):**
-- Stage 4 step 2 (`_elem_types` -> `Type`, guide in `bugs/hard/GIR_stage4_one_type_vocabulary.md`).
+- Stage 4 step 2: **L1 + L2 landed** (`_elem_put` is the single writer of `_elem_types` — all 159
+  sites routed through it, canonical spellings — and `list_suffix`/`slot_kind_byte` accept a `Type`),
+  verified byte-identical (`c_oracle check --base master`: all 288 + 35 programs identical). Next is
+  L3, the reader flip, per `bugs/hard/GIR_stage4_one_type_vocabulary.md`.
 - Stage 7 T8: this document's own retirement, gated on the stages above it.
 - `make bootstrap` is the owner's acceptance and has not been run by an agent.
 

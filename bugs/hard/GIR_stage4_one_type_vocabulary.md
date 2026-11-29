@@ -495,3 +495,42 @@ and must not be committed: `_elem_of` returning `Type` while the 30 truthiness s
 - Is `f'{type}'` on the compiled path `__repr__`-dispatched or a reflective field dump? Not
   measured here. Irrelevant to correctness if every f-string site takes `.name`, which is why §4
   lists them all rather than relying on the question's answer.
+
+### 2026-11-28: L1 landed (the writer chokepoint; canonical names, not `Type` objects)
+
+`_elem_put(gen, name, value)` now lives beside `_as_type` in `mojo/middle/types.py`
+(cycle-safe for the middle tier, which no backend module can import back) and owns all **159**
+writer sites — the census's exact count: `emit_calls` 35, `emit_methods` 35, `emit_exprs` 26,
+`emit_infra` 18, `emit_stmts` 17, `emit_loops` 14, `emit_resolve` 5, `module_gen` 3, `emit_funcs` 2,
+`loops_shared` 3, `stmts_shared` 1. Semantics: `None` pops the key (absence is "no element type"),
+`''`/`'unknown'` pass through, a `str` is canonicalised through `type_named(...).name`, a `Type` is
+stored as its `.name`.
+
+**One measured deviation from this guide: L1 stores the canonical NAME, not the `Type` object.**
+Storing the object here is not byte-identical: `Type` has no `__str__`, so every `_as_str` /
+f-string read of the table that has not been converted yet emits the object's repr into the C, and
+`_elem_of`'s `_ptr_slot_in_range` compares a `Type` against ints. Measured: four corpus programs
+(`containers/04,05,06,07`) failed with `TypeError: '<=' not supported between instances of 'int'
+and 'Type'`. The object flip is L3's reader change, and the chokepoint is where it will happen.
+
+L2 landed with it: `list_suffix` / `slot_kind_byte` now read `.name` for the `_TYPE_FLOAT`
+membership and pass `_as_type(elem)` to the predicates, so a `Type` and its spelling answer
+identically (measured over `char *`, `int64_t`, `double`, `MojoList *`, `MojoBytes *`, `''`,
+`'unknown'`).
+
+Deliberately NOT changed here: the `dict[str, str]` annotation (`gimple_codegen.py`) and
+`_elem_of -> str`. The self-hosted compiler types dict reads from the annotation, so re-typing the
+table at L1 would change the compiled compiler's own C; that belongs with L3's reader flip.
+
+Verification (all on the L1 tree):
+- `python3 tools/c_oracle.py check --base master` (`3a51eaabf`): **all 288 programs generate
+  identical C**, **all 35 coroutine programs identical C++**.
+- six element-type-heavy corpus programs' `.ci` byte-identical before/after.
+- whole closure: dump clean (no module-compile error, 0 stubs), `gcc -x c -fgimple` **0 errors**.
+- `test_type_string_ratchet.py` and `test_type_lattice_predicates.py` pass.
+- corpus 288: OK 186 / WRONG 85 / CRASH 13 / ERROR 2 / GCC 2 (unchanged); compile_stdlib 610
+  passed / 0 failed; runner 688 passed / 0 failed.
+
+Next: L3 (`_elem_of` returns `Type`, the 30 truthiness sites become presence tests, the §4
+`_as_str`/f-string/`+`/lookup edges get `.name`, and the two annotations flip) with the guide's
+five-step verification. L2 is already in place for it.

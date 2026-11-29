@@ -39,6 +39,7 @@ from fire_compiler import for_target_is_tuple, for_target_names, target_slots
 import mojo.middle.iter_factory as iter_factory
 import mojo.middle.coro as coro_mod
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _elem_put
 import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
@@ -650,7 +651,7 @@ def _gen_for_findall_loop(gen, node: gimple_ctypes.ForStmt) -> None:
             'char *', 'mojo_regex_substr',
             [('char *', text_val), ('int64_t', mstart), ('int64_t', mend)])
         gen._void_call('mojo_list_append_str', [('MojoList *', res), ('char *', _whole)])
-        gen._elem_types[res] = 'char *'
+        _elem_put(gen, res, 'char *')
     else:
         # `gstart`/`gend` are `int64_t[ngroups + 1]` as filled by
         # `mojo_regex_search`, and index 0 is the WHOLE match — capturing
@@ -690,7 +691,7 @@ def _gen_for_findall_loop(gen, node: gimple_ctypes.ForStmt) -> None:
                 [('char *', text_val), ('int64_t', _gsz), ('int64_t', _gez)])
             if _tup is None:
                 gen._void_call('mojo_list_append_str', [('MojoList *', res), ('char *', _s)])
-                gen._elem_types[res] = 'char *'
+                _elem_put(gen, res, 'char *')
             else:
                 gen._void_call('mojo_list_append_str', [('MojoList *', _tup), ('char *', _s)])
         if _tup is not None:
@@ -708,7 +709,7 @@ def _gen_for_findall_loop(gen, node: gimple_ctypes.ForStmt) -> None:
             gen._void_call('mojo_mark_as_tuple', [('MojoList *', _tup)])
     _close_regex_scan(gen, pieces)
     if ngroups >= 2:
-        gen._elem_types[res] = 'MojoList *'
+        _elem_put(gen, res, 'MojoList *')
         gen._tuple_slot_types[res] = ['char *'] * ngroups
 
     # `re.findall` returns a real list, and the consuming `for` loop must
@@ -719,9 +720,9 @@ def _gen_for_findall_loop(gen, node: gimple_ctypes.ForStmt) -> None:
     _tmp = gen._new_temp('MojoList *')
     gen._safe_coerce_emit('MojoList *', 'MojoList *', res, _tmp)
     if ngroups == 0 or ngroups == 1:
-        gen._elem_types[_tmp] = 'char *'
+        _elem_put(gen, _tmp, 'char *')
     else:
-        gen._elem_types[_tmp] = 'MojoList *'
+        _elem_put(gen, _tmp, 'MojoList *')
         gen._tuple_slot_types[_tmp] = ['char *'] * ngroups
     gen._gen_for_list(node.target, _tmp, node.body)
 
@@ -817,7 +818,7 @@ def _boxed_list_ptr(gen, lst_type: str, lst_val: str) -> str | None:
         if not elem or gimple_ctypes.TypeLattice.is_word(elem):
             return None
     lp = gen._coerce_to_type('int64_t', 'MojoList *', gen._to_int64(lst_type, lst_val))
-    gen._elem_types[lp] = elem
+    _elem_put(gen, lp, elem)
     # The nested half rides along: the loop reads the iterable's nested
     # element ctype from the pointer it is HANDED (`_carry_nested_elem`), which
     # is this fresh temp, not the parameter name the contract was recorded
@@ -1306,7 +1307,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                 _bb_done = gen._new_bb()
                 gen._cond_goto(_flp_null, _bb_list, _bb_file)
                 gen._emit_label(_bb_file)
-                gen._elem_types[_flp] = 'char *'
+                _elem_put(gen, _flp, 'char *')
                 gen._gen_for_list(var, _flp, node.body,
                                   share_var_with_sibling_arm=True)
                 gen._goto(_bb_done)
@@ -1343,7 +1344,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                     bb_file = gen._new_bb(); bb_not_file = gen._new_bb()
                     gen._cond_goto(_flw_null, bb_not_file, bb_file)
                     gen._emit_label(bb_file)
-                    gen._elem_types[_flw] = 'char *'
+                    _elem_put(gen, _flw, 'char *')
                     gen._gen_for_list(var, _flw, node.body,
                                       share_var_with_sibling_arm=True)
                     gen._goto(bb_after)
@@ -1561,7 +1562,7 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                 for _bb, _et in _arms:
                     gen._emit_label(_bb)
                     _al = gen._new_val('MojoList *', _gl)
-                    gen._elem_types[_al] = _et
+                    _elem_put(gen, _al, _et)
                     # NOT a sibling-sharing arm: each sub-arm lowers the body
                     # afresh and rebinds the loop variable to its own element
                     # type (a retype mints a fresh C variable), which is the
@@ -1942,7 +1943,7 @@ def _carry_nested_elem_type(gen, target, it_val, elem) -> None:
         return
     _inner = gen._nested_elem_types.get(_as_str(it_val))
     if _inner is not None:
-        gen._elem_types[target] = _inner
+        _elem_put(gen, target, _inner)
 
 
 def _zip_bind_slot(gen, vn: str, list_ptr: str, elem: str, idx_t: str) -> None:
@@ -2557,7 +2558,7 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                 _gfl_declare_target_name(gen, shadow_name,
                                          starred_slot_name(_fl_vn), 'MojoList *')
                 if _fl_se and not gimple_ctypes.TypeLattice.is_word(_fl_se):
-                    gen._elem_types[starred_slot_name(_fl_vn)] = _fl_se
+                    _elem_put(gen, starred_slot_name(_fl_vn), _fl_se)
                 continue
             _gfl_declare_target_name(gen, shadow_name, _fl_vn, _fl_se)
             if _fl_no_slot_record and gimple_ctypes.TypeLattice.is_word(_fl_se):
@@ -2926,7 +2927,7 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     if _is_pair_var:
         gen._dict_item_pair_vars[var] = gen._dict_items_val_elems[it_val]
     if _pair_str_keyed:
-        gen._elem_types[_pcv] = 'MojoList *'
+        _elem_put(gen, _pcv, 'MojoList *')
         # `_gmi_slot_kind_long` is imported HERE, at its one use site, rather
         # than at the top of this file, and that is the layering rule rather
         # than a style choice: a top-level `from mojo.backend_gimple.emit_infra
@@ -3203,7 +3204,7 @@ def _gen_for_dict(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                 # fills in the entry when nothing has declared it yet.
                 _gfl_declare_target_name(gen, shadow_name,
                                          starred_slot_name(vn), 'MojoList *')
-                gen._elem_types[starred_slot_name(vn)] = 'char *'
+                _elem_put(gen, starred_slot_name(vn), 'char *')
                 _slot_ctypes.append('MojoList *')
                 _slot_cnames.append(gen._cname(starred_slot_name(vn)))
                 continue
@@ -3991,7 +3992,7 @@ def _emit_generator_tuple_unpack(gen, var_names: list, slot_types: list, list_pt
                 gen._rt_call('int64_t', 'mojo_list_get_int', [list_ptr, f"{i}"]))
             gen._copy(f"{cvn}", pv)
             if slot_elems and i < len(slot_elems) and slot_elems[i]:
-                gen._elem_types[vn] = slot_elems[i]
+                _elem_put(gen, vn, slot_elems[i])
             continue
         gen._declare_var(vn, slot_elem)
         cvn = gen._cname(vn)
