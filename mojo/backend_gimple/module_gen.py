@@ -11080,7 +11080,10 @@ def _gmh_resolve_param_containers(self):
                 _sole = sorted(_types)
                 _dst[_pname] = _as_str(_sole[0])
             else:
-                _dst[_pname] = ''
+                # Ambiguous or non-container: do not store a type guess.
+                # An empty string would propagate to _inferred_param_types and
+                # cause _param_ctype to return an empty string (GIR_selfhost_compiled_output_diverges.md item 1).
+                _dst.pop(_pname, None)
 
 
 def _gmh_static_arg_dict_val(self, a, dict_val, caller_name=None):
