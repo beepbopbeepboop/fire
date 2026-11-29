@@ -22282,7 +22282,6 @@ def gen_module_impl(self, stmts: list):
         '#include <dlfcn.h>',
         '#include <sys/time.h>',
         '#include <sys/types.h>',
-        'struct linger { int l_onoff; int l_linger; };',
         '#include <time.h>',
         '#if USE_PYTHON',
         '#include <Python.h>',

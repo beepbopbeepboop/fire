@@ -1328,7 +1328,7 @@ def build_executable(input_file: str, src: str, output: str = None,
                     lib_dir = os.path.dirname(lib_dir)
             py_lib = matches[0] if matches else ""
 
-            py_ldflags = [f"-L{configdir}", "-ldl", py_lib]
+            py_ldflags = [f"-L{configdir}", "-ldl", py_lib, "-lm"]
             if _IS_DARWIN:
                 py_ldflags.append("-framework")
                 py_ldflags.append("CoreFoundation")
