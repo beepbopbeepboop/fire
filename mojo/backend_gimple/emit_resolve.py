@@ -1033,6 +1033,14 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # only the defining unit's own answer for that qualifier can
                 # type that call.
                 temp_gen._home_def_return_types = gen._home_def_return_types
+                # The struct-METHOD twin of the return-type store just above
+                # (see its declaration in gimple_codegen.py): a method's
+                # definition is emitted by the HOME module's own nested
+                # temp_gen, and the importer's extern pass runs in a different
+                # gen with a different `func_return_types` table, so the two
+                # halves of one method symbol can only agree through a store
+                # that is shared by reference for the whole program compile.
+                temp_gen._home_struct_method_sigs = gen._home_struct_method_sigs
                 # The type solver's state, shared by reference (see GimpleGen.__init__).
                 temp_gen._tsolve = gen._tsolve
                 temp_gen._qualifier_paths = gen._qualifier_paths

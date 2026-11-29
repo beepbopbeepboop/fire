@@ -2266,6 +2266,20 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
             # prototype `(_FormatCurlyEntry *, int64_t, ..., int64_t)` — a
             # typed param after `...` — and gcc refused format.mojo:432 /
             # logger.mojo:406 / test_list:647).
+            # The DEFINITION's own final signature, when the home module was
+            # compiled into this program (published by `_gen_struct_method` —
+            # see `_home_struct_method_sigs`). This walk runs in EVERY gen,
+            # including the ROOT that emits `_mojo_getattr_<S>` for structs it
+            # merely imported, and the root's own `func_return_types` cannot
+            # carry an imported method's body-lowered answer (`gen_module_impl`
+            # replaces that table per call). Without this the root redeclares
+            # an imported method with its own `int64_t` default next to the
+            # `MojoBoundMethod *`/`char *`/... definition the home module's
+            # section already emitted — a hard gcc "conflicting types".
+            _hsig = (getattr(self, '_home_struct_method_sigs', None) or {}).get(mangled_name)
+            if _hsig is not None:
+                ret = _as_str(_hsig[0])
+                param_ctypes = [_as_str(_p) for _p in (_hsig[1] or [])]
             if '...' in param_ctypes:
                 _ell = param_ctypes.index('...')
                 if _ell < len(param_ctypes) - 1:
@@ -17716,6 +17730,16 @@ def gen_module_impl(self, stmts: list):
                             self._imported_refs_ret_syms = _xrr
                         _xrr.add(_as_str(mangled))
                         _xrr.add(_as_str(bare_mangled))
+            # The definition's own final signature, when the home module was
+            # compiled into this program (its `_gen_struct_method` publishes
+            # here — see `_home_struct_method_sigs`' declaration). This is
+            # stronger than the H2 row just above: that registry is populated
+            # only by dylib-style builds that opt in, while this row is written
+            # by every definition this TU's own import loop compiles.
+            _hmsig = (getattr(self, '_home_struct_method_sigs', None) or {}).get(mangled)
+            if _hmsig is not None:
+                ret_type = _as_str(_hmsig[0])
+                param_ctypes = [_as_str(_p) for _p in (_hmsig[1] or [])]
             if any('...' in p for p in param_ctypes):
                 params_str = '...'
             else:

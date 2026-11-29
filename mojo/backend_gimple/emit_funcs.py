@@ -6342,6 +6342,22 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     # Store per-overload param types so forward declarations can match definitions exactly
     param_ctypes_only = [s.rsplit(' ', 1)[0].strip() for s in param_strs]
     gen.func_param_types[mangled] = param_ctypes_only
+    # Publish this DEFINITION's final signature for any IMPORTER's declaration
+    # passes in the same whole-program compile (the
+    # `_imported_typedef_structs` extern walk and
+    # `_emit_struct_method_prototypes`, both of which also run in the ROOT for
+    # a struct it merely imported). Those passes run in a different GimpleGen
+    # whose `func_return_types`/`func_param_types` cannot carry this answer —
+    # `gen_module_impl` replaces the return-type table per call — so without
+    # this store they re-infer the method from their own state and can emit a
+    # declaration that contradicts this definition (real: Python 3.15's
+    # Lib/glob.py `_GlobberBase.special_selector` returns a captured nested
+    # function, `MojoBoundMethod *` here vs the importer's `int64_t` default —
+    # a hard gcc "conflicting types" in the shared TU). The pair stored is
+    # exactly what this unit's own prototype and definition used.
+    _hsms = getattr(gen, '_home_struct_method_sigs', None)
+    if _hsms is not None:
+        _hsms[mangled] = (ret_type, param_ctypes_only)
 
     # See _reset_func's own comment on `_func_used_setjmp`: a method
     # whose body emitted a real `setjmp` (try/except, or a `with`

@@ -3468,6 +3468,25 @@ class GimpleGen:
         # `test_gimple.py`'s
         # `two_modules_one_same_named_function_keep_their_own_return_types`.
         self._home_def_return_types: dict[str, str] = {}
+        # qualified METHOD C symbol (`<qualifier>_<Struct>_<method><oid>`) ->
+        # `(return ctype, [parameter ctype, ...])` as the DEFINING unit actually
+        # emitted it. The struct-method twin of `_home_def_return_types`: a
+        # `_link_inline_modules` / `do_imports` closure compiles every module in
+        # its own nested temp_gen, and `gen_module_impl` REPLACES
+        # `func_return_types` with a fresh table per call (see the
+        # `dict(_RUNTIME_FUNCS)` assignment), so the importer cannot read the
+        # definer's answer out of that table. The importer's
+        # `_imported_typedef_structs` extern pass would then re-infer the
+        # method from its own state and emit an `extern` that disagrees with the
+        # definition the same TU splices in later — a hard gcc "conflicting
+        # types" whenever the body-lowered answer is not the inference default
+        # (real: Python 3.15's Lib/glob.py `_GlobberBase.special_selector`
+        # returns a captured nested function, so the definition is
+        # `MojoBoundMethod *` while the importer's inference said `int64_t`).
+        # Written only where the definition is emitted (`_gen_struct_method`),
+        # read by that extern pass, and shared by reference across temp_gens
+        # like `_home_def_return_types` itself.
+        self._home_struct_method_sigs: dict = {}
         # The whole-closure type solver (bugs/GIR_type_solver.md, S1). `_tsolve` is
         # the solution for this compile (None without imports); `_qualifier_paths`
         # maps a module qualifier to its abspath once the module starts compiling;
