@@ -1197,7 +1197,8 @@ char *mojo_file_read_all(char *filename) {
     fseek(f, 0, SEEK_SET);
     char *buffer = malloc(size + 1);
     if (buffer) {
-        fread(buffer, 1, size, f);
+        size_t _ = fread(buffer, 1, size, f);
+        (void)_;
         buffer[size] = '\0';
     }
     fclose(f);
@@ -7533,7 +7534,7 @@ MojoCompletedProcess *mojo_subprocess_run(MojoList *argv, int64_t capture_output
     cargv[n] = NULL;
 
     int out_pipe[2] = {-1, -1}, err_pipe[2] = {-1, -1};
-    if (capture_output) { pipe(out_pipe); pipe(err_pipe); }
+    if (capture_output) { int _ = pipe(out_pipe); (void)_; _ = pipe(err_pipe); (void)_; }
 
     pid_t pid = fork();
     if (pid == 0) {
