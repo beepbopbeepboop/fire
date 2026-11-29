@@ -133,11 +133,27 @@ def arches_of(path: str) -> frozenset:
         except Exception:
             out = ''
         found = set()
-        for name in ('arm64', 'x86_64', 'i386', 'ppc64', 'ppc'):
-            # "Mach-O 64-bit object arm64" / "... universal binary with 2
-            # architectures: [x86_64:...] [arm64:...]"
-            if name in out:
-                found.add(name)
+        # Match both Mach-O (macOS) and ELF (Linux) architecture naming conventions.
+        # Order matters: more specific patterns first to avoid substring matches
+        # (e.g., "x86" matching inside "x86-64").
+        import re
+        arch_patterns = [
+            ('arm64', (r'\barm64\b', r'\baarch64\b')),
+            ('x86_64', (r'\bx86_64\b', r'\bx86-64\b')),
+            ('i386', (r'\bi386\b', r'\bi686\b')),
+            ('ppc64', (r'\bppc64\b', r'\bppc64le\b', r'\bpowerpc64\b', r'\bpowerpc64le\b')),
+            ('ppc', (r'\bppc\b', r'\bpowerpc\b')),
+        ]
+        # Check for x86 (32-bit) only if no 64-bit x86 variant was found
+        for canonical, patterns in arch_patterns:
+            for pattern in patterns:
+                if re.search(pattern, out):
+                    found.add(canonical)
+                    break
+        # Only check for generic 'x86' (32-bit) if we didn't already find x86_64
+        if 'x86_64' not in found:
+            if re.search(r'\bx86\b', out):
+                found.add('i386')
         if found:
             return frozenset(found)
     return frozenset()
