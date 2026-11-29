@@ -65,28 +65,63 @@ the pattern is what to look for in the next one):
 - an annotated `self.f: T = call()` field typed from the value (erased) instead of the annotation;
 - order dependence inside the import cycle (presence bits, parameter hashes).
 
-## Next step (updated 2026-11-28)
+## Next step (updated 2026-11-28c)
 
-The closure's own C no longer compiles, so the binary cannot be rebuilt to
-re-probe items 1-5 at all. That is upstream of every item below and is the
-next step, in this order:
-1. the extracted-helper symbol-hash mismatches (`elab_intu.py:1728`,
-   `offload.py:1834`, `emit_exprs.py:8274`, `emit_infra.py:1982` and
-   `5931/6006`, `build_stdlib_dylib.py:2027`) — the call site and the
-   definition infer different parameter types, which is
-   `bugs/GIR_type_solver.md`'s S4 class; fix one shape at a time and record
-   each in `doc/GIR.md`'s inventory;
-2. `module_gen.py:15144`'s `_bound` / `_vn` undeclared (a codegen bug, not a
-   hash one);
-3. `emit_calls.py:13494`'s `mojo_list_set_str` argument and `cpp_core.py:2720`'s
-   `Instr *` from `int`.
-`comptime_fn.py:175` (a parenthesised unary-minus operand) is FIXED
-(`_tagged_unary_neg` spells `-<temp>`), and the `GimpleGen` prototype conflict
-that failed the build before this is fixed in `funcs_shared._signature_ctypes`
-+ `emit_funcs._gen_struct_method` (both read the frozen row; see
-`doc/GIR.md`). Once the closure compiles and the probe binary builds again,
-item 1 (the empty parameter signature) is the first runtime divergence to
-re-probe, then 2 and 3.
+**The whole-closure C COMPILES: 0 gcc errors.** `python3 fire.py --dump-full fire.py` prints no
+`# ERROR: compiling imported module` line, and `gcc-mp-15 -x c -fgimple -fsyntax-only -Iruntime -I. fire.ci`
+exits 0 (91 errors at the start of the session, 7 at `f81472674`, 0 now). Measured with it: dump peak
+19.6 GB -> 8.3 GB, corpus 288 unchanged (OK 186 / WRONG 85 / CRASH 13 / ERROR 2 / GCC 2),
+`compile_stdlib` 610 passed / 0 failed, runner 688 passed / 0 failed.
+
+The last errors were not inference at all, they were DECLARATION ORDER — a cross-module symbol used before
+anything declared it. What closed them (each a landed fix with its own pin):
+- `emit_funcs._gen_struct_method`'s frozen-`GimpleGen` row read `_as_list`, which reached the module only
+  through a `from mojo.middle.funcs_shared import *` and a star import does not bind underscore names. The
+  `NameError` failed the whole `gimple_codegen` module compile, which was then rolled back and re-included
+  inline; THAT was the reason the closure had 7 "unrelated" errors (three bare-name module-alias calls and
+  three parameter-hash mismatches) and two of the same module compiled: a fatal error was being masked by
+  a fallback. The same audit found and fixed six more instances of that class (the `emit_calls` padding
+  path's `kwarg_exprs`, `driver._compile_optional_unit`'s two `optional_unit_cc*`, `myinterpreter`'s
+  `Variant.__repr__` and eleven `execute_MatchStmt` reads, `emit_methods`' five unimported
+  `funcs_shared` registrars, and `cpp_core._MISSING`'s non-identical sentinel), pinned by the new
+  `compiler-source-names-bound` job (`symtable` over every compiler source, star imports resolved to their
+  exact export set, 0.1 GB / ~3 s).
+- Module-alias class construction (`elaborate.Elaborator()`, `comptime_eval.ConformancePredicate(...)`):
+  `_note_module_alias_struct_home` pins the class's home from the alias at the call site and
+  `_ensure_struct_typedef_for_home` queues its StructDef, so the qualified call gets the qualified
+  prototype ahead of it.
+- A `-> None` sibling helper called before its definition (`emit_infra.push_emit_frame` /
+  `restore_func_state`): `_sibling_member_decl` emits the `extern` into `_elaborated_externs`, which is
+  spliced in before the bodies. Deliberately narrow — only an explicit `-> None` return needs no body
+  inference.
+- `_local_def_pts` is now tier 0 for a local name, so a call site after the definition hashes and coerces
+  against the committed signature (`_seed_out_res_factory`'s seven bare words against `_Work *`/
+  `MojoDict *`/`char *`/`ModuleEntry *`).
+- `_offload_module_inner`'s two sinks are annotated `dict` (they are dicts; the callers say `dict | None`).
+- `_RuntimeKinded` (a `list` subclass marker) has no C representation of its own: it lowers to the falsy
+  sentinel the previous weak stub returned, after evaluating its argument.
+- `_list_store_suffix` takes the value's lowered type AND its temp's declared type, and every list-store
+  site in `emit_stmts`/`emit_exprs` uses it (the `mojo_list_set_str` argument error is gone).
+
+Next, in order:
+1. `tools/c_oracle.py check --closure` against `ba5afb8d4`: the artifact still carries 24 weak
+   "unavailable in compiled mode" stub DEFINITIONS, four of them the constants
+   `bugs/mid/GIR_selfhost_four_new_closure_stubs.md` names (`PRESENCE_WORD`, `_IDENT_CHARS`,
+   `_NONE_TYPE_MARKER`, `_WALK_AST_MAX_DEPTH`). They link but a run that reaches one reads 0 where the
+   reference reads the constant.
+2. Then re-probe this doc's items 1-5 (the runtime divergences) with `tools/selfhost_probe.py`; a binary
+   can now be built again, which is what items 1-5 were waiting for.
+3. `make bootstrap` remains the owner's acceptance (`bootstrap-verify` is the byte-for-byte stage1 ==
+   stage2 == stage3 check; nothing else can see a compiled-codegen divergence).
+
+History (2026-11-28b, kept as the reason the earlier "7 errors" list misled: every entry in that list was a
+consequence of the re-include, not an independent bug). With `_as_list` bound, gcc first reported 13
+errors: eight `expected expression before '_RuntimeKinded'` sites — a module-alias class constructed
+before its definer has no layout yet — plus the plain list store. Those cleared with
+`_note_module_alias_struct_home`'s typedef queueing and `_list_store_suffix`; the residual 7 were the
+declaration-order class above, closed by `_sibling_member_decl` and the committed-signature tier. The
+three parameter-hash mismatches this doc listed (`_seed_out_res_factory`, `_offload_module_inner`) were
+artifacts of the inline re-include sharing its caller's inferred types.
 (Old text:) Reduce item 3 first (it makes every function body empty): probe `def g(a): return a` /
 `def g(a): return 1`, find which return expression kinds are lost, then break in `gen_func` (lldb on
 `mojo_backend_gimple_emit_funcs_gen_func_*`) and read the `ret_type` and the lowered return value.
