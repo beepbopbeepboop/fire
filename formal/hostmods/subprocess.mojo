@@ -401,11 +401,11 @@ struct CompletedProcess:
     def __init__(self, returncode: int):
         self.returncode = returncode
 
-def completed_process_returncode(status) -> int:
+def completed_process_returncode(status: CompletedProcess) -> int:
     """`CompletedProcess(args, returncode).returncode`: the status word."""
     return status.returncode
 
-def check_returncode(status) -> int:
+def check_returncode(status: CompletedProcess) -> int:
     """`CompletedProcess.check_returncode()`: `ARG_OK`, or `ARG_NONZERO_STATUS`.
 
     Decided, not admitted, because it is a function of the status word alone:
@@ -506,13 +506,14 @@ def _admitted(what: str) -> int:
     return 0
 
 @admitted("the child's exit status word: 0..255 for a normal exit, or -N for a death by signal N")
-def run(request: RunRequest) -> CompletedProcess:
-    """`subprocess.run(RunRequest(...))`: run a program, wait, report.
+def run(args, capture_output=0, text=0, timeout=0, check=0, input=0, cwd="",
+        env=0, stdout=0, stderr=0, stdin=0, shell=0, errors="", encoding="") -> CompletedProcess:
+    """`subprocess.run(argv, capture_output=...)`: run a program, wait, report.
 
-    Takes a single `RunRequest` struct packing all arguments, to fit the ABI
-    register budget (one word for the struct's frame address). Returns a
-    `CompletedProcess` (one-field struct) whose `.returncode` is the child's
-    exit status.
+    Individual parameters matching CPython's signature. The formal model's
+    argument binding logic doesn't understand the `RunRequest` packing pattern,
+    so we use individual parameters. The formal model supports up to 24
+    incoming arguments (8 in registers, rest on stack for ARM64).
     """
     rc = _admitted("subprocess.run")
     return CompletedProcess(rc)
