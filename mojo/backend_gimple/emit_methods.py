@@ -658,7 +658,7 @@ def _selfhost_container_subclass_marker(gen, module_name: str,
     which every consumer already treats as "no static table" (`if not kinds:
     return None` in `_struct_slot_kind_bytes`). The caller lowers the
     construction to that same sentinel, so the compiled behavior does not move;
-    a real run-time list marker is a separate item (see doc/GIR.md)."""
+    a real run-time list marker is a separate item (see the GIR plan)."""
     _cache = getattr(gen, '_container_subclass_marker_cache', None)
     if _cache is None:
         _cache = {}

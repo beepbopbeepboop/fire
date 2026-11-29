@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""`mixed_field_names` and `param_value_class` (doc/GIR.md stage 5c, bugs/mid/
+"""`mixed_field_names` and `param_value_class` (GIR stage 5c, bugs/mid/
 GIR_stage5c_none_representation.md "DECISION"): a struct field stored `None`
 AND a scalar is the box-holding kind; one stored `None` and only references is
 not. An unannotated parameter is classified by its call sites' arguments.

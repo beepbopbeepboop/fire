@@ -491,7 +491,7 @@ def test_boxed_span_arg_is_cast_to_a_span_only_when_proven():
     import mojo.ir.build as build
 
     class G:
-        # The lowering calls the BUILDER now (doc/GIR.md stage 2b), so this
+        # The lowering calls the BUILDER now (GIR stage 2b), so this
         # fake emitter carries the three fields `build.append` touches
         # instead of a text `_emit`.
         _struct_allocs_needed = set()
@@ -1052,7 +1052,7 @@ def box_bystander(d):
 
 def test_word_facts_one_record_per_temp():
     """`WordFacts` stores ONE record per temp; the six historical sets are
-    read-only views over it (doc/GIR.md stage 5b step 4).
+    read-only views over it (GIR stage 5b step 4).
 
     This is the storage half of stage 5b. The six name-keyed sets could say
     `boxed` and `dyn` at once for the same temp, and `boxed` alone meant both
@@ -1207,7 +1207,7 @@ def test_word_facts_one_record_per_temp():
 
 
 def test_word_facts_bind_side_does_not_travel():
-    """The bind/read split, on its own (`doc/GIR.md` stage 5b, the step after
+    """The bind/read split, on its own (`the GIR plan` stage 5b, the step after
     the one record): a copy of a box carries the READ fact (`Box` + `Tagged`)
     and not the BIND fact (`BindBox`), and the bind path asks the BIND fact.
 
@@ -13036,7 +13036,7 @@ print("%r" % p)
                     paths.append(_r)
                     continue
                 for _dp, _dn, _ns in os.walk(_r):
-                    # `mojo/ir` is the typed IR (doc/GIR.md). Its `Ex`/`Instr`
+                    # `mojo/ir` is the typed IR (the GIR plan). Its `Ex`/`Instr`
                     # classes have fields named `name`/`op`/`body` like AST
                     # nodes do, but they are not AST nodes and `_walk_ast`
                     # never sees one, so there is no memo to invalidate.

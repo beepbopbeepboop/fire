@@ -2767,7 +2767,7 @@ def _emit_raw(gen, line: str):
 
 
 def body_text(gen) -> list:
-    """`gen.body_lines` as printable C lines (doc/GIR.md, stage 3c).
+    """`gen.body_lines` as printable C lines (GIR stage 3c).
 
     A body entry is an `Instr`; `Instr.line()` is the one rule that turns a
     shape into what the body prints. The function-assembly sites spread this
@@ -2850,7 +2850,7 @@ def _dict_val_mixed(gen, name: str) -> bool:
 def _dict_slot_none_is_box(gen, name: str) -> bool:
     """Whether a READ of `name`'s value slot can hold the None BOX.
 
-    The DECISION (doc/GIR.md stage 5c) splits by what the slot holds: a slot
+    The DECISION (GIR stage 5c) splits by what the slot holds: a slot
     whose observed values are scalars (or a scalar beside a reference) spells
     None as the shared box, so its read is a box-holding word and
     `d[k] is None` must ask the box's kind. A REFERENCES-only slot spells None
@@ -5202,7 +5202,7 @@ def _self_field_stores(node, out: list) -> None:
                 out.append((t.member, n.value))
 
 
-# The value classes of doc/GIR.md stage 5c ("DECISION"): what a slot can hold
+# The value classes of GIR stage 5c ("DECISION"): what a slot can hold
 # decides how `None` is spelled in it. A bitmask per (callee, parameter), keyed
 # by one flat string so the table has no tuple key.
 _PV_REFS = 1       # a struct pointer, str, list, dict, set, bytes, ...
@@ -5211,7 +5211,7 @@ _PV_UNKNOWN = 4    # an argument whose kind nothing here proves
 _PV_SEP = '\x1f'
 # Builtins whose RESULT is always a number or bool, whatever the argument is.
 # `value_class_of` uses these so `return len(xs)` beside `return None` proves
-# the scalar half of the slot (doc/GIR.md stage 5c's "next, in order" item 1).
+# the scalar half of the slot (GIR stage 5c's "next, in order" item 1).
 # A builtin that can return a str (`chr`, `bin`, `hex`, `oct`, `str`, `repr`,
 # `min`/`max` over strings) is deliberately absent.
 _PV_SCALAR_BUILTINS = frozenset({
@@ -5229,7 +5229,7 @@ def param_value_key(func_name, param_name) -> str:
 
 def param_value_class(gen, func_name, param_name) -> str:
     """What an UNANNOTATED parameter receives at its call sites, as `'refs'`,
-    `'scalar'` or `'unknown'` (doc/GIR.md stage 5c).
+    `'scalar'` or `'unknown'` (GIR stage 5c).
 
     `None` arguments (and a padded `= None` default) are ignored: they say
     nothing about the kind of the non-`None` values. `'refs'` means every
@@ -5402,7 +5402,7 @@ def value_class_of(gen, node, caller_key, caller_struct, depth) -> str:
     # Shapes that are provably a scalar with NO type information: a comparison
     # and `not x` are bools, `/` is a float, and a ternary with two scalar
     # branches is a scalar. These widen the evidence for a return/field/param
-    # slot whose other arm is `None` (doc/GIR.md stage 5c's item 1).
+    # slot whose other arm is `None` (GIR stage 5c's item 1).
     if isinstance(node, gimple_ctypes.CompareChain):
         return 'scalar'
     if isinstance(node, gimple_ctypes.UnaryOp):
@@ -5786,7 +5786,7 @@ def collect_param_value_obs(gen, all_functions: list, all_structs: list,
                             caller_bodies: list, own_struct_names: list = None) -> None:
     """Fill `gen._param_value_obs` (and the tables `value_class_of` reads):
     for every unannotated parameter of a function, method or constructor of
-    this module, the kinds of value its call sites pass (doc/GIR.md stage 5c).
+    this module, the kinds of value its call sites pass (GIR stage 5c).
 
     `caller_bodies` is `[(caller key, owning struct name or None, body)]`, the
     method-caller list the other cross-call passes walk. The walk repeats (at
@@ -5977,7 +5977,7 @@ def mixed_field_names(struct: object, gen: object = None) -> frozenset:
     """The fields of `struct` that hold a `None` literal AND a scalar across
     the struct's methods (`self.<f> = None` beside `self.<f> = 42`): the
     box-holding kind, because a bare word would read the `None` back as the
-    integer 0 (the 2026-11-22 corpus group, doc/GIR.md stage 5c).
+    integer 0 (the 2026-11-22 corpus group, GIR stage 5c).
 
     The decision rule (stage 5c "DECISION"): a slot's `None` follows what the
     slot can hold. A field whose non-`None` stores are all references (a

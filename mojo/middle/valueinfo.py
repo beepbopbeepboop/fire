@@ -1,7 +1,7 @@
 """The per-function facts about WORDS: which `int64_t` values are not plain ints.
 
 An `int64_t` in this backend is an int, a pointer, a boxed float, a tagged
-None/str, or an erased struct pointer, all at once (doc/GIR.md stage 5b). ONE
+None/str, or an erased struct pointer, all at once (GIR stage 5b). ONE
 `ValueInfo` record per temp says which of those it is:
 
     kind    Int | Erased(T) | DynWord | Box | Plain
@@ -80,7 +80,7 @@ class ValueInfo:
 
     `erased_type` is the C type of the pointer an `Erased` word holds. No
     writer sets it yet: the first one is stage 5c's `None`-in-a-pointer
-    decision (`doc/GIR.md`), which needs exactly this split — a plain
+    decision (`the GIR plan`), which needs exactly this split — a plain
     `int64_t` parameter may be an INT (its None is not representable) or an
     ERASED pointer (its None is NULL), and only the kind can say which."""
 

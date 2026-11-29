@@ -1,6 +1,6 @@
 # GIR stage 5c: `None` is not the integer 0 (the representation decision)
 
-Plan source: `doc/GIR.md`, Stage 5c. Measured 2026-11-21:
+Plan source: the GIR stage-5c decision. Measured 2026-11-21:
 
     def pick(x): print(x is None)
     pick(0)      # CPython False, compiled True   (WRONG)

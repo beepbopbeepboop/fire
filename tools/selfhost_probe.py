@@ -5,7 +5,7 @@
 check says only "exit=1". This keeps the binary, then runs it on small probes and
 diffs each `.ci` against `python3 fire.py --dump-full` of the same file, which is
 how every startup crash and every wrong-output defect of the self-hosted compiler
-was found (doc/GIR.md, "Selfhost closure"). Typical use:
+was found (the self-host closure notes). Typical use:
 
     python3 tools/memcap.py --limit-gb 30 -- python3 tools/selfhost_probe.py build <dir>
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py probe <dir> prog1.mojo

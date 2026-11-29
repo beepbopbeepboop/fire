@@ -379,7 +379,7 @@ class TypeLattice:
     @classmethod
     def is_cstr(cls, t: str) -> bool:
         """`t` is the C spelling of a string value (`char *`). The one place
-        that spells the test, so stage 4 (doc/GIR.md) can change what a string
+        that spells the test, so stage 4 (the GIR plan) can change what a string
         type IS without touching its callers."""
         if not t:
             return False
@@ -448,7 +448,7 @@ class TypeLattice:
             return False
         return _as_type(t).is_mojo_bytes()
 
-    # Tuple-membership predicates (doc/GIR.md stage 4). Each one answers
+    # Tuple-membership predicates (GIR stage 4). Each one answers
     # exactly what the tuple test it replaces answered, `None` included where
     # the tuple lists it; `tools/type_string_codemod.py` maps each tuple to it.
     @classmethod
@@ -518,7 +518,7 @@ class TypeLattice:
         ty = _as_type(t)
         return ty.is_word() or ty.is_mojo_list()
 
-    # The UNSOLVED marker (doc/GIR.md stage 4 tail). `''` and `'unknown'` are
+    # The UNSOLVED marker (GIR stage 4 tail). `''` and `'unknown'` are
     # the two spellings the inference leaves behind when it has no answer, and
     # callers that want "no answer" must ask this rather than re-spell one of
     # them — one of them was already written beside the other in a single
@@ -606,7 +606,7 @@ class TypeLattice:
     @classmethod
     def is_word(cls, t: str) -> bool:
         """`t` is the untyped 64-bit word (`int64_t`). The one place that spells
-        the test (stage 4, doc/GIR.md)."""
+        the test (stage 4, the GIR plan)."""
         if not t:
             return False
         return _as_type(t).is_word()
@@ -758,7 +758,7 @@ class TypeLattice:
             return False
         return _as_type(t).is_u8()
 
-    # The remaining single C integer spellings (doc/GIR.md stage 4, the exact
+    # The remaining single C integer spellings (GIR stage 4, the exact
     # rewrites). Each one is a plain equality, so it answers exactly its own
     # spelling: a tuple test that named several integer widths is an `or` of
     # these, and `is_int` (the whole integer table, `unsigned int` included)

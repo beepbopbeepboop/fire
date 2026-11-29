@@ -14,7 +14,7 @@
 
 ## Likely causes (verify each; do not trust this list)
 
-1. The first two are probably from the stage-7 work in `cpp_core.py` (`doc/GIR.md` section 6, T1-T6).
+1. The first two are probably from the stage-7 work in `cpp_core.py` (`the GIR plan` section 6, T1-T6).
    The memo checker treats any `x.body = ...` write as an AST mutation. Stage 7's lambda / `Ex` shapes
    may have a `body` field. If so, the checker needs to tell an AST node from an IR shape (by class,
    not by field name). If the writes really are to AST nodes, call `_walk_ast_invalidate` there. The

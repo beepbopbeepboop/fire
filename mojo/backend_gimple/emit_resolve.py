@@ -2570,7 +2570,7 @@ def _rt_call(gen, ret_type: str, fname: str, args: list) -> str:
     """`t = fname (args);` for a runtime function; returns the new temp.
 
     THE way to call a runtime function for its value.  Do not spell the call
-    as text inside `gen._new_val(...)` (doc/GIR.md, stage 2)."""
+    as text inside `gen._new_val(...)` (GIR stage 2)."""
     fixed: list = _rt_args(gen, fname, args)
     rhs: str = fname + ' (' + ', '.join(fixed) + ')'
     if _dtrace.enabled():
@@ -2599,7 +2599,7 @@ def _cast(gen, ctype: str, val: str) -> str:
     written cast are one argument, so they cannot disagree (GCC ignores the
     written type and converts to the LEFT side's type; a cast written as text
     could say one type and declare another).  Do not spell a cast as text
-    inside `gen._new_val(...)` (doc/GIR.md, stage 2)."""
+    inside `gen._new_val(...)` (GIR stage 2)."""
     ctype = gimple_ctypes._elem_name(ctype)
     return gen._new_val(ctype, '(' + ctype + ')' + _as_str(val))
 

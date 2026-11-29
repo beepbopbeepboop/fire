@@ -5345,7 +5345,7 @@ UNREGISTERED = {
         'the tree kill and memcap\'s printed verdict, tested directly.',
     'test_zip_loop_target_rebind_regress.py': _BATCH_REGRESSION_REASON,
 
-    # The GIR builder / `Instr` body landing (doc/GIR.md stages 2b and 3c) ran
+    # The GIR builder / `Instr` body landing (GIR stages 2b and 3c) ran
     # under a task that says not to register anything. Cheap (one small
     # compile, ~0.4 s, no build), so it wants a bucket; listed here so the
     # estate check can see the tree. It pins what a corpus diff cannot see:
@@ -5955,7 +5955,7 @@ def test_the_arms_extracted_pin_runs_in_check():
     """The arms-of-the-giant-functions pin is RUN by a gate, not just present.
 
     `test_gimple_arms_extracted.py` pins that the eight giant lowering
-    functions of GIR.md "Stage 6" have no movable `if` arms left. It sat in
+    functions of the GIR stage 6 round have no movable `if` arms left. It sat in
     `UNREGISTERED` (excused as "run directly"), so no gate ran it: it went
     6/8 on 2026-11-21 and nothing said so. The excuse was the defect, so this
     pin states the decision the way the orchestrator pins above do: the file

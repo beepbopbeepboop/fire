@@ -3,8 +3,8 @@
 GCC does not type-check the arguments of a call in a `__GIMPLE` function and
 does not convert them: an `int` variable passed to an `int64_t` parameter
 arrives with garbage in its upper 32 bits, and an integer passed to a `double`
-parameter arrives in the wrong register (doc/GIR.md, "the call-argument
-hole").  So the emitter must convert, and to convert it must know two things
+parameter arrives in the wrong register (the call-argument hole).  So the
+emitter must convert, and to convert it must know two things
 that no call site is trusted to state: the parameter's real C type (from the
 runtime headers, `rt_sigs.RT_SIGS`) and the argument's declared C type.
 

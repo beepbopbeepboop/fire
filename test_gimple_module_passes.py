@@ -3,7 +3,7 @@
 
 `tools/extract_arm.py --phase` moves one WHOLE top-level statement of a
 function that is a sequence of passes into a top-level function that returns
-nothing, and leaves a call in its place (doc/GIR.md, "Stage 6, passes of
+nothing, and leaves a call in its place (the GIR plan, "Stage 6, passes of
 `gen_module_impl`").  The tool refuses a statement that returns, that binds a
 name the parent or one of its nested functions reads afterwards, or that calls
 a nested function, and it checks that the moved statement is the same syntax

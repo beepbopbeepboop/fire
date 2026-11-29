@@ -42,8 +42,8 @@ main tree with `python3 tools/suite.py -j1 mojoc selfhost` (no clean export need
 
 - 2026-11-25: FIXED, `mojoc` and `selfhost` both PASS (`python3 tools/suite.py -j1 selfhost mojoc`; `mojoc` 14 min, peak 7.7 GB,
   inside its 20-minute limit; `selfhost` 16 min, the produced compiler exits 0 on both probes and writes valid text). The fixes
-  are items 1-3 above plus the startup/lowering defects listed in `doc/GIR.md`, "Selfhost closure and the gate", each with a pin test
-  registered in `check`.
+  are items 1-3 above plus the startup/lowering defects listed in the self-host closure notes ("Selfhost closure and the gate"), each with a pin
+  test registered in `check`.
 - The full `python3 tools/suite.py gate` (2026-11-25, 4622 s wall): 165 passed, 5 failed, 6 skipped, 6 disabled. Four of the five
   were fixed in the same session (`qualified-member-no-leak`: the alias exemption now covers Python modules only;
   `gimplegenerators`: forwarding keeps a box only for a parameter DECLARED `= None`; `presence-helpers-annotated`: the test

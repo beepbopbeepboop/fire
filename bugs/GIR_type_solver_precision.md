@@ -227,7 +227,7 @@ The two latent wrong-answer classes found while measuring:
 - `summarize.py:369-385` (`collect`): `res = self.load(ref, path)` calls a callable held in a
   field (the backend types the call result as the enclosing struct, hence `(int64_t) res` and
   the `nop conversion` errors), and `queue` is a list of 2-tuples indexed `[0]`/`[1]`. Both
-  break `doc/GIR.md` rule 2 in spirit (no first-class callables crossing the API, no tuple
+  break the self-hostable-code rule in spirit (no first-class callables crossing the API, no tuple
   plumbing).
 
 ## 4. The design
@@ -514,7 +514,7 @@ What the prototype also showed, and the design therefore excludes:
 ## 5. Implementation plan
 
 Order and grouping. Each step is one commit; verify once per step (CLAUDE.md batching).
-Every `mojo/tsolve` change obeys `doc/GIR.md` rule 2: plain classes, every field annotated in
+Every `mojo/tsolve` change obeys the self-hostable-code rule: plain classes, every field annotated in
 `__init__`, no closures, lambdas, `re`, tuple unpacking, `getattr`, generators.
 
 ### Step 1: instruments (behaviour-preserving)
@@ -587,7 +587,7 @@ early-set `weak`. Verify: test_tsolve, test_import_cycle_sigs, c_oracle against 
 
 Run 2.1 once. Record every number of section 8 in this doc's Status. Then: delete
 the import-cycle back-edge bug record if its own acceptance is met (it is, when section 8
-is), update `doc/GIR.md` "Selfhost closure: remaining errors", edit `bugs/GIR_type_solver.md`
+is), update the self-host closure notes, edit `bugs/GIR_type_solver.md`
 per section 9, rewrite this doc's own citations of the deleted doc (name the bug or the
 commit instead), run `python3 tools/dangling_doc_refs.py --ratchet`. If anything in section 8
 fails, do not mark it; write the failing number and the provenance (`tools/tsolve_why.py`)

@@ -14,7 +14,7 @@ UNDECIDABLE (`FnSummary.decidable = False`): no answer is claimed for it, and
 its flows are not trusted. Missing a flow could make a type too narrow, so the
 pass never guesses silently. An expression it does not model is `dyn` as well.
 
-Rules (doc/GIR.md, rule 2): plain classes, annotated fields, no closures, no
+Rules (the self-hostable-code rule): plain classes, annotated fields, no closures, no
 lambdas, no `re`, no tuple unpacking, no `getattr`, no generators.
 """
 from __future__ import annotations
@@ -478,7 +478,7 @@ class _Summarizer:
     def __init__(self, root_path: str, root_stmts: list, loader):
         self.prog: Program = Program()
         # The loader is an OBJECT with a `resolve(ref, importer)` method, never a stored
-        # callable (doc/GIR.md rule 2; bugs/GIR_type_solver_precision.md, 4.6).
+        # callable (the self-hostable-code rule; bugs/GIR_type_solver_precision.md, 4.6).
         self.loader: object = loader
         self.root_path: str = root_path
         self.root_stmts: list = root_stmts

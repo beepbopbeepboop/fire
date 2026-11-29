@@ -3428,7 +3428,7 @@ class GimpleGen:
         # default padding does not wait on the symbol-keyed `_func_param_defaults` that
         # the definer's own compile fills (import cycles, early hashes).
         self._csym_defaults: dict = {}
-        # Parameter value-class facts (emit_infra.collect_param_value_facts, doc/GIR.md
+        # Parameter value-class facts (emit_infra.collect_param_value_facts, the GIR plan
         # stage 5c). Declared here, typed: an attribute first assigned by a pass is
         # not a field of the compiled `GimpleGen`, so the pass's `gen._pv_*` writes
         # and the readers' `getattr(gen, '_pv_*', None)` never met and every

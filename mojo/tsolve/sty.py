@@ -4,7 +4,7 @@ An `STy` is a SOURCE-level type: the lattice the solver computes over. It is
 neither a GIR type (`mojo/ir/types.py`) nor a C spelling; `mojo/tsolve/lower.py`
 is the one place that maps one to the other.
 
-Rules (doc/GIR.md, rule 2): plain classes, every field annotated in `__init__`,
+Rules (the self-hostable-code rule): plain classes, every field annotated in `__init__`,
 no closures, no lambdas, no `re`, no tuple unpacking, no `getattr`, no
 generators. Every constructor interns its result, so two equal types are the
 same object and `a.key == b.key` is the equality test.

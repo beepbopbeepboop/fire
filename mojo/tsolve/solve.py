@@ -9,7 +9,7 @@ The solver only ever GROWS a variable (`join`), so a flow evaluated early may
 see less than it will later; that is the point of re-queueing. The one
 deliberate exception is `pinned` variables, which keep their annotation.
 
-Rules (doc/GIR.md, rule 2): plain classes, annotated fields, no closures, no
+Rules (the self-hostable-code rule): plain classes, annotated fields, no closures, no
 lambdas, no `re`, no tuple unpacking, no `getattr`, no generators.
 """
 from __future__ import annotations

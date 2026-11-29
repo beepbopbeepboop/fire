@@ -272,7 +272,7 @@ def type_named(name: str) -> Type:
     """The interned `Type` whose C spelling is `name`.
 
     The spelling comes from the backend, which still writes types as text
-    (doc/GIR.md, stage 4), so this is the bridge the builder uses to put a
+    (GIR stage 4), so this is the bridge the builder uses to put a
     type on a cast instruction.  A scalar spelling gets its real `Type`; a
     spelling ending in `*` is a pointer to whatever is before it; anything
     else is an aggregate known only by its name."""

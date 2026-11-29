@@ -4575,7 +4575,7 @@ def _lower_container_eq(gen, op: str, lkind: str | None, lnode, lt: str, lv: str
     _c = _as_str(gen._call_expr('int', _fn, _args))
     # Through `_call_expr`, not spelled as text: `mojo_cmp_fold (int, int)`
     # takes the operator as a C `int` and `_opv` is an `int64_t` temp, and
-    # only the call chokepoint converts an argument (doc/GIR.md).
+    # only the call chokepoint converts an argument (the GIR plan).
     _fc = _as_str(gen._call_expr('int', 'mojo_cmp_fold',
                                  [('int', _c), ('int64_t', _opv)]))
     _t = gen._new_temp('_Bool')
