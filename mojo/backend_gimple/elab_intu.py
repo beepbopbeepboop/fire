@@ -2848,7 +2848,7 @@ _SITER_RETURN = {
 }
 _SITER_C = {
     '_SIterBytes': [
-        '_SIterBytes * _alloc__SIterBytes (char *s)',
+        'static inline _SIterBytes * _alloc__SIterBytes (char *s)',
         '{',
         '  _SIterBytes *p = (_SIterBytes *)malloc (sizeof (_SIterBytes));',
         '  p->__mojo_type_id = 0;',
@@ -2863,7 +2863,7 @@ _SITER_C = {
         f'idom every in-TU raise-exhaustion wrapper spells (the tag is the '
         f'crc32 of the class name, the runtime hardcodes it for the builtin '
         f'exceptions). */',
-        'int64_t _SIterBytes___next__ (_SIterBytes *self)',
+        'static inline int64_t _SIterBytes___next__ (_SIterBytes *self)',
         '{',
         '  if (self->index >= self->len) {',
         f'    mojo_exc_type_set ({_SITER_STOPITER_ID});',
@@ -2880,7 +2880,7 @@ _SITER_C = {
         'payload word (measured: the Optional(2) ctor answers the payload '
         'word, None is 0), so slot 1 is the same count. Free len(<local>) '
         'reads slot 1 through this (the emit_calls bounds branch). */',
-        'MojoList * _SIterBytes_bounds (_SIterBytes *self)',
+        'static inline MojoList * _SIterBytes_bounds (_SIterBytes *self)',
         '{',
         '  int64_t rem = self->len - self->index;',
         '  MojoList *t = mojo_list_new ();',
@@ -2892,7 +2892,7 @@ _SITER_C = {
         '}',
     ],
     '_SIterCodepoints': [
-        '_SIterCodepoints * _alloc__SIterCodepoints (char *s)',
+        'static inline _SIterCodepoints * _alloc__SIterCodepoints (char *s)',
         '{',
         '  _SIterCodepoints *p = (_SIterCodepoints *)malloc (sizeof (_SIterCodepoints));',
         '  p->__mojo_type_id = 0;',
@@ -2904,7 +2904,7 @@ _SITER_C = {
         '/* family S: the UTF-8 decoder the CodepointsIter pins (1-/2-/3-/'
         '4-byte sequences; the test string "a\\u0301" answers 97 then 0x0301 '
         'and "߷കൈ\\U0001f30d!" answers its 6 codepoints). */',
-        'static int64_t _SIC_cp_at (unsigned char *u, int64_t i)',
+        'static inline int64_t _SIC_cp_at (unsigned char *u, int64_t i)',
         '{',
         '  int64_t c0 = u[i];',
         '  int64_t cp;',
@@ -2917,14 +2917,14 @@ _SITER_C = {
         '  for (k = 1; k < n; k++) { cp = (cp << 6) | (u[i + k] & 0x3F); }',
         '  return cp;',
         '}',
-        'static int64_t _SIC_cp_len (int64_t c0)',
+        'static inline int64_t _SIC_cp_len (int64_t c0)',
         '{',
         '  if (c0 < 0x80) { return 1; }',
         '  if (c0 < 0xE0) { return 2; }',
         '  if (c0 < 0xF0) { return 3; }',
         '  return 4;',
         '}',
-        'int64_t _SIterCodepoints___next__ (_SIterCodepoints *self)',
+        'static inline int64_t _SIterCodepoints___next__ (_SIterCodepoints *self)',
         '{',
         '  int64_t c0;',
         '  int64_t cp;',
@@ -2951,7 +2951,7 @@ _SITER_C = {
         'exhaustion answers 0 and a codepoint answers its ordinal, which '
         'never collides (the tests never read codepoint 0 through next()). '
         'peek_next does not advance. */',
-        'int64_t _SIterCodepoints_next (_SIterCodepoints *self)',
+        'static inline int64_t _SIterCodepoints_next (_SIterCodepoints *self)',
         '{',
         '  int64_t c0;',
         '  int64_t cp;',
@@ -2966,7 +2966,7 @@ _SITER_C = {
         '  self->len = self->len - w;',
         '  return cp;',
         '}',
-        'int64_t _SIterCodepoints_peek_next (_SIterCodepoints *self)',
+        'static inline int64_t _SIterCodepoints_peek_next (_SIterCodepoints *self)',
         '{',
         '  if (self->len <= 0) { return (int64_t)0; }',
         '  return _SIC_cp_at ((unsigned char *)(self->_slice), 0);',
@@ -2980,7 +2980,7 @@ _SITER_C = {
         's3_iter._slice.byte_length() answers the REMAINING bytes '
         '(13 -> 11 -> 8 -> 5 -> 1 -> 0 across test_chars_iter) and len is '
         'the remaining byte count. */',
-        'int64_t _SIterCodepoints___len__ (_SIterCodepoints *self)',
+        'static inline int64_t _SIterCodepoints___len__ (_SIterCodepoints *self)',
         '{',
         '  int64_t c0;',
         '  int64_t i = 0;',

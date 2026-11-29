@@ -383,16 +383,26 @@ def runtime_units(arch: str, opt_flag: str = None, extra_flags: tuple = ()) -> l
 
 
 def _excluded_platform(fname: str) -> bool:
-    """True if a platform-specific module does not match the host OS. The stdlib
-    ships per-OS variants (os/_macos.mojo vs os/_linux_x86.mojo, pwd/_linux.mojo
-    vs pwd/_macos.mojo) that define the *same* symbols; linking all of them into
-    one dylib is a duplicate-symbol error. Keep only the host's variant."""
+    """True if a platform-specific module does not match the host OS/arch. The stdlib
+    ships per-OS/arch variants (os/_linux_x86.mojo vs os/_linux_aarch64.mojo,
+    os/_macos.mojo, pwd/_linux.mojo vs pwd/_macos.mojo) that define the *same*
+    symbols; linking all of them into one dylib is a duplicate-symbol error.
+    Keep only the host's variant."""
     stem = fname[:-len('.mojo')] if fname.endswith('.mojo') else fname
     host = platform.system()
+    arch = platform.machine().lower()
     tags = {'_linux': 'Linux', '_macos': 'Darwin', '_windows': 'Windows'}
     for tag, osname in tags.items():
         if (stem == tag or stem.endswith(tag) or (tag + '_') in stem) and host != osname:
             return True
+    # Architecture-specific filtering for Linux
+    if host == 'Linux':
+        if arch == 'x86_64':
+            if '_aarch64' in stem or '_arm64' in stem:
+                return True
+        elif arch == 'aarch64' or arch == 'arm64':
+            if '_x86' in stem or '_x64' in stem:
+                return True
     return False
 
 
