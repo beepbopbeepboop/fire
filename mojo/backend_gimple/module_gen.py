@@ -19929,21 +19929,13 @@ def gen_module_impl(self, stmts: list):
     # a tagged word: `emit_stmts._check_float_arm_into_annotated_pointer`
     # refuses it at compile time.
     _ret_mixed: set = set()
-    _mrb: set = self._mixed_return_bodies    # a declared GimpleGen field; keys are `_nid(body)`
 
     def _note_mixed_return(_mf_name, _mf_body):
-        if _mf_body is None:
-            return
-        if gimple_exprtypes._nid(_mf_body) not in _mrb:
-            # The SAME entry point the definition emitter uses, overlays and
-            # all: it records the mix in `_mrb` when (and only when) it
-            # widens the return type, so a call site marked here and the
-            # definition emitting there are answering one question.
-            try:
-                self._infer_return_type(_mf_body)
-            except Exception:
-                return
-        if gimple_exprtypes._nid(_mf_body) in _mrb:
+        # The SAME entry point the definition emitter uses, overlays and all:
+        # it records the mix in `_mixed_return_bodies` when (and only when) it widens the
+        # return type, so a call site marked here and the definition emitting
+        # there are answering one question.
+        if funcs_shared.body_returns_mixed_word(self, _mf_body):
             _ret_mixed.add(_as_str(_mf_name))
 
     for _rf_name in _fn_by_name:

@@ -12,7 +12,7 @@ import re
 import determinism_trace as _dtrace
 from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _as_list, _as_dict, _sms_key, _as_assignstmt_node, _as_vardecl_node, _as_multiassignstmt_node
 import regex_compile
-from fire_compiler import _pair_key
+from fire_compiler import _pair_key, _as_set
 import mlir
 from mojo.middle.types import *  # noqa: F401,F403
 from mojo.middle.exprtypes import *  # noqa: F401,F403
@@ -2400,7 +2400,16 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
             try:
                 import mojo.middle.infra_infer as _ii
                 _bk = _ii._boxed_local_binding_kinds(gen, func.body)
-                _ks = _as_list(_bk.get(_as_str(vname)))
+                # The per-name kinds are a SET (`_boxed_local_binding_kinds`
+                # builds `out.setdefault(nm, set())`). `_as_list` over it
+                # read a MojoSet as a MojoList on the compiled path, so the
+                # loop below took its elements from the set's hash table
+                # (a bad `char *` into `TypeLattice.is_int`). Walk it as the
+                # set it is, typed so the iteration yields strings.
+                _ks_raw = _bk.get(_as_str(vname))
+                _ks: set = set()
+                if _ks_raw:
+                    _ks = _as_set(_ks_raw)
                 _has_int = False
                 _has_flt = False
                 for _kk in _ks:

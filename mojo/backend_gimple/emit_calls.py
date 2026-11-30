@@ -58,7 +58,7 @@ import mojo.backend_gimple.emit_calls as ggc
 # weak stub returning NULL — see runtime/fire_runtime.c _globals.)
 from mojo.middle.calls_shared import *  # noqa: F401,F403
 from mojo.middle.types import _SCALAR_INT_TYPES, _SCALAR_FLOAT_TYPES  # underscore: `import *` won't carry them
-from mojo.middle.funcs_shared import _find_symbol_home_module, param_default_pairs
+from mojo.middle.funcs_shared import _find_symbol_home_module, callee_return_slot_unknown, param_default_pairs
 from fire_compiler import _as_dict
 from mojo.middle.calls_shared import (
     _is_pointer_ctype, _null_default_pair,
@@ -13188,6 +13188,14 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         gen._word_mark_boxed(t)
         gen._word_mark_tagged(t)
         return ret_type, t
+    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and callee_return_slot_unknown(gen, _as_str(fname_raw))):
+        # A callee of another module whose return slot this compile cannot
+        # vouch for (see `callee_return_slot_unknown`): a word of unknown kind.
+        # Here, not in `lower_expr`'s CallExpr arm, because a module-qualified
+        # call (`gmp.f(x)`) is re-dispatched as a bare-name call and only
+        # reaches this point.
+        gen._word_mark_dyn(t)
     if (gimple_ctypes.TypeLattice.is_int_word(_as_str(ret_type))
             and fname_raw in getattr(gen, '_ret_refs_names', ())):
         # A refs-only return slot (stage 5c rule 1): the bare 0 IS None.

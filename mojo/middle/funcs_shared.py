@@ -1495,6 +1495,65 @@ def _definer_committed_pts(gen, qualifier: str, def_name: str,
     return list(_committed)
 
 
+def body_returns_mixed_word(gen, body) -> bool:
+    """Does the function whose body is `body` return the TAGGED WORD?
+
+    Inference decides it per BODY: `_infer_return_type` widens a return slot
+    that mixes a pointer with a value no pointer can hold (or a scalar beside
+    `None`) to `int64_t` and records the body's identity in
+    `_mixed_return_bodies`, and the return emitter then boxes every arm
+    (`return None` is the shared None box, not 0). The answer is the
+    membership test, after asking inference once for a body it has not seen,
+    so a call site emitted before the definition cannot miss it.
+
+    The one question two callers ask: `module_gen`'s per-callee name set
+    (`_ret_may_hold_mixed`, the functions of this compile), and
+    `register_module_member_value` below (the functions of a MODULE reached
+    as `<alias>.<fn>`, which the call names by C symbol, not by that set's
+    bare names)."""
+    if body is None:
+        return False
+    if gimple_exprtypes._nid(body) not in gen._mixed_return_bodies:
+        try:
+            gen._infer_return_type(body)
+        except Exception:
+            return False
+    return gimple_exprtypes._nid(body) in gen._mixed_return_bodies
+
+
+def callee_return_slot_unknown(gen, name: str) -> bool:
+    """Is `name` an unannotated function of ANOTHER module, whose return slot
+    this compile cannot vouch for?
+
+    Whether a return slot is the tagged word (`return None` is the None box,
+    not 0) is decided where the function is DEFINED, from that unit's own
+    parameter and local type tables (`_gmp_collect_boxed_return_names`). An
+    importer re-deriving it from ITS tables can answer differently for the
+    same body -- `return cands[0]` is a value word when nothing is known of
+    `cands`, and no evidence at all when the importer typed `cands` -- and a
+    sibling in an import cycle (`emit_exprs` <-> `emit_methods`) may not have
+    been decided yet. `_ret_may_hold_mixed` therefore cannot say that a
+    foreign callee is NOT tagged, and reading its None box as the pointer its
+    C type says crashed the compiled compiler (`(pick(...) or {}).get(k)`).
+
+    The honest answer for such a callee is a word of unknown kind; the caller
+    marks the result dyn so every consumer asks the runtime. Not in the
+    question: a function of the module being compiled (its own decision is
+    `_ret_may_hold_mixed`), a local of that name, an annotated return (the
+    annotation IS the C type), and a name no other module defines (an
+    ambiguous home resolves to no module, hence no definition)."""
+    if name in gen.var_types or name in getattr(gen, '_local_top_level_func_names', ()):
+        return False
+    _home = _as_dict(getattr(gen, '_imported_func_home', None) or {}).get(name)
+    if not _home:
+        return False
+    _stmts = gen._parsed_import(_as_str(_home))[2] or []
+    for _st in _stmts:
+        if isinstance(_st, FunctionDef) and _as_str(_st.name) == name:
+            return getattr(_st, 'return_type', None) is None
+    return False
+
+
 def register_module_member_value(gen, module_name: str, member_name: str):
     """`(c_symbol, defined_name)` for the module-member function VALUE
     `<alias>.<member>`, registering its extern under the C SYMBOL, or None
@@ -1514,6 +1573,30 @@ def register_module_member_value(gen, module_name: str, member_name: str):
     if _found is None:
         return None
     sym, definer, def_name, _fs = _found
+    # A member whose return slot is the tagged word (a `None` arm beside a
+    # value arm) is called by its C SYMBOL, so the bare-name set
+    # `module_gen` built (`_ret_may_hold_mixed`) never matches the call. Without
+    # the symbol in it the result is read as the pointer the callee's arms
+    # joined to and a `None` box is taken for a truthy dict
+    # (`(m.pick(c) or {}).get(k)` read the box as a MojoDict). An annotated
+    # return type is the C return type and is not a tagged word, exactly as
+    # `module_gen` skips it for this compile's own functions.
+    #
+    # The decision is recorded per body OBJECT, and `_fs` is the reader's
+    # separate parse of the definer, so it is the definer's COMPILED
+    # definition (`_module_stmts`, the objects the return emitter and
+    # `_gmp_collect_boxed_return_names` keyed) that must be asked; `_fs` is the
+    # answer only for a module this compile never lowered.
+    _def_node = _fs
+    for _ms in _as_list((getattr(gen, '_module_stmts', None) or {}).get(definer) or []):
+        if isinstance(_ms, FunctionDef) and _as_str(_ms.name) == def_name:
+            _def_node = _ms
+            break
+    if (getattr(_def_node, 'return_type', None) is None
+            and body_returns_mixed_word(gen, getattr(_def_node, 'body', None))):
+        _mixed_syms = getattr(gen, '_ret_may_hold_mixed', None)
+        if _mixed_syms is not None:
+            _mixed_syms.add(sym)
     _syms = _as_dict(gen.imported_symbols)
     if sym in _syms:
         return sym, def_name
