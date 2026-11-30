@@ -329,8 +329,16 @@ def _quick_type_raw(gen, node) -> str:
         # The own overlay is the same "is this bare name MINE" answer
         # `_lower_IdentExpr` asks before it picks a field to load, so the two
         # agree by construction.
-        if node.name in getattr(gen, '_own_global_var_types', {}):
-            return _as_str(gen._own_global_var_types[node.name])
+        # Typed presence test, as the sibling lookups below: a `getattr(gen, X, {})`
+        # default is not a real empty dict on the self-hosted path, so `name in
+        # <it>` was true for every name when the table was unset (a module with no
+        # globals) and the read below returned NULL -- `_quick_type` of any plain
+        # local came back None, `join_all([None])` was None, and the declared type
+        # of `sig` was NULL (KeyError: sig on module_loader.py).
+        _ogvt: dict = _as_dict(getattr(gen, '_own_global_var_types', None) or {})
+        _ogn: str = _as_str(node.name)
+        if _ogn in _ogvt:
+            return _as_str(_ogvt[_ogn])
         # A bare name this module IMPORTS as a module-scope global (BUG-2026-009)
         # is read through the defining module's accessor, whose declared C
         # return type is the answer `_lower_IdentExpr` itself uses for the read
