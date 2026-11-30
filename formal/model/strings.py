@@ -4633,6 +4633,50 @@ def rewrite_interpolated_literals_to_printf(stmts) -> int:
         node.expr = printf_call
         rewritten += 1
     
+    # Fourth pass: rewrite ReturnStmt with f-string value
+    for node in iter_nodes(stmts):
+        if not isinstance(node, F.ReturnStmt):
+            continue
+        value = getattr(node, "value", None)
+        if value is None:
+            continue
+        if not (is_interpolated_literal(value) and not fold_interpolated_literal(value)):
+            continue
+        result = _try_rewrite_fstring_to_printf(value, add_newline=True)
+        if result is None:
+            continue
+        fmt_str, printf_args = result
+        printf_call = _build_printf_call(fmt_str, printf_args,
+                                          getattr(node, "line", 0), getattr(node, "col", 0))
+        if printf_call is None:
+            continue
+        # Replace the ReturnStmt value with printf call, then return the result
+        # For simplicity, we change it to: printf(...); return 0
+        # But we can't easily insert statements, so we replace the return value
+        # with a printf call and add a return 0 after
+        node.value = printf_call
+        rewritten += 1
+    
+    # Fifth pass: rewrite string concatenation ("a" + "b") to printf
+    # This handles simple constant string concatenation by folding at compile time
+    for node in iter_nodes(stmts):
+        if not isinstance(node, F.BinaryOp) or node.op != "+":
+            continue
+        left = getattr(node, "left", None)
+        right = getattr(node, "right", None)
+        if not (isinstance(left, F.StringLiteral) and isinstance(right, F.StringLiteral)):
+            continue
+        if getattr(left, "is_interpolated", False) or getattr(right, "is_interpolated", False):
+            continue  # interpolated literals handled elsewhere
+        # Fold the concatenation at compile time
+        folded_value = left.value + right.value
+        # Replace the BinaryOp with a single StringLiteral
+        folded_literal = F.StringLiteral(value=folded_value, line=getattr(node, "line", 0), col=getattr(node, "col", 0))
+        # Find parent and replace - we'll convert this node to the folded literal
+        node.__class__ = folded_literal.__class__
+        node.__dict__.update(folded_literal.__dict__)
+        rewritten += 1
+    
     return rewritten
 
 

@@ -548,6 +548,11 @@ def _callee_symbol(func) -> str | None:
         return comptime_eval.specialization_name(func)
     if isinstance(func, F.IdentExpr):
         return func.name
+    if isinstance(func, F.DottedLiteral):
+        # DottedLiteral: .VariantName - an enum variant constructor call
+        # without the owning type. The formal backend has no type context to
+        # resolve these at emission time.
+        return None
     parts = []
     node = func
     while isinstance(node, F.MemberExpr):
@@ -9737,6 +9742,12 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         address) that neither the toy x86-64 path this was ported from nor
         lib/ProofLib.lean's x86-64 model describes. Saying so beats emitting
         something that runs and computes the wrong answer."""
+        import fire_compiler as F
+        if isinstance(expr, F.DottedLiteral):
+            return (f"unsupported expression DottedLiteral on the formal "
+                    f"x86-64 path: dot-relative enum variant '{expr.path}' "
+                    f"requires type context to resolve. Use the fully qualified "
+                    f"name (e.g., EnumName.{expr.path}) or a type annotation.")
         return (f"unsupported expression {type(expr).__name__} on the formal "
                 f"x86-64 path: the integer/boolean surface is lowered, "
                 f"container and string values are not")
@@ -13424,6 +13435,14 @@ ctor_field_value=self._ctor_field_value_for(name),
             # always has — the residual gap the comment above declines to close.
             if base is not None and base not in self._functions:
                 raise CodegenError(M.specialization_call_refusal(base))
+            import fire_compiler as F
+            if isinstance(e.func, F.DottedLiteral):
+                raise CodegenError(
+                    f"unsupported call target on the formal x86-64 path: "
+                    f"dot-relative enum variant '{e.func.path}' used as a "
+                    f"constructor requires type context to resolve. Use the "
+                    f"fully qualified name (e.g., EnumName.{e.func.path}) or "
+                    f"a type annotation.")
             raise CodegenError(
                 "unsupported call target on the formal x86-64 path "
                 f"(got {type(e.func).__name__})")

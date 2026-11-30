@@ -404,3 +404,58 @@ def modules() -> dict:
     empty dict.
     """
     return _admitted_value("sys.modules", {})
+
+
+# ── Accessor functions for module-level variables that cannot cross dylib boundary ─────
+# These provide an alternative to direct module variable access (which doesn't work
+# on this path because a formal value lives in frame scratch, reclaimed on return).
+# Programs can call these instead of reading `sys.argv`, `sys.path`, etc. directly.
+
+def argv_get() -> list:
+    """`sys.argv_get()`: get command-line arguments as a list.
+
+    ADMITTED: the formal target receives no command-line arguments. Returns
+    an empty list. Use this instead of `sys.argv` which cannot cross the
+    dylib boundary as a module-level variable.
+    """
+    return _admitted_value("sys.argv_get", [])
+
+
+def path_get() -> list:
+    """`sys.path_get()`: get module search path as a list.
+
+    ADMITTED: the formal target has no module search path. Returns an empty
+    list. Use this instead of `sys.path` which cannot cross the dylib
+    boundary as a module-level variable.
+    """
+    return _admitted_value("sys.path_get", [])
+
+
+def stdin_get() -> UInt64:
+    """`sys.stdin_get()`: get stdin file descriptor as a pointer.
+
+    ADMITTED: the formal target has no stdin stream object. Returns 0.
+    Use this instead of `sys.stdin` which cannot cross the dylib
+    boundary as a module-level variable.
+    """
+    return _admitted_value("sys.stdin_get", 0)
+
+
+def stdout_get() -> UInt64:
+    """`sys.stdout_get()`: get stdout file descriptor as a pointer.
+
+    ADMITTED: the formal target has no stdout stream object. Returns 0.
+    Use this instead of `sys.stdout` which cannot cross the dylib
+    boundary as a module-level variable.
+    """
+    return _admitted_value("sys.stdout_get", 0)
+
+
+def stderr_get() -> UInt64:
+    """`sys.stderr_get()`: get stderr file descriptor as a pointer.
+
+    ADMITTED: the formal target has no stderr stream object. Returns 0.
+    Use this instead of `sys.stderr` which cannot cross the dylib
+    boundary as a module-level variable.
+    """
+    return _admitted_value("sys.stderr_get", 0)

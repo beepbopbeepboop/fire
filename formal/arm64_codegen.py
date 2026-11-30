@@ -521,6 +521,11 @@ def _callee_symbol(func) -> str | None:
         return _specialization_of(func)
     if isinstance(func, F.IdentExpr):
         return func.name
+    if isinstance(func, F.DottedLiteral):
+        # DottedLiteral: .VariantName - an enum variant constructor call
+        # without the owning type. The formal backend has no type context to
+        # resolve these at emission time.
+        return None
     parts = []
     node = func
     while isinstance(node, F.MemberExpr):
@@ -4704,6 +4709,17 @@ dylib_exports: list = None, globals_base: int = None,
                 return
             self.asm.emit(encode_movz_wd_imm(0, 0))
             return
+
+        if isinstance(expr, F.DottedLiteral):
+            # DottedLiteral: .VariantName - an enum variant reference without
+            # the owning type. The formal backend has no type context to resolve
+            # these at emission time. CPython resolves them against the expected
+            # type in the surrounding context (assignment, match, etc.).
+            raise CodegenError(
+                f"unsupported expression DottedLiteral on the formal "
+                f"arm64 path: dot-relative enum variant '{expr.path}' requires "
+                f"type context to resolve. Use the fully qualified name "
+                f"(e.g., EnumName.{expr.path}) or a type annotation.")
 
         raise CodegenError(
             f"unsupported expression {type(expr).__name__} on the formal "
@@ -12122,6 +12138,13 @@ ctor_field_value=self._ctor_field_value_for(name),
         else:
             name = _callee_symbol(e.func)
         if name is None:
+            if isinstance(e.func, F.DottedLiteral):
+                raise CodegenError(
+                    f"unsupported call target on the formal arm64 path: "
+                    f"dot-relative enum variant '{e.func.path}' used as a "
+                    f"constructor requires type context to resolve. Use the "
+                    f"fully qualified name (e.g., EnumName.{e.func.path}) or "
+                    f"a type annotation.")
             raise CodegenError(
                 f"unsupported call target on the formal arm64 path "
                 f"(got {type(e.func).__name__})")
