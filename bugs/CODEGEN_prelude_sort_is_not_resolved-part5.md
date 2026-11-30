@@ -822,3 +822,26 @@ change) and rerun `sort(p)`; then `_erased_note_param_instance` must print for `
 carry the instance `as_ref` call, and the program must print `1` with no stub message. Until then the
 end-to-end output of `(t)` (`Span.as_ref: unavailable …3`) describes a stale object, not the current
 codegen.
+
+### 2026-11-30 (v) — the ROOT's `sort` elaboration does not go through the `generic_struct_paths` argument
+
+Two measurements pin the remaining stub better than (u) did:
+
+* forced rebuild (`MOJO_GEMM_FUSE=1`, which is folded into `compiler_fingerprint()`, so every
+  instantiation key changes) and the program still prints
+  `Span.as_ref: unavailable in compiled mode3`;
+* the ROOT's C does call the real instance
+  (`sort_4_ArgC_1_1_1_T_3_Int_6_origin_9_MutOrigin_6_stable_5_False (_t16);`, 16 objects), so `sort` IS
+  elaborated;
+* but instrumenting `emit_resolve._param_struct_paths` over the whole compile prints **nothing** — it
+  is never evaluated, so the call site it belongs to
+  (`emit_resolve._elaborate_generic_call`'s `el.elaborate_generic_call(…, generic_struct_paths=…)`) is
+  NOT the path that elaborates the root's `sort(p)`. The instances therefore get no
+  `generic_struct_paths`, `Span` is unregistered in `_insertion_sort`'s TU, and `span.as_ref()` composes
+  the builtin name there — which is exactly the object (u) localised.
+
+So the remaining work is: find the ROOT acceptance path that elaborates a prelude generic
+(`sort` is registered through `_PRELUDE_GENERICS` → `_register_imported_generics` → some arm of
+`_lower_call`) and give it the same `generic_struct_paths=_param_struct_paths(...)` argument. The
+helper and the plumbing already exist and are verified (a unit built in process with that argument
+emits the instance `as_ref` call and no builtin one); only this second call site is missing.
