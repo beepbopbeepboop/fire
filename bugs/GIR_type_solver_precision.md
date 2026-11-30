@@ -705,10 +705,12 @@ Closure acceptance: section 8.
 - Tests: test_tsolve (82), test_return_disagreement, test_import_cycle_sigs, test_global_homonym_struct
   (struct, container, scalar), test_module_global_attr_read. Registry self-test 482/0 at the last check.
 - OPEN BUGS (each has a bugs/ doc with its evidence and next step):
-  * bugs/CODEGEN_import_name_resolves_to_a_same_named_class_elsewhere.md: two attempts reverted;
-    the constructor's C name is not chosen where the attempts looked.
-  * bugs/CODEGEN_global_c_type_depends_on_shared_state.md: the module-level unpacking store is fixed;
-    the audit of the other bare-name readers remains.
+  * (FIXED 327218aae) a bare imported class name constructed the class a same-named module had
+    registered first; the constructor now resolves through the importing module's own
+    `from M import K` home. Pinned by `test_import_class_name_collision.py`.
+  * (FIXED f3d11d7a3) a module global's C type read the shared, bare-name-keyed tables; the owner's
+    own conclusion now wins for every kind (narrow scalars and struct pointers included). The
+    regression is `test_global_homonym_struct.py`'s four kind pairs.
   * bugs/GATE_selfhost_and_mojoc_link_failures.md: `make gate` fails in `mojoc` and `selfhost`
     (`WordFacts`); the pre-session check on 91140cc58 is pending.
   * (FIXED 52e02dc2d) the three `MojoList * + double` errors; reproduced by an

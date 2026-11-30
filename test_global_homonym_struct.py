@@ -10,7 +10,7 @@ prints.
 
 The matrix covers every KIND PAIR a homonym can be, because each one takes a different rule of
 `GimpleGen._own_overlay_global_ctype` and the ones left uncovered were the ones that stayed wrong
-(bugs/CODEGEN_global_c_type_depends_on_shared_state.md):
+(fixed in f3d11d7a3):
 
     BOX    struct pointer vs struct pointer    (rule 5: the owner's pointer wins)
     NAME   container vs scalar                 (rules 2/4: own scalar wins, own container boxes)

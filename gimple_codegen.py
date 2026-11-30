@@ -5306,7 +5306,7 @@ class GimpleGen:
         if (cdecl is not None and TypeLattice.ends_in_star(cdecl)
                 and (TypeLattice.is_set(cdecl) or TypeLattice.is_dict(cdecl) or TypeLattice.is_list(cdecl))):
             return cdecl
-        # Rule 2, WIDENED 2026-11-30 (bugs/CODEGEN_global_c_type_depends_on_shared_state.md):
+        # Rule 2, WIDENED 2026-11-30 (the homonym-global type bug, fixed in f3d11d7a3):
         # an own-conclusion that is NOT a pointer wins over the shared cdecl for
         # EVERY such kind, not only the py-scalar four. `is_py_scalar` covers
         # `int64_t`/`double`/`_Bool`/`char *`, and the narrowing left every
