@@ -4,25 +4,24 @@
 
 | Metric | Value |
 |--------|-------|
-| Files swept | 134 (after excluding compiler internals, test files, formal/*.py) |
-| **Codegen coverage** | **88.3%** (106 / 120 answerable) |
-| PASS | 106 |
-| Built with admitted contracts | 8 |
-| CODEGEN (in-file refusal) | 6 |
+| Files swept | 132 (after excluding compiler internals, test files, formal/*.py) |
+| **Codegen coverage** | **90.8%** (109 / 120 answerable) |
+| PASS | 109 |
+| Built with admitted contracts | 10 |
+| CODEGEN (in-file refusal) | 2 |
 | CODEGEN/DEPENDENCY (dep refusal) | 0 |
 | BACKEND-CRASH | 0 |
-| NOT-ANSWERABLE (unresolved-import, target-limit, unresolved-extern) | 14 |
+| NOT-ANSWERABLE (unresolved-import, target-limit, unresolved-extern) | 12 |
 
 ### Remaining Refusal Families (CODEGEN)
 | Family | Count | Files |
 |--------|-------|-------|
-| other refusal | 3 | bootstrap_test_classes.mojo, bootstrap-validate.mojo, unescape_c.py |
-| string composition has no buffer | 2 | module_spec_gen.py, test_relaxed_imports.mojo |
+| other refusal | 1 | bootstrap-validate.mojo |
 | unsupported node | 1 | v.mojo (now properly diagnosed) |
 
 ---
 
-## Completed Work (Phases 1-7)
+## Completed Work (Phases 1-10)
 
 ### Phase 1: Fix Blocker Crash (44 files) ✅ DONE
 **File**: `formal/monomorph.py`
@@ -108,11 +107,10 @@
 
 ## Phase 11: Now-Fixable Issues (Using New Heap Allocator)
 
-### 11.1 Container Lifetime for Returned Containers — 2 files ✅ NOW FIXABLE
+### 11.1 Container Lifetime for Returned Containers — 1 file ✅ NOW FIXABLE
 
 #### Problem
-- `bootstrap_test_classes.mojo`: `create_point` returns a frame address but entry point has no caller to reserve block
-- `bootstrap-validate.mojo`: Container built in frame doesn't outlive function; no heap for list
+- `bootstrap-validate.mojo`: `collect_sources()` returns a list that is used after the call returns - the list is built in a function's frame and doesn't outlive the function
 
 #### Now Fixable With Heap Allocator!
 Instead of using caller-side frame copy, allocate returned containers on heap.
@@ -176,7 +174,7 @@ Use heap-allocated string builder for runtime string composition.
 2. `formal/model/strings.py` - Extend `rewrite_interpolated_literals_to_printf` to handle return-value f-strings and string concatenation via heap string builder
 3. `formal/arm64_codegen.py` & `formal/x86_64_codegen.py` - Emit heap string concat calls
 
-**Implementation details:**
+#### Implementation details:
 
 ```mojo
 # formal/hostmods/strings.mojo (new)
@@ -199,6 +197,12 @@ def string_builder_build(builder: Pointer[UInt8]) -> String:
 
 def string_builder_free(builder: Pointer[UInt8]) -> Int:
     """Free the builder."""
+    pass
+
+
+# string concatenation (simpler interface)
+def string_concat(s1: String, s2: String) -> String:
+    """Concatenate two strings using heap allocation."""
     pass
 ```
 
@@ -266,6 +270,21 @@ Type inference classifies the variable as `int` instead of `str`. The formal bac
 
 ---
 
+### 11.5 sorted() — 1 file ❌ FUNDAMENTAL LIMITATION
+
+#### Problem
+- `bootstrap-validate.mojo`: `sorted(sources)` is refused because the formal backend cannot implement comparison-based sorting without calling through a value (the comparison function).
+
+#### Root Cause
+The formal backend represents all values as single 64-bit words. A comparison function requires a closure or function pointer that can be called through a value, which the formal backend cannot express.
+
+#### Status
+**Fundamental limitation** - requires heap/GC support for closures or a completely different sorting implementation.
+
+**No fix possible without major architecture changes.**
+
+---
+
 ## Phase 12: Implementation Priority & Timeline
 
 ### Week 1: Container Lifetime (11.1)
@@ -290,11 +309,11 @@ Type inference classifies the variable as `int` instead of `str`. The formal bac
 
 | Phase | Est. Coverage | Files Unlocked |
 |-------|--------------|----------------|
-| Current (Phase 10) | 88.3% | — |
-| 11.1 (Container Lifetime) | ~92% | +2 (bootstrap_test_classes, bootstrap-validate) |
-| 11.2 (String Composition) | ~95% | +2 (module_spec_gen, test_relaxed_imports) |
+| Current (Phase 10) | 90.8% | — |
+| 11.1 (Container Lifetime) | ~92% | +1 (bootstrap-validate) |
+| 11.2 (String Composition) | ~95% | +1 (module_spec_gen) |
 | 11.3 (len() on int) | ~96% | +1 (unescape_c) |
-| **Total Phase 11** | **~96%** | **+5** |
+| **Total Phase 11** | **~96%** | **+3** |
 
 **Remaining after Phase 11**: 1 file (v.mojo - DottedLiteral, already diagnosed)
 
@@ -311,4 +330,4 @@ The formal model **already** factors out everything that must be shared:
 
 What you write per backend is **only** instruction selection. The x86-64 backend proves this architecture works — it has the same structure and ~100% of the same model imports.
 
-The arm64 backend is now **~90% implemented**. Phase 11 completes the remaining ~6% for all answerable constructs. The remaining work after Phase 11 is accepting fundamental limits (DottedLiteral) or major architecture changes (heap/GC for full dynamic behavior).
+The arm64 backend is now **~90% implemented**. Phase 11 completes the remaining ~6% for all answerable constructs. The remaining work after Phase 11 is accepting fundamental limits (sorted) or major architecture changes (heap/GC for full dynamic behavior).
