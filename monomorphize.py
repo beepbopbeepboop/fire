@@ -1267,9 +1267,14 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # diagnostics travel with the object so a caller that calls the method can raise.
         _asserts_bytes['data'] = json.dumps(
             dict(getattr(gen, '_deferred_method_asserts', None) or {}), sort_keys=True).encode()
-        if _sib:
+        if _sib or gen._link_objects:
             # Every object this body's nested instantiations produced: the caller
-            # links them, because this `.o` only declares the callees.
+            # links them, because this `.o` only declares the callees. Recorded
+            # for ANY unit that produced one, not only for a template calling a
+            # sibling generic: a unit that materialized a generic STRUCT (a
+            # `Span[X, o]` parameter annotation, part 5's step 4) produces one
+            # there too, and losing that record left the struct's object off the
+            # link line (measured: 0 Span symbols defined, three undefined).
             _links_data['links'] = json.dumps(list(gen._link_objects)).encode()
         cfile, ofile = os.path.join(wd, mangled + '.c'), os.path.join(wd, mangled + '.o')
         with open(cfile, 'w') as f:
@@ -1336,17 +1341,20 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
                 f'elaborator expansion is {ELAB_DEPTH[0]} levels deep - '
                 f'infinite recursion?')
         obj, hit = cas.get_or_build(key, '.o', build)
-        if _sib:
-            if hit and cas.lookup(key, '.links') is None:
-                # A `.o` with no link record (a crash between the two publishes,
-                # or an entry from before the record existed): the object alone
-                # cannot say what it must link against, so build it again.
-                obj = cas.publish(key, '.o', build())
-            if 'links' in _links_data:
-                cas.publish(key, '.links', _links_data['links'])
-            if links_out is not None:
-                with open(cas.lookup(key, '.links'), 'rb') as f:
-                    links_out.extend(json.loads(f.read().decode()))
+        if _sib and hit and cas.lookup(key, '.links') is None:
+            # A SIBLING-calling `.o` with no link record (a crash between the two
+            # publishes, or an entry from before the record existed): the object
+            # alone cannot say what it must link against, so build it again.
+            obj = cas.publish(key, '.o', build())
+        if 'links' in _links_data:
+            cas.publish(key, '.links', _links_data['links'])
+        if links_out is not None:
+            _links_path = cas.lookup(key, '.links')
+            if _links_path is not None:
+                with open(_links_path, 'rb') as f:
+                    for _lo in json.loads(f.read().decode()):
+                        if _lo not in links_out:
+                            links_out.append(_lo)
         if not hit:
             # First build of this instantiation, and it genuinely needed a
             # coroutine unit: publish it now (build() already ran above).

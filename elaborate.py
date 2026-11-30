@@ -4177,11 +4177,16 @@ class Elaborator:
         # method body) would bind to a weak stub that fails at run time.
         _imports = (_instance_import_text(module_src, concrete)
                     + _instance_comptime_text(module_src, concrete))
+        # The objects THIS instance's own methods call (a struct method whose
+        # parameter/annotation materialized another generic struct): the `.o`
+        # only declares them, so the caller must link them too.
+        _deps: list = []
         mangled, obj, _hit, cpp_obj = mm.instantiate(tmpl, targs, gcc=self.gcc,
                                                      nested_defs=nested_defs,
                                                      renames=renames,
                                                      conformance_bases=_where_conformance_bases(module_src),
-                                                     import_text=_imports)
+                                                     import_text=_imports,
+                                                     links_out=_deps)
         fields, methods, anns = _struct_layout_anns(_imports + concrete, mangled)
         # `symbols`: what the TU ACTUALLY defined (`nm`). The caller registers
         # its externs and its `func_return_types` keys from this rather than
@@ -4194,7 +4199,7 @@ class Elaborator:
         symbols = sorted(_defined_symbols(obj)) if obj else []
         return {'name': mangled, 'fields': fields, 'methods': methods,
                 'anns': anns, 'object': obj, 'cpp_object': cpp_obj,
-                'symbols': symbols,
+                'symbols': symbols, 'nested_objects': _deps,
                 'deferred_asserts': mm.deferred_asserts(mangled)}
 
     def elaborate_generic_struct_inferred(self, module_src: str, struct_name: str,

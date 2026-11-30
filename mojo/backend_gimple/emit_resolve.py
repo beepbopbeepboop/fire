@@ -4991,6 +4991,16 @@ def _register_generic_struct(gen, base_name, info, type_args=None):
         _ei.setdefault((_as_str(base_name), tuple(str(a) for a in type_args)), name)
     if info['object'] not in gen._link_objects:
         gen._link_objects.append(info['object'])
+    # The objects this instance's own methods call (a struct method that
+    # materialized another generic struct): its `.o` only declares them. Without
+    # this the Span instance materialized for a `Span *` parameter never reached
+    # the top-level link line — measured as 0 Span symbols defined with three
+    # undefined.
+    for _nobj in info.get('nested_objects') or ():
+        if _nobj and _nobj not in gen._link_objects:
+            gen._link_objects.append(_nobj)
+            if str(_nobj).endswith('.cpp.o'):
+                gen._link_needs_cxx = True
     cpp_obj = info.get('cpp_object')
     if cpp_obj is not None and cpp_obj not in gen._link_objects:
         gen._link_objects.append(cpp_obj)
