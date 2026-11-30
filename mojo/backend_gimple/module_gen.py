@@ -7421,7 +7421,9 @@ def _gmp_struct_params_from_observations(self, _STRUCT_FALLBACKS: list[str], _fn
         if not fn:
             continue
         ann: dict = {}
-        for _an_pn, _an_pt in (fn.params or []):
+        # FunctionDef.params is always a list; iterate it directly. The `or []`
+        # guard on the self-hosted path read a bad list header (mojo_list_get_int).
+        for _an_pn, _an_pt in fn.params:
             if _an_pt is not None:   # presence only; see the note at `_gmp_scalar_params_from_observations`
                 ann[_as_str(_an_pn)] = True
         # A METHOD RECEIVER, a direct argument to a struct CONSTRUCTOR call,
@@ -13073,7 +13075,9 @@ def _gmp_scalar_params_from_observations(self, _fn_by_name: dict, _scalar_obs: d
         if not fn:
             continue
         ann: dict = {}
-        for _an_pn, _an_pt in (fn.params or []):
+        # FunctionDef.params is always a list; iterate it directly. The `or []`
+        # guard on the self-hosted path read a bad list header (mojo_list_get_int).
+        for _an_pn, _an_pt in fn.params:
             if _an_pt is not None:   # presence only; see the note at `_gmp_scalar_params_from_observations`
                 ann[_as_str(_an_pn)] = True
         for pname in sorted(pmap):
