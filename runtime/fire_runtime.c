@@ -18,9 +18,7 @@
 #include <fcntl.h>
 #include <execinfo.h>
 #include <signal.h>
-#include <setjmp.h>
 #include <unistd.h>
-#include <sys/mman.h>
 static void _bm_segv(int sig) {
     void *_bt[24]; int _n = backtrace(_bt, 24);
     char _msg[64]; int _m = snprintf(_msg, sizeof(_msg), "BACKTRACE signal=%d\n", sig);
@@ -37,7 +35,14 @@ __attribute__((constructor)) static void _bm_install(void) {
 #include <errno.h>
 #include <dirent.h>
 #if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <mach-o/getsect.h>
 #include <malloc/malloc.h>
+#elif defined(__linux__)
+#include <link.h>
+#endif
+#if defined(__APPLE__)
 #define MOJO_MALLOC_USABLE_SIZE(p) malloc_size(p)
 #define MOJO_HAVE_MALLOC_USABLE_SIZE 1
 #elif defined(__linux__)
@@ -2906,65 +2911,109 @@ static int _mojo_ptr_shaped(int64_t addr) {
  *
  * Both requirements are what a C string LITERAL fails and a struct pointer
  * never does, which is exactly why mojo_boxed_is_str must not call this. */
-/* Signal handler for protecting malloc_usable_size against SIGSEGV on .rodata */
-static sigjmp_buf _malloc_usable_size_jmp;
-static volatile sig_atomic_t _malloc_usable_size_crashed = 0;
+/* Is `u` inside a segment of a loaded image? Used to keep the size API off
+ * addresses that are not heap blocks. Mach-O (macOS): `malloc_size` returns 0
+ * for a non-heap pointer, so only the read-only string sections matter, and
+ * those are what `ro_only` asks for. ELF (Linux): glibc's `malloc_usable_size`
+ * reads the chunk header at p-8 and so can fault or return garbage on a
+ * .rodata literal; there every PT_LOAD of every image is checked. */
+#if defined(__linux__)
+struct _mojo_img_probe { uint64_t u; int ro_only; int hit; };
+static int _mojo_img_phdr_cb(struct dl_phdr_info *info, size_t size, void *data)
+{
+    struct _mojo_img_probe *p = (struct _mojo_img_probe *)data;
+    (void)size;
+    for (int i = 0; i < info->dlpi_phnum; i++) {
+        const ElfW(Phdr) *ph = &info->dlpi_phdr[i];
+        if (ph->p_type != PT_LOAD) continue;
+        if (p->ro_only && (ph->p_flags & PF_W)) continue;
+        uint64_t lo = (uint64_t)info->dlpi_addr + ph->p_vaddr;
+        if (p->u >= lo && p->u < lo + ph->p_memsz) { p->hit = 1; return 1; }
+    }
+    return 0;
+}
+#endif
 
-static void _malloc_usable_size_sigsegv_handler(int sig) {
-    _malloc_usable_size_crashed = 1;
-    siglongjmp(_malloc_usable_size_jmp, 1);
+static int _mojo_in_static_image(uint64_t u, int ro_only)
+{
+#if defined(__APPLE__)
+    if (!ro_only) return 0;   /* malloc_size is safe on any address: no check needed */
+    /* A string literal can land in any non-executable section of __TEXT (ASan
+     * places one outside __cstring/__const), so the test is "inside the image's
+     * __TEXT segment and not inside one of its executable sections". Function
+     * text is excluded, so a boxed function pointer is never a string. */
+    uint32_t n = _dyld_image_count();
+    for (uint32_t i = 0; i < n; i++) {
+        const struct mach_header_64 *h =
+            (const struct mach_header_64 *)_dyld_get_image_header(i);
+        if (!h) continue;
+        uint64_t slide = (uint64_t)_dyld_get_image_vmaddr_slide(i);
+        const struct load_command *lc = (const struct load_command *)(h + 1);
+        for (uint32_t c = 0; c < h->ncmds; c++) {
+            if (lc->cmd == LC_SEGMENT_64) {
+                const struct segment_command_64 *seg = (const struct segment_command_64 *)lc;
+                if (strcmp(seg->segname, "__TEXT") == 0) {
+                    uint64_t lo = seg->vmaddr + slide, hi = lo + seg->vmsize;
+                    if (u >= lo && u < hi) {
+                        int in_code = 0;
+                        const struct section_64 *sec =
+                            (const struct section_64 *)(seg + 1);
+                        for (uint32_t k = 0; k < seg->nsects; k++) {
+                            uint32_t attr = sec[k].flags & SECTION_ATTRIBUTES;
+                            if (attr & (S_ATTR_PURE_INSTRUCTIONS | S_ATTR_SOME_INSTRUCTIONS)) {
+                                uint64_t clo = sec[k].addr + slide;
+                                if (u >= clo && u < clo + sec[k].size) { in_code = 1; break; }
+                            }
+                        }
+                        if (!in_code) return 1;
+                    }
+                }
+            }
+            lc = (const struct load_command *)((const char *)lc + lc->cmdsize);
+        }
+    }
+    return 0;
+#elif defined(__linux__)
+    struct _mojo_img_probe probe = { u, ro_only, 0 };
+    dl_iterate_phdr(_mojo_img_phdr_cb, &probe);
+    return probe.hit;
+#else
+    (void)u; (void)ro_only;
+    return 0;
+#endif
 }
 
+/* The size of the live heap block holding `u`, or 0 if `u` is not one. The
+ * one call site for the size API. On Linux an address inside a loaded image
+ * is refused before the call (see _mojo_in_static_image). Stack and mmap
+ * addresses are not refused on Linux: that gap existed before the .rodata
+ * crash and is unchanged here. */
+static size_t _mojo_heap_block_size(uint64_t u)
+{
+#if defined(__linux__)
+    if (_mojo_in_static_image(u, 0)) return 0;
+    return MOJO_MALLOC_USABLE_SIZE((void *)(intptr_t)u);
+#elif MOJO_HAVE_MALLOC_USABLE_SIZE
+    return MOJO_MALLOC_USABLE_SIZE((void *)(intptr_t)u);
+#else
+    (void)u;
+    return 0;
+#endif
+}
+
+/* Can `addr` be the address of a codegen-emitted struct, i.e. is it safe to
+ * read an `int64_t __mojo_type_id` at offset 0? Beyond _mojo_ptr_shaped, the
+ * read needs an 8-byte aligned address and a live heap block of at least 8
+ * bytes. The size requirement is an ASan-confirmed guard: a 1-byte strdup'd
+ * string is an aligned, pointer-shaped heap address that would otherwise be
+ * read 7 bytes past its allocation. A registered string literal is in no
+ * heap block and returns 0 here. */
 static int _mojo_tagged_addr_ok(int64_t addr)
 {
     uint64_t u = (uint64_t)addr;
     if (!_mojo_ptr_shaped(addr)) return 0;
     if (u & 7ULL) return 0;
-    /* String literals in .rodata are registered in _reg_str. They pass the
-     * shape/alignment checks above but are not heap allocations, so
-     * malloc_usable_size would crash. Reject them early. */
-    if (_pr_has(&_reg_str, u)) return 0;
-#if MOJO_HAVE_MALLOC_USABLE_SIZE
-    /* The range/alignment checks above only rule out small-int/None/
-     * struct-type-tag values — they do NOT guarantee `addr` points at an
-     * allocation big enough to hold the 8-byte tag read below. A real,
-     * ASan-confirmed heap-buffer-overflow: a generic dataclass-field
-     * walker (e.g. fire_compiler.py's `_scan_yield_bearing`, called with
-     * an unannotated/erased `node` parameter) recurses into every field
-     * of an AST node, including plain `str`/`int` scalar fields, not
-     * just child nodes — a short `char *` string (as little as 1 byte,
-     * heap-allocated via `mojo_regex_substr`/`strdup`) is a perfectly
-     * valid, 8-byte-aligned heap pointer that PASSES the checks above,
-     * so `isinstance(<that string>, SomeStruct)` read 3+ bytes past its
-     * allocation. `malloc_size`/`malloc_usable_size` answers "how big is
-     * the allocation actually holding this pointer" in O(1) (no scan),
-     * so reject anything too small for a genuine tagged-struct header
-     * instead of trusting range/alignment alone.
-     *
-     * However, `malloc_usable_size` may crash (SIGSEGV) on string literals
-     * in .rodata that are not heap allocations. The check above handles
-     * registered literals; this SIGSEGV handler is a safety net for any
-     * unregistered ones that slip through. */
-
-    struct sigaction old_sa, new_sa;
-    new_sa.sa_handler = _malloc_usable_size_sigsegv_handler;
-    sigemptyset(&new_sa.sa_mask);
-    new_sa.sa_flags = SA_NODEFER;
-    sigaction(SIGSEGV, &new_sa, &old_sa);
-
-    size_t sz = 0;
-    if (sigsetjmp(_malloc_usable_size_jmp, 1) == 0) {
-        _malloc_usable_size_crashed = 0;
-        sz = MOJO_MALLOC_USABLE_SIZE((void *)(intptr_t)addr);
-    } else {
-        /* Crash in malloc_usable_size -> not a valid heap allocation */
-        sigaction(SIGSEGV, &old_sa, NULL);
-        return 0;
-    }
-    sigaction(SIGSEGV, &old_sa, NULL);
-
-    if (sz < sizeof(int64_t)) return 0;
-#endif
+    if (_mojo_heap_block_size(u) < sizeof(int64_t)) return 0;
     return 1;
 }
 
@@ -3069,15 +3118,12 @@ int mojo_boxed_is_str(int64_t v) {
      * `_reg_str`'s comment for why a shape/alignment test cannot replace a
      * positive membership and for the `malloc_size` history. */
     if (_pr_has(&_reg_str, (uint64_t)v)) return 1;
-    if (MOJO_HAVE_MALLOC_USABLE_SIZE) {
-        /* Protect against malloc_usable_size crashing on string literals
-         * in .rodata that are not heap allocations. First check if the
-         * pointer is a registered string literal. */
-        if (_pr_has(&_reg_str, (uint64_t)v)) return 1;
-        /* Skip malloc_usable_size check to avoid crashes on .rodata string literals.
-         * Only registered strings are recognized as strings. */
-        return 0;
-    }
+    /* An unregistered string literal lives in the image's read-only data. */
+    if (_mojo_in_static_image((uint64_t)v, 1)) return 1;
+    if (_mojo_heap_block_size((uint64_t)v) > 0)
+        /* ...unless the live block is a struct instance (see
+         * `_reg_struct_tag`): a struct handle is not a string. */
+        return !_mojo_is_struct_word(v);
     return 0;
 }
 
@@ -11541,34 +11587,27 @@ char *mojo_repr_str(char *s) {
      * own repr() once self-hosted-compiled and diffed against the
      * interpreted stage1 dump. */
     if (!s) s = "";
-    /* First check if this is a registered string literal. If so, it's a
-     * plain string and not a struct instance, so skip the tagged-addr check.
-     * This prevents malloc_usable_size from crashing on .rodata string literals. */
-    if (_pr_has(&_reg_str, (uint64_t)(intptr_t)s)) {
-        /* It's a registered string literal - treat as plain string */
-    } else {
-        /* Check if this is actually an instance of a run-time class. Guard the
-         * 8-byte magic read with _mojo_tagged_addr_ok: a plain string (especially
-         * a short malloc'd one) is a valid char* but may be smaller than 8 bytes
-         * or otherwise unreadable as an int64_t, and reading past it is a real
-         * heap-buffer-overflow (caught by ASan in the container-key repr path). An
-         * instobj is a heap struct large enough to hold its header, so it always
-         * passes the check. */
-        {
-            int64_t addr = (int64_t)(intptr_t)s;
-            if (_mojo_tagged_addr_ok(addr)) {
-                int64_t magic = *(int64_t *)(intptr_t)addr;
-                if (magic == MOJO_INSTOBJ_MAGIC) {
-                    int64_t tag = *(int64_t *)(intptr_t)(addr + 8);
-                    MojoClassRec *c = _class_find(tag);
-                    if (c) {
-                        char *cname = *(char **)((char *)c + 8);
-                        if (cname) {
-                            char *buf = malloc(256);
-                            snprintf(buf, 256, "<%s object at 0x%" PRIx64 ">",
-                                     cname, addr);
-                            return buf;
-                        }
+    /* Check if this is actually an instance of a run-time class. Guard the
+     * 8-byte magic read with _mojo_tagged_addr_ok: a plain string (especially
+     * a short malloc'd one) is a valid char* but may be smaller than 8 bytes
+     * or otherwise unreadable as an int64_t, and reading past it is a real
+     * heap-buffer-overflow (caught by ASan in the container-key repr path). An
+     * instobj is a heap struct large enough to hold its header, so it always
+     * passes the check. */
+    {
+        int64_t addr = (int64_t)(intptr_t)s;
+        if (_mojo_tagged_addr_ok(addr)) {
+            int64_t magic = *(int64_t *)(intptr_t)addr;
+            if (magic == MOJO_INSTOBJ_MAGIC) {
+                int64_t tag = *(int64_t *)(intptr_t)(addr + 8);
+                MojoClassRec *c = _class_find(tag);
+                if (c) {
+                    char *cname = *(char **)((char *)c + 8);
+                    if (cname) {
+                        char *buf = malloc(256);
+                        snprintf(buf, 256, "<%s object at 0x%" PRIx64 ">",
+                                 cname, addr);
+                        return buf;
                     }
                 }
             }

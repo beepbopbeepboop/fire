@@ -608,6 +608,32 @@ static void test_boxed_str_discrimination(void) {
     }
 }
 
+/* The string predicates must not depend on registration for heap strings, and
+ * must still see an unregistered string literal in the image's read-only data
+ * as a string. A registry-only rule (the regressed 8016b11a9) answered "not a
+ * string" for every heap string nobody registered. */
+static void test_str_predicates_heap_and_literal(void) {
+    /* a heap string, however short, is a string */
+    char *h1 = strdup("x");
+    char *h2 = strdup("");
+    char *h3 = strdup("a longer heap string");
+    assert(mojo_boxed_is_str((int64_t)(intptr_t)h1) == 1);
+    assert(mojo_boxed_is_str((int64_t)(intptr_t)h2) == 1);
+    assert(mojo_boxed_is_str((int64_t)(intptr_t)h3) == 1);
+    /* an unregistered literal in .rodata is a string (no registration needed) */
+    static const char *lit = "unregistered literal";
+    assert(mojo_boxed_is_str((int64_t)(intptr_t)lit) == 1);
+    /* the tag test is exactly "the allocator's own usable size is >= 8":
+     * glibc and macOS round a 2-byte string up, ASan reports the request */
+    assert(_mojo_tagged_addr_ok((int64_t)(intptr_t)h1)
+           == (MOJO_MALLOC_USABLE_SIZE(h1) >= 8));
+    /* a literal is not a heap block, so it never passes the tag test */
+    assert(_mojo_tagged_addr_ok((int64_t)(intptr_t)lit) == 0);
+    /* a bare integer in the window is in no image and no heap block */
+    assert(mojo_boxed_is_str(3000000000LL) == 0);
+    free(h1); free(h2); free(h3);
+}
+
 /* A CONTAINER used as a dict key keys by its VALUE
  * (CODEGEN_tuple_dict_key_hashed_by_address). This is the runtime
  * half of that fix and it is here rather than only in the gimple runner
@@ -838,6 +864,7 @@ int main(int argc, char **argv) {
     GROUP("dict_container_keys", test_dict_container_keys)
     GROUP("type_tag", test_type_tag_read)
     GROUP("boxedstr", test_boxed_str_discrimination)
+    GROUP("boxedstr", test_str_predicates_heap_and_literal)
     GROUP("boxkinds", test_box_kinds)
 #undef GROUP
     if (!ran) { fprintf(stderr, "no such group: %s\n", only); return 2; }
