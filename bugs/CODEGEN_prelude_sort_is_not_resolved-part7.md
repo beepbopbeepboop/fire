@@ -77,11 +77,42 @@ built through `gimple_codegen.compile_linked` emits
 
 with **0** instantiation objects on the link line, and the program prints
 `sort: unavailable in compiled mode3`. So an explicit `from std.builtin.sort import sort` does NOT
-register the generic for elaboration at its call site — exactly the case this doc says must be fixed
-here if it does not work. The registration itself is present (`_register_imported_generics` runs
-`_find_generic_source('std.builtin.sort', 'sort')`), so the decline is in the CALL path: an inferred
-`sort(p)` whose argument is a `MojoList *` must bind `Span[T, origin]` from the caller's proven
-`List[Int]` proof (`_proven_list_locals` → `List[Int]`, `_unify_param_ann`'s Span arm), and on this
-tree it does not. Next round starts there (it is cheap to measure: `elaborate.infer_type_args` with
-`['MojoList *']`/`['List[Int]']` against `extract_fn_source(sort_src, 'sort', arg_count=1)`), and only
-then does part 5's remaining work unblock the Done-when program.
+elaborate the generic at its call site — exactly the case this doc says must be fixed here if it does
+not work.
+
+**Root cause measured 2026-11-30 (and it is NOT the registration).** Instrumenting the compile shows:
+
+* `_register_imported_generics` DOES register it — probed at the call site itself: `'sort' in
+  gen._imported_generics` is `True` and `sorted(gen._imported_generics)` is `['sort']` on the
+  statement that calls it. (An earlier reading of "`_imported_generics` is empty" was an artifact:
+  `_run_pipeline` clears every per-instance `_`-prefixed dict on the returned gen after emission, by
+  design, so the dict read off a finished compile says nothing.)
+* `_lower_call` is never reached: with `emit_calls._lower_call` wrapped, the only call it saw in this
+  program was the `List(...)` constructor. The statement's emission is the ExprStmt fast path
+  (`emit_stmts._gen_stmt_ExprStmt`), whose gate is
+  `name in gen._imported_generics and not gen._locally_binds_name(name)`, and the SECOND half is
+  False: `_locally_binds_name` answers True for a name in `gen._own_imported_func_home`, which is
+  exactly what `from std.builtin.sort import sort` puts in it. The guard's own docstring says it is
+  for "a parameter or local shadowing the template" — an imported generic is not a shadow, so the
+  fast path can never elaborate an IMPORTED generic called in statement position, for any module.
+* Binding is not the wall: `elaborate.extract_fn_source(sort_src, 'sort', arg_count=1)` +
+  `infer_type_args(['MojoList *'], ['List[Int]'])` returns `['Int', 'MutOrigin', 'False']`, and
+  `infer_type_args(['Span *'], ['Span[Int, MutOrigin]'])` the same. So once the call reaches the
+  elaborator the one-argument instance is decided.
+
+### Exact next step (in order)
+
+1. Narrow that gate to what its docstring says: a name is excluded only when it is a LOCAL/PARAMETER
+   of the function being emitted (`gen.var_types`) or a top-level def of this module
+   (`_local_top_level_func_names`) — not when this module's own from-import bound it. A one-line
+   predicate; `_own_imported_func_home` must stop counting as "shadowed".
+2. Measure the blast radius BEFORE landing: the same gate exists in `_lower_call`'s `_gen` arm, whose
+   success path REFUSES an in-process (single-unit) compile
+   (`_refuse_in_process_bracket_call`), so every stdlib module that calls an imported generic bare in
+   statement position would move from "weak stub, compiles" to "refusal" under `compile_stdlib.py`.
+   The check is `compile_stdlib.py`'s PASSED/FAILED plus the `skip <module>:` count of
+   `build_stdlib_dylib.py`, both before and after, plus `test_gimple.py` and
+   `test_gimple_runner.py`.
+3. Only then register `'sort': 'std.builtin.sort'` in `_PRELUDE_GENERICS`, which is the point where
+   part 5's Span work is also required: without it the instance's `Span_as_ref`/`unsafe_ptr` calls
+   are the honest weak stubs, and `sort(p)` would sort nothing while printing no message.
