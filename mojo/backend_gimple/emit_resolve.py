@@ -2370,7 +2370,8 @@ def _new_val(gen, ctype: str, rhs: str) -> str:
     # produce identical streams and diff lands on the first real divergence.
     # Dead branch when MOJO_TRACE is unset (the default).
     if _dtrace.enabled():
-        _dtrace.note(_dtrace.str_hash(_as_str(ctype)) ^ _dtrace.str_hash(rhs))
+        _dtrace.note_text(_dtrace.str_hash(_as_str(ctype)) ^ _dtrace.str_hash(rhs),
+                          'val ' + _as_str(ctype) + ' | ' + rhs)
     t = gen._new_temp(ctype)
     # GIMPLE strict mode: a bare integer literal (e.g. `0`) is typed
     # plain 'int' by the C frontend; assigning it to a temp declared
@@ -2582,7 +2583,8 @@ def _rt_call(gen, ret_type: str, fname: str, args: list) -> str:
     fixed: list = _rt_args(gen, fname, args)
     rhs: str = fname + ' (' + ', '.join(fixed) + ')'
     if _dtrace.enabled():
-        _dtrace.note(_dtrace.str_hash(_as_str(ret_type)) ^ _dtrace.str_hash(rhs))
+        _dtrace.note_text(_dtrace.str_hash(_as_str(ret_type)) ^ _dtrace.str_hash(rhs),
+                          'call ' + _as_str(ret_type) + ' | ' + rhs)
     t: str = gen._new_temp(ret_type)
     ginf.note_call_result(gen, t, fname)
     build.call_into(gen, t, fname, fixed)
