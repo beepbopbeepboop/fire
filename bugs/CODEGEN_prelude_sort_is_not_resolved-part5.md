@@ -290,3 +290,32 @@ resolution, the instance record, the receiver cast, the instance symbol; fails a
 `span` parameter did not record its instance").
 Verified: compile_stdlib 610 passed / 0 failed (0 unexpected, 0 refusals), test_gimple 476 passed /
 0 failed.
+
+### 2026-11-30 (b) — nested link objects now travel; the real path does not reach the hook yet
+
+`monomorphize.instantiate` published its `.links` sidecar only for a template that called a SIBLING
+generic, so the dependencies of a unit that materialized a generic STRUCT (this doc's step 4) were
+dropped. The sidecar is now recorded whenever the unit produced any link object, read back through
+`links_out` for every caller (deduped), and `elaborate_generic_struct` forwards them as
+`nested_objects` so `_register_generic_struct` unions them into the caller's `_link_objects`.
+
+Measured on `sort(p)`: the instantiation set grows **10 → 13** objects; `compile_stdlib` 610/0 (0
+refusals), `test_gimple` 476/0.
+
+**The remaining gap, measured, is not the link wiring.** In that same program:
+
+* Span symbols DEFINED anywhere: **0**; undefined with no definition:
+  `_Span_1_T_3_Int_..._unsafe_ptr`, `...___new`, `_Span_unsafe_ptr`;
+* **no** object among the 13 carries a `.links` sidecar, i.e. no instance TU registered a nested
+  struct at all;
+* instrumenting the two entry points: `Elaborator.elaborate_generic_call` IS reached once for `sort`,
+  but `emit_resolve._param_struct_paths` — the argument at emit_resolve's only `el.elaborate_generic_call`
+  call site — is never evaluated, and `_ensure_generic_struct('Span', …)` is never called.
+
+So the instantiation of `sort` in that program does not come from the call site that threads
+`generic_struct_paths`; until it does, steps 3-5 have nothing to act on in the sort chain (they are
+verified on their own criteria by `test_span_parameter_receiver_uses_the_instance_symbol`, which drives
+the instance TU directly). **Next step:** find the path that instantiates `sort` (grep the other
+`gen._elaborate_generic_call` delegate, and any `Elaborator().elaborate_generic_call` reached from
+`_lower_call`'s prelude/bare arms) and give it the same `generic_struct_paths` argument — the same
+`_param_struct_paths` helper, no second mechanism.
