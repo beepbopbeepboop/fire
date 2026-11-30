@@ -3081,7 +3081,7 @@ def _emit_reflection_dispatch(self, parts):
             + ("  return mojo_list_new();\n"
                "}\n")
             + asdict_dispatch_part
-            + ("static void __attribute__((constructor)) _mojo_register_getattr (void) {\n"
+            + ("static void __attribute__((constructor, used)) _mojo_register_getattr (void) {\n"
                "  mojo_register_getattr_dispatch(_mojo_dispatch_getattr);\n"
                "}\n")
             + ("static int _mojo_dispatch_is_dataclass (void *obj) {\n"
@@ -14276,7 +14276,9 @@ def _gmp_emit_str_pool_registration(self, parts: list[str]) -> None:
             '/* Register the string-literal pool with the runtime '
             '(mojo_boxed_is_str); runs at startup, before main. */')
         parts.append(
-            'static void __attribute__((constructor)) '
+            'void __attribute__((constructor, used)) '
+            '_mojo_register_str_pool(void);\n'
+            'void __attribute__((constructor, used)) '
             '_mojo_register_str_pool(void) {')
         for _escaped, _sname in sorted(self._str_pool.items(),
                                       key=lambda kv: kv[1]):
@@ -15538,7 +15540,7 @@ def _gmp_emit_str_pool_forward_decl(self, parts: list[str]) -> None:
     if (not self.emit_entry_points and not self.do_imports
             and hasattr(self, '_str_pool') and self._str_pool
             and self.emit_str_pool):
-        parts.append("static void _mojo_register_str_pool (void);")
+        parts.append("void _mojo_register_str_pool (void);")
 
 
 def gen_module_impl(self, stmts: list):
@@ -24168,7 +24170,7 @@ def gen_module_impl(self, stmts: list):
         # Every class announces itself (type tag, bases) to the run-time class table, so
         # `setattr(cls, ...)` / `cls.attr` reads of attributes the class body never
         # declared find them through the bases (`mojo_class_getattr`).
-        parts.append('static void __attribute__((constructor)) _mojo_register_classes(void) {')
+        parts.append('static void __attribute__((constructor, used)) _mojo_register_classes(void) {')
         for _cn in sorted(self._struct_bases):
             _ctag = gimple_exprtypes._struct_type_id(_as_str(_cn))
             parts.append(f'    mojo_class_register({_ctag}LL, 0, "{_as_str(_cn)}");')
@@ -24323,7 +24325,7 @@ def gen_module_impl(self, stmts: list):
                 parts.append(_me_line)
             parts.append('    return 0;')
             parts.append('}')
-            parts.append('static void __attribute__((constructor)) _mojo_register_classattr_reader(void) {')
+            parts.append('static void __attribute__((constructor, used)) _mojo_register_classattr_reader(void) {')
             parts.append('    mojo_register_classattr_reader(_mojo_classattr_read);')
             parts.append('}')
             parts.append('')

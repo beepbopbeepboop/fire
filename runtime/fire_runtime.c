@@ -2992,6 +2992,10 @@ static size_t _mojo_heap_block_size(uint64_t u)
 {
 #if defined(__linux__)
     if (_mojo_in_static_image(u, 0)) return 0;
+    /* String literals in .rodata are registered in _reg_str. They pass the
+     * shape/alignment checks but are not heap allocations, so
+     * malloc_usable_size would crash. Reject them early. */
+    if (_pr_has(&_reg_str, u)) return 0;
     return MOJO_MALLOC_USABLE_SIZE((void *)(intptr_t)u);
 #elif MOJO_HAVE_MALLOC_USABLE_SIZE
     return MOJO_MALLOC_USABLE_SIZE((void *)(intptr_t)u);
@@ -3013,6 +3017,11 @@ static int _mojo_tagged_addr_ok(int64_t addr)
     uint64_t u = (uint64_t)addr;
     if (!_mojo_ptr_shaped(addr)) return 0;
     if (u & 7ULL) return 0;
+    /* String literals in .rodata are registered in _reg_str. They pass the
+     * shape/alignment checks above but are not heap allocations, so
+     * _mojo_heap_block_size would return 0 (and malloc_usable_size would
+     * crash). Reject them early. */
+    if (_pr_has(&_reg_str, u)) return 0;
     if (_mojo_heap_block_size(u) < sizeof(int64_t)) return 0;
     return 1;
 }
