@@ -3530,8 +3530,7 @@ def _lc_pointer_ctor_to_kwarg(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
         # unaddressable temp gets below. std's `Span.as_ref` is
         # `Self._PointerType(to=self._data[unsafe_offset=0])`, which used to
         # lower to `(int64_t *)0`: every span's `as_ref` was NULL, so the
-        # sort that starts `span.as_ref()` read and wrote nothing
-        # (bugs/CODEGEN_prelude_sort_is_not_resolved-part5.md, item (z)).
+        # sort that starts `span.as_ref()` read and wrote nothing.
         if isinstance(_to_expr, gimple_ctypes.SubscriptExpr):
             _ot_e, _ov_e = gen.lower_expr(_to_expr.obj)
             _pe = gmp._pointer_element_address(gen, _to_expr, _ot_e, _ov_e)
@@ -3547,7 +3546,15 @@ def _lc_pointer_ctor_to_kwarg(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
                 _fld = gimple_ctypes._c_field_name(_tname)
                 _ptr_ct = f'{_cap_t} *'
                 return _ptr_ct, gen._new_val(_ptr_ct, f'&{gen._env_param}->{_fld}')
-        if _is_ident and _tname in gen._addressed_locals:
+        if _is_ident and _tname in gen._addressed_locals and not (
+                gen._env_param and _tname in gen._captures):
+            # A CAPTURE is excluded: its storage is the closure environment's
+            # field, so `gen._c_names` has no entry for the bare name and the
+            # `.get(..., tname)` fallback emitted an UNDECLARED identifier
+            # (`_t14 = a2;` in test_variadic's `make_elem_ptr`, whose `a2` is
+            # `_env->a2`). A captured POINTER falls through to
+            # `gen.lower_expr`, which answers the env field; a captured
+            # scalar was already answered as `&_env->field` above.
             at = gen._type_of(_tname)
             av = gen._c_names.get(_tname, _tname)
         else:

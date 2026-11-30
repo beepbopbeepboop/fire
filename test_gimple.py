@@ -1045,6 +1045,14 @@ def test_boxed_span_arg_is_cast_to_a_span_only_when_proven():
         def _rt_into(self, dest, name, args):
             build.call_into(self, dest, name, args)
 
+        def _cast(self, ctype, val):
+            # The real `_cast` materializes the conversion into a temp
+            # (`t = (ctype) val;`), which is the ONLY spelling GIMPLE accepts
+            # as a store's RHS operands.
+            t = self._new_temp(ctype)
+            self.lines.append(f'{t} = ({ctype}) {val};')
+            return t
+
     problems = []
     g = G()
     out = er._coerce_span_args(g, ['Span *'], [('int64_t', 'interval')],
@@ -1079,10 +1087,13 @@ def test_boxed_span_arg_is_cast_to_a_span_only_when_proven():
     # above). `MojoList.data` is `int64_t *` while `Span._data` is `char *`, so
     # the cast is required, not optional.
     if ('= items->len;' not in text or '= items->data;' not in text
-            or '->_len = _t' not in text
-            or ('->_data = _t' not in text
-                and '->_data = (char *) _t' not in text)):
+            or '->_len = _t' not in text or '->_data = _t' not in text):
         problems.append(f'the field reads are not materialized: {text!r}')
+    # The conversion must be a CALL of the real `_cast`, which materializes
+    # `(char *)` into its own temp; a cast written straight into the store
+    # (`->_data = (char *) _t;`) is what GIMPLE rejects.
+    if '= (char *) _t' not in text:
+        problems.append(f'the _data cast is not on a temp: {text!r}')
     if '->_data = (char *) items->data' in text:
         problems.append(f'the _data cast sits on a component_ref: {text!r}')
     if problems:

@@ -8107,7 +8107,18 @@ def _lmc_pointer_word(gen, node, func, method: str, ot: str, ov) -> tuple[str, s
             return None
         _at, _av = gen.lower_expr(node.args[0])
         sv = gen._new_temp(elem_ct)
-        gen._safe_coerce_emit(_at, elem_ct, _av, sv)
+        # Both one-word POINTERS: the store is an explicit unsafe write to
+        # memory the caller typed, so a container-kind mismatch is the
+        # caller's claim (`unsafe_bitcast[Array[...]]().unsafe_write({…})`
+        # in test/memory/test_alloc.mojo lowers the `{fill = …}` struct
+        # literal as a dict). `_safe_coerce_emit`'s container guard is for
+        # ordinary assignments, not for a raw store through a proven element
+        # type, and it raised there.
+        if (gimple_ctypes.TypeLattice.ends_in_star(_at)
+                and gimple_ctypes.TypeLattice.ends_in_star(elem_ct)):
+            gen._cast_into(sv, elem_ct, _av)
+        else:
+            gen._safe_coerce_emit(_at, elem_ct, _av, sv)
         build.assign(gen, f'*{base}', f'{sv}')
         return 'int64_t', gen._new_val('int64_t', '0')
     if method == 'unsafe_write_move_from':
@@ -8147,7 +8158,14 @@ def _lower_pointer_method(gen, ov: str, ot: str, method: str, args: list) -> tup
         # `(int64_t)(void*)x` which GIMPLE rejects inside `*p = ...`.
         ovl = gen._ensure_local(ot, ov)
         sv = gen._new_temp(elem)
-        gen._safe_coerce_emit(gen._quick_type(args[0]), elem, av, sv)
+        # See `_lmc_pointer_word`'s `unsafe_write`: a pointer-to-pointer
+        # raw store is an explicit unsafe write, not an ordinary assignment
+        # the container-kind guard should refuse.
+        if (gimple_ctypes.TypeLattice.ends_in_star(at)
+                and gimple_ctypes.TypeLattice.ends_in_star(elem)):
+            gen._cast_into(sv, elem, av)
+        else:
+            gen._safe_coerce_emit(at, elem, av, sv)
         build.assign(gen, f'*{ovl}', f'{sv}')
         return 'int', gen._new_val('int', '0')
     if method in ('offset', 'unsafe_offset') and args:

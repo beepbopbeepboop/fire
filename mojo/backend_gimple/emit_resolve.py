@@ -3750,8 +3750,7 @@ def _bare_name_target_names(target) -> set:
 # read it from here — the word itself carries no pointee type. Measured on
 # std.builtin.sort: `array = span.as_ref().as_unsafe_any_origin()` is one
 # `int64_t`, and every Pointer method on it was a SILENT stub, so the sort
-# ran, linked and reordered nothing (bugs/CODEGEN_prelude_sort_is_not_resolved-
-# part5.md, item (z)).
+# ran, linked and reordered nothing.
 _POINTER_MOJO_BASES = ('Pointer', 'UnsafePointer', 'OwnedPointer',
                        'ArcPointer', 'ImmPointer')
 # Pointer methods that hand back the SAME address and pointee type. Mojo's
@@ -5269,7 +5268,17 @@ def _coerce_span_args(gen, params, arg_pairs, span_proofs=None):
             build.assign(gen, _data, f"{val}->data")
             _len = gen._new_temp('int64_t')
             build.assign(gen, _len, f"{val}->len")
-            build.assign(gen, f"{sp}->_data", f"(char *) {_data}")
+            # The cast must be materialized into its OWN temp before the
+            # field store: `-fgimple` rejects a cast expression as the RHS
+            # of a COMPONENT_REF store ("non-register as LHS of unary
+            # operation"), which is exactly what this comment has said since
+            # the cast was restored — only the spelling had it inline
+            # (`_span->_data = (char *) _data;`), and it started being
+            # rejected once the List->Span conversion's data temp became a
+            # real `int64_t *` register (measured on
+            # test/builtin/test_sort.mojo's `sort[stable=True](list, …)`).
+            _data_c = gen._cast('char *', _data)
+            build.assign(gen, f"{sp}->_data", f'{_data_c}')
             build.assign(gen, f"{sp}->_len", _len)
             arg_pairs[i] = ('Span *', sp)
         elif gimple_ctypes.TypeLattice.is_word(ctype) and span_proofs is not None and span_proofs[i]:
