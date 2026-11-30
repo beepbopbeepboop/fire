@@ -3102,6 +3102,7 @@ BYTE_BLOB_CTORS = frozenset({"bytearray"})
 # the element width of what the first builds.
 BLOB_TYPE_CTORS = frozenset({
     "List", "list", "Tuple", "tuple", "Set", "set", "Dict", "dict",
+    "HeapList", "heap_list",  # heap-allocated list
 }) | BYTE_BLOB_CTORS
 
 

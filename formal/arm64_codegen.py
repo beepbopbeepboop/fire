@@ -839,6 +839,7 @@ dylib_exports: list = None, globals_base: int = None,
         # it is not).
         self._statement_calls: set = set()
         self._returns_frame = None
+        self._returns_heap = False
         self._image_returns_frame: dict = {}
         self._entry_name = None
         # Stack of enclosing loops, innermost last. Each entry:
@@ -1400,6 +1401,7 @@ dylib_exports: list = None, globals_base: int = None,
         # that does. The join is still what `_emit_call` asks, since a call site
         # carries a name; the by-name table stays name-keyed for that reason.
         self._returns_frame = getattr(f, "_returns_frame_struct", None)
+        self._returns_heap = getattr(f, "_returns_heap", False)
         if self._returns_frame is None:
             # A function that never went through the frame analysis (a
             # synthetic one in an emitter unit test) has no per-function answer,
@@ -2724,6 +2726,11 @@ dylib_exports: list = None, globals_base: int = None,
                 self._refuse_return_annotation_kind_mismatch(stmt.value)
                 if self._returns_frame is not None:
                     self._emit_frame_return(stmt.value)
+                elif self._returns_heap:
+                    # Heap-allocated container return: the value is already a pointer
+                    # to a heap-allocated blob, so just emit the expression and
+                    # return the pointer directly. No caller-side copy needed.
+                    self._emit_expr(stmt.value)
                 else:
                     self._emit_expr(stmt.value)
                 if self._recv_ref_receiver is not None:
@@ -5347,6 +5354,9 @@ ctor_field_value=self._ctor_field_value_for(name),
             return M.STR_KIND
         if ann in TYPE_NAMES:
             return M.INT_KIND
+        # Check if this function returns a heap container
+        if getattr(fn, "_returns_heap", False):
+            return M.HEAP_KIND
         return vk.return_kind
 
     def _callee_is_dict(self, name, stack):

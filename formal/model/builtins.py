@@ -4688,13 +4688,14 @@ def is_container_kind(kind) -> bool:
     three comparisons at the call site: a list, a dict, a set and a `bytearray`
     are all `LIST_PREFIX` or `LIST_PREFIX + ":" + element` (the byte blob is
     `list_kind(BYTE_BLOB_ELEM_KIND)`, so the prefix covers it), and a frame
-    address is `FRAME_KIND`.  `print_call_spelling` asks the question once, so
-    a new blob kind joins by being named in `formal/type_vocab.py`.
+    address is `FRAME_KIND`.  A heap-allocated container is `HEAP_KIND`.
+    `print_call_spelling` asks the question once, so a new blob kind joins by
+    being named in `formal/type_vocab.py`.
     """
     if not isinstance(kind, str):
         return False
     return (kind == LIST_PREFIX or kind.startswith(LIST_PREFIX + ":")
-            or kind == FRAME_KIND)
+            or kind == FRAME_KIND or kind == HEAP_KIND)
 
 
 

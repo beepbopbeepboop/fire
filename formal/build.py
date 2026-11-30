@@ -5190,6 +5190,8 @@ def _frame_receivers(functions: list, structs_by_name: dict,
     for fn in functions:
         fn._image_returns_frame = dict(by_name_returns_frame)
         fn._returns_frame_struct = returns_frame.get(_fn_key(fn))
+        # Also track heap returns
+        fn._returns_heap = (returns_frame.get(_fn_key(fn)) == "heap")
     _check_returned_frame_budget(functions, returns_frame, params_of)
     # An overloaded name whose definitions disagree about returning a frame is
     # PARKED on each of them, for the reason every other returned-frame refusal
@@ -9125,6 +9127,7 @@ def _describe_value(value) -> str:
 _RETURN_FRAME = "frame"
 _RETURN_WORD = "word"
 _RETURN_UNSOUND = "unsound"
+_RETURN_HEAP = "heap"
 
 
 # `_writeback_rebound_receivers` and `_writeback_noop_names` were here, and are
@@ -9286,6 +9289,14 @@ A value is frame-valued in three ways, and they are the three the holder
                 frames.append((cands, value.name))
                 continue
         if isinstance(value, F.CallExpr):
+            # Check for heap allocation calls (heap.malloc, heap.calloc, etc.)
+            callee_name = M.call_callee_name(value.func)
+            if callee_name is not None and callee_name.startswith("heap."):
+                # Check if it's a heap allocation function
+                if callee_name in ("heap.malloc", "heap.calloc", "heap.realloc", "heap.list_alloc"):
+                    frames.append((["heap"], f"heap allocation `{M.spelled(value)}`"))
+                    continue
+            
             # `return p.value()` where `p` is declared `Pointer[SomeStruct]` of
             # this image: the value IS a frame address, and it is the THIRD
             # shape here rather than a word.  Without this arm it fell through
@@ -9348,7 +9359,15 @@ A value is frame-valued in three ways, and they are the three the holder
         _park_frame_return(fn, M.frame_return_mixed_refusal(
             fn.name, _frame_return_spelling(frames[0][1]), None, True))
         return _RETURN_UNSOUND, None, None
-# Every path returns a frame, so the only question left is WHICH frame, and
+    
+    # Check if all returns are heap allocations
+    is_heap = all(cands == ["heap"] for cands, _ in frames)
+    if is_heap:
+        # Every path returns a heap allocation - treat as heap return
+        holder = next((sp for _cands, sp in frames if "heap" in sp.lower()), None)
+        return _RETURN_HEAP, "heap", holder
+    
+    # Every path returns a frame, so the only question left is WHICH frame, and
     # the answer has to be one struct: the copy is `n` slots wide and the
     # caller reserved a block sized for the struct this returns.
     shapes = []

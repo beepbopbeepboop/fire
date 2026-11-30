@@ -3007,6 +3007,14 @@ LIST_PREFIX = "list"
 # decision; the kind is the documentation of it.
 FRAME_KIND = "frame"
 
+# A HEAP-ALLOCATED CONTAINER, as a KIND.  Unlike FRAME_KIND which lives in the
+# caller's frame, a HEAP_KIND container is allocated on the heap (via malloc)
+# and its lifetime is managed by the caller (or by explicit free).  The
+# representation is the same [count][elements...] blob layout, but the
+# difference is LIFETIME: a heap blob outlives the function that created it,
+# so it can be returned from a function or stored in a global.
+HEAP_KIND = "heap"
+
 # A TYPE, read as a VALUE.  It is a kind for the same reason `FRAME_KIND` is: the
 # construct landed (a type is one 64-bit tag on this path — `type_tag` below, and
 # `TYPE_VALUE_CASES` in `test_formal_run.py` runs the images) and the two places
