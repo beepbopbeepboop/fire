@@ -895,3 +895,21 @@ whether `_quicksort`/`_insertion_sort` mutated the span's `_data` (the list's ow
 and whether the comparator the 1-argument `sort` supplies is a real binding.
 
 `compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals); `test_gimple` 476 passed / 0 failed.
+
+### 2026-11-30 (y) — the chain now runs with no stub and does NOTHING; the next question is the comparator/loop
+
+Follow-up measurement to (x), printing all three elements:
+
+    stdout: '3 1 2\n'                link rc 0      (before: '3\n' plus the stub message)
+
+So the sort instance and its helpers are real code now (no "unavailable" message anywhere), the span
+header reaches them with the list's own storage, and the result is byte-identical to the input: not
+mutated, not reordered. Two candidate causes, both measurable next:
+
+1. the 1-argument `sort(span)` supplies a default comparator (`Some[def(T, T) -> Bool]`) whose binding
+   is a null function pointer, so every comparison answers 0 and no swap is ever taken;
+2. `len(span)`/`insertion_sort_threshold` inside the instance makes the loop body dead (`len` read from
+   a header whose `_len` is 0, or the threshold branch taken).
+
+The first thing to check is the emitted call to the comparator inside `_insertion_sort`'s C (is it a
+function-pointer call through a non-null value?) and the span's `_len` at entry.
