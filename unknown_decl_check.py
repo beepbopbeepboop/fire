@@ -28,9 +28,9 @@ are bound NOWHERE a valid program could bind them:
 Only loads are checked. A name in a binding position (assignment, `for`,
 `with ... as`, the target of `del`, a match capture) is a declaration. The
 whole `alias NAME = value` declaration is one: its target (including bracket
-parameters) binds, and its value is a compile-time expression this pass does
-not model, and an alias it cannot resolve must leave its consumers undecided
-rather than become a false positive.
+parameters) binds, and its value is not a read — the value is a compile-time
+expression this pass does not model, and an alias it cannot resolve must leave
+its consumers undecided rather than become a false positive.
 """
 
 import builtins as _py_builtins
@@ -39,37 +39,20 @@ import functools
 import os
 import re
 
-# Import fire_compiler lazily to avoid circular import with gimple_codegen
-def _get_fire_compiler():
-    import fire_compiler as F
-    from fire_compiler import _COMPTIME_TYPE_FUNCS
-    return F, _COMPTIME_TYPE_FUNCS
-
-# Lazy-loaded fire_compiler module
-_F = None
-_COMPTIME_TYPE_FUNCS = None
-
-def _ensure_fire_compiler():
-    global _F, _COMPTIME_TYPE_FUNCS
-    if _F is None:
-        _F, _COMPTIME_TYPE_FUNCS = _get_fire_compiler()
+import fire_compiler as N
+from fire_compiler import _COMPTIME_TYPE_FUNCS
 
 # Fields whose IdentExpr (directly, or inside a tuple/list target) is a
 # declaration rather than a read.
 _BINDING_FIELDS = frozenset({'target', 'targets', 'alias', 'pattern', 'patterns'})
 
-def _get_non_name_nodes():
-    F, _ = _ensure_fire_compiler()
-    return (F.StringLiteral, F.TstringLiteral, F.DottedLiteral)
-
-def _get_f():
-    F, _ = _ensure_fire_compiler()
-    return F
+# Nodes whose string fields are data (string contents, dotted paths), not names.
+_NON_NAME_NODES = (N.StringLiteral, N.TstringLiteral, N.DottedLiteral)
 
 # Fields that hold an attribute name, not a binding.
 _NON_BINDING_STR_FIELDS = frozenset({'member'})
 
-# A backtick-escaped identifier (`var \`!\` = 1`) is one identifier spelling, not
+# A backtick-escaped identifier (`var `!` = 1`) is one identifier spelling, not
 # two punctuations: the parser keeps the backticks in the name, so a binding
 # walk that only knew `[A-Za-z_]\w*` bound NOTHING for it and then reported the
 # read of the same spelling as undeclared.
@@ -112,15 +95,14 @@ _KEYWORDS = frozenset({
 # `type_of` / `__type_of` are the compile-time type builtins, whose canonical
 # set is `fire_compiler._COMPTIME_TYPE_FUNCS` (shared with ownership_check):
 # their argument's STATIC TYPE is the result, so no runtime symbol exists.
-def _get_comptime_type_funcs():
-    _, CTF = _ensure_fire_compiler()
-    return CTF
+_COMPILE_TIME_INTRINSICS = frozenset({
+    'constrained', '__mlir_op', '__mlir_attr', '__mlir_type', 'create_future',
+    'Event', 'Future',
+}) | _COMPTIME_TYPE_FUNCS
 
-def _get_runtime_names():
-    F, CTF = _ensure_fire_compiler()
-    return (frozenset({
-        'self', 'Self', '__file__', '__name__', '__init__', '__class__',
-    }) | _KEYWORDS | frozenset(CTF) | frozenset(getattr(F, '_BUILTIN_NAMES', ())))
+_RUNTIME_NAMES = frozenset({
+    'self', 'Self', '__file__', '__name__', '__init__', '__class__',
+}) | _KEYWORDS | _COMPILE_TIME_INTRINSICS | frozenset(getattr(N, '_BUILTIN_NAMES', ()))
 
 _STDLIB_DECL_RE = re.compile(
     r'^(?:def|fn|struct|trait|class|alias|comptime|var)\s+([A-Za-z_]\w*)'
@@ -209,7 +191,7 @@ class _Scan:
         `xs`), which is why the generic binding walk does not bind it — but in
         an alias declaration both the subscripted name and its parameters are
         declarations."""
-        if isinstance(node, F.SubscriptExpr):
+        if isinstance(node, N.SubscriptExpr):
             self._value(node.obj, True, False)
             self._value(node.index, True, False)
             return
@@ -231,7 +213,7 @@ class _Scan:
             self._node(v, binding)
 
     def _node(self, node, binding: bool = False):
-        if isinstance(node, F.IdentExpr):
+        if isinstance(node, N.IdentExpr):
             if id(node) in self._alias_values:
                 return
             if binding:
@@ -244,16 +226,16 @@ class _Scan:
             # The VALUE of `alias NAME = V` is the alias's definition, not a
             # read: the whole subtree is skipped, not just its head.
             return
-        if binding and isinstance(node, (F.TupleExpr, F.ListExpr,
-                                         F.TupleLiteral, F.ListLiteral)):
+        if binding and isinstance(node, (N.TupleExpr, N.ListExpr,
+                                         N.TupleLiteral, N.ListLiteral)):
             self._value(node.elements, True, False)
             return
-        if binding and isinstance(node, F.CallExpr):
+        if binding and isinstance(node, N.CallExpr):
             # `var (p, q) = ...` parses as a call target: its arguments are
             # the declared names, the callee is the `var` keyword.
             self._value(node.args, True, False)
             return
-        if isinstance(node, F.FromImportStmt) and node.wildcard:
+        if isinstance(node, N.FromImportStmt) and node.wildcard:
             self.wildcard = True
         strs = not isinstance(node, _NON_NAME_NODES)
         # An `alias NAME = value` declaration's value is a compile-time
@@ -264,7 +246,7 @@ class _Scan:
         # which in turn made a `where` clause consuming it undecided-but-
         # refused instead of undecided-and-accepted. The target of the
         # same statement is still a binding via _BINDING_FIELDS.
-        alias_value = isinstance(node, F.AssignStmt) and getattr(
+        alias_value = isinstance(node, N.AssignStmt) and getattr(
             node, 'is_alias', False)
         for f in dataclasses.fields(node):
             child = getattr(node, f.name)
@@ -303,11 +285,11 @@ def _alias_value_ids(stmts) -> set:
     stmts = list(stmts or [])
     out = set()
     for a, b in zip(stmts, stmts[1:]):
-        if (isinstance(a, F.ExprStmt)
-                and isinstance(getattr(a, 'value', None), F.IdentExpr)
+        if (isinstance(a, N.ExprStmt)
+                and isinstance(getattr(a, 'value', None), N.IdentExpr)
                 and getattr(a.value, 'name', None) == 'alias'
-                and isinstance(b, F.AssignStmt)
-                and isinstance(getattr(b, 'target', None), F.IdentExpr)):
+                and isinstance(b, N.AssignStmt)
+                and isinstance(getattr(b, 'target', None), N.IdentExpr)):
             out.add(id(b.value))
     return out
 
