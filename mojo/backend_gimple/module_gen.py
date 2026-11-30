@@ -7416,19 +7416,10 @@ def _gmp_struct_params_from_observations(self, _STRUCT_FALLBACKS: list[str], _fn
 
     One pass of `gen_module_impl`, which calls this once."""
     for callee in sorted(_struct_obs):
-        # `_as_dict`, as the scalar pass does: the self-hosted path keeps no
-        # value type for `_struct_obs`'s inner dict, so a bare subscript typed
-        # `pmap` as a word and `pmap[pname]` below read it as a LIST
-        # (mojo_list_get_int) -- the SIGSEGV this pass hit on module_loader.py.
-        pmap = _as_dict(_struct_obs[callee])
-        # Membership, not `.get(...)` + truthiness: a callee that is not a
-        # function here (a struct constructor, `L(t, 'hi')`) makes `.get` return
-        # the shared None box, which is a non-zero word. The self-hosted `if not
-        # fn:` read that as truthy and `fn.params` then iterated the box as a
-        # list (mojo_list_get_int SIGSEGV, stage2 on module_loader.py).
-        if callee not in _fn_by_name:
+        pmap = _struct_obs[callee]
+        fn = _fn_by_name.get(callee)
+        if not fn:
             continue
-        fn = _fn_by_name[callee]
         ann: dict = {}
         # FunctionDef.params is always a list; iterate it directly. The `or []`
         # guard on the self-hosted path read a bad list header (mojo_list_get_int).
@@ -13024,9 +13015,9 @@ def _gmp_forward_struct_params(self, _STRUCT_FALLBACKS: list[str], _caller_bodie
                     continue
                 _fcallee = _as_str(_fc.func.name)
                 _fpns = self._func_param_names.get(_fcallee)
-                if not _fpns or _fcallee not in _fn_by_name:
+                _ffn = _fn_by_name.get(_fcallee)
+                if not _fpns or not _ffn:
                     continue
-                _ffn = _fn_by_name[_fcallee]
                 _fann: dict = {}
                 for _fp, _fpt in (_ffn.params or []):
                     if _fpt is not None:
@@ -13080,9 +13071,9 @@ def _gmp_scalar_params_from_observations(self, _fn_by_name: dict, _scalar_obs: d
         # `MojoDict` as a `MojoList` -- `mojo_list_get_int (pmap, pname)` with a
         # string index, a SIGSEGV on every input that defines a function.
         pmap = _as_dict(_scalar_obs[callee])
-        if callee not in _fn_by_name:   # membership, not `.get` truthiness: see the struct pass
+        fn = _fn_by_name.get(callee)
+        if not fn:
             continue
-        fn = _fn_by_name[callee]
         ann: dict = {}
         # FunctionDef.params is always a list; iterate it directly. The `or []`
         # guard on the self-hosted path read a bad list header (mojo_list_get_int).
@@ -14979,9 +14970,9 @@ def _gmp_retract_isinstance_param_elem_types(self, _fn_by_name: dict, _struct_na
 
     One pass of `gen_module_impl`, which calls this once."""
     for _callee, _pm in list(self._param_elem_types.items()):
-        if _callee not in _fn_by_name:
+        _cfn = _fn_by_name.get(_callee)
+        if not _cfn:
             continue
-        _cfn = _fn_by_name[_callee]
         for _pn0 in list(_pm.keys()):
             _pn = _as_str(_pn0)
             _e = _as_str(_as_list(_pm[_pn0])[0])
@@ -18580,8 +18571,8 @@ def gen_module_impl(self, stmts: list):
             _n = _gmi_as_str(a.name)
             # `it = iter(<list>)` handed to a function is a runtime iterator WORD
             # in the caller (see itcursor), not the list: no container evidence.
-            _icname = _as_str(caller_name)
-            if _icname in _fn_by_name and itc.name_is_escaping_iter(_fn_by_name[_icname].body, _n):
+            _icfn = _fn_by_name.get(_as_str(caller_name))
+            if _icfn is not None and itc.name_is_escaping_iter(_icfn.body, _n):
                 return None
             # Split the `getattr(...) or {}` from the `.get(...)` that consumes
             # it: a call on the INTERMEDIATE result of an `or` has no static
@@ -18765,8 +18756,8 @@ def gen_module_impl(self, stmts: list):
         if _key in _slot_kind_memo:
             return _slot_kind_memo[_key]
         _ans = None
-        if callee in _fn_by_name:
-            _cfd = _fn_by_name[callee]
+        _cfd = _fn_by_name.get(callee)
+        if _cfd is not None:
             _nested_ids: set = set()
             for _n in _walk_ast(_cfd.body):
                 if isinstance(_n, gimple_ctypes.FunctionDef):
@@ -18859,9 +18850,9 @@ def gen_module_impl(self, stmts: list):
 
     def _slot_is_str(callee, index, arity):
         """Is slot `index` of every return of `callee` a string literal?"""
-        if callee not in _fn_by_name:
+        _cfd = _fn_by_name.get(callee)
+        if _cfd is None:
             return False
-        _cfd = _fn_by_name[callee]
         _nested_ids: set = set()
         for _n in _walk_ast(_cfd.body):
             if isinstance(_n, gimple_ctypes.FunctionDef):

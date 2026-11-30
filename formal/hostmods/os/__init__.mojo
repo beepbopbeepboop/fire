@@ -139,7 +139,7 @@ from ._syscalls import fs_getpid, fs_getppid, fs_getuid, fs_getpgid, fs_sysconf
 from ._syscalls import fs_access, fs_utimes, fs_symlink, fs_link, fs_mkfifo, fs_umask
 from ._syscalls import fs_kill, fs_killpg, fs_setsid
 from .path import exists, isfile, isdir, islink, lexists, getsize
-from .path import join, abspath
+from .path import join
 from hoststatus import status_ok, status_err
 
 # ── NOT PROVIDED, and why ───────────────────────────────────────────────────
