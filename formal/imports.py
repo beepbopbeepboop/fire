@@ -416,7 +416,7 @@ HOST_MODELLED = frozenset((
     #     `ST_BIRTHTIME` / `ST_BLOCKS` / `ST_BLKSIZE` have no CPython name to
     #     be checked against.
     "errno", "select", "asyncio",
-    "sys", "os", "glob", "time", "re", "types", "fractions", "argparse", "heap",
+    "sys", "os", "glob", "time", "re", "types", "fractions", "argparse", "heap", "strings",
     # PURE COMPUTATION over values a word already is, with nothing platform-
     # specific to reach — and this row is a CORRECTION, because
     # `bugs/FORMAL_stdlib_module_names_are_not_classified.md` §"The next step"
