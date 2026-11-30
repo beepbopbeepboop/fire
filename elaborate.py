@@ -4283,9 +4283,18 @@ class Elaborator:
     def elaborate_generic_call_inferred(self, module_src: str, fn_name: str, arg_ctypes,
                                         origin_module: str | None = None,
                                         arg_mojo_types=None,
-                                        generic_paths: dict | None = None) -> dict:
+                                        generic_paths: dict | None = None,
+                                        generic_struct_paths: dict | None = None) -> dict:
         """Like elaborate_generic_call but infers the type args from the call
-        argument C types (slice 2): `box(42)` with no explicit `[Int64]`."""
+        argument C types (slice 2): `box(42)` with no explicit `[Int64]`.
+
+        `generic_struct_paths` is threaded through unchanged. It was DROPPED here
+        at first, which is why every INFERRED generic instance got none while a
+        bracketed one got them — measured: `_insertion_sort` (a bare sibling
+        call inside the sort instance's TU) instantiated with `gsp=None` while
+        `sort`/`_quicksort` got `{'Span': 'span.mojo'}`. Without it that unit
+        never registers `Span`, so `span.as_ref()` composes the builtin
+        `Span_as_ref` and the sort silently does nothing."""
         tmpl = extract_fn_source(module_src, fn_name, arg_count=len(arg_ctypes),
                                  arg_ctypes=arg_ctypes)
         if tmpl is None:
@@ -4298,7 +4307,8 @@ class Elaborator:
                                                arg_count=len(arg_ctypes),
                                                arg_ctypes=arg_ctypes,
                                                origin_module=origin_module,
-                                               generic_paths=generic_paths)
+                                               generic_paths=generic_paths,
+                                               generic_struct_paths=generic_struct_paths)
         except ConformanceError:
             # A conformance failure inferred from an ERASED argument type is
             # a fact about this codegen's C representation, not about the

@@ -867,3 +867,31 @@ lookup?), because the same helper answers `{'Span': …}` when called by hand wi
 A context-free prelude fallback (resolving `std.collections.span` through `module_loader.STDLIB_PATH`
 rather than the gen's parse cache) was tried for this and measured to change nothing — `gsp` stayed
 `{}` — so it was reverted rather than kept as unverified code.
+
+### 2026-11-30 (x) — LANDED: the inferred path dropped `generic_struct_paths`; the stub message is gone
+
+Root cause, found by instrumenting `Elaborator.elaborate_generic_call`:
+
+    EGC _insertion_sort gsp=None                       ← the unit that carried the stub
+    EGC sort           gsp={'Span': …}
+    EGC _quicksort     gsp={'Span': …}
+
+`Elaborator.elaborate_generic_call_inferred` (the INFERRED path — a bare call, like
+`_insertion_sort(interval, cmp_fn)` inside the sort instance's TU) has its own signature and did not
+accept `generic_struct_paths`, so it called `elaborate_generic_call` without it. Every inferred generic
+instance therefore got none, while a bracketed one got them.
+
+Both fixed: the parameter is threaded through `elaborate_generic_call_inferred`, and
+`emit_resolve`'s inferred call site passes `_param_struct_paths(...)` like the explicit one.
+
+Measured, `sort(p)` with `sort` registered:
+
+    before:  stdout 'Span.as_ref: unavailable in compiled mode3\n'
+    after:   stdout '3\n'          ← link rc 0, NO stub message
+
+So the chain now runs entirely on real code. What remains is functional and different in kind: the sort
+does not REORDER (`p[0]` is still `3`), so the acceptance (`1`) is not met yet — the next measurement is
+whether `_quicksort`/`_insertion_sort` mutated the span's `_data` (the list's own storage) or a copy,
+and whether the comparator the 1-argument `sort` supplies is a real binding.
+
+`compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals); `test_gimple` 476 passed / 0 failed.

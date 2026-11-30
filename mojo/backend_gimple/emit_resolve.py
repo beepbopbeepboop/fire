@@ -4414,7 +4414,9 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
                 arg_mojo_types=[_inferred_arg_mojo_type(gen, a, ct)
                                 for a, (ct, _) in zip(node.args, arg_pairs)],
                 generic_paths=_generic_paths_with_module(
-                    gen, source, module_src))
+                    gen, source, module_src),
+                generic_struct_paths=_param_struct_paths(
+                    gen, source, module_src, g, len(node.args)))
     except RuntimeError:
         # The nested-async-in-a-generic guard above raises RuntimeError
         # deliberately — an honest refusal, not a "try something else"
