@@ -437,6 +437,39 @@ def run_produced_binary(exe: str, td: str) -> tuple:
         print(f"  self-hosted compiler on the call+f-string program: "
               f"exit={r2.returncode} ci_bytes={len(text2)}")
         return (r2.returncode or 1, 0, 1)
+    # ...and the produced `.ci` must be the PROGRAM, not just a plausible
+    # artefact: link it and RUN it. A statement-position call lowered to a
+    # lone `(int64_t)0` compiles, links and prints NOTHING, so every
+    # content-shape check above stays green while the compiled compiler has
+    # stopped compiling calls. Measured on `print(1)`: `_try_lower_constrained`
+    # answered its miss with a non-zero word, so `_gen_stmt_ExprStmt` returned
+    # before its print lowering (see that function's miss-sentinel docstring).
+    prog3 = os.path.join(td, "probe_print.mojo")
+    with open(prog3, "w") as f:
+        f.write("print(1)\n")
+    r3 = subprocess.run([exe, "--dump-full", prog3], cwd=td,
+                        capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+    ci3 = os.path.join(td, "probe_print.ci")
+    if r3.returncode != 0 or not os.path.exists(ci3):
+        print(f"  self-hosted compiler on `print(1)`: exit={r3.returncode}")
+        return (r3.returncode or 1, 0, 1)
+    from build_config import find_gcc
+    exe3 = os.path.join(td, "probe_print.exe")
+    cc3 = subprocess.run(
+        [find_gcc(), '-fgimple', '-x', 'c',
+         f'-I{os.path.join(REPO, "runtime")}', '-o', exe3, ci3,
+         os.path.join(REPO, 'runtime', 'fire_runtime.c'), '-lm'],
+        capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+    if cc3.returncode != 0:
+        print("  the compiled compiler's `print(1)` ci does not link: "
+              + '; '.join(cc3.stderr.splitlines()[-4:]))
+        return (1, 0, 1)
+    run3 = subprocess.run([exe3], capture_output=True, text=True,
+                          timeout=RUN_TIMEOUT_S)
+    if run3.stdout != "1\n":
+        print(f"  the compiled compiler's `print(1)` printed "
+              f"{run3.stdout!r} (rc={run3.returncode}), want '1\\n'")
+        return (1, 0, 1)
     return (r.returncode, len(text),
             text.count("unavailable in compiled mode")
             + text2.count("unavailable in compiled mode"))

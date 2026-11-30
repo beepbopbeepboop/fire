@@ -46,6 +46,58 @@ print(x)` differs in 11 lines (the two-space indent of `mojo_print`/`mojo_cstr_o
    (`monomorphize.mangle` x26, `elaborate.extract_struct_source` x27, `module_loader.module_name_for_path` x11,
    `gimple_ctypes.CallExpr(...)` constructor x16): the same order dependence inside the import cycle.
 
+## Status 2026-11-30 — FIXED: every statement-position call lowered to `(int64_t)0`
+
+Re-probed after the 2026-11-28 state (`tools/selfhost_probe.py build /tmp/shp`, then
+`probe /tmp/shp corpus`, diffed against `python3 fire.py --dump-full`). The 18-program corpus was
+**0 identical / 18 DIFFERENT**; `print(1)` alone produced
+
+    void _toplevel (void) { ...
+      _t1 = (int64_t)0;        /* the whole print(1) statement */
+    }
+
+with no `mojo_print` anywhere in the `.ci`.
+
+Root cause, lldb-measured (`breakpoint set -n
+mojo_backend_gimple_emit_stmts__gen_stmt_ExprStmt_ba2192`, then the instruction after its call to
+`try_lower_constrained`): **`_try_lower_constrained` answered its "not a constrained call" miss with
+a NON-ZERO word.** Both `isinstance` checks at the top of `_gen_stmt_ExprStmt` pass (verified by
+reading the node: header tag `287938429` = ExprStmt, `value` pointer header `2039066003` = CallExpr),
+`raw_name` is `'print'`, and then the caller's
+
+    _constrained_res = ggc._try_lower_constrained(gen, node.value)
+    if _constrained_res is not None:
+        return
+
+returned before the print arm. Two representation mistakes composed:
+
+1. `_try_lower_constrained`'s miss was bare `return None`, while its other arms return 2-tuples; in
+   the compiled binary that slot is a word and the `None` came back as the shared None box
+   (non-zero), not the NULL the reference's Python `None` means.
+2. Its own miss DETECTION was `if cond_node is None:`, and `cond_node` starts as the bare word `0`
+   — which `mojo_word_is_none(0)` answers False for — so a non-constrained call (`print`,
+   `len`, any call) was treated as constrained, its missing condition evaluated, and a REAL tuple
+   returned for it.
+
+The fix (both halves, one contract): detection is an explicit `_is_constrained` flag set only by
+the callee-name match, and the miss is the INTEGER `0` (the zero word), with both callers testing
+`if result:` (`!= 0`). `()` was measured and rejected — an empty tuple is a heap MojoList pointer,
+also non-zero. `None` is wrong for the same reason. The failure modes are documented at the
+function, so the next "returns optional, tested with `is not None`" helper does not repeat it.
+
+Measured after (`/tmp/shs`, same corpus):
+
+    print(1):   _t1 = mojo_cstr_or_int_str (1); mojo_print (_t1); ... mojo_print (newline)
+    corpus:     6 identical / 12 DIFFERENT   (was 0 / 18)
+                identical: m2 (while), m3 (for), m4 (dict), o1, o3, q1 (annotated call)
+
+The remaining 12 are the pre-existing inference/string divergences this doc already lists (the
+unannotated-parameter evidence in item 1, the `a + 1` string join in item 2's neighbourhood, item 4's
+printf arm, item 5's stubs) — not the universal call loss. New pin: `test_selfhost.py`'s
+`run_produced_binary` now links and RUNS the `.ci` the compiled compiler produces for `print(1)` and
+requires stdout `1\n`; content-shape checks alone cannot see a `.ci` that compiles and prints
+nothing.
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min

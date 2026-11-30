@@ -6059,7 +6059,7 @@ def _gen_stmt_ExprStmt(gen, node):
         # path never reaches _lower_call, so route through the shared
         # compile-time checker before any other statement lowering.
         _constrained_res = ggc._try_lower_constrained(gen, node.value)
-        if _constrained_res is not None:
+        if _constrained_res:
             return
         # A bare call to a GENERIC function with inferred parameters
         # (`invalid(Foo())`, no bracket): the instantiation is decided by
