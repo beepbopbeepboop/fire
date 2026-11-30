@@ -9,7 +9,7 @@ from __future__ import annotations
 from __future__ import annotations
 import os
 import re
-from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _as_dict, _sms_key, conv_is_read_only, _float_c_literal
+from fire_compiler import IntLiteral, FloatLiteral, StringLiteral, TstringLiteral, BoolLiteral, EllipsisLiteral, NoneLiteral, IdentExpr, BinaryOp, CompareChain, UnaryOp, CallExpr, MemberExpr, SubscriptExpr, SliceExpr, TernaryExpr, WalrusExpr, LambdaExpr, ListExpr, DictExpr, SetExpr, TupleExpr, Comprehension, VarDecl, AssignStmt, AugAssignStmt, MultiAssignStmt, ReturnStmt, RaiseStmt, BreakStmt, ContinueStmt, PassStmt, AssertStmt, ExprStmt, ImportStmt, FromImportStmt, IfStmt, WhileStmt, ForStmt, FunctionDef, TryStmt, WithStmt, ComptimeIfStmt, ComptimeForStmt, ComptimeVarStmt, GlobalStmt, NonlocalStmt, DelStmt, MatchStmt, StructDef, TraitDef, YieldExpr, YieldFromExpr, AwaitExpr, _as_str, _sms_key, conv_is_read_only, _float_c_literal
 import regex_compile
 import mlir
 from mojo.middle.types import *  # noqa: F401,F403
@@ -191,20 +191,11 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
     # mangled `*args` method is registered under the mangled symbol and a plain
     # top-level function under its own name. A module member is looked up by
     # its symbol only: its source name belongs to the importer's namespace.
-    # Membership then indexing, never `.get(...)` + `is not None`: a miss is the
-    # shared None box, a non-zero word on the self-hosted path, so every
-    # callable-by-name looked "variadic" and `_vshape[0]` subscripted the box
-    # (TypeError: object is not subscriptable, module_loader.py under stage2).
-    _vshapes: dict = _as_dict(getattr(gen, '_variadic_func_shape', None) or {})
-    _vkey: str = ''
-    if _target in _vshapes and _vshapes[_target]:
-        _vkey = _target
-    elif _c_name in _vshapes and _vshapes[_c_name]:
-        _vkey = _c_name
-    elif (not _module_member) and _fname in _vshapes and _vshapes[_fname]:
-        _vkey = _fname
-    if _vkey != '':
-        _vshape = _vshapes[_vkey]
+    _vshapes = getattr(gen, '_variadic_func_shape', None) or {}
+    _vshape = _vshapes.get(_target) or _vshapes.get(_c_name)
+    if _vshape is None and not _module_member:
+        _vshape = _vshapes.get(_fname)
+    if _vshape is not None:
         # The address of a function is not a legal GIMPLE operand either as
         # `&f` (no unary `&` in the grammar) or as `(void *)f` ("invalid
         # operand in unary operation"); read the `static void * _funcptr_`

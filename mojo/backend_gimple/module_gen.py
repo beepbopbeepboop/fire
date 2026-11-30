@@ -3081,7 +3081,8 @@ def _emit_reflection_dispatch(self, parts):
             + ("  return mojo_list_new();\n"
                "}\n")
             + asdict_dispatch_part
-            + ("static void __attribute__((constructor, used)) _mojo_register_getattr (void) {\n"
+            + ("void __mojo_register_getattr (void) __attribute__((constructor, used));\n"
+   "void __mojo_register_getattr (void) {\n"
                "  mojo_register_getattr_dispatch(_mojo_dispatch_getattr);\n"
                "}\n")
             + ("static int _mojo_dispatch_is_dataclass (void *obj) {\n"
@@ -10634,7 +10635,7 @@ def _gmh_aug_widen_params_of(self, func, key: str) -> None:
         _base = _cur if _cur else 'int64_t'
         _wide = funcs_shared.param_aug_rebinding_ctype(
             self, func, _bare, _base)
-        if len(_as_str(_wide)) == 0:
+        if _wide is None:
             continue
         if _pmap is None:
             _pmap = {}
@@ -14276,22 +14277,11 @@ def _gmp_emit_str_pool_registration(self, parts: list[str]) -> None:
             '/* Register the string-literal pool with the runtime '
             '(mojo_boxed_is_str); runs at startup, before main. */')
         parts.append(
-            'static void __attribute__((constructor, used)) '
-            '_mojo_register_str_pool(void);\n'
-            'static void __attribute__((constructor, used)) '
-            '_mojo_register_str_pool(void) {')
-        # Sort the FORMATTED lines, not `sorted(items, key=lambda kv: kv[1])`:
-        # the compiled `sorted` ignores a `key=` and orders by the dict KEY
-        # (the escaped text), so stage2 registered `_slit_10001` before
-        # `_slit_10000` where CPython emits them in `_slit_N` order (a
-        # byte-different .ci). The line is `    mojo_str_register(<name>);`, so a
-        # lexical sort of the lines orders by name exactly as CPython's
-        # sort-by-name does (a name that prefixes another sorts first: `)` < a
-        # digit), the same device `_gmp_emit_str_pool_globals` uses.
-        _reg_lines = [f'    mojo_str_register({_sname});'
-                      for _escaped, _sname in self._str_pool.items()]
-        for _reg_line in sorted(_reg_lines):
-            parts.append(_reg_line)
+            'void __mojo_register_str_pool(void) __attribute__((constructor, used));\n'
+            'void __mojo_register_str_pool(void) {')
+        for _escaped, _sname in sorted(self._str_pool.items(),
+                                      key=lambda kv: kv[1]):
+            parts.append(f'    mojo_str_register({_sname});')
         parts.append('}')
         parts.append('')
 
@@ -14537,7 +14527,7 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             # per-file build (no `main()`; the harness supplies its own empty
             # one) the module's top-level executes from THIS constructor, and
             # constructors fire in file position — this `<mod>_toplevel_ctor`
-            # is emitted (in func_parts) BEFORE the `_mojo_register_str_pool`
+            # is emitted (in func_parts) BEFORE the `__mojo_register_str_pool`
             # constructor (emitted after func_parts), so a top-level statement
             # that dispatches a boxed string (`mojo_boxed_is_str`, the
             # word-iteration arm of `for x in p:`) ran against an EMPTY pool
@@ -14553,7 +14543,7 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             func_parts.append("{")
             if (hasattr(self, '_str_pool') and self._str_pool
                     and self.emit_str_pool):
-                func_parts.append("  _mojo_register_str_pool ();")
+                func_parts.append("  __mojo_register_str_pool ();")
             func_parts.append(f"  {sub_fn} ();")
             func_parts.append("}")
             func_parts.append('')
@@ -15549,7 +15539,7 @@ def _gmp_emit_str_pool_forward_decl(self, parts: list[str]) -> None:
     if (not self.emit_entry_points and not self.do_imports
             and hasattr(self, '_str_pool') and self._str_pool
             and self.emit_str_pool):
-        parts.append("static void _mojo_register_str_pool (void);")
+        parts.append("void __mojo_register_str_pool (void) __attribute__((constructor, used));")
 
 
 def gen_module_impl(self, stmts: list):
@@ -24179,7 +24169,8 @@ def gen_module_impl(self, stmts: list):
         # Every class announces itself (type tag, bases) to the run-time class table, so
         # `setattr(cls, ...)` / `cls.attr` reads of attributes the class body never
         # declared find them through the bases (`mojo_class_getattr`).
-        parts.append('static void __attribute__((constructor, used)) _mojo_register_classes(void) {')
+        parts.append('void __mojo_register_classes(void) __attribute__((constructor, used));\n'
+            'void __mojo_register_classes(void) {')
         for _cn in sorted(self._struct_bases):
             _ctag = gimple_exprtypes._struct_type_id(_as_str(_cn))
             parts.append(f'    mojo_class_register({_ctag}LL, 0, "{_as_str(_cn)}");')
@@ -24334,7 +24325,8 @@ def gen_module_impl(self, stmts: list):
                 parts.append(_me_line)
             parts.append('    return 0;')
             parts.append('}')
-            parts.append('static void __attribute__((constructor, used)) _mojo_register_classattr_reader(void) {')
+            parts.append('void __mojo_register_classattr_reader(void) __attribute__((constructor, used));\n'
+            'void __mojo_register_classattr_reader(void) {')
             parts.append('    mojo_register_classattr_reader(_mojo_classattr_read);')
             parts.append('}')
             parts.append('')

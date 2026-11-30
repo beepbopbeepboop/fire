@@ -235,28 +235,3 @@ def _sb_set_capacity(builder: Pointer[UInt8], capacity: Int) -> Int:
 def _sb_null_terminate(builder: Pointer[UInt8], length: Int) -> Int:
     """Write null terminator at buffer + length."""
     return _admitted("_sb_null_terminate")
-
-
-# ── qsort for string lists ──────────────────────────────────────────────────
-
-@admitted("qsort strings - sort list of strings in place")
-def qsort_strings(list_ptr: Pointer[UInt8]) -> Int:
-    """Sort a formal heap list of strings in place using qsort.
-    
-    The list must be a formal heap list (Pointer[UInt8] to [count][elements...]).
-    Each element is a String (Pointer[UInt8]).
-    Uses qsort with strcmp for comparison.
-    Returns 0 on success.
-    """
-    return _admitted("qsort_strings")
-
-
-@admitted("qsort strings returning sorted list")
-def qsort_strings_return(list_ptr: Pointer[UInt8]) -> Pointer[UInt8]:
-    """Sort a formal heap list of strings in place and return the sorted list.
-    
-    This is a convenience function that calls qsort_strings and returns the
-    list pointer, suitable for replacing sorted(list) calls.
-    """
-    qsort_strings(list_ptr)
-    return list_ptr
