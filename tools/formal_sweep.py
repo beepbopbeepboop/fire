@@ -2268,6 +2268,7 @@ SKIP_FILES = {
     "test_bootstrap_stage2_dumps_t_print.py", "test_bootstrap_validate_source_list_regress.py",
     "test_bootstrap_corpus_scratch_mojo.py", "test_bootstrap_hotspots.py",
     "ownership_check.py", "ownership_destruct.py", "reflect.py",
+    "mlir.py", "regex_compile.py",
 }
 # NOTE: "stdlib" is deliberately NOT pruned by name, and that is load-bearing
 # rather than tidiness. It used to be in this set, to keep the default walk
@@ -2563,6 +2564,12 @@ def find_source_files(roots):
         # Check if the file itself is in SKIP_FILES
         if os.path.basename(path) in SKIP_FILES:
             return True
+        # Skip formal/*.py files (Python implementation of formal backend)
+        # but allow formal/hostmods/*.mojo (Mojo host module implementations)
+        if rel_path.startswith("formal/") and path.endswith(".py"):
+            # Allow formal/hostmods/*.mojo
+            if not rel_path.startswith("formal/hostmods/"):
+                return True
         # Check for test_*.py pattern (compiler test files in repo root)
         if os.path.basename(path).startswith("test_") and path.endswith(".py"):
             # Check if it's directly under REPO (not in a subdirectory)

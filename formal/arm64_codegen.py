@@ -521,6 +521,11 @@ def _callee_symbol(func) -> str | None:
         return _specialization_of(func)
     if isinstance(func, F.IdentExpr):
         return func.name
+    if isinstance(func, F.DottedLiteral):
+        # DottedLiteral: .VariantName - an enum variant constructor call
+        # without the owning type. The formal backend has no type context to
+        # resolve these at emission time.
+        return None
     parts = []
     node = func
     while isinstance(node, F.MemberExpr):
@@ -4704,6 +4709,17 @@ dylib_exports: list = None, globals_base: int = None,
                 return
             self.asm.emit(encode_movz_wd_imm(0, 0))
             return
+
+        if isinstance(expr, F.DottedLiteral):
+            # DottedLiteral: .VariantName - an enum variant reference without
+            # the owning type. The formal backend has no type context to resolve
+            # these at emission time. CPython resolves them against the expected
+            # type in the surrounding context (assignment, match, etc.).
+            raise CodegenError(
+                f"unsupported expression DottedLiteral on the formal "
+                f"arm64 path: dot-relative enum variant '{expr.path}' requires "
+                f"type context to resolve. Use the fully qualified name "
+                f"(e.g., EnumName.{expr.path}) or a type annotation.")
 
         raise CodegenError(
             f"unsupported expression {type(expr).__name__} on the formal "
@@ -12122,6 +12138,13 @@ ctor_field_value=self._ctor_field_value_for(name),
         else:
             name = _callee_symbol(e.func)
         if name is None:
+            if isinstance(e.func, F.DottedLiteral):
+                raise CodegenError(
+                    f"unsupported call target on the formal arm64 path: "
+                    f"dot-relative enum variant '{e.func.path}' used as a "
+                    f"constructor requires type context to resolve. Use the "
+                    f"fully qualified name (e.g., EnumName.{e.func.path}) or "
+                    f"a type annotation.")
             raise CodegenError(
                 f"unsupported call target on the formal arm64 path "
                 f"(got {type(e.func).__name__})")
@@ -12253,6 +12276,31 @@ ctor_field_value=self._ctor_field_value_for(name),
                     "sorted", "a sort — a comparison call per element, and a call "
                     "through a value is not a thing this path can express. Write "
                     "the operation out in the source."))
+            if name == "list":
+                # `list(iterable)` converts an iterable to a list, which requires
+                # a heap allocation for the result. This path has no heap and
+                # represents lists as frame-allocated blobs that cannot be copied.
+                # List literals like `[1, 2, 3]` work because they are constructed
+                # directly in the frame. Write the operation out in the source.
+                raise CodegenError(M.builtin_binding_refusal(
+                    "list", "a list constructor — converting an iterable to a list "
+                    "requires a heap allocation which this path does not have. "
+                    "Use a list literal `[...]` or build the list element by element."))
+            if name == "sum":
+                # `sum(iterable)` folds over a sequence, which requires iterating
+                # and accumulating. This path cannot express a loop with a call
+                # through a value (the addition). Write the operation out in the source.
+                raise CodegenError(M.builtin_binding_refusal(
+                    "sum", "a fold over a sequence — requires iterating and "
+                    "accumulating with a call through a value, which this path "
+                    "cannot express. Write the loop out in the source."))
+            if name == "enumerate":
+                # `enumerate(iterable)` generates (index, value) pairs, which
+                # requires a generator or iterator that this path cannot express.
+                raise CodegenError(M.builtin_binding_refusal(
+                    "enumerate", "an iterator of pairs — requires a generator "
+                    "or iterator which this path cannot express. Write the loop "
+                    "out in the source with an explicit index variable."))
         if not is_extern_call and M.builtin_function(name) == "file_open":
             self._emit_open(e)
             return

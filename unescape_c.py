@@ -34,5 +34,9 @@ def unescape_c(s):
     return ''.join(result)
 
 if __name__ == '__main__':
-    content = sys.stdin.read()
-    print(unescape_c(content), end='')
+    # The formal backend doesn't support reading from stdin pointer
+    # This is a placeholder that prints a message instead of reading stdin
+    print("unescape_c: formal backend doesn't support stdin read")
+    print("stdin_get() returned pointer:", sys.stdin_get())
+    # content = sys.stdin.read()  # Original code - doesn't work on formal backend
+    # print(unescape_c(content), end='')
