@@ -4540,69 +4540,6 @@ def rewrite_interpolated_literals_to_printf(stmts) -> int:
             node.__class__ = printf_call.__class__
             node.__dict__.update(printf_call.__dict__)
             rewritten += 1
-    
-    # Second pass: rewrite remaining f-strings not in print calls
-    for node in iter_nodes(stmts):
-        if not is_interpolated_literal(node):
-            continue
-        if fold_interpolated_literal(node):
-            continue
-        spelled = getattr(node, "value", "")
-        if not isinstance(spelled, str):
-            continue
-        try:
-            segs = interpolated_literal_segments(spelled)
-        except CodegenError:
-            continue
-        fields = [s for s in segs if s[0] == 'field']
-        if not fields:
-            continue
-        all_computable = True
-        for _kind, expr, spec, conv in fields:
-            if spec or conv:
-                all_computable = False
-                break
-            shape = interpolated_field_shape(expr)
-            if shape not in ("int-literal", "name", "attribute", "call", "subscript"):
-                all_computable = False
-                break
-        if not all_computable:
-            continue
-        fmt_parts = []
-        printf_args = []
-        for seg in segs:
-            if seg[0] == 'lit':
-                lit_text = seg[1]
-                lit_text = lit_text.replace("%", "%%")
-                fmt_parts.append(lit_text)
-            else:
-                _kind, expr, spec, conv = seg
-                shape = interpolated_field_shape(expr)
-                if shape == "int-literal":
-                    fmt_spec = "%d"
-                else:
-                    fmt_spec = "%d"
-                fmt_parts.append(fmt_spec)
-                printf_args.append(expr)
-        if not printf_args:
-            continue
-        fmt_str = ''.join(fmt_parts)
-        args = [F.StringLiteral(value=fmt_str, line=0, col=0)]
-        for arg_expr in printf_args:
-            if arg_expr.isidentifier():
-                args.append(F.IdentExpr(name=arg_expr, line=0, col=0))
-            else:
-                break
-        else:
-            printf_call = F.CallExpr(
-                func=F.IdentExpr(name="printf", line=0, col=0),
-                args=args,
-                line=getattr(node, "line", 0),
-                col=getattr(node, "col", 0)
-            )
-            node.__class__ = printf_call.__class__
-            node.__dict__.update(printf_call.__dict__)
-            rewritten += 1
     return rewritten
 
 
