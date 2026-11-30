@@ -4946,14 +4946,25 @@ def _register_generic_struct(gen, base_name, info, type_args=None):
             return None
         _registered: dict = {}
         for mname, ret, ps in info['methods']:
+            _base = f"{name}_{mname}"
             if _erased and (_seen_names.get(mname, 0) > 1 or mname in _ambiguous):
                 # An overloaded method's instance symbol cannot be chosen from
                 # this module's erased view (that is the whole reason for the
                 # refusal above), so it is NOT registered: a call site that
                 # composes the unsuffixed name then finds nothing, which is the
                 # honest state, rather than dispatching to the wrong arity.
-                continue
-            _base = f"{name}_{mname}"
+                #
+                # ONE exception, and it is the one the CONSTRUCTOR path needs:
+                # `__new__` is composed unsuffixed by every `Span(...)`
+                # construction, and an erased struct's object defines exactly
+                # ONE such symbol even when the source overloads it (measured on
+                # std's `Span`: one `…___new`). Registering it when — and only
+                # when — the object's own symbol set has a single match keeps
+                # the no-guess rule: two symbols stay unregistered.
+                _new_cands = sorted(s for s in _norm
+                                    if s == _base or s.startswith(_base + '_'))
+                if mname != '__new__' or len(_new_cands) != 1:
+                    continue
             _cands = sorted(s for s in _norm
                             if s == _base or s.startswith(_base + '_'))
             if not _cands:

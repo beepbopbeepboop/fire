@@ -431,3 +431,25 @@ instances the SPAN OBJECT's own body calls — `_debug_assert`, `_std_bit_mask_s
 `_unsafe_memcpy` — none of which its three-entry `.links` names, i.e. that unit's own elaborations are
 not being recorded. A fresh in-process build of the unit shows the instance symbols, so the remaining
 difference is CAS-side: the objects in that run were built before this change.
+
+### 2026-11-30 (g) — `__new__` registered for the erased family; the Span object defines none
+
+`_register_generic_struct` now also registers an erased base's `__new__` when — and only when — the
+object's own symbol set contains exactly ONE `{instance}___new`. It is the one overloaded name the
+constructor path composes unsuffixed, and the no-guess rule still holds: two symbols stay
+unregistered, and every non-erased base keeps the refusal.
+
+Measured, and it does NOT close `_Span_1_T_3_Int_…___new`:
+
+    elaborate_generic_struct(span_src, 'Span', ['Int','MutOrigin']) -> object with 66 symbols
+    symbols containing 'new': []
+
+The Span instance object defines **no** `__new__` at all, so the reference cannot be satisfied by
+registering it — the fix for that symbol is on the CALLER side (whatever composes
+`{instance}___new` for an erased struct must lower the construction through `_alloc_Span` + field init,
+the path every other `Span` construction already takes, instead of naming a method the instance does
+not define). The reference is not in the `_quicksort` unit's C (`grep ___new` finds only the stub
+comment), so it comes from another unit in the chain — the next measurement is `grep ___new` over all
+13 objects' sources.
+
+`compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals), `test_gimple` 476 passed / 0 failed.
