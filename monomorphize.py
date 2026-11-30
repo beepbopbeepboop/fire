@@ -1267,15 +1267,15 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # diagnostics travel with the object so a caller that calls the method can raise.
         _asserts_bytes['data'] = json.dumps(
             dict(getattr(gen, '_deferred_method_asserts', None) or {}), sort_keys=True).encode()
-        if _sib or gen._link_objects:
-            # Every object this body's nested instantiations produced: the caller
-            # links them, because this `.o` only declares the callees. Recorded
-            # for ANY unit that produced one, not only for a template calling a
-            # sibling generic: a unit that materialized a generic STRUCT (a
-            # `Span[X, o]` parameter annotation, part 5's step 4) produces one
-            # there too, and losing that record left the struct's object off the
-            # link line (measured: 0 Span symbols defined, three undefined).
-            _links_data['links'] = json.dumps(list(gen._link_objects)).encode()
+        # Every object this body's nested instantiations produced: the caller
+        # links them, because this `.o` only declares the callees. Recorded for
+        # EVERY unit, EMPTY list included, so a missing `.links` sidecar means
+        # "never recorded" rather than "no dependencies" — the hit path below
+        # rebuilds such an entry once, which is what keeps a unit that
+        # materialized a generic STRUCT (a `Span[X, o]` parameter annotation,
+        # part 5's step 4) from silently losing its dependency object (measured:
+        # 0 Span symbols defined, three undefined).
+        _links_data['links'] = json.dumps(list(gen._link_objects)).encode()
         cfile, ofile = os.path.join(wd, mangled + '.c'), os.path.join(wd, mangled + '.o')
         with open(cfile, 'w') as f:
             f.write(c)
@@ -1341,10 +1341,12 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
                 f'elaborator expansion is {ELAB_DEPTH[0]} levels deep - '
                 f'infinite recursion?')
         obj, hit = cas.get_or_build(key, '.o', build)
-        if _sib and hit and cas.lookup(key, '.links') is None:
-            # A SIBLING-calling `.o` with no link record (a crash between the two
-            # publishes, or an entry from before the record existed): the object
-            # alone cannot say what it must link against, so build it again.
+        if hit and cas.lookup(key, '.links') is None:
+            # A `.o` with no link record (a crash between the two publishes, or an
+            # entry from before the record existed): the object alone cannot say
+            # what it must link against, so build it again. Every entry built from
+            # now on carries the sidecar, empty included, so this costs one
+            # rebuild per object once.
             obj = cas.publish(key, '.o', build())
         if 'links' in _links_data:
             cas.publish(key, '.links', _links_data['links'])
