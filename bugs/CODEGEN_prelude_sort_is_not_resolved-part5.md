@@ -453,3 +453,31 @@ comment), so it comes from another unit in the chain — the next measurement is
 13 objects' sources.
 
 `compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals), `test_gimple` 476 passed / 0 failed.
+
+### 2026-11-30 (h) — all five remaining references come from the SPAN OBJECT's own TU
+
+`nm` over the 13 linked objects (read as `addr T name` / `U name`) names the object that references
+everything still missing:
+
+    42ba1ce314  (T symbols: Span_1_T_3_Int_…___bool__ / ___contains___… — the SPAN INSTANCE object)
+        U _Span_unsafe_ptr
+        U _Span_1_T_3_Int_…___new
+        U _debug_assert
+        U _std_bit_mask_splat_5a67e9
+        U _unsafe_memcpy
+    5225e88aae  (the `sort` instance)  U …_unsafe_subspan, …_unsafe_ptr  (defined by 42ba1ce314)
+
+So `_quicksort` and `sort` are fine; the five undefined symbols are the SPAN OBJECT calling:
+
+* `unsafe_ptr` on a receiver it still types as the BUILTIN `Span` (`Self`-relative annotations such as
+  `Span[Self.T, _]` inside its own methods — the same erased-receiver dispatch, one level in, where the
+  PROOF is `Self.T`-relative rather than a concrete local);
+* its own `__new__`, which its TU never emits (checked: 66 symbols, none named `new`) — a construction
+  inside a `Span` method must take the `_alloc_Span` + field-init path;
+* three siblings — `_debug_assert`, `_std_bit_mask_splat_5a67e9`, `_unsafe_memcpy` — whose instances its
+  three-entry `.links` does not name (so its own elaborations during that build were not recorded).
+
+That is the whole remaining list for the sort chain, and each item is the *same mechanism already
+landed* applied inside a struct instance's own TU rather than a call site: (i) the erased-receiver
+dispatch needs the `Self`-relative proof, (ii) the constructor path must not name `__new__` for an
+erased struct, (iii) the instance's own sibling elaborations must reach its `.links`.
