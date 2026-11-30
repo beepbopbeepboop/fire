@@ -51,3 +51,37 @@ stdout is exactly `1` and that `unavailable in compiled mode` is absent. Then ru
     python3 -m pytest test_gimple.py -k "test_prelude_sort_runs_the_real_sort or test_prelude_sort_without_import_is_an_honest_stub" -q
 
 Both must pass.
+
+## Status 2026-11-30 — still blocked, and its own "first check" measured RED
+
+Parts 1, 2, 3, 4 and 6 have landed on master (their docs are deleted). Part 5 did not: it is still
+blocked on `Span` materialization (see its Status — a planning round, with the measured blockers), and
+part 7 depends on it, because registering `sort` before the `Span` runtime methods exist would turn the
+honest stub into a silent miscompile.
+
+This doc's own "first check" item was measured and FAILS, so it is a second, independent blocker:
+
+    from std.builtin.sort import sort
+    def main():
+        var p = List(length=3, fill=0)
+        p[0] = 3; p[1] = 1; p[2] = 2
+        sort(p)
+        print(p[0])
+
+built through `gimple_codegen.compile_linked` emits
+
+    __attribute__((weak)) int64_t sort (...) {
+        mojo_print ((char *)"sort: unavailable in compiled mode"); return 0;
+    }  /* stub from std.builtin.sort */
+      sort (p);
+
+with **0** instantiation objects on the link line, and the program prints
+`sort: unavailable in compiled mode3`. So an explicit `from std.builtin.sort import sort` does NOT
+register the generic for elaboration at its call site — exactly the case this doc says must be fixed
+here if it does not work. The registration itself is present (`_register_imported_generics` runs
+`_find_generic_source('std.builtin.sort', 'sort')`), so the decline is in the CALL path: an inferred
+`sort(p)` whose argument is a `MojoList *` must bind `Span[T, origin]` from the caller's proven
+`List[Int]` proof (`_proven_list_locals` → `List[Int]`, `_unify_param_ann`'s Span arm), and on this
+tree it does not. Next round starts there (it is cheap to measure: `elaborate.infer_type_args` with
+`['MojoList *']`/`['List[Int]']` against `extract_fn_source(sort_src, 'sort', arg_count=1)`), and only
+then does part 5's remaining work unblock the Done-when program.

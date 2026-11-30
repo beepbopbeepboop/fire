@@ -123,3 +123,60 @@ above); `== None` and `in` on the integer 0 must stay False. Unrelated to this e
 
 Also still open: an unannotated parameter holding the integer 0 answers `x is None` True (the word is 0),
 where CPython says False. Same cause as the entry above.
+
+## Status 2026-11-30: re-measured — 10 of the 11 doc lines now match CPython; ONE residual, with the exact diagnosis
+
+The doc's four table lines, both residual notes above, `repr` of a `str`-annotated and an
+unannotated None, `in (None, True, False)`, `0 == None` and `"" == None` were all measured on this
+tree against CPython in one program (`test_gimple_runner.py::test_none_argument_is_none_in_the_callee`
+covers the table; the probe below covers the rest). Every one now matches:
+
+| line | CPython | compiled |
+|---|---|---|
+| `a(None)`: `x is None` / `x == None` (unannotated) | True / True | True / True |
+| `b(None)`: `x is None` / `x == None` (`x: str`) | True / True | True / True |
+| `repr(r(None))` (`x: str`) | `None` | `None` |
+| `repr(u(None))` (unannotated, returns `x`) | `None` | `None` |
+| `e(None)`, `e(0)`, `e(5)` for `x in (None, True, False)` | True, True, False | True, True, False |
+| `0 == None`, `"" == None` | False | False |
+| `v(0)`: `x is None` / `x == None` | False / False | False / False |
+
+The library text above is stale on the two "still open" notes: `a(None)` already passes the None BOX
+(`mojo_box_none()`), an untyped parameter's `is None`/`== None` already ask `mojo_word_is_none` (not
+the zero word), and `v(0)` is False. Those landed with the word-kind work
+(`valueinfo.FLAG_MAYBE_NONE`, `_lbt_boxed_none_compare`, `_box_param_call_args`), whose own
+docstrings now supersede "the unannotated spelling is the tagged word" here.
+
+### The one residual, measured and diagnosed
+
+    def u(x):
+        return x
+    print(u(None) is None)      # CPython True, compiled False
+
+Generated C: `_t19 = u_9f63a2(mojo_box_none()); _t20 = _t19 == 0;` — the value IS the shared None
+box (its `repr` already renders `None`), but the caller's `is None` used the ZERO test, because
+`_lbt_boxed_none_compare`'s gate requires a word that is known to be boxed (`_word_is_tagged`,
+`mixed`, or `FLAG_MAYBE_NONE`) and a plain call result carries none of those marks. So the fix is not
+a representation change at all — it is one mark on one call result.
+
+### Exact next step (narrow; no ABI change)
+
+1. `module_gen._gmp_collect_boxed_return_names._one`: an arm that is a bare `IdentExpr` naming one of
+   the function's own UNANNOTATED parameters is a slot that can hold the None box (the call site
+   boxes a literal `None` for such a slot — `_box_param_call_args`), so record the function in a NEW
+   `gen._ret_may_be_none` set (NOT `_ret_may_hold_mixed`: that one marks the result TAGGED, which
+   changes repr/arithmetic/list-store dispatch for every pass-through function — a blast radius that
+   buys nothing here). Pass the function's own parameter list into `_one` (it currently receives only
+   `va_names`).
+2. `emit_exprs.lower_expr`'s CallExpr arm, beside the `_ret_may_hold_mixed` marks: when the result is
+   a word, the callee is a bare name in `gen._ret_may_be_none`, and it is not already tagged, call
+   `gen._word_mark_maybe_none(_rv)`. That flag's own contract is "only the None question asks the
+   box", which is exactly the scope wanted.
+3. Test: extend `test_gimple_runner.py::test_none_argument_is_none_in_the_callee` with
+   `print(u(None) is None, u(0) is None, u(5) is None)` against CPython (`True False False`); it
+   fails at HEAD on the first value only.
+4. Watch these, because they are what a word-kind change breaks: `test_gimple_runner.py` (640 cases;
+   the six the reverted attempt broke were in this area), `test_gimple.py`, `compile_stdlib.py`
+   (`skip <module>:` and unexpected counts must not move), and the `interporacle` bucket
+   (`test_interp_oracle.py`), which is the only test comparing this engine against CPython on the
+   same text.
