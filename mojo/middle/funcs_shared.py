@@ -577,7 +577,25 @@ def _erased_note_param_instance(gen, pname, ptype) -> None:
 
     Every argument must be concrete: a still-generic `Span[Self.T, origin]`
     inside a definition-site body would monomorphize against placeholders."""
-    if not isinstance(ptype, str) or '[' not in ptype:
+    if not isinstance(ptype, str):
+        return
+    # `Self` in a METHOD of an erased fat-pointer struct IS the enclosing
+    # instance (`__copyinit__(out self, *, rhs: Self)`, `__moveinit__`): the C
+    # type is the builtin `Span *`, and without this the call on `rhs` composed
+    # the builtin `Span_unsafe_ptr` — the last reference of it in the Span
+    # instance unit (measured: `_t15 = Span_unsafe_ptr (rhs)`).
+    if ptype.strip() == 'Self':
+        _encl_self = _as_str(getattr(gen, '_current_struct_name', '') or '').lstrip('_')
+        for _fam in gimple_ctypes.ERASED_SPAN_STRUCTS:
+            if _encl_self.startswith(_fam + '_'):
+                _sm = getattr(gen, '_erased_receiver_instances', None)
+                if _sm is None:
+                    _sm = {}
+                    gen._erased_receiver_instances = _sm
+                _sm[_as_str(pname).lstrip('*')] = _encl_self
+                return
+        return
+    if '[' not in ptype:
         return
     base = ptype.split('[', 1)[0].strip()
     if base not in gimple_ctypes.ERASED_SPAN_STRUCTS:
@@ -590,6 +608,25 @@ def _erased_note_param_instance(gen, pname, ptype) -> None:
     args = [a.strip() for a in gimple_ctypes._split_top_level_commas(inner)
             if a.strip()]
     if not args:
+        return
+    # A `_` WILDCARD argument (`other: Span[Self.T, _]`, monomorphized to
+    # `Span[Int, _]`) is the ERASED origin: the annotation deliberately says the
+    # origin does not matter. The receiver is a `Span *` either way, so the
+    # instance to call is the ENCLOSING one whenever this is the same base —
+    # which is exactly the Span instance unit's own name (`_current_struct_name`
+    # during method emission). Without this the mention was not concrete and
+    # every call on it kept the builtin `Span_unsafe_ptr` (a name nothing
+    # defines: `U _Span_unsafe_ptr`, measured).
+    if any(a == '_' for a in args):
+        _encl = _as_str(getattr(gen, '_current_struct_name', '') or '')
+        if not (_encl.startswith(base + '_')
+                or _encl.startswith('_' + base + '_')):
+            return
+        _m = getattr(gen, '_erased_receiver_instances', None)
+        if _m is None:
+            _m = {}
+            gen._erased_receiver_instances = _m
+        _m[_as_str(pname).lstrip('*')] = _encl.lstrip('_')
         return
     for a in args:
         if not gimple_exprtypes._is_concrete_type_arg(a):

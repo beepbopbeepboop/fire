@@ -699,3 +699,27 @@ None, because `_unify_param_ann` needs a PROVEN Mojo pointer type (`Pointer[X]`)
 `compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals); `test_gimple` 476 passed / 0 failed.
 The sort program still reports the same three undefined symbols; the gate is no longer one of its
 blockers (`sort(p)` now reaches elaboration in link mode, which is where part 7 needs it).
+
+### 2026-11-30 (q) — the `Self` and `_`-wildcard receivers now dispatch to the instance (direct TU: 3 → 0 builtin calls)
+
+Two receiver spellings were still composing the builtin `Span_unsafe_ptr` inside the Span instance
+unit, both because the erased-instance record was only made for a CONCRETE mention:
+
+* `Self` in a method (`__copyinit__(out self, *, rhs: Self)`, `__moveinit__`): `_param_ctype` resolves
+  it to the builtin `Span *`, and the call on `rhs` composed `Span_unsafe_ptr (rhs)`.
+* `Span[Self.T, _]` after substitution (`other: Span[Int, _]`): the `_` wildcard failed the
+  concreteness test, so nothing was recorded.
+
+`funcs_shared._erased_note_param_instance` now handles both: a `Self`-typed parameter (or one whose
+mention carries a `_` wildcard) inside a method of an erased fat-pointer instance records the
+ENCLOSING instance (`gen._current_struct_name`) as the receiver's instance. Measured on the
+`Span[Int, MutOrigin]` unit built in-process:
+
+    builtin `Span_unsafe_ptr (...)` calls:  []          (was 3: rhs, move_from, move_from)
+    instance `…_unsafe_ptr (...)` calls:    12
+
+The end-to-end program still lists `_Span_unsafe_ptr` from one object, so at least one more spelling
+exists (its TU has 67 defined symbols; the caller's own methods are the remaining candidates — a
+`@staticmethod` or a nested def, where `_current_struct_name` is not the enclosing struct).
+
+`compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals); `test_gimple` 476 passed / 0 failed.
