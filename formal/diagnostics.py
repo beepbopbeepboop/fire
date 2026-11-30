@@ -365,7 +365,7 @@ def spelled(expr) -> str:
         # that quotes `TupleExpr` names the parser's node type and not the line
         # the reader is looking at, and a target list is the one thing a refusal
         # about a tuple store most needs to show.
-        open_c, close_c = ("(", ")") if isinstance(expr, F.TupleExpr) else ("[", "]")
+        open_c, close_c = ("(", ")") if isinstance(expr, _F_lazy().TupleExpr) else ("[", "]")
         return (f"{open_c}{', '.join(spelled(e) for e in (getattr(expr, 'elements', None) or []))}"
                 f"{close_c}")
     if isinstance(expr, _F_lazy().DictExpr):

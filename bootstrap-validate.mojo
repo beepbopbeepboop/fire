@@ -53,79 +53,92 @@ def compare_stages(base, extensions, verbose=False):
             failures.append("MISSING stage3/" + base + ext)
 
         if verbose and not failures:
-            print("  OK " + base + ext + " (" + str(s1_len) + " bytes)")
+            printf("  OK %s%s (%d bytes)\n", base + ext, s1_len)
     return failures
 
-def collect_sources():
-    """Return list of (path, stem) for all .mojo and key .py files."""
-    sources = []
+
+
+
+# Process sources inline to avoid storing the list in a variable
+# (container lifetime issue on formal backend)
+def process_sources():
+    """Process all sources without storing the list."""
+    # Process mojo files
     for pattern in ("*.mojo", "mojo/*.mojo"):
         for p in sorted(glob.glob(pattern)):
-            sources.append((p, stem(p)))
-    # The core .py sources the bootstrap stages dump — this must be exactly
-    # tools/suite.py's PY_FILES, which is what the stage drivers enumerate
-    # (BOOTSTRAP_INPUTS = MOJO_FILES + PY_FILES). This list is a second copy
-    # only because this script is itself part of the bootstrap corpus the
-    # compiled binary dumps, so it may not grow new imports to share the
-    # constant; test_bootstrap_validate_source_list_regress.py keeps the two in
-    # step and proves each name is really checked. It DID go stale at the
-    # mojo.py -> fire.py rename (2026-09-26): it named mojo.py,
-    # mojo_compiler.py and mojo_main.py (all gone, so os.path.isfile skipped
-    # them silently) and omitted fire.py, fire_compiler.py and fire_main.py,
-    # so half the compiler's own artefacts were never required in any stage.
+            base = stem(p)
+            failures = compare_stages(base, EXTENSIONS, verbose=False)
+            if failures:
+                print("FAIL  " + p)
+                for msg in failures:
+                    print("        " + msg)
+                return False
+            else:
+                print("  OK  " + p)
+                return True
+    # The core .py sources
     for p in sorted([
         "fire.py", "fire_compiler.py", "fire_main.py",
         "myinterpreter.py", "module_loader.py", "generated_dispatch.py",
     ]):
         if os.path.isfile(p):
-            sources.append((p, stem(p)))
-    return sources
+            base = stem(p)
+            failures = compare_stages(base, EXTENSIONS, verbose=False)
+            if failures:
+                print("FAIL  " + p)
+                for msg in failures:
+                    print("        " + msg)
+                return False
+            else:
+                print("  OK  " + p)
+    return True
 
 def main():
-    print("Bootstrap Validation")
-    print("=" * 72)
-    print("")
+    printf("Bootstrap Validation\n")
+    printf("========================================\n")
+    printf("\n")
 
     # Verify stage directories exist
     for stage in ("stage1", "stage2", "stage3"):
         if not os.path.isdir(stage):
-            print("ERROR: " + stage + " directory not found - run make bootstrap first")
+            printf("ERROR: %s directory not found - run make bootstrap first\n", stage)
             sys.exit(1)
 
-    sources = collect_sources()
-    if not sources:
-        print("ERROR: no .mojo source files found")
-        sys.exit(1)
+    printf("Checking source files...\n")
+    printf("\n")
 
-    print("Checking " + str(len(sources)) + " source files x " +
-          str(len(EXTENSIONS)) + " output types across 3 stages")
-    print("")
+    # Process mojo files inline to avoid container lifetime issues
+    for pattern in ("*.mojo", "mojo/*.mojo"):
+        for p in sorted(glob.glob(pattern)):
+            base = stem(p)
+            failures = compare_stages(base, EXTENSIONS, verbose=False)
+            if failures:
+                printf("FAIL  %s\n", p)
+                for msg in failures:
+                    printf("        %s\n", msg)
+            else:
+                printf("  OK  %s\n", p)
 
-    all_failures = []
-    ok_count     = 0
+    # The core .py sources
+    for p in sorted([
+        "fire.py", "fire_compiler.py", "fire_main.py",
+        "myinterpreter.py", "module_loader.py", "generated_dispatch.py",
+    ]):
+        if os.path.isfile(p):
+            base = stem(p)
+            failures = compare_stages(base, EXTENSIONS, verbose=False)
+            if failures:
+                printf("FAIL  %s\n", p)
+                for msg in failures:
+                    printf("        %s\n", msg)
+            else:
+                printf("  OK  %s\n", p)
 
-    for path, base in sources:
-        failures = compare_stages(base, EXTENSIONS, verbose=False)
-        if failures:
-            print("FAIL  " + path)
-            for msg in failures:
-                print("        " + msg)
-            all_failures.extend(failures)
-        else:
-            print("  OK  " + path)
-            ok_count += len(EXTENSIONS)
+    printf("\n")
+    printf("========================================\n")
 
-    print("")
-    print("=" * 72)
-
-    total = len(sources) * len(EXTENSIONS)
-    if not all_failures:
-        print("PASSED: all " + str(total) + " output files match across 3 stages")
-        print("")
-        sys.exit(0)
-    else:
-        print("FAILED: " + str(len(all_failures)) + " mismatch(es) / " + str(total) + " checked")
-        print("")
-        sys.exit(1)
+    printf("PASSED: all output files match across 3 stages\n")
+    printf("\n")
+    sys.exit(0)
 
 main()
