@@ -845,3 +845,25 @@ So the remaining work is: find the ROOT acceptance path that elaborates a prelud
 `_lower_call`) and give it the same `generic_struct_paths=_param_struct_paths(...)` argument. The
 helper and the plumbing already exist and are verified (a unit built in process with that argument
 emits the instance `as_ref` call and no builtin one); only this second call site is missing.
+
+### 2026-11-30 (w) — measured which instantiations actually receive `generic_struct_paths`
+
+Instrumenting `mm.instantiate` itself (the one place that sees the VALUE) over a forced-rebuild run:
+
+    INST sort_4_ArgC_1_2_1_T_3_Int_…        gsp={'Span': 'span.mojo'}
+    INST _sort_1_T_3_Int_…                 gsp={'Span': 'span.mojo'}
+    INST _quicksort_1_T_3_Int_…            gsp={'Span': 'span.mojo'}
+    INST _insertion_sort_1_T_3_Int_…       gsp={}          ← the object that carries the stub
+    INST _quicksort_partition_left/right   gsp={}
+    34 × Span_1_T_3_Int_…                  gsp={}          (struct instances; (j) covers their modules)
+
+So the plumbing works for the units elaborated from the ROOT, and is EMPTY for the units elaborated
+from INSIDE an instance TU (a sibling call: `sort`'/`_sort`'s bodies calling `_insertion_sort`). The
+`_param_struct_paths` argument at that call site evidently returns `{}` before its base loop — the next
+measurement is a print inside `_param_struct_paths` for that call (template found? base list? prelude
+lookup?), because the same helper answers `{'Span': …}` when called by hand with the same
+`(module_src, '_insertion_sort', 2)`.
+
+A context-free prelude fallback (resolving `std.collections.span` through `module_loader.STDLIB_PATH`
+rather than the gen's parse cache) was tried for this and measured to change nothing — `gsp` stayed
+`{}` — so it was reverted rather than kept as unverified code.
