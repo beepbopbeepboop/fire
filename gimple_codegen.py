@@ -6121,7 +6121,10 @@ class GimpleGen:
         return ginf._emit_mut_local_box_allocs(self, fn)
     def _new_jbp_temp(self) -> str:
         return ginf._new_jbp_temp(self)
-    def _closure_info_for_ident(self, name: str):
+    def _closure_info_for_ident(self, name: str) -> ClosureInfo:
+        # `-> ClosureInfo`: unannotated, the compiled return slot is a word and
+        # `None` is the shared None box (non-zero), so every caller's
+        # `_ci is not None` was true for a plain local.
         return ginf._closure_info_for_ident(self, name)
     def _generator_value_ctype_for_next(self, arg):
         return ginf._generator_value_ctype_for_next(self, arg)

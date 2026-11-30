@@ -2689,7 +2689,7 @@ def _generator_value_ctype_for_next(gen, arg):
     return None
 
 
-def _closure_info_for_ident(gen, name: str):
+def _closure_info_for_ident(gen, name: str) -> ClosureInfo:
     """Resolve a bare identifier reference to the ClosureInfo of the
     nested function it names, or None if `name` is not a closure in
     scope. Checks the current function's own registered closures (a
