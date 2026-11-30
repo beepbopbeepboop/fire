@@ -913,3 +913,35 @@ mutated, not reordered. Two candidate causes, both measurable next:
 
 The first thing to check is the emitted call to the comparator inside `_insertion_sort`'s C (is it a
 function-pointer call through a non-null value?) and the span's `_len` at entry.
+
+### 2026-11-30 (z) — the sort is a no-op because `Pointer[T]`'s methods are SILENT stubs
+
+The instruction's first check answers it. `_insertion_sort`'s emitted body (fresh unit, gsp supplied):
+
+    _t2 = Span_…_as_ref (_t3);                  ← real instance method
+    _t4 = (int64_t)_t2;
+    _t5 = int64_t_as_unsafe_any_origin (_t4);
+    array = _t5;
+    _t6 = span->_len;   size = _t6;             ← the length is right (3)
+    …
+    _t12 = _t10;  /* int64_t.unsafe_offset() stubbed */
+    _t13 = _t12;  /* int64_t.unsafe_take_pointee() stubbed */
+    value = _t13;
+
+So `len(span)` is correct and the comparator is not the problem: `array` is a `Pointer[T]` **erased to an
+`int64_t` word** (`Pointer` is in `gimple_ctypes.ERASED_WORD_STRUCTS`), and every method the sort needs
+on it — `unsafe_offset`, `unsafe_take_pointee`, `unsafe_write`, `unsafe_ptr` — is one of the codegen's
+SILENT stubs (the `/* … stubbed */` comment form, not the weak "unavailable" definition), so each call
+answers the receiver itself and **no memory is ever read or written**.
+
+That is why the run is byte-identical (`3 1 2`) with no message anywhere.
+
+This is a distinct feature, not a defect in the chain this doc has been fixing: a `Pointer[T]`'s runtime
+API (offset arithmetic, load, store) on the erased word. It needs the element size, which the CALLER can
+prove (`Pointer[Int]` → 8) but the erased word cannot carry, so it belongs with the same "erased-ABI
+dispatch" decision part 5 already made for `Span` — one receiver family further
+(`doc/POLICY` aside, this is exactly the "features larger than Span/List" the parent doc's stop
+condition named).
+
+Everything else on the sort path is now real: the link closes, every Span method is the instance's own,
+no stub message is printed, and `compile_stdlib` 610/0 · `test_gimple` 476/0 hold.
