@@ -12253,6 +12253,31 @@ ctor_field_value=self._ctor_field_value_for(name),
                     "sorted", "a sort — a comparison call per element, and a call "
                     "through a value is not a thing this path can express. Write "
                     "the operation out in the source."))
+            if name == "list":
+                # `list(iterable)` converts an iterable to a list, which requires
+                # a heap allocation for the result. This path has no heap and
+                # represents lists as frame-allocated blobs that cannot be copied.
+                # List literals like `[1, 2, 3]` work because they are constructed
+                # directly in the frame. Write the operation out in the source.
+                raise CodegenError(M.builtin_binding_refusal(
+                    "list", "a list constructor — converting an iterable to a list "
+                    "requires a heap allocation which this path does not have. "
+                    "Use a list literal `[...]` or build the list element by element."))
+            if name == "sum":
+                # `sum(iterable)` folds over a sequence, which requires iterating
+                # and accumulating. This path cannot express a loop with a call
+                # through a value (the addition). Write the operation out in the source.
+                raise CodegenError(M.builtin_binding_refusal(
+                    "sum", "a fold over a sequence — requires iterating and "
+                    "accumulating with a call through a value, which this path "
+                    "cannot express. Write the loop out in the source."))
+            if name == "enumerate":
+                # `enumerate(iterable)` generates (index, value) pairs, which
+                # requires a generator or iterator that this path cannot express.
+                raise CodegenError(M.builtin_binding_refusal(
+                    "enumerate", "an iterator of pairs — requires a generator "
+                    "or iterator which this path cannot express. Write the loop "
+                    "out in the source with an explicit index variable."))
         if not is_extern_call and M.builtin_function(name) == "file_open":
             self._emit_open(e)
             return
