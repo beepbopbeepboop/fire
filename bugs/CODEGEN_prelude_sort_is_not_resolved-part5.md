@@ -169,3 +169,32 @@ the `_quicksort` instance's `span.unsafe_ptr()` call still names the BUILTIN `Sp
 too, so its internal call resolves to `..._unsafe_ptr`") is what removes this reference; step 2's
 per-method registration is what gives the link a definition to find. Nothing else in the chain is
 missing, which shortens the next round: the goal is that this one `U` line disappears.
+
+### 2026-11-30 — step 1 LANDED: the multi-line `comptime` TYPE alias is folded
+
+`mojo/middle/comptime_fn.py` now folds the alias part 5's plan named first:
+
+* `_alias_values` reads a member's `comptime <name> = <value>` to the end of the BALANCED expression,
+  so `comptime _PointerType = Pointer[\n Self.T, Self.origin, address_space=Self.address_space \n]`
+  is captured whole (it used to be the text `Pointer[`, which `_ALIAS_LINE`'s `(.+)$` stopped at);
+* `_type_alias_text` is the TYPE half of `resolve_struct_aliases`: a capital-initial type mention
+  that closes at the end of its text is folded to that text with this instance's type arguments
+  substituted into its `Self.<param>` mentions
+  (`Pointer[Int64, MutOrigin, address_space=GENERIC]`), and the reference is left exactly as written
+  when any `Self.<x>` is not a known parameter (no half-substituted type can be emitted). Value-alias
+  folding (bool/int/DType) is byte-identical.
+
+Measured on `Span[Int64, MutOrigin]` through the real elaboration path
+(`resolve_struct_aliases` → `monomorphize_source` → `gen_module`): `/* ct param or undeclared: Self */`
+occurrences **2 → 0**, and `as_ref`'s own body no longer contains one. `as_ref` now returns an
+`int64_t *` NULL rather than an `int64_t` 0, i.e. the type is right and what remains is the
+constructor (`Pointer[...](to=...)`) lowering — which is part 5's next item, together with steps 2-6
+of the plan above (the `U _Span_unsafe_ptr` in the addendum is what step 2 defines and step 6 stops
+referencing).
+
+Test `test_gimple.py::test_span_instance_folds_its_type_alias` pins: the whole value captured, the
+one-line substituted text, the fold, the honest refusal when only `T` is known, and the instance C's
+`as_ref` for the `Self` erasure (fails on all five with the old single-line capture restored).
+
+Verified on this tree: `compile_stdlib.py` 610 passed / 0 failed (0 unexpected, 0 refusals),
+`test_gimple.py` 476 passed / 0 failed, `build_stdlib_dylib.py` 249 modules / 0 skips.
