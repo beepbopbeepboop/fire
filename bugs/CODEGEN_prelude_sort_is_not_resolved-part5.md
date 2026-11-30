@@ -769,3 +769,29 @@ Measured, `sort(p)`'s link set:
 One symbol left: `_unsafe_memcpy`, whose `T` cannot bind from erased C pointer types
 (`infer_type_args → None`); it needs the `Pointer[…]` proof for `.unsafe_bitcast[U]()`. After that,
 part 7's registration and done-when.
+
+### 2026-11-30 (t) — LANDED: the link CLOSES. `sort(p)` builds and runs (no undefined symbol)
+
+The last reference was `_unsafe_memcpy`, and its cause is not inference on a `Pointer[…]` proof: the
+call sits in `unsafe_init_copy_from[U: Copyable]`, a METHOD-LEVEL generic of the struct, so `U` is
+unbound in the struct's own instance unit and **no instance can exist there**. The
+imported-symbol extern it bound to was therefore a name nothing defines.
+
+`_lower_named_call` now answers that shape honestly: a name this unit registered as an imported
+GENERIC, in an ISOLATED INSTANCE unit, that has no recorded definition
+(`fname_raw in gen._imported_generics and fname_raw not in gen.func_return_types and
+gen._is_elaborated_instantiation`) is lowered through `_lnc_unknown`'s weak "unavailable in compiled
+mode" definition — which a real definition still overrides — with its arguments lowered for their side
+effects first.
+
+Measured, `sort(p)` with `sort` registered:
+
+    link rc: 0                     ← was 1 for every run of this thread
+    stdout:  'Span.as_ref: unavailable in compiled mode3\n'   |
+
+So the whole chain now LINKS and RUNS. What it prints is the honest stub message for `Span.as_ref`
+(and the value `3`, i.e. the sort did not reorder) — the functional half of part 5 is a *dispatch*
+gap now, not a link gap: some caller still composes the builtin `Span_as_ref`, which is the same
+question `(q)` answered for `unsafe_ptr`, one spelling further.
+
+`compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals); `test_gimple` 476 passed / 0 failed.

@@ -12760,6 +12760,24 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         if fname not in gen._renamed_builtin_calls:
             gen._renamed_builtin_calls[fname] = ret_type
 
+    # A GENERIC the unit registered but could not elaborate, in an ISOLATED
+    # INSTANCE unit: its type arguments are unbound there (a method-level
+    # `[U: Copyable]` inside a struct instance), so no instance can exist and
+    # the imported-symbol extern below is a name nothing defines — measured as
+    # `U _unsafe_memcpy` from std's `Span` (`unsafe_init_copy_from[U]`'s
+    # `unsafe_memcpy(dest=…, src=…, count=…)`). An honest weak stub — which a
+    # real definition still overrides — is the answer, exactly as the
+    # unknown-name path gives for a name nothing in the compile defines.
+    if (fname_raw in getattr(gen, '_imported_generics', {})
+            and fname_raw not in gen.func_return_types
+            and getattr(gen, '_is_elaborated_instantiation', False)):
+        for _ga in node.args:
+            gen.lower_expr(_ga)
+        for _gk, _ge in (getattr(node, 'kwargs', None) or []):
+            gen.lower_expr(_ge)
+        _stub_r = _lnc_unknown(gen, fname_raw, fname)
+        if _stub_r is not None:
+            return _stub_r
     _args = node.args
     if (gimple_ctypes.TypeLattice.is_cpp_bool(fname_raw) and len(_args) == 1 and not node.kwargs
             and not gen._locally_binds_name('bool')):
