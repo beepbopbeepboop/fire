@@ -5064,9 +5064,71 @@ def _class_attr_callable_call(gen, node):
     return gen._lower_fnptr_call_value('void *', gen._cast('void *', _fv), node, 'int64_t')
 
 
+def _erased_span_local_receiver(gen, node):
+    """`(ctype, value)` for a method call whose receiver is a LOCAL whose
+    proven Mojo type is an erased fat-pointer mention (`Span[X, o]`), else None.
+
+    Such a local is a BOXED WORD at the C level — `var interval = stack.pop()`
+    from a `List[Span[T, origin]]` is an `int64_t` slot holding the span header —
+    so `interval.unsafe_ptr()` reached the word-receiver stub and emitted
+    `/* int64_t.unsafe_ptr() stubbed */`, leaving `Span_unsafe_ptr` (the builtin
+    name nothing defines) in the caller's reference set. The proof of the local's
+    type is the whole difference between a stub and the materialized instance's
+    real method: cast the word to the instance pointer and lower it as an
+    ordinary struct-method call on the instance's cname, which composes
+    `{instance}_{method}` exactly as a `Span *` receiver does.
+
+    Only fires where the unit knows the struct's source
+    (`_imported_generic_structs`, an isolated instantiation), so an ordinary
+    module keeps its existing lowering byte for byte."""
+    f = getattr(node, 'func', None)
+    obj = getattr(f, 'obj', None)
+    method = getattr(f, 'member', None)
+    if not isinstance(obj, gimple_ctypes.IdentExpr) or not isinstance(method, str):
+        return None
+    name = _gmm_as_str(obj.name)
+    if not name or name in (gen.struct_field_types or {}):
+        return None
+    import mojo.backend_gimple.emit_resolve as _er
+    mt = _er._proven_local_mojo_type(gen, name)
+    if not isinstance(mt, str) or '[' not in mt:
+        return None
+    base = mt.split('[', 1)[0].strip()
+    if base not in gimple_ctypes.ERASED_SPAN_STRUCTS:
+        return None
+    if base not in (getattr(gen, '_imported_generic_structs', None) or {}):
+        return None
+    inner = mt[mt.find('[') + 1:]
+    if inner.endswith(']'):
+        inner = inner[:-1]
+    args = [a.strip() for a in gimple_ctypes._split_top_level_commas(inner)
+            if a.strip()]
+    if not args:
+        return None
+    for a in args:
+        if not gimple_exprtypes._is_concrete_type_arg(a):
+            return None
+    cname = gen._ensure_generic_struct(base, args)
+    if not cname:
+        return None
+    _wt, _wv = gen.lower_expr(obj)
+    ip = gen._ensure_local('int64_t', _wv)
+    tp = gen._new_temp(_gmm_as_str(cname) + ' *')
+    build.assign(gen, tp, '(%s *) %s' % (_gmm_as_str(cname), ip))
+    return (_gmm_as_str(cname) + ' *', tp)
+
+
 def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """Lower obj.method(args) — handles module calls, raw C pointers (UnsafePointer) and structs."""
     func = node.func  # MemberExpr
+
+    # A receiver whose PROVEN type is an erased fat-pointer mention (`Span[X, o]`)
+    # is a boxed word holding the span header: lower the call against the
+    # materialized instance instead of the word stub (see the helper).
+    _esl = _erased_span_local_receiver(gen, node)
+    if _esl is not None:
+        return _lower_struct_method_call(gen, _esl[1], _esl[0],
+                                         _gmm_as_str(func.member), node)
 
     _cattr_call = _class_attr_callable_call(gen, node)
     if _cattr_call is not None:
