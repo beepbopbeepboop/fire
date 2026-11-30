@@ -642,3 +642,31 @@ for a call it cannot bind (`_lnc_pad_args`'s own comment records the same choice
 `_unsafe_memcpy` is still an undefined extern (std.memory's standalone object emits no such symbol —
 it is a template emitted on demand), so the next thing for that one is to elaborate
 `unsafe_memcpy[…]` in the unit, which its keyword arguments now make possible to bind.
+
+### 2026-11-30 (o) — LANDED: `_debug_assert` resolves (the `_util_pairs` row removed)
+
+The `_util_pairs` row `('debug_assert', 'void debug_assert(...);')` declared the name, which DEFINES
+the shared `_MOJO_STUB_debug_assert` guard and therefore suppressed the weak "unavailable in compiled
+mode" DEFINITION the unknown-name path emits for the same name. The call site then bound to a
+declaration nothing defines — inside an isolated instance unit that is a link failure.
+
+The row is removed (with that reasoning in its place, the same defect and fix the parent doc records
+for `sort`'s row). Measured on a fresh Span instance unit:
+
+    #ifndef _MOJO_STUB_debug_assert
+    #define _MOJO_STUB_debug_assert
+    __attribute__((weak)) int64_t debug_assert (...) { mojo_print("debug_assert: unavailable in compiled mode"); … }
+    debug_assert (_t2, _t7, a);
+    debug_assert (_t8, _t13, b);
+
+and the program's link set drops `_debug_assert`:
+
+    link rc 1, objects 16, remaining undefined:
+      _Span_1_T_3_Int_…___new, _Span_unsafe_ptr, _unsafe_memcpy
+
+`compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals); `test_gimple` 476 passed / 0 failed.
+
+Note the consequence: the weak definition PRINTS when called, so if the sort chain reaches one of these
+`debug_assert` calls the acceptance run would show the message. A real (strong) definition wins over a
+weak one, so this cannot mask a later implementation; and the alternative — a dangling declaration —
+is a build failure.

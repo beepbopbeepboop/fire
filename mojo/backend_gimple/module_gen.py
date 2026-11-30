@@ -22579,7 +22579,15 @@ def gen_module_impl(self, stmts: list):
         ('UnsafePointer',    'int64_t UnsafePointer(...);'),
         ('StringSlice',      'int64_t StringSlice(...);'),
         ('StaticString',     'int64_t StaticString(...);'),
-        ('debug_assert',     'void debug_assert(...);'),
+        # `debug_assert` is deliberately NOT here. A declaration-only row
+        # DEFINES the shared `_MOJO_STUB_debug_assert` guard, which suppresses
+        # the weak "unavailable in compiled mode" DEFINITION the unknown-name
+        # path emits for the same name — so the call site bound to a
+        # declaration nothing defines (measured inside an isolated instance
+        # unit: `_debug_assert` undefined at link, from std's `Span`). The
+        # weak definition is the honest fallback and, being weak, still loses to
+        # a real definition wherever one exists. Same defect and same fix the
+        # parent doc records for `sort`'s row.
         ('__get_mvalue_as_litref', 'int64_t __get_mvalue_as_litref(...);'),
         ('__get_litref_as_mvalue', 'int64_t __get_litref_as_mvalue(...);'),
         ('MojoList_unsafe_ptr',    'int64_t MojoList_unsafe_ptr(...);'),
