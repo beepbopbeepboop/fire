@@ -6049,9 +6049,32 @@ def _gen_stmt_ExprStmt(gen, node):
         # `_imported_generics` — it is in `_sibling_generic_paths`, which
         # is only ever non-empty inside such a TU — and without this it
         # falls to the weak stub below, silently skipping the real helper.
-        if (node.value.func.name in gen._imported_generics
-                or node.value.func.name in (getattr(gen, '_sibling_generic_paths', None) or {})) \
-                and not gen._locally_binds_name(node.value.func.name):
+        # The SHADOW test is a REAL shadow (a local/param of this body, this
+        # module's own top-level def, a module-level global value) — NOT
+        # `gen._locally_binds_name`, which also answers True for a name this
+        # module's own `from M import f` brought in (`_own_imported_func_home`).
+        # An imported generic is not a shadow of itself, and treating it as one
+        # meant this fast path could never elaborate an imported generic called
+        # bare in statement position (measured: `sort(p)` and std.memory's
+        # `unsafe_memcpy(dest=…, src=…, count=…)`, both emitted as bare
+        # variadic-extern calls nothing defines).
+        #
+        # `_carry`: only a compile that CAN carry the instance object is routed
+        # here — link mode (its `_link_objects` reach the driver) and an
+        # elaborated instantiation unit (whose caller links its dependencies).
+        # The single-unit in-process path cannot deliver an instance, and
+        # routing its statement calls here was measured to turn six stdlib
+        # modules red (gcc errors in the elaborated call's text), so it keeps
+        # the stub it always had.
+        _carry = bool(getattr(gen, 'link_imports', False)
+                      or getattr(gen, '_is_elaborated_instantiation', False))
+        _stmt_gen_name = node.value.func.name
+        _stmt_shadowed = (_stmt_gen_name in gen.var_types
+                          or _stmt_gen_name in getattr(gen, '_local_top_level_func_names', ())
+                          or _stmt_gen_name in getattr(gen, '_global_var_types', {}))
+        if (_stmt_gen_name in gen._imported_generics
+                or _stmt_gen_name in (getattr(gen, '_sibling_generic_paths', None) or {})) \
+                and _carry and not _stmt_shadowed:
             gen._lower_call(node.value)
             return
         # A bare, value-discarding call to an offloaded DEVICE function.

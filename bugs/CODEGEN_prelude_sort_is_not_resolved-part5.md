@@ -670,3 +670,32 @@ Note the consequence: the weak definition PRINTS when called, so if the sort cha
 `debug_assert` calls the acceptance run would show the message. A real (strong) definition wins over a
 weak one, so this cannot mask a later implementation; and the alternative — a dangling declaration —
 is a build failure.
+
+### 2026-11-30 (p) — LANDED: the statement-position gate is narrowed, but only where an instance can be carried
+
+The `ExprStmt` fast path refused to elaborate an imported generic because
+`gen._locally_binds_name` answers True for a name this module's own `from M import f` brought in
+(`_own_imported_func_home`). The gate now tests a REAL shadow (a local/param of the body, this
+module's own top-level def, a module-level global value) and adds `_carry`:
+
+    _carry = gen.link_imports or gen._is_elaborated_instantiation
+
+`_carry` is what keeps the single-unit in-process path out of it: that path cannot deliver an instance
+object, and routing its statement calls here was measured (part 7's first experiment) to turn six
+stdlib modules red with gcc errors in the elaborated call's text.
+
+Measured effect: `_elaborate_generic_call` is now reached for std.memory's
+`unsafe_memcpy(dest=…, src=…, count=…)` inside the Span instance unit
+
+    ATTEMPT unsafe_memcpy kwargs=['dest','src','count'] args=0 registered=True
+       -> None                      ← it declines, and the reason is inference
+
+`unsafe_memcpy[T: AnyType](*, dest: MutPointer[T, _], src: Pointer[T, _], count: Int)` cannot bind `T`
+from erased C pointer types: `infer_type_args(tmpl, ['int64_t *','char *','int64_t'], None)` answers
+None, because `_unify_param_ann` needs a PROVEN Mojo pointer type (`Pointer[X]`) and the unit has only
+`char *`/`int64_t *`. So this symbol needs the `Pointer[…]` proof for an argument built by
+`.unsafe_bitcast[U]()` — a distinct inference item, recorded here.
+
+`compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals); `test_gimple` 476 passed / 0 failed.
+The sort program still reports the same three undefined symbols; the gate is no longer one of its
+blockers (`sort(p)` now reaches elaboration in link mode, which is where part 7 needs it).
