@@ -38,7 +38,6 @@ _ENUM_BASES = {'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'}
 from module_loader import load_module, get_symbol_type, compiler_source_dir
 import ast_rewriter
 import ownership_check
-import unknown_decl_check
 import mlir
 import mojo.middle.coro as gimple_gen_coro
 import mojo.ir.types as gir_types
@@ -6976,6 +6975,7 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
     # print(x)` reports the undeclared `x` instead of the arity mismatch that
     # makes the whole consumer uncompilable.
     gimple_gen_coro.refuse_multi_slot_target_over_nontuple_generator(stmts)
+    import unknown_decl_check
     unknown_decl_check.check_module(stmts, mojo_src, filename)
     # Early diagnostics: trait method requirement evidence (part 2).
     try:
