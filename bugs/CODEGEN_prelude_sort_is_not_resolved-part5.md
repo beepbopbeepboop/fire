@@ -319,3 +319,26 @@ the instance TU directly). **Next step:** find the path that instantiates `sort`
 `gen._elaborate_generic_call` delegate, and any `Elaborator().elaborate_generic_call` reached from
 `_lower_call`'s prelude/bare arms) and give it the same `generic_struct_paths` argument — the same
 `_param_struct_paths` helper, no second mechanism.
+
+### 2026-11-30 (c) — links sidecars now travel for every unit; the Span object still is not in the set
+
+`monomorphize.instantiate` published `.links` only for a sibling-calling template and only on a build,
+so a cached entry could never distinguish "no dependencies" from "not recorded". Now every build
+records the list (empty included), a HIT with no sidecar rebuilds once, and `links_out` /
+`nested_objects` carry it to `_register_generic_struct`, which unions a materialized struct's
+dependencies into the caller's `_link_objects`.
+
+Measured on `sort(p)`: the 13 instantiation objects now carry `.links` records that chain to the root
+(several list 8-12 siblings), and `compile_stdlib` 610/0 · `test_gimple` 476/0 stay green.
+
+**Still not linked: the Span instance object.** The same program still reports 0 Span symbols defined
+and three undefined (`..._unsafe_ptr`, `...___new`, `_Span_unsafe_ptr`), and no object in the set
+defines any `Span_` symbol. A separate instrumented run did observe
+`_ensure_generic_struct('Span', ['Int','MutOrigin'])` returning the instance cname inside that chain,
+so the registration runs — the object it appends is not ending up in the `.links` list of the object
+whose TU registered it. **Next step (one measurement):** inside `mm.instantiate.build()` for the
+`sort` instance, print `gen._link_objects` immediately after `gen_module` and compare it with the
+`_links_data['links']` that gets published; the difference says which generator's list the
+registration wrote to (a nested `_compile_imported_module` temp_gen shares `_link_objects`, so the
+suspect is a registration made during an IMPORTED module's compile of that TU, whose objects the
+sidecar of the instantiation does not describe).
