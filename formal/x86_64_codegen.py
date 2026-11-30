@@ -2869,11 +2869,17 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
 
         if isinstance(stmt, F.VarDecl):
             # The home is allocated by _collect_var_names; only an
-            # initializer emits anything.
+            # initializer emits anything. Zero-initialize when no explicit
+            # initializer is given to avoid reading uninitialized memory.
             if stmt.value is not None:
                 self._emit_expr(stmt.value)
                 self._store_var(stmt.name, Reg.RAX)
                 self._note_binding(stmt.name, stmt.value)
+            else:
+                # Zero-initialize: mov rax, 0; store_var
+                self._emit_mov_imm(Reg.RAX, 0)
+                self._store_var(stmt.name, Reg.RAX)
+                self._note_binding(stmt.name, None)
             return
 
         if isinstance(stmt, F.FunctionDef):

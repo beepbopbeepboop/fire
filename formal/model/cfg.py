@@ -2248,7 +2248,9 @@ def read_before_store(fn, params: set = None, placed: set = None,
                 # its name" would be better than two, but the two live in
                 # different halves of this module and the guard is a sentence
                 # either way -- see `_cfg_block_defs`'s docstring.
-                if isinstance(n, str) and getattr(s, "value", None) is not None:
+                # HOWEVER: the emitter now zero-initializes uninitialized
+                # declarations, so we DO count them as a store.
+                if isinstance(n, str):
                     live.add(n)
                 continue
             if kind == "MultiAssignStmt":

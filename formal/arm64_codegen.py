@@ -3132,13 +3132,19 @@ dylib_exports: list = None, globals_base: int = None,
             return
 
         if isinstance(stmt, F.VarDecl):
-            # Declaration: register is allocated by _collect_var_names; only
-            # emit an initializer when one was given.
-            # Same as AssignStmt: ann is metadata; value emission gates.
+            # Declaration: register is allocated by _collect_var_names.
+            # Emit an initializer when one was given; otherwise zero-initialize
+            # to avoid reading uninitialized memory (which would return garbage
+            # and differ between architectures).
             if stmt.value is not None:
                 self._emit_expr(stmt.value)
                 self._store_var(stmt.name, 0)
                 self._note_binding(stmt.name, stmt.value)
+            else:
+                # Zero-initialize: mov x0, #0; store_var
+                self._emit_mov_imm("X0", 0)
+                self._store_var(stmt.name, 0)
+                self._note_binding(stmt.name, None)
             return
 
         if isinstance(stmt, F.TryStmt):
