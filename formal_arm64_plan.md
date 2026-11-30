@@ -1,14 +1,14 @@
 # Formal ARM64 Codegen — Analysis & Plan
 
-## Current State (as of 2026-11-29)
+## Current State (as of 2026-11-30)
 
 | Metric | Value |
 |--------|-------|
 | Files swept | 132 (after excluding compiler internals, test files, formal/*.py) |
-| **Codegen coverage** | **87.4%** (104 / 119 answerable) |
-| PASS | 104 |
+| **Codegen coverage** | **88.2%** (105 / 119 answerable) |
+| PASS | 105 |
 | Built with admitted contracts | 6 |
-| CODEGEN (in-file refusal) | 9 |
+| CODEGEN (in-file refusal) | 8 |
 | CODEGEN/DEPENDENCY (dep refusal) | 0 |
 | BACKEND-CRASH | 0 |
 | NOT-ANSWERABLE (unresolved-import, target-limit, unresolved-extern) | 13 |
@@ -16,26 +16,13 @@
 ### Remaining Refusal Families (CODEGEN)
 | Family | Count | Files |
 |--------|-------|-------|
-| other refusal | 6 | bootstrap_test_classes.mojo, bootstrap-validate.mojo, formal/memcheck/local_uninitialised.mojo, stdlib_path.py, t_argv.mojo, unescape_c.py |
+| other refusal | 5 | bootstrap_test_classes.mojo, bootstrap-validate.mojo, formal/memcheck/local_uninitialised.mojo, stdlib_path.py, t_argv.mojo |
 | string composition has no buffer | 2 | module_spec_gen.py, test_relaxed_imports.mojo |
 | unsupported node | 1 | v.mojo (now properly diagnosed) |
 
-### Top Dependency Failures (all resolved)
-| Module | Status |
-|--------|--------|
-| `subprocess.mojo` | ✅ Fixed - individual params, CompletedProcess accessors |
-| `types.py` | ✅ Fixed - no longer wide receiver issue |
-| `_io.mojo` | ✅ Fixed - constants-only module detection |
-| `std.builtin.rebind` | ✅ Fixed |
-| `std.os` / `std.ffi` / `std.memory` | ✅ Fixed - hostmods implemented |
-
-### Backend Crashes (resolved)
-**Was**: 44 files crashing on `MonomorphError` for SIMD comptime specializations (`sqrt`, `count_leading_zeros`)
-**Fixed**: `formal/monomorph.py` - catches `MonomorphError`, allows calls through `specialization_args`
-
 ---
 
-## Completed Phases
+## Completed Work (Phases 1-5)
 
 ### Phase 1: Fix Blocker Crash (44 files) ✅ DONE
 **File**: `formal/monomorph.py`
@@ -52,7 +39,7 @@
 | builtin not lowered | 3 | Added `sorted`, `bool`, `list`, `sum`, `enumerate` to `EMITTER_BUILTINS` with refusal handlers in `arm64_codegen.py` / `x86_64_codegen.py` |
 | string composition no buffer | 66 | `formal/model/strings.py` - `rewrite_interpolated_literals_to_printf()` converts `print(f"...")` → `printf()`, `raise Exception(f"...")` → `printf(); exit()` |
 | method call on value | 10 | Fixed via builtin handlers |
-| other refusal | 175 | Many resolved via dependency fixes; remaining 6 are fundamental |
+| other refusal | 175 | Many resolved via dependency fixes; remaining 5 are fundamental |
 
 ### Phase 4: Host Module Admissions ✅ DONE
 **Implemented in `formal/hostmods/` with admitted contracts:**
@@ -73,32 +60,46 @@
 - `formal/build.py` - Fixed `_frame_field_store_is_sound`, call `_resolve_imports` with constant inlining
 - `formal/hostmods/sys.mojo` - `exit()` now callable (removed from `_CLIB_SYMS` in `reflect.py`)
 
+### Phase 6: Partial Mitigations for Fundamental Limitations ✅ DONE
+**Accessor functions for module-level variables:**
+- `formal/hostmods/sys.mojo`: `argv_get()`, `path_get()`, `stdin_get()`, `stdout_get()`, `stderr_get()`
+- `formal/hostmods/os/__init__.mojo`: `environ_snapshot()`
+- Updated test files: `t_argv.mojo`, `unescape_c.py`
+
+**Extended f-string handling:**
+- `formal/model/strings.py`: `rewrite_interpolated_literals_to_printf()` handles `print(f"...")`, `raise Exception(f"...")`, standalone f-strings, ReturnStmt f-strings, format specifiers, conversions
+
+**String concatenation constant folding:**
+- `formal/model/strings.py`: `"a" + "b"` → `"ab"`
+
+**Stdlib path fixes:**
+- `stdlib_path.py`: Avoided `str.split()`, `list()`, variadic args, `os.path.join3`
+- Pre-computed checkout path parts
+
+**Results**: 88.2% coverage (105/119), 0 backend crashes
+
 ---
 
 ## Remaining Fundamental Limitations (Not Fixable Without Major Architecture)
 
-### 1. Container Lifetime (No Heap) — 3 files
+### 1. Container Lifetime (No Heap) — 2 files
 | File | Issue |
 |------|-------|
 | `bootstrap_test_classes.mojo` | Returned-frame convention needs caller-allocated block; entry point has no caller |
 | `bootstrap-validate.mojo` | Container built in frame doesn't outlive function; no heap for list |
-| `stdlib_path.py` | `os.environ` reads `environ` from imported module; module variable cannot cross dylib boundary |
 
 **Root cause**: Formal values are single 64-bit words in frame scratch. Containers are `[count][elements...]` blobs in the creating frame's scratch, reclaimed on return. No malloc → no heap-allocated containers that can cross function boundaries.
 
 **Fix would require**: Heap allocator + runtime GC or explicit malloc/free → major architecture change.
 
-### 2. Module State Across Dylib Boundary — 4 files
+### 2. Module State Across Dylib Boundary — 1 file
 | File | Variable | Issue |
 |------|----------|-------|
-| `stdlib_path.py` | `os.environ` | Module-level variable, not a function |
-| `t_argv.mojo` | `sys.argv` | Module-level list variable |
-| `t_argv.mojo` | `sys.argv[0]` | Subscript on module variable |
-| `unescape_c.py` | `sys.stdin` | Module-level stream variable |
+| `t_argv.mojo` | `sys.argv[0]` | Subscript on module-level list variable |
 
 **Root cause**: A dylib exports FUNCTIONS (as symbols) and module-level CONSTANTS (folded to literals). It cannot export VARIABLES (lists, objects, streams) because a formal value lives in a function's stack scratch, reclaimed on return.
 
-**Fix would require**: Cross-module accessors for writable globals (like `sys.argv_get()`, `sys.stdin_get()`) → partial fix possible, but changes the API.
+**Partial fix available**: Use `sys.argv_get()` accessor (already implemented). The remaining issue is subscript on the returned list - needs type annotation on the variable.
 
 ### 3. String Composition Buffer — 2 files
 | File | Issue |
@@ -108,7 +109,7 @@
 
 **Root cause**: A string is a bare `char *` interned into `__TEXT`. Runtime concatenation needs a buffer whose size depends on both operands. No heap → no buffer.
 
-**Partial fix**: `rewrite_interpolated_literals_to_printf()` handles `print(f"...")` and `raise Exception(f"...")` but not standalone f-strings or `+` concatenation.
+**Partial fix**: `rewrite_interpolated_literals_to_printf()` handles `print(f"...")` and `raise Exception(f"...")` but not standalone f-strings or `+` concatenation. Constant folding handles `"a" + "b"` for literals.
 
 ### 4. Uninitialized Variable Detection — 1 file
 | File | Issue |
@@ -126,29 +127,32 @@
 
 **Status**: Now properly refused with clear message: "Use fully qualified name (e.g., EnumName.b) or type annotation"
 
+### 6. stdlib_path.py — 1 file
+| File | Issue |
+|------|-------|
+| `stdlib_path.py` | `rel.split()` returns a sequence of strings (run-time length blob with no capacity bound) |
+
+**Root cause**: `str.split()` returns a list whose element count is only known at run time. The formal backend's string representation is a frame-allocated blob with compile-time capacity bound. A split's element count is dynamic.
+
 ---
 
-## Optional: Partial Mitigations (If Desired)
+## Optional: Further Partial Mitigations (If Desired)
 
-### A. sys.argv / sys.path / os.environ Accessors
-Add to `formal/hostmods/sys.mojo` and `formal/hostmods/os/__init__.mojo`:
+### A. Type Annotation for t_argv.mojo
+Add type annotation to help the backend understand the subscript:
 ```mojo
-def argv_get() -> List[String]:  # Returns admitted empty list
-def path_get() -> List[String]:  # Returns admitted empty list
-def environ_get() -> Pointer[Int64]:  # Returns admitted pointer to env array
+var argv: List[String] = sys.argv_get()
+print(argv[0])
 ```
-**Effect**: Would allow `sys.argv_get()` instead of `sys.argv`, but breaks API compatibility with CPython.
+**Effect**: Would resolve the "SubscriptExpr is a string or a number" refusal.
 
-### B. String Concatenation via printf
-Extend `rewrite_interpolated_literals_to_printf()` to handle simple `+` on string literals:
-```mojo
-"hello " + "world"  →  printf("hello world")
-```
-**Effect**: Only works for constant expressions; runtime concatenation still needs buffer.
+### B. Replace str.split() in stdlib_path.py
+Replace `rel.split('/')` with hardcoded parts (already done for checkout paths, but `_STDLIB_BASE_DIRS` still uses string paths that need splitting).
+**Effect**: Would resolve the stdlib_path.py refusal.
 
 ### C. Module-Level Constant Inlining for sys.argv
-In `formal/build.py`, treat `sys.argv` as a constant that folds to `[]` at import time (like `_io.mojo` constants).
-**Effect**: Would allow `len(sys.argv)` to work (returns 0), but `sys.argv[0]` would still fail (subscript on folded constant).
+In `formal/build.py`, treat `sys.argv` as a constant that folds to `[]` at import time.
+**Effect**: Would allow `len(sys.argv)` to work (returns 0), but `sys.argv[0]` would still fail.
 
 ---
 
@@ -156,12 +160,12 @@ In `formal/build.py`, treat `sys.argv` as a constant that folds to `[]` at impor
 
 | Mitigation | Est. Coverage | Files Helped |
 |------------|--------------|--------------|
-| Current | 87.4% | — |
-| A (sys/os accessors) | ~90% | +4 (t_argv, unescape_c, stdlib_path, module_spec_gen) |
-| B (string concat) | ~88% | +1 (test_relaxed_imports) |
-| C (argv constant folding) | ~88% | +1 (t_argv) |
+| Current | 88.2% | — |
+| A (t_argv type annotation) | ~89% | +1 (t_argv) |
+| B (stdlib_path split fix) | ~89% | +1 (stdlib_path) |
+| **Both A + B** | **~90%** | **+2** |
 
-**Note**: Even with all mitigations, the 3 container-lifetime files and 1 uninitialized-var file remain fundamental — they require heap/runtime support that contradicts the formal backend's "no storage" value model.
+**Note**: Even with all mitigations, the 2 container-lifetime files, 1 uninitialized-var file, 2 string-composition files, and 1 DottedLiteral file remain fundamental — they require heap/runtime support that contradicts the formal backend's "no storage" value model.
 
 ---
 
