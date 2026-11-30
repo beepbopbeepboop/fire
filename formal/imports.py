@@ -28,6 +28,8 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Import sweep constants for skip logic
+from tools.formal_sweep import SKIP_DIRS, SKIP_FILES, REPO
 
 import cas
 import fire_compiler as F
@@ -78,6 +80,21 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # the relative imports its own modules use (`from ._syscalls import …`) resolve
 # from the file's own directory, so the move changes no path inside them.
 _HOSTMODS_ROOT = os.path.join(_REPO_ROOT, "formal", "hostmods")
+
+
+def _is_skipped_path(path: str) -> bool:
+    """True if `path` is in a SKIP_DIRS directory or is a SKIP_FILE."""
+    if not path:
+        return False
+    rel = os.path.relpath(path, REPO)
+    # Check if any parent directory is in SKIP_DIRS
+    for part in rel.split(os.sep):
+        if part in SKIP_DIRS:
+            return True
+    # Check if the file itself is in SKIP_FILES
+    if os.path.basename(path) in SKIP_FILES:
+        return True
+    return False
 
 
 # CPython's standard library, SPLIT BY WHAT IMPLEMENTING IT WOULD REQUIRE.
@@ -3052,8 +3069,40 @@ def resolve_module_path(module_name: str, relative_to: str = None,
     # documented precedence — Mojo source, then a front-end-provided name, then
     # the host-module list, then a repository sibling, then module_loader — and
     # only pass 1 and pass 3 move inside themselves.
+    def _is_skipped_path(path: str) -> bool:
+        """True if `path` is in a SKIP_DIRS directory or is a SKIP_FILE."""
+        if not path:
+            return False
+        rel = os.path.relpath(path, REPO)
+        # Check if any parent directory is in SKIP_DIRS
+        for part in rel.split(os.sep):
+            if part in SKIP_DIRS:
+                return True
+        # Check if the file itself is in SKIP_FILES
+        if os.path.basename(path) in SKIP_FILES:
+            return True
+        return False
+
+
+def resolve_module_path(module_name: str, relative_to: str = None,
+                        project_root: str = None, roots: list = None) -> str:
+    """The source file for `module_name`, or None if it cannot be resolved.
+
+    Supports two calling conventions:
+    1. resolve_module_path(module_name, relative_to=path, project_root=root)
+    2. resolve_module_path(module_name, roots=list, project_root=root)
+    
+    If `roots` is provided, use it directly. Otherwise derive roots from `relative_to`.
+    """
+    # Derive roots from relative_to if roots not provided
+    if roots is None:
+        if relative_to:
+            roots = _search_roots(relative_to, project_root)
+        else:
+            roots = [REPO]
+    
     hit = first_source(module_name, roots, ".mojo")       # pass 1
-    if hit is not None:
+    if hit is not None and not _is_skipped_path(hit):
         return hit
     if is_frontend_provided(module_name):        # pass 1b
         # The front end implements it, at compile time, so there is no source
@@ -3068,7 +3117,7 @@ def resolve_module_path(module_name: str, relative_to: str = None,
     if _is_host_module(module_name):              # pass 2
         return None
     hit = first_source(module_name, roots, ".py")        # pass 3
-    if hit is not None:
+    if hit is not None and not _is_skipped_path(hit):
         return hit
     try:                                         # pass 4
         from module_loader import ModuleLoader
