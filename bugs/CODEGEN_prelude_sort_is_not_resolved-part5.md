@@ -795,3 +795,30 @@ gap now, not a link gap: some caller still composes the builtin `Span_as_ref`, w
 question `(q)` answered for `unsafe_ptr`, one spelling further.
 
 `compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals); `test_gimple` 476 passed / 0 failed.
+
+### 2026-11-30 (u) — the `Span_as_ref` stub is in `_insertion_sort`'s object, and that object is a cached one
+
+Localised, with the same `nm`-then-C step that closed `unsafe_ptr`:
+
+    c9b292ddc2  T: _Span_as_ref (W), _insertion_sort_1_T_3_Int_6_origin_9_MutOrigin, …
+
+i.e. the stub is DEFINED and CALLED inside the `_insertion_sort[Int, MutOrigin]` instance object.
+
+Building that unit freshly, in process, with the same `generic_struct_paths` the real path supplies:
+
+    gsp: {'Span': 'span.mojo'}
+    builtin calls: []
+    instance calls: ['_t2 = Span_1_T_3_Int_…_as_ref (…)']
+    erased map: {'span': 'Span_1_T_3_Int_…'}
+
+So the dispatch DOES handle this receiver (`span`, a `Span[T, origin]` parameter). The object in the
+program is therefore a CACHE HIT from before those changes: instrumenting
+`_erased_note_param_instance` across the whole program compile printed NOTHING — no Span-typed
+parameter was processed at all, which is only possible if no instance was rebuilt in that run.
+
+**Next measurement (one command):** force the chain to rebuild — the instantiation key folds
+`compiler_fingerprint()`, so touch any file in `_COMPILER_SOURCES` (or run after the next source
+change) and rerun `sort(p)`; then `_erased_note_param_instance` must print for `span`, the object must
+carry the instance `as_ref` call, and the program must print `1` with no stub message. Until then the
+end-to-end output of `(t)` (`Span.as_ref: unavailable …3`) describes a stale object, not the current
+codegen.
