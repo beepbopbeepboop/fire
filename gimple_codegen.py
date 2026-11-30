@@ -2138,6 +2138,17 @@ class GimpleGen:
         self._struct_cname_by_home: dict = {}
         self._struct_qualified_cnames: set = set()
         self._struct_home_by_id: dict = {}
+        # THIS instance's own `from M import NAME` homes: the module each bare
+        # name in THIS module's own from-imports means. Deliberately NOT
+        # shared with a nested temp_gen (the sibling `_imported_*` tables are):
+        # the whole point is that only the importing module's own lines decide
+        # what its bare names mean, so a sibling's import of a same-named
+        # class must not answer for it. Filled by
+        # `_register_imported_generic_structs`'s own statement walk; read by
+        # `emit_calls`' bare-struct-constructor branch to pick the class the
+        # importing module actually asked for (bugs/CODEGEN_import_name_
+        # resolves_to_a_same_named_class_elsewhere.md).
+        self._own_imported_struct_home: dict = {}
         # Compiler-pre-seeded AST/runtime layouts (e.g. IfStmt, Parser) that
         # register their C name for the compiler's home even without a
         # StructDef node in this compile unit. If a sibling module's StructDef

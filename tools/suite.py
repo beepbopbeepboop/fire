@@ -2112,6 +2112,11 @@ test('global-homonym-struct', [PY, 'test_global_homonym_struct.py'], cache=True,
      extra=['test_global_homonym_struct.py', 'fire.py', 'gimple_codegen.py',
             'mojo/backend_gimple/module_gen.py', 'mojo/middle/funcs_shared.py'],
      desc='two modules declare one global name with two struct types: each keeps its own (bugs/GIR_type_solver_precision.md, 4b)')
+test('import-class-name-collision', [PY, 'test_import_class_name_collision.py'], cache=True, mem='tiny',
+     extra=['test_import_class_name_collision.py', 'fire.py', 'gimple_codegen.py',
+            'mojo/backend_gimple/emit_calls.py', 'mojo/backend_gimple/emit_funcs.py',
+            'mojo/middle/funcs_shared.py'],
+     desc='a bare imported class name constructs the class the from-import bound, not a same-named one (CODEGEN_import_name_resolves_to_a_same_named_class_elsewhere)')
 test('import-cycle-sigs', [PY, 'test_import_cycle_sigs.py'], cache=True, mem='tiny',
      extra=['test_import_cycle_sigs.py', 'fire.py', 'gimple_codegen.py',
             'mojo/backend_gimple/emit_funcs.py', 'mojo/backend_gimple/module_gen.py',
