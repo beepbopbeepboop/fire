@@ -149,3 +149,23 @@ Span-taking call site in the stdlib. Much larger blast radius for no gain over A
 No `fire.py build` and no whole-closure compile is needed. `imports + concrete` is exactly the text
 `monomorphize.instantiate.build()` compiles, so the same probe also covers part 6's prelude
 (`elaborate._instance_comptime_text`).
+
+### 2026-11-30 addendum — the chain now reaches the link, and the missing symbol is exactly this doc's step 6
+
+Part 7's first blocker was narrowed as an experiment (the statement-position gate in
+`emit_stmts._gen_stmt_ExprStmt`; reverted, see part 7's Status). With it, `from std.builtin.sort
+import sort; sort(p)` elaborates: the caller's C calls
+`sort_4_ArgC_1_1_1_T_3_Int_6_origin_9_MutOrigin_6_stable_5_False (Span *)` after the `List → Span`
+coercion, and **9** instantiation objects go on the link line. The link then fails on ONE symbol:
+
+    Undefined symbols for architecture arm64:
+      "_Span_unsafe_ptr", referenced from:
+          __quicksort_1_T_3_Int_17_do_x005Fsmallsort_5_False_6_origin_9_MutOrigin in 6704e808....o
+
+So the `Span` binder work (parts 1-3) is confirmed end to end, and the remaining gap is this doc's:
+the `_quicksort` instance's `span.unsafe_ptr()` call still names the BUILTIN `Span_unsafe_ptr`
+(the parameter erases to `Span *`), while the materialized struct defines
+`Span_<mangled>_unsafe_ptr`. Step 6 of the plan ("the instance TU materializes its own annotations
+too, so its internal call resolves to `..._unsafe_ptr`") is what removes this reference; step 2's
+per-method registration is what gives the link a definition to find. Nothing else in the chain is
+missing, which shortens the next round: the goal is that this one `U` line disappears.

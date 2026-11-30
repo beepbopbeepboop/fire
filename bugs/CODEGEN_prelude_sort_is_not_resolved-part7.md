@@ -100,19 +100,43 @@ not work.
   `infer_type_args(['Span *'], ['Span[Int, MutOrigin]'])` the same. So once the call reaches the
   elaborator the one-argument instance is decided.
 
+### Narrowed gate: implemented, measured, and REVERTED — it cannot land before part 5
+
+Step 1 was implemented (a real-shadow predicate: `gen.var_types`, `_local_top_level_func_names`,
+`_global_var_types`, instead of `_locally_binds_name`) and measured on 2026-11-30. Result:
+
+- **It does what it says.** With `from std.builtin.sort import sort`, the `sort(p)` statement now
+  enters `_lower_call`, the call elaborates, the caller's C declares and calls
+  `sort_4_ArgC_1_1_1_T_3_Int_6_origin_9_MutOrigin_6_stable_5_False (Span *)` with the `List → Span`
+  coercion, and **9** instantiation objects land on the link line (was 0). The `Span` binder work
+  (parts 1-3) is confirmed end to end.
+- **…and the link then fails on exactly one symbol**, which is part 5's: `U _Span_unsafe_ptr`,
+  referenced from `_quicksort[...]`'s instance object and defined nowhere. The doc's acceptance is
+  therefore reachable only after part 5.
+- **In the single-unit path it is a regression, so it was reverted**: `compile_stdlib.py` went
+  **610 → 604 passed, 6 unexpected** (`test/builtin/test_sort`, `test/builtin/test_bfloat16`,
+  `test/io/test_write`, `test/math/test_exp`, `test/os/test_trap_gpu`,
+  `test/benchmark/test_benchmark`), by gcc/codegen errors in the elaborated call's single-unit text
+  (`error: non-register as LHS of unary operation` on the `Span` `_data` store) and one
+  `cannot compile module: self recursive call to 'abort'`. That is the in-process carry gap the
+  bracketed path already answers with `_refuse_in_process_bracket_call`; a statement-position call
+  has no such carry, so landing the gate alone takes working modules red.
+
+The tree is back to HEAD for `emit_stmts.py` (compile_stdlib 610/0 again, verified in the same
+session). **The gate change must land together with the single-unit carry for the elaborated call**
+(call `_lower_call`'s existing refusal instead of falling through, or carry the instance), *and*
+with part 5, in one round — not before.
+
 ### Exact next step (in order)
 
-1. Narrow that gate to what its docstring says: a name is excluded only when it is a LOCAL/PARAMETER
-   of the function being emitted (`gen.var_types`) or a top-level def of this module
-   (`_local_top_level_func_names`) — not when this module's own from-import bound it. A one-line
-   predicate; `_own_imported_func_home` must stop counting as "shadowed".
-2. Measure the blast radius BEFORE landing: the same gate exists in `_lower_call`'s `_gen` arm, whose
-   success path REFUSES an in-process (single-unit) compile
-   (`_refuse_in_process_bracket_call`), so every stdlib module that calls an imported generic bare in
-   statement position would move from "weak stub, compiles" to "refusal" under `compile_stdlib.py`.
-   The check is `compile_stdlib.py`'s PASSED/FAILED plus the `skip <module>:` count of
-   `build_stdlib_dylib.py`, both before and after, plus `test_gimple.py` and
-   `test_gimple_runner.py`.
-3. Only then register `'sort': 'std.builtin.sort'` in `_PRELUDE_GENERICS`, which is the point where
-   part 5's Span work is also required: without it the instance's `Span_as_ref`/`unsafe_ptr` calls
-   are the honest weak stubs, and `sort(p)` would sort nothing while printing no message.
+1. Part 5's step 1-2 (the `Self.<comptime TYPE alias>` fold, then per-method registration for the
+   erased bases) — measured in part 5's Status; `U _Span_unsafe_ptr` above is the symbol that fix
+   has to define, and it is the only thing standing between this program and a link.
+2. Then re-apply the narrowed gate **with** the single-unit carry: in `_gen_stmt_ExprStmt`, when the
+   name is a real non-shadow imported generic and `_lower_call` cannot carry the instance
+   (`not gen._is_elaborated_instantiation and not <link mode>`), take the same refusal
+   `_refuse_in_process_bracket_call` takes rather than falling through to a mis-compiled call.
+   Re-measure `compile_stdlib.py` PASSED/FAILED (expect 610/0 with clean refusals, not gcc errors)
+   and `build_stdlib_dylib.py`'s `skip <module>:` count.
+3. Only then register `'sort': 'std.builtin.sort'` in `_PRELUDE_GENERICS` and run this doc's
+   Done-when.
