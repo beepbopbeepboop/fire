@@ -481,3 +481,32 @@ That is the whole remaining list for the sort chain, and each item is the *same 
 landed* applied inside a struct instance's own TU rather than a call site: (i) the erased-receiver
 dispatch needs the `Self`-relative proof, (ii) the constructor path must not name `__new__` for an
 erased struct, (iii) the instance's own sibling elaborations must reach its `.links`.
+
+### 2026-11-30 (i) — including bracketed generic names in the unit's imports: measured, regressed, reverted
+
+The Span object's `splat[dtype](...)` is a **bracketed** call to an imported generic, and
+`elaborate._instance_import_text` deliberately keeps only PLAIN calls (`name(`), so the unit never
+registered `splat` and emitted `extern int64_t std_bit_mask_splat_5a67e9 (_Bool);  /* from
+std.bit.mask */` with no object behind it — one of the five undefined symbols of (h).
+
+Adding bracketed names to that keep-set does what it says: the Span object's own link list grows
+**3 → 9 objects** (and the whole program's 13 → 19). But it regresses the stdlib sweep:
+
+    compile_stdlib.py  PASSED: 609  FAILED: 1 (0 expected, 1 unexpected), 4 refusals
+      std/simd.mojo  → SIMD[exp.dtype, self.length] instance:
+                       error: failed to infer parameter 'dtype' of 'bitcast'
+
+i.e. exactly the hazard the original docstring named — importing a generic definition changes how a
+bracketed call resolves, and inside a still-generic body (`bitcast[dtype=…]` with `Self`-relative
+arguments) the newly-registered call elaborates where it previously stubbed, and refuses.
+
+So the inclusion must be NARROWED rather than dropped: keep a bracketed name only when every bracket
+argument its call sites spell is CONCRETE (no `Self.`/unbound identifier). That would admit
+`splat[Self.dtype]`… no — it would exclude it too, which is the tension: `splat`'s own argument is
+`Self`-relative in span.mojo and concrete by the time the instance exists. The honest next step is to
+decide that per-call: register the generic in the unit ONLY when the call site's own bracket text, after
+the struct's type-argument substitution, is concrete — which `_instance_import_text` cannot see (it
+scans the pre-substitution body) and `_register_imported_generics` can (it runs on the SUBSTITUTED
+source). Move the decision there.
+
+The change is reverted: compile_stdlib 610 passed / 0 failed (0 unexpected, 0 refusals), 0 refusals.
