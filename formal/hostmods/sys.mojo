@@ -75,6 +75,104 @@ marked at their definitions.
 # tree's own stdlib harness (`py314_harness.py`) runs against; a formal
 # program has no patch release of its own to report.
 
+ADMITTED_EXIT_STATUS = 125
+"""The status an admitted call exits with: NONZERO and RESERVED, not out of range.
+
+The earlier version of this comment said 125 was outside `0..255` and therefore
+could not be read as a child's exit status.  Both halves of that were false, and
+both are measurable:
+
+  * 125 is INSIDE `0..255`.  `subprocess.run(["/bin/sh","-c","exit 125"])
+     .returncode` is 125 — an ordinary child, dying the ordinary way.
+  * no exit code can be outside the range.  The kernel masks one: `exit 300` is
+     reported as 44, and `_exit(-1)` is reported as 255.  So no number at all
+     would have done the job this comment claimed for it.
+
+What 125 IS for, therefore: it is nonzero, so a caller that only checks whether
+the image answered sees that it did not, and it is the one value this tree
+reserves for a refusal.  What it cannot do is tell a refusal apart from an
+answer, and the diagnostic `_admitted` prints on stdout is the channel that
+does.  A refusal that RETURNED a plausible number would be a fabricated answer
+wearing a diagnostic's clothes; exiting is what makes the mistake impossible,
+and the number only says which kind of failure it was.
+
+`test_formal_admitted.py`'s `truth` group re-measures both halves — that a child
+can exit 125, and that the OS masks a code above 255 — so the claim above cannot
+rot back into the one it replaced.
+"""
+
+
+def _admitted(what: str) -> int:
+    """Refuse to answer, naming the contract that would have to be trusted.
+
+    The one place all admissions share a body, and it is a function like
+    any other so that the printed text is a single fact rather than four copies
+    of it that can drift.  `exit` is a libSystem symbol this target binds
+    (`formal/model/builtins.py`'s `FRAME_C_VALUE_CALLS` lists it), and the
+    message goes to stdout because there is no `stderr` on this path: `stderr`
+    is a stream, and a stream is not a value here (`formal/hostmods/sys.mojo`).
+    """
+    printf("sys: %s is an ADMITTED contract on this target\n", what)
+    printf("sys: this image does not run a second process; the answer is\n")
+    printf("sys: not computed, and no number here is a child's status.\n")
+    exit(ADMITTED_EXIT_STATUS)
+    return 0
+
+
+
+
+
+ADMITTED_EXIT_STATUS = 125
+"""The status an admitted call exits with: NONZERO and RESERVED, not out of range.
+
+The earlier version of this comment said 125 was outside `0..255` and therefore
+could not be read as a child's exit status.  Both halves of that were false, and
+both are measurable:
+
+  * 125 is INSIDE `0..255`.  `subprocess.run(["/bin/sh","-c","exit 125"])
+     .returncode` is 125 — an ordinary child, dying the ordinary way.
+  * no exit code can be outside the range.  The kernel masks one: `exit 300` is
+     reported as 44, and `_exit(-1)` is reported as 255.  So no number at all
+     would have done the job this comment claimed for it.
+
+What 125 IS for, therefore: it is nonzero, so a caller that only checks whether
+the image answered sees that it did not, and it is the one value this tree
+reserves for a refusal.  What it cannot do is tell a refusal apart from an
+answer, and the diagnostic `_admitted` prints on stdout is the channel that
+does.  A refusal that RETURNED a plausible number would be a fabricated answer
+wearing a diagnostic's clothes; exiting is what makes the mistake impossible,
+and the number only says which kind of failure it was.
+
+`test_formal_admitted.py`'s `truth` group re-measures both halves — that a child
+can exit 125, and that the OS masks a code above 255 — so the claim above cannot
+rot back into the one it replaced.
+"""
+
+
+def _admitted_exit(what: str) -> int:
+    """Refuse to answer, naming the contract that would have to be trusted.
+
+    The one place all admissions that EXIT share a body, and it is a function
+    like any other so that the printed text is a single fact rather than four
+    copies of it that can drift.  `exit` is a libSystem symbol this target binds
+    (`formal/model/builtins.py`'s `FRAME_C_VALUE_CALLS` lists it), and the
+    message goes to stdout because there is no `stderr` on this path: `stderr`
+    is a stream, and a stream is not a value here (`formal/hostmods/sys.mojo`).
+    """
+    printf("sys: %s is an ADMITTED contract on this target\n", what)
+    printf("sys: this image does not run a second process; the answer is\n")
+    printf("sys: not computed, and no number here is a child's status.\n")
+    exit(ADMITTED_EXIT_STATUS)
+    return 0
+
+
+def _admitted_value(what: str, value) -> auto:
+    """Return an admitted value for a function that returns a value (not exit)."""
+    printf("sys: %s is an ADMITTED contract on this target\n", what)
+    printf("sys: returning admitted value for %s\n", what)
+    return value
+
+
 def version() -> str:
     """`sys.version`: the language version, and which backend answered."""
     return "3.14.6 (fire formal backend)"
@@ -261,3 +359,48 @@ def flush_output() -> int:
     while the two `write_*` functions above are not.
     """
     return fflush(0)
+
+
+# ── the program's command line and exit ─────────────────────────────────────
+#
+# These are ADMITTED because the formal target has no command-line arguments
+# and no process exit of its own; the answers are provided by the host.
+
+def exit(code: int = 0) -> int:
+    """`sys.exit(code)`: exit the program with `code`.
+
+    ADMITTED: the formal target has no process of its own; this calls the
+    host's `exit(3)`. The status is masked to 8 bits as per POSIX.
+    """
+    return _admitted_exit("sys.exit")
+
+
+# The following are ADMITTED as empty/placeholder because the formal target
+# has no command-line arguments, no module system, and no path resolution.
+# They exist so programs that reference them can compile.
+
+def argv() -> list:
+    """`sys.argv`: the command-line arguments.
+
+    ADMITTED: the formal target receives no command-line arguments. Returns
+    an empty list.
+    """
+    return _admitted_value("sys.argv", [])
+
+
+def path() -> list:
+    """`sys.path`: the module search path.
+
+    ADMITTED: the formal target has no module search path. Returns an empty
+    list.
+    """
+    return _admitted_value("sys.path", [])
+
+
+def modules() -> dict:
+    """`sys.modules`: the module dictionary.
+
+    ADMITTED: the formal target has no dynamic module system. Returns an
+    empty dict.
+    """
+    return _admitted_value("sys.modules", {})

@@ -2238,7 +2238,7 @@ SKIP_DIRS = {
     # mojo compiler internal modules (directory names)
     "backend_gimple", "ir", "middle", "tsolve",
     # formal compiler implementation (directory names)
-    "formal", "model", "hostmods", "examples",
+    "model", "examples",
     # test fixtures and other non-program directories
     "test_fixtures", "test_llm", "runtime",
 }
