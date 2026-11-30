@@ -6163,7 +6163,7 @@ class Parser:
         value = None
         if self._peek().kind == "ASSIGN":
             self._advance()
-            value = self._parse_expr()
+            value = self._parse_expr(0)
         return (t.value, value)
 
     def _build_enum_struct(self, name, members, decs):

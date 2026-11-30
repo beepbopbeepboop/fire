@@ -4577,6 +4577,23 @@ dylib_exports: list = None, globals_base: int = None,
                 # compute. Refused by name here, because the arm below would
                 # read the slot key `DType.<member>` and report a missing FIELD.
                 raise CodegenError(M.dtype_member_refusal("DType", expr.member))
+            
+            # Handle enum variant access: EnumType.VariantName
+            # Check if the base is an IdentExpr (type name) and that type is an enum
+            if isinstance(expr.obj, F.IdentExpr):
+                enum_name = expr.obj.name
+                variant_name = expr.member
+                if M.struct_is_enum(self._structs, enum_name):
+                    enum_struct = self._structs.get(enum_name)
+                    if enum_struct:
+                        for const_name, const_default in M.struct_class_constants(enum_struct):
+                            if const_name == variant_name:
+                                # Emit the variant tag as an immediate integer
+                                tag_value = M.class_constant_word(variant_name, const_default, ())[1]
+                                if isinstance(tag_value, int):
+                                    self._emit_mov_imm("X0", tag_value)
+                                    return
+            
             key = _member_slot_key(expr)
             if key is not None:
                 # A chain DEEPER than a frame slot reaching a VALUE position is
@@ -12213,6 +12230,23 @@ ctor_field_value=self._ctor_field_value_for(name),
             name = symbol
         else:
             name = _callee_symbol(e.func)
+        # Handle enum variant constructors: EnumType.VariantName
+        # Check if the callee is a MemberExpr on an IdentExpr (type name)
+        if isinstance(e.func, F.MemberExpr) and isinstance(e.func.obj, F.IdentExpr):
+            enum_name = e.func.obj.name
+            variant_name = e.func.member
+            # Check if this is an enum type
+            if M.struct_is_enum(self._structs, enum_name):
+                # Get the variant's integer tag from the struct's class constants
+                enum_struct = self._structs.get(enum_name)
+                if enum_struct:
+                    for const_name, const_default in M.struct_class_constants(enum_struct):
+                        if const_name == variant_name:
+                            # Emit the variant tag as an immediate integer
+                            tag_value = M.class_constant_word(variant_name, const_default, ())[1]
+                            if isinstance(tag_value, int):
+                                self._emit_mov_imm("X0", tag_value)
+                                return
         if name is None:
             if isinstance(e.func, F.DottedLiteral):
                 raise CodegenError(

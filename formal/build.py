@@ -9842,12 +9842,20 @@ def check_subscript_through_an_unclassified_import(functions, link_line) -> None
                 sub = node.target
             else:
                 continue
-            got = untyped.get(sub.obj.name)
+            # Get the base identifier name for the untyped dict lookup.
+            # sub.obj can be IdentExpr (has .name) or MemberExpr (has .obj.name)
+            if isinstance(sub.obj, F.MemberExpr):
+                base_name = sub.obj.obj.name
+            elif isinstance(sub.obj, F.IdentExpr):
+                base_name = sub.obj.name
+            else:
+                continue
+            got = untyped.get(base_name)
             if not got:
                 continue
             callee, module, pointee = got
             raise CodegenError(M.unclassified_import_pointer_refusal(
-                M.spelled(sub), sub.obj.name, callee, module, pointee))
+                M.spelled(sub), base_name, callee, module, pointee))
 
 
 def substitute_none_into_an_imported_optional(functions, link_line,

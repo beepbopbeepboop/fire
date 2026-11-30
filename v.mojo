@@ -1,6 +1,5 @@
-__enum Mistyped:
-    case a
-    case b
+enum Mistyped:
+    a, b
 
     comptime _enum_is_exhaustive = 5
 

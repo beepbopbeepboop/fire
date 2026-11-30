@@ -1587,8 +1587,20 @@ ENUM_BASES = frozenset(("Enum", "IntEnum", "StrEnum", "Flag", "IntFlag",
                         "ReprEnum"))
 
 
+def _is_mojo_enum(struct_def) -> bool:
+    """Check if a StructDef is a Mojo `__enum` by looking for the marker.
+    
+    Mojo's `__enum` syntax adds a `comptime _enum_is_exhaustive = N` member
+    to the struct body. This is the marker we use to identify Mojo enums.
+    """
+    if not hasattr(struct_def, 'comptime_aliases'):
+        return False
+    return '_enum_is_exhaustive' in struct_def.comptime_aliases
+
+
 def struct_is_enum(struct_defs, struct_name: str) -> bool:
-    """True when `struct_name` derives from one of CPython's `enum` bases.
+    """True when `struct_name` derives from one of CPython's `enum` bases
+    OR is a Mojo `__enum` struct.
 
     The gate on `enum_member_accessor`, and the reason it is a question about the
     CLASS rather than about the member access. `S.NAME.value` is only an enum
@@ -1614,8 +1626,12 @@ def struct_is_enum(struct_defs, struct_name: str) -> bool:
         return False
     if struct_name in ENUM_BASES:
         return True
-    return any(struct_name in struct_derived_names(_struct_def_values(struct_defs),
-                                                  base)
+    # Check for Mojo __enum structs
+    struct_defs_list = _struct_def_values(struct_defs)
+    for st in struct_defs_list:
+        if st.name == struct_name and _is_mojo_enum(st):
+            return True
+    return any(struct_name in struct_derived_names(struct_defs_list, base)
                for base in ENUM_BASES)
 
 

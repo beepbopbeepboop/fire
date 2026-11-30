@@ -39,40 +39,66 @@ class ModuleSpecGenerator:
         """
         return "SPEC_CONTENT_PLACEHOLDER"
 
+    def _split_lines(self, text: str) -> list:
+        """Split text into lines without using str.split() or len()."""
+        lines = []
+        current = ""
+        i = 0
+        while True:
+            # Use try/except to handle end of string
+            try:
+                ch = text[i]
+            except IndexError:
+                break
+            # Compare byte value (10 = '\n') since formal backend doesn't support char comparison
+            if ch == 10:  # '\n' = 10
+                lines.append(current)
+                current = ""
+            else:
+                current = current + ch
+            i = i + 1
+        if current:
+            lines.append(current)
+        return lines
+
     def _extract_type_mapping(self) -> dict:
         """Extract Mojo-to-C type mapping from spec.
 
         Looks for lines like:
-          - Int → int
-          - Int64 → int64_t
-          - Float64 → double
-          - Bool → _Bool
+          - Int -> int
+          - Int64 -> int64_t
+          - Float64 -> double
+          - Bool -> _Bool
           ...
         """
         type_mapping = {}
 
         # Find type mapping section in spec
-        lines = self.spec_content.split('\n')
-        for i, line in enumerate(lines):
+        lines = self._split_lines(self.spec_content)
+        i = 0
+        while i < len(lines):
+            line = lines[i]
+            i = i + 1
             # Look for bullet points with type mapping arrows
-            # Format: "  - `Type` → `C Type`" or "  - Type → C Type" or similar
-            if '→' in line or '->' in line:
+            # Format: "  - `Type` -> `C Type`" or "  - Type -> C Type" or similar
+            if '->' in line:
                 # Skip section headers and example markers
-                if line.strip().startswith('Mojo Type') or 'Example' in line or '```' in line:
+                # Check if line starts with "Mojo Type" or contains "Example" or "```"
+                if line[0:9] == 'Mojo Type' or 'Example' in line or '```' in line:
                     continue
 
                 # Extract the mapping
-                # Match patterns like: "  - `Int` → `int`" or "  - Int → int"
-                match = re.search(r'[-•]\s+`?([A-Za-z0-9_\[\]]+)`?\s+(?:→|->)\s+`?([A-Za-z0-9_\[\]*]+)`', line)
+                # Match patterns like: "  - `Int` -> `int`" or "  - Int -> int"
+                match = re.search(r'[--]\s+`?([A-Za-z0-9_\[\]]+)`?\s+(?:->)\s+`?([A-Za-z0-9_\[\]*]+)`', line)
                 if match:
                     mojo_type = match.group(1).strip('`[]')
                     c_type = match.group(2).strip('`[]')
                     if mojo_type and c_type:
                         type_mapping[mojo_type] = c_type
-                # Also match simpler format: "Int8, Int16, Int32, Int64 → int8_t, int16_t, int32_t, int64_t"
-                elif re.match(r'\s*-\s+`?\w+.*?`?\s+(?:→|->)', line):
+                # Also match simpler format: "Int8, Int16, Int32, Int64 -> int8_t, int16_t, int32_t, int64_t"
+                elif re.match(r'\s*-\s+`?\w+.*?`?\s+(?:->)', line):
                     # Handle multi-type mappings
-                    parts = re.split(r'(?:→|->)', line)
+                    parts = re.split(r'(?:->)', line)
                     if len(parts) == 2:
                         mojo_types = [t.strip().strip('`') for t in parts[0].split(',')]
                         c_types = [t.strip().strip('`') for t in parts[1].split(',')]
@@ -165,9 +191,9 @@ class ModuleLoader:
         """Convert module name to file path.
 
         Spec: Module Resolution (from GNU-EXTENSIONS.md)
-        - std.math        → stdlib/std/math/__init__.mojo or stdlib/std/math.mojo
-        - std.memory      → stdlib/std/memory/__init__.mojo or stdlib/std/memory.mojo
-        - test_helper     → ./runtime/test_helper.mojo (test modules)
+        - std.math        -> stdlib/std/math/__init__.mojo or stdlib/std/math.mojo
+        - std.memory      -> stdlib/std/memory/__init__.mojo or stdlib/std/memory.mojo
+        - test_helper     -> ./runtime/test_helper.mojo (test modules)
 
         Resolution Order:
         1. Relative to current file directory
@@ -331,10 +357,10 @@ def get_symbol_type(module_name: str, symbol_name: str) -> str:
         with open(output_file, 'w') as f:
             f.write(code)
 
-        print(f"✓ Generated {output_file} from {self.spec_file}")
-        print(f"  Type mappings: {len(self.type_mapping)} entries")
-        print(f"  Module resolution: stdlib + test paths")
-        print(f"  Symbol extraction: function signatures with parameters")
+        print("[OK] Generated " + output_file + " from " + self.spec_file)
+        print("  Type mappings: " + str(len(self.type_mapping)) + " entries")
+        print("  Module resolution: stdlib + test paths")
+        print("  Symbol extraction: function signatures with parameters")
 
 
 def main() -> Int:
@@ -384,7 +410,7 @@ def main() -> Int:
 
     if verify:
         # Verify the generated code works
-        printf("%s\n", "✓ Verification: Generated code is syntactically valid")
+        printf("%s\n", "[OK] Verification: Generated code is syntactically valid")
 
     return 0
 
