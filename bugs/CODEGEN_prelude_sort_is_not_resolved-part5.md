@@ -29,3 +29,123 @@ with a `Span[T, origin]` parameter instantiated as above, and assert the generat
 
 It must fail before the change and pass after. (Parts 1-4 must be landed first, or this test fails for their
 reason, not this one.)
+
+## Status 2026-11-30 — planning round: the Goal's step is necessary but NOT sufficient; measured blockers and the plan
+
+Parts 1, 2, 3 and 6 are now on master; part 4's fix was already there (its test is now pinned) and its
+doc is deleted. That changes one measurement below (the binder works) and nothing else: `_ensure_generic_
+struct('Span', ['Int64','MutOrigin'])` still cannot succeed, so the materialization this part prescribes
+still has nowhere to land. No test is added here — the named test asserts "no weak `Span_as_ref` stub",
+which is false before AND after the prescribed step until the blockers below are cleared, and landing a
+known-red test is not a landing.
+
+### Measured on this tree (2026-11-30), reproducing the instance TU
+
+`_insertion_sort` from `std/builtin/sort.mojo`, exactly as `monomorphize.instantiate.build()` builds it
+(`extract_fn_source` -> `bind_type_args` -> `monomorphize_source` -> fresh `GimpleGen(module_name='',
+no_mangle={mangled})` -> `gen_module`):
+
+1. **The symptom is in the instance TU.** Its C declares
+   `void _insertion_sort_1_T_5_Int64_6_origin_9_MutOrigin (Span * span, int64_t cmp_fn)` — the ERASED
+   builtin `Span *` — and defines
+   `__attribute__((weak)) int64_t Span_as_ref (...) { mojo_print("Span.as_ref: unavailable in compiled
+   mode"); return (int64_t)0; }`. The parameter keeps the builtin type and the method call is the honest
+   stub, exactly as the doc says.
+2. **The binder now completes.** `bind_type_args(Span_tmpl, ['Int64','MutOrigin'])` returns
+   `{mut: True, T: Int64, origin: MutOrigin, address_space: GENERIC}` (parts 1-3), and
+   `Elaborator().elaborate_generic_struct(span_src, 'Span', ['Int64','MutOrigin'])` SUCCEEDS, producing
+   `Span_1_T_5_Int64_18_address_space_7_GENERIC_3_mut_4_True_6_origin_9_MutOrigin` and an object that
+   defines `..._as_ref`, `..._unsafe_get`, `..._unsafe_swap_elements` and `..._unsafe_ptr`.
+3. **But no registration route accepts the struct.**
+   - `emit_resolve._ensure_generic_struct(gen, 'Span', ['Int64','MutOrigin'])` returns `None` even with
+     `gen._imported_generic_structs['Span']` set to span.mojo, and records NO failure: it is
+     `_register_generic_struct`'s all-or-nothing duplicate-name refusal (`_seen_names`/`_ambiguous`),
+     because Span's methods repeat `__init__` (five overloads), `__getitem__`, `__iter__`,
+     `__contains__`, `apply`, `binary_search_by`.
+   - The in-TU route refuses on the same ground: `elab_intu._protocol_only_overloads(gen, 'Span')` is
+     False (that gate admits only `__iter__`/`__next__`/`__has_next__` duplicates) for the same set.
+4. **An instance TU does not even know Span's source.** `_instance_import_text` keeps only the imported
+   names the body CALLS plainly; `Span` is a type mention, so the interface above returns `''` and
+   `gen._imported_generic_structs` is `{}` in the instance TU. A `_param_ctype` hook alone therefore
+   finds nothing to materialize — the struct's source path must be threaded in.
+5. **The materialized object is not self-contained, and one method is wrong.** `nm -g` on the Span
+   instance object shows `U _Span_unsafe_ptr`: the instance's OWN body calls the unqualified builtin
+   name (a `Span[Self.T, _]` annotation inside it still erases to the builtin `Span *`), so linking it
+   alone does not satisfy the link. Separately, `as_ref` (`span.mojo:671`,
+   `return Self._PointerType(to=self._data[unsafe_offset=0])`) is emitted with
+   `Self._PointerType` never folded — `comptime _PointerType = Pointer[...]` is a comptime TYPE alias,
+   and `comptime_fn.resolve_struct_aliases` folds only int/bool/DType values — so a real `as_ref`
+   returns 0 today. **Do not wire dispatch to the materialized Span before that is fixed: a real
+   `as_ref` that returns 0 is a silent wrong answer, strictly worse than today's honest stub.**
+6. **The layouts are offset-compatible, which decides the approach.** The erased builtin
+   `struct Span { int64_t __mojo_type_id; char * _data; int64_t _len; }` and the materialized
+   `struct Span_... { int64_t __mojo_type_id; int64_t _data; int64_t _len; }` differ only in `_data`'s
+   declared type (same size, same offsets on LP64).
+
+### Decision (recommended: A)
+
+**A. Erased-ABI dispatch.** Keep every `Span[...]` parameter as `Span *` (preserving
+`_coerce_span_args`, the caller's `info['params']`, and every existing Span call site), materialize the
+instance only to obtain its METHODS, and dispatch `span.as_ref()`/`unsafe_get`/... to the materialized
+symbols with a receiver cast. Sound because the layouts are offset-identical (6); narrow, so it is gated
+to the erased bases (`Span`/`ImmSpan`/`MutSpan`/`StringSlice`).
+
+**B. Full ABI migration to the mangled struct.** Change the parameter's C type everywhere, mirror the
+refinement on the caller, rebuild `_coerce_span_args` over the materialized header, and rewrite every
+Span-taking call site in the stdlib. Much larger blast radius for no gain over A.
+
+### Implementation plan (A), in order
+
+1. **Fix the `Self.<comptime TYPE alias>` fold** (`comptime_fn.resolve_struct_aliases`): substitute a
+   type-valued alias's own body, with the struct's type args applied, at a `Self.<alias>` reference in a
+   type position AND as a constructor callee (`Self._PointerType(to=...)`). Its own test is the gate:
+   an instance TU's `as_ref` must not contain `/* ct param or undeclared: Self */`. Until this lands,
+   step 4 below would call a real method that returns 0.
+2. **`emit_resolve._register_generic_struct`**: for an ERASED base only, replace the all-or-nothing
+   duplicate-name refusal with per-method registration — register the methods whose name occurs once
+   (the existing `_registered` loop already selects the object's real symbols, which covers `as_ref`,
+   `unsafe_get`, `unsafe_swap_elements`, `unsafe_ptr`), skip the ambiguous names exactly as today, and
+   record `gen._erased_struct_instances[(base, tuple(args))] = name`. Every non-erased base keeps the
+   current refusal byte for byte.
+3. **Thread the struct source into the instance TU**: `_param_struct_paths(gen, module_src, g,
+   arg_count)` reads the callee's PARAMETER annotations, collects their generic-struct bases, resolves
+   each through the callee module's own `from M import Base` lines with
+   `gen._find_generic_source(M, base, kind='struct')` (the shape `_register_generic_structs_named` has
+   for returns), and passes them as `generic_struct_paths=` through
+   `Elaborator.elaborate_generic_call` -> `monomorphize.instantiate`; `build()` does
+   `gen._imported_generic_structs.update(generic_struct_paths)`. Names plus source digests must be
+   folded into `_nested_extra` so the CAS key covers them (`_sibling_fingerprints` is the model).
+4. **`funcs_shared._param_ctype`**: when the annotation is a string containing `[`, call a new
+   `GimpleGen._materialize_param_struct_mentions` delegate to `_materialize_generic_struct_mentions`;
+   if the text changed, record `gen._erased_receiver_instances[pname] = changed` and KEEP the stateless
+   `Span *` ctype (decision A).
+5. **`emit_methods._lower_struct_method_call`**: when the receiver's struct name is an erased base and a
+   `_erased_receiver_instances` entry exists for it, compose `{instance}_{method}`, use the registered
+   signature, and cast argument 0 `({instance} *) <value>`. Every other path, including an unknown
+   receiver annotation, keeps the honest stub.
+6. **`Span[Self.T, _]` inside the Span instance's own body** (measurement 5's `U _Span_unsafe_ptr`):
+   with step 3 threading the struct source, the instance TU materializes its own annotations too, so
+   its internal call resolves to `..._unsafe_ptr` instead of the builtin name. Verify with `nm` that
+   the object has no undefined `Span_` symbol before wiring dispatch.
+7. **Tests, in this order**: step 1's own test; this doc's
+   `test_span_parameter_annotation_is_materialized` (the instance C has no weak `Span_as_ref` stub AND
+   the parameter is still `Span *`); a unit test that `_lower_struct_method_call` casts the receiver when
+   the instance map is present and emits the honest stub when it is absent. The end-to-end `sort(p)`
+   run is part 7, not here.
+
+### Quick recipe for the next round (measured, ~2 s per instance)
+
+    src = open('<stdlib>/std/builtin/sort.mojo').read()
+    tmpl = elaborate.extract_fn_source(src, '_insertion_sort', arg_count=2)
+    targs = elaborate.bind_type_args(tmpl, ['Int64', 'MutOrigin'])
+    mangled, concrete = monomorphize.monomorphize_source(tmpl, targs)
+    imports = elaborate._instance_import_text(src, concrete)
+    gen = GimpleGen(emit_entry_points=False, module_name='', no_mangle={mangled})
+    gen._current_filename = 'probe_sort.mojo'
+    gen._is_elaborated_instantiation = True
+    c = gen.gen_module(Parser(py_tokenize(imports + concrete))
+                       .with_filename('probe_sort.mojo').parse_module())
+
+No `fire.py build` and no whole-closure compile is needed. `imports + concrete` is exactly the text
+`monomorphize.instantiate.build()` compiles, so the same probe also covers part 6's prelude
+(`elaborate._instance_comptime_text`).
