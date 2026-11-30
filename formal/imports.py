@@ -138,7 +138,6 @@ HOST_UNREACHABLE = frozenset((
     #
     # A second process.
     # A thread, and a proved model of one.
-    "asyncio",
     # A socket.
     #
     # `wsgiref` is the WSGI reference implementation, and it is the one name
@@ -399,7 +398,7 @@ HOST_MODELLED = frozenset((
     #     plausible wrong answer about a whiteout, and Darwin's
     #     `ST_BIRTHTIME` / `ST_BLOCKS` / `ST_BLKSIZE` have no CPython name to
     #     be checked against.
-    "errno", "select",
+    "errno", "select", "asyncio",
     # PURE COMPUTATION over values a word already is, with nothing platform-
     # specific to reach — and this row is a CORRECTION, because
     # `bugs/FORMAL_stdlib_module_names_are_not_classified.md` §"The next step"

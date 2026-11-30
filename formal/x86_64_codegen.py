@@ -13535,6 +13535,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             if name in ("ord", "chr", "hash"):
                 self._emit_text_builtin(e, name)
                 return
+            if name == "sorted":
+                # `sorted` requires a comparison call per element, which this path
+                # cannot express (it would need to call through a value).
+                raise CodegenError(M.builtin_binding_refusal(
+                    "sorted", "a sort — a comparison call per element, and a call "
+                    "through a value is not a thing this path can express. Write "
+                    "the operation out in the source."))
         if not is_extern_call and M.builtin_function(name) == "file_open":
             self._emit_open(e)
             return
