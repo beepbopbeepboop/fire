@@ -407,3 +407,27 @@ elaborations during that build were not recorded.
 
 Suites with these changes: `compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals),
 `test_gimple` 476 passed / 0 failed.
+
+### 2026-11-30 (f) — the boxed LOCAL receiver now calls the instance method
+
+`var interval = stack.pop()` from a `List[Span[T, origin]]` is a boxed word, so `interval.unsafe_ptr()`
+went through the scalar-receiver stub (`/* int64_t.unsafe_ptr() stubbed */`) and left the builtin
+`Span_unsafe_ptr` in the unit's reference set. `emit_methods._erased_span_local_receiver` now reads the
+receiver's PROVEN Mojo type (`emit_resolve._proven_local_mojo_type` — the proof `_quicksort`'s own
+`List[Span[Int, MutOrigin]](capacity=…)` → `stack.pop()` already provides), materializes that
+instance, casts the word to the instance pointer and lowers the call as an ordinary struct-method call
+on its cname.
+
+Measured on a fresh `_quicksort` unit: both `unsafe_ptr()` calls target the instance symbol —
+
+    _t44 = Span_1_T_5_Int64_…_unsafe_ptr (_t43);
+    _t45 = Span_1_T_5_Int64_…_unsafe_ptr (_t46);
+
+— and no `int64_t.unsafe_ptr() stubbed` remains. `compile_stdlib` 610/0 · `test_gimple` 476/0.
+
+**What the end-to-end link still reports (three items, all named):** `...___new` (an overloaded method
+name step 2 deliberately skips; the constructor path composes the unsuffixed symbol), and three
+instances the SPAN OBJECT's own body calls — `_debug_assert`, `_std_bit_mask_splat_5a67e9`,
+`_unsafe_memcpy` — none of which its three-entry `.links` names, i.e. that unit's own elaborations are
+not being recorded. A fresh in-process build of the unit shows the instance symbols, so the remaining
+difference is CAS-side: the objects in that run were built before this change.
