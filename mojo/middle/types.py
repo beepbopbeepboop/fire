@@ -1141,6 +1141,19 @@ _BUILTIN_SCALAR_RET_CTYPES = {
 }
 
 _SCALAR_INT_TYPES =frozenset({'int', 'char', '_Bool', 'int8_t', 'int16_t', 'int32_t', 'int64_t', 'uint8_t', 'uint16_t', 'uint32_t', 'uint64_t'})
+# Structs this codegen models as an ERASED tagged word EVERYWHERE (`Optional[Int]`
+# is a raw int64 slot, 0 = None; a `Pointer` is a bare pointer), so materializing
+# one as a real struct would disagree with every other site that reads the word:
+# `test_optional`'s `a[]` is the measured casualty (`Optional_..___getitem__`
+# called with the wrong arity). ONE table with two readers — the in-TU route
+# (`elab_intu._positional_bracket_ctor_args` and friends) and the `.o` route's
+# annotation materializer (`emit_resolve._materialize_generic_struct_mentions`) —
+# because the two routes must decline the same bases: when the 2-argument
+# `Pointer[T, origin]` bracket started binding, the annotation hook materialized
+# `Pointer[Bool, MutOrigin]` as a real struct in `std/memory/pointer.mojo`'s
+# instance TU and the instance died on `int64_t _Bool * _t3 = _t4;`.
+ERASED_WORD_STRUCTS = frozenset(('Optional', 'OptionalReg', 'Pointer',
+                                 'UnsafePointer'))
 # The plain SIGNED subset: the operand types for which `a / b` is true division
 # (Float64). One definition, read by the plain tail (emit_exprs.py), the
 # coroutine emitter (cpp_core.py) and the static result-type inference

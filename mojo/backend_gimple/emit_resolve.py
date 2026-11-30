@@ -4449,6 +4449,14 @@ def _materialize_generic_struct_mentions(gen, ann: str) -> str:
             _base = _m.group(1)
             if _base not in gen._imported_generic_structs:
                 continue
+            # A base this codegen models as an ERASED WOULD-BE word everywhere
+            # (`Pointer`, `Optional`, ...) is never materialized as a real
+            # struct here: every other site reads the word, so a struct would
+            # disagree with them. `gimple_ctypes.ERASED_WORD_STRUCTS` is the one
+            # table, shared with `elab_intu`'s in-TU route (which has always
+            # declined these) — the two routes must decline the same bases.
+            if _base in gimple_ctypes.ERASED_WORD_STRUCTS:
+                continue
             _close = gimple_exprtypes._matching_bracket(_out, _m.end() - 1)
             if _close is None:
                 continue
