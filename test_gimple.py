@@ -596,6 +596,81 @@ def __merge_with__[address_space: AddressSpace](x: Int):
     print("PASS  keyword_label_in_brackets_is_not_a_value_shadow")
 
 
+def test_span_instance_folds_its_type_alias():
+    """A struct-level `comptime` alias whose value is a TYPE mention, written
+    across lines, is folded into a generic instance's body.
+
+    std's `Span` declares
+
+        comptime _PointerType = Pointer[
+            Self.T, Self.origin, address_space=Self.address_space
+        ]
+
+    and `as_ref` returns `Self._PointerType(to=self._data[unsafe_offset=0])`.
+    `comptime_fn._ALIAS_LINE` read one LINE, so the value came back as the text
+    `Pointer[` — no value `_Evaluator` could fold, and not a type mention the
+    type half could use — so `Self._PointerType` survived into the instance and
+    every reference emitted `(int64_t)0 /* ct param or undeclared: Self */`.
+    Part 5's materialized `Span` therefore had an `as_ref` that returned 0.
+
+    The fix is `comptime_fn._alias_values` (balanced-bracket continuation) plus
+    `_type_alias_text` (the alias's own text with this instance's type
+    arguments substituted into its `Self.<param>` mentions, refused when one is
+    unknown). This test pins both halves on the real stdlib struct.
+    """
+    import module_loader
+    import elaborate
+    import monomorphize
+    import mojo.middle.comptime_fn as cfn
+    problems = []
+    span = os.path.join(module_loader.STDLIB_PATH, 'std', 'collections', 'span.mojo')
+    if not os.path.exists(span):
+        print("SKIP  span_instance_folds_its_type_alias (no stdlib)")
+        return
+    src = open(span).read()
+    tmpl = elaborate.extract_struct_source(src, 'Span')
+    targs = elaborate.bind_type_args(tmpl, ['Int64', 'MutOrigin'])
+    # (1) the capture keeps the WHOLE value, not the first line.
+    vals = cfn._alias_values(tmpl)
+    _pt = vals.get('_PointerType', '')
+    if not (_pt.startswith('Pointer[') and _pt.rstrip().endswith(']')):
+        problems.append(f'_PointerType captured as {_pt!r}')
+    if 'Self.origin' not in _pt:
+        problems.append('the captured value stops before its arguments')
+    # (2) the fold substitutes the instance's arguments, one line.
+    want = 'Pointer[Int64, MutOrigin, address_space=GENERIC]'
+    got = cfn._type_alias_text(_pt, targs)
+    if got != want:
+        problems.append(f'type text {got!r}, want {want!r}')
+    folded = cfn.resolve_struct_aliases(tmpl, targs, src)
+    if 'Self._PointerType' in folded:
+        problems.append('Self._PointerType survived the fold')
+    if want not in folded:
+        problems.append(f'the folded type text {want!r} is not in the template')
+    # (3) an instance that does NOT know every `Self.<param>` keeps the
+    # reference as written (the honest refusal), never a half-substituted type.
+    partial = cfn.resolve_struct_aliases(tmpl, {'T': 'Int64'}, src)
+    if 'Self._PointerType' not in partial:
+        problems.append('an unknown origin/address_space was folded anyway')
+    # (4) and the instance's C really has no `Self` erasure in `as_ref`.
+    from fire_compiler import Parser, py_tokenize
+    mangled, concrete = monomorphize.monomorphize_source(folded, targs)
+    gen = gimple_codegen.GimpleGen(emit_entry_points=False, module_name='',
+                                   no_mangle={mangled})
+    gen._is_elaborated_instantiation = True
+    c_src = gen.gen_module(Parser(py_tokenize(concrete)).parse_module())
+    if 'ct param or undeclared: Self' in c_src:
+        problems.append('the instance still erases `Self` to 0')
+    _m = re.search(r'[a-z0-9_]*_as_ref \([^)]*\)\n\{.*?\n\}', c_src, re.S)
+    if not _m:
+        problems.append('the instance has no as_ref body to inspect')
+    elif 'ct param or undeclared: Self' in _m.group(0):
+        problems.append('as_ref still erases `Self` to 0')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  span_instance_folds_its_type_alias")
+
+
 def test_module_comptime_constant_resolves_in_an_isolated_instance():
     """A module-level `comptime` constant read by a generic's body resolves to
     its VALUE in that generic's own (isolated) translation unit.
@@ -16826,6 +16901,8 @@ main()
                   'keyword_label_in_brackets_is_not_a_value_shadow')
     _run_isolated(test_module_comptime_constant_resolves_in_an_isolated_instance,
                   'module_comptime_constant_resolves_in_an_isolated_instance')
+    _run_isolated(test_span_instance_folds_its_type_alias,
+                  'span_instance_folds_its_type_alias')
     _run_isolated(test_boxed_span_arg_is_cast_to_a_span_only_when_proven,
                   'boxed_span_arg_is_cast_to_a_span_only_when_proven')
     _run_isolated(test_arity_overloads_mangle_to_distinct_symbols,
