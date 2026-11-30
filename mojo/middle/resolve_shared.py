@@ -253,6 +253,40 @@ def _and_or_operand_type(gen, node) -> str:
                 and _as_str(fn.member) in _STR_PREDICATE_METHODS
                 and gimple_ctypes.TypeLattice.is_cstr(_as_str(gen._quick_type(fn.obj)))):
             return '_Bool'
+        # `Class.method(...)` / `module.Class.method(...)`: a classmethod or
+        # staticmethod whose return the compile has registered as `_Bool`
+        # (`TypeLattice.is_dict(t) -> bool`). `_quick_type` answers the unknown
+        # word for this callee shape (its struct-method arm wants an INSTANCE
+        # receiver), so `xs and TypeLattice.is_dict(t)` kept the LEFT operand's
+        # list type and stored the bool into it -- the next truth test ran
+        # `mojo_list_len` on `(MojoList *)1`. Resolved exactly as that arm
+        # resolves a struct method: the class's registered signatures, then the
+        # mangled C symbol's return, then the bare `<Class>_<method>` key. The
+        # owner must be a registered struct (a class), so an instance attribute
+        # can never match.
+        if isinstance(fn, gimple_ctypes.MemberExpr):
+            _own = fn.obj
+            _cn = ''
+            if isinstance(_own, gimple_ctypes.IdentExpr):
+                _cn = _as_str(_own.name)
+            elif isinstance(_own, gimple_ctypes.MemberExpr):
+                _cn = _as_str(_own.member)
+            _cm = _as_str(fn.member)
+            if _cn and _cn in gen.struct_field_types:
+                _crt = ''
+                if (_cn + '_' + _cm) in gen.func_return_types:
+                    _crt = _as_str(gen.func_return_types[_cn + '_' + _cm])
+                _ckey = _sms_key(_cn, _cm)
+                if not _crt and _ckey in gen._struct_method_signatures:
+                    _cands = gen._struct_method_signatures[_ckey]
+                    _oid = ''
+                    if len(_cands) == 1:
+                        _oid = _as_str(_cands[0].get('overload_id', '') or '')
+                    _mang = _as_str(gen._struct_method_csym(_cn, _cm, _oid))
+                    if _mang in gen.func_return_types:
+                        _crt = _as_str(gen.func_return_types[_mang])
+                if _crt and gimple_ctypes.TypeLattice.is_bool(_crt):
+                    return '_Bool'
     return qt
 
 
@@ -474,6 +508,12 @@ def _quick_type_raw(gen, node) -> str:
             if ((gimple_ctypes.TypeLattice.ends_in_star(lt) and gimple_ctypes.TypeLattice.is_bool(rt))
                     or (gimple_ctypes.TypeLattice.is_bool(lt) and gimple_ctypes.TypeLattice.ends_in_star(rt) and node.op == 'or')):
                 return '_Bool'
+            # `container and <unknown word>`: the right operand may be a bool
+            # (an unresolved predicate call), so the result is a word, never
+            # the left container's pointer type. Mirrors `_lower_BinaryOp`.
+            if (node.op == 'and' and lt in gimple_ctypes._CONTAINER_KIND_TYPES
+                    and gimple_ctypes.TypeLattice.is_word(rt)):
+                return 'int64_t'
             return gimple_ctypes._elem_name(
                 gimple_ctypes.TypeLattice.join(lt, rt))
         if node.op == '|':
