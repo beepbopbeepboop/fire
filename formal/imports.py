@@ -308,6 +308,8 @@ HOST_UNREACHABLE = frozenset((
     # host-independent (none of their objects exist on this target at all); and
     # `_tkinter` is a terminal as well as a library.
     "_gdbm", "_overlapped", "_tkinter", "_winapi", "_wmi",
+    # Compiler internal modules that require a Python interpreter:
+    "mojo.middle.comptime",
 ))
 
 # The reachable half: libSystem provides the facility, or the module is pure
@@ -3212,8 +3214,19 @@ def unresolvable_import_error(source_path: str, module_name: str) -> str:
                 "is nothing here to implement and nothing for the link step to "
                 "provide")
     elif _is_host_module(module_name):
-        kind = ("a host module (CPython standard library), which has no Mojo "
-                "source for this backend to compile")
+        tier = host_module_tier(module_name)
+        if tier == "unreachable":
+            kind = ("a host module that requires a host process, an embedded "
+                    "interpreter, or a kernel object this image does not have")
+        elif tier == "modelled":
+            kind = ("a host module (CPython standard library) whose Mojo "
+                    "implementation exists in principle but is not yet written")
+        elif tier == "admitted":
+            kind = ("a host module with a declared contract that answers under "
+                    "trust, but has no Mojo source for this backend to compile")
+        else:
+            kind = ("a host module, which has no Mojo source for this backend "
+                    "to compile")
     elif (module_name.split(".")[0] in hostmod_source_modules()
           and host_module_advice(module_name)):
         # A WRITTEN host module with advice: its source is in the tree, but it

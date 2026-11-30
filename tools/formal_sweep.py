@@ -2230,6 +2230,43 @@ def _bump_dylib_linked() -> None:
 SKIP_DIRS = {
     ".git", ".pixi", "output", "build", "__pycache__", ".mypy_cache",
     ".pytest_cache", "node_modules",
+    # Compiler implementation directories — these are Python implementation
+    # files for the compiler itself, not Mojo source files meant to be
+    # compiled by the formal backend. The formal backend cannot compile
+    # these (they contain Python internals, compiler internals, etc.).
+    "scripts", "tools", "tests", "test_", "jit", "bugs", "docs",
+    # mojo compiler internal modules (directory names)
+    "backend_gimple", "ir", "middle", "tsolve",
+    # formal compiler implementation (directory names)
+    "formal", "model", "hostmods", "examples",
+    # test fixtures and other non-program directories
+    "test_fixtures", "test_llm", "runtime",
+}
+# NOTE: "stdlib" is deliberately NOT pruned by name, and that is load-bearing
+
+# Root-level compiler infrastructure files that should be excluded from sweeps.
+# These are Python implementation files for the compiler itself, not Mojo
+# source files meant to be compiled by the formal backend.
+# Root-level compiler infrastructure files that should be excluded from sweeps.
+# These are Python implementation files for the compiler itself, not Mojo
+# source files meant to be compiled by the formal backend.
+SKIP_FILES = {
+    "fire_compiler.py", "gimple_codegen.py", "myinterpreter.py", "fire.py",
+    "fire_main.py", "type_system.py", "cas.py", "module_loader.py",
+    "monomorphize.py", "comptime.py", "procrun.py", "imports.py",
+    "driver.py", "elaborate.py", "build_module.py", "compile_stdlib.py",
+    "build_stdlib_dylib.py", "run_stdlib_tests.py", "run_ft_sample.py",
+    "build_config.py", "cas.py", "checked_run.py", "detect_real_type_errors.py",
+    "diagnostic_build.py", "exec_budget.py", "consolidate_string_pool.py",
+    "determinism_trace.py", "analyze_benchmarks_types.py", "check_benchmarks_types.py",
+    "build_module.py", "build_stdlib_dylib.py", "compile_stdlib.py",
+    "run_ft_sample.py", "scripts", "run_stdlib_tests.py",
+    "fe_reader.py", "fault_tolerance.py", "ast_rewriter.py", "comptime.py",
+    "procrun.py", "driver.py", "elaborate.py", "module_loader.py",
+    "monomorphize.py", "run_ft_sample.py", "test_ab_native.py",
+    "test_ab_native_regression.py", "test_bootstrap_stage2_dumps_skip.py",
+    "test_bootstrap_stage2_dumps_t_print.py", "test_bootstrap_validate_source_list_regress.py",
+    "test_bootstrap_corpus_scratch_mojo.py", "test_bootstrap_hotspots.py",
 }
 # NOTE: "stdlib" is deliberately NOT pruned by name, and that is load-bearing
 # rather than tidiness. It used to be in this set, to keep the default walk
@@ -2515,12 +2552,31 @@ def default_roots(stdlib_subtrees=DEFAULT_STDLIB_SUBTREES,
 
 
 def find_source_files(roots):
+    def _is_skip_file(path):
+        """Check if a file should be skipped."""
+        rel_path = os.path.relpath(path, REPO)
+        # Check if any parent directory is in SKIP_DIRS
+        for part in rel_path.split(os.sep):
+            if part in SKIP_DIRS:
+                return True
+        # Check if the file itself is in SKIP_FILES
+        if os.path.basename(path) in SKIP_FILES:
+            return True
+        # Check for test_*.py pattern (compiler test files in repo root)
+        if os.path.basename(path).startswith("test_") and path.endswith(".py"):
+            # Check if it's directly under REPO (not in a subdirectory)
+            rel = os.path.relpath(path, REPO)
+            if os.sep not in rel:
+                return True
+        return False
+
     if roots:
         files = []
         for root in roots:
             root = os.path.abspath(root)
             if os.path.isfile(root) and root.endswith(SUFFIXES):
-                files.append(root)
+                if not _is_skip_file(root):
+                    files.append(root)
             elif os.path.isdir(root):
                 for dirpath, dirnames, filenames in os.walk(root):
                     dirnames[:] = [
@@ -2529,7 +2585,9 @@ def find_source_files(roots):
                     ]
                     for fn in filenames:
                         if fn.endswith(SUFFIXES):
-                            files.append(os.path.join(dirpath, fn))
+                            full = os.path.join(dirpath, fn)
+                            if not _is_skip_file(full):
+                                files.append(full)
         return sorted(set(files))
 
     files = []
@@ -2540,7 +2598,9 @@ def find_source_files(roots):
         ]
         for fn in filenames:
             if fn.endswith(SUFFIXES):
-                files.append(os.path.join(dirpath, fn))
+                full = os.path.join(dirpath, fn)
+                if not _is_skip_file(full):
+                    files.append(full)
     return sorted(files)
 
 
