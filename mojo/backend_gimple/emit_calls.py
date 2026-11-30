@@ -9444,8 +9444,8 @@ def _build_outer_closure_env(gen, ci):
                     tmp = gen._new_val(fct, f'{_cur_env}->{fld}')
                 build.assign(gen, f'{new_env}->{fld}', f'{tmp}')
             elif vname in gen.var_types:
-                _boxed = _boxed_capture_source(gen, vname, fct)
-                if _boxed is not None:
+                if _boxed_capture_applies(gen, vname):
+                    _boxed = _boxed_capture_source(gen, vname, fct)
                     gen._safe_coerce_emit(_boxed[0], fct, _boxed[1],
                                           f'{new_env}->{fld}')
                 else:
@@ -9852,7 +9852,20 @@ def _lambda_site(node) -> str:
     return f"line {_l}" if _l else "an unknown line"
 
 
-def _boxed_capture_source(gen, name: str, field_ctype: str):
+def _boxed_capture_applies(gen, name: str) -> bool:
+    """True when `name` is a local of the enclosing function that is heap-boxed
+    for a by-reference closure capture, and is not itself a capture. A
+    PREDICATE, not an Optional return: the self-hosted binary reads
+    `x is not None` on an Optional result as true for a miss, so callers test
+    this and only then ask `_boxed_capture_source` (see that docstring)."""
+    if name not in gen._boxed_mut_locals:
+        return False
+    if name in gen._captures:
+        return False
+    return True
+
+
+def _boxed_capture_source(gen, name: str, field_ctype: str) -> tuple[str, str]:
     """(C type, C value) to store for capturing `name`, when `name` is a
     local of the ENCLOSING function that is heap-boxed because a nested
     closure captures it by reference (`gen._boxed_mut_locals`), else None.
@@ -9872,9 +9885,12 @@ def _boxed_capture_source(gen, name: str, field_ctype: str):
     The value text is a register temp for the by-value case: a store of
     `*k` straight into an env field would be a memory-to-memory assignment,
     which GIMPLE does not allow."""
-    _pointee = gen._boxed_mut_locals.get(name)
-    if _pointee is None or name in gen._captures:
-        return None
+    # Only valid when `_boxed_capture_applies(gen, name)`. It used to return
+    # None for a name that is not boxed and every caller tested `is not None`;
+    # on the self-hosted path that test is true for a miss, so the caller
+    # unpacked a non-tuple (TypeError: object is not iterable on
+    # module_loader.py). The test is the predicate above now.
+    _pointee = gen._boxed_mut_locals[name]
     _box = gen._cname(name)
     if gimple_ctypes.TypeLattice.ends_in_star(_as_str(field_ctype)):
         return f'{_pointee} *', _box
@@ -9936,8 +9952,8 @@ def _env_field_value(gen, name: str, field_ctype: str,
         if _as_str(_cap_t) == _ft:
             return _cap_v
         return gen._coerce_to_type(_as_str(_cap_t), _ft, _cap_v)
-    _boxed = _boxed_capture_source(gen, name, _ft)
-    if _boxed is not None:
+    if _boxed_capture_applies(gen, name):
+        _boxed = _boxed_capture_source(gen, name, _ft)
         return gen._coerce_to_type(_boxed[0], _ft, _boxed[1])
     if gimple_ctypes.TypeLattice.ends_in_star(_ft):
         _local_t = _as_str(_elem_name(gen.var_types.get(name, 'int64_t')))

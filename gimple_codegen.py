@@ -6254,7 +6254,9 @@ class GimpleGen:
         return ginf._open_block_scope(self)
     def _close_block_scope(self, scope):
         return ginf._close_block_scope(self, scope)
-    def _boxed_capture_source(self, name: str, field_ctype: str):
+    def _boxed_capture_applies(self, name: str) -> bool:
+        return ggc._boxed_capture_applies(self, name)
+    def _boxed_capture_source(self, name: str, field_ctype: str) -> tuple[str, str]:
         return ggc._boxed_capture_source(self, name, field_ctype)
     def _closure_value(self, name: str, ci):
         return gex._closure_value(self, name, ci)

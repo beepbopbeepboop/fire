@@ -239,9 +239,10 @@ def _gen_stmt_FunctionDef(gen, node: FunctionDef):
                 # Use _safe_coerce_emit to handle int→int64_t and other conversions.
                 # A heap-boxed local's var_types entry is the BOX's pointer type,
                 # so its source is the value `*box` (see _boxed_capture_source).
-                _boxed = gen._boxed_capture_source(vname, _fct)
-                if _boxed is not None:
-                    local_type, cname = _boxed
+                if gen._boxed_capture_applies(vname):
+                    _boxed = gen._boxed_capture_source(vname, _fct)
+                    local_type = _boxed[0]
+                    cname = _boxed[1]
                 else:
                     local_type = _elem_name(gen.var_types.get(vname, vtype))
                     cname = gen._write_dest(vname)  # resolve capture path if nested
