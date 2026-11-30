@@ -510,3 +510,32 @@ scans the pre-substitution body) and `_register_imported_generics` can (it runs 
 source). Move the decision there.
 
 The change is reverted: compile_stdlib 610 passed / 0 failed (0 unexpected, 0 refusals), 0 refusals.
+
+### 2026-11-30 (j) — the real cause of `_std_bit_mask_splat_5a67e9`: the instance's imported MODULE is never compiled
+
+The narrowing this round was supposed to implement turns out not to be the issue: the call is not
+bracketed at all in the substituted source. `span.mojo` writes `splat(value < needle)` and
+monomorphization leaves it plain, so `splat` IS in `_instance_import_text`'s plain set, the import line
+IS in the unit, and the unit binds the call to the imported module's own symbol — emitted as
+
+    extern int64_t std_bit_mask_splat_5a67e9 (_Bool);  /* from std.bit.mask */
+
+The definition is missing because **nothing compiles `std.bit.mask`**: the only importer is
+`span.mojo`, whose code exists nowhere but inside the Span instance's TU, and the ROOT translation
+unit does not inline it (verified: the root's C contains no non-`extern` line mentioning
+`std_bit_mask_splat`). The same holds for the other three (`_debug_assert`, `_unsafe_memcpy`,
+`_is_gpu`/`_is_apple_gpu`/`_std_sys__build_is_debug_build` that appear once more objects are linked).
+
+So the remaining item is one feature, not a patch: **an isolated instance TU's imported modules must be
+compiled and linked**. The pieces are in place — `build_stdlib_dylib._compile_one_object(src, path,
+name, workdir, gcc, …)` already compiles one module to an object, and the standalone spelling it
+produces is exactly the one the instance calls (`std_bit_mask_splat_5a67e9`, i.e.
+`{module}_{fn}_{hash}`), so a caller-side wiring of "for each module named in the unit's import text,
+obtain its object (CAS-keyed like every other object) and append it to `_link_objects`" should close
+`_std_bit_mask_splat_5a67e9`, `_debug_assert` and `_unsafe_memcpy` at once. The open questions a round
+must answer before landing it: where the memo lives (per compile, keyed on module + compiler
+fingerprint), whether the codegen may import build tooling (layering), and what `compile_stdlib`'s
+in-process path does with such a request (it must not spawn a compiler per module in the sweep).
+
+That is the next round's plan. This round's negative results (bracketed-name inclusion regressing
+`std/simd`, and the plain-call diagnosis above) are what make it the right one.
