@@ -6188,7 +6188,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # one this compile really has a layout for.
     _own_home_ctor = (getattr(gen, '_own_imported_struct_home', None) or {}).get(_fname_ctor) \
         or (getattr(gen, '_own_imported_struct_home', None) or {}).get(fname_raw)
-    if _own_home_ctor:
+    if _own_home_ctor and _fname_ctor not in getattr(gen, '_local_struct_names', ()):
         _homed_ctor = _gfs._resolve_struct_cname(gen, _fname_ctor, _own_home_ctor)
         if (_homed_ctor and _homed_ctor != _fname_ctor
                 and _homed_ctor in gen.struct_field_types):
