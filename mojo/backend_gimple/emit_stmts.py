@@ -1627,7 +1627,12 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         return
     vtype, v = gen.lower_expr(node.value)
     if isinstance(node.target, gimple_ctypes.IdentExpr):
-        tname = node.target.name
+        # `_as_str`: the `.name` field is an untyped word on the self-hosted
+        # path, and as a `var_types` key it must be the canonical `char *`
+        # string (the same normalisation the sibling sites apply). Unnormalised,
+        # the declared name and the later `gen.var_types[tname]` read hashed
+        # differently and the read raised KeyError: sig on module_loader.py.
+        tname = _as_str(node.target.name)
         # A box-holding name (`ginf.mixed_box_name`): bound to more than one
         # scalar kind, or to a tagged generator word beside plain values. It
         # has no single C type, so it is the `int64_t` box and every store

@@ -2699,11 +2699,21 @@ def _closure_info_for_ident(gen, name: str):
     nested function referenced as a value — the same scoping
     `_lower_call`'s `_lower_outer_closure_call` already gets via
     `_lambda_outer_closures`)."""
-    _cur = getattr(gen, '_all_closures', {}).get(gen.current_func_name, {})
-    ci = _cur.get(name)
-    if ci is not None:
-        return ci
-    return getattr(gen, '_lambda_outer_closures', {}).get(name)
+    # Membership, then indexing, never `.get(...)` + `is not None`: a miss
+    # returns the shared None box, a NON-ZERO word, which the self-hosted
+    # `is not None` reads as a ClosureInfo. Its fields then read as NULL
+    # (the `sig` declared-NULL miss in module_loader.py) and a closure value
+    # is dereferenced from the box (`closure_value` SEGV).
+    _all = _as_dict(getattr(gen, '_all_closures', None) or {})
+    _fn = gen.current_func_name
+    if _fn in _all:
+        _cur = _as_dict(_all[_fn])
+        if name in _cur:
+            return _cur[name]
+    _outer = _as_dict(getattr(gen, '_lambda_outer_closures', None) or {})
+    if name in _outer:
+        return _outer[name]
+    return None
 
 def _collect_return_types(gen, stmts: list, acc: list, arms: list = None):
     """Collect return-expression C types from all ReturnStmt nodes.
