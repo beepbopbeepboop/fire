@@ -300,6 +300,47 @@ def program_stdout(mojo_src: str):
         return run.stdout, c_src, ''
 
 
+def program_stdout_linked(mojo_src: str):
+    """Build `mojo_src` in LINK mode and run it: `(stdout, c_src, error)`.
+
+    The `program_stdout` twin for a program whose real work happens in an
+    ELABORATED generic: an instance lives in its own object on the link line,
+    and the single-unit `_run_pipeline` path deliberately cannot carry one
+    (`emit_stmts._gen_stmt_ExprStmt`'s `_carry` — routing its statement calls
+    through the elaborator was measured to turn six stdlib modules red, so it
+    keeps the honest weak stub). A test that asserts the INSTANCE runs must
+    link the way `fire.py build` does."""
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'case.mojo')
+        with open(entry, 'w') as fh:
+            fh.write(mojo_src)
+        try:
+            c_src, _dylibs, objs, _cpp, _needs_cxx = gimple_codegen.compile_linked(
+                mojo_src, filename=entry)
+        except Exception as e:                      # noqa: BLE001 - reported
+            return None, '', f'the compiler raised {type(e).__name__}: {e}'
+        c_file = os.path.join(td, 'case.c')
+        exe = os.path.join(td, 'case.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        argv = [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
+                os.path.join(_RUNTIME_INC, 'fire_runtime.c')]
+        argv.extend(o for o in objs if o)
+        argv.append('-lm')
+        cc = subprocess.run(argv, capture_output=True, text=True,
+                            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            errs = [ln for ln in cc.stderr.splitlines()
+                    if 'undefined' in ln or ' error:' in ln]
+            return None, c_src, 'link failed:\n' + '\n'.join(errs[:8])
+        run = subprocess.run([exe], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT_S)
+        if run.returncode != 0:
+            return None, c_src, (f'the compiled program exited '
+                                 f'{run.returncode} printing {run.stdout!r}')
+        return run.stdout, c_src, ''
+
+
 def cpython_stdout(mojo_src: str):
     """CPython's stdout for `mojo_src`, or None if the fixture does not run."""
     with tempfile.TemporaryDirectory() as td:
@@ -313,27 +354,24 @@ def cpython_stdout(mojo_src: str):
     return py.stdout
 
 
-def test_prelude_sort_without_import_is_an_honest_stub():
-    """A prelude `sort` call with no import must BUILD, not fail at link time.
+def test_prelude_sort_without_import_runs_the_real_sort():
+    """A prelude `sort` call with no import runs the REAL `std.builtin.sort`.
 
     `sort` is a prelude name (`std/prelude/__init__.mojo` re-exports it from
-    std.builtin.sort), so Mojo code calls it without an import. The generic
-    unknown-name path already emits a weak "unavailable in compiled mode"
-    DEFINITION for a name nothing in the compile defines — the same honest
-    stub an imported-but-not-yet-compilable `sort` gets — but module_gen's
-    declaration-only `_util_pairs` row for `sort` won the shared
-    `_MOJO_STUB_sort` guard and suppressed it, leaving a bare call to a
-    symbol nothing defines. The build then died with
-    `Undefined symbols ... "_sort"` instead of printing the stub's message.
-
-    Assert the contract from the bug doc's step 1: no import, an honest weak
-    stub (the message, not a link failure), and the program's own answer.
+    std.builtin.sort), so Mojo code calls it without an import. It is now
+    registered in `GimpleGen._PRELUDE_GENERICS`, so the call elaborates the
+    one-argument generic at its call site instead of the honest weak
+    "unavailable in compiled mode" stub this test used to pin. The test keeps
+    its name (part 7 of the bug doc says update it, do not delete it) and
+    now asserts the contract the registration exists for: a real definition
+    is reached, nothing speaks the stub message, and the program's own
+    answer is unchanged.
     """
     global _PASS, _FAIL
-    name = 'prelude_sort_without_import_is_an_honest_stub'
-    got, c_src, err = program_stdout("""\
+    name = 'prelude_sort_without_import_runs_the_real_sort'
+    got, c_src, err = program_stdout_linked("""\
 def main() raises:
-    var p = List(length=5, fill=Scalar[DType.int8](3))
+    var p = List(length=5, fill=0)
     sort(p)
     print(len(p))
 """)
@@ -341,16 +379,17 @@ def main() raises:
     if got is None:
         problems.append(err or 'the program did not build and run')
     else:
-        if 'sort: unavailable in compiled mode' not in got:
-            problems.append(f'the honest stub message is missing from '
-                            f'stdout {got!r}')
+        if 'unavailable in compiled mode' in got:
+            problems.append(
+                f'the prelude call still reached a stub, not the real sort: '
+                f'stdout {got!r}')
         if not got.rstrip().endswith('5'):
             problems.append(f'compiled stdout {got!r} does not end with the '
                             f"program's own `5`")
     if 'void sort(...);' in c_src:
         problems.append('the declaration-only `void sort(...)` stub is back '
                         '(it wins the _MOJO_STUB_sort guard and suppresses '
-                        'the weak definition)')
+                        'the real definition)')
     if problems:
         print(f"FAIL  {name}: " + '; '.join(problems))
         for line in (c_src or '').splitlines():
@@ -826,6 +865,76 @@ def test_span_parameter_receiver_uses_the_instance_symbol():
     if problems:
         raise AssertionError('; '.join(problems))
     print("PASS  span_parameter_receiver_uses_the_instance_symbol")
+
+
+def test_prelude_sort_runs_the_real_sort():
+    """`sort(p)` on a `List` runs the real `std.builtin.sort` and REORDERS it.
+
+    Part 7 of bugs/CODEGEN_prelude_sort_is_not_resolved (the parent bug's
+    split-off): `sort` must resolve as a PRELUDE generic
+    (`_PRELUDE_GENERICS`), the `Span` parameter must reach the materialized
+    `Span[Int, MutOrigin]` instance, and the instance's `Pointer` methods must
+    be real loads and stores rather than the silent identities
+    (`/* int64_t.unsafe_offset() stubbed */`) that used to leave the list
+    byte-identical — part 5's item (z).
+
+    Asserted on the VALUE the program prints, because every earlier state of
+    this bug also compiled, linked, exited 0 and said nothing: it printed the
+    input unchanged (`3 1 2`), which is why nothing else in the tree could see
+    it.
+    """
+    import module_loader
+    problems = []
+    if gimple_codegen.GimpleGen._PRELUDE_GENERICS.get('sort') != 'std.builtin.sort':
+        problems.append("'sort' is not registered as a prelude generic")
+    if not os.path.isdir(module_loader.STDLIB_PATH):
+        print("SKIP  prelude_sort_runs_the_real_sort (no stdlib)")
+        return
+    src = """\
+def main():
+    var p = List(length=3, fill=0)
+    p[0] = 3
+    p[1] = 1
+    p[2] = 2
+    sort(p)
+    print(p[0])
+"""
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'sort_program.mojo')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        try:
+            c_src, _dylibs, objs, _cpp, _needs_cxx = gimple_codegen.compile_linked(
+                src, filename=entry)
+        except Exception as e:                      # noqa: BLE001 - reported
+            problems.append(f'compile_linked raised {type(e).__name__}: {e}')
+            c_src, objs = '', []
+        if c_src and not problems:
+            c_file = os.path.join(td, 'sort_program.c')
+            with open(c_file, 'w') as fh:
+                fh.write(c_src)
+            exe = os.path.join(td, 'sort_program')
+            argv = [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
+                    os.path.join(_RUNTIME_INC, 'fire_runtime.c')]
+            argv.extend(o for o in objs if o)
+            argv.append('-lm')
+            cc = subprocess.run(argv, capture_output=True, text=True,
+                                timeout=COMPILE_TIMEOUT_S)
+            if cc.returncode != 0:
+                problems.append('link failed: ' +
+                                '; '.join(cc.stderr.splitlines()[:6]))
+            else:
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
+                if run.returncode != 0 or run.stdout != '1\n':
+                    problems.append(
+                        f'printed {run.stdout!r} (exit {run.returncode}), '
+                        f'want 1')
+                if 'unavailable in compiled mode' in (run.stdout + run.stderr):
+                    problems.append('a compiled-mode stub spoke at run time')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  prelude_sort_runs_the_real_sort")
 
 
 def test_module_comptime_constant_resolves_in_an_isolated_instance():
@@ -17042,8 +17151,8 @@ main()
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
-    _run_isolated(test_prelude_sort_without_import_is_an_honest_stub,
-                  'prelude_sort_without_import_is_an_honest_stub')
+    _run_isolated(test_prelude_sort_without_import_runs_the_real_sort,
+                  'prelude_sort_without_import_runs_the_real_sort')
     _run_isolated(test_span_param_binds_only_from_a_proven_list,
                   'span_param_binds_only_from_a_proven_list')
     _run_isolated(test_span_param_binds_from_a_proven_span,
@@ -17064,6 +17173,8 @@ main()
                   'span_instance_registers_its_unambiguous_methods')
     _run_isolated(test_span_parameter_receiver_uses_the_instance_symbol,
                   'span_parameter_receiver_uses_the_instance_symbol')
+    _run_isolated(test_prelude_sort_runs_the_real_sort,
+                  'prelude_sort_runs_the_real_sort')
     _run_isolated(test_boxed_span_arg_is_cast_to_a_span_only_when_proven,
                   'boxed_span_arg_is_cast_to_a_span_only_when_proven')
     _run_isolated(test_arity_overloads_mangle_to_distinct_symbols,

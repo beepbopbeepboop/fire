@@ -914,6 +914,18 @@ def _lower_pointer_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     base = node.func.obj.name
     ptr_ctype = gen._resolve_type(f"{base}[{elem_ann}]") if elem_ann else 'int64_t *'
     if not node.args:
+        # The `to=` keyword form (`Pointer[T](to=x)`) points AT the
+        # argument's storage; delegate to the one lowering that knows how
+        # (the same one the unbracketed `Pointer(to=x)` spelling uses).
+        # Before this, the bracket spelling dropped every keyword and
+        # returned a NULL pointer: std's `Span.as_ref` is exactly
+        # `Self._PointerType(to=self._data[unsafe_offset=0])`, so every
+        # span's `as_ref` was NULL and std.builtin.sort read and wrote
+        # nothing.
+        if (getattr(node, 'kwargs', None) or []):
+            _kw_r = _lc_pointer_ctor_to_kwarg(gen, node)
+            if _kw_r is not None:
+                return _kw_r
         # UnsafePointer[T]() — no-arg form: a null pointer.
         return ptr_ctype, gen._new_val(ptr_ctype, f"({ptr_ctype})0")
     at, av = gen.lower_expr(node.args[0])
@@ -3512,6 +3524,19 @@ def _lc_pointer_ctor_to_kwarg(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
         _tname = ''
         if _is_ident:
             _tname = _as_str(_as_ident_node(_to_expr).name)
+        # `Pointer(to=p[unsafe_offset=n])` / `Pointer(to=p[])`: the `to=`
+        # argument DESIGNATES an lvalue, so its address is the element's
+        # address — not a value load, and not the honest NULL an
+        # unaddressable temp gets below. std's `Span.as_ref` is
+        # `Self._PointerType(to=self._data[unsafe_offset=0])`, which used to
+        # lower to `(int64_t *)0`: every span's `as_ref` was NULL, so the
+        # sort that starts `span.as_ref()` read and wrote nothing
+        # (bugs/CODEGEN_prelude_sort_is_not_resolved-part5.md, item (z)).
+        if isinstance(_to_expr, gimple_ctypes.SubscriptExpr):
+            _ot_e, _ov_e = gen.lower_expr(_to_expr.obj)
+            _pe = gmp._pointer_element_address(gen, _to_expr, _ot_e, _ov_e)
+            if _pe is not None:
+                return _pe[0], _pe[1]
         # A name this closure CAPTURES BY VALUE lives in its environment, not in a C
         # local of this function: its address is the address of the env field. The
         # bare name here is `&base` with no `base` in scope (a nested def's
@@ -14681,6 +14706,32 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
 
     ot, ov = gen.lower_expr(node.obj)
     _refuse_namedtuple_tuple_use(gen, ot, 'indexing')
+
+    # A POINTER element designator: `p[unsafe_offset=n]` and the dereference
+    # `p[]`. `unsafe_offset=` is an ELEMENT index (its own bracket keyword,
+    # not the `byte=` slice keyword), and `p[]` is element 0. The receiver
+    # may already be one ERASED `int64_t` word, so the element size comes
+    # from the PROVEN Mojo pointer type. Without this the word took the
+    # scalar-word arm below (`_ls_scalar_word`), i.e. the pointer was read as
+    # a `MojoList *`: `array[unsafe_offset=j]` became
+    # `mojo_list_get_int((MojoList *)array, j)` (measured in
+    # std.builtin.sort's `_insertion_sort`).
+    if (isinstance(node.obj, (gimple_ctypes.IdentExpr, gimple_ctypes.MemberExpr,
+                              gimple_ctypes.CallExpr))
+            and (getattr(node, 'attrs', None)
+                 or (isinstance(node.index, gimple_ctypes.IntLiteral)
+                     and getattr(node.index, 'raw', None) == ''))):
+        _pe = gmp._pointer_element_address(gen, node, ot, ov)
+        if _pe is not None:
+            _pe_t, _pe_a, _pe_elem = _pe
+            # A STRUCT element is carried as its ADDRESS in this codegen; a
+            # by-value load would be cast back to a pointer at the method
+            # call and gcc rejects that ("cannot convert to a pointer
+            # type", measured on std/random's
+            # `_get_global_random_state()[].seed(...)`).
+            if gmp._elem_is_struct_ctype(_pe_elem):
+                return _pe_t, _pe_a
+            return _pe_elem, gen._new_val(_pe_elem, f'*{_pe_a}')
 
     # `self.prop[key]` where `prop` is a 0-arg property/method accessed
     # without call syntax lowers `self.prop` alone to a deferred,

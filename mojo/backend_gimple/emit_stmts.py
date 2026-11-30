@@ -2743,6 +2743,23 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         else:
             ot, obj_v = gen.lower_expr(node.target.obj)
         it, idx_v  = gen.lower_expr(node.target.index)
+        # A POINTER element designator as a STORE target (`p[i] =`,
+        # `p[unsafe_offset=i] =`, `p[] =`): write through the element's
+        # address. The pointer may be one ERASED `int64_t` word, so the
+        # element type is the PROVEN Mojo pointer type's (see
+        # emit_methods._pointer_element_address). Without this the word took
+        # the list store branch below and called `mojo_list_set_int` on a
+        # pointer (measured: std.builtin.sort's `array[unsafe_offset=j-1] =
+        # ...`).
+        if (getattr(node.target, 'attrs', None)
+                or (isinstance(node.target.index, gimple_ctypes.IntLiteral)
+                    and getattr(node.target.index, 'raw', None) == '')):
+            _ptw = gmp._pointer_element_address(gen, node.target, ot, obj_v, idx_v)
+            if _ptw is not None and not gmp._elem_is_struct_ctype(_ptw[2]):
+                _ptw_sv = gen._new_temp(_ptw[2])
+                gen._safe_coerce_emit(vtype, _ptw[2], v, _ptw_sv)
+                build.assign(gen, f'*{_ptw[1]}', f'{_ptw_sv}')
+                return
         _dsw_sn = gen._dict_subclass_of(ot)
         # A USER-STRUCT instance whose class defines `__setitem__`: the
         # write is protocol dispatch to that method, not a container
@@ -3457,6 +3474,17 @@ def _gen_stmt_AugAssignStmt(gen, node):
         else:
             ot, obj_v = gen.lower_expr(node.target.obj)
         it, idx_v  = gen.lower_expr(node.target.index)
+        # Augmented-assignment analogue of the AssignStmt pointer-store arm
+        # above (same shape, same reasoning).
+        if (getattr(node.target, 'attrs', None)
+                or (isinstance(node.target.index, gimple_ctypes.IntLiteral)
+                    and getattr(node.target.index, 'raw', None) == '')):
+            _ptw = gmp._pointer_element_address(gen, node.target, ot, obj_v, idx_v)
+            if _ptw is not None and not gmp._elem_is_struct_ctype(_ptw[2]):
+                _ptw_sv = gen._new_temp(_ptw[2])
+                gen._safe_coerce_emit(vtype, _ptw[2], v, _ptw_sv)
+                build.assign(gen, f'*{_ptw[1]}', f'{_ptw_sv}')
+                return
         _dsa_sn = gen._dict_subclass_of(ot)
         # Augmented-assignment analogue of the AssignStmt branch above:
         # `obj[key] += v` on a user struct defining `__setitem__` stores

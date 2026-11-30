@@ -3633,8 +3633,16 @@ def _param_ann_mojo_type(gen, arg):
         return None
     fn = getattr(gen, '_current_func_node', None)
     for _pname, _pann in (getattr(fn, 'params', None) or []):
-        if _as_str(_pname).lstrip('*') == _as_str(arg.name):
-            return _as_str(_pann).strip() or None
+        _pn = _as_str(_pname)
+        if _pn is None:
+            continue
+        if _pn.lstrip('*') == _as_str(arg.name):
+            # An UNANNOTATED parameter (`def f(x)`) has no type spelling:
+            # `_as_str(None)` is None, and calling `.strip()` on it raised
+            # AttributeError (measured on std/memory/pointer.mojo as soon as
+            # a receiver proof asked this about every parameter).
+            _pa = _as_str(_pann)
+            return _pa.strip() if isinstance(_pa, str) else None
     return None
 
 
@@ -3735,14 +3743,198 @@ def _bare_name_target_names(target) -> set:
     return set()
 
 
+# The pointer structs whose C representation is a single ERASED word
+# (`gimple_ctypes.ERASED_WORD_STRUCTS`). Their Mojo type is the only place
+# that says which element the address points at, so the calls that need an
+# element size (`unsafe_offset`, `unsafe_take_pointee`, `unsafe_write`, …)
+# read it from here — the word itself carries no pointee type. Measured on
+# std.builtin.sort: `array = span.as_ref().as_unsafe_any_origin()` is one
+# `int64_t`, and every Pointer method on it was a SILENT stub, so the sort
+# ran, linked and reordered nothing (bugs/CODEGEN_prelude_sort_is_not_resolved-
+# part5.md, item (z)).
+_POINTER_MOJO_BASES = ('Pointer', 'UnsafePointer', 'OwnedPointer',
+                       'ArcPointer', 'ImmPointer')
+# Pointer methods that hand back the SAME address and pointee type. Mojo's
+# origin/mutability casts change neither, and a bitcast's own bracket names
+# the type it produces (handled separately in `_pointer_projection_type`).
+_POINTER_IDENTITY_METHODS = frozenset((
+    'as_unsafe_any_origin', 'as_imm', 'as_mut', 'unsafe_mut_cast',
+    'unsafe_origin_cast', 'unsafe_ptr_cast', 'origin_cast', 'mut_cast',
+    'decay', 'as_noalias_ptr'))
+
+
+def _mojo_base_of(mojo_type):
+    """The bare base name of a Mojo type spelling (`Pointer` for
+    `Pointer[Int, MutOrigin]`), else ''."""
+    if not isinstance(mojo_type, str):
+        return ''
+    text = mojo_type.strip()
+    if '[' in text:
+        return text.split('[', 1)[0].strip()
+    return text
+
+
+def _is_pointer_mojo(mojo_type):
+    """Whether a Mojo type spelling names one of the pointer structs."""
+    return _mojo_base_of(mojo_type) in _POINTER_MOJO_BASES
+
+
+def _mojo_first_arg(mojo_type):
+    """The first bracket argument of a Mojo type spelling, else None."""
+    if not isinstance(mojo_type, str):
+        return None
+    text = mojo_type.strip()
+    if '[' not in text or not text.endswith(']'):
+        return None
+    inner = text[text.index('[') + 1:-1]
+    parts = gimple_ctypes._split_top_level_commas(inner)
+    return parts[0].strip() if parts else None
+
+
+def _pointer_elem_mojo(mojo_type):
+    """The POINTEE Mojo type of a pointer spelling, else None."""
+    return _mojo_first_arg(mojo_type) if _is_pointer_mojo(mojo_type) else None
+
+
+def _pointer_elem_ctype(gen, mojo_type):
+    """The C type of a pointer's pointee, else None.
+
+    A known struct keeps its bare C name (this codegen carries struct VALUES
+    as `Struct *` and emits `_mojo_at_<Struct>` over that element size), and
+    every other spelling goes through `_mojo_type` (`Int` -> `int64_t`)."""
+    elem = _pointer_elem_mojo(mojo_type)
+    if not elem:
+        return None
+    if elem in (getattr(gen, 'struct_field_types', None) or {}):
+        return elem
+    return gimple_ctypes._mojo_type(elem)
+
+
+def _type_arg_text(expr):
+    """The SOURCE text of a bracket type argument (`Int`, `Pointer[Int]`,
+    `DType.float32`), else None. Used only to name a proven pointer type;
+    an unrenderable argument simply proves nothing."""
+    if isinstance(expr, gimple_ctypes.IdentExpr):
+        return _as_str(expr.name)
+    if isinstance(expr, gimple_ctypes.MemberExpr):
+        base = _type_arg_text(expr.obj)
+        return (base + '.' if base else '') + _as_str(expr.member)
+    if isinstance(expr, gimple_ctypes.SubscriptExpr):
+        base = _type_arg_text(expr.obj)
+        items = (expr.index.elements
+                 if isinstance(expr.index, gimple_ctypes.TupleExpr)
+                 else [expr.index])
+        inner = ', '.join(t for t in (_type_arg_text(x) for x in items) if t)
+        return f'{base}[{inner}]' if base and inner else None
+    if isinstance(expr, gimple_ctypes.IntLiteral):
+        return str(expr.value)
+    return None
+
+
+def _call_member_parts(node):
+    """`(member, receiver, bracket_args)` for `recv.m(...)` / `recv.m[T](...)`,
+    else None. A bracketed method call parses as a CallExpr whose func is a
+    SubscriptExpr over the MemberExpr, so both spellings are one shape here."""
+    if not isinstance(node, gimple_ctypes.CallExpr):
+        return None
+    f = node.func
+    brackets = None
+    if (isinstance(f, gimple_ctypes.SubscriptExpr)
+            and isinstance(f.obj, gimple_ctypes.MemberExpr)):
+        brackets = (list(f.attrs) if f.attrs is not None else
+                    [('*', e) for e in
+                     (f.index.elements
+                      if isinstance(f.index, gimple_ctypes.TupleExpr)
+                      else [f.index])])
+        f = f.obj
+    if not isinstance(f, gimple_ctypes.MemberExpr):
+        return None
+    return _as_str(f.member), f.obj, brackets
+
+
+def _pointer_projection_type(gen, value, resolve, seen):
+    """`'Pointer[X]'` when `value`'s own syntax proves a pointer of element
+    X, else None.
+
+    The erased C word loses the pointee, so the proofs are the spellings
+    that NAME it: a `Pointer[X]` annotation or parameter, an identity cast
+    (`as_unsafe_any_origin`, `unsafe_mut_cast`, … — same address and type),
+    a `Span[X].as_ref()` / `.unsafe_ptr()`, an `unsafe_offset` of a proven
+    pointer, and a `bitcast[Y]` whose bracket names Y. One-STEP walks only,
+    the same rule `_projection_type` follows, because each step is a proof
+    and a chain of guesses is not.
+
+    `resolve` answers a LOCAL's proven type (and tracks its own `seen`), so
+    this composes with `_proven_local_types` without re-entering it."""
+    if isinstance(value, gimple_ctypes.IdentExpr):
+        ann = _param_ann_mojo_type(gen, value)
+        if ann is None:
+            ann = resolve(_as_str(value.name), seen)
+        ann = ann.strip() if isinstance(ann, str) else None
+        return ann if _is_pointer_mojo(ann) else None
+    if not isinstance(value, gimple_ctypes.CallExpr):
+        return None
+    parts = _call_member_parts(value)
+    if parts is None:
+        # A direct pointer constructor `Pointer[X](...)`: the bracket IS the
+        # type, so it is the strongest proof there is.
+        f = value.func
+        if (isinstance(f, gimple_ctypes.SubscriptExpr)
+                and isinstance(f.obj, gimple_ctypes.IdentExpr)
+                and _as_str(f.obj.name) in _POINTER_MOJO_BASES):
+            items = (f.index.elements
+                     if isinstance(f.index, gimple_ctypes.TupleExpr) else [f.index])
+            text = ', '.join(t for t in (_type_arg_text(x) for x in items) if t)
+            return f'{_as_str(f.obj.name)}[{text}]' if text else None
+        return None
+    member, recv, brackets = parts
+    if member in ('unsafe_bitcast', 'bitcast'):
+        text = None
+        for _bn, _bv in (brackets or []):
+            text = _type_arg_text(_bv)
+            if text:
+                break
+        if _is_pointer_mojo(text):
+            return text
+        return 'Pointer[%s]' % text if text else None
+    if member in _POINTER_IDENTITY_METHODS:
+        return _pointer_projection_type(gen, recv, resolve, seen)
+    if member in ('as_ref', 'unsafe_ptr'):
+        # `Span[X, o].as_ref()` / `.unsafe_ptr()` is a `Pointer[X]`; on a
+        # pointer receiver the same names are the identity.
+        span_t = None
+        if isinstance(recv, gimple_ctypes.IdentExpr):
+            span_t = (_param_ann_mojo_type(gen, recv)
+                      or resolve(_as_str(recv.name), seen))
+        if isinstance(span_t, str) and _mojo_base_of(span_t) in (
+                gimple_ctypes.ERASED_SPAN_STRUCTS):
+            elem = _mojo_first_arg(span_t)
+            return 'Pointer[%s]' % elem if elem else None
+        return _pointer_projection_type(gen, recv, resolve, seen)
+    if member in ('unsafe_offset', 'offset'):
+        return _pointer_projection_type(gen, recv, resolve, seen)
+    return None
+
+
+def _pointer_mojo_type(gen, expr):
+    """The `Pointer[...]` Mojo type `expr`'s own syntax proves, else None.
+
+    Read by the erased-pointer method lowering (`_lmc_pointer_word` and the
+    subscript store arms): a receiver carried as one `int64_t` still needs
+    its element size, and this is the only proof of it."""
+    return _pointer_projection_type(
+        gen, expr, lambda n, _s: _proven_local_mojo_type(gen, n), set())
+
+
 def _container_ann_type(ann):
     """The Mojo type an annotation NAMES when it is a container this proof
-    can project through (`List[X]`, `Span[X, origin]`), else None. Read with
-    a balanced trailing-bracket test rather than a `[^][]` regex: the element
-    of the list this exists for is itself a bracketed type
-    (`List[Span[T, origin]]`, std.builtin.sort's `_quicksort` stack)."""
+    can project through (`List[X]`, `Span[X, origin]`, and a POINTER
+    `Pointer[X, …]`), else None. Read with a balanced trailing-bracket test
+    rather than a `[^][]` regex: the element of the list this exists for is
+    itself a bracketed type (`List[Span[T, origin]]`, std.builtin.sort's
+    `_quicksort` stack)."""
     text = ann.strip()
-    for base in ('List', 'Span'):
+    for base in ('List', 'Span') + _POINTER_MOJO_BASES:
         if text.startswith(base + '[') and text.endswith(']'):
             inner = text[len(base) + 1:-1].strip()
             return '%s[%s]' % (base, inner) if inner else None
@@ -3870,9 +4062,14 @@ def _proven_local_types(gen) -> dict:
 
 def _projection_type(gen, value, resolve, seen):
     """The proven Mojo type of a local's initializer expression: a `List`
-    constructor (`_list_ctor_mojo_type`), or a ONE-STEP projection out of a
-    proven local container — `.pop()` and a non-slice subscript. Anything
-    else is not a proof, and returns None rather than a guess."""
+    constructor (`_list_ctor_mojo_type`), a POINTER the expression's own
+    syntax names (`_pointer_projection_type` — `span.as_ref()`, an identity
+    cast, an `unsafe_offset`), or a ONE-STEP projection out of a proven local
+    container — `.pop()` and a non-slice subscript. Anything else is not a
+    proof, and returns None rather than a guess."""
+    ptr_t = _pointer_projection_type(gen, value, resolve, seen)
+    if ptr_t:
+        return ptr_t
     if isinstance(value, gimple_ctypes.CallExpr):
         ct = _list_ctor_mojo_type(gen, value)
         if ct:
