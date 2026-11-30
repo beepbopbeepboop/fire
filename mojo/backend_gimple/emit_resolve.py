@@ -4010,6 +4010,128 @@ def _generic_paths_with_module(gen, source, module_src) -> dict:
     return out
 
 
+#: The PRELUDE generic structs, `{base: declaring module}` — visible in every
+#: module without an import line, exactly like `GimpleGen._PRELUDE_GENERICS`
+#: for prelude generic FUNCTIONS. Kept beside `_param_struct_paths` (its only
+#: reader) rather than in the generator because nothing else may materialize
+#: them: registering `Span` in every module's `_imported_generic_structs` would
+#: change every field/return annotation site in the compile, and this table is
+#: read only when an ISOLATED INSTANTIATION unit is being built.
+_PRELUDE_STRUCT_MODULES = {'Span': 'std.collections.span'}
+
+
+def _param_struct_paths(gen, source, module_src, fn_name, arg_count) -> dict:
+    """{base name: source path} for every GENERIC STRUCT the callee's own
+    PARAMETER annotations mention, resolved through the callee MODULE's imports
+    (and through its own file).
+
+    The isolated instantiation TU is compiled from the template's text alone, so
+    a parameter annotation like `span: Span[T, origin]` — monomorphized to
+    `Span[Int64, MutOrigin]` — has no source for `Span` there and every mention
+    erases to the builtin `Span *`. `Span.unsafe_ptr()` then composed the
+    UNQUALIFIED `Span_unsafe_ptr`, which nothing defines (measured:
+    `U _Span_unsafe_ptr` from `_quicksort`'s object). Registering the struct's
+    source on that unit's generator is what lets its annotation materializer
+    (part 5's next step) reach the instance.
+
+    Only names the callee module can actually name are resolved, only capital
+    initials (a type), and nothing in the erased-word family (`Pointer`,
+    `Optional`, ... — those are never materialized, by design). An unresolvable
+    base is simply absent: the caller keeps the builtin erasure for it, exactly
+    as before."""
+    import elaborate
+    tmpl = elaborate.extract_fn_source(module_src, fn_name, arg_count=arg_count)
+    if not tmpl or '[' not in tmpl:
+        return {}
+    # The CALLEE module's own name, needed by `_find_generic_source` (it walks
+    # THAT module's `from M import Base` lines). `declaring_module_name` answers
+    # from the generator's own records, which an isolated instantiation (or a
+    # probe) may not have yet, so the caller-supplied source PATH is inverted
+    # through `_module_source_paths` as the second source.
+    decl = ''
+    try:
+        decl = elaborate.declaring_module_name(gen, module_src) or ''
+    except Exception:
+        decl = ''
+    if not decl and source:
+        import os as _os
+        _want = _os.path.abspath(str(source))
+        for _mk, _mkp in (getattr(gen, '_module_source_paths', None) or {}).items():
+            try:
+                if _os.path.abspath(str(_mkp)) == _want:
+                    decl = _mk
+                    break
+            except Exception:
+                continue
+    out: dict = {}
+    for _m in re.finditer(r'\b([A-Z]\w*)\s*\[', tmpl):
+        base = _m.group(1)
+        if base in out or base in gimple_ctypes.ERASED_WORD_STRUCTS:
+            continue
+        src = None
+        # The callee module's own file first (a struct declared beside the
+        # generic), then its own `from M import Base` hops, then the PRELUDE
+        # table (std's `Span` is visible everywhere without an import line, so
+        # no hop can name it).
+        if decl:
+            src = _module_declares_generic_struct(gen, decl, base)
+        if not src and decl:
+            for _m2 in _struct_import_hops(gen, decl, base):
+                src = _module_declares_generic_struct(gen, _m2, base)
+                if src:
+                    break
+        if not src and base in _PRELUDE_STRUCT_MODULES:
+            src = _module_declares_generic_struct(
+                gen, _PRELUDE_STRUCT_MODULES[base], base)
+        if src:
+            out[base] = src
+    return out
+
+
+def _module_declares_generic_struct(gen, module: str, base: str):
+    """`module`'s own source path when it declares `struct base[...]`, else None.
+
+    Deliberately NOT `gen._find_generic_source`: that one keeps a per-generator
+    `visited` guard for cycle protection, so a SECOND lookup of the same
+    (module, name) answers None — and this helper is asked once per callee, many
+    times in one compile. The question here is a plain "does this module declare
+    it", answered from the cached parse."""
+    try:
+        _p, _src, _mod = gen._parsed_import(module)
+    except Exception:
+        return None
+    if not _p or not _src:
+        return None
+    if gimple_ctypes.source_declares(_src, ['struct'], base, '['):
+        return _p
+    return None
+
+
+def _struct_import_hops(gen, module: str, base: str):
+    """The modules `module`'s own `from M import Base` lines name for `base`
+    (one hop), as module names — the re-export shape std uses to publish a
+    struct from a private submodule."""
+    try:
+        _p, _src, _mod = gen._parsed_import(module)
+    except Exception:
+        return []
+    if not _src:
+        return []
+    out = []
+    try:
+        _fi = gimple_ctypes._scan_from_imports_flat(_src)
+    except Exception:
+        return out
+    _j = 0
+    while _j < len(_fi):
+        _fmod = _fi[_j]
+        _fnames = _fi[_j + 1]
+        _j += 2
+        if gimple_ctypes.name_in_import_list(_fnames, base):
+            out.append(_fmod)
+    return out
+
+
 def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
     """Elaborate a call to an imported generic into a concrete CAS-cached
     instantiation. Handles both the explicit form `Generic[TypeArgs](args)`
@@ -4195,7 +4317,9 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
             info = el.elaborate_generic_call(
                 module_src, g, type_args, arg_count=len(arg_pairs),
                 origin_module=elaborate.declaring_module_name(gen, module_src),
-                generic_paths=_generic_paths_with_module(gen, source, module_src))
+                generic_paths=_generic_paths_with_module(gen, source, module_src),
+                generic_struct_paths=_param_struct_paths(
+                    gen, source, module_src, g, len(arg_pairs)))
             if info:
                 gen._refine_generic_return_type(
                     info, module_src, g, type_args, len(node.args),

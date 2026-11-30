@@ -557,6 +557,56 @@ def param_aug_rebinding_ctype(gen, func, pname: str, base_ctype: str):
     return widened
 
 
+def _erased_note_param_instance(gen, pname, ptype) -> None:
+    """Record, for an ERASED fat-pointer parameter (`span: Span[X, o]`), the
+    MATERIALIZED instance whose methods this unit can call.
+
+    `Span[...]` erases to one `Span *` C type everywhere — the decision part 5's
+    plan calls A, and the reason the caller's extern and the callee's definition
+    agree without either spelling the instance name. That leaves the method CALL
+    with no instance: `span.unsafe_ptr()` composed the builtin
+    `Span_unsafe_ptr`, which nothing defines (`U _Span_unsafe_ptr` in the
+    `_quicksort` object). So the receiver's instance is recorded here, under the
+    parameter's C value name, and `emit_methods._lower_struct_method_call`
+    composes the instance's own symbol for it.
+
+    Only fires when this unit KNOWS the struct's source
+    (`_imported_generic_structs`, filled for an isolated instantiation by
+    `monomorphize.instantiate`'s `generic_struct_paths`) — an ordinary module
+    has no such registration for `Span` and is therefore untouched.
+
+    Every argument must be concrete: a still-generic `Span[Self.T, origin]`
+    inside a definition-site body would monomorphize against placeholders."""
+    if not isinstance(ptype, str) or '[' not in ptype:
+        return
+    base = ptype.split('[', 1)[0].strip()
+    if base not in gimple_ctypes.ERASED_SPAN_STRUCTS:
+        return
+    if base not in (getattr(gen, '_imported_generic_structs', None) or {}):
+        return
+    inner = ptype[ptype.find('[') + 1:]
+    if inner.endswith(']'):
+        inner = inner[:-1]
+    args = [a.strip() for a in gimple_ctypes._split_top_level_commas(inner)
+            if a.strip()]
+    if not args:
+        return
+    for a in args:
+        if not gimple_exprtypes._is_concrete_type_arg(a):
+            return
+    try:
+        cname = gen._ensure_generic_struct(base, args)
+    except Exception:
+        cname = None
+    if not cname:
+        return
+    _m = getattr(gen, '_erased_receiver_instances', None)
+    if _m is None:
+        _m = {}
+        gen._erased_receiver_instances = _m
+    _m[_as_str(pname).lstrip('*')] = _as_str(cname)
+
+
 def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
                  is_self: bool = False) -> str:
     """Resolve parameter C type, applying argument convention qualifiers."""
@@ -596,6 +646,14 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
             ctype = 'int64_t'
     if ctype is None:
         ctype = gen._resolve_type(ptype)
+    # An erased `Span[...]` parameter of an ISOLATED instantiation: the C type
+    # stays the builtin `Span *` (the ABI every call site already uses), and
+    # what is recorded is which materialized instance this receiver is, so the
+    # method calls on it can name that instance's symbols instead of the
+    # builtin `Span_<method>` nothing defines. Only possible where the unit
+    # knows the struct's source (`mm.instantiate`'s `generic_struct_paths`,
+    # part 5's step 3), which is exactly what the guard below tests.
+    _erased_note_param_instance(gen, pname, ptype)
     # An UNANNOTATED parameter whose declared default value is a string
     # literal IS a string parameter. The default expression is type
     # evidence exactly as strong as an annotation for the omitted-

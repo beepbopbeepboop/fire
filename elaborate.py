@@ -4024,7 +4024,8 @@ class Elaborator:
 
     def elaborate_generic_call(self, module_src: str, fn_name: str, type_args, arg_count: int | None = None,
                                arg_ctypes=None, origin_module: str | None = None,
-                               generic_paths: dict | None = None) -> dict:
+                               generic_paths: dict | None = None,
+                               generic_struct_paths: dict | None = None) -> dict:
         """Instantiate `fn_name` for `type_args` (a list of concrete type strings)
         via the CAS. Returns a dict {symbol, object, ret, params, nested_objects}
         or None.
@@ -4032,6 +4033,15 @@ class Elaborator:
         `arg_count` (the call's actual argument count, when known) disambiguates
         same-named generic overloads distinguished only by arity (e.g.
         itertools.product's 2/3/4-iterable versions) — see extract_fn_source.
+
+        `generic_struct_paths` ({base: source path}) are the GENERIC STRUCTS
+        this template's own PARAMETER annotations mention, resolved by the
+        CALLER from the callee module's imports (it has the generator that
+        resolves module names, and this method does not). They are registered
+        on the isolated unit's generator so a `Span[Int, MutOrigin]` parameter
+        can be materialized there instead of erased to the builtin `Span *`
+        (part 5 of CODEGEN_prelude_sort_is_not_resolved), and are folded into
+        the unit's CAS key with their source digests.
 
         `generic_paths` ({name: source path}) are the generic functions the
         caller can see. A body that calls one of them is elaborated too, and the
@@ -4098,7 +4108,8 @@ class Elaborator:
                                                      origin_module=origin_module,
                                                      generic_paths=generic_paths,
                                                      links_out=nested_objects,
-                                                     import_text=_imports)
+                                                     import_text=_imports,
+                                                     generic_struct_paths=generic_struct_paths)
         ret, ptypes = _elab_signature(concrete, mangled)
         if ret is None:
             ret = mm.defined_return_ctype(mangled) or 'void'

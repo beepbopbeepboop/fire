@@ -981,7 +981,8 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
                 gcc: str = None, nested_defs: list = None,
                 renames: list = None, conformance_bases: dict = None,
                 origin_module: str = None, generic_paths: dict = None,
-                links_out: list = None, import_text: str = '') -> tuple:
+                links_out: list = None, import_text: str = '',
+                generic_struct_paths: dict = None) -> tuple:
     """Instantiate template_src for type_args, via the shared CAS.
     Returns (mangled_name, object_path_or_None, hit, cpp_object_path_or_None)
     — both object results are PATHS into the CAS (cas.get_or_build's own
@@ -1014,6 +1015,16 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
     callee's source digest is folded into the key (`_sibling_fingerprints`);
     a template with no such call keeps its exact key and builds exactly as
     before, with nothing reported.
+
+    `generic_struct_paths` ({base name: source path}) are the GENERIC STRUCTS
+    the template's own PARAMETER annotations mention, so the isolated unit can
+    materialize them instead of erasing each mention to its builtin C type (an
+    erased `Span[Int, MutOrigin]` parameter kept the unqualified
+    `Span_unsafe_ptr` call and nothing defined it; part 5 of
+    CODEGEN_prelude_sort_is_not_resolved). Registered on the unit's generator
+    before it compiles, and folded into the CAS key with their source digests —
+    the same reasoning as `_sibling_fingerprints`, because a changed struct
+    source changes the unit's meaning without changing its text.
 
     `cpp_object_path` is non-None exactly when the instantiated template
     contains a nested `async def`/generator this codegen compiles to a real
@@ -1118,6 +1129,17 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         _sib_extra = ('siblings_v1', tuple(_sib))
         _nested_extra = ((_nested_extra, _sib_extra) if _nested_extra is not None
                          else _sib_extra)
+    # The generic STRUCTS this template's parameter annotations mention: their
+    # NAMES are registered on the unit's generator (the unit's text does not
+    # change — the annotation text is already in it), so the key must cover them
+    # and their sources or a changed struct source would replay a stale object.
+    _gs_paths = dict(generic_struct_paths or {})
+    if _gs_paths:
+        _gs_items = tuple(sorted(
+            (str(_k), cas.file_digest(_v)) for _k, _v in _gs_paths.items()))
+        _gs_extra = ('generic_structs_v1', _gs_items)
+        _nested_extra = ((_nested_extra, _gs_extra) if _nested_extra is not None
+                         else _gs_extra)
     if import_text:
         # The unit's imports are part of its text, so they are part of its key, and
         # they lead the unit: a call to an imported name binds to the real import.
@@ -1225,6 +1247,15 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
             # The caller's generic templates, so a bracketed call to one of them
             # inside this body is elaborated here rather than stubbed to 0.
             gen._sibling_generic_paths = dict(generic_paths)
+        if _gs_paths:
+            # The generic STRUCTS the template's own PARAMETER annotations name,
+            # so this unit can materialize a mention instead of erasing it to the
+            # builtin C type. Registered on the unit's generator, not spliced
+            # into its text: the annotation is already written in the text, and
+            # what was missing was the SOURCE that makes `Span[...]` an
+            # elaborable struct here (an erased `Span` parameter left the
+            # unqualified `Span_unsafe_ptr` call with nothing defining it).
+            gen._imported_generic_structs.update(_gs_paths)
         c = gen.gen_module(Parser(py_tokenize(concrete)).with_filename(mfile).parse_module())
         # The defining unit's OWN return decision for the instantiated
         # function (an annotation, or the body's inferred type when the

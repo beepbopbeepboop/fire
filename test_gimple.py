@@ -750,6 +750,84 @@ def test_span_instance_registers_its_unambiguous_methods():
     print("PASS  span_instance_registers_its_unambiguous_methods")
 
 
+def test_span_parameter_receiver_uses_the_instance_symbol():
+    """A `Span[X, o]` PARAMETER of an isolated instantiation calls the
+    materialized instance's method, not the builtin `Span_<method>` name.
+
+    Three pieces, all of them part 5 of CODEGEN_prelude_sort_is_not_resolved:
+
+    * the parameter's generic-struct SOURCE is threaded into the unit
+      (`emit_resolve._param_struct_paths` → `monomorphize.instantiate`'s
+      `generic_struct_paths`, folded into the CAS key), because std's `Span` is
+      a prelude name with no import line in the callee module;
+    * `funcs_shared._erased_note_param_instance` materializes the instance for
+      the parameter while KEEPING the erased `Span *` C type (decision A), and
+      records it in `gen._erased_receiver_instances`;
+    * `emit_methods._lower_struct_method_call` composes the instance's symbol
+      for that receiver, with the receiver cast (the callee's first parameter is
+      the instance pointer, not the builtin `Span *`).
+
+    Without all three the unit emitted `Span_unsafe_ptr (...)`, a name nothing
+    defines — measured as `U _Span_unsafe_ptr` on `_quicksort`'s object, which
+    is what stops `sort(p)` from linking.
+    """
+    import module_loader
+    import elaborate
+    import monomorphize
+    import mojo.backend_gimple.emit_resolve as er
+    from fire_compiler import Parser, py_tokenize
+    problems = []
+    sort = os.path.join(module_loader.STDLIB_PATH, 'std', 'builtin', 'sort.mojo')
+    span = os.path.join(module_loader.STDLIB_PATH, 'std', 'collections', 'span.mojo')
+    if not (os.path.exists(sort) and os.path.exists(span)):
+        print("SKIP  span_parameter_receiver_uses_the_instance_symbol (no stdlib)")
+        return
+    src = open(sort).read()
+    probe = gimple_codegen.GimpleGen(emit_entry_points=False, module_name='',
+                                     no_mangle=set())
+    probe._current_filename = sort
+    paths = er._param_struct_paths(probe, sort, src, '_quicksort', 2)
+    if paths.get('Span') != span:
+        problems.append(f'_param_struct_paths(Span) -> {paths.get("Span")!r}, '
+                        f'want {span!r}')
+    # The unit itself: the same generator setup `mm.instantiate.build()` uses,
+    # with the registration step 3 supplies.
+    tmpl = elaborate.extract_fn_source(src, '_quicksort', arg_count=2)
+    targs = elaborate.bind_type_args(tmpl, ['Int64', 'MutOrigin', 'False'])
+    import mojo.middle.comptime_fn as _cfn
+    tmpl = _cfn.resolve_struct_aliases(tmpl, targs, src)
+    mangled, concrete = monomorphize.monomorphize_source(tmpl, targs)
+    imports = (elaborate._instance_import_text(src, concrete)
+               + elaborate._instance_comptime_text(src, concrete))
+    gen = gimple_codegen.GimpleGen(emit_entry_points=False, module_name='',
+                                   no_mangle={mangled})
+    gen._current_filename = sort
+    gen._is_elaborated_instantiation = True
+    gen._imported_generic_structs.update(paths)
+    c_src = gen.gen_module(
+        Parser(py_tokenize(imports + concrete)).with_filename(sort).parse_module())
+    inst = (getattr(gen, '_erased_receiver_instances', None) or {}).get('span')
+    if not inst:
+        problems.append('the `span` parameter did not record its instance')
+    else:
+        if not any(l.strip().startswith(f'{inst} *') or
+                   (f'({inst} *)' in l and 'span' in l)
+                   for l in c_src.splitlines()):
+            problems.append('the receiver was not cast to the instance pointer')
+        if f'{inst}_unsafe_ptr (' not in c_src:
+            problems.append('the call does not name the instance symbol')
+    # …and the builtin name is never CALLED (its declaration may remain — the
+    # utility stub table always forward-declares it).
+    for l in c_src.splitlines():
+        s = l.strip()
+        if s.startswith('Span_unsafe_ptr ('):
+            problems.append('the unit still calls the builtin Span_unsafe_ptr')
+            break
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  span_parameter_receiver_uses_the_instance_symbol")
+
+
 def test_module_comptime_constant_resolves_in_an_isolated_instance():
     """A module-level `comptime` constant read by a generic's body resolves to
     its VALUE in that generic's own (isolated) translation unit.
@@ -16984,6 +17062,8 @@ main()
                   'span_instance_folds_its_type_alias')
     _run_isolated(test_span_instance_registers_its_unambiguous_methods,
                   'span_instance_registers_its_unambiguous_methods')
+    _run_isolated(test_span_parameter_receiver_uses_the_instance_symbol,
+                  'span_parameter_receiver_uses_the_instance_symbol')
     _run_isolated(test_boxed_span_arg_is_cast_to_a_span_only_when_proven,
                   'boxed_span_arg_is_cast_to_a_span_only_when_proven')
     _run_isolated(test_arity_overloads_mangle_to_distinct_symbols,

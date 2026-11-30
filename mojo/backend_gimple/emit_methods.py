@@ -9734,6 +9734,22 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node) -> tuple
     # `func_return_types` / `_KNOWN_SIGS` lookup by mangled name then
     # missed. Re-tag as `str`.
     mangled = _gmm_as_str(_ggf._struct_method_csym(gen, struct_name, method, _method_overload_suffix))
+    # An ERASED fat-pointer receiver (`Span *`) whose materialized instance this
+    # unit registered for the parameter (`funcs_shared._erased_note_param_instance`,
+    # part 5's step 4): the call must name the INSTANCE's symbol. The builtin
+    # `Span_<method>` it used to compose is a name nothing defines — measured as
+    # `U _Span_unsafe_ptr` from `_quicksort`'s object. The receiver stays a
+    # `Span *` (decision A): the registered signature's first parameter is the
+    # instance pointer, and `_emit_call` casts the same-address argument to it.
+    _erased_inst = ''
+    _eri = getattr(gen, '_erased_receiver_instances', None)
+    if _eri and struct_name in gimple_ctypes.ERASED_SPAN_STRUCTS:
+        _inst = _eri.get(_gmm_as_str(ov))
+        if _inst:
+            _alt_sym = _as_str(_inst) + '_' + _as_str(method) + _as_str(_method_overload_suffix)
+            if _alt_sym in (gen.func_return_types or {}):
+                mangled = _alt_sym
+                _erased_inst = _as_str(_inst)
     # Virtual dispatch: when the declared receiver type is a base class
     # that subclasses override `method` with, the static binding would run
     # the base's definition (its `raise NotImplementedError`) on objects
@@ -9839,8 +9855,17 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node) -> tuple
     # COMPILE_FAIL_zipfile___init__.md blocker 2.
     if full_param_list and mangled not in gen.func_param_types:
         gen.func_param_types[mangled] = list(full_param_list)
+    # `_erased_inst`: the receiver is an ERASED `Span *` this unit has a
+    # materialized instance for (`_erased_receiver_instances`), so the callee's
+    # own first parameter IS that instance's pointer — the receiver is a real
+    # argument, and the comparison below must expect the instance type or this
+    # heuristic reads the call as a static one and DROPS the receiver (measured:
+    # `Span_..._unsafe_ptr (0)`).
+    _recv_expect = f"{struct_name} *"
+    if _erased_inst:
+        _recv_expect = _erased_inst + ' *'
     if (not is_class_ref and not _is_cls_receiver
-            and full_param_list and full_param_list[0] != f"{struct_name} *"):
+            and full_param_list and full_param_list[0] != _recv_expect):
         is_class_ref = True
     # A @staticmethod called THROUGH AN INSTANCE (`obj.my_staticmethod()`
     # — real Python allows this; the instance is simply not passed,
