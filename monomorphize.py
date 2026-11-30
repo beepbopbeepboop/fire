@@ -1363,10 +1363,33 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         if links_out is not None:
             _links_path = cas.lookup(key, '.links')
             if _links_path is not None:
+                # The TRANSITIVE closure, not just this unit's own list: a
+                # dependency's own `.links` names what IT needs, and nothing
+                # else flattens that (the caller adds one level). Without the
+                # closure a materialized struct's object stayed one hop away
+                # from the root's link line — measured: the Span instance object
+                # was reachable only through `sort`'s dependency list, so the
+                # program defined 0 Span symbols and left three undefined.
                 with open(_links_path, 'rb') as f:
-                    for _lo in json.loads(f.read().decode()):
-                        if _lo not in links_out:
-                            links_out.append(_lo)
+                    _roots = json.loads(f.read().decode())
+                _seen_links = set()
+                _queue = [str(x) for x in _roots]
+                while _queue:
+                    _lo = _queue.pop(0)
+                    _lkey = os.path.splitext(os.path.basename(_lo))[0]
+                    if _lkey in _seen_links:
+                        continue
+                    _seen_links.add(_lkey)
+                    if _lo not in links_out:
+                        links_out.append(_lo)
+                    _ldep = cas.lookup(_lkey, '.links')
+                    if _ldep is None:
+                        continue
+                    try:
+                        with open(_ldep, 'rb') as f:
+                            _queue.extend(str(x) for x in json.loads(f.read().decode()))
+                    except Exception:
+                        continue
         if not hit:
             # First build of this instantiation, and it genuinely needed a
             # coroutine unit: publish it now (build() already ran above).

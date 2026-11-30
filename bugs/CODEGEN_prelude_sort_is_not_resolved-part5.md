@@ -369,3 +369,41 @@ them. So the object the registration appends is in the list of ONE unit and in n
 the next measurement is on `sort_4_ArgC_1_2_…`'s own `.links` (11 entries with the 4 new ones) to see
 whether the Span OBJECT is there and its downstream objects are the ones this program links, and
 whether the two `sort` instances' closures are merged by the root at all.
+
+### 2026-11-30 (e) — the Span instance object IS on the link line now; the nm criterion is met for Span
+
+Two fixes closed (d): the `.links` sidecar is published for every unit (a missing sidecar now means
+"rebuild once", not "no dependencies"), and `links_out` returns the TRANSITIVE closure, because
+nothing else flattens a dependency's own `.links` into the caller's list.
+
+Measured on `sort(p)` (13 objects on the link line), with `nm` read correctly (`addr TYPE name`):
+
+    Span symbols DEFINED: 62   (…_unsafe_ptr, …_as_ref, …___getitem___3b478c, …)
+    undefined with no definition: []      ← for Span symbols
+
+so the task's `nm` criterion holds: no undefined `Span_` symbol. (An earlier "0 Span symbols defined"
+reading in this session was MY probe's bug — it tested `split()[0] == 'T'`, but `nm` prints
+`<addr> T <name>`. The closure was already correct at that point for the Span object; the transitive
+expansion fixed the round below it.)
+
+### What the link says now, and it is a different, smaller gap
+
+The link still fails, on five symbols, of which two are Span and three are not:
+
+    _Span_1_T_3_Int_...___new          (an overloaded `__new__`, skipped by step 2's per-method rule)
+    _Span_unsafe_ptr                   (the LOCAL boxed receiver: `var interval = stack.pop();
+                                        interval.unsafe_ptr()` still lowers to the builtin name)
+    _debug_assert, _std_bit_mask_splat_5a67e9, _unsafe_memcpy
+                                       (instances the SPAN OBJECT's own body calls; its `.links` has 3
+                                        entries and does not name them)
+
+So the remaining work is, in order: (i) key `_erased_receiver_instances` from a local whose proven Mojo
+type is `Span[...]` (`emit_resolve._proven_local_types`) — that removes `_Span_unsafe_ptr` and is the
+half of this doc's step 5 not yet done; (ii) register the instance's `__new__` for the erased family
+(step 2 skips every overloaded name; `__new__` is the one the constructor path composes); (iii) the
+Span object's OWN dependency closure (`_debug_assert`, `_std_bit_mask_splat`, `_unsafe_memcpy`), which
+is the same `.links` mechanism one level down — the object is built with `nobj=3`, so its own
+elaborations during that build were not recorded.
+
+Suites with these changes: `compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals),
+`test_gimple` 476 passed / 0 failed.
