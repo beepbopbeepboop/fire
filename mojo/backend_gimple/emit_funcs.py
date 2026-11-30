@@ -2835,13 +2835,17 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
     # _own_imported_func_home, then shared _imported_func_home) so both
     # halves of one mangled symbol resolve the same binding.
     candidate_quals = []
-    scopes = getattr(gen, '_import_scope_stack', None)
+    # Typed views (`_as_list` / `_as_dict`), not the bare `getattr` word: the
+    # self-hosted path indexes an untyped word through `mojo_word_subscript`,
+    # which refuses a container it has not registered (TypeError: object is
+    # not subscriptable, module_loader.py under stage2).
+    scopes = _as_list(getattr(gen, '_import_scope_stack', None) or [])
     if scopes:
         # reverse-index walk (innermost scope wins), NOT `reversed(scopes)`
         # — no self-hosted `reversed(<list>)` lowering (mojo_unsupported_iter,
         # zero iterations).
         for _si in range(len(scopes) - 1, -1, -1):
-            frame = scopes[_si]
+            frame = _as_dict(scopes[_si])
             if bare_name in frame:
                 candidate_quals.append(frame[bare_name])
                 break
@@ -3746,15 +3750,19 @@ def _func_qualifier(gen, bare_name: str) -> str:
     # sibling modules — std/memory/__init__.mojo's two `alloc` imports,
     # or the SB-1 nested-scope residual in doc/STDLIB-BUGS.md) still
     # resolves correctly instead of refusing.
-    scopes = getattr(gen, '_import_scope_stack', None)
+    # Typed views (`_as_list` / `_as_dict`), not the bare `getattr` word: the
+    # self-hosted path indexes an untyped word through `mojo_word_subscript`,
+    # which refuses a container it has not registered (TypeError: object is
+    # not subscriptable, module_loader.py under stage2).
+    scopes = _as_list(getattr(gen, '_import_scope_stack', None) or [])
     if scopes:
         # reverse-index walk (innermost scope wins), NOT `reversed(scopes)`
         # — no self-hosted `reversed(<list>)` lowering.
         for _si in range(len(scopes) - 1, -1, -1):
-            frame = scopes[_si]
+            frame = _as_dict(scopes[_si])
             if bare_name in frame:
                 return _sanitize_qualifier(frame[bare_name])
-    own_home = getattr(gen, '_own_imported_func_home', None)
+    own_home = _as_dict(getattr(gen, '_own_imported_func_home', None) or {})
     if own_home and bare_name in own_home:
         qualifier = own_home[bare_name]
         # _AMBIGUOUS_FUNC_HOME: this program transitively imports two
@@ -3781,10 +3789,10 @@ def _func_qualifier(gen, bare_name: str) -> str:
     # in this program. When no lexical body binds the name at all, the shared
     # answer stands: tier 3 is also the deliberate fallback for
     # synthesized/transitive references.
-    home = getattr(gen, '_imported_func_home', None)
+    home = _as_dict(getattr(gen, '_imported_func_home', None) or {})
     if home and bare_name in home:
         _cand = _sanitize_qualifier(home[bare_name])
-        _lex_homes = getattr(gen, '_lexical_func_import_homes', None)
+        _lex_homes = _as_dict(getattr(gen, '_lexical_func_import_homes', None) or {})
         if _lex_homes and bare_name in _lex_homes:
             for _lq in _as_str(_lex_homes[bare_name]).split('|'):
                 if _sanitize_qualifier(_lq) != _cand:
@@ -3809,7 +3817,7 @@ def _func_qualifier(gen, bare_name: str) -> str:
     # `unknown`) so a module ALIAS entry — `{module, return_type: 'unknown'}`,
     # written by `_gen_stmt_ImportStmt`/the submodule-alias path — can never
     # be mistaken for a function and inherit a bogus qualifier.
-    _imp4 = getattr(gen, 'imported_symbols', None)
+    _imp4 = _as_dict(getattr(gen, 'imported_symbols', None) or {})
     if _imp4 and bare_name in _imp4:
         _info4 = _as_dict(_imp4[bare_name])
         if _as_str(_info4.get('signature')) and _info4.get('return_type') != 'unknown':
@@ -3872,7 +3880,11 @@ def _locally_binds_name(gen, bare_name: str) -> bool:
     never binds its `open`)."""
     if bare_name in getattr(gen, '_local_top_level_func_names', ()):
         return True
-    scopes = getattr(gen, '_import_scope_stack', None)
+    # Typed views (`_as_list` / `_as_dict`), not the bare `getattr` word: the
+    # self-hosted path indexes an untyped word through `mojo_word_subscript`,
+    # which refuses a container it has not registered (TypeError: object is
+    # not subscriptable, module_loader.py under stage2).
+    scopes = _as_list(getattr(gen, '_import_scope_stack', None) or [])
     if scopes:
         # forward iteration (not `reversed(scopes)` — the self-hosted
         # backend has no `reversed(<list>)` lowering, emitting
@@ -3882,7 +3894,7 @@ def _locally_binds_name(gen, bare_name: str) -> bool:
         for frame in scopes:
             if bare_name in frame:
                 return True
-    own_home = getattr(gen, '_own_imported_func_home', None)
+    own_home = _as_dict(getattr(gen, '_own_imported_func_home', None) or {})
     if own_home and bare_name in own_home:
         return True
     return False

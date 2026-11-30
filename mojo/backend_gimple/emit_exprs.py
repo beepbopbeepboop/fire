@@ -4075,6 +4075,18 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
                      or gimple_ctypes.TypeLattice.is_cstr(ltype)
                      or gimple_ctypes.TypeLattice.is_cstr(_rq))):
             _mixed_word = True
+        # `container and <unknown word>` (`arg_pairs and TypeLattice.is_dict(t)`
+        # with the predicate's class not registered YET -- a sibling module
+        # compiled later in an import cycle): the right operand may be a bool,
+        # and keeping the LEFT container's pointer type stored it into a
+        # `MojoList *` slot (`(MojoList *)1`), whose next truth test ran
+        # `mojo_list_len` on address 1. The result is a word instead; the truth
+        # test then goes through `mojo_truthy_word`, which reads a list pointer
+        # by its length and a bool by its value. Mirrored by `_quick_type`.
+        if (not _bool_merge and not _mixed_word and node.op == 'and'
+                and ltype in gimple_ctypes._CONTAINER_KIND_TYPES
+                and isinstance(_rq, str) and gimple_ctypes.TypeLattice.is_word(_rq)):
+            _mixed_word = True
         if _mixed_word:
             res_type = 'int64_t'
         # A BYTES operand against a str or a word (`os.path.split(b'a/b')[0] or

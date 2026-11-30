@@ -16113,6 +16113,8 @@ def main():
                   test_none_held_in_local_with_if_join_is_none_needle,
                   test_or_chain_of_bool_word_and_dict_does_not_run_len_on_a_bool,
                   test_and_chain_with_a_bool_call_and_an_empty_list_caller,
+                  test_and_chain_with_a_classmethod_bool_call_does_not_run_len_on_a_bool,
+                  test_and_chain_with_a_bool_call_on_a_class_defined_later,
                   test_none_beside_a_scalar_arm_returns_the_tagged_word,
                   test_copy_of_a_tagged_none_keeps_it,
                   test_copy_of_a_dynamic_word_keeps_it,
@@ -17276,6 +17278,80 @@ def main():
     e: list[str] = []
     print(ends(e))
     print(ends(["a", "b:"]))
+
+main()
+""")
+
+
+def test_and_chain_with_a_classmethod_bool_call_does_not_run_len_on_a_bool():
+    """`xs and Lat.is_x(t)` where `is_x` is a classmethod declared `-> bool`:
+    `_quick_type` answered the unknown word for a `Class.method(...)` callee,
+    so the chain kept the LEFT operand's list pointer type, stored the bool
+    into it (`(MojoList *)1`) and the next truth test ran `mojo_list_len` on
+    address 1 -- SIGSEGV. Real: the self-hosted compiler's own
+    `_release_transient_cstr_args` (`arg_pairs and TypeLattice.is_dict(...)`)
+    crashed stage2 on module_loader.py. CPython prints `1 0 0 1 0 0`."""
+    test_gimple_matches_cpython("gimple_and_chain_classmethod_bool_call", """\
+class Lat:
+    @classmethod
+    def is_x(cls, t: str) -> bool:
+        return t == 'x'
+
+def test(xs: list[str], t: str) -> int:
+    if xs and Lat.is_x(t):
+        return 1
+    return 0
+
+def pick(xs: list[str], t: str) -> int:
+    d = xs[0] if (xs and Lat.is_x(t)) else None
+    if d is None:
+        return 0
+    return 1
+
+def main():
+    print(test(['a'], 'x'))
+    print(test([], 'x'))
+    print(test(['a'], 'y'))
+    print(pick(['a'], 'x'))
+    print(pick([], 'x'))
+    print(pick(['a'], 'y'))
+
+main()
+""")
+
+
+def test_and_chain_with_a_bool_call_on_a_class_defined_later():
+    """The same chain when the predicate's class is not registered yet at the
+    point the `and` is lowered (defined after its use, or in a sibling module
+    compiled later in an import cycle -- `TypeLattice.is_dict` in
+    `_release_transient_cstr_args`). The right operand's type is then an
+    unknown word, and the chain used to keep the LEFT list's pointer type and
+    store the bool into it (`(MojoList *)1`; `mojo_list_len` SIGSEGV). It is a
+    word now, tested through `mojo_truthy_word`."""
+    test_gimple_matches_cpython("gimple_and_chain_bool_call_class_defined_later", """\
+def test(xs: list[str], t: str) -> int:
+    if xs and Lat.is_x(t):
+        return 1
+    return 0
+
+def pick(xs: list[str], t: str) -> str:
+    r = xs and Lat.is_x(t)
+    if r:
+        return "yes"
+    return "no"
+
+class Lat:
+    @classmethod
+    def is_x(cls, t: str) -> bool:
+        return t == 'x'
+
+def main():
+    print(test(['a'], 'x'))
+    print(test([], 'x'))
+    print(test(['a'], 'y'))
+    print(pick(['a'], 'x'))
+    print(pick([], 'x'))
+    print(pick(['a'], 'y'))
 
 main()
 """)
