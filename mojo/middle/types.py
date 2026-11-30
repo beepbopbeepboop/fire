@@ -1154,6 +1154,15 @@ _SCALAR_INT_TYPES =frozenset({'int', 'char', '_Bool', 'int8_t', 'int16_t', 'int3
 # instance TU and the instance died on `int64_t _Bool * _t3 = _t4;`.
 ERASED_WORD_STRUCTS = frozenset(('Optional', 'OptionalReg', 'Pointer',
                                  'UnsafePointer'))
+# The FAT-POINTER structs this codegen erases to one `Span *` C type: std's
+# `Span` and the stdlib's own aliases of it with the origin mutability fixed
+# (`ImmSpan`/`MutSpan`, and `StringSlice`). Their fields are `_data`/`_len`
+# (module_gen seeds exactly that layout) and every mention is a `Span *`, so a
+# materialized instance's methods CAN take a receiver of the erased type — which
+# is why this is the one family `emit_resolve._register_generic_struct` will
+# register per method instead of refusing when a method name is overloaded.
+# ONE table, two readers (the `_mojo_type` erasure below and the registration).
+ERASED_SPAN_STRUCTS = frozenset(('Span', 'ImmSpan', 'MutSpan', 'StringSlice'))
 # The plain SIGNED subset: the operand types for which `a / b` is true division
 # (Float64). One definition, read by the plain tail (emit_exprs.py), the
 # coroutine emitter (cpp_core.py) and the static result-type inference
@@ -2175,7 +2184,7 @@ def _mojo_type(ann: str | type | None) -> str:
         # origin mutability fixed (std/collections/span.mojo); left out, a
         # parameter `digits: ImmSpan[Byte, _]` was an untyped word and
         # `for b in digits` lowered to a runtime dict walk.
-        if base in ('Span', 'ImmSpan', 'MutSpan', 'StringSlice'):
+        if base in ERASED_SPAN_STRUCTS:
             return 'Span *'
         if base == 'Optional':
             return _mojo_type(_split_top_level_commas(inner)[0].strip())

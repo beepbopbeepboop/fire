@@ -671,6 +671,85 @@ def test_span_instance_folds_its_type_alias():
     print("PASS  span_instance_folds_its_type_alias")
 
 
+def test_span_instance_registers_its_unambiguous_methods():
+    """`_ensure_generic_struct('Span', [...])` REGISTERS the erased fat-pointer
+    family instead of refusing it on its overloaded method names.
+
+    The refusal is all-or-nothing: any struct whose methods repeat a name
+    (`__init__` x5, `__getitem__` x4, `__iter__`, ...) is declined, because this
+    module's erased view cannot pick an overload's instance symbol. Span has
+    those AND the four runtime methods a `Span *` receiver actually needs
+    (`as_ref`, `unsafe_get`, `unsafe_swap_elements`, `unsafe_ptr`), each
+    occurring once, so the whole struct was unregistrable and the link had no
+    definition for them (`U _Span_unsafe_ptr`). Part 5 step 2 of
+    CODEGEN_prelude_sort_is_not_resolved narrows the refusal to every base
+    EXCEPT `gimple_ctypes.ERASED_SPAN_STRUCTS` (Span/ImmSpan/MutSpan/
+    StringSlice), whose instance type is `Span *` everywhere.
+
+    Pinned here: the instance is accepted, its unambiguous methods are declared
+    with a `{instance} *` receiver, the instance object reaches the link line,
+    `_erased_struct_instances` records `(base, args) -> cname` for the receiver
+    dispatch, and a NON-erased struct with an overloaded name still refuses.
+    """
+    import module_loader
+    import mojo.middle.types as gct
+    import mojo.backend_gimple.emit_resolve as er
+    problems = []
+    span = os.path.join(module_loader.STDLIB_PATH, 'std', 'collections', 'span.mojo')
+    if not os.path.exists(span):
+        print("SKIP  span_instance_registers_its_unambiguous_methods (no stdlib)")
+        return
+    gen = gimple_codegen.GimpleGen(emit_entry_points=False, module_name='',
+                                   no_mangle=set())
+    gen._imported_generic_structs['Span'] = span
+    name = er._ensure_generic_struct(gen, 'Span', ['Int64', 'MutOrigin'])
+    if not name:
+        problems.append('_ensure_generic_struct(Span) still refuses the instance')
+    else:
+        for m in ('as_ref', 'unsafe_get', 'unsafe_ptr', 'unsafe_swap_elements'):
+            sym = f'{name}_{m}'
+            if sym not in gen.func_return_types:
+                problems.append(f'{m} was not registered ({sym})')
+            elif gen.func_param_types.get(sym, [''])[0] != f'{name} *':
+                problems.append(f'{m} receiver is '
+                                f'{gen.func_param_types.get(sym, ["?"])[0]!r}, '
+                                f'want {name + " *"!r}')
+        if not any(e.split('(')[0].strip().endswith(f'{name}_as_ref')
+                   for e in gen._elaborated_externs):
+            problems.append('as_ref has no extern declaration')
+        if (('Span', ('Int64', 'MutOrigin'))
+                not in getattr(gen, '_erased_struct_instances', {})):
+            problems.append('_erased_struct_instances did not record the instance')
+        if not gen._link_objects:
+            problems.append('the instance object never reached the link line')
+    # A NON-erased base with an overloaded method name keeps the refusal, byte
+    # for byte (registering it is what produced the measured
+    # `too many arguments to function 'FormatStruct_..._params'`).
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, 'over.py')
+        with open(path, 'w') as fh:
+            fh.write('struct Ovr[T]:\n'
+                     '    comptime kind: Int = 0\n'
+                     '\n'
+                     '    def get(self, i: Int) -> T:\n'
+                     '        return i\n'
+                     '\n'
+                     '    def get(self, i: String) -> T:\n'
+                     '        return i\n')
+        gen2 = gimple_codegen.GimpleGen(emit_entry_points=False,
+                                        module_name='', no_mangle=set())
+        gen2._imported_generic_structs['Ovr'] = path
+        got = er._ensure_generic_struct(gen2, 'Ovr', ['Int64'])
+        if got is not None:
+            problems.append(f'a non-erased overloaded struct was registered '
+                            f'as {got!r}; want the refusal (None)')
+    if 'Span' not in gct.ERASED_SPAN_STRUCTS:
+        problems.append('ERASED_SPAN_STRUCTS lost Span')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  span_instance_registers_its_unambiguous_methods")
+
+
 def test_module_comptime_constant_resolves_in_an_isolated_instance():
     """A module-level `comptime` constant read by a generic's body resolves to
     its VALUE in that generic's own (isolated) translation unit.
@@ -16903,6 +16982,8 @@ main()
                   'module_comptime_constant_resolves_in_an_isolated_instance')
     _run_isolated(test_span_instance_folds_its_type_alias,
                   'span_instance_folds_its_type_alias')
+    _run_isolated(test_span_instance_registers_its_unambiguous_methods,
+                  'span_instance_registers_its_unambiguous_methods')
     _run_isolated(test_boxed_span_arg_is_cast_to_a_span_only_when_proven,
                   'boxed_span_arg_is_cast_to_a_span_only_when_proven')
     _run_isolated(test_arity_overloads_mangle_to_distinct_symbols,

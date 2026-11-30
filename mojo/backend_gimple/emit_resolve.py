@@ -4641,7 +4641,7 @@ def _ensure_generic_struct(gen, base_name: str, type_args: list) -> str | None:
             f"{type(e).__name__}: {e}")
         gimple_ctypes._debug_note('generic struct elaboration failed')
         info = None
-    return _register_generic_struct(gen, base_name, info)
+    return _register_generic_struct(gen, base_name, info, type_args)
 
 
 def _elaborate_generic_struct_call(gen, node: gimple_ctypes.CallExpr):
@@ -4703,16 +4703,27 @@ def _is_downcast_witness(e):
     return elaborate.is_downcast_witness_diagnostic(e)
 
 
-def _register_generic_struct(gen, base_name, info):
+def _register_generic_struct(gen, base_name, info, type_args=None):
     """The registration half of `_ensure_generic_struct`, split out so the
     INFERRED constructor path (`Struct(...)` with no bracket arguments) can
     reuse it verbatim rather than re-implementing the layout/method/link-line
     bookkeeping. `_ensure_generic_struct` is now the `Base[Args](...)` spelling
     of exactly this, plus the template lookup and the concrete-type-argument
-    guard."""
+    guard.
+
+    `type_args` is the concrete argument list when the caller knows it, and is
+    recorded for the erased fat-pointer family only
+    (`gen._erased_struct_instances`), which is the map a receiver cast reads to
+    dispatch an erased `Span *` to a materialized instance's method."""
     if not info:
         return None
     name = info['name']
+    # Which family this base belongs to, needed BOTH inside the registration
+    # block below (the narrowed refusal) and after it (the erased-instance
+    # record), so it is computed once here rather than only on the first
+    # registration of an instance — a second `_ensure_generic_struct` call for
+    # the same name skips the block entirely.
+    _erased = _as_str(base_name) in gimple_ctypes.ERASED_SPAN_STRUCTS
     if name not in gen.struct_field_types:
         # A method's C symbol is what the TU DEFINED, read back with `nm`
         # (`elaborate._defined_symbols`), and not a name composed here. That
@@ -4794,10 +4805,30 @@ def _register_generic_struct(gen, base_name, info):
         _seen_names: dict = {}
         for _mn, _r, _p in info['methods']:
             _seen_names[_mn] = _seen_names.get(_mn, 0) + 1
-        if _ambiguous or any(c > 1 for c in _seen_names.values()):
+        # The all-or-nothing duplicate-name refusal, with ONE family exempt:
+        # the erased fat-pointer structs (`Span`/`ImmSpan`/`MutSpan`/
+        # `StringSlice`, `gimple_ctypes.ERASED_SPAN_STRUCTS`). Their instance
+        # type is erased to `Span *` everywhere, so a registered method whose
+        # receiver is that pointer is ABI-correct — which is what makes the
+        # `Span` runtime methods usable at all (part 5 of
+        # CODEGEN_prelude_sort_is_not_resolved: `as_ref`, `unsafe_get`,
+        # `unsafe_swap_elements`, `unsafe_ptr` each occur ONCE, while
+        # `__init__`/`__getitem__`/`__iter__`/... are overloaded and stay
+        # unregistered below, exactly as the refusal would have left them).
+        # Every other base keeps the refusal byte for byte: registering an
+        # overloaded name there is what produced the measured
+        # `too many arguments to function 'FormatStruct_..._params'`.
+        if (_ambiguous or any(c > 1 for c in _seen_names.values())) and not _erased:
             return None
         _registered: dict = {}
         for mname, ret, ps in info['methods']:
+            if _erased and (_seen_names.get(mname, 0) > 1 or mname in _ambiguous):
+                # An overloaded method's instance symbol cannot be chosen from
+                # this module's erased view (that is the whole reason for the
+                # refusal above), so it is NOT registered: a call site that
+                # composes the unsuffixed name then finds nothing, which is the
+                # honest state, rather than dispatching to the wrong arity.
+                continue
             _base = f"{name}_{mname}"
             _cands = sorted(s for s in _norm
                             if s == _base or s.startswith(_base + '_'))
@@ -4824,6 +4855,16 @@ def _register_generic_struct(gen, base_name, info):
                     f"({', '.join([name + ' *'] + list(_ps)) or 'void'});")
             if decl not in gen._elaborated_externs:
                 gen._elaborated_externs.append(decl)
+    if (_erased and type_args is not None):
+        # The erased-receiver dispatch table: `(base, args) -> instance cname`.
+        # A `Span[T, o]` PARAMETER stays the builtin `Span *` (the ABI every
+        # call site already uses), so the only way a method call on it can
+        # reach the materialized body is this record — see part 5's steps 4-6.
+        _ei = getattr(gen, '_erased_struct_instances', None)
+        if _ei is None:
+            _ei = {}
+            gen._erased_struct_instances = _ei
+        _ei.setdefault((_as_str(base_name), tuple(str(a) for a in type_args)), name)
     if info['object'] not in gen._link_objects:
         gen._link_objects.append(info['object'])
     cpp_obj = info.get('cpp_object')
