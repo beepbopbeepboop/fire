@@ -15220,6 +15220,16 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
     if _refs is None:
         _refs = set()
         self._ret_refs_names = _refs
+    # Functions whose RETURN SLOT can be the shared None BOX without being a
+    # `mixed` slot: a pass-through of an UNANNOTATED parameter (`def u(x):
+    # return x`). The call site marks the result `_word_mark_maybe_none`, which
+    # is what `_lbt_boxed_none_compare` asks, so `u(None) is None` reads the
+    # box's kind instead of comparing the word with 0 — while `u(0) is None`
+    # stays False (a bare 0 is not a box) and no other consumer changes.
+    _maybe_none = getattr(self, '_ret_may_be_none', None)
+    if _maybe_none is None:
+        _maybe_none = set()
+        self._ret_may_be_none = _maybe_none
 
     def _arm_is_scalar(v, key, owner, body=None) -> bool:
         _avc = _rbn_ein.value_class_of(self, v, key, owner, 0)
@@ -15310,7 +15320,7 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
                               or gimple_ctypes.TypeLattice.is_dict(_bt)
                               or gimple_ctypes.TypeLattice.is_set(_bt))
 
-    def _one(body, key, owner, va_names=None) -> None:
+    def _one(body, key, owner, va_names=None, unann=None) -> None:
         if body is None:
             return
         acc: list = []
@@ -15328,6 +15338,20 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
                     isinstance(_v, IdentExpr)
                     and gimple_ctypes.TypeLattice.is_none_type(_as_str(_v.name))):
                 _has_none = True
+                continue
+            # A PASS-THROUGH of an UNANNOTATED parameter (`def u(x): return x`)
+            # is the same slot one hop out: the call site hands a literal
+            # `None` to such a parameter as the shared None BOX
+            # (`_box_param_call_args`), so the value this function returns can
+            # BE that box. It is recorded in its own set rather than as a
+            # `mixed` return, because marking the result TAGGED would change
+            # `repr`/arithmetic/list-store dispatch for every pass-through
+            # function in the compile; `_word_mark_maybe_none` (the one flag
+            # whose contract is "only the None question asks the box") is the
+            # whole of what this arm needs.
+            if (unann and isinstance(_v, IdentExpr)
+                    and _as_str(_v.name) in unann):
+                _maybe_none.add(_as_str(key))
                 continue
             # A `*args` element (`return args[0]`) is a VALUE WORD from a pack
             # that can hold `None` (the pack boxes a None argument), so the
@@ -15406,10 +15430,26 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
                 _out.append(_as_str(_pn.lstrip('*')))
         return _out
 
+    def _unann_names(fn) -> list:
+        """The function's own parameters with NO annotation (`def u(x)`).
+
+        Only those: the call site boxes a literal `None` for such a slot
+        (`_box_param_call_args`), so a body that returns one can return the
+        shared None box. An annotated parameter carries its own representation
+        (a `char *` NULL, an `int64_t` 0) and is not this arm's subject."""
+        _out: list = []
+        for _pp in (getattr(fn, 'params', None) or []):
+            _pn = _as_str(_pp[0] if isinstance(_pp, (tuple, list)) else _pp)
+            _ann = (_pp[1] if isinstance(_pp, (tuple, list)) and len(_pp) > 1
+                    else None)
+            if _pn and _pn != 'self' and _ann is None:
+                _out.append(_pn)
+        return _out
+
     for _fn in all_functions:
         if isinstance(_fn, FunctionDef) and getattr(_fn, 'return_type', None) is None:
             _one(getattr(_fn, 'body', None), _as_str(_fn.name), None,
-                 _va_names(_fn))
+                 _va_names(_fn), _unann_names(_fn))
     for _st in all_structs_for_methods:
         if not isinstance(_st, StructDef):
             continue
@@ -15417,14 +15457,15 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
         for _m in _st.methods:
             if getattr(_m, 'return_type', None) is None:
                 _one(getattr(_m, 'body', None),
-                     _sname + '_' + _as_str(_m.name), _sname, _va_names(_m))
+                     _sname + '_' + _as_str(_m.name), _sname, _va_names(_m),
+                     _unann_names(_m))
     # Nested `def`s/lambdas this compile lifts into their own functions: the
     # same decision, recorded under the name the closure VALUE is created
     # with (`_ret_boxed_names`). The closure-creation and call-through-value
     # sites consult that name (see emit_exprs/emit_methods).
     for _lp in (lifted_pairs or ()):
         _one(getattr(_lp[1], 'body', None), _as_str(_lp[0]), None,
-             _va_names(_lp[1]))
+             _va_names(_lp[1]), _unann_names(_lp[1]))
 
 
 def _gmp_collect_param_value_obs(self, all_functions: list, all_structs_for_methods: list,

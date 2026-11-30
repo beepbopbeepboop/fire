@@ -142,6 +142,18 @@ def lower_expr(gen, node) -> tuple[str, str]:
                     gen, '_ret_may_hold_mixed', ())):
             gen._word_mark_boxed(_rv)
             gen._word_mark_tagged(_rv)
+        # ...and a function that PASSES AN UNANNOTATED PARAMETER THROUGH
+        # (`def u(x): return x`) can return the shared None box without being a
+        # mixed slot: the call site hands such a parameter a literal `None` as
+        # that box. Marking the result `maybe_none` (and nothing else) is what
+        # `_lbt_boxed_none_compare` asks, so `u(None) is None` reads the box's
+        # kind while `u(0) is None` stays False and every other consumer of the
+        # word (`repr`, arithmetic, a list store) is untouched.
+        elif (gimple_ctypes.TypeLattice.is_word(_rt) and isinstance(_rv, str)
+                and isinstance(node.func, gimple_ctypes.IdentExpr)
+                and _as_str(node.func.name) in getattr(
+                    gen, '_ret_may_be_none', ())):
+            gen._word_mark_maybe_none(_rv)
         # A call to a function this compile knows is VOID, used as a VALUE
         # (`print(do_nothing())`, `x = obj.push(v)`, a dict/list element),
         # is Python's None. The lowerer emitted the call and answered the
