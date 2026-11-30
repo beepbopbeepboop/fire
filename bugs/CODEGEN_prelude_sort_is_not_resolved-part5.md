@@ -588,3 +588,33 @@ objects are in the list.
 | `_Span_1_T_3_Int_…___new` | a construction inside a `Span` method composes `{instance}___new`, and the Span object defines no `__new__` (66 symbols, none named `new`). Must lower through `_alloc_Span` + field init. |
 | `_Span_unsafe_ptr` | a `Self`-relative erased receiver (`Span[Self.T, _]`) inside the Span object's own methods — the same dispatch as the boxed local, with a `Self`-relative proof. |
 | `_debug_assert`, `_unsafe_memcpy` | the unit calls them under ITS spelling, but the standalone module object emits them under the MODULE's (`_std_builtin_debug_assert__debug_assert_msg_37bd8e`, and `std.memory`'s object defines no `unsafe_memcpy` at all — it is a template emitted on demand). Fix direction: pass `no_mangle=(the exact symbols the unit references,)` to `compile_module_to_c` for that module, which is the option that exists for exactly this caller-spelling case. |
+
+### 2026-11-30 (m) — `_unsafe_memcpy`'s real cause: a generic call with only KEYWORD arguments declines, and the fallback drops them
+
+The `no_mangle` idea of `(l)` cannot fix this one, and the reason is a separate, hand-measured defect.
+span.mojo's call is
+
+    unsafe_memcpy(dest=self._data.unsafe_bitcast[U](), src=copy_from._data, count=len(self))
+
+`unsafe_memcpy` is GENERIC (`std/memory/memory.mojo:250`, `def unsafe_memcpy[`), it IS registered in
+the unit (`from std.memory import unsafe_memcpy` + `def unsafe_memcpy[` matches the generic
+registration), and yet the unit emits
+
+    extern int64_t unsafe_memcpy (...);   /* from std.memory */
+    unsafe_memcpy ();
+
+i.e. the call lowered to a **variadic extern with zero arguments**: the inferred-generic path declines
+(every argument is a keyword argument, and `_lower_call`'s inference reads `node.args`), and the
+fallback that takes over drops `node.kwargs` entirely. That is why no module object can satisfy it —
+the symbol it references is a bare `unsafe_memcpy` prototype, not `std.memory`'s generic instance.
+
+Two fixes are therefore needed for this symbol, in this order:
+
+1. **the fallback must not silently call with no arguments** — a declined generic call with keyword
+   arguments should pass them (positions resolved against the callee's parameter names) or refuse;
+   calling `f()` where the source says `f(a=1, b=2)` is a silent miscompile regardless of linkage;
+2. only then can the instance be elaborated (or the module object's symbol match), which is what
+   `(l)`'s `no_mangle` would then serve.
+
+This is a distinct bug from the sort chain and is written up here because it is the third of the four
+remaining symbols; the other two (`...___new`, `_Span_unsafe_ptr`) keep the mechanisms (l) recorded.
