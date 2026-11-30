@@ -300,6 +300,47 @@ def program_stdout(mojo_src: str):
         return run.stdout, c_src, ''
 
 
+def program_stdout_linked(mojo_src: str):
+    """Build `mojo_src` in LINK mode and run it: `(stdout, c_src, error)`.
+
+    The `program_stdout` twin for a program whose real work happens in an
+    ELABORATED generic: an instance lives in its own object on the link line,
+    and the single-unit `_run_pipeline` path deliberately cannot carry one
+    (`emit_stmts._gen_stmt_ExprStmt`'s `_carry` — routing its statement calls
+    through the elaborator was measured to turn six stdlib modules red, so it
+    keeps the honest weak stub). A test that asserts the INSTANCE runs must
+    link the way `fire.py build` does."""
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'case.mojo')
+        with open(entry, 'w') as fh:
+            fh.write(mojo_src)
+        try:
+            c_src, _dylibs, objs, _cpp, _needs_cxx = gimple_codegen.compile_linked(
+                mojo_src, filename=entry)
+        except Exception as e:                      # noqa: BLE001 - reported
+            return None, '', f'the compiler raised {type(e).__name__}: {e}'
+        c_file = os.path.join(td, 'case.c')
+        exe = os.path.join(td, 'case.exe')
+        with open(c_file, 'w') as fh:
+            fh.write(c_src)
+        argv = [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
+                os.path.join(_RUNTIME_INC, 'fire_runtime.c')]
+        argv.extend(o for o in objs if o)
+        argv.append('-lm')
+        cc = subprocess.run(argv, capture_output=True, text=True,
+                            timeout=COMPILE_TIMEOUT_S)
+        if cc.returncode != 0:
+            errs = [ln for ln in cc.stderr.splitlines()
+                    if 'undefined' in ln or ' error:' in ln]
+            return None, c_src, 'link failed:\n' + '\n'.join(errs[:8])
+        run = subprocess.run([exe], capture_output=True, text=True,
+                             timeout=RUN_TIMEOUT_S)
+        if run.returncode != 0:
+            return None, c_src, (f'the compiled program exited '
+                                 f'{run.returncode} printing {run.stdout!r}')
+        return run.stdout, c_src, ''
+
+
 def cpython_stdout(mojo_src: str):
     """CPython's stdout for `mojo_src`, or None if the fixture does not run."""
     with tempfile.TemporaryDirectory() as td:
@@ -313,27 +354,24 @@ def cpython_stdout(mojo_src: str):
     return py.stdout
 
 
-def test_prelude_sort_without_import_is_an_honest_stub():
-    """A prelude `sort` call with no import must BUILD, not fail at link time.
+def test_prelude_sort_without_import_runs_the_real_sort():
+    """A prelude `sort` call with no import runs the REAL `std.builtin.sort`.
 
     `sort` is a prelude name (`std/prelude/__init__.mojo` re-exports it from
-    std.builtin.sort), so Mojo code calls it without an import. The generic
-    unknown-name path already emits a weak "unavailable in compiled mode"
-    DEFINITION for a name nothing in the compile defines — the same honest
-    stub an imported-but-not-yet-compilable `sort` gets — but module_gen's
-    declaration-only `_util_pairs` row for `sort` won the shared
-    `_MOJO_STUB_sort` guard and suppressed it, leaving a bare call to a
-    symbol nothing defines. The build then died with
-    `Undefined symbols ... "_sort"` instead of printing the stub's message.
-
-    Assert the contract from the bug doc's step 1: no import, an honest weak
-    stub (the message, not a link failure), and the program's own answer.
+    std.builtin.sort), so Mojo code calls it without an import. It is now
+    registered in `GimpleGen._PRELUDE_GENERICS`, so the call elaborates the
+    one-argument generic at its call site instead of the honest weak
+    "unavailable in compiled mode" stub this test used to pin. The test keeps
+    its name (part 7 of the bug doc says update it, do not delete it) and
+    now asserts the contract the registration exists for: a real definition
+    is reached, nothing speaks the stub message, and the program's own
+    answer is unchanged.
     """
     global _PASS, _FAIL
-    name = 'prelude_sort_without_import_is_an_honest_stub'
-    got, c_src, err = program_stdout("""\
+    name = 'prelude_sort_without_import_runs_the_real_sort'
+    got, c_src, err = program_stdout_linked("""\
 def main() raises:
-    var p = List(length=5, fill=Scalar[DType.int8](3))
+    var p = List(length=5, fill=0)
     sort(p)
     print(len(p))
 """)
@@ -341,16 +379,17 @@ def main() raises:
     if got is None:
         problems.append(err or 'the program did not build and run')
     else:
-        if 'sort: unavailable in compiled mode' not in got:
-            problems.append(f'the honest stub message is missing from '
-                            f'stdout {got!r}')
+        if 'unavailable in compiled mode' in got:
+            problems.append(
+                f'the prelude call still reached a stub, not the real sort: '
+                f'stdout {got!r}')
         if not got.rstrip().endswith('5'):
             problems.append(f'compiled stdout {got!r} does not end with the '
                             f"program's own `5`")
     if 'void sort(...);' in c_src:
         problems.append('the declaration-only `void sort(...)` stub is back '
                         '(it wins the _MOJO_STUB_sort guard and suppresses '
-                        'the weak definition)')
+                        'the real definition)')
     if problems:
         print(f"FAIL  {name}: " + '; '.join(problems))
         for line in (c_src or '').splitlines():
@@ -477,6 +516,498 @@ def test_type_param_defaults_splits_only_at_a_top_level_equals():
     print("PASS  type_param_defaults_splits_only_at_a_top_level_equals")
 
 
+def test_default_type_arg_renders_a_leading_dot_enum_value():
+    """`elaborate._default_type_arg` proves a LEADING-DOT enum-value default.
+
+    std's `Span` head declares `address_space: AddressSpace = .GENERIC`; the
+    leading dot is a member access on the enum the annotation names, and the
+    member's own name is the concrete argument (`AddressSpace.GENERIC` is the
+    spelling the stdlib uses when it names the value itself). Without this the
+    parameter has no provable default and `Span[X, o]` cannot bind at all —
+    part 2 of the CODEGEN_prelude_sort_is_not_resolved split.
+
+    The rule is the same leading-capital one type defaults already use: a
+    lowercase member (`.lower`) is as likely a method reference, so it binds
+    nothing, and the non-shapes (`.`, `mut]`) keep returning None.
+    """
+    import elaborate
+    problems = []
+    for text, want in (('.GENERIC', 'GENERIC'),
+                       ('.MutOrigin', 'MutOrigin'),
+                       ('.', None),
+                       ('.lower', None),
+                       ('mut]', None),
+                       ('0', '0'),
+                       ('True', 'True'),
+                       ('CompilationTarget.current()', 'CompilationTarget')):
+        got = elaborate._default_type_arg(text)
+        if got != want:
+            problems.append(f'_default_type_arg({text!r}) -> {got!r}, want {want!r}')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  default_type_arg_renders_a_leading_dot_enum_value")
+
+
+def test_bind_type_args_deduces_span_prefix_from_its_origin():
+    """`elaborate.bind_type_args` reads a SHORT bracket as the parameters after
+    the `//`, deducing the prefix from its origin argument.
+
+    std declares `struct Span[mut: Bool, //, T: AnyType, origin:
+    Origin[mut=mut], *, address_space: AddressSpace = .GENERIC]` and spells the
+    type `Span[T, origin]` (two arguments). Read positionally, `T` landed on
+    `mut` (`T := True`) and the instantiation was wrong. `MutOrigin` pins
+    `mut = True`, `ImmOrigin` pins `False`, and `address_space` takes its
+    default — the same deduction `complete_explicit_type_args` does for calls
+    (`_deduce_prefix_from_rest`). Part 3 of the
+    CODEGEN_prelude_sort_is_not_resolved split.
+
+    A full-length list is still taken as written, and a list that already
+    carries the prefix but omits the trailing default keeps the documented
+    take-as-written fallback.
+    """
+    import elaborate
+    problems = []
+    span = ('struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut], *,\n'
+            '            address_space: AddressSpace = .GENERIC]:\n    pass\n')
+    got = elaborate.bind_type_args(span, ['Int64', 'MutOrigin'])
+    want = {'mut': 'True', 'T': 'Int64', 'origin': 'MutOrigin',
+            'address_space': 'GENERIC'}
+    if got != want:
+        problems.append(f'short bracket bound {got!r}, want {want!r}')
+    got = elaborate.bind_type_args(span, ['Int64', 'ImmOrigin'])
+    if got != {'mut': 'False', 'T': 'Int64', 'origin': 'ImmOrigin',
+               'address_space': 'GENERIC'}:
+        problems.append(f'ImmOrigin bound {got!r}, want mut=False')
+    got = elaborate.bind_type_args(span, ['True', 'Int64', 'MutOrigin', 'GENERIC'])
+    if got != want:
+        problems.append(f'full-length bracket bound {got!r}, want {want!r}')
+    got = elaborate.bind_type_args(span, ['True', 'Int64', 'MutOrigin'])
+    if got != want:
+        problems.append(f'prefixed list missing the trailing default bound '
+                        f'{got!r}, want {want!r}')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  bind_type_args_deduces_span_prefix_from_its_origin")
+
+
+def test_keyword_label_in_brackets_is_not_a_value_shadow():
+    """`monomorphize._check_no_value_shadow` must not read a KEYWORD LABEL as
+    an assignment binding.
+
+    The measured case is `address_space=Self.address_space` inside a
+    `Pointer[...]` / `Span[...]` bracket (std/collections/span.mojo's
+    `__merge_with__`); the label is not a binding, so the check must pass.
+    The exception is bracket DEPTH, not the brace kind: only `{}` was excused
+    before, so every `[...]`/`(...)` label read as a statement-level
+    assignment. A real `T = 3` binding still raises — that is the pathological
+    shape the check exists for. Part 4 of the
+    CODEGEN_prelude_sort_is_not_resolved split.
+    """
+    import monomorphize
+    problems = []
+    label_src = """\
+def __merge_with__[address_space: AddressSpace](x: Int):
+    var p = Pointer[Int, address_space=address_space](x)
+    var s = Span[
+        Int,
+        origin_of(x),
+        address_space=address_space,
+    ]
+    return p
+"""
+    try:
+        monomorphize._check_no_value_shadow(label_src, ['address_space'])
+    except ValueError as e:
+        problems.append(f'a keyword label raised: {e}')
+    binding_src = 'def f[T: Int](x: Int):\n    T = 3\n    return x\n'
+    try:
+        monomorphize._check_no_value_shadow(binding_src, ['T'])
+        problems.append('a statement-level `T = 3` binding did not raise')
+    except ValueError:
+        pass
+    brace_src = 'def f[T: Int](x: Int):\n    var d = {length = 2}\n    return x\n'
+    try:
+        monomorphize._check_no_value_shadow(brace_src, ['T'])
+    except ValueError as e:
+        problems.append(f'a brace-literal label raised: {e}')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  keyword_label_in_brackets_is_not_a_value_shadow")
+
+
+def test_span_instance_folds_its_type_alias():
+    """A struct-level `comptime` alias whose value is a TYPE mention, written
+    across lines, is folded into a generic instance's body.
+
+    std's `Span` declares
+
+        comptime _PointerType = Pointer[
+            Self.T, Self.origin, address_space=Self.address_space
+        ]
+
+    and `as_ref` returns `Self._PointerType(to=self._data[unsafe_offset=0])`.
+    `comptime_fn._ALIAS_LINE` read one LINE, so the value came back as the text
+    `Pointer[` — no value `_Evaluator` could fold, and not a type mention the
+    type half could use — so `Self._PointerType` survived into the instance and
+    every reference emitted `(int64_t)0 /* ct param or undeclared: Self */`.
+    Part 5's materialized `Span` therefore had an `as_ref` that returned 0.
+
+    The fix is `comptime_fn._alias_values` (balanced-bracket continuation) plus
+    `_type_alias_text` (the alias's own text with this instance's type
+    arguments substituted into its `Self.<param>` mentions, refused when one is
+    unknown). This test pins both halves on the real stdlib struct.
+    """
+    import module_loader
+    import elaborate
+    import monomorphize
+    import mojo.middle.comptime_fn as cfn
+    problems = []
+    span = os.path.join(module_loader.STDLIB_PATH, 'std', 'collections', 'span.mojo')
+    if not os.path.exists(span):
+        print("SKIP  span_instance_folds_its_type_alias (no stdlib)")
+        return
+    src = open(span).read()
+    tmpl = elaborate.extract_struct_source(src, 'Span')
+    targs = elaborate.bind_type_args(tmpl, ['Int64', 'MutOrigin'])
+    # (1) the capture keeps the WHOLE value, not the first line.
+    vals = cfn._alias_values(tmpl)
+    _pt = vals.get('_PointerType', '')
+    if not (_pt.startswith('Pointer[') and _pt.rstrip().endswith(']')):
+        problems.append(f'_PointerType captured as {_pt!r}')
+    if 'Self.origin' not in _pt:
+        problems.append('the captured value stops before its arguments')
+    # (2) the fold substitutes the instance's arguments, one line.
+    want = 'Pointer[Int64, MutOrigin, address_space=GENERIC]'
+    got = cfn._type_alias_text(_pt, targs)
+    if got != want:
+        problems.append(f'type text {got!r}, want {want!r}')
+    folded = cfn.resolve_struct_aliases(tmpl, targs, src)
+    if 'Self._PointerType' in folded:
+        problems.append('Self._PointerType survived the fold')
+    if want not in folded:
+        problems.append(f'the folded type text {want!r} is not in the template')
+    # (3) an instance that does NOT know every `Self.<param>` keeps the
+    # reference as written (the honest refusal), never a half-substituted type.
+    partial = cfn.resolve_struct_aliases(tmpl, {'T': 'Int64'}, src)
+    if 'Self._PointerType' not in partial:
+        problems.append('an unknown origin/address_space was folded anyway')
+    # (4) and the instance's C really has no `Self` erasure in `as_ref`.
+    from fire_compiler import Parser, py_tokenize
+    mangled, concrete = monomorphize.monomorphize_source(folded, targs)
+    gen = gimple_codegen.GimpleGen(emit_entry_points=False, module_name='',
+                                   no_mangle={mangled})
+    gen._is_elaborated_instantiation = True
+    c_src = gen.gen_module(Parser(py_tokenize(concrete)).parse_module())
+    if 'ct param or undeclared: Self' in c_src:
+        problems.append('the instance still erases `Self` to 0')
+    _m = re.search(r'[a-z0-9_]*_as_ref \([^)]*\)\n\{.*?\n\}', c_src, re.S)
+    if not _m:
+        problems.append('the instance has no as_ref body to inspect')
+    elif 'ct param or undeclared: Self' in _m.group(0):
+        problems.append('as_ref still erases `Self` to 0')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  span_instance_folds_its_type_alias")
+
+
+def test_span_instance_registers_its_unambiguous_methods():
+    """`_ensure_generic_struct('Span', [...])` REGISTERS the erased fat-pointer
+    family instead of refusing it on its overloaded method names.
+
+    The refusal is all-or-nothing: any struct whose methods repeat a name
+    (`__init__` x5, `__getitem__` x4, `__iter__`, ...) is declined, because this
+    module's erased view cannot pick an overload's instance symbol. Span has
+    those AND the four runtime methods a `Span *` receiver actually needs
+    (`as_ref`, `unsafe_get`, `unsafe_swap_elements`, `unsafe_ptr`), each
+    occurring once, so the whole struct was unregistrable and the link had no
+    definition for them (`U _Span_unsafe_ptr`). Part 5 step 2 of
+    CODEGEN_prelude_sort_is_not_resolved narrows the refusal to every base
+    EXCEPT `gimple_ctypes.ERASED_SPAN_STRUCTS` (Span/ImmSpan/MutSpan/
+    StringSlice), whose instance type is `Span *` everywhere.
+
+    Pinned here: the instance is accepted, its unambiguous methods are declared
+    with a `{instance} *` receiver, the instance object reaches the link line,
+    `_erased_struct_instances` records `(base, args) -> cname` for the receiver
+    dispatch, and a NON-erased struct with an overloaded name still refuses.
+    """
+    import module_loader
+    import mojo.middle.types as gct
+    import mojo.backend_gimple.emit_resolve as er
+    problems = []
+    span = os.path.join(module_loader.STDLIB_PATH, 'std', 'collections', 'span.mojo')
+    if not os.path.exists(span):
+        print("SKIP  span_instance_registers_its_unambiguous_methods (no stdlib)")
+        return
+    gen = gimple_codegen.GimpleGen(emit_entry_points=False, module_name='',
+                                   no_mangle=set())
+    gen._imported_generic_structs['Span'] = span
+    name = er._ensure_generic_struct(gen, 'Span', ['Int64', 'MutOrigin'])
+    if not name:
+        problems.append('_ensure_generic_struct(Span) still refuses the instance')
+    else:
+        for m in ('as_ref', 'unsafe_get', 'unsafe_ptr', 'unsafe_swap_elements'):
+            sym = f'{name}_{m}'
+            if sym not in gen.func_return_types:
+                problems.append(f'{m} was not registered ({sym})')
+            elif gen.func_param_types.get(sym, [''])[0] != f'{name} *':
+                problems.append(f'{m} receiver is '
+                                f'{gen.func_param_types.get(sym, ["?"])[0]!r}, '
+                                f'want {name + " *"!r}')
+        if not any(e.split('(')[0].strip().endswith(f'{name}_as_ref')
+                   for e in gen._elaborated_externs):
+            problems.append('as_ref has no extern declaration')
+        if (('Span', ('Int64', 'MutOrigin'))
+                not in getattr(gen, '_erased_struct_instances', {})):
+            problems.append('_erased_struct_instances did not record the instance')
+        if not gen._link_objects:
+            problems.append('the instance object never reached the link line')
+    # A NON-erased base with an overloaded method name keeps the refusal, byte
+    # for byte (registering it is what produced the measured
+    # `too many arguments to function 'FormatStruct_..._params'`).
+    with tempfile.TemporaryDirectory() as td:
+        path = os.path.join(td, 'over.py')
+        with open(path, 'w') as fh:
+            fh.write('struct Ovr[T]:\n'
+                     '    comptime kind: Int = 0\n'
+                     '\n'
+                     '    def get(self, i: Int) -> T:\n'
+                     '        return i\n'
+                     '\n'
+                     '    def get(self, i: String) -> T:\n'
+                     '        return i\n')
+        gen2 = gimple_codegen.GimpleGen(emit_entry_points=False,
+                                        module_name='', no_mangle=set())
+        gen2._imported_generic_structs['Ovr'] = path
+        got = er._ensure_generic_struct(gen2, 'Ovr', ['Int64'])
+        if got is not None:
+            problems.append(f'a non-erased overloaded struct was registered '
+                            f'as {got!r}; want the refusal (None)')
+    if 'Span' not in gct.ERASED_SPAN_STRUCTS:
+        problems.append('ERASED_SPAN_STRUCTS lost Span')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  span_instance_registers_its_unambiguous_methods")
+
+
+def test_span_parameter_receiver_uses_the_instance_symbol():
+    """A `Span[X, o]` PARAMETER of an isolated instantiation calls the
+    materialized instance's method, not the builtin `Span_<method>` name.
+
+    Three pieces, all of them part 5 of CODEGEN_prelude_sort_is_not_resolved:
+
+    * the parameter's generic-struct SOURCE is threaded into the unit
+      (`emit_resolve._param_struct_paths` → `monomorphize.instantiate`'s
+      `generic_struct_paths`, folded into the CAS key), because std's `Span` is
+      a prelude name with no import line in the callee module;
+    * `funcs_shared._erased_note_param_instance` materializes the instance for
+      the parameter while KEEPING the erased `Span *` C type (decision A), and
+      records it in `gen._erased_receiver_instances`;
+    * `emit_methods._lower_struct_method_call` composes the instance's symbol
+      for that receiver, with the receiver cast (the callee's first parameter is
+      the instance pointer, not the builtin `Span *`).
+
+    Without all three the unit emitted `Span_unsafe_ptr (...)`, a name nothing
+    defines — measured as `U _Span_unsafe_ptr` on `_quicksort`'s object, which
+    is what stops `sort(p)` from linking.
+    """
+    import module_loader
+    import elaborate
+    import monomorphize
+    import mojo.backend_gimple.emit_resolve as er
+    from fire_compiler import Parser, py_tokenize
+    problems = []
+    sort = os.path.join(module_loader.STDLIB_PATH, 'std', 'builtin', 'sort.mojo')
+    span = os.path.join(module_loader.STDLIB_PATH, 'std', 'collections', 'span.mojo')
+    if not (os.path.exists(sort) and os.path.exists(span)):
+        print("SKIP  span_parameter_receiver_uses_the_instance_symbol (no stdlib)")
+        return
+    src = open(sort).read()
+    probe = gimple_codegen.GimpleGen(emit_entry_points=False, module_name='',
+                                     no_mangle=set())
+    probe._current_filename = sort
+    paths = er._param_struct_paths(probe, sort, src, '_quicksort', 2)
+    if paths.get('Span') != span:
+        problems.append(f'_param_struct_paths(Span) -> {paths.get("Span")!r}, '
+                        f'want {span!r}')
+    # The unit itself: the same generator setup `mm.instantiate.build()` uses,
+    # with the registration step 3 supplies.
+    tmpl = elaborate.extract_fn_source(src, '_quicksort', arg_count=2)
+    targs = elaborate.bind_type_args(tmpl, ['Int64', 'MutOrigin', 'False'])
+    import mojo.middle.comptime_fn as _cfn
+    tmpl = _cfn.resolve_struct_aliases(tmpl, targs, src)
+    mangled, concrete = monomorphize.monomorphize_source(tmpl, targs)
+    imports = (elaborate._instance_import_text(src, concrete)
+               + elaborate._instance_comptime_text(src, concrete))
+    gen = gimple_codegen.GimpleGen(emit_entry_points=False, module_name='',
+                                   no_mangle={mangled})
+    gen._current_filename = sort
+    gen._is_elaborated_instantiation = True
+    gen._imported_generic_structs.update(paths)
+    c_src = gen.gen_module(
+        Parser(py_tokenize(imports + concrete)).with_filename(sort).parse_module())
+    inst = (getattr(gen, '_erased_receiver_instances', None) or {}).get('span')
+    if not inst:
+        problems.append('the `span` parameter did not record its instance')
+    else:
+        if not any(l.strip().startswith(f'{inst} *') or
+                   (f'({inst} *)' in l and 'span' in l)
+                   for l in c_src.splitlines()):
+            problems.append('the receiver was not cast to the instance pointer')
+        if f'{inst}_unsafe_ptr (' not in c_src:
+            problems.append('the call does not name the instance symbol')
+    # …and the builtin name is never CALLED (its declaration may remain — the
+    # utility stub table always forward-declares it).
+    for l in c_src.splitlines():
+        s = l.strip()
+        if s.startswith('Span_unsafe_ptr ('):
+            problems.append('the unit still calls the builtin Span_unsafe_ptr')
+            break
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  span_parameter_receiver_uses_the_instance_symbol")
+
+
+def test_prelude_sort_runs_the_real_sort():
+    """`sort(p)` on a `List` runs the real `std.builtin.sort` and REORDERS it.
+
+    Part 7 of bugs/CODEGEN_prelude_sort_is_not_resolved (the parent bug's
+    split-off): `sort` must resolve as a PRELUDE generic
+    (`_PRELUDE_GENERICS`), the `Span` parameter must reach the materialized
+    `Span[Int, MutOrigin]` instance, and the instance's `Pointer` methods must
+    be real loads and stores rather than the silent identities
+    (`/* int64_t.unsafe_offset() stubbed */`) that used to leave the list
+    byte-identical — part 5's item (z).
+
+    Asserted on the VALUE the program prints, because every earlier state of
+    this bug also compiled, linked, exited 0 and said nothing: it printed the
+    input unchanged (`3 1 2`), which is why nothing else in the tree could see
+    it.
+    """
+    import module_loader
+    problems = []
+    if gimple_codegen.GimpleGen._PRELUDE_GENERICS.get('sort') != 'std.builtin.sort':
+        problems.append("'sort' is not registered as a prelude generic")
+    if not os.path.isdir(module_loader.STDLIB_PATH):
+        print("SKIP  prelude_sort_runs_the_real_sort (no stdlib)")
+        return
+    src = """\
+def main():
+    var p = List(length=3, fill=0)
+    p[0] = 3
+    p[1] = 1
+    p[2] = 2
+    sort(p)
+    print(p[0])
+"""
+    with tempfile.TemporaryDirectory() as td:
+        entry = os.path.join(td, 'sort_program.mojo')
+        with open(entry, 'w') as fh:
+            fh.write(src)
+        try:
+            c_src, _dylibs, objs, _cpp, _needs_cxx = gimple_codegen.compile_linked(
+                src, filename=entry)
+        except Exception as e:                      # noqa: BLE001 - reported
+            problems.append(f'compile_linked raised {type(e).__name__}: {e}')
+            c_src, objs = '', []
+        if c_src and not problems:
+            c_file = os.path.join(td, 'sort_program.c')
+            with open(c_file, 'w') as fh:
+                fh.write(c_src)
+            exe = os.path.join(td, 'sort_program')
+            argv = [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
+                    os.path.join(_RUNTIME_INC, 'fire_runtime.c')]
+            argv.extend(o for o in objs if o)
+            argv.append('-lm')
+            cc = subprocess.run(argv, capture_output=True, text=True,
+                                timeout=COMPILE_TIMEOUT_S)
+            if cc.returncode != 0:
+                problems.append('link failed: ' +
+                                '; '.join(cc.stderr.splitlines()[:6]))
+            else:
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
+                if run.returncode != 0 or run.stdout != '1\n':
+                    problems.append(
+                        f'printed {run.stdout!r} (exit {run.returncode}), '
+                        f'want 1')
+                if 'unavailable in compiled mode' in (run.stdout + run.stderr):
+                    problems.append('a compiled-mode stub spoke at run time')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  prelude_sort_runs_the_real_sort")
+
+
+def test_module_comptime_constant_resolves_in_an_isolated_instance():
+    """A module-level `comptime` constant read by a generic's body resolves to
+    its VALUE in that generic's own (isolated) translation unit.
+
+    The unit holds the template's body and the module's imports, and nothing
+    else, so `LIMIT` was an undeclared name there and every read of it emitted
+    `(int64_t)0  /* ct param or undeclared */` — measured on
+    `std/builtin/sort.mojo`'s `insertion_sort_threshold`, where the `len < 32`
+    small-sort branch of `_quicksort` was therefore dead. The fix splices the
+    module's FOLDABLE module-level `comptime` declarations into the unit's
+    text (`elaborate._module_comptime_lines`), so they take the same route a
+    module constant takes in an ordinary module: module_gen's top-level
+    `ComptimeVarStmt` fold. Part 6 of the
+    CODEGEN_prelude_sort_is_not_resolved split.
+
+    Asserted by RUNNING the instance: the object is linked against a driver
+    that calls the mangled symbol, so a constant that stayed 0 runs the loop
+    zero times and prints `0`.
+    """
+    import elaborate
+    problems = []
+    module_src = '''\
+comptime LIMIT = 3
+
+
+def upto[T](seed: T) -> Int:
+    var n = 0
+    while n < LIMIT:
+        n += 1
+    return n
+'''
+    info = elaborate.Elaborator().elaborate_generic_call(
+        module_src, 'upto', ['Int64'])
+    if not info or not info.get('object'):
+        problems.append(f'the instance did not elaborate: {info!r}')
+    else:
+        with tempfile.TemporaryDirectory() as td:
+            c_file = os.path.join(td, 'driver.c')
+            with open(c_file, 'w') as fh:
+                fh.write('extern long long %s (long long);\n'
+                         '#include <stdio.h>\n'
+                         'int main(void){ printf("%%lld\\n", %s(0)); return 0; }\n'
+                         % (info['symbol'], info['symbol']))
+            exe = os.path.join(td, 'driver')
+            cc = subprocess.run(
+                [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
+                 os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+                 info['object'], '-lm'],
+                capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+            if cc.returncode != 0:
+                problems.append('the instance did not link: '
+                                + cc.stderr[-400:])
+            else:
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
+                if run.stdout != '3\n':
+                    problems.append(f'the instance printed {run.stdout!r}; '
+                                    f'want "3\\n" (the constant erased to 0)')
+    # The second half of the contract: a name that is not a module comptime
+    # constant gains nothing, so the placeholder stays.
+    if elaborate._module_comptime_lines(module_src, 'x = NOT_A_CONSTANT'):
+        problems.append('a non-constant name was spliced into the unit')
+    plain = 'LIMIT = 3\n' + module_src.split('\n', 1)[1]
+    if elaborate._module_comptime_lines(plain, 'n < LIMIT'):
+        problems.append('a plain module global was spliced in as a comptime '
+                        'constant')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  module_comptime_constant_resolves_in_an_isolated_instance")
+
+
 def test_boxed_span_arg_is_cast_to_a_span_only_when_proven():
     """A `Span *` parameter given a BOXED `int64_t` argument gets a
     `(Span *)` cast at the call site, but ONLY when the caller proved that
@@ -514,6 +1045,14 @@ def test_boxed_span_arg_is_cast_to_a_span_only_when_proven():
         def _rt_into(self, dest, name, args):
             build.call_into(self, dest, name, args)
 
+        def _cast(self, ctype, val):
+            # The real `_cast` materializes the conversion into a temp
+            # (`t = (ctype) val;`), which is the ONLY spelling GIMPLE accepts
+            # as a store's RHS operands.
+            t = self._new_temp(ctype)
+            self.lines.append(f'{t} = ({ctype}) {val};')
+            return t
+
     problems = []
     g = G()
     out = er._coerce_span_args(g, ['Span *'], [('int64_t', 'interval')],
@@ -548,10 +1087,13 @@ def test_boxed_span_arg_is_cast_to_a_span_only_when_proven():
     # above). `MojoList.data` is `int64_t *` while `Span._data` is `char *`, so
     # the cast is required, not optional.
     if ('= items->len;' not in text or '= items->data;' not in text
-            or '->_len = _t' not in text
-            or ('->_data = _t' not in text
-                and '->_data = (char *) _t' not in text)):
+            or '->_len = _t' not in text or '->_data = _t' not in text):
         problems.append(f'the field reads are not materialized: {text!r}')
+    # The conversion must be a CALL of the real `_cast`, which materializes
+    # `(char *)` into its own temp; a cast written straight into the store
+    # (`->_data = (char *) _t;`) is what GIMPLE rejects.
+    if '= (char *) _t' not in text:
+        problems.append(f'the _data cast is not on a temp: {text!r}')
     if '->_data = (char *) items->data' in text:
         problems.append(f'the _data cast sits on a component_ref: {text!r}')
     if problems:
@@ -16620,14 +17162,30 @@ main()
     _run_isolated(test_scalar_integer_dtype_resolution,
                   'scalar_integer_dtype_resolution')
 
-    _run_isolated(test_prelude_sort_without_import_is_an_honest_stub,
-                  'prelude_sort_without_import_is_an_honest_stub')
+    _run_isolated(test_prelude_sort_without_import_runs_the_real_sort,
+                  'prelude_sort_without_import_runs_the_real_sort')
     _run_isolated(test_span_param_binds_only_from_a_proven_list,
                   'span_param_binds_only_from_a_proven_list')
     _run_isolated(test_span_param_binds_from_a_proven_span,
                   'span_param_binds_from_a_proven_span')
     _run_isolated(test_type_param_defaults_splits_only_at_a_top_level_equals,
                   'type_param_defaults_splits_only_at_a_top_level_equals')
+    _run_isolated(test_default_type_arg_renders_a_leading_dot_enum_value,
+                  'default_type_arg_renders_a_leading_dot_enum_value')
+    _run_isolated(test_bind_type_args_deduces_span_prefix_from_its_origin,
+                  'bind_type_args_deduces_span_prefix_from_its_origin')
+    _run_isolated(test_keyword_label_in_brackets_is_not_a_value_shadow,
+                  'keyword_label_in_brackets_is_not_a_value_shadow')
+    _run_isolated(test_module_comptime_constant_resolves_in_an_isolated_instance,
+                  'module_comptime_constant_resolves_in_an_isolated_instance')
+    _run_isolated(test_span_instance_folds_its_type_alias,
+                  'span_instance_folds_its_type_alias')
+    _run_isolated(test_span_instance_registers_its_unambiguous_methods,
+                  'span_instance_registers_its_unambiguous_methods')
+    _run_isolated(test_span_parameter_receiver_uses_the_instance_symbol,
+                  'span_parameter_receiver_uses_the_instance_symbol')
+    _run_isolated(test_prelude_sort_runs_the_real_sort,
+                  'prelude_sort_runs_the_real_sort')
     _run_isolated(test_boxed_span_arg_is_cast_to_a_span_only_when_proven,
                   'boxed_span_arg_is_cast_to_a_span_only_when_proven')
     _run_isolated(test_arity_overloads_mangle_to_distinct_symbols,

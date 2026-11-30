@@ -16715,6 +16715,14 @@ def r(x: str):
 
 
 print(repr(r(None)), r(None), repr(r("")), repr(r("0")))
+
+
+def u(x):
+    return x
+
+
+print(u(None) is None, u(0) is None, u(5) is None)
+print(repr(u(None)), repr(u(0)), repr(u(5)))
 """)
 
 

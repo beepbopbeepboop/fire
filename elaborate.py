@@ -505,13 +505,19 @@ def type_param_kinds(template_src: str):
 
 _DEFAULT_INT = re.compile(r'^-?\d+$')
 _DEFAULT_TYPE_ROOT = re.compile(r'^([A-Z]\w*)\s*(?:\.|$)')
+#: A LEADING-DOT enum member (`address_space: AddressSpace = .GENERIC`), the
+#: spelling std's `Span` head uses. The member is capital-initial for the same
+#: reason a type is: Mojo's own convention, and the one this codebase's
+#: resolution already relies on. A lowercase member (`.lower`) is not provable
+#: — it is as likely a method reference — so it binds nothing.
+_DEFAULT_DOT_MEMBER = re.compile(r'^\.([A-Z]\w*)$')
 
 
 def _default_type_arg(default: str):
     """The concrete argument to substitute for a bracket parameter the caller
     did not supply, or None when its default does not name one we can prove.
 
-    Two shapes are provable, and both are exact rather than inferred:
+    Two shapes were provable first, and both are exact rather than inferred:
 
     * a literal — `copy: Bool = False`, `N: Int = 8192`, `offset: Int = 0`.
       The default IS the value; substituting it is the call the caller wrote.
@@ -523,6 +529,17 @@ def _default_type_arg(default: str):
       part: Mojo spells types with a capital, and this codebase's whole
       type-resolution machinery already depends on that convention.
 
+    A third shape is the ENUM-VALUE default, and it is the same leading-capital
+    rule applied one level down:
+
+    * a leading-dot enum member — `address_space: AddressSpace = .GENERIC` on
+      std's `Span` head. The dot is a member access on the enum the annotation
+      names, so the member's own name is what the stdlib spells when it writes
+      `AddressSpace.GENERIC` explicitly (`span.mojo`'s trait bounds), and it is
+      the concrete argument the instantiation carries. Only a capital-initial
+      member is provable; `.lower` is as likely a method reference, so it binds
+      nothing (`_DEFAULT_DOT_MEMBER`).
+
     Anything else binds NOTHING and the caller declines exactly as before —
     `element_type=_` (a wildcard), `origin_of()._mlir_origin` (a lowercase
     call), `words_en()` (a lowercase call). That discipline is the whole reason
@@ -533,6 +550,9 @@ def _default_type_arg(default: str):
         return None
     if _DEFAULT_INT.match(d) or d in ('True', 'False'):
         return d
+    m = _DEFAULT_DOT_MEMBER.match(d)
+    if m:
+        return m.group(1)
     m = _DEFAULT_TYPE_ROOT.match(d)
     return m.group(1) if m else None
 
@@ -4004,7 +4024,8 @@ class Elaborator:
 
     def elaborate_generic_call(self, module_src: str, fn_name: str, type_args, arg_count: int | None = None,
                                arg_ctypes=None, origin_module: str | None = None,
-                               generic_paths: dict | None = None) -> dict:
+                               generic_paths: dict | None = None,
+                               generic_struct_paths: dict | None = None) -> dict:
         """Instantiate `fn_name` for `type_args` (a list of concrete type strings)
         via the CAS. Returns a dict {symbol, object, ret, params, nested_objects}
         or None.
@@ -4012,6 +4033,15 @@ class Elaborator:
         `arg_count` (the call's actual argument count, when known) disambiguates
         same-named generic overloads distinguished only by arity (e.g.
         itertools.product's 2/3/4-iterable versions) — see extract_fn_source.
+
+        `generic_struct_paths` ({base: source path}) are the GENERIC STRUCTS
+        this template's own PARAMETER annotations mention, resolved by the
+        CALLER from the callee module's imports (it has the generator that
+        resolves module names, and this method does not). They are registered
+        on the isolated unit's generator so a `Span[Int, MutOrigin]` parameter
+        can be materialized there instead of erased to the builtin `Span *`
+        (part 5 of CODEGEN_prelude_sort_is_not_resolved), and are folded into
+        the unit's CAS key with their source digests.
 
         `generic_paths` ({name: source path}) are the generic functions the
         caller can see. A body that calls one of them is elaborated too, and the
@@ -4071,13 +4101,15 @@ class Elaborator:
         # sees the names its home module imports, or a plain call to one of them
         # (`rand(p)` from std.random in a generic's body) would bind to the C
         # library's `rand` or to a weak stub.
-        _imports = _instance_import_text(module_src, concrete)
+        _imports = (_instance_import_text(module_src, concrete)
+                    + _instance_comptime_text(module_src, concrete))
         mangled, obj, _hit, cpp_obj = mm.instantiate(tmpl, targs, gcc=self.gcc,
                                                      conformance_bases=_where_conformance_bases(module_src),
                                                      origin_module=origin_module,
                                                      generic_paths=generic_paths,
                                                      links_out=nested_objects,
-                                                     import_text=_imports)
+                                                     import_text=_imports,
+                                                     generic_struct_paths=generic_struct_paths)
         ret, ptypes = _elab_signature(concrete, mangled)
         if ret is None:
             ret = mm.defined_return_ctype(mangled) or 'void'
@@ -4143,12 +4175,18 @@ class Elaborator:
         # The instance is its own compilation unit: it sees the names its home module
         # imports, or a call to one of them (`mulhi` from std.gpu.intrinsics in a
         # method body) would bind to a weak stub that fails at run time.
-        _imports = _instance_import_text(module_src, concrete)
+        _imports = (_instance_import_text(module_src, concrete)
+                    + _instance_comptime_text(module_src, concrete))
+        # The objects THIS instance's own methods call (a struct method whose
+        # parameter/annotation materialized another generic struct): the `.o`
+        # only declares them, so the caller must link them too.
+        _deps: list = []
         mangled, obj, _hit, cpp_obj = mm.instantiate(tmpl, targs, gcc=self.gcc,
                                                      nested_defs=nested_defs,
                                                      renames=renames,
                                                      conformance_bases=_where_conformance_bases(module_src),
-                                                     import_text=_imports)
+                                                     import_text=_imports,
+                                                     links_out=_deps)
         fields, methods, anns = _struct_layout_anns(_imports + concrete, mangled)
         # `symbols`: what the TU ACTUALLY defined (`nm`). The caller registers
         # its externs and its `func_return_types` keys from this rather than
@@ -4161,7 +4199,7 @@ class Elaborator:
         symbols = sorted(_defined_symbols(obj)) if obj else []
         return {'name': mangled, 'fields': fields, 'methods': methods,
                 'anns': anns, 'object': obj, 'cpp_object': cpp_obj,
-                'symbols': symbols,
+                'symbols': symbols, 'nested_objects': _deps,
                 'deferred_asserts': mm.deferred_asserts(mangled)}
 
     def elaborate_generic_struct_inferred(self, module_src: str, struct_name: str,
@@ -4245,9 +4283,18 @@ class Elaborator:
     def elaborate_generic_call_inferred(self, module_src: str, fn_name: str, arg_ctypes,
                                         origin_module: str | None = None,
                                         arg_mojo_types=None,
-                                        generic_paths: dict | None = None) -> dict:
+                                        generic_paths: dict | None = None,
+                                        generic_struct_paths: dict | None = None) -> dict:
         """Like elaborate_generic_call but infers the type args from the call
-        argument C types (slice 2): `box(42)` with no explicit `[Int64]`."""
+        argument C types (slice 2): `box(42)` with no explicit `[Int64]`.
+
+        `generic_struct_paths` is threaded through unchanged. It was DROPPED here
+        at first, which is why every INFERRED generic instance got none while a
+        bracketed one got them — measured: `_insertion_sort` (a bare sibling
+        call inside the sort instance's TU) instantiated with `gsp=None` while
+        `sort`/`_quicksort` got `{'Span': 'span.mojo'}`. Without it that unit
+        never registers `Span`, so `span.as_ref()` composes the builtin
+        `Span_as_ref` and the sort silently does nothing."""
         tmpl = extract_fn_source(module_src, fn_name, arg_count=len(arg_ctypes),
                                  arg_ctypes=arg_ctypes)
         if tmpl is None:
@@ -4260,7 +4307,8 @@ class Elaborator:
                                                arg_count=len(arg_ctypes),
                                                arg_ctypes=arg_ctypes,
                                                origin_module=origin_module,
-                                               generic_paths=generic_paths)
+                                               generic_paths=generic_paths,
+                                               generic_struct_paths=generic_struct_paths)
         except ConformanceError:
             # A conformance failure inferred from an ERASED argument type is
             # a fact about this codegen's C representation, not about the
@@ -4816,7 +4864,28 @@ def _instance_import_text(module_src: str, body_src: str) -> str:
 
 
 def _module_import_lines(module_src: str) -> list:
-    """The module's top-level import statements (see `_module_import_text`)."""
+    """The module's top-level import statements (see `_toplevel_statements`)."""
+    out = []
+    for text in _toplevel_statements(module_src):
+        if not re.match(r'^(from|import)\s', text):
+            continue
+        if not re.match(r'^from\s+\.', text):
+            out.append(text)
+    return out
+
+
+def _toplevel_statements(module_src: str) -> list:
+    """Every top-level STATEMENT of `module_src`, as source text — one entry per
+    statement, starting at column 0, with a statement whose brackets stay open
+    kept whole.
+
+    One reader for the two textual scans an isolated instance's source text is
+    built from (the module's imports, and its foldable module `comptime`
+    constants): both must ignore lines inside a triple-quoted string, and both
+    must see only statements that START at column 0 — an indented line belongs
+    to a body, and a body's imports/comptime declarations are not the module's.
+    A trailing `\\` continuation is not handled; no stdlib module uses one for
+    a statement this file reads."""
     out = []
     lines = module_src.splitlines()
     in_doc = False
@@ -4830,17 +4899,87 @@ def _module_import_lines(module_src: str) -> list:
         if in_doc:
             i += 1
             continue
-        if re.match(r'^(from|import)\s', line):
-            stmt = [line]
-            if '(' in line and ')' not in line:
-                while i + 1 < len(lines) and ')' not in lines[i]:
-                    i += 1
-                    stmt.append(lines[i])
-            text = '\n'.join(stmt)
-            if not re.match(r'^from\s+\.', text):
-                out.append(text)
+        if not line or line[:1].isspace():
+            i += 1
+            continue
+        stmt = [line]
+        while _open_bracket_depth('\n'.join(stmt)) > 0 and i + 1 < len(lines):
+            i += 1
+            stmt.append(lines[i])
+        out.append('\n'.join(stmt))
         i += 1
     return out
+
+
+def _open_bracket_depth(text: str) -> int:
+    """How many `(`, `[` or `{` `text` leaves unclosed. Brackets inside a
+    comment or a string are counted as brackets: the only readers are textual
+    statement scans over module-level source, where an unbalanced bracket
+    inside a string is not a shape any stdlib module has, and under-counting
+    would silently split a statement in half."""
+    depth = 0
+    for ch in text:
+        if ch in '([{':
+            depth += 1
+        elif ch in ')]}':
+            depth -= 1
+    return depth
+
+
+#: A top-level `comptime NAME [: Type] = <value>` declaration. The `(?!=)`
+#: tail keeps `==` out; the name is read for the mention test.
+_TOPLEVEL_COMPTIME_RE = re.compile(
+    r'^comptime\s+([A-Za-z_]\w*)\s*(?::[^=]*)?=(?!=)\s*(.*)$')
+
+
+def _module_comptime_lines(module_src: str, body_src: str) -> list:
+    """The home module's top-level FOLDABLE `comptime NAME = <value>`
+    declarations that `body_src` mentions, as source text.
+
+    An isolated instance is its own translation unit: it holds the template's
+    own body and the module's imports, and nothing else. So a module-level
+    `comptime` constant the body reads (`std/builtin/sort.mojo`'s
+    `insertion_sort_threshold`) reached codegen as an UNDECLARED name and every
+    read of it emitted `(int64_t)0  /* ct param or undeclared */` — the
+    `len < 32` small-sort branch of `_quicksort` was dead. Splicing the
+    declaration into the unit makes it take the SAME route a module constant
+    takes in an ordinary module: module_gen's top-level `ComptimeVarStmt` scan
+    folds it into `gen._comptime_vals` and the IdentExpr read answers its
+    value.
+
+    Only declarations whose value FOLDS with no other binding are spliced
+    (`eval_const` over the parsed node), so the unit never gains a name whose
+    value this file cannot state, and a generic comptime alias (one with
+    bracket parameters) is left out — it is a template, not a value.
+    """
+    out = []
+    for text in _toplevel_statements(module_src):
+        m = _TOPLEVEL_COMPTIME_RE.match(text)
+        if not m:
+            continue
+        name = m.group(1)
+        if not re.search(r'(?<![\w.])%s(?!\w)' % re.escape(name), body_src):
+            continue
+        try:
+            stmts = Parser(py_tokenize(text + '\n')).parse_module()
+        except Exception:
+            continue
+        if len(stmts) != 1 or not isinstance(stmts[0], ComptimeVarStmt):
+            continue
+        if getattr(stmts[0], 'comptime_params', None):
+            continue
+        if eval_const(stmts[0].value, {}) is None:
+            continue
+        out.append(text)
+    return out
+
+
+def _instance_comptime_text(module_src: str, body_src: str) -> str:
+    """`_module_comptime_lines` as the source-text PRELUDE an instance's unit
+    takes, or ''. Empty when the body reads no foldable module constant, which
+    is every instance whose key and text must stay exactly as they were."""
+    lines = _module_comptime_lines(module_src, body_src)
+    return ('\n'.join(lines) + '\n\n') if lines else ''
 
 
 def _module_import_text(module_src: str) -> str:
@@ -4848,27 +4987,6 @@ def _module_import_text(module_src: str) -> str:
     parenthesised import spanning lines is kept whole). Relative imports are left
     out: an instance is compiled without a file path, so they cannot resolve.
     Lines inside a triple-quoted string (a docstring) are not statements."""
-    out = []
-    lines = module_src.splitlines()
-    in_doc = False
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if line.count('"""') % 2 == 1:
-            in_doc = not in_doc
-            i += 1
-            continue
-        if in_doc:
-            i += 1
-            continue
-        if re.match(r'^(from|import)\s', line):
-            stmt = [line]
-            if '(' in line and ')' not in line:
-                while i + 1 < len(lines) and ')' not in lines[i]:
-                    i += 1
-                    stmt.append(lines[i])
-            text = '\n'.join(stmt)
-            if not re.match(r'^from\s+\.', text):
-                out.append(text)
-        i += 1
+    out = [t for t in _module_import_lines(module_src)
+           if not re.match(r'^from\s+\.', t)]
     return ('\n'.join(out) + '\n\n') if out else ''

@@ -5724,6 +5724,13 @@ def _register_imported_generic_structs(gen, stmts: list) -> None:
     TYPE ARGUMENT to another generic (_elaborate_generic_call's use of
     _ensure_generic_struct, e.g. `alloc[MoveOnly[Int]]`) can resolve it.
 
+    It ALSO records this module's own from-import homes for every name in
+    `gen._own_imported_struct_home` — see that field's declaration. The two
+    facts come from one walk of one statement list on purpose: the shared
+    `_imported_struct_home` is first-wins across the whole compile and cannot
+    say which module THIS one imported a bare name from, and only this
+    module's own `from M import S` lines can.
+
     Runs in the inline do_imports=True path too (same guard removal as
     _register_imported_generics, bug:CODEGEN_dylib_generic_inline_copies_share_one_symbol)."""
     for st in stmts:
@@ -5733,6 +5740,12 @@ def _register_imported_generic_structs(gen, stmts: list) -> None:
             nm = gimple_ctypes._fi_name(_fip8)
             alias = gimple_ctypes._fi_alias(_fip8)
             local = alias or nm
+            # The module a BARE `local` in THIS module means: only a
+            # from-import of THIS module binds it here, and the from-import
+            # is the one statement that says which module. Recorded for every
+            # name (not only generic structs) because the consumer decides
+            # from its own tables whether the name is a struct at all.
+            gen._own_imported_struct_home.setdefault(local, st.module)
             if (local in gen._imported_generic_structs or local in gen.struct_field_types
                     or nm != local):
                 continue

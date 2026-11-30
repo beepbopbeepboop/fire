@@ -4056,7 +4056,19 @@ def _declared_int_ctype(gen, val: str) -> str | None:
         # container global is stored as int64_t regardless of its Mojo
         # type, so the real declared storage type is authoritative for
         # deciding whether a cast is needed.
-        real = gen._global_c_decl_types.get(val, declared)
+        #
+        # The OWNER-FIRST rule, not the shared dicts (bugs/CODEGEN_global_c_
+        # type_depends_on_shared_state.md's audit): `_global_var_types`/
+        # `_global_c_decl_types` are keyed by bare name across every module in
+        # the compile, so once another module has declared a same-named global
+        # the entry can describe THAT one. `_own_overlay_global_ctype` is the
+        # one rule the field declaration and the store coercion already use,
+        # and it falls back to the shared chain when this instance concluded
+        # nothing for the name.
+        _own = getattr(gen, '_own_overlay_global_ctype', None)
+        real = _own(val) if _own is not None else None
+        if real is None:
+            real = gen._global_c_decl_types.get(val, declared)
         return real if real in gimple_ctypes._SCALAR_INT_TYPES else None
     return None
 

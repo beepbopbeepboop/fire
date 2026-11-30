@@ -2743,6 +2743,23 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         else:
             ot, obj_v = gen.lower_expr(node.target.obj)
         it, idx_v  = gen.lower_expr(node.target.index)
+        # A POINTER element designator as a STORE target (`p[i] =`,
+        # `p[unsafe_offset=i] =`, `p[] =`): write through the element's
+        # address. The pointer may be one ERASED `int64_t` word, so the
+        # element type is the PROVEN Mojo pointer type's (see
+        # emit_methods._pointer_element_address). Without this the word took
+        # the list store branch below and called `mojo_list_set_int` on a
+        # pointer (measured: std.builtin.sort's `array[unsafe_offset=j-1] =
+        # ...`).
+        if (getattr(node.target, 'attrs', None)
+                or (isinstance(node.target.index, gimple_ctypes.IntLiteral)
+                    and getattr(node.target.index, 'raw', None) == '')):
+            _ptw = gmp._pointer_element_address(gen, node.target, ot, obj_v, idx_v)
+            if _ptw is not None and not gmp._elem_is_struct_ctype(_ptw[2]):
+                _ptw_sv = gen._new_temp(_ptw[2])
+                gen._safe_coerce_emit(vtype, _ptw[2], v, _ptw_sv)
+                build.assign(gen, f'*{_ptw[1]}', f'{_ptw_sv}')
+                return
         _dsw_sn = gen._dict_subclass_of(ot)
         # A USER-STRUCT instance whose class defines `__setitem__`: the
         # write is protocol dispatch to that method, not a container
@@ -3457,6 +3474,17 @@ def _gen_stmt_AugAssignStmt(gen, node):
         else:
             ot, obj_v = gen.lower_expr(node.target.obj)
         it, idx_v  = gen.lower_expr(node.target.index)
+        # Augmented-assignment analogue of the AssignStmt pointer-store arm
+        # above (same shape, same reasoning).
+        if (getattr(node.target, 'attrs', None)
+                or (isinstance(node.target.index, gimple_ctypes.IntLiteral)
+                    and getattr(node.target.index, 'raw', None) == '')):
+            _ptw = gmp._pointer_element_address(gen, node.target, ot, obj_v, idx_v)
+            if _ptw is not None and not gmp._elem_is_struct_ctype(_ptw[2]):
+                _ptw_sv = gen._new_temp(_ptw[2])
+                gen._safe_coerce_emit(vtype, _ptw[2], v, _ptw_sv)
+                build.assign(gen, f'*{_ptw[1]}', f'{_ptw_sv}')
+                return
         _dsa_sn = gen._dict_subclass_of(ot)
         # Augmented-assignment analogue of the AssignStmt branch above:
         # `obj[key] += v` on a user struct defining `__setitem__` stores
@@ -6049,9 +6077,32 @@ def _gen_stmt_ExprStmt(gen, node):
         # `_imported_generics` — it is in `_sibling_generic_paths`, which
         # is only ever non-empty inside such a TU — and without this it
         # falls to the weak stub below, silently skipping the real helper.
-        if (node.value.func.name in gen._imported_generics
-                or node.value.func.name in (getattr(gen, '_sibling_generic_paths', None) or {})) \
-                and not gen._locally_binds_name(node.value.func.name):
+        # The SHADOW test is a REAL shadow (a local/param of this body, this
+        # module's own top-level def, a module-level global value) — NOT
+        # `gen._locally_binds_name`, which also answers True for a name this
+        # module's own `from M import f` brought in (`_own_imported_func_home`).
+        # An imported generic is not a shadow of itself, and treating it as one
+        # meant this fast path could never elaborate an imported generic called
+        # bare in statement position (measured: `sort(p)` and std.memory's
+        # `unsafe_memcpy(dest=…, src=…, count=…)`, both emitted as bare
+        # variadic-extern calls nothing defines).
+        #
+        # `_carry`: only a compile that CAN carry the instance object is routed
+        # here — link mode (its `_link_objects` reach the driver) and an
+        # elaborated instantiation unit (whose caller links its dependencies).
+        # The single-unit in-process path cannot deliver an instance, and
+        # routing its statement calls here was measured to turn six stdlib
+        # modules red (gcc errors in the elaborated call's text), so it keeps
+        # the stub it always had.
+        _carry = bool(getattr(gen, 'link_imports', False)
+                      or getattr(gen, '_is_elaborated_instantiation', False))
+        _stmt_gen_name = node.value.func.name
+        _stmt_shadowed = (_stmt_gen_name in gen.var_types
+                          or _stmt_gen_name in getattr(gen, '_local_top_level_func_names', ())
+                          or _stmt_gen_name in getattr(gen, '_global_var_types', {}))
+        if (_stmt_gen_name in gen._imported_generics
+                or _stmt_gen_name in (getattr(gen, '_sibling_generic_paths', None) or {})) \
+                and _carry and not _stmt_shadowed:
             gen._lower_call(node.value)
             return
         # A bare, value-discarding call to an offloaded DEVICE function.
@@ -6531,6 +6582,17 @@ def _gen_stmt_ExprStmt(gen, node):
                 else:
                     arg_pairs.append(('int', '0'))
                 _pos += 1
+        if kwarg_dict and not arg_pairs:
+            # An ALL-KEYWORD statement call to a callee whose parameter list this
+            # unit does not know — the statement-level twin of `_lower_named_call`'s
+            # same arm. `unsafe_memcpy(dest=…, src=…, count=…)` in std.memory is
+            # the measured shape: the generic declined, `expected_params` was
+            # empty, and every keyword argument was dropped, so the call was
+            # emitted as the bare `unsafe_memcpy ()` of a variadic extern (a
+            # silent miscompile, and one of the undefined symbols that stopped
+            # `sort(p)` linking). Pass them in the order WRITTEN; a call written
+            # out of the callee's declaration order then fails at gcc visibly.
+            arg_pairs = list(kwarg_dict.values())
         # Same float-box rule as `_lower_named_call` (see `_box_float_call_args`),
         # and the same tagged-word rule (see `_box_param_call_args`): a bare
         # `f(None)` / `f(True)` whose parameter is the tagged word must box its

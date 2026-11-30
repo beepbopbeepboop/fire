@@ -3633,8 +3633,16 @@ def _param_ann_mojo_type(gen, arg):
         return None
     fn = getattr(gen, '_current_func_node', None)
     for _pname, _pann in (getattr(fn, 'params', None) or []):
-        if _as_str(_pname).lstrip('*') == _as_str(arg.name):
-            return _as_str(_pann).strip() or None
+        _pn = _as_str(_pname)
+        if _pn is None:
+            continue
+        if _pn.lstrip('*') == _as_str(arg.name):
+            # An UNANNOTATED parameter (`def f(x)`) has no type spelling:
+            # `_as_str(None)` is None, and calling `.strip()` on it raised
+            # AttributeError (measured on std/memory/pointer.mojo as soon as
+            # a receiver proof asked this about every parameter).
+            _pa = _as_str(_pann)
+            return _pa.strip() if isinstance(_pa, str) else None
     return None
 
 
@@ -3735,14 +3743,197 @@ def _bare_name_target_names(target) -> set:
     return set()
 
 
+# The pointer structs whose C representation is a single ERASED word
+# (`gimple_ctypes.ERASED_WORD_STRUCTS`). Their Mojo type is the only place
+# that says which element the address points at, so the calls that need an
+# element size (`unsafe_offset`, `unsafe_take_pointee`, `unsafe_write`, …)
+# read it from here — the word itself carries no pointee type. Measured on
+# std.builtin.sort: `array = span.as_ref().as_unsafe_any_origin()` is one
+# `int64_t`, and every Pointer method on it was a SILENT stub, so the sort
+# ran, linked and reordered nothing.
+_POINTER_MOJO_BASES = ('Pointer', 'UnsafePointer', 'OwnedPointer',
+                       'ArcPointer', 'ImmPointer')
+# Pointer methods that hand back the SAME address and pointee type. Mojo's
+# origin/mutability casts change neither, and a bitcast's own bracket names
+# the type it produces (handled separately in `_pointer_projection_type`).
+_POINTER_IDENTITY_METHODS = frozenset((
+    'as_unsafe_any_origin', 'as_imm', 'as_mut', 'unsafe_mut_cast',
+    'unsafe_origin_cast', 'unsafe_ptr_cast', 'origin_cast', 'mut_cast',
+    'decay', 'as_noalias_ptr'))
+
+
+def _mojo_base_of(mojo_type):
+    """The bare base name of a Mojo type spelling (`Pointer` for
+    `Pointer[Int, MutOrigin]`), else ''."""
+    if not isinstance(mojo_type, str):
+        return ''
+    text = mojo_type.strip()
+    if '[' in text:
+        return text.split('[', 1)[0].strip()
+    return text
+
+
+def _is_pointer_mojo(mojo_type):
+    """Whether a Mojo type spelling names one of the pointer structs."""
+    return _mojo_base_of(mojo_type) in _POINTER_MOJO_BASES
+
+
+def _mojo_first_arg(mojo_type):
+    """The first bracket argument of a Mojo type spelling, else None."""
+    if not isinstance(mojo_type, str):
+        return None
+    text = mojo_type.strip()
+    if '[' not in text or not text.endswith(']'):
+        return None
+    inner = text[text.index('[') + 1:-1]
+    parts = gimple_ctypes._split_top_level_commas(inner)
+    return parts[0].strip() if parts else None
+
+
+def _pointer_elem_mojo(mojo_type):
+    """The POINTEE Mojo type of a pointer spelling, else None."""
+    return _mojo_first_arg(mojo_type) if _is_pointer_mojo(mojo_type) else None
+
+
+def _pointer_elem_ctype(gen, mojo_type):
+    """The C type of a pointer's pointee, else None.
+
+    A known struct keeps its bare C name (this codegen carries struct VALUES
+    as `Struct *` and emits `_mojo_at_<Struct>` over that element size), and
+    every other spelling goes through `_mojo_type` (`Int` -> `int64_t`)."""
+    elem = _pointer_elem_mojo(mojo_type)
+    if not elem:
+        return None
+    if elem in (getattr(gen, 'struct_field_types', None) or {}):
+        return elem
+    return gimple_ctypes._mojo_type(elem)
+
+
+def _type_arg_text(expr):
+    """The SOURCE text of a bracket type argument (`Int`, `Pointer[Int]`,
+    `DType.float32`), else None. Used only to name a proven pointer type;
+    an unrenderable argument simply proves nothing."""
+    if isinstance(expr, gimple_ctypes.IdentExpr):
+        return _as_str(expr.name)
+    if isinstance(expr, gimple_ctypes.MemberExpr):
+        base = _type_arg_text(expr.obj)
+        return (base + '.' if base else '') + _as_str(expr.member)
+    if isinstance(expr, gimple_ctypes.SubscriptExpr):
+        base = _type_arg_text(expr.obj)
+        items = (expr.index.elements
+                 if isinstance(expr.index, gimple_ctypes.TupleExpr)
+                 else [expr.index])
+        inner = ', '.join(t for t in (_type_arg_text(x) for x in items) if t)
+        return f'{base}[{inner}]' if base and inner else None
+    if isinstance(expr, gimple_ctypes.IntLiteral):
+        return str(expr.value)
+    return None
+
+
+def _call_member_parts(node):
+    """`(member, receiver, bracket_args)` for `recv.m(...)` / `recv.m[T](...)`,
+    else None. A bracketed method call parses as a CallExpr whose func is a
+    SubscriptExpr over the MemberExpr, so both spellings are one shape here."""
+    if not isinstance(node, gimple_ctypes.CallExpr):
+        return None
+    f = node.func
+    brackets = None
+    if (isinstance(f, gimple_ctypes.SubscriptExpr)
+            and isinstance(f.obj, gimple_ctypes.MemberExpr)):
+        brackets = (list(f.attrs) if f.attrs is not None else
+                    [('*', e) for e in
+                     (f.index.elements
+                      if isinstance(f.index, gimple_ctypes.TupleExpr)
+                      else [f.index])])
+        f = f.obj
+    if not isinstance(f, gimple_ctypes.MemberExpr):
+        return None
+    return _as_str(f.member), f.obj, brackets
+
+
+def _pointer_projection_type(gen, value, resolve, seen):
+    """`'Pointer[X]'` when `value`'s own syntax proves a pointer of element
+    X, else None.
+
+    The erased C word loses the pointee, so the proofs are the spellings
+    that NAME it: a `Pointer[X]` annotation or parameter, an identity cast
+    (`as_unsafe_any_origin`, `unsafe_mut_cast`, … — same address and type),
+    a `Span[X].as_ref()` / `.unsafe_ptr()`, an `unsafe_offset` of a proven
+    pointer, and a `bitcast[Y]` whose bracket names Y. One-STEP walks only,
+    the same rule `_projection_type` follows, because each step is a proof
+    and a chain of guesses is not.
+
+    `resolve` answers a LOCAL's proven type (and tracks its own `seen`), so
+    this composes with `_proven_local_types` without re-entering it."""
+    if isinstance(value, gimple_ctypes.IdentExpr):
+        ann = _param_ann_mojo_type(gen, value)
+        if ann is None:
+            ann = resolve(_as_str(value.name), seen)
+        ann = ann.strip() if isinstance(ann, str) else None
+        return ann if _is_pointer_mojo(ann) else None
+    if not isinstance(value, gimple_ctypes.CallExpr):
+        return None
+    parts = _call_member_parts(value)
+    if parts is None:
+        # A direct pointer constructor `Pointer[X](...)`: the bracket IS the
+        # type, so it is the strongest proof there is.
+        f = value.func
+        if (isinstance(f, gimple_ctypes.SubscriptExpr)
+                and isinstance(f.obj, gimple_ctypes.IdentExpr)
+                and _as_str(f.obj.name) in _POINTER_MOJO_BASES):
+            items = (f.index.elements
+                     if isinstance(f.index, gimple_ctypes.TupleExpr) else [f.index])
+            text = ', '.join(t for t in (_type_arg_text(x) for x in items) if t)
+            return f'{_as_str(f.obj.name)}[{text}]' if text else None
+        return None
+    member, recv, brackets = parts
+    if member in ('unsafe_bitcast', 'bitcast'):
+        text = None
+        for _bn, _bv in (brackets or []):
+            text = _type_arg_text(_bv)
+            if text:
+                break
+        if _is_pointer_mojo(text):
+            return text
+        return 'Pointer[%s]' % text if text else None
+    if member in _POINTER_IDENTITY_METHODS:
+        return _pointer_projection_type(gen, recv, resolve, seen)
+    if member in ('as_ref', 'unsafe_ptr'):
+        # `Span[X, o].as_ref()` / `.unsafe_ptr()` is a `Pointer[X]`; on a
+        # pointer receiver the same names are the identity.
+        span_t = None
+        if isinstance(recv, gimple_ctypes.IdentExpr):
+            span_t = (_param_ann_mojo_type(gen, recv)
+                      or resolve(_as_str(recv.name), seen))
+        if isinstance(span_t, str) and _mojo_base_of(span_t) in (
+                gimple_ctypes.ERASED_SPAN_STRUCTS):
+            elem = _mojo_first_arg(span_t)
+            return 'Pointer[%s]' % elem if elem else None
+        return _pointer_projection_type(gen, recv, resolve, seen)
+    if member in ('unsafe_offset', 'offset'):
+        return _pointer_projection_type(gen, recv, resolve, seen)
+    return None
+
+
+def _pointer_mojo_type(gen, expr):
+    """The `Pointer[...]` Mojo type `expr`'s own syntax proves, else None.
+
+    Read by the erased-pointer method lowering (`_lmc_pointer_word` and the
+    subscript store arms): a receiver carried as one `int64_t` still needs
+    its element size, and this is the only proof of it."""
+    return _pointer_projection_type(
+        gen, expr, lambda n, _s: _proven_local_mojo_type(gen, n), set())
+
+
 def _container_ann_type(ann):
     """The Mojo type an annotation NAMES when it is a container this proof
-    can project through (`List[X]`, `Span[X, origin]`), else None. Read with
-    a balanced trailing-bracket test rather than a `[^][]` regex: the element
-    of the list this exists for is itself a bracketed type
-    (`List[Span[T, origin]]`, std.builtin.sort's `_quicksort` stack)."""
+    can project through (`List[X]`, `Span[X, origin]`, and a POINTER
+    `Pointer[X, …]`), else None. Read with a balanced trailing-bracket test
+    rather than a `[^][]` regex: the element of the list this exists for is
+    itself a bracketed type (`List[Span[T, origin]]`, std.builtin.sort's
+    `_quicksort` stack)."""
     text = ann.strip()
-    for base in ('List', 'Span'):
+    for base in ('List', 'Span') + _POINTER_MOJO_BASES:
         if text.startswith(base + '[') and text.endswith(']'):
             inner = text[len(base) + 1:-1].strip()
             return '%s[%s]' % (base, inner) if inner else None
@@ -3870,9 +4061,14 @@ def _proven_local_types(gen) -> dict:
 
 def _projection_type(gen, value, resolve, seen):
     """The proven Mojo type of a local's initializer expression: a `List`
-    constructor (`_list_ctor_mojo_type`), or a ONE-STEP projection out of a
-    proven local container — `.pop()` and a non-slice subscript. Anything
-    else is not a proof, and returns None rather than a guess."""
+    constructor (`_list_ctor_mojo_type`), a POINTER the expression's own
+    syntax names (`_pointer_projection_type` — `span.as_ref()`, an identity
+    cast, an `unsafe_offset`), or a ONE-STEP projection out of a proven local
+    container — `.pop()` and a non-slice subscript. Anything else is not a
+    proof, and returns None rather than a guess."""
+    ptr_t = _pointer_projection_type(gen, value, resolve, seen)
+    if ptr_t:
+        return ptr_t
     if isinstance(value, gimple_ctypes.CallExpr):
         ct = _list_ctor_mojo_type(gen, value)
         if ct:
@@ -4007,6 +4203,128 @@ def _generic_paths_with_module(gen, source, module_src) -> dict:
     out = _generic_paths_for(gen)
     for _m in re.finditer(r'^def ([A-Za-z_]\w*)\s*\[', module_src or '', re.M):
         out.setdefault(_m.group(1), source)
+    return out
+
+
+#: The PRELUDE generic structs, `{base: declaring module}` — visible in every
+#: module without an import line, exactly like `GimpleGen._PRELUDE_GENERICS`
+#: for prelude generic FUNCTIONS. Kept beside `_param_struct_paths` (its only
+#: reader) rather than in the generator because nothing else may materialize
+#: them: registering `Span` in every module's `_imported_generic_structs` would
+#: change every field/return annotation site in the compile, and this table is
+#: read only when an ISOLATED INSTANTIATION unit is being built.
+_PRELUDE_STRUCT_MODULES = {'Span': 'std.collections.span'}
+
+
+def _param_struct_paths(gen, source, module_src, fn_name, arg_count) -> dict:
+    """{base name: source path} for every GENERIC STRUCT the callee's own
+    PARAMETER annotations mention, resolved through the callee MODULE's imports
+    (and through its own file).
+
+    The isolated instantiation TU is compiled from the template's text alone, so
+    a parameter annotation like `span: Span[T, origin]` — monomorphized to
+    `Span[Int64, MutOrigin]` — has no source for `Span` there and every mention
+    erases to the builtin `Span *`. `Span.unsafe_ptr()` then composed the
+    UNQUALIFIED `Span_unsafe_ptr`, which nothing defines (measured:
+    `U _Span_unsafe_ptr` from `_quicksort`'s object). Registering the struct's
+    source on that unit's generator is what lets its annotation materializer
+    (part 5's next step) reach the instance.
+
+    Only names the callee module can actually name are resolved, only capital
+    initials (a type), and nothing in the erased-word family (`Pointer`,
+    `Optional`, ... — those are never materialized, by design). An unresolvable
+    base is simply absent: the caller keeps the builtin erasure for it, exactly
+    as before."""
+    import elaborate
+    tmpl = elaborate.extract_fn_source(module_src, fn_name, arg_count=arg_count)
+    if not tmpl or '[' not in tmpl:
+        return {}
+    # The CALLEE module's own name, needed by `_find_generic_source` (it walks
+    # THAT module's `from M import Base` lines). `declaring_module_name` answers
+    # from the generator's own records, which an isolated instantiation (or a
+    # probe) may not have yet, so the caller-supplied source PATH is inverted
+    # through `_module_source_paths` as the second source.
+    decl = ''
+    try:
+        decl = elaborate.declaring_module_name(gen, module_src) or ''
+    except Exception:
+        decl = ''
+    if not decl and source:
+        import os as _os
+        _want = _os.path.abspath(str(source))
+        for _mk, _mkp in (getattr(gen, '_module_source_paths', None) or {}).items():
+            try:
+                if _os.path.abspath(str(_mkp)) == _want:
+                    decl = _mk
+                    break
+            except Exception:
+                continue
+    out: dict = {}
+    for _m in re.finditer(r'\b([A-Z]\w*)\s*\[', tmpl):
+        base = _m.group(1)
+        if base in out or base in gimple_ctypes.ERASED_WORD_STRUCTS:
+            continue
+        src = None
+        # The callee module's own file first (a struct declared beside the
+        # generic), then its own `from M import Base` hops, then the PRELUDE
+        # table (std's `Span` is visible everywhere without an import line, so
+        # no hop can name it).
+        if decl:
+            src = _module_declares_generic_struct(gen, decl, base)
+        if not src and decl:
+            for _m2 in _struct_import_hops(gen, decl, base):
+                src = _module_declares_generic_struct(gen, _m2, base)
+                if src:
+                    break
+        if not src and base in _PRELUDE_STRUCT_MODULES:
+            src = _module_declares_generic_struct(
+                gen, _PRELUDE_STRUCT_MODULES[base], base)
+        if src:
+            out[base] = src
+    return out
+
+
+def _module_declares_generic_struct(gen, module: str, base: str):
+    """`module`'s own source path when it declares `struct base[...]`, else None.
+
+    Deliberately NOT `gen._find_generic_source`: that one keeps a per-generator
+    `visited` guard for cycle protection, so a SECOND lookup of the same
+    (module, name) answers None — and this helper is asked once per callee, many
+    times in one compile. The question here is a plain "does this module declare
+    it", answered from the cached parse."""
+    try:
+        _p, _src, _mod = gen._parsed_import(module)
+    except Exception:
+        return None
+    if not _p or not _src:
+        return None
+    if gimple_ctypes.source_declares(_src, ['struct'], base, '['):
+        return _p
+    return None
+
+
+def _struct_import_hops(gen, module: str, base: str):
+    """The modules `module`'s own `from M import Base` lines name for `base`
+    (one hop), as module names — the re-export shape std uses to publish a
+    struct from a private submodule."""
+    try:
+        _p, _src, _mod = gen._parsed_import(module)
+    except Exception:
+        return []
+    if not _src:
+        return []
+    out = []
+    try:
+        _fi = gimple_ctypes._scan_from_imports_flat(_src)
+    except Exception:
+        return out
+    _j = 0
+    while _j < len(_fi):
+        _fmod = _fi[_j]
+        _fnames = _fi[_j + 1]
+        _j += 2
+        if gimple_ctypes.name_in_import_list(_fnames, base):
+            out.append(_fmod)
     return out
 
 
@@ -4195,7 +4513,9 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
             info = el.elaborate_generic_call(
                 module_src, g, type_args, arg_count=len(arg_pairs),
                 origin_module=elaborate.declaring_module_name(gen, module_src),
-                generic_paths=_generic_paths_with_module(gen, source, module_src))
+                generic_paths=_generic_paths_with_module(gen, source, module_src),
+                generic_struct_paths=_param_struct_paths(
+                    gen, source, module_src, g, len(arg_pairs)))
             if info:
                 gen._refine_generic_return_type(
                     info, module_src, g, type_args, len(node.args),
@@ -4290,7 +4610,9 @@ def _elaborate_generic_call(gen, node: gimple_ctypes.CallExpr):
                 arg_mojo_types=[_inferred_arg_mojo_type(gen, a, ct)
                                 for a, (ct, _) in zip(node.args, arg_pairs)],
                 generic_paths=_generic_paths_with_module(
-                    gen, source, module_src))
+                    gen, source, module_src),
+                generic_struct_paths=_param_struct_paths(
+                    gen, source, module_src, g, len(node.args)))
     except RuntimeError:
         # The nested-async-in-a-generic guard above raises RuntimeError
         # deliberately — an honest refusal, not a "try something else"
@@ -4448,6 +4770,14 @@ def _materialize_generic_struct_mentions(gen, ann: str) -> str:
         for _m in re.finditer(r'\b([A-Za-z_]\w*)\s*\[', _out):
             _base = _m.group(1)
             if _base not in gen._imported_generic_structs:
+                continue
+            # A base this codegen models as an ERASED WOULD-BE word everywhere
+            # (`Pointer`, `Optional`, ...) is never materialized as a real
+            # struct here: every other site reads the word, so a struct would
+            # disagree with them. `gimple_ctypes.ERASED_WORD_STRUCTS` is the one
+            # table, shared with `elab_intu`'s in-TU route (which has always
+            # declined these) — the two routes must decline the same bases.
+            if _base in gimple_ctypes.ERASED_WORD_STRUCTS:
                 continue
             _close = gimple_exprtypes._matching_bracket(_out, _m.end() - 1)
             if _close is None:
@@ -4633,7 +4963,7 @@ def _ensure_generic_struct(gen, base_name: str, type_args: list) -> str | None:
             f"{type(e).__name__}: {e}")
         gimple_ctypes._debug_note('generic struct elaboration failed')
         info = None
-    return _register_generic_struct(gen, base_name, info)
+    return _register_generic_struct(gen, base_name, info, type_args)
 
 
 def _elaborate_generic_struct_call(gen, node: gimple_ctypes.CallExpr):
@@ -4695,16 +5025,27 @@ def _is_downcast_witness(e):
     return elaborate.is_downcast_witness_diagnostic(e)
 
 
-def _register_generic_struct(gen, base_name, info):
+def _register_generic_struct(gen, base_name, info, type_args=None):
     """The registration half of `_ensure_generic_struct`, split out so the
     INFERRED constructor path (`Struct(...)` with no bracket arguments) can
     reuse it verbatim rather than re-implementing the layout/method/link-line
     bookkeeping. `_ensure_generic_struct` is now the `Base[Args](...)` spelling
     of exactly this, plus the template lookup and the concrete-type-argument
-    guard."""
+    guard.
+
+    `type_args` is the concrete argument list when the caller knows it, and is
+    recorded for the erased fat-pointer family only
+    (`gen._erased_struct_instances`), which is the map a receiver cast reads to
+    dispatch an erased `Span *` to a materialized instance's method."""
     if not info:
         return None
     name = info['name']
+    # Which family this base belongs to, needed BOTH inside the registration
+    # block below (the narrowed refusal) and after it (the erased-instance
+    # record), so it is computed once here rather than only on the first
+    # registration of an instance — a second `_ensure_generic_struct` call for
+    # the same name skips the block entirely.
+    _erased = _as_str(base_name) in gimple_ctypes.ERASED_SPAN_STRUCTS
     if name not in gen.struct_field_types:
         # A method's C symbol is what the TU DEFINED, read back with `nm`
         # (`elaborate._defined_symbols`), and not a name composed here. That
@@ -4786,11 +5127,42 @@ def _register_generic_struct(gen, base_name, info):
         _seen_names: dict = {}
         for _mn, _r, _p in info['methods']:
             _seen_names[_mn] = _seen_names.get(_mn, 0) + 1
-        if _ambiguous or any(c > 1 for c in _seen_names.values()):
+        # The all-or-nothing duplicate-name refusal, with ONE family exempt:
+        # the erased fat-pointer structs (`Span`/`ImmSpan`/`MutSpan`/
+        # `StringSlice`, `gimple_ctypes.ERASED_SPAN_STRUCTS`). Their instance
+        # type is erased to `Span *` everywhere, so a registered method whose
+        # receiver is that pointer is ABI-correct — which is what makes the
+        # `Span` runtime methods usable at all (part 5 of
+        # CODEGEN_prelude_sort_is_not_resolved: `as_ref`, `unsafe_get`,
+        # `unsafe_swap_elements`, `unsafe_ptr` each occur ONCE, while
+        # `__init__`/`__getitem__`/`__iter__`/... are overloaded and stay
+        # unregistered below, exactly as the refusal would have left them).
+        # Every other base keeps the refusal byte for byte: registering an
+        # overloaded name there is what produced the measured
+        # `too many arguments to function 'FormatStruct_..._params'`.
+        if (_ambiguous or any(c > 1 for c in _seen_names.values())) and not _erased:
             return None
         _registered: dict = {}
         for mname, ret, ps in info['methods']:
             _base = f"{name}_{mname}"
+            if _erased and (_seen_names.get(mname, 0) > 1 or mname in _ambiguous):
+                # An overloaded method's instance symbol cannot be chosen from
+                # this module's erased view (that is the whole reason for the
+                # refusal above), so it is NOT registered: a call site that
+                # composes the unsuffixed name then finds nothing, which is the
+                # honest state, rather than dispatching to the wrong arity.
+                #
+                # ONE exception, and it is the one the CONSTRUCTOR path needs:
+                # `__new__` is composed unsuffixed by every `Span(...)`
+                # construction, and an erased struct's object defines exactly
+                # ONE such symbol even when the source overloads it (measured on
+                # std's `Span`: one `…___new`). Registering it when — and only
+                # when — the object's own symbol set has a single match keeps
+                # the no-guess rule: two symbols stay unregistered.
+                _new_cands = sorted(s for s in _norm
+                                    if s == _base or s.startswith(_base + '_'))
+                if mname != '__new__' or len(_new_cands) != 1:
+                    continue
             _cands = sorted(s for s in _norm
                             if s == _base or s.startswith(_base + '_'))
             if not _cands:
@@ -4816,8 +5188,28 @@ def _register_generic_struct(gen, base_name, info):
                     f"({', '.join([name + ' *'] + list(_ps)) or 'void'});")
             if decl not in gen._elaborated_externs:
                 gen._elaborated_externs.append(decl)
+    if (_erased and type_args is not None):
+        # The erased-receiver dispatch table: `(base, args) -> instance cname`.
+        # A `Span[T, o]` PARAMETER stays the builtin `Span *` (the ABI every
+        # call site already uses), so the only way a method call on it can
+        # reach the materialized body is this record — see part 5's steps 4-6.
+        _ei = getattr(gen, '_erased_struct_instances', None)
+        if _ei is None:
+            _ei = {}
+            gen._erased_struct_instances = _ei
+        _ei.setdefault((_as_str(base_name), tuple(str(a) for a in type_args)), name)
     if info['object'] not in gen._link_objects:
         gen._link_objects.append(info['object'])
+    # The objects this instance's own methods call (a struct method that
+    # materialized another generic struct): its `.o` only declares them. Without
+    # this the Span instance materialized for a `Span *` parameter never reached
+    # the top-level link line — measured as 0 Span symbols defined with three
+    # undefined.
+    for _nobj in info.get('nested_objects') or ():
+        if _nobj and _nobj not in gen._link_objects:
+            gen._link_objects.append(_nobj)
+            if str(_nobj).endswith('.cpp.o'):
+                gen._link_needs_cxx = True
     cpp_obj = info.get('cpp_object')
     if cpp_obj is not None and cpp_obj not in gen._link_objects:
         gen._link_objects.append(cpp_obj)
@@ -4876,7 +5268,17 @@ def _coerce_span_args(gen, params, arg_pairs, span_proofs=None):
             build.assign(gen, _data, f"{val}->data")
             _len = gen._new_temp('int64_t')
             build.assign(gen, _len, f"{val}->len")
-            build.assign(gen, f"{sp}->_data", f"(char *) {_data}")
+            # The cast must be materialized into its OWN temp before the
+            # field store: `-fgimple` rejects a cast expression as the RHS
+            # of a COMPONENT_REF store ("non-register as LHS of unary
+            # operation"), which is exactly what this comment has said since
+            # the cast was restored — only the spelling had it inline
+            # (`_span->_data = (char *) _data;`), and it started being
+            # rejected once the List->Span conversion's data temp became a
+            # real `int64_t *` register (measured on
+            # test/builtin/test_sort.mojo's `sort[stable=True](list, …)`).
+            _data_c = gen._cast('char *', _data)
+            build.assign(gen, f"{sp}->_data", f'{_data_c}')
             build.assign(gen, f"{sp}->_len", _len)
             arg_pairs[i] = ('Span *', sp)
         elif gimple_ctypes.TypeLattice.is_word(ctype) and span_proofs is not None and span_proofs[i]:

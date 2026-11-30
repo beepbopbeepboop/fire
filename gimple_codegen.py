@@ -2138,6 +2138,17 @@ class GimpleGen:
         self._struct_cname_by_home: dict = {}
         self._struct_qualified_cnames: set = set()
         self._struct_home_by_id: dict = {}
+        # THIS instance's own `from M import NAME` homes: the module each bare
+        # name in THIS module's own from-imports means. Deliberately NOT
+        # shared with a nested temp_gen (the sibling `_imported_*` tables are):
+        # the whole point is that only the importing module's own lines decide
+        # what its bare names mean, so a sibling's import of a same-named
+        # class must not answer for it. Filled by
+        # `_register_imported_generic_structs`'s own statement walk; read by
+        # `emit_calls`' bare-struct-constructor branch to pick the class the
+        # importing module actually asked for (bugs/CODEGEN_import_name_
+        # resolves_to_a_same_named_class_elsewhere.md).
+        self._own_imported_struct_home: dict = {}
         # Compiler-pre-seeded AST/runtime layouts (e.g. IfStmt, Parser) that
         # register their C name for the compiler's home even without a
         # StructDef node in this compile unit. If a sibling module's StructDef
@@ -4810,7 +4821,8 @@ class GimpleGen:
     # we don't model implicit prelude imports"). Without this, a file that uses
     # e.g. `alloc[T](...)` without `from std.memory import alloc` never
     # registers it in _imported_generics, so the call silently stubs to 0.
-    _PRELUDE_GENERICS = {'alloc': 'std.memory.unsafe_pointer'}
+    _PRELUDE_GENERICS = {'alloc': 'std.memory.unsafe_pointer',
+                         'sort': 'std.builtin.sort'}
 
     # ── Generator codegen (Milestone B: narrow C++20-coroutine path) ───────
     #
@@ -5228,18 +5240,28 @@ class GimpleGen:
            as before: those name compiler-internal tables whose real boxed
            pointer representation this codegen must preserve even when the
            owning module's own scan froze an int64_t placeholder.
-        2. Otherwise a SCALAR own-conclusion (`int64_t`, `double`,
-           `_Bool`, `char *`) wins unconditionally — including over a
-           foreign homonym's NON-container pointer cdecl ('char *',
-           struct pointers). This is the narrowing that fixes the
-           homonym class: the old code deferred to ANY pointer-shaped
-           cdecl, so a foreign module's string global silently
-           re-typed this module's own assignment.
-        3. A non-scalar own-conclusion (a real pointer the overlay
-           recorded itself — e.g. gen_module_impl's late reconcile loop
-           mirrors widened callee-return pointer types into the overlay)
-           defers to the shared cdecl when one exists, else uses its own
-           value — byte-for-byte the prior behavior.
+        2. Otherwise an own-conclusion that is NOT a pointer (`int64_t`,
+           `double`, `_Bool`, `char *` -- and every other non-pointer
+           spelling this file emits, `int`/`float`/`uint8_t`) wins
+           unconditionally — including over a foreign homonym's
+           NON-container pointer cdecl ('char *', struct pointers). This is
+           the narrowing that fixes the homonym class: the old code
+           deferred to ANY pointer-shaped cdecl, so a foreign module's
+           string global silently re-typed this module's own assignment.
+           The 2026-11-30 widening from `is_py_scalar` to "not a pointer"
+           is what covers the narrow C spellings: `a.py`'s
+           `COUNT: int = 3` had its own store coerced to `b.py`'s `Tag *`
+           because `int` is not one of the four py-scalar names and fell
+           through to rule 3's old unconditional `return cdecl`.
+        3. A non-pointer rule 2 cannot answer (its own conclusion IS a
+           pointer) defers to the shared cdecl ONLY when that entry is a
+           non-container POINTER — a real pointer the overlay recorded
+           itself (gen_module_impl's late reconcile loop mirrors widened
+           callee-return pointer types into BOTH tables, so there agreeing
+           is a no-op) — and otherwise keeps its own value. Before
+           2026-11-30 it returned the shared entry unconditionally, so a
+           foreign module's `int64_t`/`int` conclusion re-typed this
+           module's own struct-pointer global (the doc's remaining item).
         4. A non-dispatch CONTAINER own-conclusion (`MojoDict *` /
            `MojoList *` / `MojoSet *`) boxes to `int64_t` even when a
            shared cdecl entry exists, PROVIDED that entry is not itself a
@@ -5285,8 +5307,25 @@ class GimpleGen:
         if (cdecl is not None and TypeLattice.ends_in_star(cdecl)
                 and (TypeLattice.is_set(cdecl) or TypeLattice.is_dict(cdecl) or TypeLattice.is_list(cdecl))):
             return cdecl
-        if TypeLattice.is_py_scalar(own):
+        # Rule 2, WIDENED 2026-11-30 (the homonym-global type bug, fixed in f3d11d7a3):
+        # an own-conclusion that is NOT a pointer wins over the shared cdecl for
+        # EVERY such kind, not only the py-scalar four. `is_py_scalar` covers
+        # `int64_t`/`double`/`_Bool`/`char *`, and the narrowing left every
+        # other value kind — the narrow C spellings this file also emits,
+        # `int`/`float`/`uint8_t`, and a `Mojo*` handle the late reconcile
+        # widened — falling through to the rule below, which returned the
+        # shared `cdecl` whenever it differed. Measured on the two-module
+        # homonym fixture (`a.py` `COUNT: int = 3`, `b.py` `COUNT: Tag =
+        # Tag("z")`): the owner's own field is declared `int` from THIS rule,
+        # while its own top-level store took `Tag *` from the fall-through
+        # and gcc rejected the unit — `assignment to 'int' from 'Tag *' makes
+        # integer from pointer without a cast`. The doc's own remaining item is
+        # the mirror (`own` a struct pointer, the shared entry `int64_t`),
+        # fixed by rule 3's narrowing below.
+        if not TypeLattice.ends_in_star(own):
             return own
+        # A non-dispatch CONTAINER own-conclusion whose shared cdecl is
+        # absent OR non-container boxes to `int64_t` (below).
         if ((TypeLattice.is_set(own) or TypeLattice.is_dict(own) or TypeLattice.is_list(own))
                 and not (cdecl is not None
                          and (TypeLattice.is_set(cdecl) or TypeLattice.is_dict(cdecl) or TypeLattice.is_list(cdecl)))
@@ -5311,11 +5350,16 @@ class GimpleGen:
         # `BOOL: Type`): the homonym's cdecl must not re-type this module's own global. The
         # field is declared from this same rule, so the field and every store agree
         # (bugs/GIR_type_solver_precision.md, 4.6 step 4b).
-        if (cdecl is not None and cdecl != own
-                and TypeLattice.ends_in_star(own) and TypeLattice.ends_in_star(cdecl)
-                and not _is_c_container(own) and not _is_c_container(cdecl)):
-            return own
-        return cdecl if cdecl is not None else own
+        #
+        # The final `return own` is rule 3's 2026-11-30 narrowing (bugs/CODEGEN_global_c_type_
+        # depends_on_shared_state.md's remaining item). It used to be
+        # `return cdecl if cdecl is not None else own`, so a foreign module's NON-POINTER
+        # conclusion — `int64_t` from its own scan, or a narrow `int` — re-typed this
+        # module's struct-pointer global. Rules 1 and 4 have already taken every container
+        # answer, and the guard above takes the different-pointer case, so what is left is
+        # exactly "the shared entry is not a pointer this module can be described by": the
+        # owner's own conclusion is the only source left that can be right about it.
+        return own
 
     def _module_global_field_type(self, module: str, name: str) -> tuple[str, str] | None:
         """The `(c_type, mojo_type)` that module `module`'s OWN globals struct

@@ -19,6 +19,7 @@ import os
 import re
 import tempfile
 import subprocess
+import sys
 
 import cas
 from build_config import find_gcc, find_gxx
@@ -951,6 +952,82 @@ _IN_PROGRESS: set = set()
 ELAB_DEPTH: list = [0]
 
 
+#: `module name -> CAS object path` for the modules an ISOLATED instance unit
+#: imports (or '' when the module could not be built). Keyed by
+#: `cas.instantiation_key`, so a compiler change or a module change busts it.
+_INSTANCE_MODULE_OBJECTS: dict = {}
+
+
+def _instance_import_modules(import_text: str) -> list:
+    """The modules an instance unit's import text names, in order, deduped."""
+    out = []
+    for _m in re.finditer(r'(?m)^from\s+([\w.]+)\s+import\b', import_text or ''):
+        _mod = _m.group(1)
+        if _mod not in out:
+            out.append(_mod)
+    return out
+
+
+def _instance_module_object(gen, module: str, gcc: str):
+    """The CAS object for `module` compiled STANDALONE, or None.
+
+    An isolated instantiation unit carries only its home module's import LINES,
+    so a plain call to an imported function binds to that module's own symbol —
+    and nothing in the program defines it, because the only importer is a module
+    whose code exists nowhere but inside this instance unit (measured: the
+    `Sort` chain's Span instance calls `std_bit_mask_splat_5a67e9` /
+    `debug_assert` / `unsafe_memcpy`, none of which any translation unit
+    defined). Compiling the module on its own and linking that object is the
+    same answer the root's own inline import gives, one level down.
+
+    Deliberately narrow: only the modules the unit's (already narrowed) import
+    text names, one object each, memoised in `_INSTANCE_MODULE_OBJECTS` and in
+    the CAS by module path + compiler fingerprint. A module that does not
+    compile yields None and the caller keeps today's behaviour (a dangling
+    extern) rather than failing the instantiation.
+
+    `build_stdlib_dylib` is imported INSIDE the builder: it imports
+    `gimple_codegen`, which imports this module, so a module-level import would
+    be a cycle."""
+    src_path = ''
+    src_text = ''
+    try:
+        src_path, src_text, _mn = gen._parsed_import(module)
+    except Exception:
+        return None
+    if not src_path or not src_text:
+        return None
+    try:
+        key = cas.instantiation_key(
+            'instance-module-object\x1f' + module + '\x1f' + str(src_path),
+            {}, None, gcc, _OBJ_FLAGS)
+    except Exception:
+        return None
+    if key in _INSTANCE_MODULE_OBJECTS:
+        return _INSTANCE_MODULE_OBJECTS[key] or None
+
+    def build():
+        import build_stdlib_dylib as _bsd
+        _c = _bsd.compile_module_to_c(src_text, src_path,
+                                      module.replace('.', '_'))
+        _wd = tempfile.mkdtemp(prefix='mojo_modobj_')
+        _cf = os.path.join(_wd, 'm.c')
+        _of = os.path.join(_wd, 'm.o')
+        with open(_cf, 'w') as _f:
+            _f.write(_c)
+        subprocess.run([gcc, *_OBJ_FLAGS, '-c', '-o', _of, _cf], check=True)
+        with open(_of, 'rb') as _f:
+            return _f.read()
+
+    try:
+        _path, _hit = cas.get_or_build(key, '.o', build)
+    except Exception:
+        _INSTANCE_MODULE_OBJECTS[key] = ''
+        return None
+    _INSTANCE_MODULE_OBJECTS[key] = _path
+    return _path
+
+
 def _sibling_fingerprints(template_src: str, generic_paths) -> list:
     """(name, source digest) for each generic FUNCTION in `generic_paths` that
     `template_src` calls — bracketed (`ident[7](x)`) or bare (`ident(x)`) —
@@ -981,7 +1058,8 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
                 gcc: str = None, nested_defs: list = None,
                 renames: list = None, conformance_bases: dict = None,
                 origin_module: str = None, generic_paths: dict = None,
-                links_out: list = None, import_text: str = '') -> tuple:
+                links_out: list = None, import_text: str = '',
+                generic_struct_paths: dict = None) -> tuple:
     """Instantiate template_src for type_args, via the shared CAS.
     Returns (mangled_name, object_path_or_None, hit, cpp_object_path_or_None)
     — both object results are PATHS into the CAS (cas.get_or_build's own
@@ -1014,6 +1092,16 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
     callee's source digest is folded into the key (`_sibling_fingerprints`);
     a template with no such call keeps its exact key and builds exactly as
     before, with nothing reported.
+
+    `generic_struct_paths` ({base name: source path}) are the GENERIC STRUCTS
+    the template's own PARAMETER annotations mention, so the isolated unit can
+    materialize them instead of erasing each mention to its builtin C type (an
+    erased `Span[Int, MutOrigin]` parameter kept the unqualified
+    `Span_unsafe_ptr` call and nothing defined it; part 5 of
+    CODEGEN_prelude_sort_is_not_resolved). Registered on the unit's generator
+    before it compiles, and folded into the CAS key with their source digests —
+    the same reasoning as `_sibling_fingerprints`, because a changed struct
+    source changes the unit's meaning without changing its text.
 
     `cpp_object_path` is non-None exactly when the instantiated template
     contains a nested `async def`/generator this codegen compiles to a real
@@ -1118,6 +1206,17 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         _sib_extra = ('siblings_v1', tuple(_sib))
         _nested_extra = ((_nested_extra, _sib_extra) if _nested_extra is not None
                          else _sib_extra)
+    # The generic STRUCTS this template's parameter annotations mention: their
+    # NAMES are registered on the unit's generator (the unit's text does not
+    # change — the annotation text is already in it), so the key must cover them
+    # and their sources or a changed struct source would replay a stale object.
+    _gs_paths = dict(generic_struct_paths or {})
+    if _gs_paths:
+        _gs_items = tuple(sorted(
+            (str(_k), cas.file_digest(_v)) for _k, _v in _gs_paths.items()))
+        _gs_extra = ('generic_structs_v1', _gs_items)
+        _nested_extra = ((_nested_extra, _gs_extra) if _nested_extra is not None
+                         else _gs_extra)
     if import_text:
         # The unit's imports are part of its text, so they are part of its key, and
         # they lead the unit: a call to an imported name binds to the real import.
@@ -1225,6 +1324,15 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
             # The caller's generic templates, so a bracketed call to one of them
             # inside this body is elaborated here rather than stubbed to 0.
             gen._sibling_generic_paths = dict(generic_paths)
+        if _gs_paths:
+            # The generic STRUCTS the template's own PARAMETER annotations name,
+            # so this unit can materialize a mention instead of erasing it to the
+            # builtin C type. Registered on the unit's generator, not spliced
+            # into its text: the annotation is already written in the text, and
+            # what was missing was the SOURCE that makes `Span[...]` an
+            # elaborable struct here (an erased `Span` parameter left the
+            # unqualified `Span_unsafe_ptr` call with nothing defining it).
+            gen._imported_generic_structs.update(_gs_paths)
         c = gen.gen_module(Parser(py_tokenize(concrete)).with_filename(mfile).parse_module())
         # The defining unit's OWN return decision for the instantiated
         # function (an annotation, or the body's inferred type when the
@@ -1236,10 +1344,32 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # diagnostics travel with the object so a caller that calls the method can raise.
         _asserts_bytes['data'] = json.dumps(
             dict(getattr(gen, '_deferred_method_asserts', None) or {}), sort_keys=True).encode()
-        if _sib:
-            # Every object this body's nested instantiations produced: the caller
-            # links them, because this `.o` only declares the callees.
-            _links_data['links'] = json.dumps(list(gen._link_objects)).encode()
+        # Every object this body's nested instantiations produced: the caller
+        # links them, because this `.o` only declares the callees. Recorded for
+        # EVERY unit, EMPTY list included, so a missing `.links` sidecar means
+        # "never recorded" rather than "no dependencies" — the hit path below
+        # rebuilds such an entry once, which is what keeps a unit that
+        # materialized a generic STRUCT (a `Span[X, o]` parameter annotation,
+        # part 5's step 4) from silently losing its dependency object (measured:
+        # 0 Span symbols defined, three undefined).
+        # The imported MODULES this unit calls into (see
+        # `_instance_module_object`): their own objects define the externs the
+        # unit declares. Appended here, before the `.links` sidecar is written,
+        # so the caller links them transitively like any other dependency.
+        for _imod in _instance_import_modules(import_text):
+            _iobj = _instance_module_object(gen, _imod, gcc)
+            if _iobj and _iobj not in gen._link_objects:
+                gen._link_objects.append(_iobj)
+        _links_data['links'] = json.dumps(list(gen._link_objects)).encode()
+        # `MOJO_LINKS_DEBUG=1` traces what each unit says it must link: the
+        # identity of the generator that produced the list and its contents, so
+        # a dependency that never reaches a caller can be followed from the unit
+        # that was supposed to record it (part 5 of
+        # CODEGEN_prelude_sort_is_not_resolved). Inert without the variable.
+        if os.environ.get('MOJO_LINKS_DEBUG'):
+            sys.stderr.write('BUILD %s gen=%s nobj=%d links=%r\n' % (
+                mangled[:36], hex(id(gen)), len(gen._link_objects),
+                [str(x).split('/')[-1][:10] for x in gen._link_objects]))
         cfile, ofile = os.path.join(wd, mangled + '.c'), os.path.join(wd, mangled + '.o')
         with open(cfile, 'w') as f:
             f.write(c)
@@ -1305,17 +1435,45 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
                 f'elaborator expansion is {ELAB_DEPTH[0]} levels deep - '
                 f'infinite recursion?')
         obj, hit = cas.get_or_build(key, '.o', build)
-        if _sib:
-            if hit and cas.lookup(key, '.links') is None:
-                # A `.o` with no link record (a crash between the two publishes,
-                # or an entry from before the record existed): the object alone
-                # cannot say what it must link against, so build it again.
-                obj = cas.publish(key, '.o', build())
-            if 'links' in _links_data:
-                cas.publish(key, '.links', _links_data['links'])
-            if links_out is not None:
-                with open(cas.lookup(key, '.links'), 'rb') as f:
-                    links_out.extend(json.loads(f.read().decode()))
+        if hit and cas.lookup(key, '.links') is None:
+            # A `.o` with no link record (a crash between the two publishes, or an
+            # entry from before the record existed): the object alone cannot say
+            # what it must link against, so build it again. Every entry built from
+            # now on carries the sidecar, empty included, so this costs one
+            # rebuild per object once.
+            obj = cas.publish(key, '.o', build())
+        if 'links' in _links_data:
+            cas.publish(key, '.links', _links_data['links'])
+        if links_out is not None:
+            _links_path = cas.lookup(key, '.links')
+            if _links_path is not None:
+                # The TRANSITIVE closure, not just this unit's own list: a
+                # dependency's own `.links` names what IT needs, and nothing
+                # else flattens that (the caller adds one level). Without the
+                # closure a materialized struct's object stayed one hop away
+                # from the root's link line — measured: the Span instance object
+                # was reachable only through `sort`'s dependency list, so the
+                # program defined 0 Span symbols and left three undefined.
+                with open(_links_path, 'rb') as f:
+                    _roots = json.loads(f.read().decode())
+                _seen_links = set()
+                _queue = [str(x) for x in _roots]
+                while _queue:
+                    _lo = _queue.pop(0)
+                    _lkey = os.path.splitext(os.path.basename(_lo))[0]
+                    if _lkey in _seen_links:
+                        continue
+                    _seen_links.add(_lkey)
+                    if _lo not in links_out:
+                        links_out.append(_lo)
+                    _ldep = cas.lookup(_lkey, '.links')
+                    if _ldep is None:
+                        continue
+                    try:
+                        with open(_ldep, 'rb') as f:
+                            _queue.extend(str(x) for x in json.loads(f.read().decode()))
+                    except Exception:
+                        continue
         if not hit:
             # First build of this instantiation, and it genuinely needed a
             # coroutine unit: publish it now (build() already ran above).

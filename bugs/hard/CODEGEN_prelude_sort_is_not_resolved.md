@@ -20,6 +20,49 @@ called it inside a generic and only failed `gcc -c` once that generic was really
 
 ## Status
 
+**2026-11-30 — step 2 LANDED: the real `std.builtin.sort` runs. Parts 5 and 7 are fixed and their docs deleted.**
+
+The Done-when program prints `1`, with no `unavailable in compiled mode` anywhere:
+
+    def main():
+        var p = List(length=3, fill=0)
+        p[0] = 3; p[1] = 1; p[2] = 2
+        sort(p)
+        print(p[0])
+
+Two independent last pieces, both now measured:
+
+1. **Part 5 — the `Span` instance and `Pointer[T]`'s runtime API.** The chain
+   already elaborated and linked, but `array = span.as_ref()` is a `Pointer[T]`
+   ERASED to one `int64_t`, and `unsafe_offset`/`unsafe_take_pointee`/
+   `unsafe_write`/`unsafe_write_move_from`/`swap_pointees` on that word were
+   the codegen's SILENT stubs, so the sort linked, ran, said nothing and left
+   the list byte-identical. `Span.as_ref` itself returned `(int64_t *)0`,
+   because `Pointer[T](to=self._data[unsafe_offset=0])` dropped the keyword.
+   The fixes: `emit_resolve._pointer_projection_type`/`_pointer_mojo_type`
+   prove a `Pointer[...]` from syntax (annotation, identity cast, Span
+   `as_ref`/`unsafe_ptr`, `unsafe_offset`, `bitcast[Y]`), `emit_methods`
+   `_pointer_element_address` + `_lmc_pointer_word` + the `unsafe_*` arms in
+   `_lower_pointer_method` lower the real loads/stores, and the `to=`
+   constructor answers the ELEMENT ADDRESS. That reduced the undefined
+   symbols on the sort's link set from `_std_bit_mask_splat_5a67e9`,
+   `_debug_assert`, `_Span_unsafe_ptr`, `_Span_…___new`, `_unsafe_memcpy` to
+   none.
+2. **Part 7 — registration.** `'sort': 'std.builtin.sort'` in
+   `_PRELUDE_GENERICS`, so the bare prelude name elaborates the one-argument
+   overload.
+
+Tests: `test_gimple.py::test_prelude_sort_runs_the_real_sort` (the program
+above, linked through `compile_linked`, stdout exactly `1`, no stub message)
+and `test_prelude_sort_without_import_runs_the_real_sort` (the old
+honest-stub contract, updated as part 7 required).
+
+Still NOT in scope here, unchanged: the two-argument `Some[def(T, T) -> Bool]`
+comparator call form (`counter.mojo:948`), and the variadic
+`List[Int](3, 1, 2)` constructor's run-time `IndexError`. The
+`{fill = …}` struct-literal spelling (`test/memory/test_alloc.mojo`) still
+lowers as a dict, so an `unsafe_write` of one is a raw word store.
+
 **2026-11-20 (round 5) — container projection landed: `_quicksort`'s helper chain now elaborates; Span runtime methods are the open gap.**
 
 - *Step 1 of the recorded next step landed.* `emit_resolve._proven_local_types`
@@ -221,9 +264,11 @@ reason recorded in its place) lets the existing weak definition stand. Every pro
 the prelude `sort` without an import now gets the same answer as the imported spelling instead
 of a linker error.
 
-Pinned by `test_gimple.py::test_prelude_sort_without_import_is_an_honest_stub`: the program above
-builds, runs, prints the stub message and `5`, and the generated C contains no
-`void sort(...)` declaration-only stub. Verified additionally by gcc-linking and running the
+Pinned at the time by `test_gimple.py::test_prelude_sort_without_import_runs_the_real_sort`
+(under its then-name): the program above builds, runs, prints the stub message and `5`, and the
+generated C contains no `void sort(...)` declaration-only stub. That contract is superseded by
+the 2026-11-30 entry above — the test keeps the same name and now asserts the REAL sort.
+Verified additionally by gcc-linking and running the
 emitted C directly. The one stdlib caller, `std/collections/counter.mojo` (`most_common`),
 still single-unit compiles (`build_stdlib_dylib.compile_module_to_c`, 660086 bytes of C, 0.7 s)
 and now carries the weak `sort` definition instead of the declaration-only stub.
@@ -307,7 +352,9 @@ Both delegate to the private helpers `_insertion_sort` (34), `_quicksort_partiti
 4. `gimple_codegen.py:4574`: add `'sort': 'std.builtin.sort'` to `_PRELUDE_GENERICS`. Only now
    does the bare name elaborate the real sort instead of the stub.
 5. Quick tests (the only gate this lane runs): the `infer_type_args` unit test from step 1, and
-   the Done-when program below. `test_gimple.py` next to `test_prelude_sort_without_import_is_an_honest_stub`.
+   the Done-when program below. `test_gimple.py` next to
+   `test_prelude_sort_without_import_runs_the_real_sort` (whose step-1 stub contract became
+   "the real sort runs" on 2026-11-30).
 
 *Stop condition for step 2.* If step 3 shows the helper chain needs a feature larger than
 `Span`/`List` (for example the `Some[def]` comparator on the 1-arg path, or `origin` parameters
@@ -340,8 +387,9 @@ which then fails with `invalid conversion in gimple call` at `std/collections/co
 
 ## Done when
 
-`test_gimple.py::test_prelude_sort_without_import_is_an_honest_stub` passes (the step-1 contract,
-landed 2026-11-19), and a test next to it builds and runs
+`test_gimple.py::test_prelude_sort_without_import_runs_the_real_sort` passes (its step-1 honest
+stub contract, landed 2026-11-19, was updated to the real sort on 2026-11-30 — see Status), and a
+test next to it builds and runs
 
     def main() raises:
         var p = List(length=3, fill=0)

@@ -5080,9 +5080,71 @@ def _class_attr_callable_call(gen, node):
     return gen._lower_fnptr_call_value('void *', gen._cast('void *', _fv), node, 'int64_t')
 
 
+def _erased_span_local_receiver(gen, node):
+    """`(ctype, value)` for a method call whose receiver is a LOCAL whose
+    proven Mojo type is an erased fat-pointer mention (`Span[X, o]`), else None.
+
+    Such a local is a BOXED WORD at the C level — `var interval = stack.pop()`
+    from a `List[Span[T, origin]]` is an `int64_t` slot holding the span header —
+    so `interval.unsafe_ptr()` reached the word-receiver stub and emitted
+    `/* int64_t.unsafe_ptr() stubbed */`, leaving `Span_unsafe_ptr` (the builtin
+    name nothing defines) in the caller's reference set. The proof of the local's
+    type is the whole difference between a stub and the materialized instance's
+    real method: cast the word to the instance pointer and lower it as an
+    ordinary struct-method call on the instance's cname, which composes
+    `{instance}_{method}` exactly as a `Span *` receiver does.
+
+    Only fires where the unit knows the struct's source
+    (`_imported_generic_structs`, an isolated instantiation), so an ordinary
+    module keeps its existing lowering byte for byte."""
+    f = getattr(node, 'func', None)
+    obj = getattr(f, 'obj', None)
+    method = getattr(f, 'member', None)
+    if not isinstance(obj, gimple_ctypes.IdentExpr) or not isinstance(method, str):
+        return None
+    name = _gmm_as_str(obj.name)
+    if not name or name in (gen.struct_field_types or {}):
+        return None
+    import mojo.backend_gimple.emit_resolve as _er
+    mt = _er._proven_local_mojo_type(gen, name)
+    if not isinstance(mt, str) or '[' not in mt:
+        return None
+    base = mt.split('[', 1)[0].strip()
+    if base not in gimple_ctypes.ERASED_SPAN_STRUCTS:
+        return None
+    if base not in (getattr(gen, '_imported_generic_structs', None) or {}):
+        return None
+    inner = mt[mt.find('[') + 1:]
+    if inner.endswith(']'):
+        inner = inner[:-1]
+    args = [a.strip() for a in gimple_ctypes._split_top_level_commas(inner)
+            if a.strip()]
+    if not args:
+        return None
+    for a in args:
+        if not gimple_exprtypes._is_concrete_type_arg(a):
+            return None
+    cname = gen._ensure_generic_struct(base, args)
+    if not cname:
+        return None
+    _wt, _wv = gen.lower_expr(obj)
+    ip = gen._ensure_local('int64_t', _wv)
+    tp = gen._new_temp(_gmm_as_str(cname) + ' *')
+    build.assign(gen, tp, '(%s *) %s' % (_gmm_as_str(cname), ip))
+    return (_gmm_as_str(cname) + ' *', tp)
+
+
 def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """Lower obj.method(args) — handles module calls, raw C pointers (UnsafePointer) and structs."""
     func = node.func  # MemberExpr
+
+    # A receiver whose PROVEN type is an erased fat-pointer mention (`Span[X, o]`)
+    # is a boxed word holding the span header: lower the call against the
+    # materialized instance instead of the word stub (see the helper).
+    _esl = _erased_span_local_receiver(gen, node)
+    if _esl is not None:
+        return _lower_struct_method_call(gen, _esl[1], _esl[0],
+                                         _gmm_as_str(func.member), node)
 
     _cattr_call = _class_attr_callable_call(gen, node)
     if _cattr_call is not None:
@@ -6263,6 +6325,9 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         'strided_load', 'gather', 'strided_store', 'scatter',
         'unsafe_mut_cast', 'unsafe_origin_cast', 'unsafe_ptr_cast',
         'origin_cast', 'mut_cast', 'decay', 'as_noalias_ptr',
+        'as_unsafe_any_origin', 'as_imm', 'as_mut',
+        'unsafe_offset', 'unsafe_take_pointee', 'unsafe_write',
+        'unsafe_write_move_from', 'swap_pointees',
     })
     if (gimple_ctypes.TypeLattice.ends_in_star(ot) and ot not in gen._RUNTIME_PTRS
             and ot[:-2] not in getattr(gen, '_structs_with_unresolved_base', ())
@@ -6389,6 +6454,12 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         '_Bool', 'double', 'float',
     })
     if ot in _ALL_SCALARS:
+        # A Pointer[...] receiver is erased to one word: give its methods the
+        # element size the word cannot carry before the scalar stub answers
+        # the receiver itself (see `_lmc_pointer_word`).
+        _pw = _lmc_pointer_word(gen, node, func, method, ot, ov)
+        if _pw is not None:
+            return _pw
         return _lmc_scalar_receiver(gen, node, func, method, ot, ov)
 
     # Stub string-type methods when called on wrong receiver types
@@ -7882,32 +7953,279 @@ def _set_str_elem_arg(gen, ov: str, at: str, av: str) -> tuple:
     return at, av
 
 
+_SCALAR_ELEM_CTYPES = frozenset(
+    gimple_ctypes._SCALAR_INT_TYPES | gimple_ctypes._DTYPE_SCALAR_CTYPES)
+
+
+def _elem_is_struct_ctype(ctype: str) -> bool:
+    """Whether a pointer's element C type is a STRUCT (a value type).
+
+    This codegen carries struct VALUES as `Struct *`, so a subscript that
+    reads one must hand back the ELEMENT ADDRESS, not a by-value struct load
+    (a `struct X _t = *addr;` then casts the value back to a pointer at the
+    method call, which gcc rejects as "cannot convert to a pointer type").
+    The predicate is the complement of the scalar C types: anything else
+    (`struct X`, a Zig/C typedef name) is a struct."""
+    if not isinstance(ctype, str) or not ctype:
+        return False
+    if ctype in _SCALAR_ELEM_CTYPES:
+        return False
+    if gimple_ctypes.TypeLattice.ends_in_star(ctype):
+        return False
+    return not gimple_ctypes.TypeLattice.is_void(ctype)
+
+
+def _pointer_element_address(gen, node, ot, ov, idx_val=None):
+    """`(ptr_ctype, addr, elem_ctype)` for the element designator `p[i]` /
+    `p[unsafe_offset=i]` / `p[]` on a POINTER, else None.
+
+    `_mojo_at_<T>` is this codegen's one definition of "element i of a
+    `T *`", so a struct element and a scalar both go through it. The element
+    type comes from the receiver's own C type when it still has one, and
+    otherwise from the PROVEN Mojo pointer type
+    (`emit_resolve._pointer_mojo_type`) — the erased `int64_t` word case.
+    """
+    if not isinstance(node, gimple_ctypes.SubscriptExpr):
+        return None
+    idx_expr = None
+    _attrs = getattr(node, 'attrs', None)
+    if _attrs:
+        for _n, _v in _attrs:
+            _nm = _as_str(_n) if _n is not None else ''
+            if _nm == 'unsafe_offset':
+                idx_expr = _v
+                break
+            if _nm:
+                # `byte=` and the other bracket keywords are not element
+                # indices; leave them to their own arms.
+                return None
+        if idx_expr is None and all(_n is None for _n, _ in _attrs):
+            idx_expr = _attrs[0][1] if len(_attrs) == 1 else None
+        if idx_expr is None:
+            return None
+    else:
+        _ix = node.index
+        if _ix is None:
+            return None
+        idx_expr = _ix
+    elem_ct = None
+    if isinstance(ot, str) and gimple_ctypes.TypeLattice.ends_in_star(ot):
+        if (ot in gen._RUNTIME_PTRS
+                or gimple_ctypes.TypeLattice.is_list(ot)
+                or gimple_ctypes.TypeLattice.is_dict(ot)
+                or gimple_ctypes.TypeLattice.is_set(ot)
+                or gimple_ctypes.TypeLattice.is_bytes(ot)
+                or gimple_ctypes.TypeLattice.is_str(ot)
+                or gimple_ctypes.TypeLattice.is_span(ot)
+                or gimple_ctypes.TypeLattice.is_voidp(ot)
+                or gimple_ctypes.TypeLattice.is_cstr(ot)):
+            return None
+        elem_ct = ot[:-2].strip()
+    elif gimple_ctypes.TypeLattice.is_int_word(ot):
+        import mojo.backend_gimple.emit_resolve as _er
+        ptype = _er._pointer_mojo_type(gen, node.obj)
+        elem_ct = _er._pointer_elem_ctype(gen, ptype) if ptype else None
+    if not elem_ct:
+        return None
+    ptr_ct = f'{elem_ct} *'
+    word = gen._ensure_local(ot, ov)
+    base = gen._new_val(ptr_ct, f'({ptr_ct}){word}')
+    if idx_val is not None:
+        iv = idx_val
+    else:
+        _, iv = gen.lower_expr(idx_expr)
+    idx64 = gen._new_val('int64_t', f'(int64_t) {iv}')
+    gen._ptr_helpers_needed.add(elem_ct)
+    addr = gen._rt_call(ptr_ct, f'_mojo_at_{gimple_ctypes._c_id(elem_ct)}',
+                        [base, idx64])
+    return ptr_ct, addr, elem_ct
+
+
+def _lmc_pointer_word(gen, node, func, method: str, ot: str, ov) -> tuple[str, str] | None:
+    """A `Pointer[...]` method on a receiver carried as one ERASED word.
+
+    One arm of `_lower_method_call`, which tests the condition and calls
+    this. The pointer structs are erased to a single `int64_t`
+    (`gimple_ctypes.ERASED_WORD_STRUCTS`), so a receiver the syntax proves
+    is `Pointer[Int]` still arrives as a word; without this arm every method
+    on it fell to the scalar no-op stub (`_lmc_scalar_receiver`) and the
+    receiver itself was answered. Measured on std.builtin.sort: `array =
+    span.as_ref().as_unsafe_any_origin()` and every `unsafe_offset` /
+    `unsafe_take_pointee` / `unsafe_write` on it was a silent
+    `/* int64_t.…() stubbed */`, so `sort(p)` linked, ran, printed no
+    message, and left the list byte-identical.
+
+    The element size comes from the PROVEN Mojo type
+    (`emit_resolve._pointer_mojo_type`: a `Pointer[X]` annotation, an
+    identity cast, a Span `as_ref`/`unsafe_ptr`, an `unsafe_offset`), never
+    from the word."""
+    if not gimple_ctypes.TypeLattice.is_int_word(ot):
+        return None
+    if not isinstance(func, gimple_ctypes.MemberExpr):
+        return None
+    import mojo.backend_gimple.emit_resolve as _er
+    ptype = _er._pointer_mojo_type(gen, func.obj)
+    if not ptype:
+        return None
+    elem = _er._pointer_elem_mojo(ptype)
+    elem_ct = _er._pointer_elem_ctype(gen, ptype)
+    if not elem or not elem_ct:
+        return None
+    ptr_ct = f'{elem_ct} *'
+    word = gen._ensure_local(ot, ov)
+    base = gen._new_val(ptr_ct, f'({ptr_ct}){word}')
+
+    def _other_pointer(_arg):
+        _at, _av = gen.lower_expr(_arg)
+        if gimple_ctypes.TypeLattice.ends_in_star(_at):
+            return _av
+        return gen._new_val(ptr_ct, f'({ptr_ct}){gen._to_int64(_at, _av)}')
+
+    if method in _er._POINTER_IDENTITY_METHODS:
+        # Same address, same pointee: the origin/mutability casts are a
+        # type-system operation, not a runtime one.
+        return ot, word
+    if method in ('unsafe_bitcast', 'bitcast'):
+        return ot, word
+    if method in ('unsafe_offset', 'offset'):
+        if len(node.args) != 1:
+            return None
+        _, _iv = gen.lower_expr(node.args[0])
+        idx64 = gen._new_val('int64_t', f'(int64_t) {_iv}')
+        gen._ptr_helpers_needed.add(elem_ct)
+        return ptr_ct, gen._rt_call(ptr_ct,
+                                    f'_mojo_at_{gimple_ctypes._c_id(elem_ct)}',
+                                    [base, idx64])
+    if method == 'unsafe_take_pointee':
+        if node.args:
+            return None
+        if _elem_is_struct_ctype(elem_ct):
+            return ptr_ct, base
+        return elem_ct, gen._new_val(elem_ct, f'*{base}')
+    if method == 'unsafe_write':
+        if len(node.args) != 1:
+            return None
+        _at, _av = gen.lower_expr(node.args[0])
+        sv = gen._new_temp(elem_ct)
+        # Both one-word POINTERS: the store is an explicit unsafe write to
+        # memory the caller typed, so a container-kind mismatch is the
+        # caller's claim (`unsafe_bitcast[Array[...]]().unsafe_write({…})`
+        # in test/memory/test_alloc.mojo lowers the `{fill = …}` struct
+        # literal as a dict). `_safe_coerce_emit`'s container guard is for
+        # ordinary assignments, not for a raw store through a proven element
+        # type, and it raised there.
+        if (gimple_ctypes.TypeLattice.ends_in_star(_at)
+                and gimple_ctypes.TypeLattice.ends_in_star(elem_ct)):
+            gen._cast_into(sv, elem_ct, _av)
+        else:
+            gen._safe_coerce_emit(_at, elem_ct, _av, sv)
+        build.assign(gen, f'*{base}', f'{sv}')
+        return 'int64_t', gen._new_val('int64_t', '0')
+    if method == 'unsafe_write_move_from':
+        if len(node.args) != 1:
+            return None
+        src = _other_pointer(node.args[0])
+        if _elem_is_struct_ctype(elem_ct):
+            _n = gen._new_val('int64_t', f'(int64_t)sizeof({elem_ct})')
+            gen._rt_void('memcpy', [f'{base}', f'{src}', _n])
+        else:
+            sv = gen._new_temp(elem_ct)
+            gen._copy(sv, f'*{src}')
+            build.assign(gen, f'*{base}', f'{sv}')
+        return 'int64_t', gen._new_val('int64_t', '0')
+    if method == 'swap_pointees':
+        if len(node.args) != 1 or _elem_is_struct_ctype(elem_ct):
+            return None
+        other = _other_pointer(node.args[0])
+        a = gen._new_temp(elem_ct)
+        b = gen._new_temp(elem_ct)
+        gen._copy(a, f'*{base}')
+        gen._copy(b, f'*{other}')
+        build.assign(gen, f'*{base}', f'{b}')
+        build.assign(gen, f'*{other}', f'{a}')
+        return 'int64_t', gen._new_val('int64_t', '0')
+    return None
+
+
 def _lower_pointer_method(gen, ov: str, ot: str, method: str, args: list) -> tuple:
     """Lower raw pointer (UnsafePointer) method calls."""
     elem = gimple_ctypes._elem_type(ot)
     if method == 'load':
         return elem, gen._new_val(elem, f"*{ov}")
-    if method == 'store' and args:
+    if method in ('store', 'unsafe_write') and args:
         at, av = gen.lower_expr(args[0])
         # Spill through a register: a pointer→int64_t coercion is a double cast
         # `(int64_t)(void*)x` which GIMPLE rejects inside `*p = ...`.
         ovl = gen._ensure_local(ot, ov)
         sv = gen._new_temp(elem)
-        gen._safe_coerce_emit(gen._quick_type(args[0]), elem, av, sv)
+        # See `_lmc_pointer_word`'s `unsafe_write`: a pointer-to-pointer
+        # raw store is an explicit unsafe write, not an ordinary assignment
+        # the container-kind guard should refuse.
+        if (gimple_ctypes.TypeLattice.ends_in_star(at)
+                and gimple_ctypes.TypeLattice.ends_in_star(elem)):
+            gen._cast_into(sv, elem, av)
+        else:
+            gen._safe_coerce_emit(at, elem, av, sv)
         build.assign(gen, f'*{ovl}', f'{sv}')
         return 'int', gen._new_val('int', '0')
-    if method == 'offset' and args:
+    if method in ('offset', 'unsafe_offset') and args:
         _, nv = gen.lower_expr(args[0])
         cn = gimple_ctypes._c_id(elem)
         gen._ptr_helpers_needed.add(elem)
         idx64 = gen._new_val('int64_t', f"(int64_t) {nv}")
         return ot, gen._rt_call(ot, f"_mojo_at_{cn}", [ov, idx64])
+    if method in ('unsafe_take_pointee',) and not args:
+        # The "move the pointee out" read. A STRUCT value is carried as its
+        # own pointer in this codegen, so the address IS the value; a scalar
+        # is a real load. (`take_pointee` keeps the placement-init meaning
+        # the arm below gives it — only the `unsafe_` spelling is a read.)
+        if _elem_is_struct_ctype(elem):
+            t = gen._new_temp(ot)
+            gen._copy(t, ov)
+            return ot, t
+        return elem, gen._new_val(elem, f"*{ov}")
+    if method in ('unsafe_write_move_from',) and args:
+        # `dest.unsafe_write_move_from(src)`: store the value AT `src` into
+        # this address. Both are addresses; a scalar moves through a load.
+        at, av = gen.lower_expr(args[0])
+        ovl = gen._ensure_local(ot, ov)
+        src_ct = at if gimple_ctypes.TypeLattice.ends_in_star(at) else ot
+        src = (av if src_ct == at
+               else gen._new_val(src_ct, f'({src_ct}){gen._to_int64(at, av)}'))
+        if _elem_is_struct_ctype(elem):
+            _n = gen._new_val('int64_t', f'(int64_t)sizeof({elem})')
+            gen._rt_void('memcpy', [f'{ovl}', f'{src}', _n])
+        else:
+            sv = gen._new_temp(elem)
+            gen._copy(sv, f'*{src}')
+            build.assign(gen, f'*{ovl}', f'{sv}')
+        return 'int', gen._new_val('int', '0')
+    if method in ('swap_pointees',) and args:
+        # `p.unsafe_origin_cast[O]().swap_pointees(q)`: exchange the two
+        # pointees. Scalars through a register; a struct element through a
+        # byte-wise temp is deliberately NOT attempted (it would need a
+        # storage buffer this emitter has no shape for).
+        if _elem_is_struct_ctype(elem):
+            return 'int', gen._new_val('int', '0')
+        at, av = gen.lower_expr(args[0])
+        ovl = gen._ensure_local(ot, ov)
+        src_ct = at if gimple_ctypes.TypeLattice.ends_in_star(at) else ot
+        other = (av if src_ct == at
+                 else gen._new_val(src_ct, f'({src_ct}){gen._to_int64(at, av)}'))
+        a = gen._new_temp(elem)
+        b = gen._new_temp(elem)
+        gen._copy(a, f'*{ovl}')
+        gen._copy(b, f'*{other}')
+        build.assign(gen, f'*{ovl}', f'{b}')
+        build.assign(gen, f'*{other}', f'{a}')
+        return 'int', gen._new_val('int', '0')
     if method == 'free':
         gen._rt_void('free', [ov])
         return 'int', gen._new_val('int', '0')
     if method in ('bitcast', 'address_of',
                   'unsafe_mut_cast', 'unsafe_origin_cast', 'unsafe_ptr_cast',
                   'origin_cast', 'mut_cast', 'decay', 'as_noalias_ptr',
+                  'as_unsafe_any_origin', 'as_imm', 'as_mut',
                   'get_unsafe_pointer', '_get_unsafe_pointer',
                   'get_ref_with_unsafe_interior_origin',
                   '_get_ref_with_unsafe_interior_origin',
@@ -9750,6 +10068,22 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node) -> tuple
     # `func_return_types` / `_KNOWN_SIGS` lookup by mangled name then
     # missed. Re-tag as `str`.
     mangled = _gmm_as_str(_ggf._struct_method_csym(gen, struct_name, method, _method_overload_suffix))
+    # An ERASED fat-pointer receiver (`Span *`) whose materialized instance this
+    # unit registered for the parameter (`funcs_shared._erased_note_param_instance`,
+    # part 5's step 4): the call must name the INSTANCE's symbol. The builtin
+    # `Span_<method>` it used to compose is a name nothing defines — measured as
+    # `U _Span_unsafe_ptr` from `_quicksort`'s object. The receiver stays a
+    # `Span *` (decision A): the registered signature's first parameter is the
+    # instance pointer, and `_emit_call` casts the same-address argument to it.
+    _erased_inst = ''
+    _eri = getattr(gen, '_erased_receiver_instances', None)
+    if _eri and struct_name in gimple_ctypes.ERASED_SPAN_STRUCTS:
+        _inst = _eri.get(_gmm_as_str(ov))
+        if _inst:
+            _alt_sym = _as_str(_inst) + '_' + _as_str(method) + _as_str(_method_overload_suffix)
+            if _alt_sym in (gen.func_return_types or {}):
+                mangled = _alt_sym
+                _erased_inst = _as_str(_inst)
     # Virtual dispatch: when the declared receiver type is a base class
     # that subclasses override `method` with, the static binding would run
     # the base's definition (its `raise NotImplementedError`) on objects
@@ -9855,8 +10189,17 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node) -> tuple
     # COMPILE_FAIL_zipfile___init__.md blocker 2.
     if full_param_list and mangled not in gen.func_param_types:
         gen.func_param_types[mangled] = list(full_param_list)
+    # `_erased_inst`: the receiver is an ERASED `Span *` this unit has a
+    # materialized instance for (`_erased_receiver_instances`), so the callee's
+    # own first parameter IS that instance's pointer — the receiver is a real
+    # argument, and the comparison below must expect the instance type or this
+    # heuristic reads the call as a static one and DROPS the receiver (measured:
+    # `Span_..._unsafe_ptr (0)`).
+    _recv_expect = f"{struct_name} *"
+    if _erased_inst:
+        _recv_expect = _erased_inst + ' *'
     if (not is_class_ref and not _is_cls_receiver
-            and full_param_list and full_param_list[0] != f"{struct_name} *"):
+            and full_param_list and full_param_list[0] != _recv_expect):
         is_class_ref = True
     # A @staticmethod called THROUGH AN INSTANCE (`obj.my_staticmethod()`
     # — real Python allows this; the instance is simply not passed,

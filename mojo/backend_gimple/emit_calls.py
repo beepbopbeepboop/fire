@@ -59,6 +59,7 @@ import mojo.backend_gimple.emit_calls as ggc
 from mojo.middle.calls_shared import *  # noqa: F401,F403
 from mojo.middle.types import _SCALAR_INT_TYPES, _SCALAR_FLOAT_TYPES  # underscore: `import *` won't carry them
 from mojo.middle.funcs_shared import _find_symbol_home_module, callee_return_slot_unknown, param_default_pairs
+import mojo.middle.funcs_shared as _gfs  # `_resolve_struct_cname`: the module-qualified class identity
 from fire_compiler import _as_dict
 from mojo.middle.calls_shared import (
     _is_pointer_ctype, _null_default_pair,
@@ -913,6 +914,18 @@ def _lower_pointer_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     base = node.func.obj.name
     ptr_ctype = gen._resolve_type(f"{base}[{elem_ann}]") if elem_ann else 'int64_t *'
     if not node.args:
+        # The `to=` keyword form (`Pointer[T](to=x)`) points AT the
+        # argument's storage; delegate to the one lowering that knows how
+        # (the same one the unbracketed `Pointer(to=x)` spelling uses).
+        # Before this, the bracket spelling dropped every keyword and
+        # returned a NULL pointer: std's `Span.as_ref` is exactly
+        # `Self._PointerType(to=self._data[unsafe_offset=0])`, so every
+        # span's `as_ref` was NULL and std.builtin.sort read and wrote
+        # nothing.
+        if (getattr(node, 'kwargs', None) or []):
+            _kw_r = _lc_pointer_ctor_to_kwarg(gen, node)
+            if _kw_r is not None:
+                return _kw_r
         # UnsafePointer[T]() — no-arg form: a null pointer.
         return ptr_ctype, gen._new_val(ptr_ctype, f"({ptr_ctype})0")
     at, av = gen.lower_expr(node.args[0])
@@ -3511,6 +3524,18 @@ def _lc_pointer_ctor_to_kwarg(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
         _tname = ''
         if _is_ident:
             _tname = _as_str(_as_ident_node(_to_expr).name)
+        # `Pointer(to=p[unsafe_offset=n])` / `Pointer(to=p[])`: the `to=`
+        # argument DESIGNATES an lvalue, so its address is the element's
+        # address — not a value load, and not the honest NULL an
+        # unaddressable temp gets below. std's `Span.as_ref` is
+        # `Self._PointerType(to=self._data[unsafe_offset=0])`, which used to
+        # lower to `(int64_t *)0`: every span's `as_ref` was NULL, so the
+        # sort that starts `span.as_ref()` read and wrote nothing.
+        if isinstance(_to_expr, gimple_ctypes.SubscriptExpr):
+            _ot_e, _ov_e = gen.lower_expr(_to_expr.obj)
+            _pe = gmp._pointer_element_address(gen, _to_expr, _ot_e, _ov_e)
+            if _pe is not None:
+                return _pe[0], _pe[1]
         # A name this closure CAPTURES BY VALUE lives in its environment, not in a C
         # local of this function: its address is the address of the env field. The
         # bare name here is `&base` with no `base` in scope (a nested def's
@@ -3521,7 +3546,15 @@ def _lc_pointer_ctor_to_kwarg(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
                 _fld = gimple_ctypes._c_field_name(_tname)
                 _ptr_ct = f'{_cap_t} *'
                 return _ptr_ct, gen._new_val(_ptr_ct, f'&{gen._env_param}->{_fld}')
-        if _is_ident and _tname in gen._addressed_locals:
+        if _is_ident and _tname in gen._addressed_locals and not (
+                gen._env_param and _tname in gen._captures):
+            # A CAPTURE is excluded: its storage is the closure environment's
+            # field, so `gen._c_names` has no entry for the bare name and the
+            # `.get(..., tname)` fallback emitted an UNDECLARED identifier
+            # (`_t14 = a2;` in test_variadic's `make_elem_ptr`, whose `a2` is
+            # `_env->a2`). A captured POINTER falls through to
+            # `gen.lower_expr`, which answers the env field; a captured
+            # scalar was already answered as `&_env->field` above.
             at = gen._type_of(_tname)
             av = gen._c_names.get(_tname, _tname)
         else:
@@ -6173,6 +6206,25 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         _lcm_ctor = getattr(gen, '_local_cname_map', None)
         if _lcm_ctor and _fname_ctor in _lcm_ctor:
             _fname_ctor = _lcm_ctor[_fname_ctor]
+    # ...and the module THIS module's own `from M import K` bound the name
+    # from. `struct_field_types`/`_imported_struct_home` are keyed by bare name
+    # across the whole compile, so when two modules define the same class the
+    # bare name is the FIRST one processed — and `import m1` alone (which does
+    # not bind `K`) is enough to make m1's class win. A bare `K(1, 2)` in a
+    # module whose own `from m2 import K` brought m2's class must construct
+    # m2's, which the collision pass renamed `m2_K`; without this the call
+    # bound m1's one-argument `__init__` and gcc rejected the unit with "too
+    # many arguments to function 'm1_K___init__'" (bugs/CODEGEN_import_name_
+    # resolves_to_a_same_named_class_elsewhere.md). Only a name this module
+    # ITSELF imported is remapped, and only when the home-qualified cname is
+    # one this compile really has a layout for.
+    _own_home_ctor = (getattr(gen, '_own_imported_struct_home', None) or {}).get(_fname_ctor) \
+        or (getattr(gen, '_own_imported_struct_home', None) or {}).get(fname_raw)
+    if _own_home_ctor and _fname_ctor not in getattr(gen, '_local_struct_names', ()):
+        _homed_ctor = _gfs._resolve_struct_cname(gen, _fname_ctor, _own_home_ctor)
+        if (_homed_ctor and _homed_ctor != _fname_ctor
+                and _homed_ctor in gen.struct_field_types):
+            _fname_ctor = _homed_ctor
     if _fname_ctor in gen.struct_field_types:
         # `node.kwargs` (a direct CallExpr field read) NOT
         # `getattr(node, 'kwargs', None)` — the 3-arg getattr lowers to a
@@ -9038,7 +9090,18 @@ def _lower_self_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # "" when outside a method body) before any body lowering.
     sname = _as_str(gen._current_struct_name)
     if sname:
-        if sname in getattr(gen, '_intu_structs', {}):
+        # A struct whose `{sname}___new` THIS unit will not emit: an in-TU
+        # materialized struct (`_intu_structs`), and also an ELABORATED
+        # INSTANCE whose object carries no `__new__` at all — std's `Span` is
+        # the measured case (66 defined symbols, none named `new`), where the
+        # stub call left `_Span_1_T_3_Int_…___new` undefined at link. Both are
+        # constructed inline the way a call site would: allocation + the
+        # `__init__` overload the real argument types select.
+        _sbase = _as_str(sname).split('_', 1)[0]
+        _no_new = (_sbase in gimple_ctypes.ERASED_SPAN_STRUCTS
+                   and (sname + '___new') not in
+                   (getattr(gen, 'func_return_types', None) or {}))
+        if sname in getattr(gen, '_intu_structs', {}) or _no_new:
             # An in-TU materialized struct has no separately-compiled object
             # defining `<sname>___new` — the stub declaration would be a
             # dangling link reference even in a body nothing calls (measured
@@ -12729,6 +12792,24 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         if fname not in gen._renamed_builtin_calls:
             gen._renamed_builtin_calls[fname] = ret_type
 
+    # A GENERIC the unit registered but could not elaborate, in an ISOLATED
+    # INSTANCE unit: its type arguments are unbound there (a method-level
+    # `[U: Copyable]` inside a struct instance), so no instance can exist and
+    # the imported-symbol extern below is a name nothing defines — measured as
+    # `U _unsafe_memcpy` from std's `Span` (`unsafe_init_copy_from[U]`'s
+    # `unsafe_memcpy(dest=…, src=…, count=…)`). An honest weak stub — which a
+    # real definition still overrides — is the answer, exactly as the
+    # unknown-name path gives for a name nothing in the compile defines.
+    if (fname_raw in getattr(gen, '_imported_generics', {})
+            and fname_raw not in gen.func_return_types
+            and getattr(gen, '_is_elaborated_instantiation', False)):
+        for _ga in node.args:
+            gen.lower_expr(_ga)
+        for _gk, _ge in (getattr(node, 'kwargs', None) or []):
+            gen.lower_expr(_ge)
+        _stub_r = _lnc_unknown(gen, fname_raw, fname)
+        if _stub_r is not None:
+            return _stub_r
     _args = node.args
     if (gimple_ctypes.TypeLattice.is_cpp_bool(fname_raw) and len(_args) == 1 and not node.kwargs
             and not gen._locally_binds_name('bool')):
@@ -12897,6 +12978,19 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         _arm_r = _lnc_pad_args(gen, fname_raw, node, _call_has_spread, arg_pairs, expected_params, fname, kwarg_dict)
         if _arm_r is not None:
             return _arm_r
+    if kwarg_dict and not arg_pairs:
+        # An ALL-KEYWORD call to a callee whose parameter list this unit does
+        # not know: the generic path declined (e.g. `unsafe_memcpy(dest=…,
+        # src=…, count=…)` in std.memory, whose instance could not be
+        # elaborated inside an isolated instantiation), `expected_params` is
+        # empty, and every keyword argument used to be dropped — the call was
+        # emitted as the bare `unsafe_memcpy ()` of a variadic extern, a
+        # silent miscompile and one of the undefined symbols that stopped
+        # `sort(p)` linking (CODEGEN_prelude_sort_is_not_resolved, part 5).
+        # Pass the values in the order WRITTEN: a call written out of the
+        # callee's declaration order then fails at gcc (visible), which is
+        # strictly better than silently passing nothing.
+        arg_pairs = list(kwarg_dict.values())
 
     # Arity parity with myinterpreter.py (BUG-2026-024 follow-up,
     # test_primal_mod/test_refined_storage_mod): the interpreter binds
@@ -14619,6 +14713,32 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
 
     ot, ov = gen.lower_expr(node.obj)
     _refuse_namedtuple_tuple_use(gen, ot, 'indexing')
+
+    # A POINTER element designator: `p[unsafe_offset=n]` and the dereference
+    # `p[]`. `unsafe_offset=` is an ELEMENT index (its own bracket keyword,
+    # not the `byte=` slice keyword), and `p[]` is element 0. The receiver
+    # may already be one ERASED `int64_t` word, so the element size comes
+    # from the PROVEN Mojo pointer type. Without this the word took the
+    # scalar-word arm below (`_ls_scalar_word`), i.e. the pointer was read as
+    # a `MojoList *`: `array[unsafe_offset=j]` became
+    # `mojo_list_get_int((MojoList *)array, j)` (measured in
+    # std.builtin.sort's `_insertion_sort`).
+    if (isinstance(node.obj, (gimple_ctypes.IdentExpr, gimple_ctypes.MemberExpr,
+                              gimple_ctypes.CallExpr))
+            and (getattr(node, 'attrs', None)
+                 or (isinstance(node.index, gimple_ctypes.IntLiteral)
+                     and getattr(node.index, 'raw', None) == ''))):
+        _pe = gmp._pointer_element_address(gen, node, ot, ov)
+        if _pe is not None:
+            _pe_t, _pe_a, _pe_elem = _pe
+            # A STRUCT element is carried as its ADDRESS in this codegen; a
+            # by-value load would be cast back to a pointer at the method
+            # call and gcc rejects that ("cannot convert to a pointer
+            # type", measured on std/random's
+            # `_get_global_random_state()[].seed(...)`).
+            if gmp._elem_is_struct_ctype(_pe_elem):
+                return _pe_t, _pe_a
+            return _pe_elem, gen._new_val(_pe_elem, f'*{_pe_a}')
 
     # `self.prop[key]` where `prop` is a 0-arg property/method accessed
     # without call syntax lowers `self.prop` alone to a deferred,

@@ -625,39 +625,183 @@ def evaluate(expr, bindings, module_src):
 
 _ALIAS_LINE = re.compile(r'^    comptime ([A-Za-z_]\w*) = (.+)$', re.M)
 
+#: The HEAD of a struct member's `comptime <alias> = <value>` declaration. Its
+#: VALUE is read by `_alias_values`, not by a `(.+)$` line pattern, because a
+#: TYPE-valued alias is normally written across lines in the stdlib:
+#:
+#:     comptime _PointerType = Pointer[
+#:         Self.T, Self.origin, address_space=Self.address_space
+#:     ]
+#:
+#: A per-line pattern captured that as the text `Pointer[`, which is neither a
+#: value `_Evaluator` can fold nor a type mention, so `Self._PointerType`
+#: survived into the instance and erased to
+#: `(int64_t)0 /* ct param or undeclared: Self */` — measured on std's `Span`,
+#: whose `as_ref` then returned 0 (part 5 of
+#: CODEGEN_prelude_sort_is_not_resolved).
+_ALIAS_HEAD = re.compile(r'^    comptime ([A-Za-z_]\w*) = ', re.M)
+
+#: A TYPE mention: a capital-initial name and one bracketed argument list that
+#: closes at the end of the text (`Pointer[Self.T, ...]`, `Span[...]`). The
+#: capital initial is the same convention `elaborate._default_type_arg` proves
+#: a type name by; a lowercase head (`f[T]()`) is a call, not a type.
+_TYPE_MENTION_HEAD = re.compile(r'^([A-Z]\w*)\s*\[')
+
+_SELF_MEMBER = re.compile(r'\bSelf\.([A-Za-z_]\w*)')
+
+
+def _alias_values(src) -> dict:
+    """{member name: the TEXT of its `comptime <name> = ...` value} for every
+    struct member alias, with a value that continues onto following lines
+    because a bracket is still open kept WHOLE.
+
+    Only the value's own text is needed (the callers parse it as an expression
+    or read it as a type mention), so the scan is textual and stops at the end
+    of the balanced expression rather than at the end of the line."""
+    out = {}
+    n = len(src)
+    for m in _ALIAS_HEAD.finditer(src):
+        i = m.end()
+        j = i
+        depth = 0
+        while j < n:
+            ch = src[j]
+            if ch == '\n' and depth <= 0:
+                break
+            if ch in '([{':
+                depth += 1
+            elif ch in ')]}':
+                depth -= 1
+            j += 1
+        out[m.group(1)] = src[i:j].strip()
+    return out
+
+
+def _subst_self_members(text, targs):
+    """`text` with every `Self.<name>` whose name is a type parameter of this
+    instance replaced by that parameter's value, or None when one of them is
+    NOT known (an unsubstituted `Self.x` in a type mention would be a name the
+    instance cannot resolve, so the caller leaves the reference as written).
+
+    Hand-rolled rather than `re.sub(..., fn)`: the compiled compiler's `re`
+    has no callable replacement, and this file is part of its own closure."""
+    out = []
+    i = 0
+    n = len(text)
+    missing = False
+    while i < n:
+        j = text.find('Self.', i)
+        if j < 0:
+            out.append(text[i:])
+            break
+        out.append(text[i:j])
+        k = j + 5
+        e = k
+        while e < n and (text[e].isalnum() or text[e] == '_'):
+            e += 1
+        _nm = text[k:e]
+        if _nm in targs:
+            out.append(str(targs[_nm]))
+        else:
+            missing = True
+            out.append(text[j:e])
+        i = e
+    if missing:
+        return None
+    return ''.join(out)
+
+
+def _type_alias_text(text, targs):
+    """`text` as one-line TYPE text for this instance, or None when it is not
+    a type mention or names a `Self.<x>` this instance does not know.
+
+    This is the TYPE half of `resolve_struct_aliases`: a struct member alias
+    whose value is a type (`comptime _PointerType = Pointer[...]`) has no
+    compile-time VALUE to fold, so the alias's own text — with this instance's
+    type arguments substituted into its `Self.<param>` mentions — is the
+    answer, and it is exactly the text the stdlib would have written had it
+    spelled the type out at that reference."""
+    t = (text or '').strip()
+    m = _TYPE_MENTION_HEAD.match(t)
+    if not m:
+        return None
+    # The bracketed argument list must CLOSE at the end of the text: a
+    # trailing call (`Pointer[T].unsafe_from_address()`) is a value
+    # expression, not a type mention.
+    i = t.find('[')
+    depth = 0
+    for j in range(i, len(t)):
+        if t[j] == '[':
+            depth += 1
+        elif t[j] == ']':
+            depth -= 1
+            if depth == 0:
+                if t[j + 1:].strip():
+                    return None
+                break
+    else:
+        return None
+    sub = _subst_self_members(t, targs)
+    if sub is None:
+        return None
+    # One line, and no space left against a bracket by the collapsed newlines
+    # (`Span[\n  Int64,\n]` -> `Span[Int64, ]` -> `Span[Int64,]`), so the text
+    # matches what the same type spelled inline would look like.
+    one = ' '.join(sub.split())
+    one = one.replace('[ ', '[').replace(' ]', ']')
+    return one
+
 
 def resolve_struct_aliases(tmpl_src, targs, module_src):
-    """Return TMPL_SRC with each `Self.<alias>` that a struct's single-line `comptime <alias> =
-    <expr>` member can evaluate, for the instance whose type arguments are TARGS, replaced by
-    its value. A value that cannot be decided is left as written, so the caller's existing
-    handling applies unchanged. TARGS maps each type parameter to its value ('DType.uint32')."""
+    """Return TMPL_SRC with each `Self.<alias>` that a struct's `comptime <alias> = <expr>`
+    member can decide, for the instance whose type arguments are TARGS, replaced by its value.
+
+    Two kinds are decided, and either is left exactly as written when it cannot be:
+
+    * a VALUE (`comptime uint_type = _uint_type_of_width[bit_width_of[Self.dtype]()]()`,
+      `comptime _is_generic_as = Self.address_space == .GENERIC`) is folded by `_Evaluator`
+      to an int / bool / DType spelling, as before;
+    * a TYPE mention (`comptime _PointerType = Pointer[Self.T, Self.origin,
+      address_space=Self.address_space]`) is folded to its own text with this instance's
+      type arguments substituted into its `Self.<param>` mentions (`_type_alias_text`).
+      Without that half the reference survived into the instance and erased to
+      `(int64_t)0 /* ct param or undeclared */` — std's `Span.as_ref` returned 0.
+
+    TARGS maps each type parameter to its value ('DType.uint32')."""
     if not tmpl_src or not module_src:
         return tmpl_src
     try:
-        expr_of = {}
-        for m in _ALIAS_LINE.finditer(tmpl_src):
-            name, text = m.group(1), m.group(2).strip()
-            expr_of[name] = text
+        expr_of = _alias_values(tmpl_src)
         if not expr_of:
             return _fold_bit_widths(tmpl_src, targs)
         stmts = Parser(py_tokenize(module_src)).parse_module()
         ev = _Evaluator(stmts)
         out = tmpl_src
         for name, text in expr_of.items():
+            repl = None
             try:
                 expr = Parser(py_tokenize('__v = ' + text)).parse_module()[0].value
             except Exception:
+                expr = None
+            if expr is not None:
+                val = ev.value(expr, dict(targs))
+                if isinstance(val, bool) or val is None:
+                    val = None
+                elif isinstance(val, int):
+                    repl = str(val)
+                elif dtype_name(val) is not None:
+                    repl = f'DType.{dtype_name(val)}'
+            if repl is None:
+                # Not a value `_Evaluator` can decide: the TYPE-mention half.
+                repl = _type_alias_text(text, targs)
+            if repl is None:
                 continue
-            val = ev.value(expr, dict(targs))
-            if isinstance(val, bool) or val is None:
-                continue
-            if isinstance(val, int):
-                repl = str(val)
-            elif dtype_name(val) is not None:
-                repl = f'DType.{dtype_name(val)}'
-            else:
-                continue
-            out = re.sub(rf'\bSelf\.{re.escape(name)}\b', repl, out)
+            # A backslash in the replacement text would be read as a `re`
+            # template escape, so it is doubled first — the same plain-string
+            # substitution the value half has always used (the compiled
+            # compiler's `re` has no callable replacement).
+            _repl = repl.replace('\\', '\\\\')
+            out = re.sub(rf'\bSelf\.{re.escape(name)}\b', _repl, out)
         return _fold_bit_widths(out, targs)
     except Exception:
         return tmpl_src
