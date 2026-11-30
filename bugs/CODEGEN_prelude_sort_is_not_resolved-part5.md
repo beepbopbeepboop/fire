@@ -539,3 +539,27 @@ in-process path does with such a request (it must not spawn a compiler per modul
 
 That is the next round's plan. This round's negative results (bracketed-name inclusion regressing
 `std/simd`, and the plain-call diagnosis above) are what make it the right one.
+
+### 2026-11-30 (k) — the obvious shortcut for (j) measured: `do_imports=True` on an instance TU does not work
+
+Before building the feature, the cheap alternative was measured: build the Span instance TU with
+`GimpleGen(do_imports=True, …)` so its own narrowed import text (`from std.bit.mask import splat`,
+`from std.memory import …`) inlines the modules whose symbols it calls.
+
+It does not work, and the reason is structural: the inline pass follows the imported modules' OWN
+imports, so the instance TU pulls the stdlib closure (std.sys.intrinsics, .atomic, .static_tuple,
+.variant, std._gpu.primitives.id, …) and refuses on the first bracketed generic call it meets —
+
+    # ERROR: compiling imported module 'std.sys.intrinsics': cannot compile in-process:
+      a bracketed call expect[...]() needs the generic instantiated, which the single-unit
+      path does not do; link mode (fire build) does
+
+i.e. exactly the in-process limitation the root's own import path already answers with a refusal. The
+probe ran past 5 minutes and had not finished, which also rules it out for the 610-file sweep.
+
+So (j)'s feature stands as written: compile ONLY the modules the unit names and obtains their objects
+(CAS-memoised, keyed by module + compiler fingerprint), never the transitive closure — the narrowed
+import text is already the right candidate list, and `build_stdlib_dylib._compile_one_object` is the
+existing tool that produces the matching `{module}_{fn}_{hash}` spelling. The layering question that
+round must answer first is whether that tool moves into a neutral module (it currently lives in the
+build tooling, which the codegen must not import).
