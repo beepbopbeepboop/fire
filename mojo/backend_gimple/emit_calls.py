@@ -2233,18 +2233,38 @@ def _constrained_compile_error(gen, node, msg, cond_node=None):
     raise RuntimeError(f'{loc}constraint failed: {msg}')
 
 
-def _try_lower_constrained(gen, node: gimple_ctypes.CallExpr) -> tuple:
+def _try_lower_constrained(gen,
+                            node: gimple_ctypes.CallExpr) -> tuple:
     """Compile-time diagnostic for `constrained[cond, msg]()` / `constrained(cond, msg)`.
 
     The Mojo builtin `constrained` is a compile-time check: a provably-false
     condition must fail compilation with a diagnostic. Returns a lowered
     no-op result when handled (condition false -> raises; unknown/true -> no-op),
-    or None to fall through to normal call lowering.
+    or the integer `0` to fall through to normal call lowering.
+
+    The miss sentinel is the INTEGER `0`, and BOTH halves are load-bearing on
+    the compiled path. Two callers (this module's `_lower_call` and
+    `emit_stmts._gen_stmt_ExprStmt`) test the result with `if result:`, which
+    compiles to a plain `result != 0`, so the miss must be the zero WORD:
+    `None` became the shared None box (non-zero) in a slot whose other arms
+    are tuples, and `()` became a heap MojoList pointer (also non-zero). With
+    either, the caller returned BEFORE its `print`/call lowering on every
+    statement-position call and the compiled compiler emitted a lone
+    `(int64_t)0` for `print(1)` / `len(x)` / `f()` (lldb-measured: both
+    `isinstance` checks pass, the callee returns a non-zero word, and
+    `_lower_call`/`_gen_print` are never entered).
+
+    The CALLER-side `if cond_node is None:` is gone for the same reason: a
+    bare 0 word is not the None box, so that test read every non-constrained
+    call as a constrained one, evaluated its `None` condition and returned a
+    REAL tuple for it. Detection is now an explicit `_is_constrained` flag set
+    only by the name match.
     """
     func = node.func
     cond_node = None
     msg_node = None
     name = None
+    _is_constrained = False
     if isinstance(func, gimple_ctypes.SubscriptExpr):
         base = func.obj
         if isinstance(base, gimple_ctypes.IdentExpr):
@@ -2252,6 +2272,7 @@ def _try_lower_constrained(gen, node: gimple_ctypes.CallExpr) -> tuple:
         elif isinstance(base, gimple_ctypes.MemberExpr):
             name = _as_str(base.member)
         if name == 'constrained':
+            _is_constrained = True
             idx = func.index
             if isinstance(idx, (gimple_ctypes.TupleExpr, gimple_ctypes.ListExpr)):
                 elems = list(getattr(idx, 'elements', []) or [])
@@ -2263,22 +2284,24 @@ def _try_lower_constrained(gen, node: gimple_ctypes.CallExpr) -> tuple:
                 msg_node = elems[1]
     elif isinstance(func, gimple_ctypes.IdentExpr) and _as_str(func.name) == 'constrained':
         # Paren form: constrained(cond, msg)
+        _is_constrained = True
         if node.args:
             cond_node = node.args[0]
         if len(node.args) > 1:
             msg_node = node.args[1]
     elif isinstance(func, gimple_ctypes.MemberExpr) and _as_str(func.member) == 'constrained':
+        _is_constrained = True
         if node.args:
             cond_node = node.args[0]
         if len(node.args) > 1:
             msg_node = node.args[1]
-    if cond_node is None:
-        return None
+    if not _is_constrained:
+        return 0
     # Only treat as the compile-time builtin when not shadowed by a local.
     if name is None:
         name = 'constrained'
     if gen._locally_binds_name(name):
-        return None
+        return 0
     try:
         import mojo.middle.comptime as _comptime_eval
         cvals = getattr(gen, '_comptime_vals', {}) or {}
@@ -4599,7 +4622,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if ginf.is_typing_cast_call(gen, node):
         return ginf.lower_typing_cast_call(gen, node)
     _c = _try_lower_constrained(gen, node)
-    if _c is not None:
+    if _c:
         return _c
     _dealloc = gen._lower_dealloc_thin_allocation(node)
     if _dealloc is not None:
