@@ -1010,22 +1010,25 @@ def _struct_method_candidates(gen, sn, method):
     the same candidate set before they can name a concrete overload.
     """
     sms = getattr(gen, '_struct_method_signatures', None) or {}
-    cands = sms.get(_gmm_sms_key(sn, method))
-    if not cands:
-        for key_try in (f"{sn}:{method}", f"{sn}_{method}",
-                        f"{sn}.{method}", f"{sn}__{method}"):
-            cands = sms.get(key_try)
-            if cands:
-                break
-    if not cands:
-        for k in sms:
-            if isinstance(k, str):
-                if k == f'{sn}_{method}' or (k.endswith(':' + method)
-                                             and sn in k.split(':')[0]):
-                    return sms[k]
-                if method == '__setitem__' and sn in k and '__setitem__' in k:
-                    return sms[k]
-    return cands or None
+    # Membership, never `.get(...)` + truthiness: a missing key makes `.get`
+    # return the shared None box, a non-zero word that the self-hosted `if not`
+    # reads as present, and the caller then iterates it (mojo_iter_boxed_list
+    # TypeError on `text[...]` during module_loader.py's stage2 dump).
+    key = _gmm_sms_key(sn, method)
+    if key in sms and sms[key]:
+        return sms[key]
+    for key_try in (f"{sn}:{method}", f"{sn}_{method}",
+                    f"{sn}.{method}", f"{sn}__{method}"):
+        if key_try in sms and sms[key_try]:
+            return sms[key_try]
+    for k in sms:
+        if isinstance(k, str):
+            if k == f'{sn}_{method}' or (k.endswith(':' + method)
+                                         and sn in k.split(':')[0]):
+                return sms[k]
+            if method == '__setitem__' and sn in k and '__setitem__' in k:
+                return sms[k]
+    return None
 
 
 def _pick_overload_by_ctype(cands, arg_ctypes):
@@ -2101,10 +2104,14 @@ def _lower_re_dynamic_call(gen, node: gimple_ctypes.CallExpr, recv, method):
             gen._word_mark_dyn(r)
             return 'int64_t', r
         return 'char *', gen._coerce_to_type('int64_t', 'char *', r)
-    if method in ('groups', 'findall', 'split'):
+    if method in ('groups', 'findall', 'split', 'finditer'):
         lt = gen._coerce_to_type('int64_t', 'MojoList *', r)
         # A group's kind is the match's (not known statically): a str element.
-        _elem_put(gen, lt, 'char *' if method == 'groups' else _re_result_elem(subj_t))
+        # A finditer element is a match object: a dynamic word.
+        if method == 'finditer':
+            _elem_put(gen, lt, 'int64_t')
+        else:
+            _elem_put(gen, lt, 'char *' if method == 'groups' else _re_result_elem(subj_t))
         return 'MojoList *', lt
     if method == 'span':
         lt = gen._coerce_to_type('int64_t', 'MojoList *', r)
@@ -2145,15 +2152,20 @@ def _lower_re_module_call(gen, node: gimple_ctypes.CallExpr, method):
         return 'int64_t', h
     sw_t, sw_v = gen.lower_expr(args[1])
     sw_word = gen._to_int64(sw_t, sw_v)
-    if method == 'findall':
+    if method in ('findall', 'finditer'):
+        # Both return a LIST computed by the runtime: findall's elements are the
+        # matched texts, finditer's are match objects (words) -- the same shape
+        # the dynamic-receiver path builds. finditer must be a list too, or a
+        # `for m in re.finditer(...)` loop iterates over a non-list word and runs
+        # zero times (the silent miscompile this lowering exists to prevent).
         lst = gen._call_expr('MojoList *', 'mojo_list_new', [])
         gen._void_call('mojo_list_append_int', [('MojoList *', lst), ('int64_t', sw_word)])
         kw = gen._new_val('MojoDict *', gen._container_null('MojoDict'))
         r = gen._call_expr('int64_t', 'mojo_re_call',
-                           [('int64_t', h), ('char *', gen._intern_string('findall')),
+                           [('int64_t', h), ('char *', gen._intern_string(method)),
                             ('MojoList *', lst), ('MojoDict *', kw)])
     else:
-        mode = {'match': 0, 'search': 1, 'fullmatch': 2}[method]
+        mode = {'match': 0, 'search': 1, 'fullmatch': 2}[method]  # finditer returned above
         zero = gen._new_val('int64_t', '0')
         neg1 = gen._new_val('int64_t', '-1')
         md = gen._new_val('int64_t', str(mode))
@@ -2169,6 +2181,10 @@ def _lower_re_module_call(gen, node: gimple_ctypes.CallExpr, method):
     if method == 'findall':
         lt = gen._coerce_to_type('int64_t', 'MojoList *', r)
         _elem_put(gen, lt, 'char *')
+        return 'MojoList *', lt
+    if method == 'finditer':
+        lt = gen._coerce_to_type('int64_t', 'MojoList *', r)
+        _elem_put(gen, lt, 'int64_t')   # match objects: dynamic words, as re.match's result is
         return 'MojoList *', lt
     gen._word_mark_dyn(r)
     return 'int64_t', r
@@ -3591,7 +3607,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
             arg_type, arg_val = 'char *', arg_cast
         t = gen._call_expr('char *', 'mojo_re_escape', [(arg_type, arg_val)])
         return 'char *', t
-    if module_name == 're' and method_name in ('compile', 'match', 'search', 'fullmatch', 'findall') \
+    if module_name == 're' and method_name in ('compile', 'match', 'search', 'fullmatch', 'findall', 'finditer') \
             and not getattr(node, 'kwargs', None) and node.args:
         return _lower_re_module_call(gen, node, method_name)
     if module_name == 're' and method_name == 'sub':

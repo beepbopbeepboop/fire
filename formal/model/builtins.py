@@ -200,7 +200,7 @@ FOREIGN_ABI_BUILTINS = frozenset({"abs", "pow", "round"})
 LOWERED_CALL_SHAPED_BUILTINS = frozenset({"float"})
 
 
-def builtin_binding_refusal(name: str):
+def builtin_binding_refusal(name: str, extra: str = ""):
     """Why a bare-name call to `name` must not bind to a C symbol, or None.
 
     The one question `FOREIGN_ABI_BUILTINS` exists to be asked at, and it is
@@ -211,35 +211,56 @@ def builtin_binding_refusal(name: str):
     `FRAME_VARIADIC_BUILTIN_CALLS` came to disagree with the emitters about
     `debug_assert`.
     """
-    if name not in FOREIGN_ABI_BUILTINS:
-        return None
-    table = {
-        "abs": "`int abs(int)` — a 32-BIT argument, so it sees the low half of "
-               "the 64-bit word this path passes and answers a different "
-               "number: `abs(n)` with n = 2**40+5 returned 5 where CPython "
-               "returns 1099511627781, on both architectures. A compare "
-               "against zero and a select of the operand or its negation is "
-               "the whole of what CPython's `abs` is, and both emitters "
-               "already have the select",
-        "pow": "`double pow(double, double)` — two doubles in and one double "
-               "out, and this path's ABI reads an integer result out of the "
-               "return register, so `pow(n, 2)` with n = 10 answered 0 where "
-               "CPython answers 100 (both architectures). CPython's `pow` on "
-               "two integers is INTEGER exponentiation, which is a loop",
-        "round": "`double round(double)` — a double in and a double out, read "
-                 "here as an integer, so `round(n)` with n = 7 answered 7 on "
-                 "arm64 and 0 on x86-64 where CPython answers 7: the two "
-                 "architectures did not even agree with each other. On an "
-                 "integer operand CPython's `round` is the identity",
-    }
-    return (
-        f"{name}(...) is refused on this path rather than bound to the C "
-        f"library's function of that name: {table[name]}. Write the operation "
-        f"out, or reach a library that provides it — that is the same advice "
-        f"the bind audit gives for a name nothing provides, and the reason it "
-        f"is the same advice is that the outcome is the same class of thing: "
-        f"an answer about a program this path did not compile."
-    )
+    # First check FOREIGN_ABI_BUILTINS (abs, pow, round) which have C library
+    # namesakes that would be incorrectly bound
+    if name in FOREIGN_ABI_BUILTINS:
+        table = {
+            "abs": "`int abs(int)` — a 32-BIT argument, so it sees the low half of "
+                   "the 64-bit word this path passes and answers a different "
+                   "number: `abs(n)` with n = 2**40+5 returned 5 where CPython "
+                   "returns 1099511627781, on both architectures. A compare "
+                   "against zero and a select of the operand or its negation is "
+                   "the whole of what CPython's `abs` is, and both emitters "
+                   "already have the select",
+            "pow": "`double pow(double, double)` — two doubles in and one double "
+                   "out, and this path's ABI reads an integer result out of the "
+                   "return register, so `pow(n, 2)` with n = 10 answered 0 where "
+                   "CPython answers 100 (both architectures). CPython's `pow` on "
+                   "two integers is INTEGER exponentiation, which is a loop",
+            "round": "`double round(double)` — a double in and a double out, read "
+                     "here as an integer, so `round(n)` with n = 7 answered 7 on "
+                     "arm64 and 0 on x86-64 where CPython answers 7: the two "
+                     "architectures did not even agree with each other. On an "
+                     "integer operand CPython's `round` is the identity",
+        }
+        return (
+            f"{name}(...) is refused on this path rather than bound to the C "
+            f"library's function of that name: {table[name]}."
+            f"{extra}"
+            f" Write the operation "
+            f"out, or reach a library that provides it — that is the same advice "
+            f"the bind audit gives for a name nothing provides, and the reason it "
+            f"is the same advice is that the outcome is the same class of thing: "
+            f"an answer about a program this path did not compile."
+        )
+
+    # Also handle NOT_LOWERED_BUILTINS (sorted, list, enumerate, sum, etc.)
+    # which are builtins that the formal backend cannot lower at all
+    if name in NOT_LOWERED_BUILTINS:
+        # If the caller provided a custom message (extra), use it as-is.
+        # Otherwise, use the reason from NOT_LOWERED_BUILTINS.
+        if extra:
+            reason = extra
+        else:
+            reason = NOT_LOWERED_BUILTINS[name]
+        return (
+            f"{name}(...) is refused on this path: {reason}."
+        )
+
+    # For any other name, it might be a user-defined function or a builtin
+    # that this module does compile. Return None to let the normal call
+    # lowering handle it.
+    return None
 
 
 def not_lowered_builtin_refusal(functions, module_names=()) -> str | None:
