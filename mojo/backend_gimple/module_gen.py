@@ -10634,7 +10634,7 @@ def _gmh_aug_widen_params_of(self, func, key: str) -> None:
         _base = _cur if _cur else 'int64_t'
         _wide = funcs_shared.param_aug_rebinding_ctype(
             self, func, _bare, _base)
-        if _wide is None:
+        if len(_as_str(_wide)) == 0:
             continue
         if _pmap is None:
             _pmap = {}
