@@ -743,3 +743,29 @@ Row removed (reason recorded in its place). Measured, `sort(p)`'s link set:
 Two symbols remain, both with their mechanism already named: `…___new` (a construction inside a `Span`
 method must take `_alloc_Span` + field init) and `_unsafe_memcpy` (its `T` cannot bind from erased C
 pointer types; needs the `Pointer[…]` proof for `.unsafe_bitcast[U]()`).
+
+### 2026-11-30 (s) — LANDED: `…___new` is gone; a `Self(...)` in an erased instance constructs inline
+
+`_lower_self_ctor` handled `Self(...)` two ways: inline construction for an in-TU materialized struct
+(`_intu_structs`), and otherwise a call to `{sname}___new` plus a stub declaration. An ELABORATED
+INSTANCE has neither — std's `Span` object defines no `__new__` at all (66 symbols, none named `new`) —
+so `Self()` inside a `Span` method left `_Span_1_T_3_Int_…___new` undefined at link.
+
+The inline branch now also covers an erased fat-pointer instance whose `{sname}___new` this unit will
+not emit: allocation (`_alloc_<instance>`) plus the `__init__` overload the real argument types select,
+exactly as a call site does. Deliberately narrow — `gimple_ctypes.ERASED_SPAN_STRUCTS` only. The first
+cut omitted that restriction and took `compile_stdlib` to **609/1** with four refusals in
+`std/simd.mojo` (`SIMD[exp.dtype, self.length]`: "invalid conversion in gimple call"), which is why the
+family check is load-bearing.
+
+Measured, `sort(p)`'s link set:
+
+    before:  _Span_1_T_3_Int_…___new, _unsafe_memcpy   (link rc 1)
+    after:                            _unsafe_memcpy   (link rc 1)
+
+`compile_one std/simd.mojo` RC 0; `compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals);
+`test_gimple` 476 passed / 0 failed.
+
+One symbol left: `_unsafe_memcpy`, whose `T` cannot bind from erased C pointer types
+(`infer_type_args → None`); it needs the `Pointer[…]` proof for `.unsafe_bitcast[U]()`. After that,
+part 7's registration and done-when.

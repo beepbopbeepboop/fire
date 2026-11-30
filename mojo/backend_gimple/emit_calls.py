@@ -9058,7 +9058,18 @@ def _lower_self_ctor(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # "" when outside a method body) before any body lowering.
     sname = _as_str(gen._current_struct_name)
     if sname:
-        if sname in getattr(gen, '_intu_structs', {}):
+        # A struct whose `{sname}___new` THIS unit will not emit: an in-TU
+        # materialized struct (`_intu_structs`), and also an ELABORATED
+        # INSTANCE whose object carries no `__new__` at all — std's `Span` is
+        # the measured case (66 defined symbols, none named `new`), where the
+        # stub call left `_Span_1_T_3_Int_…___new` undefined at link. Both are
+        # constructed inline the way a call site would: allocation + the
+        # `__init__` overload the real argument types select.
+        _sbase = _as_str(sname).split('_', 1)[0]
+        _no_new = (_sbase in gimple_ctypes.ERASED_SPAN_STRUCTS
+                   and (sname + '___new') not in
+                   (getattr(gen, 'func_return_types', None) or {}))
+        if sname in getattr(gen, '_intu_structs', {}) or _no_new:
             # An in-TU materialized struct has no separately-compiled object
             # defining `<sname>___new` — the stub declaration would be a
             # dangling link reference even in a body nothing calls (measured
