@@ -234,3 +234,59 @@ too), so a link now finds a definition for the four methods but the reference it
 to the instance symbol — that is step 3 (thread the struct source into the instance TU), step 4
 (`_param_ctype` materialization), step 5/6 (receiver cast on an erased `Span *`), plus part 7's gate
 change with the in-process carry. Each is independently measurable with the 2-second recipe above.
+
+### 2026-11-30 — steps 3-5 LANDED: the instance sees its Span source and calls the instance's methods
+
+Three pieces, one commit:
+
+* **step 3** `emit_resolve._param_struct_paths` reads the callee's PARAMETER annotations, resolves each
+  generic-struct base through the callee module's own file and its own `from M import Base` hops, and
+  falls back to a PRELUDE table (`Span` → `std.collections.span`; `Span` has no import line anywhere).
+  Threaded as `generic_struct_paths=` through `Elaborator.elaborate_generic_call` →
+  `monomorphize.instantiate`, registered on the unit's generator, and folded into the CAS key
+  (`generic_structs_v1` + source digests). The lookup deliberately does NOT use
+  `gen._find_generic_source`: its per-generator `visited` guard answers None to a second query of the
+  same (module, name), and this helper asks once per callee.
+* **step 4** `funcs_shared._erased_note_param_instance` (from `_param_ctype`) keeps the erased `Span *`
+  C type — decision A, so caller extern and callee definition still agree — and records the
+  materialized instance in `gen._erased_receiver_instances[pname]`.
+* **step 5** `emit_methods._lower_struct_method_call` composes the instance's symbol for that receiver
+  and casts it; the "first C parameter is not `{struct} *` ⇒ static call" heuristic now expects the
+  instance pointer (without that it dropped the receiver and padded `0`, measured as
+  `Span_..._unsafe_ptr (0)`).
+
+Measured on `_quicksort`'s instance C:
+`_t45 = (Span_1_T_..._MutOrigin *)span;` then `_t44 = Span_1_T_..._MutOrigin_unsafe_ptr (_t45);` —
+the receiver is cast and the builtin name is no longer CALLED.
+
+### What the link now says (measured, and it is one gap, not several)
+
+Building `sort(p)` with `sort` registered (prelude table injected) gives **10** instantiation objects
+and this exact link state:
+
+    Span symbols DEFINED anywhere:   0
+    Span symbols UNDEFINED somewhere: _Span_1_T_3_Int_...___new
+                                      _Span_1_T_3_Int_..._unsafe_ptr
+                                      _Span_unsafe_ptr
+    undefined with no definition:     the same three
+
+So the instance's calls are right, and what is missing is the SPAN INSTANCE OBJECT ITSELF on the link
+line: `_ensure_generic_struct('Span', [...])` runs inside an INSTANCE TU (from `_param_ctype`), adds
+the object to THAT generator's `_link_objects`, and nested-instantiation link objects do not reach the
+top-level list (`monomorphize.instantiate` records them in the object's `links` sidecar; the caller
+must add them, and for this chain it does not). One `_Span_unsafe_ptr` remains as well — that is the
+LOCAL boxed receiver (`var interval = stack.pop(); interval.unsafe_ptr()`, still
+`int64_t.unsafe_ptr() stubbed`), which needs the local-proof half of the same dispatch.
+
+**Exact next step:** propagate nested link objects — the top-level caller of a nested instantiation
+should union the `links` sidecar of every object it links (the same list `mm.instantiate` already
+writes into `_links_data['links']`) so the Span instance reaches the link line; then handle the boxed
+local receiver (the same `_erased_receiver_instances` record, keyed by a local whose proven Mojo type
+is `Span[...]`, which `emit_resolve._proven_local_types` already computes). Both are measurable with
+`nm` on the ten objects above, which is a 2-second check.
+
+Test `test_gimple.py::test_span_parameter_receiver_uses_the_instance_symbol` pins steps 3-5 (path
+resolution, the instance record, the receiver cast, the instance symbol; fails at HEAD with "the
+`span` parameter did not record its instance").
+Verified: compile_stdlib 610 passed / 0 failed (0 unexpected, 0 refusals), test_gimple 476 passed /
+0 failed.
