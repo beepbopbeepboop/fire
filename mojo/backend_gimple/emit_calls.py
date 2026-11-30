@@ -12917,6 +12917,19 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         _arm_r = _lnc_pad_args(gen, fname_raw, node, _call_has_spread, arg_pairs, expected_params, fname, kwarg_dict)
         if _arm_r is not None:
             return _arm_r
+    if kwarg_dict and not arg_pairs:
+        # An ALL-KEYWORD call to a callee whose parameter list this unit does
+        # not know: the generic path declined (e.g. `unsafe_memcpy(dest=…,
+        # src=…, count=…)` in std.memory, whose instance could not be
+        # elaborated inside an isolated instantiation), `expected_params` is
+        # empty, and every keyword argument used to be dropped — the call was
+        # emitted as the bare `unsafe_memcpy ()` of a variadic extern, a
+        # silent miscompile and one of the undefined symbols that stopped
+        # `sort(p)` linking (CODEGEN_prelude_sort_is_not_resolved, part 5).
+        # Pass the values in the order WRITTEN: a call written out of the
+        # callee's declaration order then fails at gcc (visible), which is
+        # strictly better than silently passing nothing.
+        arg_pairs = list(kwarg_dict.values())
 
     # Arity parity with myinterpreter.py (BUG-2026-024 follow-up,
     # test_primal_mod/test_refined_storage_mod): the interpreter binds

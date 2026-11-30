@@ -618,3 +618,27 @@ Two fixes are therefore needed for this symbol, in this order:
 
 This is a distinct bug from the sort chain and is written up here because it is the third of the four
 remaining symbols; the other two (`...___new`, `_Span_unsafe_ptr`) keep the mechanisms (l) recorded.
+
+### 2026-11-30 (n) — LANDED: an all-keyword call no longer loses its arguments
+
+The `(m)` defect is fixed, in both call paths: a call whose arguments are all keywords to a callee whose
+parameter list the unit does not know used to be emitted with **no arguments at all**.
+
+* `_lower_named_call` (value position): after the default/kwarg padding arm, `if kwarg_dict and not
+  arg_pairs: arg_pairs = list(kwarg_dict.values())`.
+* `_gen_stmt_ExprStmt` (the statement-level twin, which is the path span.mojo's `unsafe_memcpy(…)`
+  actually takes): the same arm, in the same place.
+
+Measured, on a fresh Span instance unit:
+
+    before:  unsafe_memcpy ();
+    after:   unsafe_memcpy (_t9, _t10, _t11);
+
+The values are passed in the order WRITTEN; a call written out of the callee's declaration order then
+fails visibly at gcc rather than silently passing nothing, which is the direction this codebase takes
+for a call it cannot bind (`_lnc_pad_args`'s own comment records the same choice for `memcpy`).
+
+`compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals); `test_gimple` 476 passed / 0 failed.
+`_unsafe_memcpy` is still an undefined extern (std.memory's standalone object emits no such symbol —
+it is a template emitted on demand), so the next thing for that one is to elaborate
+`unsafe_memcpy[…]` in the unit, which its keyword arguments now make possible to bind.

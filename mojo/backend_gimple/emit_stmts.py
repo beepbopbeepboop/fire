@@ -6531,6 +6531,17 @@ def _gen_stmt_ExprStmt(gen, node):
                 else:
                     arg_pairs.append(('int', '0'))
                 _pos += 1
+        if kwarg_dict and not arg_pairs:
+            # An ALL-KEYWORD statement call to a callee whose parameter list this
+            # unit does not know — the statement-level twin of `_lower_named_call`'s
+            # same arm. `unsafe_memcpy(dest=…, src=…, count=…)` in std.memory is
+            # the measured shape: the generic declined, `expected_params` was
+            # empty, and every keyword argument was dropped, so the call was
+            # emitted as the bare `unsafe_memcpy ()` of a variadic extern (a
+            # silent miscompile, and one of the undefined symbols that stopped
+            # `sort(p)` linking). Pass them in the order WRITTEN; a call written
+            # out of the callee's declaration order then fails at gcc visibly.
+            arg_pairs = list(kwarg_dict.values())
         # Same float-box rule as `_lower_named_call` (see `_box_float_call_args`),
         # and the same tagged-word rule (see `_box_param_call_args`): a bare
         # `f(None)` / `f(True)` whose parameter is the tagged word must box its
