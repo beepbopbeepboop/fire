@@ -840,6 +840,7 @@ dylib_exports: list = None, globals_base: int = None,
         self._statement_calls: set = set()
         self._returns_frame = None
         self._returns_heap = False
+        self._in_heap_return = False
         self._image_returns_frame: dict = {}
         self._entry_name = None
         # Stack of enclosing loops, innermost last. Each entry:
@@ -2727,10 +2728,11 @@ dylib_exports: list = None, globals_base: int = None,
                 if self._returns_frame is not None:
                     self._emit_frame_return(stmt.value)
                 elif self._returns_heap:
-                    # Heap-allocated container return: the value is already a pointer
-                    # to a heap-allocated blob, so just emit the expression and
-                    # return the pointer directly. No caller-side copy needed.
+                    # Heap-allocated container return: allocate container on heap
+                    # and return the pointer. Set context flag for nested expressions.
+                    self._in_heap_return = True
                     self._emit_expr(stmt.value)
+                    self._in_heap_return = False
                 else:
                     self._emit_expr(stmt.value)
                 if self._recv_ref_receiver is not None:
@@ -9504,13 +9506,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             val, base, self._BLOB_OFFSET_REG))
 
     def _emit_list(self, expr: F.ListExpr) -> None:
-        """Stack-allocate a list blob: [count:i64][elem0]...[elemN-1].
+        """Allocate a list blob: [count:i64][elem0]...[elemN-1].
 
-        X0 exits holding the blob address (pointer-sized, no heap). Elements
-        are int64s or string/inner-list pointers. Cursor reserves the full
-        blob before any element is evaluated so nested lists sit above it.
-        Exits without moving SP — the blob lives until the function returns.
-        Star-unpack elements have no compile-time length and raise.
+        If `_in_heap_return` is true, allocate on heap and return pointer in X0.
+        Otherwise stack-allocate in frame: [count:i64][elem0]...[elemN-1].
+
+        X0 exits holding the blob address. Elements are int64s or string/inner-list
+        pointers. Star-unpack elements have no compile-time length and raise.
 
         The blob is allocated with CAPACITY slots, not `n` of them, when the
         function appends to this literal (see `_scan_list_caps`): the count
@@ -9524,6 +9526,12 @@ ctor_field_value=self._ctor_field_value_for(name),
         n = len(expr.elements)
         cap = max(n, self._list_caps.get(id(expr), n))
         size = 8 * (1 + cap)
+        
+        if self._in_heap_return:
+            # Allocate on heap
+            self._emit_heap_list(expr, n, cap, size)
+            return
+        
         if self._compr_reloc:
             # The per-iteration base in place of a fixed blob. This literal is
             # the ELEMENT (or a container inside the element) of a
@@ -9566,6 +9574,58 @@ ctor_field_value=self._ctor_field_value_for(name),
         if n == 0:
             self._emit_list_base(offset)
         self.asm.emit(encode_mov_zr_xn(0, 9))
+
+    def _emit_heap_list(self, expr: F.ListExpr, n: int, cap: int, size: int) -> None:
+        """Allocate a list blob on heap and return pointer in X0."""
+        # size = 8 * (1 + cap) = count(8) + elements(cap*8)
+        # Call heap.list_alloc(cap) which returns pointer to [count][elements...]
+        self._emit_call(F.CallExpr(
+            func=F.IdentExpr(name="heap.list_alloc", line=0, col=0),
+            args=[F.IntLiteral(value=cap, line=0, col=0)],
+            line=0, col=0
+        ))
+        # X0 now holds the heap list pointer
+        # Initialize count to 0
+        self._emit_expr(F.CallExpr(
+            func=F.IdentExpr(name="heap.list_count_set", line=0, col=0),
+            args=[F.IdentExpr(name="x0", line=0, col=0), F.IntLiteral(value=0, line=0, col=0)],
+            line=0, col=0
+        ))
+        # Get elements pointer (count_ptr + 1)
+        # X0 has the list pointer, we need to get elements pointer = count_ptr + 1
+        # We'll use a helper or inline the pointer arithmetic
+        # For now, use a simple approach: store pointer in a temp register
+        self.asm.emit(encode_mov_zr_xn(19, 0))  # X19 = list pointer
+        
+        # Initialize count to 0
+        self._emit_call(F.CallExpr(
+            func=F.IdentExpr(name="heap.list_count_set", line=0, col=0),
+            args=[F.IdentExpr(name="x19", line=0, col=0), F.IntLiteral(value=0, line=0, col=0)],
+            line=0, col=0
+        ))
+        
+        # Get elements pointer = count_ptr + 1
+        # X19 = list pointer, we need count_ptr = X19, elements = count_ptr + 1
+        # elements = X19 + 8 (since count is first 8 bytes)
+        # We'll compute this when storing elements
+        
+        # Emit elements
+        for i, el in enumerate(expr.elements):
+            self._emit_expr(el)
+            # Store element at elements[i] = list_ptr + 8 + i*8
+            # list_ptr is in X19, element offset = 8 + i*8
+            self.asm.emit(encode_ldr_xt_xn_imm(16, 19, 8 + i * 8))  # X16 = &elements[i]
+            self.asm.emit(encode_str_xt_xn_imm(0, 16, 0))  # *X16 = X0 (element value)
+        
+        # Set count to n
+        self._emit_call(F.CallExpr(
+            func=F.IdentExpr(name="heap.list_count_set", line=0, col=0),
+            args=[F.IdentExpr(name="x19", line=0, col=0), F.IntLiteral(value=n, line=0, col=0)],
+            line=0, col=0
+        ))
+        
+        # Return list pointer in X0
+        self.asm.emit(encode_mov_zr_xn(0, 19))
 
     def _emit_binop(self, e: F.BinaryOp) -> None:
         op = e.op

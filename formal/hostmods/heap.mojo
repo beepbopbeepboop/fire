@@ -196,4 +196,58 @@ def list_append(ptr: Pointer[UInt8], value: Int) -> Int:
 def list_len(ptr: Pointer[UInt8]) -> Int:
     """Get the length of a list blob."""
     var count_ptr = _ptr_to_int_ptr(ptr)
-    return count_ptr[0]
+    return _list_count_get(count_ptr)
+
+
+def list_count_get(ptr: Pointer[UInt8]) -> Int:
+    """Get the count from a list blob."""
+    var count_ptr = _ptr_to_int_ptr(ptr)
+    return _list_count_get(count_ptr)
+
+
+def list_count_set(ptr: Pointer[UInt8], value: Int) -> Int:
+    """Set the count in a list blob."""
+    var count_ptr = _ptr_to_int_ptr(ptr)
+    _list_count_set(count_ptr, value)
+    return 0
+
+
+def list_alloc(capacity: Int) -> Pointer[UInt8]:
+    """Allocate a list blob on the heap with given element capacity.
+    
+    Returns a pointer to a heap-allocated [count][elements...] blob.
+    The blob is initialized with count = 0.
+    """
+    # List blob layout: [count: Int][elements...]
+    var total_bytes = 8 + capacity * 8  # count + elements
+    var ptr = heap_malloc(total_bytes)
+    if ptr != 0:
+        # Initialize count to 0
+        list_count_set(ptr, 0)
+    return ptr
+
+
+@admitted("pointer to int pointer count get")
+def _list_count_get(count_ptr: Pointer[Int]) -> Int:
+    """Get the count value from a count pointer."""
+    return _admitted("_list_count_get")
+
+
+@admitted("pointer to int pointer count set")
+def _list_count_set(count_ptr: Pointer[Int], value: Int) -> Int:
+    """Set the count value in a count pointer."""
+    return _admitted("_list_count_set")
+
+
+# ── string concatenation ────────────────────────────────────────────────
+
+def string_concat(s1: String, s2: String) -> String:
+    """Concatenate two strings using heap allocation."""
+    return _string_concat_admitted(s1, s2)
+
+
+# ── admitted implementations ────────────────────────────────────────────
+
+@admitted("string concatenation")
+def _string_concat_admitted(s1: String, s2: String) -> String:
+    return _admitted("_string_concat")

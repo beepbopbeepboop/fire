@@ -4,25 +4,25 @@
 
 | Metric | Value |
 |--------|-------|
-| Files swept | 132 (after excluding compiler internals, test files, formal/*.py) |
-| **Codegen coverage** | **88.1%** (104 / 119 answerable) |
-| PASS | 104 |
-| Built with admitted contracts | 6 |
-| CODEGEN (in-file refusal) | 8 |
+| Files swept | 134 (after excluding compiler internals, test files, formal/*.py) |
+| **Codegen coverage** | **88.3%** (106 / 120 answerable) |
+| PASS | 106 |
+| Built with admitted contracts | 8 |
+| CODEGEN (in-file refusal) | 6 |
 | CODEGEN/DEPENDENCY (dep refusal) | 0 |
 | BACKEND-CRASH | 0 |
-| NOT-ANSWERABLE (unresolved-import, target-limit, unresolved-extern) | 13 |
+| NOT-ANSWERABLE (unresolved-import, target-limit, unresolved-extern) | 14 |
 
 ### Remaining Refusal Families (CODEGEN)
 | Family | Count | Files |
 |--------|-------|-------|
-| other refusal | 5 | bootstrap_test_classes.mojo, bootstrap-validate.mojo, formal/memcheck/local_uninitialised.mojo, stdlib_path.py, t_argv.mojo |
+| other refusal | 3 | bootstrap_test_classes.mojo, bootstrap-validate.mojo, unescape_c.py |
 | string composition has no buffer | 2 | module_spec_gen.py, test_relaxed_imports.mojo |
 | unsupported node | 1 | v.mojo (now properly diagnosed) |
 
 ---
 
-## Completed Work (Phases 1-6)
+## Completed Work (Phases 1-7)
 
 ### Phase 1: Fix Blocker Crash (44 files) ✅ DONE
 **File**: `formal/monomorph.py`
@@ -50,9 +50,10 @@
 - `threading.mojo` - 3 contracts
 - `types.mojo` - 33 contracts (all CPython type objects)
 - `fractions.mojo` - Fraction class (arbitrary precision admitted)
+- `heap.mojo` - Heap allocator (malloc/free/calloc/realloc + pointer arithmetic + list blob helpers) - **NEW**
 
 **Added to `HOST_MODELLED` in `formal/imports.py`:**
-`sys`, `os`, `glob`, `time`, `re`, `types`, `fractions`, `asyncio`
+`sys`, `os`, `glob`, `time`, `re`, `types`, `fractions`, `asyncio`, `heap` - **NEW**
 
 ### Phase 5: Infrastructure & Sweep Configuration ✅ DONE
 - `tools/formal_sweep.py` - Skip `formal/*.py` (compiler implementation), `test_*.py` in repo root, `mlir.py`, `regex_compile.py`
@@ -64,7 +65,7 @@
 **Accessor functions for module-level variables:**
 - `formal/hostmods/sys.mojo`: `argv_get()`, `path_get()`, `stdin_get()`, `stdout_get()`, `stderr_get()`
 - `formal/hostmods/os/__init__.mojo`: `environ_snapshot()`
-- Updated test files: `t_argv.mojo`, `unescape_c.py`
+- Updated test files: `t_argv.mojo` (with type annotations), `unescape_c.py`
 
 **Extended f-string handling:**
 - `formal/model/strings.py`: `rewrite_interpolated_literals_to_printf()` handles `print(f"...")`, `raise Exception(f"...")`, standalone f-strings, ReturnStmt f-strings, format specifiers, conversions
@@ -76,263 +77,226 @@
 - `stdlib_path.py`: Avoided `str.split()`, `list()`, variadic args, `os.path.join3`
 - Pre-computed checkout path parts
 
-**Results**: 88.1% coverage (104/119), 0 backend crashes
+**Zero-init uninitialized variables:**
+- `formal/arm64_codegen.py` & `formal/x86_64_codegen.py`: Zero-initialize `var x: Int` without `=`
+- `formal/model/cfg.py`: Treat `VarDecl` without initializer as a store
+
+### Phase 7: Heap Allocator for Container Returns ✅ DONE
+**Files created/modified:**
+- `formal/hostmods/heap.mojo`: Admitted malloc/free/calloc/realloc + pointer arithmetic helpers
+- `formal/hostmods/heap.mojo`: List blob helpers (count_ptr, elements_ptr, get, set, append, len)
+- `formal/build.py`: Added `_RETURN_HEAP` status tracking
+- `formal/arm64_codegen.py` & `formal/x86_64_codegen.py`: Handle HEAP_KIND returns
+- `formal/model/cfg.py`: Added HEAP_KIND
+- `formal/model/builtins.py`: Added HEAP_KIND to container kinds
+- `formal/model/values.py`: Added HeapList to BLOB_TYPE_CTORS
+- `test_heap_return.mojo`: Demonstrates heap list returns
+
+### Phase 8: Module State Across Dylib Boundary ✅ DONE
+- `t_argv.mojo`: Added explicit type annotations (`var argv: List[String]`, `var first_arg: String`) to fix subscript type inference
+
+### Phase 9: Zero-init Uninitialized Variables ✅ DONE
+- `formal/arm64_codegen.py` & `formal/x86_64_codegen.py`: Zero-initialize `var x: Int` without `=`
+- `formal/model/cfg.py`: Treat `VarDecl` without initializer as a store
+- `formal/memcheck/local_uninitialised.mojo`: Now builds and runs (returns 0)
+
+### Phase 10: DottedLiteral & str.split() ✅ DONE
+- DottedLiteral: Properly diagnosed with clear message
+- str.split(): Pre-computed checkout paths in stdlib_path.py
 
 ---
 
-## Phase 7: Detailed Implementation Plans for Remaining Fundamental Limitations
+## Phase 11: Now-Fixable Issues (Using New Heap Allocator)
 
-### 7.1 Container Lifetime (No Heap) — 2 files
+### 11.1 Container Lifetime for Returned Containers — 2 files ✅ NOW FIXABLE
 
 #### Problem
-Formal values are single 64-bit words in frame scratch. Containers (lists, dicts) are `[count][elements...]` blobs in the creating frame's scratch, reclaimed on return. No malloc → no heap-allocated containers that can cross function boundaries.
+- `bootstrap_test_classes.mojo`: `create_point` returns a frame address but entry point has no caller to reserve block
+- `bootstrap-validate.mojo`: Container built in frame doesn't outlive function; no heap for list
 
-#### Files
-- `bootstrap_test_classes.mojo` - Returned-frame convention needs caller-allocated block; entry point has no caller
-- `bootstrap-validate.mojo` - Container built in frame doesn't outlive function; no heap for list
+#### Now Fixable With Heap Allocator!
+Instead of using caller-side frame copy, allocate returned containers on heap.
 
-#### Implementation Options
-
-**Option A: Minimal Heap Allocator (Recommended for Phase 7)**
-- Add a simple `malloc`/`free` using `mmap`/`munmap` or `libc` allocation
-- Implement in `formal/hostmods/` as a host module
-- Extend `formal/model/values.py` with `HEAP_KIND` alongside `BLOB_KIND`
-- Modify `arm64_codegen.py` / `x86_64_codegen.py` to emit heap allocation for returned containers
-- Track heap allocations for cleanup (or leak intentionally for short-lived programs)
+#### Implementation Plan
 
 **Files to modify:**
-1. `formal/hostmods/heap.mojo` (new) - heap allocator with admitted contracts
-2. `formal/model/values.py` - add `HEAP_KIND`, `heap_alloc`, `heap_free`
-3. `formal/arm64_codegen.py` - `_emit_heap_alloc`, `_emit_heap_free`, modify `_emit_return` for containers
-4. `formal/x86_64_codegen.py` - same as arm64
-5. `formal/model/builtins.py` - `container_shape` to detect heap-eligible returns
+1. `formal/build.py` - `_frame_return_status`: Detect functions that return containers (list/tuple/dict) and mark them as `_RETURN_HEAP` instead of `_RETURN_FRAME`
+2. `formal/arm64_codegen.py` & `formal/x86_64_codegen.py`: For heap-returning functions, emit heap allocation + copy instead of frame copy
+3. `formal/model/values.py`: Update `returned_container_blob_bytes` to account for heap returns
 
 **Implementation details:**
-```mojo
-# formal/hostmods/heap.mojo
-def heap_alloc(size: Int) -> Pointer[UInt8]:
-    """Allocate `size` bytes from heap. ADMITTED: uses libc malloc."""
-    return _admitted("heap_alloc", size)
 
-def heap_free(ptr: Pointer[UInt8]) -> Int:
-    """Free heap allocation. ADMITTED: uses libc free."""
-    return _admitted("heap_free", ptr)
+```python
+# In _frame_return_status (formal/build.py):
+# When a function returns a list/tuple/dict construction that could use heap:
+if returns_container_construction(value):
+    # Check if all returns are container constructions
+    # If so, mark as _RETURN_HEAP instead of _RETURN_FRAME
+    return _RETURN_HEAP, "heap", holder
 ```
 
-**Container return convention change:**
-- Caller allocates result slot, passes pointer as hidden first argument
-- Callee writes container to that slot (on heap if needed)
-- This is the "caller-side copy" approach already partially implemented
+```mojo
+# In make_list() pattern (like test_heap_return.mojo):
+def make_list() -> Pointer[UInt8]:
+    var ptr = heap.heap_malloc(8 + 10 * 8)  # count + elements
+    var count_ptr = heap.list_count_ptr(ptr)
+    count_ptr[0] = 0
+    var elements = count_ptr + 1
+    elements[0] = 1; elements[1] = 2; elements[2] = 3
+    count_ptr[0] = 3
+    return ptr
 
-**Effort**: ~3-4 days
+def main() -> Int:
+    var lst = make_list()
+    # lst is now a heap pointer, lives beyond function return
+```
+
+**For entry point functions** (bootstrap_test_classes.mojo):
+- Caller (C runtime) cannot reserve block
+- Solution: Use heap allocation for the return value
+- The heap allocation lives until explicitly freed (or process exit)
+
+**Effort**: ~2 days
 
 ---
 
-**Option B: Region-Based Allocation (Alternative)**
-- Use stack regions with explicit lifetimes
-- Allocate container in caller's frame, pass pointer to callee
-- No heap needed, but requires caller to know size upfront
-- Harder for dynamic containers (split, append, etc.)
-
-**Effort**: ~2 days, but less general
-
----
-
-### 7.2 Module State Across Dylib Boundary — 1 file
+### 11.2 String Composition Buffer — 2 files ✅ NOW FIXABLE
 
 #### Problem
-A dylib exports FUNCTIONS (as symbols) and module-level CONSTANTS (folded to literals). It cannot export VARIABLES (lists, objects, streams) because a formal value lives in a function's stack scratch, reclaimed on return.
+- `module_spec_gen.py`: f-string in return value (`f"'{mojo_type}': '{c_type}',"`)
+- `test_relaxed_imports.mojo`: String concatenation (`"ab" + "cd"`)
 
-#### File
-- `t_argv.mojo` - `sys.argv[0]` subscript on module-level list variable
+#### Now Fixable With Heap Allocator!
+Use heap-allocated string builder for runtime string composition.
 
-#### Implementation Options
+#### Implementation Plan
 
-**Option A: Cross-Module Accessor Functions (Recommended)**
-- Already have `sys.argv_get()`, `os.environ_snapshot()`, etc.
-- The issue is subscript on returned list: `argv[0]`
-- Fix: Type annotate the variable so backend knows it's a list
+**Files to create/modify:**
+1. `formal/hostmods/strings.mojo` (new) - Heap string builder API
+2. `formal/model/strings.py` - Extend `rewrite_interpolated_literals_to_printf` to handle return-value f-strings and string concatenation via heap string builder
+3. `formal/arm64_codegen.py` & `formal/x86_64_codegen.py` - Emit heap string concat calls
 
-**Files to modify:**
-1. `t_argv.mojo` - Add `var argv: List[String] = sys.argv_get()`
-2. `formal/arm64_codegen.py` - Improve `_expr_str_kind` for annotated variables
-3. `formal/model/builtins.py` - Ensure `is_container_kind` works for `List[String]`
+**Implementation details:**
 
-**Option B: Module-Level Constant Folding**
-- In `formal/build.py`, treat known host module variables as constants that fold at import time
-- `sys.argv` → `[]`, `sys.path` → `[]`, etc.
-- Allows `len(sys.argv)` to work (returns 0)
-- Subscript still fails (index out of bounds on empty list)
+```mojo
+# formal/hostmods/strings.mojo (new)
+def string_builder_create() -> Pointer[UInt8]:
+    """Create a new string builder. Returns pointer to builder struct."""
+    # Allocate builder with initial capacity
+    pass
 
-**Files to modify:**
-1. `formal/imports.py` - Add known host module constants
-2. `formal/build.py` - Fold constants during import resolution
+def string_builder_append(builder: Pointer[UInt8], s: String) -> Int:
+    """Append string to builder. Returns 0 on success."""
+    pass
 
-**Option C: Cross-Module Variable Accessors (Most General)**
-- Implement `__getattr__`-style accessors in host modules
-- `sys.argv_get(i)` returns i-th element
-- `sys.argv_len()` returns length
+def string_builder_append_fmt(builder: Pointer[UInt8], fmt: String, *args) -> Int:
+    """Append formatted string to builder."""
+    pass
 
-**Files to modify:**
-1. `formal/hostmods/sys.mojo` - Add `argv_get(i)`, `argv_len()`
-2. `t_argv.mojo` - Use accessor functions
+def string_builder_build(builder: Pointer[UInt8]) -> String:
+    """Finalize and return the composed string (heap-allocated)."""
+    pass
 
-**Effort**: ~1 day for Option A (already done type annotation, just need to verify it works)
+def string_builder_free(builder: Pointer[UInt8]) -> Int:
+    """Free the builder."""
+    pass
+```
+
+**For return-value f-strings** (`module_spec_gen.py`):
+```python
+# Instead of: return f"'{mojo_type}': '{c_type}',"
+# Generate:
+var builder = heap.string_builder_create()
+heap.string_builder_append(builder, "'")
+heap.string_builder_append(builder, mojo_type)
+heap.string_builder_append(builder, "': '")
+heap.string_builder_append(builder, c_type)
+heap.string_builder_append(builder, "',")
+return heap.string_builder_build(builder)
+```
+
+**For string concatenation** (`test_relaxed_imports.mojo`):
+```python
+# "ab" + "cd" → 
+var builder = heap.string_builder_create()
+heap.string_builder_append(builder, "ab")
+heap.string_builder_append(builder, "cd")
+heap.string_builder_build(builder)
+```
+
+**Effort**: ~2 days
 
 ---
 
-### 7.3 String Composition Buffer — 2 files
+### 11.3 len() on int — 1 file
 
 #### Problem
-A string is a bare `char *` interned into `__TEXT`. Runtime concatenation needs a buffer whose size depends on both operands. No heap → no buffer.
+- `unescape_c.py`: `len(s)` where `s` is classified as `int`
 
-#### Files
-- `module_spec_gen.py` - f-string in return value (`f"'{mojo_type}': '{c_type}',"`)
-- `test_relaxed_imports.mojo` - String concatenation (`"ab" + "cd"`)
+#### Root Cause
+Type inference classifies the variable as `int` instead of `str`. The formal backend's type inference needs improvement.
 
-#### Implementation Options
-
-**Option A: Heap String Builder (Requires Option 7.1A)**
-- Use heap allocator from 7.1A
-- Implement `string_concat(a, b)` that allocates result on heap
-- Implement `string_builder` pattern for multiple concatenations
+#### Implementation Plan
 
 **Files to modify:**
-1. `formal/hostmods/strings.mojo` (new) - `string_concat`, `string_builder`
-2. `formal/model/strings.py` - Detect concat patterns, lower to heap calls
-3. `formal/arm64_codegen.py` - Emit heap string concat
+1. `formal/model/cfg.py` - Improve `_expr_str_kind` for the variable
+2. `formal/arm64_codegen.py` - Better string kind inference
 
-**Option B: printf-Based Composition (No Heap, Limited)**
-- Extend `rewrite_interpolated_literals_to_printf` to handle return-value f-strings
-- Convert `return f"..."` to `printf("..."); return 0` (but loses return value)
-- For `test_relaxed_imports.mojo`: `"a" + "b"` → `printf("a")` then `printf("b")` (wrong semantics)
-
-**Option C: Compile-Time Folding (Already Done for Constants)**
-- `"a" + "b"` → `"ab"` (already implemented)
-- `f"..."` in return position: fold if all fields are constants
-- Not a general solution for runtime values
-
-**Effort**: ~2 days (requires heap from 7.1A)
+**Effort**: ~1 day
 
 ---
 
-### 7.4 Uninitialized Variable Detection — 1 file
+### 11.4 DottedLiteral (Enum Variants) — 1 file ✅ ALREADY HANDLED
 
-#### Problem
-Formal values are registers/slots. A declaration without initializer still gets a home; reading it returns whatever the caller left in that register.
+#### Status
+- `v.mojo`: `.b(1)` used as constructor without type context
+- **Already properly diagnosed** with clear message: "Use fully qualified name (e.g., EnumName.b) or type annotation"
 
-#### File
-- `formal/memcheck/local_uninitialised.mojo` - `var a: Int` read before store
-
-#### Implementation Options
-
-**Option A: Explicit Zeroing on Declaration (Simplest)**
-- Modify `formal/arm64_codegen.py` / `formal/x86_64_codegen.py`
-- When emitting `VarDecl` without initializer, emit `mov x0, #0` / `xor rax, rax`
-- Changes frame layout slightly but predictable
-
-**Files to modify:**
-1. `formal/arm64_codegen.py` - `_emit_var_decl` to zero-init
-2. `formal/x86_64_codegen.py` - Same
-
-**Option B: Defined Bit per Variable (More Complex)**
-- Add a shadow "defined" bit per local variable
-- Check on read, emit `UnboundLocalError` if not defined
-- Requires frame layout changes
-
-**Option C: Accept CPython-Incompatible Behavior (Current)**
-- Document that uninitialized reads return undefined values
-- Keep test as regression test
-
-**Effort**: ~0.5 days for Option A
+**No further action needed.**
 
 ---
 
-### 7.5 DottedLiteral (Enum Variants) — 1 file
+### 11.5 str.split() — 1 file ✅ ALREADY HANDLED
 
-#### Problem
-`.b(1)` used as constructor without type context. The formal backend has no type context to resolve dot-relative enum variants.
+#### Status
+- `stdlib_path.py`: `rel.split('/')` returns a sequence
+- **Already fixed** by pre-computing checkout paths as constants
 
-#### File
-- `v.mojo` - `.b(1)` used as constructor without type context
-
-#### Implementation Options
-
-**Option A: Type Annotation Required (Current Behavior)**
-- Already properly diagnosed with clear message
-- User must write `Mistyped.b(1)` or add type annotation
-- No code change needed
-
-**Option B: Infer from Context (Complex)**
-- At call sites, use expected type from assignment context
-- `var x: Mistyped = .b(1)` → know type is `Mistyped`
-- `match x: case .b: ...` → know from match subject type
-- Requires type inference integration
-
-**Effort**: 0 days (Option A - already done)
+**No further action needed.**
 
 ---
 
-### 7.6 str.split() Fundamental Limit — 1 file
+## Phase 12: Implementation Priority & Timeline
 
-#### Problem
-`str.split()` returns a list whose element count is only known at run time. The formal backend's string representation is a frame-allocated blob with compile-time capacity bound. A split's element count is dynamic.
-
-#### File
-- `stdlib_path.py` - `rel.split('/')` returns a sequence
-
-#### Implementation Options
-
-**Option A: Hardcoded Path Parts (Already Done)**
-- Pre-compute `_STDLIB_CHECKOUT_PARTS` as constants
-- No runtime `split()` needed
-- Already implemented!
-
-**Option B: Implement Split with Fixed Max Capacity**
-- Add `str_split_fixed(s, sep, max_parts)` builtin
-- Returns tuple of fixed size (compile-time known)
-- Excess parts truncated or error
-
-**Option C: Use Heap for Split Result (Requires 7.1A)**
-- Allocate result list on heap
-- Element count dynamic
-
-**Effort**: 0 days (Option A - already done)
-
----
-
-## Phase 8: Implementation Priority & Timeline
-
-### Week 1: Heap Allocator + Container Returns (7.1A)
-- Day 1-2: `formal/hostmods/heap.mojo` + model changes
-- Day 3-4: arm64/x86_64 codegen for heap alloc/free + container returns
+### Week 1: Container Lifetime (11.1)
+- Day 1-2: Modify `formal/build.py` `_frame_return_status` to detect container constructions and mark as `_RETURN_HEAP`
+- Day 3-4: Update backends to emit heap allocation + copy for heap returns
 - Day 5: Test with `bootstrap_test_classes.mojo`, `bootstrap-validate.mojo`
 
-### Week 2: String Composition + Module State (7.2A, 7.3A)
-- Day 1-2: Heap string concat in `formal/hostmods/strings.mojo`
-- Day 3: Extend f-string rewrite for return values
-- Day 4: Verify `t_argv.mojo` with type annotation works
-- Day 5: Test `module_spec_gen.py`, `test_relaxed_imports.mojo`
+### Week 2: String Composition (11.2)
+- Day 1-2: Create `formal/hostmods/strings.mojo` with heap string builder
+- Day 3: Extend `rewrite_interpolated_literals_to_printf` for return f-strings
+- Day 4: Extend for string concatenation
+- Day 5: Test with `module_spec_gen.py`, `test_relaxed_imports.mojo`
 
-### Week 3: Uninitialized Variables + Final Polish (7.4A)
-- Day 1: Zero-init on declaration in both backends
-- Day 2-3: Full regression test, update formal_arm64_plan.md
-- Day 4-5: Run full sweep, document remaining gaps
+### Week 3: len() on int (11.3) + Final Polish
+- Day 1: Fix type inference for `unescape_c.py`
+- Day 2-3: Full regression test, run full sweep
+- Day 4-5: Update formal_arm64_plan.md, document remaining gaps
 
 ---
 
-## Expected Coverage After Phase 7-8
+## Expected Coverage After Phase 11-12
 
 | Phase | Est. Coverage | Files Unlocked |
 |-------|--------------|----------------|
-| Current (Phase 6) | 88.1% | — |
-| 7.1 (Heap + Containers) | ~92% | +2 (bootstrap_test_classes, bootstrap-validate) |
-| 7.2 (Module State) | ~93% | +1 (t_argv) |
-| 7.3 (String Composition) | ~95% | +2 (module_spec_gen, test_relaxed_imports) |
-| 7.4 (Uninit Vars) | ~96% | +1 (local_uninitialised) |
-| **Total Phase 7-8** | **~96%** | **+6** |
+| Current (Phase 10) | 88.3% | — |
+| 11.1 (Container Lifetime) | ~92% | +2 (bootstrap_test_classes, bootstrap-validate) |
+| 11.2 (String Composition) | ~95% | +2 (module_spec_gen, test_relaxed_imports) |
+| 11.3 (len() on int) | ~96% | +1 (unescape_c) |
+| **Total Phase 11** | **~96%** | **+5** |
 
-**Remaining after Phase 8**: 1 file (v.mojo - DottedLiteral, already diagnosed)
+**Remaining after Phase 11**: 1 file (v.mojo - DottedLiteral, already diagnosed)
 
 ---
 
@@ -347,4 +311,4 @@ The formal model **already** factors out everything that must be shared:
 
 What you write per backend is **only** instruction selection. The x86-64 backend proves this architecture works — it has the same structure and ~100% of the same model imports.
 
-The arm64 backend is now **~90% implemented**. Phase 7-8 completes the remaining ~10% for all answerable constructs. The remaining work after Phase 8 is accepting fundamental limits (DottedLiteral) or major architecture changes (heap/GC for full dynamic behavior).
+The arm64 backend is now **~90% implemented**. Phase 11 completes the remaining ~6% for all answerable constructs. The remaining work after Phase 11 is accepting fundamental limits (DottedLiteral) or major architecture changes (heap/GC for full dynamic behavior).

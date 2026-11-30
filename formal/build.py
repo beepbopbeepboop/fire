@@ -9297,6 +9297,17 @@ A value is frame-valued in three ways, and they are the three the holder
                     frames.append((["heap"], f"heap allocation `{M.spelled(value)}`"))
                     continue
             
+            # Check for list/tuple/dict construction calls that should return heap containers
+            # e.g., return List(x, y), return [1, 2, 3], return (a, b), return {"k": v}
+            if M.call_lowers_as_heap_container(value, structs_by_name or {}):
+                frames.append((["heap"], f"heap container `{M.spelled(value)}`"))
+                continue
+        
+        # Check for list/tuple/dict literals (displays) that should return heap containers
+        if isinstance(value, (F.ListExpr, F.TupleExpr, F.DictExpr)):
+            frames.append((["heap"], f"heap container literal `{M.spelled(value)}`"))
+            continue
+            
             # `return p.value()` where `p` is declared `Pointer[SomeStruct]` of
             # this image: the value IS a frame address, and it is the THIRD
             # shape here rather than a word.  Without this arm it fell through
