@@ -723,3 +723,23 @@ exists (its TU has 67 defined symbols; the caller's own methods are the remainin
 `@staticmethod` or a nested def, where `_current_struct_name` is not the enclosing struct).
 
 `compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals); `test_gimple` 476 passed / 0 failed.
+
+### 2026-11-30 (r) — LANDED: `_Span_unsafe_ptr` resolves; the cause was the declaration-only row
+
+The localisation this round asked for came out differently than expected, and the measurement is the
+point: the Span instance unit's C contains **no call** to `Span_unsafe_ptr` at all (9 occurrences, all
+inside two stub blocks), yet the object referenced it. The reason is the `_util_pairs` row
+`('Span_unsafe_ptr', 'int64_t Span_unsafe_ptr(...);')`: it is emitted FIRST, DEFINES the shared
+`_MOJO_STUB_Span_unsafe_ptr` guard, and the weak "unavailable in compiled mode" DEFINITION later in the
+same unit is `#ifndef`-skipped — the exact defect fixed twice already (`sort`, `debug_assert`).
+
+Row removed (reason recorded in its place). Measured, `sort(p)`'s link set:
+
+    before:  _Span_1_T_3_Int_…___new, _Span_unsafe_ptr, _unsafe_memcpy
+    after:   _Span_1_T_3_Int_…___new,                 _unsafe_memcpy
+
+`compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals); `test_gimple` 476 passed / 0 failed.
+
+Two symbols remain, both with their mechanism already named: `…___new` (a construction inside a `Span`
+method must take `_alloc_Span` + field init) and `_unsafe_memcpy` (its `T` cannot bind from erased C
+pointer types; needs the `Pointer[…]` proof for `.unsafe_bitcast[U]()`).

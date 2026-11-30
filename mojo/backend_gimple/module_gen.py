@@ -22592,7 +22592,13 @@ def gen_module_impl(self, stmts: list):
         ('__get_litref_as_mvalue', 'int64_t __get_litref_as_mvalue(...);'),
         ('MojoList_unsafe_ptr',    'int64_t MojoList_unsafe_ptr(...);'),
         ('MojoList_unsafe_get',    'int64_t MojoList_unsafe_get(...);'),
-        ('Span_unsafe_ptr',        'int64_t Span_unsafe_ptr(...);'),
+        # `Span_unsafe_ptr` is deliberately NOT here: a declaration-only row
+        # DEFINES the shared `_MOJO_STUB_Span_unsafe_ptr` guard, which suppresses
+        # the weak "unavailable in compiled mode" DEFINITION emitted for the same
+        # name below (measured in an isolated Span instance unit: the guard at the
+        # declaration skipped the weak definition, and the unit's own
+        # `_Span_unsafe_ptr` reference had no definition at link). Same defect and
+        # same fix as `sort`'s and `debug_assert`'s rows.
         ('Optional',               'int64_t Optional(...);'),
         ('int64_t_init_pointee_move', 'void int64_t_init_pointee_move(...);'),
         ('conforms_to',            '_Bool conforms_to(int64_t a, int64_t b);'),
