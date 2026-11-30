@@ -98,6 +98,38 @@ printf arm, item 5's stubs) — not the universal call loss. New pin: `test_self
 requires stdout `1\n`; content-shape checks alone cannot see a `.ci` that compiles and prints
 nothing.
 
+## Status 2026-11-30b — next divergences measured (the 12 remaining probes)
+
+After the miss-sentinel fix (`_try_lower_constrained`, above), t5
+(`def g(a): return a + 1` / `print(g(3))`) still differs in three independent ways, and this is the
+script for the next round:
+
+1. **The unannotated parameter is `char *` in the self, `int64_t` in the reference.** Asked the
+   reference directly: `infra_infer._infer_param_types(gen, g)` returns **`{}`** (the body gives no
+   evidence), and `funcs_shared.param_aug_rebinding_ctype`'s `None` returns are emitted as
+   `(char *)(int64_t)0` with the caller testing `_t != 0` — i.e. the reference's whole chain answers
+   NULL/`int64_t` for this shape. So the self's `char *` is NOT the reference path: it is a
+   compiled-path miscompile in the signature/evidence chain, and the earlier lldb lead still
+   stands (the first `_param_ctype` call answers `int64_t`, the second/third read an EMPTY STRING
+   out of `_inferred_param_types['g']['a']`; the writer is between the calls).
+   Next: one instrumented build with `_debug_note` in `_param_ctype`
+   (func/pname/ptype/`ctype` at entry and after the `_ipt_fn` read) and at the writers
+   (`_gmi_apply_call_site_param_evidence` end, `_gmh_reconcile_augmented_param_types`,
+   `_gmp_collect_param_value_obs`), run on t5 with `MOJO_DEBUG=1`.
+2. **`1` is `_t1 = 1LL;` in the reference, `_t1 = (int64_t)1;` in the self** (a literal lowering
+   difference; localise with `emit_exprs._lower_IntLiteral`'s two branches — the self took the
+   `_new_temp` arm, whose guard is `-0x80000000 <= value <= 0x7FFFFFFF`).
+3. **The startup constructor attribute**: the reference emits
+   `void __attribute__((constructor, used)) _mojo_register_str_pool(void);` + definition
+   (`module_gen._gmp_emit_str_pool_globals`), the self emits
+   `static void __attribute__((constructor)) _mojo_register_str_pool(void) {` — a spelling that
+   exists NOWHERE in `module_gen.py`, and the source is an implicit ADJACENT-STRING-LITERAL
+   concatenation. Treat that as its own lead: check what the compiled parser does with adjacent
+   string literals in a call argument before assuming the emitter.
+
+The 6 programs that became identical (`m2`, `m3`, `m4`, `o1`, `o3`, `q1`) are the regression guard
+for the landed fix; the 12 above are the next queue.
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
