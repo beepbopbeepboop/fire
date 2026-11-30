@@ -477,6 +477,196 @@ def test_type_param_defaults_splits_only_at_a_top_level_equals():
     print("PASS  type_param_defaults_splits_only_at_a_top_level_equals")
 
 
+def test_default_type_arg_renders_a_leading_dot_enum_value():
+    """`elaborate._default_type_arg` proves a LEADING-DOT enum-value default.
+
+    std's `Span` head declares `address_space: AddressSpace = .GENERIC`; the
+    leading dot is a member access on the enum the annotation names, and the
+    member's own name is the concrete argument (`AddressSpace.GENERIC` is the
+    spelling the stdlib uses when it names the value itself). Without this the
+    parameter has no provable default and `Span[X, o]` cannot bind at all —
+    part 2 of the CODEGEN_prelude_sort_is_not_resolved split.
+
+    The rule is the same leading-capital one type defaults already use: a
+    lowercase member (`.lower`) is as likely a method reference, so it binds
+    nothing, and the non-shapes (`.`, `mut]`) keep returning None.
+    """
+    import elaborate
+    problems = []
+    for text, want in (('.GENERIC', 'GENERIC'),
+                       ('.MutOrigin', 'MutOrigin'),
+                       ('.', None),
+                       ('.lower', None),
+                       ('mut]', None),
+                       ('0', '0'),
+                       ('True', 'True'),
+                       ('CompilationTarget.current()', 'CompilationTarget')):
+        got = elaborate._default_type_arg(text)
+        if got != want:
+            problems.append(f'_default_type_arg({text!r}) -> {got!r}, want {want!r}')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  default_type_arg_renders_a_leading_dot_enum_value")
+
+
+def test_bind_type_args_deduces_span_prefix_from_its_origin():
+    """`elaborate.bind_type_args` reads a SHORT bracket as the parameters after
+    the `//`, deducing the prefix from its origin argument.
+
+    std declares `struct Span[mut: Bool, //, T: AnyType, origin:
+    Origin[mut=mut], *, address_space: AddressSpace = .GENERIC]` and spells the
+    type `Span[T, origin]` (two arguments). Read positionally, `T` landed on
+    `mut` (`T := True`) and the instantiation was wrong. `MutOrigin` pins
+    `mut = True`, `ImmOrigin` pins `False`, and `address_space` takes its
+    default — the same deduction `complete_explicit_type_args` does for calls
+    (`_deduce_prefix_from_rest`). Part 3 of the
+    CODEGEN_prelude_sort_is_not_resolved split.
+
+    A full-length list is still taken as written, and a list that already
+    carries the prefix but omits the trailing default keeps the documented
+    take-as-written fallback.
+    """
+    import elaborate
+    problems = []
+    span = ('struct Span[mut: Bool, //, T: AnyType, origin: Origin[mut=mut], *,\n'
+            '            address_space: AddressSpace = .GENERIC]:\n    pass\n')
+    got = elaborate.bind_type_args(span, ['Int64', 'MutOrigin'])
+    want = {'mut': 'True', 'T': 'Int64', 'origin': 'MutOrigin',
+            'address_space': 'GENERIC'}
+    if got != want:
+        problems.append(f'short bracket bound {got!r}, want {want!r}')
+    got = elaborate.bind_type_args(span, ['Int64', 'ImmOrigin'])
+    if got != {'mut': 'False', 'T': 'Int64', 'origin': 'ImmOrigin',
+               'address_space': 'GENERIC'}:
+        problems.append(f'ImmOrigin bound {got!r}, want mut=False')
+    got = elaborate.bind_type_args(span, ['True', 'Int64', 'MutOrigin', 'GENERIC'])
+    if got != want:
+        problems.append(f'full-length bracket bound {got!r}, want {want!r}')
+    got = elaborate.bind_type_args(span, ['True', 'Int64', 'MutOrigin'])
+    if got != want:
+        problems.append(f'prefixed list missing the trailing default bound '
+                        f'{got!r}, want {want!r}')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  bind_type_args_deduces_span_prefix_from_its_origin")
+
+
+def test_keyword_label_in_brackets_is_not_a_value_shadow():
+    """`monomorphize._check_no_value_shadow` must not read a KEYWORD LABEL as
+    an assignment binding.
+
+    The measured case is `address_space=Self.address_space` inside a
+    `Pointer[...]` / `Span[...]` bracket (std/collections/span.mojo's
+    `__merge_with__`); the label is not a binding, so the check must pass.
+    The exception is bracket DEPTH, not the brace kind: only `{}` was excused
+    before, so every `[...]`/`(...)` label read as a statement-level
+    assignment. A real `T = 3` binding still raises — that is the pathological
+    shape the check exists for. Part 4 of the
+    CODEGEN_prelude_sort_is_not_resolved split.
+    """
+    import monomorphize
+    problems = []
+    label_src = """\
+def __merge_with__[address_space: AddressSpace](x: Int):
+    var p = Pointer[Int, address_space=address_space](x)
+    var s = Span[
+        Int,
+        origin_of(x),
+        address_space=address_space,
+    ]
+    return p
+"""
+    try:
+        monomorphize._check_no_value_shadow(label_src, ['address_space'])
+    except ValueError as e:
+        problems.append(f'a keyword label raised: {e}')
+    binding_src = 'def f[T: Int](x: Int):\n    T = 3\n    return x\n'
+    try:
+        monomorphize._check_no_value_shadow(binding_src, ['T'])
+        problems.append('a statement-level `T = 3` binding did not raise')
+    except ValueError:
+        pass
+    brace_src = 'def f[T: Int](x: Int):\n    var d = {length = 2}\n    return x\n'
+    try:
+        monomorphize._check_no_value_shadow(brace_src, ['T'])
+    except ValueError as e:
+        problems.append(f'a brace-literal label raised: {e}')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  keyword_label_in_brackets_is_not_a_value_shadow")
+
+
+def test_module_comptime_constant_resolves_in_an_isolated_instance():
+    """A module-level `comptime` constant read by a generic's body resolves to
+    its VALUE in that generic's own (isolated) translation unit.
+
+    The unit holds the template's body and the module's imports, and nothing
+    else, so `LIMIT` was an undeclared name there and every read of it emitted
+    `(int64_t)0  /* ct param or undeclared */` — measured on
+    `std/builtin/sort.mojo`'s `insertion_sort_threshold`, where the `len < 32`
+    small-sort branch of `_quicksort` was therefore dead. The fix splices the
+    module's FOLDABLE module-level `comptime` declarations into the unit's
+    text (`elaborate._module_comptime_lines`), so they take the same route a
+    module constant takes in an ordinary module: module_gen's top-level
+    `ComptimeVarStmt` fold. Part 6 of the
+    CODEGEN_prelude_sort_is_not_resolved split.
+
+    Asserted by RUNNING the instance: the object is linked against a driver
+    that calls the mangled symbol, so a constant that stayed 0 runs the loop
+    zero times and prints `0`.
+    """
+    import elaborate
+    problems = []
+    module_src = '''\
+comptime LIMIT = 3
+
+
+def upto[T](seed: T) -> Int:
+    var n = 0
+    while n < LIMIT:
+        n += 1
+    return n
+'''
+    info = elaborate.Elaborator().elaborate_generic_call(
+        module_src, 'upto', ['Int64'])
+    if not info or not info.get('object'):
+        problems.append(f'the instance did not elaborate: {info!r}')
+    else:
+        with tempfile.TemporaryDirectory() as td:
+            c_file = os.path.join(td, 'driver.c')
+            with open(c_file, 'w') as fh:
+                fh.write('extern long long %s (long long);\n'
+                         '#include <stdio.h>\n'
+                         'int main(void){ printf("%%lld\\n", %s(0)); return 0; }\n'
+                         % (info['symbol'], info['symbol']))
+            exe = os.path.join(td, 'driver')
+            cc = subprocess.run(
+                [GCC, '-fgimple', f'-I{_RUNTIME_INC}', '-o', exe, c_file,
+                 os.path.join(_RUNTIME_INC, 'fire_runtime.c'),
+                 info['object'], '-lm'],
+                capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+            if cc.returncode != 0:
+                problems.append('the instance did not link: '
+                                + cc.stderr[-400:])
+            else:
+                run = subprocess.run([exe], capture_output=True, text=True,
+                                     timeout=RUN_TIMEOUT_S)
+                if run.stdout != '3\n':
+                    problems.append(f'the instance printed {run.stdout!r}; '
+                                    f'want "3\\n" (the constant erased to 0)')
+    # The second half of the contract: a name that is not a module comptime
+    # constant gains nothing, so the placeholder stays.
+    if elaborate._module_comptime_lines(module_src, 'x = NOT_A_CONSTANT'):
+        problems.append('a non-constant name was spliced into the unit')
+    plain = 'LIMIT = 3\n' + module_src.split('\n', 1)[1]
+    if elaborate._module_comptime_lines(plain, 'n < LIMIT'):
+        problems.append('a plain module global was spliced in as a comptime '
+                        'constant')
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print("PASS  module_comptime_constant_resolves_in_an_isolated_instance")
+
+
 def test_boxed_span_arg_is_cast_to_a_span_only_when_proven():
     """A `Span *` parameter given a BOXED `int64_t` argument gets a
     `(Span *)` cast at the call site, but ONLY when the caller proved that
@@ -16628,6 +16818,14 @@ main()
                   'span_param_binds_from_a_proven_span')
     _run_isolated(test_type_param_defaults_splits_only_at_a_top_level_equals,
                   'type_param_defaults_splits_only_at_a_top_level_equals')
+    _run_isolated(test_default_type_arg_renders_a_leading_dot_enum_value,
+                  'default_type_arg_renders_a_leading_dot_enum_value')
+    _run_isolated(test_bind_type_args_deduces_span_prefix_from_its_origin,
+                  'bind_type_args_deduces_span_prefix_from_its_origin')
+    _run_isolated(test_keyword_label_in_brackets_is_not_a_value_shadow,
+                  'keyword_label_in_brackets_is_not_a_value_shadow')
+    _run_isolated(test_module_comptime_constant_resolves_in_an_isolated_instance,
+                  'module_comptime_constant_resolves_in_an_isolated_instance')
     _run_isolated(test_boxed_span_arg_is_cast_to_a_span_only_when_proven,
                   'boxed_span_arg_is_cast_to_a_span_only_when_proven')
     _run_isolated(test_arity_overloads_mangle_to_distinct_symbols,
