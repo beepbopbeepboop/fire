@@ -14276,9 +14276,9 @@ def _gmp_emit_str_pool_registration(self, parts: list[str]) -> None:
             '/* Register the string-literal pool with the runtime '
             '(mojo_boxed_is_str); runs at startup, before main. */')
         parts.append(
-            'void __attribute__((constructor, used)) '
+            'static void __attribute__((constructor, used)) '
             '_mojo_register_str_pool(void);\n'
-            'void __attribute__((constructor, used)) '
+            'static void __attribute__((constructor, used)) '
             '_mojo_register_str_pool(void) {')
         for _escaped, _sname in sorted(self._str_pool.items(),
                                       key=lambda kv: kv[1]):
@@ -15540,7 +15540,7 @@ def _gmp_emit_str_pool_forward_decl(self, parts: list[str]) -> None:
     if (not self.emit_entry_points and not self.do_imports
             and hasattr(self, '_str_pool') and self._str_pool
             and self.emit_str_pool):
-        parts.append("void _mojo_register_str_pool (void);")
+        parts.append("static void _mojo_register_str_pool (void);")
 
 
 def gen_module_impl(self, stmts: list):
