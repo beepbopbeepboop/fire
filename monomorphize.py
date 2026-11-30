@@ -19,6 +19,7 @@ import os
 import re
 import tempfile
 import subprocess
+import sys
 
 import cas
 from build_config import find_gcc, find_gxx
@@ -1276,6 +1277,15 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # part 5's step 4) from silently losing its dependency object (measured:
         # 0 Span symbols defined, three undefined).
         _links_data['links'] = json.dumps(list(gen._link_objects)).encode()
+        # `MOJO_LINKS_DEBUG=1` traces what each unit says it must link: the
+        # identity of the generator that produced the list and its contents, so
+        # a dependency that never reaches a caller can be followed from the unit
+        # that was supposed to record it (part 5 of
+        # CODEGEN_prelude_sort_is_not_resolved). Inert without the variable.
+        if os.environ.get('MOJO_LINKS_DEBUG'):
+            sys.stderr.write('BUILD %s gen=%s nobj=%d links=%r\n' % (
+                mangled[:36], hex(id(gen)), len(gen._link_objects),
+                [str(x).split('/')[-1][:10] for x in gen._link_objects]))
         cfile, ofile = os.path.join(wd, mangled + '.c'), os.path.join(wd, mangled + '.o')
         with open(cfile, 'w') as f:
             f.write(c)

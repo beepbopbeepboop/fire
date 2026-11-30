@@ -342,3 +342,30 @@ whose TU registered it. **Next step (one measurement):** inside `mm.instantiate.
 registration wrote to (a nested `_compile_imported_module` temp_gen shares `_link_objects`, so the
 suspect is a registration made during an IMPORTED module's compile of that TU, whose objects the
 sidecar of the instantiation does not describe).
+
+### 2026-11-30 (d) — the registration SUCCEEDS and its list grows; the published closure still lacks it
+
+`MOJO_LINKS_DEBUG=1` (a new, inert-unless-set trace inside `mm.instantiate.build()`) plus a probe on
+`_ensure_generic_struct` answers (c)'s question:
+
+    BUILD check_bounds_...                     gen=0x108eb5010 nobj=0  links=[]
+    BUILD Span_1_T_3_Int_18_address_x005Fspace   gen=0x108eb52b0 nobj=3  links=[32bf8673ad, ac7369b464, 8b3532eba5]
+    BUILD _quicksort_1_T_3_Int_17_...            gen=0x108eb6120 nobj=9
+    BUILD _sort_1_T_3_Int_17_...                 gen=0x108eb5fd0 nobj=10
+    BUILD sort_4_ArgC_1_2_...                    gen=0x108c13a10 nobj=11
+    BUILD sort_4_ArgC_1_1_...                    gen=0x108c138c0 nobj=12
+    ENSURE-BEFORE gen=0x108c13a10 inst=True nobj=0  args=['Int','MutOrigin']
+    ENSURE-AFTER  gen=0x108c13a10 -> Span_1_T_3_Int_... nobj=4
+
+So `_ensure_generic_struct('Span', [...])` runs in the generator of `sort_4_ArgC_1_2_...`
+(`0x108c13a10`), takes its link list from 0 to 4, and that unit publishes 11 entries — yet **none of
+the 12 objects in the 1-argument `sort` closure defines a single `Span_` symbol**:
+
+    for each of the 12 `.links` entries: nm -g … | T Span: 0
+    TOTAL Span defs in the 12-link set: 0
+
+and the Span instance object itself (`Span_1_T_3_Int_18_address…`, built with `nobj=3`) is not among
+them. So the object the registration appends is in the list of ONE unit and in no published closure —
+the next measurement is on `sort_4_ArgC_1_2_…`'s own `.links` (11 entries with the 4 new ones) to see
+whether the Span OBJECT is there and its downstream objects are the ones this program links, and
+whether the two `sort` instances' closures are merged by the root at all.
