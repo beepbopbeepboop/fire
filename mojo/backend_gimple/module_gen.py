@@ -24337,7 +24337,11 @@ def gen_module_impl(self, stmts: list):
     _gmp_release_compile_tables(self, imported_stmts)
     try:
         result = self._dedup_variadic_externs(_drop_unreferenced_unimpl_stubs(_drop_unreachable_repr_cluster(parts)))
-    except Exception:
+    except Exception as e:
+        import sys
+        print(f"DEBUG: module_gen exception: {e}", file=sys.stderr)
+        import traceback
+        traceback.print_exc(file=sys.stderr)
         result = None
     if result is not None:
         try:

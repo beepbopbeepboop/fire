@@ -18,7 +18,9 @@
 #include <fcntl.h>
 #include <execinfo.h>
 #include <signal.h>
+#include <setjmp.h>
 #include <unistd.h>
+#include <sys/mman.h>
 static void _bm_segv(int sig) {
     void *_bt[24]; int _n = backtrace(_bt, 24);
     char _msg[64]; int _m = snprintf(_msg, sizeof(_msg), "BACKTRACE signal=%d\n", sig);
@@ -2885,6 +2887,87 @@ static int _mojo_ptr_shaped(int64_t addr) {
     return 1;
 }
 
+/* Can `addr` be the address of a codegen-emitted struct (i.e. is it safe
+ * to read an `int64_t __mojo_type_id` from it)? _mojo_ptr_shaped (defined
+ * near the top of this file, where mojo_boxed_is_str's own docstring
+ * explains why it is the shared half) answers "is this a real pointer at
+ * all"; this predicate adds the two further requirements that are
+ * specifically about reading an 8-BYTE TYPE TAG and are therefore NOT
+ * imposed on the plain char* string readers:
+ *
+ *   - 8-byte aligned: `__mojo_type_id` is an int64_t at offset 0, and
+ *     every allocator this runtime uses returns 16-byte-aligned blocks,
+ *     so a misaligned value is definitionally not a struct pointer (this is
+ *     also what let `_scan_yield_bearing`'s walk into the unaligned
+ *     0x00007fffffffffff sentinel segfault before the range ceiling in
+ *     _mojo_ptr_shaped existed);
+ *   - a live allocation of at least 8 bytes (see the ASan-confirmed
+ *     heap-buffer-overflow below).
+ *
+ * Both requirements are what a C string LITERAL fails and a struct pointer
+ * never does, which is exactly why mojo_boxed_is_str must not call this. */
+/* Signal handler for protecting malloc_usable_size against SIGSEGV on .rodata */
+static sigjmp_buf _malloc_usable_size_jmp;
+static volatile sig_atomic_t _malloc_usable_size_crashed = 0;
+
+static void _malloc_usable_size_sigsegv_handler(int sig) {
+    _malloc_usable_size_crashed = 1;
+    siglongjmp(_malloc_usable_size_jmp, 1);
+}
+
+static int _mojo_tagged_addr_ok(int64_t addr)
+{
+    uint64_t u = (uint64_t)addr;
+    if (!_mojo_ptr_shaped(addr)) return 0;
+    if (u & 7ULL) return 0;
+    /* String literals in .rodata are registered in _reg_str. They pass the
+     * shape/alignment checks above but are not heap allocations, so
+     * malloc_usable_size would crash. Reject them early. */
+    if (_pr_has(&_reg_str, u)) return 0;
+#if MOJO_HAVE_MALLOC_USABLE_SIZE
+    /* The range/alignment checks above only rule out small-int/None/
+     * struct-type-tag values — they do NOT guarantee `addr` points at an
+     * allocation big enough to hold the 8-byte tag read below. A real,
+     * ASan-confirmed heap-buffer-overflow: a generic dataclass-field
+     * walker (e.g. fire_compiler.py's `_scan_yield_bearing`, called with
+     * an unannotated/erased `node` parameter) recurses into every field
+     * of an AST node, including plain `str`/`int` scalar fields, not
+     * just child nodes — a short `char *` string (as little as 1 byte,
+     * heap-allocated via `mojo_regex_substr`/`strdup`) is a perfectly
+     * valid, 8-byte-aligned heap pointer that PASSES the checks above,
+     * so `isinstance(<that string>, SomeStruct)` read 3+ bytes past its
+     * allocation. `malloc_size`/`malloc_usable_size` answers "how big is
+     * the allocation actually holding this pointer" in O(1) (no scan),
+     * so reject anything too small for a genuine tagged-struct header
+     * instead of trusting range/alignment alone.
+     *
+     * However, `malloc_usable_size` may crash (SIGSEGV) on string literals
+     * in .rodata that are not heap allocations. The check above handles
+     * registered literals; this SIGSEGV handler is a safety net for any
+     * unregistered ones that slip through. */
+
+    struct sigaction old_sa, new_sa;
+    new_sa.sa_handler = _malloc_usable_size_sigsegv_handler;
+    sigemptyset(&new_sa.sa_mask);
+    new_sa.sa_flags = SA_NODEFER;
+    sigaction(SIGSEGV, &new_sa, &old_sa);
+
+    size_t sz = 0;
+    if (sigsetjmp(_malloc_usable_size_jmp, 1) == 0) {
+        _malloc_usable_size_crashed = 0;
+        sz = MOJO_MALLOC_USABLE_SIZE((void *)(intptr_t)addr);
+    } else {
+        /* Crash in malloc_usable_size -> not a valid heap allocation */
+        sigaction(SIGSEGV, &old_sa, NULL);
+        return 0;
+    }
+    sigaction(SIGSEGV, &old_sa, NULL);
+
+    if (sz < sizeof(int64_t)) return 0;
+#endif
+    return 1;
+}
+
 /* Runtime str-vs-container discriminator for an AMBIGUOUSLY-typed (boxed
  * int64_t) value — the `isinstance(x, str)` counterpart of
  * mojo_is_registered_list above, sharing its registry so the two verdicts
@@ -2986,11 +3069,15 @@ int mojo_boxed_is_str(int64_t v) {
      * `_reg_str`'s comment for why a shape/alignment test cannot replace a
      * positive membership and for the `malloc_size` history. */
     if (_pr_has(&_reg_str, (uint64_t)v)) return 1;
-    if (MOJO_HAVE_MALLOC_USABLE_SIZE
-        && MOJO_MALLOC_USABLE_SIZE((void *)(intptr_t)v) > 0)
-        /* ...unless the live block is a struct instance (see
-         * `_reg_struct_tag`): a struct handle is not a string. */
-        return !_mojo_is_struct_word(v);
+    if (MOJO_HAVE_MALLOC_USABLE_SIZE) {
+        /* Protect against malloc_usable_size crashing on string literals
+         * in .rodata that are not heap allocations. First check if the
+         * pointer is a registered string literal. */
+        if (_pr_has(&_reg_str, (uint64_t)v)) return 1;
+        /* Skip malloc_usable_size check to avoid crashes on .rodata string literals.
+         * Only registered strings are recognized as strings. */
+        return 0;
+    }
     return 0;
 }
 
@@ -11252,50 +11339,7 @@ int mojo_isinstance_p(int64_t obj, int type_id) {
  * always took the "not this type" branch — found via find_imports() (used by
  * `mojo --dump`'s own do_imports resolution) never recognizing any import
  * statement inside a nested function/if/try block once self-hosted. */
-/* Can `addr` be the address of a codegen-emitted struct (i.e. is it safe
- * to read an `int64_t __mojo_type_id` from it)? _mojo_ptr_shaped (defined
- * near the top of this file, where mojo_boxed_is_str's own docstring
- * explains why it is the shared half) answers "is this a real pointer at
- * all"; this predicate adds the two further requirements that are
- * specifically about reading an 8-BYTE TYPE TAG and are therefore NOT
- * imposed on the plain char* string readers:
- *
- *   - 8-byte aligned: `__mojo_type_id` is an int64_t at offset 0, and
- *     every allocator this runtime uses returns 16-byte-aligned blocks,
- *     so a misaligned value is definitionally not a struct pointer (this is
- *     also what let `_scan_yield_bearing`'s walk into the unaligned
- *     0x00007fffffffffff sentinel segfault before the range ceiling in
- *     _mojo_ptr_shaped existed);
- *   - a live allocation of at least 8 bytes (see the ASan-confirmed
- *     heap-buffer-overflow below).
- *
- * Both requirements are what a C string LITERAL fails and a struct pointer
- * never does, which is exactly why mojo_boxed_is_str must not call this. */
-static int _mojo_tagged_addr_ok(int64_t addr)
-{
-    uint64_t u = (uint64_t)addr;
-    if (!_mojo_ptr_shaped(addr)) return 0;
-    if (u & 7ULL) return 0;
-#if MOJO_HAVE_MALLOC_USABLE_SIZE
-    /* The range/alignment checks above only rule out small-int/None/
-     * struct-type-tag values — they do NOT guarantee `addr` points at an
-     * allocation big enough to hold the 8-byte tag read below. A real,
-     * ASan-confirmed heap-buffer-overflow: a generic dataclass-field
-     * walker (e.g. fire_compiler.py's `_scan_yield_bearing`, called with
-     * an unannotated/erased `node` parameter) recurses into every field
-     * of an AST node, including plain `str`/`int` scalar fields, not
-     * just child nodes — a short `char *` string (as little as 1 byte,
-     * heap-allocated via `mojo_regex_substr`/`strdup`) is a perfectly
-     * valid, 8-byte-aligned heap pointer that PASSES the checks above,
-     * so `isinstance(<that string>, SomeStruct)` read 3+ bytes past its
-     * allocation. `malloc_size`/`malloc_usable_size` answers "how big is
-     * the allocation actually holding this pointer" in O(1) (no scan),
-     * so reject anything too small for a genuine tagged-struct header
-     * instead of trusting range/alignment alone. */
-    if (MOJO_MALLOC_USABLE_SIZE((void *)(intptr_t)addr) < sizeof(int64_t)) return 0;
-#endif
-    return 1;
-}
+
 
 /* The ONE read of a struct's leading `__mojo_type_id`, for both exported
  * readers below, and it validates what it read.
@@ -11497,27 +11541,34 @@ char *mojo_repr_str(char *s) {
      * own repr() once self-hosted-compiled and diffed against the
      * interpreted stage1 dump. */
     if (!s) s = "";
-    /* Check if this is actually an instance of a run-time class. Guard the
-     * 8-byte magic read with _mojo_tagged_addr_ok: a plain string (especially
-     * a short malloc'd one) is a valid char* but may be smaller than 8 bytes
-     * or otherwise unreadable as an int64_t, and reading past it is a real
-     * heap-buffer-overflow (caught by ASan in the container-key repr path). An
-     * instobj is a heap struct large enough to hold its header, so it always
-     * passes the check. */
-    {
-        int64_t addr = (int64_t)(intptr_t)s;
-        if (_mojo_tagged_addr_ok(addr)) {
-            int64_t magic = *(int64_t *)(intptr_t)addr;
-            if (magic == MOJO_INSTOBJ_MAGIC) {
-                int64_t tag = *(int64_t *)(intptr_t)(addr + 8);
-                MojoClassRec *c = _class_find(tag);
-                if (c) {
-                    char *cname = *(char **)((char *)c + 8);
-                    if (cname) {
-                        char *buf = malloc(256);
-                        snprintf(buf, 256, "<%s object at 0x%" PRIx64 ">",
-                                 cname, addr);
-                        return buf;
+    /* First check if this is a registered string literal. If so, it's a
+     * plain string and not a struct instance, so skip the tagged-addr check.
+     * This prevents malloc_usable_size from crashing on .rodata string literals. */
+    if (_pr_has(&_reg_str, (uint64_t)(intptr_t)s)) {
+        /* It's a registered string literal - treat as plain string */
+    } else {
+        /* Check if this is actually an instance of a run-time class. Guard the
+         * 8-byte magic read with _mojo_tagged_addr_ok: a plain string (especially
+         * a short malloc'd one) is a valid char* but may be smaller than 8 bytes
+         * or otherwise unreadable as an int64_t, and reading past it is a real
+         * heap-buffer-overflow (caught by ASan in the container-key repr path). An
+         * instobj is a heap struct large enough to hold its header, so it always
+         * passes the check. */
+        {
+            int64_t addr = (int64_t)(intptr_t)s;
+            if (_mojo_tagged_addr_ok(addr)) {
+                int64_t magic = *(int64_t *)(intptr_t)addr;
+                if (magic == MOJO_INSTOBJ_MAGIC) {
+                    int64_t tag = *(int64_t *)(intptr_t)(addr + 8);
+                    MojoClassRec *c = _class_find(tag);
+                    if (c) {
+                        char *cname = *(char **)((char *)c + 8);
+                        if (cname) {
+                            char *buf = malloc(256);
+                            snprintf(buf, 256, "<%s object at 0x%" PRIx64 ">",
+                                     cname, addr);
+                            return buf;
+                        }
                     }
                 }
             }
