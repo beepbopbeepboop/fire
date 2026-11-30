@@ -563,3 +563,28 @@ import text is already the right candidate list, and `build_stdlib_dylib._compil
 existing tool that produces the matching `{module}_{fn}_{hash}` spelling. The layering question that
 round must answer first is whether that tool moves into a neutral module (it currently lives in the
 build tooling, which the codegen must not import).
+
+### 2026-11-30 (l) — LANDED: an instance TU links its imported modules' objects (one symbol resolved)
+
+`monomorphize` now has `_instance_import_modules` (the modules the unit's narrowed import text names)
+and `_instance_module_object` (that module compiled STANDALONE into a CAS object, keyed by module path
++ compiler fingerprint, memoised in-process). `build()` appends those objects to `gen._link_objects`
+**before** the `.links` sidecar is serialized, so they travel to the caller like any other dependency.
+`build_stdlib_dylib` is imported INSIDE the builder — it imports `gimple_codegen`, which imports this
+module — so the layering question `(j)` raised is answered by a deferred import rather than a move.
+
+Measured: the program's object set grows **13 → 16** and `_std_bit_mask_splat_5a67e9` is **resolved**
+(it was the first of the five). To see it, `build()` must actually run: the fingerprint only changes
+when the compiler's own sources change, so an all-hit run replays the old sidecar — the measured
+`BUILD Span… nobj=6 links=[…, 436d190020, 84c7be6395, b23de5c7ea]` is the proof that the three module
+objects are in the list.
+
+`compile_stdlib` 610 passed / 0 failed (0 unexpected, 0 refusals); `test_gimple` 476 passed / 0 failed.
+
+**Four references remain, all from one object:**
+
+| symbol | why it is still missing |
+|---|---|
+| `_Span_1_T_3_Int_…___new` | a construction inside a `Span` method composes `{instance}___new`, and the Span object defines no `__new__` (66 symbols, none named `new`). Must lower through `_alloc_Span` + field init. |
+| `_Span_unsafe_ptr` | a `Self`-relative erased receiver (`Span[Self.T, _]`) inside the Span object's own methods — the same dispatch as the boxed local, with a `Self`-relative proof. |
+| `_debug_assert`, `_unsafe_memcpy` | the unit calls them under ITS spelling, but the standalone module object emits them under the MODULE's (`_std_builtin_debug_assert__debug_assert_msg_37bd8e`, and `std.memory`'s object defines no `unsafe_memcpy` at all — it is a template emitted on demand). Fix direction: pass `no_mangle=(the exact symbols the unit references,)` to `compile_module_to_c` for that module, which is the option that exists for exactly this caller-spelling case. |

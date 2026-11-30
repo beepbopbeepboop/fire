@@ -952,6 +952,82 @@ _IN_PROGRESS: set = set()
 ELAB_DEPTH: list = [0]
 
 
+#: `module name -> CAS object path` for the modules an ISOLATED instance unit
+#: imports (or '' when the module could not be built). Keyed by
+#: `cas.instantiation_key`, so a compiler change or a module change busts it.
+_INSTANCE_MODULE_OBJECTS: dict = {}
+
+
+def _instance_import_modules(import_text: str) -> list:
+    """The modules an instance unit's import text names, in order, deduped."""
+    out = []
+    for _m in re.finditer(r'(?m)^from\s+([\w.]+)\s+import\b', import_text or ''):
+        _mod = _m.group(1)
+        if _mod not in out:
+            out.append(_mod)
+    return out
+
+
+def _instance_module_object(gen, module: str, gcc: str):
+    """The CAS object for `module` compiled STANDALONE, or None.
+
+    An isolated instantiation unit carries only its home module's import LINES,
+    so a plain call to an imported function binds to that module's own symbol —
+    and nothing in the program defines it, because the only importer is a module
+    whose code exists nowhere but inside this instance unit (measured: the
+    `Sort` chain's Span instance calls `std_bit_mask_splat_5a67e9` /
+    `debug_assert` / `unsafe_memcpy`, none of which any translation unit
+    defined). Compiling the module on its own and linking that object is the
+    same answer the root's own inline import gives, one level down.
+
+    Deliberately narrow: only the modules the unit's (already narrowed) import
+    text names, one object each, memoised in `_INSTANCE_MODULE_OBJECTS` and in
+    the CAS by module path + compiler fingerprint. A module that does not
+    compile yields None and the caller keeps today's behaviour (a dangling
+    extern) rather than failing the instantiation.
+
+    `build_stdlib_dylib` is imported INSIDE the builder: it imports
+    `gimple_codegen`, which imports this module, so a module-level import would
+    be a cycle."""
+    src_path = ''
+    src_text = ''
+    try:
+        src_path, src_text, _mn = gen._parsed_import(module)
+    except Exception:
+        return None
+    if not src_path or not src_text:
+        return None
+    try:
+        key = cas.instantiation_key(
+            'instance-module-object\x1f' + module + '\x1f' + str(src_path),
+            {}, None, gcc, _OBJ_FLAGS)
+    except Exception:
+        return None
+    if key in _INSTANCE_MODULE_OBJECTS:
+        return _INSTANCE_MODULE_OBJECTS[key] or None
+
+    def build():
+        import build_stdlib_dylib as _bsd
+        _c = _bsd.compile_module_to_c(src_text, src_path,
+                                      module.replace('.', '_'))
+        _wd = tempfile.mkdtemp(prefix='mojo_modobj_')
+        _cf = os.path.join(_wd, 'm.c')
+        _of = os.path.join(_wd, 'm.o')
+        with open(_cf, 'w') as _f:
+            _f.write(_c)
+        subprocess.run([gcc, *_OBJ_FLAGS, '-c', '-o', _of, _cf], check=True)
+        with open(_of, 'rb') as _f:
+            return _f.read()
+
+    try:
+        _path, _hit = cas.get_or_build(key, '.o', build)
+    except Exception:
+        _INSTANCE_MODULE_OBJECTS[key] = ''
+        return None
+    _INSTANCE_MODULE_OBJECTS[key] = _path
+    return _path
+
+
 def _sibling_fingerprints(template_src: str, generic_paths) -> list:
     """(name, source digest) for each generic FUNCTION in `generic_paths` that
     `template_src` calls — bracketed (`ident[7](x)`) or bare (`ident(x)`) —
@@ -1276,6 +1352,14 @@ def instantiate(template_src: str, type_args: dict, comptime_args: dict = None,
         # materialized a generic STRUCT (a `Span[X, o]` parameter annotation,
         # part 5's step 4) from silently losing its dependency object (measured:
         # 0 Span symbols defined, three undefined).
+        # The imported MODULES this unit calls into (see
+        # `_instance_module_object`): their own objects define the externs the
+        # unit declares. Appended here, before the `.links` sidecar is written,
+        # so the caller links them transitively like any other dependency.
+        for _imod in _instance_import_modules(import_text):
+            _iobj = _instance_module_object(gen, _imod, gcc)
+            if _iobj and _iobj not in gen._link_objects:
+                gen._link_objects.append(_iobj)
         _links_data['links'] = json.dumps(list(gen._link_objects)).encode()
         # `MOJO_LINKS_DEBUG=1` traces what each unit says it must link: the
         # identity of the generator that produced the list and its contents, so
