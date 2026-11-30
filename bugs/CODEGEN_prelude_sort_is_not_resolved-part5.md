@@ -198,3 +198,39 @@ one-line substituted text, the fold, the honest refusal when only `T` is known, 
 
 Verified on this tree: `compile_stdlib.py` 610 passed / 0 failed (0 unexpected, 0 refusals),
 `test_gimple.py` 476 passed / 0 failed, `build_stdlib_dylib.py` 249 modules / 0 skips.
+
+### 2026-11-30 — step 2 LANDED: the erased fat-pointer family registers per method
+
+`emit_resolve._register_generic_struct` kept an all-or-nothing refusal for any struct with a repeated
+method name, so `Span` — which overloads `__init__` (x5), `__getitem__` (x4), `__iter__`,
+`__contains__`, `apply`, `binary_search_by` — could not be registered at all, and the four methods a
+`Span *` receiver actually needs (`as_ref`, `unsafe_get`, `unsafe_swap_elements`, `unsafe_ptr`, each
+occurring ONCE) had no definition anywhere: the `U _Span_unsafe_ptr` of the addendum above.
+
+The refusal now excludes `gimple_ctypes.ERASED_SPAN_STRUCTS` (`Span`/`ImmSpan`/`MutSpan`/
+`StringSlice` — one table, also read by `_mojo_type`'s erasure, because an instance of that family is
+`Span *` at every call site and a `{instance} *` receiver is therefore ABI-correct). For those bases
+the overloaded names are SKIPPED rather than registered under a guess, and the rest are declared
+exactly as before; every non-erased base keeps the refusal byte for byte (measured: `FormatStruct`
+and `_Empty` still answer None). The instance is recorded in
+`gen._erased_struct_instances[(base, args)] = cname`, which steps 4-6 below read to cast an erased
+receiver.
+
+Measured: `_ensure_generic_struct(gen, 'Span', ['Int64','MutOrigin'])` returns the cname (was None),
+declares 29 methods with a `{instance} *` receiver — `as_ref`, `unsafe_get`, `unsafe_ptr`,
+`unsafe_swap_elements` among them — records the instance, and puts its object on the link line.
+(One defect was found and fixed inside this step: `_erased` was computed only on the first
+registration of a name, so a second call raised `UnboundLocalError`; compile_stdlib was 593/17 until
+it was hoisted.)
+
+Test `test_gimple.py::test_span_instance_registers_its_unambiguous_methods` pins the acceptance, the
+receiver type, the externs, the instance record, the link object and the preserved refusal.
+Verified: compile_stdlib 610 passed / 0 failed (0 unexpected, 0 refusals), test_gimple 476 passed /
+0 failed.
+
+**What remains for the Done-when: steps 3-6.** The instance still names the UNQUALIFIED builtin
+`Span_unsafe_ptr` inside its own body (the `Span[Self.T, _]` annotation erases to `Span *` there
+too), so a link now finds a definition for the four methods but the reference itself must still move
+to the instance symbol — that is step 3 (thread the struct source into the instance TU), step 4
+(`_param_ctype` materialization), step 5/6 (receiver cast on an erased `Span *`), plus part 7's gate
+change with the in-process carry. Each is independently measurable with the 2-second recipe above.
