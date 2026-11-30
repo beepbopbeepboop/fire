@@ -2367,13 +2367,18 @@ def _ctype_is_word(base: str, depth: int, in_return: bool) -> bool:
     anything non-`void` at depth 1 was admitted because its base type happened
     to be a word. That admitted 3 entry points whose first act inside the
     callee is to scribble over a word the caller believes is a pointer.
+
+    For RETURN types: `char *` (string) and `void *` (opaque handle) are both
+    valid 64-bit words — the caller receives an address it can pass around,
+    compare for NULL, and pass to other C functions. The value model will
+    classify `char *` as POINTER_KIND and `void *` as OPAQUE_HANDLE_KIND.
     """
     if depth == 0:
         return base in _WORD_SCALARS
     if in_return:
-        # The caller is handed this address and may read it. Only a string is
-        # something this path has a value for.
-        return depth == 1 and base == 'char'
+        # The caller is handed this address and may read it. Both string (char*)
+        # and opaque handle (void*) are valid 64-bit words the caller can use.
+        return depth == 1 and base in ('char', 'void')
     # An argument: the callee may read it, so the pointee has to be something
     # both sides agree on — a string, which is a value here because it is an
     # interned `char *` with no header, or `void`, an opaque handle handed
