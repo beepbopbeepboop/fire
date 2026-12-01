@@ -553,3 +553,40 @@ path that matters. (Probe removed; tree clean.)
 
 So the probe's red is two facts: a wrong-answer fallback that is unguarded on
 this path, and a guard that exists but is wired to a different entry point.
+
+## 2026-12-01: the metric is ZERO; the one open probe is the `_flatten` instance
+
+Re-measured on this tree:
+
+    python3 tools/stdlib_dylib_ratchet.py
+    -> 0 module(s) fell back to source (0 expected), 0 symbol-collision exclusion(s)
+    -> "the built dylib defines every _std_ symbol it references and loads cleanly"
+    -> exit 0
+    build_stdlib_dylib.py: 1204 of 1204 runtime entry points advertised
+       (0 misresolved, 0 undefined)
+
+So the doc's own metric -- "the dylib references N `_std_` symbols it never
+defines", 50 at filing, 32/38 on 2026-11-15 -- is **0**. No lazy call
+reference to an undefined `_std_` symbol remains, and the load contract holds.
+
+What is still open is the LAST entry's defect, and its probe is still red:
+
+    python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexport
+    AssertionError: std/itertools/itertools.mojo emits no forget_deinit
+    reference; probe is stale
+
+Measured today on that module's C (160,489 bytes): `_flatten` appears 6 times
+and `forget_deinit` 0, `indirect call via SubscriptExpr` 0. The call is no
+longer DROPPED into a silent `(int64_t)0` -- it is now an honest weak stub:
+
+    #define _MOJO_STUB__flatten
+    __attribute__((weak)) int64_t _flatten (...) { mojo_print("_flatten: unavailable in compiled mode"); return 0; }
+    _t13 = _flatten (_t12);
+
+so the wrong answer became a loud one. The remaining gap is that
+`_flatten[T: Movable, //, *InnerTs: Movable](var arg: Tuple[T, Tuple[*InnerTs]],
+out result: Tuple[*TypeList._concat[...]()])` has no instance here: it needs a
+VARIADIC type-parameter list, an `out` parameter, and a `TypeList._concat`
+comptime type argument together -- a generic-elaboration feature, not a
+naming/reference fix. That is the next step for this doc; the probes file stays
+as its Done-when until it lands.
