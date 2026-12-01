@@ -2439,6 +2439,31 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
                     _emitted_base.add(base_cname)
 
 
+def _ctor_sym(self, base: str) -> str:
+    """The C name of a per-module startup constructor, unique per object file.
+
+    `__mojo_register_str_pool` / `_getattr` / `_classes` / `_classattr_reader`
+    are non-`static` (`constructor, used`, so no linker drops them) but every
+    object of a multi-object program defines each of them, and one shared global
+    name is a duplicate symbol at link time (`duplicate symbol
+    '__mojo_register_getattr'`, test_gimple.py's prelude `sort` cases: the
+    program, `sort`, and each generic instance it pulls in are separate
+    objects). The suffix is the module's name when it has one, else the
+    basename of the source file being compiled (a generic instance has no
+    module name but a unique, deterministic file name such as
+    `check_bounds_16_cpu_x005Fdefault_5_False.mojo`). Nothing address- or
+    directory-dependent, so the output stays byte-identical across runs. With
+    neither, the bare name."""
+    _mn = _as_str(getattr(self, 'module_name', '') or '')
+    if _mn == '':
+        _fn = _as_str(getattr(self, '_current_filename', '') or '')
+        if _fn != '':
+            _mn = os.path.splitext(os.path.basename(_fn))[0]
+    if _mn == '':
+        return base
+    return base + '_' + re.sub(r'[^a-zA-Z0-9_]', '_', _mn.lstrip('.'))
+
+
 def _emit_reflection_dispatch(self, parts):
     """Emit the generic reflection dispatch (getattr/setattr/repr/
     dataclasses.fields/asdict). Extracted from gen_module_impl so its
@@ -3057,6 +3082,7 @@ def _emit_reflection_dispatch(self, parts):
             str(_struct_type_id(sn)) for sn in reflect_emitted)
         if len(tag_set_literal) == 0:
             tag_set_literal = "0"
+        _gr_sym = _ctor_sym(self, '__mojo_register_getattr')
         asdict_dispatch_part = (
             "static MojoDict * _mojo_dispatch_asdict (void *obj) {\n"
             "  int64_t _tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);\n"
@@ -3081,8 +3107,8 @@ def _emit_reflection_dispatch(self, parts):
             + ("  return mojo_list_new();\n"
                "}\n")
             + asdict_dispatch_part
-            + ("void __mojo_register_getattr (void) __attribute__((constructor, used));\n"
-   "void __mojo_register_getattr (void) {\n"
+            + (f"void {_gr_sym} (void) __attribute__((constructor, used));\n"
+               f"void {_gr_sym} (void) {{\n"
                "  mojo_register_getattr_dispatch(_mojo_dispatch_getattr);\n"
                "}\n")
             + ("static int _mojo_dispatch_is_dataclass (void *obj) {\n"
@@ -14277,8 +14303,8 @@ def _gmp_emit_str_pool_registration(self, parts: list[str]) -> None:
             '/* Register the string-literal pool with the runtime '
             '(mojo_boxed_is_str); runs at startup, before main. */')
         parts.append(
-            'void __mojo_register_str_pool(void) __attribute__((constructor, used));\n'
-            'void __mojo_register_str_pool(void) {')
+            f'void {_ctor_sym(self, "__mojo_register_str_pool")}(void) __attribute__((constructor, used));\n'
+            f'void {_ctor_sym(self, "__mojo_register_str_pool")}(void) {{')
         # Sort the FORMATTED lines, not `sorted(items, key=lambda kv: kv[1])`:
         # the compiled `sorted` ignores a `key=` and orders by the dict KEY
         # (the escaped text), so stage2 registered `_slit_10001` before
@@ -14552,7 +14578,7 @@ def _gmp_emit_toplevel_function(self, func_parts: list[str], has_toplevel_code: 
             func_parts.append("{")
             if (hasattr(self, '_str_pool') and self._str_pool
                     and self.emit_str_pool):
-                func_parts.append("  __mojo_register_str_pool ();")
+                func_parts.append("  " + _ctor_sym(self, "__mojo_register_str_pool") + " ();")
             func_parts.append(f"  {sub_fn} ();")
             func_parts.append("}")
             func_parts.append('')
@@ -15548,7 +15574,7 @@ def _gmp_emit_str_pool_forward_decl(self, parts: list[str]) -> None:
     if (not self.emit_entry_points and not self.do_imports
             and hasattr(self, '_str_pool') and self._str_pool
             and self.emit_str_pool):
-        parts.append("void __mojo_register_str_pool (void) __attribute__((constructor, used));")
+        parts.append("void " + _ctor_sym(self, "__mojo_register_str_pool") + " (void) __attribute__((constructor, used));")
 
 
 def gen_module_impl(self, stmts: list):
@@ -24178,8 +24204,8 @@ def gen_module_impl(self, stmts: list):
         # Every class announces itself (type tag, bases) to the run-time class table, so
         # `setattr(cls, ...)` / `cls.attr` reads of attributes the class body never
         # declared find them through the bases (`mojo_class_getattr`).
-        parts.append('void __mojo_register_classes(void) __attribute__((constructor, used));\n'
-            'void __mojo_register_classes(void) {')
+        parts.append('void ' + _ctor_sym(self, '__mojo_register_classes') + '(void) __attribute__((constructor, used));\n'
+            'void ' + _ctor_sym(self, '__mojo_register_classes') + '(void) {')
         for _cn in sorted(self._struct_bases):
             _ctag = gimple_exprtypes._struct_type_id(_as_str(_cn))
             parts.append(f'    mojo_class_register({_ctag}LL, 0, "{_as_str(_cn)}");')
@@ -24334,8 +24360,8 @@ def gen_module_impl(self, stmts: list):
                 parts.append(_me_line)
             parts.append('    return 0;')
             parts.append('}')
-            parts.append('void __mojo_register_classattr_reader(void) __attribute__((constructor, used));\n'
-            'void __mojo_register_classattr_reader(void) {')
+            parts.append('void ' + _ctor_sym(self, '__mojo_register_classattr_reader') + '(void) __attribute__((constructor, used));\n'
+            'void ' + _ctor_sym(self, '__mojo_register_classattr_reader') + '(void) {')
             parts.append('    mojo_register_classattr_reader(_mojo_classattr_read);')
             parts.append('}')
             parts.append('')
