@@ -944,7 +944,7 @@ class GimpleGen:
     def __init__(self, do_imports: bool = False, emit_str_pool: bool = True, emit_struct_defs: bool = True,
                  emit_entry_points: bool = True, module_name: str = "", link_imports: bool = False,
                  no_mangle: set[str] = (), relaxed_imports: bool = False,
-                 auto_gpu: bool = True):
+                 auto_gpu: bool = True, stdlib_mode: bool = False):
         # Function names that must NOT be overload-mangled in this TU — e.g. a
         # generic instantiation's own symbol, which is already uniquely named by
         # its type args and is referenced by that exact name from call sites.
@@ -953,6 +953,7 @@ class GimpleGen:
         # and asks `name in` with a `char *`; only a typed field puts both
         # under the string tag.
         self._extra_no_mangle: set[str] = set(no_mangle)
+        self._stdlib_mode: bool = stdlib_mode
         # (struct name, method name) pairs that are OVERLOADED in this compile —
         # declared more than once on one struct. The UNSUFFIXED C symbol for
         # such a pair is defined by NEITHER overload (each carries a hash of its

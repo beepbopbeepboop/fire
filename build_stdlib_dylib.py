@@ -547,7 +547,7 @@ def compile_module_to_c(src: str, path: str, module_name: str,
         try:
             sys.setrecursionlimit(120000)
             gen = GimpleGen(emit_entry_points=False, module_name=module_name,
-                            no_mangle=no_mangle)
+                            no_mangle=no_mangle, stdlib_mode=True)
             gen._current_filename = path
             # Stash the text the parser consumes, exactly as gimple_codegen's
             # pipeline does (`gen._source_text = mojo_src`). `module_gen`'s

@@ -3914,6 +3914,8 @@ def _gen_lifted_closure_body(gen, ci, outer_name: str) -> str:
             gen._gimple_mut_ptr[_mn] = _ptr_var
     for stmt in node.body:
         gen.gen_stmt(stmt)
+        if getattr(gen, '_function_ended', False):
+            break
     # The fallthrough half of the ownership wiring every other function body
     # gets (gen_func / _gen_struct_method): see `_gen_lifted_closure`.
     gen._emit_fallthrough_frees(node)
