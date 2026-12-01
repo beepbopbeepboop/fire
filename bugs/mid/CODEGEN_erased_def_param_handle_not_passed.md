@@ -66,6 +66,23 @@ so the value is built and then not used.
   instance's own TU, where the call is a self-call to a symbol already in
   `func_param_types`).
 
+## Ruled out (measured after filing)
+
+- **A stale cache artifact.** `cas._inst_hash` already folds
+  `compiler_fingerprint()`, and `_COMPILER_SOURCES` covers 130 sources
+  including every `mojo/backend_gimple/*` and `mojo/middle/*` module, so a
+  codegen change invalidates instantiations. The 1-arg call is produced by the
+  current compiler.
+- **`_emit_call` / `_call_expr` / `build.assign`.** Spies on all three (the
+  class methods AND the module-level `emit_infra._emit_call` /
+  `emit_resolve._call_expr` that callers import directly, plus
+  `mojo.ir.build.assign`) log every `SIMD_reduce` call while compiling
+  `std/simd.mojo`: every one passes **2** arguments (the unmangled
+  `std_simd_SIMD_reduce`), and `build.assign` never sees a line containing
+  `SIMD_reduce_0120be`. So the mangled 1-arg self-call is assembled by a
+  fourth emitter (raw `gen.body_lines` text, or `_rt_call`/`_void_call`),
+  which is where to instrument next.
+
 ## Next step
 
 Instrument the *instance* compile (the TU whose body is the `self.reduce[...]`
