@@ -257,6 +257,43 @@ round: decide which input to `maybe_stack_alloc_owned_ctor` differs (its eligibi
 `_owned_free_candidates`, the annotation, and `_is_selfhost_file`-keyed tables), then re-probe
 `classes_01` and `pydiff:8`.
 
+## Status 2026-12-01b — FIXED: a tuple-unpack loop target was `(\x01, \x01)` in the compiled compiler
+
+The class-instance work above led to the real root of a much larger class, and it is the
+unannotated-return-value bug in one parser method. Measured with the `.ast` dump (`--dump`), which
+is the compiled compiler's own parse, so it shows the corruption before any codegen:
+
+    ref:  ForStmt(target='(alpha, bb)', iterable=...)
+    self: ForStmt(target='(\x01, \x01)', iterable=...)
+
+`Parser._parse_unpack_target` had NO return annotation, so the compiled compiler typed it `int64_t`.
+`_parse_for` does `names = [target]` from that result and then `", ".join(names)`; with an int64 list
+the join emitted ONE 0x01 BYTE per element (the length of the name is NOT involved: `alpha` and `bb`
+both came out as a single 0x01). The annotation `-> str` fixes it, and the same idiom the file already
+documents for `_loop_continue_bb` ("the `-> str` return annotation is load-bearing for the
+self-hosted compiler") is now stated at the method too.
+
+What the corruption was costing, all measured on one binary:
+
+    user program `for alpha, bb in pairs: print(alpha); print(bb)`:
+      before: `int64_t \x01;` + ` \x01 = ...` in the C, then `/* ct param or undeclared: alpha */`
+              -> both names read as the undeclared word 0 (and `-fgimple` rejects the C)
+      after:  the loop compiles and RUNS correctly (prints 10 / xyzw / 3 / xy)
+    the compiler's own source: every `for a, b in ...` in it bound nothing, which silently
+      disabled the passes that iterate pairs — `literal_bindings.scoped_calls` (call-site
+      parameter evidence), `_summarize_params` (`(pname, type)` pairs), `_gmi_apply_call_site_param_
+      evidence`, Pass 2c's `zip(struct.methods, overload_ids)` scans
+    corpus: still 18 identical / 0 different (no regression)
+    pydiff:8: still 8/8 different, but classes_01 now emits 2 `_init_Rectangle` (stack allocation)
+      where it emitted 0 before — the ownership analysis can finally walk `callee.params`
+
+Next, in order (2026-12-01b):
+1. The other three of classes_01's five `Rectangle(...)` bindings still heap-allocate. With the parse
+   fixed, re-measure `_compute_owned_free_candidates` for `main`: which of the five is still absent
+   and why (`_definitely_assigned`'s terminal set, or a use the scan still treats as an escape).
+2. `classes_02/03/04/07` still SEGFAULT the compiler (rc=139). With tuple targets no longer corrupt,
+   the first remaining crash is a fresh stack, not the old analysis.
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
