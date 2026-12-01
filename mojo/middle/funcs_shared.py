@@ -453,7 +453,18 @@ _REF_SCALAR_CSET = frozenset({
 
 def param_aug_rebinding_ctype(gen, func, pname: str, base_ctype: str):
     """The widened C type a parameter's single slot needs after its body
-    REBINDS it with an augmented assignment, or None.
+    REBINDS it with an augmented assignment, or the EMPTY STRING.
+
+    The miss is `''`, never `None`, and that is load-bearing on the compiled
+    path: every caller tests "did it widen?" on the returned WORD, and a
+    `None` from an unannotated function whose other arm is a string came back
+    as the shared None box (non-NULL) — `param_aug_rebinding_ctype`'s sloppy
+    miss therefore retyped EVERY unannotated parameter as the box pointer, and
+    the signature came out `char *` where the reference's `int64_t` is right
+    (lldb-measured on `def g(a): return a + 1`; the same class as
+    `_try_lower_constrained`'s miss). Callers test
+    `len(_as_str(answer)) > 0`, the spelling the cache-hit path below already
+    uses for exactly this reason.
 
     A parameter is one C variable for its whole life, so `def f(x): x /= 2`
     cannot declare a fresh local for the result: the type has to be the
@@ -475,9 +486,9 @@ def param_aug_rebinding_ctype(gen, func, pname: str, base_ctype: str):
     same question several times and a large body walk is not free.
     """
     if not pname or pname.startswith('*') or not base_ctype:
-        return None
+        return ''
     if not gimple_ctypes.TypeLattice.is_numeric(base_ctype):
-        return None
+        return ''
     cache = getattr(gen, '_param_aug_rebind_cache', None)
     if cache is None:
         cache = {}
@@ -491,7 +502,7 @@ def param_aug_rebinding_ctype(gen, func, pname: str, base_ctype: str):
         _hit = _as_str(cache[key])
         if len(_hit) > 0:
             return _hit
-        return None
+        return ''
     # The walk is per FUNCTION, not per parameter: a signature pass resolves
     # every parameter of every function, and re-walking a large body once
     # per parameter would make this quadratic. `by_name` records every
@@ -548,13 +559,15 @@ def param_aug_rebinding_ctype(gen, func, pname: str, base_ctype: str):
         _t = _aug_assign_value_type(gen, _an, base_ctype)
         found = _t if found is None else gimple_ctypes.TypeLattice.join(found, _t)
     widened = None
+    _has_wide = False
     if found is not None:
         _join = gimple_ctypes.TypeLattice.join(base_ctype, found)
         if (_join != base_ctype
                 and gimple_ctypes.TypeLattice.is_numeric(_join)):
             widened = _join
-    cache[key] = widened if widened else ''
-    return widened
+            _has_wide = True
+    cache[key] = widened if _has_wide else ''
+    return widened if _has_wide else ''
 
 
 def _erased_note_param_instance(gen, pname, ptype) -> None:
@@ -664,7 +677,9 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
         func_key = node.name
         _ipt_fn = gen._inferred_param_types.get(func_key)
         if _ipt_fn is not None and pname in _ipt_fn:
-            ctype = _ipt_fn[pname]
+            _ipt_v = _as_str(_ipt_fn[pname])
+            if len(_ipt_v) > 0:
+                ctype = _ipt_v
     # An UNANNOTATED generator parameter that usage inference could not type
     # takes the unanimous kind its call sites pass, when the whole-module
     # scan recorded one, instead of the generic int64_t box. coro's
@@ -818,7 +833,7 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # resolver (or `_inferred_param_types`, which `module_gen`'s
     # `_gmh_reconcile_augmented_param_types` fills from the same rule).
     _aug_wide = param_aug_rebinding_ctype(gen, node, pname, ctype)
-    if _aug_wide is not None:
+    if len(_as_str(_aug_wide)) > 0:
         ctype = _aug_wide
     # An ANNOTATED parameter whose BODY stores a value of another kind cannot
     # keep the annotation's C type for its whole life. `def f(x: str): x =

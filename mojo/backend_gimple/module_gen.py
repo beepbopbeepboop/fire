@@ -10635,7 +10635,7 @@ def _gmh_aug_widen_params_of(self, func, key: str) -> None:
         _base = _cur if _cur else 'int64_t'
         _wide = funcs_shared.param_aug_rebinding_ctype(
             self, func, _bare, _base)
-        if _wide is None:
+        if len(_as_str(_wide)) == 0:
             continue
         if _pmap is None:
             _pmap = {}
@@ -14279,9 +14279,18 @@ def _gmp_emit_str_pool_registration(self, parts: list[str]) -> None:
         parts.append(
             'void __mojo_register_str_pool(void) __attribute__((constructor, used));\n'
             'void __mojo_register_str_pool(void) {')
-        for _escaped, _sname in sorted(self._str_pool.items(),
-                                      key=lambda kv: kv[1]):
-            parts.append(f'    mojo_str_register({_sname});')
+        # Sort the FORMATTED lines, not `sorted(items, key=lambda kv: kv[1])`:
+        # the compiled `sorted` ignores a `key=` and orders by the dict KEY
+        # (the escaped text), so stage2 registered `_slit_10001` before
+        # `_slit_10000` where CPython emits them in `_slit_N` order (a
+        # byte-different .ci). The line is `    mojo_str_register(<name>);`, so a
+        # lexical sort of the lines orders by name exactly as CPython's
+        # sort-by-name does (a name that prefixes another sorts first: `)` < a
+        # digit), the same device `_gmp_emit_str_pool_globals` uses.
+        _reg_lines = [f'    mojo_str_register({_sname});'
+                      for _escaped, _sname in self._str_pool.items()]
+        for _reg_line in sorted(_reg_lines):
+            parts.append(_reg_line)
         parts.append('}')
         parts.append('')
 
