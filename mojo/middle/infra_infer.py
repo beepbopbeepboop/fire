@@ -1299,8 +1299,15 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
             # `GimpleGen *` for others. Holding `func` keeps its id from being
             # reused for as long as the entry exists.
             _pu_key = _pair_key(str(id(func)), pname)
-            _pu_entry = gen._param_usage_scan_cache.get(_pu_key)
-            if _pu_entry is not None and _pu_entry[0] is func:
+            # Membership, then indexing -- never `.get(...)` + `is not None`: a miss
+            # is the shared None box, a non-zero word on the self-hosted path, so
+            # a first scan of a parameter took the CACHED branch and unpacked a
+            # garbage entry.
+            _pu_hit: bool = False
+            if _pu_key in gen._param_usage_scan_cache:
+                _pu_entry = gen._param_usage_scan_cache[_pu_key]
+                _pu_hit = _pu_entry[0] is func
+            if _pu_hit:
                 (fields_accessed, function_calls, is_subscripted, is_string_method,
                  is_iterated, is_char_compared, is_str_key_subscripted,
                  is_nondict_key_subscripted, called_methods, is_dict_method,
