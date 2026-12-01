@@ -113,3 +113,46 @@ line is verified rather than unverified.
 - Still open: criterion 2 (`make bootstrap` past `bootstrap-stage2-dumps`, then `bootstrap-verify`
   byte-identical). Integrator to run it once `bootstrap-stage1-transitive` and `bootstrap-stage2-cc`
   are re-enabled. Delete this doc in the commit where that chain goes green.
+
+## Status 2026-12-01: the dumps corpus audited on a current self-hosted binary
+
+Criterion 1 (the stage2 dumps) measured directly, with a binary built from this
+tree by the reference compiler — which is what `stage2/mojo` is, since
+`stage1/fire.ci` is itself a reference-compiled closure. The 35 inputs of
+`tools/suite.py::BOOTSTRAP_INPUTS`, run as the fanout runs them
+(`./mojo --dump ../{file}`, reject `mojo_unsupported_iter|unavailable in
+compiled mode`):
+
+    33 ok, 1 slow (myinterpreter.py: > 420 s), 1 crashing
+
+The crash was `fire_compiler.py`, and its root is NOT the module-alias read this
+doc is about — it is the parser's implicit-tuple reassignment join:
+
+    def f(node):
+        yield 1, 2
+
+crashed the `.ast` dump with SIGSEGV in `_mojo_repr_list`. `_parse_yield_expr`
+did `val = self._parse_expr(0)` (an opaque box, int64_t) and then
+`val = TupleExpr(elements=..., line=val.line, col=val.col)`; the join types the
+local `TupleExpr *`, so the two reads went through that layout and the emitted
+node carried a corrupt `elements` list. Fixed with `_parse_return`'s
+documented separate-local pattern, at all four implicit-tuple sites
+(`_parse_yield_expr`, `_parse_var_decl` x2, `_parse_type_ann`'s fallback).
+Measured after: `yield 1, 2` / `yield node.body, 1` / a comprehension yield all
+dump rc=0 with a correct `.ast` and a real `.ci`, and `fire_compiler.py` dumps
+rc=0 with a 2 MB `.ast`.
+
+What that exposes, and what is left for criterion 1: `fire_compiler.py`'s `.ci`
+is **0 bytes** — the codegen raises `KeyError: 0` (hidden until now behind the
+crash; the handler's `traceback.print_exc(file=sys.stderr)` cannot be lowered by
+the compiled binary, so only the message survives). A 0-byte `.ci` with exit 0
+is exactly the silent shape the dumps fanout's own comment warns about, so
+`bootstrap-verify` would compare empty against empty. Next: reproduce that
+`KeyError: 0` (print the traceback to stdout in a probe build), fix it, and
+`fire_compiler.py`'s dump becomes real.
+
+Criterion 2 (the full chain) is unchanged and remains the integrator's:
+this tree carries the stale partial artifacts (`stage1/fire.ci` 604 KB,
+no `stage2/mojo`), so it cannot be measured here. The registry has
+`bootstrap-verify` and `bootstrap-validate` in `[gate, bootstrap]` with no
+`expect=`/`disabled=` marker.
