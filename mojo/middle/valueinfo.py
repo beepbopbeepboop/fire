@@ -73,6 +73,11 @@ FLAG_REFS_NONE = 32
 # (`mojo_word_is_none`); the word is NOT a box for print/stringify/arithmetic
 # (a container's str slot yields its bare char *). `carry` moves it.
 FLAG_MAYBE_NONE = 64
+FLAG_STRUCT_UNION = 128   # a word holding a RAW struct pointer of one of
+                          # several unrelated struct types (a function whose
+                          # returns mix `Node *` and `Leaf *`): not an
+                          # integer, not a box -- a consumer must dispatch on
+                          # the object's own type tag (`_mojo_dispatch_repr`)
 
 
 class ValueInfo:
@@ -238,6 +243,10 @@ class WordFacts:
             _d.flags = _d.flags | FLAG_REFS_NONE
         if (_s.flags & FLAG_MAYBE_NONE) != 0:
             _d.flags = _d.flags | FLAG_MAYBE_NONE
+        if (_s.flags & FLAG_STRUCT_UNION) != 0:
+            _d.flags = _d.flags | FLAG_STRUCT_UNION
+            if _d.kind == KIND_PLAIN or _d.kind == KIND_ERASED:
+                _d.kind = KIND_DYN
 
     # ── save / restore across a nested body ──────────────────────────────
     def snapshot(self) -> dict:
@@ -296,6 +305,10 @@ class WordFacts:
         if _rec is None or _rec.kind != KIND_ERASED:
             return ''
         return _rec.erased_type
+
+    def is_struct_union(self, name: str) -> bool:
+        _rec = self._info(name, False)
+        return _rec is not None and (_rec.flags & FLAG_STRUCT_UNION) != 0
 
     def has_slot_kinds(self, name: str) -> bool:
         _rec = self._info(name, False)
@@ -386,6 +399,12 @@ class WordFacts:
         _rec = self._info(name, False)
         if _rec is not None and _rec.kind == KIND_INT:
             _rec.kind = KIND_PLAIN
+
+    def mark_struct_union(self, name: str) -> None:
+        _rec = self._info(name, True)
+        if _rec.kind != KIND_BOX:
+            _rec.kind = KIND_DYN
+        _rec.flags = _rec.flags | FLAG_STRUCT_UNION
 
     def mark_slot_kinds(self, name: str) -> None:
         _rec = self._info(name, True)

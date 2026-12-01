@@ -7484,7 +7484,21 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             # instead of the `(int64_t)4` temp the Python reference builds
             # (byte-parity drift on `list_append`). `mojo_list_append_int`'s
             # 2nd param is always int64_t, so this is unconditionally correct.
-            if gimple_ctypes.TypeLattice.is_word(at) and ginf.is_box_word_expr(gen, args[0], av):
+            if gimple_ctypes.TypeLattice.is_word(at) and gen._word_is_struct_union(av):
+                # A RAW struct pointer of one of several unrelated struct types
+                # (`funcs_shared.returns_struct_union`): a plain slot with NO
+                # kind row and no recorded element type. The int kind the arm
+                # below writes made `repr` of the list print addresses (stage2's
+                # `.ast`), and no single element type is true; the generic list
+                # walker dispatches each element on its own type tag.
+                gen._emit_call('void', '', 'mojo_list_append_int',
+                               [('MojoList *', ov), ('int64_t', av)])
+                # `void *`, overriding the `int64_t` an empty `[]` literal
+                # starts with: a typed integer element table sends `repr` of
+                # the list to `mojo_repr_list_ints`; `void *` falls to the
+                # generic `_mojo_repr_list`.
+                _elem_put(gen, ov, 'void *')
+            elif gimple_ctypes.TypeLattice.is_word(at) and ginf.is_box_word_expr(gen, args[0], av):
                 # A TAGGED word -- the loop variable of a generator whose yields
                 # are mixed kinds (`for v in g(): out.append(v)`). Append it under
                 # the kind it carries (a None box as a None slot, a float as a
@@ -10347,6 +10361,13 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node) -> tuple
                  or _as_str(mangled) in getattr(gen, '_ret_may_hold_mixed', ())):
         gen._word_mark_boxed(t)
         gen._word_mark_tagged(t)
+    # A method whose returns mix UNRELATED struct pointers
+    # (`funcs_shared.returns_struct_union`): the word is a RAW struct pointer.
+    if gimple_ctypes.TypeLattice.is_word(ret_type) \
+            and (_as_str(struct_name) + '_' + _as_str(method)
+                 in getattr(gen, '_ret_struct_union', ())
+                 or _as_str(mangled) in getattr(gen, '_ret_struct_union', ())):
+        gen._word_mark_struct_union(t)
     # H2/rule 1: a REFS-ONLY return slot (the method's defining unit decided
     # every non-None return value is a reference). The bare 0 IS None, so
     # print/str spell it by the runtime's word-or-None rule. The bare key is

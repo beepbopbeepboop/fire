@@ -15276,6 +15276,13 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
         _maybe_none = set()
         self._ret_may_be_none = _maybe_none
 
+    # Parallel lists (a list of tuples reads back as boxed words on the compiled
+    # path), declared BEFORE `_one`, which captures them.
+    _su_keys: list = []
+    _su_owners: list = []
+    _su_accs: list = []
+    _su_arms: list = []
+
     def _arm_is_scalar(v, key, owner, body=None) -> bool:
         _avc = _rbn_ein.value_class_of(self, v, key, owner, 0)
         if _avc == 'scalar' or _avc == 'mixed':
@@ -15374,6 +15381,13 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
             self._collect_return_types(body, acc, arms)
         except Exception:
             return
+        # Remember the arms for the struct-union fixpoint below (a union
+        # passes through `return self.parse_x()`, so a function's answer
+        # depends on its callees').
+        _su_keys.append(_as_str(key))
+        _su_owners.append(_as_str(owner) if owner else '')
+        _su_accs.append(list(acc))
+        _su_arms.append(list(arms))
         _has_none = False
         _has_scalar = False
         _has_refs = False
@@ -15511,6 +15525,29 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
     for _lp in (lifted_pairs or ()):
         _one(getattr(_lp[1], 'body', None), _as_str(_lp[0]), None,
              _va_names(_lp[1]), _unann_names(_lp[1]))
+
+    # Struct-union returns (`funcs_shared.returns_struct_union`): the function
+    # returns a word holding a RAW struct pointer of one of several unrelated
+    # struct types. A fixpoint, because `return self.parse_x()` of a union
+    # callee is itself a union. Its own set: the return emitter must NOT box
+    # these arms the way it boxes `_mixed_return_bodies`.
+    _su_names = getattr(self, '_ret_struct_union', None)
+    if _su_names is None:
+        _su_names = set()
+        self._ret_struct_union = _su_names
+    _su_changed = True
+    while _su_changed:
+        _su_changed = False
+        for _su_i in range(len(_su_keys)):
+            _su_key: str = _as_str(_su_keys[_su_i])
+            if _su_key in _su_names:
+                continue
+            _su_acc: list = _as_list(_su_accs[_su_i])
+            _su_arm: list = _as_list(_su_arms[_su_i])
+            if funcs_shared.returns_struct_union(self, _su_acc, _su_arm,
+                                                 _as_str(_su_owners[_su_i]), _su_names):
+                _su_names.add(_su_key)
+                _su_changed = True
 
 
 def _gmp_collect_param_value_obs(self, all_functions: list, all_structs_for_methods: list,
@@ -17922,6 +17959,9 @@ def gen_module_impl(self, stmts: list):
     # `_mixed_return_bodies` — the exact per-body decision inference recorded
     # — so a marker and its emitter cannot drift apart.
     self._ret_may_hold_mixed: set = set()
+    # Names (`f`, `Struct_method`) whose returns mix unrelated struct pointers: a
+    # call result is a raw struct pointer in a word (`_word_mark_struct_union`).
+    self._ret_struct_union: set = set()
     # Function name -> its parameter NAMES in order. Populated here, in the
     # same pass that fills `_inferred_param_types`, because that map is keyed
     # by param NAME while a call site identifies a callee's parameter only by

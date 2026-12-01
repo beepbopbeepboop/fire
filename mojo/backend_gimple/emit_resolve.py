@@ -3320,6 +3320,13 @@ def _repr_value(gen, rat: str, rav: str, enode=None) -> str:
     # kind the runtime reads off it. Without the box half `repr(self.x)` on a
     # mixed field holding an int box called the str helper on the box's
     # address (SIGSEGV, classes/21_str_and_repr).
+    if gimple_ctypes.TypeLattice.is_int_word(rat) and gen._word_is_struct_union(rav):
+        # A RAW struct pointer of one of several unrelated struct types (a call
+        # to a function whose returns mix `Node *` / `Leaf *`): neither an
+        # integer nor a box, so `mojo_repr_word` would print its address. The
+        # per-struct field repr dispatches on the object's own type tag.
+        _su_vp = gen._cast('void *', rav)
+        return gen._call_expr('char *', '_mojo_dispatch_repr', [('void *', _su_vp)])
     if gimple_ctypes.TypeLattice.is_int_word(rat) and (
             gen._word_is_dyn(rav) or gen._word_may_be_box(rav)
             or (isinstance(enode, gimple_ctypes.IdentExpr)

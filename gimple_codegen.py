@@ -3459,6 +3459,10 @@ class GimpleGen:
         # `_nid(body)` of every function body whose return type was widened to the tagged word
         # (infra_infer records, emit_stmts and module_gen read).
         self._mixed_return_bodies: set = set()
+        # Names (`f`, `Struct_method`) whose returns mix UNRELATED struct pointers
+        # (`funcs_shared.returns_struct_union`): a call result is a RAW struct
+        # pointer in a word, marked `_word_mark_struct_union`.
+        self._ret_struct_union: set = set()
         self._param_value_obs: dict = {}
         self._early_def_pts_used: dict[str, list] = {}
         # _pair_key(sanitized home-module qualifier, fn name) -> return ctype —
@@ -6383,6 +6387,10 @@ class GimpleGen:
         self._words.mark_tagged(name)
     def _word_mark_dyn(self, name: str) -> None:
         self._words.mark_dyn(name)
+    def _word_is_struct_union(self, name: str) -> bool:
+        return self._words.is_struct_union(name)
+    def _word_mark_struct_union(self, name: str) -> None:
+        self._words.mark_struct_union(name)
     def _word_mark_int_word(self, name: str) -> None:
         self._words.mark_int_word(name)
     def _word_unmark_int_word(self, name: str) -> None:

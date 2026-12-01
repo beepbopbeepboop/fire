@@ -13322,6 +13322,14 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         gen._word_mark_tagged(t)
         return ret_type, t
     if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
+            and fname_raw in getattr(gen, '_ret_struct_union', ())):
+        # The callee's returns mix UNRELATED struct pointers
+        # (`funcs_shared.returns_struct_union`): the word holds a RAW struct
+        # pointer, which is neither an integer nor a box. `append` and
+        # `repr` must dispatch on the object's own type tag.
+        gen._word_mark_struct_union(t)
+        return ret_type, t
+    if (gimple_ctypes.TypeLattice.is_word(ret_type) and isinstance(t, str)
             and callee_return_slot_unknown(gen, _as_str(fname_raw))):
         # A callee of another module whose return slot this compile cannot
         # vouch for (see `callee_return_slot_unknown`): a word of unknown kind.

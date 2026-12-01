@@ -1631,6 +1631,97 @@ def body_returns_mixed_word(gen, body) -> bool:
     return gimple_exprtypes._nid(body) in gen._mixed_return_bodies
 
 
+def _struct_derives_from(gen, sub: str, base: str) -> bool:
+    """Is struct `sub` a (transitive) subclass of struct `base`, by the
+    compile's own `_struct_bases` table."""
+    _seen: dict = {}
+    _todo: list = [sub]
+    while _todo:
+        _cur = _as_str(_todo.pop())
+        if _cur in _seen:
+            continue
+        _seen[_cur] = True
+        if _cur == base and _cur != sub:
+            return True
+        if _cur in gen._struct_bases:
+            for _b in gen._struct_bases[_cur]:
+                _todo.append(_as_str(_b))
+    return False
+
+
+def _arm_is_struct_union_call(gen, arm, owner: str, known) -> bool:
+    """Is the return arm expression a call to a function or method already
+    recorded as returning a struct union (`known`: the names set)?"""
+    if not isinstance(arm, CallExpr):
+        return False
+    _fn = arm.func
+    if isinstance(_fn, IdentExpr):
+        return _as_str(_fn.name) in known
+    if isinstance(_fn, MemberExpr) and isinstance(_fn.obj, IdentExpr):
+        _on = _as_str(_fn.obj.name)
+        _m = _as_str(_fn.member)
+        if _on == 'self' and owner != '':
+            return (owner + '_' + _m) in known
+        if _on == 'self':
+            for _k in known:
+                if _as_str(_k).endswith('_' + _m):
+                    return True
+    return False
+
+
+def returns_struct_union(gen, acc: list, arms: list, owner: str, known) -> bool:
+    """Does a function with these return arms return a RAW struct pointer of
+    one of several unrelated struct types?
+
+    `TypeLattice.join` of two distinct pointers is the plain word `int64_t`, so
+    the function is emitted returning a word and every caller reads the result
+    as an integer: `append` records an int slot kind and `repr` of the list
+    prints addresses (stage2's `.ast` was `[4365682528]`). The value is a RAW
+    struct pointer, not a box, so this is NOT the tagged-word case
+    (`body_returns_mixed_word`): the return emitter must not box it. Callers
+    mark the call RESULT (`_word_mark_struct_union`).
+
+    Every arm must be a registered struct pointer, or a CALL to a callee already
+    recorded in `known` (a union passes through `return self.parse_x()`; the
+    caller iterates to a fixpoint). A scalar, `None`, a string or a container
+    anywhere makes it another decision. It is a union when two or more
+    UNRELATED struct types remain (a base and its subclass are one root) or at
+    least one arm is a union call.
+
+    `acc` and `arms` are `_collect_return_types`'s parallel lists."""
+    if len(acc) == 0 or len(acc) != len(arms):
+        return False
+    _names: dict = {}
+    _order: list = []
+    _calls = 0
+    for _i in range(len(acc)):
+        _ts = _as_str(acc[_i])
+        if gimple_ctypes.TypeLattice.ends_in_star(_ts):
+            _sn = _as_str(_ts[:-2].strip())
+            if _sn in gen.struct_field_types:
+                if _sn not in _names:
+                    _names[_sn] = True
+                    _order.append(_sn)
+                continue
+        if _arm_is_struct_union_call(gen, arms[_i], owner, known):
+            _calls += 1
+            continue
+        return False
+    if _calls > 0:
+        return True
+    if len(_order) < 2:
+        return False
+    _roots = 0
+    for _n in _order:
+        _derived = False
+        for _o in _order:
+            if _o != _n and _struct_derives_from(gen, _n, _o):
+                _derived = True
+        if not _derived:
+            _roots += 1
+    return _roots >= 2
+
+
 def callee_return_slot_unknown(gen, name: str) -> bool:
     """Is `name` an unannotated function of ANOTHER module, whose return slot
     this compile cannot vouch for?

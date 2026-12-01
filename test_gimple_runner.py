@@ -16115,6 +16115,7 @@ def main():
                   test_and_chain_with_a_bool_call_and_an_empty_list_caller,
                   test_and_chain_with_a_classmethod_bool_call_does_not_run_len_on_a_bool,
                   test_and_chain_with_a_bool_call_on_a_class_defined_later,
+                  test_repr_of_struct_union_return_results_and_their_list,
                   test_none_beside_a_scalar_arm_returns_the_tagged_word,
                   test_copy_of_a_tagged_none_keeps_it,
                   test_copy_of_a_dynamic_word_keeps_it,
@@ -17352,6 +17353,87 @@ def main():
     print(pick(['a'], 'x'))
     print(pick([], 'x'))
     print(pick(['a'], 'y'))
+
+main()
+""")
+
+
+def test_repr_of_struct_union_return_results_and_their_list():
+    """A function whose returns mix UNRELATED struct types (`Node` on one path,
+    `Leaf` on another) returns a word holding a RAW struct pointer. Callers read
+    it as an integer: `append` recorded an int slot kind, so `repr` of the list
+    chose `mojo_repr_list_ints` and printed addresses, and `repr(call())` printed
+    the address through `mojo_repr_word`. Real: the self-hosted compiler's own
+    `repr(Parser(...).parse_module())` -- stage2 wrote `.ast` as `[4365682528]`
+    for every input. The call result is now marked struct-union (the
+    `_ret_struct_union` set, `_word_mark_struct_union`): `append` stores a plain
+    slot with element type `void *` (so `repr` of the list walks it by type
+    tag) and `repr(call())` dispatches on the object's own tag. A base and its
+    subclass are not a union and are untouched. A function that only passes a
+    union call through (`return pick(flag)`, `return self.parse_stmt()`) is a
+    union itself, resolved by a fixpoint."""
+    test_gimple_matches_cpython("gimple_repr_struct_union_returns", """\
+from dataclasses import dataclass
+
+@dataclass
+class Leaf:
+    name: str
+    line: int = 0
+
+@dataclass
+class Node:
+    name: str
+    kids: list
+    ret: object = None
+
+class Parser:
+    def __init__(self):
+        self.pos = 0
+    def parse_stmt(self):
+        self.pos += 1
+        if self.pos == 1:
+            return Node('main', [Leaf('a', 2), Leaf('b', 3)])
+        return Leaf('z')
+    def parse_module(self) -> list:
+        stmts = []
+        while self.pos < 2:
+            stmts.append(self.parse_stmt())
+        return stmts
+
+def pick(flag):
+    if flag:
+        return Node('p', [])
+    return Leaf('q', 7)
+
+def wrap(flag):
+    return pick(flag)
+
+class Top:
+    def __init__(self):
+        self.p = Parser()
+    def first(self):
+        if self.p.pos > 5:
+            return Leaf('late')
+        return self.p.parse_stmt()
+
+def main():
+    p = Parser()
+    print(repr(p.parse_stmt()))
+    ast = p.parse_module()
+    print(repr(ast))
+    print(repr(pick(True)))
+    print(repr(pick(False)))
+    xs = []
+    xs.append(pick(True))
+    xs.append(pick(False))
+    print(repr(xs))
+    print(len(xs))
+    ys = []
+    ys.append(wrap(True))
+    ys.append(wrap(False))
+    ys.append(Top().first())
+    print(repr(ys))
+    print(repr(wrap(False)))
 
 main()
 """)
