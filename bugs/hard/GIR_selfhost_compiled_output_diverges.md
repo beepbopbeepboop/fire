@@ -130,6 +130,46 @@ script for the next round:
 The 6 programs that became identical (`m2`, `m3`, `m4`, `o1`, `o3`, `q1`) are the regression guard
 for the landed fix; the 12 above are the next queue.
 
+## Status 2026-11-30c — the `char *` parameter: two None-box traps fixed, the remaining signal measured
+
+`def g(a): return a + 1` / `print(g(3))` still gives `char * g(char * a)` in the self where the
+reference has `int64_t`. Two representation traps in this chain are fixed and landed
+(`param_aug_rebinding_ctype`'s miss and the empty `_inferred_param_types` read, see commit
+`78b58e977`); the residual is now localised further than the 2026-11-28 text:
+
+- Root of the SIGNATURE: the self's `_infer_param_types(g)` returns `{'a': 'char *'}` where the
+  reference returns `{}`. `_param_ctype` then believes the table; nothing else in the chain is
+  wrong.
+- lldb on the clean binary (`/tmp/si2`, the tree WITHOUT probes): the write is
+  `mojo_dict_set_str(inferred, "a", "char *")` from `_infer_param_types`, and the machine code
+  performing it is the **last-resort arm** — the block computes `len(_struct_evidence_list) == 0`
+  (`mojo_list_len`; `cset eq`) and then stores `char *`, i.e. it is the
+  `if pname not in inferred and is_string_method and len(_struct_evidence_list) == 0` site. So
+  `is_string_method` is TRUTHY in the compiled engine for a body whose only expression is
+  `a + 1`.
+- The `+` arm itself is not the source: an instrumented build printed
+  `ADDARM: param=a b_int=1 b_str=0 b_ident=0 strish=0` — `_expr_is_stringish(<IntLiteral 1>)` is
+  False in the binary exactly as in the reference. The setter that flips `is_string_method`
+  therefore sits elsewhere in the scan; the bool-dict slot is reused across the function
+  (`[x29,#0x698]` has five writers), so the next measurement is a typed probe of that slot at the
+  last-resort, or a dedicated nested-closure setter probe.
+- **Instrumentation cost, measured:** adding debug notes to `infra_infer`'s nested closures makes
+  the selfhost build FAIL with `implicit declaration of function
+  'elaborate_Elaborator___init__'` (a declaration-order regression the probes perturb); the same
+  tree with the probes removed builds cleanly. Keep probe edits out of that file, or add them in
+  the outer function only, and expect to bisect.
+
+Verification of the landed parts: `compile_stdlib` 610/0 (0 unexpected, 0 refusals),
+`test_gimple` 476/0; the reference still emits `int64_t g_9f63a2 (int64_t a)` for the repro.
+
+**Re-probed after the 151fee1f3 landing (same tree): corpus 7 identical / 11 DIFFERENT**
+(was 6/12; `m1` — `x = [1,2,3]; print(len(x))` — joined the identical set, so the same class of fix is
+still moving the line). The residual `char *` parameter cluster is `t5` and `q2`-`q5`, i.e. the
+unannotated-scalar case above; commit 151fee1f3's own message says the wrong `char *` parameter types
+in stage2's `.ci` "come from elsewhere and are still being measured", so that class is UNDER ACTIVE
+WORK in the integrator's lane — do not race it here. The `1LL` vs `(int64_t)1` literal difference
+recorded in the 2026-11-30b entry is gone from `t5`'s diff at this HEAD.
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
