@@ -7270,6 +7270,47 @@ def _gmp_fill_missing_global_decls(self, _declared_global_inits: dict, _declared
                     self._global_to_module[_gname_s] = current_mod_name
 
 
+def _gmp_mro(name, sdef_by: dict, bases_map: dict, seen: set | None = None) -> list:
+    """The struct's MRO names, for `_gmp_generator_returning_methods`.
+
+    MODULE-LEVEL, taking its maps as parameters, and not the nested closure it
+    was: `_mro`/`_find_method` captured `_sdef_by`/`_bases_map`/`_mros`, and on
+    the self-hosted path a captured dict came back as a WORD, so
+    `name not in _sdef_by` lowered to `mojo_word_contains` and raised
+    `TypeError: argument is not iterable` — measured while dumping
+    `fire_compiler.py` with the compiled compiler (lldb: `mojo_word_contains`
+    <- `_gmp_generator_returning_methods__mro`). Hoisting is the established
+    cure in this tree (see `loops_shared._gfl_declare_target_name`, "hoisted
+    out of `_gen_for_list` (recursive nested closure)")."""
+    if seen is None:
+        seen = set()
+    if name not in sdef_by:
+        return []
+    if name in seen:
+        return [name]
+    seen.add(name)
+    out = [name]
+    for b in bases_map.get(name, []):
+        for x in _gmp_mro(b, sdef_by, bases_map, seen):
+            if x not in out:
+                out.append(x)
+    return out
+
+
+def _gmp_find_method(struct_name, method_name, mros: dict, sdef_by: dict):
+    """`(declaring struct name, FunctionDef)` for `struct_name`'s resolved
+    implementation of `method_name`, or `(None, None)`. Module-level for the
+    same reason as `_gmp_mro`."""
+    for cn in mros.get(struct_name, [struct_name]):
+        sd = sdef_by.get(cn)
+        if sd is None:
+            continue
+        for m in sd.methods:
+            if m.name == method_name:
+                return cn, m
+    return None, None
+
+
 def _gmp_generator_returning_methods(self, stmts: list) -> None:
     """Find methods that return a generator, per concrete receiver type.
 
@@ -7279,27 +7320,8 @@ def _gmp_generator_returning_methods(self, stmts: list) -> None:
         if _sdefs:
             _sdef_by = {sd.name: sd for sd in _sdefs}
             _bases_map = {sd.name: list(getattr(sd, 'bases', None) or []) for sd in _sdefs}
-            def _mro(name, _seen=None):
-                if _seen is None: _seen = set()
-                if name in _seen or name not in _sdef_by:
-                    return [name] if name in _sdef_by else []
-                _seen.add(name)
-                out = [name]
-                for b in _bases_map.get(name, []):
-                    for x in _mro(b, _seen):
-                        if x not in out:
-                            out.append(x)
-                return out
-            _mros = {sd.name: _mro(sd.name) for sd in _sdefs}
-            def _find_method(struct_name, method_name):
-                for cn in _mros.get(struct_name, [struct_name]):
-                    sd = _sdef_by.get(cn)
-                    if sd is None:
-                        continue
-                    for m in sd.methods:
-                        if m.name == method_name:
-                            return cn, m
-                return None, None
+            _mros = {sd.name: _gmp_mro(sd.name, _sdef_by, _bases_map)
+                     for sd in _sdefs}
             def _meth_ret_api_for(rv, recv_struct, decl_struct):
                 if not isinstance(rv, CallExpr):
                     return None
@@ -7346,7 +7368,8 @@ def _gmp_generator_returning_methods(self, stmts: list) -> None:
                         decl = sd.name
                         for recv in _sdefs:
                             recv_name = recv.name
-                            owner, found = _find_method(recv_name, m.name)
+                            owner, found = _gmp_find_method(
+                                recv_name, m.name, _mros, _sdef_by)
                             if found is not m:
                                 continue
                             mk = (recv_name, m.name)

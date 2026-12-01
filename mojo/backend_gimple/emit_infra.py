@@ -1108,6 +1108,16 @@ class FuncState:
         self.fsfunc_ret_type: str = ''
         self.fsfunc_ret_ann: str = ''
         self.fs_last_was_terminal: bool = False
+        # `_function_ended` is set by a top-level `return` (and by a folded
+        # comptime branch) and READ by the function/closure body loops, which
+        # stop emitting once it is true. A LAMBDA is lifted in the middle of
+        # its parent, so the lambda body's own `return` set the flag and the
+        # parent's body loop then dropped every statement after the
+        # `f = lambda ...` binding -- measured: `f = lambda n: n > 0;
+        # print(7)` printed NOTHING, exit 0. It is in the snapshot for the
+        # same reason as `_last_was_terminal`: a per-function flag that
+        # crosses the lifted-closure boundary must be restored, not leaked.
+        self.fs_function_ended: bool = False
         self.fs_elem_types: dict = {}
         self.fs_nested_elem_types: dict = {}
         self.fs_dict_items_val_elems: dict = {}
@@ -1229,6 +1239,7 @@ def save_func_state(gen) -> FuncState:
     st.fsfunc_ret_type = gen.func_ret_type
     st.fsfunc_ret_ann = gen.current_func_ret_ann
     st.fs_last_was_terminal = gen._last_was_terminal
+    st.fs_function_ended = gen._function_ended
     st.fs_elem_types = gen._elem_types
     st.fs_nested_elem_types = gen._nested_elem_types
     st.fs_dict_items_val_elems = gen._dict_items_val_elems
@@ -1360,6 +1371,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen.func_ret_type = st.fsfunc_ret_type
     gen.current_func_ret_ann = st.fsfunc_ret_ann
     gen._last_was_terminal = st.fs_last_was_terminal
+    gen._function_ended = st.fs_function_ended
     gen._elem_types = st.fs_elem_types
     gen._nested_elem_types = st.fs_nested_elem_types
     gen._dict_items_val_elems = st.fs_dict_items_val_elems
