@@ -445,7 +445,7 @@ def test_span_param_binds_only_from_a_proven_list():
     """`Span[T, origin]` infers `T` from a List argument ONLY when the caller
     proves the list's element type.
 
-    This is the first step of `bugs/hard/CODEGEN_prelude_sort_is_not_resolved.md`:
+    This is the first step of the unimported prelude `sort` work:
     `std.builtin.sort.sort[T, origin](span: Span[T, origin])` is called with a
     `List`, and before this rule `_unify_param_ann` declined the `Span`
     annotation outright, so the call never reached the elaborator. A
@@ -483,7 +483,7 @@ def test_span_param_binds_from_a_proven_span():
     argument's C type is the erased `Span *`, so the proof is the caller's
     own monomorphized parameter annotation (`Span[Int, MutOrigin]`).
 
-    Second step of `bugs/hard/CODEGEN_prelude_sort_is_not_resolved.md`, beside
+    Second step of the unimported prelude `sort` work, beside
     the List case of `test_span_param_binds_only_from_a_proven_list`. A
     still-generic proof (`Span[T, origin]` inside a body that is itself
     not yet an instance) is symbol-for-symbol and never converges, so it
@@ -535,7 +535,7 @@ def test_type_param_defaults_splits_only_at_a_top_level_equals():
     `origin` has NO default (a plain partition gave it the text `mut]`, which
     `_default_type_arg` rejects). A bracketed default keeps its whole text.
 
-    Pins the first split of the CODEGEN_prelude_sort_is_not_resolved bug
+    Pins the first split of the unimported prelude `sort` bug
     (the bracket-default defect in std's Span head, found while elaborating
     `std.builtin.sort`); the fix is `elaborate._partition_top_level_eq`.
     """
@@ -564,7 +564,7 @@ def test_default_type_arg_renders_a_leading_dot_enum_value():
     member's own name is the concrete argument (`AddressSpace.GENERIC` is the
     spelling the stdlib uses when it names the value itself). Without this the
     parameter has no provable default and `Span[X, o]` cannot bind at all —
-    part 2 of the CODEGEN_prelude_sort_is_not_resolved split.
+    part 2 of the unimported prelude `sort` split.
 
     The rule is the same leading-capital one type defaults already use: a
     lowercase member (`.lower`) is as likely a method reference, so it binds
@@ -599,7 +599,7 @@ def test_bind_type_args_deduces_span_prefix_from_its_origin():
     `mut = True`, `ImmOrigin` pins `False`, and `address_space` takes its
     default — the same deduction `complete_explicit_type_args` does for calls
     (`_deduce_prefix_from_rest`). Part 3 of the
-    CODEGEN_prelude_sort_is_not_resolved split.
+    unimported prelude `sort` split.
 
     A full-length list is still taken as written, and a list that already
     carries the prefix but omits the trailing default keeps the documented
@@ -641,7 +641,7 @@ def test_keyword_label_in_brackets_is_not_a_value_shadow():
     before, so every `[...]`/`(...)` label read as a statement-level
     assignment. A real `T = 3` binding still raises — that is the pathological
     shape the check exists for. Part 4 of the
-    CODEGEN_prelude_sort_is_not_resolved split.
+    unimported prelude `sort` split.
     """
     import monomorphize
     problems = []
@@ -761,7 +761,7 @@ def test_span_instance_registers_its_unambiguous_methods():
     (`as_ref`, `unsafe_get`, `unsafe_swap_elements`, `unsafe_ptr`), each
     occurring once, so the whole struct was unregistrable and the link had no
     definition for them (`U _Span_unsafe_ptr`). Part 5 step 2 of
-    CODEGEN_prelude_sort_is_not_resolved narrows the refusal to every base
+    the unimported prelude `sort` work narrows the refusal to every base
     EXCEPT `gimple_ctypes.ERASED_SPAN_STRUCTS` (Span/ImmSpan/MutSpan/
     StringSlice), whose instance type is `Span *` everywhere.
 
@@ -833,7 +833,7 @@ def test_span_parameter_receiver_uses_the_instance_symbol():
     """A `Span[X, o]` PARAMETER of an isolated instantiation calls the
     materialized instance's method, not the builtin `Span_<method>` name.
 
-    Three pieces, all of them part 5 of CODEGEN_prelude_sort_is_not_resolved:
+    Three pieces, all of them part 5 of the unimported prelude `sort` work:
 
     * the parameter's generic-struct SOURCE is threaded into the unit
       (`emit_resolve._param_struct_paths` → `monomorphize.instantiate`'s
@@ -910,7 +910,7 @@ def test_span_parameter_receiver_uses_the_instance_symbol():
 def test_prelude_sort_runs_the_real_sort():
     """`sort(p)` on a `List` runs the real `std.builtin.sort` and REORDERS it.
 
-    Part 7 of bugs/CODEGEN_prelude_sort_is_not_resolved (the parent bug's
+    Part 7 of the unimported prelude `sort` work (the parent bug's
     split-off): `sort` must resolve as a PRELUDE generic
     (`_PRELUDE_GENERICS`), the `Span` parameter must reach the materialized
     `Span[Int, MutOrigin]` instance, and the instance's `Pointer` methods must
@@ -990,7 +990,7 @@ def test_module_comptime_constant_resolves_in_an_isolated_instance():
     text (`elaborate._module_comptime_lines`), so they take the same route a
     module constant takes in an ordinary module: module_gen's top-level
     `ComptimeVarStmt` fold. Part 6 of the
-    CODEGEN_prelude_sort_is_not_resolved split.
+    unimported prelude `sort` split.
 
     Asserted by RUNNING the instance: the object is linked against a driver
     that calls the mangled symbol, so a constant that stayed 0 runs the loop
@@ -1191,7 +1191,7 @@ def _proven_local_types(src, params=()):
 
 
 def test_proven_list_local_keeps_element_type_across_inplace_store():
-    """Step 2a of `bugs/hard/CODEGEN_prelude_sort_is_not_resolved.md`: a local
+    """Step 2a of the unimported prelude `sort` work: a local
     bound exactly once by a `List(...)` constructor (from `fill`'s literal)
     or a `List[X]` annotation keeps its proven element type — in particular
     ACROSS in-place stores like `p[0] = 3`, whose subscript target mutates
@@ -1253,7 +1253,7 @@ def f():
 
 
 def test_proven_span_local_from_a_list_projection():
-    """Step 2b of `bugs/hard/CODEGEN_prelude_sort_is_not_resolved.md`: a local
+    """Step 2b of the unimported prelude `sort` work: a local
     bound to a ONE-STEP projection out of a proven container inherits its
     element type — specifically std.builtin.sort's `_quicksort` shape
 
