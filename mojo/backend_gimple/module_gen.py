@@ -15494,6 +15494,21 @@ def _gmp_collect_boxed_return_names(self, all_functions: list,
             # whole of what this arm needs.
             if (unann and isinstance(_v, IdentExpr)
                     and _as_str(_v.name) in unann):
+                # A BOXED parameter is the exception to the note above: every
+                # call site wraps its argument (`_box_param_call_args`), so
+                # the body returns a TAGGED word and leaving it unmarked is
+                # what breaks the consumers -- `noisy(False) and 1` tested the
+                # box POINTER for truth and took the truthy branch, so
+                # flow/38_short_circuit_side_effects printed 1 where CPython
+                # prints False (and `noisy(False) or 7` printed False).
+                _pnb = _as_dict(getattr(self, '_param_box_names', None) or {})
+                _pn_box = set()
+                if _as_str(key) in _pnb:
+                    _pn_box = _as_set(_pnb[_as_str(key)])
+                if _as_str(_v.name) in _pn_box:
+                    _has_none = True
+                    _has_scalar = True
+                    continue
                 _maybe_none.add(_as_str(key))
                 continue
             # A `*args` element (`return args[0]`) is a VALUE WORD from a pack
