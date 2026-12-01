@@ -2433,6 +2433,12 @@ class GimpleGen:
         # parameter fell back to int64_t.
         self._inferred_param_types: dict[str, dict[str, str]] = {}
         self._toplevel_dep_init_modules: list = []
+        # Declared HERE as well as where `gen_module_impl` rebuilds them, so the class
+        # has the FIELD: the self-hosted `getattr(gen, '_int64_may_hold_float', {})`
+        # dispatch only answers a field the class declares, and answered the `{}`
+        # default for these (so no unannotated parameter ever read as float-possible).
+        self._int64_may_hold_float: dict[str, set] = {}
+        self._int64_may_hold_str: dict[str, set] = {}
         self._struct_layout: dict = {}
         self._layout_hint: str = ''
         self._fn_returns_generator: dict = {}

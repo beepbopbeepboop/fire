@@ -30,7 +30,7 @@ from fire_compiler import (
     GlobalStmt, NonlocalStmt, DelStmt, MatchStmt,
     StructDef, TraitDef,
     YieldExpr, YieldFromExpr, AwaitExpr,
-    py_tokenize, Parser, _as_str, _as_dict, _as_list, _sms_key, _pair_key, _as_funcdef_node, _as_vardecl_node, _ptr_slot_in_range,
+    py_tokenize, Parser, _as_str, _as_dict, _as_set, _as_list, _sms_key, _pair_key, _as_funcdef_node, _as_vardecl_node, _ptr_slot_in_range,
     _as_int, _as_intlit_node, _as_boollit_node, _as_structdef_node, _signed_int64, _signed_int64_c_literal,
     _float_c_literal, method_receiver_kind,
 )
@@ -10763,16 +10763,39 @@ def _gmh_arg_scalar_type(self, caller_name, a, deep_str=False,
         # cross-call scalar contract never saw a caller local's type.
         _cn = _as_str(caller_name)
         _an = _as_str(a.name)
-        t = self._inferred_var_types.get(_cn, {}).get(_an)
+        t: str = ''
+        if _cn in self._inferred_var_types:
+            _ivt = _as_dict(self._inferred_var_types[_cn])
+            if _an in _ivt:
+                t = _as_str(_ivt[_an])
+        _pt: str = ''
+        if _cn in self._inferred_param_types:
+            _ipt = _as_dict(self._inferred_param_types[_cn])
+            if _an in _ipt:
+                _pt = _as_str(_ipt[_an])
         if prefer_refined_param:
-            _pt = self._inferred_param_types.get(_cn, {}).get(_an)
             if (gimple_ctypes.TypeLattice.is_cstr(_pt) or gimple_ctypes.TypeLattice.is_double(_pt)):
                 return _pt
-            return t or _pt
-        t_global = self._global_var_types.get(_an)
-        if t_global is not None:
-            return t_global
-        return t or self._inferred_param_types.get(_cn, {}).get(_an)
+            # A miss is `None`, not `''`: an empty-string `char *` is a NON-NULL pointer,
+            # so a caller's `if st:` read it as an observation.
+            if t:
+                return t
+            if _pt:
+                return _pt
+            return None
+        # Membership, not `.get` + `is not None`: on a typed `dict[str, str]` a miss is
+        # NULL and `x is not None` on a typed str is decided STATICALLY (always true),
+        # so the self-hosted compiler returned the miss for every local and lost every
+        # variable-argument observation (`f1(result)` never saw `result`'s double).
+        if _an in self._global_var_types:
+            return self._global_var_types[_an]
+        # A miss is `None`, not `''`: an empty-string `char *` is a NON-NULL pointer,
+        # so a caller's `if st:` read it as an observation.
+        if t:
+            return t
+        if _pt:
+            return _pt
+        return None
     if isinstance(a, MemberExpr):
         # `self.<field>` / `<local>.<field>` — the shape a constructor
         # call most often forwards in real code (importlib/
@@ -13137,7 +13160,7 @@ def _gmp_scalar_params_from_observations(self, _fn_by_name: dict, _scalar_obs: d
             if _an_pt is not None:   # presence only; see the note at `_gmp_scalar_params_from_observations`
                 ann[_as_str(_an_pn)] = True
         for pname in sorted(pmap):
-            types = pmap[pname]
+            types = _as_set(pmap[pname])   # typed view: `in`/`len` on an untyped word
             _has_dbl = 'double' in types
             _has_cs = 'char *' in types
             if len(types) != 1 or not (_has_dbl or _has_cs):

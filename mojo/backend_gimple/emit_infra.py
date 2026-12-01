@@ -10239,7 +10239,7 @@ def _is_may_hold_float_param(gen, node) -> bool:
         # Key test first, then the set: `.get(_cf)` of a miss is the boxed None
         # word on the self-hosted path, which is truthy and answered `True` for
         # every parameter of every function (`a + 1` lowered to nothing).
-        _names = _as_dict(getattr(gen, '_int64_may_hold_float', {}))
+        _names = _as_dict(gen._int64_may_hold_float)
         _cf = _as_str(getattr(gen, 'current_func_name', '') or '')
         if _cf not in _names:
             return False
@@ -10402,7 +10402,7 @@ def _box_float_call_args(gen, callee: str, arg_pairs: list) -> list:
     position `i` is parameter `_func_param_names[callee][i]`. Every other pair
     passes through unchanged, and a callee with no such slot returns the list
     as it came in."""
-    _all_names = _as_dict(getattr(gen, '_int64_may_hold_float', {}))
+    _all_names = _as_dict(gen._int64_may_hold_float)
     if _as_str(callee) not in _all_names:
         return arg_pairs
     _names = _as_set(_all_names[_as_str(callee)])
