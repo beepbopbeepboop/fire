@@ -284,8 +284,10 @@ What the corruption was costing, all measured on one binary:
       parameter evidence), `_summarize_params` (`(pname, type)` pairs), `_gmi_apply_call_site_param_
       evidence`, Pass 2c's `zip(struct.methods, overload_ids)` scans
     corpus: still 18 identical / 0 different (no regression)
-    pydiff:8: still 8/8 different, but classes_01 now emits 2 `_init_Rectangle` (stack allocation)
-      where it emitted 0 before — the ownership analysis can finally walk `callee.params`
+    pydiff:8: still 8/8 different; classes_01 still emits no `_owned_storage` (the two
+      `_init_Rectangle` in it are the helper's definition and the call inside it, not stack
+      allocations). The analysis can finally walk `callee.params`, but its struct-receiver
+      arm is still skipped — see 2026-12-01c.
 
 Next, in order (2026-12-01b):
 1. The other three of classes_01's five `Rectangle(...)` bindings still heap-allocate. With the parse
@@ -293,6 +295,63 @@ Next, in order (2026-12-01b):
    and why (`_definitely_assigned`'s terminal set, or a use the scan still treats as an escape).
 2. `classes_02/03/04/07` still SEGFAULT the compiler (rc=139). With tuple targets no longer corrupt,
    the first remaining crash is a fresh stack, not the old analysis.
+
+## Status 2026-12-01c — FIXED: the ownership analysis's struct-receiver arm (classes_01/05/06/08 identical)
+
+The class-instance divergence above was the ownership analysis silently losing every struct-method
+call. Two defects, both the module's own documented self-hosting classes:
+
+1. **Chained reads.** `node.func` / `node.func.obj` are read off an untyped parameter, so the
+   compiled backend answers them through dynamic dispatch; `isinstance(node.func.obj, IdentExpr)`
+   then saw a boxed word and the receiver arm never ran. `fire_compiler` already provides the cure and
+   `mojo/middle/infra_infer.py` uses it — the `_as_callexpr_node` / `_as_member_node` /
+   `_as_ident_node` views, which make the following field loads direct. `ownership_destruct` was the
+   one analysis module that never adopted them. Measured: before, the arm printed nothing; after,
+   every `r.area()` / `r.perimeter()` / `r.scale(...)` reaches it.
+2. **`dict.get` of a class table, no default.** `_resolve_callee` returned
+   `funcs.get(name)` / `methods.get(member)`, and a miss on the compiled path is NOT Python's None (it
+   is the shared None word / the miss sentinel), so `callee is None` was FALSE for every method call
+   and the receiver arm was skipped even when reached. Measured with a three-operand probe:
+   `and3 011 -> 0` (operand 1 = `callee is None` was `0`). Now presence test + indexed read, at both
+   levels of the `facts.structs` dict-of-dicts as well.
+
+Result on the self-hosted binary built from this tree:
+
+    corpus:   18 identical / 0 different (no regression)
+    pydiff:8: 4 identical / 4 different, and the four that are different all still SIGSEGV the
+              compiler; before this change 0 of the 8 were identical
+      classes_01_basic_class            identical   (was 291 diff lines)
+      classes_05_return_values          identical   (was 385)
+      classes_06_methods_calling_methods identical  (was 292)
+      classes_08_class_vs_instance_attrs identical  (was 457)
+      classes_02/03/04/07               rc=139, compiler SIGSEGV
+
+`classes_01` now emits the reference's three stack allocations
+(`_owned_storage1_r`, `_owned_storage23_z`, `_owned_storage30_n`) and the same `_init_Rectangle`
+calls; 9 `_owned_storage` occurrences, the reference's count.
+
+### The next class is measured, and it is `None` as a CALL ARGUMENT
+
+All four remaining crashes take `None` into a parameter (`Record(..., None, True)`,
+`self.owner = None`, `for x in None`-shaped defaults). Reduced to five lines:
+
+    def f(x):
+        if x is None:
+            return 1
+        return 0
+    print(f(None))
+
+    ref:  _t1 = mojo_box_none ();  _t2 = f_9f63a2 (_t1);   -> prints 1
+    self: _t2 = (int64_t)0;       _t1 = f_9f63a2 (_t2);   -> prints 0
+
+The callee's body is byte-identical in both (`mojo_word_is_none (x)`); the CALL SITE differs. The
+reference boxes because it decides `f`'s parameter is a box-holding parameter
+(`_box_param_call_args` -> `box_word_value`, whose `None` arm is `mojo_box_none`) and the self does not
+make that decision. `g(x=None)` (a default) and a local copy both work, so this is specific to the
+argument binding. Next round: find the box-holding-parameter decision (`boxed_param_names` /
+`param_default_none_names` / `_infer_param_types`' `None` evidence) that the compiled compiler does not
+reach, and the SIGSEGV in the four class programs should go with it. The `None` representation itself
+is `bugs/mid/GIR_stage5c_none_representation.md`, so the fix belongs to that vocabulary.
 
 ## Method (so the next round does not rediscover it)
 
@@ -377,11 +436,11 @@ artifacts of the inline re-include sharing its caller's inferred types.
 Then item 1. `make bootstrap`'s `bootstrap-verify` is the acceptance (stage1 == stage2 == stage3 byte for
 byte); `test_selfhost.py` only requires exit 0, valid text and no `unavailable in compiled mode`.
 
-## Next step (2026-12-01)
+## Next step (updated 2026-12-01c)
 
-The small-probe corpus is closed (18/18 identical; `pydiff:8` is the measurement that supersedes
-items 1-5 above — those were all expression-level and are now green). The open work is the class
-behind `classes_*`: `maybe_stack_alloc_owned_ctor` declines in the self and heap-allocates, where the
-reference stack-allocates, and four of the eight programs then SIGSEGV. Fix that first (it makes
-every following diff in those programs a one-line one instead of a temp renumbering), then take
-`pydiff:40` as the next corpus. `make bootstrap`'s `bootstrap-verify` remains the owner's acceptance.
+The small-probe corpus is closed (18/18 identical) and the class-instance stack allocation is fixed
+for `classes_01/05/06/08` (all four now byte-identical). What is left in `pydiff:8` is ONE class:
+`None` as a CALL ARGUMENT (the reference boxes it; the self passes `(int64_t)0`, so the callee's
+`x is None` is false), and the four remaining class programs still SIGSEGV the compiler with a `None`
+argument in the body. Fix that binding (the box-holding-parameter decision) next, then take
+`pydiff:40` as the corpus. `make bootstrap`'s `bootstrap-verify` remains the owner's acceptance.
