@@ -151,6 +151,7 @@ _WALK_AST_MUTATION_ALLOWLIST = {
     "mojo/middle/valueinfo.py::WordFacts.mark_boxed": "ditto",
     "mojo/middle/valueinfo.py::WordFacts.mark_tagged": "ditto",
     "mojo/middle/valueinfo.py::WordFacts.mark_dyn": "ditto",
+    "mojo/middle/valueinfo.py::WordFacts.mark_struct_union": "ditto",
     "mojo/middle/valueinfo.py::WordFacts.mark_int_word": "ditto",
     "mojo/middle/valueinfo.py::WordFacts.unmark_int_word": "ditto",
     "mojo/middle/valueinfo.py::WordFacts.snapshot": "ditto",
