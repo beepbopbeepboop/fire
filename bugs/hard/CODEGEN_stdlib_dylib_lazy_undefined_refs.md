@@ -626,3 +626,25 @@ extern (`_mangled_signature_ctypes` / the `int64_t`-erased view) instead of
 `void *` into the word — the arm that already does exactly that
 (`_emit_call`'s `is_word(ptype) and ends_in_star(actual_atype)` branch) is being
 skipped only because `ptype` is the un-erased spelling.
+
+**Measured mechanism (same day).** The two tables disagree inside the ONE import
+block that writes them (`emit_infra.emit_stdlib_import_externs`, ~1765-1830):
+`sig` — the text gcc actually sees in the extern — comes from the export
+entry's `signature` field and spells the slot `int64_t state`, while
+`gen.func_param_types[sym] = ptypes` is derived from the SAME entry's
+`c_parameters` field and spells it `struct _GraphemeBreakState * state`
+(instrumented at the call: `param_types=['struct _GraphemeBreakState *']`
+against the `extern ... (int64_t state)` the TU declares). So the exporter is
+publishing two different views of one parameter — the erased C-client view and
+the definer's typed view — and the call-site coercion is handed the typed one
+while gcc checks the erased one.
+
+The next round's decision (owner-level, because it is an ABI policy, not a
+tidy-up): either (a) declare the extern with the typed spelling too — an
+incomplete `struct X *` is legal C, and the linker symbol is unchanged, but it
+means an importer names a definer-private struct in its own prototype; or
+(b) keep the erased declaration and make the call-site coercion use the
+DECLARED list, which needs the signature text's parameter types rather than
+`c_parameters`' (there is no signature-text parser today; `ptypes` is built
+straight from `c_parameters`). Option (b) is the one this doc's part 7 argues
+for; option (a) is the one gcc accepts without a cast.
