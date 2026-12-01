@@ -1351,8 +1351,10 @@ def _quick_type_raw(gen, node) -> str:
             # through the same table). A later `_elem_types` answer cannot
             # stand in for it: a tuple's element type is `MojoList *`, the
             # tuple itself, while this is the slot's type.
-            _ts = getattr(gen, '_tuple_slot_types', {}).get(_as_str(obj.name))
-            if _ts is not None and isinstance(node.index, gimple_ctypes.IntLiteral):
+            _ts: list = []
+            if _as_str(obj.name) in gen._tuple_slot_types:
+                _ts = gen._tuple_slot_types[_as_str(obj.name)]
+            if _ts and isinstance(node.index, gimple_ctypes.IntLiteral):
                 try:
                     _tsi = int(node.index.value)
                 except Exception:

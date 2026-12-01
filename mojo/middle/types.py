@@ -332,7 +332,7 @@ class TypeLattice:
     _FLOAT = _GD_FLOAT
 
     @classmethod
-    def is_float(cls, t: str) -> bool:
+    def is_float(cls, t) -> bool:
         # `if not t` first: the compiled path can hand these predicates a
         # NULL/empty type string where the reference never does, and
         # `None in <dict>`/`'*' in None` lower to a runtime `in` whose
@@ -344,19 +344,19 @@ class TypeLattice:
         return _as_type(t).is_ranked_float()
 
     @classmethod
-    def is_signed(cls, t: str) -> bool:
+    def is_signed(cls, t) -> bool:
         if not t:
             return False
         return _as_type(t).is_ranked_signed()
 
     @classmethod
-    def is_unsigned(cls, t: str) -> bool:
+    def is_unsigned(cls, t) -> bool:
         if not t:
             return False
         return _as_type(t).is_ranked_unsigned()
 
     @classmethod
-    def is_int(cls, t: str) -> bool:
+    def is_int(cls, t) -> bool:
         if not t:
             return False
         return _as_type(t).is_ranked_int()
@@ -377,7 +377,7 @@ class TypeLattice:
         return '*' in t
 
     @classmethod
-    def is_cstr(cls, t: str) -> bool:
+    def is_cstr(cls, t) -> bool:
         """`t` is the C spelling of a string value (`char *`). The one place
         that spells the test, so stage 4 (the GIR plan) can change what a string
         type IS without touching its callers."""
@@ -386,7 +386,7 @@ class TypeLattice:
         return _as_type(t).is_cstr()
 
     @classmethod
-    def is_str(cls, t: str) -> bool:
+    def is_str(cls, t) -> bool:
         """`t` is the C spelling of a lazy `MojoStr` string VALUE
         (`MojoStr *`). Distinct from `is_cstr`, which is the EAGER C string
         (`char *`): the two are different representations, so a test that wants
@@ -396,7 +396,7 @@ class TypeLattice:
         return _as_type(t).is_mojo_str()
 
     @classmethod
-    def is_span(cls, t: str) -> bool:
+    def is_span(cls, t) -> bool:
         """`t` is the C spelling of a Mojo `Span` (`Span *`). Its element type
         is erased from the C type, so a consumer that needs it must prove the
         Mojo type elsewhere (`emit_resolve`'s span proof)."""
@@ -421,28 +421,28 @@ class TypeLattice:
         return gir_types.ends_in_star_spelling(t)
 
     @classmethod
-    def is_list(cls, t: str) -> bool:
+    def is_list(cls, t) -> bool:
         """`t` is the C spelling of a list/tuple value (`MojoList *`)."""
         if not t:
             return False
         return _as_type(t).is_mojo_list()
 
     @classmethod
-    def is_dict(cls, t: str) -> bool:
+    def is_dict(cls, t) -> bool:
         """`t` is the C spelling of a dict value (`MojoDict *`)."""
         if not t:
             return False
         return _as_type(t).is_mojo_dict()
 
     @classmethod
-    def is_set(cls, t: str) -> bool:
+    def is_set(cls, t) -> bool:
         """`t` is the C spelling of a set value (`MojoSet *`)."""
         if not t:
             return False
         return _as_type(t).is_mojo_set()
 
     @classmethod
-    def is_bytes(cls, t: str) -> bool:
+    def is_bytes(cls, t) -> bool:
         """`t` is the C spelling of a bytes value (`MojoBytes *`)."""
         if not t:
             return False
@@ -452,7 +452,7 @@ class TypeLattice:
     # exactly what the tuple test it replaces answered, `None` included where
     # the tuple lists it; `tools/type_string_codemod.py` maps each tuple to it.
     @classmethod
-    def is_int_word_or_bool(cls, t: str) -> bool:
+    def is_int_word_or_bool(cls, t) -> bool:
         """frozen: no new callers; compose class predicates instead.
         `t in ('int', 'int64_t', '_Bool')`."""
         if not t:
@@ -467,7 +467,7 @@ class TypeLattice:
         return cls.is_int_word(t) or cls.is_voidp(t)
 
     @classmethod
-    def is_py_scalar(cls, t: str) -> bool:
+    def is_py_scalar(cls, t) -> bool:
         """`t in ('int64_t', 'double', '_Bool', 'char *')`: the C spellings of
         Python's int, float, bool and str."""
         if not t:
@@ -476,7 +476,7 @@ class TypeLattice:
         return ty.is_word() or ty.is_double() or ty.is_c_bool() or ty.is_cstr()
 
     @classmethod
-    def is_word_or_cstr(cls, t: str) -> bool:
+    def is_word_or_cstr(cls, t) -> bool:
         """frozen: no new callers; compose class predicates instead.
         `t in ('int64_t', 'char *')`."""
         if not t:
@@ -485,7 +485,7 @@ class TypeLattice:
         return ty.is_word() or ty.is_cstr()
 
     @classmethod
-    def is_int_word_or_none(cls, t: str) -> bool:
+    def is_int_word_or_none(cls, t) -> bool:
         """frozen: no new callers; compose class predicates instead.
         `t in (None, 'int', 'int64_t')`: also True for a missing type."""
         if t is None:
@@ -493,7 +493,7 @@ class TypeLattice:
         return _as_type(t).is_int_word()
 
     @classmethod
-    def is_word_or_none(cls, t: str) -> bool:
+    def is_word_or_none(cls, t) -> bool:
         """frozen: no new callers; compose class predicates instead.
         `t in (None, 'int64_t')`: also True for a missing type."""
         if t is None:
@@ -501,7 +501,7 @@ class TypeLattice:
         return _as_type(t).is_word()
 
     @classmethod
-    def is_word_or_bytes(cls, t: str) -> bool:
+    def is_word_or_bytes(cls, t) -> bool:
         """frozen: no new callers; compose class predicates instead.
         `t in ('int64_t', 'MojoBytes *')`."""
         if not t:
@@ -510,7 +510,7 @@ class TypeLattice:
         return ty.is_word() or ty.is_mojo_bytes()
 
     @classmethod
-    def is_word_or_list(cls, t: str) -> bool:
+    def is_word_or_list(cls, t) -> bool:
         """frozen: no new callers; compose class predicates instead.
         `t in ('int64_t', 'MojoList *')`."""
         if not t:
@@ -596,7 +596,7 @@ class TypeLattice:
         return cls.is_int_word(t) or cls.is_double(t) or cls.is_bool(t)
 
     @classmethod
-    def is_int_word(cls, t: str) -> bool:
+    def is_int_word(cls, t) -> bool:
         """`t` is the C spelling of a plain int or the untyped word: exactly
         `int` or `int64_t`, the pair the lowering tests with `in ('int', 'int64_t')`."""
         if not t:
@@ -604,7 +604,7 @@ class TypeLattice:
         return _as_type(t).is_int_word()
 
     @classmethod
-    def is_word(cls, t: str) -> bool:
+    def is_word(cls, t) -> bool:
         """`t` is the untyped 64-bit word (`int64_t`). The one place that spells
         the test (stage 4, the GIR plan)."""
         if not t:
@@ -612,7 +612,7 @@ class TypeLattice:
         return _as_type(t).is_word()
 
     @classmethod
-    def is_uword(cls, t: str) -> bool:
+    def is_uword(cls, t) -> bool:
         """`t` is the UNSIGNED machine word (`uint64_t`) — `is_word`'s unsigned
         twin, for a value that is a count or an index and may have been tagged
         unsigned (the bswap/bit-length paths and the list/bytes repeat counts)."""
@@ -741,7 +741,7 @@ class TypeLattice:
         return t.endswith('*')
 
     @classmethod
-    def is_char(cls, t: str) -> bool:
+    def is_char(cls, t) -> bool:
         """`t` is the single-byte character scalar (`char`, not `char *`).
         Distinct from `is_int_word`: a `char` is narrower than the word and
         needs widening before it is appended, cast or compared as an int."""
@@ -750,7 +750,7 @@ class TypeLattice:
         return _as_type(t).is_char()
 
     @classmethod
-    def is_u8(cls, t: str) -> bool:
+    def is_u8(cls, t) -> bool:
         """`t` is the unsigned byte scalar (`uint8_t`). Distinct from `is_char`
         (a signed C `char`): both are one byte but only `char` is the string
         byte the indexing paths produce."""
@@ -806,7 +806,7 @@ class TypeLattice:
         return _elem_name(t) == 'uint32_t'
 
     @classmethod
-    def is_c_long(cls, t: str) -> bool:
+    def is_c_long(cls, t) -> bool:
         """`t` is the bare C `long` spelling — the declared return type of a
         runtime call such as `sysconf` (`gimple_codegen._KNOWN_SIGS`). It is
         deliberately not in the promotion lattice (`_TYPE_SIGNED`): a `long` is
@@ -817,7 +817,7 @@ class TypeLattice:
         return _as_type(t).is_c_long()
 
     @classmethod
-    def is_void(cls, t: str) -> bool:
+    def is_void(cls, t) -> bool:
         """`t` is exactly `void` (no value), as opposed to `is_voidp`'s
         untyped pointer (`void *`) or a missing/unsolved type."""
         if not t:
@@ -825,7 +825,7 @@ class TypeLattice:
         return _as_type(t).is_void()
 
     @classmethod
-    def is_voidp(cls, t: str) -> bool:
+    def is_voidp(cls, t) -> bool:
         """`t` is the untyped pointer (`void *`) — the C spelling of `None` and
         of an opaque handle whose real type the body cannot name."""
         if not t:
@@ -833,7 +833,7 @@ class TypeLattice:
         return _as_type(t).is_void_ptr()
 
     @classmethod
-    def is_double(cls, t: str) -> bool:
+    def is_double(cls, t) -> bool:
         """`t` is exactly `double` (not `float`; see `is_float` for both)."""
         if not t:
             return False
@@ -847,13 +847,13 @@ class TypeLattice:
         return _elem_name(t) == 'float'
 
     @classmethod
-    def is_bool(cls, t: str) -> bool:
+    def is_bool(cls, t) -> bool:
         if not t:
             return False
         return _as_type(t).is_c_bool()
 
     @classmethod
-    def is_cpp_bool(cls, t: str) -> bool:
+    def is_cpp_bool(cls, t) -> bool:
         """`t` is the C++ spelling of a bool (`bool`, where C spells it
         `_Bool`). The main backend's vocabulary is `_Bool` — `_TYPE_MAP` and
         `_c_to_cpp_scalar_type` translate on the way into `.cpp` text — so
@@ -957,7 +957,7 @@ class TypeLattice:
         return f'({dst}){val}'
 
     @classmethod
-    def list_suffix(cls, elem: str) -> str:
+    def list_suffix(cls, elem) -> str:
         """Select 'int'/'double'/'str' API suffix based on element C type.
 
         `elem` may be a spelling string or a `Type` (stage 4 step 2: the
@@ -972,7 +972,7 @@ class TypeLattice:
         return 'int'
 
     @classmethod
-    def slot_kind_byte(cls, elem: str) -> str:
+    def slot_kind_byte(cls, elem) -> str:
         """The one byte per list slot of `mojo_list_set_kinds`' alphabet that
         an element of C type `elem` holds — see that function's docstring in
         runtime/fire_runtime.c for the alphabet and the MOJO_KIND_* names.

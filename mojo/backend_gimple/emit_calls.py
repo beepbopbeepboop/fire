@@ -14475,7 +14475,13 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
     # slot`). `_tuple_slot_types` carries the static C type; use it and
     # propagate the slot value's nested tracking the same way the uniform
     # pointer-element path does below.
-    _ts = getattr(gen, '_tuple_slot_types', {}).get(ov)
+    # Membership on the typed `dict[str, list]` field, not `getattr(..., {}).get(ov)`:
+    # an untyped `.get` miss is the shared None BOX (non-zero), so on the self-hosted
+    # path every list took this arm with a garbage slot row and read `argv[0]` of a
+    # `List[String]` through the int accessor instead of the str one.
+    _ts: list = []
+    if ov in gen._tuple_slot_types:
+        _ts = gen._tuple_slot_types[ov]
     if _ts and isinstance(node.index, gimple_ctypes.IntLiteral):
         _si = node.index.value
         if 0 <= _si < len(_ts):
