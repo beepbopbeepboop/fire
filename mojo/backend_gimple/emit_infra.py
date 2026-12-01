@@ -7467,7 +7467,7 @@ def _list_repr_fn(gen, rav: str) -> str:
     # sentinel heuristic. The nested entry here is the inner list's ELEMENT
     # type (a bare 'int64_t'), not a per-slot pair spec, so it is a
     # different shape from the enumerate/zip pairs handled above.
-    if gimple_ctypes.TypeLattice.is_list(gen._elem_types.get(rav)) and gimple_ctypes.TypeLattice.is_word(nested):
+    if gimple_ctypes.TypeLattice.is_list(gimple_ctypes._elem_stored(gen, rav)) and gimple_ctypes.TypeLattice.is_word(nested):
         return 'mojo_repr_list_intlists'
     # A list of inner lists/tuples whose slots are NOT all one kind —
     # `[(1.5, 2)]`, `[('a', 0, 1) for i in range(2)]` — goes before the
@@ -7478,7 +7478,7 @@ def _list_repr_fn(gen, rav: str) -> str:
     # bits (or faulted in mojo_read_type_tag_safe when those bits looked like a
     # heap address). `_tuple_slot_types` records the pattern per inner slot, so
     # hand it to the one helper that reads each inner slot by its own kind.
-    if gimple_ctypes.TypeLattice.is_list(gen._elem_types.get(rav)) and _tuple_slot_kind_bytes(gen, rav):
+    if gimple_ctypes.TypeLattice.is_list(gimple_ctypes._elem_stored(gen, rav)) and _tuple_slot_kind_bytes(gen, rav):
         return 'mojo_repr_list_slotkinds'
     # A `struct.unpack` result whose format MIXES kinds goes FIRST, before the
     # uniform branches below: its one container ctype is the degraded
@@ -7490,7 +7490,7 @@ def _list_repr_fn(gen, rav: str) -> str:
     # answers None for them, and their uniform helper is already exact.
     if _struct_slot_kind_bytes(gen, rav) is not None:
         return 'mojo_repr_list_kinds'
-    et = gen._elem_types.get(rav)
+    et = gimple_ctypes._elem_stored(gen, rav)
     # A value that MAY hold slots of different kinds, whose kinds the codegen
     # cannot name statically, is a derived list: `list(t)`, `t[:]`, `t + t` of
     # a mixed `struct.unpack` result, or a copy of a mixed literal. Its kinds

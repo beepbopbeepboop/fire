@@ -5826,7 +5826,8 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
                 gen._nested_elem_types.setdefault(res, gen._elem_types[ev])
             if ev in gen._tuple_slot_types:
                 gen._tuple_slot_types[res] = gen._tuple_slot_types[ev]
-        elif gimple_ctypes.TypeLattice.is_word(et) and ev in gen._elem_types and not gimple_ctypes.TypeLattice.is_word(gen._elem_types[ev]):
+        elif (gimple_ctypes.TypeLattice.is_word(et) and ev in gen._elem_types
+                and not gimple_ctypes.TypeLattice.is_word(gimple_ctypes._elem_stored(gen, ev))):
             # A BOXED tuple element: a call annotated `-> tuple[str, str]`
             # returns its pair as an `int64_t` handle (see `_mojo_type`) and
             # records the slots' type on the result value (`_return_elem_types`).

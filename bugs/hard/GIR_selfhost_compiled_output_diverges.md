@@ -201,6 +201,62 @@ still knows `s` is an int list, the self does not and falls to the generic helpe
 literal lowering is identical (`mojo_list_append_int` + `mojo_list_set_kinds("ii")`), so the missing
 fact is the compile-time propagation from the literal temp to the bound NAME.
 
+## Status 2026-12-01 — corpus 18 of 18 identical; the next class is CLASS-INSTANCE CONSTRUCTION
+
+`o2`'s element type was the LAST divergence in the small-probe corpus, and it is fixed:
+
+    corpus: 18 identical / 0 DIFFERENT      (built from 653fa749e + this change)
+
+Root cause, measured with a temporary `_debug_note` in `_list_repr_fn` and the
+`MOJO_DEBUG=1 /tmp/<build>/mojo_selfhost --dump-full o2.mojo` run, then normalized away: the
+element type is RECORDED (`gen._elem_types['s']` names `int64_t`), but the raw table read
+`gen._elem_types.get(rav)` hands the compiled engine the table's stored slot rather than a value the
+type predicates accept — `TypeLattice.is_word` answered False in the self while the reference
+answered True for the same spelling. `gimo._elem_stored` is the documented stage-4 accessor for
+exactly this ("bridges the table's three shapes … and the self-hosted erased-slot sentinel"), so
+`_list_repr_fn` now takes its three element-type answers through it:
+
+    is_list(_elem_stored(..)) / is_list(_elem_stored(..)) / et = _elem_stored(..)
+
+and the same raw-read-to-predicate class is closed at its four other sites: `emit_calls.py`'s
+`sum`/average element test (`is_double`) and two element-carry `is_word` tests, `emit_stmts.py`'s
+field-list `is_dict`, `emit_resolve.py`'s boxed-tuple-element `is_word`. Those five are
+behaviour-identical on the reference path (`_elem_stored` returns a `Type` as-is, a spelling
+unchanged) and normalize the compiled path's erased slot.
+
+`o4` (`a = []; a.append(n); print(len(a))`) is identical again too. It showed a stray
+`_t3 = mojo_box_none()` with a 29-line diff in one intermediate build; the clean rebuild on the SAME
+source is identical, so that was a build that raced an integrator landing, not a tree defect — the
+reason the doc already says to re-derive after a landing.
+
+### The next class is measured: class instances, not expressions
+
+The small-probe corpus is clean, so the next step needs a BIGGER program. `pydiff:8` (the first eight
+of `tools/pydiff_ok.txt`) measures:
+
+    8 / 8 DIFFERENT, and 4 of them rc=139 (SIGSEGV in the built binary):
+      classes_01_basic_class             rc=0     291 diff lines
+      classes_02_mixed_field_types       rc=139  1979
+      classes_03_none_field_later_set    rc=139  1554
+      classes_04_list_field_append       rc=139  1940
+      classes_05_return_values           rc=0     385
+      classes_06_methods_calling_methods rc=0     292
+      classes_07_default_arguments       rc=139  1712
+      classes_08_class_vs_instance_attrs rc=0     457
+
+The FIRST divergence in `classes_01` is the whole shape of an instance construction:
+
+    ref:   _init_Rectangle (&_owned_storage1_r);  _t2 = &_owned_storage1_r;  r = _t2;
+    self:  _t1 = _alloc_Rectangle ();  Rectangle___init__ (_t1, _t2, _t3);  r = _t1;
+
+i.e. the reference takes `emit_infra.maybe_stack_alloc_owned_ctor` (ownership analysis decides the
+instance can live on the stack) and the self declines it and heap-allocates. Every temp number after
+it shifts, which is why the diff is a whole-body rewrite rather than one line; the four SIGSEGVs sit
+on top of that (an analysis result the reference relies on is missing). This is the item for the next
+round: decide which input to `maybe_stack_alloc_owned_ctor` differs (its eligibility check reads
+`_owned_free_candidates`, the annotation, and `_is_selfhost_file`-keyed tables), then re-probe
+`classes_01` and `pydiff:8`.
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
@@ -283,3 +339,12 @@ artifacts of the inline re-include sharing its caller's inferred types.
 `mojo_backend_gimple_emit_funcs_gen_func_*`) and read the `ret_type` and the lowered return value.
 Then item 1. `make bootstrap`'s `bootstrap-verify` is the acceptance (stage1 == stage2 == stage3 byte for
 byte); `test_selfhost.py` only requires exit 0, valid text and no `unavailable in compiled mode`.
+
+## Next step (2026-12-01)
+
+The small-probe corpus is closed (18/18 identical; `pydiff:8` is the measurement that supersedes
+items 1-5 above — those were all expression-level and are now green). The open work is the class
+behind `classes_*`: `maybe_stack_alloc_owned_ctor` declines in the self and heap-allocates, where the
+reference stack-allocates, and four of the eight programs then SIGSEGV. Fix that first (it makes
+every following diff in those programs a one-line one instead of a temp renumbering), then take
+`pydiff:40` as the next corpus. `make bootstrap`'s `bootstrap-verify` remains the owner's acceptance.

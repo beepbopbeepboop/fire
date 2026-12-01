@@ -2767,7 +2767,7 @@ def _lc_sum_one(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if not gimple_ctypes.TypeLattice.is_list(at):
         av = gen._materialize_as_list(at, av)
         at = 'MojoList *'
-    if gimple_ctypes.TypeLattice.is_double(gen._elem_types.get(av)):
+    if gimple_ctypes.TypeLattice.is_double(gimple_ctypes._elem_stored(gen, av)):
         acast = av if gimple_ctypes.TypeLattice.is_voidp(at) else gen._cast('void *', f"{av}")
         return 'double', gen._call_expr('double', 'mojo_sum_double', [('void *', acast)])
     acast = av if gimple_ctypes.TypeLattice.is_voidp(at) else gen._cast('void *', f"{av}")
@@ -14527,7 +14527,8 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                         _elem_put(gen, t, gen._nested_elem_types[ov])
                     else:
                         _elem_put(gen, t, gen._elem_types.get(ov, 'int64_t'))
-                        if gimple_ctypes.TypeLattice.is_word(gen._elem_types[t]) and ov in gen._elem_types:
+                        if (gimple_ctypes.TypeLattice.is_word(gimple_ctypes._elem_stored(gen, t))
+                                and ov in gen._elem_types):
                             _elem_put(gen, cast_t, gen._elem_types[ov])
                 if gimple_ctypes.TypeLattice.is_dict(_sct) and ov in gen._dict_val_types:
                     gen._dict_val_types[cast_t] = gen._dict_val_types[ov]
@@ -14610,7 +14611,8 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
                 _elem_put(gen, t, gen._nested_elem_types[ov])
             else:
                 _elem_put(gen, t, gen._elem_types.get(ov, 'int64_t'))
-                if gimple_ctypes.TypeLattice.is_word(gen._elem_types[t]) and ov in gen._elem_types:
+                if (gimple_ctypes.TypeLattice.is_word(gimple_ctypes._elem_stored(gen, t))
+                        and ov in gen._elem_types):
                     _elem_put(gen, cast_t, gen._elem_types[ov])
         # For MojoDict* elements, propagate dict value type from the
         # container (list variable) so subsequent ["key"] subscript
