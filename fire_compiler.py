@@ -6638,7 +6638,9 @@ class Parser:
                     if self._peek().kind in ("NEWLINE", "DEDENT", "EOF", "SEMICOLON"):
                         break
                     elems.append(self._parse_expr(0))
-                expr = TupleExpr(elements=elems)
+                # Separate local — `_parse_return`'s reassignment join.
+                tuple_expr = TupleExpr(elements=elems)
+                return tuple_expr
             return expr
         except (SyntaxError, ValueError, TypeError, AttributeError,
                 IndexError, KeyError) as e:
@@ -9759,6 +9761,19 @@ class Parser:
             return YieldExpr(value=None, line=line, col=col)
         val = self._parse_expr(0)
         # Implicit tuple: yield a, b, c — same convention as `return a, b`.
+        #
+        # A SEPARATE local for the tuple, never `val = TupleExpr(...)`: this is
+        # `_parse_return`'s documented reassignment join, and here it also read
+        # `val.line`/`val.col` AFTER the reassignment. `val` was first an
+        # opaquely boxed `_parse_expr` result (compiled as int64_t); joining
+        # that assignment site with a real `TupleExpr *` made the local's C
+        # type `TupleExpr *`, so the two reads went through that layout against
+        # whatever struct the box really held, and the emitted `TupleExpr`
+        # carried a garbage `elements` list. Measured on the self-hosted
+        # compiler: `def f(node): yield 1, 2` crashed its `.ast` dump with
+        # SIGSEGV inside `_mojo_repr_list` (the repr walked the corrupt list's
+        # slot kinds), which is why every `bootstrap-stage2-dumps` run over
+        # `fire_compiler.py` died.
         if self._peek().kind == "COMMA":
             elements = [val]
             while self._peek().kind == "COMMA":
@@ -9767,7 +9782,8 @@ class Parser:
                         "RBRACKET", "RBRACE", "COLON", "SEMICOLON"):
                     break
                 elements.append(self._parse_expr(0))
-            val = TupleExpr(elements=elements, line=val.line, col=val.col)
+            tuple_expr = TupleExpr(elements=elements, line=val.line, col=val.col)
+            return YieldExpr(value=tuple_expr, line=line, col=col)
         return YieldExpr(value=val, line=line, col=col)
 
     def _parse_expr_or_yield(self) -> object:
@@ -10537,7 +10553,9 @@ class Parser:
                         self._advance()
                         if self._peek().kind == "NEWLINE": break
                         rhs.append(self._parse_expr(0))
-                    value = TupleExpr(elements=rhs)
+                    # Separate local — `_parse_return`'s reassignment join.
+                    tuple_value = TupleExpr(elements=rhs)
+                    return VarDecl(name=",".join(names), type_ann=None, value=tuple_value)
                 return VarDecl(name=",".join(names), type_ann=None, value=value)
             else:
                 # No assignment, treat as error or incomplete
@@ -10559,7 +10577,9 @@ class Parser:
                     if self._peek().kind in ("NEWLINE", "DEDENT", "EOF"):
                         break
                     rhs_elements.append(self._parse_expr(0))
-                value = TupleExpr(elements=rhs_elements)
+                # Separate local — `_parse_return`'s reassignment join.
+                tuple_value = TupleExpr(elements=rhs_elements)
+                return VarDecl(name=name, type_ann=type_ann, value=tuple_value)
         return VarDecl(name=name, type_ann=type_ann, value=value)
 
     def _parse_if(self):
