@@ -16117,6 +16117,7 @@ def main():
                   test_and_chain_with_a_bool_call_on_a_class_defined_later,
                   test_repr_of_struct_union_return_results_and_their_list,
                   test_parser_shaped_node_list_none_returns_keep_struct_reprs,
+                  test_untyped_dict_word_subscripted_by_a_str_key_after_a_copy,
                   test_none_beside_a_scalar_arm_returns_the_tagged_word,
                   test_copy_of_a_tagged_none_keeps_it,
                   test_copy_of_a_dynamic_word_keeps_it,
@@ -17496,6 +17497,34 @@ def main():
     ast = P().module()
     print(repr(ast))
     print(len(ast))
+
+main()
+""")
+
+
+def test_untyped_dict_word_subscripted_by_a_str_key_after_a_copy():
+    """`def reg(info): ... elif isinstance(info, dict): info = dict(info);
+    info['return_type']` -- a parameter the compiler cannot type is an `int64_t`
+    word, and a subscript on such a word went through `mojo_word_subscript`, which
+    knew a list, bytes and a str but not a DICT: it raised `TypeError: object is
+    not subscriptable`. The self-hosted compiler's `_register_sym` hit it for every
+    sibling-imported function and swallowed the error, so the call bound to a weak
+    stub instead of the real `extern`."""
+    test_gimple_matches_cpython("gimple_untyped_dict_word_str_key_subscript", """\
+def reg(sym_info):
+    out = 'none'
+    if isinstance(sym_info, str):
+        out = 'str'
+    elif isinstance(sym_info, dict):
+        sym_info = dict(sym_info)
+        sym_info['module'] = 'm'
+        out = sym_info['module'] + ':' + sym_info['return_type']
+    return out
+
+def main():
+    print(reg({'return_type': 'Int'}))
+    print(reg('s'))
+    print(reg(3))
 
 main()
 """)

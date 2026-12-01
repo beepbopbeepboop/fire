@@ -10698,6 +10698,12 @@ int64_t mojo_word_subscript(int64_t w, int64_t i)
         return mojo_list_get_boxed((MojoList *)(intptr_t)w, i);
     if (mojo_is_registered_bytes(w))
         return mojo_bytes_get_checked((MojoBytes *)(intptr_t)w, i);
+    /* A registered DICT held in an untyped word, subscripted by a str key
+     * (`sym_info['return_type']` on a parameter the compiler could not type):
+     * the boxed read, as a typed `d[key]` would take. An int key keeps the
+     * old refusal -- this word-level entry only knows how to spell a text key. */
+    if (mojo_is_registered_dict(w) && mojo_boxed_is_str(i))
+        return mojo_dict_subscript_boxed((MojoDict *)(intptr_t)w, (char *)(intptr_t)i);
     if (mojo_boxed_is_str(w))
         return (int64_t)(intptr_t)mojo_char_at_str_cp((char *)(intptr_t)w, i);
     mojo_raise_type_error((char *)"object is not subscriptable");
