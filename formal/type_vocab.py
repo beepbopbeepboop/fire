@@ -152,6 +152,18 @@ BOOL_TYPE_NAMES = frozenset({"Bool", "bool"})
 # give two different answers to the same program.
 FLOAT_TYPE_NAMES = frozenset({"Float64", "float64"})
 
+# Function and closure type vocabulary
+# Function types: (ParamTypes...) -> ReturnType
+FUNCTION_TYPE_NAMES = frozenset({
+    # Basic function types
+    "Function", "function",
+    # Closure types
+    "Closure", "closure",
+})
+
+# Closure type names (subset of FUNCTION_TYPE_NAMES)
+CLOSURE_TYPE_NAMES = frozenset({"Closure", "closure"})
+
 
 def parse_type_name(s):
     """Parse a fire_compiler type-annotation string; None if unknown/None."""

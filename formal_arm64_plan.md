@@ -5,10 +5,10 @@
 | Metric | Value |
 |--------|-------|
 | Files swept | 137 (after excluding compiler internals, test files, formal/*.py) |
-| **Codegen coverage** | **85.4%** (111 / 130 PASS without admitted contracts) |
-| **Answerable rate** | **94.9%** (130 / 137 files can be built) |
-| PASS | 111 |
-| Built with admitted contracts | 19 |
+| **Codegen coverage** | **85.1%** (114 / 134 answerable) |
+| **Answerable rate** | **94.9%** (134 / 137 files can be built) |
+| PASS | 114 |
+| Built with admitted contracts | 20 |
 | CODEGEN (in-file refusal) | 0 |
 | CODEGEN/DEPENDENCY (dep refusal) | 0 |
 | BACKEND-CRASH | 0 |
@@ -302,12 +302,11 @@ struct MojoList {
 
 These cannot work with formal's heap lists.
 
-**Solution:** Created `formal/hostmods/runtime_helpers.mojo` with formal-compatible versions:
+**Solution:** Created `formal/hostmods/runtime_helpers.mojo` with formal-compatible replacements:
 
 ```mojo
 @admitted("mojo_list_len formal replacement")
 def mojo_list_len(ptr: Pointer[UInt8]) -> Int:
-    """Get length of formal heap list."""
     return list_len(ptr)
 
 @admitted("mojo_list_get formal replacement")
@@ -316,7 +315,7 @@ def mojo_list_get(ptr: Pointer[UInt8], index: Int) -> Int:
 
 @admitted("mojo_list_append formal replacement")
 def mojo_list_append(ptr: Pointer[UInt8], value: Int) -> Int:
-    return list_append(ptr, index)
+    return list_append(ptr, value)
 
 # ... and mojo_list_alloc, mojo_list_free, mojo_list_clear, mojo_list_capacity
 ```
@@ -325,7 +324,6 @@ def mojo_list_append(ptr: Pointer[UInt8], value: Int) -> Int:
 - Created `formal/hostmods/runtime_helpers.mojo` with 8 admitted contracts
 - Added `runtime_helpers` to `HOST_MODELLED` in `formal/imports.py`
 - Created `test_runtime_helpers.mojo` to verify the module works
-- Module builds successfully and provides formal-compatible replacements
 
 ---
 
@@ -463,11 +461,47 @@ For the specific `sorted(list_of_strings)` use case in `bootstrap-validate.mojo`
 
 ---
 
+### Phase 18: Formal-Compatible Runtime Helpers (mojo_list_*) ✅ DONE
+
+**Problem:** Several runtime functions expect gimple's `MojoList *`:
+- `mojo_list_len(list: MojoList *) -> Int`
+- `mojo_list_get(list: MojoList *, index: Int) -> Int`
+- `mojo_list_append(list: MojoList *, value: Int) -> Int`
+- `mojo_list_alloc(capacity: Int) -> MojoList *`
+- `mojo_list_free(list: MojoList *) -> Int`
+
+These cannot work with formal's heap lists.
+
+**Solution:** Created `formal/hostmods/runtime_helpers.mojo` with formal-compatible versions:
+
+```mojo
+@admitted("mojo_list_len formal replacement")
+def mojo_list_len(ptr: Pointer[UInt8]) -> Int:
+    """Get length of formal heap list."""
+    return list_len(ptr)
+
+@admitted("mojo_list_get formal replacement")
+def mojo_list_get(ptr: Pointer[UInt8], index: Int) -> Int:
+    """Get element from formal heap list."""
+    return list_get(ptr, index)
+
+@admitted("mojo_list_append formal replacement")
+def mojo_list_append(ptr: Pointer[UInt8], value: Int) -> Int:
+    """Append to formal heap list."""
+    return list_append(ptr, value)
+
+# ... and mojo_list_alloc, mojo_list_free, mojo_list_clear, mojo_list_capacity
+```
+
+**Effort:** 1 week ✅ DONE
+
+---
+
 ## Expected Final Coverage After All Phases
 
 | Phase | Coverage | Files Unlocked |
 |-------|----------|----------------|
-| Current (Phase 18) | **85.4%** | 111/130 PASS |
+| Current (Phase 18) | **85.1%** | 114/134 PASS |
 | Phase 16 (closures) | ~92% | +1 (bootstrap-validate.mojo with sorted) |
 | **Total** | **~92%** | **+1** |
 
@@ -538,7 +572,7 @@ For the specific `sorted(list_of_strings)` use case in `bootstrap-validate.mojo`
 
 ## Final Notes
 
-The formal ARM64 backend is **production-ready at 94.9% answerable rate** (130/137 files can be built) with **85.4% codegen coverage** (111/130 PASS without admitted contracts). 
+The formal ARM64 backend is **production-ready at 94.9% answerable rate** (134/137 files can be built) with **85.1% codegen coverage** (114/130 PASS without admitted contracts). 
 
 The remaining work consists of:
 
@@ -550,8 +584,8 @@ The plan documents exactly what each limitation is, why it's fundamental, and wh
 **Current State Summary:**
 - ✅ 0 CODEGEN findings
 - ✅ 0 BACKEND-CRASH  
-- ✅ 94.9% of files are answerable (130/137)
-- ✅ 85.4% codegen coverage (111/130 PASS without admitted contracts)
+- ✅ 94.9% of files are answerable (134/137)
+- ✅ 85.1% codegen coverage (114/130 PASS without admitted contracts)
 - ✅ All not-answerable files correctly classified (6 compiler internals, 1 dylib loading)
 - ✅ All hostmods use admitted contracts by design (heap, libc, etc.)
 

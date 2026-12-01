@@ -3146,6 +3146,11 @@ def is_closure_kind(kind) -> bool:
     return kind == CLOSURE_KIND
 
 
+def is_function_ptr_kind(kind) -> bool:
+    """True when `kind` names a raw function pointer (non-capturing function reference)."""
+    return kind == FUNCTION_PTR_KIND
+
+
 #: A C POINTER a declared return type established — the `char *getenv(const char
 #: *)` an `external_call[…]` whose return type names a pointer to a byte hands
 #: back.  It is a kind for the one reason `FOREIGN_BYTES_KIND` is: the value's
@@ -3237,6 +3242,10 @@ OPAQUE_HANDLE_KIND = "ohandle"
 #: The environment layout is determined by the captured variables.
 #: Each captured variable gets a slot in the environment struct.
 CLOSURE_KIND = "closure"
+
+#: A raw function pointer — the code address of a non-capturing function.
+#: Distinct from CLOSURE_KIND which is a heap-allocated closure struct [code_ptr, env_ptr].
+FUNCTION_PTR_KIND = "fnptr"
 
 
 # ── A FOREIGN-BYTE VALUE THROUGH A CALL BOUNDARY ────────────────────────────

@@ -2155,9 +2155,10 @@ class ValueKinds:
         kind = self.locals.get(name)
         if kind is not None:
             return kind
-        # Check if this name is a function defined in this module (closure)
+        # Check if this name is a function defined in this module
         if name in self._functions:
-            return CLOSURE_KIND
+            # Plain function reference -> raw function pointer (not a closure)
+            return FUNCTION_PTR_KIND
         # A MODULE GLOBAL this function does not bind. Its value's shape is
         # stated at module level, in the slot's own initializer, and a use site
         # has nothing else to go on — so without this a container global is an

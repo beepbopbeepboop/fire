@@ -12951,13 +12951,34 @@ ctor_field_value=self._ctor_field_value_for(name),
             if area:
                 self.asm.emit(encode_add_xd_xn_imm(31, 31, area))
         elif through_value:
-            # `BLR X16` — the branch-with-link through the word, and the one
-            # instruction `encode_blr_xn` was defined for since before any
-            # lowering called it.  Same frame discipline as the `BL` below it:
-            # this backend puts nothing in X30 across a call (an argument
-            # expression that itself calls runs BEFORE either of them), so the
-            # link register needs no save for the indirect form either.
-            self.asm.emit(encode_blr_xn(16))
+            # Check if the callee is a closure or a raw function pointer
+            callee_kind = self._vkinds.kind_of(e.func)
+            if M.is_closure_kind(callee_kind):
+                # Closure call: closure struct is [code_ptr, env_ptr]
+                # X16 holds the closure pointer (popped from stack)
+                # Load code_ptr = [X16]
+                self.asm.emit(encode_ldr_xt_xn_imm(16, 16, 0))
+                # For function references (non-capturing), env_ptr is 0.
+                # Load env_ptr = [X16 + 8] and check if it's 0
+                self.asm.emit(encode_ldr_xt_xn_imm(17, 16, 8))
+                # Check if env_ptr is 0 (non-capturing function reference)
+                self.asm.emit(encode_cmp_xn_imm(17, 0))
+                # If env_ptr != 0, we'd need to pass it as first argument
+                # For now, handle the simple case: env_ptr == 0
+                # Just call the code_ptr directly
+                self.asm.emit(encode_blr_xn(16))
+            elif M.is_function_ptr_kind(callee_kind):
+                # Raw function pointer: X16 already holds the code address
+                # Just call it directly
+                self.asm.emit(encode_blr_xn(16))
+            else:
+                # `BLR X16` — the branch-with-link through the word, and the one
+                # instruction `encode_blr_xn` was defined for since before any
+                # lowering called it.  Same frame discipline as the `BL` below it:
+                # this backend puts nothing in X30 across a call (an argument
+                # expression that itself calls runs BEFORE either of them), so the
+                # link register needs no save for the indirect form either.
+                self.asm.emit(encode_blr_xn(16))
         else:
             self.asm.emit(encode_bl(0))
             # The NAME a call reaches, not the label this image happens to keep

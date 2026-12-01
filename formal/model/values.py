@@ -4556,3 +4556,46 @@ def pointer_bounded_method(method: str):
     """The lowering name of a pointer-bounded string method, or None."""
     entry = POINTER_BOUNDED_METHODS.get(method)
     return entry[0] if entry else None
+
+
+# ── Closure support ──────────────────────────────────────────────────────────
+
+def make_closure(code_ptr: int, env_ptr: int) -> int:
+    """Create a closure value from code pointer and environment pointer.
+    
+    On the formal backend, a closure is a heap-allocated struct with layout:
+    [code_ptr: Pointer[UInt8]][env_ptr: Pointer[UInt8]]
+    
+    This function returns the heap address of the closure struct.
+    The actual allocation is handled by the backend via admitted contracts.
+    """
+    # This is a placeholder - the actual implementation is in the backend
+    # via admitted contracts. The value model just recognizes the kind.
+    return 0  # placeholder
+
+
+def call_closure(closure_ptr: int, args: list) -> int:
+    """Call a closure with the given arguments.
+    
+    The closure is a heap pointer to a struct [code_ptr, env_ptr].
+    The call sequence is:
+    1. Load code_ptr = [closure_ptr]
+    2. Load env_ptr = [closure_ptr + 8]
+    3. Pass env_ptr as implicit first argument
+    3. Call code_ptr with (env_ptr, args...)
+    
+    The actual implementation is in the backend via admitted contracts.
+    """
+    # This is a placeholder - the actual implementation is in the backend
+    # via admitted contracts.
+    return 0  # placeholder
+
+
+def closure_kind() -> str:
+    """Return the closure kind identifier."""
+    return CLOSURE_KIND
+
+
+def is_closure_kind(kind: str) -> bool:
+    """Check if a kind is a closure kind."""
+    return kind == CLOSURE_KIND
