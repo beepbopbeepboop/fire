@@ -162,6 +162,14 @@ reference has `int64_t`. Two representation traps in this chain are fixed and la
 Verification of the landed parts: `compile_stdlib` 610/0 (0 unexpected, 0 refusals),
 `test_gimple` 476/0; the reference still emits `int64_t g_9f63a2 (int64_t a)` for the repro.
 
+**Re-probed after the 151fee1f3 landing (same tree): corpus 7 identical / 11 DIFFERENT**
+(was 6/12; `m1` — `x = [1,2,3]; print(len(x))` — joined the identical set, so the same class of fix is
+still moving the line). The residual `char *` parameter cluster is `t5` and `q2`-`q5`, i.e. the
+unannotated-scalar case above; commit 151fee1f3's own message says the wrong `char *` parameter types
+in stage2's `.ci` "come from elsewhere and are still being measured", so that class is UNDER ACTIVE
+WORK in the integrator's lane — do not race it here. The `1LL` vs `(int64_t)1` literal difference
+recorded in the 2026-11-30b entry is gone from `t5`'s diff at this HEAD.
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
