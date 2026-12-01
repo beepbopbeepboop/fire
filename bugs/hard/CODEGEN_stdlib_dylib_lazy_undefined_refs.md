@@ -648,3 +648,38 @@ DECLARED list, which needs the signature text's parameter types rather than
 `c_parameters`' (there is no signature-text parser today; `ptypes` is built
 straight from `c_parameters`). Option (b) is the one this doc's part 7 argues
 for; option (a) is the one gcc accepts without a cast.
+
+## 2026-12-01 (round 2): 609/1 — the call side is fixed, the return side is left
+
+The call-coercion half of the split above is fixed (`1026c5344`): the
+import-extern block records the DECLARED parameter types parsed out of the
+signature it emits, and `_emit_call` merges them into the coercion list for the
+slots the declaration spells as a word where the definer says a pointer.
+`std/collections/string/iterators.mojo` now compiles clean (`gcc -O1 -x c:
+exit 0`), and `compile_stdlib.py` is **609 passed / 1 failed (0 expected)**.
+
+The last one is the RETURN twin of the same split, and it is a different site:
+
+    std/memory/pointer.mojo:1429/1441/1855
+      assignment to 'int64_t *' from incompatible pointer type 'Pointer *'
+
+Emitted C, inside `std_memory_pointer_Pointer_unsafe_load_4d48d9`:
+
+    int64_t * _t45;                                              /* the temp  */
+    _t45 = std_memory_pointer_Pointer_unsafe_bitcast (self);     /* Pointer * */
+
+The temp's type comes from the RECORDED return type (`func_return_types`,
+the erased `int64_t *`), while the callee's own prototype in the same TU
+returns `Pointer *` (the instance's typed signature). Same policy decision as
+the parameter case, mirrored: either the recorded return type must be the
+declared one (so `_call_expr`'s temp matches), or the assignment needs an
+explicit cast. `_call_expr` creates the temp before `_emit_call` runs, so the
+fix belongs in the table `_call_expr` reads (`func_return_types`), not in the
+coercion loop -- `_safe_coerce_emit`'s pointer arm is never reached for this
+shape because the temp was declared at the wrong type, not stored wrongly.
+
+Two attempts recorded so the next round does not repeat them: a blanket
+"prefer the declared parameter list" re-typed everything (609 -> 599 inside the
+same compile, "too many arguments"); and a pointer->pointer cast arm in
+`_safe_coerce_emit` never fired here (the value is not coerced, it is assigned
+to a mis-typed temp).
