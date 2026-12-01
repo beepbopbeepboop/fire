@@ -7498,6 +7498,14 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
                 # the list to `mojo_repr_list_ints`; `void *` falls to the
                 # generic `_mojo_repr_list`.
                 _elem_put(gen, ov, 'void *')
+                # The list's own element repr wins over every slot kind at the
+                # runtime's list walker (`mojo_repr_list_kinds`): without it a
+                # plain slot prints through `mojo_repr_int`, which cannot
+                # dispatch on a struct's type tag. The generic walker handles a
+                # struct, a nested list/dict and `None` (0), exactly the union.
+                gen._emit_call('void', '', 'mojo_list_set_elem_repr',
+                               [('MojoList *', ov),
+                                ('void *', ginf.elem_repr_operand(gen, '_mojo_generic_elem_repr'))])
             elif gimple_ctypes.TypeLattice.is_word(at) and ginf.is_box_word_expr(gen, args[0], av):
                 # A TAGGED word -- the loop variable of a generator whose yields
                 # are mixed kinds (`for v in g(): out.append(v)`). Append it under

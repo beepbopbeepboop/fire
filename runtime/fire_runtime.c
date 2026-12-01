@@ -2679,6 +2679,58 @@ int mojo_truthy_word(int64_t w)
  * is why this cannot go on answering "box ⇒ float": a `char *` slot's word is
  * a bare pointer, so without asking the box a str element printed as its own
  * address decimal. */
+/* Struct repr across modules: every translation unit registers its own
+ * `_mojo_try_repr_struct` (it knows only that unit's structs; it answers NULL
+ * for a word whose type tag it does not recognise). An integer SLOT cannot say
+ * whether it holds a struct pointer -- a list the compiler could not type, such as
+ * the parser's statement list, stores nodes under the plain int kind -- so the
+ * int/boxed repr asks these before it spells a word as digits. Gated by
+ * `_mojo_tagged_addr_ok` (a live, aligned heap block), so an ordinary integer
+ * never reaches a hook. */
+static char *(**_struct_repr_hooks)(int64_t) = 0;
+static int _n_struct_repr_hooks = 0, _cap_struct_repr_hooks = 0;
+void mojo_register_struct_repr(char *(*fn)(int64_t))
+{
+    for (int i = 0; i < _n_struct_repr_hooks; i++) if (_struct_repr_hooks[i] == fn) return;
+    if (_n_struct_repr_hooks == _cap_struct_repr_hooks) {
+        _cap_struct_repr_hooks = _cap_struct_repr_hooks ? _cap_struct_repr_hooks * 2 : 16;
+        _struct_repr_hooks = (char *(**)(int64_t))realloc(
+            (void *)_struct_repr_hooks, (size_t)_cap_struct_repr_hooks * sizeof *_struct_repr_hooks);
+    }
+    _struct_repr_hooks[_n_struct_repr_hooks++] = fn;
+}
+static char *_mojo_try_struct_repr(int64_t v)
+{
+    if (_n_struct_repr_hooks == 0 || !_mojo_tagged_addr_ok(v)) return 0;
+    for (int i = 0; i < _n_struct_repr_hooks; i++) {
+        char *r = _struct_repr_hooks[i](v);
+        if (r) return r;
+    }
+    return 0;
+}
+
+/* repr() of a tagged BOX word, or NULL when `v` is not a box. `mojo_repr_boxed`
+ * above is a str() spelling (a boxed string is its raw text, unquoted); a
+ * container walking a field it cannot type -- a struct field holding the result
+ * of a function that returns a string OR a list (`_parse_unpack_target`, the
+ * `ForStmt.target`) -- needs repr semantics: the quoted string, the list's
+ * repr, `None`, `True`. The generated generic element repr asks this first, or
+ * it spelled the box header's first byte (`target='\x01'`). */
+char *mojo_repr_box(int64_t v)
+{
+    if (!mojo_is_boxed(v)) return NULL;
+    MojoBox *bx = (MojoBox *)(intptr_t)v;
+    switch (bx->kind) {
+        case 'd': return mojo_repr_float(mojo_double_from_bits(bx->bits));
+        case 'p': return mojo_repr_str((char *)(intptr_t)bx->bits);
+        case 's': return mojo_bytes_repr((MojoBytes *)(intptr_t)bx->bits);
+        case 'l': return mojo_repr_list_kinds((MojoList *)(intptr_t)bx->bits, NULL);
+        case 'n': return strdup("None");
+        case 'b': return strdup(bx->bits ? "True" : "False");
+        default:  return mojo_repr_int(bx->bits);
+    }
+}
+
 char *mojo_repr_boxed(int64_t v)
 {
     /* A registered LIST is a container, not an integer: a value of
@@ -2743,6 +2795,7 @@ char *mojo_repr_boxed(int64_t v)
     if (mojo_boxed_is_str(v)) return strdup((char *)(intptr_t)v);
     if (mojo_is_registered_bytes(v)) return mojo_bytes_repr((MojoBytes *)(intptr_t)v);
     if (mojo_is_re_match(v)) return mojo_re_match_repr(v);
+    { char *_sr = _mojo_try_struct_repr(v); if (_sr) return _sr; }
     return mojo_str_from_int(v);
 }
 
@@ -11520,6 +11573,7 @@ char *mojo_repr_int(int64_t obj) {
      * mojo_repr_str/mojo_repr_obj below for the other cases. Found via
      * mojo.py's own `--dump`'s `repr(ast)` on a parsed AST list producing a
      * garbage number as the .ast file's entire content. */
+    { char *_sr = _mojo_try_struct_repr(obj); if (_sr) return _sr; }
     static char buffer[32];
     snprintf(buffer, sizeof(buffer), "%" PRId64, obj);
     /* Fresh heap copy, NOT the shared `static buffer`: callers routinely

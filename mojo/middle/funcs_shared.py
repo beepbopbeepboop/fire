@@ -1681,21 +1681,31 @@ def returns_struct_union(gen, acc: list, arms: list, owner: str, known) -> bool:
     (`body_returns_mixed_word`): the return emitter must not box it. Callers
     mark the call RESULT (`_word_mark_struct_union`).
 
-    Every arm must be a registered struct pointer, or a CALL to a callee already
+    Every arm must be a registered struct pointer, a CALL to a callee already
     recorded in `known` (a union passes through `return self.parse_x()`; the
-    caller iterates to a fixpoint). A scalar, `None`, a string or a container
-    anywhere makes it another decision. It is a union when two or more
-    UNRELATED struct types remain (a base and its subclass are one root) or at
-    least one arm is a union call.
+    caller iterates to a fixpoint), a container pointer (`MojoList *`,
+    `MojoDict *`, `MojoSet *`: `_parse_stmt` returns a node, a LIST of nodes, or
+    `None`) or a `None` literal. A scalar or a string anywhere makes it another
+    decision. It is a union when at least one arm is a struct pointer or a union
+    call AND either a union call or an unknown word arm is present, or two or more
+    distinct KINDS remain:
+    unrelated struct roots (a base and its subclass are one) plus distinct
+    container types. A single struct type beside `None` is not a union: the join
+    answers that pointer type itself.
 
     `acc` and `arms` are `_collect_return_types`'s parallel lists."""
     if len(acc) == 0 or len(acc) != len(arms):
         return False
     _names: dict = {}
     _order: list = []
+    _containers: dict = {}
     _calls = 0
+    _unknown = 0
     for _i in range(len(acc)):
         _ts = _as_str(acc[_i])
+        _arm = arms[_i]
+        if _arm is None or gen._is_none_literal(_arm):
+            continue
         if gimple_ctypes.TypeLattice.ends_in_star(_ts):
             _sn = _as_str(_ts[:-2].strip())
             if _sn in gen.struct_field_types:
@@ -1703,14 +1713,26 @@ def returns_struct_union(gen, acc: list, arms: list, owner: str, known) -> bool:
                     _names[_sn] = True
                     _order.append(_sn)
                 continue
-        if _arm_is_struct_union_call(gen, arms[_i], owner, known):
+            if _ts == 'MojoList *' or _ts == 'MojoDict *' or _ts == 'MojoSet *':
+                _containers[_ts] = True
+                continue
+        if _arm_is_struct_union_call(gen, _arm, owner, known):
             _calls += 1
             continue
+        # A word-typed arm that is a call, a name, a field or an element read: the
+        # inference lost what it holds (`return left`, `return self.parse_x()`
+        # of a word-returning callee), so it MAY be a raw struct pointer. A
+        # literal or arithmetic is a real scalar and disqualifies the function.
+        if (gimple_ctypes.TypeLattice.is_word(_ts)
+                and (isinstance(_arm, CallExpr) or isinstance(_arm, IdentExpr)
+                     or isinstance(_arm, MemberExpr) or isinstance(_arm, SubscriptExpr))):
+            _unknown += 1
+            continue
         return False
-    if _calls > 0:
+    if len(_order) == 0 and _calls == 0:
+        return False
+    if _calls > 0 or _unknown > 0:
         return True
-    if len(_order) < 2:
-        return False
     _roots = 0
     for _n in _order:
         _derived = False
@@ -1719,7 +1741,7 @@ def returns_struct_union(gen, acc: list, arms: list, owner: str, known) -> bool:
                 _derived = True
         if not _derived:
             _roots += 1
-    return _roots >= 2
+    return (_roots + len(_containers)) >= 2
 
 
 def callee_return_slot_unknown(gen, name: str) -> bool:

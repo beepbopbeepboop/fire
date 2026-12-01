@@ -3126,6 +3126,15 @@ def _infer_return_type_core(gen, body: list) -> str:
     arms: list = []
     gen._collect_return_types(body, acc, arms)
     if acc:
+        # Arms that mix UNRELATED struct pointers and containers (a node, a list
+        # of nodes, `None`): no single C type holds them, and `join_all` answered
+        # whichever arm came last (`Leaf *`), so the local bound to the call was
+        # typed `Leaf *` and `isinstance(r, list)` on it was a constant false.
+        # The word it is (`funcs_shared.returns_struct_union`, types only here:
+        # no callees are known yet). The call sites mark the result raw-pointer.
+        import mojo.middle.funcs_shared as _rsu_fs
+        if len(acc) > 1 and _rsu_fs.returns_struct_union(gen, acc, arms, '', set()):
+            return 'int64_t'
         _rt = gimple_ctypes.TypeLattice.join_all(acc)
         # A returned LOCAL bound to two incompatible kinds IS the tagged word
         # at emission time (each store boxes by kind), whatever its declared

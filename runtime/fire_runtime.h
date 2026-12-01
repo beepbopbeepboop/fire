@@ -1623,6 +1623,10 @@ void        mojo_dict_set_int(MojoDict *d, char *key, int64_t v);
 int64_t mojo_gen_call_with(void *start, MojoList *pre, MojoList *a, MojoDict *kw);
 /* run-time class attributes (see the definitions): a class is its type tag */
 void    mojo_register_getattr_dispatch(int64_t (*fn)(void *, char *));
+/* struct repr across modules: `fn(word)` is the struct's repr text, or NULL for a word whose type tag it does not know */
+void    mojo_register_struct_repr(char *(*fn)(int64_t));
+/* repr() of a tagged box word, or NULL when the word is not a box */
+char   *mojo_repr_box(int64_t v);
 int64_t mojo_getattr_any(void *obj, char *attr);   /* obj.attr on a word: struct reflection of any module */
 /* getattr(obj, attr, dflt) on a word with a runtime-computed name: a miss yields dflt. */
 int64_t mojo_getattr_default(void *obj, char *attr, int64_t dflt);

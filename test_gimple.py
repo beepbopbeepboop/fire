@@ -402,6 +402,45 @@ def main() raises:
         _PASS += 1
 
 
+def test_preseeded_ast_struct_tables_match_the_dataclasses():
+    """Every hardcoded self-host AST struct table (`module_gen`'s
+    `_gmp_preseed_ast_struct_tables`) lists EXACTLY its dataclass's fields, in the
+    dataclass's own order.
+
+    The compiled `repr` of a node prints in the TABLE's order, and the reference
+    prints in the dataclass's, so a table that grew by appending (FunctionDef's
+    `captures`, `has_capture_list`, then `variadic_bracket_params`, `where_clause`,
+    `where_else`) made every stage2 `.ast` differ from the reference's at the first
+    `FunctionDef`; StructDef lacked its place the same way, and five `*Literal`
+    tables had no `line`/`col` row at all. Measured: 6 of 56 tables disagreed."""
+    global _PASS, _FAIL
+    import dataclasses
+    import fire_compiler
+    import mojo.backend_gimple.module_gen as mg
+    name = 'preseeded_ast_struct_tables_match_the_dataclasses'
+    gen = gimple_codegen.GimpleGen()
+    mg._gmp_preseed_ast_struct_tables(gen, False)
+    problems = []
+    checked = 0
+    for sn in sorted(gen.struct_field_types):
+        cls = getattr(fire_compiler, sn, None)
+        if cls is None or not dataclasses.is_dataclass(cls):
+            continue
+        checked += 1
+        want = [f.name for f in dataclasses.fields(cls)]
+        got = [k for k in gen.struct_field_types[sn] if k != '__mojo_type_id']
+        if want != got:
+            problems.append(f"{sn}: table {got} != dataclass {want}")
+    if checked < 40:
+        problems.append(f"only {checked} dataclass-backed tables were checked")
+    if problems:
+        print(f"FAIL  {name}: " + "; ".join(problems[:3]))
+        _FAIL += 1
+    else:
+        print(f"PASS  {name}  ({checked} tables)")
+        _PASS += 1
+
+
 def test_span_param_binds_only_from_a_proven_list():
     """`Span[T, origin]` infers `T` from a List argument ONLY when the caller
     proves the list's element type.
@@ -17165,6 +17204,8 @@ main()
 
     _run_isolated(test_prelude_sort_without_import_runs_the_real_sort,
                   'prelude_sort_without_import_runs_the_real_sort')
+    _run_isolated(test_preseeded_ast_struct_tables_match_the_dataclasses,
+                  'preseeded_ast_struct_tables_match_the_dataclasses')
     _run_isolated(test_span_param_binds_only_from_a_proven_list,
                   'span_param_binds_only_from_a_proven_list')
     _run_isolated(test_span_param_binds_from_a_proven_span,

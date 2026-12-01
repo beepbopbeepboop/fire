@@ -3141,6 +3141,7 @@ def _emit_reflection_dispatch(self, parts):
         tag_cases_repr_elem = "\n".join(
             f'    if (_tag == {_struct_type_id(sn)}) return _mojo_repr_{sn}(({sn} *)(intptr_t)val);'
             for sn in reflect_emitted)
+        _sr_sym = _ctor_sym(self, '__mojo_register_struct_repr')
         parts.append(
             (REPR_CLUSTER_DEFS_HEAD + "\n"
              "  if (!obj) return \"None\";\n"
@@ -3165,11 +3166,30 @@ def _emit_reflection_dispatch(self, parts):
                "      return _mojo_repr_dict((MojoDict *)(intptr_t)val);\n"
                "    if (mojo_is_registered_bytes(val))\n"
                "      return mojo_bytes_repr((MojoBytes *)(intptr_t)val);\n"
+               # A tagged BOX (a field holding the result of a function that returns
+               # a string OR a list): its repr by kind, not the header as text.
+               "    { char *_bx = mojo_repr_box(val); if (_bx) return _bx; }\n"
                "    int64_t _tag = mojo_read_type_tag_safe(val);\n")
             + f"{tag_cases_repr_elem}\n"
             + ("    return mojo_repr_str((char *)(intptr_t)val);\n"
                "  }\n"
                "  return mojo_repr_int(val);\n"
+               "}\n"
+               # The runtime's int/boxed repr asks this before it spells a word as
+               # digits (`mojo_register_struct_repr`): a list the compiler could
+               # not type -- the parser's statement list -- stores nodes under the
+               # plain int kind. INSIDE this block on purpose: the reachability
+               # gate withdraws the whole block from a module that cannot reach
+               # any of the six helpers, and a hook placed outside it named
+               # `_mojo_dispatch_repr` and kept the cluster in every module.
+               "static int _mojo_dispatch_is_dataclass (void *);\n"
+               "static char * _mojo_try_repr_struct (int64_t v) {\n"
+               "  if (!_mojo_dispatch_is_dataclass((void *)(intptr_t)v)) return 0;\n"
+               "  return _mojo_dispatch_repr((void *)(intptr_t)v);\n"
+               "}\n"
+               f"void {_sr_sym} (void) __attribute__((constructor, used));\n"
+               f"void {_sr_sym} (void) {{\n"
+               "  mojo_register_struct_repr(_mojo_try_repr_struct);\n"
                "}\n"
                # The two returns above and below the dispatch switch are the
                # only ones that were NOT owned: `mojo_repr_obj` hands back a
@@ -13735,6 +13755,14 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             'line': 'int64_t',
             'col': 'int64_t',
         }
+        # Declared in the dataclass's OWN field order (`fire_compiler.FunctionDef`):
+        # the compiled `repr` prints fields in this table's order, and the
+        # reference's `.ast` prints them in the dataclass's. This table grew by
+        # appending (`captures`, `has_capture_list`, then `variadic_bracket_params`,
+        # `where_clause`, `where_else` after them), so the self-hosted binary wrote
+        # `is_async=.., captures=.., variadic_bracket_params=.., where_clause=..`
+        # where the reference writes `variadic_bracket_params=.., is_generator=..,
+        # is_async=.., where_clause=.., where_else=.., captures=..`.
         self.struct_field_types['FunctionDef'] = {
             'name': 'char *',
             'params': 'MojoList *',
@@ -13753,21 +13781,21 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             # reference's at the first `FunctionDef`.
             'comptime_param_defaults': 'MojoDict *',
             'comptime_param_annotations': 'MojoDict *',
+            # `*Name: Type` variadic bracket parameters, filled from
+            # `Parser._last_bracket_variadics` by `_parse_funcdef` and read by
+            # `_check_variadic_element_types`.
+            'variadic_bracket_params': 'MojoList *',
             'is_generator': '_Bool',
             'yield_bearing_node_ids': 'int64_t',
             'is_async': '_Bool',
+            'where_clause': 'int64_t',
+            'where_else': 'int64_t',
             # The explicit capture list and the flag that says one was written.
             # Both are needed: `captures` alone cannot distinguish `{}` from no
             # list. `has_capture_list` is `_Bool` for the same reason `is_async`
             # is — it is a real Python bool on the dataclass.
             'captures': 'MojoList *',
             'has_capture_list': '_Bool',
-            # `*Name: Type` variadic bracket parameters, filled from
-            # `Parser._last_bracket_variadics` by `_parse_funcdef` and read by
-            # `_check_variadic_element_types`.
-            'variadic_bracket_params': 'MojoList *',
-            'where_clause': 'int64_t',
-            'where_else': 'int64_t',
             'return_origin': 'char *',
             'line': 'int64_t',
             'col': 'int64_t',
@@ -14034,6 +14062,8 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
         }
         self.struct_field_types['TstringLiteral'] = {
             'value': 'char *',
+            'line': 'int64_t',
+            'col': 'int64_t',
         }
         self.struct_field_types['ImagLiteral'] = {
             'value': 'double',
@@ -14042,6 +14072,8 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
         }
         self.struct_field_types['TupleLiteral'] = {
             'elements': 'MojoList *',
+            'line': 'int64_t',
+            'col': 'int64_t',
         }
         self.struct_field_types['TupleExpr'] = {
             'elements': 'MojoList *',
@@ -14050,6 +14082,8 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
         }
         self.struct_field_types['ListLiteral'] = {
             'elements': 'MojoList *',
+            'line': 'int64_t',
+            'col': 'int64_t',
         }
         self.struct_field_types['ListExpr'] = {
             'elements': 'MojoList *',
@@ -14058,6 +14092,8 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
         }
         self.struct_field_types['SetLiteral'] = {
             'elements': 'MojoList *',
+            'line': 'int64_t',
+            'col': 'int64_t',
         }
         self.struct_field_types['SetExpr'] = {
             'elements': 'MojoList *',
@@ -14066,6 +14102,8 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
         }
         self.struct_field_types['DictLiteral'] = {
             'pairs': 'MojoList *',
+            'line': 'int64_t',
+            'col': 'int64_t',
         }
         self.struct_field_types['DictExpr'] = {
             'pairs': 'MojoList *',
@@ -14092,40 +14130,35 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             'line': 'int64_t',
             'col': 'int64_t',
         }
+        # In `fire_compiler.StructDef`'s own field order: the compiled `repr` prints
+        # in this table's order and the reference's `.ast` in the dataclass's
+        # (test_gimple.py `preseeded_ast_struct_tables_match_the_dataclasses`).
         self.struct_field_types['StructDef'] = {
             'name': 'char *', 'fields': 'MojoList *', 'methods': 'MojoList *',
-            'decorators': 'MojoList *', 'comptime_aliases': 'MojoDict *',
-            'comptime_member_types': 'MojoDict *',
-            'comptime_member_wheres': 'MojoDict *',
+            'decorators': 'MojoList *',
+            # The parsed argument of a struct's `@align(...)` decorator (None when
+            # absent). A row was missing once and gcc rejected every access.
+            'align_expr': 'int64_t',
+            'comptime_aliases': 'MojoDict *',
             'bases': 'MojoList *',
             # Parallel to `bases`: (base_name, where_text) per positional base.
             'base_constraints': 'MojoList *',
+            'keywords': 'MojoList *',
+            # `where_clause` is the same shape as FunctionDef's (None / one
+            # expression / a list) and takes the same boxed word.
+            'where_clause': 'int64_t',
+            'comptime_member_types': 'MojoDict *',
+            'comptime_member_wheres': 'MojoDict *',
+            # The (name, annotation source) pairs of the bracket parameter list.
+            'bracket_types': 'MojoList *',
+            # `(name, annotation, default text)` per bracket parameter.
+            'bracket_param_info': 'MojoList *',
             'line': 'int64_t', 'col': 'int64_t',
             '_fieldwise_ctor_synthesized': '_Bool',
             'bracket_params': 'MojoList *',
             'type_param_names': 'MojoList *',
-            'keywords': 'MojoList *',
-            # `where_clause` is the same shape as FunctionDef's (None / one
-            # expression / a list) and takes the same boxed word;
-            # `bracket_types` is the (name, annotation source) pairs of the
-            # bracket parameter list.
-            'where_clause': 'int64_t',
-            'bracket_types': 'MojoList *',
-            # `align_expr` is the parsed argument/expression of a struct's
-            # `@align(...)` decorator (None when absent), and `presence_fields`
-            # the compiler-minted presence-tracked field names. Both dataclass
-            # fields landed without a row here, so the self-hosted `StructDef`
-            # struct omitted them and gcc rejected every access with
-            # `'StructDef' has no member named 'align_expr'` /
-            # `... 'presence_fields'` (module_gen's own mint site and
-            # mojo/middle/types.py's presence-bit helpers).
-            'align_expr': 'int64_t',
+            # The compiler-minted presence-tracked field names.
             'presence_fields': 'MojoList *',
-            # `(name, annotation, default text)` per bracket parameter
-            # (fire_compiler.StructDef.bracket_param_info); the dataclass field
-            # landed without a row, so gcc rejected `'StructDef' has no member
-            # named 'bracket_param_info'`.
-            'bracket_param_info': 'MojoList *',
         }
         self.struct_field_types['TraitDef'] = {
             'name': 'char *', 'methods': 'MojoList *', 'decorators': 'MojoList *',
@@ -14138,7 +14171,12 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
         self.struct_boxed_fields['IfStmt'] = {'condition'}
         self.struct_boxed_fields['WhileStmt'] = {'condition'}
         self.struct_boxed_fields['ForStmt'] = {'target', 'iterable'}
-        self.struct_boxed_fields['FunctionDef'] = {'return_type', 'yield_bearing_node_ids'}
+        # `object`-annotated fields hold a node or `None`; a `None` is a 0 word, which
+        # `mojo_repr_int` spells `0` where the reference prints `None`. Boxed, they
+        # render through `_mojo_generic_elem_repr`.
+        self.struct_boxed_fields['FunctionDef'] = {'return_type', 'yield_bearing_node_ids',
+                                                   'where_clause', 'where_else'}
+        self.struct_boxed_fields['StructDef'] = {'align_expr', 'where_clause'}
         self.struct_boxed_fields['ExprStmt'] = {'value'}
         self.struct_boxed_fields['AssignStmt'] = {'target', 'value', 'type_ann'}
         self.struct_boxed_fields['AugAssignStmt'] = {'target', 'value'}

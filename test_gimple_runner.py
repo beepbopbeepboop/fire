@@ -16116,6 +16116,7 @@ def main():
                   test_and_chain_with_a_classmethod_bool_call_does_not_run_len_on_a_bool,
                   test_and_chain_with_a_bool_call_on_a_class_defined_later,
                   test_repr_of_struct_union_return_results_and_their_list,
+                  test_parser_shaped_node_list_none_returns_keep_struct_reprs,
                   test_none_beside_a_scalar_arm_returns_the_tagged_word,
                   test_copy_of_a_tagged_none_keeps_it,
                   test_copy_of_a_dynamic_word_keeps_it,
@@ -17434,6 +17435,67 @@ def main():
     ys.append(Top().first())
     print(repr(ys))
     print(repr(wrap(False)))
+
+main()
+""")
+
+
+def test_parser_shaped_node_list_none_returns_keep_struct_reprs():
+    """The parser's own shape: `_parse_stmt` returns a node of one of several
+    struct types, a LIST of nodes, or `None`; a helper appends the node, or
+    extends with the list, into a list parameter; the caller reprs the result.
+    Three defects, one program. Return inference answered the LAST arm's type
+    (`Leaf *`) for arms `Node *`, `MojoList *`, `None`, `Leaf *`, so the local
+    bound to the call was `Leaf *` and `isinstance(r, list)` on it was a constant
+    false: the list was APPENDED as one element (4 elements, CPython 5). The
+    struct-pointer words were stored under the int slot kind, so the runtime's
+    list walker printed them as addresses. The runtime int/boxed repr now asks the
+    modules' registered struct-repr hooks (`mojo_register_struct_repr`) before it
+    spells a word as digits. Stage2's `.ast` was `[4365682528]` for this reason."""
+    test_gimple_matches_cpython("gimple_parser_shaped_node_list_none_returns", """\
+from dataclasses import dataclass
+
+@dataclass
+class Leaf:
+    name: str
+    line: int = 0
+
+@dataclass
+class Node:
+    name: str
+    kids: list
+    ret: object = None
+
+class P:
+    def __init__(self):
+        self.n = 0
+    def stmt(self):
+        self.n += 1
+        if self.n == 1:
+            return Node('a', [])
+        if self.n == 2:
+            return [Leaf('x'), Leaf('y')]
+        if self.n == 3:
+            return None
+        return Leaf('z')
+    def into(self, out: list):
+        r = self.stmt()
+        if r is None:
+            return
+        if isinstance(r, list):
+            out.extend(r)
+        else:
+            out.append(r)
+    def module(self) -> list:
+        out = []
+        while self.n < 5:
+            self.into(out)
+        return out
+
+def main():
+    ast = P().module()
+    print(repr(ast))
+    print(len(ast))
 
 main()
 """)
