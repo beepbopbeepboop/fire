@@ -2922,6 +2922,21 @@ def _safe_coerce_emit(gen, src: str, dst: str, val: str, lhs: str) -> None:
     # gap was previously unreachable for that write because it hard-
     # failed even earlier (an entirely undeclared struct member) before
     # ever reaching -fgimple verification.
+    # A WORD that may hold a BOX stored into a `_Bool` slot (`return A and B` in a
+    # `-> Bool` function, where A is a bool and B an untyped call: the merge is a
+    # word whose short-circuit arm is `mojo_box_from_bool(A)`). `(_Bool)word` tests
+    # the box POINTER, so a boxed False read as True; ask the box for its truth.
+    if (gimple_ctypes.TypeLattice.is_word(src) and gimple_ctypes.TypeLattice.is_bool(dst)
+            and (gen._word_may_be_box(val) or gen._word_is_tagged(val)
+                 or gen._word_is_dyn(val))):
+        _tw = gen._call_expr('int', 'mojo_truthy_word', [('int64_t', gen._cast('int64_t', val))])
+        _zero = gen._new_temp('int')
+        gen._cast_into(_zero, 'int', '0')
+        _tb = gen._new_temp('_Bool')
+        gen._binop_into(_tb, _tw, '!=', _zero)
+        val = _tb
+        src = '_Bool'
+
     is_field = '->' in lhs or '.' in lhs
     # A dereferenced pointer lvalue (`*name`, e.g. a `{mut}`-capture-
     # spec's heap-boxed local -- see _seed_mut_captured_local_types)
