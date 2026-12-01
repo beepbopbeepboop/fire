@@ -4144,7 +4144,14 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
             gen._word_mark_boxed(result)
             gen._word_mark_tagged(result)
         elif (gimple_ctypes.TypeLattice.is_word(res_type)
-              and gimple_exprtypes.is_python_bool_expr(gen, node.left)):
+              and gimple_exprtypes.is_python_bool_expr(gen, node.left)
+              and not (gimple_ctypes.TypeLattice.is_word(ltype) and gen._word_is_dyn(lval))):
+            # (Not when the left operand is itself a dynamic WORD: an inner `and`/`or` of
+            # a bool and a word is already a boxed bool, so `(int)` of its value is a box
+            # POINTER's low bits -- non-zero -- and a boxed `False` was re-boxed as
+            # `True`. `a and b and c` left-associated made `pname not in inferred and
+            # is_string_method and ...` true for a False flag, and stage2 compiled
+            # integer addition as `mojo_str_cat`. Such a word falls to the copy below.)
             # The SELECTED left operand is a Python bool (`False and x`,
             # `True or x`): a bare 0/1 word prints as 0/1 (`None or False`
             # printed 0), so it is the bool box, the same representation a
@@ -4182,7 +4189,9 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
             gen._word_mark_boxed(result)
             gen._word_mark_tagged(result)
         elif (gimple_ctypes.TypeLattice.is_word(res_type)
-              and gimple_exprtypes.is_python_bool_expr(gen, node.right)):
+              and gimple_exprtypes.is_python_bool_expr(gen, node.right)
+              and not (gimple_ctypes.TypeLattice.is_word(rtype) and gen._word_is_dyn(rval))):
+            # (Same guard as the left operand's arm: a dynamic word is a box, not a bool.)
             # The selected right operand is a Python bool (`None or False`):
             # box it so print/str say False, not 0.
             gen._copy(result, gen._call_expr(

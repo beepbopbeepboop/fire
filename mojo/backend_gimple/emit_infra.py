@@ -6288,16 +6288,24 @@ def call_is_void(gen, node) -> bool:
     void callee answers True: an unknown callee keeps the old word."""
     if not isinstance(node, gimple_ctypes.CallExpr):
         return False
-    _rt = None
+    # Membership then index, with a typed `str` result and a bool "found" flag:
+    # `.get(k)` + `is not None` on the self-hosted path tests the shared None BOX
+    # (a non-zero word), so every miss looked like a known callee and a bare
+    # `items.append(4)` statement grew a stray `mojo_box_none`.
+    _rt: str = ''
+    _have: bool = False
     _f = node.func
-    _frts = getattr(gen, 'func_return_types', None) or {}
+    _frts = _as_dict(getattr(gen, 'func_return_types', None) or {})
     if isinstance(_f, gimple_ctypes.IdentExpr):
         _nm = _as_str(_f.name)
-        _rt = _frts.get(_nm)
-        if _rt is None:
-            _ks = getattr(gen, '_KNOWN_SIGS', None) or {}
+        if _nm in _frts:
+            _rt = _as_str(_frts[_nm])
+            _have = True
+        else:
+            _ks = _as_dict(getattr(gen, '_KNOWN_SIGS', None) or {})
             if _nm in _ks:
-                _rt = _ks[_nm][0]
+                _rt = _as_str(_ks[_nm][0])
+                _have = True
     elif isinstance(_f, gimple_ctypes.MemberExpr):
         _ot = ''
         try:
@@ -6306,16 +6314,21 @@ def call_is_void(gen, node) -> bool:
             _ot = ''
         _sn = _as_str(gimple_exprtypes._struct_name_of(_ot)) \
             if gimple_ctypes.TypeLattice.ends_in_star(_ot) else ''
-        if _sn and _sn in (getattr(gen, 'struct_field_types', None) or {}):
+        if _sn and _sn in _as_dict(getattr(gen, 'struct_field_types', None) or {}):
             _meth = _as_str(_f.member)
-            _rt = _frts.get(_sn + '_' + _meth)
-            if _rt is None:
+            _key = _sn + '_' + _meth
+            if _key in _frts:
+                _rt = _as_str(_frts[_key])
+                _have = True
+            else:
                 try:
-                    _rt = _frts.get(_as_str(
-                        gen._struct_method_csym(_sn, _meth, '')))
+                    _csym = _as_str(gen._struct_method_csym(_sn, _meth, ''))
+                    if _csym in _frts:
+                        _rt = _as_str(_frts[_csym])
+                        _have = True
                 except Exception:
-                    _rt = None
-    return _rt is not None and gimple_ctypes.TypeLattice.is_void(_rt)
+                    _have = False
+    return _have and gimple_ctypes.TypeLattice.is_void(_rt)
 
 
 def is_box_word_expr(gen, el, ev, include_dyn: bool = True) -> bool:
