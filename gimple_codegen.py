@@ -2439,6 +2439,9 @@ class GimpleGen:
         # dispatch only answers a field the class declares, and answered the `{}`
         # default for these (so no unannotated parameter ever read as float-possible).
         self._int64_may_hold_float: dict[str, set] = {}
+        # Set by a top-level `return` (and a comptime-if branch holding one); the body loops
+        # stop on it. Declared here so a snapshot taken before the first `_reset_func` is valid.
+        self._function_ended: bool = False
         self._int64_may_hold_str: dict[str, set] = {}
         self._struct_layout: dict = {}
         self._layout_hint: str = ''

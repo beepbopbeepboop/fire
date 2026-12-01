@@ -1064,6 +1064,7 @@ class FuncState:
         self.fs_cur_boxed_params: object = None
         self.fs_param_conflict_cache: dict = {}
         self.fs_opaque_container_locals: set = set()
+        self.fs_function_ended: bool = False
         self.fsbb_counter: int = 0
         self.fstemp_counter: int = 0
         self.fs_fresh_vals: set = set()
@@ -1184,6 +1185,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_cur_boxed_params = gen._cur_boxed_params
     st.fs_param_conflict_cache = gen._param_conflict_cache
     st.fs_opaque_container_locals = gen._opaque_container_locals
+    st.fs_function_ended = gen._function_ended
     st.fsbb_counter = gen.bb_counter
     st.fstemp_counter = gen.temp_counter
     st.fs_fresh_vals = gen._fresh_vals
@@ -1312,6 +1314,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._cur_boxed_params = st.fs_cur_boxed_params
     gen._param_conflict_cache = st.fs_param_conflict_cache
     gen._opaque_container_locals = st.fs_opaque_container_locals
+    gen._function_ended = st.fs_function_ended
     gen.bb_counter = st.fsbb_counter
     gen.temp_counter = st.fstemp_counter
     gen._fresh_vals = st.fs_fresh_vals

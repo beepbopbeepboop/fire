@@ -3619,8 +3619,14 @@ def _gen_lifted_closure(gen, ci, outer_name: str = None) -> str:
     _sv_closure_names = gen._owned_closure_names
     _sv_env_names = gen._owned_env_names
     _sv_box_names = gen._owned_box_names
+    # The enclosing function's "a top-level `return` already ended me" flag: the lifted
+    # body's own `_reset_func` clears it and its own `return` sets it, so without this
+    # the OUTER function's statement loop saw `True` as soon as a lambda/closure was
+    # lowered inside it and dropped every statement after that point.
+    _sv_ended = getattr(gen, '_function_ended', False)
     gen._reset_no_candidates()
     _code = _gen_lifted_closure_body(gen, ci, outer_name)
+    gen._function_ended = _sv_ended
     gen._owned_free_candidates = _sv_cands
     gen._owned_free_pushed = _sv_pushed
     gen._owned_stack_allocated = _sv_stack
