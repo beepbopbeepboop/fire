@@ -1,27 +1,29 @@
+import sqlite3
+
 fn main():
-    var db = mojo_sqlite3_open(":memory:")
+    var db = sqlite3.sqlite3_open(":memory:")
     if db == 0:
         print("FAIL: could not open database")
         return
-    var rc = mojo_sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS t (id INT, name TEXT)")
+    var rc = sqlite3.sqlite3_exec(db, "CREATE TABLE IF NOT EXISTS t (id INT, name TEXT)", 0, 0, 0)
     if rc != 0:
-        print(mojo_sqlite3_errmsg(db))
-        mojo_sqlite3_close(db)
+        print(sqlite3.sqlite3_errmsg(db))
+        sqlite3.sqlite3_close(db)
         return
-    rc = mojo_sqlite3_exec(db, "INSERT INTO t VALUES (1, 'hello'), (2, 'world')")
+    rc = sqlite3.sqlite3_exec(db, "INSERT INTO t VALUES (1, 'hello'), (2, 'world')", 0, 0, 0)
     if rc != 0:
-        print(mojo_sqlite3_errmsg(db))
-        mojo_sqlite3_close(db)
+        print(sqlite3.sqlite3_errmsg(db))
+        sqlite3.sqlite3_close(db)
         return
-    var rows = mojo_sqlite3_query(db, "SELECT * FROM t")
-    var n = mojo_list_len(rows)
+    var rows = sqlite3.sqlite3_query_all(db, "SELECT * FROM t")
+    var n = sqlite3.sqlite3_row_count(rows)
     print("rows:")
-    var i = 1
+    var i = 0
     while i < n:
-        var row = mojo_list_get_str(rows, i)
-        var id = mojo_list_get_int(row, 0)
-        var name = mojo_list_get_str(row, 1)
+        var row = sqlite3.sqlite3_row_get(rows, i)
+        var id = sqlite3.sqlite3_col_get(row, 0)
+        var name = sqlite3.sqlite3_col_get_text(row, 1)
         print(id)
         print(name)
         i = i + 1
-    mojo_sqlite3_close(db)
+    sqlite3.sqlite3_close(db)

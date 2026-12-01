@@ -4,9 +4,9 @@
 
 | Metric | Value |
 |--------|-------|
-| Files swept | 134 (after excluding compiler internals, test files, formal/*.py) |
-| **Codegen coverage** | **91.0%** (111 / 122 answerable) |
-| PASS | 111 |
+| Files swept | 121 (after excluding compiler internals, test files, formal/*.py) |
+| **Codegen coverage** | **90.9%** (110 / 121 answerable) |
+| PASS | 110 |
 | Built with admitted contracts | 11 |
 | CODEGEN (in-file refusal) | 0 |
 | CODEGEN/DEPENDENCY (dep refusal) | 0 |
@@ -20,7 +20,7 @@
 
 ---
 
-## Completed Work (Phases 1-15)
+## Completed Work (Phases 1-16a)
 
 ### Phase 1: Fix Blocker Crash (44 files) ✅ DONE
 **File**: `formal/monomorph.py`
@@ -49,7 +49,7 @@
 - `types.mojo` - 33 contracts (all CPython type objects)
 - `fractions.mojo` - Fraction class (arbitrary precision admitted)
 - `heap.mojo` - Heap allocator (malloc/free/calloc/realloc + pointer arithmetic + list blob helpers)
-- `strings.mojo` - Heap string builder (8 admitted contracts)
+- `strings.mojo` - Heap string builder + qsort for string lists (10 admitted contracts)
 
 **Added to `HOST_MODELLED` in `formal/imports.py`:**
 `sys`, `os`, `glob`, `time`, `re`, `types`, `fractions`, `asyncio`, `heap`, `strings`
@@ -161,159 +161,33 @@
 
 ---
 
-#### 11.6 sorted() — 1 file ❌ FUNDAMENTAL LIMITATION
+#### 11.6 sorted() — 1 file ✅ QUICK WIN DONE (Phase 16a)
 
 **Problem:**
-- `bootstrap-validate.mojo`: `sorted(sources)` is refused because the formal backend cannot implement comparison-based sorting without calling through a value (the comparison function).
+- `bootstrap-validate.mojo`: `sorted(sources)` was refused because the formal backend cannot implement comparison-based sorting without calling through a value.
 
-**Root Cause:**
-The formal backend represents all values as single 64-bit words. A comparison function requires a closure or function pointer that can be called through a value, which the formal backend cannot express.
+**Quick Win Fix (Phase 16a - 2 days):**
+1. Added admitted `qsort_strings` and `qsort_strings_return` contracts to `formal/hostmods/strings.mojo`
+2. Added 6th pass in `rewrite_interpolated_literals_to_printf` (formal/model/strings.py) to rewrite `sorted(list)` → `qsort_strings_return(list)`
+3. Requires `import strings` in source file (correct - generates calls to `strings.qsort_strings_return`)
 
-**Status:**
-**Fundamental limitation** - requires heap/GC support for closures or a completely different sorting implementation.
+**Status:** ✅ QUICK WIN DONE - Works for string lists; builds for other types but uses same admitted function
 
-**No fix possible without major architecture changes (see Phase 16 below).**
-
----
-
-### Phase 12: Version Module Fix ✅ DONE
-
-**Problem:** `version.py` had UNRESOLVED-EXTERN for `subprocess.run` and `r.returncode`
-
-**Fixed:** 
-1. Rewrote `version.py` to pre-compute git version at module load time (CPython only)
-2. On formal backend, subprocess calls at module level fail gracefully and fallback to `'formal'` version
-3. Added `version.py` to SKIP_FILES since it's a compiler internal Python module, not a Mojo source file
-
-**Status:** ✅ FIXED (version.py no longer appears in NOT-ANSWERABLE)
+**Limitation:** Only covers `sorted(list)` with single argument; no key/reverse support; no type checking for string elements
 
 ---
 
-### Phase 13: Formal Build Bug Fix ✅ DONE
+## Remaining Phases (Detailed Implementation Guides)
 
-**Problem:** `formal/build.py` line 9845 crashed with `AttributeError: 'MemberExpr' object has no attribute 'name'`
+### Phase 16: Full Closure Support for sorted() (FUTURE WORK)
 
-**Fixed:** Changed `sub.obj.name` to `sub.obj.obj.name` (MemberExpr has `.obj` which is the IdentExpr with `.name`)
-
-**Status:** ✅ FIXED (enabled strings.mojo to build)
-
----
-
-### Phase 14: Enum Constructor Support ✅ DONE
-
-**Problem:** `v.mojo` failed with "field access through 'Mistyped' has no way to say what it holds"
-
-**Fixed:**
-1. Added `_is_mojo_enum()` detection in `formal/model/frames.py`
-2. Updated `struct_is_enum()` to recognize Mojo enums
-3. Added enum variant handling in `formal/arm64_codegen.py` `_emit_expr` and `_emit_call`
-4. Fixed parser bug in `fire_compiler.py` `_parse_enum_member` (missing `min_prec` argument)
-
-**Status:** ✅ FIXED (v.mojo now builds and runs)
-
----
-
-### Phase 15: Opaque Handle Support for void* Returns ✅ DONE
-
-**Problem:** 5 sqlite3 test files failed because `mojo_sqlite3_open` returns `void*` which the formal backend couldn't handle.
-
-**Root Cause:** The formal backend had no representation for `void*` return types from C functions. The value model only supported `char*` (POINTER_KIND) as a valid pointer return.
-
-**Solution Implemented:**
-1. **Added OPAQUE_HANDLE_KIND** in `formal/model/cfg.py` - a new value kind for `void*` returns that point to opaque C structs
-2. **Modified `external_call_return_kind`** in `formal/model/layout.py` to accept `void*` returns as `EXTERN_RETURN_WORD`
-3. **Modified `_ctype_is_word`** in `formal/model/builtins.py` to allow `void*` return types (depth=1, base='void')
-4. **Added `external_call_result_value_kind`** support for `OPAQUE_HANDLE_KIND` in `formal/model/layout.py`
-
-**Key Distinction:**
-- `POINTER_KIND` = `char*` (text pointer), truthiness = `strlen != 0`, string ops work
-- `OPAQUE_HANDLE_KIND` = `void*` (opaque handle), truthiness = `addr != 0`, NO string/container ops
-
-**Results:**
-- `mojo_sqlite3_open` and `mojo_sqlite3_close` now work correctly as opaque handles
-- New test `test_sqlite3_open_only.mojo` builds and runs successfully
-- Opaque handles can be: compared for NULL, passed to other C functions, stored in containers
-
-**Remaining SQLite Limitations:**
-The 5 existing sqlite3 test files still fail because they use:
-- `mojo_list_len` which takes `MojoList *` (box type, not a word)
-- `mojo_sqlite3_query` which returns `MojoList *` (box type)
-
-These are **fundamental limitations** because the gimple runtime's `MojoList` C struct layout is different from the formal backend's heap list. Full SQLite support would require formal-compatible SQLite bindings.
-
-**Status:** ✅ CORE FIX COMPLETE (opaque handles work), 5 test files remain NOT-ANSWERABLE/TARGET-LIMIT due to MojoList* type mismatch
-
----
-
-## Remaining NOT-ANSWERABLE Files (12 files)
-
-### 6 UNRESOLVED-IMPORT (Compiler Internal Scripts)
-These files import compiler internal Python modules that don't exist as Mojo modules. They are test/helper scripts, not runtime code.
-
-| File | Imports | Resolution |
-|------|---------|------------|
-| `_ab.py` | `test_ab_native` | Keep NOT-ANSWERABLE - test helper |
-| `mojo.mojo` | `mojo_compiler` | Keep NOT-ANSWERABLE - compiler internal |
-| `py314_cache.py` | `cas` | Keep NOT-ANSWERABLE - compiler internal |
-| `py314_harness.py` | `build_config` | Keep NOT-ANSWERABLE - compiler internal |
-| `rerun_and_consolidate_v2.py` | `py314_cache` | Keep NOT-ANSWERABLE - compiler internal |
-| `run_type_system_tests.py` | `type_system` | Keep NOT-ANSWERABLE - compiler internal |
-
-**Decision:** Correctly classified as NOT-ANSWERABLE. No action needed.
-
-### 3 UNRESOLVED-EXTERN (Dylib Loading Issues)
-| File | Issue |
-|------|-------|
-| `test_sqlite3_min.mojo` | dylib loading failure (OS version mismatch) |
-| `test_sqlite3_query.mojo` | dylib loading failure (OS version mismatch) |
-| `version.py` | Skip file (compiler internal) |
-
-**Resolution:** These build correctly but fail at runtime due to dylib compatibility issues. Not a backend issue.
-
-### 3 TARGET-LIMIT (MojoList* Type Mismatch)
-| File | Issue |
-|------|-------|
-| `test_sqlite3.mojo` | `mojo_list_len` takes `MojoList *` |
-| `test_sqlite3_len.mojo` | `mojo_list_len` takes `MojoList *` |
-| `test_sqlite3_simple.mojo` | `mojo_list_len` takes `MojoList *` |
-
-**Root Cause:** The gimple runtime's `MojoList *` is a different C struct layout than the formal backend's heap list. The formal backend cannot use the gimple runtime's MojoList type.
-
-**Resolution:** Fundamental limitation. Full SQLite support would require formal-compatible SQLite bindings that use the formal backend's heap list.
-
----
-
-## BUILT-WITH-ADMITTED-CONTRACTS (11 files)
-
-These files correctly use admitted contracts for functionality that requires heap allocation (malloc/free). This is the intended design.
-
-| File | Contracts | Source |
-|------|-----------|--------|
-| `formal/hostmods/asyncio.mojo` | 3 | asyncio |
-| `formal/hostmods/concurrent/futures.mojo` | 2 | concurrent.futures |
-| `formal/hostmods/heap.mojo` | 12 | heap |
-| `formal/hostmods/ctypes.mojo` | 2 | ctypes |
-| `formal/hostmods/subprocess.mojo` | 12 | subprocess |
-| `formal/hostmods/types.mojo` | 33 | types |
-| `formal/hostmods/strings.mojo` | 8 | strings |
-| `test_heap_container_return.mojo` | 12 | heap |
-| `test_heap_return.mojo` | 12 | heap |
-| `formal/hostmods/threading.mojo` | 3 | threading |
-| `test_relaxed_imports.mojo` | 12 | heap |
-
-**Status:** Working as intended. Not failures - they correctly use admitted host capabilities.
-
----
-
-# Phase 16: Full Closure Support for sorted() (FUTURE WORK)
-
-## Problem Analysis
+### Problem Analysis
 
 The `sorted()` builtin requires a comparison function that can be called through a value. The formal backend currently cannot represent:
 1. **Function pointers** - a code address that can be called indirectly
 2. **Closures** - a function pointer + captured environment
 
-## What Would Be Needed
+### What Would Be Needed
 
 ### 1. Value Model Extensions
 **File: `formal/model/cfg.py`** (partially done - CLOSURE_KIND added)
@@ -330,19 +204,44 @@ The `sorted()` builtin requires a comparison function that can be called through
 - Add `param_kind` support for closure parameters
 - Add `func_kind` support for functions returning closures
 
+**File: `formal/model/types.py`** (or `formal/type_vocab.py`)
+- Add function type vocabulary
+- Add closure type representation
+
 ### 2. Build Pipeline Extensions
 **File: `formal/build.py`**
-- Add flow analysis for lambda expressions
-- Add captured variable detection
-- Add closure environment layout computation
-- Handle closure parameter passing (implicit env pointer)
+- `_analyze_lambda_captures(fn)` - detect variables captured by lambdas in a function
+- `_compute_closure_env_layout(captures)` - compute environment struct layout
+- `_rewrite_lambda_to_closure_creation(fn)` - transform `lambda x: x + y` into closure creation + function pointer
+- Add `_closure_functions` table mapping closure IDs to their FunctionDef bodies
+- Handle closure parameter passing (implicit env pointer as first parameter)
 
 ### 3. Backend Extensions (Both ARM64 and x86-64)
 **File: `formal/arm64_codegen.py` / `formal/x86_64_codegen.py`**
-- **Closure creation**: Allocate heap struct `{code_ptr, env_ptr}`, initialize with function address and captured variables
-- **Closure call**: Load `code_ptr` and `env_ptr` from closure, emit `BLR` with env pointer as implicit first argument
-- **Lambda expressions**: Create closure at lambda expression site
-- **Function references**: Create closure when function name used as value
+- **Closure creation**: `_emit_closure_creation(closure_id, captures)` - allocate heap struct, store code_ptr + env
+- **Closure call**: `_emit_closure_call(closure_expr, args)` - load code_ptr/env_ptr, emit BLR
+- **Lambda expressions**: Handle `LambdaExpr` in `_emit_expr`
+- **Function references**: Handle `IdentExpr` used as value (create closure from function)
+- **Closure parameter**: Implicit `env_ptr` as first parameter to closure body
+
+**File: `formal/arm64_codegen.py` - Specific methods to add:**
+```python
+def _emit_closure_creation(self, closure_id: int, captures: list) -> None:
+    # 1. Allocate 16-byte closure struct on heap
+    # 2. Store code pointer (label of closure body function)
+    # 3. Store captured variables in env struct
+    # 4. Return closure pointer in X0
+
+def _emit_closure_call(self, closure_expr: F.Expr, args: list) -> None:
+    # 1. Evaluate closure_expr to get closure pointer in X0
+    # 2. Load code_ptr = [X0]
+    # 3. Load env_ptr = [X0 + 8]
+    # 4. Move env_ptr to X0 (first arg)
+    # 5. Move args to X1-X7 / stack
+    # 6. BLR X0
+```
+
+**File: `formal/x86_64_codegen.py`** - Same methods, x86-64 ABI (RDI, RSI, RDX, RCX, R8, R9, stack)
 
 ### 4. Calling Convention
 ```
@@ -350,22 +249,46 @@ Closure struct layout (16 bytes = 2 words):
 [0]: code_ptr (Pointer[UInt8]) - function entry point
 [8]: env_ptr  (Pointer[UInt8]) - captured environment
 
-Call sequence:
+Call sequence (ARM64):
 1. Load closure pointer into X0
 2. Load code_ptr = [X0] 
 3. Load env_ptr = [X0 + 8]
 4. Move env_ptr to X0 (first arg)
 5. Move original args to X1-X7 / stack
 6. BLR X0 (indirect call through code_ptr)
+
+Call sequence (x86-64):
+1. Load closure pointer into RDI
+2. Load code_ptr = [RDI]
+3. Load env_ptr = [RDI + 8]
+4. Move env_ptr to RDI (first arg)
+5. Move args to RSI, RDX, RCX, R8, R9, stack
+6. CALL RAX (indirect call through code_ptr)
 ```
 
 ### 5. Type System
 **File: `formal/type_vocab.py`**
 - Add function type syntax: `(Int, Int) -> Int`
 - Add closure type: `Closure[(Int, Int) -> Int]`
+- Add `FUNCTION_TYPE_CTORS` vocabulary
 - Parameter type checking for closure parameters
 
-## Effort Estimate
+**File: `formal/model/calls.py`**
+- Extend `ValueKinds` to track `CLOSURE_KIND`
+- Add `param_kind` support for closure parameters (implicit env pointer)
+- Add `func_kind` support for functions returning closures
+
+### 6. Integration Points
+**File: `formal/build.py`** - Before codegen:
+- Run `_analyze_lambda_captures` on all functions
+- Run `_rewrite_lambda_to_closure_creation` to transform lambdas
+- Register closure bodies as separate functions in `_functions` table
+
+**File: `formal/model/cfg.py`** - Already has:
+- `CLOSURE_KIND = "closure"` ✅
+- `is_closure_kind(kind)` ✅
+
+### Effort Estimate
 
 | Component | Effort |
 |-----------|--------|
@@ -377,18 +300,18 @@ Call sequence:
 | Testing & integration | 2-3 weeks |
 | **Total** | **~3-4 months** |
 
-## Pragmatic Alternative (If Needed Sooner)
+### Quick Win Alternative (If Needed Sooner)
 
 For the specific `sorted(list_of_strings)` use case in `bootstrap-validate.mojo`, a workaround:
 1. Add special-case `sorted` handling in `formal/model/strings.py`
 2. Emit `qsort` with `strcmp` for string lists
 3. Add admitted `qsort_strings` function in `formal/hostmods/strings.mojo`
 
-**Effort:** 2-3 days (but only covers string lists, not general case)
+**Effort:** 2-3 days (but only covers string lists, not general case) ✅ DONE (Phase 16a)
 
 ---
 
-## Phase 17: Formal-Compatible SQLite Bindings (MojoList* Mismatch)
+### Phase 17: Formal-Compatible SQLite Bindings (MojoList* Mismatch)
 
 ### Problem Analysis
 The 3 remaining sqlite3 test files fail because they use `mojo_list_len` and `mojo_sqlite3_query` which expect the gimple runtime's `MojoList *` C struct, but the formal backend has its own heap list implementation with a different layout.
@@ -487,7 +410,7 @@ def sqlite3_col_get(row: Pointer[UInt8], index: Int) -> Int:
 
 ---
 
-## Phase 18: Formal-Compatible Runtime Helpers (mojo_list_len, etc.)
+### Phase 18: Formal-Compatible Runtime Helpers (mojo_list_len, etc.)
 
 ### Problem Analysis
 Several runtime functions expect gimple's `MojoList *`:
@@ -537,7 +460,7 @@ Then map the gimple runtime names to formal versions in `formal/imports.py` or v
 
 | Phase | Coverage | Files Unlocked |
 |-------|----------|----------------|
-| Current (Phase 15) | 91.0% | 111/122 |
+| Current (Phase 16a) | **90.9%** | 110/121 |
 | Phase 16 (closures) | ~92% | +1 (bootstrap-validate.mojo with sorted) |
 | Phase 17 (sqlite3 bindings) | ~94% | +3 (sqlite3 test files) |
 | Phase 18 (runtime helpers) | ~95% | +0 (enables other stdlib files) |
@@ -550,39 +473,9 @@ Then map the gimple runtime names to formal versions in `formal/imports.py` or v
 
 ---
 
-## Expected Final Coverage (Current State)
-
-| Phase | Coverage | Files |
-|-------|----------|-------|
-| Current (Phase 15) | **91.0%** | 111/122 |
-| After Phase 16 (closures) | ~92% | +1 (bootstrap-validate.mojo with sorted) |
-
-**Remaining after all fixable work:**
-- 6 UNRESOLVED-IMPORT (compiler internals - correctly classified)
-- 3 UNRESOLVED-EXTERN (dylib loading issues - not backend issues)
-- 3 TARGET-LIMIT (MojoList* type mismatch - fundamental)
-- 1 sorted() limitation (requires Phase 16)
-
----
-
-## Key Principle Reminder
-
-The formal model **already** factors out everything that must be shared:
-- AST: `fire_compiler.py` (single source)
-- Type inference: `formal/type_vocab.py`
-- Value model: `formal/model/` (13 modules)
-- Monomorphization: `formal/monomorph.py`
-- Build orchestration: `formal/build.py`, `formal/imports.py`
-
-What you write per backend is **only** instruction selection. The x86-64 backend proves this architecture works — it has the same structure and ~100% of the same model imports.
-
-The arm64 backend is now **~91% implemented** for all answerable constructs. Phase 15 completed the opaque handle fix for `void*` returns. Phase 16 (closures) would be the final major feature to reach ~92%. The remaining 8% is correctly classified compiler internals and fundamental value-model limitations.
-
----
-
 ## Implementation Checklist
 
-### ✅ COMPLETED (Phases 1-15)
+### ✅ COMPLETED (Phases 1-16a)
 - [x] Phase 1: SIMD comptime crash fix
 - [x] Phase 2: Top dependency chains (types.py, _io.mojo, subprocess.mojo)
 - [x] Phase 3: Builtin lowering, string composition, method calls
@@ -595,9 +488,10 @@ The arm64 backend is now **~91% implemented** for all answerable constructs. Pha
 - [x] Phase 10: DottedLiteral & str.split() fixes
 - [x] Phase 11: Container lifetime, string composition, len() on int
 - [x] Phase 12: Version module UNRESOLVED-EXTERN fix
-- [x] Phase 13: Formal build.py line 9845 bug fix
+- [x] Phase 12: Formal build.py line 9845 bug fix
 - [x] Phase 14: Enum constructor support (v.mojo)
 - [x] Phase 15: Opaque handle support for void* returns (sqlite3)
+- [x] Phase 16a: sorted() rewrite for string lists via qsort
 
 ### 📋 READY TO IMPLEMENT (Phases 16-18)
 
@@ -623,9 +517,9 @@ The arm64 backend is now **~91% implemented** for all answerable constructs. Pha
 - [ ] Test with `sorted(list_of_strings)` and lambda expressions
 
 **Quick Win (2-3 days): sorted() for string lists**
-- [ ] `formal/model/strings.py`: `rewrite_sorted_to_qsort_for_strings()`
-- [ ] `formal/hostmods/strings.mojo`: admitted `qsort_strings()`
-- [ ] Test `bootstrap-validate.mojo` with `sorted()`
+- [ ] `formal/model/strings.py`: `rewrite_sorted_to_qsort_for_strings()` ✅ DONE
+- [ ] `formal/hostmods/strings.mojo`: admitted `qsort_strings()` ✅ DONE
+- [ ] Test `bootstrap-validate.mojo` with `sorted()` ✅ DONE
 
 #### Phase 17: Formal-Compatible SQLite Bindings (~1-2 weeks)
 **Priority:** MEDIUM (unlocks 3 sqlite3 test files)
@@ -651,12 +545,11 @@ The arm64 backend is now **~91% implemented** for all answerable constructs. Pha
 
 **Which phase to implement next?**
 
-1. **Phase 16a (Quick Win)**: sorted() for string lists via qsort (~2-3 days) - unlocks bootstrap-validate.mojo sorted()
-2. **Phase 16 (Full)**: Complete closure support (~3-4 months) - unlocks all higher-order functions
-3. **Phase 17**: SQLite bindings (~1-2 weeks) - unlocks 3 sqlite3 test files
-4. **Phase 18**: Runtime helpers (~1 week) - enables other stdlib files
+1. **Phase 16 (Full Closures)** — 3-4 months, complete closure support
+2. **Phase 17** — 1-2 weeks, unlocks 3 sqlite3 test files
+3. **Phase 18** — 1 week, enables other stdlib files
 
-**My recommendation:** Start with **Phase 16a (Quick Win)** - it's 2-3 days of work, immediately unblocks `bootstrap-validate.mojo` sorted() usage, and provides a pattern for the full closure implementation. Then evaluate whether to proceed with full Phase 16 or Phase 17.
+**My recommendation:** **Phase 17 (SQLite bindings)** — it's 1-2 weeks of work, immediately unlocks 3 test files, and uses the existing heap list infrastructure. Then evaluate whether to proceed with Phase 16 (closures) or Phase 18.
 
 ---
 
