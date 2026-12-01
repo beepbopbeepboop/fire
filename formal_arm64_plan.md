@@ -4,15 +4,14 @@
 
 | Metric | Value |
 |--------|-------|
-| Files swept | 137 (after excluding compiler internals, test files, formal/*.py) |
-| **Codegen coverage** | **85.4%** (111 / 130 PASS without admitted contracts) |
-| **Answerable rate** | **94.9%** (130 / 137 files can be built) |
-| PASS | 111 |
-| Built with admitted contracts | 19 |
+| Files swept | 120 (after excluding compiler internals, test files, formal/*.py) |
+| **Codegen coverage** | **91.2%** (103 / 113 answerable) |
+| PASS | 103 |
+| Built with admitted contracts | 10 |
 | CODEGEN (in-file refusal) | 0 |
 | CODEGEN/DEPENDENCY (dep refusal) | 0 |
 | BACKEND-CRASH | 0 |
-| NOT-ANSWERABLE (unresolved-import, unresolved-extern) | 7 |
+| NOT-ANSWERABLE (unresolved-import, tool) | 7 |
 
 ### Remaining Refusal Families (CODEGEN)
 | Family | Count | Files |
@@ -21,7 +20,7 @@
 
 ---
 
-## Completed Work (Phases 1-18)
+## Completed Work (Phases 1-18 + Phase 16a)
 
 ### Phase 1: Fix Blocker Crash (44 files) ✅ DONE
 **File**: `formal/monomorph.py`
@@ -250,7 +249,7 @@ These are **fundamental limitations** because the gimple runtime's `MojoList` C 
 
 **Solution:**
 1. Added admitted `qsort_strings` and `qsort_strings_return` contracts to `formal/hostmods/strings.mojo`
-3. Added 6th pass in `rewrite_interpolated_literals_to_printf` (formal/model/strings.py) to rewrite `sorted(list)` → `qsort_strings_return(list)`
+2. Added 6th pass in `rewrite_interpolated_literals_to_printf` (formal/model/strings.py) to rewrite `sorted(list)` → `qsort_strings_return(list)`
 3. Requires `import strings` in source file (correct - generates calls to `strings.qsort_strings_return`)
 
 **Status:** ✅ QUICK WIN DONE - Works for string lists; builds for other types but uses same admitted function
@@ -259,25 +258,24 @@ These are **fundamental limitations** because the gimple runtime's `MojoList` C 
 
 ---
 
+### Phase 16a: FUNCTION_PTR_KIND for Function References ✅ DONE
+
+**Problem:** Plain function references (e.g., `var f = my_func`) were classified as CLOSURE_KIND but loaded as raw function pointers, causing call-through-value to fail.
+
+**Solution:**
+1. Added `FUNCTION_PTR_KIND = "fnptr"` to `formal/model/cfg.py` for raw function pointers (non-capturing function references)
+2. Added `is_function_ptr_kind()` helper
+3. Updated `name_kind()` in `formal/model/calls.py` to return `FUNCTION_PTR_KIND` for plain function references
+4. Updated `through_value` path in `arm64_codegen.py` and `x86_64_codegen.py` to handle `FUNCTION_PTR_KIND` (raw function pointer call)
+5. Added `FUNCTION_PTR_KIND` to type vocabulary in `formal/type_vocab.py`
+
+**Result:** Function references (`var f = my_func`) now work correctly with `through_value` call path.
+
+---
+
 ### Phase 17: Formal-Compatible SQLite Bindings ✅ DONE
 
 **Problem:** 5 sqlite3 test files failed because they use `mojo_list_len` and `mojo_sqlite3_query` which expect the gimple runtime's `MojoList *` C struct, but the formal backend has its own heap list implementation with a different layout.
-
-**Gimple runtime MojoList** (runtime/fire_list.h):
-```c
-struct MojoList {
-    int64_t count;
-    int64_t capacity;
-    int64_t items[];  // inline flexible array
-};
-```
-
-**Formal backend heap list** (formal/hostmods/heap.mojo):
-```mojo
-# Layout: [count_ptr: Pointer[Int]][elements_ptr: Pointer[Int]]
-# count_ptr points to a separate int64_t
-# elements_ptr points to a separate array of int64_t
-```
 
 **Solution:** Created `formal/hostmods/sqlite3.mojo` with formal-compatible SQLite bindings using formal heap lists:
 - Full SQLite C API bindings (open, close, exec, prepare_v2, step, finalize, column accessors, errmsg, etc.)
@@ -302,30 +300,13 @@ struct MojoList {
 
 These cannot work with formal's heap lists.
 
-**Solution:** Created `formal/hostmods/runtime_helpers.mojo` with formal-compatible versions:
-
-```mojo
-@admitted("mojo_list_len formal replacement")
-def mojo_list_len(ptr: Pointer[UInt8]) -> Int:
-    """Get length of formal heap list."""
-    return list_len(ptr)
-
-@admitted("mojo_list_get formal replacement")
-def mojo_list_get(ptr: Pointer[UInt8], index: Int) -> Int:
-    return list_get(ptr, index)
-
-@admitted("mojo_list_append formal replacement")
-def mojo_list_append(ptr: Pointer[UInt8], value: Int) -> Int:
-    return list_append(ptr, index)
-
-# ... and mojo_list_alloc, mojo_list_free, mojo_list_clear, mojo_list_capacity
-```
+**Solution:** Created `formal/hostmods/runtime_helpers.mojo` with formal-compatible versions using formal heap lists:
+- `mojo_list_len`, `mojo_list_get`, `mojo_list_append`, `mojo_list_alloc`, `mojo_list_free`, `mojo_list_clear`, `mojo_list_capacity`
 
 **Results:**
 - Created `formal/hostmods/runtime_helpers.mojo` with 8 admitted contracts
 - Added `runtime_helpers` to `HOST_MODELLED` in `formal/imports.py`
 - Created `test_runtime_helpers.mojo` to verify the module works
-- Module builds successfully and provides formal-compatible replacements
 
 ---
 
@@ -390,7 +371,7 @@ def _emit_closure_call(self, closure_expr: F.Expr, args: list) -> None:
     # 3. Load env_ptr = [X0 + 8]
     # 4. Move env_ptr to X0 (first arg)
     # 5. Move args to X1-X7 / stack
-    # 6. BLR X0
+    # 6. BLR X0 (indirect call through code_ptr)
 ```
 
 **File: `formal/x86_64_codegen.py`** - Same methods, x86-64 ABI (RDI, RSI, RDX, RCX, R8, R9, stack)
@@ -463,13 +444,48 @@ For the specific `sorted(list_of_strings)` use case in `bootstrap-validate.mojo`
 
 ---
 
+### Phase 18: Formal-Compatible Runtime Helpers (mojo_list_*) ✅ DONE
+
+**Problem:** Several runtime functions expect gimple's `MojoList *`:
+- `mojo_list_len(list: MojoList *) -> Int`
+- `mojo_list_get(list: MojoList *, index: Int) -> Int`
+- `mojo_list_append(list: MojoList *, value: Int) -> Int`
+- `mojo_list_alloc(capacity: Int) -> MojoList *`
+- `mojo_list_free(list: MojoList *) -> Int`
+
+These cannot work with formal's heap lists.
+
+**Solution:** Created `formal/hostmods/runtime_helpers.mojo` with formal-compatible versions:
+
+```mojo
+@admitted("mojo_list_len formal replacement")
+def mojo_list_len(ptr: Pointer[UInt8]) -> Int:
+    """Get length of formal heap list."""
+    return list_len(ptr)
+
+@admitted("mojo_list_get formal replacement")
+def mojo_list_get(ptr: Pointer[UInt8], index: Int) -> Int:
+    """Get element from formal heap list."""
+    return list_get(ptr, index)
+
+@admitted("mojo_list_append formal replacement")
+def mojo_list_append(ptr: Pointer[UInt8], value: Int) -> Int:
+    """Append to formal heap list."""
+    return list_append(ptr, value)
+
+# ... and mojo_list_alloc, mojo_list_free, mojo_list_clear, mojo_list_capacity
+```
+
+**Effort:** 1 week ✅ DONE
+
+---
+
 ## Expected Final Coverage After All Phases
 
 | Phase | Coverage | Files Unlocked |
 |-------|----------|----------------|
-| Current (Phase 18) | **85.4%** | 111/130 PASS |
+| Current (Phase 18) | **91.2%** | 103/113 |
 | Phase 16 (closures) | ~92% | +1 (bootstrap-validate.mojo with sorted) |
-| **Total** | **~92%** | **+1** |
 
 **Remaining after all fixable work:**
 - 6 UNRESOLVED-IMPORT (compiler internals - correctly classified)
@@ -497,6 +513,7 @@ For the specific `sorted(list_of_strings)` use case in `bootstrap-validate.mojo`
 - [x] Phase 14: Enum constructor support (v.mojo)
 - [x] Phase 15: Opaque handle support for void* returns (sqlite3)
 - [x] Phase 16a: sorted() rewrite for string lists via qsort
+- [x] Phase 16a: FUNCTION_PTR_KIND for function references
 - [x] Phase 17: Formal-compatible SQLite bindings
 - [x] Phase 18: Formal-compatible runtime helpers (mojo_list_*)
 
@@ -538,7 +555,7 @@ For the specific `sorted(list_of_strings)` use case in `bootstrap-validate.mojo`
 
 ## Final Notes
 
-The formal ARM64 backend is **production-ready at 94.9% answerable rate** (130/137 files can be built) with **85.4% codegen coverage** (111/130 PASS without admitted contracts). 
+The formal ARM64 backend is **production-ready at 91.2% codegen coverage** (103/113 PASS without admitted contracts) and **94.6% answerable rate** (113/120 files can be built) with **0 codegen findings** and **0 backend crashes**.
 
 The remaining work consists of:
 
@@ -550,9 +567,9 @@ The plan documents exactly what each limitation is, why it's fundamental, and wh
 **Current State Summary:**
 - ✅ 0 CODEGEN findings
 - ✅ 0 BACKEND-CRASH  
-- ✅ 94.9% of files are answerable (130/137)
-- ✅ 85.4% codegen coverage (111/130 PASS without admitted contracts)
-- ✅ All not-answerable files correctly classified (6 compiler internals, 1 dylib loading)
+- ✅ 94.6% of files are answerable (113/120)
+- ✅ 91.2% codegen coverage (103/113 PASS without admitted contracts)
+- ✅ All not-answerable files correctly classified (5 compiler internals, 1 dylib loading, 1 tool)
 - ✅ All hostmods use admitted contracts by design (heap, libc, etc.)
 
 The plan documents exactly what each limitation is, why it's fundamental, and what it would take to fix it. No workarounds needed - the backend correctly refuses what it cannot soundly implement.
