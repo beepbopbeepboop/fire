@@ -170,6 +170,37 @@ in stage2's `.ci` "come from elsewhere and are still being measured", so that cl
 WORK in the integrator's lane — do not race it here. The `1LL` vs `(int64_t)1` literal difference
 recorded in the 2026-11-30b entry is gone from `t5`'s diff at this HEAD.
 
+## Status 2026-11-30d — 17 of 18 probes identical; the char* class was the boxed-bool bug
+
+Re-probed on the tree with `377b3dda7` (the 2026-11-30c entry's "under active work" lane):
+
+    corpus: 17 identical / 1 DIFFERENT      (0 / 18 at this doc's start; 7 / 18 before 377b3dda7)
+    identical: m1 m2 m3 m4 m5 m6 m7 o1 o3 o4 q1 q2 q3 q4 q5 t5 tc
+    different: o2
+
+The whole `char *` parameter cluster (`t5`, `q2`-`q5`, `m5`, `m6`) is GONE, and `377b3dda7`'s own
+message names the exact mechanism this doc's 2026-11-30c entry was chasing: its `and/or` arms
+re-boxed an already-boxed Python bool (`(int)` of the box pointer is non-zero), so
+`_infer_param_types`' last-resort/`or` chain read a boxed FALSE as true and typed integer parameters
+`char *`. That is the "last-resort arm measured" entry above — the flag was not set by the scan, it
+was read as true by the disjunction. No work is owed here; the record stays as the measurement that
+matched it.
+
+The one remaining probe is `o2` (`f(): empty=[]; print(len(empty)); s=[1,2]; print(s)`), and its
+difference is a REPR-HELPER CHOICE plus the preamble that choice pulls in:
+
+    ref:   _t10 = mojo_repr_list_ints (s);
+    self:  _t10 = _mojo_repr_list (s);
+
+and because the second name is one of the generic-repr cluster helpers, the self's module keeps the
+whole 300-line cluster (`_mojo_dispatch_repr`, `_mojo_repr_list`, `_mojo_generic_elem_repr`,
+`__mojo_register_struct_repr_o2`, …) that `_drop_unreachable_repr_cluster` withdraws from the
+reference. So the program's own output is right; what differs is `_list_repr_fn`'s reading of the
+element type for `s` (`gen._elem_types` / `_struct_slot_kinds` at the print site): the reference
+still knows `s` is an int list, the self does not and falls to the generic helper. Both engines'
+literal lowering is identical (`mojo_list_append_int` + `mojo_list_set_kinds("ii")`), so the missing
+fact is the compile-time propagation from the literal temp to the bound NAME.
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
