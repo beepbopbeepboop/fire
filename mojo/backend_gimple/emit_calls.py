@@ -3641,6 +3641,46 @@ def _lc_pointer_ctor_to_kwarg(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
     return None
 
 
+def _is_function_ctype(ctype: str) -> bool:
+    """Check if a C type represents a function pointer (e.g., function-typed comptime param)."""
+    return ctype.endswith('(*)') or '(*' in ctype
+
+def _is_type_ctype(ctype: str) -> bool:
+    """Check if a C type represents a type parameter (like DType)."""
+    return ctype in ('DType *', 'DType') or ctype.endswith('DType')
+
+def _is_function_value(node, gen) -> bool:
+    """Check if a bracket argument AST node is a function value."""
+    if isinstance(node, gimple_ctypes.IdentExpr):
+        name = node.name
+        # Check if it's a locally bound function
+        if name in gen._comptime_vals:
+            return True
+        # Check if it's a known function
+        if name in gen.func_return_types:
+            return True
+    if isinstance(node, gimple_ctypes.MemberExpr):
+        # Could be a method reference like `obj.method`
+        return True
+    return False
+
+def _is_type_value(node, gen) -> bool:
+    """Check if a bracket argument AST node is a type value."""
+    if isinstance(node, gimple_ctypes.IdentExpr):
+        name = node.name
+        # Check if it's a known type name
+        if name in gen.struct_field_types:
+            return True
+        if name in gimple_ctypes._TYPE_MAP:
+            return True
+    if isinstance(node, gimple_ctypes.MemberExpr):
+        if isinstance(node.obj, gimple_ctypes.IdentExpr):
+            # Could be `DType.float32` or similar
+            if node.obj.name in ('DType', 'dtype'):
+                return True
+    return False
+
+
 def _lc_generic_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """`obj.method[T](...)`: a method call with explicit type arguments.
 
@@ -3666,6 +3706,22 @@ def _lc_generic_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str
         elems = [val for nm, val in _bracket_attrs if nm is None]
     else:
         elems = idx.elements if isinstance(idx, gimple_ctypes.TupleExpr) else [idx]
+    # Special case: if there's exactly one bracket argument and it's a subscript
+    # expression with multiple type arguments, and the target method expects
+    # multiple comptime parameters, unpack the inner type arguments.
+    # This handles patterns like `def_py_init[_raising_py_init_wrapper[T, init_func]]()`
+    # where the inner subscript has multiple type args that should be forwarded
+    # as separate bracket arguments to the outer method.
+    if (len(elems) == 1 and isinstance(elems[0], gimple_ctypes.SubscriptExpr)
+            and orders_by_oid):
+        _inner_sub = elems[0]
+        _inner_idx = _inner_sub.index
+        _inner_elems = _inner_idx.elements if isinstance(_inner_idx, gimple_ctypes.TupleExpr) else [_inner_idx]
+        # Check if any candidate expects multiple bracket params
+        _multi_param = any(len(order) > 1 for order in orders_by_oid.values())
+        if _multi_param and len(_inner_elems) > 1:
+            # Use the inner type arguments as the bracket arguments
+            elems = _inner_elems
     if orders_by_oid:
         # Which sibling overload does this call site's bracket-
         # argument COUNT match?
@@ -3683,6 +3739,126 @@ def _lc_generic_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str
                     _arg = elems[i]
                 if _arg is not None and _arg not in extra_args:
                     extra_args.append(_arg)
+            # Fallback: check method signature directly for function-typed params
+            # (threaded list may be empty for monomorphized structs)
+            _key = gmp._gmm_sms_key(_struct_name, method_name)
+            _signatures = gen._struct_method_signatures.get(_key, [])
+            for _s in _signatures:
+                if _as_str(_s.get('overload_id', '')) == oid:
+                    _param_ctypes = _s.get('param_ctypes', [])
+                    _param_names = _s.get('param_names', [])
+                    _n_bracket = len(elems) + len(_kw_bracket)
+                    for i, cp_name in enumerate(order):
+                        if i < _n_bracket and i < len(_param_ctypes):
+                            _param_ctype = _param_ctypes[i]
+                            if _is_function_ctype(_param_ctype):
+                                # This is a function-typed comptime param, forward the bracket arg
+                                if i < len(elems):
+                                    _arg = elems[i]
+                                    if _arg is not None and _arg not in extra_args:
+                                        extra_args.append(_arg)
+                    break
+        elif len(_candidates) > 1:
+            # Multiple overloads with same bracket arg count — try to
+            # disambiguate by matching bracket argument kinds to parameter
+            # types (e.g. function-typed params vs type params vs values).
+            _key = gmp._gmm_sms_key(_struct_name, method_name)
+            _signatures = gen._struct_method_signatures.get(_key, [])
+            # Get comptime param info for this method
+            _comptime_order = gen._method_comptime_param_order.get((_struct_name, method_name), {}).get(_candidates[0], []) if _candidates else []
+            _threaded_func = gen._method_threaded_comptime_params.get((_struct_name, method_name), {})
+            _best_oid = None
+            _best_score = -1
+            for _oid in _candidates:
+                # Find signature for this overload
+                _sig = None
+                for _s in _signatures:
+                    if _as_str(_s.get('overload_id', '')) == _oid:
+                        _sig = _s
+                        break
+                if _sig is None:
+                    continue
+                _param_ctypes = _sig.get('param_ctypes', [])
+                # Get comptime param order for this specific overload
+                _comptime_order = gen._method_comptime_param_order.get((_struct_name, method_name), {}).get(_oid, [])
+                _threaded = _threaded_func.get(_oid, [])
+                _n_bracket = len(elems) + len(_kw_bracket)
+                _score = 0
+                for i, _elem in enumerate(elems):
+                    if i < _n_bracket:
+                        # This is a comptime bracket parameter
+                        if i < len(_comptime_order):
+                            _cp_name = _comptime_order[i]
+                            if _cp_name in _threaded:
+                                # Function-typed comptime param
+                                if _is_function_value(_elem, gen):
+                                    _score += 10
+                                else:
+                                    _score += 1
+                            else:
+                                # Type parameter
+                                if _is_type_value(_elem, gen):
+                                    _score += 10
+                                else:
+                                    _score += 1
+                        else:
+                            # No comptime param info — weak match
+                            _score += 1
+                    elif i < len(_param_ctypes):
+                        # Runtime parameter
+                        _param_ctype = _param_ctypes[i]
+                        if _is_function_ctype(_param_ctype):
+                            if _is_function_value(_elem, gen):
+                                _score += 10
+                        elif _is_type_ctype(_param_ctype):
+                            if _is_type_value(_elem, gen):
+                                _score += 10
+                        else:
+                            _score += 1
+                # Also score keyword bracket args
+                for _kn, _kv in _kw_bracket.items():
+                    # Check if it's a comptime param
+                    if _kn in _comptime_order:
+                        _kn_idx = _comptime_order.index(_kn)
+                        if _kn in _threaded:
+                            if _is_function_value(_kv, gen):
+                                _score += 10
+                            else:
+                                _score += 1
+                        else:
+                            if _is_type_value(_kv, gen):
+                                _score += 10
+                            else:
+                                _score += 1
+                    else:
+                        # Runtime kwarg
+                        try:
+                            _param_idx = _sig.get('param_names', []).index(_kn)
+                            if _param_idx < len(_param_ctypes):
+                                _param_ctype = _param_ctypes[_param_idx]
+                                if _is_function_ctype(_param_ctype) and _is_function_value(_kv, gen):
+                                    _score += 10
+                                elif _is_type_ctype(_param_ctype) and _is_type_value(_kv, gen):
+                                    _score += 10
+                                else:
+                                    _score += 1
+                        except ValueError:
+                            pass
+                if _score > _best_score:
+                    _best_score = _score
+                    _best_oid = _oid
+            if _best_oid is not None:
+                oid = _best_oid
+                order = orders_by_oid[oid]
+                threaded = gen._method_threaded_comptime_params.get((_struct_name, method_name), {}).get(oid, [])
+                for i, cp_name in enumerate(order):
+                    if cp_name not in threaded:
+                        continue
+                    _arg = _kw_bracket.get(cp_name)
+                    if _arg is None and i < len(elems):
+                        _arg = elems[i]
+                    if _arg is not None and _arg not in extra_args:
+                        extra_args.append(_arg)
     if method_name in ('to_endian', 'from_endian', 'as_bytes', 'from_bytes'):
         for _e in elems:
             if _e in extra_args:
