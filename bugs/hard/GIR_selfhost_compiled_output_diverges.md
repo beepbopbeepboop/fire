@@ -201,6 +201,158 @@ still knows `s` is an int list, the self does not and falls to the generic helpe
 literal lowering is identical (`mojo_list_append_int` + `mojo_list_set_kinds("ii")`), so the missing
 fact is the compile-time propagation from the literal temp to the bound NAME.
 
+## Status 2026-12-01 — corpus 18 of 18 identical; the next class is CLASS-INSTANCE CONSTRUCTION
+
+`o2`'s element type was the LAST divergence in the small-probe corpus, and it is fixed:
+
+    corpus: 18 identical / 0 DIFFERENT      (built from 653fa749e + this change)
+
+Root cause, measured with a temporary `_debug_note` in `_list_repr_fn` and the
+`MOJO_DEBUG=1 /tmp/<build>/mojo_selfhost --dump-full o2.mojo` run, then normalized away: the
+element type is RECORDED (`gen._elem_types['s']` names `int64_t`), but the raw table read
+`gen._elem_types.get(rav)` hands the compiled engine the table's stored slot rather than a value the
+type predicates accept — `TypeLattice.is_word` answered False in the self while the reference
+answered True for the same spelling. `gimo._elem_stored` is the documented stage-4 accessor for
+exactly this ("bridges the table's three shapes … and the self-hosted erased-slot sentinel"), so
+`_list_repr_fn` now takes its three element-type answers through it:
+
+    is_list(_elem_stored(..)) / is_list(_elem_stored(..)) / et = _elem_stored(..)
+
+and the same raw-read-to-predicate class is closed at its four other sites: `emit_calls.py`'s
+`sum`/average element test (`is_double`) and two element-carry `is_word` tests, `emit_stmts.py`'s
+field-list `is_dict`, `emit_resolve.py`'s boxed-tuple-element `is_word`. Those five are
+behaviour-identical on the reference path (`_elem_stored` returns a `Type` as-is, a spelling
+unchanged) and normalize the compiled path's erased slot.
+
+`o4` (`a = []; a.append(n); print(len(a))`) is identical again too. It showed a stray
+`_t3 = mojo_box_none()` with a 29-line diff in one intermediate build; the clean rebuild on the SAME
+source is identical, so that was a build that raced an integrator landing, not a tree defect — the
+reason the doc already says to re-derive after a landing.
+
+### The next class is measured: class instances, not expressions
+
+The small-probe corpus is clean, so the next step needs a BIGGER program. `pydiff:8` (the first eight
+of `tools/pydiff_ok.txt`) measures:
+
+    8 / 8 DIFFERENT, and 4 of them rc=139 (SIGSEGV in the built binary):
+      classes_01_basic_class             rc=0     291 diff lines
+      classes_02_mixed_field_types       rc=139  1979
+      classes_03_none_field_later_set    rc=139  1554
+      classes_04_list_field_append       rc=139  1940
+      classes_05_return_values           rc=0     385
+      classes_06_methods_calling_methods rc=0     292
+      classes_07_default_arguments       rc=139  1712
+      classes_08_class_vs_instance_attrs rc=0     457
+
+The FIRST divergence in `classes_01` is the whole shape of an instance construction:
+
+    ref:   _init_Rectangle (&_owned_storage1_r);  _t2 = &_owned_storage1_r;  r = _t2;
+    self:  _t1 = _alloc_Rectangle ();  Rectangle___init__ (_t1, _t2, _t3);  r = _t1;
+
+i.e. the reference takes `emit_infra.maybe_stack_alloc_owned_ctor` (ownership analysis decides the
+instance can live on the stack) and the self declines it and heap-allocates. Every temp number after
+it shifts, which is why the diff is a whole-body rewrite rather than one line; the four SIGSEGVs sit
+on top of that (an analysis result the reference relies on is missing). This is the item for the next
+round: decide which input to `maybe_stack_alloc_owned_ctor` differs (its eligibility check reads
+`_owned_free_candidates`, the annotation, and `_is_selfhost_file`-keyed tables), then re-probe
+`classes_01` and `pydiff:8`.
+
+## Status 2026-12-01b — FIXED: a tuple-unpack loop target was `(\x01, \x01)` in the compiled compiler
+
+The class-instance work above led to the real root of a much larger class, and it is the
+unannotated-return-value bug in one parser method. Measured with the `.ast` dump (`--dump`), which
+is the compiled compiler's own parse, so it shows the corruption before any codegen:
+
+    ref:  ForStmt(target='(alpha, bb)', iterable=...)
+    self: ForStmt(target='(\x01, \x01)', iterable=...)
+
+`Parser._parse_unpack_target` had NO return annotation, so the compiled compiler typed it `int64_t`.
+`_parse_for` does `names = [target]` from that result and then `", ".join(names)`; with an int64 list
+the join emitted ONE 0x01 BYTE per element (the length of the name is NOT involved: `alpha` and `bb`
+both came out as a single 0x01). The annotation `-> str` fixes it, and the same idiom the file already
+documents for `_loop_continue_bb` ("the `-> str` return annotation is load-bearing for the
+self-hosted compiler") is now stated at the method too.
+
+What the corruption was costing, all measured on one binary:
+
+    user program `for alpha, bb in pairs: print(alpha); print(bb)`:
+      before: `int64_t \x01;` + ` \x01 = ...` in the C, then `/* ct param or undeclared: alpha */`
+              -> both names read as the undeclared word 0 (and `-fgimple` rejects the C)
+      after:  the loop compiles and RUNS correctly (prints 10 / xyzw / 3 / xy)
+    the compiler's own source: every `for a, b in ...` in it bound nothing, which silently
+      disabled the passes that iterate pairs — `literal_bindings.scoped_calls` (call-site
+      parameter evidence), `_summarize_params` (`(pname, type)` pairs), `_gmi_apply_call_site_param_
+      evidence`, Pass 2c's `zip(struct.methods, overload_ids)` scans
+    corpus: still 18 identical / 0 different (no regression)
+    pydiff:8: still 8/8 different; classes_01 still emits no `_owned_storage` (the two
+      `_init_Rectangle` in it are the helper's definition and the call inside it, not stack
+      allocations). The analysis can finally walk `callee.params`, but its struct-receiver
+      arm is still skipped — see 2026-12-01c.
+
+Next, in order (2026-12-01b):
+1. The other three of classes_01's five `Rectangle(...)` bindings still heap-allocate. With the parse
+   fixed, re-measure `_compute_owned_free_candidates` for `main`: which of the five is still absent
+   and why (`_definitely_assigned`'s terminal set, or a use the scan still treats as an escape).
+2. `classes_02/03/04/07` still SEGFAULT the compiler (rc=139). With tuple targets no longer corrupt,
+   the first remaining crash is a fresh stack, not the old analysis.
+
+## Status 2026-12-01c — FIXED: the ownership analysis's struct-receiver arm (classes_01/05/06/08 identical)
+
+The class-instance divergence above was the ownership analysis silently losing every struct-method
+call. Two defects, both the module's own documented self-hosting classes:
+
+1. **Chained reads.** `node.func` / `node.func.obj` are read off an untyped parameter, so the
+   compiled backend answers them through dynamic dispatch; `isinstance(node.func.obj, IdentExpr)`
+   then saw a boxed word and the receiver arm never ran. `fire_compiler` already provides the cure and
+   `mojo/middle/infra_infer.py` uses it — the `_as_callexpr_node` / `_as_member_node` /
+   `_as_ident_node` views, which make the following field loads direct. `ownership_destruct` was the
+   one analysis module that never adopted them. Measured: before, the arm printed nothing; after,
+   every `r.area()` / `r.perimeter()` / `r.scale(...)` reaches it.
+2. **`dict.get` of a class table, no default.** `_resolve_callee` returned
+   `funcs.get(name)` / `methods.get(member)`, and a miss on the compiled path is NOT Python's None (it
+   is the shared None word / the miss sentinel), so `callee is None` was FALSE for every method call
+   and the receiver arm was skipped even when reached. Measured with a three-operand probe:
+   `and3 011 -> 0` (operand 1 = `callee is None` was `0`). Now presence test + indexed read, at both
+   levels of the `facts.structs` dict-of-dicts as well.
+
+Result on the self-hosted binary built from this tree:
+
+    corpus:   18 identical / 0 different (no regression)
+    pydiff:8: 4 identical / 4 different, and the four that are different all still SIGSEGV the
+              compiler; before this change 0 of the 8 were identical
+      classes_01_basic_class            identical   (was 291 diff lines)
+      classes_05_return_values          identical   (was 385)
+      classes_06_methods_calling_methods identical  (was 292)
+      classes_08_class_vs_instance_attrs identical  (was 457)
+      classes_02/03/04/07               rc=139, compiler SIGSEGV
+
+`classes_01` now emits the reference's three stack allocations
+(`_owned_storage1_r`, `_owned_storage23_z`, `_owned_storage30_n`) and the same `_init_Rectangle`
+calls; 9 `_owned_storage` occurrences, the reference's count.
+
+### The next class is measured, and it is `None` as a CALL ARGUMENT
+
+All four remaining crashes take `None` into a parameter (`Record(..., None, True)`,
+`self.owner = None`, `for x in None`-shaped defaults). Reduced to five lines:
+
+    def f(x):
+        if x is None:
+            return 1
+        return 0
+    print(f(None))
+
+    ref:  _t1 = mojo_box_none ();  _t2 = f_9f63a2 (_t1);   -> prints 1
+    self: _t2 = (int64_t)0;       _t1 = f_9f63a2 (_t2);   -> prints 0
+
+The callee's body is byte-identical in both (`mojo_word_is_none (x)`); the CALL SITE differs. The
+reference boxes because it decides `f`'s parameter is a box-holding parameter
+(`_box_param_call_args` -> `box_word_value`, whose `None` arm is `mojo_box_none`) and the self does not
+make that decision. `g(x=None)` (a default) and a local copy both work, so this is specific to the
+argument binding. Next round: find the box-holding-parameter decision (`boxed_param_names` /
+`param_default_none_names` / `_infer_param_types`' `None` evidence) that the compiled compiler does not
+reach, and the SIGSEGV in the four class programs should go with it. The `None` representation itself
+is `bugs/mid/GIR_stage5c_none_representation.md`, so the fix belongs to that vocabulary.
+
 ## Method (so the next round does not rediscover it)
 
     python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
@@ -283,3 +435,12 @@ artifacts of the inline re-include sharing its caller's inferred types.
 `mojo_backend_gimple_emit_funcs_gen_func_*`) and read the `ret_type` and the lowered return value.
 Then item 1. `make bootstrap`'s `bootstrap-verify` is the acceptance (stage1 == stage2 == stage3 byte for
 byte); `test_selfhost.py` only requires exit 0, valid text and no `unavailable in compiled mode`.
+
+## Next step (updated 2026-12-01c)
+
+The small-probe corpus is closed (18/18 identical) and the class-instance stack allocation is fixed
+for `classes_01/05/06/08` (all four now byte-identical). What is left in `pydiff:8` is ONE class:
+`None` as a CALL ARGUMENT (the reference boxes it; the self passes `(int64_t)0`, so the callee's
+`x is None` is false), and the four remaining class programs still SIGSEGV the compiler with a `None`
+argument in the body. Fix that binding (the box-holding-parameter decision) next, then take
+`pydiff:40` as the corpus. `make bootstrap`'s `bootstrap-verify` remains the owner's acceptance.

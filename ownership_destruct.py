@@ -114,6 +114,7 @@ documented tradeoffs):
 import dataclasses
 import fire_compiler as N
 from fire_compiler import is_fstring_literal
+from fire_compiler import _as_ident_node, _as_member_node, _as_callexpr_node
 from ownership_check import _terminates, _block_terminates
 
 
@@ -368,11 +369,29 @@ def _resolve_callee(func, funcs, methods):
     independently readable and because the two modules may diverge once
     Phase 3 proper starts (this one may need finer-grained per-call-site
     info Phase 2 never needed)."""
+    # `_as_*_node` views, not raw chained reads: the compiled backend refines
+    # neither a chained expression nor a plain local through `isinstance()`
+    # (see fire_compiler._as_ident_node's docstring), so `func.obj.name` read
+    # straight off a boxed `func` came back as a boxed word and `== 'self'`
+    # never matched. Every `obj.method(...)` call in this analysis then fell to
+    # the generic MemberExpr rule, which disqualified the receiver as a
+    # bound-method value — measured on classes/01_basic_class: `r` was
+    # disqualified once per `r.area()`/`r.perimeter()`/`r.scale(...)` call, so
+    # the ownership analysis found no candidate and the reference's stack
+    # allocation of `r = Rectangle(3, 4)` never happened.
     if isinstance(func, N.IdentExpr):
-        return funcs.get(func.name)
-    if (isinstance(func, N.MemberExpr) and isinstance(func.obj, N.IdentExpr)
-            and func.obj.name == 'self'):
-        return methods.get(func.member)
+        _fn = _as_str(_as_ident_node(func).name)
+        if _fn in funcs:
+            return funcs[_fn]
+        return None
+    if isinstance(func, N.MemberExpr):
+        _fm = _as_member_node(func)
+        if isinstance(_fm.obj, N.IdentExpr):
+            if _as_str(_as_ident_node(_fm.obj).name) == 'self':
+                _mn = _as_str(_fm.member)
+                if _mn in methods:
+                    return methods[_mn]
+        return None
     return None
 
 
@@ -552,10 +571,16 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
         return
 
     if isinstance(node, N.CallExpr):
-        callee = None if in_closure else _resolve_callee(node.func, funcs, methods)
-        if (callee is not None and isinstance(node.func, N.IdentExpr)
-                and (node.func.name in facts.assign_count
-                     or node.func.name in facts.disqualified)):
+        # ONE typed view of the call, then single-level field reads: `node` is
+        # an untyped parameter, so `node.args` / `node.func` are chained reads
+        # that the compiled backend answers through dynamic dispatch (see
+        # fire_compiler._as_callexpr_node). Everything below reads `_call`.
+        _call = _as_callexpr_node(node)
+        _cfn = _call.func
+        callee = None if in_closure else _resolve_callee(_cfn, funcs, methods)
+        if (callee is not None and isinstance(_cfn, N.IdentExpr)
+                and (_as_ident_node(_cfn).name in facts.assign_count
+                     or _as_ident_node(_cfn).name in facts.disqualified)):
             # The caller assigns or receives a local of this name (a function
             # pointer, a parameter): it is not the module-level function.
             callee = None
@@ -564,13 +589,31 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
         # does not retain `self`; the method then also supplies the parameter
         # conventions for the remaining arguments.
         struct_recv = ''
-        if (callee is None and not in_closure and isinstance(node.func, N.MemberExpr)
-                and isinstance(node.func.obj, N.IdentExpr)):
-            _rn = _as_str(node.func.obj.name)
-            _sn = facts.struct_bound.get(_rn, '')
-            if _sn != '':
+        _is_member = False
+        if isinstance(_cfn, N.MemberExpr):
+            _is_member = True
+        _cm = None
+        if _is_member:
+            _cm = _as_member_node(_cfn)
+        _has_recv = False
+        if _is_member:
+            if isinstance(_cm.obj, N.IdentExpr):
+                _has_recv = True
+        if (callee is None and not in_closure and _has_recv):
+            _rn = _as_str(_as_ident_node(_cm.obj).name)
+            _sb = ''
+            if _rn in facts.struct_bound:
+                _sb = _as_str(facts.struct_bound[_rn])
+            if _sb != '':
                 struct_recv = _rn
-                _m = facts.structs.get(_sn, {}).get(node.func.member)
+                # Presence tests + indexed reads at BOTH levels: a `.get`
+                # miss on this dict-of-dicts is the boxed None word, not
+                # Python's None (see _FuncFacts.candidates' own note).
+                _m = None
+                if _sb in facts.structs:
+                    _ms = facts.structs[_sb]
+                    if _cm.member in _ms:
+                        _m = _ms[_cm.member]
                 # Explicit nested tests, NOT `_m is not None and _m.params and
                 # ...`: self-hosted, a bool operand followed by a list operand in
                 # one `and` chain feeds the BOOL's raw value (1) into the later
@@ -585,12 +628,15 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
                     callee = _m
                 else:
                     facts.disqualify(_rn)
-        is_whitelisted_builtin = (not in_closure and isinstance(node.func, N.IdentExpr)
-                                   and node.func.name in _NONRETAINING_BUILTINS)
+        is_whitelisted_builtin = False
+        if not in_closure:
+            if isinstance(_cfn, N.IdentExpr):
+                if _as_ident_node(_cfn).name in _NONRETAINING_BUILTINS:
+                    is_whitelisted_builtin = True
         param_names = [p[0] for p in callee.params] if callee else []
-        offset = 1 if (callee and isinstance(node.func, N.MemberExpr)) else 0
+        offset = 1 if (callee and _is_member) else 0
 
-        for i, a in enumerate(node.args):
+        for i, a in enumerate(_call.args):
             if isinstance(a, N.IdentExpr):
                 if not _call_arg_is_safe(i, in_closure, is_whitelisted_builtin, callee,
                                          param_names, offset, funcs, methods, facts):
@@ -600,7 +646,7 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
                 # route it through the generic IdentExpr default below.
             else:
                 _scan_expr(a, facts, funcs, methods, in_closure)
-        for kw_name, v in (node.kwargs or []):
+        for kw_name, v in (_call.kwargs or []):
             if isinstance(v, N.IdentExpr):
                 safe = (not in_closure) and (is_whitelisted_builtin or (
                     callee is not None
@@ -616,7 +662,7 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
         # receiver was fully decided above (and would look like a bound-method
         # VALUE to the MemberExpr rule).
         if struct_recv == '':
-            _scan_expr(node.func, facts, funcs, methods, in_closure)
+            _scan_expr(_cfn, facts, funcs, methods, in_closure)
         return
 
     if isinstance(node, N.MemberExpr):
@@ -624,8 +670,15 @@ def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=F
             _scan_expr(node.obj, facts, funcs, methods, in_closure)
         else:
             _rn2 = _as_str(node.obj.name)
-            _sn2 = facts.struct_bound.get(_rn2, '')
-            if _sn2 != '' and node.member in facts.structs.get(_sn2, {}):
+            _sn2 = ''
+            if _rn2 in facts.struct_bound:
+                _sn2 = _as_str(facts.struct_bound[_rn2])
+            _has_meth = False
+            if _sn2 != '':
+                if _sn2 in facts.structs:
+                    if node.member in facts.structs[_sn2]:
+                        _has_meth = True
+            if _sn2 != '' and _has_meth:
                 # `p.method` NOT in call position (a call is handled in the
                 # CallExpr case): a bound method captures `self`, so `p` now
                 # lives wherever that value goes.

@@ -2733,7 +2733,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 # Also store the dict value type for list-of-dicts fields
                 # so f.scopes[0]["key"] dispatches to mojo_dict_get_str
                 # instead of mojo_dict_get_int.
-                if gimple_ctypes.TypeLattice.is_dict(gen._elem_types[v]) and v in gen._dict_val_types:
+                if gimple_ctypes.TypeLattice.is_dict(gimple_ctypes._elem_stored(gen, v)) and v in gen._dict_val_types:
                     gen._field_dict_val_types.setdefault(struct_name, {})[node.target.member] = gen._dict_val_types[v]
     elif isinstance(node.target, gimple_ctypes.SubscriptExpr):
         # Fixed-size-array struct field write: `obj.field[idx] = ...` /

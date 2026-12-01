@@ -9286,7 +9286,7 @@ class Parser:
                 parts.append(self._advance().value)
         return " ".join(parts)
 
-    def _parse_unpack_target(self):
+    def _parse_unpack_target(self) -> str:
         """Parse a single unpacking-target element, supporting nested tuples:
         (a, (b, c)) and a single starred element within a comma-list
         (`a, *rest`), matching Python's extended-unpacking grammar. The
