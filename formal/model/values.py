@@ -3103,6 +3103,7 @@ BYTE_BLOB_CTORS = frozenset({"bytearray"})
 BLOB_TYPE_CTORS = frozenset({
     "List", "list", "Tuple", "tuple", "Set", "set", "Dict", "dict",
     "HeapList", "heap_list",  # heap-allocated list
+    "Closure", "closure",  # closure/function pointer
 }) | BYTE_BLOB_CTORS
 
 
