@@ -13201,7 +13201,7 @@ def _gmp_scalar_params_from_observations(self, _fn_by_name: dict, _scalar_obs: d
                 # default, so they never need the discriminator. Only a slot
                 # actually left at `int64_t` is recorded.
                 if _has_cs and pname not in ann:
-                    self._int64_may_hold_str.setdefault(callee, set()).add(pname)
+                    self._int64_may_hold_str.setdefault(_as_str(callee), set()).add(_as_str(pname))
                 # The float twin: a double was observed beside an integer, so
                 # the slot holds a float at one site and an int at another.
                 # `_has_cs` and a container (`void *`) are excluded here
@@ -13209,7 +13209,9 @@ def _gmp_scalar_params_from_observations(self, _fn_by_name: dict, _scalar_obs: d
                 # string or list a MojoBox where it expects its own pointer.
                 if (_has_dbl and len(types) > 1 and not _has_cs
                         and 'void *' not in types and pname not in ann):
-                    self._int64_may_hold_float.setdefault(callee, set()).add(pname)
+                    # `_as_str` on BOTH: `callee`/`pname` are loop words, and a set holding the
+                    # pointer decimal never matches the `_as_str(node.name) in set` read.
+                    self._int64_may_hold_float.setdefault(_as_str(callee), set()).add(_as_str(pname))
                 continue                         # not unanimous double / char *
             if pname in ann:
                 continue                         # respect explicit annotation

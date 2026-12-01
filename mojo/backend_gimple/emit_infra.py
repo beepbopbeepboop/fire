@@ -10439,15 +10439,25 @@ def _float_operand_as_double(gen, ctype: str, val: str, maybe_box: bool) -> str:
     return _as_str(gen._cast('double', _as_str(val)))
 
 
-def _float_param_arith(gen, op: str, lnode, lt: str, lv: str, rnode, rt: str, rv: str,
-                       *, lmaybe=None, rmaybe=None) -> str:
+def _float_param_arith(gen, op: str, lnode, lt: str, lv: str, rnode, rt: str, rv: str) -> str:
+    """`lnode op rnode` where an operand is a float-possible parameter: each operand's
+    "may be a float box" answer comes from the AST node (`_is_may_hold_float_param`).
+    The tagged-generator-word arm, which has no parameter to name, calls
+    `_float_param_arith_flags` with its own answers. Two positional functions, not one
+    with keyword-only defaults: the self-hosted compiler did not apply the defaults, so
+    every plain call read as "neither operand may be a box" and never boxed."""
+    return _float_param_arith_flags(gen, op, lnode, lt, lv, rnode, rt, rv,
+                                    _is_may_hold_float_param(gen, lnode),
+                                    _is_may_hold_float_param(gen, rnode))
+
+
+def _float_param_arith_flags(gen, op: str, lnode, lt: str, lv: str, rnode, rt: str, rv: str,
+                             lp: bool, rp: bool) -> str:
     """`lnode op rnode` where an operand is a float-possible parameter.
 
-    `lmaybe` / `rmaybe` say whether that operand's word may be a float box.
-    None (the default) asks `_is_may_hold_float_param` about the AST node,
-    which is the float-possible parameter case; the tagged-generator-word
-    arm passes True/False from the temp's own kind tracking instead, since
-    there is no parameter to name.
+    `lp` / `rp` say whether that operand's word may be a float box (from the AST node,
+    or, for the tagged-generator-word arm, from the temp's own kind tracking since
+    there is no parameter to name).
 
     Beside an INTEGER the answer is the integer one every operator gave before
     the box existed, or a double box holding the DOUBLE answer when either
@@ -10464,8 +10474,6 @@ def _float_param_arith(gen, op: str, lnode, lt: str, lv: str, rnode, rt: str, rv
     `mojo_div_double`: gcc -fgimple ICEs on an inline double `/`, and that
     helper raises ZeroDivisionError on a zero divisor. No integer answer is
     computed, so the integer divide never runs."""
-    lp = _is_may_hold_float_param(gen, lnode) if lmaybe is None else bool(lmaybe)
-    rp = _is_may_hold_float_param(gen, rnode) if rmaybe is None else bool(rmaybe)
     dl = _float_operand_as_double(gen, lt, lv, lp)
     dr = _float_operand_as_double(gen, rt, rv, rp)
     if op == _FLOAT_DIV_OP:

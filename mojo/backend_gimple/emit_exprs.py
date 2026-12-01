@@ -4847,8 +4847,8 @@ def _tagged_arith_select(gen, op: str, left_node, lt: str, lv: str,
                              ('int64_t', rv)])
         gen._word_mark_dyn(_t)
         return _t
-    _t = ginf._float_param_arith(gen, op, left_node, lt, lv, right_node, rt, rv,
-                                 lmaybe=_box_l, rmaybe=_box_r)
+    _t = ginf._float_param_arith_flags(gen, op, left_node, lt, lv, right_node, rt, rv,
+                                       bool(_box_l), bool(_box_r))
     if _tag_l or _tag_r:
         # A tagged operand's result is a tagged word (the select's double box
         # stays one for the next operator).
