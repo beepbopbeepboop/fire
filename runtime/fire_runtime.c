@@ -1664,6 +1664,22 @@ void mojo_list_set_kinds(MojoList *l, const char *kinds)
 void mojo_list_set_kinds_uniform(MojoList *l, char kind)
 {
     if (!l || l->len <= 0) return;
+    /* A per-slot row that already describes MORE THAN ONE kind is fact:
+     * a heterogeneous literal really does hold ints beside strings/None.
+     * A uniform annotation is a GUESS from one parameter's static type and
+     * must not erase it — otherwise the string slots get read as raw ints
+     * (printing addresses) and `.count("")` / `in` compare the wrong things
+     * (containers/09). A row with one kind, or none at all, is unchanged. */
+    const char *_old = mojo_list_get_kinds(l);
+    if (_old) {
+        char _first = '\0';
+        int _mixed = 0;
+        for (int64_t _i = 0; _i < l->len && _old[_i]; _i++) {
+            if (_first == '\0') _first = _old[_i];
+            else if (_old[_i] != _first) { _mixed = 1; break; }
+        }
+        if (_mixed) return;
+    }
     char *k = (char *)malloc(l->len + 1);
     if (!k) return;
     memset(k, kind, l->len);
