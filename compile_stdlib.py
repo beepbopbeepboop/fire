@@ -23,7 +23,7 @@ import cas
 
 _GCC = find_gcc()
 _RUNTIME_INC = str(Path(__file__).parent / 'runtime')
-_GCC_FLAGS = ('-fgimple', f'-I{_RUNTIME_INC}', '-fsyntax-only', '-D__MOJO_STDLIB_MODE__')
+_GCC_FLAGS = ('-fgimple', '-O1', f'-I{_RUNTIME_INC}', '-fsyntax-only', '-D__MOJO_STDLIB_MODE__')
 
 # In-process L1 cache for GCC syntax-check results (key -> (rc, stderr)).
 # Each worker process has its own copy; CAS (L2) is shared.

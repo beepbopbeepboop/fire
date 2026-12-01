@@ -851,6 +851,9 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
         for s in node.then_body:
             gen.gen_stmt(s)
         gen._close_block_scope(_bscope)
+        # If the taken branch has a top-level ReturnStmt, the function ends here
+        if any(isinstance(s, ReturnStmt) for s in node.then_body):
+            gen._function_ended = True
         return
     if val == 0:
         # Try each elif branch before falling to else
@@ -861,6 +864,9 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
                 for s in elif_body:
                     gen.gen_stmt(s)
                 gen._close_block_scope(_bscope)
+                # If the taken elif branch has a top-level ReturnStmt, the function ends here
+                if any(isinstance(s, ReturnStmt) for s in elif_body):
+                    gen._function_ended = True
                 return
             if elif_val == 0:
                 continue
@@ -4665,6 +4671,8 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         gen._cattr_restore_begin(node.body)
         for stmt in node.body:
             gen.gen_stmt(stmt)
+            if getattr(gen, '_function_ended', False):
+                break
         gen._emit_fallthrough_frees(node)
         gen._cattr_restore_fallthrough(node)
         gen._cattr_restore_end()
@@ -6347,6 +6355,8 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     try:
         for stmt in node.body:
             gen.gen_stmt(stmt)
+            if getattr(gen, '_function_ended', False):
+                break
     finally:
         gen._in_struct_method_body = getattr(gen, '_in_struct_method_body', 0) - 1
         if _is_custom_self:

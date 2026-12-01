@@ -1429,6 +1429,11 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
             _dv = _eval_dtype_predicate(_dn, _dm)
             if _dv is not None:
                 return _dv
+    # CompilationTarget predicate methods: `CompilationTarget.has_sse4()`, etc.
+    # These fold to host constants for the current build host.
+    _ct_pred = _eval_compilation_target_pred(node)
+    if _ct_pred is not None:
+        return _ct_pred
     # The same predicate reached through a chained dot-value: `.float64.is_unsigned()`.
     # Without this the condition reads CONST_UNKNOWN, BOTH arms are emitted, and
     # `max_finite[.float64]` put `~Scalar[.float64](0)` -- a bit-complement on a

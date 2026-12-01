@@ -248,6 +248,7 @@ def _reset_func(gen, body: list = None, params: list = None,
             gimple_lambdareduce.reducible_lambdas(gen)
     gen.bb_counter   = 2
     gen.temp_counter = 0
+    gen._function_ended = False
     # The TEMP tables are reset HERE rather than left to the feature-level
     # resets because `temp_counter` is: temp names repeat across functions, so
     # an entry a previous function left behind is read as THIS function's, and
@@ -696,7 +697,7 @@ def _reset_func(gen, body: list = None, params: list = None,
     # always deliberately been non-`__GIMPLE` (LENIENT) already, so
     # this flag only matters for the two `__GIMPLE`-tagged code
     # paths.
-    gen._func_used_setjmp: bool = False
+    gen._func_used_setjmp: bool = getattr(gen, '_stdlib_mode', False)
     gen.func_ret_type: str             = ''
     # The Mojo-level return ANNOTATION ('String', 'Bool', ...), kept
     # beside func_ret_type's C spelling: the return-arm check needs to
@@ -8275,6 +8276,119 @@ def _elaborate_overload_call(gen, node: gimple_ctypes.CallExpr):
     return gen._emit_generic_instantiation(info, arg_pairs)
 
 
+def _lower_inline_asm(gen, node: gimple_ctypes.CallExpr, arg_vals: list[str], arg_types: list[str],
+                       attr_members: list[str], named_attrs: dict[str, object]):
+    """Lower __mlir_op.`pop.inline_asm` to GCC inline assembly.
+
+    The call structure from stdlib's inlined_assembly:
+      __mlir_op.`pop.inline_asm`[
+          _type=result_type,
+          assembly="asm template with $0, $1 for operands",
+          constraints="LLVM-style constraint string",
+          hasSideEffects=bool,
+          isStackAligned=bool,
+      ](loaded_pack)
+
+    The MLIR op attributes carry: asm (string), constraints (string), hasSideEffects (bool).
+    The result_type comes from _type attribute. The operand values come from loaded_pack.
+    """
+    # Extract the asm template, constraints, has_side_effect from attributes
+    asm_template = None
+    constraints = ""
+    has_side_effect = True
+
+    # Debug: print what we received
+    print(f'DEBUG: _lower_inline_asm called: attr_members={attr_members}, named_attrs={named_attrs}, arg_vals={arg_vals}, arg_types={arg_types}', flush=True)
+    gimple_ctypes._debug_note(f'_lower_inline_asm called: attr_members={attr_members}, named_attrs={named_attrs}, arg_vals={arg_vals}, arg_types={arg_types}')
+
+    for attr in attr_members:
+        kind, val = gimple_ctypes.mlir.parse_attr(attr)
+        if kind == 'raw':
+            if attr.startswith('assembly='):
+                # The asm string is passed as an attribute: assembly="..."
+                asm_template = attr.split('=', 1)[1].strip().strip('"')
+            elif attr.startswith('constraints='):
+                constraints = attr.split('=', 1)[1].strip().strip('"')
+            elif attr.startswith('hasSideEffects='):
+                has_side_effect = attr.split('=', 1)[1].strip().lower() == 'true'
+
+    # Fallback: try to get from named_attrs (parsed attribute values)
+    if asm_template is None:
+        asm_template = named_attrs.get('assembly', named_attrs.get('asm', ''))
+    if constraints == "":
+        constraints = named_attrs.get('constraints', '')
+    if 'hasSideEffects' in named_attrs:
+        has_side_effect = named_attrs['hasSideEffects']
+
+    # Determine result type from _type attribute
+    result_type = 'void'
+    if '_type' in named_attrs:
+        type_val = named_attrs['_type']
+        if type_val is not None and type_val != 'None':
+            result_type = gen._resolve_type(type_val)
+    elif hasattr(node, 'type_ann') and node.type_ann:
+        result_type = gen._resolve_type(node.type_ann)
+
+    gimple_ctypes._debug_note(f'_lower_inline_asm: asm_template={asm_template}, constraints={constraints}, has_side_effect={has_side_effect}, result_type={result_type}')
+
+    if asm_template is None:
+        build.raw(gen, '  /* inline_asm: no asm template found */')
+        if result_type != 'void':
+            dummy = gen._new_temp(result_type)
+            build.assign(gen, dummy, '(int64_t)0', '  /* dummy return from inline asm */')
+            return result_type, dummy
+        return 'void', ''
+
+    # Parse constraints: split by comma
+    constraint_parts = [c.strip() for c in constraints.split(',')] if constraints else []
+    output_constraints = [c for c in constraint_parts if c.startswith('=')]
+    input_constraints = [c for c in constraint_parts if not c.startswith('=')]
+
+    # Determine number of output operands
+    num_outputs = len(output_constraints) if output_constraints else (1 if result_type != 'void' else 0)
+    num_inputs = len(arg_vals)
+
+    # Convert $N to %N for GCC (outputs first, then inputs)
+    gcc_asm = asm_template
+    for i in range(num_outputs + num_inputs):
+        gcc_asm = gcc_asm.replace(f'${i}', f'%{i}')
+
+    # Build GCC inline asm
+    volatile = 'volatile' if has_side_effect else ''
+
+    if result_type != 'void':
+        out_var = gen._new_temp(result_type)
+        out_constraint = output_constraints[0] if output_constraints else '=r'
+        # Keep the "=" prefix for GCC output constraint
+        output_operands = f'"{out_constraint}" ({out_var})'
+    else:
+        out_var = None
+        output_operands = ''
+
+    # Input operands
+    input_operands = []
+    for i, (val, typ) in enumerate(zip(arg_vals, arg_types)):
+        if i < len(input_constraints):
+            constr = input_constraints[i]
+        else:
+            constr = 'r'
+        input_operands.append(f'"{constr}" ({val})')
+    input_operands_str = ', '.join(input_operands)
+
+    if output_operands:
+        asm_stmt = f'__asm__ {volatile}("{gcc_asm}" : {output_operands} : {input_operands_str} : );'
+        build.raw(gen, asm_stmt)
+        gimple_ctypes._debug_note(f'_lower_inline_asm: emitted: {asm_stmt}')
+        if out_var:
+            return result_type, out_var
+        return 'void', ''
+    else:
+        asm_stmt = f'__asm__ {volatile}("{gcc_asm}" : : {input_operands_str} : );'
+        build.raw(gen, asm_stmt)
+        gimple_ctypes._debug_note(f'_lower_inline_asm: emitted: {asm_stmt}')
+        return 'void', ''
+
+
 def _maybe_lower_mlir_op(gen, node: gimple_ctypes.CallExpr):
     """Lower a ``__mlir_op.\\`dialect.op\\`[attrs](args)`` call via mlir.py.
 
@@ -8282,6 +8396,7 @@ def _maybe_lower_mlir_op(gen, node: gimple_ctypes.CallExpr):
     a ``SubscriptExpr`` wrapping that member (the ``[...]`` attribute params).
     Returns ``(ctype, val)`` if handled, else ``None`` so normal dispatch runs.
     """
+    gimple_ctypes._debug_note(f'_maybe_lower_mlir_op: called for {node}')
     func = node.func
     attr_members: list[str] = []
     named_attrs: dict[str, object] = {}   # param name → literal value (when an __mlir_attr)
@@ -8329,6 +8444,11 @@ def _maybe_lower_mlir_op(gen, node: gimple_ctypes.CallExpr):
     arg_vals = [_ap[1] for _ap in arg_pairs]
     arg_types = [_ap[0] for _ap in arg_pairs]
     op_name = gimple_ctypes.mlir.unwrap(func.member)
+
+    # Handle pop.inline_asm specially - emit GCC inline assembly
+    if op_name == 'pop.inline_asm':
+        print(f'DEBUG: _maybe_lower_mlir_op: handling pop.inline_asm', flush=True)
+        return _lower_inline_asm(gen, node, arg_vals, arg_types, attr_members, named_attrs)
 
     # GIMPLE type discipline (bool.mojo gate regression, bugs/gate-stdlib-
     # syntax.md): a checked (__GIMPLE) body is rejected by gcc the moment a
@@ -10239,7 +10359,7 @@ def _is_may_hold_float_param(gen, node) -> bool:
         # Key test first, then the set: `.get(_cf)` of a miss is the boxed None
         # word on the self-hosted path, which is truthy and answered `True` for
         # every parameter of every function (`a + 1` lowered to nothing).
-        _names = _as_dict(getattr(gen, '_int64_may_hold_float', {}))
+        _names = _as_dict(gen._int64_may_hold_float)
         _cf = _as_str(getattr(gen, 'current_func_name', '') or '')
         if _cf not in _names:
             return False
@@ -10402,7 +10522,7 @@ def _box_float_call_args(gen, callee: str, arg_pairs: list) -> list:
     position `i` is parameter `_func_param_names[callee][i]`. Every other pair
     passes through unchanged, and a callee with no such slot returns the list
     as it came in."""
-    _all_names = _as_dict(getattr(gen, '_int64_may_hold_float', {}))
+    _all_names = _as_dict(gen._int64_may_hold_float)
     if _as_str(callee) not in _all_names:
         return arg_pairs
     _names = _as_set(_all_names[_as_str(callee)])

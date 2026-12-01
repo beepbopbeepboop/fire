@@ -3036,15 +3036,63 @@ static int _mojo_in_static_image(uint64_t u, int ro_only)
 #endif
 }
 
+/* Stack bounds detection for Linux. Reads /proc/self/maps once at startup
+ * to find the stack mapping and caches its bounds. This is used to avoid
+ * calling malloc_usable_size on stack addresses, which would segfault. */
+#if defined(__linux__)
+static uint64_t _mojo_stack_lo = 0;
+static uint64_t _mojo_stack_hi = 0;
+static int _mojo_stack_bounds_init = 0;
+
+static void _mojo_init_stack_bounds(void)
+{
+    if (_mojo_stack_bounds_init) return;
+    _mojo_stack_bounds_init = 1;
+
+    FILE *f = fopen("/proc/self/maps", "r");
+    if (!f) return;
+
+    char line[512];
+    while (fgets(line, sizeof(line), f)) {
+        /* Look for the stack mapping: ends with " [stack]" */
+        char *stack_marker = strstr(line, " [stack]");
+        if (stack_marker) {
+            /* Parse the address range: "start-end perms ..." */
+            uint64_t lo, hi;
+            if (sscanf(line, "%" SCNx64 "-%" SCNx64, &lo, &hi) == 2) {
+                _mojo_stack_lo = lo;
+                _mojo_stack_hi = hi;
+            }
+            break;
+        }
+    }
+    fclose(f);
+}
+
+static int _mojo_is_stack_addr(uint64_t u)
+{
+    _mojo_init_stack_bounds();
+    return (_mojo_stack_lo != 0 && u >= _mojo_stack_lo && u < _mojo_stack_hi);
+}
+#else
+static int _mojo_is_stack_addr(uint64_t u)
+{
+    (void)u;
+    return 0;
+}
+#endif
+
 /* The size of the live heap block holding `u`, or 0 if `u` is not one. The
  * one call site for the size API. On Linux an address inside a loaded image
- * is refused before the call (see _mojo_in_static_image). Stack and mmap
- * addresses are not refused on Linux: that gap existed before the .rodata
- * crash and is unchanged here. */
+ * is refused before the call (see _mojo_in_static_image). Stack addresses
+ * are also refused: they pass the pointer-shape test but are not heap
+ * allocations, and malloc_usable_size would crash on them. */
 static size_t _mojo_heap_block_size(uint64_t u)
 {
 #if defined(__linux__)
     if (_mojo_in_static_image(u, 0)) return 0;
+    /* Stack addresses: avoid calling malloc_usable_size on them. */
+    if (_mojo_is_stack_addr(u)) return 0;
     /* String literals in .rodata are registered in _reg_str. They pass the
      * shape/alignment checks but are not heap allocations, so
      * malloc_usable_size would crash. Reject them early. */

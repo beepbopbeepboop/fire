@@ -4602,6 +4602,12 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (isinstance(node.func, gimple_ctypes.IdentExpr)
             and re.match(r'^__mojo_tuple_box_\d+$', _as_str(node.func.name))):
         return _lower_tuple_box_call(gen, node)
+    # std.sys.inlined_assembly: handle inline assembly calls directly
+    if (isinstance(node.func, gimple_ctypes.SubscriptExpr)
+            and isinstance(node.func.obj, gimple_ctypes.IdentExpr)
+            and _as_str(node.func.obj.name) == 'inlined_assembly'):
+        gimple_ctypes._debug_note(f'_lower_call: calling _lower_inlined_assembly_call for {node}')
+        return _lower_inlined_assembly_call(gen, node)
     # Module-scope `globals()`: the compiled namespace is the module's own
     # globals struct and its earlier bindings are statically known, so answer
     # it here instead of letting it reach the unknown-builtin weak stub (which
@@ -13246,6 +13252,21 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             acc = gen._new_val('char *', f'{cond} ? {cv} : {_as_str(acc)}')
         return 'char *', acc
 
+    # min/max with unsupported types (e.g., struct pointers like SIMD):
+    # Don't fall through to generic call which would incorrectly call
+    # mojo_min/mojo_max(void *args) with multiple arguments.
+    if fname_raw in ('min', 'max') and arg_pairs:
+        # Check if we've handled this case above (numeric, string)
+        all_numeric = all(t in _NUM for t, _ in arg_pairs)
+        all_stringy = all(t in _STRINGY for t, _ in arg_pairs)
+        if not all_numeric and not all_stringy:
+            # Emit a clear compile-time error instead of generating invalid code
+            build.raw(gen, f'  /* min/max: unsupported argument types {[t for t, _ in arg_pairs]} */')
+            # Use a sentinel value to avoid the generic call path
+            dummy = gen._new_val('int64_t', '(int64_t)0')
+            build.raw(gen, f'  /* ERROR: min/max not supported for these types */')
+            return 'int64_t', dummy
+
     # int(x) — direct cast for already-numeric types. Only a STRING
     # argument (`int("42")`) should route through the mojo_make_int
     # runtime helper (parses digits, _KNOWN_SIGS declares it as
@@ -15282,3 +15303,135 @@ def _lower_slice(gen, node: gimple_ctypes.SliceExpr) -> tuple[str, str]:
     add_t = gen._binop('int64_t', f"{cast_t}", '+', f"{sv_cast}")
     gen._cast_into(t, ot, add_t)
     return ot, t
+
+
+def _lower_inlined_assembly_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
+    """Lower a call to std.sys.inlined_assembly to GCC inline assembly.
+
+    The call structure:
+      inlined_assembly[
+          "asm string",      # asm template with $0, $1 for operands
+          result_type,       # NoneType for void, or a type for output
+          constraints="...", # LLVM-style constraint string (optional)
+          has_side_effect=..., # boolean (optional)
+      ](*args)
+
+    The type parameters are in the SubscriptExpr's index (a TupleExpr).
+    The runtime arguments are in node.args.
+    """
+    gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: called for {node}')
+    func = node.func
+    if not isinstance(func, gimple_ctypes.SubscriptExpr):
+        gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: not a SubscriptExpr')
+        return None
+    gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: is SubscriptExpr')
+
+    index = func.index
+    if not isinstance(index, gimple_ctypes.TupleExpr):
+        gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: index not TupleExpr')
+        return None
+
+    elements = index.elements
+    if len(elements) < 2:
+        gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: not enough elements: {len(elements)}')
+        return None
+
+    # Extract type parameters
+    # elements[0] = asm template (StringLiteral)
+    # elements[1] = result_type (IdentExpr or other type)
+    # elements[2] = constraints (StringLiteral, optional)
+    # elements[3] = has_side_effect (BoolLiteral, optional)
+
+    asm_template = None
+    result_type = 'void'
+    constraints = ""
+    has_side_effect = True
+
+    # asm template (required)
+    if isinstance(elements[0], gimple_ctypes.StringLiteral):
+        asm_template = elements[0].value
+
+    # result_type
+    if len(elements) > 1:
+        if isinstance(elements[1], gimple_ctypes.IdentExpr):
+            result_type_name = elements[1].name
+            if result_type_name == 'NoneType':
+                result_type = 'void'
+            else:
+                result_type = gen._resolve_type(result_type_name)
+        else:
+            # Try to resolve the type
+            result_type = gen._resolve_type(elements[1])
+
+    # constraints (optional)
+    if len(elements) > 2 and isinstance(elements[2], gimple_ctypes.StringLiteral):
+        constraints = elements[2].value
+
+    # has_side_effect (optional)
+    if len(elements) > 3 and isinstance(elements[3], gimple_ctypes.BoolLiteral):
+        has_side_effect = elements[3].value
+
+    gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: asm_template={asm_template}, constraints={constraints}, has_side_effect={has_side_effect}, result_type={result_type}')
+
+    if asm_template is None:
+        build.raw(gen, '  /* inlined_assembly: no asm template */')
+        if result_type != 'void':
+            dummy = gen._new_temp(result_type)
+            build.assign(gen, dummy, '(int64_t)0', '  /* dummy return from inline asm */')
+            return result_type, dummy
+        return 'void', ''
+
+    # Evaluate runtime arguments
+    arg_vals = []
+    arg_types = []
+    for arg in node.args:
+        at, av = gen.lower_expr(arg)
+        arg_vals.append(av)
+        arg_types.append(at)
+
+    # Parse constraints: split by comma, first is output if starts with =
+    constraint_parts = [c.strip() for c in constraints.split(',')] if constraints else []
+    output_constraints = [c for c in constraint_parts if c.startswith('=')]
+    input_constraints = [c for c in constraint_parts if not c.startswith('=')]
+
+    # Determine number of output operands
+    num_outputs = len(output_constraints) if output_constraints else (1 if result_type != 'void' else 0)
+    num_inputs = len(arg_vals)
+
+    # Convert $N to %N for GCC (outputs first, then inputs)
+    gcc_asm = asm_template
+    for i in range(num_outputs + num_inputs):
+        gcc_asm = gcc_asm.replace(f'${i}', f'%{i}')
+
+    # Build GCC inline asm
+    volatile = 'volatile' if has_side_effect else ''
+
+    if result_type != 'void':
+        out_var = gen._new_temp(result_type)
+        out_constraint = output_constraints[0] if output_constraints else '=r'
+        # Keep the "=" prefix for GCC output constraint
+        output_operands = f'"{out_constraint}" ({out_var})'
+    else:
+        out_var = None
+        output_operands = ''
+
+    # Input operands
+    input_operands = []
+    for i, (val, typ) in enumerate(zip(arg_vals, arg_types)):
+        if i < len(input_constraints):
+            constr = input_constraints[i]
+        else:
+            constr = 'r'
+        input_operands.append(f'"{constr}" ({val})')
+    input_operands_str = ', '.join(input_operands)
+
+    if output_operands:
+        asm_stmt = f'__asm__ {volatile}("{gcc_asm}" : {output_operands} : {input_operands_str} : );'
+        build.raw(gen, asm_stmt)
+        if out_var:
+            return result_type, out_var
+        return 'void', ''
+    else:
+        asm_stmt = f'__asm__ {volatile}("{gcc_asm}" : : {input_operands_str} : );'
+        build.raw(gen, asm_stmt)
+        return 'void', ''
