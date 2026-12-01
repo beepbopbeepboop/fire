@@ -4229,6 +4229,10 @@ def _gen_stmt_ReturnStmt(gen, node):
             gen._ret(tmp)
         else:
             gen._ret(f"{v}")
+        # If this ReturnStmt is at the top level of the function body (not nested
+        # inside any block), the function ends here.
+        if not gen._block_scope_frames:
+            gen._function_ended = True
 
 
 def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
