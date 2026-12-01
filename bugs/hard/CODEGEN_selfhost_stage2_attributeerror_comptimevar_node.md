@@ -156,3 +156,37 @@ this tree carries the stale partial artifacts (`stage1/fire.ci` 604 KB,
 no `stage2/mojo`), so it cannot be measured here. The registry has
 `bootstrap-verify` and `bootstrap-validate` in `[gate, bootstrap]` with no
 `expect=`/`disabled=` marker.
+
+## Status 2026-12-01 (later): the chain behind `fire_compiler.py`'s 0-byte `.ci`
+
+Dumping `fire_compiler.py` with the compiled compiler exposed three defects in
+sequence; the first two are fixed and the third is the live one.
+
+1. **SIGSEGV in the `.ast` repr** — the parser's implicit-tuple reassignment
+   join (`yield 1, 2`). Fixed (`2688d7764`): a separate local at all four sites
+   (`_parse_yield_expr`, `_parse_var_decl` x2, `_parse_type_ann`).
+2. **`TypeError: argument is not iterable`** from
+   `_gmp_generator_returning_methods`' nested `_mro` closure: a captured dict
+   came back as a word, so `name not in _sdef_by` became `mojo_word_contains`.
+   Fixed (`db3d2c040`) by hoisting `_mro`/`_find_method` to module level with
+   their maps as parameters (lldb: `mojo_word_contains` <-
+   `_gmp_generator_returning_methods__mro`).
+3. **`KeyError: 0` from `coro._generator_tuple_slots`** — the live blocker.
+   lldb: `mojo_dict_subscript_str` <- `_generator_tuple_slots`, and a
+   `MOJO_DEBUG` note shows the offending kind is the INTEGER 0:
+   `_KIND_TO_SLOT_CTYPE[k]` with `k == 0`. So `_generator_tuple_unify` produced
+   a kind of 0, i.e. `_tuple_slot_kind`/`_yield_kind` (or the `_static_env`
+   entry it reads) answered an integer where one of 'w'/'i'/'b'/'p'/'d'/None
+   was expected.
+
+   A `.get(k, 'int64_t')` fallback was tried and REVERTED: it turns the
+   `KeyError` into a compile that proceeds with an erased slot for a value the
+   analysis could not classify, and the next thing the binary does on
+   `fire_compiler.py` is SIGSEGV deeper in the generator lowering. So the fix
+   belongs at the producer of the 0, not at the table lookup. Next round: print
+   the element expression and the `_static_env` entry alongside the 0 in
+   `_tuple_slot_kind` (a `MOJO_DEBUG` note), find the boxed read, and fix that.
+
+A 0-byte `.ci` with exit 0 is the silent shape the dumps fanout's own comment
+warns about, so this must be fixed before criterion 1 can be called met for
+`fire_compiler.py` — the other 33 inputs dump real `.ci` files.
