@@ -590,3 +590,39 @@ VARIADIC type-parameter list, an `out` parameter, and a `TypeList._concat`
 comptime type argument together -- a generic-elaboration feature, not a
 naming/reference fix. That is the next step for this doc; the probes file stays
 as its Done-when until it lands.
+
+## 2026-12-01 (later): compile_stdlib is 608/2, and the two are declaration-vs-call type mismatches
+
+Re-measured after recompiling the modules fresh (the earlier `606/4` was two real
+failures plus two STALE `.ci` artifacts — the arity failure filed as
+`CODEGEN_erased_def_param_handle_not_passed` does not reproduce: the current
+compiler's `std/simd.mojo` and `std/python/bindings.mojo` emit **zero** one-arg
+self-calls and gcc accepts them; that doc is deleted):
+
+    python3 compile_stdlib.py -> 608 passed / 2 failed (0 expected)
+      std/collections/string/iterators.mojo:599:81
+        passing argument 1 of '..._grapheme_break__reset_grapheme_state_to_other_de8baa'
+        makes integer from pointer without a cast   (also :607, ..._is_grapheme_break_5d88b0)
+      std/memory/pointer.mojo:1429:8
+        assignment to 'int64_t *' from incompatible pointer type 'Pointer *'
+        (also :1441)
+
+Both are the private-struct / erased-word split this doc's part 7 describes, now
+in the DECLARATION-vs-CALL direction rather than the symbol-name direction:
+
+- the calls are coerced against `gen.func_param_types[fname]`, which here holds
+  the DEFINER's typed signature (`_GraphemeBreakState *`), so `_emit_call`'s
+  coercion loop sees pointer-vs-pointer and emits no cast;
+- the extern the same TU declares spells the parameter as the erased
+  `int64_t` word (the documented policy for a struct private to the definer),
+  so gcc sees a pointer argument in an integer slot.
+
+`pointer.mojo:1429` is the same split without a call: a `Pointer *` value
+assigned to a slot declared `int64_t *`.
+
+Next: make the call-site coercion use the SAME parameter list as the emitted
+extern (`_mangled_signature_ctypes` / the `int64_t`-erased view) instead of
+`func_param_types`' definer spelling, so a pointer argument is cast through
+`void *` into the word — the arm that already does exactly that
+(`_emit_call`'s `is_word(ptype) and ends_in_star(actual_atype)` branch) is being
+skipped only because `ptype` is the un-erased spelling.
