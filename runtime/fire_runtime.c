@@ -10371,6 +10371,143 @@ MojoSet *mojo_set_difference(MojoSet *a, MojoSet *b) {
     return out;
 }
 
+/* ── Set methods whose argument is ANY iterable ────────────────────────────
+ * Python's `set.union`/`intersection`/`difference`/`issubset`/`isdisjoint`
+ * accept any iterable, and a `{...}` literal argument is only the common
+ * case: `a.union([10, 1])` and `a.difference("xy")` are ordinary. The
+ * comparisons themselves are the tag-aware probes the operator forms above
+ * use (`union` etc. take a MojoSet*), so the only new work is turning the
+ * argument into one. Before this, every one of these methods fell through
+ * `_lower_set_method`'s unknown-method stub and answered the literal 0 —
+ * `print(a.issubset({1, 2, 3, 4}))` printed `0` where CPython prints
+ * `True` (containers/25). */
+
+/* One entry of `e`'s own domain, probed against `s`, WITHOUT inserting:
+ * `_set_slot_*_tag` is find-OR-INSERT, so the tag of the slot it returns is
+ * what says "found" (see mojo_set_contains_bytes' note). */
+static int _set_contains_entry(MojoSet *s, _SetSlot *e)
+{
+    if (!s || !e) return 0;
+    if (e->tag == 0) return mojo_set_contains_int(s, e->val_i);
+    if (e->tag == 1) return mojo_set_contains_str(s, e->val_s);
+    int64_t idx = _set_slot_str_tag(s, e->val_s ? e->val_s : "", e->tag);
+    return idx >= 0 && s->slots[idx].tag == e->tag;
+}
+
+/* Every element of `v` as a fresh MojoSet: a MojoSet* is copied, a list or
+ * tuple contributes each slot under its own kind, and a str contributes its
+ * one-character strings (Python's `set("ab")`). A `bytes` contributes its
+ * bytes' integer values, as iteration does. */
+MojoSet *mojo_set_from_iterable(int64_t v)
+{
+    MojoSet *out = mojo_set_new();
+    if (!v) return out;
+    if (mojo_is_registered_set(v)) {
+        mojo_set_update(out, (MojoSet *)(intptr_t)v);
+        return out;
+    }
+    if (mojo_is_registered_list(v)) {
+        MojoList *l = (MojoList *)(intptr_t)v;
+        for (int64_t i = 0; i < l->len; i++) {
+            char k = mojo_list_slot_kind(l, i);
+            int64_t w = l->data[i];
+            if (k == 'p') mojo_set_add_str(out, (char *)(intptr_t)w);
+            else if (k == MOJO_KIND_BYTES) {
+                /* The bytes object only needs to key the slot; the runtime has
+                 * no `mojo_bytes_free` (see its note at the bytes block), so
+                 * the copy lives on the heap like every other temporary. */
+                mojo_set_add_bytes(out, mojo_bytes_from_cstr((char *)(intptr_t)w));
+            }
+            else if (k == MOJO_KIND_NONE) mojo_set_add_none(out);
+            else mojo_set_add_int(out, w);
+        }
+        return out;
+    }
+    if (mojo_is_registered_bytes(v)) {
+        MojoBytes *b = (MojoBytes *)(intptr_t)v;
+        for (int64_t i = 0; i < mojo_bytes_len(b); i++)
+            mojo_set_add_int(out, mojo_bytes_get(b, i));
+        return out;
+    }
+    if (mojo_boxed_is_str(v)) {
+        MojoList *chars = mojo_str_chars((char *)(intptr_t)v);
+        for (int64_t i = 0; i < chars->len; i++)
+            mojo_set_add_str(out, (char *)(intptr_t)chars->data[i]);
+        mojo_list_free(chars);
+        return out;
+    }
+    /* A non-iterable (or a word of a kind this runtime cannot classify): the
+     * one-element set, which is what `{x}` means and keeps the common
+     * `x in {y}` shape working. */
+    mojo_set_add_int(out, v);
+    return out;
+}
+
+int mojo_set_is_subset_iter(MojoSet *a, int64_t v)
+{
+    MojoSet *b = mojo_set_from_iterable(v);
+    int r = 1;
+    for (int64_t i = 0; a && i < a->cap; i++) {
+        if (a->slots[i].tag == -1) continue;
+        if (!_set_contains_entry(b, &a->slots[i])) { r = 0; break; }
+    }
+    mojo_set_free(b);
+    return r;
+}
+
+/* `a.issuperset(x)` is `x ⊆ a`: the same scan with the sides swapped. */
+int mojo_set_is_superset_iter(MojoSet *a, int64_t v)
+{
+    MojoSet *b = mojo_set_from_iterable(v);
+    int r = 1;
+    for (int64_t i = 0; b && i < b->cap; i++) {
+        if (b->slots[i].tag == -1) continue;
+        if (!_set_contains_entry(a, &b->slots[i])) { r = 0; break; }
+    }
+    mojo_set_free(b);
+    return r;
+}
+
+int mojo_set_is_disjoint_iter(MojoSet *a, int64_t v)
+{
+    MojoSet *b = mojo_set_from_iterable(v);
+    int r = 1;
+    for (int64_t i = 0; a && i < a->cap; i++) {
+        if (a->slots[i].tag == -1) continue;
+        if (_set_contains_entry(b, &a->slots[i])) { r = 0; break; }
+    }
+    mojo_set_free(b);
+    return r;
+}
+
+/* `a.union(x)` / `a.intersection(x)` / `a.difference(x)` for any iterable x.
+ * The result is a NEW set (Python's methods do not mutate the receiver); the
+ * temporary the iterable is materialized into is freed here, so the call site
+ * has only the result to own. */
+MojoSet *mojo_set_union_iter(MojoSet *a, int64_t v)
+{
+    MojoSet *b = mojo_set_from_iterable(v);
+    MojoSet *out = mojo_set_union(a, b);
+    mojo_set_free(b);
+    return out;
+}
+
+MojoSet *mojo_set_intersection_iter(MojoSet *a, int64_t v)
+{
+    MojoSet *b = mojo_set_from_iterable(v);
+    MojoSet *out = mojo_set_intersection(a, b);
+    mojo_set_free(b);
+    return out;
+}
+
+MojoSet *mojo_set_difference_iter(MojoSet *a, int64_t v)
+{
+    MojoSet *b = mojo_set_from_iterable(v);
+    MojoSet *out = mojo_set_difference(a, b);
+    mojo_set_free(b);
+    return out;
+}
+
 MojoSet *mojo_set_copy(MojoSet *s) {
     MojoSet *out = mojo_set_new();
     if (!s) return out;
@@ -11434,6 +11571,14 @@ int mojo_word_eq(int64_t a, int64_t b)
     if (a == b) return 1;
     if (mojo_boxed_is_str(a) && mojo_boxed_is_str(b))
         return strcmp((char *)(intptr_t)a, (char *)(intptr_t)b) == 0;
+    /* A BOXED operand: the payload, by the box's own kind — `False == 0`,
+     * `1.0 == 1`, `None == None`, a str box against a bare string. The plain
+     * word compare would answer the box's ADDRESS, which made
+     * `{"a": 0, "f": False, ...}["f"] == 0` False (containers/18).
+     * `mojo_box_eq` ends with this function for two unboxed words, so the two
+     * entry points do not recurse. */
+    if (mojo_is_boxed(a) || mojo_is_boxed(b))
+        return mojo_box_eq(a, b);
     return mojo_value_eq(a, b, MOJO_EQ_UNKNOWN);
 }
 
@@ -11481,11 +11626,50 @@ int mojo_box_eq(int64_t a, int64_t b)
     return mojo_word_eq(a, b);
 }
 
+/* `_slot_eq` (the kind-aware word comparison) and `_word_slot_kind` (a
+ * needle's own kind byte) are defined beside the list helpers further down
+ * this file. `mojo_value_eq`'s scalar arm is one more input to the same
+ * table, so it reaches them through these prototypes rather than keeping a
+ * second spelling of "are these two words equal" here. */
+static int _slot_eq(int64_t x, int64_t y, int ea, int eb, char ka, char kb);
+static char _word_slot_kind(int64_t v);
+
 int mojo_value_eq(int64_t a, int64_t b, int elem)
 {
     if (a == b) return 1;
+    /* A CONTAINER carried in a tagged word: a mixed-value dict stores a list
+     * value through the word store, so the read hands back a kind-'l' BOX
+     * (`_dict_slot_boxed`), and `mojo_list_get_boxed` boxes a nested-container
+     * slot the same way. The registry test below only knows the bare pointer,
+     * so unbox the container kind first — `d["c"] == []` answered False for
+     * two empty lists as soon as another entry made the dict's values mixed
+     * (containers/18). Only kind 'l' is unwrapped: a None/str/bool box is a
+     * different value, and `mojo_unbox_plain` would fold None to 0. */
+    if (mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'l')
+        a = ((MojoBox *)(intptr_t)a)->bits;
+    if (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'l')
+        b = ((MojoBox *)(intptr_t)b)->bits;
+    if (a == b) return 1;
     int ka = _value_kind(a), kb = _value_kind(b);
-    if (ka != kb || ka == MOJO_VK_NONE) return 0;
+    if (ka != kb || ka == MOJO_VK_NONE) {
+        /* At least one side is not a registered container — the MIXED-DICT
+         * shape (`d["f"] == 0` where the values are 0/""/[]/None/False): the
+         * words are scalars, and `==` is the per-kind equality `_slot_eq`
+         * already defines (`False == 0` and `1.0 == 1` true, `None` equal to
+         * nothing but itself). Answering 0 for every non-container pair made
+         * `d["f"] == 0` False (containers/18) and `d["d"] == 1` — a
+         * NON-integral counterpart would have been the same answer. */
+        if (ka == MOJO_VK_NONE || kb == MOJO_VK_NONE) {
+            /* A boxed operand is answered by the box's own kind
+             * (`mojo_box_eq`), not by this word table: a box's word is its
+             * ADDRESS, and `_slot_eq` compares slot words. */
+            if (mojo_is_boxed(a) || mojo_is_boxed(b))
+                return mojo_box_eq(a, b);
+            return _slot_eq(a, b, MOJO_EQ_UNKNOWN, MOJO_EQ_UNKNOWN,
+                            _word_slot_kind(a), _word_slot_kind(b));
+        }
+        return 0;
+    }
     /* `elem` is the element code of the side the CODEGEN knew. The erased side
      * gets the same code: it has no static type by definition, and in the
      * shape that reaches here (`an_erased_handle == ["a", "b"]`) it really does

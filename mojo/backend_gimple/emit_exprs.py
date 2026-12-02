@@ -1560,10 +1560,20 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
         # A word of unknown kind (an unannotated parameter, an untyped read)
         # too: `_ensure_bool_cond` asks the runtime for its truth value --
         # `w == 0` called `not {}` False.
+        #
+        # `_dict_read_src` is the FOURTH spelling of "this word's kind is a
+        # runtime fact": a `d[k]` read that `_ensure_bool_cond` already knows
+        # how to answer (it re-reads the entry through the tagged twin and
+        # asks `mojo_truthy_word`). Without this the `not` arm below compared
+        # the raw word with 0, so `not d["b"]` (an empty string, a non-zero
+        # box) was False and only the integer 0 counted — `containers/18`
+        # printed 1 for five falsy entries, and `containers/36`'s
+        # `sum(1 for v in d.values() if not v)` one short.
         if (ot in gen._CONTAINER_LEN_FN or gimple_ctypes.TypeLattice.is_cstr(ot)
                 or (gimple_ctypes.TypeLattice.is_word(ot) and (
                     gen._word_is_dyn(ov) or ov in gen._dyn_word_locals
-                    or ov in getattr(gen, '_cur_untyped_params', ())))):
+                    or ov in getattr(gen, '_cur_untyped_params', ())
+                    or _as_str(ov) in (getattr(gen, '_dict_read_src', None) or {})))):
             # Delegate to _ensure_bool_cond for real Python truthiness
             # (container length / non-empty string), then negate.
             # GIMPLE doesn't accept `!x`; cast-and-compare instead
@@ -6244,8 +6254,22 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # runtime what each word is. The self-hosted compiler's own pattern matcher
     # (`ast_rewriter.match_pattern`'s `term == pat.value`) never matched a
     # literal, so no `os.environ` rewrite ever fired in the binary.
-    if (op in ('==', '!=') and gimple_ctypes.TypeLattice.is_word(lt) and gimple_ctypes.TypeLattice.is_word(rt)
-            and (gen._is_dyn_word(left_node, lv) or gen._is_dyn_word(right_node, rv))):
+    if (op in ('==', '!=')
+            and (gimple_ctypes.TypeLattice.is_word(lt) or gimple_ctypes.TypeLattice.is_word(rt))
+            # The other side must be INTEGER-ish: `word == 0`, `word == flag`.
+            # A word against a `char *` / double keeps its own arm below, whose
+            # rules are the string/float ones.
+            and (gimple_ctypes.TypeLattice.is_c_int(lt)
+                 or gimple_ctypes.TypeLattice.is_bool(lt)
+                 or gimple_ctypes.TypeLattice.is_c_int(rt)
+                 or gimple_ctypes.TypeLattice.is_bool(rt))
+            and (gen._is_dyn_word(left_node, lv) or gen._is_dyn_word(right_node, rv)
+                 or gen._word_may_be_box(_as_str(lv)) or gen._word_may_be_box(_as_str(rv))
+                 # A dict value read whose slot kind is a runtime fact is the
+                 # same question: `{"f": False}["f"] == 0` compared the bool
+                 # box's ADDRESS with 0 and answered False (containers/18).
+                 or _as_str(lv) in (getattr(gen, '_dict_read_src', None) or {})
+                 or _as_str(rv) in (getattr(gen, '_dict_read_src', None) or {}))):
         eq_t = gen._call_expr('int', 'mojo_word_eq', [('int64_t', lv), ('int64_t', rv)])
         t = gen._new_temp('_Bool')
         _cmp = '!= 0' if op == '==' else '== 0'

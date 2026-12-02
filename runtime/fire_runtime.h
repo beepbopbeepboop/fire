@@ -2125,6 +2125,16 @@ int64_t  mojo_set_len(MojoSet *s);
 MojoSet *mojo_set_union(MojoSet *a, MojoSet *b);
 MojoSet *mojo_set_intersection(MojoSet *a, MojoSet *b);
 MojoSet *mojo_set_difference(MojoSet *a, MojoSet *b);
+/* The set methods whose argument is ANY iterable (`a.union([10, 1])`,
+ * `a.issubset(xs)`): the argument is materialized into a set and the operator
+ * form above applied; see the definitions. */
+MojoSet *mojo_set_from_iterable(int64_t v);
+MojoSet *mojo_set_union_iter(MojoSet *a, int64_t v);
+MojoSet *mojo_set_intersection_iter(MojoSet *a, int64_t v);
+MojoSet *mojo_set_difference_iter(MojoSet *a, int64_t v);
+int      mojo_set_is_subset_iter(MojoSet *a, int64_t v);
+int      mojo_set_is_superset_iter(MojoSet *a, int64_t v);
+int      mojo_set_is_disjoint_iter(MojoSet *a, int64_t v);
 MojoSet *mojo_set_copy(MojoSet *s);
 void     mojo_set_update(MojoSet *dst, MojoSet *src);
 void     mojo_set_discard_int(MojoSet *s, int64_t v);

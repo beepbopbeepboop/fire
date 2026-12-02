@@ -3109,6 +3109,22 @@ def _lmc_copy(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[str, str]
     """`x.copy()`.
 
     One arm of `_lower_method_call`, which tests the condition and calls this."""
+    # A BUILTIN CONTAINER's `.copy()` is a real SHALLOW copy — a fresh
+    # container sharing the elements (`d.copy()` leaves two dicts; a later
+    # `dcopy["k"].append(2)` still shares the inner list, exactly as CPython
+    # does). The blanket identity at the end of this function aliased all
+    # three, so `by_copy_method = original.copy(); original[0] = 100` left
+    # `by_copy_method[0]` at 100 (containers/34). These receivers used to be
+    # intercepted by the per-container method dispatch, which
+    # `_lower_method_call` now reaches AFTER this arm, so the copy belongs
+    # here.
+    if len(node.args) == 0 and not getattr(node, 'kwargs', None):
+        if gimple_ctypes.TypeLattice.is_list(ot):
+            return 'MojoList *', gen._rt_call('MojoList *', 'mojo_list_copy', [ov])
+        if gimple_ctypes.TypeLattice.is_dict(ot):
+            return 'MojoDict *', gen._rt_call('MojoDict *', 'mojo_dict_copy', [ov])
+        if gimple_ctypes.TypeLattice.is_set(ot):
+            return 'MojoSet *', gen._rt_call('MojoSet *', 'mojo_set_copy', [ov])
     # A STRUCT-POINTER receiver is NOT an identity: `.copy()` is the
     # Copyable protocol — alloc + copy constructor. The blanket
     # identity was a measured aliasing bug (test_take_copy_
@@ -8046,6 +8062,40 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         return gen._void_call('mojo_set_remove_int', [('MojoSet *', ov), ('int64_t', av64)])
     if method == 'copy':
         return 'MojoSet *', gen._call_expr('MojoSet *', 'mojo_set_copy', [('MojoSet *', ov)])
+    # The iterable-argument methods. Python accepts ANY iterable here (a
+    # `{...}` literal is only the common case), so the argument goes through
+    # `mojo_set_from_iterable` inside the runtime; see the comment there.
+    # Without these arms the call fell to the unknown-method stub below and
+    # answered the literal 0 — `print(a.issubset({1, 2, 3, 4}))` printed `0`
+    # where CPython prints `True` (containers/25), and `a.union([10, 1])`
+    # printed an empty list.
+    if method in ('issubset', 'issuperset', 'isdisjoint') and args:
+        _cn = {'issubset': 'mojo_set_is_subset_iter',
+               'issuperset': 'mojo_set_is_superset_iter',
+               'isdisjoint': 'mojo_set_is_disjoint_iter'}[method]
+        at, av = gen.lower_expr(args[0])
+        _w = gen._to_int64(at, av)
+        # The runtime answers 0/1 (`int`), and a `_Bool` is what the print and
+        # truthiness paths render as `True`/`False` and `not` as a real bool.
+        _r = gen._call_expr('int', _cn, [('MojoSet *', ov), ('int64_t', _w)])
+        return '_Bool', gen._new_val('_Bool', f'{_r} != 0')
+    if method in ('union', 'intersection', 'difference') and args:
+        _cn = {'union': 'mojo_set_union_iter',
+               'intersection': 'mojo_set_intersection_iter',
+               'difference': 'mojo_set_difference_iter'}[method]
+        _acc = gen._call_expr('MojoSet *', _cn, [
+            ('MojoSet *', ov),
+            ('int64_t', gen._to_int64(*gen.lower_expr(args[0])))])
+        # `a.intersection(b, {3})` takes any NUMBER of iterables: fold each
+        # further argument into a fresh result, freeing the one it replaces
+        # (both are runtime-allocated copies, not the receiver).
+        for _ai in range(1, len(args)):
+            _next = gen._call_expr('MojoSet *', _cn, [
+                ('MojoSet *', _acc),
+                ('int64_t', gen._to_int64(*gen.lower_expr(args[_ai])))])
+            gen._rt_void('mojo_set_free', [_acc])
+            _acc = _next
+        return 'MojoSet *', _acc
     if method == 'clear':
         gen._rt_void('mojo_set_clear', [ov])
         return 'int', gen._new_val('int', '0')

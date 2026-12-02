@@ -9191,6 +9191,15 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
             gen._safe_coerce_emit('int64_t', target_type, raw64, _tgt)
         else:
             build.assign(gen, f'{_tgt}', f'(int64_t) {raw64}')
+            # An `int64_t` element of a list whose element kind nothing
+            # recorded is a WORD of unknown kind — the same fact `_gen_for_list`
+            # records for a `for` statement over the same list, and the reason
+            # the two lowerings must agree. `sum(1 for v in d.values() if not v)`
+            # over a dict with str/None/int values read each value as its raw
+            # word and counted only the integer 0, because `not v` compared the
+            # word with 0: `containers/36` answered 3 where CPython answers 4.
+            gen._dyn_word_locals.add(_tgt)
+            gen._dyn_word_locals.add(_as_str(gen0.target))
     gen._gen_compr_append(node, gen0, res, res_type, bb_post)
     gen._loop_tail(idx64, bb_cond, bb_post, bb_after, False)
     # The comprehension is over: the enclosing function's own binding for this

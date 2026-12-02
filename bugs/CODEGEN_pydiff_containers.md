@@ -104,3 +104,28 @@ Closed this round (`19_dict_iter_views`, `24_tuple_list_sort`,
 Still open (13): CRASH 29, 30, 37; ERROR 21, 22; WRONG 05, 15, 16, 18, 23, 25,
 34, 36. `29`/`30`/`37` and `21`/`22` are being worked as separate lanes; the
 dict-key cluster (15, 16, 19 remainder, 36) is the design note above.
+
+## 2026-12-02 round (2): falsy mixed values, set methods, container copy
+
+Closed `18_dict_falsy_values`, `25_set_ops_sorted`, `34_list_copy_independent`,
+`36_dict_membership_views`. Corpus at this point: 33 OK / 42 (3 CRASH, 2 ERROR,
+4 WRONG: 05, 15, 16, 23).
+
+- `18`, `36`: truthiness and equality of a MIXED dict's value. `not d[k]` on a
+  word read now goes through `_ensure_bool_cond` (it consults `_dict_read_src`
+  and re-reads the entry tagged), the `==` word arm covers a dict read / a
+  maybe-box word against an integer (via `mojo_word_eq`), and `mojo_word_eq`
+  delegates a BOXED operand to `mojo_box_eq` (`False == 0`, `1.0 == 1`, `None`
+  only to itself). `mojo_value_eq` unboxes a kind-'l' container word and
+  answers a non-container pair through `_slot_eq`. A comprehension target over
+  a list with no recorded element kind is marked as a word of unknown kind,
+  exactly as `_gen_for_list` already did.
+- `25`: `set.issubset` / `issuperset` / `isdisjoint` / `union` /
+  `intersection` / `difference` fell through `_lower_set_method`'s unknown-method
+  stub and answered the literal 0. They now go through
+  `mojo_set_from_iterable` (a set, list/tuple, str or bytes) + the operator
+  forms; the predicates return `_Bool` so `print` spells True/False.
+- `34`: `x.copy()` on a list/dict/set was the `_lmc_copy` blanket identity, so
+  `by_copy_method = original.copy(); original[0] = 100` left the "copy" at 100.
+  Containers now get `mojo_list_copy` / `mojo_dict_copy` / `mojo_set_copy`
+  (a shallow copy, sharing the elements, as CPython's is).
