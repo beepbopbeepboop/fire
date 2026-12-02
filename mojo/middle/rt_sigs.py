@@ -34,6 +34,7 @@ RT_SIGS: dict[str, list[str]] = {
     'free': ['void', 'void *'],
     'getenv': ['char *', 'char *'],
     'gimple_codegen_compile_to_gimple': ['char *', 'char *', 'int', 'char *'],
+    'heap_malloc': ['void *', 'int64_t'],
     'input': ['char *', 'char *'],
     'int64_t_basename': ['char *', 'char *'],
     'int64_t_expanduser': ['char *', 'char *'],

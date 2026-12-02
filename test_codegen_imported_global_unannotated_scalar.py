@@ -187,7 +187,7 @@ def _run_case(name: str, helper_src: str, main_src: str, want: str,
 
         entry_c = _write(td, 'entry.c', ENTRY_SRC)
         exe = os.path.join(td, 'prog')
-        r = subprocess.run([gcc, '-o', exe, *objs, entry_c, RUNTIME_C],
+        r = subprocess.run([gcc, '-o', exe, *objs, entry_c, RUNTIME_C, '-lm'],
                            capture_output=True, text=True,
                            timeout=COMPILE_TIMEOUT_S)
         assert r.returncode == 0, (

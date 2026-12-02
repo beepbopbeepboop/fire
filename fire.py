@@ -1087,7 +1087,10 @@ def link_executable(objs, exe_file, extra_ldflags=None, cxx=False):
     unaffected — only the final link driver choice changes. Defaults to
     cxx=False (gcc), so build_executable's ordinary all-C link is unchanged."""
     driver = _GXX_BIN if cxx else _GCC_BIN
-    link_cmd = [driver, "-o", exe_file] + list(objs) + list(extra_ldflags or [])
+    # fire_runtime.c uses math functions (pow, rint, nearbyint, floor, fmod, etc.)
+    # so -lm is always needed when linking with the Mojo runtime.
+    ldflags = ['-lm'] + list(extra_ldflags or [])
+    link_cmd = [driver, "-o", exe_file] + list(objs) + ldflags
     return subprocess.run(link_cmd, capture_output=True, text=True)
 
 

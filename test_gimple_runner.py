@@ -79,7 +79,7 @@ def compile_mojo_to_gimple_exe(mojo_src: str, filename: str = '') -> str:
         result = subprocess.run(
             [find_gcc(), '-fgimple',
              f'-I{runtime_dir}',
-             '-o', exe_file, *sources],
+             '-o', exe_file, *sources, '-lm'],
             capture_output=True,
             text=True,
             # A `gcc -fgimple` over one module, and the slowest thing here by

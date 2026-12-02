@@ -235,7 +235,7 @@ def _run_case(files, entry, want, value_read, gcc):
             exe = os.path.join(td, 'prog')
             link = subprocess.run(
                 [gcc, '-o', exe, *objs, entry_c,
-                 str(ROOT / 'runtime' / 'fire_runtime.c')],
+                 str(ROOT / 'runtime' / 'fire_runtime.c'), '-lm'],
                 capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
             if link.returncode != 0:
                 failures.append("link failed (the registered symbol and the "
