@@ -114,7 +114,7 @@ def _dict_val_domain(ctype):
 # same-bare-name collision fix. See the qualified-constructor case in
 # `_lower_method_call` below and `_struct_cname_by_id` in
 # GimpleGen.__init__.
-from mojo.middle.funcs_shared import _ctor_cname_via_module, _resolve_struct_cname
+from mojo.middle.funcs_shared import _ctor_cname_via_module, _resolve_struct_cname, _find_symbol_home_pair
 # The module-member registry and the qualified-receiver resolvers. These were
 # read without being imported here — a NameError on any path that reached
 # them (the `mod.Class` dispatcher, the two-hop module call, the sibling
@@ -4177,7 +4177,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
             # lives in the module the hop names, under the DEFINER's
             # spelling. Resolve both halves through the one hop walk the
             # VALUE spelling uses (`_find_symbol_home_module` with
-            # `want_name`, then the same `_register_sibling_module_member`
+            # `_find_symbol_home_pair`, then the same `_register_sibling_module_member`
             # below), instead of falling through to the
             # `mojo_module_not_compiled` raise for a function that is
             # perfectly compilable.
@@ -4185,8 +4185,8 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
             _mgc_def_name = method_name
             if _mgc_def_count == 0:
                 try:
-                    _mgc_home = gen._find_symbol_home_module(
-                        _mgc_sub_ref, method_name, 'fn', want_name=True)
+                    _mgc_home = _find_symbol_home_pair(
+                        gen, _mgc_sub_ref, method_name, 'fn')
                 except Exception:
                     _mgc_home = None
                 _mgc_home_ref = _as_str(_mgc_home[0]) if _mgc_home else ''

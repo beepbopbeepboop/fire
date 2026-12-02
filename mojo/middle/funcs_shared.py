@@ -1299,13 +1299,12 @@ def register_module_member_function(gen, module_name: str, member_name: str,
     # only in the re-exporting namespace; `impl` exports `double_it`, and
     # the export lookup below — and the mangled symbol `_func_csym` builds
     # from the registered entry — are keyed on the DEFINER's spelling.
-    # `want_name` answers both halves from the same hop walk the module-only
+    # `_find_symbol_home_pair` answers both halves from the same hop walk the module-only
     # question uses, so the two cannot drift.
     _def_name = member_name
     _defining = None
     try:
-        _home = gen._find_symbol_home_module(sub_ref, member_name, 'fn',
-                                             want_name=True)
+        _home = _find_symbol_home_pair(gen, sub_ref, member_name, 'fn')
     except Exception:
         _home = None
     if _home:
@@ -1420,8 +1419,7 @@ def _module_member_home(gen, module_name: str, member_name: str, kind: str):
             if not _defining:
                 return None
             return sub_ref, _as_str(_defining), member_name
-        _home = gen._find_symbol_home_module(sub_ref, member_name, kind,
-                                             want_name=True)
+        _home = _find_symbol_home_pair(gen, sub_ref, member_name, kind)
     except Exception:
         return None
     if not _home or not _as_str(_home[0]):
@@ -1948,7 +1946,18 @@ def _module_defines_symbol(gen, module: str, name: str, kind: str) -> bool:
     return False
 
 def _find_symbol_home_module(gen, module: str, name: str, kind: str, depth: int = 0,
-                              want_abs: bool = False, want_name: bool = False):
+                              want_abs: bool = False) -> str | None:
+    """The module ref that defines `name`: the first half of
+    `_find_symbol_home_pair`'s answer, or None when no reachable module does. See that
+    function for what the ref means and what `want_abs` selects."""
+    _pair = _find_symbol_home_pair(gen, module, name, kind, depth, want_abs)
+    if not _pair:
+        return None
+    return _as_str(_pair[0])
+
+
+def _find_symbol_home_pair(gen, module: str, name: str, kind: str, depth: int = 0,
+                           want_abs: bool = False):
     """The module ref whose own source DIRECTLY defines top-level `name`,
     starting from `module` and following its `from X import name` statements
     transitively (re-export chains). None if no reachable module defines it
@@ -1964,14 +1973,16 @@ def _find_symbol_home_module(gen, module: str, name: str, kind: str, depth: int 
     ref resolved against the IMPORTING module is a different file whenever
     the hop chain is more than one level deep).
 
-    `want_name` answers with `(module, defined_name)` instead of the module
-    alone — the name the walk's LAST hop exported, which differs from the
-    caller's `name` exactly when a re-export RENAMES (`from impl import
-    double_it as dt` binds `dt` locally but the defining module knows the
-    symbol as `double_it`, and both the export lookup and the mangled
-    symbol are keyed on the DEFINER's spelling). The walk itself is the
-    same, which is why this is a mode of this function rather than a
-    second copy of the hop logic.
+    The answer is `(module, defined_name)` — the name the walk's LAST hop
+    exported, which differs from the caller's `name` exactly when a re-export
+    RENAMES (`from impl import double_it as dt` binds `dt` locally but the
+    defining module knows the symbol as `double_it`, and both the export
+    lookup and the mangled symbol are keyed on the DEFINER's spelling) — or
+    the EMPTY tuple when nothing defines it. ONE shape on every path: this used
+    to answer the bare module string unless a flag asked for the
+    pair, so the self-hosted compiler (one C return type per function) read a
+    string through a tuple's slots and crashed (`_module_member_home`).
+    `_find_symbol_home_module` is the module-only view.
 
     Why this exists: the module a client imports a symbol FROM and the
     module that DEFINES it are two different modules whenever the former
@@ -2022,7 +2033,7 @@ def _find_symbol_home_module(gen, module: str, name: str, kind: str, depth: int 
     is a second belt.
     """
     if depth > 5 or not module:
-        return None
+        return ()
     cache = _as_dict(gen._struct_home_cache)
     # String key, not a (kind, module, name) tuple: a 3-tuple set-key
     # coerces to a boxed int64_t on the self-hosted path, so `key in cache`
@@ -2031,18 +2042,16 @@ def _find_symbol_home_module(gen, module: str, name: str, kind: str, depth: int 
     key = kind + '\x1f' + module + '\x1f' + name
     if want_abs:
         key = key + '\x1fabs'
-    if want_name:
-        key = key + '\x1fname'
     if key in cache:
-        return cache[key]
-    cache[key] = None
+        return _as_list(cache[key])
+    cache[key] = ()
     if _module_defines_symbol(gen, module, name, kind):
-        _home = (module, name) if want_name else module
+        _home = (module, name)
         cache[key] = _home
         return _home
     _path, _src, stmts = gen._parsed_import(module)
     if not stmts:
-        return None
+        return ()
     for st in stmts:
         if not isinstance(st, gimple_ctypes.FromImportStmt):
             continue
@@ -2053,19 +2062,15 @@ def _find_symbol_home_module(gen, module: str, name: str, kind: str, depth: int 
             # Recurse with `name` unchanged — a star import never renames —
             # and keep the cycle/depth guards the walk already has.
             sub = gen._abs_module(st.module, module) if st.module.startswith('.') else st.module
-            r = _find_symbol_home_module(gen, sub, name, kind, depth + 1,
-                                         want_abs=want_abs, want_name=want_name)
+            r = _find_symbol_home_pair(gen, sub, name, kind, depth + 1,
+                                       want_abs=want_abs)
             if r:
-                if want_name:
-                    # Both halves through `_as_str`: a tuple read back
-                    # through a recursive call's `object` return is not
-                    # statically a string on the self-hosted path.
-                    _rm = _as_str(r[0])
-                    if not want_abs and st.module.startswith('.'):
-                        _rm = _as_str(st.module)
-                    _raw = (_rm, _as_str(r[1]))
-                else:
-                    _raw = r if want_abs else (st.module if st.module.startswith('.') else r)
+                # Both halves through `_as_str`: a tuple read back through a
+                # recursive call is not statically a string on the self-hosted path.
+                _rm = _as_str(r[0])
+                if not want_abs and st.module.startswith('.'):
+                    _rm = _as_str(st.module)
+                _raw = (_rm, _as_str(r[1]))
                 cache[key] = _raw
                 return _raw
             continue
@@ -2075,8 +2080,8 @@ def _find_symbol_home_module(gen, module: str, name: str, kind: str, depth: int 
             if (alias or nm) != name:
                 continue
             sub = gen._abs_module(st.module, module) if st.module.startswith('.') else st.module
-            r = _find_symbol_home_module(gen, sub, nm, kind, depth + 1,
-                                         want_abs=want_abs, want_name=want_name)
+            r = _find_symbol_home_pair(gen, sub, nm, kind, depth + 1,
+                                       want_abs=want_abs)
             if r:
                 # `r` is the spelling the NEXT hop used to reach the
                 # definition, which for a relative hop is absolute
@@ -2086,18 +2091,15 @@ def _find_symbol_home_module(gen, module: str, name: str, kind: str, depth: int 
                 # differ. `r == sub` (the non-relative, therefore identical
                 # case) is by far the common one and is left untouched. With
                 # `want_abs` the caller asked for the parseable spelling, so
-                # `r` is already the answer. `want_name` answers both halves:
+                # `r` is already the answer. The pair answers both halves:
                 # the same module spelling, and the name THIS hop exported.
-                if want_name:
-                    _rm = _as_str(r[0])
-                    if not want_abs and st.module.startswith('.'):
-                        _rm = _as_str(st.module)
-                    _raw = (_rm, _as_str(r[1]))
-                else:
-                    _raw = r if want_abs else (st.module if st.module.startswith('.') else r)
+                _rm = _as_str(r[0])
+                if not want_abs and st.module.startswith('.'):
+                    _rm = _as_str(st.module)
+                _raw = (_rm, _as_str(r[1]))
                 cache[key] = _raw
                 return _raw
-    return None
+    return ()
 
 def _module_attr_module(gen, module: str, attr: str):
     """The MODULE ref that `module`'s own namespace binds `attr` to, or
