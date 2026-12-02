@@ -366,15 +366,6 @@ def flush_output() -> int:
 # These are ADMITTED because the formal target has no command-line arguments
 # and no process exit of its own; the answers are provided by the host.
 
-def exit(code: int = 0) -> int:
-    """`sys.exit(code)`: exit the program with `code`.
-
-    ADMITTED: the formal target has no process of its own; this calls the
-    host's `exit(3)`. The status is masked to 8 bits as per POSIX.
-    """
-    return _admitted_exit("sys.exit")
-
-
 # The following are ADMITTED as empty/placeholder because the formal target
 # has no command-line arguments, no module system, and no path resolution.
 # They exist so programs that reference them can compile.

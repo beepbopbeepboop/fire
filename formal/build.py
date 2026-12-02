@@ -9302,12 +9302,20 @@ A value is frame-valued in three ways, and they are the three the holder
             if M.call_lowers_as_heap_container(value, structs_by_name or {}):
                 frames.append((["heap"], f"heap container `{M.spelled(value)}`"))
                 continue
-        
-        # Check for list/tuple/dict literals (displays) that should return heap containers
-        if isinstance(value, (F.ListExpr, F.TupleExpr, F.DictExpr)):
-            frames.append((["heap"], f"heap container literal `{M.spelled(value)}`"))
-            continue
-            
+            # THE TWO CALL ARMS BELOW WERE DEDENTED OUT OF THIS BLOCK by a
+            # bad merge and sat AFTER the list/tuple/dict arm's `continue`,
+            # which made them dead code: every `return f()` whose callee
+            # returns a frame was classified `_RETURN_WORD`, so no caller
+            # reserved a block, `_image_returns_frame` never named the callee,
+            # and an ENTRY that returned such a call built and handed the C
+            # runtime a stack address. Measured 2026-12-01 on a two-function
+            # program: `main` returns `ask(0, r)` where `ask` returns
+            # `origin_of(r)` (the rewrite makes that `r`, a struct parameter)
+            # and the image BUILT and exited 64.
+            # `test_formal_receiver_position.py`'s
+            # `refuse_a_received_frame_returned_out_of_the_entry` is that
+            # program, and this is the arm its docstring says is measured
+            # beside the specialization.
             # `return p.value()` where `p` is declared `Pointer[SomeStruct]` of
             # this image: the value IS a frame address, and it is the THIRD
             # shape here rather than a word.  Without this arm it fell through
@@ -9358,6 +9366,11 @@ A value is frame-valued in three ways, and they are the three the holder
             if built is not None:
                 frames.append(([built], f"{callee}()"))
                 continue
+
+        # Check for list/tuple/dict literals (displays) that should return heap containers
+        if isinstance(value, (F.ListExpr, F.TupleExpr, F.DictExpr)):
+            frames.append((["heap"], f"heap container literal `{M.spelled(value)}`"))
+            continue
         words.append(_expr_spelling(value))
     if not frames:
         return _RETURN_WORD, None, None

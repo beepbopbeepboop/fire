@@ -2073,7 +2073,12 @@ CAPABILITY_SIBLINGS = {
     "_socket": ("socket", "unreachable"),
     "_warnings": ("warnings", "unreachable"),
     "_locale": ("locale", "unreachable"),
-    "_asyncio": ("asyncio", "unreachable"),
+    # `asyncio` became `admitted` on 2026-12-01 (a source with three declared
+    # contracts), and `capability_sibling_tier` maps an admitted sibling to
+    # `modelled` rather than to itself — the private name has no source of its
+    # own. That is the `_ctypes` shape one row down: the capability is
+    # reachable in principle, and nothing here implements the accelerator.
+    "_asyncio": ("asyncio", "modelled"),
     "_bisect": ("bisect", "modelled"),
     "_ctypes": ("ctypes", "modelled"),        # `admitted` -> reachable, not absent
 }
@@ -2285,9 +2290,15 @@ def test_every_name_has_one_named_verdict_and_no_answer_is_an_absence(
          "a source AND `@admitted` contracts for the operations whose answer is "
          "a host fact"),
         ("copy", "written", "formal/hostmods/copy.mojo answers it"),
-        ("asyncio", "unreachable",
-         "in HOST_UNREACHABLE: an event loop and a thread are objects this "
-         "image does not have"),
+        # `asyncio` sat in `HOST_UNREACHABLE` until 2026-12-01 and moved to
+        # `HOST_ADMITTED` when `formal/hostmods/asyncio.mojo` landed with three
+        # declared contracts: the event loop and a thread ARE objects this
+        # image does not have, and the module answers under trust anyway. The
+        # object half of the old row is still true — which is why the answer is
+        # `admitted` and not `written`.
+        ("asyncio", "admitted",
+         "a source AND `@admitted` contracts for the event loop and task "
+         "scheduling, whose answers this image cannot compute"),
         ("binascii", "unclassified",
          "CPython ships it, no source here, no tier: the queue "
          "`FORMAL_stdlib_module_names_are_not_classified.md` carries"),

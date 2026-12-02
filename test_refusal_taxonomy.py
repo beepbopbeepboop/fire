@@ -337,13 +337,29 @@ _TRY_AROUND_RAISE_REFUSAL = _try_around_raise_message()
 
 
 #: The program the sample below is built from, and the one construct the
-#: higher-order-builtin refusal exists for: `sorted` over a literal, which the
-#: emitter used to treat as an ordinary call to a C symbol and the link audit
-#: used to refuse four stages later from a message about SYMBOLS.
-_NOT_LOWERED_BUILTIN_SOURCE = """\
-def main(n):
-    return sorted([3, 1, 2])
-"""
+#: higher-order-builtin refusal exists for: a call to a builtin the emitters do
+#: NOT lower, which used to be treated as an ordinary call to a C symbol and
+#: refused four stages later by the link audit from a message about SYMBOLS.
+#:
+#: The NAME is DERIVED, not typed, and that is the repair of a real rot:
+#: `sorted` was this sample until the emitter grew an arm for it (it lowers a
+#: string list through `qsort_strings`), at which point
+#: `not_lowered_builtin_refusal` correctly stepped aside and this sample started
+#: failing with "the refusal answered None" — a test asserting that the emitters
+#: do not lower something they now do. A candidate is any name in
+#: `NOT_LOWERED_BUILTINS` the emitters own in NEITHER way: not lowered by name,
+#: not in the emitter's own table, and not one whose refusal belongs to
+#: `builtin_binding_refusal`.
+_NOT_LOWERED_BUILTIN_NAMES = [
+    n for n in sorted(FM.NOT_LOWERED_BUILTINS)
+    if not FM.emitter_lowers(n)
+    and n not in FM.EMITTER_BUILTINS
+    and n not in FM.FOREIGN_ABI_BUILTINS
+]
+_NOT_LOWERED_BUILTIN_NAME = _NOT_LOWERED_BUILTIN_NAMES[0]
+_NOT_LOWERED_BUILTIN_SOURCE = (
+    "def main(n):\n"
+    f"    return {_NOT_LOWERED_BUILTIN_NAME}(n)\n")
 
 #: The family and the cause are spelled INDEPENDENTLY of the two tables for the
 #: reason `OWN_METHOD_CAUSE` is: the planner's tables are keyed on different
@@ -1687,11 +1703,18 @@ def main() -> int:
     # …and the OTHER direction, which is what the exclusion must not have
     # swallowed: a name neither table lowers is still refused, by THIS pass and
     # not four stages later by the link audit.
-    if _pre_pass("sorted([3, 1, 2])") is None:
+    #
+    # The name is the DERIVED one at the top of this file, and it has to be:
+    # `sorted` was this sample until the emitter grew an arm for it, at which
+    # point the pre-pass correctly stepped aside and this check reported the
+    # exclusion as too wide. A sample naming a lowered builtin is a check that
+    # fails when the backend gets BETTER.
+    if _pre_pass(f"{_NOT_LOWERED_BUILTIN_NAME}(n)") is None:
         failures.append(
             "the emitter-lowered exclusion swallowed a name the emitters do "
-            "NOT lower: `sorted([3, 1, 2])` now builds, and the next refusal "
-            "is the link audit's, four stages late, about symbols")
+            f"NOT lower: `{_NOT_LOWERED_BUILTIN_NAME}(n)` is not refused by the "
+            "pre-pass, and the next refusal is the link audit's, four stages "
+            "late, about symbols")
     checks += 1
 
     # ── a refusal that can be BUILT is one that still reads as a refusal ──────

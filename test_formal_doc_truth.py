@@ -219,7 +219,11 @@ def group_census():
     # `mojo_sqlite3_step` as wrongly listed, because §6 phase 2 mentions it by
     # name in an entirely different argument -- which is what a substring test
     # over a 1400-line document means by "mentioned".
-    block = re.search(r'\*\*The six exceptions.*?(?=\n`runtime/fire_python)',
+    # The heading's count is NOT pinned: how many exceptions exist is what
+    # `runtime_abi()` decides, and this file's first rule is that the document
+    # is the single copy. Pinning "six" made the section unfixable when the
+    # word rule changed and the real answer became two.
+    block = re.search(r'\*\*The [\w-]+ exceptions.*?(?=\n`runtime/fire_python)',
                       text, re.S)
     check(block is not None,
           'FORMAL.md §2.2 still has a block naming the sqlite exceptions')

@@ -2553,7 +2553,20 @@ def default_roots(stdlib_subtrees=DEFAULT_STDLIB_SUBTREES,
     return tuple(roots), notes
 
 
-def find_source_files(roots):
+def find_source_files(roots, skip_root_tests: bool = True):
+    """Every source file under `roots` that the SWEEP should try to compile.
+
+    `skip_root_tests` drops `test_*.py` directly under the repository root:
+    those are this tree's own Python test drivers, hundreds of files that each
+    open an `argparse`/`unittest` main, so sweeping them measures the driver
+    harness rather than the compiler. It exists as a PARAMETER because the
+    host-import WALL asks a different question over the same tree ("what in
+    this tree's closure names this module") and those drivers are most of the
+    tree's import surface — with them dropped, every row's reach was zero and
+    `test_formal_host_import_shapes.py` measured nothing. Two questions, one
+    walk, one flag, rather than a second copy of the walk.
+    """
+
     def _is_skip_file(path):
         """Check if a file should be skipped."""
         rel_path = os.path.relpath(path, REPO)
@@ -2571,7 +2584,8 @@ def find_source_files(roots):
             if not rel_path.startswith("formal/hostmods/"):
                 return True
         # Check for test_*.py pattern (compiler test files in repo root)
-        if os.path.basename(path).startswith("test_") and path.endswith(".py"):
+        if (skip_root_tests and os.path.basename(path).startswith("test_")
+                and path.endswith(".py")):
             # Check if it's directly under REPO (not in a subdirectory)
             rel = os.path.relpath(path, REPO)
             if os.sep not in rel:

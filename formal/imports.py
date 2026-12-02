@@ -324,8 +324,20 @@ HOST_UNREACHABLE = frozenset((
     # host-independent (none of their objects exist on this target at all); and
     # `_tkinter` is a terminal as well as a library.
     "_gdbm", "_overlapped", "_tkinter", "_winapi", "_wmi",
-    # Compiler internal modules that require a Python interpreter:
-    "mojo.middle.comptime",
+    # `mojo.middle.comptime` was here for one day (2026-11-30, `e66a345f1`)
+    # and is GONE, because it is not a HOST module in this tier's sense. A
+    # tier says "CPython ships it and this tree has no source"; this tree DOES
+    # have the source (`mojo/middle/comptime.py`), it is simply the compiler's
+    # own module. The tier entry made every
+    # `from mojo.middle.comptime import ...` in the repository read as a dead
+    # HOST import — which is what
+    # `test_formal_host_import_shapes.py`'s whole-tree ratchet reported
+    # (`mojo/middle/__init__.py` and eight more files) — and it is the wrong
+    # class twice over: the name is not CPython's, and the reason the formal
+    # path does not compile it is `tools/formal_sweep.py`'s SKIP_DIRS
+    # (`middle`), a scope decision about the compiler's own sources rather
+    # than a fact about the target. A file that imports it keeps the ordinary
+    # "nothing here can answer for this name" resolution answer.
 ))
 
 # The reachable half: libSystem provides the facility, or the module is pure
@@ -415,8 +427,19 @@ HOST_MODELLED = frozenset((
     #     plausible wrong answer about a whiteout, and Darwin's
     #     `ST_BIRTHTIME` / `ST_BLOCKS` / `ST_BLKSIZE` have no CPython name to
     #     be checked against.
-    "errno", "select", "asyncio",
-    "sys", "os", "glob", "time", "re", "types", "fractions", "argparse", "heap", "strings", "sqlite3", "runtime_helpers",
+    "errno", "select",
+    # `sys`, `os`, `glob`, `time`, `re`, `types`, `fractions`, `argparse`,
+    # `heap`, `strings`, `sqlite3`, `runtime_helpers` and `asyncio` were on
+    # this row until 2026-12-01 and are GONE from every CLAIM tier by the rule
+    # the tier comments state: a name LEAVES by being WRITTEN. They were left
+    # behind when `formal/hostmods/` grew their sources, which is a false
+    # claim in the worse direction — `host_module_tier` went on saying "the
+    # work has not been done" while the module sat in the tree, and
+    # `resolve_module_path`'s FIRST pass is what actually answered them.
+    # `asyncio`, `heap`, `runtime_helpers`, `sqlite3`, `strings` and `types`
+    # declare `@admitted` contracts, so their destination is HOST_ADMITTED
+    # below rather than the empty tier; the other six answer everything they
+    # export and sit in NO tier. `test_formal_admitted.py` pins each count.
     # PURE COMPUTATION over values a word already is, with nothing platform-
     # specific to reach — and this row is a CORRECTION, because
     # `bugs/FORMAL_stdlib_module_names_are_not_classified.md` §"The next step"
@@ -663,7 +686,15 @@ HOST_MODELLED = frozenset((
     #     which is what `module_attribute_refusal`'s own advice ("give it an
     #     accessor … which reads the same slot and lowers today") already
     #     assumed. That is worth knowing beside the row it contradicts.
-    "decimal", "fractions",
+    # `fractions` was on this row and is gone for the same reason the row
+    # above says: `formal/hostmods/fractions.mojo` exists, so the work is not
+    # undone. Its `@admitted` decorators sit on STRUCT METHODS, which
+    # `formal/admitted.py`'s reader does not walk (`module_statements` sees
+    # top-level statements only), so `counts_by_module` reports zero for it and
+    # no trust row is generated — a gap in the reader rather than in the
+    # module, recorded here because moving the name out of this tier is what
+    # makes it visible.
+    "decimal",
     #   `operator`  — LEFT on 2026-10-04 for `formal/hostmods/operator.mojo`:
     #     the 27 names that take two WORDS and answer a word, which is the whole
     #     of what a 64-bit value can compute. The three places CPython raises and
@@ -745,7 +776,11 @@ HOST_MODELLED = frozenset((
     #     a second copy of it rather than this module's `fill`.
     #     Five files import it; what of it is absent is at the top of the module.
     # `copy` left on 2026-11-08 for `formal/hostmods/copy.mojo`.
-    "codecs", "abc", "types", "queue",
+    # `types` was here and is GONE: `formal/hostmods/types.mojo` exists and
+    # declares 34 contracts, so it is HOST_ADMITTED, not "the work is undone".
+    # Two tiers at once is the partition violation the tier docstring calls a
+    # bug, and this is what a stale claim tier looks like from the other side.
+    "codecs", "abc", "queue",
     "weakref", "pprint", "reprlib", "pickle",
     #   `shlex`  — LEFT 2026-10-04 for `formal/hostmods/shlex.mojo`, and it is
     #     the CHEAPEST row `tools/formal_sweep_causes.py --host` has left: one
@@ -952,6 +987,16 @@ HOST_ADMITTED = frozenset((
     # A thread.  `Future`'s five states and the lock's bit are arithmetic; the
     # pool and the thread are the contracts.
     "concurrent", "concurrent.futures", "threading",
+    # Modules added to `formal/hostmods/` by the 2026-11 rounds and left in
+    # HOST_MODELLED: each declares `@admitted` contracts, so the tier's own
+    # membership rule ("has a source AND declares contracts") puts them here.
+    # `types`: 34 contracts over a runtime type object this target has no
+    # value for. `sqlite3`: 21, the connection/cursor surface over a C library
+    # this image does not link. `heap`: 12, the heap-ordered container over
+    # operations that need allocator identity. `strings`: 10, the generated
+    # C-string table. `runtime_helpers`: 8, the refcounted-runtime helpers.
+    # `asyncio`: 3, the event loop and task scheduling.
+    "asyncio", "heap", "runtime_helpers", "sqlite3", "strings", "types",
     # `fcntl` WAS here — eleven constants and one admitted `flock` — and left on
     # 2026-10-02, because it no longer needs an admission:
     # `formal/hostmods/fcntl.mojo` is the real `flock(2)` over the real
@@ -2992,7 +3037,7 @@ def _relative_candidates(module_name: str, relative_to: str, ext: str) -> list:
 
 
 def resolve_module_path(module_name: str, relative_to: str = None,
-                        project_root: str = None) -> str:
+                        project_root: str = None, roots: list = None) -> str:
     """The source file for `module_name`, or None if it cannot be resolved.
 
     The search is four ordered passes, and the order is the contract — it is
@@ -3047,61 +3092,29 @@ def resolve_module_path(module_name: str, relative_to: str = None,
     mean `gpu.host.nvidia` rather than `gpu.host`. Trying it first leaves the
     four passes — and the leaf fallback that several real stdlib
     `from .sibling import` statements depend on — exactly as they were.
-    """
+
+    A caller may pass `roots` explicitly (a caller that already computed the
+    search roots); otherwise the roots come from `_search_roots`, which is the
+    ONE definition of "where a name is looked for" — derivable from
+    `relative_to` when there is one, and otherwise the repository root, this
+    backend's own `formal/hostmods/` tree and the stdlib. Deriving only `REPO`
+    here is what made every `formal/hostmods/` model resolve to `None`
+    (`test_formal_link_accounting.py`'s "os resolves to a real source file:
+    resolved to None", and the same in every host-module suite)."""
+    # A RELATIVE name is resolved FIRST, from the importing file's own
+    # directory, and a relative name that finds nothing is a MISS rather than a
+    # fall-through: the roots are absolute directories, so offering a relative
+    # spelling to them can only find something that is not the sibling the
+    # source asked for. The full reasoning is in `_relative_candidates`.
     if module_name.startswith("."):
         for ext in (".mojo", ".py"):
             for cand in _relative_candidates(module_name, relative_to, ext):
                 if os.path.isfile(cand):
                     return cand
-        # A relative name that resolved to nothing is a MISS, and returning None
-        # here rather than falling through is the point. A relative name is by
-        # definition not spelled from any of the search roots, so the root
-        # passes cannot answer it correctly -- they can only answer it wrongly.
-        # They did: the leaf fallback takes `"..".split(".")[-1]`, which is the
-        # EMPTY STRING, so any all-dots name matched `__init__` in the importing
-        # file's own directory and `from .......... import x` resolved to the
-        # importer's own package. A miss is the honest answer.
         return None
-    roots = _search_roots(relative_to, project_root)
-    # Pass 1 and pass 3 are the same search over the same roots with a
-    # different extension, so they are one call each into `first_source`, which
-    # owns the ORDERING (`_candidate_shapes`): the name as spelled, asked of
-    # every root, before the leaf is asked of any. The four passes keep their
-    # documented precedence — Mojo source, then a front-end-provided name, then
-    # the host-module list, then a repository sibling, then module_loader — and
-    # only pass 1 and pass 3 move inside themselves.
-    def _is_skipped_path(path: str) -> bool:
-        """True if `path` is in a SKIP_DIRS directory or is a SKIP_FILE."""
-        if not path:
-            return False
-        rel = os.path.relpath(path, REPO)
-        # Check if any parent directory is in SKIP_DIRS
-        for part in rel.split(os.sep):
-            if part in SKIP_DIRS:
-                return True
-        # Check if the file itself is in SKIP_FILES
-        if os.path.basename(path) in SKIP_FILES:
-            return True
-        return False
-
-
-def resolve_module_path(module_name: str, relative_to: str = None,
-                        project_root: str = None, roots: list = None) -> str:
-    """The source file for `module_name`, or None if it cannot be resolved.
-
-    Supports two calling conventions:
-    1. resolve_module_path(module_name, relative_to=path, project_root=root)
-    2. resolve_module_path(module_name, roots=list, project_root=root)
-    
-    If `roots` is provided, use it directly. Otherwise derive roots from `relative_to`.
-    """
-    # Derive roots from relative_to if roots not provided
     if roots is None:
-        if relative_to:
-            roots = _search_roots(relative_to, project_root)
-        else:
-            roots = [REPO]
-    
+        roots = _search_roots(relative_to, project_root)
+
     hit = first_source(module_name, roots, ".mojo")       # pass 1
     if hit is not None and not _is_skipped_path(hit):
         return hit

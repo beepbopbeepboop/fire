@@ -4399,7 +4399,17 @@ EMITTER_BUILTINS = {
     "print": "print",
     "str": "str",
     "repr": "repr",
-    "bool": "bool",
+    # `bool` was here for one day (2026-11-29, `f85a05449`) with an arm64-only
+    # `_emit_bool`, and it is GONE. The arm compared the lowered expression's
+    # ONE word against zero, which is `bool(5)` correct and `bool(a)` for an
+    # `Optional[...]` a plausible wrong number: the answer there is "does this
+    # optional HAVE a value", not "is its payload word non-zero", and the
+    # arm64 image printed `1` for `var a: Optional[Bool] = None` where CPython
+    # prints `0`. x86_64 never had the arm, so the two backends also disagreed
+    # about whether the spelling was supported at all. `NOT_LOWERED_BUILTINS`
+    # is the settled answer (one sentence for both backends, naming the
+    # compare-and-normalize that would have to be written out), and
+    # `test_formal_optional.py`'s two `bool(...)` refusal rows pin it.
     "sorted": "sorted",
     "list": "list",
     "sum": "sum",

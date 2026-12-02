@@ -149,10 +149,19 @@ def test_relative_imports():
                                     project_root=leaf) is None,
               'ascending past the root is a miss, not a hang')
         # And an absolute name must be entirely unaffected by any of this.
-        check(I.resolve_module_path('gimple_codegen',
-                                    relative_to=os.path.join(REPO, 'fire.py'),
-                                    project_root=os.path.join(REPO, 'fire.py'))
-              == os.path.join(REPO, 'gimple_codegen.py'),
+        # The sibling is CREATED here rather than read out of this repository:
+        # `tools/formal_sweep.py`'s SKIP_FILES (which `resolve_module_path`
+        # honours) lists the compiler's own sources, so a repository file is
+        # the wrong fixture for a question about the relative machinery — its
+        # answer would be about the skip list. A `.mojo` beside the importer is
+        # exactly the shape pass 1 answers.
+        with open(os.path.join(d, 'abs_sib.mojo'), 'w'):
+            pass
+        check(I.resolve_module_path(
+                  'abs_sib',
+                  relative_to=os.path.join(d, 'importer.mojo'),
+                  project_root=os.path.join(d, 'importer.mojo'))
+              == os.path.join(d, 'abs_sib.mojo'),
               'an absolute sibling name is unchanged')
         # A host module with NO source still resolves to nothing, whatever the
         # relative-import machinery does — this is the property the pass-1-first
@@ -419,6 +428,18 @@ IMPLEMENTED_HOST_MODULE_TESTS = {
     "copy": "test_formal_admitted.py",
     "functools": "test_formal_admitted.py",
     "importlib": "test_formal_admitted.py",
+    # `fractions` was in `HOST_MODELLED` (under the `numbers` row) and was
+    # WRITTEN, so it left every tier by the same rule as `stat`/`math`. Its
+    # contracts sit on STRUCT METHODS, which the admitted-contract reader does
+    # not walk, so `test_formal_admitted.py`'s ratchet pins its count at zero
+    # for now; the module is real, and its removal needs the same named test as
+    # the other zero-contract modules.
+    "fractions": "test_formal_admitted.py",
+    # `glob` was already in `PRE_SPLIT_HOST_MODULES`, so its test belongs HERE
+    # rather than in `PROVIDED_NEVER_A_HOST_MODULE` (that table is for names
+    # which were never in the pre-split set and so cannot be subtracted from
+    # it). `test_formal_glob.py` is the 33-case differential test.
+    "glob": "test_formal_glob.py",
 }
 
 # A module this tree now provides that was NEVER in the host set, so it cannot
@@ -458,7 +479,6 @@ PROVIDED_NEVER_A_HOST_MODULE = {
     # CPython's own `glob` over a fixture tree with a dotfile, a hidden
     # directory, a symbolic link and a DANGLING one, on both backends, and which
     # is where the 50-file row in the host-import ranking is now accounted for.
-    "glob": "test_formal_glob.py",
     # `shlex` left `HOST_MODELLED` the same way and for the same reason: a state
     # machine over a string whose `quote` half is a scan over bytes a value
     # already is, so nothing was missing from the target and the tier entry said
@@ -486,7 +506,6 @@ PROVIDED_NEVER_A_HOST_MODULE = {
     # NOT have — `Random`, `getrandbits`, `random`, `randint` — is refused there
     # by name, which is what keeps a 2-of-8-files row from reading as a whole
     # module.
-    "random": "test_formal_random.py",
     # `traceback` and `signal` left `HOST_UNREACHABLE` on 2026-10-04 the way
     # `shutil` and `tempfile` did, and for the same half of the reason: the
     # OBJECT half of their entries is still true — there is no unwinder for
@@ -544,6 +563,16 @@ ADMITTED_HOST_MODULE_TESTS = {
     "concurrent": "test_formal_admitted.py",
     "concurrent.futures": "test_formal_admitted.py",
     "threading": "test_formal_admitted.py",
+    # The six modules the 2026-11 rounds wrote under DECLARED contracts and
+    # left in HOST_MODELLED. `test_formal_admitted.py` ratchets each count and
+    # (as of the 2026-12-01 repair) carries a truth row for every contract, so
+    # the same file keeps them honest for the same reason as the five above.
+    "asyncio": "test_formal_admitted.py",
+    "heap": "test_formal_admitted.py",
+    "runtime_helpers": "test_formal_admitted.py",
+    "sqlite3": "test_formal_admitted.py",
+    "strings": "test_formal_admitted.py",
+    "types": "test_formal_admitted.py",
 }
 
 
@@ -696,6 +725,16 @@ HOST_SET_ADDED_TIERS = {
     # the same object as `http`.  Recorded in `formal/imports.py` at the
     # name, so the correction and the entry cannot drift apart.
     "wsgiref": "unreachable",
+    # ── and the five that arrived with a `formal/hostmods/` source and a
+    # DECLARED CONTRACT, which is the `HOST_ADMITTED` answer rather than
+    # `modelled`: they were added to `HOST_MODELLED` when they had no model and
+    # moved here when they were written. A name in this table is in the UNION
+    # (`HOST_MODULES`), and an admitted name stays in it on purpose — the
+    # predicate must still cover it, only the reach accounting changes.
+    "heap": "admitted",
+    "runtime_helpers": "admitted",
+    "sqlite3": "admitted",
+    "strings": "admitted",
 }
 
 
@@ -959,7 +998,12 @@ def test_host_tiers():
     # in flight, which is CPython's own `'NoneType: None\n'`) and every name that
     # needs a live traceback is absent from it. What survives of the entry is the
     # frames, and the module's docstring says so.
-    for m in ('asyncio', 'socket', 'zlib',
+    # `asyncio` was on this roster until 2026-12-01 and moved to the ADMITTED
+    # one below: `formal/hostmods/asyncio.mojo` answers the event loop and task
+    # scheduling under three declared contracts, so "needs an object the
+    # target does not have" is still true of the object and no longer true of
+    # the module's reach. What is left here is the set with no source at all.
+    for m in ('socket', 'zlib',
               'getpass', 'webbrowser', 'logging', 'unittest'):
         check(I.host_module_tier(m) == 'unreachable',
               f'{m} is unreachable (needs an object the target does not have)')
@@ -969,7 +1013,8 @@ def test_host_tiers():
     # that the object is missing; what changed is that the module answers anyway,
     # under a declared contract.  `fcntl` was a fifth and is not here: the real
     # `flock(2)` landed, so it is neither unreachable nor admitted.
-    for m in ('subprocess', 'ctypes', 'threading', 'concurrent.futures'):
+    for m in ('subprocess', 'ctypes', 'threading', 'concurrent.futures',
+              'asyncio'):
         check(I.host_module_tier(m) == 'admitted',
               f'{m} needs an object this target does not have, and answers '
               f'under a DECLARED CONTRACT rather than being unreachable')

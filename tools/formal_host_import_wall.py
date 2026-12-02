@@ -323,7 +323,12 @@ def default_rank() -> dict:
     of the default corpus wants the same answer; callers must not mutate it.
     """
     roots, _notes = SW.default_roots()
-    return rank(SW.find_source_files(roots))
+    # `skip_root_tests=False`: reach is "what in this tree's closure names the
+    # module", and the root `test_*.py` drivers are most of that closure. The
+    # sweep skips them (it compiles, and a driver harness measures the harness),
+    # but a wall ranked without them has no rows at all — measured 2026-12-01:
+    # 371 files, 0 with a wall, every `reach` zero.
+    return rank(SW.find_source_files(roots, skip_root_tests=False))
 
 
 def main(argv=None) -> int:
@@ -356,7 +361,10 @@ def main(argv=None) -> int:
         notes = []
     else:
         roots, notes = SW.default_roots()
-    files = SW.find_source_files(roots)
+    # The same corpus `default_rank()` uses, so the table this prints is the
+    # table the tests read (see `default_rank` for why the root test drivers
+    # are in it here and not in the sweep).
+    files = SW.find_source_files(roots, skip_root_tests=False)
     keep = SCOPES[args.scope]
     scoped = [f for f in files
               if keep(os.path.relpath(os.path.abspath(f), HERE))]
