@@ -722,3 +722,30 @@ statement is emitted by a path that bypasses every cast chokepoint: spies on
 method-call lowering for the f-string that spells the argument coercion
 (`_lc_generic_method_call`/`_lmc_pointer_word`'s callers are the two places to
 start), then widen there the way `_lmc_pointer_word` does.
+
+## 2026-12-01 (round 4): compile_stdlib 610/0 with ZERO warnings
+
+The three remaining warnings are fixed (`7d04e2e3d`). They were not a
+mystery emitter after all: `_safe_coerce_emit`'s FINAL arm casts with the
+destination spelling, so `_coerce_to_type` produced
+
+    (uint8_t)<MojoDict *>          std/simd.mojo:2803
+    (MojoList *)<uint8_t>          std/simd.mojo:2811 (x2)
+
+directly from `gen._cast_into(dest, d, v)`. Every earlier probe missed it
+because the arm's own `ends_in_star(s) and is_int_word(d)` widening test does
+not cover `uint8_t` (`is_int_word` is `int`/`int64_t` only).
+
+`_ptr_cast_widen` is now applied in `_cast` and `_cast_into`: a pointer cast
+to/from an integer that is NOT the 64-bit word goes through `int64_t` first.
+The predicate is `_SCALAR_INT_TYPES` membership — a first attempt keyed on
+`is_c_int` (the C `int` spelling only) missed `uint8_t` and changed nothing.
+
+    python3 compile_stdlib.py -> 610 passed / 0 failed (0 expected)
+                                0 warnings (was 5 at the start of this round)
+    python3 tools/gimple_lint.py std_simd.ci std_format__utils.ci
+                              -> cast-narrow-int-to-ptr GONE
+                                 (2 pre-existing findings remain: the
+                                 `(void)_self` cast-illegal and an untagged
+                                 cast-int-float)
+    test_gimple.py 477/0; build_stdlib_dylib.py built, 0 misresolved/undefined
