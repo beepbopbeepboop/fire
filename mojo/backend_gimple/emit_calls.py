@@ -3647,7 +3647,7 @@ def _is_function_ctype(ctype: str) -> bool:
 
 def _is_type_ctype(ctype: str) -> bool:
     """Check if a C type represents a type parameter (like DType)."""
-    return ctype in ('DType *', 'DType') or ctype.endswith('DType')
+    return gimple_ctypes.TypeLattice.is_type_param(ctype)
 
 def _is_function_value(node, gen) -> bool:
     """Check if a bracket argument AST node is a function value."""
@@ -13437,10 +13437,10 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         all_stringy = all(t in _STRINGY for t, _ in arg_pairs)
         if not all_numeric and not all_stringy:
             # Emit a clear compile-time error instead of generating invalid code
-            build.raw(gen, f'  /* min/max: unsupported argument types {[t for t, _ in arg_pairs]} */')
+            build.comment(gen, f'/* min/max: unsupported argument types {[t for t, _ in arg_pairs]} */')
             # Use a sentinel value to avoid the generic call path
             dummy = gen._new_val('int64_t', '(int64_t)0')
-            build.raw(gen, f'  /* ERROR: min/max not supported for these types */')
+            build.comment(gen, '/* ERROR: min/max not supported for these types */')
             return 'int64_t', dummy
 
     # int(x) — direct cast for already-numeric types. Only a STRING
@@ -15549,65 +15549,7 @@ def _lower_inlined_assembly_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str
 
     gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: asm_template={asm_template}, constraints={constraints}, has_side_effect={has_side_effect}, result_type={result_type}')
 
-    if asm_template is None:
-        build.raw(gen, '  /* inlined_assembly: no asm template */')
-        if result_type != 'void':
-            dummy = gen._new_temp(result_type)
-            build.assign(gen, dummy, '(int64_t)0', '  /* dummy return from inline asm */')
-            return result_type, dummy
-        return 'void', ''
-
-    # Evaluate runtime arguments
-    arg_vals = []
-    arg_types = []
-    for arg in node.args:
-        at, av = gen.lower_expr(arg)
-        arg_vals.append(av)
-        arg_types.append(at)
-
-    # Parse constraints: split by comma, first is output if starts with =
-    constraint_parts = [c.strip() for c in constraints.split(',')] if constraints else []
-    output_constraints = [c for c in constraint_parts if c.startswith('=')]
-    input_constraints = [c for c in constraint_parts if not c.startswith('=')]
-
-    # Determine number of output operands
-    num_outputs = len(output_constraints) if output_constraints else (1 if result_type != 'void' else 0)
-    num_inputs = len(arg_vals)
-
-    # Convert $N to %N for GCC (outputs first, then inputs)
-    gcc_asm = asm_template
-    for i in range(num_outputs + num_inputs):
-        gcc_asm = gcc_asm.replace(f'${i}', f'%{i}')
-
-    # Build GCC inline asm
-    volatile = 'volatile' if has_side_effect else ''
-
-    if result_type != 'void':
-        out_var = gen._new_temp(result_type)
-        out_constraint = output_constraints[0] if output_constraints else '=r'
-        # Keep the "=" prefix for GCC output constraint
-        output_operands = f'"{out_constraint}" ({out_var})'
-    else:
-        out_var = None
-        output_operands = ''
-
-    # Input operands
-    input_operands = []
-    for i, (val, typ) in enumerate(zip(arg_vals, arg_types)):
-        if i < len(input_constraints):
-            constr = input_constraints[i]
-        else:
-            constr = 'r'
-        input_operands.append(f'"{constr}" ({val})')
-    input_operands_str = ', '.join(input_operands)
-
-    if output_operands:
-        asm_stmt = f'__asm__ {volatile}("{gcc_asm}" : {output_operands} : {input_operands_str} : );'
-        build.raw(gen, asm_stmt)
-        if out_var:
-            return result_type, out_var
-        return 'void', ''
-    else:
-        asm_stmt = f'__asm__ {volatile}("{gcc_asm}" : : {input_operands_str} : );'
-        build.raw(gen, asm_stmt)
-        return 'void', ''
+    return ginf._emit_inline_asm(
+        gen, asm_template, constraints, has_side_effect, result_type,
+        lambda: [gen.lower_expr(arg)[1] for arg in node.args],
+        '/* inlined_assembly: no asm template */')

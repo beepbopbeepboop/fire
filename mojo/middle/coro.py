@@ -35,7 +35,7 @@ import dataclasses
 import os
 
 import fire_compiler as N
-from fire_compiler import for_target_names, for_target_is_tuple, method_receiver_kind, _as_set
+from fire_compiler import for_target_names, for_target_is_tuple, method_receiver_kind, _as_set, _as_list
 
 
 def _cm_as_str(x) -> str:
@@ -4004,12 +4004,22 @@ def _sole_await_arg(call):
     is the call's SOLE argument (positional or keyword), else None. Two
     arguments where one is an await is deliberately not matched: hoisting
     the second would jump it ahead of the first's evaluation."""
-    _found = [a for a in call.args if isinstance(a, gimple_ctypes.AwaitExpr)]
-    if call.args and len(call.args) != 1:
+    # Index loops over typed list views, not a comprehension and a `for _kn, kv in
+    # kwargs` unpack: on the self-hosted path the pair target is a boxed word and
+    # `mojo_list_get_int` read a keyword pair's slot through a non-list (SIGSEGV in
+    # stage2's `hoist_awaits_from_call_args` for any call).
+    _args = _as_list(call.args)
+    _found: list = []
+    for _ai in range(len(_args)):
+        if isinstance(_args[_ai], gimple_ctypes.AwaitExpr):
+            _found.append(_args[_ai])
+    if len(_args) > 0 and len(_args) != 1:
         return None
-    for _kn, kv in (getattr(call, 'kwargs', None) or []):
-        if isinstance(kv, gimple_ctypes.AwaitExpr):
-            _found.append(kv)
+    _kws = _as_list(call.kwargs)
+    for _ki in range(len(_kws)):
+        _kv = _kws[_ki][1]
+        if isinstance(_kv, gimple_ctypes.AwaitExpr):
+            _found.append(_kv)
     return _found[0] if len(_found) == 1 else None
 
 

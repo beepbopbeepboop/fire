@@ -37,7 +37,7 @@ unpacking, no `getattr`, no generators.
 """
 from __future__ import annotations
 
-from mojo.ir.instr import Ex, Instr, ex_var
+from mojo.ir.instr import AsmStmt, Ex, Instr, ex_var
 from mojo.ir.types import type_named
 
 
@@ -138,6 +138,18 @@ def label(gen, name: str, freq_hint: str = '') -> None:
     if freq_hint:
         i.text = '  /* ' + freq_hint + ' */'
     append(gen, i, False)
+
+
+def asm_stmt(gen, template: str, outputs: list, inputs: list, volatile: bool) -> Instr:
+    """A GCC `__asm__` statement (`AsmStmt`): `outputs` and `inputs` are
+    `AsmOperand`s. It prints flush-left, as the text it replaces always did;
+    an indented asm would be a deliberate change to the emitted C, not a
+    refactor."""
+    i = Instr('asm')
+    i.asm = AsmStmt(template, outputs, inputs, volatile)
+    i.indent = 0
+    append(gen, i)
+    return i
 
 
 def comment(gen, text: str, indent: int = 2) -> None:

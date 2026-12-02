@@ -817,6 +817,14 @@ class TypeLattice:
         return _as_type(t).is_c_long()
 
     @classmethod
+    def is_type_param(cls, t) -> bool:
+        """`t` is the C spelling of a compile-time type parameter carried as a
+        value (`DType *`, `DType`, or any `*DType` spelling)."""
+        if not t:
+            return False
+        return t in ('DType *', 'DType') or t.endswith('DType')
+
+    @classmethod
     def is_void(cls, t) -> bool:
         """`t` is exactly `void` (no value), as opposed to `is_voidp`'s
         untyped pointer (`void *`) or a missing/unsolved type."""

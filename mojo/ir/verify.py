@@ -381,7 +381,9 @@ def verify_function(mod: Module, fn: Function, rep: Report) -> None:
         rep.functions_opaque += 1
     cx = _Ctx(mod, fn, rep)
     for ins in fn.body:
-        if ins.kind == 'opaque':
+        if ins.kind == 'opaque' or ins.kind == 'asm':
+            # 'asm': an inline-asm statement's operands are not three-address
+            # values the checker can type; it is counted as unmodelled.
             rep.stmts_opaque += 1
             continue
         if ins.kind == 'label' or ins.kind == 'goto':

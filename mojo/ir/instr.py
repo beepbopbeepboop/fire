@@ -44,6 +44,7 @@ Instr.kind
   'scope_close'                       `});` -- the finally guard closes
   'ifbody' rhs (condition), body      `if (c) <body>` -- one-statement body
   'opaque' text                       not three-address; not checked
+  'asm'    asm (an AsmStmt)           a GCC `__asm__` statement; not three-address; not checked
 """
 from __future__ import annotations
 
@@ -192,6 +193,39 @@ def ex_cat(*parts) -> Ex:
     return e
 
 
+class AsmOperand:
+    """One operand of a GCC inline-asm statement: the constraint string
+    (`"=r"`, `"r"`) and the C expression it binds (a temp, a variable)."""
+
+    def __init__(self, constraint: str, expr: str):
+        self.constraint: str = constraint
+        self.expr: str = expr
+
+    def show(self) -> str:
+        return f'"{self.constraint}" ({self.expr})'
+
+
+class AsmStmt:
+    """A GCC `__asm__` statement. `template` is already in GCC's `%N` form.
+
+    `outputs` is empty for a void asm and holds one operand otherwise;
+    `inputs` holds one operand per runtime argument, in order."""
+
+    def __init__(self, template: str, outputs: list, inputs: list, volatile: bool):
+        self.template: str = template
+        self.outputs: list = outputs
+        self.inputs: list = inputs
+        self.volatile: bool = volatile
+
+    def show(self) -> str:
+        head = '__asm__ ' + ('volatile' if self.volatile else '') + '("' + self.template + '" : '
+        ins = ', '.join(op.show() for op in self.inputs)
+        if self.outputs:
+            outs = ', '.join(op.show() for op in self.outputs)
+            return head + outs + ' : ' + ins + ' : );'
+        return head + ': ' + ins + ' : );'
+
+
 class Instr:
     def __init__(self, kind: str):
         self.kind: str = kind
@@ -201,6 +235,7 @@ class Instr:
         self.label: str = ''
         self.label2: str = ''
         self.text: str = ''
+        self.asm: AsmStmt | None = None   # the statement of kind 'asm'
         self.note: str = ''         # trailing comment, `  /* ... */`
         # Statement indent.  A block's body is still a flat list of
         # instructions here (an emitting site opens it and closes it), so the
@@ -281,6 +316,8 @@ class Instr:
             return '}'
         if k == 'ifbody':
             return 'if (' + self.rhs.show() + ') ' + self.body.show()
+        if k == 'asm':
+            return self.asm.show()
         return self.text
 
     def line(self) -> str:

@@ -759,7 +759,19 @@ def test_every_declaration_is_seen():
     #      one-slot tuples the generic 2-arg chain silently made empty.
     # Box 550 -> 552, word stays 461; total 1009 -> 1011. `--fix` wrote the
     # quoted figures from this scan.
-    for header, want in (('fire_runtime.h', 909),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 913),   # --fix writes the live figure
+    # 909 -> 913 (2026-12-01, the self-hosted codegen fixes b148273ce, fbe410968,
+    # 61a69d2ee): FOUR names, read off the header by diffing the scan at
+    # c75e75fbf^ (908) against HEAD (913), none removed:
+    #   +1  `mojo_register_struct_repr` (b148273ce) — the cross-module struct
+    #       repr hook, `fn(word)` -> the struct's repr text or NULL.
+    #   +1  `mojo_repr_box` (b148273ce) — repr() of a tagged box word, NULL
+    #       when the word is not a box.
+    #   +1  `mojo_repr_struct_word` (fbe410968, "struct values in a dict print
+    #       as structs") — no header comment; the commit subject is the record.
+    #   +1  `mojo_dict_str_slot` (61a69d2ee, "dict str() of a slot: its own text,
+    #       not its repr") — no header comment; the commit subject is the record.
+    # The prose figures were rewritten from this scan by `--fix`.
     # 622 -> 623 (2026-10-30, merging master in): ONE name, read off the call
     # on the MERGED header, which is the whole delta — the two sides of this
     # merge share the other 622, and the branch's 616 -> 622 rung above already

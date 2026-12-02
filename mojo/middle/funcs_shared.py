@@ -1745,7 +1745,8 @@ def returns_struct_union(gen, acc: list, arms: list, owner: str, known) -> bool:
                     _names[_sn] = True
                     _order.append(_sn)
                 continue
-            if _ts == 'MojoList *' or _ts == 'MojoDict *' or _ts == 'MojoSet *':
+            if (gimple_ctypes.TypeLattice.is_list(_ts) or gimple_ctypes.TypeLattice.is_dict(_ts)
+                    or gimple_ctypes.TypeLattice.is_set(_ts)):
                 _containers[_ts] = True
                 continue
         if _arm_is_struct_union_call(gen, _arm, owner, known):
