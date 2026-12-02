@@ -6959,22 +6959,6 @@ ctor_field_value=self._ctor_field_value_for(name),
             return
         raise CodegenError(M.text_builtin_refusal(name, args))
 
-    # ── bool ──────────────────────────────────────────────────────────────
-    #
-    # `bool(x)` — a compare against zero and a normalize. The result is 1 for
-    # any non-zero value and 0 for zero. This is exactly the same shape as the
-    # conditional selection `a != 0 ? 1 : 0` which both backends already have.
-    #
-
-    def _emit_bool(self, e: F.CallExpr) -> None:
-        args = list(e.args or [])
-        if len(args) != 1 or getattr(e, "kwargs", None):
-            raise CodegenError(M.text_builtin_refusal("bool", args))
-        self._emit_expr(args[0])
-        # CSET: X0 = (X0 != 0)
-        self.asm.emit(encode_cmp_xn_imm(0, 0))
-        self.asm.emit(encode_cset_xd_cond(0, "ne"))
-
     # ── print ────────────────────────────────────────────────────────────
 
     # ── what a value is, for the paths that must decide before emitting ──
@@ -12367,7 +12351,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             if _lit is not None:
                 self._emit_expr(F.StringLiteral(_lit))
                 return
-        if not is_extern_call and M.emitter_lowers(name):
+        # A NAME THIS UNIT DEFINES WINS OVER THE BUILTIN TABLE — see x86_64's
+        # twin of this guard for the corpus program (`formal/examples/sum.mojo`,
+        # a `def sum` that recurses) and for why the pre-pass and the emitters
+        # must subtract the same set.
+        if (not is_extern_call and M.emitter_lowers(name)
+                and not through_value
+                and name not in self._functions):
             if name == "len":
                 self._emit_len(e)
                 return
@@ -12376,9 +12366,6 @@ ctor_field_value=self._ctor_field_value_for(name),
                 return
             if name in ("ord", "chr", "hash"):
                 self._emit_text_builtin(e, name)
-                return
-            if name == "bool":
-                self._emit_bool(e)
                 return
             if name == "sorted":
                 # `sorted` requires a comparison call per element, which this path
@@ -12428,7 +12415,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         # answers 100, 7 and 1099511627781.  The refusal, the table and the
         # measurement are `model.builtin_binding_refusal`'s; the x86-64 chain
         # asks the same question at the same line for the same reason.
-        refusal = M.builtin_binding_refusal(name) if not is_extern_call else None
+        refusal = (M.builtin_binding_refusal(name)
+                   if (not is_extern_call and not through_value
+                       and name not in self._functions) else None)
         if refusal:
             raise CodegenError(refusal)
         # A FORMAT STRING THIS CALL CANNOT USE — a `%s` conversion handed

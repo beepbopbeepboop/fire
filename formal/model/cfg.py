@@ -3141,11 +3141,6 @@ def is_opaque_handle_kind(kind) -> bool:
     return kind == OPAQUE_HANDLE_KIND
 
 
-def is_closure_kind(kind) -> bool:
-    """True when `kind` names a first-class function value (closure)."""
-    return kind == CLOSURE_KIND
-
-
 def is_function_ptr_kind(kind) -> bool:
     """True when `kind` names a raw function pointer (non-capturing function reference)."""
     return kind == FUNCTION_PTR_KIND

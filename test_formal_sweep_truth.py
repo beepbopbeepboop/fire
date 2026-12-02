@@ -921,8 +921,19 @@ class TestHostImportRowsAreNotDeadImports(unittest.TestCase):
                                  f"`{name}` is provided by the front end, so it "
                                  f"resolves without a source and is not a "
                                  f"host-import refusal")
-                self.assertIn("which is a host module (CPython standard "
-                              "library)",
+                # The phrase asserted is the SHARED half of the sentence, not
+                # one tier's elaboration: `unresolvable_import_error` names the
+                # tier's own reason ("requires a host process …", "whose Mojo
+                # implementation exists in principle …"), and pinning the old
+                # one generic wording here made the test fail when the tier
+                # sentence got BETTER. The claim this test is about is "the
+                # build refuses it AS a host module", and the tier is asserted
+                # beside it rather than inside the sentence.
+                self.assertNotEqual(I.host_module_tier(name), "",
+                                    f"`{name}` is no longer in a host tier, so "
+                                    f"the build does not refuse it as a host "
+                                    f"module at all")
+                self.assertIn(f"imports '{name}', which is a host module",
                               I.unresolvable_import_error("x.py", name),
                               f"the build no longer refuses `{name}` with the "
                               f"host-module wording, so the row this section is "

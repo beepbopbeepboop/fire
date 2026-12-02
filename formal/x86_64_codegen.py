@@ -13452,7 +13452,13 @@ ctor_field_value=self._ctor_field_value_for(name),
             # always has — the residual gap the comment above declines to close.
             if base is not None and base not in self._functions:
                 raise CodegenError(M.specialization_call_refusal(base))
-            import fire_compiler as F
+            # NO local `import fire_compiler as F` here: `F` is imported at
+            # module scope, and a function-local binding makes `F` local for
+            # the WHOLE function, so every earlier `F.MemberExpr` / `F.IdentExpr`
+            # check in this one raised `UnboundLocalError: cannot access local
+            # variable 'F'` — which took down `formal-link-accounting`'s
+            # `raise builds on x86_64` / `return builds on x86_64` checks (and
+            # every other x86-64 codegen path through this arm).
             if isinstance(e.func, F.DottedLiteral):
                 raise CodegenError(
                     f"unsupported call target on the formal x86-64 path: "
@@ -13549,7 +13555,18 @@ ctor_field_value=self._ctor_field_value_for(name),
             if _lit is not None:
                 self._emit_expr(F.StringLiteral(_lit))
                 return
-        if not is_extern_call and M.emitter_lowers(name):
+        # A NAME THIS UNIT DEFINES WINS OVER THE BUILTIN TABLE. `self._functions`
+        # is every function this image compiles, and `formal/examples/sum.mojo`
+        # is a real program whose `def sum(n)` recurses — the arm below refused
+        # its own `sum(n - 1)` as "a fold over a sequence" and the corpus
+        # example stopped building. `not_lowered_builtin_refusal` has always
+        # subtracted the unit's own definitions (`compiled`); the emitters did
+        # not, so the pre-pass and the backend disagreed about which names are
+        # builtins. `len`/`print`/`str`/`repr` are covered by the same guard for
+        # the same reason: a `def len` is this unit's own function.
+        if (not is_extern_call and M.emitter_lowers(name)
+                and not through_value
+                and name not in self._functions):
             if name == "len":
                 self._emit_len(e)
                 return
@@ -13614,7 +13631,9 @@ ctor_field_value=self._ctor_field_value_for(name),
         # under it: `pow` and `round` are `double`-returning there and this
         # architecture's SysV varargs area is not even the memory arm64 leaves
         # a result in, which is why `round(7)` answered 7 on arm64 and 0 here.
-        refusal = M.builtin_binding_refusal(name) if not is_extern_call else None
+        refusal = (M.builtin_binding_refusal(name)
+                   if (not is_extern_call and not through_value
+                       and name not in self._functions) else None)
         if refusal:
             raise CodegenError(refusal)
         # A FORMAT STRING THIS CALL CANNOT USE — a `%s` conversion handed something
