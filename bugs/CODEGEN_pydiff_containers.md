@@ -129,3 +129,70 @@ Closed `18_dict_falsy_values`, `25_set_ops_sorted`, `34_list_copy_independent`,
   `by_copy_method = original.copy(); original[0] = 100` left the "copy" at 100.
   Containers now get `mojo_list_copy` / `mojo_dict_copy` / `mojo_set_copy`
   (a shallow copy, sharing the elements, as CPython's is).
+
+## 2026-12-02 round (3): the None element of a tuple-literal unpack
+
+Closed `23_tuple_unpack_swap`: the tuple-LITERAL unpack fast path
+(`x, y, z = (0, "", None)`, emit_stmts' `_lower_assign`) assigned each RHS
+element straight to its target, so the `None` element bound the bare 0 word —
+the integer 0 in the same word — and `z is None` asked
+`mojo_word_is_none(0)` = False, printing `0` where CPython prints `None`.
+The element now binds the shared None box (`mojo_box_none()`), the same value
+a single `z = None` binds.
+
+Corpus at this point: 34 OK / 42 (3 CRASH 29/30/37, 2 ERROR 21/22, 3 WRONG
+05/15/16). The three WRONG rows are the dict-key-domain cluster; the state of
+each and the exact next step are below, so the next round does not have to
+re-derive them.
+
+## 15/16: `d.keys()` must return key OBJECTS (two-sided; runtime half alone segfaults)
+
+Measured state:
+
+- `_DictSlot` already keeps the integer of an integer key (`ikey`, `keykind
+  == 2`); tuple keys are stored only as their spelling (`T1100032I100030...`)
+  in `key`.
+- `mojo_dict_keys` returns the TEXT of every key, so `sorted(d.keys())` of an
+  int-keyed dict sorts the spellings and prints them quoted, and a tuple-keyed
+  dict prints those `T...` strings (`containers/15`, `containers/16`).
+- The codegen types `d.keys()` as `char *` (`_ldm_keys`), and the only
+  int-key knowledge it has is `gen._int_keyed_dicts`, which names an annotated
+  `Dict[Int, V]` local or parameter (infra_infer's `_compute_int_keyed_dicts`).
+  The corpus's `squares = {}` + `squares[i] = i*i` is NOT annotated, so that
+  set does not cover it.
+- Returning key objects from `mojo_dict_keys` was tried and reverted: the
+  codegen still typed the result `char *`, so a loop walked the integer as a
+  string pointer and SIGSEGV'd (`gimple_dict_key_computed_reaches_every_dict_consumer`).
+
+Plan (both halves in one change):
+
+1. Runtime: `mojo_dict_keys` appends `sl->ikey` (`keykind 2`), the None box
+   (`keykind 3`) or the text, and builds a per-slot kinds row exactly as
+   `mojo_dict_values` already does; `mojo_dict_sorted_keys` inherits it.
+2. Codegen: a KEY-DOMAIN table on the dict (`_dict_key_types`, written where a
+   key is stored: int-word keys and integral float keys -> `int`, str -> `str`,
+   both -> `mixed`), because the annotated-name set is not enough. `_ldm_keys`
+   then records `int64_t` for an `int` dict, `char *` for a `str` dict, and
+   marks the result runtime-kinded for `mixed`.
+3. Tuple keys (`containers/16`): the slot needs the KEY OBJECT — an owned
+   `MojoList *` word on `_DictSlot`, freed with the slot and carried by
+   grow/copy/merge — with the text key kept for hashing and repr. `_slot_key`
+   stays the identity of the entry; only `keys()`/iteration hand out the
+   object.
+
+## 05: the integer 0 inside an untyped parameter
+
+`describe(item)` is called with each element of `[1, "one", 0, "", -5,
+"zero"]`, and `isinstance(0, int)` is answered by `mojo_isinstance_p`, whose
+int arm deliberately says False for the bare 0 word (5f5842951: untyped
+parameters and absent optionals rely on it, and changing it breaks the
+self-hosted seed). So the int 0 is classified `other` while 1/-5 are ints —
+the ONLY remaining difference in `containers/05`.
+
+The sound fix is a TAGGED int: a new box kind (not `'i'`, which is reserved
+for `id()` tokens) meaning "the integer payload", produced where an int value
+is handed to an untyped consumer (a call to an untyped parameter, a mixed
+list's int slot read for such a call), with `mojo_isinstance_p`, `str`,
+arithmetic and `print` reading it by kind. That is the same represenation
+change `CODEGEN_pydiff_funcs.md`'s subpart 2 describes for mixed parameters;
+it is not a local fix to this corpus and must not be half-landed.
