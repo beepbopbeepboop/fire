@@ -1388,3 +1388,11 @@ and sort keys (`funcs/06-13`, `params/08`), repr formats (`strings/12, 15, 18, 1
 
 So the stage-5c plan is complete for the None representation (A-D landed, F is the owner's).
 E1 and E2 are the open subparts of this document; the rest is outside it.
+
+**E1 needs a representation decision (measured 2026-12-01, not started).** A plain word cannot
+tell the integer 1 from `True`: CPython `1 is True` is False and `True is True` is True, but a
+bool stored as a plain word and an int 1 are the same word. A box-kind test (`mojo_word_is_bool`)
+fixes only the values that were boxed and gives `False` for every stored bool that stayed a
+plain word, so it is wrong in the other direction. The fix is to box bools wherever they can
+mix with ints (the rule-2 decision applied to bool), which changes stores and reads across
+the backend. That is the owner's call before E1 is implemented.
