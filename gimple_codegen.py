@@ -552,11 +552,12 @@ _SELFHOST_SIGS = {
         'int64_t', ['Parser *', 'int64_t'], 'fire_compiler'),
     # Unannotated single-definition helpers imported by
     # gimple_module_gen.py's `from gimple_codegen import ...` — see
-    # _NO_OVERLOAD_MANGLE for why the bare name is pinned. Their sole
-    # `all_struct_defs` param is a list, usage-inferred `MojoList *` on
-    # the definition side, and every call passes a real list.
+    # _NO_OVERLOAD_MANGLE for why the bare name is pinned. `all_struct_defs` is
+    # a list; `local_struct_names` is the set of the module's own struct names,
+    # or None (annotated `set` in the definition, so both sides agree on
+    # MojoSet *). Every call passes a real list and a real set or None.
     '_merge_struct_inheritance': (
-        'void', ['MojoList *'], None),
+        'void', ['MojoList *', 'MojoSet *'], None),
     # A DICT, so `MojoDict *` and not the `int64_t` this table used to claim:
     # `mojo/middle/types.py`'s definition builds and returns
     # `descendants = {name: {name} for name in by_name}` and the codegen's own
@@ -761,7 +762,7 @@ STRING_POOL_BASE = 10000
 # ---------------------------------------------------------------------------
 
 def _merge_struct_inheritance(all_struct_defs: list,
-                              local_struct_names=None) -> None:
+                              local_struct_names: set = None) -> None:
     """`struct Child(Base1, Base2):` — Python-style class inheritance.
     Mutates each StructDef with `.bases` in place so `.fields`/`.methods`
     become the fully-merged view (base fields/methods first, in declaration
