@@ -1511,6 +1511,13 @@ class GimpleGen:
         # "unresolved callee" refusal. Only simple identifier-to-identifier
         # aliases are recorded; a name reassigned to anything else is not.
         self._cpp_module_fn_aliases: dict[str, str] = {}
+        # `from M import f as g` bindings, alias -> defining name. Separate
+        # from `_cpp_module_fn_aliases` on purpose: that map is consulted by
+        # the CALL path, where rebinding a foreign name to its bare defining
+        # name would mangle it with THIS unit's qualifier. This one is read
+        # only by the VALUE path, which needs the defining name to find the
+        # compiled generator's `<base>_start` word (see `_cpx_ident_expr`).
+        self._cpp_import_fn_aliases: dict[str, str] = {}
         # Per-function refusal reason recorded whenever a generator/async
         # unit compile attempt raises _UnsupportedGeneratorShape (keyed by
         # the function's Python name, first reason wins). Surfaced in

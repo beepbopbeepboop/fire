@@ -3279,6 +3279,34 @@ def _cpx_ident_expr(gen, e) -> Ex:
         _gw = gen._cpp_sig_default_word(e)
         if _gw is not None:
             return ex_text(_gw)
+    # `from M import f as g` where f is a compiled GENERATOR: `g` used as a
+    # VALUE (`parse_files or _parse_files`, the c-analyzer's own default)
+    # has no local binding, so the branch below read it as a module global
+    # field that does not exist (`'struct ___toplev' has no member named
+    # '_parse_files'`). Resolve through the recorded alias to the defining
+    # name and answer the same `<base>_start` word the defining name
+    # answers — the runtime's signature table is keyed by that word, so a
+    # call through the value works unchanged.
+    if (gen._cpp_declared is not None
+            and e.name not in gen._cpp_declared):
+        _ia_target = getattr(gen, '_cpp_import_fn_aliases', {}).get(e.name)
+        _ia_api = (gen._generator_api or {}).get(_ia_target) if _ia_target else None
+        if _ia_api is not None:
+            # The address convention `calls_shared._callable_value_symbol`
+            # gives every generator-as-a-value: a compiled generator has no
+            # ordinary C definition under its bare name, only
+            # `<base>_start/_resume/_value/_destroy`, so `<base>_start` is
+            # the function that CONSTRUCTS it. `__mgco_`-based (stack-switch)
+            # generators are included: the C path answers the same name as a
+            # value, and this cpp unit only needs the address typed
+            # correctly — whether the runtime can drive it is unchanged by
+            # where the address came from. Registering the base in the
+            # xmod map is what makes the preamble declare its drive API.
+            _ia_base = gimple_ctypes._as_str(_ia_api.get('base') or '')
+            if _ia_base:
+                gen._cpp_xmod_generator_refs[_ia_base] = _ia_api
+                return ex_text(
+                    f"(int64_t)(intptr_t)(void *){_ia_base}_start")
     if (gen._cpp_declared is not None
             and e.name not in gen._cpp_declared
             and (e.name in gen._global_var_types
@@ -3978,6 +4006,34 @@ def _cpx_binary_op(gen, e) -> Ex:
         _pf = _cpp_percent_format(gen, e)
         if _pf is not None:
             return ex_text(_pf)
+    if e.op in ('|', '&', '-', '^'):
+        # Container operators: `|`/`&`/`-`/`^` between SETS are the
+        # runtime's union/intersection/difference/symmetric difference, not
+        # C++ bitwise operators — the same arm the ordinary GIMPLE path has
+        # (emit_exprs.py's `_lower_binary_set_op`). Without it the raw
+        # operator reached g++ and refused `int & MojoSet*`
+        # (`c_parser/info.py`'s `KIND.DECLS & set(kinds)`), because ONE
+        # operand is a word (an unannotated parameter the body rebinds to a
+        # set) while the other is a real `MojoSet *`. The word is the
+        # pointer's storage, so the cast to `MojoSet *` is exact — the same
+        # `_lb_as_set` coercion the GIMPLE path applies.
+        _slt = _cpp_expr_static_ctype(gen, e.left)
+        _srt = _cpp_expr_static_ctype(gen, e.right)
+        if (gimple_ctypes.TypeLattice.is_set(_slt)
+                or gimple_ctypes.TypeLattice.is_set(_srt)):
+            _sa = f"(MojoSet *)(intptr_t)({gen._cpp_expr(e.left)})"
+            _sb = f"(MojoSet *)(intptr_t)({gen._cpp_expr(e.right)})"
+            if e.op == '|':
+                return _cpp_call_ex('mojo_set_union', [_sa, _sb])
+            if e.op == '&':
+                return _cpp_call_ex('mojo_set_intersection', [_sa, _sb])
+            if e.op == '-':
+                return _cpp_call_ex('mojo_set_difference', [_sa, _sb])
+            # `^`: symmetric difference = (a - b) | (b - a); the runtime has
+            # no dedicated entry, and this is how the GIMPLE path composes it.
+            return _cpp_call_ex('mojo_set_union', [
+                f"mojo_set_difference({_sa}, {_sb})",
+                f"mojo_set_difference({_sb}, {_sa})"])
     if e.op in ('in', 'not in'):
         # `'x' not in s` is parsed as a BinaryOp (fire_compiler.py),
         # not a CompareChain — so the CompareChain 'in'/'not in' branch
