@@ -1853,6 +1853,30 @@ def _emit_stdlib_import_externs(gen, stmts: list) -> None:
                 _csym = gen._func_csym(sym)
                 if _csym != sym:
                     sig = gimple_ctypes._replace_first_ident(sig, sym, _csym)
+                # THE DECLARED SPELLING IS THE ABI THE CALL MUST MATCH.
+                # `gen._func_csym` above mirrors the DEFINER's effective list
+                # into `func_param_types[_csym]`, and `_emit_call` coerces every
+                # argument against that list; the extern this block writes is
+                # spelled from the export table's `signature` text, which can
+                # carry the C-CLIENT erased spelling instead
+                # (`int64_t state` where the definer says
+                # `struct _GraphemeBreakState * state`). Declaration and call
+                # then describe different ABIs and gcc refuses the call:
+                # measured, `std/collections/string/iterators.mojo:599/607`
+                # "passing argument 1 of '..._reset_grapheme_state_to_other_
+                # de8baa' makes integer from pointer without a cast". Record the
+                # DECLARED list under its own name so `_emit_call` can coerce
+                # against what the translation unit really declares, and leave
+                # `func_param_types` (the definer's view, which the overload
+                # suffix mirrors) untouched.
+                _decl_pts = _sig_param_type_texts(sig)
+                if _decl_pts:
+                    _dpt = getattr(gen, '_decl_param_types', None)
+                    if _dpt is None:
+                        _dpt = {}
+                        gen._decl_param_types = _dpt
+                    _dpt[_as_str(sym)] = list(_decl_pts)
+                    _dpt[_as_str(_csym)] = list(_decl_pts)
             # Guard the extern with #ifndef so the pre-defined stubs (which use
             # the same guard macro _MOJO_STUB_<NAME>) don't produce a second
             # conflicting declaration. If the extern is emitted here, the stub
@@ -3115,6 +3139,49 @@ def _is_pointer_view_helper(fname: str) -> bool:
     return False
 
 
+def _sig_param_type_texts(sig: str) -> list:
+    """The parameter TYPE texts of a C signature string `ret name (t1 a, t2 b)`.
+
+    Only the shapes the import-extern block writes are supported: no function
+    pointers (a parameter group containing `(` is a refusal) and no nested
+    parenthesis. Returns [] when the text cannot be parsed, which callers must
+    treat as "no opinion" rather than as "no parameters"."""
+    op = sig.find('(')
+    cp = sig.rfind(')')
+    if op < 0 or cp < op:
+        return []
+    inner = sig[op + 1:cp].strip()
+    if not inner or inner == 'void':
+        return []
+    if '(' in inner or ')' in inner:
+        return []
+    parts = []
+    depth = 0
+    cur = []
+    for ch in inner:
+        if ch in '[{':
+            depth += 1
+        elif ch in ']}':
+            depth = max(0, depth - 1)
+        if ch == ',' and depth == 0:
+            parts.append(''.join(cur))
+            cur = []
+        else:
+            cur.append(ch)
+    parts.append(''.join(cur))
+    out = []
+    for part in parts:
+        toks = part.strip().split()
+        if not toks:
+            return []
+        if len(toks) == 1:
+            out.append(toks[0])
+            continue
+        # `type name` (or `type * name`): drop the trailing identifier.
+        out.append(' '.join(toks[:-1]))
+    return out
+
+
 def _repr_fix_args(gen, fname: str, args: list) -> list:
     """The last step before a runtime call is spelled: give every scalar
     argument the representation its parameter really has.
@@ -3202,6 +3269,24 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
         # overload whose real definition hasn't been emitted yet — see
         # _mangled_signature_ctypes's own comment.
         param_types = gen.func_param_types.get(fname)
+        # An imported function's extern can spell a parameter as the erased
+        # `int64_t` while the definer's own list says `struct X *` (see the
+        # import-extern block's `_decl_param_types` note), and gcc checks the
+        # CALL against the DECLARATION. Narrowly: same arity, and only the
+        # slots the declaration spells as a word where the definer says a
+        # pointer -- a blanket preference for the declared list re-typed
+        # everything (measured: 11 stdlib modules, "too many arguments").
+        _decl_pts2 = getattr(gen, '_decl_param_types', None)
+        if _decl_pts2 and param_types:
+            _dpv = _decl_pts2.get(fname)
+            if _dpv and len(_dpv) == len(param_types):
+                _merged = list(param_types)
+                for _di in range(len(_dpv)):
+                    if (gimple_ctypes.TypeLattice.is_word(_as_str(_dpv[_di]))
+                            and gimple_ctypes.TypeLattice.ends_in_star(
+                                _as_str(param_types[_di]))):
+                        _merged[_di] = _dpv[_di]
+                param_types = _merged
         mangled_sig = gen._mangled_signature_ctypes.get(fname)
         # A `*args`-taking method's func_param_types entry starts life
         # ending in the packing sentinel '...' (registered when its body
