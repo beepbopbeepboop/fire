@@ -1,3 +1,39 @@
+## 2026-12-02 (round 4): 30 -> 27; the cpp extern for an imported function now carries its real arity
+
+`resolve_parsed`'s `too many arguments to function
+'c_parser_info_resolve_parsed_9f63a2()'` is gone. The cpp companion's extern loop
+(`module_gen`'s `_cpp_module_func_refs`) read only THIS unit's `func_param_types`, which is
+empty for a name the unit merely imports/re-exports, and declared the prototype `()` —
+which C++ reads as ZERO parameters. It now falls back to the definer's committed list
+(`_imported_def_pts`), the same table the mangled suffix was hashed from, so the
+declaration and the call arity agree by construction.
+
+Remaining 27, with the diagnosis corrected by measurement:
+
+1. `'filenames' was not declared; did you mean 'filenmes'?` — CPython's OWN typo
+   (`Tools/c-analyzer/c_analyzer/__init__.py`: `def analyze(filenmes, ...)` reads
+   `filenames`), so it raises `NameError` under CPython too. A blanket unknown-identifier
+   placeholder was tried and reverted: in a generator body it ALSO replaced real
+   parameters/globals (`(int64_t)0 || ___globals._parse_files`), so the predicate has to
+   be "declared nowhere", not "reached the fallback".
+2. `int & MojoSet*` — `kinds` is an unannotated PARAMETER (`def iter_decls(filenames, *,
+   kinds=None, ...)`) that the body rebinds to a set, so its C type stays `int64_t`; the
+   SET OPERATOR itself has no cpp lowering (`&` fell through to C++ bitwise).
+   `mojo_set_union`/`_intersection`/`_difference` exist in the runtime; the arm is missing.
+3. `'struct ___toplev' has no member named '_parse_files'` — `from c_parser import
+   parse_files as _parse_files` then `parse_files or _parse_files`: the cpp body reads the
+   IMPORTED ALIAS as a module-global field of a struct keyed `_` (`gen.module_name` is
+   `.` for this unit). It is a function VALUE (a generator function imported under an
+   alias), so it should go through the callable-value route, which today only matches the
+   DEFINING name (`func_param_types`), not the alias.
+4. `'struct __info_toplev' has no member named 'STORAGE'` (C side) and the `pure.py`
+   `expected ')' before ','` set-literal/`&` pair — the same imported-global/class-attr
+   and set-operator families, on the C side.
+
+Verification for this round: `test_gimple.py` 481/0, `compile_stdlib.py` 610/0 (0
+warnings), and the doc's own measurement `fire.py build .../c_analyzer/__main__.py` = 27
+errors (from 76 at the start of the day).
+
 ## 2026-12-01 (round 3): 76 -> 30; the void floor is GONE, the remaining tail is five shapes
 
 Measured on `fire.py build -o .tmp/out/cam11 .tmp/ca/c_analyzer/__main__.py`: **30 errors,

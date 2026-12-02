@@ -6343,7 +6343,19 @@ def _gmp_emit_generator_cpp_units(self) -> None:
                 try:
                     _fsym = self._func_csym(_fname)
                     _fret = self.func_return_types.get(_fname, 'int64_t')
-                    _fparams = self.func_param_types.get(_fname, [])
+                    _fparams = self.func_param_types.get(_fname)
+                    if not _fparams:
+                        # The DEFINER's committed parameter list, the same
+                        # table the mangled suffix was hashed from. This
+                        # unit's own `func_param_types` slot is empty for a
+                        # function it merely imports/re-exports, and the
+                        # prototype then declared `()` — in C++ that is ZERO
+                        # parameters, so every call was "too many arguments"
+                        # (the c-analyzer chain's
+                        # `c_parser_info_resolve_parsed_9f63a2(item)`).
+                        _fparams = _ggf_dup._imported_def_pts(self, _fname)
+                    if not _fparams:
+                        _fparams = []
                     _fret_cpp = _fret.replace('_Bool', 'bool')
                     _fparam_str = ', '.join(
                         p if not gimple_ctypes.TypeLattice.is_bool(p) else 'bool' for p in _fparams)
