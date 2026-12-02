@@ -52,7 +52,7 @@ import mojo.middle.float8_dtype as _float8_dtype
 import gimple_codegen
 import mojo.ir.build as build
 import mojo.ir.types as gir_types
-from mojo.ir.instr import render_lines
+from mojo.ir.instr import AsmOperand, render_lines
 from build_config import find_gxx, runtime_dir as _bc_runtime_dir
 import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_calls as ggc
@@ -3151,7 +3151,7 @@ def _sig_param_type_texts(sig: str) -> list:
     if op < 0 or cp < op:
         return []
     inner = sig[op + 1:cp].strip()
-    if not inner or inner == 'void':
+    if not inner or gimple_ctypes.TypeLattice.is_void(inner):
         return []
     if '(' in inner or ')' in inner:
         return []
@@ -8383,6 +8383,51 @@ def _elaborate_overload_call(gen, node: gimple_ctypes.CallExpr):
     return gen._emit_generic_instantiation(info, arg_pairs)
 
 
+def _emit_inline_asm(gen, asm_template, constraints: str, has_side_effect, result_type: str,
+                     lower_args, missing_comment: str):
+    """The one lowering of a GCC inline-asm statement. Both front ends reach it:
+    `std.sys` `inlined_assembly[...]` (emit_calls) and the `pop.inline_asm` MLIR
+    op (here). `lower_args()` returns the operand C expressions; it is called
+    only once a template exists, so a missing template lowers no arguments.
+
+    Returns (type, value): the output temp for a non-void asm, else ('void', '')."""
+    if asm_template is None:
+        build.comment(gen, missing_comment)
+        if not gimple_ctypes.TypeLattice.is_void(result_type):
+            dummy = gen._new_temp(result_type)
+            build.assign(gen, dummy, '(int64_t)0', '  /* dummy return from inline asm */')
+            return result_type, dummy
+        return 'void', ''
+
+    arg_vals = lower_args()
+
+    # Parse constraints: split by comma, first is output if starts with =
+    constraint_parts = [c.strip() for c in constraints.split(',')] if constraints else []
+    output_constraints = [c for c in constraint_parts if c.startswith('=')]
+    input_constraints = [c for c in constraint_parts if not c.startswith('=')]
+    is_void = gimple_ctypes.TypeLattice.is_void(result_type)
+
+    # Convert $N to %N for GCC (outputs first, then inputs)
+    num_outputs = len(output_constraints) if output_constraints else (0 if is_void else 1)
+    gcc_asm = asm_template
+    for i in range(num_outputs + len(arg_vals)):
+        gcc_asm = gcc_asm.replace(f'${i}', f'%{i}')
+
+    out_var = None
+    outputs = []
+    if not is_void:
+        out_var = gen._new_temp(result_type)
+        # Keep the "=" prefix for GCC output constraint
+        outputs.append(AsmOperand(output_constraints[0] if output_constraints else '=r', out_var))
+    inputs = [AsmOperand(input_constraints[i] if i < len(input_constraints) else 'r', val)
+              for i, val in enumerate(arg_vals)]
+    ins = build.asm_stmt(gen, gcc_asm, outputs, inputs, bool(has_side_effect))
+    gimple_ctypes._debug_note(f'_emit_inline_asm: emitted: {ins.asm.show()}')
+    if out_var:
+        return result_type, out_var
+    return 'void', ''
+
+
 def _lower_inline_asm(gen, node: gimple_ctypes.CallExpr, arg_vals: list[str], arg_types: list[str],
                        attr_members: list[str], named_attrs: dict[str, object]):
     """Lower __mlir_op.`pop.inline_asm` to GCC inline assembly.
@@ -8438,62 +8483,8 @@ def _lower_inline_asm(gen, node: gimple_ctypes.CallExpr, arg_vals: list[str], ar
 
     gimple_ctypes._debug_note(f'_lower_inline_asm: asm_template={asm_template}, constraints={constraints}, has_side_effect={has_side_effect}, result_type={result_type}')
 
-    if asm_template is None:
-        build.raw(gen, '  /* inline_asm: no asm template found */')
-        if result_type != 'void':
-            dummy = gen._new_temp(result_type)
-            build.assign(gen, dummy, '(int64_t)0', '  /* dummy return from inline asm */')
-            return result_type, dummy
-        return 'void', ''
-
-    # Parse constraints: split by comma
-    constraint_parts = [c.strip() for c in constraints.split(',')] if constraints else []
-    output_constraints = [c for c in constraint_parts if c.startswith('=')]
-    input_constraints = [c for c in constraint_parts if not c.startswith('=')]
-
-    # Determine number of output operands
-    num_outputs = len(output_constraints) if output_constraints else (1 if result_type != 'void' else 0)
-    num_inputs = len(arg_vals)
-
-    # Convert $N to %N for GCC (outputs first, then inputs)
-    gcc_asm = asm_template
-    for i in range(num_outputs + num_inputs):
-        gcc_asm = gcc_asm.replace(f'${i}', f'%{i}')
-
-    # Build GCC inline asm
-    volatile = 'volatile' if has_side_effect else ''
-
-    if result_type != 'void':
-        out_var = gen._new_temp(result_type)
-        out_constraint = output_constraints[0] if output_constraints else '=r'
-        # Keep the "=" prefix for GCC output constraint
-        output_operands = f'"{out_constraint}" ({out_var})'
-    else:
-        out_var = None
-        output_operands = ''
-
-    # Input operands
-    input_operands = []
-    for i, (val, typ) in enumerate(zip(arg_vals, arg_types)):
-        if i < len(input_constraints):
-            constr = input_constraints[i]
-        else:
-            constr = 'r'
-        input_operands.append(f'"{constr}" ({val})')
-    input_operands_str = ', '.join(input_operands)
-
-    if output_operands:
-        asm_stmt = f'__asm__ {volatile}("{gcc_asm}" : {output_operands} : {input_operands_str} : );'
-        build.raw(gen, asm_stmt)
-        gimple_ctypes._debug_note(f'_lower_inline_asm: emitted: {asm_stmt}')
-        if out_var:
-            return result_type, out_var
-        return 'void', ''
-    else:
-        asm_stmt = f'__asm__ {volatile}("{gcc_asm}" : : {input_operands_str} : );'
-        build.raw(gen, asm_stmt)
-        gimple_ctypes._debug_note(f'_lower_inline_asm: emitted: {asm_stmt}')
-        return 'void', ''
+    return _emit_inline_asm(gen, asm_template, constraints, has_side_effect, result_type,
+                            lambda: arg_vals, '/* inline_asm: no asm template found */')
 
 
 def _maybe_lower_mlir_op(gen, node: gimple_ctypes.CallExpr):
