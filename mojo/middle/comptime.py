@@ -1601,6 +1601,65 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
         # messages like `"got " + String(x)` when both sides are known.
         if op == '+' and isinstance(l, str) and isinstance(r, str):
             return l + r
+        # CONTAINER OPERATORS — the shapes `_const_foldable` admits BY
+        # CONSTRUCTION (a list/tuple/dict literal of foldable elements, and a
+        # BinaryOp over two of them). Without these the fold answered None,
+        # `eval_const_bool_state` read the decline as CONST_FALSE and deleted
+        # the then-arm: `[1] + [2]` printed ELSE where CPython prints THEN
+        # (the module-level container-condition table pinned by
+        # `test_gimple_runner.py::gimple_module_constant_operator_fold_declined_condition`).
+        # The
+        # builders are loops and `.append`/`d[k] = v`, the constructs this
+        # file already uses to construct a literal's value (`ListExpr`'s own
+        # arm above), NOT the list-concat operator — `l + r` on `MojoList`
+        # is not a shape this module's self-host notes vouch for.
+        if op == '+' and isinstance(l, list) and isinstance(r, list):
+            _out = []
+            for _e in l:
+                _out.append(_e)
+            for _e in r:
+                _out.append(_e)
+            return _out
+        if op == '+' and isinstance(l, tuple) and isinstance(r, tuple):
+            _out = []
+            for _e in l:
+                _out.append(_e)
+            for _e in r:
+                _out.append(_e)
+            return tuple(_out)
+        if op == '*' and isinstance(r, (list, tuple)) \
+                and isinstance(l, int) and not isinstance(l, bool):
+            _out = []
+            for _i in range(l):
+                for _e in r:
+                    _out.append(_e)
+            return tuple(_out) if isinstance(r, tuple) else _out
+        if op == '*' and isinstance(l, (list, tuple)) \
+                and isinstance(r, int) and not isinstance(r, bool):
+            _out = []
+            for _i in range(r):
+                for _e in l:
+                    _out.append(_e)
+            return tuple(_out) if isinstance(l, tuple) else _out
+        if op == '*' and isinstance(l, str) and isinstance(r, int) \
+                and not isinstance(r, bool):
+            _out = ''
+            for _i in range(r):
+                _out += l
+            return _out
+        if op == '*' and isinstance(r, str) and isinstance(l, int) \
+                and not isinstance(l, bool):
+            _out = ''
+            for _i in range(l):
+                _out += r
+            return _out
+        if op == '|' and isinstance(l, dict) and isinstance(r, dict):
+            _out = {}
+            for _k in l:
+                _out[_k] = l[_k]
+            for _k in r:
+                _out[_k] = r[_k]
+            return _out
         # Comparisons fold for text as well as numbers, through the same helper
         # the CompareChain branch uses. Arithmetic on text deliberately does
         # NOT fold: `'a' + 'b'` is a pointer add in every statically compiled
