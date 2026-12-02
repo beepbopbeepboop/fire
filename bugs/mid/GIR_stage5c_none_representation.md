@@ -1428,3 +1428,9 @@ agent's to run. The triage in E lists the other 74 WRONG programs, which are out
 representation and belong to their own docs.
 
 `stdlib-syntax` re-run on the committed tree (after the `_kw` twins, 2026-12-02): passes.
+
+**Remaining corpus work, decomposed (2026-12-02).** The 90 non-OK programs (74 WRONG, 14 CRASH,
+2 ERROR) are split by class into their own docs, none of them a None-representation problem:
+`CODEGEN_pydiff_funcs.md` (24), `_containers` (18), `_params` (14), `_classes` (12), `_flow` (13),
+`_strings` (8), `_min` (1). Each lists the programs with their first differing line. Subpart F,
+the owner's `make bootstrap`, is still to be run by the owner.
