@@ -1800,6 +1800,9 @@ int64_t     mojo_dict_get_boxed(MojoDict *d, char *key);
 int64_t     mojo_dict_get_boxed_bytes(MojoDict *d, MojoBytes *key);
 int64_t     mojo_dict_get_boxed_none(MojoDict *d);
 int64_t     mojo_dict_get_boxed_kw(MojoDict *d, int64_t kw);
+int64_t     mojo_max_kinded(void *args, int kind);   /* max() of a list by the given element kind (0: the list's own) */
+int64_t     mojo_min_kinded(void *args, int kind);
+void        mojo_list_append_list_key(MojoList *keys, MojoList *v);   /* a tuple/list sort key, ordered elementwise */
 int64_t     mojo_dict_get_int_or_kw(MojoDict *d, int64_t kw, int64_t dflt);   /* the word-key twin of mojo_dict_get_int_or */
 int64_t     mojo_dict_get_or_tagged_kw(MojoDict *d, int64_t kw, int64_t dflt);   /* the word-key twin of mojo_dict_get_or_tagged */
 int64_t mojo_dict_slot_kind(MojoDict *d, char *key);

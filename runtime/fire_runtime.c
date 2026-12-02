@@ -2458,6 +2458,14 @@ void mojo_list_append_word(MojoList *l, int64_t w)
 /* A string slot appended under the 'p' kind: the codegen KNOWS this slot is a string (a literal or a
  * str-typed value), including a literal that lives in a C++ coroutine unit and is not in the
  * runtime's registered string pool, which `mojo_list_append_word` could only classify as an integer. */
+/* A TUPLE / LIST sort key (`sorted(x, key=lambda p: (len(p), p))`): the key is the container
+ * itself, recorded under the nested-container kind so the ordering compares it elementwise
+ * (_mojo_sort_cmp_at), not by its address. */
+void mojo_list_append_list_key(MojoList *keys, MojoList *v)
+{
+    _list_word_push(keys, MOJO_KIND_LIST, (int64_t)(uintptr_t)v, 'i');
+}
+
 void mojo_list_append_str_kinded(MojoList *l, const char *v)
 {
     _list_word_push(l, 'p', (int64_t)(uintptr_t)v, 'i');
@@ -18243,27 +18251,33 @@ void setattr(int obj, int attr, int value) {
     (void)obj; (void)attr; (void)value;
 }
 
-int64_t mojo_max(void *args) {
-    MojoList *l = (MojoList *)args;
+/* min()/max() of one list, ordered by the list's own kinds (the same comparator sorted() uses):
+ * strings and double bits compare by content and value, a tuple elementwise, and an int by its
+ * word. The raw-word compare this replaces ordered strings and tuples by address. The first of
+ * equal maxima/minima wins, as in Python. */
+static int64_t _mojo_extreme_k(MojoList *l, int want_max, int kind)
+{
     if (!l || l->len == 0) return 0;
-    int64_t m = mojo_list_get_int(l, 0);
+    if (kind == 0) kind = _mojo_sort_kind(l, 0);
+    if (kind == 0) kind = MOJO_KIND_INT;   /* mixed kinds: an int compare, as before */
+    int64_t m = l->data[0];
     for (int64_t i = 1; i < l->len; i++) {
-        int64_t v = mojo_list_get_int(l, i);
-        if (v > m) m = v;
+        int c = _mojo_sort_cmp_at(l->data[i], m, kind, 0);
+        if (want_max ? c > 0 : c < 0) m = l->data[i];
     }
     return m;
 }
 
-int64_t mojo_min(void *args) {
-    MojoList *l = (MojoList *)args;
-    if (!l || l->len == 0) return 0;
-    int64_t m = mojo_list_get_int(l, 0);
-    for (int64_t i = 1; i < l->len; i++) {
-        int64_t v = mojo_list_get_int(l, i);
-        if (v < m) m = v;
-    }
-    return m;
-}
+static int64_t _mojo_extreme(MojoList *l, int want_max) { return _mojo_extreme_k(l, want_max, 0); }
+
+int64_t mojo_max(void *args) { return _mojo_extreme((MojoList *)args, 1); }
+
+int64_t mojo_min(void *args) { return _mojo_extreme((MojoList *)args, 0); }
+
+/* The same, when the call site knows the element kind (a tuple list records no per-slot kind):
+ * `kind` is one of the MOJO_KIND_* letters; 0 leaves it to the list. */
+int64_t mojo_max_kinded(void *args, int kind) { return _mojo_extreme_k((MojoList *)args, 1, kind); }
+int64_t mojo_min_kinded(void *args, int kind) { return _mojo_extreme_k((MojoList *)args, 0, kind); }
 
 /* min()/max() over a list this codegen tracks (via _elem_types) as holding
  * doubles — the plain int64_t mojo_min/mojo_max above compare each slot's

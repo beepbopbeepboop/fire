@@ -8244,6 +8244,12 @@ def _build_sort_keys(gen, av: str, elem: str, key_expr) -> str:
         _kdbl = kret_v if gimple_ctypes.TypeLattice.is_double(kret_t) else gen._coerce_to_type(kret_t, 'double', kret_v)
         gen._void_call('mojo_list_append_double', [('MojoList *', keys), ('double', _kdbl)])
         _key_kind = "'d'"
+    elif gimple_ctypes.TypeLattice.is_list(kret_t):
+        # A tuple or list key: appended as the container, recorded under the nested kind so
+        # the ordering is elementwise. Appended by address, its order was the allocation order.
+        _kcont = gen._coerce_to_type(kret_t, 'MojoList *', kret_v)
+        gen._void_call('mojo_list_append_list_key', [('MojoList *', keys), ('MojoList *', _kcont)])
+        _key_kind = "'l'"
     else:
         kret = gen._to_int64(kret_t, kret_v)
         gen._void_call('mojo_list_append_int', [('MojoList *', keys), ('int64_t', kret)])
@@ -12263,6 +12269,14 @@ def _lnc_minmax(gen, fname_raw: str, arg_pairs: list) -> tuple[str, str] | None:
         if gimple_ctypes.TypeLattice.is_double(gimple_ctypes._elem_type_of(gen, av)):
             return 'double', gen._call_expr(
                 'double', f"mojo_{fname_raw}_double", [('void *', lp)])
+        # The element kind the call site knows (a tuple or str list): a tuple records no per-slot
+        # kind, so the runtime cannot order it by content. 'l' tuples, 'p' strings.
+        _ek = gimple_ctypes._elem_type_of(gen, av)
+        _kc = 'l' if (_ek and gimple_ctypes.TypeLattice.is_list(_ek)) else (
+            'p' if (_ek and gimple_ctypes.TypeLattice.is_cstr(_ek)) else None)
+        if _kc is not None:
+            return 'int64_t', gen._call_expr(
+                'int64_t', f"mojo_{fname_raw}_kinded", [('void *', lp), ('int', f"'{_kc}'")])
         return 'int64_t', gen._call_expr(
             'int64_t', f"mojo_{fname_raw}", [('void *', lp)])
     if gimple_ctypes.TypeLattice.is_bytes(at):

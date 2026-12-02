@@ -16106,6 +16106,7 @@ def main():
                   test_list_remove_absent_value_raises,
                   test_stage5c_bool_identity_and_none_padding,
                   test_stage5c_mixed_dict_entries,
+                  test_tuple_sort_keys_and_max_of_tuples,
                   test_none_prints_as_none,
                   test_none_vs_zero_distinguished,
                   test_optional_int_param_none_check_keeps_its_none_arm,
@@ -16676,6 +16677,25 @@ def main():
     print(n in ["a", None], n in ["a"], n in [0, 1], n in [1, None])
     print(n not in ["a", None], n not in ["a"])
     print(f(), g())
+
+main()
+""")
+
+
+def test_tuple_sort_keys_and_max_of_tuples():
+    """A tuple-valued `key=` orders elementwise (a tuple key was appended by address, so it kept
+    its allocation order), and min/max over tuples or strings compare by content."""
+    test_gimple_matches_cpython("gimple_sort_tuple_key_and_max_tuples", """\
+def main():
+    nums = [3, -1, 0, -7]
+    print(sorted(nums, key=lambda x: (x < 0, x)))
+    words = ["pear", "fig", "kiwi"]
+    print(sorted(words, key=lambda w: (len(w), w)))
+    pairs = [(2, 'b'), (1, 'z'), (1, 'a')]
+    print(sorted(pairs))
+    print(max(pairs), min(pairs))
+    print(max(["apple", "kiwi"]), min(["pear", "fig"]))
+
 
 main()
 """)

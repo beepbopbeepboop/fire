@@ -759,7 +759,9 @@ def test_every_declaration_is_seen():
     #      one-slot tuples the generic 2-arg chain silently made empty.
     # Box 550 -> 552, word stays 461; total 1009 -> 1011. `--fix` wrote the
     # quoted figures from this scan.
-    for header, want in (('fire_runtime.h', 920),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 923),   # --fix writes the live figure
+    # 920 -> 923 (2026-12-02, the funcs class): `mojo_list_append_list_key` (a tuple sort key
+    # ordered elementwise) and `mojo_min_kinded` / `mojo_max_kinded` (min/max by element kind).
     # 918 -> 920 (2026-12-02, stage 5c E2): the word-key twins `mojo_dict_get_int_or_kw`
     # and `mojo_dict_get_or_tagged_kw` of the two defaulted getters.
     # 916 -> 918 (2026-12-02, stage 5c E2): `mojo_dict_subscript_tagged` (every kind boxed

@@ -34,3 +34,20 @@ Reproduce one program: `python3 tools/pydiff.py tools/pydiff_corpus/funcs/NAME.p
 
 Status: open. Next step: for each program, find the first differing construct, and
 group the programs by that construct before writing a fix (one fix often covers several rows).
+
+## Status 2026-12-02: subpart 1 landed (tuple sort keys and min/max of tuples and strings)
+
+- A tuple- or list-valued `key=` was appended to the key list by address (the int branch of
+  `_build_sort_keys`), so the sort kept allocation order. It is now appended as the container
+  under the nested kind `'l'` (`mojo_list_append_list_key`), which the comparator orders
+  elementwise. Fixes `10_sorted_key_lambda_ints`, `12_sort_tuples_key`, `13_sort_objects_key`,
+  `40_sort_stable_multikey`.
+- `min`/`max` of one list ordered by raw word: a string or tuple list compared by address. The
+  call site now passes the element kind (`mojo_min_kinded` / `mojo_max_kinded`) for tuple and
+  string lists, and the runtime uses the same comparator as the sort.
+- Corpus OK 204 (from 198) with no regression. `test_gimple_runner` 708/0 (new case
+  `gimple_sort_tuple_key_and_max_tuples`), `test_gimple` 481/0, header census 923, lint and
+  pydiff ratchet pass, `stdlib-syntax` passes.
+- Still open in this class: `06-09` lambdas (a lambda stored in a variable, list, or dict, and a
+  lambda default), `11` (`sorted(words, key=lambda w: w[-1:])` and the CRASH), `15`, `16`, `17`,
+  `18`, `23`-`37` (generator and closure shapes).
