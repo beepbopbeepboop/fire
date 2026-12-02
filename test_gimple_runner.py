@@ -16102,6 +16102,7 @@ def main():
                   test_none_bound_local_is_none_not_zero_in_membership,
                   test_none_member_of_a_set_is_not_the_int_zero,
                   test_none_argument_is_none_in_the_callee,
+                  test_none_representation_stage5c_rules,
                   test_none_prints_as_none,
                   test_none_vs_zero_distinguished,
                   test_optional_int_param_none_check_keeps_its_none_arm,
@@ -16672,6 +16673,59 @@ def main():
     print(n in ["a", None], n in ["a"], n in [0, 1], n in [1, None])
     print(n not in ["a", None], n not in ["a"])
     print(f(), g())
+
+main()
+""")
+
+
+def test_none_representation_stage5c_rules():
+    """Stage 5c's rules, each the case a probe found wrong at the time (bugs/mid/
+    GIR_stage5c_none_representation.md). An `object` parameter is a tagged word: a
+    default of None is the None box, so `is None` tells it from the integer 0. A
+    `None` element of an untyped list stays a box for `==` against a None box. An
+    `is None` test on a dict entry asks the entry's kind, so an int 0 is not None."""
+    test_gimple_matches_cpython("gimple_none_object_default_is_none", """\
+def label(value: object = None) -> str:
+    if value is None:
+        return "missing"
+    if value == 0:
+        return "zero"
+    return "value=" + str(value)
+
+
+def main():
+    print(label())
+    print(label(None))
+    print(label(0))
+    print(label(""))
+    print(label([]))
+    print(label("text"))
+
+
+main()
+""")
+    test_gimple_matches_cpython("gimple_none_element_equals_none_box", """\
+def find(items: list, target: object) -> int:
+    for i in range(len(items)):
+        if items[i] == target:
+            return i
+    return -1
+
+
+def main():
+    print(find(["a", 0, None], None))
+    print(find(["a", 0, None], 0))
+    print(find([3, 1, 4], 4))
+
+
+main()
+""")
+    test_gimple_matches_cpython("gimple_none_dict_int_entry_is_not_none", """\
+def main():
+    d = {"a": 0, "b": None}
+    print(d["a"] is None, d["b"] is None, d["a"] is not None)
+    print(d["a"] == None, d["b"] == None)
+
 
 main()
 """)

@@ -5228,6 +5228,19 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     _other_t = rt if _is_none_literal(left_node) else lt
     _other_node = right_node if _is_none_literal(left_node) else left_node
     _ident = op in ('is', 'is not')
+    # `d[k] is None` / `d[k] == None` where the read is a recorded dict entry: re-read
+    # it with every kind boxed, so the None test is the box's kind and an int 0 is
+    # not None (the untagged read answers an int as its bare word). The None literal
+    # has no side effects, so the entry is the same one the read saw.
+    _dict_src = (getattr(gen, '_dict_read_src', None) or {}).get(_as_str(_other))
+    if _dict_src is not None and gimple_ctypes.TypeLattice.is_int_word(_other_t):
+        _dsd, _dsk, _dskt = _dict_src
+        _dtw = gen._call_expr('int64_t', 'mojo_dict_subscript_tagged',
+                              [('MojoDict *', _dsd), (_dskt, _dsk)])
+        _dis_none = gen._call_expr('int', 'mojo_word_is_none', [('int64_t', _dtw)])
+        _dres = gen._new_temp('_Bool')
+        build.assign(gen, f'{_dres}', f'{_dis_none} {"!= 0" if op in ("==", "is") else "== 0"}')
+        return '_Bool', _dres
     # A for-loop target over a tagged generator (`for v in g()`) holds the
     # loop's box in `_boxed_vals` but is not in `_tagged_word_vals`; the
     # per-name rule `tagged_for_target_name` is what says every value the
@@ -5333,6 +5346,11 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
                  or gen._word_may_be_box(rv) or gen._word_is_tagged(rv))):
         _be_l = lv if gimple_ctypes.TypeLattice.is_word(lt) else gen._to_int64(lt, lv)
         _be_r = rv if gimple_ctypes.TypeLattice.is_word(rt) else gen._to_int64(rt, rv)
+        # An untyped list element read keeps its None as the box here (see the
+        # subscript arm), so `items[i] == None` compares box with box.
+        _keep_map = getattr(gen, '_untyped_keep_none', None) or {}
+        _be_l = _keep_map.get(_as_str(_be_l), _be_l)
+        _be_r = _keep_map.get(_as_str(_be_r), _be_r)
         _be_t = gen._call_expr('int', 'mojo_box_eq',
                                [('int64_t', _be_l), ('int64_t', _be_r)])
         _be_r = gen._new_temp('_Bool')

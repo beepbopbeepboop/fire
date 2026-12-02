@@ -2053,6 +2053,22 @@ int64_t mojo_list_get_untyped(MojoList *l, int64_t i)
     return w;
 }
 
+/* The same untyped element read, except that a None element stays the shared
+ * None box. An equality with another box (`items[i] == target` where `target`
+ * is a None box) needs both sides as boxes: unwrapped, the element is the
+ * integer 0 and `mojo_box_eq` answers "not equal" for two Nones. Every other
+ * reader keeps mojo_list_get_untyped, which tests None by the word 0. */
+int64_t mojo_list_get_untyped_keep_none(MojoList *l, int64_t i)
+{
+    int64_t w = mojo_list_get_boxed(l, i);
+    if (mojo_is_boxed(w)) {
+        char k = ((MojoBox *)(intptr_t)w)->kind;
+        if (k == 'n') return w;
+        if (k == MOJO_KIND_BOOL) return ((MojoBox *)(intptr_t)w)->bits;
+    }
+    return w;
+}
+
 /* A double travels as its IEEE-754 BITS inside an int64_t — in a list slot
    (mojo_list_get_double), in a box (mojo_box_double below), and in the
    int64_t the homogenized `mojo_fnptr_call_N` helpers return for a callable
@@ -8945,6 +8961,28 @@ double mojo_dict_subscript_double(MojoDict *d, char *key)
 
 int64_t mojo_dict_subscript_boxed(MojoDict *d, char *key)
 { return _dict_slot_boxed(_dict_subscr_slot(d, key)); }
+
+/* `d[key]` for an identity test against None (`d[k] is None`): every kind is a
+ * box, including an int and a bool, so the None test is `mojo_word_is_none` and
+ * can never read an integer 0 as None. The untagged read above unwraps an int to
+ * its bare word for every other reader, which is why the test needs its own. */
+static int64_t _dict_slot_tagged(_DictSlot *sl)
+{
+    if (!sl) return 0;
+    switch (sl->kind) {
+        case 1:
+            return mojo_box_from_double(mojo_double_from_bits(sl->val));
+        case 3:
+            return mojo_box_from_bool(sl->val);
+        case 4:
+            return mojo_box_none();
+        default:
+            return mojo_box_int(sl->val);
+    }
+}
+
+int64_t mojo_dict_subscript_tagged(MojoDict *d, char *key)
+{ return _dict_slot_tagged(_dict_subscr_slot(d, key)); }
 
 /* The None-key subscript (`d[None]`, keykind 3) has no key text to report, so
  * its KeyError says `None` — CPython's own `str(KeyError(None))`. */

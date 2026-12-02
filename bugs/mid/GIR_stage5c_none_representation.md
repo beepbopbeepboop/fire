@@ -1318,3 +1318,42 @@ type ratchets and `dangling_doc_refs --ratchet` all pass.
 - `l.remove(x)` with `x` absent is a silent no-op (its int/str/None siblings alike) where CPython
   raises ValueError — a pre-existing error-semantics gap.
 - The owner's `make bootstrap` remains the acceptance for the runtime and compiled-path changes.
+
+## Status 2026-12-01 (plan decomposed; subparts A-C landed)
+
+Measured at the start of this round: `tools/pydiff.py tools/pydiff_corpus` 288 programs,
+OK 193, WRONG 79, CRASH 14, ERROR 2. The first differing line of only one of the 95 non-OK
+programs mentions `None` (`params/03_default_none_check.py`), so the work that is left is
+the subparts below, each a concrete probe, not the whole doc.
+
+**Plan (each subpart: probe, fix, corpus with no new non-OK, the probe as a runner case):**
+
+- **A. `object`-annotated parameters are tagged words (DONE).** `value: object = None` was
+  lowered to `int64_t`, so `value is None` was `value == 0`, and `label(0)` said "missing".
+  `object` is "any value", so its call sites decide (decision rule 2), not the annotation:
+  `_pv_collect_round` no longer treats it as annotated, and `param_default_none_names`
+  puts it in the tagged-default set, so an omitted argument pads the None box.
+- **B. An untyped list element equal to a None box (DONE).** `items[i] == target` read the
+  element through `mojo_list_get_untyped`, which unwraps None to the word 0, so
+  `mojo_box_eq(0, box)` said "not equal". The subscript arm now also emits
+  `mojo_list_get_untyped_keep_none` (the same read, a None kept as its box) and records it;
+  the box-equality arm uses it. The unwrapped word stays for every other reader.
+- **C. `d[k] is None` for a dict entry whose kind is an int (DONE).** `mojo_dict_subscript_boxed`
+  unwraps an int to its bare word, so `d["a"] is None` was True for `{"a": 0, "b": 1.5}`.
+  The dict read is recorded (`_record_dict_read_src`), and an `is None` / `== None` test on it
+  re-reads the entry through `mojo_dict_subscript_tagged`, which boxes every kind. Only a
+  None LITERAL comparison re-reads, so the dict cannot change in between.
+- **D. Out of the None representation (not started, named in the doc's own open list).**
+  `l.remove(x)` with `x` absent must raise ValueError (`containers`, `c4` in the battery); the
+  mixed dict domain `d["b"] == 1.5` compares a box with a double (a value-kind gap).
+- **E. The remaining 77 WRONG programs** are not None-first. Triage them by cause before
+  calling the None work finished.
+- **F. The owner's `make bootstrap`** (the acceptance in this doc) is not an agent's to run.
+
+**Measured after A-C:** corpus OK 195, WRONG 77, CRASH 14, ERROR 2; no program that was OK
+is non-OK (`cmp` against the baseline list: the newly OK are `params/03` and `flow/09`).
+`test_gimple_runner.py` 699/0 (three new cases: `gimple_none_object_default_is_none`,
+`gimple_none_element_equals_none_box`, `gimple_none_dict_int_entry_is_not_none`).
+`test_gimple.py` 481/0, `test_gimple_lint.py` passes, `test_pydiff_ratchet.py` 187/0,
+`test_runtime_header_scan.py` 84/84 (fire_runtime.h 915, two new runtime names:
+`mojo_list_get_untyped_keep_none`, `mojo_dict_subscript_tagged`), `stdlib-syntax` passes.

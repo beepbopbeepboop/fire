@@ -520,6 +520,10 @@ def _reset_func(gen, body: list = None, params: list = None,
     # can ask the runtime (`mojo_dict_repr_slot`) instead of printing the raw
     # int64_t word. Cleared/overwritten on reassignment.
     gen._dict_slot_reads: dict = {}
+    # Untyped list element read -> its None-keeping twin (see the subscript arm).
+    gen._untyped_keep_none: dict = {}
+    # Dict subscript read -> (dict, key, key ctype), for an identity test against None.
+    gen._dict_read_src: dict = {}
     # name of a SET -> the element kinds its `.add(...)` call sites added, in
     # source order. Kept so a set that ends up mixing kinds (an int beside a
     # string and a None) can be marked as described PER SLOT rather than by
@@ -1102,6 +1106,8 @@ class FuncState:
         self.fs_dyn_word_locals: set = set()
         self.fs_dict_get_boxed_temps: set = set()
         self.fs_dict_slot_reads: dict = {}
+        self.fs_untyped_keep_none: dict = {}
+        self.fs_dict_read_src: dict = {}
         self.fs_set_elem_kinds: dict = {}
         self.fs_rtobj_kinds: dict = {}
         self.fs_struct_formats: dict = {}
@@ -1222,6 +1228,8 @@ def save_func_state(gen) -> FuncState:
     st.fs_dyn_word_locals = gen._dyn_word_locals
     st.fs_dict_get_boxed_temps = gen._dict_get_boxed_temps
     st.fs_dict_slot_reads = gen._dict_slot_reads
+    st.fs_untyped_keep_none = gen._untyped_keep_none
+    st.fs_dict_read_src = gen._dict_read_src
     st.fs_set_elem_kinds = gen._set_elem_kinds
     st.fs_rtobj_kinds = gen._rtobj_kinds
     st.fs_struct_formats = gen._struct_formats
@@ -1353,6 +1361,8 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._dyn_word_locals = st.fs_dyn_word_locals
     gen._dict_get_boxed_temps = st.fs_dict_get_boxed_temps
     gen._dict_slot_reads = st.fs_dict_slot_reads
+    gen._untyped_keep_none = st.fs_untyped_keep_none
+    gen._dict_read_src = st.fs_dict_read_src
     gen._set_elem_kinds = st.fs_set_elem_kinds
     gen._rtobj_kinds = st.fs_rtobj_kinds
     gen._struct_formats = st.fs_struct_formats
@@ -5849,6 +5859,10 @@ def _pv_collect_round(gen, bodies: list, structs: dict, defs: dict, pnames: dict
                 _ann = set()
                 for _ap in (getattr(fn, 'params', None) or []):
                     if isinstance(_ap, (tuple, list)) and len(_ap) > 1 and _ap[1] is not None:
+                        # `object` is no representation decision: it says "any value",
+                        # so its call sites decide (the None box for a None argument).
+                        if _as_str(_ap[1]).strip() == 'object':
+                            continue
                         _ann.add(_as_str(_ap[0]))
                 _ann_cache[callee] = _ann
             bound: set = set()

@@ -2270,7 +2270,10 @@ def param_default_none_names(gen, func, func_key: str = None) -> set:
     _plist: list = _as_list(getattr(func, 'params', None) or [])
     for _pi in range(len(_plist)):
         _p: list = _as_list(_plist[_pi])
-        _ann_has[_as_str(_p[0])] = len(_p) > 1 and _p[1] is not None
+        # `object` is no representation decision: "any value", so it carries the
+        # tagged word exactly as an unannotated parameter does (decision rule 2).
+        _ann_has[_as_str(_p[0])] = (len(_p) > 1 and _p[1] is not None
+                                    and _as_str(_p[1]).strip() != 'object')
     _coro_fn = bool(getattr(func, 'is_generator', False)
                     or getattr(func, 'is_async', False))
     _cst: dict = _as_dict(getattr(gen, '_callsite_tagged_params', None) or {})
