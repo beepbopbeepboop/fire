@@ -1426,3 +1426,5 @@ pass, `stdlib-syntax` passed on the previous tree.
 **Plan status.** A, B, C, D, E1, E2 are landed. F (the owner's `make bootstrap`) is not an
 agent's to run. The triage in E lists the other 74 WRONG programs, which are outside the None
 representation and belong to their own docs.
+
+`stdlib-syntax` re-run on the committed tree (after the `_kw` twins, 2026-12-02): passes.
