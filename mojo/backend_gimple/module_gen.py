@@ -13613,9 +13613,23 @@ def _gmp_infer_return_types(self, stmts: list, all_functions: list) -> None:
             inferred = self._infer_return_type(_as_s_p1.body, _as_s_p1)
             if _as_s_p1.name == 'main' and gimple_ctypes.TypeLattice.is_void(inferred):
                 inferred = 'int64_t'
-            inferred = _ggf_dup._record_home_def_return_type(
-                self, s, _as_s_p1.name, inferred)
-            self.func_return_types[_as_s_p1.name] = inferred
+            # A GENERATOR's own name does not denote its BODY's return type:
+            # calling it produces a generator HANDLE, and its body has no
+            # `return` at all, so inferring `void` here is a claim that the
+            # name's VALUE is a void value. It is read as a value in real
+            # code — `return (_iter_decls_tsv, _write_decls_tsv)` in the
+            # c-analyzer's `datafiles.py` — where the inference joined the two
+            # names to `void` and `read_all, _ = handlers(...)` declared
+            # `void read_all;` ("variable or field ... declared void", then
+            # "invalid use of void expression" at the call). Leave the entry
+            # to the generator pass (`_register_free_generator` registers
+            # `<base>_start/_resume/_value/_destroy`; `_callable_value_symbol`
+            # answers the name itself from `_generator_api`), and let a plain
+            # read of the name keep the word default.
+            if not getattr(_as_s_p1, 'is_generator', False):
+                inferred = _ggf_dup._record_home_def_return_type(
+                    self, s, _as_s_p1.name, inferred)
+                self.func_return_types[_as_s_p1.name] = inferred
             self.var_types.clear()
             self.current_func_name = _saved_fcn_p1
 
@@ -14270,7 +14284,7 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
         self.struct_boxed_fields['ComptimeForStmt'] = {'iterable'}
         self.struct_boxed_fields['ComptimeVarStmt'] = {'value'}
         self.struct_boxed_fields['MatchStmt'] = {'subject'}
-        self.struct_boxed_fields['LambdaExpr'] = {'body', 'return_type'}
+        self.struct_boxed_fields['LambdaExpr'] = {'body'}
         self.struct_boxed_fields['SliceExpr'] = {'obj', 'start', 'stop', 'step'}
         self.struct_boxed_fields['Comprehension'] = {'element', 'value'}
         # `Generator` (fire_compiler.py) — the comprehension's per-`for`-clause

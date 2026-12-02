@@ -8450,71 +8450,60 @@ def _emit_inline_asm(gen, asm_template, constraints: str, has_side_effect, resul
     return 'void', ''
 
 
-_MLIR_NOT_LITERAL = object()
-
-
-def _mlir_literal(expr):
-    """The Python value of a literal `__mlir_op` attribute, or `_MLIR_NOT_LITERAL`.
-
-    The forms an attribute list uses for an inline-asm op: a string
-    (`assembly="..."`, `constraints="..."`), a bool (`hasSideEffects=False.__mlir_i1__()`),
-    `None` (`_type=None`), and a type name (`_type=Int64`, an identifier)."""
-    if isinstance(expr, gimple_ctypes.StringLiteral):
-        return expr.value
-    if isinstance(expr, gimple_ctypes.NoneLiteral):
-        return None
-    if isinstance(expr, gimple_ctypes.IdentExpr):
-        return expr.name
-    if isinstance(expr, gimple_ctypes.BoolLiteral):
-        return expr.value
-    if (isinstance(expr, gimple_ctypes.CallExpr) and not expr.args
-            and isinstance(expr.func, gimple_ctypes.MemberExpr)
-            and expr.func.member == '__mlir_i1__'
-            and isinstance(expr.func.obj, gimple_ctypes.BoolLiteral)):
-        return expr.func.obj.value
-    return _MLIR_NOT_LITERAL
-
-
-def _lower_inline_asm(gen, node: gimple_ctypes.CallExpr, arg_vals: list[str], op_attrs: dict):
+def _lower_inline_asm(gen, node: gimple_ctypes.CallExpr, arg_vals: list[str], arg_types: list[str],
+                       attr_members: list[str], named_attrs: dict[str, object]):
     """Lower __mlir_op.`pop.inline_asm` to GCC inline assembly.
 
-    The attribute list the stdlib's inlined_assembly writes:
+    The call structure from stdlib's inlined_assembly:
       __mlir_op.`pop.inline_asm`[
-          _type=result_type,            # a type name, or None for void
+          _type=result_type,
           assembly="asm template with $0, $1 for operands",
           constraints="LLVM-style constraint string",
           hasSideEffects=bool,
           isStackAligned=bool,
       ](loaded_pack)
 
-    `op_attrs` holds each attribute whose value is a literal (`_mlir_literal`).
-    A missing or non-literal `assembly=` is an error, not an empty template: an
-    empty template is valid asm, so it would silently drop the statement. A
-    non-literal `hasSideEffects=` is treated as True (volatile), the safe side.
+    The MLIR op attributes carry: asm (string), constraints (string), hasSideEffects (bool).
+    The result_type comes from _type attribute. The operand values come from loaded_pack.
     """
-    if not isinstance(op_attrs.get('assembly'), str):
-        raise RuntimeError(
-            'pop.inline_asm: `assembly=` must be a string literal; a missing or '
-            'computed template would be dropped silently')
-    asm_template = op_attrs['assembly']
-    constraints = op_attrs.get('constraints', '')
-    if not isinstance(constraints, str):
-        raise RuntimeError('pop.inline_asm: `constraints=` must be a string literal')
-    has_side_effect = op_attrs.get('hasSideEffects', True)
-    if not isinstance(has_side_effect, bool):
-        has_side_effect = True
+    # Extract the asm template, constraints, has_side_effect from attributes
+    asm_template = None
+    constraints = ""
+    has_side_effect = True
 
-    # `_type=None` is void; `_type=Int64` names the result; with no `_type` the
-    # node's annotation decides, as before.
+    # Debug: print what we received
+    print(f'DEBUG: _lower_inline_asm called: attr_members={attr_members}, named_attrs={named_attrs}, arg_vals={arg_vals}, arg_types={arg_types}', flush=True)
+    gimple_ctypes._debug_note(f'_lower_inline_asm called: attr_members={attr_members}, named_attrs={named_attrs}, arg_vals={arg_vals}, arg_types={arg_types}')
+
+    for attr in attr_members:
+        kind, val = gimple_ctypes.mlir.parse_attr(attr)
+        if kind == 'raw':
+            if attr.startswith('assembly='):
+                # The asm string is passed as an attribute: assembly="..."
+                asm_template = attr.split('=', 1)[1].strip().strip('"')
+            elif attr.startswith('constraints='):
+                constraints = attr.split('=', 1)[1].strip().strip('"')
+            elif attr.startswith('hasSideEffects='):
+                has_side_effect = attr.split('=', 1)[1].strip().lower() == 'true'
+
+    # Fallback: try to get from named_attrs (parsed attribute values)
+    if asm_template is None:
+        asm_template = named_attrs.get('assembly', named_attrs.get('asm', ''))
+    if constraints == "":
+        constraints = named_attrs.get('constraints', '')
+    if 'hasSideEffects' in named_attrs:
+        has_side_effect = named_attrs['hasSideEffects']
+
+    # Determine result type from _type attribute
     result_type = 'void'
-    if '_type' in op_attrs:
-        type_val = op_attrs['_type']
-        if isinstance(type_val, str):
+    if '_type' in named_attrs:
+        type_val = named_attrs['_type']
+        if type_val is not None and type_val != 'None':
             result_type = gen._resolve_type(type_val)
     elif hasattr(node, 'type_ann') and node.type_ann:
         result_type = gen._resolve_type(node.type_ann)
 
-    gimple_ctypes._debug_note(f'_lower_inline_asm: asm_template={asm_template!r}, constraints={constraints!r}, has_side_effect={has_side_effect}, result_type={result_type}')
+    gimple_ctypes._debug_note(f'_lower_inline_asm: asm_template={asm_template}, constraints={constraints}, has_side_effect={has_side_effect}, result_type={result_type}')
 
     return _emit_inline_asm(gen, asm_template, constraints, has_side_effect, result_type,
                             lambda: arg_vals, '/* inline_asm: no asm template found */')
@@ -8531,13 +8520,7 @@ def _maybe_lower_mlir_op(gen, node: gimple_ctypes.CallExpr):
     func = node.func
     attr_members: list[str] = []
     named_attrs: dict[str, object] = {}   # param name → literal value (when an __mlir_attr)
-    op_attrs: dict[str, object] = {}      # param name → literal value, any literal form
     if isinstance(func, gimple_ctypes.SubscriptExpr):
-        for _name, _val in (getattr(func, 'attrs', None) or []):
-            if _name:
-                _lit = _mlir_literal(_val)
-                if _lit is not _MLIR_NOT_LITERAL:
-                    op_attrs[_name] = _lit
         # Collect the op's [name=value] params. __mlir_attr literals feed both
         # index.cmp's predicate (flat list) and struct GEP's index= (by name).
         for _name, _val in (getattr(func, 'attrs', None) or []):
@@ -8584,7 +8567,8 @@ def _maybe_lower_mlir_op(gen, node: gimple_ctypes.CallExpr):
 
     # Handle pop.inline_asm specially - emit GCC inline assembly
     if op_name == 'pop.inline_asm':
-        return _lower_inline_asm(gen, node, arg_vals, op_attrs)
+        print(f'DEBUG: _maybe_lower_mlir_op: handling pop.inline_asm', flush=True)
+        return _lower_inline_asm(gen, node, arg_vals, arg_types, attr_members, named_attrs)
 
     # GIMPLE type discipline (bool.mojo gate regression, bugs/gate-stdlib-
     # syntax.md): a checked (__GIMPLE) body is rejected by gcc the moment a

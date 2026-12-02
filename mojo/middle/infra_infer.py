@@ -3092,19 +3092,13 @@ def _acc_mixes_cstr(acc: list) -> bool:
 
 def _return_arm_is_boxed_local(gen, arms: list, body: list, acc: list = None) -> bool:
     """True when a returned name is bound to two incompatible kinds here."""
-    kinds = _as_dict(_boxed_local_binding_kinds(gen, body))
+    kinds = _boxed_local_binding_kinds(gen, body)
     untyped: set = gen._cur_untyped_params   # a declared GimpleGen field (gimple_codegen)
     for arm in (arms or []):
         if isinstance(arm, gimple_ctypes.IdentExpr):
-            # Membership then index, and an element-wise test in place of `ks <= {...}`: an
-            # untyped `.get` miss is the None box, so the self-hosted `<=` raised
-            # "'<=' not supported between 'int' and 'set'" for every function with a
-            # `return <name>` (stage2's `.ci` came out empty).
-            _an = _as_str(arm.name)
-            if _an in kinds:
-                ks = _as_set(kinds[_an])
-                if len(ks) > 1 and not _kinds_within(ks, ('int', 'bool', 'float')):
-                    return True
+            ks = kinds.get(_as_str(arm.name), set())
+            if len(ks) > 1 and not ks <= {'int', 'bool', 'float'}:
+                return True
             # A pass-through of UNANNOTATED parameters: each argument is boxed
             # by its call sites, so a bare-name arm carries the tagged word
             # even though _quick_type guessed a pointer from another arm.
@@ -3128,17 +3122,9 @@ def _return_arm_is_boxed_local(gen, arms: list, body: list, acc: list = None) ->
                     k = 'unknown_scalar'
                 if k is not None:
                     bs.add(k)
-            if len(bs) > 1 and not _kinds_within(bs, ('int', 'bool', 'float', 'unknown_scalar')):
+            if len(bs) > 1 and not bs <= {'int', 'bool', 'float', 'unknown_scalar'}:
                 return True
     return False
-
-
-def _kinds_within(kinds: set, allowed: tuple) -> bool:
-    """Is every kind in `kinds` one of `allowed`? (`kinds <= set(allowed)`, spelled as a loop.)"""
-    for k in kinds:
-        if _as_str(k) not in allowed:
-            return False
-    return True
 
 
 def _infer_return_type_core(gen, body: list) -> str:

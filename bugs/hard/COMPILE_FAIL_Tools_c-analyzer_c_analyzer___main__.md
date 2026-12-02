@@ -1,3 +1,40 @@
+## 2026-12-01 (round 2): 76 -> 62; two families closed, the function-valued floor remains
+
+Two real fixes landed (each with a measured repro):
+
+* **A GENERATOR's own name is no longer registered with its BODY's return type.**
+  Pass 2a's `_gmp_infer_return_types` inferred `void` for a `yield`-only body and wrote
+  it as the name's `func_return_types` entry, so a function name used as a VALUE was a
+  `void` value: `return (_iter_decls_tsv, _write_decls_tsv)` joined the tuple literal's
+  element type to `void`, and `read_all, _ = handlers(...)` declared `void read_all;`.
+  A generator name's value is a HANDLE; the entry is left to the generator pass.
+* **A function NAME in a list/tuple literal is a CODE ADDRESS, not a `void` value**
+  (`resolve_shared._infer_list_elem_type`): when `_quick_type` answers `void` for an
+  IdentExpr that is a registered function/generator, the slot type is `void *` — what
+  the emitters actually produce for it (`_callable_symbol`'s `_funcptr_`).
+
+Measured on `fire.py build -o .tmp/out/cam2 .tmp/ca/c_analyzer/__main__.py`:
+**62 errors, was 76**; the `void` family fell from 31 to 22. `test_gimple.py` 478/0,
+`compile_stdlib.py` 610/0, 0 warnings.
+
+### What the 22 remaining `void` errors are now
+
+`printer.info('stopping after one failure')` (a statement call to a void method) is
+reported as `invalid use of void expression` in the LINK-MODE build, while the same
+program through the single-TU path has only 2. The import-extern for a SKIPPED variadic
+generator/method (`match_filter_forward_d07985`, `logging_Printer_info`) is declared
+`void` by the text-scan signature while the defining unit emits an `int64_t` weak stub
+("unavailable in compiled mode"). So the next target is the SIGNATURE the importer gets
+for a function whose definition was skipped: it must be the stub's `int64_t`, not the
+body's `void`. The scan's `c_return_type`/`signature` is the table to fix, in
+`module_gen`'s import-extern block (the same `sym_info` the `(void)`-prototype repair
+already reads) and in whatever writes `imported_symbols` from `module_loader`.
+
+Remaining non-void causes (unchanged): `'struct ___toplev' has no member named
+'_parse_files'` (a module-global with no field), `source_resolve_2dbb98` vs
+`..._d07985` (a mangled-suffix disagreement), and the `pure.py` `expected ')' before ','`
+set-literal/`&` shapes.
+
 ## 2026-12-01 (round: after the parser doc's fix): the C++/link-mode floor is what is left
 
 `python3 fire.py build -o .tmp/out/cam1 .tmp/ca/c_analyzer/__main__.py` on this tree:

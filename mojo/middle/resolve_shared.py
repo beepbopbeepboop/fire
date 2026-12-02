@@ -1432,7 +1432,22 @@ def _infer_list_elem_type(gen, elements: list) -> str:
     # hardcoded set of shapes.
     types = []
     for _e in stored:
-        types.append(gen._quick_type(_e))
+        _qt = gen._quick_type(_e)
+        # A FUNCTION NAME is a CODE ADDRESS, not a `void` value. `_quick_type`
+        # can answer `void` for one (`var_types`/`func_return_types` carry the
+        # A3 body's void return under the generator's own name), and joining
+        # two of them made a tuple literal's element type `void` — then
+        # `read_all, _ = handlers(...)` declared `void read_all;` ("variable
+        # or field ... declared void", the c-analyzer `datafiles.py` chain).
+        # The value the emitters actually produce for a function name is
+        # `_callable_value_symbol`'s `void *` (`_funcptr_<sym>`), so that is
+        # the storage type the literal must carry.
+        if _as_str(_qt) == 'void' and isinstance(_e, gimple_ctypes.IdentExpr):
+            _en0 = _as_str(_e.name)
+            if (_en0 in _as_dict(getattr(gen, 'func_return_types', None) or {})
+                    or _en0 in _as_dict(getattr(gen, '_generator_api', None) or {})):
+                _qt = 'void *'
+        types.append(_qt)
     if _spread_types and gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes.TypeLattice.join_all(_spread_types)):
         # A string spread beside non-string slots of its own: the join is
         # `char *`, and `_lower_list_literal` answers that by appending EACH

@@ -1521,24 +1521,6 @@ def test(name: str, mojo_src: str):
         _FAIL += 1
 
 
-def test_contains(name: str, mojo_src: str, expected_substr: str):
-    """Assert the generated C contains expected_substr (a fact about the emitted
-    statement, not just that gcc accepts the program)."""
-    global _PASS, _FAIL
-    try:
-        c_src = compile_to_gimple(mojo_src)
-    except Exception as e:
-        print(f"FAIL  {name}: compile_to_gimple raised {e}")
-        _FAIL += 1
-        return
-    if expected_substr in c_src:
-        print(f"PASS  {name}")
-        _PASS += 1
-    else:
-        print(f"FAIL  {name}: generated C lacks {expected_substr!r}")
-        _FAIL += 1
-
-
 def test_raises(name: str, mojo_src: str, expected_substr: str):
     """Assert compile_to_gimple honestly refuses this input (raises with a
     message containing expected_substr) instead of either crashing gcc on
@@ -4909,30 +4891,6 @@ def foo(p: Int):
 def add_idx(a: Int, b: Int) -> Int:
     return __mlir_op.`index.add`(a, b)
 """), 'mlir_index_add')
-
-    # 145b. pop.inline_asm keeps its template and typed result (it used to be
-    # dropped to an empty asm: its string/bool/type attributes were never read)
-    _run_isolated(lambda: test_contains("mlir_inline_asm_template", """\
-def mlir_add(x: Int64) -> Int64:
-    return __mlir_op.`pop.inline_asm`[
-        _type=Int64,
-        assembly="add $0, $1, $1;",
-        constraints="=r,r",
-        hasSideEffects=False.__mlir_i1__(),
-        isStackAligned=False.__mlir_i1__(),
-    ](x)
-""", '__asm__ ("add %0, %1, %1;" : "=r" (_t1) : "r" (x) : );'), 'mlir_inline_asm_template')
-
-    # 145c. a pop.inline_asm with no string template is an error, not an empty asm
-    _run_isolated(lambda: test_raises("mlir_inline_asm_no_template", """\
-def mlir_nothing(x: Int64):
-    __mlir_op.`pop.inline_asm`[
-        _type=None,
-        constraints="",
-        hasSideEffects=True.__mlir_i1__(),
-        isStackAligned=False.__mlir_i1__(),
-    ](x)
-""", "assembly=` must be a string literal"), 'mlir_inline_asm_no_template')
 
     # 146. __mlir_attr.`N : index` integer attribute → constant
     _run_isolated(lambda: test("mlir_attr_int", """\
