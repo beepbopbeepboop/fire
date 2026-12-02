@@ -14234,6 +14234,16 @@ def _mark_unknown_list_elem(gen, list_val: str, t: str) -> None:
         gen._word_mark_dyn(t)
 
 
+def _record_dict_read_src(gen, t: str, dict_val: str, key_val: str, key_ctype: str) -> None:
+    """Remember where a dict read's value came from, so an identity test against None
+    can re-read the entry with every kind boxed (`mojo_dict_subscript_tagged`). The
+    re-read is only ever emitted for a `None` literal comparison, which has no side
+    effects, so the dict is unchanged between the read and the test."""
+    if getattr(gen, '_dict_read_src', None) is None:
+        gen._dict_read_src = {}
+    gen._dict_read_src[_as_str(t)] = (_as_str(dict_val), _as_str(key_val), _as_str(key_ctype))
+
+
 def _mark_unknown_dict_value(gen, dict_val: str, t: str, key_val: str = None, key_kind: str = None) -> None:
     """`d[k]` read through the int view of a dict whose VALUE type was
     never recorded is a word of unknown kind -- the measured case is the
@@ -14607,6 +14617,7 @@ def _ls_dict(gen, idx_type, iv, ov) -> tuple[str, str]:
     # the same name (`print(x)`) look the tuple up by its pointer, and miss.
     _word_key = _as_str(iv) in gen._kw_key_src
     t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed', [('MojoDict *', ov), (idx_type, iv)])
+    _record_dict_read_src(gen, t, ov, iv, idx_type)
     if not _word_key:
         _mark_unknown_dict_value(gen, ov, t, iv, 'str' if gimple_ctypes.TypeLattice.is_cstr(idx_type) else None)
     return 'int64_t', t
@@ -14779,6 +14790,12 @@ def _ls_list(gen, node: gimple_ctypes.SubscriptExpr, iv, ov) -> tuple[str, str]:
         # read keeps the kind; the assignment keeps the box too (see
         # `_untyped_elem_box` in emit_stmts `_gen_stmt_AssignStmt`).
         t = gen._rt_call('int64_t', 'mojo_list_get_untyped', [f"{ov}", idx64])
+        # The same element with a None kept as its box, for an equality against
+        # a box (emit_exprs' box-eq arm): the unwrapped word cannot say None.
+        _keep = gen._rt_call('int64_t', 'mojo_list_get_untyped_keep_none', [f"{ov}", idx64])
+        if getattr(gen, '_untyped_keep_none', None) is None:
+            gen._untyped_keep_none = {}
+        gen._untyped_keep_none[_as_str(t)] = _keep
         gen._word_mark_boxed(t)
         gen._word_mark_maybe_none(t)
         gen._word_mark_dyn(t)
@@ -14855,6 +14872,7 @@ def _ls_dict_subclass(gen, _dsub_r, idx_type, iv, ot, ov) -> tuple[str, str]:
         return 'int64_t', res
     t = gen._call_expr('int64_t', 'mojo_dict_subscript_boxed',
                        [('MojoDict *', dp), (kt, kv)])
+    _record_dict_read_src(gen, t, dp, kv, kt)
     _mark_unknown_dict_value(gen, dp, t, kv, 'str')
     return 'int64_t', t
 

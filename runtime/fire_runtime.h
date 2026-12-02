@@ -918,6 +918,7 @@ char *mojo_list_repr_elem(MojoList *l, int64_t v);
  * so a loop boxes each slot once, and the cache is released with the list. */
 int64_t     mojo_list_get_boxed(MojoList *l, int64_t i);
 int64_t     mojo_list_get_untyped(MojoList *l, int64_t i);   /* an untyped element: the box, with None/bool unwrapped to their word */
+int64_t     mojo_list_get_untyped_keep_none(MojoList *l, int64_t i);   /* as mojo_list_get_untyped, but a None element stays the None box (for == against a box) */
 int         mojo_is_boxed(int64_t v);
 double      mojo_box_double(int64_t v);
 double      mojo_round_ndigits(double x, int64_t nd);   /* round(x, ndigits) of the exact binary value */
@@ -963,6 +964,7 @@ int64_t     mojo_box_word(int64_t v);
  * Returns 1 only for that box; any other word answers 0, which is what the
  * constant comparison answered before this existed. */
 int         mojo_word_is_none(int64_t v);
+int         mojo_word_is_bool(int64_t v, int64_t want);   /* `v is True`/`v is False` on a tagged word: a bool box with that payload */
 int64_t     mojo_unbox_plain(int64_t v);
 /* Arithmetic on a possibly-boxed operand (`x + 1` on a None received by
  * `x = yield`): a None box raises a catchable TypeError, as CPython does,
@@ -1774,6 +1776,7 @@ int64_t     mojo_dict_subscript_int(MojoDict *d, char *key);
 double      mojo_dict_subscript_double(MojoDict *d, char *key);
 char *mojo_dict_subscript_str(MojoDict *d, char *key);
 int64_t     mojo_dict_subscript_boxed(MojoDict *d, char *key);
+int64_t     mojo_dict_subscript_tagged(MojoDict *d, char *key);   /* d[key] with every kind boxed, for an identity test against None */
 int64_t     mojo_dict_subscript_bytes_boxed(MojoDict *d, MojoBytes *key);
 double      mojo_dict_subscript_bytes_double(MojoDict *d, MojoBytes *key);
 char       *mojo_dict_subscript_bytes_str(MojoDict *d, MojoBytes *key);

@@ -2270,7 +2270,10 @@ def param_default_none_names(gen, func, func_key: str = None) -> set:
     _plist: list = _as_list(getattr(func, 'params', None) or [])
     for _pi in range(len(_plist)):
         _p: list = _as_list(_plist[_pi])
-        _ann_has[_as_str(_p[0])] = len(_p) > 1 and _p[1] is not None
+        # `object` is no representation decision: "any value", so it carries the
+        # tagged word exactly as an unannotated parameter does (decision rule 2).
+        _ann_has[_as_str(_p[0])] = (len(_p) > 1 and _p[1] is not None
+                                    and _as_str(_p[1]).strip() != 'object')
     _coro_fn = bool(getattr(func, 'is_generator', False)
                     or getattr(func, 'is_async', False))
     _cst: dict = _as_dict(getattr(gen, '_callsite_tagged_params', None) or {})
@@ -2304,6 +2307,12 @@ def _plain_word_slot(gen, func, key, pname) -> bool:
     # inference left the slot `int64_t` and the call-site pass could not prove
     # the arguments' kind: boxing it would declare `int64_t parent` while every
     # caller passes the `Scope *` (gimple_lint `arg-int-ptr`).
+    # Call sites that pass BOTH a scalar and a reference (`pick(1, "")`, `pick(1, 0)`,
+    # `pick(1, None)`) make the slot the tagged word whatever usage inference typed it:
+    # a `char *` inferred from the one str argument is not the slot's kind. (GIR 5c, rule 2.)
+    from mojo.backend_gimple.emit_infra import param_value_class as _pvc
+    if _pvc(gen, _as_str(key), _as_str(pname)) == 'mixed':
+        return True
     _reg = getattr(gen, 'func_param_types', None)
     _reg_sig = _reg.get(_as_str(key)) if _reg is not None and hasattr(_reg, 'get') else None
     if _reg_sig is not None and func is not None:

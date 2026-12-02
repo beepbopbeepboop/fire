@@ -1318,3 +1318,95 @@ type ratchets and `dangling_doc_refs --ratchet` all pass.
 - `l.remove(x)` with `x` absent is a silent no-op (its int/str/None siblings alike) where CPython
   raises ValueError — a pre-existing error-semantics gap.
 - The owner's `make bootstrap` remains the acceptance for the runtime and compiled-path changes.
+
+## Status 2026-12-01 (plan decomposed; subparts A-C landed)
+
+Measured at the start of this round: `tools/pydiff.py tools/pydiff_corpus` 288 programs,
+OK 193, WRONG 79, CRASH 14, ERROR 2. The first differing line of only one of the 95 non-OK
+programs mentions `None` (`params/03_default_none_check.py`), so the work that is left is
+the subparts below, each a concrete probe, not the whole doc.
+
+**Plan (each subpart: probe, fix, corpus with no new non-OK, the probe as a runner case):**
+
+- **A. `object`-annotated parameters are tagged words (DONE).** `value: object = None` was
+  lowered to `int64_t`, so `value is None` was `value == 0`, and `label(0)` said "missing".
+  `object` is "any value", so its call sites decide (decision rule 2), not the annotation:
+  `_pv_collect_round` no longer treats it as annotated, and `param_default_none_names`
+  puts it in the tagged-default set, so an omitted argument pads the None box.
+- **B. An untyped list element equal to a None box (DONE).** `items[i] == target` read the
+  element through `mojo_list_get_untyped`, which unwraps None to the word 0, so
+  `mojo_box_eq(0, box)` said "not equal". The subscript arm now also emits
+  `mojo_list_get_untyped_keep_none` (the same read, a None kept as its box) and records it;
+  the box-equality arm uses it. The unwrapped word stays for every other reader.
+- **C. `d[k] is None` for a dict entry whose kind is an int (DONE).** `mojo_dict_subscript_boxed`
+  unwraps an int to its bare word, so `d["a"] is None` was True for `{"a": 0, "b": 1.5}`.
+  The dict read is recorded (`_record_dict_read_src`), and an `is None` / `== None` test on it
+  re-reads the entry through `mojo_dict_subscript_tagged`, which boxes every kind. Only a
+  None LITERAL comparison re-reads, so the dict cannot change in between.
+- **D. Out of the None representation (not started, named in the doc's own open list).**
+  `l.remove(x)` with `x` absent must raise ValueError (`containers`, `c4` in the battery); the
+  mixed dict domain `d["b"] == 1.5` compares a box with a double (a value-kind gap).
+- **E. The remaining 77 WRONG programs** are not None-first. Triage them by cause before
+  calling the None work finished.
+- **F. The owner's `make bootstrap`** (the acceptance in this doc) is not an agent's to run.
+
+**Measured after A-C:** corpus OK 195, WRONG 77, CRASH 14, ERROR 2; no program that was OK
+is non-OK (`cmp` against the baseline list: the newly OK are `params/03` and `flow/09`).
+`test_gimple_runner.py` 699/0 (three new cases: `gimple_none_object_default_is_none`,
+`gimple_none_element_equals_none_box`, `gimple_none_dict_int_entry_is_not_none`).
+`test_gimple.py` 481/0, `test_gimple_lint.py` passes, `test_pydiff_ratchet.py` 187/0,
+`test_runtime_header_scan.py` 84/84 (fire_runtime.h 915, two new runtime names:
+`mojo_list_get_untyped_keep_none`, `mojo_dict_subscript_tagged`), `stdlib-syntax` passes.
+
+**D (landed after the entry above).** `list.remove(x)` with `x` absent raises ValueError for a
+str, an int and a None needle (`mojo_list_remove_*` in `runtime/fire_runtime.c`), as CPython
+does; it was a silent no-op. Corpus: no program that was OK is non-OK. `test_gimple_runner.py`
+702/0 (three new cases `gimple_list_remove_absent_*_raises`); `test_gimple.py` 481/0.
+Still open from D: the mixed dict domain `d["b"] == 1.5` (a box against a double). It is a
+value-kind gap, not a None one, and stays here as the doc recorded it.
+
+**E. Triage of the 93 non-OK programs (corpus at 195 OK).** Read from each program's first
+differing line (`tools/pydiff.py tools/pydiff_corpus --out DIR`). The None representation is
+no longer the cause of any first difference, except through the two classes below, which
+use the same tagged-word machinery and are the next subparts:
+
+- **E1. Bool identity on an untyped parameter.** `item is False` is `item == 0` for a plain
+  word, so `describe(0)` answers "false-object" (`params/10_none_or_value_arg.py`). Needs
+  the call sites to box a bool argument (rule 2) and the identity test to read the box, as
+  `is None` now does.
+- **E2. Mixed dict value kinds.** Truthiness of a value read from a dict whose values are
+  int, str, list and None (`containers/18_dict_falsy_values.py`: `d["b"]` = `""` reads as
+  truthy, since its word is a non-null pointer), and the `d["b"] == 1.5` gap above. The
+  value-kind class of the doc's "still open" list, not a None question.
+
+The other classes are not representation questions and belong in their own docs: lambdas
+and sort keys (`funcs/06-13`, `params/08`), repr formats (`strings/12, 15, 18, 19`,
+`containers/19`), exception control flow (`flow/15, 16, 17`), big-int overflow
+(`flow/20`, `strings/15`), boxed values printed as addresses (`params/05`, `classes/15, 18, 20`,
+`params/20`), and the CRASH group (`params/06`, `strings/14`, `funcs/11, 15, 18`, `params/19`,
+`classes/19`). The two ERRORs are `containers/21, 22`.
+
+So the stage-5c plan is complete for the None representation (A-D landed, F is the owner's).
+E1 and E2 are the open subparts of this document; the rest is outside it.
+
+**E1 needs a representation decision (measured 2026-12-01, not started).** A plain word cannot
+tell the integer 1 from `True`: CPython `1 is True` is False and `True is True` is True, but a
+bool stored as a plain word and an int 1 are the same word. A box-kind test (`mojo_word_is_bool`)
+fixes only the values that were boxed and gives `False` for every stored bool that stayed a
+plain word, so it is wrong in the other direction. The fix is to box bools wherever they can
+mix with ints (the rule-2 decision applied to bool), which changes stores and reads across
+the backend. That is the owner's call before E1 is implemented.
+
+**E1 landed (2026-12-01), under the delegated rule 2.** An unannotated parameter that the call
+sites pass a scalar AND a reference to (`pick(1, "")`, `pick(1, 0)`) is the tagged word whatever
+usage inference typed it (`_plain_word_slot` accepts `mixed` first). A `= None` default that is
+omitted pads the None box (`_box_param_call_args` consults the default table as well as the
+call-site box set; before, `pick(1)` returned 0, the doc's third repro). `x is True` /
+`x is False` on a TAGGED word is `mojo_word_is_bool` (only a bool box with that payload), gated on
+the same tagged marks as `is None`; a plain bool local keeps the word compare, which is exact.
+This does not box stored bools that stay plain words, so `1 is True` is only wrong where the
+int was not boxed by a tagged parameter. The probe battery's `describe` is OK and
+`params/10_none_or_value_arg.py` is OK. Corpus OK 196 (from 195), no regressions.
+Tests: `test_gimple_runner.py` 704/0 (`gimple_stage5c_none_default_pad`,
+`gimple_stage5c_bool_identity_tagged`), `test_gimple.py` 481/0, lint, `test_pydiff_ratchet`
+187/0, header census 916, `stdlib-syntax` passes.

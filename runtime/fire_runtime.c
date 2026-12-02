@@ -2053,6 +2053,22 @@ int64_t mojo_list_get_untyped(MojoList *l, int64_t i)
     return w;
 }
 
+/* The same untyped element read, except that a None element stays the shared
+ * None box. An equality with another box (`items[i] == target` where `target`
+ * is a None box) needs both sides as boxes: unwrapped, the element is the
+ * integer 0 and `mojo_box_eq` answers "not equal" for two Nones. Every other
+ * reader keeps mojo_list_get_untyped, which tests None by the word 0. */
+int64_t mojo_list_get_untyped_keep_none(MojoList *l, int64_t i)
+{
+    int64_t w = mojo_list_get_boxed(l, i);
+    if (mojo_is_boxed(w)) {
+        char k = ((MojoBox *)(intptr_t)w)->kind;
+        if (k == 'n') return w;
+        if (k == MOJO_KIND_BOOL) return ((MojoBox *)(intptr_t)w)->bits;
+    }
+    return w;
+}
+
 /* A double travels as its IEEE-754 BITS inside an int64_t — in a list slot
    (mojo_list_get_double), in a box (mojo_box_double below), and in the
    int64_t the homogenized `mojo_fnptr_call_N` helpers return for a callable
@@ -2588,6 +2604,16 @@ int mojo_word_is_none(int64_t v)
      * unannotated entry is NULL, and boxing that gives a kind-'p' box with
      * no text in it. */
     return (bx->kind == 'p' || bx->kind == 's') && bx->bits == 0;
+}
+
+/* `v is True` (want = 1) / `v is False` (want = 0) on a tagged word: true only for
+ * a bool box with that payload. An int box or a bare word is never a bool, so
+ * `1 is True` and `0 is False` are False, as in CPython. */
+int mojo_word_is_bool(int64_t v, int64_t want)
+{
+    if (!mojo_is_boxed(v)) return 0;
+    MojoBox *bx = (MojoBox *)(intptr_t)v;
+    return bx->kind == MOJO_KIND_BOOL && ((bx->bits != 0) == (want != 0));
 }
 
 /* Sets the TypeError slots (tag, message, object) for `detail` WITHOUT
@@ -8945,6 +8971,28 @@ double mojo_dict_subscript_double(MojoDict *d, char *key)
 
 int64_t mojo_dict_subscript_boxed(MojoDict *d, char *key)
 { return _dict_slot_boxed(_dict_subscr_slot(d, key)); }
+
+/* `d[key]` for an identity test against None (`d[k] is None`): every kind is a
+ * box, including an int and a bool, so the None test is `mojo_word_is_none` and
+ * can never read an integer 0 as None. The untagged read above unwraps an int to
+ * its bare word for every other reader, which is why the test needs its own. */
+static int64_t _dict_slot_tagged(_DictSlot *sl)
+{
+    if (!sl) return 0;
+    switch (sl->kind) {
+        case 1:
+            return mojo_box_from_double(mojo_double_from_bits(sl->val));
+        case 3:
+            return mojo_box_from_bool(sl->val);
+        case 4:
+            return mojo_box_none();
+        default:
+            return mojo_box_int(sl->val);
+    }
+}
+
+int64_t mojo_dict_subscript_tagged(MojoDict *d, char *key)
+{ return _dict_slot_tagged(_dict_subscr_slot(d, key)); }
 
 /* The None-key subscript (`d[None]`, keykind 3) has no key text to report, so
  * its KeyError says `None` — CPython's own `str(KeyError(None))`. */
@@ -15547,6 +15595,8 @@ void mojo_list_remove_str(MojoList *l, const char *v) {
             return;
         }
     }
+    /* CPython: list.remove(x) with x absent is a ValueError. */
+    mojo_raise_value_error("list.remove(x): x not in list");
 }
 void mojo_list_remove_int(MojoList *l, int64_t v) {
     if (!l) return;
@@ -15563,11 +15613,12 @@ void mojo_list_remove_int(MojoList *l, int64_t v) {
             return;
         }
     }
+    /* CPython: list.remove(x) with x absent is a ValueError. */
+    mojo_raise_value_error("list.remove(x): x not in list");
 }
 /* `l.remove(None)`: the kinds row names the None slot, so an int 0 ahead of
- * it is not removed (same reason as mojo_list_count_none). A no-op when the
- * list holds no None, like its int/str siblings (their ValueError-on-absent
- * is a separate, pre-existing gap). The DATA shift must be paired with a
+ * it is not removed (same reason as mojo_list_count_none). A list with no None
+ * is a ValueError, as CPython's. The DATA shift must be paired with a
  * kinds-row shift: without it the row still described the old slots, and
  * `[None, 0, None].remove(None)` then read the surviving 0 as 'n' and the
  * None as 'i' (printed `[None, 0]` instead of `[0, None]`). */
@@ -15583,6 +15634,7 @@ void mojo_list_remove_none(MojoList *l) {
             return;
         }
     }
+    mojo_raise_value_error("list.remove(x): x not in list");
 }
 int64_t MojoList_index(MojoList *l, int v) {
     return mojo_list_index_int(l, (int64_t)v);

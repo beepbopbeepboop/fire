@@ -520,6 +520,10 @@ def _reset_func(gen, body: list = None, params: list = None,
     # can ask the runtime (`mojo_dict_repr_slot`) instead of printing the raw
     # int64_t word. Cleared/overwritten on reassignment.
     gen._dict_slot_reads: dict = {}
+    # Untyped list element read -> its None-keeping twin (see the subscript arm).
+    gen._untyped_keep_none: dict = {}
+    # Dict subscript read -> (dict, key, key ctype), for an identity test against None.
+    gen._dict_read_src: dict = {}
     # name of a SET -> the element kinds its `.add(...)` call sites added, in
     # source order. Kept so a set that ends up mixing kinds (an int beside a
     # string and a None) can be marked as described PER SLOT rather than by
@@ -1102,6 +1106,8 @@ class FuncState:
         self.fs_dyn_word_locals: set = set()
         self.fs_dict_get_boxed_temps: set = set()
         self.fs_dict_slot_reads: dict = {}
+        self.fs_untyped_keep_none: dict = {}
+        self.fs_dict_read_src: dict = {}
         self.fs_set_elem_kinds: dict = {}
         self.fs_rtobj_kinds: dict = {}
         self.fs_struct_formats: dict = {}
@@ -1222,6 +1228,8 @@ def save_func_state(gen) -> FuncState:
     st.fs_dyn_word_locals = gen._dyn_word_locals
     st.fs_dict_get_boxed_temps = gen._dict_get_boxed_temps
     st.fs_dict_slot_reads = gen._dict_slot_reads
+    st.fs_untyped_keep_none = gen._untyped_keep_none
+    st.fs_dict_read_src = gen._dict_read_src
     st.fs_set_elem_kinds = gen._set_elem_kinds
     st.fs_rtobj_kinds = gen._rtobj_kinds
     st.fs_struct_formats = gen._struct_formats
@@ -1353,6 +1361,8 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._dyn_word_locals = st.fs_dyn_word_locals
     gen._dict_get_boxed_temps = st.fs_dict_get_boxed_temps
     gen._dict_slot_reads = st.fs_dict_slot_reads
+    gen._untyped_keep_none = st.fs_untyped_keep_none
+    gen._dict_read_src = st.fs_dict_read_src
     gen._set_elem_kinds = st.fs_set_elem_kinds
     gen._rtobj_kinds = st.fs_rtobj_kinds
     gen._struct_formats = st.fs_struct_formats
@@ -5849,6 +5859,10 @@ def _pv_collect_round(gen, bodies: list, structs: dict, defs: dict, pnames: dict
                 _ann = set()
                 for _ap in (getattr(fn, 'params', None) or []):
                     if isinstance(_ap, (tuple, list)) and len(_ap) > 1 and _ap[1] is not None:
+                        # `object` is no representation decision: it says "any value",
+                        # so its call sites decide (the None box for a None argument).
+                        if _as_str(_ap[1]).strip() == 'object':
+                            continue
                         _ann.add(_as_str(_ap[0]))
                 _ann_cache[callee] = _ann
             bound: set = set()
@@ -10750,6 +10764,12 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     default or a spread expansion) is left alone rather than boxed blind."""
     gen._tagged_call_arg_vals = set()
     _names = getattr(gen, '_param_box_names', {}).get(_as_str(callee))
+    # A parameter with a `= None` default is tagged by its DEFAULT (param_default_none_names),
+    # not always by a call's argument, so an omitted argument must pad its None box even
+    # when no call passes a value the callee boxes (`pick(1)` with `second=None`).
+    _dflt_boxed = set((getattr(gen, '_param_box_defaults', None) or {}).get(_as_str(callee)) or ())
+    if _dflt_boxed:
+        _names = set(_names or ()) | _dflt_boxed
     if not _names:
         return arg_pairs
     _pnames = (pnames if pnames is not None
@@ -11614,6 +11634,16 @@ def _gen_print(gen, args: list, kwargs: list = None):
 _GPU_TARGET_QUERY_MODULE = 'std.sys.info'
 
 
+def _defining_module_of(gen, module: str, name: str) -> str:
+    """The module that DEFINES top-level `name` when `from <module> import name`
+    names a package that only re-exports it (`std.sys` re-exporting
+    `is_nvidia_gpu` from `std.sys.info`). Falls back to `module` when the re-export
+    walk finds no home, so a name the walk cannot place keeps its import spelling."""
+    import mojo.middle.funcs_shared as _fn
+    home = _fn._find_symbol_home_module(gen, module, name, 'fn', want_abs=True)
+    return home if home else module
+
+
 def _comptime_call_hook(gen):
     """Build the call hook for comptime_eval.eval_const_int: fold a call to
     an *imported* function by running it at compile time as cached machine
@@ -11626,7 +11656,7 @@ def _comptime_call_hook(gen):
     def hook(name, argvals):
         if not argvals and _is_gpu_target_query_false(name):
             _imported_from = (gen.imported_symbols.get(name) or {}).get('module')
-            if _imported_from == _GPU_TARGET_QUERY_MODULE:
+            if _imported_from is not None and _defining_module_of(gen, _imported_from, name) == _GPU_TARGET_QUERY_MODULE:
                 return 0
         cache = getattr(gen, '_comptime_call_hook_cache', None)
         if cache is None:
@@ -11689,6 +11719,16 @@ def _is_gpu_target_query_false(name) -> bool:
     answers False."""
     return (name in _GPU_TARGET_QUERY_FALSE
             or name.startswith(_GPU_TARGET_QUERY_PREFIXES))
+
+
+def is_gpu_target_query_condition(node) -> bool:
+    """Is `node` a zero-arg GPU target query call (`is_amd_gpu()`)? Such a call is a
+    host constant, so an `if` on it is a compile-time branch even when it is written
+    as a plain `if` (std/_gpu/intrinsics.mojo's `get_ib_sts`). The hook still decides
+    whether the call really is the stdlib's query: an unconfirmed one stays unknown and
+    is emitted as the runtime branch it always was."""
+    return (isinstance(node, gimple_ctypes.CallExpr) and isinstance(node.func, gimple_ctypes.IdentExpr)
+            and not node.args and not node.kwargs and _is_gpu_target_query_false(node.func.name))
 
 
 def _conformance_trait_bases_from_source(gen):
