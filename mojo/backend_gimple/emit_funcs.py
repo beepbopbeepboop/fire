@@ -6106,10 +6106,9 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         # `SIMD[target, Self.size]` but is represented as a boxed scalar,
         # not a struct pointer — forcing `SIMD *` there broke every
         # SIMD-returning method).
-        _ret_base = node.return_type.split('[', 1)[0].strip()
-        if (_ret_base == struct_name
-                and struct_name in ('UnsafePointer', 'OwnedPointer', 'ArcPointer', 'Pointer')):
-            ret_type = f"{struct_name} *"
+        _self_ptr = self_pointer_return_ctype(struct_name, node.return_type)
+        if _self_ptr is not None:
+            ret_type = _self_ptr
         else:
             ret_type = gen._resolve_type(node.return_type)
             # Part 4: a `Tuple[...]` return needs the SAME body-sensitive

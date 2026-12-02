@@ -7674,7 +7674,18 @@ def _gmp_register_method_sigs(self, all_structs_for_methods: list) -> None:
                 self._method_param_names[_as_str(mangled)] = _mpn_names
                 if m.return_type is not None:
                     funcs_shared.record_annotated_tuple_slots(self, mangled, m.return_type)
-                    _ret_ct = self._resolve_type(m.return_type)
+                    # The SAME rule the definition pass applies
+                    # (`funcs_shared.self_pointer_return_ctype`): without it this
+                    # pass registers `_resolve_type`'s erased `int64_t *` and a
+                    # call emitted BEFORE the method's own definition builds its
+                    # result temp from that, against a prototype that says
+                    # `Pointer *` (std/memory/pointer.mojo:1429).
+                    _self_ptr_ct = funcs_shared.self_pointer_return_ctype(
+                        _as_str(s.name), m.return_type)
+                    if _self_ptr_ct is not None:
+                        _ret_ct = _self_ptr_ct
+                    else:
+                        _ret_ct = self._resolve_type(m.return_type)
                     if isinstance(_ret_ct, str) and _ret_ct.startswith(
                             'MojoTuple_'):
                         # A `Tuple[...]` return resolves to the synthesized

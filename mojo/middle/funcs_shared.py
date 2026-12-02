@@ -1369,6 +1369,40 @@ def sanitize_module_qualifier(gen, q) -> str:
     return module_qualifier(resolved)
 
 
+_SELF_POINTER_STRUCTS = ('UnsafePointer', 'OwnedPointer', 'ArcPointer', 'Pointer')
+
+
+def self_pointer_return_ctype(struct_name: str, ret_ann) -> str | None:
+    """`'<Struct> *'` when `ret_ann` is a bracketed generic instantiation of the
+    struct's OWN pointer-family type, else None.
+
+    ONE definition because TWO passes must agree on it: the signature pre-pass
+    (`module_gen`'s per-method loop, which registers `func_return_types`) and
+    the definition pass (`emit_funcs._gen_struct_method`, which computes the
+    body's `func_ret_type` and re-registers it).  When the pre-pass answered
+    `_resolve_type`'s hardcoded `int64_t *` and the definition answered
+    `Pointer *`, a call emitted BEFORE that method's definition (a sibling
+    method earlier in the same module) created its result temp as `int64_t *`
+    and gcc refused the assignment:
+
+        int64_t * _t45;
+        _t45 = std_memory_pointer_Pointer_unsafe_bitcast (self);   /* Pointer * */
+        error: assignment to 'int64_t *' from incompatible pointer type 'Pointer *'
+
+    Measured at `std/memory/pointer.mojo:1429/1441/1855`.
+
+    Deliberately NARROW — the same four structs and the same "own base name"
+    test the definition pass uses. A broader rule in `_resolve_type` was tried
+    and broke sibling parameters and the boxed `SIMD` returns."""
+    if not isinstance(ret_ann, str):
+        return None
+    if ret_ann.split('[', 1)[0].strip() != struct_name:
+        return None
+    if struct_name not in _SELF_POINTER_STRUCTS:
+        return None
+    return struct_name + ' *'
+
+
 def _module_member_home(gen, module_name: str, member_name: str, kind: str):
     """`(module_ref, definer, defined_name)` for `<alias>.<member>` where
     `alias` is a bare `import M as alias` binding, resolved through the

@@ -8095,6 +8095,14 @@ def _lmc_pointer_word(gen, node, func, method: str, ot: str, ov) -> tuple[str, s
         return None
     ptr_ct = f'{elem_ct} *'
     word = gen._ensure_local(ot, ov)
+    if not gimple_ctypes.TypeLattice.is_word(ot):
+        # `ot` is an int_word that is not the 64-bit one (a receiver inference
+        # erased to `int`): `(int8_t *)(int)` is a size-changing cast, which
+        # gcc reports as -Wint-to-pointer-cast and `tools/gimple_lint.py`
+        # codes as `cast-narrow-int-to-ptr` (std/format/_utils.mojo:439).
+        # Widen through the erased word first, which is the type the value
+        # really travels as.
+        word = gen._cast('int64_t', word)
     base = gen._new_val(ptr_ct, f'({ptr_ct}){word}')
 
     def _other_pointer(_arg):
