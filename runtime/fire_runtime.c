@@ -2725,6 +2725,14 @@ static char *_mojo_try_struct_repr(int64_t v)
     return 0;
 }
 
+/* repr() of a word that is a registered STRUCT pointer, or NULL: the public face of
+ * `_mojo_try_struct_repr` for the generated dict walker, whose kind-0 slot may hold a
+ * dataclass pointer (`param_defaults={'verbose': <BoolLiteral>}`). */
+char *mojo_repr_struct_word(int64_t v)
+{
+    return _mojo_try_struct_repr(v);
+}
+
 /* repr() of a tagged BOX word, or NULL when `v` is not a box. `mojo_repr_boxed`
  * above is a str() spelling (a boxed string is its raw text, unquoted); a
  * container walking a field it cannot type -- a struct field holding the result
@@ -14365,6 +14373,10 @@ static char *_dict_val_repr_int(int64_t v)
                       || mojo_is_registered_set(v)
                       || mojo_is_registered_bytes(v)))
         return NULL;
+    /* A dataclass/struct pointer stored under kind 0 (`param_defaults={'x': <node>}`):
+     * the registered struct-repr hooks know it; an ordinary integer never reaches one
+     * (`_mojo_try_struct_repr` is gated by a live-heap-block check). */
+    { char *_sr = _mojo_try_struct_repr(v); if (_sr) return _sr; }
     return mojo_dict_slot_repr(v, 0);
 }
 static char *_dict_val_repr_double(int64_t v) { return mojo_dict_slot_repr(v, 1); }

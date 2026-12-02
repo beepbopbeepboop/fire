@@ -985,6 +985,7 @@ int64_t     mojo_none_unary_guard_pending(int64_t v, const char *op);
  * string is false, None is false, 0 is false, anything else is true. */
 int         mojo_truthy_word(int64_t w);
 char       *mojo_repr_boxed(int64_t v);
+char       *mojo_repr_struct_word(int64_t v);
 /* `id(x)`, as the integer CPython says it is: an interned box holding the
  * word, so every classifier here reads the token as an integer rather than as
  * the container the word happens to point at. See mojo_id's own comment in

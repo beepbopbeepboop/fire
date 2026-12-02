@@ -6786,15 +6786,7 @@ class Parser:
             elifs, else_body = [], None
             while self._is_kw("elif"):
                 self._advance()
-                t2 = self._peek()
-                if t2.kind == "NAME" and t2.value == "case":
-                    self._advance()
-                    p = self._parse_expr(0)
-                    self._expect("ASSIGN")
-                    v = self._parse_expr(0)
-                    ec = MatchCaseIf(pattern=p, value=v)
-                else:
-                    ec = self._parse_expr(0)
+                ec = self._parse_if_cond()
                 self._expect("COLON"); eb = self._parse_block()
                 elifs.append((ec, eb))
             if self._is_kw("else"):
@@ -6809,15 +6801,7 @@ class Parser:
         elifs, else_body = [], None
         while self._is_kw("elif"):
             self._advance()
-            t2 = self._peek()
-            if t2.kind == "NAME" and t2.value == "case":
-                self._advance()
-                p = self._parse_expr(0)
-                self._expect("ASSIGN")
-                v = self._parse_expr(0)
-                ec = MatchCaseIf(pattern=p, value=v)
-            else:
-                ec = self._parse_expr(0)
+            ec = self._parse_if_cond()
             self._expect("COLON"); eb = self._parse_block()
             elifs.append((ec, eb))
         if self._is_kw("else"):
@@ -10582,32 +10566,33 @@ class Parser:
                 return VarDecl(name=name, type_ann=type_ann, value=tuple_value)
         return VarDecl(name=name, type_ann=type_ann, value=value)
 
-    def _parse_if(self):
-        self._expect("KW", "if")
+    def _parse_if_cond(self):
+        """The condition of an `if`/`elif`: an ordinary expression, or the
+        `case <pattern> = <value>` form (a `MatchCaseIf`). One function with one
+        binding per caller, NOT two bindings of one local: a local bound to a
+        `MatchCaseIf` in one arm and to `_parse_expr`'s result in the other is typed
+        by its FIRST binding in the self-hosted compiler, so the `(cond, body)` tuple
+        built from it recorded a `MatchCaseIf` element repr and a stage2 `.ast` printed
+        every elif's BinaryOp with a MatchCaseIf's field names."""
         t = self._peek()
         if t.kind == "NAME" and t.value == "case":
             self._advance()  # consume 'case'
             pattern = self._parse_expr(0)
             self._expect("ASSIGN")
             value = self._parse_expr(0)
-            cond = MatchCaseIf(pattern=pattern, value=value)
-        else:
-            cond = self._parse_expr(0)
+            return MatchCaseIf(pattern=pattern, value=value)
+        return self._parse_expr(0)
+
+    def _parse_if(self):
+        self._expect("KW", "if")
+        cond = self._parse_if_cond()
         self._expect("COLON")
         body = self._parse_block()
         elifs, else_body = [], None
         self._skip_newlines()
         while self._is_kw("elif"):
             self._advance()
-            t2 = self._peek()
-            if t2.kind == "NAME" and t2.value == "case":
-                self._advance()
-                p = self._parse_expr(0)
-                self._expect("ASSIGN")
-                v = self._parse_expr(0)
-                ec = MatchCaseIf(pattern=p, value=v)
-            else:
-                ec = self._parse_expr(0)
+            ec = self._parse_if_cond()
             self._expect("COLON"); eb = self._parse_block()
             elifs.append((ec, eb))
             self._skip_newlines()
@@ -10618,15 +10603,7 @@ class Parser:
 
     def _parse_while(self):
         self._expect("KW", "while")
-        t = self._peek()
-        if t.kind == "NAME" and t.value == "case":
-            self._advance()
-            pattern = self._parse_expr(0)
-            self._expect("ASSIGN")
-            value = self._parse_expr(0)
-            cond = MatchCaseIf(pattern=pattern, value=value)
-        else:
-            cond = self._parse_expr(0)
+        cond = self._parse_if_cond()
         self._expect("COLON")
         body = self._parse_block()
         else_body = None
