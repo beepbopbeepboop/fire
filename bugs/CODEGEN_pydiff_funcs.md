@@ -51,3 +51,13 @@ group the programs by that construct before writing a fix (one fix often covers 
 - Still open in this class: `06-09` lambdas (a lambda stored in a variable, list, or dict, and a
   lambda default), `11` (`sorted(words, key=lambda w: w[-1:])` and the CRASH), `15`, `16`, `17`,
   `18`, `23`-`37` (generator and closure shapes).
+
+## Open subpart 2: a lambda parameter receiving None through an indirect call
+
+`06_lambda_in_variable.py`: `is_zero = lambda x: x == 0; is_zero(None)` prints `True` (CPython
+`False`). The call goes through a function value, so no call site in the module tells the
+compiler that `x` can be `None`; the argument reaches the lambda as the word 0. The same
+construct is behind `07` (`ops[3](7, 0)` returns `None`) and `08`, `09`, `16`, `17`, `34`, `35`.
+Design needed before writing code: a function value's parameters are tagged when any use of
+the value passes a `None` or a bool or int literal (evidence over every `apply(...)`-style call
+of a lambda), or every indirect call boxes its arguments by kind. Decide which, then implement.
