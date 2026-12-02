@@ -1,3 +1,38 @@
+## 2026-12-01 (round: after the parser doc's fix): the C++/link-mode floor is what is left
+
+`python3 fire.py build -o .tmp/out/cam1 .tmp/ca/c_analyzer/__main__.py` on this tree:
+rc=1, **76 `error:` lines**, and the two `Unsupported shape(s)` lines from the older
+entries are GONE (`fmt_summary`/`section` were parts 4/5). The parser-side chain this
+file depends on now builds (the sibling `c_parser/parser/__init__.py` doc was deleted
+with its fix), so what is left is this file's own tail plus the link-mode companion
+units. By cause:
+
+* **31 are one family: a call whose callee is emitted `void` used as a value**
+  (`invalid use of void expression` 21, `variable or field 'X' declared void` 11,
+  `void value not ignored` 4 — some counted twice by the link-stage repeat). The sites
+  are `c_parser/datafiles.py`'s `_get_format`/`_get_format_handlers`
+  (`read_all, _ = _get_format_handlers('decls', fmt)`, line 49) and
+  `c_analyzer/__main__.py`'s own uses of them. `_get_format` returns
+  `ext[1:] if ext else default` — a str — so its `void` signature is wrong, and
+  `_get_format_handlers` returns a tuple of two function objects. Next round starts
+  here: read the emitted prototype for both and find why the return type is `void`
+  (the `_tuple `_ = call` unpack path and the function-value return are the two
+  suspects).
+* **A local named `filenmes` where the source says `filenames`** in one companion
+  (`link_inline_module.cpp:182:374`, `'filenames' was not declared; did you mean
+  'filenmes'?`) — a declaration/use name mismatch inside a compiled generator body.
+* The rest are the usual link-mode companion set: `expected primary-expression before
+  '{'` (an aggregate/`{}` initializer in an expression position), `invalid operands of
+  types 'int' and 'MojoSet*' to binary 'operator&'`, `'struct ___toplev' has no member
+  named '_parse_files'` (a module-global name with no field — the function-scoped
+  import family), `too many arguments`, and pointer/int conversions.
+
+So this file is no longer blocked by the coroutine capture model; it is blocked by the
+C++/link-mode emission of **function-valued returns** and **two-tuple unpacking of
+them**, which is one feature (a callable word as a tuple element, and the return-type
+inference that must say so instead of `void`). That is the next round's target; the
+`filenames` name mismatch is a separate small defect beside it.
+
 SPLIT (parts 4 and 5 are both fixed and their docs were deleted: `yield from` a captured nested generator, and the consuming `for` loop over one, inside a coroutine-path generator; what remains is the imported-module floor owned by the sibling docs)
 
 ## Status 2026-11-12 — replan after parts 1-3 landed
