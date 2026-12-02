@@ -1364,3 +1364,27 @@ does; it was a silent no-op. Corpus: no program that was OK is non-OK. `test_gim
 702/0 (three new cases `gimple_list_remove_absent_*_raises`); `test_gimple.py` 481/0.
 Still open from D: the mixed dict domain `d["b"] == 1.5` (a box against a double). It is a
 value-kind gap, not a None one, and stays here as the doc recorded it.
+
+**E. Triage of the 93 non-OK programs (corpus at 195 OK).** Read from each program's first
+differing line (`tools/pydiff.py tools/pydiff_corpus --out DIR`). The None representation is
+no longer the cause of any first difference, except through the two classes below, which
+use the same tagged-word machinery and are the next subparts:
+
+- **E1. Bool identity on an untyped parameter.** `item is False` is `item == 0` for a plain
+  word, so `describe(0)` answers "false-object" (`params/10_none_or_value_arg.py`). Needs
+  the call sites to box a bool argument (rule 2) and the identity test to read the box, as
+  `is None` now does.
+- **E2. Mixed dict value kinds.** Truthiness of a value read from a dict whose values are
+  int, str, list and None (`containers/18_dict_falsy_values.py`: `d["b"]` = `""` reads as
+  truthy, since its word is a non-null pointer), and the `d["b"] == 1.5` gap above. The
+  value-kind class of the doc's "still open" list, not a None question.
+
+The other classes are not representation questions and belong in their own docs: lambdas
+and sort keys (`funcs/06-13`, `params/08`), repr formats (`strings/12, 15, 18, 19`,
+`containers/19`), exception control flow (`flow/15, 16, 17`), big-int overflow
+(`flow/20`, `strings/15`), boxed values printed as addresses (`params/05`, `classes/15, 18, 20`,
+`params/20`), and the CRASH group (`params/06`, `strings/14`, `funcs/11, 15, 18`, `params/19`,
+`classes/19`). The two ERRORs are `containers/21, 22`.
+
+So the stage-5c plan is complete for the None representation (A-D landed, F is the owner's).
+E1 and E2 are the open subparts of this document; the rest is outside it.
