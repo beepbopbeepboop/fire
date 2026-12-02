@@ -6212,7 +6212,12 @@ def collect_mixed_field_param_names(gen, all_structs) -> dict:
         sname = _as_str(st.name)
         if sname not in own:
             continue
-        _mixed = _as_list(list(mixed_field_names(st, gen)))
+        # An explicit loop of `_as_str` elements, not `list(<set>)`: the self-hosted
+        # `list(set)` kept the set's WORD slots, so `fname not in _mixed` ran
+        # `mojo_list_contains_str` over non-pointer words (SIGSEGV in strcmp).
+        _mixed: list = []
+        for _mf in mixed_field_names(st, gen):
+            _mixed.append(_as_str(_mf))
         if len(_mixed) == 0:
             continue
         for m in (st.methods or []):

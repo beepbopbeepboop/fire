@@ -20065,9 +20065,15 @@ def gen_module_impl(self, stmts: list):
     _changed = True
     while _changed:
         _changed = False
+        # Every name enters a set, and is tested against it, through `_as_str`: a tuple-unpack
+        # target (`_t, _v`) and a list element (`_pn[_i]`) are boxed WORDS on the self-hosted
+        # path while `_int64_may_hold_*` holds real strings, so the test never matched and a
+        # forwarding fixed point added the same name forever (the compiled compiler hung).
         for _fname, _pairs in _copies.items():
             _names = _int_maybe.setdefault(_fname, set())
-            for _t, _v in _pairs:
+            for _pk in range(len(_pairs)):
+                _t = _as_str(_pairs[_pk][0])
+                _v = _as_str(_pairs[_pk][1])
                 if _v in _names and _t not in _names:
                     _names.add(_t)
                     _changed = True
@@ -20081,8 +20087,9 @@ def gen_module_impl(self, stmts: list):
                         break
                     if _expr_may(_fname, _a):
                         _names = _int_maybe.setdefault(_callee, set())
-                        if _pn[_i] not in _names:
-                            _names.add(_pn[_i])
+                        _pnm = _as_str(_pn[_i])
+                        if _pnm not in _names:
+                            _names.add(_pnm)
                             _changed = True
         for _fname, _exprs in _rets.items():
             if _fname in _ret_maybe:
@@ -20126,7 +20133,9 @@ def gen_module_impl(self, stmts: list):
             _fnames = _fl_maybe.get(_fname)
             if not _fnames:
                 continue
-            for _t, _v in _pairs:
+            for _pk in range(len(_pairs)):
+                _t = _as_str(_pairs[_pk][0])
+                _v = _as_str(_pairs[_pk][1])
                 if _v in _fnames and _t not in _fnames:
                     _fnames.add(_t)
                     _fl_changed = True
@@ -20144,11 +20153,12 @@ def gen_module_impl(self, stmts: list):
                     if not (isinstance(_a, IdentExpr)
                             and _as_str(_a.name) in _fnames):
                         continue
-                    if not _fl_forwardable(_callee, _pn[_i]):
+                    _pnm = _as_str(_pn[_i])
+                    if not _fl_forwardable(_callee, _pnm):
                         continue
                     _cnames = _fl_maybe.setdefault(_callee, set())
-                    if _pn[_i] not in _cnames:
-                        _cnames.add(_pn[_i])
+                    if _pnm not in _cnames:
+                        _cnames.add(_pnm)
                         _fl_changed = True
 
     # A slot that may hold a str belongs to the str row, which is decided
