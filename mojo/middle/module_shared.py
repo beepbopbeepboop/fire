@@ -2126,6 +2126,13 @@ def _gmi_scan_cpp_nested_imports(self, stmt_list: list):
                     _in = gimple_ctypes._fi_name(_nm)
                     _ia = gimple_ctypes._fi_alias(_nm)
                     self._cpp_early_global_names.add(_ia if _ia else _in)
+                    if _ia and _ia != _in:
+                        # `from M import f as g`: the VALUE reference `g`
+                        # needs f's defining name to reach f's own
+                        # `<base>_start` word. Recorded here because this
+                        # scan is the one place that already reads every
+                        # import binding's alias pair.
+                        self._cpp_import_fn_aliases[_ia] = _in
         elif isinstance(_gi, AssignStmt) and isinstance(_gi.target, IdentExpr):
             self._cpp_early_global_names.add(_gi.target.name)
             # Module-level `X = Y` identifier alias to a plain module

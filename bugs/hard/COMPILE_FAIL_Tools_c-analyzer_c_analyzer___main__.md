@@ -1,3 +1,137 @@
+
+### Addendum (same day, two more measurements)
+
+- **`KIND.DECLS` is NOT fixed by declaring post-hoc class attrs with a
+  container RHS.** Extending `_declare_posthoc_class_attrs` to accept
+  `_class_attr_ctype(v) is not None` was tried and REVERTED: the error count went
+  23 -> 78, with new failures elsewhere (e.g. `c_analyzer/__init__.py: returning
+  'int' from a function with return type 'MojoDict *'`), because the class-body
+  initializer that the synthesis adds changes the ctype every consumer sees for
+  that attribute. The surviving shape is the one recorded above: `KIND.DECLS`
+  reads as the literal `0` in the cpp unit and makes the ternary untypeable.
+  The next attempt should start from WHY the imported class's post-hoc
+  assignment is not registered in the READING unit's `_class_attrs` (order of
+  `_gmp_register_struct_fields` vs the imported module's own
+  `gen_module_impl`), not from widening the declaration predicate.
+
+- **`'struct __info_toplev' has no member named 'STORAGE'` is a MODULE-NAME
+  COLLISION, not a missing registration.** A standalone `compile_linked` of
+  `c_parser/match.py` emits `typedef struct __info_toplev { ... int64_t STORAGE;
+  ... }` — the field is there. Measured:
+  `_c_field_name('.info') == _c_field_name('_info') == '_info'`, and both
+  `c_parser.info` and `c_analyzer.info` are reached through the RELATIVE
+  spelling `.info` (`from . import info as _info`), so in a single-unit closure
+  `_module_globals['.info']` is first-writer-wins and the emitted
+  `__info_toplev` carries whichever of the two packages registered first.
+  `match.py` then reads `c_parser.info`'s `STORAGE` off the other package's
+  struct. A minimal two-package repro built fine under link mode because each
+  module got its own unit, which is why this only shows up in the closure the
+  c-analyzer build takes. The principled fix is to canonicalize a relative
+  submodule ref to its package-qualified name (`_abs_module` against the
+  importer's own module) at BOTH the registration sites and the
+  `_compile_imported_module` call, so the compile-time name and the read-time
+  name agree; that touches the self-host's relative imports, so it wants a
+  bootstrap-level verification, not a quick edit.
+
+## 2026-12-02 (round 5): 27 -> 23; the `with ... as (a, b)` target, set operators in cpp, and an aliased generator as a value
+
+Three measured fixes, each named by the error it removed:
+
+1. **`pure.py`'s two errors (`expected ')' before ','`, `lvalue required`) are gone.**
+   `with _open_source(lines, filename) as (lines, filename):` parses its target as the
+   STRING `'(lines, filename)'` (the same `for`-target representation `for_target_tree`
+   reads). `_gen_stmt_WithStmt` answered the target with `_with_item_alias_name`, which
+   is the NODE's text for anything that is not an `IdentExpr`, and declared a variable
+   literally named `(lines, filename)`. New `_with_bind_alias`/`_with_bind_tree` bind a
+   group target by unpacking (`_tuple_elem_value` per slot, `for_target_tree` for
+   nesting, `_emit_starred_slot_list` for a `*rest` slot), used by BOTH the generic arm
+   and the two contextmanager-generator arms.
+
+2. **`int & MojoSet*` became the one remaining cpp type error, now a cast problem, not an
+   operator gap.** `_cpx_binary_op` has no set arm, so `&` fell through to C++ bitwise.
+   Added `|`/`&`/`-`/`^` → `mojo_set_union`/`_intersection`/`_difference` (and the
+   difference-of-differences composition for `^`), coercing both sides through
+   `(MojoSet *)(intptr_t)` exactly as the GIMPLE path's `_lb_as_set` does. What remains
+   is `kinds = (kinds == 0) ? 0 : mojo_set_intersection(...)`: the then-arm is
+   `KIND.DECLS`, and a class attribute whose post-class assignment has a NON-LITERAL
+   right side (`KIND.DECLS = frozenset(...)`) is not declared by
+   `_declare_posthoc_class_attrs` (literal int/float/str/bool only), so the read lowers
+   to `0`. Declaring container-valued post-hoc class attrs (and resolving the imported
+   class's attr map in a foreign unit) is the next step, and it is also what makes the
+   ternary's two arms agree in type.
+
+3. **`'struct ___toplev' has no member named '_parse_files'` is gone.**
+   `from c_parser import parse_files as _parse_files` makes `_parse_files` an entry in
+   `_cpp_early_global_names` with no global behind it, and the alias was unknown to the
+   value path (`func_param_types` holds the DEFINING name only). `_cpp_import_fn_aliases`
+   now records every `from M import f as g` pair (a separate map from
+   `_cpp_module_fn_aliases`, because the call path must not re-mangle a foreign name),
+   and `_cpx_ident_expr` answers the alias with the same generator-value convention
+   `calls_shared._callable_value_symbol` uses — `<base>_start`'s address — registering
+   the base in `_cpp_xmod_generator_refs` so the preamble declares the drive API.
+
+Remaining 23 (two C++-unit copies of each cpp error, then the C side):
+
+- `'filenames' was not declared; did you mean 'filenmes'?` — CPython's OWN typo, as
+  recorded last round; still needs the "declared nowhere" predicate, not a blanket
+  placeholder.
+- `invalid conversion from 'MojoSet*' to 'int64_t'` — the `KIND.DECLS` class-attr read
+  described in (2).
+- `'struct __info_toplev' has no member named 'STORAGE'` — `_info.STORAGE`, a module
+  global read through a `from . import info as _info` alias inside a generator body in
+  the LINK-mode unit. The alias-accessor route (`_imported_alias_accessors`) is populated
+  only once the defining module compiled in that unit, so an ordering where the reader
+  compiles first falls back to a struct field the local typedef does not have.
+- The C-side mangled-suffix/pointer families already named: `source_resolve_2dbb98` vs
+  `source_resolve_d07985`, `preprocessor_get_preprocessor_9f63a2` vs
+  `preprocessor__get_preprocessor_9f63a2`, the four `conflicting types` rows
+  (`c_common_tables_read_table_9f0256`, `match_filter_forward_d07985`,
+  `add_output_cli_c2eb2a`), and the int↔pointer assignment/call pairs in
+  `c_parser/datafiles.py`, `c_parser/__init__.py`, `c_analyzer/__init__.py`.
+
+Verification for this round: `fire.py build .../c_analyzer/__main__.py` = 23 errors;
+`test_gimple.py` 481/0; `test_gimple_runner.py` 707/0;
+`test_gimple_generator_runner.py` 504/9 (the same nine pre-existing
+`typedef struct MojoGenerator` ordering failures, reproduced at HEAD); `compile_stdlib.py`
+610/0 with 0 warnings; `dangling_doc_refs.py --ratchet` exit 0.
+
+
+## 2026-12-02 (round 4): 30 -> 27; the cpp extern for an imported function now carries its real arity
+
+`resolve_parsed`'s `too many arguments to function
+'c_parser_info_resolve_parsed_9f63a2()'` is gone. The cpp companion's extern loop
+(`module_gen`'s `_cpp_module_func_refs`) read only THIS unit's `func_param_types`, which is
+empty for a name the unit merely imports/re-exports, and declared the prototype `()` —
+which C++ reads as ZERO parameters. It now falls back to the definer's committed list
+(`_imported_def_pts`), the same table the mangled suffix was hashed from, so the
+declaration and the call arity agree by construction.
+
+Remaining 27, with the diagnosis corrected by measurement:
+
+1. `'filenames' was not declared; did you mean 'filenmes'?` — CPython's OWN typo
+   (`Tools/c-analyzer/c_analyzer/__init__.py`: `def analyze(filenmes, ...)` reads
+   `filenames`), so it raises `NameError` under CPython too. A blanket unknown-identifier
+   placeholder was tried and reverted: in a generator body it ALSO replaced real
+   parameters/globals (`(int64_t)0 || ___globals._parse_files`), so the predicate has to
+   be "declared nowhere", not "reached the fallback".
+2. `int & MojoSet*` — `kinds` is an unannotated PARAMETER (`def iter_decls(filenames, *,
+   kinds=None, ...)`) that the body rebinds to a set, so its C type stays `int64_t`; the
+   SET OPERATOR itself has no cpp lowering (`&` fell through to C++ bitwise).
+   `mojo_set_union`/`_intersection`/`_difference` exist in the runtime; the arm is missing.
+3. `'struct ___toplev' has no member named '_parse_files'` — `from c_parser import
+   parse_files as _parse_files` then `parse_files or _parse_files`: the cpp body reads the
+   IMPORTED ALIAS as a module-global field of a struct keyed `_` (`gen.module_name` is
+   `.` for this unit). It is a function VALUE (a generator function imported under an
+   alias), so it should go through the callable-value route, which today only matches the
+   DEFINING name (`func_param_types`), not the alias.
+4. `'struct __info_toplev' has no member named 'STORAGE'` (C side) and the `pure.py`
+   `expected ')' before ','` set-literal/`&` pair — the same imported-global/class-attr
+   and set-operator families, on the C side.
+
+Verification for this round: `test_gimple.py` 481/0, `compile_stdlib.py` 610/0 (0
+warnings), and the doc's own measurement `fire.py build .../c_analyzer/__main__.py` = 27
+errors (from 76 at the start of the day).
+
 ## 2026-12-01 (round 3): 76 -> 30; the void floor is GONE, the remaining tail is five shapes
 
 Measured on `fire.py build -o .tmp/out/cam11 .tmp/ca/c_analyzer/__main__.py`: **30 errors,

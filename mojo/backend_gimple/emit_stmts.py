@@ -35,7 +35,8 @@ import mlir
 # re-export is invisible to the self-hosted call lowering while this module is
 # inside the compiler's own import cycle, and the call became a weak
 # "unavailable in compiled mode" stub returning 0.
-from fire_compiler import for_target_is_tuple, for_target_single_name
+from fire_compiler import (for_target_is_tuple, for_target_single_name,
+                           for_target_tree, target_slots)
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 from mojo.middle.types import _elem_name, _elem_put
@@ -83,7 +84,9 @@ from mojo.middle.calls_shared import _struct_operator_receiver, _STRUCT_OP_DUNDE
 # re-raises, and `emit_loops` cannot be imported here (it goes through
 # `gimple_codegen`, which imports this module). See the class's own docstring
 # for why the two arms treat it differently from a plain `ValueError`.
-from mojo.middle.loops_shared import ZipLongestFillRefusal, desugar_loop_else
+from mojo.middle.loops_shared import (ZipLongestFillRefusal, desugar_loop_else,
+                                     _emit_starred_slot_list,
+                                     starred_slot_index, starred_slot_name)
 
 _ENUM_BASES = {'Enum', 'IntEnum', 'StrEnum', 'Flag', 'IntFlag', 'ReprEnum'}
 
@@ -7642,6 +7645,86 @@ def _with_is_assert_raises(expr):
     return False
 
 
+def _with_bind_leaf(gen, name: str, val_type, val) -> None:
+    """Bind ONE name of a `with ... as` target to `(val_type, val)`."""
+    name = _as_str(name).strip()
+    if name.startswith('*'):
+        # A starred slot is not a name; `_with_bind_tree` routes it through
+        # the list/star machinery before we get here. Treating the text as a
+        # name is what produced `int64_t *rest;` in the for-loop twin.
+        name = name[1:].strip()
+    if name not in gen.var_types:
+        gen._declare_var(name, val_type)
+    gen._safe_coerce_emit(val_type, _elem_name(gen.var_types[name]), val, name)
+
+
+def _with_bind_tree(gen, tree, val_type, val) -> None:
+    """Bind a `with ... as` target TREE (see `fire_compiler.for_target_tree`)."""
+    if isinstance(tree, list):
+        _star = starred_slot_index(tree)
+        if _star < 0:
+            for _i, _child in enumerate(tree):
+                _et, _ev = gen._tuple_elem_value(val_type, val, _i)
+                _with_bind_tree(gen, _child, _et, _ev)
+            return
+        # Extended unpacking: the starred slot takes the remainder as a list,
+        # and every slot after it is measured from the END of the item, so the
+        # length has to be read once. Same arithmetic as `_gen_for_list`
+        # (`mojo/middle/loops_shared.starred_slot_index`).
+        _lp = gen._materialize_as_list(val_type, val)
+        _ln = gen._new_val('int64_t', gen._rt_call('int64_t', 'mojo_list_len',
+                                                   [f"{_lp}"]))
+        _after = len(tree) - _star - 1
+        for _i, _child in enumerate(tree):
+            if _i < _star:
+                _et, _ev = gen._tuple_elem_value('MojoList *', _lp, _i)
+                _with_bind_tree(gen, _child, _et, _ev)
+            elif _i == _star:
+                _start = gen._new_val('int64_t', gen._cast('int64_t', f"{_i}"))
+                _stop = f"({_ln} - {_after})" if _after else f"{_ln}"
+                _emit_starred_slot_list(gen, _lp, starred_slot_name(_child),
+                                        f"{_start}", _stop,
+                                        gen._elem_of(_lp))
+            else:
+                _ev = gen._rt_call('int64_t', 'mojo_list_get_boxed',
+                                   [f"{_lp}", f"({_ln} - {len(tree) - _i})"])
+                _with_bind_leaf(gen, _child, 'int64_t', _ev)
+        return
+    _with_bind_leaf(gen, tree, val_type, val)
+
+
+def _with_bind_alias(gen, alias, val_type, val) -> None:
+    """Bind a `with ... as <target>` target to `(val_type, val)`.
+
+    A plain NAME takes the value (declared at `val_type`, coerced if the name
+    already holds another type). A TUPLE/LIST target UNPACKS it — real Python
+    `with open_source(...) as (lines, filename):`, the c-analyzer's
+    `c_parser/preprocessor/pure.py:9`. That shape used to reach
+    `_with_item_alias_name`, which answers the NODE's text for anything that is
+    not an IdentExpr, so it declared a variable literally named
+    `(lines, filename)` and emitted `(lines, filename) = ...` — gcc's
+    "expected ')' before ',' token" and "lvalue required as left operand of
+    assignment" in that unit.
+
+    The parser spells a parenthesized target as a STRING (`'(lines,
+    filename)'`, the same representation every for-target consumer reads
+    through `for_target_tree`); a hand-built AST may instead carry a
+    TupleExpr/ListExpr, so both are handled.
+    """
+    if isinstance(alias, (gimple_ctypes.TupleExpr, gimple_ctypes.ListExpr)):
+        _tgts = list(getattr(alias, 'elements', None) or [])
+        for _i, _tgt in enumerate(_tgts):
+            _et, _ev = gen._tuple_elem_value(val_type, val, _i)
+            gen._assign_target(_tgt, _et, _ev)
+        return
+    if isinstance(alias, str) and for_target_is_tuple(alias):
+        _tree = for_target_tree(alias)
+        if _tree is not None:
+            _with_bind_tree(gen, _tree, val_type, val)
+            return
+    _with_bind_leaf(gen, _with_item_alias_name(alias), val_type, val)
+
+
 def _gen_stmt_WithStmt(gen, node):
     # `contexts` tracks the ORIGINAL context-manager value (`ctx_v`,
     # `ctx_t`) for each item, separately from the user-visible bound
@@ -7683,12 +7766,13 @@ def _gen_stmt_WithStmt(gen, node):
             resume_t = gen._new_temp('_Bool')
             gen._rt_into(resume_t, f"{base}_resume", [f"{ctx_v}"])
             if item.alias is not None:
-                alias = _with_item_alias_name(item.alias)
+                # `_with_bind_alias`, not a name-only bind: the yielded value
+                # can be a TUPLE (`_open_source(...)` yields `(lines,
+                # filename)`), and the name-only path declared a variable
+                # literally called `(lines, filename)`.
                 val_t = gen._call_expr('int64_t', f"{base}_value",
                                        [('MojoGenerator *', ctx_v)])
-                if alias not in gen.var_types:
-                    gen._declare_var(alias, 'int64_t')
-                gen._safe_coerce_emit('int64_t', _elem_name(gen.var_types[alias]), val_t, alias)
+                _with_bind_alias(gen, item.alias, 'int64_t', val_t)
             _gctx_bases.append(base)
             _gctx_vs.append(ctx_v)
             _ctx_ts.append(ctx_t)
@@ -7703,12 +7787,9 @@ def _gen_stmt_WithStmt(gen, node):
             _hw = gen._new_temp('int64_t')
             gen._safe_coerce_emit('MojoGenerator *', 'int64_t', ctx_v, _hw)
             if item.alias is not None:
-                alias = _with_item_alias_name(item.alias)
                 val_t = gen._call_expr('int64_t', 'mojo_gen_cm_enter',
                                        [('int64_t', _hw)])
-                if alias not in gen.var_types:
-                    gen._declare_var(alias, 'int64_t')
-                gen._safe_coerce_emit('int64_t', _elem_name(gen.var_types[alias]), val_t, alias)
+                _with_bind_alias(gen, item.alias, 'int64_t', val_t)
             else:
                 gen._emit_call('int64_t', '', 'mojo_gen_cm_enter', [('int64_t', _hw)])
             # Mark as generic generator-cm: use special sentinel base so
@@ -7784,10 +7865,7 @@ def _gen_stmt_WithStmt(gen, node):
         _gctx_bases.append(None)   # keep index-parallel
         _gctx_vs.append(None)
         if item.alias is not None:
-            alias = _with_item_alias_name(item.alias)
-            if alias not in gen.var_types:
-                gen._declare_var(alias, enter_ret_t)
-            gen._safe_coerce_emit(enter_ret_t, _elem_name(gen.var_types[alias]), enter_v, alias)
+            _with_bind_alias(gen, item.alias, enter_ret_t, enter_v)
 
     # `with assert_raises():` — the items loop above already emitted the
     # marker CALL (driver-side `assert_raises` arms the expectation) and a
