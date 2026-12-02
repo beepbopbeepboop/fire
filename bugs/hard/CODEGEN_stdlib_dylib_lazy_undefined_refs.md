@@ -683,3 +683,42 @@ Two attempts recorded so the next round does not repeat them: a blanket
 same compile, "too many arguments"); and a pointer->pointer cast arm in
 `_safe_coerce_emit` never fired here (the value is not coerced, it is assigned
 to a mis-typed temp).
+
+## 2026-12-01 (round 3): compile_stdlib is GREEN (610/0), one warning class left
+
+The return-side split above is fixed (`c83356ec8`) by making the SIGNATURE
+pre-pass apply the same rule the definition pass already had
+(`funcs_shared.self_pointer_return_ctype`): a method returning a bracketed
+instantiation of its own pointer-family type is `<Struct> *`, in both passes.
+The stale `int64_t *` came from the pre-pass, and a call emitted before that
+method's definition built its temp from it.
+
+    python3 compile_stdlib.py -> 610 passed / 0 failed (0 expected)
+    test_gimple.py            -> 477 passed / 0 failed
+    build_stdlib_dylib.py     -> built, 0 misresolved, 0 undefined
+
+Warnings went 5 -> 3. The fixed class is `cast-narrow-int-to-ptr`
+(`-Wint-to-pointer-cast`): `_lmc_pointer_word` cast an ERASED receiver word to
+the proven pointer type, and when inference had erased the word to a 32-bit
+`int` that was `(int8_t *)(int)`. It now widens through `int64_t` first
+(`std/format/_utils.mojo:439` and its twin are clean).
+
+The three left are inside ONE stubbed method and are recorded rather than
+chased further:
+
+    std/simd.mojo:2803  _t43 = mojo_dict_new ();  _t44 = (uint8_t)_t43;
+                        (uint8_t.join({}) — "uint8_t.join() stubbed")
+    std/simd.mojo:2811  _t61 = _t60; /* uint8_t.split() stubbed */
+                        _t63 = (MojoList *)_t61;
+
+`gimple-lint` reports them as `cast-narrow-int-to-ptr` on UNTAGGED functions
+("GCC-rejects-if-tagged: no"), so they are warning-only in this backend's
+contract, and the code path is a stub (it already prints "stubbed"). The cast
+statement is emitted by a path that bypasses every cast chokepoint: spies on
+`GimpleGen._cast`/`_cast_into`/`_new_val`, the module-level
+`emit_resolve._cast`/`_cast_into`/`_new_val`, `emit_infra._new_val`,
+`mojo.ir.build.assign`/`copy`/`cast_into` and `_coerce_to_type` did NOT see an
+`(uint8_t)`/`(MojoList *)` text while compiling that module. Next: grep the
+method-call lowering for the f-string that spells the argument coercion
+(`_lc_generic_method_call`/`_lmc_pointer_word`'s callers are the two places to
+start), then widen there the way `_lmc_pointer_word` does.
