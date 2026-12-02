@@ -16103,6 +16103,7 @@ def main():
                   test_none_member_of_a_set_is_not_the_int_zero,
                   test_none_argument_is_none_in_the_callee,
                   test_none_representation_stage5c_rules,
+                  test_list_remove_absent_value_raises,
                   test_none_prints_as_none,
                   test_none_vs_zero_distinguished,
                   test_optional_int_param_none_check_keeps_its_none_arm,
@@ -16673,6 +16674,48 @@ def main():
     print(n in ["a", None], n in ["a"], n in [0, 1], n in [1, None])
     print(n not in ["a", None], n not in ["a"])
     print(f(), g())
+
+main()
+""")
+
+
+def test_list_remove_absent_value_raises():
+    """`list.remove(x)` with `x` absent is a ValueError in CPython, for a str, an int
+    and a None needle alike; the compiled path used to return silently (stage 5c's
+    error-semantics subpart)."""
+    test_gimple_matches_cpython("gimple_list_remove_absent_str_raises", """\
+def main():
+    xs = ["a", "b"]
+    try:
+        xs.remove("z")
+    except ValueError:
+        print("str ValueError")
+    print(xs)
+
+
+main()
+""")
+    test_gimple_matches_cpython("gimple_list_remove_absent_int_raises", """\
+def main():
+    xs = [1, 2]
+    try:
+        xs.remove(9)
+    except ValueError:
+        print("int ValueError")
+    print(xs)
+
+
+main()
+""")
+    test_gimple_matches_cpython("gimple_list_remove_absent_none_raises", """\
+def main():
+    xs = [1, 0]
+    try:
+        xs.remove(None)
+    except ValueError:
+        print("None ValueError")
+    print(xs)
+
 
 main()
 """)

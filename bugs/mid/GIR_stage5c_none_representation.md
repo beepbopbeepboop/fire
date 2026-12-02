@@ -1357,3 +1357,10 @@ is non-OK (`cmp` against the baseline list: the newly OK are `params/03` and `fl
 `test_gimple.py` 481/0, `test_gimple_lint.py` passes, `test_pydiff_ratchet.py` 187/0,
 `test_runtime_header_scan.py` 84/84 (fire_runtime.h 915, two new runtime names:
 `mojo_list_get_untyped_keep_none`, `mojo_dict_subscript_tagged`), `stdlib-syntax` passes.
+
+**D (landed after the entry above).** `list.remove(x)` with `x` absent raises ValueError for a
+str, an int and a None needle (`mojo_list_remove_*` in `runtime/fire_runtime.c`), as CPython
+does; it was a silent no-op. Corpus: no program that was OK is non-OK. `test_gimple_runner.py`
+702/0 (three new cases `gimple_list_remove_absent_*_raises`); `test_gimple.py` 481/0.
+Still open from D: the mixed dict domain `d["b"] == 1.5` (a box against a double). It is a
+value-kind gap, not a None one, and stays here as the doc recorded it.

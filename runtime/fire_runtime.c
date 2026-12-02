@@ -15585,6 +15585,8 @@ void mojo_list_remove_str(MojoList *l, const char *v) {
             return;
         }
     }
+    /* CPython: list.remove(x) with x absent is a ValueError. */
+    mojo_raise_value_error("list.remove(x): x not in list");
 }
 void mojo_list_remove_int(MojoList *l, int64_t v) {
     if (!l) return;
@@ -15601,11 +15603,12 @@ void mojo_list_remove_int(MojoList *l, int64_t v) {
             return;
         }
     }
+    /* CPython: list.remove(x) with x absent is a ValueError. */
+    mojo_raise_value_error("list.remove(x): x not in list");
 }
 /* `l.remove(None)`: the kinds row names the None slot, so an int 0 ahead of
- * it is not removed (same reason as mojo_list_count_none). A no-op when the
- * list holds no None, like its int/str siblings (their ValueError-on-absent
- * is a separate, pre-existing gap). The DATA shift must be paired with a
+ * it is not removed (same reason as mojo_list_count_none). A list with no None
+ * is a ValueError, as CPython's. The DATA shift must be paired with a
  * kinds-row shift: without it the row still described the old slots, and
  * `[None, 0, None].remove(None)` then read the surviving 0 as 'n' and the
  * None as 'i' (printed `[None, 0]` instead of `[0, None]`). */
@@ -15621,6 +15624,7 @@ void mojo_list_remove_none(MojoList *l) {
             return;
         }
     }
+    mojo_raise_value_error("list.remove(x): x not in list");
 }
 int64_t MojoList_index(MojoList *l, int v) {
     return mojo_list_index_int(l, (int64_t)v);
