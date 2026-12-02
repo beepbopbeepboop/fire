@@ -85,7 +85,7 @@ def _run_compiled(src):
         with open(cfile, "w") as f:
             f.write(compile_to_gimple(src))
         r = subprocess.run([find_gcc(), "-fgimple", "-I" + RUNTIME, "-o", exe, cfile,
-                            os.path.join(RUNTIME, "fire_runtime.c")], capture_output=True, text=True)
+                            os.path.join(RUNTIME, "fire_runtime.c"), "-lm"], capture_output=True, text=True)
         assert r.returncode == 0, r.stderr[-500:]
         return subprocess.run([exe], capture_output=True, text=True)
     finally:

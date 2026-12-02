@@ -11,6 +11,7 @@ import sys
 import shutil
 import tempfile
 import subprocess
+import platform
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME = os.path.join(HERE, 'runtime')
@@ -117,7 +118,7 @@ def test_stage1_extern_boundary(wd):
         subprocess.run([GCC, '-fgimple', f'-I{RUNTIME}', '-c', '-o', co, cc], check=True)
         subprocess.run([GCC, '-fgimple', f'-I{RUNTIME}', '-c', '-o', lo, lc], check=True)
         exe = os.path.join(wd, 'c1')
-        subprocess.run([GCC, '-o', exe, co, lo, os.path.join(RUNTIME, 'fire_runtime.c')], check=True)
+        subprocess.run([GCC, '-o', exe, co, lo, os.path.join(RUNTIME, 'fire_runtime.c'), '-lm'], check=True)
         check("stage1: linked client+artifact runs (cross-boundary call)",
               _run(exe).stdout.startswith('s1'))
     finally:
@@ -228,7 +229,7 @@ def test_stage4_reflection(wd):
         '    fn1 f=(fn1)t->syms[i].addr; printf("%lld\\n",(long long)f(99)); return 0; }\n'
         '  return 4; }\n')
     exe = os.path.join(wd, 'poly')
-    r = subprocess.run([GCC, f'-I{HERE}', '-o', exe, cprog], capture_output=True, text=True)
+    r = subprocess.run([GCC, f'-I{HERE}', '-o', exe, cprog, '-lm'], capture_output=True, text=True)
     if r.returncode != 0:
         check("stage4: polyglot C consumer builds", False, r.stderr[:200]); return
     check("stage4: pure-C consumer reads table + calls by addr → 99",
@@ -251,7 +252,7 @@ def test_stage5_monomorphization(wd):
                            'extern int64_t s5_id_1_T_5_Int64(int64_t);\n'
                            'int main(void){printf("%lld\\n",(long long)s5_id_1_T_5_Int64(7));return 0;}\n')
     exe = os.path.join(wd, 'um')
-    subprocess.run([GCC, '-o', exe, cmain, o1, os.path.join(RUNTIME, 'fire_runtime.c')], check=True)
+    subprocess.run([GCC, '-o', exe, cmain, o1, os.path.join(RUNTIME, 'fire_runtime.c'), '-lm'], check=True)
     check("stage5: cached instantiation links + runs", _run(exe).stdout.strip() == '7')
 
 
@@ -781,7 +782,7 @@ def test_elaboration_overload(wd):
                        check=True)
         exe = os.path.join(wd, 'ovl_client')
         subprocess.run([GCC, '-o', exe, co] + list(objs) + list(dylibs)
-                       + [os.path.join(RUNTIME, 'fire_runtime.c')], check=True)
+                       + [os.path.join(RUNTIME, 'fire_runtime.c'), '-lm'], check=True)
         r = _run(exe)
         check("slice4: ... and the linked client runs the Int64 overload",
               r.stdout.strip() == '105', f"stdout={r.stdout!r} rc={r.returncode}")
@@ -1018,6 +1019,7 @@ def test_reflected_struct_import(wd):
             link_cmd.extend([rt, f'-Wl,-rpath,{os.path.dirname(rt)}'])
         link_cmd.extend(dylibs)
         link_cmd.extend([f'-Wl,-rpath,{os.path.dirname(d)}' for d in dylibs])
+        link_cmd.append('-lm')
         subprocess.run(link_cmd, check=True)
         check("reflect: client links the dylib's struct methods and runs",
               _run(exe).stdout.startswith('rs'))
@@ -1158,6 +1160,7 @@ def test_module_qualified_struct_symbols(wd):
             link_cmd.extend([rt, f'-Wl,-rpath,{os.path.dirname(rt)}'])
         link_cmd.extend(dylibs)
         link_cmd.extend([f'-Wl,-rpath,{os.path.dirname(d)}' for d in dylibs])
+        link_cmd.append('-lm')
         subprocess.run(link_cmd, check=True)
         check(f"abi: client calling {modname}'s Shape.area() gets its own correct value",
               _run(exe).stdout.startswith('qc'))
@@ -1318,7 +1321,8 @@ def test_sb1_cross_module_same_c_param_overload_mangling(wd):
         check(f"SB-1: {name} codegen and reflect.py agree on the qualified symbol",
               codegen_syms == refl_syms, f"{codegen_syms} vs {refl_syms}")
 
-    dylib = os.path.join(wd, 'libsb1.dylib')
+    dylib_ext = '.dylib' if platform.system() == 'Darwin' else '.so'
+    dylib = os.path.join(wd, f'libsb1{dylib_ext}')
     bsd.build([path_a, path_b], dylib, link_runtime=True, use_cache=False)
     syms = bsd._defined_symbols(GCC, dylib)
     scale_syms = sorted(s for s in syms if 'scale' in s)
@@ -1347,7 +1351,12 @@ def test_sb1_cross_module_same_c_param_overload_mangling(wd):
         if rt:
             link_cmd.extend([rt, f'-Wl,-rpath,{os.path.dirname(rt)}'])
         link_cmd.extend(dylibs)
-        link_cmd.extend([f'-Wl,-rpath,{os.path.dirname(d)}' for d in dylibs])
+        if dylibs:
+            link_cmd.extend([f'-Wl,-rpath,{os.path.dirname(d)}' for d in dylibs])
+        # Also link against the dylib we built for this test
+        link_cmd.append(dylib)
+        link_cmd.append(f'-Wl,-rpath,{os.path.dirname(dylib)}')
+        link_cmd.append('-lm')
         subprocess.run(link_cmd, check=True)
         check(f"SB-1: client calling {modname}'s sb1_scale() gets its own correct value",
               _run(exe).stdout.startswith('qc'))

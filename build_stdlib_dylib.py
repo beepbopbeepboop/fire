@@ -36,7 +36,13 @@ from module_loader import (load_module, STDLIB_PATH, module_name_for_path,
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNTIME = os.path.join(HERE, 'runtime')
-DEFAULT_OUT = os.path.join(HERE, 'build', 'libmojostdlib.dylib')
+
+def _dylib_ext() -> str:
+    """Return the shared library extension for the current platform."""
+    import platform
+    return '.dylib' if platform.system() == 'Darwin' else '.so'
+
+DEFAULT_OUT = os.path.join(HERE, 'build', f'libmojostdlib{_dylib_ext()}')
 
 # ── Target architecture ─────────────────────────────────────────────────────
 #
@@ -943,10 +949,16 @@ def _defined_symbols(gcc: str, obj: str, *, include_weak: bool = False) -> set:
     definition is a real, callable, exported symbol (`input` in fire_runtime.c
     is one: the stdlib's own `input` overrides it, but the runtime still defines
     it for everyone who does not)."""
+    import platform
     nm = 'nm'  # llvm/bsd nm on the PATH; gcc toolchains ship a compatible one
+    is_darwin = platform.system() == 'Darwin'
     try:
-        # -m names a Mach-O weak definition as "weak external"; plain nm reports it as an ordinary `T`.
-        out = subprocess.run([nm, '-g', '-m', obj], capture_output=True, text=True).stdout
+        if is_darwin:
+            # -m names a Mach-O weak definition as "weak external"; plain nm reports it as an ordinary `T`.
+            out = subprocess.run([nm, '-g', '-m', obj], capture_output=True, text=True).stdout
+        else:
+            # On Linux (ELF), use nm -g without -m flag
+            out = subprocess.run([nm, '-g', obj], capture_output=True, text=True).stdout
     except Exception:
         return set()
     syms = set()
@@ -956,18 +968,19 @@ def _defined_symbols(gcc: str, obj: str, *, include_weak: bool = False) -> set:
             # copy (the empty GPU sidecar's introspection stubs, in ~every stdlib module) links fine.
             continue
         parts = line.split()
-        # -m lines: "<addr> (<section>) external <name>", while an UNDEFINED
-        # reference has no address at all: "(undefined) external <name>".
-        # Both spellings contain "external", so the address is what separates
-        # a definition from a reference. Counting a reference as a definition
-        # makes every module "clash" on the runtime symbols it imports, and
-        # then makes `_localize_symbols`'s keep list name undefined symbols,
-        # which nmedit rejects — the whole module is dropped for a collision
-        # that never existed (the 150-module exclusion).
-        if 'external' in parts and len(parts) >= 3:
-            if parts[0] != '(undefined)':
-                syms.add(parts[-1])
-            continue
+        if is_darwin:
+            # -m lines: "<addr> (<section>) external <name>", while an UNDEFINED
+            # reference has no address at all: "(undefined) external <name>".
+            # Both spellings contain "external", so the address is what separates
+            # a definition from a reference. Counting a reference as a definition
+            # makes every module "clash" on the runtime symbols it imports, and
+            # then makes `_localize_symbols`'s keep list name undefined symbols,
+            # which nmedit rejects — the whole module is dropped for a collision
+            # that never existed (the 150-module exclusion).
+            if 'external' in parts and len(parts) >= 3:
+                if parts[0] != '(undefined)':
+                    syms.add(parts[-1])
+                continue
         # Defined external: "<addr> <TYPE> <name>"; undefined: "<TYPE=U> <name>".
         # Uppercase type letter (T/D/S/B/C/I/R) = external & defined.
         if len(parts) >= 3 and parts[1] in ('T', 'D', 'S', 'B', 'C', 'I', 'R'):
@@ -1683,6 +1696,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
     gcc = find_gcc()
     gxx = find_gxx()
     arch = normalize_arch(arch)
+    ext = _dylib_ext()
     objflags = _OBJ_FLAGS + arch_flags(arch) + ((opt_flag,) if opt_flag else ())
     os.makedirs(os.path.dirname(out), exist_ok=True)
     # Every object, the generated reflection C and its object, and the staged
@@ -2009,7 +2023,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
                 # Re-checked under the lock: a caller that queued behind another
                 # one's fresh link finds the artifact published and returns,
                 # which is what turns N racing builds into one build.
-                cached_dylib = cas.lookup(link_key, '.dylib')
+                cached_dylib = cas.lookup(link_key, ext)
                 if cached_dylib:
                     cas.stats['hits'] += 1
                     _publish_bytes(cached_dylib, out)
@@ -2066,7 +2080,7 @@ def build(modules: list, out: str, use_cache: bool = True, link_runtime: bool = 
             # link (even on use_cache=False runs: the fresh link is the correct
             # artifact). Inside the lock, so the latecomer above finds it.
             with open(out, 'rb') as f:
-                cas.publish(link_key, '.dylib', f.read())
+                cas.publish(link_key, ext, f.read())
             if stamp_key:
                 _write_stamp(out, stamp_key)
             return out
@@ -2186,8 +2200,9 @@ def runtime_dylib(gcc: str = None, flags: tuple = (), arch: str = None) -> str:
     # is also the dylib's install name, so it has to say what it is either way.
     # `digest` stays content-addressed, so two builds that agree write the same
     # path and `os.replace` onto it below is idempotent.
-    name = f'libmojostdlib.{arch}.{digest}.dylib'
-    out = cas.path_for(f'rtdylib/libmojostdlib.{arch}.{digest}', '.dylib')
+    ext = _dylib_ext()
+    name = f'libmojostdlib.{arch}.{digest}{ext}'
+    out = cas.path_for(f'rtdylib/libmojostdlib.{arch}.{digest}', ext)
     if os.path.exists(out):
         # A cache hit still gets verified. The key is a claim about the
         # artifact; this is the artifact. A stale entry from before the arch
@@ -2315,8 +2330,9 @@ def optional_runtime_dylib(unit: str, arch: str = None) -> str:
         cas.toolchain_fingerprint(eff_cc, arch_flags(arch) + eff_compile_flags + unit_libs),
         arch, unit, os.path.basename(src), open(src).read(),
         *eff_compile_flags, *unit_libs)
-    name = f'libmojo{unit}.{arch}.{digest}.dylib'
-    out = cas.path_for(f'oprtdylib/libmojo{unit}.{arch}.{digest}', '.dylib')
+    ext = _dylib_ext()
+    name = f'libmojo{unit}.{arch}.{digest}{ext}'
+    out = cas.path_for(f'oprtdylib/libmojo{unit}.{arch}.{digest}', ext)
     if os.path.exists(out):
         _arch_or_die(out, arch, 'cached optional runtime dylib')
         return out
@@ -2695,6 +2711,12 @@ def _write_stamp(out: str, key: str) -> None:
     shutil.move(tmp, p)
 
 
+def _dylib_ext() -> str:
+    """Return the shared library extension for the current platform."""
+    import platform
+    return '.dylib' if platform.system() == 'Darwin' else '.so'
+
+
 def stdlib_dylib(out: str = None, arch: str = None, jobs: int = 1) -> str:
     """The stdlib dylib `fire.py build` LINKS AGAINST, built on first use.
 
@@ -2719,8 +2741,9 @@ def stdlib_dylib(out: str = None, arch: str = None, jobs: int = 1) -> str:
 
     `out` is defaulted exactly as `build_stdlib()`'s is, per arch."""
     arch = normalize_arch(arch)
+    ext = _dylib_ext()
     if out is None:
-        out = os.path.join(HERE, 'build', f'libmojostdlib.{arch}.dylib')
+        out = os.path.join(HERE, 'build', f'libmojostdlib.{arch}{ext}')
     key = stdlib_dylib_currency_key(arch)
     if _stamp_is_current(out, key):
         return out
@@ -2742,8 +2765,9 @@ def build_stdlib(out: str = DEFAULT_OUT, use_cache: bool = True, jobs: int = 1,
     `stamp_key` is passed through to `build()` and written beside `out` with
     the artifact's digest inside the install lock; see `stdlib_dylib()`."""
     arch = normalize_arch(arch)
+    ext = _dylib_ext()
     if out == DEFAULT_OUT:
-        out = os.path.join(HERE, 'build', f'libmojostdlib.{arch}.dylib')
+        out = os.path.join(HERE, 'build', f'libmojostdlib.{arch}{ext}')
     rt_exports = _runtime_header_entries()
     # track_local_deps=False: every module here IS a stdlib module, and the
     # whole stdlib closure is already folded into each one's key via
