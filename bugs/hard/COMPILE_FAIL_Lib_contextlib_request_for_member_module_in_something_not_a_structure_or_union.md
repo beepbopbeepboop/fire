@@ -1,3 +1,34 @@
+## 2026-12-01 — the file's own refusal is still the three async functions, but the CLOSURE is now the first wall
+
+Re-measured two ways on this tree.
+
+**The module itself** (`compile_to_gimple_with_cpp(src, do_imports=False)` on
+`Lib/contextlib.py`): refused for exactly `__aexit__, _exit_wrapper, inner`
+("async function(s), declared `async def`"), i.e. the 2026-11-19 list unchanged. So the
+async/dynamic-await work described in the entries above is still what stops THIS file.
+
+**The real build** (`fire.py build -o /tmp/contextlib.out Lib/contextlib.py`): rc=125 and
+the failure is now EARLIER than the async gate — four imported modules refuse on their
+own grounds before `contextlib.py` is reached:
+
+    # ERROR: compiling imported module 'enum'  — issubclass() argument
+      'enumeration' is not a class (statically typed MojoList *)
+    # ERROR: compiling imported module 'os'    — unable to locate module 'nt'
+    # ERROR: compiling imported module 'quopri'— cannot coerce MojoList * to
+      MojoBytes * ('encode_write', quopri.py:60)
+    # ERROR: compiling imported module 'random'— import of '_sha512' is ambiguous
+
+plus C++ link-inline companion errors from `ipaddress` (`invalid cast from
+'std::function<long long int()>' to 'int64_t'`, a too-many-arguments call to
+`ipaddress__BaseNetwork__address_class`).
+
+So the ORDER of work is: (1) the imported-module floor above (its own docs / the
+`enum`/`os`/`quopri`/`random` refusals), (2) the `ipaddress` cpp companion errors, and
+only then (3) the three async functions this doc is about. `make check` is unaffected —
+none of these files is in that bucket — but the doc's "next step" must not be read as
+"start with the async-callable value": it cannot be reached until the import closure
+compiles.
+
 SPLIT: COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union-part2, COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union-part3 (part1 fixed: variadic async `__aexit__` start-call packing, pinned by `test_asyncio_run_module_scope_regress.py::variadic_aexit_awaited_in_main`)
 # COMPILE_FAIL: Lib/contextlib.py — blocked on the async/coroutine codegen (title STALE)
 
