@@ -25,3 +25,40 @@ Reproduce one program: `python3 tools/pydiff.py tools/pydiff_corpus/containers/N
 | WRONG | `38_tuple_return_multi.py` | 7 | `('a', 'b')` | `(4302876864, 4302876856)` |
 
 Status: open, re-measured 2026-12-02 (`python3 tools/pydiff.py tools/pydiff_corpus`): 16 program(s) in this theme still differ (CRASH 3, ERROR 2, WRONG 11). `containers/40_sorted_key_ties.py` was closed this round: `max([2, 2.0])` compared the float slot's IEEE bits as an int64_t; mixed int/bool/double lists now compare per slot (`_mojo_extreme_k`). The `min/` theme is now empty and its doc was deleted; `pow(int, int)` (an integer in Python, a double through libc `pow`) and scalar `min`/`max` with a float argument were fixed in the same round. Next step: group the remaining programs by their first differing construct and fix one group per round, as before.
+
+## Design note 2026-12-02: the int-key / str-key domain (rows 15, 16, 19, 36; params/23)
+
+Measured state of this cluster before any code change, so the next round starts from the
+facts rather than a guess:
+
+- `mojo_dict_keys` returns the key TEXT of every entry (`_DictSlot.key`, the decimal spelling
+  for an integer slot), so `sorted(d.keys())` on an int-keyed dict prints `['1', '2', ...]`
+  with quotes (`params/23`), and `sorted(squares.keys())` sorts the spellings (`['-1','-2',
+  '0','1']`).
+- `_canon_int` (runtime) stores a STRING key that looks like a canonical decimal in the
+  INTEGER slot domain, deliberately: `d[5]` and `d["5"]` are one entry and the last key
+  spelling written wins. CPython keeps them distinct (`{1: 'one', '1': 1}`), which is the
+  `strings/19` row. The redirection exists because the codegen routinely passes an INTEGER
+  key to the STR-keyed runtime entry points (`mojo_dict_set_int` / `get_int` / `contains`)
+  as its decimal text, so removing it without fixing the call sites would file those lookups
+  in the string domain and every `d[i]` would miss.
+- `1.0 in d` (a float key) misses an integer entry even though Python treats them as equal
+  (`containers/15` line 12): the float's text is `"1.0"`, which is not canonical.
+
+A correct change is therefore two-sided and cannot be half-landed:
+
+1. Codegen: emit the INTEGER-key runtime entry points (`mojo_dict_set_ik` /
+   `mojo_dict_get_ik_or` / `mojo_dict_contains_ik` / `mojo_dict_pop_ik`) whenever the KEY
+   OPERAND's static type is an integer word, instead of decimalising it and calling the
+   string-key API. A float key that is integral (`1.0`) goes through a narrowing test at the
+   call site (or a `_num` entry point) for the same reason.
+2. Runtime: drop `_canon_int` from `_dict_find_k` / `_dict_lookup` / the store, so a str key
+   is always a string slot, and make `mojo_dict_keys` / `mojo_dict_sorted_keys` /
+   `mojo_dict_items` build their lists with per-slot kinds from the slot
+   (`2` -> integer word + `'i'`, `0/1` -> the key text + `'p'`/`'s'`), so a keyed sort orders
+   ints numerically and repr prints them unquoted.
+
+The tests that would prove it: `containers/15`, `16`, `19`, `36`, `strings/19`, `params/23`
+via `tools/pydiff.py --show`, plus `gimple_dict_*` in `test_gimple_runner.py`, the full
+`compile_stdlib.py`, and — because this is the compiler's own most-used runtime structure —
+a bootstrap-level check before landing (the owner's call, not an agent's).
