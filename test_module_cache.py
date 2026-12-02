@@ -2031,11 +2031,21 @@ def test_type_param_markers_and_simd_unification(wd):
     check("binder#1: a default is split at a top-level `=`, not inside `Origin[mut=mut]`",
           'origin' not in _sd and _sd.get('address_space') == '.GENERIC'
           and el.type_param_kinds(_span)[1:3] == ['type', 'type'])
-    # A leading-dot default (`.GENERIC`) stays UNPROVABLE on purpose: qualifying
-    # it to `AddressSpace.GENERIC` made std's Pointer instance elaborate and
-    # gcc reject its body (test_module_cache/stdlib: std/memory/pointer.mojo).
-    check("binder#2: a leading-dot enum default is not provable as an argument",
-          el._default_type_arg(_sd['address_space']) is None)
+    # A leading-dot CAPITAL member (`.GENERIC`) is provable: the member's own
+    # name is the argument, as the stdlib spells it (240333e0d, which needed
+    # this to elaborate Span). A lowercase member (`.lower`) is as likely a
+    # method reference, and a bare `.` is nothing, so both stay unprovable.
+    # The old reason for refusing this shape was that the QUALIFIED spelling
+    # `AddressSpace.GENERIC` made std's Pointer instance fail gcc; this returns
+    # the bare member name, not the qualified one, so that case is not what
+    # this assertion pins. Pointer's own elaboration is covered by the stdlib
+    # compile instead: `compile_stdlib.py` (job `stdlib-syntax`) compiles the
+    # whole tree, std/memory/pointer.mojo included, and passed under this rule
+    # on 2026-12-01 with the same skip set as HEAD.
+    check("binder#2: a leading-dot capital enum default is provable as its member name",
+          el._default_type_arg(_sd['address_space']) == 'GENERIC'
+          and el._default_type_arg('.lower') is None
+          and el._default_type_arg('.') is None)
     _lit = ('struct S[mut: Bool, //, T: AnyType, origin: Origin[mut=mut], *,\n'
             '         address_space: Int = 0]:\n    pass\n')
     check("binder#3: a short bracket deduces the `//` prefix from its origin",
