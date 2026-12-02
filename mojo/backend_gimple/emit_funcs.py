@@ -2614,6 +2614,33 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
     return ctype
 
 
+def record_inferred_return_type(gen, stmt, name: str, inferred: str):
+    """Publish an INFERRED return ctype for a free function — unless it is a
+    GENERATOR, whose name does not denote its body's return type.
+
+    Calling a generator produces a HANDLE; its body has no `return` at all, so
+    every inference pass answers `void` for it. Recording that as the NAME's
+    type makes a read of the name as a VALUE a void value — measured on the
+    c-analyzer chain, `return (_iter_decls_tsv, _write_decls_tsv)` joined the
+    tuple literal's element type to `void` and `read_all, _ =
+    _get_format_handlers(...)` declared `void read_all;`, then "invalid use of
+    void expression" at its call; `printer.info(...)` (a skipped variadic
+    method) has the same shape one level out.
+
+    ONE definition because THREE passes infer and publish this answer
+    (`_gmp_infer_return_types`, `_gmp_infer_return_types_late` and the 2.3e
+    pass); the first was fixed alone and the others kept overwriting the entry.
+
+    Returns the ctype to store under `func_return_types[name]`, or None when
+    the name is a generator and nothing should be stored (the generator pass
+    owns `<base>_start/_resume/_value/_destroy`; a plain read keeps the word
+    default). `inferred` itself is returned unchanged for every other name.
+    """
+    if getattr(stmt, 'is_generator', False):
+        return None
+    return _record_home_def_return_type(gen, stmt, name, inferred)
+
+
 def _home_def_return_type(gen, qualifier: str, bare_name: str):
     """The return ctype the DEFINING unit published for `bare_name` under
     `qualifier`, or None when this name has no per-definition entry (a name no

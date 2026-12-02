@@ -33,6 +33,7 @@ import regex_compile
 import mlir
 import mojo.backend_gimple.emit_funcs as _ggf
 from fire_compiler import _as_set
+from fire_compiler import _as_list
 import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _elem_name
 from mojo.middle.types import _elem_put
@@ -9611,8 +9612,26 @@ def _imported_method_declared_ret(gen, struct_name: str, method: str):
     for _st in _stmts:
         if isinstance(_st, gimple_ctypes.StructDef) and _st.name == struct_name:
             _cands = [_m for _m in _st.methods if _m.name == method]
-            if len(_cands) != 1 or not _cands[0].return_type:
+            if len(_cands) != 1:
                 return None
+            if not _cands[0].return_type:
+                # NO annotation: the DEFINITION's own inference decides, and a
+                # body with no value-returning `return` and no `yield` is
+                # `void`. Measured case: `Printer.info(self, *args, **kwargs)`
+                # in the c-analyzer's logging module — the declaration this
+                # unit carries is `void logging_Printer_info (...)` while the
+                # call site defaulted to `int64_t`, allocated a temp and gcc
+                # rejected `t = <void call>` ("invalid use of void
+                # expression"). A generator/async body is left to the
+                # generator path, which owns its handle type.
+                _has_value_return = False
+                for _nd in gimple_exprtypes._walk_own_body(_cands[0].body):
+                    if isinstance(_nd, gimple_ctypes.YieldExpr):
+                        return None
+                    if (isinstance(_nd, gimple_ctypes.ReturnStmt)
+                            and getattr(_nd, 'value', None) is not None):
+                        _has_value_return = True
+                return None if _has_value_return else 'void'
             _ann = str(_cands[0].return_type).strip()
             if not _ann:
                 return None
@@ -10175,6 +10194,30 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node) -> tuple
             ret_type = 'int64_t'
         else:
             ret_type = 'int64_t'
+    # THE DECLARATION IN THIS UNIT WINS WHEN IT SAYS VOID. An unannotated
+    # method with no `return` (`def info(self, *args, **kwargs): ...`) is
+    # inferred `void` by the definition/declaration pass, while the signature
+    # pre-pass's placeholder for an unannotated name is `int64_t`. The call
+    # then allocates an int64 temp and gcc rejects the assignment:
+    # "invalid use of void expression" at every `printer.info(...)` statement
+    # (the c-analyzer `__main__.py` chain). Only VOID overrides: a non-void
+    # declaration never contradicts a more specific answer here.
+    _hsms = getattr(gen, '_home_struct_method_sigs', None) or {}
+    _decl_ret = None
+    if _as_str(mangled) in _hsms:
+        # The DEFINING unit's final signature — body-lowered, shared with every
+        # importer's declaration pass in this whole-program compile. For a
+        # method of a module compiled into this TU (`Printer.info` in the
+        # c-analyzer's logging module) this is the ONLY place the `void`
+        # answer exists when the call site is lowered before any import-time
+        # signature carries it, and it is exactly what the prototype pass will
+        # emit for that symbol.
+        _decl_ret = _as_str(_as_list(_hsms[_as_str(mangled)])[0])
+    if _decl_ret is None:
+        _decl_ret = gen.func_return_types.get(_as_str(mangled))
+    if (gimple_ctypes.TypeLattice.is_void(_as_str(_decl_ret))
+            and not gimple_ctypes.TypeLattice.is_void(ret_type)):
+        ret_type = _decl_ret
     # The virtual-dispatch helper RETURNS exactly the base method's result
     # (the plan refused to build one on any ret-type disagreement), so the
     # heuristic lookups above — which key on the helper name and would miss

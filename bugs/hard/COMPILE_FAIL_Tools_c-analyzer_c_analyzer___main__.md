@@ -1,3 +1,58 @@
+## 2026-12-01 (round 3): 76 -> 30; the void floor is GONE, the remaining tail is five shapes
+
+Measured on `fire.py build -o .tmp/out/cam11 .tmp/ca/c_analyzer/__main__.py`: **30 errors,
+from 76 at the start of the day** (round 2 took 76 -> 62). No `invalid use of void`,
+no `declared void`, no implicit declarations left. What landed:
+
+* **A generator's own name is never registered with its body's return type.** Pass 2a,
+  2.3e and 3b all inferred `void` for a `yield`-only body and wrote it as the NAME's
+  type; `funcs_shared.record_inferred_return_type` is now the ONE publisher and answers
+  None for a generator, so a name used as a VALUE (`return (_iter_decls_tsv,
+  _write_decls_tsv)`) keeps the word default instead of joining a tuple literal to `void`.
+* **A function name in a list/tuple literal is a CODE ADDRESS** (`resolve_shared.
+  _infer_list_elem_type`): when `_quick_type` answers `void` for a registered
+  function/generator IdentExpr the slot is `void *`, the type `_callable_value_symbol`'s
+  `_funcptr_` value really has.
+* **A method's `_home_struct_method_sigs` entry — the DEFINING unit's body-lowered
+  signature — now overrides a word default when it says `void`** at the call site
+  (`Printer.info`: declaration `void logging_Printer_info (...)`, call site allocated an
+  `int64_t` temp). `_imported_method_declared_ret` also answers `void` for an unannotated
+  method whose body has no value-returning `return` and no `yield`, which is the same
+  fact from the source side.
+* **The method-prototype walk publishes the type it declares** (`func_return_types
+  .setdefault(mangled, ret)`), so the declaration and every later call site in the TU
+  agree by construction.
+* **A set literal is a VALUE in the C++ companion**: `{kind}` in a ternary arm was a C++
+  braced list ("expected primary-expression before '{'"). `_cpp_expr_ex` builds an
+  immediately-invoked lambda over `mojo_set_new()`, and `_cpp_expr_static_ctype` now
+  types `SetExpr`/`ListExpr`/`DictExpr`, a container CONSTRUCTOR call, and a `TernaryExpr`
+  whose arms agree — which is what makes the assignment path convert a word-typed local.
+
+### The 30 that remain, in the order they appear
+
+1. `link_inline_module.cpp:182` `'filenames' was not declared; did you mean 'filenmes'?`
+   — **CPython's own typo**, present in `/Users/mrs/net/Python-3.14.6/Tools/c-analyzer/
+   c_analyzer/__init__.py` (`def analyze(filenmes, ...)` reads `filenames`), so this
+   function raises `NameError` under CPython too. The compiled path currently emits the
+   bare identifier; the ordinary GIMPLE path's `(int64_t)0` placeholder is the
+   consistent answer, but a first attempt at it ALSO replaced real parameters and
+   globals in this body (`(int64_t)0 || ___globals._parse_files`), so it needs a
+   narrower predicate than "reached the fallback".
+2. `int & MojoSet*` (`kinds & <set>`): `kinds` is declared `int64_t` by the local
+   analysis while it holds a `MojoSet *`; the stores are cast but the set OPERATOR is
+   not. Declaring a local whose assignments are containers as its container type is the
+   fix; the cast-instead path only moved the error.
+3. `'struct ___toplev' has no member named '_parse_files'` — a module-global read whose
+   name never reached the globals struct (the function-scoped-import family).
+4. `too many arguments to c_parser_info_resolve_parsed_9f63a2()` — a suffix/arity
+   disagreement between the call site and the declaration (the mangled-suffix family).
+5. The pointer/int conversions in the same unit (`passing argument 4/5 ... makes pointer
+   from integer`), and `conflicting types` for four symbols.
+
+`test_gimple.py` 480/0; `compile_stdlib.py` 610/0 (0 warnings); `build_stdlib_dylib.py`
+built with the same single skip as HEAD; `test_gimple_generator_runner.py` 504/9 (the
+pre-existing `typedef struct MojoGenerator` ordering, unchanged).
+
 ## 2026-12-01 (round 2): 76 -> 62; two families closed, the function-valued floor remains
 
 Two real fixes landed (each with a measured repro):

@@ -1588,6 +1588,36 @@ def _cpp_expr_static_ctype(gen, e):
         return _dt
     if isinstance(e, gimple_ctypes.StringLiteral):
         return 'char *'
+    if isinstance(e, gimple_ctypes.SetExpr):
+        return 'MojoSet *'
+    if isinstance(e, gimple_ctypes.ListExpr):
+        return 'MojoList *'
+    if isinstance(e, gimple_ctypes.DictExpr):
+        return 'MojoDict *'
+    if (isinstance(e, gimple_ctypes.CallExpr)
+            and isinstance(e.func, gimple_ctypes.IdentExpr)
+            and e.func.name in ('set', 'frozenset', 'list', 'tuple', 'dict')
+            and not gen._locally_binds_name(e.func.name)):
+        # A container CONSTRUCTOR used as a value: `set(kind)` is a
+        # `MojoSet *` (lowered through the iterable builder), the same shape
+        # its literal spelling has above. The measured case is the else arm of
+        # `kinds = {kind} if okay else set(kind)` — with both arms unknown the
+        # ternary had no static type and a word-typed local took the
+        # `MojoSet *` without a conversion.
+        return {'set': 'MojoSet *', 'frozenset': 'MojoSet *',
+                'list': 'MojoList *', 'tuple': 'MojoList *',
+                'dict': 'MojoDict *'}[e.func.name]
+    if isinstance(e, gimple_ctypes.TernaryExpr):
+        # `a if c else b` yields one of its ARMS, so when both arms have the
+        # same static ctype the result has it too (the same rule the
+        # `and`/`or` case below applies). A set-valued pair
+        # (`kinds = {kind} if okay else {k for k in kind}`) is the measured
+        # case: without this the assignment path saw no type, so a word-typed
+        # local was assigned a `MojoSet *` with no conversion and g++ rejected
+        # "invalid conversion from 'MojoSet*' to 'int64_t'".
+        _tl = _cpp_expr_static_ctype(gen, e.then_val)
+        _el = _cpp_expr_static_ctype(gen, e.else_val)
+        return _tl if _tl is not None and _tl == _el else None
     if (isinstance(e, gimple_ctypes.MemberExpr)
             and isinstance(e.obj, gimple_ctypes.IdentExpr)
             and gen._cpp_declared is not None):
@@ -7016,7 +7046,23 @@ def _cpp_expr_ex(gen, e):
                                    f'generator-body {e.kind} comprehension (unsupported shape)')
         return ex_text("mojo_list_new ()")
     if isinstance(e, gimple_ctypes.SetExpr):
-        return ex_text('{' + ', '.join(gen._cpp_expr(el) for el in e.elements) + '}')
+        # A SET LITERAL AS A VALUE is a `MojoSet *`, not a C++ braced list.
+        # `{a, b}` is only valid in an INITIALIZER; in an expression position
+        # — a ternary arm, a call argument, a return value — g++ rejects it:
+        # "expected primary-expression before '{' token" (measured on the
+        # c-analyzer chain's `kinds = (okay ? {kind} : <set comprehension>)`).
+        # Build it the way every other container VALUE in this emitter is
+        # built: an immediately-invoked lambda over `mojo_set_new()`.
+        if not e.elements:
+            return ex_text('mojo_set_new ()')
+        _sacc = gen._cpp_fresh_name('_mg_set')
+        _sparts = ['MojoSet * ' + _sacc + ' = mojo_set_new ();']
+        for _sel in e.elements:
+            _sev = gen._cpp_expr(_sel)
+            _sparts.append(
+                '(mojo_set_add_int(' + _sacc + ', (int64_t)(' + _sev + ')), 0);')
+        _sparts.append('return ' + _sacc + ';')
+        return ex_text('[&]() -> MojoSet * { ' + ' '.join(_sparts) + ' }()')
     if isinstance(e, gimple_ctypes.ListExpr):
         return _cpp_list_literal_arg_expr(gen, e)
     if isinstance(e, gimple_ctypes.TupleExpr):

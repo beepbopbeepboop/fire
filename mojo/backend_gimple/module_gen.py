@@ -2303,6 +2303,17 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
                                     for c in param_ctypes]
             ptypes = ', '.join(param_ctypes) if param_ctypes else 'void'
             parts.append(f"{ret} {mangled_name} ({ptypes});")
+            # THE DECLARATION IS THE ABI FACT for every later call site in this
+            # translation unit, so it must be visible in the same table the
+            # call lowering reads. Without this a method with no recorded
+            # return type is DECLARED with this walk's `_resolve_type(None)`
+            # (`void` for an unannotated method, the variadic `Printer.info`
+            # case) while the call site falls back to `int64_t`, allocates a
+            # temp and gcc rejects the assignment ("invalid use of void
+            # expression", the c-analyzer `__main__.py` chain). `setdefault`:
+            # a real body-lowered entry is more specific and wins.
+            if mangled_name not in self.func_return_types:
+                self.func_return_types[mangled_name] = ret
             # Record the method arm for `_mojo_getattr_{sd.name}`. FIRST
             # occurrence of a source name wins: an overloaded method is two
             # (or more) symbols and one `attr` string, and this is the same
@@ -12952,9 +12963,10 @@ def _gmp_infer_return_types_late(self, all_functions: list) -> None:
             self.var_types = _saved_vt_3b
             self._scan_scratch_top = _scratch_mark_3b
             self.current_func_name = _saved_fcn_3b
-            inferred = _ggf_dup._record_home_def_return_type(
+            _pub3 = _ggf_dup.record_inferred_return_type(
                 self, _p3b_raw, _p3b_s.name, inferred)
-            self.func_return_types[_p3b_s.name] = inferred
+            if _pub3 is not None:
+                self.func_return_types[_p3b_s.name] = _pub3
 
 
 def _gmp_discover_closures(self, stmts: list) -> None:
@@ -13626,10 +13638,10 @@ def _gmp_infer_return_types(self, stmts: list, all_functions: list) -> None:
             # `<base>_start/_resume/_value/_destroy`; `_callable_value_symbol`
             # answers the name itself from `_generator_api`), and let a plain
             # read of the name keep the word default.
-            if not getattr(_as_s_p1, 'is_generator', False):
-                inferred = _ggf_dup._record_home_def_return_type(
-                    self, s, _as_s_p1.name, inferred)
-                self.func_return_types[_as_s_p1.name] = inferred
+            _pub1 = _ggf_dup.record_inferred_return_type(
+                self, s, _as_s_p1.name, inferred)
+            if _pub1 is not None:
+                self.func_return_types[_as_s_p1.name] = _pub1
             self.var_types.clear()
             self.current_func_name = _saved_fcn_p1
 
@@ -15303,6 +15315,10 @@ def _gmp_infer_unannotated_function_returns(self, all_functions: list) -> None:
             # above: `all_functions` is a heterogeneous statement list, so
             # `s`'s self-hosted element type is opaque int64_t regardless
             # of the isinstance filter.
+            # The RAW node is kept for `record_inferred_return_type`'s
+            # identity test, which asks "does THIS unit define the name" by
+            # statement id.
+            _p23e_raw = s
             s = _as_funcdef_node(s)
             _saved_vt_23e = self.var_types
             _scratch_mark_23e: int = self._scan_scratch_top
@@ -15326,8 +15342,10 @@ def _gmp_infer_unannotated_function_returns(self, all_functions: list) -> None:
                 inferred = 'int64_t'
             self.var_types = _saved_vt_23e
             self._scan_scratch_top = _scratch_mark_23e
-            inferred = _ggf_dup._record_home_def_return_type(self, s, s.name, inferred)
-            self.func_return_types[s.name] = inferred
+            _pub2 = _ggf_dup.record_inferred_return_type(
+                self, _p23e_raw, s.name, inferred)
+            if _pub2 is not None:
+                self.func_return_types[s.name] = _pub2
 
 
 def _gmp_propagate_generator_returns(self, _ret_changed: bool, _ret_defs: list) -> None:
