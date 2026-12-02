@@ -8897,6 +8897,17 @@ char *mojo_dict_repr_slot(MojoDict *d, char *key)
     return mojo_dict_slot_repr(sl->val, sl->kind);
 }
 
+/* `str(d[key])` for a slot whose value kind is only known at run time: the slot's own
+ * text for a str value (UNquoted -- `repr` is `mojo_dict_repr_slot`'s job), the repr
+ * spelling for every other kind (which is what `str` gives an int/float/bool/None). */
+char *mojo_dict_str_slot(MojoDict *d, char *key)
+{
+    _DictSlot *sl = _dict_lookup(d, key);
+    if (!sl) return mojo_str_from_int(0);
+    if (sl->kind == 2) return strdup((char *)(intptr_t)sl->val);
+    return mojo_dict_slot_repr(sl->val, sl->kind);
+}
+
 int64_t mojo_dict_slot_boxed(MojoDict *d, char *key)
 {
     _DictSlot *sl = _dict_lookup(d, key);

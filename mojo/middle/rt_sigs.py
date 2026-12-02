@@ -321,6 +321,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_dict_print': ['void', 'MojoDict *'],
     'mojo_dict_repr_other_slot': ['char *', 'MojoDict *', 'int64_t', 'int64_t'],
     'mojo_dict_repr_slot': ['char *', 'MojoDict *', 'char *'],
+    'mojo_dict_str_slot': ['char *', 'MojoDict *', 'char *'],
     'mojo_dict_repr_slot_bytes': ['char *', 'MojoDict *', 'MojoBytes *'],
     'mojo_dict_repr_slot_none': ['char *', 'MojoDict *'],
     'mojo_dict_repr_val': ['char *', 'MojoDict *', 'int64_t'],

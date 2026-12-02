@@ -1797,6 +1797,7 @@ int64_t     mojo_dict_get_boxed_none(MojoDict *d);
 int64_t     mojo_dict_get_boxed_kw(MojoDict *d, int64_t kw);
 int64_t mojo_dict_slot_kind(MojoDict *d, char *key);
 char *mojo_dict_repr_slot(MojoDict *d, char *key);
+char *mojo_dict_str_slot(MojoDict *d, char *key);
 int64_t mojo_dict_slot_boxed(MojoDict *d, char *key);
 int64_t mojo_dict_slot_boxed_kw(MojoDict *d, int64_t kw);
 int64_t     mojo_dict_setdefault_int(MojoDict *d, char *key, int64_t dflt);

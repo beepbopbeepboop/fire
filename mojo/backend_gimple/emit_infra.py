@@ -7894,7 +7894,9 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
     if gimple_ctypes.TypeLattice.is_int_word(et) and _dsr_hit is not None:
         _dv, _kv, _kk = _dsr_hit
         if _kk == 'str':
-            return gen._call_expr('char *', 'mojo_dict_repr_slot',
+            # `str()` of the slot, not its repr: a str value is its own text (`f"{d['k']}"`
+            # printed `'text'` with the quotes).
+            return gen._call_expr('char *', 'mojo_dict_str_slot',
                                   [('MojoDict *', _dv), ('char *', _kv)])
         if _kk == 'bytes':
             return gen._call_expr('char *', 'mojo_dict_repr_slot_bytes',

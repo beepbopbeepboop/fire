@@ -1732,10 +1732,11 @@ def _drop_unreferenced_extern_decls(text: str) -> str:
     spurious reference to the other-target body; removing a declaration whose
     symbol is otherwise unused is semantics-preserving (no caller names it).
     """
-    try:
-        lines = text.splitlines(keepends=True)
-    except Exception:
-        return text
+    # Split on '\n' and re-join with '\n' (the text ends with one, so the last element
+    # is '' and the join restores it): NOT `splitlines(keepends=True)`, whose keyword the
+    # self-hosted compiler does not apply -- it dropped every newline, and a stage2
+    # `.ci` for any module with an unreferenced extern declaration was one long line.
+    lines = text.split('\n')
 
     def _decl_sym(line: str):
         s = line.strip()
@@ -1822,7 +1823,11 @@ def _drop_unreferenced_extern_decls(text: str) -> str:
                 drop_idx.add(j)
     if not drop_idx:
         return text
-    return ''.join(lines[j] for j in range(n) if j not in drop_idx)
+    kept_lines = []
+    for j in range(n):
+        if j not in drop_idx:
+            kept_lines.append(lines[j])
+    return '\n'.join(kept_lines)
 
 
 def _drop_unreachable_repr_cluster(parts: list[str]) -> list[str]:
