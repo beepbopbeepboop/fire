@@ -61,3 +61,27 @@ construct is behind `07` (`ops[3](7, 0)` returns `None`) and `08`, `09`, `16`, `
 Design needed before writing code: a function value's parameters are tagged when any use of
 the value passes a `None` or a bool or int literal (evidence over every `apply(...)`-style call
 of a lambda), or every indirect call boxes its arguments by kind. Decide which, then implement.
+
+## Subpart 2 attempt (2026-12-02): reverted, with the constraints it hit
+
+Tried: lifted lambda parameters annotated `object` (tagged words, as the `object` parameter
+decision does), each argument of a call through a function value boxed by kind, and the
+`None` / identity arms made to read dynamic-word parameters. Results before reverting:
+`06_lambda_in_variable` OK, `39_pipeline_compose` kept OK only after boxing was limited to
+None, bool and double; corpus neutral otherwise.
+
+Why it was reverted (measured, not guessed):
+- A lambda parameter annotated `object` receives a double as raw bits in a dynamic word, and
+  `sorted(xs, key=lambda x: x)` on doubles then orders the bits as integers
+  (`gimple_sorted_nested_and_double_key` fails). A dynamic parameter must keep the double box.
+- Boxing None at a call through a function value boxes it for a NAMED function too: a
+  `def f(x)` with a reference-typed parameter received the box and printed `0`
+  (`gimple_parser_shaped_node_list_none_returns`). A named function used as a value has a
+  typed ABI, so the call site cannot know the callee's ABI.
+
+What a correct design needs: a function value's callee must be known to take tagged words.
+Options, to decide before coding: (a) an adapter per named function used as a value, which
+unboxes its arguments by its declared types, so every function value has the tagged ABI; or
+(b) a distinct value kind for lambdas (a different helper for lambda values only), so named
+functions keep their ABI. (a) is the general fix; (b) is narrower. Either is a subpart of its
+own; the attempt's patch is kept outside the repo.
