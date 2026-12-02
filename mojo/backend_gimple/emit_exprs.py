@@ -7825,7 +7825,19 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
         # Every arm below sets `ti` and falls through to the shared `negate`
         # tail at the end of this function; none of them may return early,
         # or `not in` answers the positive question.
-        if x_is_none:
+        if (gimple_ctypes.TypeLattice.is_list(xt)
+                or gimple_ctypes.TypeLattice.is_dict(xt)
+                or gimple_ctypes.TypeLattice.is_set(xt)):
+            # A CONTAINER needle (`("apple", 3) in d.items()`) compares by
+            # CONTENT, not by word identity: `mojo_list_contains_int` tested
+            # the tuple's pointer, so the pair `.items()` had just produced
+            # never matched (containers/36). `mojo_value_eq` is the runtime's
+            # one content-equality answer; it also returns False for a needle
+            # whose kind differs from a slot's, which is what `==` says.
+            _vneed = gen._to_int64(xt, xv) if not gimple_ctypes.TypeLattice.is_word(xt) else xv
+            gen._emit_call('int', ti, 'mojo_list_contains_value',
+                           [('MojoList *', rv), ('int64_t', _vneed)])
+        elif x_is_none:
             # `None` is the NULL word of a None slot, which the kinds row
             # names 'n'. Its needle is NOT the int 0 this lowering gives it,
             # so it must not reach the int path (a `0` word matched a None
@@ -9171,6 +9183,16 @@ def _emit_dict_pair_store(gen, t: str, key_expr, val_expr) -> None:
         if (gimple_ctypes.TypeLattice.is_set(kt) or gimple_ctypes.TypeLattice.is_dict(kt) or gimple_ctypes.TypeLattice.is_list(kt)):
             kt, kv = gen._char_to_cstr(kt, kv, True, True)
             _kw_key = True
+        elif gimple_ctypes.TypeLattice.is_double(kt) or gimple_ctypes.TypeLattice.is_c_float(kt):
+            # A float key is rendered by `mojo_double_key_str`, not `repr`:
+            # an INTEGRAL float is the same key as its int (`1.0` == 1), so
+            # it spells as the integer decimal the dict's integer domain
+            # normalises; `repr`'s "1.0" spelled a key no integer lookup
+            # could reach. Non-integral floats are unchanged.
+            kv = gen._call_expr('char *', 'mojo_double_key_str',
+                                [('double', gen._coerce_to_type(
+                                    kt, 'double', kv))])
+            kt = 'char *'
         else:
             kv = gen._repr_value(kt, kv)
             kt = 'char *'

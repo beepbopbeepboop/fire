@@ -1010,6 +1010,8 @@ void      mojo_list_destroy(MojoList *l);
 void    mojo_list_append_int(MojoList *l, int64_t v);
 void    mojo_list_append_double(MojoList *l, double v);
 void    mojo_list_append_str(MojoList *l, const char *v);
+void    mojo_list_append_kinded_int(MojoList *l, int64_t v);
+void    mojo_list_append_kinded_none(MojoList *l);
 
 int64_t mojo_list_get_int(MojoList *l, int64_t i);
 double  mojo_list_get_double(MojoList *l, int64_t i);
@@ -1042,6 +1044,7 @@ int mojo_list_contains_str(MojoList *l, char *v);
 /* `x in <list>` for an int needle over a str / kind-mixed list: each slot is
  * compared in its own domain (see the definition). */
 int mojo_list_contains_mixed_int(MojoList *l, int64_t v);
+int mojo_list_contains_value(MojoList *l, int64_t v);   /* content equality (container needle) */
 /* `x in <list>` for a double needle over a str / kind-mixed list (the float
  * counterpart of mojo_list_contains_mixed_int; see the definition). */
 int mojo_list_contains_mixed_double(MojoList *l, double v);
@@ -2349,6 +2352,7 @@ char *mojo_sprintf_ptr(const char *fmt, void *p);
 /* str(float) for a float dict key — see mojo_str_from_double's own comment in
  * fire_runtime.c for why the key has to be materialized as text at all. */
 char *mojo_str_from_double(double v);
+char *mojo_double_key_str(double v);   /* an integral float keys as its int */
 MojoList *mojo_divmod(int64_t a, int64_t b);
 int64_t mojo_ipow(int64_t base, int64_t exp);
 int64_t mojo_pow_mod(int64_t base, int64_t exp, int64_t mod);

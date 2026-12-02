@@ -4165,6 +4165,25 @@ void mojo_list_append_str(MojoList *l, const char *v)
     mojo_list_append_int(l, (int64_t)(uintptr_t)v);
 }
 
+/* Append an INT with its kind recorded. `mojo_list_append_int` leaves the
+ * kinds row alone (an int list needs none), but a list that MIXES ints with
+ * strings — `d.keys()` over a dict whose keys include both domains — needs
+ * the row to say which slots are ints, or a sort/compare/repr reads them by
+ * the neighbour's kind. */
+void mojo_list_append_kinded_int(MojoList *l, int64_t v)
+{
+    mojo_require_mutable_list(l, "append");
+    _list_word_push(l, 'i', v, 'i');
+}
+
+/* The same for a `None` key (`d[None] = ...`): the shared None box under
+ * kind 'n', so `d.keys()` yields None and not the address of a box. */
+void mojo_list_append_kinded_none(MojoList *l)
+{
+    mojo_require_mutable_list(l, "append");
+    _list_word_push(l, MOJO_KIND_NONE, 0, 'i');
+}
+
 /* The LINES of an open-file word, for `for line in <file>:` where the word's
  * C type is the untyped `int64_t` (the A3 generator ABI and this codegen's
  * scalar body model both keep a file as just a word). Returns a fresh
@@ -4392,6 +4411,20 @@ static int _list_slot_equals_int(MojoList *l, int64_t i, int64_t v)
         return d >= -9223372036854775808.0 && d < 9223372036854775808.0
                && (double)(int64_t)d == d && (int64_t)d == v;
     }
+    return 0;
+}
+
+/* `container in <list>`: the needle is itself a container (a tuple from
+ * `d.items()`, a list literal), so `==` is CONTENT equality, exactly what
+ * `mojo_value_eq` already answers for the same words everywhere else
+ * (dict-valued equality, sequence equality). `mojo_list_contains_int`
+ * compared the needle's POINTER, so `("apple", 3) in d.items()` was False
+ * for the very pair `.items()` had just produced (containers/36). */
+int mojo_list_contains_value(MojoList *l, int64_t v)
+{
+    if (!l) return 0;
+    for (int64_t i = 0; i < l->len; i++)
+        if (mojo_value_eq(l->data[i], v, MOJO_EQ_UNKNOWN)) return 1;
     return 0;
 }
 
@@ -14738,7 +14771,17 @@ static int _dict_uniform_val_kind(MojoDict *d)
 
 MojoList *mojo_dict_keys(MojoDict *d) {
     /* Walks in insertion order (mojo_dict_order_indices), matching Python's
-     * dict.keys() guarantee — not raw hash-slot order. */
+     * dict.keys() guarantee — not raw hash-slot order.
+     *
+     * The keys are the text spelling of each slot. Returning the key OBJECTS
+     * instead (an integer for an integer-domain slot) was tried and reverted:
+     * the codegen still types `d.keys()` as `char *` everywhere, so a loop
+     * over `sorted(d.keys())` read the integer 3000000003 as a string pointer
+     * and SIGSEGV'd (`gimple_dict_key_computed_reaches_every_dict_consumer`).
+     * That representation change is the two-sided one described in
+     * CODEGEN_pydiff_containers.md's design note and needs the codegen half
+     * (element kinds for keys()/values()/items()) in the same change.
+     */
     MojoList *out = mojo_list_new();
     if (!d) return out;
     int64_t *order = mojo_dict_order_indices(d);
@@ -18263,13 +18306,20 @@ void *mojo_sorted(void *iterable) {
  * runtime never has to guess. */
 MojoList *mojo_list_sorted_str(MojoList *src) {
     MojoList *dst = mojo_list_copy(src);
-    /* Sorting PERMUTES the slots, so the per-slot kinds copied along no
-     * longer describe them; drop them rather than let a reader trust a
-     * string that is now attached to the wrong slots. (Python refuses to
-     * sort a mixed-type sequence at all, so nothing that reaches here is a
-     * case where a correct answer exists.) */
-    mojo_list_set_kinds(dst, NULL);
-    _mojo_permute_by(dst, NULL, MOJO_KIND_STR, 0);
+    /* The call site chose this entry point because it believed the elements
+     * were strings, but a PER-SLOT kinds row is strictly more informative
+     * (`d.keys()` over an int-keyed dict now builds one, and the codegen's
+     * `_elem_of` for `d.keys()` still says `char *`): asking
+     * `_mojo_sort_kind` lets a recorded row win, so that list sorts
+     * numerically, and only an unrecorded list falls back to strcmp.
+     *
+     * The row is now PERMUTED by `_mojo_permute_by` rather than dropped —
+     * dropping it made the sorted copy's zero-valued slots print as `None`
+     * (`sorted({0: 'a', 1: 'b'}.keys())` was `[None, 1]`), because a zero
+     * word with no kind is this runtime's guess for None. */
+    int k = _mojo_sort_kind(dst, MOJO_KIND_STR);
+    if (!k) k = MOJO_KIND_STR;
+    _mojo_permute_by(dst, NULL, k, 0);
     return dst;
 }
 
@@ -18760,6 +18810,24 @@ char *mojo_str_from_double(double v) {
     char *out = _int_str_block();
     memcpy(out, tmp, n + 1);
     return out;
+}
+
+/* A FLOAT used as a dict KEY. CPython keys by equality/hash, and an
+ * integral float equals the int of the same value, so `1.0 in {1: ...}` is
+ * True and `d[1.0]` finds the entry stored under 1. The dict layer is
+ * text-keyed and `_canon_int` (its own integer-domain normaliser) only
+ * accepts a canonical DECIMAL, while `mojo_str_from_double(1.0)` spells
+ * "1.0" -- so a float lookup of an integer key always missed (containers/15:
+ * `1.0 in squares` was False, `squares[1.0]` raised KeyError). Render an
+ * integral float as its integer decimal; every other float keeps
+ * `mojo_str_from_double`'s spelling. Same pool (`_INT_STR_BLOCK`) and the
+ * same "always release" protocol as that function, so no call site changes
+ * its ownership bookkeeping. */
+char *mojo_double_key_str(double v) {
+    if (v >= -9223372036854775808.0 && v < 9223372036854775808.0
+            && v == (double)(int64_t)v)
+        return mojo_int_str_transient((int64_t)v);
+    return mojo_str_from_double(v);
 }
 
 /* `printf`-a pointer through a caller-supplied format, for the ONE place a

@@ -8,10 +8,9 @@ Reproduce one program: `python3 tools/pydiff.py tools/pydiff_corpus/containers/N
 | verdict | program | first differing line | CPython | compiled |
 |---|---|---|---|---|
 | WRONG | `05_mixed_list.py` | 3 | `int:0` | `other` |
-| WRONG | `15_dict_int_keys.py` | 8 | `True` | `False` |
+| WRONG | `15_dict_int_keys.py` | 11 | `[-2, -1, 0, 1, 2, 3]` | `['-1', '-2', '0', '1', '2', '3']` |
 | WRONG | `16_dict_tuple_keys.py` | 10 | `[(-1, 0), (0, 0), (0, 1), (1, 0)]` | `['T1100032I100030I100030', 'T1100032I100030I100031', 'T1100032I100031I100030', 'T1100032I20002d31I100030']` |
 | WRONG | `18_dict_falsy_values.py` | 12 | `5` | `1` |
-| WRONG | `19_dict_iter_views.py` | 12 | `True` | `False` |
 | ERROR | `21_dict_del_pop.py` | - | `-` | `-` |
 | ERROR | `22_dict_setdefault_update.py` | - | `-` | `-` |
 | WRONG | `23_tuple_unpack_swap.py` | 2 | `two 1` | `two two` |
@@ -20,11 +19,12 @@ Reproduce one program: `python3 tools/pydiff.py tools/pydiff_corpus/containers/N
 | CRASH | `29_sum_min_max.py` | 7 | `1.5` | `0.5` |
 | CRASH | `30_sorted_reversed_enumerate.py` | 7 | `1 'c'` | `0 'c'` |
 | WRONG | `34_list_copy_independent.py` | 4 | `1` | `100` |
-| WRONG | `36_dict_membership_views.py` | 8 | `True` | `False` |
+| WRONG | `36_dict_membership_views.py` | 17 | `4` | `3` |
 | CRASH | `37_nested_dict_list.py` | 1 | `{'eng': {'ann': 3, 'bo': 2}, 'ops': {'': 0, 'cy': 2}}` | `<no line>` |
 | WRONG | `38_tuple_return_multi.py` | 7 | `('a', 'b')` | `(4302876864, 4302876856)` |
 
-Status: open, re-measured 2026-12-02 (`python3 tools/pydiff.py tools/pydiff_corpus`): 16 program(s) in this theme still differ (CRASH 3, ERROR 2, WRONG 11). `containers/40_sorted_key_ties.py` was closed this round: `max([2, 2.0])` compared the float slot's IEEE bits as an int64_t; mixed int/bool/double lists now compare per slot (`_mojo_extreme_k`). The `min/` theme is now empty and its doc was deleted; `pow(int, int)` (an integer in Python, a double through libc `pow`) and scalar `min`/`max` with a float argument were fixed in the same round. Next step: group the remaining programs by their first differing construct and fix one group per round, as before.
+Status: open, re-measured 2026-12-02 (`python3 tools/pydiff.py tools/pydiff_corpus`): 15 program(s) in this theme still differ (CRASH 3, ERROR 2, WRONG 10). This round closed `containers/19_dict_iter_views.py` and moved the FIRST difference of `15` and `36` past the constructs it fixed: an integral float now keys as its integer (`mojo_double_key_str`), so `1.0 in squares`, `squares.get(2.0)` and `squares[1.0] = ...` all hit the integer domain; a container needle (`("apple", 3) in d.items()`) now compares by CONTENT (`mojo_list_contains_value` + `mojo_value_eq`) instead of by pointer; and `mojo_list_sorted_str` keeps a list's per-slot kinds row (and obeys it when present) instead of dropping it, so a sorted kinded list still renders a zero slot as `0`. `containers/40_sorted_key_ties.py` was closed earlier the same day (mixed int/float min/max). What `15`/`36` now stop on is the int-key/str-key key-DOMAIN change designed below and, for `36`, the truthiness of a mixed dict value in a generator (`not v` on an int64 word whose runtime kind is a string). Next step: that two-sided key-domain change, or the value-kind read for `d.values()` in a comprehension.
+
 
 ## Design note 2026-12-02: the int-key / str-key domain (rows 15, 16, 19, 36; params/23)
 

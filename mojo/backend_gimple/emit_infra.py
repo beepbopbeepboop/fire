@@ -4429,7 +4429,11 @@ def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: boo
         # `mojo_cstr_or_int_release` is what puts it back. Passing a pool block
         # to plain `free()` is a live memory-corruption bug, which is the whole
         # reason `_cstr_key_src` is consulted here rather than a bare free.
-        key = gen._call_expr('char *', 'mojo_str_from_double', [(typ, val)])
+        # An INTEGRAL float keys as its integer decimal (Python's
+        # `1.0 == 1` and one hash), which `mojo_double_key_str` decides at
+        # run time; a non-integral float keeps the same `%.17g` spelling this
+        # always produced. The pool/ownership contract is unchanged.
+        key = gen._call_expr('char *', 'mojo_double_key_str', [(typ, val)])
         if transient:
             gen._cstr_key_src[key] = '0'
         return 'char *', key
