@@ -3,6 +3,8 @@
    this file's system headers; the census is included below, last, instead. */
 #define FIRE_RUNTIME_C_TU
 #define _GNU_SOURCE
+
+#define HEAP_MALLOC_USED __attribute__((used))
 #include "fire_runtime.h"
 #include <stdlib.h>
 #include <string.h>
@@ -19,6 +21,10 @@
 #include <execinfo.h>
 #include <signal.h>
 #include <unistd.h>
+
+#define HEAP_MALLOC_USED __attribute__((used))
+
+#define HEAP_MALLOC_USED __attribute__((used))
 static void _bm_segv(int sig) {
     void *_bt[24]; int _n = backtrace(_bt, 24);
     char _msg[64]; int _m = snprintf(_msg, sizeof(_msg), "BACKTRACE signal=%d\n", sig);
@@ -207,6 +213,25 @@ void *mojo_census_malloc(size_t n, const char *file, int line)
     return p;
 }
 
+#define HEAP_MALLOC_USED __attribute__((used)) __attribute__((visibility("default"))
+
+// Global variables to prevent optimization - force emission as definitions
+volatile void *heap_malloc_last_result = NULL;
+void *heap_malloc_results[256] = {NULL};
+int heap_malloc_index = 0;
+
+// Force emission by creating a reference that can't be optimized away
+static const void *heap_malloc_results_ref = &heap_malloc_results[0];
+static const int *heap_malloc_index_ref = &heap_malloc_index;
+
+// Force emission by using them in a constructor
+__attribute__((constructor)) static void init_heap_globals(void) {
+    (void)heap_malloc_results;
+    (void)heap_malloc_index;
+}
+
+/* Heap allocator for the formal backend — wrapper around libc malloc.
+ * Exported so the formal backend can allocate closure environments. */
 void *mojo_census_calloc(size_t count, size_t size, const char *file, int line)
 {
     void *p;
@@ -298,6 +323,41 @@ static void _cs_report(void)
     (free)(order);
 }
 #endif /* MOJO_ALLOC_CENSUS */
+
+// Global variables to prevent optimization - force emission as definitions
+HEAP_MALLOC_USED volatile void *heap_malloc_last_result = NULL;
+HEAP_MALLOC_USED void *heap_malloc_results[256];
+HEAP_MALLOC_USED int heap_malloc_index;
+
+// Force definitions by providing explicit initialization
+__attribute__((constructor)) static void init_heap_globals(void) {
+    int i;
+    for (int i = 0; i < 256; i++) {
+        heap_malloc_results[i] = NULL;
+    }
+    heap_malloc_index = 0;
+}
+
+HEAP_MALLOC_USED void *heap_malloc(int64_t size)
+{
+    void *ptr = malloc((size_t)size);
+    // Use the result in a way the compiler can't optimize away
+    // by writing to a global array
+    heap_malloc_results[heap_malloc_index & 255] = ptr;
+    heap_malloc_index++;
+    return ptr;
+}
+
+// Force the symbol to be emitted by creating a function pointer
+// (weak alias not supported on Darwin)
+static void * (*heap_malloc_weak)(int64_t size) = (void *)heap_malloc;
+
+// Force the symbol to be emitted by actually calling it in a constructor
+__attribute__((constructor)) static void init_heap_malloc(void) {
+    heap_malloc(0);
+}
+
+
 
 /* Exception stack */
 jmp_buf _mojo_exc_stack[MOJO_EXC_STACK_MAX];
