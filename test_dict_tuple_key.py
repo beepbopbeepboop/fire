@@ -359,7 +359,7 @@ def run_compiled(src: str, tmp: str, name: str):
                     ("fire_coro_gen.c", "fire_coro.c", "fire_async_sched.c",
                      arch)]
     r = subprocess.run([find_gcc(), "-fgimple", "-I" + RUNTIME, "-o", exe,
-                        *sources], capture_output=True, text=True,
+                        *sources, "-lm"], capture_output=True, text=True,
                         timeout=COMPILE_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError("generated C rejected by gcc -fgimple:\n"

@@ -178,7 +178,7 @@ def _build_generator_program_from_code(c_code: str, cpp_code: str) -> str:
         import fire
         r = fire.link_executable(objs, exe, cxx=True)
     else:
-        r = subprocess.run([GCC, '-o', exe, *objs], capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
+        r = subprocess.run([GCC, '-o', exe, *objs, '-lm'], capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f"link failed: {r.stderr}")
     os.chmod(exe, 0o755)

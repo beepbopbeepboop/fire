@@ -17,7 +17,7 @@ def _compile_and_run(src):
     exe_file = c_file.replace('.c', '.exe')
     runtime_dir = os.path.join(os.getcwd(), 'runtime')
     sources = [c_file, os.path.join(runtime_dir, 'fire_runtime.c')]
-    r = subprocess.run([find_gcc(), '-fgimple', f'-I{runtime_dir}', '-o', exe_file, *sources],
+    r = subprocess.run([find_gcc(), '-fgimple', f'-I{runtime_dir}', '-o', exe_file, *sources, '-lm'],
                        capture_output=True, text=True, timeout=LINK_TIMEOUT_S)
     if r.returncode != 0:
         raise RuntimeError(f'compile failed: {r.stderr}')

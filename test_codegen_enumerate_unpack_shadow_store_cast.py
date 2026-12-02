@@ -88,7 +88,7 @@ def main() -> int:
         cc = subprocess.run(
             [find_gcc(), '-fgimple', '-Os', '-g',
              '-ftrivial-auto-var-init=zero', '-I', str(RUNTIME),
-             '-o', exe, c_file, str(RUNTIME / 'fire_runtime.c')],
+             '-o', exe, c_file, str(RUNTIME / 'fire_runtime.c'), '-lm'],
             capture_output=True, text=True, timeout=COMPILE_TIMEOUT_S)
         if cc.returncode != 0:
             print(f'FAIL: gcc -fgimple -Os -g -ftrivial-auto-var-init=zero '

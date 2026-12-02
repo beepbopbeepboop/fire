@@ -38,7 +38,7 @@ def compile_mojo_to_executable(mojo_src: str) -> str:
             [find_gcc(),
              f'-I{runtime_dir}',
              '-o', exe_file, c_file,
-             os.path.join(runtime_dir, 'fire_runtime.c')],
+             os.path.join(runtime_dir, 'fire_runtime.c'), '-lm'],
             capture_output=True,
             text=True,
             # A `gcc` over one module: the COMPILE budget, not a literal. See

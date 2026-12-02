@@ -443,26 +443,7 @@ def main():
     except TypeError as e:
         print(e)
 ''',
-    # Python 3.15 adds `frozendict` as a builtin immutable mapping type.
-    # The interpreter must expose it and preserve CPython's behavior/repr.
-    "frozendict_builtin_basic": '''\
-def main():
-    d = frozendict({"b": 2, "a": 1})
-    print(len(d))
-    print(d["a"])
-    print(d.get("c", 9))
-    print("a" in d)
-    print("z" in d)
-    print(list(d))
-    print(list(d.keys()))
-    print(list(d.values()))
-    print(list(d.items()))
-    e = frozendict(a=3)
-    print(e["a"])
-    print(frozendict())
-    print(frozendict(d))
-    print(d == frozendict({"b": 2, "a": 1}))
-''',
+    
     # A class's own `__str__` / `__repr__` must be called by `str()`, `print()`
     # and `repr()`. The interpreter's MojoInstance only consulted Mojo's
     # `write_to` / `write_repr_to`, so these printed `<Item instance>`.
@@ -690,6 +671,26 @@ def main():
     print(widen[3](5, 7))
     print(call_it(widen[3], 5, 7))
 ''', '510\n510\n'),
+    # Python 3.15 adds `frozendict` as a builtin immutable mapping type.
+    # The interpreter must expose it and preserve CPython's behavior/repr.
+    "frozendict_builtin_basic": ('''\
+def main():
+    d = frozendict({"b": 2, "a": 1})
+    print(len(d))
+    print(d["a"])
+    print(d.get("c", 9))
+    print("a" in d)
+    print("z" in d)
+    print(list(d))
+    print(list(d.keys()))
+    print(list(d.values()))
+    print(list(d.items()))
+    e = frozendict(a=3)
+    print(e["a"])
+    print(frozendict())
+    print(frozendict(d))
+    print(d == frozendict({"b": 2, "a": 1}))
+''', '2\n1\n9\nTrue\nFalse\n[\'b\', \'a\']\n[\'b\', \'a\']\n[2, 1]\n[(\'b\', 2), (\'a\', 1)]\n3\nfrozendict({})\nfrozendict({\'b\': 2, \'a\': 1})\nTrue\n'),
 }
 
 
