@@ -3396,6 +3396,16 @@ int mojo_is_tuple(MojoList *l) {
     return _pr_has(&_reg_tuple, (uint64_t)(uintptr_t)l);
 }
 
+/* Remove the tuple marker from a FRESH slice. `t[1:]` IS a tuple (so the
+ * slice inherits the marker), but the remainder of a starred UNPACK TARGET is
+ * always a LIST: `*init, last = (5, 6, 7)` binds `init = [5, 6]`, and
+ * printing it as `(5, 6)` was containers/23's next divergence. Only ever
+ * called on a slice this codegen just built and owns. */
+void mojo_list_unmark_tuple(MojoList *l) {
+    if (!l) return;
+    _pr_del(&_reg_tuple, (uint64_t)(uintptr_t)l);
+}
+
 /* Every mutating MojoList entry point calls this first, so a tuple-marked
  * list behaves like a tuple rather than like a list that merely PRINTS like
  * one.

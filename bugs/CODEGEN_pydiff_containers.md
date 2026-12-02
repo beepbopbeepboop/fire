@@ -13,7 +13,7 @@ Reproduce one program: `python3 tools/pydiff.py tools/pydiff_corpus/containers/N
 | WRONG | `18_dict_falsy_values.py` | 12 | `5` | `1` |
 | ERROR | `21_dict_del_pop.py` | - | `-` | `-` |
 | ERROR | `22_dict_setdefault_update.py` | - | `-` | `-` |
-| WRONG | `23_tuple_unpack_swap.py` | 2 | `two 1` | `two two` |
+| WRONG | `23_tuple_unpack_swap.py` | 3 | `0 '' None` | `0 '' 0` |
 | WRONG | `24_tuple_list_sort.py` | 14 | `1` | `-1` |
 | WRONG | `25_set_ops_sorted.py` | 11 | `True` | `0` |
 | CRASH | `29_sum_min_max.py` | 7 | `1.5` | `0.5` |
@@ -23,8 +23,14 @@ Reproduce one program: `python3 tools/pydiff.py tools/pydiff_corpus/containers/N
 | CRASH | `37_nested_dict_list.py` | 1 | `{'eng': {'ann': 3, 'bo': 2}, 'ops': {'': 0, 'cy': 2}}` | `<no line>` |
 | WRONG | `38_tuple_return_multi.py` | 7 | `('a', 'b')` | `(4302876864, 4302876856)` |
 
-Status: open, re-measured 2026-12-02 (`python3 tools/pydiff.py tools/pydiff_corpus`): 15 program(s) in this theme still differ (CRASH 3, ERROR 2, WRONG 10). This round closed `containers/19_dict_iter_views.py` and moved the FIRST difference of `15` and `36` past the constructs it fixed: an integral float now keys as its integer (`mojo_double_key_str`), so `1.0 in squares`, `squares.get(2.0)` and `squares[1.0] = ...` all hit the integer domain; a container needle (`("apple", 3) in d.items()`) now compares by CONTENT (`mojo_list_contains_value` + `mojo_value_eq`) instead of by pointer; and `mojo_list_sorted_str` keeps a list's per-slot kinds row (and obeys it when present) instead of dropping it, so a sorted kinded list still renders a zero slot as `0`. `containers/40_sorted_key_ties.py` was closed earlier the same day (mixed int/float min/max). What `15`/`36` now stop on is the int-key/str-key key-DOMAIN change designed below and, for `36`, the truthiness of a mixed dict value in a generator (`not v` on an int64 word whose runtime kind is a string). Next step: that two-sided key-domain change, or the value-kind read for `d.values()` in a comprehension.
+Status: open, re-measured 2026-12-02. This round closed `containers/19_dict_iter_views.py` and moved the FIRST difference of three more rows past the constructs it fixed:
 
+- `15_dict_int_keys.py` 8 -> 11: an integral float now keys as its integer (`mojo_double_key_str`), so `1.0 in squares`, `squares.get(2.0)` and `squares[1.0] = ...` reach the integer domain.
+- `36_dict_membership_views.py` 8 -> 17: a container needle (`("apple", 3) in d.items()`) compares by CONTENT (`mojo_list_contains_value` + `mojo_value_eq`) instead of by pointer; what remains there is the truthiness of a mixed dict value in a generator (`not v` on an int64 word whose runtime kind is a string).
+- `23_tuple_unpack_swap.py` 2 -> 3: a tuple-literal RHS is now fully evaluated and SNAPSHOTTED before any target is stored, so `a, b = b, a` really swaps; and the starred remainder of an unpack target is un-marked as a tuple (`*init, last = (5, 6, 7)` gives `[5, 6]`). What remains is the `None` element of `x, y, z = (0, "", None)`: binding the shared None box there broke `if in_str:` (a box word is nonzero), so the box arm was reverted and the element still lowers to the literal 0; the fix is the None-typed binding that `_track_pointer_actual_type(rhs_is_none=True)` records for single-target assignments, extended to unpack targets.
+- `mojo_list_sorted_str` now keeps and obeys a list's per-slot kinds row instead of dropping it (a sorted list with an integer 0 slot printed `None`).
+
+The int-key/str-key key-DOMAIN change remains the next big item; its two sides are designed below, and returning key objects from `mojo_dict_keys` was measured this session to SIGSEGV without the codegen half (the codegen still types `d.keys()` as `char *`).
 
 ## Design note 2026-12-02: the int-key / str-key domain (rows 15, 16, 19, 36; params/23)
 

@@ -839,6 +839,7 @@ int mojo_in_dispatch_int(int64_t container, int64_t needle);
  * int or None word has no membership in Python and raises TypeError. */
 int mojo_word_contains(int64_t container, int64_t needle);
 void mojo_mark_as_tuple(MojoList *l);
+void mojo_list_unmark_tuple(MojoList *l);   /* a starred unpack target is a list */
 int mojo_is_tuple(MojoList *l);
 /* Per-slot element kinds (see the MojoList comment above for why a flat
  * int64_t array cannot carry one). `kinds` is one byte per slot, from

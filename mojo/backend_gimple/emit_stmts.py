@@ -1478,6 +1478,10 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             n_after64 = gen._cast('int64_t', f"{n_after}")
             star_stop = gen._binop('int64_t', total, '-', f"{n_after64}")
             star_v = gen._rt_call('MojoList *', 'mojo_list_slice', [f"{lp}", star_start, star_stop])
+            # A slice of a TUPLE is a tuple, but the starred remainder of an
+            # unpack target is always a LIST (`*init, last = (5, 6, 7)` gives
+            # `init == [5, 6]`), so drop the marker the slice inherited.
+            gen._void_call('mojo_list_unmark_tuple', [('MojoList *', star_v)])
             if gen._word_has_slot_kinds(lp):
                 gen._word_mark_slot_kinds(star_v)
                 if lp in getattr(gen, '_struct_slot_kinds', {}):
@@ -1496,10 +1500,28 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             return
         if isinstance(node.value, (gimple_ctypes.TupleExpr, gimple_ctypes.ListExpr)) \
                 and len(node.value.elements) == len(targets):
-            # RHS is a tuple/list literal — lower and assign each element individually
-            for tgt, rhs_expr in zip(targets, node.value.elements):
-                et, ev = gen.lower_expr(rhs_expr)
-                gen._assign_target(tgt, et, ev)
+            # RHS is a tuple/list literal. PYTHON EVALUATES THE WHOLE RHS
+            # BEFORE ANY STORE, so every element is lowered into its own
+            # value first and only then assigned. Lowering and assigning one
+            # pair at a time made `a, b = b, a` emit `a = b; b = a` — the
+            # second read saw the NEW `a`, so a swap left both names holding
+            # the same value (containers/23: `two two` where CPython prints
+            # `two 1`). Same rule for any target whose evaluation reads a
+            # name an earlier target writes.
+            # Each value must also be SNAPSHOTTED, not just lowered: lowering
+            # a bare name yields the name itself (`b`), and assigning that
+            # later would still re-read whatever the earlier target stored.
+            # `_ensure_local` copies every non-temp into a fresh temp, which
+            # is exactly the "evaluate the RHS once" snapshot Python takes.
+            _pairs = []
+            for _rhs in node.value.elements:
+                _et, _ev = gen.lower_expr(_rhs)
+                _ev = gen._ensure_local(_et, _ev)
+                _pairs.append((_et, _ev))
+            for _ti in range(len(targets)):
+                gen._assign_target(targets[_ti],
+                                   _as_str(_pairs[_ti][0]),
+                                   _as_str(_pairs[_ti][1]))
         else:
             # RHS is a single iterable — lower it, then index each element
             vtype, v = gen.lower_expr(node.value)
