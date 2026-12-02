@@ -38,10 +38,14 @@ no `declared void`, no implicit declarations left. What landed:
    consistent answer, but a first attempt at it ALSO replaced real parameters and
    globals in this body (`(int64_t)0 || ___globals._parse_files`), so it needs a
    narrower predicate than "reached the fallback".
-2. `int & MojoSet*` (`kinds & <set>`): `kinds` is declared `int64_t` by the local
-   analysis while it holds a `MojoSet *`; the stores are cast but the set OPERATOR is
-   not. Declaring a local whose assignments are containers as its container type is the
-   fix; the cast-instead path only moved the error.
+2. `int & MojoSet*` (`kinds & <set>`): `kinds` is an unidentified PARAMETER
+   (`def iter_decls(filenames, *, kinds=None, ...)`) that the body rebinds to a set, so
+   the C parameter stays `int64_t` and the stores are cast — but the SET OPERATOR has no
+   lowering in the C++ companion at all (`&` fell through to C++'s bitwise operator).
+   `runtime/fire_runtime.h` already has `mojo_set_union`, so the missing piece is the
+   cpp BinaryOp set-operation arm, not the local's type. (A container-typed-local rule
+   was tried and reverted: the name is a parameter whose declared C type cannot change,
+   and it moved no error.)
 3. `'struct ___toplev' has no member named '_parse_files'` — a module-global read whose
    name never reached the globals struct (the function-scoped-import family).
 4. `too many arguments to c_parser_info_resolve_parsed_9f63a2()` — a suffix/arity
