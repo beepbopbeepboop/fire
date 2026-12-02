@@ -2887,6 +2887,14 @@ char *mojo_regex_sub_fn(const ReNode *prog, const ReRange *ranges, const ReClass
 char *mojo_regex_sub_str(const ReNode *prog, const ReRange *ranges, const ReClassInfo *classinfo,
                           int root, int ngroups, char *repl, char *src);
 
+/* Heap allocator for the formal backend — wrapper around libc malloc.
+ * Exported so the formal backend can allocate closure environments. */
+__attribute__((used)) void *heap_malloc(int64_t size);
+
+/* Heap allocator for the formal backend — wrapper around libc malloc.
+ * Exported so the formal backend can allocate closure environments. */
+__attribute__((used)) void *heap_malloc(int64_t size);
+
 /* Opt-in allocation census (-DMOJO_ALLOC_CENSUS). Included here, last, so that
    every emitted translation unit that includes this header counts its own
    malloc/free calls against the one census table in fire_runtime.c. The

@@ -4737,8 +4737,16 @@ dylib_exports: list = None, globals_base: int = None,
             # address of its lifted symbol when registered, else 0.
             lam_name = getattr(expr, "_lifted_name", None)
             if lam_name and lam_name in self._functions:
-                self.asm.emit_adrp_add(0, lam_name)
-                return
+                lam_func = self._functions[lam_name]
+                capture_names = getattr(lam_func, "_capture_names", [])
+                if capture_names:
+                    # Capturing lambda: create closure struct [code_ptr, env_ptr]
+                    self._emit_closure_creation(lam_name, expr)
+                    return
+                else:
+                    # Non-capturing lambda: just the function address
+                    self.asm.emit_adrp_add(0, lam_name)
+                    return
             self.asm.emit(encode_movz_wd_imm(0, 0))
             return
 
@@ -12945,16 +12953,36 @@ ctor_field_value=self._ctor_field_value_for(name),
             if M.is_closure_kind(callee_kind):
                 # Closure call: closure struct is [code_ptr, env_ptr]
                 # X16 holds the closure pointer (popped from stack)
+                # Load env_ptr = [X16 + 8] FIRST (before overwriting X16)
+                self.asm.emit(encode_ldr_xt_xn_imm(17, 16, 8))
                 # Load code_ptr = [X16]
                 self.asm.emit(encode_ldr_xt_xn_imm(16, 16, 0))
-                # For function references (non-capturing), env_ptr is 0.
-                # Load env_ptr = [X16 + 8] and check if it's 0
-                self.asm.emit(encode_ldr_xt_xn_imm(17, 16, 8))
                 # Check if env_ptr is 0 (non-capturing function reference)
                 self.asm.emit(encode_cmp_xn_imm(17, 0))
-                # If env_ptr != 0, we'd need to pass it as first argument
-                # For now, handle the simple case: env_ptr == 0
-                # Just call the code_ptr directly
+                # If env_ptr != 0, we need to pass it as first argument (X0)
+                # and shift other arguments: X0->X1, X1->X2, ..., X6->X7
+                # Use a label for the non-capturing case
+                self._if_counter += 1
+                non_capturing_label = f"non_capturing_{self._if_counter}"
+                # CBZ X17, non_capturing_label - if env_ptr == 0, skip capturing code
+                self.asm.emit(encode_cbz_xn(0, 17))
+                self.asm.emit_label_rel(non_capturing_label, here_offset=-4)
+                # Capturing closure: env_ptr in X17, code_ptr in X16
+                # Save X0-X6 to stack (7 registers = 56 bytes, align to 64)
+                self.asm.emit(encode_sub_xd_xn_imm(31, 31, 64))
+                for r in range(7):
+                    self.asm.emit(encode_str_xt_xn_imm(r, 31, 8 * r))
+                # Move env_ptr to X0 (first argument)
+                self.asm.emit(encode_mov_zr_xn(0, 17))
+                # Restore X1-X7 from stack
+                for r in range(7):
+                    self.asm.emit(encode_ldr_xt_xn_imm(r + 1, 31, 8 * r))
+                self.asm.emit(encode_add_xd_xn_imm(31, 31, 64))
+                # Call the function
+                self.asm.emit(encode_blr_xn(16))
+                # Non-capturing label (reached by CBZ when env_ptr == 0)
+                self.asm.label(non_capturing_label)
+                # Non-capturing: just call code_ptr directly (args already in X0-X7)
                 self.asm.emit(encode_blr_xn(16))
             elif M.is_function_ptr_kind(callee_kind):
                 # Raw function pointer: X16 already holds the code address
@@ -16764,6 +16792,144 @@ ctor_field_value=self._ctor_field_value_for(name),
         self._emit_list_base(offset)
         self.asm.emit(encode_mov_zr_xn(0, base_reg))
 
+
+
+    def _emit_malloc(self, size: int) -> int:
+        """Allocate memory using heap_malloc (exported from heap host module), return pointer in X16.
+        Returns 0 on failure.
+        """
+        # Align size to 16 bytes for proper alignment of closure structs
+        size = (size + 15) & ~15
+        
+        # Move size to X0 (first argument for heap_malloc)
+        self._emit_mov_imm("X0", size)
+        
+        # Call heap_malloc via extern call
+        self._emit_extern_call("heap_malloc", total=1)
+        
+        # Result is in X0, move to X16
+        self.asm.emit(encode_mov_zr_xn(16, 0))
+        return 16  # X16 holds the pointer
+
+    def _emit_env_allocation(self, capture_names: list) -> int:
+        """Allocate and initialize environment struct for captured variables.
+        Returns register number holding pointer to environment struct, or 0 on failure.
+        """
+        if not capture_names:
+            return 0
+        
+        # Environment struct layout: [var1, var2, ...] (each 8 bytes)
+        env_size = len(capture_names) * 8
+        env_ptr_reg = self._emit_malloc(env_size)
+        if env_ptr_reg == 0:
+            return 0
+        
+        # env_ptr is in X16 (returned by _emit_malloc)
+        # Initialize each captured variable
+        for i, cname in enumerate(capture_names):
+            # Load the captured variable's value from current frame
+            # Use _load_var which correctly handles register homes, spills, and frame slots
+            self._load_var(cname, 0)
+            
+            # Store at offset i*8 in environment
+            # env_ptr is in X16, value is in X0
+            offset = i * 8
+            self.asm.emit(encode_str_xt_xn_imm(0, 16, offset))
+        
+        return 16  # Return env_ptr register (X16)
+
+    def _emit_closure_creation(self, lam_name: str, lam_expr: F.LambdaExpr) -> None:
+        """Create a closure struct for a capturing lambda and return its address in X0.
+        
+        Closure layout (16 bytes):
+        [0]: code_ptr (Pointer[UInt8]) - function entry point
+        [8]: env_ptr  (Pointer[UInt8]) - captured environment
+        
+        The environment is allocated on the heap and contains captured variables.
+        """
+        # Prevent double emission in two-pass compilation
+        if getattr(self, "_closure_emitted", None) is None:
+            self._closure_emitted = set()
+        if lam_name in self._closure_emitted:
+            return
+        self._closure_emitted.add(lam_name)
+        
+        lam_func = self._functions.get(lam_name)
+        if not lam_func:
+            self.asm.emit(encode_movz_wd_imm(0, 0))
+            return
+        
+        capture_names = getattr(lam_func, "_capture_names", [])
+        if not capture_names:
+            # Non-capturing lambda, just return function address
+            self.asm.emit_adrp_add(0, lam_name)
+            return
+        
+        # Single allocation for closure + environment
+        # Layout: [code_ptr (8), env_ptr (8), captured_var_0 (8), captured_var_1 (8), ...]
+        # env_ptr points to the captured_vars section (offset 16)
+        num_captures = len(capture_names)
+        total_size = 16 + num_captures * 8
+        # Align to 16 bytes
+        total_size = (total_size + 15) & ~15
+        
+        closure_ptr_reg = self._emit_malloc(total_size)
+        if closure_ptr_reg == 0:
+            self.asm.emit(encode_movz_wd_imm(0, 0))
+            return
+        
+        # Check for NULL pointer from malloc
+        self._if_counter += 1
+        malloc_fail_label = f"malloc_fail_{self._if_counter}"
+        self.asm.emit(encode_cbz_xn(0, 16))
+        self.asm.emit_label_rel(malloc_fail_label, here_offset=-4)
+        # malloc failed - call exit(1)
+        self._emit_mov_imm("X0", 1)
+        self._emit_extern_call("exit", total=1)
+        self.asm.label(malloc_fail_label)
+        
+        # closure_ptr is in X16
+        # Store code pointer at offset 0
+        self.asm.emit_adrp_add(1, lam_name)
+        self.asm.emit(encode_str_xt_xn_imm(1, 16, 0))
+        
+        # Compute env_ptr = closure_ptr + 16 (points to captured variables)
+        # Store env_ptr at offset 8
+        self.asm.emit(encode_add_xd_xn_imm(1, 16, 16))
+        self.asm.emit(encode_str_xt_xn_imm(1, 16, 8))
+        
+        # Initialize captured variables at offsets 16, 24, 32, ...
+        for i, cname in enumerate(capture_names):
+            self._load_var(cname, 0)
+            offset = 16 + i * 8
+            self.asm.emit(encode_str_xt_xn_imm(0, 16, offset))
+        
+        # Return closure pointer in X0
+        self.asm.emit(encode_mov_zr_xn(0, 16))
+
+    def _emit_subscript_addr(self, e: F.SubscriptExpr,
+                           for_store: bool = False,
+                           element_kind_ok: bool = False) -> None:
+        """X0 = &obj[index]. Blob path bounds-checks, loudly (exit 1 on OOB).
+        """
+        # Special case: __env subscript for closure environment access
+        # __env is a Pointer[UInt8] to the environment struct
+        # __env[idx] should compute __env + idx*8 and return the address
+        if isinstance(e.obj, F.IdentExpr) and e.obj.name == "__env":
+            # Emit the base pointer (__env)
+            self._emit_expr(e.obj)
+            # Emit the index
+            self._emit_expr_to(e.index, "X1")
+            # Multiply index by 8 (element size)
+            self.asm.emit(encode_movz_wd_imm(2, 8))
+            self.asm.emit(encode_mul_xd_xn_xm(1, 1, 2))
+            # Add to base: X0 = __env + index*8
+            self.asm.emit(encode_add_xd_xn_xm(0, 0, 1))
+            # Set width to 8 bytes (word)
+            self._sub_width = 8
+            self._sub_signed = True
+            return
+        # ... rest of original method continues
 
 def _always_returns(stmts: list) -> bool:
     """Whether a statement list provably returns on every path.

@@ -2157,6 +2157,10 @@ class ValueKinds:
             return kind
         # Check if this name is a function defined in this module
         if name in self._functions:
+            # Check if this is a lifted lambda with captures (closure)
+            fn = self._functions[name]
+            if getattr(fn, "_capture_names", None):
+                return CLOSURE_KIND
             # Plain function reference -> raw function pointer (not a closure)
             return FUNCTION_PTR_KIND
         # A MODULE GLOBAL this function does not bind. Its value's shape is
