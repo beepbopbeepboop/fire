@@ -2498,6 +2498,44 @@ class GimpleGen:
         # Set by a top-level `return` (and a comptime-if branch holding one); the body loops
         # stop on it. Declared here so a snapshot taken before the first `_reset_func` is valid.
         self._function_ended: bool = False
+        # Fields the codegen modules (module_gen/emit_*/the middle tier) create on `gen`
+        # OUTSIDE this class and read back through `getattr(gen, '<name>', <default>)`.
+        # The self-hosted `getattr` dispatch answers only fields the class DECLARES, so
+        # every one of them read as its default in stage2 (a `.ci` with no boxed
+        # parameters, or a crash in a membership test over the default). Each is declared
+        # with its own getattr default (one default per field, no hasattr/delattr use), so
+        # the Python compile is unchanged. Generated from the `getattr` call sites. Fields whose
+        # default is `None` are NOT declared: the compiled getattr's `None` default is the shared
+        # None BOX while a declared field's `None` is the NULL word, so `x is None` tests flipped.
+        self._callable_structs: set = set()
+        self._coro_int_list_params: dict[str, set] = {}
+        self._coro_str_params: dict[str, set] = {}
+        self._cpp_finally_seq: int = 0
+        self._cpp_list_iter_cursor: dict = {}
+        self._cpp_local_container_shapes: dict = {}
+        self._cpp_runtime_gen_resume_used: bool = False
+        self._cpp_try_seq: int = 0
+        self._current_method_csym: str = ''
+        self._emitting_plain_func: bool = False
+        self._env_param: str = ''
+        self._func_used_setjmp: bool = False
+        self._gg_synth_struct_registered: bool = False
+        self._gmi_imported_names: set = set()
+        self._in_custom_self_method: int = 0
+        self._in_struct_method_body: int = 0
+        self._in_toplevel_gen: bool = False
+        self._inherited_method_src: dict = {}
+        self._lk_peek_view_done: bool = False
+        self._narrowed_exprs:  dict = {}
+        self._nested_gen_captures: dict = {}
+        self._nested_gen_sibling_defs: dict = {}
+        self._out_param_seq: int = 0
+        self._rtobj_kinds: dict = {}
+        self._source_text: str = ''
+        self._toplevel_calls_main: bool = False
+        self._try_flow_saved: dict = {}
+        self._tuple_slot_tagged: dict = {}
+        self._yield_from_seq: int = 0
         self._int64_may_hold_str: dict[str, set] = {}
         self._struct_layout: dict = {}
         self._layout_hint: str = ''
