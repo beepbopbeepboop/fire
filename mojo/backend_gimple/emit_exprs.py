@@ -8382,6 +8382,22 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
             gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(t)
             continue
+        # A WORD whose kind is not provable (not a box word, not a None): append
+        # it under the kind the RUNTIME sees, exactly as the two arms above do.
+        # `min(xs)` / `max(xs)` over a list whose element type this compile
+        # cannot prove returns the winning slot's own WORD — a `char *` for a
+        # string list, an int for an int list — and the int-only append below
+        # recorded no kind at all, so a returned `min(xs), max(xs)` printed the
+        # two string POINTERS as decimals where CPython prints `('a', 'b')`
+        # (containers/38). `_literal_needs_kinds` already refuses to state an
+        # 'i' row for such a slot; this makes the runtime record the truth.
+        if (gimple_ctypes.TypeLattice.is_word(et)
+                and not _provably_int_word(gen, el, ev)):
+            gen._emit_call('void', '', 'mojo_list_append_word',
+                           [('MojoList *', t), ('int64_t', ev)])
+            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._word_mark_slot_kinds(t)
+            continue
         use = gimple_ctypes.TypeLattice.list_suffix(et) if per_element else suf
         ev_cast = gen._cast_for_list(et, ev, use)
         # GIMPLE: load global string literals into temp before function call
@@ -9403,6 +9419,22 @@ def _lower_tuple_literal(gen, node: gimple_ctypes.TupleExpr) -> tuple[str, str]:
             _nn = gen._call_expr('int64_t', 'mojo_box_none', [])
             gen._emit_call('void', '', 'mojo_list_append_word',
                            [('MojoList *', t), ('int64_t', _nn)])
+            gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
+            gen._word_mark_slot_kinds(t)
+            continue
+        # A WORD whose kind is not provable (not a box word, not a None): append
+        # it under the kind the RUNTIME sees, exactly as the two arms above do.
+        # `min(xs)` / `max(xs)` over a list whose element type this compile
+        # cannot prove returns the winning slot's own WORD — a `char *` for a
+        # string list, an int for an int list — and the int-only append below
+        # recorded no kind at all, so a returned `min(xs), max(xs)` printed the
+        # two string POINTERS as decimals where CPython prints `('a', 'b')`
+        # (containers/38). `_literal_needs_kinds` already refuses to state an
+        # 'i' row for such a slot; this makes the runtime record the truth.
+        if (gimple_ctypes.TypeLattice.is_word(et)
+                and not _provably_int_word(gen, _el, ev)):
+            gen._emit_call('void', '', 'mojo_list_append_word',
+                           [('MojoList *', t), ('int64_t', ev)])
             gen._struct_slot_kinds[t] = ginf._RuntimeKinded(['int', 'str'])
             gen._word_mark_slot_kinds(t)
             continue

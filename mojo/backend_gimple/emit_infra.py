@@ -8548,7 +8548,7 @@ def _maybe_lower_mlir_op(gen, node: gimple_ctypes.CallExpr):
     a ``SubscriptExpr`` wrapping that member (the ``[...]`` attribute params).
     Returns ``(ctype, val)`` if handled, else ``None`` so normal dispatch runs.
     """
-    gimple_ctypes._debug_note(f'_maybe_lower_mlir_op: called for {node}')
+    gimple_ctypes._debug_note(f'_maybe_lower_mlir_op: called at line {node.line}')
     func = node.func
     attr_members: list[str] = []
     named_attrs: dict[str, object] = {}   # param name → literal value (when an __mlir_attr)
@@ -9091,7 +9091,21 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
         for _sn, _st in saved_slots:
             _restore_binding(gen, _sn, _st)
         return
-    elem = _as_str(gen._elem_of(_iv))
+    # A list that carries its OWN per-slot kinds row describes each element
+    # better than its promoted element type does: `[1, "one", 0, ...]` is
+    # tracked as `char *` (the promoted type), but its slots are ints and
+    # strs, and reading every slot as a string handed the int 1 through as the
+    # pointer 1 and bound the target as a `char *`. `isinstance(x, int)` then
+    # folded to a constant False from that C type and the comprehension
+    # filtered everything out (`[x for x in mixed if isinstance(x, int)]`
+    # printed `[]`). The `for` statement over the same list declares the
+    # target `int64_t` and reads `mojo_list_get_boxed` for exactly this
+    # reason (see `_gen_for_list`); the comprehension must make the identical
+    # decision here, at the DECLARATION, because the element-type chosen at
+    # this point is what every read of the target resolves against.
+    _iv_has_kinds = (gen._word_has_slot_kinds(_iv)
+                     or gen._word_has_slot_kinds(_as_str(_iv)))
+    elem = 'int64_t' if _iv_has_kinds else _as_str(gen._elem_of(_iv))
     # The TUPLE arm above already binds its slots with `_compr_bind_target`
     # and restores them at its own `return`, so this arm uses the same pair
     # rather than a bare `_declare_var(force=...)`. One reason, which the
@@ -9132,7 +9146,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
     bb_post = gen._new_bb(); bb_after = gen._new_bb()
     gen._loop_head(idx64, len64, bb_cond, bb_body, bb_post, bb_after, False)
     suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, _iv))
-    if gen._word_has_slot_kinds(_iv) and gimple_ctypes.TypeLattice.is_word(gen._type_of(_as_str(gen0.target))):
+    if _iv_has_kinds and gimple_ctypes.TypeLattice.is_word(gen._type_of(_as_str(gen0.target))):
         # a list that carries its own per-slot kinds: read each slot as the box
         # the runtime hands back (a float / str slot is boxed), exactly as the
         # `for` statement over such a list does, so the target IS the element

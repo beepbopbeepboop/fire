@@ -4195,8 +4195,33 @@ def _gen_stmt_ReturnStmt(gen, node):
         # them into `Config *` / `Model *` locals — which GIMPLE rejects
         # outright ("internal compiler error: in build2, at tree.cc:5208"),
         # since unlike plain C it does not implicitly convert.
+        #
+        # The record is only sound while every `return` of the function
+        # states the SAME per-slot types. A body with two tuple returns of
+        # different shapes has no single answer, and the last one emitted used
+        # to stand for all of them: `min_max` returns `None, None` on its
+        # empty branch and `min(xs), max(xs)` otherwise, so the caller read
+        # the string branch's slots through whichever branch happened to be
+        # emitted last, and `r[0] + r[1]` added two string pointers
+        # (containers/38). A disagreement withdraws the record: the value's
+        # runtime kinds row then decides, which is right because the branch
+        # taken is a run-time fact.
         if gen.current_func_name and v in gen._tuple_slot_types:
-            gen._return_slot_types[gen.current_func_name] = gen._tuple_slot_types[v]
+            _fk_slots = gen._tuple_slot_types[v]
+            _fk_prev = gen._return_slot_types.get(gen.current_func_name)
+            if gen.current_func_name in gen._return_slot_types_conflict:
+                pass
+            elif _fk_prev is None:
+                gen._return_slot_types[gen.current_func_name] = _fk_slots
+            elif len(_fk_prev) != len(_fk_slots):
+                gen._return_slot_types.pop(gen.current_func_name, None)
+                gen._return_slot_types_conflict.add(gen.current_func_name)
+            else:
+                for _fk_i in range(len(_fk_prev)):
+                    if _as_str(_fk_prev[_fk_i]) != _as_str(_fk_slots[_fk_i]):
+                        gen._return_slot_types.pop(gen.current_func_name, None)
+                        gen._return_slot_types_conflict.add(gen.current_func_name)
+                        break
         # Same idea for a returned CALLABLE: `def mk(): return lambda: False`
         # hands back a `void *`, and the `mk()(...)` call site would then read
         # the homogenized int64_t box. The lowered value is what

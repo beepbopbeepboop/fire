@@ -4425,18 +4425,15 @@ static int _list_slot_equals_int(MojoList *l, int64_t i, int64_t v)
 }
 
 /* `container in <list>`: the needle is itself a container (a tuple from
- * `d.items()`, a list literal), so `==` is CONTENT equality, exactly what
- * `mojo_value_eq` already answers for the same words everywhere else
- * (dict-valued equality, sequence equality). `mojo_list_contains_int`
- * compared the needle's POINTER, so `("apple", 3) in d.items()` was False
- * for the very pair `.items()` had just produced (containers/36). */
-int mojo_list_contains_value(MojoList *l, int64_t v)
-{
-    if (!l) return 0;
-    for (int64_t i = 0; i < l->len; i++)
-        if (mojo_value_eq(l->data[i], v, MOJO_EQ_UNKNOWN)) return 1;
-    return 0;
-}
+ * `d.items()`, a list literal), so `==` is CONTENT equality. The `_int` entry
+ * points compared the needle's POINTER, so `("apple", 3) in d.items()` was
+ * False for the very pair `.items()` had just produced (containers/36).
+ *
+ * The comparison is the one `mojo_list_eq` uses — `_slot_eq` in each slot's
+ * OWN domain — so a nested list of tuples, a mixed needle and a None slot all
+ * answer what `==` answers. The earlier version of this helper used
+ * `mojo_value_eq` directly, which cannot see a nested tuple's slot kinds and
+ * answered False for `(0, "a") in [(0, "a")]` (containers/24). */
 
 int mojo_list_contains_mixed_int(MojoList *l, int64_t v)
 {
@@ -10615,8 +10612,14 @@ int mojo_in_dispatch_int(int64_t container, int64_t needle)
         return mojo_in_dispatch_str(container, (char *)(intptr_t)needle);
     if (mojo_is_registered_dict(container))
         return mojo_dict_contains_kw((MojoDict *)(intptr_t)container, needle);
-    if (mojo_is_registered_list(container))
+    if (mojo_is_registered_list(container)) {
+        /* A container needle is compared BY VALUE, as CPython's `==` does;
+         * the int view would compare the two container pointers. */
+        if (mojo_is_registered_list(needle) || mojo_is_registered_dict(needle)
+            || mojo_is_registered_set(needle))
+            return mojo_list_contains_value((MojoList *)(intptr_t)container, needle);
         return mojo_list_contains_int((MojoList *)(intptr_t)container, needle);
+    }
     if (mojo_is_registered_set(container))
         return mojo_set_contains_int((MojoSet *)(intptr_t)container, needle);
     return 0;
@@ -10814,6 +10817,99 @@ int mojo_list_eq(MojoList *a, MojoList *b, int ea, int eb)
             return 0;
     }
     return 1;
+}
+
+/* The per-slot kind byte a NEEDLE word carries, in the same alphabet
+ * `mojo_list_slot_kind` uses for a slot. The comparison below needs both
+ * sides' kinds; the needle's comes from what the word IS, which for a box is
+ * its kind and for a bare word is the runtime's own discriminator (a
+ * registered container / bytes object / string two words are not integers).
+ * A kind-'i' box is an id() TOKEN and therefore an int (see mojo_repr_boxed's
+ * note on the one kind not spelled by its box). */
+static char _word_slot_kind(int64_t v)
+{
+    if (mojo_is_boxed(v)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)v;
+        if (bx->kind == 'd') return MOJO_KIND_DOUBLE;
+        if (bx->kind == 'n') return MOJO_KIND_NONE;
+        if (bx->kind == 'b') return MOJO_KIND_BOOL;
+        if (bx->kind == 's') return MOJO_KIND_BYTES;
+        if (bx->kind == 'p') return MOJO_KIND_STR;
+        if (bx->kind == 'l') return MOJO_KIND_LIST;
+        return MOJO_KIND_INT;
+    }
+    if (mojo_is_registered_dict(v) || mojo_is_registered_set(v)
+        || mojo_is_registered_list(v))
+        return MOJO_KIND_LIST;
+    if (mojo_is_registered_bytes(v)) return MOJO_KIND_BYTES;
+    if (mojo_boxed_is_str(v)) return MOJO_KIND_STR;
+    return MOJO_KIND_INT;
+}
+
+/* One list slot against a needle, BY VALUE. Both sides are compared in their
+ * own kind's domain through `_slot_eq` (the same function `mojo_list_eq` uses),
+ * which makes `count`/`index`/`remove`/`in` agree on every slot.
+ *
+ * The slot's kind byte normally comes from the list's kinds row. A CONTAINER
+ * slot recorded with no kind (a list of tuples appends each nested tuple as a
+ * plain word, and its row may have no entry for that slot) reads as 'i', which
+ * `_slot_eq` answers "unequal" for against a container needle; the value's own
+ * registry is the kind, exactly as `_slot_eq`'s INT arm treats a registry
+ * address. */
+static int _slot_eq_value(MojoList *l, int64_t i, int64_t v, char kv)
+{
+    int64_t x = l->data[i];
+    char ks = mojo_list_slot_kind(l, i);
+    if (mojo_is_registered_list(x) || mojo_is_registered_dict(x)
+        || mojo_is_registered_set(x))
+        ks = MOJO_KIND_LIST;
+    return _slot_eq(x, v, MOJO_EQ_UNKNOWN, MOJO_EQ_UNKNOWN, ks, kv);
+}
+
+/* `needle in list` and `list.index(needle)` for a needle that is a CONTAINER.
+ * Python defines both in terms of `==`, and `==` between two tuples/lists is
+ * by VALUE, while the `_int` entry points compare the two container POINTERS:
+ * `(0, "") in [(0, "")]` and `[(0, "")].index((0, ""))` answered False / -1
+ * for freshly built, equal tuples (containers/19, containers/24). */
+int64_t mojo_list_index_value(MojoList *l, int64_t v)
+{
+    if (!l) return -1;
+    char kv = _word_slot_kind(v);
+    for (int64_t i = 0; i < l->len; i++)
+        if (_slot_eq_value(l, i, v, kv)) return i;
+    return -1;
+}
+
+int mojo_list_contains_value(MojoList *l, int64_t v)
+{
+    return mojo_list_index_value(l, v) >= 0;
+}
+
+int64_t mojo_list_count_value(MojoList *l, int64_t v)
+{
+    if (!l) return 0;
+    char kv = _word_slot_kind(v);
+    int64_t n = 0;
+    for (int64_t i = 0; i < l->len; i++)
+        if (_slot_eq_value(l, i, v, kv)) n++;
+    return n;
+}
+
+/* `l.remove(<container>)` — the same by-value scan as the pair above, raising
+ * the ValueError `mojo_list_remove_int` raises when nothing matched. The kinds
+ * row shifts with the data for the reason that function's comment gives. */
+void mojo_list_remove_value(MojoList *l, int64_t v)
+{
+    if (!l) return;
+    mojo_require_mutable_list(l, "remove");
+    int64_t at = mojo_list_index_value(l, v);
+    if (at < 0) {
+        mojo_raise_value_error("list.remove(x): x not in list");
+        return;
+    }
+    _kinds_remove_byte(l, at);
+    for (int64_t j = at; j < l->len - 1; j++) l->data[j] = l->data[j + 1];
+    l->len--;
 }
 
 /* A dict is order-INSENSITIVE: same entries, any insertion order. Keys are
@@ -14272,7 +14368,13 @@ int64_t mojo_getitem_word(int64_t w, int64_t i)
  * otherwise adds as integers (the word is its own value). */
 int64_t mojo_add_words(int64_t a, int64_t b)
 {
-    if (mojo_boxed_is_str(a) && mojo_boxed_is_str(b))
+    /* `mojo_word_is_text` = a kind-'p' BOX or a plain string word. A str slot
+     * read out of a kinded list comes back BOXED (`mojo_list_get_boxed`), and
+     * `mojo_boxed_is_str` deliberately rejects every box, so the concat arm
+     * missed it and the two words fell through to the integer add: a returned
+     * tuple's `r[0] + r[1]` printed the sum of two string pointers
+     * (containers/38). `mojo_unbox_plain` is the identity on a bare word. */
+    if (mojo_word_is_text(a) && mojo_word_is_text(b))
         return (int64_t)(intptr_t)mojo_str_cat((char *)(intptr_t)mojo_unbox_plain(a),
                                                (char *)(intptr_t)mojo_unbox_plain(b));
     if (mojo_is_registered_list(a) && mojo_is_registered_list(b))

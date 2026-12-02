@@ -1857,6 +1857,11 @@ class GimpleGen:
         # slot types to a call site EMITTED LATER, which a per-function
         # reset would erase between the two.
         self._return_slot_types: dict[str, list] = {}
+        # Functions whose `return`s state DIFFERENT per-slot C types. No
+        # single static answer exists for those, so `_return_slot_types`
+        # carries none and the call site reads the value through the runtime
+        # kinds row; see the withdrawal in emit_stmts' return handler.
+        self._return_slot_types_conflict: set = set()
         # Callee key -> per-slot C types its `-> tuple[...]` ANNOTATION
         # states; see funcs_shared.record_annotated_tuple_slots. Module scope
         # for the same reason as `_return_slot_types`.

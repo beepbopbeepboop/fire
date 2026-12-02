@@ -68,3 +68,39 @@ The tests that would prove it: `containers/15`, `16`, `19`, `36`, `strings/19`, 
 via `tools/pydiff.py --show`, plus `gimple_dict_*` in `test_gimple_runner.py`, the full
 `compile_stdlib.py`, and — because this is the compiler's own most-used runtime structure —
 a bootstrap-level check before landing (the owner's call, not an agent's).
+
+## 2026-12-02 round: by-value container membership, returned-tuple slot kinds
+
+Closed this round (`19_dict_iter_views`, `24_tuple_list_sort`,
+`38_tuple_return_multi`); measured at `bef5e4339` + this tree:
+`31 programs OK of 42 (3 CRASH, 2 ERROR, 8 WRONG)`, from 26 OK / 16 failing.
+
+- `19`, `24`: `x in list`, `list.index(x)`, `count(x)` and `remove(x)` compare a
+  CONTAINER needle BY VALUE. The `_int` entry points compared the two container
+  POINTERS, so `(0, "a") in [(0, "a")]` and `pairs.index((0, "a"))` answered
+  False / -1 for freshly built, equal tuples. Runtime:
+  `mojo_list_index_value` / `_contains_value` / `_count_value` / `_remove_value`
+  share one `_slot_eq` scan (a container slot with no kinds-row byte takes its
+  kind from the registry — the same rule `_slot_eq`'s INT arm already used);
+  codegen routes a container-typed needle to them (`in` in `emit_exprs`,
+  `index`/`count`/`remove` in `emit_methods`).
+- `38`: a callee whose `return`s state DIFFERENT per-slot types or kinds has no
+  single static answer, and the last return emitted used to stand for all of
+  them. `min_max` returns `None, None` on one branch and `min(xs), max(xs)` on
+  another, so `r[0] + r[1]` added two string pointers and `print(r)` printed
+  them as decimals. `_infer_return_maybe_kinds` now JOINS the returns' per-slot
+  kinds (`_join_slot_kinds`; `[]` when they disagree, the boolean half still
+  marking the result as runtime-kinded) and `emit_stmts`' return handler
+  withdraws `_return_slot_types` for a disagreeing function
+  (`_return_slot_types_conflict`). A literal slot whose word kind is not
+  provable is appended with `mojo_list_append_word`, so the tuple carries the
+  runtime kinds row; `mojo_add_words` treats a kind-'p' string BOX as a string
+  (it rejected every box, so a boxed str slot's `+` was integer addition).
+- Related: `min(xs)` / `max(xs)` over a str-element list returns the slot's own
+  `char *` (not an `int64_t`), and a comprehension over a list with per-slot
+  kinds declares its target `int64_t` and reads it boxed, exactly as the `for`
+  statement over the same list does.
+
+Still open (13): CRASH 29, 30, 37; ERROR 21, 22; WRONG 05, 15, 16, 18, 23, 25,
+34, 36. `29`/`30`/`37` and `21`/`22` are being worked as separate lanes; the
+dict-key cluster (15, 16, 19 remainder, 36) is the design note above.

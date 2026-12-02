@@ -1045,13 +1045,20 @@ int mojo_list_contains_str(MojoList *l, char *v);
 /* `x in <list>` for an int needle over a str / kind-mixed list: each slot is
  * compared in its own domain (see the definition). */
 int mojo_list_contains_mixed_int(MojoList *l, int64_t v);
-int mojo_list_contains_value(MojoList *l, int64_t v);   /* content equality (container needle) */
 /* `x in <list>` for a double needle over a str / kind-mixed list (the float
  * counterpart of mojo_list_contains_mixed_int; see the definition). */
 int mojo_list_contains_mixed_double(MojoList *l, double v);
 /* `None in <list>` for a non-str list: a None slot is the one the kinds
  * row names 'n'. */
 int mojo_list_contains_none(MojoList *l);
+/* `x in <list>` / `l.index(x)` / `l.count(x)` / `l.remove(x)` for a needle
+ * compared BY VALUE (`==`), which is what a CONTAINER needle needs: two
+ * tuples/lists are equal by content, not by pointer identity. See the
+ * definitions. */
+int mojo_list_contains_value(MojoList *l, int64_t v);
+int64_t mojo_list_index_value(MojoList *l, int64_t v);
+int64_t mojo_list_count_value(MojoList *l, int64_t v);
+void mojo_list_remove_value(MojoList *l, int64_t v);
 /* `l.count(x)` — occurrence COUNT, not membership; see each definition.
  * The bytes needle is declared down at the MojoBytes block, which is where
  * that type is first defined. */

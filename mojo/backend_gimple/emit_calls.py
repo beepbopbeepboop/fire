@@ -12294,8 +12294,17 @@ def _lnc_minmax(gen, fname_raw: str, arg_pairs: list) -> tuple[str, str] | None:
         _kc = 'l' if (_ek and gimple_ctypes.TypeLattice.is_list(_ek)) else (
             'p' if (_ek and gimple_ctypes.TypeLattice.is_cstr(_ek)) else None)
         if _kc is not None:
-            return 'int64_t', gen._call_expr(
+            # The RESULT of min/max over a str or tuple list is a WORD that
+            # holds that element: the runtime returns the slot's own pointer.
+            # Declaring it int64_t made a consumer treat a str result as an
+            # integer -- `min(["b","a"]), max(["b","a"])` built a tuple whose
+            # slots were int64_t, so its repr printed the two string POINTERS
+            # as decimals. The C type is the codegen's statement about what
+            # the word is, and for these two kinds it is the pointer.
+            _rt = 'MojoList *' if _kc == 'l' else 'char *'
+            _rv = gen._call_expr(
                 'int64_t', f"mojo_{fname_raw}_kinded", [('void *', lp), ('int', f"'{_kc}'")])
+            return _rt, gen._cast(_rt, _rv)
         return 'int64_t', gen._call_expr(
             'int64_t', f"mojo_{fname_raw}", [('void *', lp)])
     if gimple_ctypes.TypeLattice.is_bytes(at):
@@ -15215,6 +15224,20 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
     # down, which assumes its receiver is a real pointer and errors trying to
     # dereference a bare _Bool.
     if gimple_ctypes.TypeLattice.is_int_word_or_bool(ot):
+        # A WORD that is really a returned TUPLE: `r = f()` where `f`'s body
+        # returns `a, b` of mixed C types leaves `r` typed as a word (the
+        # callee's C return type is `MojoList *`, but the caller's static
+        # type for the handle is the erased one). `_tuple_slot_types` records
+        # the per-slot C types, and only `_ls_list` consults them -- the
+        # scalar-word arm reads the slot through `mojo_list_get_boxed`, so a
+        # `char *` slot came back as its raw pointer and `r[0] + r[1]`
+        # printed `8744529064` instead of `ab`. Coerce to the container and
+        # hand it to the list arm with the slot record carried across.
+        _tsv = gen._tuple_slot_types.get(_as_str(ov))
+        if _tsv:
+            _lp = gen._coerce_to_type(ot, 'MojoList *', gen._ensure_local(ot, ov))
+            gen._tuple_slot_types.setdefault(_as_str(_lp), _tsv)
+            return _ls_list(gen, node, iv, _lp)
         return _ls_scalar_word(gen, idx_type, iv, ot, ov)
 
     # Struct pointer subscript: Span[i] → Span->_data[i] etc. Guarded to

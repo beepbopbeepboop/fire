@@ -1175,10 +1175,10 @@ def _infer_return_maybe_kinds(gen, body, params=None,
             return f'{_as_str(_f.obj.name)}_{_as_str(_f.member)}' in _ck
         return False
     bound: set = set()
-    kinds_out: list = []
     try:
         for _round in range(2):
             found = False
+            _slot_answers: list = []
             for nd in _walk_ast(body):
                 if (isinstance(nd, gimple_ctypes.AssignStmt)
                         and isinstance(nd.target, gimple_ctypes.IdentExpr)):
@@ -1193,22 +1193,60 @@ def _infer_return_maybe_kinds(gen, body, params=None,
                     v = getattr(nd, 'value', None)
                     if _returns_kinds_valued(gen, v, _pk):
                         found = True
-                        kinds_out = (_list_literal_slot_kinds(gen, v, _pk)
-                                     or kinds_out)
+                        _slot_answers.append(_list_literal_slot_kinds(gen, v, _pk))
                     elif _valued(v):
                         found = True
+                        # A value that CAME from a kinds-carrying callee: it
+                        # carries kinds at run time, but this body states no
+                        # static per-slot answer for it, and the join below
+                        # must not let another return's answer stand for it.
+                        _slot_answers.append([])
                     elif (isinstance(v, gimple_ctypes.IdentExpr)
                           and v.name in bound):
                         found = True
+                        _slot_answers.append([])
             if found:
-                return True, kinds_out
-        return False, kinds_out
+                return True, _join_slot_kinds(_slot_answers)
+        return False, []
     finally:
         # The `var_types` overlay above is this function's, and the fixpoint
         # that calls it owns the real one; leaving the overlay behind would
         # make every later round answer from annotations this body invented.
         if gen is not None:
             gen.var_types = _saved_vt
+
+
+def _join_slot_kinds(answers: list) -> list:
+    """The ONE per-slot kinds answer a body's `return`s agree on, or `[]`.
+
+    `answers` holds each kinds-carrying `return`'s own `_list_literal_slot_kinds`
+    (an empty list for a return that carries kinds but states no static
+    per-slot answer). A body whose returns DISAGREE has no static per-slot
+    answer at all: `min_max` returns `None, None` on one branch and
+    `min(xs), max(xs)` on another, so the last literal's `['none', 'none']`
+    used to stand for both. The call site then read the string branch's slots
+    through the `'none'` arm (boxed, untyped) and `r[0] + r[1]` added the two
+    string pointers instead of concatenating them (containers/38).
+
+    `[]` is the honest answer for a disagreement, and it is not a loss:
+    the BOOLEAN half of this inference still marks the result as
+    kinds-carrying, so every read of it goes through `mojo_list_get_boxed`
+    and the runtime's own kinds row decides — which is right for a value
+    whose branch is a run-time fact.
+    """
+    if not answers:
+        return []
+    first = _as_list(answers[0])
+    if not first:
+        return []
+    for _i in range(1, len(answers)):
+        _a = _as_list(answers[_i])
+        if len(_a) != len(first):
+            return []
+        for _j in range(len(first)):
+            if _as_str(_a[_j]) != _as_str(first[_j]):
+                return []
+    return first
 
 
 # The container kinds a `return` slot can hold, as one name. A function whose

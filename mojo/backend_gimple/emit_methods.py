@@ -7846,6 +7846,12 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             # the int 0 that shares its word is not it.
             return gen._void_call('mojo_list_remove_none', [('MojoList *', ov)])
         at, av = gen.lower_expr(args[0])
+        if (gimple_ctypes.TypeLattice.is_list(at)
+                or gimple_ctypes.TypeLattice.is_dict(at)
+                or gimple_ctypes.TypeLattice.is_set(at)):
+            _nv = gen._to_int64(at, av)
+            return gen._void_call('mojo_list_remove_value',
+                                  [('MojoList *', ov), ('int64_t', _nv)])
         if gimple_ctypes.TypeLattice.is_cstr(at):
             return gen._void_call('mojo_list_remove_str', [('MojoList *', ov), ('char *', av)])
         return gen._void_call('mojo_list_remove_int', [('MojoList *', ov), (at, av)])
@@ -7856,6 +7862,14 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             # (`t.index(None)` over `(0, "", None, "abc")` answered 0).
             return 'int64_t', gen._call_expr('int64_t', 'mojo_list_index_none', [('MojoList *', ov)])
         at, av = gen.lower_expr(args[0])
+        # A CONTAINER needle: `index` is `==`, by value for tuples/lists, not
+        # the pointer identity `_int` compares (see mojo_list_index_value).
+        if (gimple_ctypes.TypeLattice.is_list(at)
+                or gimple_ctypes.TypeLattice.is_dict(at)
+                or gimple_ctypes.TypeLattice.is_set(at)):
+            _nv = gen._to_int64(at, av)
+            return 'int64_t', gen._call_expr('int64_t', 'mojo_list_index_value',
+                                             [('MojoList *', ov), ('int64_t', _nv)])
         if gimple_ctypes.TypeLattice.is_cstr(at):
             return 'int64_t', gen._call_expr('int64_t', 'mojo_list_index_str', [('MojoList *', ov), ('char *', av)])
         return 'int64_t', gen._call_expr('int64_t', 'mojo_list_index_int', [('MojoList *', ov), ('int64_t', av)])
@@ -7873,6 +7887,12 @@ def _lower_list_method(gen, ov: str, method: str, args: list,
             # Same kinds-row rule as index: `[0, None].count(None)` is 1.
             return 'int64_t', gen._call_expr('int64_t', 'mojo_list_count_none', [('MojoList *', ov)])
         at, av = gen.lower_expr(args[0])
+        if (gimple_ctypes.TypeLattice.is_list(at)
+                or gimple_ctypes.TypeLattice.is_dict(at)
+                or gimple_ctypes.TypeLattice.is_set(at)):
+            _nv = gen._to_int64(at, av)
+            return 'int64_t', gen._call_expr('int64_t', 'mojo_list_count_value',
+                                             [('MojoList *', ov), ('int64_t', _nv)])
         if gimple_ctypes.TypeLattice.is_cstr(at):
             return 'int64_t', gen._call_expr('int64_t', 'mojo_list_count_str', [('MojoList *', ov), ('char *', av)])
         if gimple_ctypes.TypeLattice.is_bytes(at):
