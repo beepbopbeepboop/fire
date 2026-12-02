@@ -16104,6 +16104,7 @@ def main():
                   test_none_argument_is_none_in_the_callee,
                   test_none_representation_stage5c_rules,
                   test_list_remove_absent_value_raises,
+                  test_stage5c_bool_identity_and_none_padding,
                   test_none_prints_as_none,
                   test_none_vs_zero_distinguished,
                   test_optional_int_param_none_check_keeps_its_none_arm,
@@ -16674,6 +16675,58 @@ def main():
     print(n in ["a", None], n in ["a"], n in [0, 1], n in [1, None])
     print(n not in ["a", None], n not in ["a"])
     print(f(), g())
+
+main()
+""")
+
+
+def test_stage5c_bool_identity_and_none_padding():
+    """Stage 5c E1: an omitted `= None` argument pads the None box, a parameter that
+    receives both a scalar and a reference is tagged whatever its inferred type, and
+    `x is True` / `x is False` on a tagged word is the box's kind and payload (an int
+    is never a bool, a bool local is still exact)."""
+    test_gimple_matches_cpython("gimple_stage5c_none_default_pad", """\
+def pick(first, second=None):
+    if second is None:
+        return first
+    return second
+
+
+def main():
+    print(pick(1))
+    print(pick(1, None))
+    print(pick(1, 0))
+    print(pick(1, ""))
+    print(pick(None))
+    print(pick(None, 5))
+
+
+main()
+""")
+    test_gimple_matches_cpython("gimple_stage5c_bool_identity_tagged", """\
+def describe(item):
+    if item is None:
+        return "nothing"
+    if item is False:
+        return "false-object"
+    if item is True:
+        return "true-object"
+    if item == 0:
+        return "zero-like"
+    return "thing " + str(item)
+
+
+def main():
+    print(describe(None))
+    print(describe(False))
+    print(describe(True))
+    print(describe(0))
+    print(describe(1))
+    print(describe(""))
+    print(describe("a"))
+    flag = True
+    print(flag is True, flag is False)
+
 
 main()
 """)

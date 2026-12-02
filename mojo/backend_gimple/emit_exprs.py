@@ -5220,6 +5220,25 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
     return None
 
 
+def _lbt_tagged_bool_identity(gen, op: str, left_node, lt: str, lv: str, right_node, rt: str, rv: str) -> tuple[str, str] | None:
+    """`x is True` / `x is False` on a tagged word: the box's kind and payload decide (`mojo_word_is_bool`).
+
+    One arm of `_lower_binary_tail`. Gated on the same tagged marks as the None arm: a
+    plain word (a local bound to a bool literal) keeps the word compare, which is exact there."""
+    _bool_node = left_node if isinstance(left_node, gimple_ctypes.BoolLiteral) else right_node
+    _other = lv if _bool_node is right_node else rv
+    _other_t = lt if _bool_node is right_node else rt
+    if not gimple_ctypes.TypeLattice.is_int_word(_other_t):
+        return None
+    if not (gen._word_may_be_box(_other) or gen._word_is_tagged(_other)):
+        return None
+    _want = '1' if _bool_node.value else '0'
+    _isb = gen._call_expr('int', 'mojo_word_is_bool', [('int64_t', _other), ('int64_t', _want)])
+    _res = gen._new_temp('_Bool')
+    build.assign(gen, f'{_res}', f'{_isb} {"!= 0" if op == "is" else "== 0"}')
+    return '_Bool', _res
+
+
 def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_node, rt: str, rv: str) -> tuple[str, str] | None:
     """x == None / is None on a boxed or tagged word: the answer is the box kind, which the plain word compare cannot see.
 
@@ -5330,6 +5349,14 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         _arm_r = _lbt_boxed_none_compare(gen, op, left_node, lt, lv, right_node, rt, rv)
         if _arm_r is not None:
             return _arm_r
+    # `x is True` / `x is False` where x is a TAGGED word (an untyped parameter the
+    # call sites box by kind): only a bool box with that payload is True/False, so an
+    # int 0 or 1 is not a bool (`0 is False` is False in CPython).
+    if op in ('is', 'is not') and (isinstance(left_node, gimple_ctypes.BoolLiteral)
+                                   != isinstance(right_node, gimple_ctypes.BoolLiteral)):
+        _arm_b = _lbt_tagged_bool_identity(gen, op, left_node, lt, lv, right_node, rt, rv)
+        if _arm_b is not None:
+            return _arm_b
     # `a == b` where a side is a TAGGED WORD and neither side is a `None`
     # literal: the box's own kind decides the value equality (`None == 0` is
     # False, `0.0 == 0` is True, a str box compares by content). The generic

@@ -2606,6 +2606,16 @@ int mojo_word_is_none(int64_t v)
     return (bx->kind == 'p' || bx->kind == 's') && bx->bits == 0;
 }
 
+/* `v is True` (want = 1) / `v is False` (want = 0) on a tagged word: true only for
+ * a bool box with that payload. An int box or a bare word is never a bool, so
+ * `1 is True` and `0 is False` are False, as in CPython. */
+int mojo_word_is_bool(int64_t v, int64_t want)
+{
+    if (!mojo_is_boxed(v)) return 0;
+    MojoBox *bx = (MojoBox *)(intptr_t)v;
+    return bx->kind == MOJO_KIND_BOOL && ((bx->bits != 0) == (want != 0));
+}
+
 /* Sets the TypeError slots (tag, message, object) for `detail` WITHOUT
  * raising. Both the raising TypeError helpers and the pending-flag guards
  * below share it, so the message and tag have one definition. */

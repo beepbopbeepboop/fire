@@ -10764,6 +10764,12 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     default or a spread expansion) is left alone rather than boxed blind."""
     gen._tagged_call_arg_vals = set()
     _names = getattr(gen, '_param_box_names', {}).get(_as_str(callee))
+    # A parameter with a `= None` default is tagged by its DEFAULT (param_default_none_names),
+    # not always by a call's argument, so an omitted argument must pad its None box even
+    # when no call passes a value the callee boxes (`pick(1)` with `second=None`).
+    _dflt_boxed = set((getattr(gen, '_param_box_defaults', None) or {}).get(_as_str(callee)) or ())
+    if _dflt_boxed:
+        _names = set(_names or ()) | _dflt_boxed
     if not _names:
         return arg_pairs
     _pnames = (pnames if pnames is not None

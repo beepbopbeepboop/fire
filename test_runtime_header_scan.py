@@ -759,7 +759,9 @@ def test_every_declaration_is_seen():
     #      one-slot tuples the generic 2-arg chain silently made empty.
     # Box 550 -> 552, word stays 461; total 1009 -> 1011. `--fix` wrote the
     # quoted figures from this scan.
-    for header, want in (('fire_runtime.h', 915),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 916),   # --fix writes the live figure
+    # 915 -> 916 (2026-12-01, stage 5c E1): ONE name, `mojo_word_is_bool`, the
+    # identity test for `x is True` / `x is False` on a tagged word.
     # 914 -> 915 (2026-12-01, the None test on a dict entry): ONE name,
     # `mojo_dict_subscript_tagged`, the dict read with every kind boxed.
     # 913 -> 914 (2026-12-01, the None-keeping untyped element read for `== None`

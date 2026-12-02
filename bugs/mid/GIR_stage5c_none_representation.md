@@ -1396,3 +1396,17 @@ fixes only the values that were boxed and gives `False` for every stored bool th
 plain word, so it is wrong in the other direction. The fix is to box bools wherever they can
 mix with ints (the rule-2 decision applied to bool), which changes stores and reads across
 the backend. That is the owner's call before E1 is implemented.
+
+**E1 landed (2026-12-01), under the delegated rule 2.** An unannotated parameter that the call
+sites pass a scalar AND a reference to (`pick(1, "")`, `pick(1, 0)`) is the tagged word whatever
+usage inference typed it (`_plain_word_slot` accepts `mixed` first). A `= None` default that is
+omitted pads the None box (`_box_param_call_args` consults the default table as well as the
+call-site box set; before, `pick(1)` returned 0, the doc's third repro). `x is True` /
+`x is False` on a TAGGED word is `mojo_word_is_bool` (only a bool box with that payload), gated on
+the same tagged marks as `is None`; a plain bool local keeps the word compare, which is exact.
+This does not box stored bools that stay plain words, so `1 is True` is only wrong where the
+int was not boxed by a tagged parameter. The probe battery's `describe` is OK and
+`params/10_none_or_value_arg.py` is OK. Corpus OK 196 (from 195), no regressions.
+Tests: `test_gimple_runner.py` 704/0 (`gimple_stage5c_none_default_pad`,
+`gimple_stage5c_bool_identity_tagged`), `test_gimple.py` 481/0, lint, `test_pydiff_ratchet`
+187/0, header census 916, `stdlib-syntax` passes.
