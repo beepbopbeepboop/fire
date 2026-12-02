@@ -15410,6 +15410,49 @@ double mojo_dict_pop_double(MojoDict *d, char *key, double dflt) {
     return v;
 }
 
+/* `d.pop(key[, default])` on a dict whose VALUE KIND is only known at run time
+ * (a MIXED dict — see `_DICT_VAL_MIXED_MARKER`), the pop twin of
+ * `mojo_dict_get_or_tagged`/`mojo_dict_get_boxed`:
+ *
+ * * `mojo_dict_pop_tagged` answers the entry as a TAGGED word (`_dict_slot_tagged`:
+ *   every kind but a plain int boxed by its own kind) on a hit and `dflt` — which
+ *   the codegen already boxed by ITS kind — on a miss. CPython's pop returns the
+ *   stored value on a hit and the default on a miss, and those can be different
+ *   KINDS (`d = {"x": 1, "z": ""}; d.pop("nope", "default")` answers the string,
+ *   `d.pop("x")` the integer). One int64_t slot cannot hold both as a plain
+ *   word, which is why this is tagged rather than typed: the readers
+ *   (`print`/`str`, `is None`, arithmetic) dispatch on the tag, exactly as they
+ *   already do for `.get` on the same dict.
+ * * `mojo_dict_pop_boxed` is the no-default spelling: the slot's boxed word on a
+ *   hit (the same one `mojo_dict_get_boxed` answers) and 0 on a miss — the
+ *   absent convention every `mojo_dict_pop_*` already uses (CPython would raise
+ *   KeyError here; this model has no such error — see `_ldm_pop`'s comment).
+ *
+ * Both spellings read the slot BEFORE removing it: `_dict_remove_slot` rebuilds
+ * the probe chain (see `_dict_pop_k`), so a tag read afterwards would be reading
+ * a moved slot. */
+int64_t mojo_dict_pop_tagged(MojoDict *d, char *key, int64_t dflt) {
+    if (!d) return dflt;
+    if (d->frozen)
+        mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
+    _DictSlot *sl = _dict_lookup_k(d, key, 0 /* str key */);
+    if (!sl) return dflt;
+    int64_t word = _dict_slot_tagged(sl);
+    _dict_remove_slot(d, sl);
+    return word;
+}
+
+int64_t mojo_dict_pop_boxed(MojoDict *d, char *key) {
+    if (!d) return 0;
+    if (d->frozen)
+        mojo_raise_type_error((char *)"'frozendict' object does not support item deletion");
+    _DictSlot *sl = _dict_lookup_k(d, key, 0 /* str key */);
+    if (!sl) return 0;
+    int64_t word = _dict_slot_boxed(sl);
+    _dict_remove_slot(d, sl);
+    return word;
+}
+
 /* `del d[k]` in the str-key domain. The deletion is CPython's item deletion,
  * whose MISS is an error, not the defaulted pop's "answer the default": codegen
  * lowered the statement to `mojo_dict_pop_int(d, k, 0)`, so `del d["y"]` on a
@@ -15478,16 +15521,110 @@ MojoDict *mojo_dict_union(MojoDict *a, MojoDict *b) {
     return out;
 }
 
+/* Store ONE (key, value) pair whose KIND BYTES arrive at run time: the pair
+ * slots of `d.update([(k, v), ...])` and `dict([(k, v), ...])`, where the codegen
+ * knows each element only as the tuple's kinds row (`mojo_list_set_kinds`).
+ *
+ * `_dict_fromkeys_set` is the older sibling (keys from one list, ONE value for
+ * all of them) and answers the same two questions here, one pair at a time:
+ * which of the runtime's three KEY DOMAINS the entry belongs in (see
+ * `_DictSlot.keykind` — a bytes key and a str key of the same characters are
+ * two entries) and which slot KIND the value carries (`_DictSlot.kind`, what
+ * every reader dispatches on). Getting either from a static C type is not
+ * possible here: both were decided when the tuple was built.
+ *
+ * `kk`/`vk` are MOJO_KIND_* bytes, or 0 for "no metadata" — a pair built
+ * without a kinds row keeps the legacy behaviour (str key domain, int value).
+ *
+ * The old `mojo_dict_from_pairs` did none of this: it took `data[0]` as a
+ * `char *` and called `mojo_dict_set_int`, so a `dict([(1, "one")])` integer key
+ * was a pointer to `strcmp` (SIGSEGV), a double or `None` value was stored as a
+ * raw word (printed as its integer bits / as `0`), and a bytes key was a struct
+ * pointer. `.update(pairs)` was unreachable entirely
+ * (bugs/CODEGEN_pydiff_containers.md, containers/22). */
+static void _dict_set_pair_kinded(MojoDict *d, char kk, int64_t kraw,
+                                  char vk, int64_t vraw) {
+    int64_t val = vraw;
+    int64_t kind = 0;
+    switch (vk) {
+        case MOJO_KIND_DOUBLE: kind = 1; break;
+        case MOJO_KIND_STR:    kind = 2; break;
+        case MOJO_KIND_BOOL:   val = vraw ? 1 : 0; kind = 3; break;
+        case MOJO_KIND_NONE:   val = 0; kind = 4; break;
+        case MOJO_KIND_OBJ:
+            /* A word that may hold a BOX says its own kind (the arm
+             * `mojo_dict_set_word` takes): a tuple slot bound from a mixed
+             * struct field is `None`'s box as often as it is an integer, and
+             * storing the box's ADDRESS as an int is the misprint that store
+             * exists to prevent. A container word answers kind 0 with its
+             * pointer, which is how every dict already holds a container. */
+            kind = _dict_box_slot_kind(vraw, &val);
+            break;
+        default: break;   /* int, container, no metadata: the raw word */
+    }
+    if (kk == MOJO_KIND_INT || kk == MOJO_KIND_BOOL) {
+        _dict_set_ik(d, kraw, val, kind);
+        return;
+    }
+    if (kk == MOJO_KIND_BYTES) {
+        _dict_set_bytes_raw(d, (MojoBytes *)(intptr_t)kraw, val, kind);
+        return;
+    }
+    if (kk == MOJO_KIND_NONE) {
+        _dict_set_none_key_raw(d, val, kind);
+        return;
+    }
+    if (kk == MOJO_KIND_DOUBLE) {
+        double dk;
+        memcpy(&dk, &kraw, sizeof dk);
+        /* An integral float IS the integer key (`1.0` == 1), the narrowing
+         * `mojo_double_key_str` performs for the codegen's own literal store.
+         * Spelled here rather than called because that function's integral arm
+         * is a pooled TRANSIENT and its other arm is an owned block, so a
+         * caller cannot free its answer without knowing which it got. */
+        if (dk >= -9223372036854775808.0 && dk < 9223372036854775808.0
+                && dk == (double)(int64_t)dk) {
+            _dict_set_ik(d, (int64_t)dk, val, kind);
+            return;
+        }
+        char *fk = mojo_str_from_double(dk);
+        _dict_set_raw(d, fk, val, kind);
+        free(fk);
+        return;
+    }
+    /* A str key ('p'), an object ('o') or a pair with no kinds row: the str key
+     * domain, whose canonical-decimal normalisation (`_canon_int`) still files
+     * an integer-looking key in the integer slot, exactly as
+     * `_dict_fromkeys_set`'s own fallback does. */
+    _dict_set_raw(d, (char *)(intptr_t)kraw, val, kind);
+}
+
+/* `dst.update([(k, v), ...])`: every pair stored by its own key domain and value
+ * kind, in list order (a later pair for the same key overwrites the earlier,
+ * `update`'s documented last-wins rule). This is the ONE walk of a pair list;
+ * `mojo_dict_from_pairs` is the same walk into a fresh dict rather than an
+ * existing one, and `mojo_frozendict_from_pairs` reuses that. */
+void mojo_dict_update_pairs(MojoDict *dst, MojoList *pairs) {
+    if (!dst || !pairs) return;
+    for (int64_t i = 0; i < pairs->len; i++) {
+        int64_t pw = pairs->data[i];
+        /* A pair is any 2-slot sequence, which in this model is a MojoList
+         * (a list or a tuple — tuples ARE lists here). A non-list element
+         * (`d.update("ab")`, which CPython rejects) is skipped rather than
+         * dereferenced: this model has no argument TypeError to raise. */
+        if (!mojo_is_registered_list(pw)) continue;
+        MojoList *pair = (MojoList *)(intptr_t)pw;
+        if (pair->len < 2) continue;
+        const char *pk = mojo_list_get_kinds(pair);
+        _dict_set_pair_kinded(dst,
+                              (pk && pk[0]) ? pk[0] : 0, pair->data[0],
+                              (pk && pk[1]) ? pk[1] : 0, pair->data[1]);
+    }
+}
+
 MojoDict *mojo_dict_from_pairs(MojoList *pairs) {
     MojoDict *out = mojo_dict_new();
-    if (!pairs) return out;
-    for (int64_t i = 0; i < pairs->len; i++) {
-        MojoList *pair = (MojoList *)pairs->data[i];
-        if (!pair || pair->len < 2) continue;
-        char *key = (char *)pair->data[0];
-        int64_t val = pair->data[1];
-        mojo_dict_set_int(out, key, val);
-    }
+    mojo_dict_update_pairs(out, pairs);
     return out;
 }
 

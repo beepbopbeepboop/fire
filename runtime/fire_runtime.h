@@ -1838,6 +1838,14 @@ void        mojo_dict_update(MojoDict *dst, MojoDict *src);
 int64_t     mojo_dict_pop_int(MojoDict *d, char *key, int64_t dflt);
 char       *mojo_dict_pop_str(MojoDict *d, char *key, char *dflt);
 double      mojo_dict_pop_double(MojoDict *d, char *key, double dflt);
+/* The two RUNTIME-KIND spellings of pop, for a dict whose value kind is only
+ * known at run time (a MIXED dict) or whose default is in a different value
+ * domain than the slot: `pop_tagged` answers the entry as a tagged word (every
+ * kind but a plain int boxed by its own kind) or the caller-boxed default;
+ * `pop_boxed` is the no-default spelling, the same boxed word
+ * `mojo_dict_get_boxed` answers, and 0 on a miss. */
+int64_t     mojo_dict_pop_tagged(MojoDict *d, char *key, int64_t dflt);
+int64_t     mojo_dict_pop_boxed(MojoDict *d, char *key);
 /* `del d[k]` is CPython's item deletion, not `pop`: an ABSENT key raises the
  * same catchable KeyError `mojo_dict_subscript_*` raises, and a frozen dict
  * raises the item-deletion TypeError. Lowering it to `mojo_dict_pop_int(...,
@@ -1846,6 +1854,11 @@ double      mojo_dict_pop_double(MojoDict *d, char *key, double dflt);
 void        mojo_dict_del_item(MojoDict *d, char *key);
 MojoDict   *mojo_dict_copy(MojoDict *d);
 MojoDict   *mojo_dict_union(MojoDict *a, MojoDict *b);  /* a | b */
+/* Store every (key, value) pair of `pairs` into an EXISTING dict — `d.update([(k,
+ * v), ...])`. Each pair's key domain and value kind come from the pair's own
+ * kinds row, so an int/bytes/None key and a str/double/bool/None value land in
+ * the slot domain and kind their readers need. */
+void        mojo_dict_update_pairs(MojoDict *dst, MojoList *pairs);
 MojoDict   *mojo_dict_from_pairs(MojoList *pairs);  /* dict(list_of_pairs) */
 MojoList   *mojo_list_copy(MojoList *l);
 int         mojo_list_all(MojoList *l);

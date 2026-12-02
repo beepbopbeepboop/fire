@@ -9259,6 +9259,12 @@ def _emit_dict_pair_store(gen, t: str, key_expr, val_expr) -> None:
     # case to it changed no generated text — the raw emit this arm used for a
     # non-container key and `_emit_call` agree there.
     gen._emit_dict_int_value_store(t, kt, kv, vt, vv, val_expr)
+    # The value's LOWERED ctype, for the caller that has to record it as the
+    # dict's value kind (`_ldm_update`'s `d.update(g=...)` arm, through the one
+    # store-side writer `_join_dict_store`). Ignored by the literal and
+    # `dict(k=v)` callers, whose dict-wide value type is derived from the whole
+    # pair list (`dict_literal_val_ctype`) instead.
+    return vt
 
 
 def _lower_set_literal(gen, node: gimple_ctypes.SetExpr) -> tuple[str, str]:

@@ -5015,8 +5015,9 @@ class GimpleGen:
         return gmp._lower_builtin_bound_method_call(self, fname_raw, node)
     def _lower_method_call(self, node: CallExpr) -> tuple[str, str]:
         return gmp._lower_method_call(self, node)
-    def _lower_dict_method(self, ov: str, method: str, args: list) -> tuple:
-        return gmp._lower_dict_method(self, ov, method, args)
+    def _lower_dict_method(self, ov: str, method: str, args: list,
+                           kwargs: list = None) -> tuple:
+        return gmp._lower_dict_method(self, ov, method, args, kwargs)
     def _lower_list_method(self, ov: str, method: str, args: list,
                            kwargs: list = None) -> tuple:
         return gmp._lower_list_method(self, ov, method, args, kwargs)
@@ -6398,6 +6399,16 @@ class GimpleGen:
         return ggc._build_sort_keys(self, av, elem, key_expr)
     def _copy_dict_metadata(self, dst: str, src: str) -> None:
         return ginf._copy_dict_metadata(self, dst, src)
+    # The dict store pair: the per-pair store of `{k: v}` / `dict(k=v)` and the
+    # store-side value-kind recorder. Delegates rather than function-local
+    # module imports at the caller: `emit_stmts` imports `emit_methods` at
+    # module scope, and a function-local `import ... as alias` is not what
+    # `_register_sibling_module_member` sees, so the self-hosted build would
+    # emit a weak "unavailable in compiled mode" stub returning 0.
+    def _emit_dict_pair_store(self, t: str, key_expr, val_expr):
+        return gex._emit_dict_pair_store(self, t, key_expr, val_expr)
+    def _join_dict_store(self, key: str, value_node, vtype: str):
+        return gst._join_dict_store(self, key, value_node, vtype)
     def _future_done_callback_kind_tag(self, cb_ctype: str) -> int:
         return ggc._future_done_callback_kind_tag(cb_ctype)
     def _lower_generator_next(self, av: str, api: dict) -> tuple[str, str]:

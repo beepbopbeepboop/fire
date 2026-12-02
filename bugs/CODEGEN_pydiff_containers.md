@@ -10,18 +10,9 @@ Reproduce one program: `python3 tools/pydiff.py tools/pydiff_corpus/containers/N
 | WRONG | `05_mixed_list.py` | 3 | `int:0` | `other` |
 | WRONG | `15_dict_int_keys.py` | 11 | `[-2, -1, 0, 1, 2, 3]` | `['-1', '-2', '0', '1', '2', '3']` |
 | WRONG | `16_dict_tuple_keys.py` | 10 | `[(-1, 0), (0, 0), (0, 1), (1, 0)]` | `['T1100032I100030I100030', 'T1100032I100030I100031', 'T1100032I100031I100030', 'T1100032I20002d31I100030']` |
-| WRONG | `18_dict_falsy_values.py` | 12 | `5` | `1` |
-| ERROR | `21_dict_del_pop.py` | - | `-` | `-` |
-| ERROR | `22_dict_setdefault_update.py` | - | `-` | `-` |
-| WRONG | `23_tuple_unpack_swap.py` | 3 | `0 '' None` | `0 '' 0` |
-| WRONG | `24_tuple_list_sort.py` | 14 | `1` | `-1` |
-| WRONG | `25_set_ops_sorted.py` | 11 | `True` | `0` |
 | CRASH | `29_sum_min_max.py` | 7 | `1.5` | `0.5` |
 | CRASH | `30_sorted_reversed_enumerate.py` | 7 | `1 'c'` | `0 'c'` |
-| WRONG | `34_list_copy_independent.py` | 4 | `1` | `100` |
-| WRONG | `36_dict_membership_views.py` | 17 | `4` | `3` |
 | CRASH | `37_nested_dict_list.py` | 1 | `{'eng': {'ann': 3, 'bo': 2}, 'ops': {'': 0, 'cy': 2}}` | `<no line>` |
-| WRONG | `38_tuple_return_multi.py` | 7 | `('a', 'b')` | `(4302876864, 4302876856)` |
 
 Status: open, re-measured 2026-12-02. This round closed `containers/19_dict_iter_views.py` and moved the FIRST difference of three more rows past the constructs it fixed:
 
@@ -196,3 +187,44 @@ list's int slot read for such a call), with `mojo_isinstance_p`, `str`,
 arithmetic and `print` reading it by kind. That is the same represenation
 change `CODEGEN_pydiff_funcs.md`'s subpart 2 describes for mixed parameters;
 it is not a local fix to this corpus and must not be half-landed.
+
+## 2026-12-02 round (4): `dict.pop` answers by slot kind; `update()` takes a pair list and **kw
+
+Closed `21_dict_del_pop` and `22_dict_setdefault_update` (landed from the
+`pd-dict-methods` lane, commit `d09e4992e`).
+
+- `d.pop(key[, default])` no longer refuses a default in another value domain,
+  and no longer reads a MIXED dict's slots with one typed accessor. The answer
+  is a TAGGED word: `mojo_dict_pop_tagged` (slot read by `_dict_slot_tagged`,
+  default boxed by its own kind through `box_word_value`) covers a mixed dict
+  with a default, a cross-domain default (`{"x": 1}.pop("nope", "default")`)
+  and a `None` default; `mojo_dict_pop_boxed` (the `mojo_dict_get_boxed` twin)
+  covers a mixed dict with no default. `.get` was already this convention; pop
+  was the arm that refused. The refusal survives only where a tagged word
+  cannot carry the answer — a struct-valued dict (its repr is the dict's
+  `val_repr` shim, not the word) and a `{}`/`set()` default (a per-TU generated
+  repr, so a tagged word would spell an address). `d.pop(k, [])` on a
+  container-valued dict no longer refuses either: `reify_empty_container_literal`
+  declines exactly the same-kind case it has nothing to do for, and the default
+  is used as-is.
+- `d.update(x)` dispatches on the ARGUMENT: a list/tuple of pairs goes to
+  `mojo_dict_update_pairs`, which stores each pair under its own key domain and
+  slot kind from the pair's kinds row (integer key, bytes key, None key,
+  double/None/bool value all land in the slot their readers expect); `**kw` is
+  stored through `_emit_dict_pair_store` and recorded through `_join_dict_store`,
+  and `_lower_dict_method` takes the call's `kwargs` as `_lower_list_method`
+  already did. `mojo_dict_from_pairs` is that same walk into a fresh dict, which
+  also fixes `dict([(1, "one")])` (SIGSEGV — the integer key reached `strcmp`)
+  and `dict([("f", None)])` / `dict([("f", 1.5)])` (raw word stored, printed
+  `0` / the integer bits).
+
+Measured, whole pydiff corpus (288 programs): OK 210 → 212, and no program went
+from OK to anything. `containers/` after this pass and the three rounds above:
+36 OK of 42 — the remaining six rows are 05, 15, 16 (design notes above) and
+29, 30, 37 (the crash lane).
+
+Not fixed, measured, and outside pop/update: `{"a": True}.pop("a")` prints `1`
+where `d["a"]` prints `True` — a bool-valued dict records its domain as
+`int64_t` (`dict_literal_val_ctype` maps bool to int64_t), so the typed pop
+cannot see slot kind 3; the fix is a bool marker on the recorded domain, the
+shape `'mixedbox'` already gives `None`.

@@ -932,7 +932,7 @@ def _lower_builtin_bound_method_call(gen, fname_raw: str,
     if gimple_ctypes.TypeLattice.is_list(recv_ct):
         return gen._lower_list_method(recv_v, method, node.args, node.kwargs)
     if gimple_ctypes.TypeLattice.is_dict(recv_ct):
-        return gen._lower_dict_method(recv_v, method, node.args)
+        return gen._lower_dict_method(recv_v, method, node.args, node.kwargs)
     if gimple_ctypes.TypeLattice.is_bytes(recv_ct):
         return gen._lower_bytes_method(recv_v, method, node.args, node.kwargs)
     if gimple_ctypes.TypeLattice.is_memoryview(recv_ct):
@@ -6148,7 +6148,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                                'update', 'pop', 'setdefault', 'clear')
                 and not gen._dict_subclass_defines(_dsub_m, method)):
             _dsub_dp = gen._new_val('MojoDict *', f"{ov}->_data")
-            return gen._lower_dict_method(_dsub_dp, method, node.args)
+            return gen._lower_dict_method(_dsub_dp, method, node.args, node.kwargs)
         # ── Builtin-`bytes` subclass method delegation ──────────────────
         # An inherited bytes method (`.decode`/`.hex`/`.startswith`/
         # `.split`/`.replace`/`.strip`/`.find`/`.count`/...) on a
@@ -6196,7 +6196,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 _ub_v = gen._coerce_to_type('int64_t', 'MojoBytes *', _ub_v)
             return gen._lower_bytes_method(_ub_v, _gmm_as_str(method), _ub_rest, _ub_kw)
         if _ub_name == 'dict':
-            return gen._lower_dict_method(_ub_v, _gmm_as_str(method), _ub_rest)
+            return gen._lower_dict_method(_ub_v, _gmm_as_str(method), _ub_rest, _ub_kw)
         if _ub_name in ('set', 'frozenset'):
             return gen._lower_set_method(_ub_v, _gmm_as_str(method), _ub_rest)
         # list / tuple: one MojoList lowering serves both (`.count`/`.index`
@@ -6353,7 +6353,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
 
     # ── Container / pointer / scalar dispatch ────────────────────────────
     if gimple_ctypes.TypeLattice.is_dict(ot):
-        return gen._lower_dict_method(ov, method, node.args)
+        return gen._lower_dict_method(ov, method, node.args, node.kwargs)
     if gimple_ctypes.TypeLattice.is_list(ot):
         return gen._lower_list_method(ov, method, node.args, node.kwargs)
     if gimple_ctypes.TypeLattice.is_set(ot):
@@ -6635,7 +6635,7 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if _sn == 'MojoList':
         return gen._lower_list_method(ov, method, node.args, node.kwargs)
     if _sn == 'MojoDict':
-        return gen._lower_dict_method(ov, method, node.args)
+        return gen._lower_dict_method(ov, method, node.args, node.kwargs)
     if _sn == 'MojoSet':
         return gen._lower_set_method(ov, method, node.args)
     if _sn == 'MojoStr':
@@ -6792,6 +6792,33 @@ def _ldm_setdefault(gen, ov: str, args: list) -> tuple:
     return 'int64_t', raw
 
 
+def _pop_tagged_ok(ctype) -> bool:
+    """Whether a `d.pop(k, default)` operand of this C type can ride in a TAGGED
+    word (`_dict_slot_tagged` / `box_word_value`).
+
+    The tagged word is one int64_t plus the runtime's own kind tag, so a type
+    the runtime can spell from that tag alone qualifies: an integer, a float, a
+    str, bytes, `None`, and a LIST/TUPLE (the word is its pointer and the
+    registry says what it is — `mojo_cstr_or_int_str` renders it by kind). A
+    struct pointer does NOT: its spelling is the DICT's recorded `val_repr` shim
+    (`emit_dict_int_value_store`), a property of the dict rather than of the
+    word, so a tagged read of a struct-valued slot would print the bare pointer.
+    Neither does a DICT or a SET: their repr is generated per TU
+    (`_mojo_repr_dict`) and `mojo_cstr_or_int_str` has no arm for either, so a
+    tagged word holding one also spells as an address. Those are the types this
+    answers False for; `_ldm_pop` refuses a cross-domain default of one rather
+    than answering a pointer decimal.
+    """
+    t = _as_str(ctype)
+    return (gimple_ctypes.TypeLattice.is_int_word_or_bool(t)
+            or gimple_ctypes.TypeLattice.is_number_scalar(t)
+            or gimple_ctypes.TypeLattice.is_cstr(t)
+            or gimple_ctypes.TypeLattice.is_str(t)
+            or gimple_ctypes.TypeLattice.is_bytes(t)
+            or gimple_ctypes.TypeLattice.is_voidp(t)
+            or gimple_ctypes.TypeLattice.is_list(t))
+
+
 def _ldm_pop(gen, ov: str, args: list) -> tuple:
     """dict.pop(key[, default]): removes the key, returning its stored value (converted to the dict's value type) or the default when the key is absent.
 
@@ -6815,6 +6842,12 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
     key_type, key_val, key_is_bytes = _dict_key_probe(gen, *gen.lower_expr(args[0]))
     val_type = gen._dict_val_of(ov)
     val_known = gen._dict_val_is_known(ov)
+    # A dict whose stores DISAGREE on value type (see `_dict_val_mixed`): its
+    # slots carry their own runtime kind, so the pop answer has to be the tagged
+    # word rather than any one typed reader. `_dict_val_of` answers 'int64_t'
+    # for this dict (the marker is not a C type), which is exactly what made the
+    # old typed dispatch read `{"x": 1, "z": ""}`'s string slot as an integer.
+    val_mixed = gen._dict_val_mixed(ov)
     dflt_is_none = False
     # `d.pop(key, *args)` (weakref's WeakKeyDictionary.pop): the default is the
     # first spread element when there is one, else absent. A packed `*args` list
@@ -6851,21 +6884,88 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         # the `get` lowering's existing rule (the arm above).
         val_type = dflt_ty if (gimple_ctypes.TypeLattice.is_cstr(dflt_ty) or gimple_ctypes.TypeLattice.is_double(dflt_ty)) else 'int64_t'
     _container_vt = (gimple_ctypes.TypeLattice.is_set(val_type) or gimple_ctypes.TypeLattice.is_dict(val_type) or gimple_ctypes.TypeLattice.is_list(val_type))
-    if val_known and not _container_vt and not dflt_is_none \
-            and dflt_val is not None \
+    # ── The RUNTIME-KIND spellings ────────────────────────────────────────────
+    # CPython answers the default on a miss and the stored value on a hit, and
+    # the two can be different KINDS. One int64_t slot cannot be both as a
+    # plain word: `(char *)<an int>` is a wild pointer that `print` then calls
+    # `strlen` on, and `<the bits of a char *>` prints as a pointer decimal.
+    # So for those shapes the answer is a TAGGED word — the slot read by
+    # `_dict_slot_tagged` (every kind but a plain int boxed by its own kind) and
+    # the default boxed by its own by `box_word_value` — and every reader
+    # (`print`/`str`, `is None`, arithmetic) dispatches on the tag. That is the
+    # same answer `_ldm_get` already gives `.get` on the same dicts, which is
+    # what makes `d.pop("x")` print `1` and `d.pop("nope", "default")` print
+    # `default`.
+    #
+    # Three shapes reach here, one implementation on purpose:
+    # * a MIXED dict (`{"x": 1, "z": ""}`): its value kind exists only at run
+    #   time, so a typed reader is wrong for half the slots by construction.
+    #   With no default the boxed word is the answer (`pop_boxed`, the twin of
+    #   `mojo_dict_get_boxed`); with one, the tagged word.
+    # * a default in a DIFFERENT value domain from the slot (`{"a": 1}` with a
+    #   `"default"` string). This used to be refused; the refusal was honest,
+    #   but the tagged word answers both halves correctly and `.get` already
+    #   does exactly that without refusing.
+    # * a `None` default, which is in every domain but must stay None: the
+    #   domain's absent value is 0/NULL/0.0, so `d.pop(k, None)` printed `0`.
+    #
+    # NOT a struct pointer (`dict[str, FunctionDef *]`): its spelling is the
+    # dict's recorded `val_repr` shim, which a bare word does not carry, and not
+    # a container, which has its own typed branch below. `_pop_tagged_ok` is
+    # that judgement, and it is asked of BOTH the slot's type and the default's.
+    _tagged_ok = (not _container_vt) and _pop_tagged_ok(val_type)
+    if (not _pop_spread_done and not key_is_bytes and _tagged_ok
+            and val_mixed and dflt_val is None):
+        _pb = gen._call_expr(
+            'int64_t', 'mojo_dict_pop_boxed',
+            [('MojoDict *', ov), (key_type, key_val)])
+        gen._word_mark_boxed(_pb)
+        gen._word_mark_tagged(_pb)
+        gen._word_mark_dyn(_pb)
+        return 'int64_t', _pb
+    if (not _pop_spread_done and not key_is_bytes and _tagged_ok
+            and dflt_val is not None and _pop_tagged_ok(dflt_ty)
+            and (val_mixed or dflt_is_none
+                 or _dict_val_domain(val_type) != _dict_val_domain(dflt_ty))):
+        _pbv, _pbt = ginf.box_word_value(gen, args[1], dflt_ty, dflt_val)
+        _pt = gen._call_expr(
+            'int64_t', 'mojo_dict_pop_tagged',
+            [('MojoDict *', ov), (key_type, key_val), ('int64_t', _pbv)])
+        gen._word_mark_boxed(_pt)
+        gen._word_mark_tagged(_pt)
+        gen._word_mark_dyn(_pt)
+        return 'int64_t', _pt
+    if val_known and not _tagged_ok and not dflt_is_none and dflt_val is not None \
             and _dict_val_domain(val_type) != _dict_val_domain(dflt_ty):
-        # CPython answers the default on a miss and the stored value on a
-        # hit, and one int64_t slot cannot be both. Choosing either side
-        # makes one of them a wrong answer — `(char *)<an int>` is a wild
-        # pointer that `print` then calls `strlen` on — so this is refused
-        # with both types named instead. `None` is in every domain, and an
-        # UNOBSERVED dict is already handled above.
+        # A value type with NO tagged spelling — a struct pointer, whose repr
+        # is the dict's recorded `val_repr` shim and therefore not a property of
+        # the word — against a default in another domain. The refusal stays
+        # here: choosing either side would make one half a wrong answer, and
+        # there is no box that carries the other (`_pop_tagged_ok` says which
+        # types have one).
         raise RuntimeError(
             f"d.pop(key, default) with a {dflt_ty} default on a dict whose "
             f"values are {val_type}: one dict slot cannot hold both, so "
             f"the hit and the miss cannot share a result type (use a "
             f"default of the dict's own value type, or a dict whose value "
             f"type is not statically known)")
+    if (val_known and not _pop_spread_done and not _container_vt
+            and dflt_val is not None and not dflt_is_none
+            and not _pop_tagged_ok(dflt_ty)):
+        # The same refusal for the other half: a DEFAULT with no tagged
+        # spelling (a dict or set default — see `_pop_tagged_ok`) on a dict
+        # whose slot is in another domain. Refused rather than tagged because
+        # the tagged word would print the default's ADDRESS on a miss, which is
+        # a silent wrong answer where the previous code said so out loud.
+        # Measured and kept: an UNOBSERVED dict (`st = {}; st.pop("cls", {})`)
+        # takes the int-word path below and keeps working through dynamic
+        # dispatch, so `val_known` gates this exactly as it gates the refusal
+        # above.
+        raise RuntimeError(
+            f"d.pop(key, default) with a {dflt_ty} default on a dict whose "
+            f"values are {val_type}: this runtime has no way to answer that "
+            f"default for an absent key (only a scalar, str, bytes or list "
+            f"default can be returned by kind)")
     _sfx = '_bytes' if key_is_bytes else ''
     # The no-default spelling raises KeyError in CPython; this model has no
     # such error and every mojo_dict_get_* already answers a miss with the
@@ -6891,6 +6991,14 @@ def _ldm_pop(gen, ov: str, args: list) -> tuple:
         # empty `[]`/`{}`/`set()` default carries no evidence for a
         # particular container KIND, so build the kind this dict holds.
         _reified = gimple_ctypes.reify_empty_container_literal(gen, dflt_ty, val_type, args[1])
+        if _reified is None and dflt_ty == val_type:
+            # The default is ALREADY the dict's own container kind, so there is
+            # nothing to reify — and its content is none of this lowering's
+            # business (CPython answers the default as-is on a miss, empty or
+            # not: `{"k": [1]}.pop("zz", [2])` is `[2]`). Asking the reifier
+            # first made that a refusal, because it declines exactly the
+            # same-kind case it has nothing to do for.
+            _reified = dflt_val
         if _reified is None:
             raise RuntimeError(
                 f"d.pop(key, default) with a {dflt_ty} default on a dict "
@@ -7311,7 +7419,68 @@ def _ldm_values(gen, ov: str) -> tuple:
     return 'MojoList *', t
 
 
-def _lower_dict_method(gen, ov: str, method: str, args: list) -> tuple:
+def _ldm_update(gen, ov: str, args: list, kwargs: list) -> tuple:
+    """dict.update(other[, **kw]): copies `other`'s entries into the receiver, then the
+    keyword pairs.
+
+    One arm of `_lower_dict_method`, which tests the condition and calls this."""
+    gen._rt_void('mojo_frozendict_check_no_mut_method', [f"{ov}", '"update"'])
+    # `d.update(x)` accepts a MAPPING (`d2`, or a builtin-`dict` subclass
+    # instance's hidden `_data`) or a SEQUENCE OF PAIRS — `[("f", None)]`, a
+    # tuple of pairs, `zip(a, b)`, all MojoLists here. The old arm lowered EVERY
+    # `x` as a `MojoDict *` and copied it, so a list of pairs was refused at
+    # codegen ("cannot coerce MojoList * to MojoDict *", containers/22's first
+    # error) and `d.update(g=7)` dropped its keyword arguments entirely (the arm
+    # required `args`, and the no-arg fallthrough never stored anything, so
+    # `d["g"]` answered 0 / raised KeyError).
+    ov_cast = gen._coerce_to_type('MojoDict *', 'MojoDict *', ov)
+    if args:
+        other_type, other_val = gen.lower_expr(args[0])
+        _od_sub = gen._dict_subclass_of(other_type)
+        if _od_sub:
+            # `d1.update(d2)` where d2 is itself a builtin-`dict` subclass
+            # instance — the real dict lives in its hidden `_data` field, not
+            # at the struct pointer itself.
+            other_val = gen._new_val('MojoDict *', f"{other_val}->_data")
+            other_type = 'MojoDict *'
+        if gimple_ctypes.TypeLattice.is_list(other_type):
+            # A sequence of pairs goes to the runtime's kinds-aware pair walk
+            # (`mojo_dict_update_pairs`): each pair's key domain and value slot
+            # kind are properties of its own kinds row, which no static type at
+            # this call site can name.
+            gen._rt_void('mojo_dict_update_pairs', [ov_cast, other_val])
+            # ...and that is exactly why the receiver's statically recorded
+            # value type stops being evidence: `d = {"a": 1};
+            # d.update([("b", 1.5)])` would keep reading `d["b"]` with the int
+            # accessor. 'mixed' is the honest domain for "its slots carry their
+            # own kinds", and it is what an UNOBSERVED dict already reads as.
+            # 'mixedbox' is preserved rather than overwritten: it additionally
+            # says a `None` was stored AS THE BOX (see `_dict_slot_none_is_box`).
+            if gen._dict_val_types.get(ov) != ginf._DICT_VAL_MIXEDBOX_MARKER:
+                gen._dict_val_types[ov] = ginf._DICT_VAL_MIXED_MARKER
+        else:
+            other_val_cast = gen._coerce_to_type(other_type, 'MojoDict *', other_val)
+            gen._rt_void('mojo_dict_update', [ov_cast, other_val_cast])
+    for _kw_key, _kw_val in (kwargs or []):
+        # `d.update(g=7)`: the SAME per-pair store the dict literal and
+        # `dict(k=v)` use (`_emit_dict_pair_store`), so the key coercion and the
+        # per-value-type setter dispatch stay in one place. The store's lowered
+        # value type is fed back through `_join_dict_store` — the one store-side
+        # writer — so a keyword value of a new kind makes the receiver 'mixed'
+        # instead of leaving a stale concrete domain behind.
+        _kw_vt = gen._emit_dict_pair_store(
+            ov_cast,
+            gimple_ctypes.StringLiteral(
+                value=_kw_key,
+                line=getattr(_kw_val, 'line', 0),
+                col=getattr(_kw_val, 'col', 0)),
+            _kw_val)
+        if _kw_vt:
+            gen._join_dict_store(ov, _kw_val, _kw_vt)
+    return 'int', gen._new_val('int', '0')
+
+
+def _lower_dict_method(gen, ov: str, method: str, args: list, kwargs: list = None) -> tuple:
     """Lower MojoDict * method calls."""
     if method == 'keys':
         t = gen._rt_call('MojoList *', 'mojo_dict_keys', [ov])
@@ -7339,20 +7508,8 @@ def _lower_dict_method(gen, ov: str, method: str, args: list) -> tuple:
         return _ldm_fromkeys(gen, ov, args)
     if method == 'get' and args:
         return _ldm_get(gen, ov, args)
-    if method == 'update' and args:
-        gen._rt_void('mojo_frozendict_check_no_mut_method', [f"{ov}", '"update"'])
-        other_type, other_val = gen.lower_expr(args[0])
-        # `d1.update(d2)` where d2 is itself a builtin-`dict` subclass
-        # instance — the real dict lives in its hidden `_data` field, not
-        # at the struct pointer itself.
-        _od_sub = gen._dict_subclass_of(other_type)
-        if _od_sub:
-            other_val = gen._new_val('MojoDict *', f"{other_val}->_data")
-            other_type = 'MojoDict *'
-        ov_cast = gen._coerce_to_type('MojoDict *', 'MojoDict *', ov)
-        other_val_cast = gen._coerce_to_type(other_type, 'MojoDict *', other_val)
-        gen._rt_void('mojo_dict_update', [ov_cast, other_val_cast])
-        return 'int', gen._new_val('int', '0')
+    if method == 'update':
+        return _ldm_update(gen, ov, args, kwargs)
     if method == 'pop' and args:
         return _ldm_pop(gen, ov, args)
     if method in ('copy',):
