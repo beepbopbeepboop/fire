@@ -2602,6 +2602,43 @@ def _rt_void(gen, fname: str, args: list) -> None:
     build.call_void(gen, fname, _rt_args(gen, fname, args))
 
 
+def _ptr_cast_widen(gen, ctype: str, val: str) -> str:
+    """`val`, widened through `int64_t` when it is about to be cast between a
+    POINTER and an integer that is NOT the 64-bit word.
+
+    `(uint8_t)(<pointer>)` and `(MojoList *)(<uint8_t>)` are reinterpretations
+    that change size: gcc reports `-Wpointer-to-int-cast` /
+    `-Wint-to-pointer-cast`, and `tools/gimple_lint.py` codes them as
+    `cast-narrow-int-to-ptr`. Going through the 64-bit word states what the
+    codegen means and keeps the same bits (measured on
+    `std/simd.mojo:2803/2811`, `_t44 = (uint8_t)_t43` and
+    `_t63 = (MojoList *)_t61`).
+
+    Only a NARROWER integer is widened; `int64_t` <-> pointer is same-size and
+    is left alone, as is any pointer->pointer cast."""
+    src = _elem_name(gen.var_types.get(_as_str(val)))
+    if not isinstance(src, str) or not src:
+        return val
+    _s_ptr = gimple_ctypes.TypeLattice.ends_in_star(src)
+    _d_ptr = gimple_ctypes.TypeLattice.ends_in_star(_as_str(ctype))
+    _widen = False
+    if _d_ptr and not _s_ptr:
+        if (_as_str(src) in gimple_ctypes._SCALAR_INT_TYPES
+                and not gimple_ctypes.TypeLattice.is_int_word(src)
+                and not gimple_ctypes.TypeLattice.is_bool(src)):
+            _widen = True
+    elif _s_ptr and not _d_ptr:
+        if (_as_str(ctype) in gimple_ctypes._SCALAR_INT_TYPES
+                and not gimple_ctypes.TypeLattice.is_int_word(_as_str(ctype))
+                and not gimple_ctypes.TypeLattice.is_bool(_as_str(ctype))):
+            _widen = True
+    if not _widen:
+        return val
+    _w = gen._new_temp('int64_t')
+    build.cast_into(gen, _w, 'int64_t', _as_str(val))
+    return _w
+
+
 def _cast(gen, ctype: str, val: str) -> str:
     """`t = (ctype) val;` in a new temp of type `ctype`; returns the temp.
 
@@ -2611,14 +2648,16 @@ def _cast(gen, ctype: str, val: str) -> str:
     could say one type and declare another).  Do not spell a cast as text
     inside `gen._new_val(...)` (GIR stage 2)."""
     ctype = gimple_ctypes._elem_name(ctype)
+    val = _ptr_cast_widen(gen, ctype, val)
     return gen._new_val(ctype, '(' + ctype + ')' + _as_str(val))
 
 
 def _cast_into(gen, dst: str, ctype: str, val: str) -> None:
     """`dst = (ctype) val;` into an existing temp, which must be declared
     `ctype`."""
-    build.cast_into(gen, _as_str(dst), gimple_ctypes._elem_name(ctype),
-                    _as_str(val))
+    _ct = gimple_ctypes._elem_name(ctype)
+    val = _ptr_cast_widen(gen, _ct, val)
+    build.cast_into(gen, _as_str(dst), _ct, _as_str(val))
 
 
 _C_COMPARE_OPS: dict[str, bool] = {'==': True, '!=': True, '<': True, '>': True,
