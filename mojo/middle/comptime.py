@@ -1761,7 +1761,15 @@ def eval_const_int(node, bindings: dict, call_hook=None, conforms_to_pred=None):
         if op == '*': return l * r
         if op == '//': return l // r if r else None
         if op == '%': return l % r if r else None
-        if op == '**': return l ** r
+        if op == '**':
+            # `l ** r` is a FLOAT when r is negative (`2 ** -1` is 0.5), and
+            # this function's contract is an int. Returning the float folded
+            # the whole expression to 0 at the int64_t coercion (flow/19's
+            # `2 ** -1` printed 0 instead of 0.5); declining instead lets the
+            # ordinary lowering emit the real-valued `pow`, which is what
+            # Python's `**` with a negative exponent IS.
+            _pw = l ** r
+            return _pw if isinstance(_pw, int) else None
         if op == '==': return int(l == r)
         if op == '!=': return int(l != r)
         if op == '<': return int(l < r)

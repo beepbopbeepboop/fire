@@ -7270,6 +7270,21 @@ def _lower_pow(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     if gimple_ctypes.TypeLattice.ends_in_star(rt):
         ti = gen._new_val('int64_t', f"(int64_t) {rv}")
         rv_for_double = ti
+    # A NEGATIVE literal exponent makes Python's `**` return a FLOAT:
+    # `2 ** -1` is 0.5. `mojo_ipow` reads the exponent as an unsigned value
+    # and answered 0 (flow/19_int_floor_mod_negative). Only a literal is
+    # checked here; a computed exponent keeps the integer path, because its
+    # sign is a runtime fact this static lowering cannot branch on.
+    try:
+        from mojo.middle.comptime import eval_const_int as _ev_int
+        _exp_c = _ev_int(node.right, {})
+    except Exception:
+        _exp_c = None
+    if _exp_c is not None and _exp_c < 0:
+        return 'double', gen._call_expr(
+            'double', 'pow',
+            [('double', gen._cast('double', lv_for_double)),
+             ('double', gen._cast('double', rv_for_double))])
     # Integer `**` is exact 64-bit integer power. It used to be a `double`
     # `pow` cast to `(int)`: 2 ** 62 printed 2147483647 and 3 ** 39 lost its
     # low digits. The result is an integer word by construction (the

@@ -7037,7 +7037,12 @@ class Parser:
                 prec = _PREC.get(t.value, -1)
                 if prec < min_prec: break
                 op = self._advance().value
-                right = self._parse_expr(prec + 1)
+                # `**` is RIGHT-associative (`2 ** 3 ** 2` is 512, not 64),
+                # the one binary operator Python treats that way. Parsing the
+                # right side at `prec + 1` made this parser left-associative,
+                # so the compiled answer for `2 ** 3 ** 2` was 64. Every other
+                # operator keeps the left-associative +1.
+                right = self._parse_expr(prec if op == '**' else prec + 1)
                 if op == ":=" and isinstance(left, IdentExpr):
                     left = WalrusExpr(name=left.name, value=right)
                 else:
@@ -7068,7 +7073,18 @@ class Parser:
             return AwaitExpr(value=self._parse_unary(), line=t.line, col=t.col)
         if t.kind == "OP" and t.value in ("-", "+", "~"):
             self._advance()
-            return UnaryOp(op=t.value, operand=self._parse_unary())
+            # Python's grammar puts `**` TIGHTER than a prefix unary sign:
+            # `-2 ** 2` is `-(2 ** 2)` = -4, not `(-2) ** 2` = 4. Parsing the
+            # operand with `_parse_unary` alone left the `**` to the OUTER
+            # expression loop, which then folded it over the already-negated
+            # operand — the compiled answer was 4 (flow/19_int_floor_mod_
+            # negative's `-2 ** 2`). `_parse_expr(_PREC['**'])` consumes a
+            # power here and still stops before every looser operator
+            # (`-a * b` stays `(-a) * b`), and the right operand of `**` can
+            # itself start with a unary sign because `_parse_expr` begins with
+            # `_parse_unary` (`2 ** -1` still parses).
+            return UnaryOp(op=t.value,
+                           operand=self._parse_expr(_PREC['**']))
         # Handle == prefix in match patterns like case == x
         if t.kind == "OP" and t.value == "==":
             self._advance()
