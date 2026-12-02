@@ -628,6 +628,21 @@ def _quick_type_raw(gen, node) -> str:
         # return — `def f(x): return sqrt(x) + exp(x) + log(x)` printed 3
         # where CPython prints 3.718281828459045, with every intermediate
         # already a proper double in the emitted C.
+        # `pow(int, non-negative-int-literal)` is an INTEGER in Python and in
+        # emit_calls' own lowering (mojo_ipow), but `_LIBM_FN_RETVALS` lists
+        # libc `pow`'s `double` for the name. A local bound to it
+        # (`x = pow(3, 2)`) then declared `double` and printed `9.0 10.0`
+        # (test_gimple_runner's gimple_min_double_arg_and_int_pow), so the
+        # estimator reads the same two facts the lowering does: an integer
+        # base and a non-negative integer-literal exponent.
+        if fname == 'pow' and len(node.args or []) == 2:
+            _pe = node.args[1]
+            if isinstance(_pe, gimple_ctypes.IntLiteral) and _pe.value >= 0:
+                _pb = _quick_type(gen, node.args[0])
+                if (isinstance(_pb, str)
+                        and (gimple_ctypes.TypeLattice.is_int_word(_pb)
+                             or _pb in ('int', '_Bool'))):
+                    return 'int64_t'
         if (fname in _LIBM_FN_RETVALS and not gen._locally_binds_name(fname)):
             return _LIBM_FN_RETVALS[fname]
         if fname in ('abs', 'mojo_abs') and node.args:

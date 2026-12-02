@@ -13402,6 +13402,40 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     if (fname_raw in ('min', 'max') and arg_pairs
             and all(t in _NUM for t, _ in arg_pairs)):
         op = '<' if fname_raw == 'min' else '>'
+        # LITERAL-ONLY call: the winner is known here, so return THAT
+        # argument as itself, with its own kind. Python's `max(1.5, 2)` is
+        # the int 2 (the winning argument is returned unchanged), and the
+        # double promotion below can only answer `2.0`
+        # (CODEGEN_minmax_mixed_result_kind's probe). Fold at compile time;
+        # the runtime promotion still covers non-literal operands, whose
+        # winner is not a compile-time fact.
+        def _num_lit(node):
+            if isinstance(node, gimple_ctypes.IntLiteral):
+                return node.value
+            if isinstance(node, gimple_ctypes.FloatLiteral):
+                return float(node.value)
+            if isinstance(node, gimple_ctypes.BoolLiteral):
+                return int(node.value)
+            if (isinstance(node, gimple_ctypes.UnaryOp) and node.op in ('-', '+')
+                    and isinstance(node.operand, (gimple_ctypes.IntLiteral,
+                                                  gimple_ctypes.FloatLiteral))):
+                _v = node.operand.value
+                return (-_v if node.op == '-' else _v)
+            return None
+        _lits = [_num_lit(_an) for _an in (node.args or [])]
+        if node.args and all(_lv is not None for _lv in _lits):
+            _best_i = 0
+            for _li in range(1, len(_lits)):
+                if ((_lits[_li] < _lits[_best_i]) if fname_raw == 'min'
+                        else (_lits[_li] > _lits[_best_i])):
+                    _best_i = _li
+            _win = node.args[_best_i]
+            if isinstance(_win, gimple_ctypes.BoolLiteral):
+                return '_Bool', gen._new_val('_Bool', '1' if _win.value else '0')
+            if isinstance(_win, gimple_ctypes.FloatLiteral):
+                return 'double', gen._new_val('double', repr(float(_win.value)))
+            # int / bool / signed literal: an integer, printed as Python does
+            return 'int64_t', gen._new_val('int64_t', str(int(_lits[_best_i])))
         # A DOUBLE argument makes the whole comparison (and the answer) a
         # float: Python's `min(3, 2.5)` is 2.5, and comparing the double's
         # IEEE bits as an int64_t ordered every negative float after every
