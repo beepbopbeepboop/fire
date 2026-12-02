@@ -16118,6 +16118,7 @@ def main():
                   test_repr_of_struct_union_return_results_and_their_list,
                   test_parser_shaped_node_list_none_returns_keep_struct_reprs,
                   test_untyped_dict_word_subscripted_by_a_str_key_after_a_copy,
+                  test_fstring_of_a_str_slot_of_a_mixed_dict_is_not_quoted,
                   test_none_beside_a_scalar_arm_returns_the_tagged_word,
                   test_copy_of_a_tagged_none_keeps_it,
                   test_copy_of_a_dynamic_word_keeps_it,
@@ -17525,6 +17526,32 @@ def main():
     print(reg({'return_type': 'Int'}))
     print(reg('s'))
     print(reg(3))
+
+main()
+""")
+
+
+def test_fstring_of_a_str_slot_of_a_mixed_dict_is_not_quoted():
+    """`f"{api['base']}_start"` where `api` mixes value kinds (a str, an int, a list):
+    the slot's kind is only known at run time, and the stringify path asked
+    `mojo_dict_repr_slot`, whose str arm is the QUOTED repr -- `'__mgco_gen'_start`.
+    `str()` of a str slot is its own text (`mojo_dict_str_slot`); every other kind keeps
+    its repr spelling. Seen as a compiled-compiler `.ci` with a quoted symbol name."""
+    test_gimple_matches_cpython("gimple_fstring_str_slot_of_mixed_dict", """\
+def mk(flag):
+    api = {'base': '__mgco_gen', 'n': 3}
+    if flag:
+        api['extra'] = [1, 2]
+    return api
+
+def main():
+    api = mk(True)
+    print(f"{api['base']}_start")
+    name = f"{api['base']}_start"
+    print(name == '__mgco_gen_start')
+    print(f"{api['n']}")
+    api2 = mk(False)
+    print(f"{api2.get('base')}_start")
 
 main()
 """)
