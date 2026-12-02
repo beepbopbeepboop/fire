@@ -6096,6 +6096,8 @@ class GimpleGen:
 
     def _dict_val_mixed(self, name: str) -> bool:
         return ginf._dict_val_mixed(self, name)
+    def _param_value_class(self, func_name, param_name) -> str:
+        return ginf.param_value_class(self, func_name, param_name)
     def _dict_val_is_known(self, name: str) -> bool:
         return ginf._dict_val_is_known(self, name)
     def _dict_val_of_expr(self, expr) -> str:

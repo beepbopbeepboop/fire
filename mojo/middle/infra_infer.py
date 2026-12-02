@@ -2310,8 +2310,7 @@ def _plain_word_slot(gen, func, key, pname) -> bool:
     # Call sites that pass BOTH a scalar and a reference (`pick(1, "")`, `pick(1, 0)`,
     # `pick(1, None)`) make the slot the tagged word whatever usage inference typed it:
     # a `char *` inferred from the one str argument is not the slot's kind. (GIR 5c, rule 2.)
-    from mojo.backend_gimple.emit_infra import param_value_class as _pvc
-    if _pvc(gen, _as_str(key), _as_str(pname)) == 'mixed':
+    if gen._param_value_class(_as_str(key), _as_str(pname)) == 'mixed':
         return True
     _reg = getattr(gen, 'func_param_types', None)
     _reg_sig = _reg.get(_as_str(key)) if _reg is not None and hasattr(_reg, 'get') else None

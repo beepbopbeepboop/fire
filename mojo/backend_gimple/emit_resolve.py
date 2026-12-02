@@ -60,6 +60,7 @@ import mojo.backend_gimple.emit_exprs as gex
 # Re-export shared helpers from mojo.middle.resolve_shared via explicit imports.
 # (Was globals().update(dir(_shared)); self-hosted globals() is a
 # weak stub returning NULL — see runtime/fire_runtime.c _globals.)
+from mojo.middle.funcs_shared import _scan_from_imports_flat
 from mojo.middle.resolve_shared import *  # noqa: F401,F403
 from mojo.middle.resolve_shared import (
     _as_assignstmt_node, _as_multiassignstmt_node, _as_str, _as_vardecl_node, _calls_in_stmts, _closure_value_locals,
@@ -4378,7 +4379,7 @@ def _struct_import_hops(gen, module: str, base: str):
         return []
     out = []
     try:
-        _fi = gimple_ctypes._scan_from_imports_flat(_src)
+        _fi = _scan_from_imports_flat(_src)
     except Exception:
         return out
     _j = 0
