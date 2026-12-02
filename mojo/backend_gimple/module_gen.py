@@ -14284,7 +14284,7 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
         self.struct_boxed_fields['ComptimeForStmt'] = {'iterable'}
         self.struct_boxed_fields['ComptimeVarStmt'] = {'value'}
         self.struct_boxed_fields['MatchStmt'] = {'subject'}
-        self.struct_boxed_fields['LambdaExpr'] = {'body'}
+        self.struct_boxed_fields['LambdaExpr'] = {'body', 'return_type'}
         self.struct_boxed_fields['SliceExpr'] = {'obj', 'start', 'stop', 'step'}
         self.struct_boxed_fields['Comprehension'] = {'element', 'value'}
         # `Generator` (fire_compiler.py) — the comprehension's per-`for`-clause
