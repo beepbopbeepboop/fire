@@ -10897,6 +10897,16 @@ static int _slot_eq(int64_t x, int64_t y, int ea, int eb, char ka, char kb)
          * plain integer is never a registered container address, so the probe
          * cannot turn an unequal pair into an equal one. */
         if (x == y) return 1;
+        /* ...and only when one of the words IS one: `mojo_value_eq` answers a
+         * non-container pair THROUGH this function (`_slot_eq`), so calling it
+         * unconditionally here recursed forever on two unequal plain integers
+         * — a stack overflow (SIGSEGV) on `1 != 2` in every `==` between two
+         * erased words (test_container_equality). */
+        if (!(mojo_is_registered_list(x) || mojo_is_registered_dict(x)
+              || mojo_is_registered_set(x)
+              || mojo_is_registered_list(y) || mojo_is_registered_dict(y)
+              || mojo_is_registered_set(y)))
+            return 0;
         return mojo_value_eq(x, y, MOJO_EQ_UNKNOWN);
     case MOJO_EQ_DOUBLE:  return _eq_as_double(x) == _eq_as_double(y);
     case MOJO_EQ_STR:
