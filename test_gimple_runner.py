@@ -16105,6 +16105,7 @@ def main():
                   test_none_representation_stage5c_rules,
                   test_list_remove_absent_value_raises,
                   test_stage5c_bool_identity_and_none_padding,
+                  test_stage5c_mixed_dict_entries,
                   test_none_prints_as_none,
                   test_none_vs_zero_distinguished,
                   test_optional_int_param_none_check_keeps_its_none_arm,
@@ -16675,6 +16676,47 @@ def main():
     print(n in ["a", None], n in ["a"], n in [0, 1], n in [1, None])
     print(n not in ["a", None], n not in ["a"])
     print(f(), g())
+
+main()
+""")
+
+
+def test_stage5c_mixed_dict_entries():
+    """Stage 5c E2: a mixed dict's entry is read by its kind. Truthiness of an empty string
+    or a 0 is False; `d[k] == 1.5` compares a double, not an address; `d.get(k, default)`
+    answers a stored 0 or "" as a hit, not the default."""
+    test_gimple_matches_cpython("gimple_stage5c_mixed_dict_truthiness", """\
+def main():
+    d = {"a": 0, "b": "", "c": [], "d": 1, "e": None, "f": False, "g": "x"}
+    for k in ["a", "b", "c", "d", "e", "f", "g"]:
+        if d[k]:
+            print(k, "truthy")
+        else:
+            print(k, "falsy")
+
+
+main()
+""")
+    test_gimple_matches_cpython("gimple_stage5c_mixed_dict_double_compare", """\
+def main():
+    d = {"a": 0, "b": 1.5}
+    print(d["b"] == 1.5, d["a"] == 0, d["a"] is None)
+    e = {"x": 2.5, "y": 3}
+    print(e["x"] == 2.5, e["y"] == 3)
+
+
+main()
+""")
+    test_gimple_matches_cpython("gimple_stage5c_dict_get_default_stored_zero", """\
+def main():
+    d = {"a": 0, "b": "", "d": 1}
+    print(d.get("d", 9))
+    print(d.get("z", 9))
+    print(d.get("a", 9))
+    print(d.get("b", 9))
+    e = {"a": 0, "b": 1.5}
+    print(e.get("a", 9), e.get("b", 9), e.get("z", 9))
+
 
 main()
 """)

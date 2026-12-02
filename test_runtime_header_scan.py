@@ -759,7 +759,12 @@ def test_every_declaration_is_seen():
     #      one-slot tuples the generic 2-arg chain silently made empty.
     # Box 550 -> 552, word stays 461; total 1009 -> 1011. `--fix` wrote the
     # quoted figures from this scan.
-    for header, want in (('fire_runtime.h', 916),   # --fix writes the live figure
+    for header, want in (('fire_runtime.h', 920),   # --fix writes the live figure
+    # 918 -> 920 (2026-12-02, stage 5c E2): the word-key twins `mojo_dict_get_int_or_kw`
+    # and `mojo_dict_get_or_tagged_kw` of the two defaulted getters.
+    # 916 -> 918 (2026-12-02, stage 5c E2): `mojo_dict_subscript_tagged` (every kind boxed
+    # for an identity or truth test on a dict entry) and `mojo_dict_get_int_or` /
+    # `mojo_dict_get_or_tagged` (d.get(key, default) in one lookup, int and mixed domains).
     # 915 -> 916 (2026-12-01, stage 5c E1): ONE name, `mojo_word_is_bool`, the
     # identity test for `x is True` / `x is False` on a tagged word.
     # 914 -> 915 (2026-12-01, the None test on a dict entry): ONE name,

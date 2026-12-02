@@ -931,7 +931,7 @@ int64_t     mojo_int_of_word(int64_t w);
  * `_int64_may_hold_float`): a fresh kind-'d' box, never freed, whose address
  * is the word. mojo_repr_boxed / mojo_box_double read it back. */
 int64_t     mojo_box_from_double(double v);
-int64_t     mojo_box_from_bool(int64_t v);   /* a bool in a tagged word: renders True/False */
+int64_t     mojo_box_from_bool(int64_t v);
 int64_t     mojo_box_from_str(char *s);      /* a str in a tagged word: a kind-'p' box, renders the string */
 int64_t     mojo_box_from_list(MojoList *l); /* a list/tuple in a tagged word: a kind-'l' box, renders the list repr */
 int64_t     mojo_box_from_bytes(void *b);    /* a bytes value in a tagged word: kind 's', renders the bytes repr (void*: MojoBytes is declared later in this header) */
@@ -1776,6 +1776,8 @@ int64_t     mojo_dict_subscript_int(MojoDict *d, char *key);
 double      mojo_dict_subscript_double(MojoDict *d, char *key);
 char *mojo_dict_subscript_str(MojoDict *d, char *key);
 int64_t     mojo_dict_subscript_boxed(MojoDict *d, char *key);
+int64_t     mojo_dict_get_int_or(MojoDict *d, char *key, int64_t dflt);
+int64_t     mojo_dict_get_or_tagged(MojoDict *d, char *key, int64_t dflt);   /* d.get(key, dflt) on a mixed dict: the entry tagged by kind, or dflt (boxed by its kind) */   /* d.get(key, dflt) on an int-valued dict: the value, or dflt when absent (one lookup) */
 int64_t     mojo_dict_subscript_tagged(MojoDict *d, char *key);   /* d[key] with every kind boxed, for an identity test against None */
 int64_t     mojo_dict_subscript_bytes_boxed(MojoDict *d, MojoBytes *key);
 double      mojo_dict_subscript_bytes_double(MojoDict *d, MojoBytes *key);
@@ -1798,6 +1800,8 @@ int64_t     mojo_dict_get_boxed(MojoDict *d, char *key);
 int64_t     mojo_dict_get_boxed_bytes(MojoDict *d, MojoBytes *key);
 int64_t     mojo_dict_get_boxed_none(MojoDict *d);
 int64_t     mojo_dict_get_boxed_kw(MojoDict *d, int64_t kw);
+int64_t     mojo_dict_get_int_or_kw(MojoDict *d, int64_t kw, int64_t dflt);   /* the word-key twin of mojo_dict_get_int_or */
+int64_t     mojo_dict_get_or_tagged_kw(MojoDict *d, int64_t kw, int64_t dflt);   /* the word-key twin of mojo_dict_get_or_tagged */
 int64_t mojo_dict_slot_kind(MojoDict *d, char *key);
 char *mojo_dict_repr_slot(MojoDict *d, char *key);
 char *mojo_dict_str_slot(MojoDict *d, char *key);

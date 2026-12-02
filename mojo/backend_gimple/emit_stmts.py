@@ -4325,6 +4325,17 @@ def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
         gen._cast_into(zero, 'int64_t', '0')
         gen._binop_into(b, ip, '!=', zero)
         return b
+    # A dict entry read (`if d[k]:`): the untagged read hands a str or a mixed value back as
+    # its bare pointer or word, so truthiness asks the tagged twin (the same entry, every kind
+    # boxed) with mojo_truthy_word. The twin is re-read at once, so the dict is unchanged.
+    _dsrc = (getattr(gen, '_dict_read_src', None) or {}).get(_as_str(val))
+    if _dsrc is not None and gimple_ctypes.TypeLattice.is_word(ctype):
+        _dd, _dk, _dkt = _dsrc
+        _dtw = gen._call_expr('int64_t', 'mojo_dict_subscript_tagged', [('MojoDict *', _dd), (_dkt, _dk)])
+        _dtn = gen._call_expr('int', 'mojo_truthy_word', [('int64_t', _dtw)])
+        _dtb = gen._new_temp('_Bool')
+        gen._binop_into(_dtb, _dtn, '!=', '0')
+        return _dtb
     if gimple_ctypes.TypeLattice.is_word(ctype) and (
             gen._word_is_dyn(val) or val in gen._dyn_word_locals
             or val in getattr(gen, '_cur_untyped_params', ())

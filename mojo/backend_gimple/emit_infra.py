@@ -4062,6 +4062,9 @@ _KW_DICT_FNS = frozenset([
     # The no-default `.get` read (None on a miss, the slot's own word on a
     # hit): its `_kw` twin is the same one-lookup read for an integer key.
     'mojo_dict_get_boxed',
+    # The defaulted `.get` reads taken in one lookup (emit_methods `_ldm_get`): their
+    # `_kw` twins are the same one-lookup reads for an integer key.
+    'mojo_dict_get_int_or', 'mojo_dict_get_or_tagged',
     # `del d[k]`: its miss raises, so it cannot be the defaulted pop. With the
     # twin here a word key keeps the integer/content-key domain the store used.
     'mojo_dict_del_item',

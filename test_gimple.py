@@ -3268,7 +3268,7 @@ def f(d: Dict[Int, Int], i: Int) -> Int:
         t += d.get(i, 0)
     t += d.pop(i)
     return t
-""", must_have=["mojo_dict_set_int_kw (", "mojo_dict_get_int_kw (",
+""", must_have=["mojo_dict_set_int_kw (", "mojo_dict_get_int_or_kw (",
                 "mojo_dict_contains_kw (", "mojo_dict_pop_int_kw ("],
        must_not_have=["= mojo_cstr_or_int_str (", "mojo_cstr_or_int_release ("]), 'dict_int_key_ops_emit_word_key_calls')
 

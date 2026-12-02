@@ -8984,15 +8984,36 @@ static int64_t _dict_slot_tagged(_DictSlot *sl)
             return mojo_box_from_double(mojo_double_from_bits(sl->val));
         case 3:
             return mojo_box_from_bool(sl->val);
+        case 2:
+            return mojo_box_from_str((char *)(intptr_t)sl->val);
         case 4:
             return mojo_box_none();
         default:
-            return mojo_box_int(sl->val);
+            return sl->val;     /* an int is its plain word (a 0 is not None, and mojo_word_is_none says so) */
     }
 }
 
 int64_t mojo_dict_subscript_tagged(MojoDict *d, char *key)
 { return _dict_slot_tagged(_dict_subscr_slot(d, key)); }
+
+/* `d.get(key, default)` on an int-valued dict, in ONE lookup: the stored value on a hit, the
+ * default on a miss. The plain getter answers 0 for a miss and a stored 0 alike, so the
+ * compiled test "is the value 0?" took the default for a stored 0. */
+int64_t mojo_dict_get_int_or(MojoDict *d, char *key, int64_t dflt)
+{
+    _DictSlot *sl = _dict_lookup(d, key);
+    return sl ? sl->val : dflt;
+}
+
+/* `d.get(key, default)` on a MIXED dict, in one lookup: the entry as a tagged word (every kind
+ * that is not a plain int boxed by its own kind, the same word mojo_dict_get_boxed reads), or
+ * `dflt`, which the caller already boxed by ITS kind. A stored None is the None box, so it is
+ * found and returned, not the default. */
+int64_t mojo_dict_get_or_tagged(MojoDict *d, char *key, int64_t dflt)
+{
+    _DictSlot *sl = _dict_lookup(d, key);
+    return sl ? _dict_slot_tagged(sl) : dflt;
+}
 
 /* The None-key subscript (`d[None]`, keykind 3) has no key text to report, so
  * its KeyError says `None` — CPython's own `str(KeyError(None))`. */
@@ -17522,6 +17543,34 @@ int64_t mojo_dict_get_boxed_kw(MojoDict *d, int64_t kw)
         return v;
     }
     return _dict_slot_boxed_or_none(_dict_lookup_ik(d, kw));
+}
+
+/* The word-key twins of the two defaulted getters above: the same three key kinds as
+ * every `_kw` read (a str key, a content key, an integer word). */
+int64_t mojo_dict_get_int_or_kw(MojoDict *d, int64_t kw, int64_t dflt)
+{
+    char *ck; int k = _kw_kind(kw, &ck);
+    if (k == _KW_STR) { return mojo_dict_get_int_or(d, (char *)(intptr_t)kw, dflt); }
+    if (k == _KW_CONT) {
+        int64_t v = mojo_dict_get_int_or(d, ck, dflt);
+        mojo_dict_key_free(ck);
+        return v;
+    }
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    return sl ? sl->val : dflt;
+}
+
+int64_t mojo_dict_get_or_tagged_kw(MojoDict *d, int64_t kw, int64_t dflt)
+{
+    char *ck; int k = _kw_kind(kw, &ck);
+    if (k == _KW_STR) { return mojo_dict_get_or_tagged(d, (char *)(intptr_t)kw, dflt); }
+    if (k == _KW_CONT) {
+        int64_t v = mojo_dict_get_or_tagged(d, ck, dflt);
+        mojo_dict_key_free(ck);
+        return v;
+    }
+    _DictSlot *sl = _dict_lookup_ik(d, kw);
+    return sl ? _dict_slot_tagged(sl) : dflt;
 }
 
 double mojo_dict_get_double_kw(MojoDict *d, int64_t kw)

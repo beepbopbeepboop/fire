@@ -6902,6 +6902,26 @@ def _ldm_get(gen, ov: str, args: list) -> tuple:
     # “A dict's value accessor is guessed from the DEFAULT argument”.
     if not gen._dict_val_is_known(ov) and gimple_ctypes.TypeLattice.is_cstr(default_ty):
         val_type = 'char *'
+    # A MIXED dict with a default: ONE lookup, tagged. The entry is read with every kind boxed
+    # (`mojo_dict_get_or_tagged`), the default boxed by its own kind; a stored 0 or "" is a hit.
+    if (default_val is not None and not key_is_bytes and not gen._is_none_literal(args[0])
+            and gen._dict_val_mixed(ov)):
+        _dbv, _dbt = ginf.box_word_value(gen, args[1], default_ty, default_val)
+        _gt = gen._call_expr('int64_t', 'mojo_dict_get_or_tagged',
+                             [('MojoDict *', ov), (key_type, key_val), ('int64_t', _dbv)])
+        gen._word_mark_boxed(_gt)
+        gen._word_mark_tagged(_gt)
+        gen._word_mark_dyn(_gt)
+        return 'int64_t', _gt
+    # An int-valued dict with an int default: ONE lookup answers the stored value or the default.
+    # The getter-then-test below reads the value 0 as absent, so a stored 0 took the default.
+    if (default_val is not None and not key_is_bytes and not gen._is_none_literal(args[0])
+            and gen._dict_val_is_known(ov) and not gen._dict_val_mixed(ov)
+            and gimple_ctypes.TypeLattice.is_int_word_or_bool(val_type)
+            and gimple_ctypes.TypeLattice.is_int_word_or_bool(default_ty)):
+        _gdv = gen._to_int64(default_ty, default_val)
+        return 'int64_t', gen._call_expr('int64_t', 'mojo_dict_get_int_or',
+                                         [('MojoDict *', ov), (key_type, key_val), ('int64_t', _gdv)])
     # The runtime keeps a bytes key in its own domain, so the VALUE
     # accessor has to be the bytes one too — the `_bytes` suffixed
     # helpers are the only ones that probe that domain at all. Pairing

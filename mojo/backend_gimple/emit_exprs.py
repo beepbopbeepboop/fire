@@ -5352,6 +5352,30 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # `x is True` / `x is False` where x is a TAGGED word (an untyped parameter the
     # call sites box by kind): only a bool box with that payload is True/False, so an
     # int 0 or 1 is not a bool (`0 is False` is False in CPython).
+    # `d[k] == 1.5` / `d[k] != 1.5` on a dict entry: the entry is compared as a box with the
+    # double (its kinds decide, so an int 0 and a 1.5 double are not the same bits). The
+    # untagged read answers a double box as an address, which is why the twin is used.
+    if op in ('==', '!=') and (getattr(gen, '_dict_read_src', None) or {}):
+        _dsrc_l = (gen._dict_read_src or {}).get(_as_str(lv))
+        _dsrc_r = (gen._dict_read_src or {}).get(_as_str(rv))
+        if (_dsrc_l is not None and gimple_ctypes.TypeLattice.is_int_word(lt)
+                and gimple_ctypes.TypeLattice.is_double(rt)):
+            _dd, _dk, _dkt = _dsrc_l
+            _tw = gen._call_expr('int64_t', 'mojo_dict_subscript_tagged', [('MojoDict *', _dd), (_dkt, _dk)])
+            _bx = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', rv)])
+            _eqn = gen._call_expr('int', 'mojo_box_eq', [('int64_t', _tw), ('int64_t', _bx)])
+            _eqr = gen._new_temp('_Bool')
+            build.assign(gen, f'{_eqr}', f'{_eqn} {"!= 0" if op == "==" else "== 0"}')
+            return '_Bool', _eqr
+        if (_dsrc_r is not None and gimple_ctypes.TypeLattice.is_int_word(rt)
+                and gimple_ctypes.TypeLattice.is_double(lt)):
+            _dd, _dk, _dkt = _dsrc_r
+            _tw = gen._call_expr('int64_t', 'mojo_dict_subscript_tagged', [('MojoDict *', _dd), (_dkt, _dk)])
+            _bx = gen._call_expr('int64_t', 'mojo_box_from_double', [('double', lv)])
+            _eqn = gen._call_expr('int', 'mojo_box_eq', [('int64_t', _bx), ('int64_t', _tw)])
+            _eqr = gen._new_temp('_Bool')
+            build.assign(gen, f'{_eqr}', f'{_eqn} {"!= 0" if op == "==" else "== 0"}')
+            return '_Bool', _eqr
     if op in ('is', 'is not') and (isinstance(left_node, gimple_ctypes.BoolLiteral)
                                    != isinstance(right_node, gimple_ctypes.BoolLiteral)):
         _arm_b = _lbt_tagged_bool_identity(gen, op, left_node, lt, lv, right_node, rt, rv)

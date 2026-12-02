@@ -1410,3 +1410,19 @@ int was not boxed by a tagged parameter. The probe battery's `describe` is OK an
 Tests: `test_gimple_runner.py` 704/0 (`gimple_stage5c_none_default_pad`,
 `gimple_stage5c_bool_identity_tagged`), `test_gimple.py` 481/0, lint, `test_pydiff_ratchet`
 187/0, header census 916, `stdlib-syntax` passes.
+
+**E2 landed (2026-12-02).** A MIXED dict's entry is read by its kind. `d[k]` truthiness of a
+str or a 0 goes through the tagged twin (`mojo_dict_subscript_tagged`, every kind boxed; a str
+slot boxed as a str box) with `mojo_truthy_word`. `d[k] == 1.5` compares the entry's double box
+with the literal's (`mojo_box_eq`), not the address the untagged read gives. `d.get(k, default)`
+is one lookup: `mojo_dict_get_or_tagged` on a mixed dict (default boxed by its own kind),
+`mojo_dict_get_int_or` on a known integer dict; both have `_kw` twins for integer keys, so the
+int-key form stays word-keyed. A stored 0 or "" is a hit. Corpus OK 198 (from 196), none that
+was OK is non-OK; `containers/15`, `containers/17` are now OK. Tests: `test_gimple_runner.py`
+707/0 (`gimple_stage5c_mixed_dict_*`), `test_gimple.py` 481/0 (one expectation moved to
+`mojo_dict_get_int_or_kw`, the defaulted getter), header census 920, lint and pydiff ratchet
+pass, `stdlib-syntax` passed on the previous tree.
+
+**Plan status.** A, B, C, D, E1, E2 are landed. F (the owner's `make bootstrap`) is not an
+agent's to run. The triage in E lists the other 74 WRONG programs, which are outside the None
+representation and belong to their own docs.
