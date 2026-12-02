@@ -18315,17 +18315,57 @@ void setattr(int obj, int attr, int value) {
  * strings and double bits compare by content and value, a tuple elementwise, and an int by its
  * word. The raw-word compare this replaces ordered strings and tuples by address. The first of
  * equal maxima/minima wins, as in Python. */
+/* One slot as a double, by its OWN kind: `mojo_list_get_double` reinterprets
+ * the bits, which is only right for a 'd' slot. A mixed int/float list
+ * (`max([2, 2.0])`) is numerically orderable in Python even though its slots
+ * do not share a kind, and comparing the 2.0 slot's IEEE bits as an int64_t
+ * answered 2.0's bit pattern (4611686018427387904) as the maximum. */
+static double _mojo_slot_as_double(MojoList *l, int64_t i, const char *ks)
+{
+    if (ks && ks[i] == MOJO_KIND_DOUBLE) return mojo_double_from_bits(l->data[i]);
+    if (ks && ks[i] == MOJO_KIND_BOOL) return (double)(l->data[i] != 0);
+    return (double)l->data[i];
+}
+
 static int64_t _mojo_extreme_k(MojoList *l, int want_max, int kind)
 {
     if (!l || l->len == 0) return 0;
-    if (kind == 0) kind = _mojo_sort_kind(l, 0);
-    if (kind == 0) kind = MOJO_KIND_INT;   /* mixed kinds: an int compare, as before */
-    int64_t m = l->data[0];
-    for (int64_t i = 1; i < l->len; i++) {
-        int c = _mojo_sort_cmp_at(l->data[i], m, kind, 0);
-        if (want_max ? c > 0 : c < 0) m = l->data[i];
+    const char *ks = mojo_list_get_kinds(l);
+    int mixed_num = 0;
+    if (kind == 0) {
+        kind = _mojo_sort_kind(l, 0);
+        if (kind == 0) {
+            /* Mixed kinds. When every slot is an int/bool/double this is a
+             * numerically orderable list and the per-slot numeric compare
+             * below is Python's answer; anything else (a str beside an int)
+             * is a TypeError in Python, and the old raw-int compare at least
+             * keeps the pre-existing lenient behaviour. */
+            if (ks) {
+                mixed_num = 1;
+                for (int64_t i = 0; i < l->len; i++) {
+                    char c = ks[i] ? ks[i] : MOJO_KIND_INT;
+                    if (c != MOJO_KIND_INT && c != MOJO_KIND_BOOL && c != MOJO_KIND_DOUBLE) {
+                        mixed_num = 0;
+                        break;
+                    }
+                }
+            }
+            if (!mixed_num) kind = MOJO_KIND_INT;
+        }
     }
-    return m;
+    int64_t best = 0;
+    for (int64_t i = 1; i < l->len; i++) {
+        int c;
+        if (mixed_num) {
+            double da = _mojo_slot_as_double(l, i, ks);
+            double db = _mojo_slot_as_double(l, best, ks);
+            c = da < db ? -1 : (da > db ? 1 : 0);
+        } else {
+            c = _mojo_sort_cmp_at(l->data[i], l->data[best], kind, 0);
+        }
+        if (want_max ? c > 0 : c < 0) best = i;
+    }
+    return l->data[best];
 }
 
 static int64_t _mojo_extreme(MojoList *l, int want_max) { return _mojo_extreme_k(l, want_max, 0); }

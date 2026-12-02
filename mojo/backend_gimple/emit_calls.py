@@ -6147,6 +6147,25 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             'int64_t', 'mojo_pow_mod',
             [('int64_t', bv), ('int64_t', ev), ('int64_t', mv)])
 
+    # pow(int, non-negative int) is an INTEGER in Python; the libc
+    # `pow(double, double)` `_KNOWN_SIGS` entry below answered a double, so
+    # `print(pow(2, 10))` printed `1024.0` (min/minmax_args). mojo_ipow is the
+    # same repeated-squaring loop the `**` operator already uses; it is only
+    # valid for a non-negative exponent (a negative one is a FLOAT in Python,
+    # `pow(2, -1) == 0.5`, which the double path below still answers). Bind
+    # the exponent node ONCE: it is a literal here, but the check must not
+    # depend on that by re-reading a side-effecting expression.
+    if (fname_raw == 'pow' and len(node.args) == 2
+            and isinstance(node.args[1], gimple_ctypes.IntLiteral)
+            and node.args[1].value >= 0):
+        _pb, _pv = gen.lower_expr(node.args[0])
+        if _pb in ('int64_t', 'int', '_Bool') or gimple_ctypes.TypeLattice.is_int_word(_pb):
+            _pe = gen.lower_expr(node.args[1])
+            return 'int64_t', gen._call_expr(
+                'int64_t', 'mojo_ipow',
+                [('int64_t', gen._to_int64(_pb, _pv)),
+                 ('int64_t', gen._to_int64(_pe[0], _pe[1]))])
+
     # hash(x): was previously only a bare, never-defined forward
     # declaration (`_util_pairs`'s preamble stub) — compiled fine but
     # failed to LINK ("undefined symbols: _hash") the instant anything
@@ -13383,6 +13402,22 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     if (fname_raw in ('min', 'max') and arg_pairs
             and all(t in _NUM for t, _ in arg_pairs)):
         op = '<' if fname_raw == 'min' else '>'
+        # A DOUBLE argument makes the whole comparison (and the answer) a
+        # float: Python's `min(3, 2.5)` is 2.5, and comparing the double's
+        # IEEE bits as an int64_t ordered every negative float after every
+        # positive one. The int fold below truncated it to `2`. Promote
+        # every operand the same way the ordinary binary-op tail does
+        # (int → double is exact up to 2**53) and return a double.
+        if any(t in gimple_ctypes._FLOAT_TYPES for t, _ in arg_pairs):
+            def _as_dbl(t, v):
+                _v = _as_str(v)
+                return _v if gimple_ctypes.TypeLattice.is_double(t) else gen._cast('double', _v)
+            acc = _as_dbl(_as_str(arg_pairs[0][0]), arg_pairs[0][1])
+            for _ap in arg_pairs[1:]:
+                bv = _as_dbl(_as_str(_ap[0]), _ap[1])
+                cond = gen._binop('_Bool', _as_str(acc), f"{op}", f"{bv}")
+                acc = gen._new_val('double', f'{cond} ? {_as_str(acc)} : {bv}')
+            return 'double', acc
         def _as_i64(t, v):
             # `_as_str(v)`: `v` is a C-expr string, but reading it out of the
             # 2-tuple (`arg_pairs[k][1]`) re-boxes the slot to int64_t on the

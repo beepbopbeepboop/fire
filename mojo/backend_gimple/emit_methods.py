@@ -6150,6 +6150,43 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             _bsub_bp = gen._new_val('MojoBytes *', f"{ov}->_data")
             return gen._lower_bytes_method(_bsub_bp, method, node.args, node.kwargs)
 
+    # ── UNBOUND BUILTIN-TYPE method call: `str.lower(s)`, `list.append(l, x)` ──
+    # Python's `TypeName.method` is a plain function whose first parameter is
+    # `self`, so `str.lower(s)` and `s.lower()` must lower to the same call.
+    # Without this arm the TYPE name lowered as a value (`str` is in
+    # `BUILTIN_VALUE_MAP`, so `_funcptr_mojo_str`) and the member read fell to
+    # the dynamic-dispatch stub, which answers 0: `sorted(words, key=str.lower)`
+    # built an all-zero key list and returned the input order, exit 0 (the
+    # c-analyzer corpus's strings/30_string_compare_sort row). Delegating to
+    # the same `_lower_<kind>_method` a DIRECT call on the first argument uses
+    # keeps one lowering for both spellings — no second copy to drift.
+    if (isinstance(func.obj, gimple_ctypes.IdentExpr)
+            and getattr(node, 'args', None)
+            and func.obj.name in ('str', 'bytes', 'bytearray', 'list', 'dict',
+                                  'set', 'frozenset', 'tuple')
+            and func.obj.name not in gen.var_types
+            and func.obj.name not in gen.struct_field_types
+            and func.obj.name not in gen.imported_symbols):
+        _ub_t, _ub_v = gen.lower_expr(node.args[0])
+        _ub_rest = list(node.args[1:])
+        _ub_kw = getattr(node, 'kwargs', None) or []
+        _ub_name = _gmm_as_str(func.obj.name)
+        if _ub_name == 'str':
+            if gimple_ctypes.TypeLattice.is_word(_ub_t):
+                _ub_v = gen._cast('char *', _ub_v)
+            return gen._lower_str_method(_ub_v, _gmm_as_str(method), _ub_rest, _ub_kw)
+        if _ub_name in ('bytes', 'bytearray'):
+            if gimple_ctypes.TypeLattice.is_word(_ub_t):
+                _ub_v = gen._coerce_to_type('int64_t', 'MojoBytes *', _ub_v)
+            return gen._lower_bytes_method(_ub_v, _gmm_as_str(method), _ub_rest, _ub_kw)
+        if _ub_name == 'dict':
+            return gen._lower_dict_method(_ub_v, _gmm_as_str(method), _ub_rest)
+        if _ub_name in ('set', 'frozenset'):
+            return gen._lower_set_method(_ub_v, _gmm_as_str(method), _ub_rest)
+        # list / tuple: one MojoList lowering serves both (`.count`/`.index`
+        # are the tuple methods, and a tuple value IS a MojoList here).
+        return gen._lower_list_method(_ub_v, _gmm_as_str(method), _ub_rest, _ub_kw)
+
     # ── Class/static method call: ClassName.method(args) → ClassName_method(args) ──────
     # Must intercept BEFORE the opaque-int coerce below, which would misidentify
     # 'join' as a string method and corrupt the class ref.

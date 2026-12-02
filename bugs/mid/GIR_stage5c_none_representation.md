@@ -1429,8 +1429,11 @@ representation and belong to their own docs.
 
 `stdlib-syntax` re-run on the committed tree (after the `_kw` twins, 2026-12-02): passes.
 
-**Remaining corpus work, decomposed (2026-12-02).** The 90 non-OK programs (74 WRONG, 14 CRASH,
-2 ERROR) are split by class into their own docs, none of them a None-representation problem:
-`CODEGEN_pydiff_funcs.md` (24), `_containers` (18), `_params` (14), `_classes` (12), `_flow` (13),
-`_strings` (8), `_min` (1). Each lists the programs with their first differing line. Subpart F,
-the owner's `make bootstrap`, is still to be run by the owner.
+**Remaining corpus work, decomposed (re-measured 2026-12-02).** The non-OK programs are split
+by class into their own docs, none of them a None-representation problem, each listing its
+programs with their first differing line and re-tabulated from the current run:
+`CODEGEN_pydiff_funcs.md` (20), `_containers` (16), `_params` (14), `_classes` (12), `_flow`
+(12), `_strings` (7). The counts are per doc and go stale with every fix — the docs' own tables
+are the census. The former `_min` doc (one program) is gone: `min/minmax_args.py` passes after
+the mixed int/float `min`/`max` and integer-`pow` fixes. Subpart F, the owner's `make
+bootstrap`, is still to be run by the owner.
