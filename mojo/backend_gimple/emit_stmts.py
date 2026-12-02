@@ -1515,6 +1515,16 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # is exactly the "evaluate the RHS once" snapshot Python takes.
             _pairs = []
             for _rhs in node.value.elements:
+                if gen._is_none_literal(_rhs):
+                    # `x, y, z = (0, "", None)`: the None slot binds the
+                    # shared None BOX — the same value a single `z = None`
+                    # does — so `z is None` asks the box's kind and `print(z)`
+                    # spells `None`. Binding the bare 0 word (which is also
+                    # the integer 0) made the identity test False and printed
+                    # `0` (containers/23).
+                    _pairs.append(('int64_t', gen._call_expr(
+                        'int64_t', 'mojo_box_none', [])))
+                    continue
                 _et, _ev = gen.lower_expr(_rhs)
                 _ev = gen._ensure_local(_et, _ev)
                 _pairs.append((_et, _ev))
