@@ -4429,6 +4429,10 @@ def _restore_isinstance_narrowings(gen, saved: dict) -> None:
 
 
 def _gen_stmt_IfStmt(gen, node):
+    # A plain `if` on a GPU target query is a host constant: lower it as the
+    # comptime branch it is, so the dead arm (GPU asm) is never emitted.
+    if ginf.is_gpu_target_query_condition(node.condition):
+        return gen._gen_stmt_ComptimeIfStmt(node)
     # Handle pattern match if: if case pattern = value:
     cond = node.condition
     if type(cond).__name__ == 'MatchCaseIf' or getattr(getattr(cond, '__class__', None), '__name__', '') == 'MatchCaseIf':

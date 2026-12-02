@@ -11614,6 +11614,16 @@ def _gen_print(gen, args: list, kwargs: list = None):
 _GPU_TARGET_QUERY_MODULE = 'std.sys.info'
 
 
+def _defining_module_of(gen, module: str, name: str) -> str:
+    """The module that DEFINES top-level `name` when `from <module> import name`
+    names a package that only re-exports it (`std.sys` re-exporting
+    `is_nvidia_gpu` from `std.sys.info`). Falls back to `module` when the re-export
+    walk finds no home, so a name the walk cannot place keeps its import spelling."""
+    import mojo.middle.funcs_shared as _fn
+    home = _fn._find_symbol_home_module(gen, module, name, 'fn', want_abs=True)
+    return home if home else module
+
+
 def _comptime_call_hook(gen):
     """Build the call hook for comptime_eval.eval_const_int: fold a call to
     an *imported* function by running it at compile time as cached machine
@@ -11626,7 +11636,7 @@ def _comptime_call_hook(gen):
     def hook(name, argvals):
         if not argvals and _is_gpu_target_query_false(name):
             _imported_from = (gen.imported_symbols.get(name) or {}).get('module')
-            if _imported_from == _GPU_TARGET_QUERY_MODULE:
+            if _imported_from is not None and _defining_module_of(gen, _imported_from, name) == _GPU_TARGET_QUERY_MODULE:
                 return 0
         cache = getattr(gen, '_comptime_call_hook_cache', None)
         if cache is None:
@@ -11689,6 +11699,16 @@ def _is_gpu_target_query_false(name) -> bool:
     answers False."""
     return (name in _GPU_TARGET_QUERY_FALSE
             or name.startswith(_GPU_TARGET_QUERY_PREFIXES))
+
+
+def is_gpu_target_query_condition(node) -> bool:
+    """Is `node` a zero-arg GPU target query call (`is_amd_gpu()`)? Such a call is a
+    host constant, so an `if` on it is a compile-time branch even when it is written
+    as a plain `if` (std/_gpu/intrinsics.mojo's `get_ib_sts`). The hook still decides
+    whether the call really is the stdlib's query: an unconfirmed one stays unknown and
+    is emitted as the runtime branch it always was."""
+    return (isinstance(node, gimple_ctypes.CallExpr) and isinstance(node.func, gimple_ctypes.IdentExpr)
+            and not node.args and not node.kwargs and _is_gpu_target_query_false(node.func.name))
 
 
 def _conformance_trait_bases_from_source(gen):

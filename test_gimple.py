@@ -17137,6 +17137,44 @@ def main():
     _run_isolated(_test_comptime_dead_gpu_arm_pruned_in_instance,
                   'gate_stdlib_syntax_comptime_gpu_arm_pruned')
 
+    # The same pruning for a PLAIN `if` on a GPU target query, through the
+    # re-export: std.sys exports is_amd_gpu from std.sys.info, and the arm's
+    # AMD asm must not reach the host build (it broke std/_gpu/intrinsics.mojo's
+    # dylib: "unexpected token in argument list" from the assembler).
+    def _test_plain_if_gpu_query_arm_pruned():
+        global _PASS, _FAIL
+        name = "gate_stdlib_syntax_plain_if_gpu_arm_pruned"
+        try:
+            c_src = stdlib_unit_emits("""\
+from std.sys import is_amd_gpu, inlined_assembly
+
+def get_ib() -> Int32:
+    if is_amd_gpu():
+        return inlined_assembly[
+            "s_getreg_b32 $0, hwreg(HW_REG_IB_STS);",
+            Int32,
+            constraints="=r",
+            has_side_effect=True,
+        ]()
+    return 0
+
+def main():
+    print(get_ib())
+""")
+        except Exception as e:
+            print(f"FAIL  {name}: {type(e).__name__}: {e}")
+            _FAIL += 1
+            return
+        if 's_getreg_b32' not in c_src:
+            print(f"PASS  {name}")
+            _PASS += 1
+        else:
+            print(f"FAIL  {name}: the AMD arm's asm was emitted on the host build")
+            _FAIL += 1
+
+    _run_isolated(_test_plain_if_gpu_query_arm_pruned,
+                  'gate_stdlib_syntax_plain_if_gpu_arm_pruned')
+
     # gate-stdlib-syntax (class 2): a bare `List(...)` is the container
     # constructor with its element type inferred from the argument, so every
     # form must be a `MojoList *`. It used to reach `_lower_opaque_ctor`'s
