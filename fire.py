@@ -1328,7 +1328,7 @@ def build_executable(input_file: str, src: str, output: str = None,
                     lib_dir = os.path.dirname(lib_dir)
             py_lib = matches[0] if matches else ""
 
-            py_ldflags = [f"-L{configdir}", "-ldl", py_lib]
+            py_ldflags = [f"-L{configdir}", "-ldl", py_lib, "-lm"]
             if _IS_DARWIN:
                 py_ldflags.append("-framework")
                 py_ldflags.append("CoreFoundation")
@@ -1405,6 +1405,25 @@ def build_executable(input_file: str, src: str, output: str = None,
         # either way, and the directory is named `.`+stem+`.build` so what is
         # left is visible and attributable.
         shutil.rmtree(scratch, ignore_errors=True)
+
+
+def closure_has_stub_definition(c_code):
+    """True when a generated `.ci` artifact defines a weak "unavailable in
+    compiled mode" stub: a function whose definition line carries the
+    `mojo_print ((char *)"<name>: unavailable in compiled mode` body.
+
+    The match is on a stub DEFINITION, not on the bare phrase. The phrase also
+    appears as text in every closure that contains this file (its own string
+    literals land in the artifact's `_slit_N` string pool) and in embedded
+    docstrings; neither is a stub a call can reach. Every emitter writes a stub
+    as one line that begins with `__attribute__((weak))`, which is what the
+    `.*` anchors on, and a `_slit` or docstring line has no such prefix. One
+    regex search is a single pass over the artifact and does not split it into
+    a 120 MB line list."""
+    return re.search(
+        r'__attribute__\(\(weak\)\).*mojo_print ?\(\(char \*\)"[^"\n]*: '
+        r'unavailable in compiled mode', c_code) is not None
+
 
 def main():
     # Pull -O*/-g* codegen flags and --backend out of argv first so they
@@ -1754,6 +1773,16 @@ def main():
         f_out.write(c_code)
         f_out.close()
         print("✓ Generated " + basename + ".ci", file=sys.stderr)
+        # A weak "unavailable in compiled mode" stub is the emitter's
+        # by-design degrade for a call it cannot lower. It is invisible in the
+        # artifact's verdict: the dump exits 0 and prints only the line above,
+        # while every CALLER of the dump (bootstrap's stage2/stage3 binaries
+        # above all) links against the stub and reads its `0`. So the one
+        # place that knows the artifact also knows this, and says it: the
+        # bootstrap jobs' `reject=CLOSURE_INCOMPLETE` matches this line.
+        if closure_has_stub_definition(c_code):
+            print("closure: " + basename + ".ci carries an unavailable in "
+                  "compiled mode stub", file=sys.stderr)
         return
 
     # If --dump requested, generate .tok, .ast, .ci, .pyi files

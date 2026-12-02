@@ -79,7 +79,7 @@ def ellipsis_refusal(node):
 # honest "unsupported" rather than a silent zero.
 
 # Integer type constructors -> their width/signedness. Mirrors
-# formal.types.TYPE_NAMES, which is the authority; this is the subset that is
+# formal.type_vocab.TYPE_NAMES, which is the authority; this is the subset that is
 # meaningful as a *value* conversion.
 INT_TYPE_CTORS = {
     "int": (64, False), "Int": (64, True),
@@ -98,7 +98,7 @@ IDENTITY_TYPE_CTORS = ("String", "str", "StringLiteral", "StringSlice",
 # a name of its own because `String(s)` is a char * — which is a fact a caller
 # can act on (print formats it with %s) — while `Pointer(p)` is a word, and
 # treating the two alike would mean handing printf an address to dereference.
-# The same list as formal.types.STRING_TYPE_NAMES, named here so this module
+# The same list as formal.type_vocab.STRING_TYPE_NAMES, named here so this module
 # does not have to import types to say it.
 STRING_TYPE_CTORS = ("String", "str", "StringLiteral", "StringSlice")
 
@@ -1107,6 +1107,28 @@ def call_lowers_as_framed_construction(callee: str, structs: dict, nargs: int,
     if type_constructor_prefers_local_struct(callee, structs, nargs):
         return True
     return type_constructor_kind(callee) is None
+
+
+def call_lowers_as_heap_container(callee: str, structs: dict) -> bool:
+    """Whether a call to `callee` produces a heap-allocated container.
+
+    This is the build-pass mirror of the emitter's decision to lower a list/
+    tuple/dict construction as a heap-allocated container. The emitters will
+    allocate the container on the heap and return a pointer to it.
+
+    A call lowers as a heap container when:
+      - The callee is a builtin container type: List, Tuple, Dict, Set
+      - OR the callee is a list/tuple/dict display (handled in the emitter)
+    
+    This is asked by `_frame_return_status` to decide if a function's return
+    value should be a heap-allocated container rather than a frame address.
+    """
+    # Builtin container types that produce heap containers
+    if callee in ("List", "list", "Tuple", "tuple", "Dict", "dict", "Set", "set"):
+        return True
+    # List/tuple/dict displays are not CallExprs - they're ListExpr/TupleExpr/DictExpr
+    # so they don't reach here. The emitter handles them separately.
+    return False
 
 
 def type_constructor_prefers_local_struct(callee_name: str, structs: dict,

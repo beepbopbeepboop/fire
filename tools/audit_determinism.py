@@ -44,8 +44,23 @@ Patterns, worst first:
                 values with no runtime marker, so mojo_isinstance cannot
                 answer and returns 0: the test is ALWAYS FALSE self-hosted.
 
+  GET-NONE      `x = d.get(k)` (one argument) whose result is later tested
+                `x is None` / `x is not None` / `not x` / `if x`, or
+                `d.get(k) is None`. On a MISS the self-hosted binary returns
+                the shared None box, a NON-ZERO word, so every such test
+                reads a miss as a hit and the code goes on to use the box.
+                Fix: `k in d` then `d[k]`.
+
+  OPT-RETURN    an UNANNOTATED function with both `return None` (or a bare
+                `return`) and `return <value>`. The compiled return slot is
+                an untyped word, so `None` is the None box and a caller's
+                `r is not None` is true for a miss. Fix: annotate the return
+                (`-> Struct`, `-> tuple[str, str] | None`) so a miss is NULL.
+                (The same applies to the GimpleGen wrapper method.)
+
 Usage: tools/audit_determinism.py [files...]   (default: the compiler sources)
 """
+import ast
 import os
 import re
 import sys
@@ -100,11 +115,95 @@ def audit(paths):
     return hits
 
 
+def _is_get1(n):
+    """`<expr>.get(k)` with exactly one positional argument and no default."""
+    return (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+            and n.func.attr == 'get' and len(n.args) == 1 and not n.keywords)
+
+
+def _shallow(fn):
+    """Every node of `fn`'s own body, not descending into nested defs/lambdas
+    (those are audited as functions in their own right)."""
+    stack = list(fn.body)
+    while stack:
+        n = stack.pop()
+        yield n
+        for c in ast.iter_child_nodes(n):
+            if not isinstance(c, (ast.FunctionDef, ast.AsyncFunctionDef,
+                                  ast.Lambda, ast.ClassDef)):
+                stack.append(c)
+
+
+def _is_none_const(n):
+    return isinstance(n, ast.Constant) and n.value is None
+
+
+def audit_ast(paths):
+    """GET-NONE and OPT-RETURN: shapes that need the statement structure."""
+    hits = {}
+
+    def add(kind, rel, lines, n):
+        text = lines[n - 1].rstrip()[:130] if 0 < n <= len(lines) else ''
+        hits.setdefault(kind, []).append((rel, n, text))
+
+    for rel in paths:
+        p = os.path.join(HERE, rel)
+        if not os.path.exists(p):
+            continue
+        text = open(p, encoding='utf8').read()
+        lines = text.split('\n')
+        try:
+            tree = ast.parse(text)
+        except SyntaxError:
+            continue
+        for fn in ast.walk(tree):
+            if not isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            body = list(_shallow(fn))
+            if fn.returns is None:
+                has_none = has_val = False
+                for n in body:
+                    if isinstance(n, ast.Return):
+                        if n.value is None or _is_none_const(n.value):
+                            has_none = True
+                        else:
+                            has_val = True
+                if has_none and has_val:
+                    add('OPT-RETURN', rel, lines, fn.lineno)
+            gets = {}
+            for n in body:
+                if (isinstance(n, ast.Assign) and len(n.targets) == 1
+                        and isinstance(n.targets[0], ast.Name)
+                        and _is_get1(n.value)):
+                    gets[n.targets[0].id] = n.lineno
+            seen = set()
+            for n in body:
+                line = None
+                if (isinstance(n, ast.Compare) and len(n.ops) == 1
+                        and isinstance(n.ops[0], (ast.Is, ast.IsNot))
+                        and _is_none_const(n.comparators[0])):
+                    left = n.left
+                    if _is_get1(left) or (isinstance(left, ast.Name) and left.id in gets):
+                        line = n.lineno
+                elif (isinstance(n, ast.UnaryOp) and isinstance(n.op, ast.Not)
+                        and isinstance(n.operand, ast.Name) and n.operand.id in gets):
+                    line = n.lineno
+                elif (isinstance(n, ast.If) and isinstance(n.test, ast.Name)
+                        and n.test.id in gets):
+                    line = n.lineno
+                if line is not None and line not in seen:
+                    seen.add(line)
+                    add('GET-NONE', rel, lines, line)
+    return hits
+
+
 def main(argv):
     paths = argv or DEFAULT
     hits = audit(paths)
-    order = ['TUPLE-KEY', 'TUPLE-IN', 'ID-KEY', 'GENEXPR', 'UNPACK',
-             'ISINSTANCE-SCALAR', 'SORT', 'SET-ITER']
+    for _k, _rows in audit_ast(paths).items():
+        hits.setdefault(_k, []).extend(_rows)
+    order = ['GET-NONE', 'OPT-RETURN', 'TUPLE-KEY', 'TUPLE-IN', 'ID-KEY',
+             'GENEXPR', 'UNPACK', 'ISINSTANCE-SCALAR', 'SORT', 'SET-ITER']
     total = 0
     for kind in order:
         rows = hits.get(kind, [])

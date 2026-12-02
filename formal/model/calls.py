@@ -544,7 +544,8 @@ class ValueKinds:
                  callee_returns_value=None, callee_returns_none=None,
                  float_names=(), bool_names=(),
                  callee_is_bool=None, deref_kind=None,
-                 pointer_pointee_kind=None, callee_returned_parameter=None):
+                 pointer_pointee_kind=None, callee_returned_parameter=None,
+                 functions=None):
         self._int_names = frozenset(int_names)
         self._fn = fn
         self._string_names = frozenset(string_names)
@@ -568,6 +569,8 @@ class ValueKinds:
         self._param_kind = param_kind or (lambda name: None)
         self._slot_key = slot_key or (lambda expr: None)
         self._declared_kind = declared_kind or (lambda expr: None)
+        # Functions defined in this module (for closure detection)
+        self._functions = functions or {}
         # The hook that answers what a DEREFERENCE yields, and it is the one
         # kind question a load cannot answer from its own shape: a `p.value()`
         # is one word whether the pointee is an `Int64` or a `Float64`, so the
@@ -1057,7 +1060,7 @@ class ValueKinds:
 
         The vocabulary test `_param_list`'s parameter seeding uses — `int_names`
         and `string_names` are the build's own annotation vocabularies, read
-        from `formal/types.py` by both backends — and it answers None for
+        from `formal/type_vocab.py` by both backends — and it answers None for
         everything else, which is the safe direction: a container annotation
         (`List[Int]`), a `-> T` return type in a position that is not a
         declared type, and a name that is not in either vocabulary leave the
@@ -2152,6 +2155,10 @@ class ValueKinds:
         kind = self.locals.get(name)
         if kind is not None:
             return kind
+        # Check if this name is a function defined in this module
+        if name in self._functions:
+            # Plain function reference -> raw function pointer (not a closure)
+            return FUNCTION_PTR_KIND
         # A MODULE GLOBAL this function does not bind. Its value's shape is
         # stated at module level, in the slot's own initializer, and a use site
         # has nothing else to go on — so without this a container global is an
@@ -2244,6 +2251,9 @@ class ValueKinds:
             if e.op in ("*", "**"):
                 return None              # *args / **kwargs have no single kind
             return self.kind_of(e.operand)
+        if isinstance(e, F.LambdaExpr):
+            # A lambda expression evaluates to a closure (function pointer + environment)
+            return CLOSURE_KIND
         if isinstance(e, F.BinaryOp):
             if e.op in _COMPARISON_OPS or e.op in ("and", "or"):
                 return INT_KIND          # a comparison or a bool is 0/1

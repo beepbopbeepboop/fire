@@ -1,0 +1,446 @@
+# GIR: the self-hosted compiler's output diverges from the reference's
+
+Found 2026-11-25 while making `selfhost` (the gate job) green. The binary now builds, links,
+starts and exits 0 on a program, and writes valid UTF-8; its `.ci` is still not the reference's.
+Every item below was measured with `tools/selfhost_probe.py` (build once, probe in seconds, diff each
+probe against `python3 fire.py --dump-full`) and `lldb`.
+
+## Measured divergences
+
+2026-11-25, first measurement (binary at `51a54776f`): 36 diff lines on `x = 1; print(x)`, 51 on `def g(a): return a + 1`,
+178 on the f-string program. ROOT CAUSE of most of it, found and fixed the same day (`codegen: mod.Class.method(args)
+through a module alias`, two commits): `gimple_ctypes.TypeLattice.<predicate>(x)` (about 2,600 call sites after the stage-4
+codemod) was lowered to the unknown-method stub, so every type predicate was false in the compiled compiler. The closure's
+stubbed calls went from 2,941 to 611.
+
+Second measurement (binary built after that fix; probes `/tmp/shb/p/*.mojo`, `tools/selfhost_probe.py probe -v`): `x = 1;
+print(x)` differs in 11 lines (the two-space indent of `mojo_print`/`mojo_cstr_or_int_release` statements, below),
+`def g(a): return a + 1` in 45, the f-string program in 135. What is left:
+1. (Narrowed 2026-11-26, lldb on `/tmp/shb3/mojo_selfhost`: `_param_ctype` is called three times for `g`'s parameter `a`; the first
+   call, from `free_func_param_ctypes`, answers `"int64_t"` (the miss path: `gen._resolve_type(None)`), and the second and
+   third, from `gmp_infer_return_types` and `free_func_param_ctypes` again, answer a STATIC EMPTY STRING. The read is
+   `mojo_dict_get_int (gen->_inferred_param_types, 'g')` then `mojo_dict_subscript_str (_ipt_fn, 'a')`, both correct as
+   emitted, so `_inferred_param_types['g']['a']` was WRITTEN as `''` by a pass between the first and second call. Find the
+   writer (`grep "_inferred_param_types\[" mojo/`: `_gmi_apply_call_site_param_evidence`, `_reconcile_param_container_kinds`,
+   the Pass 1.x `_infer_param_types` loop at `module_gen.py:17230`) with an lldb watchpoint on the dict slot, or by
+   breaking `mojo_dict_set_str` with `pname == 'a'`.)
+   Lead: the first `_param_ctype` call's `param_aug_rebinding_ctype` returns a non-NULL HEAP pointer (lldb `finish` on
+   `mojo_middle_funcs_shared_param_aug_rebinding_ctype_48f492.part.0`: x0 = 0x...504b0) for a parameter with no rebinding,
+   where the reference returns None; `_param_ctype` then does `if _aug_wide is not None: ctype = _aug_wide`. A function
+   returning `None` beside a string in a `str | None` signature is the shape stage 5c's rule 1 says is NULL; check what
+   it returns (the None box, or a stale string).
+   A function header and prototype with BLANK parameter types and a zero overload hash: `int64_t g_000000 ( a)` where the reference
+   has `int64_t g_9f63a2 (int64_t a)`; the call site names the same `g_000000 (3)`. `_signature_ctypes` returns a one-element list
+   holding `''` (lldb: `mojo_list_get_str(result, 0)` is `""`), `_param_ctype` itself answers `int64_t` when asked directly, and
+   `GimpleGen__param_ctype` is never called, so the empty entry comes from another branch of `_signature_ctypes`
+   (`funcs_shared.py` ~152-300; candidates: the `_msig_ct` per-method table, `c_client_callable_ctype(ct)` whose `isinstance(ct, str)`
+   is `mojo_isinstance_p (ct, 4)` on an unannotated word).
+2. An integer literal operand of a binary operation is empty: `_t1 = ;` where the reference has `_t1 = 1LL;`, and the `a + _t1`
+   statement disappears (`def g(a): return a + 1`).
+3. Statements built from `_rt_void` / `_void_call` are `'opaque'` (printed at column 0, no `#line`) instead of modelled calls
+   with indent 2: `mojo_print (_t3);` at column 0.
+4. `print(<int word>)` takes the printf arm in some programs (`malloc (256); sprintf (_t3, "%d", ...)` and an extra `"%d"` string
+   literal): a decision that reads a table the binary leaves empty.
+5. 611 stubbed calls remain in the closure (`grep stubbed selfhost.ci`): most are real externals (`sys.exit`, `tempfile`,
+   `importlib`, `os.makedirs`), and a group is calls into compiler modules this compile had not finished
+   (`monomorphize.mangle` x26, `elaborate.extract_struct_source` x27, `module_loader.module_name_for_path` x11,
+   `gimple_ctypes.CallExpr(...)` constructor x16): the same order dependence inside the import cycle.
+
+## Status 2026-11-30 — FIXED: every statement-position call lowered to `(int64_t)0`
+
+Re-probed after the 2026-11-28 state (`tools/selfhost_probe.py build /tmp/shp`, then
+`probe /tmp/shp corpus`, diffed against `python3 fire.py --dump-full`). The 18-program corpus was
+**0 identical / 18 DIFFERENT**; `print(1)` alone produced
+
+    void _toplevel (void) { ...
+      _t1 = (int64_t)0;        /* the whole print(1) statement */
+    }
+
+with no `mojo_print` anywhere in the `.ci`.
+
+Root cause, lldb-measured (`breakpoint set -n
+mojo_backend_gimple_emit_stmts__gen_stmt_ExprStmt_ba2192`, then the instruction after its call to
+`try_lower_constrained`): **`_try_lower_constrained` answered its "not a constrained call" miss with
+a NON-ZERO word.** Both `isinstance` checks at the top of `_gen_stmt_ExprStmt` pass (verified by
+reading the node: header tag `287938429` = ExprStmt, `value` pointer header `2039066003` = CallExpr),
+`raw_name` is `'print'`, and then the caller's
+
+    _constrained_res = ggc._try_lower_constrained(gen, node.value)
+    if _constrained_res is not None:
+        return
+
+returned before the print arm. Two representation mistakes composed:
+
+1. `_try_lower_constrained`'s miss was bare `return None`, while its other arms return 2-tuples; in
+   the compiled binary that slot is a word and the `None` came back as the shared None box
+   (non-zero), not the NULL the reference's Python `None` means.
+2. Its own miss DETECTION was `if cond_node is None:`, and `cond_node` starts as the bare word `0`
+   — which `mojo_word_is_none(0)` answers False for — so a non-constrained call (`print`,
+   `len`, any call) was treated as constrained, its missing condition evaluated, and a REAL tuple
+   returned for it.
+
+The fix (both halves, one contract): detection is an explicit `_is_constrained` flag set only by
+the callee-name match, and the miss is the INTEGER `0` (the zero word), with both callers testing
+`if result:` (`!= 0`). `()` was measured and rejected — an empty tuple is a heap MojoList pointer,
+also non-zero. `None` is wrong for the same reason. The failure modes are documented at the
+function, so the next "returns optional, tested with `is not None`" helper does not repeat it.
+
+Measured after (`/tmp/shs`, same corpus):
+
+    print(1):   _t1 = mojo_cstr_or_int_str (1); mojo_print (_t1); ... mojo_print (newline)
+    corpus:     6 identical / 12 DIFFERENT   (was 0 / 18)
+                identical: m2 (while), m3 (for), m4 (dict), o1, o3, q1 (annotated call)
+
+The remaining 12 are the pre-existing inference/string divergences this doc already lists (the
+unannotated-parameter evidence in item 1, the `a + 1` string join in item 2's neighbourhood, item 4's
+printf arm, item 5's stubs) — not the universal call loss. New pin: `test_selfhost.py`'s
+`run_produced_binary` now links and RUNS the `.ci` the compiled compiler produces for `print(1)` and
+requires stdout `1\n`; content-shape checks alone cannot see a `.ci` that compiles and prints
+nothing.
+
+## Status 2026-11-30b — next divergences measured (the 12 remaining probes)
+
+After the miss-sentinel fix (`_try_lower_constrained`, above), t5
+(`def g(a): return a + 1` / `print(g(3))`) still differs in three independent ways, and this is the
+script for the next round:
+
+1. **The unannotated parameter is `char *` in the self, `int64_t` in the reference.** Asked the
+   reference directly: `infra_infer._infer_param_types(gen, g)` returns **`{}`** (the body gives no
+   evidence), and `funcs_shared.param_aug_rebinding_ctype`'s `None` returns are emitted as
+   `(char *)(int64_t)0` with the caller testing `_t != 0` — i.e. the reference's whole chain answers
+   NULL/`int64_t` for this shape. So the self's `char *` is NOT the reference path: it is a
+   compiled-path miscompile in the signature/evidence chain, and the earlier lldb lead still
+   stands (the first `_param_ctype` call answers `int64_t`, the second/third read an EMPTY STRING
+   out of `_inferred_param_types['g']['a']`; the writer is between the calls).
+   Next: one instrumented build with `_debug_note` in `_param_ctype`
+   (func/pname/ptype/`ctype` at entry and after the `_ipt_fn` read) and at the writers
+   (`_gmi_apply_call_site_param_evidence` end, `_gmh_reconcile_augmented_param_types`,
+   `_gmp_collect_param_value_obs`), run on t5 with `MOJO_DEBUG=1`.
+2. **`1` is `_t1 = 1LL;` in the reference, `_t1 = (int64_t)1;` in the self** (a literal lowering
+   difference; localise with `emit_exprs._lower_IntLiteral`'s two branches — the self took the
+   `_new_temp` arm, whose guard is `-0x80000000 <= value <= 0x7FFFFFFF`).
+3. **The startup constructor attribute**: the reference emits
+   `void __attribute__((constructor, used)) _mojo_register_str_pool(void);` + definition
+   (`module_gen._gmp_emit_str_pool_globals`), the self emits
+   `static void __attribute__((constructor)) _mojo_register_str_pool(void) {` — a spelling that
+   exists NOWHERE in `module_gen.py`, and the source is an implicit ADJACENT-STRING-LITERAL
+   concatenation. Treat that as its own lead: check what the compiled parser does with adjacent
+   string literals in a call argument before assuming the emitter.
+
+The 6 programs that became identical (`m2`, `m3`, `m4`, `o1`, `o3`, `q1`) are the regression guard
+for the landed fix; the 12 above are the next queue.
+
+## Status 2026-11-30c — the `char *` parameter: two None-box traps fixed, the remaining signal measured
+
+`def g(a): return a + 1` / `print(g(3))` still gives `char * g(char * a)` in the self where the
+reference has `int64_t`. Two representation traps in this chain are fixed and landed
+(`param_aug_rebinding_ctype`'s miss and the empty `_inferred_param_types` read, see commit
+`78b58e977`); the residual is now localised further than the 2026-11-28 text:
+
+- Root of the SIGNATURE: the self's `_infer_param_types(g)` returns `{'a': 'char *'}` where the
+  reference returns `{}`. `_param_ctype` then believes the table; nothing else in the chain is
+  wrong.
+- lldb on the clean binary (`/tmp/si2`, the tree WITHOUT probes): the write is
+  `mojo_dict_set_str(inferred, "a", "char *")` from `_infer_param_types`, and the machine code
+  performing it is the **last-resort arm** — the block computes `len(_struct_evidence_list) == 0`
+  (`mojo_list_len`; `cset eq`) and then stores `char *`, i.e. it is the
+  `if pname not in inferred and is_string_method and len(_struct_evidence_list) == 0` site. So
+  `is_string_method` is TRUTHY in the compiled engine for a body whose only expression is
+  `a + 1`.
+- The `+` arm itself is not the source: an instrumented build printed
+  `ADDARM: param=a b_int=1 b_str=0 b_ident=0 strish=0` — `_expr_is_stringish(<IntLiteral 1>)` is
+  False in the binary exactly as in the reference. The setter that flips `is_string_method`
+  therefore sits elsewhere in the scan; the bool-dict slot is reused across the function
+  (`[x29,#0x698]` has five writers), so the next measurement is a typed probe of that slot at the
+  last-resort, or a dedicated nested-closure setter probe.
+- **Instrumentation cost, measured:** adding debug notes to `infra_infer`'s nested closures makes
+  the selfhost build FAIL with `implicit declaration of function
+  'elaborate_Elaborator___init__'` (a declaration-order regression the probes perturb); the same
+  tree with the probes removed builds cleanly. Keep probe edits out of that file, or add them in
+  the outer function only, and expect to bisect.
+
+Verification of the landed parts: `compile_stdlib` 610/0 (0 unexpected, 0 refusals),
+`test_gimple` 476/0; the reference still emits `int64_t g_9f63a2 (int64_t a)` for the repro.
+
+**Re-probed after the 151fee1f3 landing (same tree): corpus 7 identical / 11 DIFFERENT**
+(was 6/12; `m1` — `x = [1,2,3]; print(len(x))` — joined the identical set, so the same class of fix is
+still moving the line). The residual `char *` parameter cluster is `t5` and `q2`-`q5`, i.e. the
+unannotated-scalar case above; commit 151fee1f3's own message says the wrong `char *` parameter types
+in stage2's `.ci` "come from elsewhere and are still being measured", so that class is UNDER ACTIVE
+WORK in the integrator's lane — do not race it here. The `1LL` vs `(int64_t)1` literal difference
+recorded in the 2026-11-30b entry is gone from `t5`'s diff at this HEAD.
+
+## Status 2026-11-30d — 17 of 18 probes identical; the char* class was the boxed-bool bug
+
+Re-probed on the tree with `377b3dda7` (the 2026-11-30c entry's "under active work" lane):
+
+    corpus: 17 identical / 1 DIFFERENT      (0 / 18 at this doc's start; 7 / 18 before 377b3dda7)
+    identical: m1 m2 m3 m4 m5 m6 m7 o1 o3 o4 q1 q2 q3 q4 q5 t5 tc
+    different: o2
+
+The whole `char *` parameter cluster (`t5`, `q2`-`q5`, `m5`, `m6`) is GONE, and `377b3dda7`'s own
+message names the exact mechanism this doc's 2026-11-30c entry was chasing: its `and/or` arms
+re-boxed an already-boxed Python bool (`(int)` of the box pointer is non-zero), so
+`_infer_param_types`' last-resort/`or` chain read a boxed FALSE as true and typed integer parameters
+`char *`. That is the "last-resort arm measured" entry above — the flag was not set by the scan, it
+was read as true by the disjunction. No work is owed here; the record stays as the measurement that
+matched it.
+
+The one remaining probe is `o2` (`f(): empty=[]; print(len(empty)); s=[1,2]; print(s)`), and its
+difference is a REPR-HELPER CHOICE plus the preamble that choice pulls in:
+
+    ref:   _t10 = mojo_repr_list_ints (s);
+    self:  _t10 = _mojo_repr_list (s);
+
+and because the second name is one of the generic-repr cluster helpers, the self's module keeps the
+whole 300-line cluster (`_mojo_dispatch_repr`, `_mojo_repr_list`, `_mojo_generic_elem_repr`,
+`__mojo_register_struct_repr_o2`, …) that `_drop_unreachable_repr_cluster` withdraws from the
+reference. So the program's own output is right; what differs is `_list_repr_fn`'s reading of the
+element type for `s` (`gen._elem_types` / `_struct_slot_kinds` at the print site): the reference
+still knows `s` is an int list, the self does not and falls to the generic helper. Both engines'
+literal lowering is identical (`mojo_list_append_int` + `mojo_list_set_kinds("ii")`), so the missing
+fact is the compile-time propagation from the literal temp to the bound NAME.
+
+## Status 2026-12-01 — corpus 18 of 18 identical; the next class is CLASS-INSTANCE CONSTRUCTION
+
+`o2`'s element type was the LAST divergence in the small-probe corpus, and it is fixed:
+
+    corpus: 18 identical / 0 DIFFERENT      (built from 653fa749e + this change)
+
+Root cause, measured with a temporary `_debug_note` in `_list_repr_fn` and the
+`MOJO_DEBUG=1 /tmp/<build>/mojo_selfhost --dump-full o2.mojo` run, then normalized away: the
+element type is RECORDED (`gen._elem_types['s']` names `int64_t`), but the raw table read
+`gen._elem_types.get(rav)` hands the compiled engine the table's stored slot rather than a value the
+type predicates accept — `TypeLattice.is_word` answered False in the self while the reference
+answered True for the same spelling. `gimo._elem_stored` is the documented stage-4 accessor for
+exactly this ("bridges the table's three shapes … and the self-hosted erased-slot sentinel"), so
+`_list_repr_fn` now takes its three element-type answers through it:
+
+    is_list(_elem_stored(..)) / is_list(_elem_stored(..)) / et = _elem_stored(..)
+
+and the same raw-read-to-predicate class is closed at its four other sites: `emit_calls.py`'s
+`sum`/average element test (`is_double`) and two element-carry `is_word` tests, `emit_stmts.py`'s
+field-list `is_dict`, `emit_resolve.py`'s boxed-tuple-element `is_word`. Those five are
+behaviour-identical on the reference path (`_elem_stored` returns a `Type` as-is, a spelling
+unchanged) and normalize the compiled path's erased slot.
+
+`o4` (`a = []; a.append(n); print(len(a))`) is identical again too. It showed a stray
+`_t3 = mojo_box_none()` with a 29-line diff in one intermediate build; the clean rebuild on the SAME
+source is identical, so that was a build that raced an integrator landing, not a tree defect — the
+reason the doc already says to re-derive after a landing.
+
+### The next class is measured: class instances, not expressions
+
+The small-probe corpus is clean, so the next step needs a BIGGER program. `pydiff:8` (the first eight
+of `tools/pydiff_ok.txt`) measures:
+
+    8 / 8 DIFFERENT, and 4 of them rc=139 (SIGSEGV in the built binary):
+      classes_01_basic_class             rc=0     291 diff lines
+      classes_02_mixed_field_types       rc=139  1979
+      classes_03_none_field_later_set    rc=139  1554
+      classes_04_list_field_append       rc=139  1940
+      classes_05_return_values           rc=0     385
+      classes_06_methods_calling_methods rc=0     292
+      classes_07_default_arguments       rc=139  1712
+      classes_08_class_vs_instance_attrs rc=0     457
+
+The FIRST divergence in `classes_01` is the whole shape of an instance construction:
+
+    ref:   _init_Rectangle (&_owned_storage1_r);  _t2 = &_owned_storage1_r;  r = _t2;
+    self:  _t1 = _alloc_Rectangle ();  Rectangle___init__ (_t1, _t2, _t3);  r = _t1;
+
+i.e. the reference takes `emit_infra.maybe_stack_alloc_owned_ctor` (ownership analysis decides the
+instance can live on the stack) and the self declines it and heap-allocates. Every temp number after
+it shifts, which is why the diff is a whole-body rewrite rather than one line; the four SIGSEGVs sit
+on top of that (an analysis result the reference relies on is missing). This is the item for the next
+round: decide which input to `maybe_stack_alloc_owned_ctor` differs (its eligibility check reads
+`_owned_free_candidates`, the annotation, and `_is_selfhost_file`-keyed tables), then re-probe
+`classes_01` and `pydiff:8`.
+
+## Status 2026-12-01b — FIXED: a tuple-unpack loop target was `(\x01, \x01)` in the compiled compiler
+
+The class-instance work above led to the real root of a much larger class, and it is the
+unannotated-return-value bug in one parser method. Measured with the `.ast` dump (`--dump`), which
+is the compiled compiler's own parse, so it shows the corruption before any codegen:
+
+    ref:  ForStmt(target='(alpha, bb)', iterable=...)
+    self: ForStmt(target='(\x01, \x01)', iterable=...)
+
+`Parser._parse_unpack_target` had NO return annotation, so the compiled compiler typed it `int64_t`.
+`_parse_for` does `names = [target]` from that result and then `", ".join(names)`; with an int64 list
+the join emitted ONE 0x01 BYTE per element (the length of the name is NOT involved: `alpha` and `bb`
+both came out as a single 0x01). The annotation `-> str` fixes it, and the same idiom the file already
+documents for `_loop_continue_bb` ("the `-> str` return annotation is load-bearing for the
+self-hosted compiler") is now stated at the method too.
+
+What the corruption was costing, all measured on one binary:
+
+    user program `for alpha, bb in pairs: print(alpha); print(bb)`:
+      before: `int64_t \x01;` + ` \x01 = ...` in the C, then `/* ct param or undeclared: alpha */`
+              -> both names read as the undeclared word 0 (and `-fgimple` rejects the C)
+      after:  the loop compiles and RUNS correctly (prints 10 / xyzw / 3 / xy)
+    the compiler's own source: every `for a, b in ...` in it bound nothing, which silently
+      disabled the passes that iterate pairs — `literal_bindings.scoped_calls` (call-site
+      parameter evidence), `_summarize_params` (`(pname, type)` pairs), `_gmi_apply_call_site_param_
+      evidence`, Pass 2c's `zip(struct.methods, overload_ids)` scans
+    corpus: still 18 identical / 0 different (no regression)
+    pydiff:8: still 8/8 different; classes_01 still emits no `_owned_storage` (the two
+      `_init_Rectangle` in it are the helper's definition and the call inside it, not stack
+      allocations). The analysis can finally walk `callee.params`, but its struct-receiver
+      arm is still skipped — see 2026-12-01c.
+
+Next, in order (2026-12-01b):
+1. The other three of classes_01's five `Rectangle(...)` bindings still heap-allocate. With the parse
+   fixed, re-measure `_compute_owned_free_candidates` for `main`: which of the five is still absent
+   and why (`_definitely_assigned`'s terminal set, or a use the scan still treats as an escape).
+2. `classes_02/03/04/07` still SEGFAULT the compiler (rc=139). With tuple targets no longer corrupt,
+   the first remaining crash is a fresh stack, not the old analysis.
+
+## Status 2026-12-01c — FIXED: the ownership analysis's struct-receiver arm (classes_01/05/06/08 identical)
+
+The class-instance divergence above was the ownership analysis silently losing every struct-method
+call. Two defects, both the module's own documented self-hosting classes:
+
+1. **Chained reads.** `node.func` / `node.func.obj` are read off an untyped parameter, so the
+   compiled backend answers them through dynamic dispatch; `isinstance(node.func.obj, IdentExpr)`
+   then saw a boxed word and the receiver arm never ran. `fire_compiler` already provides the cure and
+   `mojo/middle/infra_infer.py` uses it — the `_as_callexpr_node` / `_as_member_node` /
+   `_as_ident_node` views, which make the following field loads direct. `ownership_destruct` was the
+   one analysis module that never adopted them. Measured: before, the arm printed nothing; after,
+   every `r.area()` / `r.perimeter()` / `r.scale(...)` reaches it.
+2. **`dict.get` of a class table, no default.** `_resolve_callee` returned
+   `funcs.get(name)` / `methods.get(member)`, and a miss on the compiled path is NOT Python's None (it
+   is the shared None word / the miss sentinel), so `callee is None` was FALSE for every method call
+   and the receiver arm was skipped even when reached. Measured with a three-operand probe:
+   `and3 011 -> 0` (operand 1 = `callee is None` was `0`). Now presence test + indexed read, at both
+   levels of the `facts.structs` dict-of-dicts as well.
+
+Result on the self-hosted binary built from this tree:
+
+    corpus:   18 identical / 0 different (no regression)
+    pydiff:8: 4 identical / 4 different, and the four that are different all still SIGSEGV the
+              compiler; before this change 0 of the 8 were identical
+      classes_01_basic_class            identical   (was 291 diff lines)
+      classes_05_return_values          identical   (was 385)
+      classes_06_methods_calling_methods identical  (was 292)
+      classes_08_class_vs_instance_attrs identical  (was 457)
+      classes_02/03/04/07               rc=139, compiler SIGSEGV
+
+`classes_01` now emits the reference's three stack allocations
+(`_owned_storage1_r`, `_owned_storage23_z`, `_owned_storage30_n`) and the same `_init_Rectangle`
+calls; 9 `_owned_storage` occurrences, the reference's count.
+
+### The next class is measured, and it is `None` as a CALL ARGUMENT
+
+All four remaining crashes take `None` into a parameter (`Record(..., None, True)`,
+`self.owner = None`, `for x in None`-shaped defaults). Reduced to five lines:
+
+    def f(x):
+        if x is None:
+            return 1
+        return 0
+    print(f(None))
+
+    ref:  _t1 = mojo_box_none ();  _t2 = f_9f63a2 (_t1);   -> prints 1
+    self: _t2 = (int64_t)0;       _t1 = f_9f63a2 (_t2);   -> prints 0
+
+The callee's body is byte-identical in both (`mojo_word_is_none (x)`); the CALL SITE differs. The
+reference boxes because it decides `f`'s parameter is a box-holding parameter
+(`_box_param_call_args` -> `box_word_value`, whose `None` arm is `mojo_box_none`) and the self does not
+make that decision. `g(x=None)` (a default) and a local copy both work, so this is specific to the
+argument binding. Next round: find the box-holding-parameter decision (`boxed_param_names` /
+`param_default_none_names` / `_infer_param_types`' `None` evidence) that the compiled compiler does not
+reach, and the SIGSEGV in the four class programs should go with it. The `None` representation itself
+is `bugs/mid/GIR_stage5c_none_representation.md`, so the fix belongs to that vocabulary.
+
+## Method (so the next round does not rediscover it)
+
+    python3 tools/memcap.py --limit-gb 24 -- python3 tools/selfhost_probe.py build /tmp/shb   # 15 min
+    python3 tools/selfhost_probe.py probe /tmp/shb p1.mojo p2.mojo -v                         # seconds
+    # a crash needs ASLR ON (lldb defaults it off and hides ASLR-only crashes):
+    lldb -b -o 'settings set target.disable-aslr false' -o 'run --dump-full p.mojo' -o 'bt 12' /tmp/shb/mojo_selfhost
+    # an AttributeError: -o 'breakpoint set -n mojo_raise_attribute_error'
+    # a wrong string: break on the producer, `finish`, then `memory read -s1 -c40 -fc $x0`
+
+Classes of defect found this way, in the order they were peeled (each is a landed fix with a pin test;
+the pattern is what to look for in the next one):
+- an unannotated parameter/field read as `.field` is a dynamic getattr on a boxed word
+  (`sdef.presence_fields`, `ctx.var_types`, `getattr(gen, name, '')`);
+- field-usage struct inference picks the only struct with that field (`node.args` -> `Ex`);
+- a call path that skips the tagged-parameter convention (`= None` parameters, forwarding wrappers);
+- `dict.get(k)` with no default on an untyped value domain is the BOXED read;
+- an annotated `self.f: T = call()` field typed from the value (erased) instead of the annotation;
+- order dependence inside the import cycle (presence bits, parameter hashes).
+
+## Next step (updated 2026-11-28c)
+
+**The whole-closure C COMPILES: 0 gcc errors.** `python3 fire.py --dump-full fire.py` prints no
+`# ERROR: compiling imported module` line, and `gcc-mp-15 -x c -fgimple -fsyntax-only -Iruntime -I. fire.ci`
+exits 0 (91 errors at the start of the session, 7 at `f81472674`, 0 now). Measured with it: dump peak
+19.6 GB -> 8.3 GB, corpus 288 unchanged (OK 186 / WRONG 85 / CRASH 13 / ERROR 2 / GCC 2),
+`compile_stdlib` 610 passed / 0 failed, runner 688 passed / 0 failed.
+
+The last errors were not inference at all, they were DECLARATION ORDER — a cross-module symbol used before
+anything declared it. What closed them (each a landed fix with its own pin):
+- `emit_funcs._gen_struct_method`'s frozen-`GimpleGen` row read `_as_list`, which reached the module only
+  through a `from mojo.middle.funcs_shared import *` and a star import does not bind underscore names. The
+  `NameError` failed the whole `gimple_codegen` module compile, which was then rolled back and re-included
+  inline; THAT was the reason the closure had 7 "unrelated" errors (three bare-name module-alias calls and
+  three parameter-hash mismatches) and two of the same module compiled: a fatal error was being masked by
+  a fallback. The same audit found and fixed six more instances of that class (the `emit_calls` padding
+  path's `kwarg_exprs`, `driver._compile_optional_unit`'s two `optional_unit_cc*`, `myinterpreter`'s
+  `Variant.__repr__` and eleven `execute_MatchStmt` reads, `emit_methods`' five unimported
+  `funcs_shared` registrars, and `cpp_core._MISSING`'s non-identical sentinel), pinned by the new
+  `compiler-source-names-bound` job (`symtable` over every compiler source, star imports resolved to their
+  exact export set, 0.1 GB / ~3 s).
+- Module-alias class construction (`elaborate.Elaborator()`, `comptime_eval.ConformancePredicate(...)`):
+  `_note_module_alias_struct_home` pins the class's home from the alias at the call site and
+  `_ensure_struct_typedef_for_home` queues its StructDef, so the qualified call gets the qualified
+  prototype ahead of it.
+- A `-> None` sibling helper called before its definition (`emit_infra.push_emit_frame` /
+  `restore_func_state`): `_sibling_member_decl` emits the `extern` into `_elaborated_externs`, which is
+  spliced in before the bodies. Deliberately narrow — only an explicit `-> None` return needs no body
+  inference.
+- `_local_def_pts` is now tier 0 for a local name, so a call site after the definition hashes and coerces
+  against the committed signature (`_seed_out_res_factory`'s seven bare words against `_Work *`/
+  `MojoDict *`/`char *`/`ModuleEntry *`).
+- `_offload_module_inner`'s two sinks are annotated `dict` (they are dicts; the callers say `dict | None`).
+- `_RuntimeKinded` (a `list` subclass marker) has no C representation of its own: it lowers to the falsy
+  sentinel the previous weak stub returned, after evaluating its argument.
+- `_list_store_suffix` takes the value's lowered type AND its temp's declared type, and every list-store
+  site in `emit_stmts`/`emit_exprs` uses it (the `mojo_list_set_str` argument error is gone).
+
+Next, in order:
+1. `tools/c_oracle.py check --closure` against `ba5afb8d4`: the artifact still carried 24 weak
+   "unavailable in compiled mode" stub DEFINITIONS, four of them the module GLOBALS
+   `PRESENCE_WORD`, `_IDENT_CHARS`, `_NONE_TYPE_MARKER`, `_WALK_AST_MAX_DEPTH` (a global-shaped
+   entry was stubbed as a function in every section that inherited the root's `imported_symbols`;
+   it is now skipped, so a read in a gen that could not register one is a hard undeclared-symbol
+   error). That class is fixed: the 2026-11-28 census over the whole closure is **0** stubs.
+2. Then re-probe this doc's items 1-5 (the runtime divergences) with `tools/selfhost_probe.py`; a binary
+   can now be built again, which is what items 1-5 were waiting for.
+3. `make bootstrap` remains the owner's acceptance (`bootstrap-verify` is the byte-for-byte stage1 ==
+   stage2 == stage3 check; nothing else can see a compiled-codegen divergence).
+
+History (2026-11-28b, kept as the reason the earlier "7 errors" list misled: every entry in that list was a
+consequence of the re-include, not an independent bug). With `_as_list` bound, gcc first reported 13
+errors: eight `expected expression before '_RuntimeKinded'` sites — a module-alias class constructed
+before its definer has no layout yet — plus the plain list store. Those cleared with
+`_note_module_alias_struct_home`'s typedef queueing and `_list_store_suffix`; the residual 7 were the
+declaration-order class above, closed by `_sibling_member_decl` and the committed-signature tier. The
+three parameter-hash mismatches this doc listed (`_seed_out_res_factory`, `_offload_module_inner`) were
+artifacts of the inline re-include sharing its caller's inferred types.
+(Old text:) Reduce item 3 first (it makes every function body empty): probe `def g(a): return a` /
+`def g(a): return 1`, find which return expression kinds are lost, then break in `gen_func` (lldb on
+`mojo_backend_gimple_emit_funcs_gen_func_*`) and read the `ret_type` and the lowered return value.
+Then item 1. `make bootstrap`'s `bootstrap-verify` is the acceptance (stage1 == stage2 == stage3 byte for
+byte); `test_selfhost.py` only requires exit 0, valid text and no `unavailable in compiled mode`.
+
+## Next step (updated 2026-12-01c)
+
+The small-probe corpus is closed (18/18 identical) and the class-instance stack allocation is fixed
+for `classes_01/05/06/08` (all four now byte-identical). What is left in `pydiff:8` is ONE class:
+`None` as a CALL ARGUMENT (the reference boxes it; the self passes `(int64_t)0`, so the callee's
+`x is None` is false), and the four remaining class programs still SIGSEGV the compiler with a `None`
+argument in the body. Fix that binding (the box-holding-parameter decision) next, then take
+`pydiff:40` as the corpus. `make bootstrap`'s `bootstrap-verify` remains the owner's acceptance.

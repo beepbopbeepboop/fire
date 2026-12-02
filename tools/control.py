@@ -134,9 +134,9 @@ def pool_total():
 
 
 def mode():
-    """The campaign the pool is running, from tools/pool.json `mode`: `build` (high volume: the light --stdlib gate,
+    """The campaign the pool is running, from tools/pool.json `mode`: `build` (high volume: the cheap landing gate,
     no batch cap, land everything fast) or `drain` (work the backlog down: finishing and gate-repair work starts first,
-    the full landing gate, batches of 8). One declaration, read by refill and the lander, instead of each guessing
+    batches of 8). One declaration, read by refill and the lander, instead of each guessing
     from who is running or how the owner feels. An unreadable or unknown value is `drain`: the careful campaign."""
     try:
         m = load_pool().get("mode", "drain")
@@ -478,8 +478,51 @@ def done_and_gone(t, unmerged):
             and t.get("branch") not in unmerged)
 
 
+def integrator_holder():
+    """Who holds the integrator lock right now, or None when it is free. The lock is an flock, so "held" is asked of the
+    kernel (a probe lock attempt), not inferred from the file; the file's contents are the holder's record, written by
+    integrate.py's holder(). A held lock with no readable record (an integrator from before the record existed) reads {}."""
+    path = os.path.join(ctl_dir(), "integrator.lock")
+    if not os.path.exists(path):
+        return None
+    f = open(path, "a+")                      # append mode: reading must never truncate the holder's record
+    try:
+        try:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            f.seek(0)
+            raw = f.read()
+            try:
+                rec = json.loads(raw)
+            except ValueError:
+                rec = {}
+            return rec if isinstance(rec, dict) else {}
+        fcntl.flock(f, fcntl.LOCK_UN)
+        return None
+    finally:
+        f.close()
+
+
+def describe_holder(rec):
+    """One status line for the integrator holding the lock: round, step, pid, and time left to its deadline."""
+    if not rec:
+        return "integrator: lock held, no holder record (an integrator from before the record existed)"
+    line = "integrator: round %s, step %s, pid %s" % (rec.get("round", "?"), rec.get("step", "?"), rec.get("pid", "?"))
+    if rec.get("deadline"):
+        left = (rec["deadline"] - time.time()) / 60.0
+        line += ", deadline " + ("in %.0f min" % left if left >= 0 else "PASSED %.0f min ago (it is overrunning)" % -left)
+    else:
+        line += ", no deadline"
+    if rec.get("merged"):
+        line += ", tasks " + " ".join(rec["merged"][:6]) + (" ..." if len(rec["merged"]) > 6 else "")
+    return line
+
+
 def cmd_status(a):
     reg = load()
+    h = integrator_holder()
+    if h is not None:
+        print(describe_holder(h))
     unmerged = unmerged_branches()
     items = sorted(reg.items(), key=lambda kv: kv[1]["slot"])
     shown = [(n, t) for n, t in items if a.all or not done_and_gone(t, unmerged)]
@@ -553,6 +596,17 @@ def norm_claim(c):
     if not m:
         raise ValueError("not a bug document or claim key: %r" % c)
     return "bug:" + m.group(1)
+
+
+def doc_claims(base):
+    """The claims a worker on bug doc BASE (a stem, e.g. `gate-stdlib-dylib`) holds. A gate ledger doc (`gate-<job>`)
+    is also the subject of the `gate:<job>` repair the verifier queues for that job, so its lane claims that too: one
+    item for scheduling, and `conflicts` then refuses either to start while the other is live, in both directions.
+    Two gate jobs share no claim, because the mapping is exact (the job is the whole rest of the stem), not a prefix."""
+    claims = ["bug:" + base]
+    if base.startswith("gate-") and len(base) > len("gate-"):
+        claims.append("gate:" + base[len("gate-"):])
+    return claims
 
 
 def external_conflicts(claims, skip=None):
@@ -1108,6 +1162,19 @@ def tree_extras(wt):
     return [l[3:] for l in st.splitlines() if l[3:] not in CONTROLLER_FILES and not l[3:].startswith(".tmp/")]
 
 
+def tree_dirty_reason(p):
+    """Why worker tree P must be KEPT by cleanup, or None when it is clean and may go. A tree that vanished between the
+    listing and this check, or a `git status` that cannot run, is kept with its reason and never raised: one such tree
+    used to end the whole cleanup (2026-11-20: a tree removed mid-pass raised FileNotFoundError out of the thread pool,
+    and the swarm's cleanup, run twice per pass, ended every time)."""
+    if not os.path.isdir(p):
+        return "tree vanished during the pass"
+    try:
+        return "dirty" if tree_extras(p) else None
+    except OSError as e:
+        return "status failed: %s" % str(e)[:80]
+
+
 def retire_landed(name):
     """The last step of a landing: its tree and branch go with it, in the same operation, so nothing waits for a later
     cleanup pass. Runs only for a task whose every commit is on master (`ahead == 0`), whose worker is not alive, and
@@ -1307,7 +1374,7 @@ def cmd_refill(a):
     items = sorted(items_all, key=refill_key)
     started = 0
     items = [i for i in items if i["name"].startswith(tuple(a.prefix.split(",")))]
-    # The FORMAL lane is the owner's: its Qwen runs formal* tasks by hand, and the swarm never starts one, on any slot
+    # The FORMAL lane is the owner's: its local Inkling runs formal* tasks by hand, and the swarm never starts one, on any slot
     # (2026-10-31: queued formal tasks were started on haiku, which is paid and not for the formal lane).
     for it in items:
         if live + started >= a.target and not it["name"].startswith("fix-landed"):
@@ -1716,6 +1783,11 @@ def cmd_cleanup(a):
     except (RuntimeError, OSError, ValueError) as e:
         print("cleanup: %s; removing nothing" % e)     # cannot tell which trees a process is in: remove none
         return
+    # Every commit master has, read ONCE. A `git merge-base` per tree, run one after another over ~400 worker trees, was
+    # most of the 6-minute cleanup (2026-11-20), and the swarm runs cleanup twice a pass. None (unreadable) keeps every
+    # tree as unmerged: the conservative answer.
+    _rl = subprocess.run(["git", "rev-list", "master"], capture_output=True, text=True, cwd=MAIN)
+    merged_heads = set(_rl.stdout.split()) if _rl.returncode == 0 else None
     cands, kept = [], []
     for w in wt:
         p = os.path.realpath(w["path"])
@@ -1730,21 +1802,21 @@ def cmd_cleanup(a):
             kept.append((p, "live process in tree")); continue
         if _claimed_by_outside(p):
             kept.append((p, "claimed by an outside session")); continue
-        if (w.get("branch") not in retire
-                and subprocess.run(["git", "merge-base", "--is-ancestor", w["head"], "master"], cwd=MAIN).returncode != 0):
+        if w.get("branch") not in retire and (merged_heads is None or w.get("head") not in merged_heads):
             kept.append((p, "unmerged")); continue
         cands.append(p)
 
     # `git status` over a worker tree with a build/ in it is the slow step (~0.1-1 s each, 1900+ trees on
     # 2026-10-23 made the sequential loop outlast a 2-minute command timeout), and it is I/O bound, so fan it out.
-    def is_dirty(p):
-        return bool(tree_extras(p))             # the controller's own files (TASK.md, work.log, ...) are not dirt
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=a.jobs) as ex:
-        dirty = list(ex.map(is_dirty, cands))
+        reasons = list(ex.map(tree_dirty_reason, cands))
     safe = []
-    for p, d in zip(cands, dirty):
-        (kept if d else safe).append((p, "dirty") if d else p)
+    for p, r in zip(cands, reasons):
+        if r:
+            kept.append((p, r))
+        else:
+            safe.append(p)
     if safe and not a.dry_run:
         # The snapshot above predates the (parallel) git-status fan-out; rescan at the moment of the
         # irreversible step, so a run that started in the gap is still seen.
@@ -2009,25 +2081,21 @@ def live_cwds(jobs=16):
     reads as "nothing is running anywhere"."""
     if not shutil.which("lsof"):
         raise RuntimeError("lsof is not available; cannot read process cwds")
-    r = subprocess.run(["ps", "-axo", "pid="], capture_output=True, text=True)
-    if r.returncode != 0:
-        raise RuntimeError("ps failed: " + (r.stderr or r.stdout).strip()[:200])
-    pids = [int(x) for x in r.stdout.split()]
-
-    def one(pid):
-        try:
-            o = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
-                               capture_output=True, text=True, timeout=30).stdout
-        except (OSError, subprocess.SubprocessError):
-            return ""
-        for line in o.splitlines():
-            if line.startswith("n"):
-                return os.path.realpath(line[1:])
-        return ""
-
-    from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=jobs) as ex:
-        return {c for c in ex.map(one, pids) if c}
+    # ONE lsof for every process's cwd. The old form ran `lsof -p PID` for each of the ~5,900 processes on the machine
+    # (~50 ms each, fanned out), which was the 6-minute cleanup (2026-11-20). `-d cwd -Fn` lists every cwd in one pass:
+    # `n<path>` lines, one per process. lsof exits non-zero when it cannot read some processes but still lists the rest,
+    # so only an empty output with a failure is an error. `jobs` is kept for callers; one call needs no fan-out.
+    try:
+        r = subprocess.run(["lsof", "-d", "cwd", "-Fn"], capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise RuntimeError("lsof could not run: %s" % e)
+    if r.returncode != 0 and not r.stdout.strip():
+        raise RuntimeError("lsof failed: " + (r.stderr or "").strip()[:200])
+    cwds = set()
+    for line in r.stdout.splitlines():
+        if line.startswith("n") and len(line) > 1:
+            cwds.add(os.path.realpath(line[1:]))
+    return cwds
 
 
 def busy_task_names(dirs, tasks):

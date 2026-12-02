@@ -29,7 +29,7 @@ Refused (left where it is):
   * it calls a nested function that is refused.
 
 It does not run any test. Afterwards the generated C for a corpus must be
-byte-identical (doc/GIR.md, section 4).
+byte-identical (the GIR plan, section 4).
 """
 import ast
 import sys

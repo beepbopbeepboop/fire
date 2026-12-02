@@ -667,7 +667,99 @@ def test_every_declaration_is_seen():
     #       `mojo_list_get_int_checked` (`MojoList *` in) and
     #       `mojo_list_get_str_checked` (`MojoList *` in, `char *` out) are
     #       box-shaped.
-    for header, want in (('fire_runtime.h', 856),   # --fix writes the live figure
+    # 856 -> 857 (2026-11-19, `05016b34d`, "codegen: read an escaped
+    # generator's value by its registered yield kind"): ONE name landed with
+    # that commit's own rung.
+    # 857 -> 859 (2026-11-20, the gate fix for `rthdrscan`): TWO names, read
+    # off the call on the live header, from two commits that landed after the
+    # 857 rung without one:
+    #   +1  17686c02f ("codegen: repr() of a char * None prints None, not ''"):
+    #       `mojo_repr_str_or_none` (`char *` in, `char *` out) — the repr
+    #       resolver's None-preserving arm. Word-shaped (both sides one word),
+    #       word 449 -> 450, total 967 -> 968.
+    #   +1  ae81bbf68 ("codegen: textwrap.dedent runtime helper; c_common/tables.py
+    #       builds and runs again"): `mojo_textwrap_dedent` (`char *` in,
+    #       `char *` out) — CPython 3.14's dedent. Word-shaped, word
+    #       450 -> 451, total 968 -> 969; box stays 518.
+    # `--fix` wrote this rung and every quoted figure above from one scan.
+    # 885 -> 888 (2026-11-21, landing `CODEGEN_del_missing_dict_key_does_not_raise`):
+    # THREE names on the live header. One is master's own drift below the 885
+    # figure — `mojo_list_append_kinded`, the kinded append added after that
+    # rung was written and not counted by it — and TWO are from the fix that
+    # made `del d[k]` raise on an absent key instead of lowering to the
+    # defaulted pop and doing nothing:
+    #   +1  `mojo_dict_del_item` (`MojoDict *`, `char *` in, void out) — the
+    #       str-key deletion: frozen raises the item-deletion TypeError, an
+    #       absent key raises the catchable KeyError, a present one removes
+    #       the slot.
+    #   +1  `mojo_dict_del_item_kw` (`MojoDict *`, `int64_t` in, void out) —
+    #       its `_kw` twin. All three are BOX-shaped by the live rule: the
+    #       receiver is a named container type, so box 536 -> 539 and word
+    #       stays 459; total 995 -> 998. `--fix` wrote this rung and every
+    #       quoted figure from the same scan.
+    # 888 -> 892 (2026-11-21, landing the None-prints-as-0 fix: a no-default
+    # `d.get(k)` answers the shared None box on a miss):
+    # FOUR names on the live header, the no-default `d.get(k)` reads that
+    # answer the slot's own word on a hit and the shared None box on a miss:
+    #   +1  `mojo_dict_get_boxed` (`MojoDict *`, `char *` in, int64_t out) —
+    #       the str-key read.
+    #   +1  `mojo_dict_get_boxed_bytes` (`MojoDict *`, `MojoBytes *` in,
+    #       int64_t out) — its bytes-key twin.
+    #   +1  `mojo_dict_get_boxed_none` (`MojoDict *` in, int64_t out) — the
+    #       None-key read.
+    #   +1  `mojo_dict_get_boxed_kw` (`MojoDict *`, `int64_t` in, int64_t out)
+    #       — the integer/content-key twin. All four are BOX-shaped by the
+    #       live rule: the receiver is a named container type, so box
+    #       539 -> 543 and word stays 459; total 998 -> 1002. `--fix` wrote
+    #       this rung and every quoted figure from the same scan.
+    # 892 -> 896 (2026-11-27, landing the stage 5c container store fix): FOUR
+    # names, the box-holding-word dict stores. A mixed struct field's read (a
+    # scalar beside `None`) is an `int64_t` word whose kind is the box's, so
+    # the store has to ask the box instead of assuming an integer:
+    #   +1  `mojo_dict_set_word` (`MojoDict *`, `char *`, `int64_t` in, void
+    #       out) — the str-key store: the slot's `_DictSlot.kind` comes from
+    #       the box (`_dict_box_slot_kind`, the inverse of `_dict_slot_boxed`),
+    #       so `{'k': c.s}` says None where the int store said `0`.
+    #   +1  `mojo_dict_set_word_kw` (`MojoDict *`, two `int64_t` in) — its
+    #       integer/content-key twin, with the same three-arm `_kw_kind`
+    #       dispatch every other setter has.
+    #   +1  `mojo_dict_set_bytes_word` (`MojoDict *`, `MojoBytes *`,
+    #       `int64_t` in) — the bytes-key twin.
+    #   +1  `mojo_dict_set_none_key_word` (`MojoDict *`, `int64_t` in) — the
+    #       `d[None] = c.s` store, whose kind travels the same way.
+    # All four are BOX-shaped by the live rule (the receiver is a named
+    # container type), so box 543 -> 547 and word stays 459; total
+    # 1002 -> 1006. `--fix` wrote this rung's figure and every quoted one
+    # from the same scan.
+    # 896 -> 897 (2026-11-27, landing the stage 5c list-slot read fix): ONE
+    # name, `mojo_list_pop_at_boxed` (`MojoList *`, `int64_t` in, `int64_t`
+    # out) — `lst.pop(i)` on a list that describes its own slots answers the
+    # popped value as the tagged word its kind calls for, so a None/bool
+    # element stops reading as the integer its payload shares bits with. Box
+    # 547 -> 548, word stays 459; total 1006 -> 1007. `--fix` wrote this
+    # rung's figure and every quoted one from the same scan.
+    # 897 -> 898 (2026-11-27, the stage 5c equality read): ONE name,
+    # `mojo_box_eq` (`int64_t`, `int64_t` in, `int` out) — `==` where a side is
+    # a tagged word (`None == 0` False, `0.0 == 0` True, a str box by
+    # content). Box 548 -> 549, word stays 459; total 1007 -> 1008. `--fix`
+    # wrote this rung's figure and every quoted one from the same scan.
+    # 898 -> 899 (2026-11-28, H2 refs-only print): ONE name,
+    # `mojo_word_str_or_none` (`int64_t` in, `char *` out) — a refs-only word's
+    # `print` where the bare 0 IS None (stage 5c rule 1). Both the parameter
+    # and the pointer RETURN are one 64-bit word by the live rule, so word
+    # 460 -> 461, box stays 548; total 1008 -> 1009. `--fix` wrote the quoted
+    # figures (FORMAL.md, formal/build.py, formal/model/builtins.py) from this
+    # scan.
+    # 899 -> 901 (2026-11-28, zip pair kinds): TWO names, both box-shaped by
+    # the live rule (the receiver is a `void *` the callee walks):
+    #   +1 `mojo_zip2_kinds` (`void *`, `void *`, `char`, `char` in) — `zip(a,b)`
+    #      builds each pair under the two inputs' element kinds, so an integer
+    #      0 slot renders `0`, not the generic walker's None;
+    #   +1 `mojo_zip1_kinds` (`void *`, `char` in) — the one-input `zip(a)`
+    #      one-slot tuples the generic 2-arg chain silently made empty.
+    # Box 550 -> 552, word stays 461; total 1009 -> 1011. `--fix` wrote the
+    # quoted figures from this scan.
+    for header, want in (('fire_runtime.h', 909),   # --fix writes the live figure
     # 622 -> 623 (2026-10-30, merging master in): ONE name, read off the call
     # on the MERGED header, which is the whole delta — the two sides of this
     # merge share the other 622, and the branch's 616 -> 622 rung above already

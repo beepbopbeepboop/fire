@@ -2,13 +2,13 @@ struct Point:
     var x: Int
     var y: Int
 
-    fn set_x(self, v: Int):
+    def set_x(self, v: Int):
         self.x = v
 
-    fn get_x(self) -> Int:
+    def get_x(self) -> Int:
         return self.x
 
-    fn get_y(self) -> Int:
+    def get_y(self) -> Int:
         return self.y
 
 def main(n) -> Int:

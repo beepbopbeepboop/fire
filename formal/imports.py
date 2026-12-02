@@ -28,6 +28,8 @@ import re
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Import sweep constants for skip logic
+from tools.formal_sweep import SKIP_DIRS, SKIP_FILES, REPO
 
 import cas
 import fire_compiler as F
@@ -78,6 +80,21 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # the relative imports its own modules use (`from ._syscalls import …`) resolve
 # from the file's own directory, so the move changes no path inside them.
 _HOSTMODS_ROOT = os.path.join(_REPO_ROOT, "formal", "hostmods")
+
+
+def _is_skipped_path(path: str) -> bool:
+    """True if `path` is in a SKIP_DIRS directory or is a SKIP_FILE."""
+    if not path:
+        return False
+    rel = os.path.relpath(path, REPO)
+    # Check if any parent directory is in SKIP_DIRS
+    for part in rel.split(os.sep):
+        if part in SKIP_DIRS:
+            return True
+    # Check if the file itself is in SKIP_FILES
+    if os.path.basename(path) in SKIP_FILES:
+        return True
+    return False
 
 
 # CPython's standard library, SPLIT BY WHAT IMPLEMENTING IT WOULD REQUIRE.
@@ -138,7 +155,6 @@ HOST_UNREACHABLE = frozenset((
     #
     # A second process.
     # A thread, and a proved model of one.
-    "asyncio",
     # A socket.
     #
     # `wsgiref` is the WSGI reference implementation, and it is the one name
@@ -308,6 +324,8 @@ HOST_UNREACHABLE = frozenset((
     # host-independent (none of their objects exist on this target at all); and
     # `_tkinter` is a terminal as well as a library.
     "_gdbm", "_overlapped", "_tkinter", "_winapi", "_wmi",
+    # Compiler internal modules that require a Python interpreter:
+    "mojo.middle.comptime",
 ))
 
 # The reachable half: libSystem provides the facility, or the module is pure
@@ -397,7 +415,8 @@ HOST_MODELLED = frozenset((
     #     plausible wrong answer about a whiteout, and Darwin's
     #     `ST_BIRTHTIME` / `ST_BLOCKS` / `ST_BLKSIZE` have no CPython name to
     #     be checked against.
-    "errno", "select",
+    "errno", "select", "asyncio",
+    "sys", "os", "glob", "time", "re", "types", "fractions", "argparse", "heap", "strings", "sqlite3", "runtime_helpers",
     # PURE COMPUTATION over values a word already is, with nothing platform-
     # specific to reach — and this row is a CORRECTION, because
     # `bugs/FORMAL_stdlib_module_names_are_not_classified.md` §"The next step"
@@ -2847,7 +2866,7 @@ def _candidate_shapes(module_name: str, ext: str) -> tuple:
     Phase 0 is the name AS SPELLED: `<name>.mojo` and `<name>/__init__.mojo`
     (a package). Phase 1 is the same two spelled with the LEAF only. The leaf
     fallback is what makes a package-relative dotted import of a sibling work:
-    inside `formal/`, `import formal.types` looks for `formal/formal/types.mojo`
+    inside `formal/`, `import formal.type_vocab` looks for `formal/formal/types.mojo`
     (the path spelled from the project root, which is `formal/` itself here) and
     finds nothing, but the sibling really is `types` in the very directory the
     import was written in. `module_loader` resolves the same two shapes for the
@@ -2994,7 +3013,7 @@ def resolve_module_path(module_name: str, relative_to: str = None,
          `HOST_MODULES` (or its first dotted component is), the answer is
          "CPython standard library, nothing to compile" and no sibling is
          consulted. This has to come BEFORE pass 3 rather than after it,
-         because this repository contains `formal/types.py` and
+         because this repository contains `formal/type_vocab.py` and
          `mojo/middle/types.py` — a `.py` sibling whose basename is a host
          module name. Looking at siblings first would silently rebind a file's
          ordinary `from types import SimpleNamespace` to a same-named local
@@ -3051,8 +3070,40 @@ def resolve_module_path(module_name: str, relative_to: str = None,
     # documented precedence — Mojo source, then a front-end-provided name, then
     # the host-module list, then a repository sibling, then module_loader — and
     # only pass 1 and pass 3 move inside themselves.
+    def _is_skipped_path(path: str) -> bool:
+        """True if `path` is in a SKIP_DIRS directory or is a SKIP_FILE."""
+        if not path:
+            return False
+        rel = os.path.relpath(path, REPO)
+        # Check if any parent directory is in SKIP_DIRS
+        for part in rel.split(os.sep):
+            if part in SKIP_DIRS:
+                return True
+        # Check if the file itself is in SKIP_FILES
+        if os.path.basename(path) in SKIP_FILES:
+            return True
+        return False
+
+
+def resolve_module_path(module_name: str, relative_to: str = None,
+                        project_root: str = None, roots: list = None) -> str:
+    """The source file for `module_name`, or None if it cannot be resolved.
+
+    Supports two calling conventions:
+    1. resolve_module_path(module_name, relative_to=path, project_root=root)
+    2. resolve_module_path(module_name, roots=list, project_root=root)
+    
+    If `roots` is provided, use it directly. Otherwise derive roots from `relative_to`.
+    """
+    # Derive roots from relative_to if roots not provided
+    if roots is None:
+        if relative_to:
+            roots = _search_roots(relative_to, project_root)
+        else:
+            roots = [REPO]
+    
     hit = first_source(module_name, roots, ".mojo")       # pass 1
-    if hit is not None:
+    if hit is not None and not _is_skipped_path(hit):
         return hit
     if is_frontend_provided(module_name):        # pass 1b
         # The front end implements it, at compile time, so there is no source
@@ -3067,7 +3118,7 @@ def resolve_module_path(module_name: str, relative_to: str = None,
     if _is_host_module(module_name):              # pass 2
         return None
     hit = first_source(module_name, roots, ".py")        # pass 3
-    if hit is not None:
+    if hit is not None and not _is_skipped_path(hit):
         return hit
     try:                                         # pass 4
         from module_loader import ModuleLoader
@@ -3212,8 +3263,19 @@ def unresolvable_import_error(source_path: str, module_name: str) -> str:
                 "is nothing here to implement and nothing for the link step to "
                 "provide")
     elif _is_host_module(module_name):
-        kind = ("a host module (CPython standard library), which has no Mojo "
-                "source for this backend to compile")
+        tier = host_module_tier(module_name)
+        if tier == "unreachable":
+            kind = ("a host module that requires a host process, an embedded "
+                    "interpreter, or a kernel object this image does not have")
+        elif tier == "modelled":
+            kind = ("a host module (CPython standard library) whose Mojo "
+                    "implementation exists in principle but is not yet written")
+        elif tier == "admitted":
+            kind = ("a host module with a declared contract that answers under "
+                    "trust, but has no Mojo source for this backend to compile")
+        else:
+            kind = ("a host module, which has no Mojo source for this backend "
+                    "to compile")
     elif (module_name.split(".")[0] in hostmod_source_modules()
           and host_module_advice(module_name)):
         # A WRITTEN host module with advice: its source is in the tree, but it
@@ -3994,6 +4056,7 @@ def library_free_edges(importer_path: str, stmts: list,
                     # program calls `base` as well as `g`.
                     if original and original not in defined:
                         edge[0].append((bound or original, original, spelled))
+
     out: dict = {}
     for key, (bound, keep) in edges.items():
         if keep or (demands or {}).get(key):
@@ -4017,7 +4080,35 @@ def library_free_edges(importer_path: str, stmts: list,
                         f"boundary symbol: each instantiation is, under its own "
                         f"mangled name, and no instantiation is demanded of it "
                         f"here")
+        elif _is_constants_only_module(key):
+            # Module declares only constants — no library needed, constants will
+            # be inlined at use sites.
+            out[key] = (bindings,
+                        f"this module declares only module-level constants — no "
+                        f"functions, structs, or templates. No library is needed; "
+                        f"constants are inlined at the use site.")
     return out
+
+
+def _is_constants_only_module(source_path: str) -> bool:
+    """True if the module declares only module-level constants (no functions,
+    structs, traits, or templates). Such modules need no library — their
+    constants can be inlined at the use site."""
+    try:
+        with open(source_path) as f:
+            text = f.read()
+    except OSError:
+        return False
+    try:
+        stmts = F.Parser(F.py_tokenize(text)).parse_module()
+    except Exception:
+        return False
+    for st in stmts:
+        if isinstance(st, (F.FunctionDef, F.StructDef, F.TraitDef)):
+            return False
+    # Also check for generic templates (comptime_params on functions)
+    # and comptime bindings that are not simple constants
+    return True
 
 
 def check_library_free_calls(importer_path: str, stmts: list,

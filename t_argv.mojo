@@ -1,7 +1,10 @@
 import sys
 
 def main():
-    print(len(sys.argv))
-    print(sys.argv[0])
-    if len(sys.argv) > 1:
-        print(sys.argv[1])
+    print(len(sys.argv_get()))
+    var argv: List[String] = sys.argv_get()
+    var first_arg: String = argv[0]
+    print(first_arg)
+    if len(argv) > 1:
+        var second_arg: String = argv[1]
+        print(second_arg)

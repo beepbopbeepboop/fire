@@ -114,6 +114,7 @@ documented tradeoffs):
 import dataclasses
 import fire_compiler as N
 from fire_compiler import is_fstring_literal
+from fire_compiler import _as_ident_node, _as_member_node, _as_callexpr_node
 from ownership_check import _terminates, _block_terminates
 
 
@@ -271,8 +272,8 @@ class _FuncFacts:
     — see module docstring for exactly what each disqualifies."""
 
     def __init__(self):
-        self.assign_count = {}       # name -> int
-        self.all_ctor_assigns = {}   # name -> bool (True until proven False)
+        self.assign_count: dict[str, int] = {}       # name -> int
+        self.all_ctor_assigns: dict[str, bool] = {}  # name -> bool (True until proven False)
         self.disqualified = set()    # names ruled out by rules 3-8
         # Callee parameter summaries (see `_summarize_params`): memo maps a
         # callee's name to the '|'-joined names of its non-escaping
@@ -286,7 +287,7 @@ class _FuncFacts:
         # (recorded, not an escape) and needs to know which names were built
         # ONLY by container displays, not merely by "maybe fresh" calls.
         self.allow_return = False
-        self.all_display = {}        # name -> bool: every assignment a display
+        self.all_display: dict[str, bool] = {}       # name -> bool: every assignment a display
         # Struct instances. `structs` maps a struct name to {method name:
         # FunctionDef} for the module's structs whose constructor the caller has
         # vetted (see infra_infer._build_analysis_structs); `struct_bound` maps
@@ -297,10 +298,17 @@ class _FuncFacts:
         self.struct_bound = {}
 
     def note_assign(self, name: str, is_ctor: bool, is_display: bool = False):
-        self.assign_count[name] = self.assign_count.get(name, 0) + 1
-        prev = self.all_ctor_assigns.get(name, True)
+        _n0: int = 0
+        if name in self.assign_count:
+            _n0 = self.assign_count[name]
+        self.assign_count[name] = _n0 + 1
+        prev: bool = True
+        if name in self.all_ctor_assigns:
+            prev = self.all_ctor_assigns[name]
         self.all_ctor_assigns[name] = prev and is_ctor
-        prev_d = self.all_display.get(name, True)
+        prev_d: bool = True
+        if name in self.all_display:
+            prev_d = self.all_display[name]
         self.all_display[name] = prev_d and is_display
 
     def disqualify(self, name: str):
@@ -327,8 +335,13 @@ class _FuncFacts:
         # dict-key-derived) `name` sidesteps whatever `.items()`-pair
         # unpacking loses.
         for name in self.assign_count:
-            count = self.assign_count.get(name)
-            if (count == 1 and self.all_ctor_assigns.get(name)
+            # Presence test + indexed read, not `.get(name)`: a `.get` with no
+            # default of a value the compiler cannot type is the BOXED read
+            # (`count == 1` compared a box with the int 1, so no local was ever
+            # a candidate and no list was stack-allocated or freed).
+            count: int = self.assign_count[name]
+            if (count == 1 and name in self.all_ctor_assigns
+                    and self.all_ctor_assigns[name]
                     and name not in self.disqualified):
                 out.add(name)
         return out
@@ -343,7 +356,8 @@ class _FuncFacts:
         Keys only, for the same self-hosting reason as `candidates()`."""
         out = set()
         for name in self.assign_count:
-            if self.all_ctor_assigns.get(name) and name not in self.disqualified:
+            if (name in self.all_ctor_assigns and self.all_ctor_assigns[name]
+                    and name not in self.disqualified):
                 out.add(name)
         return out
 
@@ -355,11 +369,29 @@ def _resolve_callee(func, funcs, methods):
     independently readable and because the two modules may diverge once
     Phase 3 proper starts (this one may need finer-grained per-call-site
     info Phase 2 never needed)."""
+    # `_as_*_node` views, not raw chained reads: the compiled backend refines
+    # neither a chained expression nor a plain local through `isinstance()`
+    # (see fire_compiler._as_ident_node's docstring), so `func.obj.name` read
+    # straight off a boxed `func` came back as a boxed word and `== 'self'`
+    # never matched. Every `obj.method(...)` call in this analysis then fell to
+    # the generic MemberExpr rule, which disqualified the receiver as a
+    # bound-method value — measured on classes/01_basic_class: `r` was
+    # disqualified once per `r.area()`/`r.perimeter()`/`r.scale(...)` call, so
+    # the ownership analysis found no candidate and the reference's stack
+    # allocation of `r = Rectangle(3, 4)` never happened.
     if isinstance(func, N.IdentExpr):
-        return funcs.get(func.name)
-    if (isinstance(func, N.MemberExpr) and isinstance(func.obj, N.IdentExpr)
-            and func.obj.name == 'self'):
-        return methods.get(func.member)
+        _fn = _as_str(_as_ident_node(func).name)
+        if _fn in funcs:
+            return funcs[_fn]
+        return None
+    if isinstance(func, N.MemberExpr):
+        _fm = _as_member_node(func)
+        if isinstance(_fm.obj, N.IdentExpr):
+            if _as_str(_as_ident_node(_fm.obj).name) == 'self':
+                _mn = _as_str(_fm.member)
+                if _mn in methods:
+                    return methods[_mn]
+        return None
     return None
 
 
@@ -484,7 +516,7 @@ def _call_arg_is_safe(idx: int, in_closure: bool, is_whitelisted_builtin: bool, 
     return _param_is_nonescaping(callee, param_names[real_idx], funcs, methods, facts)
 
 
-def _scan_expr(node, facts: _FuncFacts, funcs, methods, in_closure=False):
+def _scan_expr(node, facts: _FuncFacts, funcs: dict, methods: dict, in_closure=False):
     """Visits every expression node reachable from `node`. THE CORE
     SOUNDNESS RULE (fixed 2026-09-15 after a real, reproducible self-host
     crash — see the "IMPORTANT correctness fix" note in the module
@@ -539,10 +571,16 @@ def _scan_expr(node, facts: _FuncFacts, funcs, methods, in_closure=False):
         return
 
     if isinstance(node, N.CallExpr):
-        callee = None if in_closure else _resolve_callee(node.func, funcs, methods)
-        if (callee is not None and isinstance(node.func, N.IdentExpr)
-                and (node.func.name in facts.assign_count
-                     or node.func.name in facts.disqualified)):
+        # ONE typed view of the call, then single-level field reads: `node` is
+        # an untyped parameter, so `node.args` / `node.func` are chained reads
+        # that the compiled backend answers through dynamic dispatch (see
+        # fire_compiler._as_callexpr_node). Everything below reads `_call`.
+        _call = _as_callexpr_node(node)
+        _cfn = _call.func
+        callee = None if in_closure else _resolve_callee(_cfn, funcs, methods)
+        if (callee is not None and isinstance(_cfn, N.IdentExpr)
+                and (_as_ident_node(_cfn).name in facts.assign_count
+                     or _as_ident_node(_cfn).name in facts.disqualified)):
             # The caller assigns or receives a local of this name (a function
             # pointer, a parameter): it is not the module-level function.
             callee = None
@@ -551,13 +589,31 @@ def _scan_expr(node, facts: _FuncFacts, funcs, methods, in_closure=False):
         # does not retain `self`; the method then also supplies the parameter
         # conventions for the remaining arguments.
         struct_recv = ''
-        if (callee is None and not in_closure and isinstance(node.func, N.MemberExpr)
-                and isinstance(node.func.obj, N.IdentExpr)):
-            _rn = _as_str(node.func.obj.name)
-            _sn = facts.struct_bound.get(_rn, '')
-            if _sn != '':
+        _is_member = False
+        if isinstance(_cfn, N.MemberExpr):
+            _is_member = True
+        _cm = None
+        if _is_member:
+            _cm = _as_member_node(_cfn)
+        _has_recv = False
+        if _is_member:
+            if isinstance(_cm.obj, N.IdentExpr):
+                _has_recv = True
+        if (callee is None and not in_closure and _has_recv):
+            _rn = _as_str(_as_ident_node(_cm.obj).name)
+            _sb = ''
+            if _rn in facts.struct_bound:
+                _sb = _as_str(facts.struct_bound[_rn])
+            if _sb != '':
                 struct_recv = _rn
-                _m = facts.structs.get(_sn, {}).get(node.func.member)
+                # Presence tests + indexed reads at BOTH levels: a `.get`
+                # miss on this dict-of-dicts is the boxed None word, not
+                # Python's None (see _FuncFacts.candidates' own note).
+                _m = None
+                if _sb in facts.structs:
+                    _ms = facts.structs[_sb]
+                    if _cm.member in _ms:
+                        _m = _ms[_cm.member]
                 # Explicit nested tests, NOT `_m is not None and _m.params and
                 # ...`: self-hosted, a bool operand followed by a list operand in
                 # one `and` chain feeds the BOOL's raw value (1) into the later
@@ -572,12 +628,15 @@ def _scan_expr(node, facts: _FuncFacts, funcs, methods, in_closure=False):
                     callee = _m
                 else:
                     facts.disqualify(_rn)
-        is_whitelisted_builtin = (not in_closure and isinstance(node.func, N.IdentExpr)
-                                   and node.func.name in _NONRETAINING_BUILTINS)
+        is_whitelisted_builtin = False
+        if not in_closure:
+            if isinstance(_cfn, N.IdentExpr):
+                if _as_ident_node(_cfn).name in _NONRETAINING_BUILTINS:
+                    is_whitelisted_builtin = True
         param_names = [p[0] for p in callee.params] if callee else []
-        offset = 1 if (callee and isinstance(node.func, N.MemberExpr)) else 0
+        offset = 1 if (callee and _is_member) else 0
 
-        for i, a in enumerate(node.args):
+        for i, a in enumerate(_call.args):
             if isinstance(a, N.IdentExpr):
                 if not _call_arg_is_safe(i, in_closure, is_whitelisted_builtin, callee,
                                          param_names, offset, funcs, methods, facts):
@@ -587,7 +646,7 @@ def _scan_expr(node, facts: _FuncFacts, funcs, methods, in_closure=False):
                 # route it through the generic IdentExpr default below.
             else:
                 _scan_expr(a, facts, funcs, methods, in_closure)
-        for kw_name, v in (node.kwargs or []):
+        for kw_name, v in (_call.kwargs or []):
             if isinstance(v, N.IdentExpr):
                 safe = (not in_closure) and (is_whitelisted_builtin or (
                     callee is not None
@@ -603,7 +662,7 @@ def _scan_expr(node, facts: _FuncFacts, funcs, methods, in_closure=False):
         # receiver was fully decided above (and would look like a bound-method
         # VALUE to the MemberExpr rule).
         if struct_recv == '':
-            _scan_expr(node.func, facts, funcs, methods, in_closure)
+            _scan_expr(_cfn, facts, funcs, methods, in_closure)
         return
 
     if isinstance(node, N.MemberExpr):
@@ -611,8 +670,15 @@ def _scan_expr(node, facts: _FuncFacts, funcs, methods, in_closure=False):
             _scan_expr(node.obj, facts, funcs, methods, in_closure)
         else:
             _rn2 = _as_str(node.obj.name)
-            _sn2 = facts.struct_bound.get(_rn2, '')
-            if _sn2 != '' and node.member in facts.structs.get(_sn2, {}):
+            _sn2 = ''
+            if _rn2 in facts.struct_bound:
+                _sn2 = _as_str(facts.struct_bound[_rn2])
+            _has_meth = False
+            if _sn2 != '':
+                if _sn2 in facts.structs:
+                    if node.member in facts.structs[_sn2]:
+                        _has_meth = True
+            if _sn2 != '' and _has_meth:
                 # `p.method` NOT in call position (a call is handled in the
                 # CallExpr case): a bound method captures `self`, so `p` now
                 # lives wherever that value goes.
@@ -1071,7 +1137,7 @@ def _dfa_walk_block(body, assigned: set, terminals: list) -> None:
         _dfa_stmt(stmt, assigned, terminals)
 
 
-def _definitely_assigned(fn, candidates: set) -> set:
+def _definitely_assigned(fn: N.FunctionDef, candidates: set) -> set:
     """Of `candidates` (names already cleared by the escape analysis
     above), returns only those provably assigned on EVERY path from
     function entry to EVERY point control can leave the function — see
@@ -1098,7 +1164,7 @@ def _definitely_assigned(fn, candidates: set) -> set:
     return candidates & _ia_term
 
 
-def _scan_function(fn, funcs, methods, structs=None) -> _FuncFacts:
+def _scan_function(fn: N.FunctionDef, funcs, methods, structs=None) -> _FuncFacts:
     """The whole-function escape scan shared by `analyze_function` and
     `analyze_scoped_locals`: every fact the module docstring's rules 1-8
     need, accumulated over `fn`'s body. `facts` is explicitly typed
@@ -1118,7 +1184,7 @@ def _scan_function(fn, funcs, methods, structs=None) -> _FuncFacts:
     return facts
 
 
-def analyze_function(fn, funcs, methods, structs=None) -> set:
+def analyze_function(fn: N.FunctionDef, funcs, methods, structs=None) -> set:
     """Returns the set of local names in `fn` that are destroy candidates
     per the module docstring's rules 1-8, AND are definitely assigned on
     every path to every point the function can exit (see
@@ -1219,7 +1285,7 @@ def _decl_name(stmt) -> str:
     return ''
 
 
-def analyze_scoped_locals(fn, funcs, methods, whole: set, structs=None) -> set:
+def analyze_scoped_locals(fn: N.FunctionDef, funcs, methods, whole: set, structs=None) -> set:
     """Block-scoped twin of `analyze_function`: the locals that are a
     destroy candidate for THEIR LOOP BODY rather than for the whole
     function, i.e. exactly the ones `analyze_function` cannot credit
@@ -1288,7 +1354,7 @@ def analyze_scoped_locals(fn, funcs, methods, whole: set, structs=None) -> set:
         # the name must occur nowhere else: nested same-name declarations
         # count twice (inside the outer region and their own), so they fail
         # the equality below and stay unfreed rather than shadow each other.
-        if ok and decls >= 1 and decls == facts.assign_count.get(nm) \
+        if ok and decls >= 1 and nm in facts.assign_count and decls == facts.assign_count[nm] \
                 and _count_name(fn.body, nm) == region:
             out.add(nm)
     return out
@@ -1381,7 +1447,7 @@ def _nested_capture_names(node) -> tuple:
     return complete, names
 
 
-def analyze_returns_fresh(fn, funcs, methods, structs=None) -> bool:
+def analyze_returns_fresh(fn: N.FunctionDef, funcs, methods, structs=None) -> bool:
     """True iff EVERY call to `fn` provably returns a brand-new container that
     nothing else references, so the caller may own it (and free it).
 
@@ -1438,7 +1504,8 @@ def analyze_returns_fresh(fn, funcs, methods, structs=None) -> bool:
             nm = _as_str(v.name)
         if nm in facts.disqualified:
             return False
-        if facts.assign_count.get(nm) != 1 or not facts.all_display.get(nm):
+        if (nm not in facts.assign_count or facts.assign_count[nm] != 1
+                or nm not in facts.all_display or not facts.all_display[nm]):
             return False
         names.add(nm)
     if names:
@@ -1986,7 +2053,7 @@ def _walk_names(node):
             stack.append(getattr(n, f.name))
 
 
-def returns_fresh_closure(fn) -> bool:
+def returns_fresh_closure(fn: N.FunctionDef) -> bool:
     """True iff EVERY call to `fn` provably returns a brand-new CAPTURING
     closure that nothing else can reference, so the CALLER may own the value —
     and, with it, the environment and the `{mut}` boxes it holds — freeing all

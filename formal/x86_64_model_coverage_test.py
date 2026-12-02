@@ -465,12 +465,14 @@ def _rex_mem_hyps(addr, rex, modrm, opcode, mode, rm_ne, dst=None, sib=False):
     computed wrongly would have satisfied every hypothesis in this list and
     proved nothing about where the value lands.
 
-    `sib` adds the two facts a SIB operand carries and a `[rbp + disp]` one does
+    `sib` adds the facts a SIB operand carries and a `[rbp + disp]` one does
     not: the SIB byte itself, which sits BETWEEN the ModRM and the displacement
     (so the displacement is at `m + 4` and not `m + 3`), and `REX.B = 0`, which is
     what makes the SIB's base field `4` mean RSP rather than R12.  Neither is
     derivable from the other three byte facts, so a row for a SIB form without
-    them would check the wrong displacement offset.
+    them would check the wrong displacement offset.  It also states `REX.X = 0`:
+    that is the bit that turns the SIB's index field `4` from "no index" into
+    R12, and every row here is a no-index operand.
     """
     hyps = _rex_mod3_hyps(addr, rex, modrm, opcode,
                           reg=(modrm >> 3) & 7, mode=mode, dst=dst)
@@ -480,6 +482,12 @@ def _rex_mem_hyps(addr, rex, modrm, opcode, mode, rm_ne, dst=None, sib=False):
         hyps.append("%d < 16" % dst)
     if sib:
         hyps.append("x86_rex_b %d = 0" % rex)
+        # `REX.X` is the fourth bit of the SIB index field, so `index = 4` with
+        # X set is R12 rather than "no index".  Every SIB row here is a no-index
+        # operand (`[rsp]`, `[rsp+disp]`), so the fact is checkable at each one;
+        # without it these lemmas would be applied at a `REX.X` they do not
+        # state and the access would be at `base + r12`.
+        hyps.append("x86_rex_x %d = 0" % rex)
     for r in rm_ne:
         hyps.append("%d ≠ %d" % (modrm & 7, r))
     return hyps
@@ -553,6 +561,35 @@ def step_lemmas():
                 enc,
                 _rex_mod3_hyps(BASE + 16 * len(out), enc[0], enc[2], opcode,
                                digit=digit)))
+    # `mov r/m64, imm32`, at the two destinations the corpus emits: a local
+    # goes into `rdi` (rm = 7, REX.B clear) and a parameter into `r15` (rm = 7,
+    # REX.B set).  The destination is the ModRM `rm` field extended by REX.B —
+    # the opposite field sense from the `reg`-field forms the shared helper
+    # states (`dst = reg + x86_rex_r`), so the list is written from the
+    # lemma's own hypotheses rather than through `_rex_mod3_hyps`.  The two
+    # rows are what makes a regression to the old RAX-pinned statement red
+    # HERE: at `mov rdi, 2` a successor that writes `rax` agrees with nothing
+    # the model computes, and the old statement's `code (m + 2) = 0xc0` does
+    # not hold at the `0xc7` the backend really emits.
+    for reg, imm in ((R.RDI, 2), (R.R15, 10)):
+        enc = X.encode_mov_r64_imm32(reg, imm)
+        rex, modrm = enc[0], enc[2]
+        rm = modrm & 7
+        dst = rm + (8 if rex & 1 else 0)
+        m = BASE + 16 * len(out)
+        out.append(Lemma(
+            "x86_step_mov_rm64_imm32", "mov %s, %d" % (reg.name, imm), enc,
+            ["s.rip = %d" % m,
+             "code %d = %d" % (m, rex),
+             "code %d = 0xc7" % (m + 1),
+             "code %d = %d" % (m + 2, modrm),
+             "x86_is_rex %d = true" % rex,
+             "x86_rex_w %d = true" % rex,
+             "(%d : UInt8).toNat >>> 6 = 3" % modrm,
+             "(%d : UInt8).toNat &&& 7 = %d" % (modrm, rm),
+             "%d + x86_rex_b %d = %d" % (rm, rex, dst),
+             "%d < 16" % dst,
+             "read_i32_le code %d = %d" % (m + 3, imm)]))
     # The memory-operand `mov`/`lea` shapes, at every mode the corpus uses and at
     # both a negative and a positive displacement.  `wide_recv`'s frame lives at
     # `rbp - 0x410`, so a lemma that read the disp32 UNSIGNED would put every
@@ -870,14 +907,32 @@ SUCCESSOR_FORMS = (
     ("push_r64", b'U', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
     ("alu_ri32:sub_rsp", b'H\x81\xec\x08\x00\x00\x00', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
     ("mov_rm64_imm32", b'H\xc7\xc0A\x00\x00\x00', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
+    # The two rows the rax-pinned successor could not see: the destination is
+    # the ModRM `rm` field extended by REX.B, and the model writes THAT
+    # register, not RAX.  `X86State.init` puts 10 in `rdi`, so a successor that
+    # still writes `rax` differs from the model on the probed field for the
+    # `rdi` row (10 vs 2) and for the `r15` row (0 stays 0 while rax takes the
+    # 10).  These are the encodings the corpus itself emits (`mov rdi, 2` for a
+    # local, `mov r15, 10` for a parameter), so a regression to the rax-only
+    # successor is red here rather than a counted hole in two examples.
+    ("mov_rm64_imm32", X.encode_mov_r64_imm32(R.RDI, 2), "fun t => (t.rip, t.rdi, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
+    ("mov_rm64_imm32", X.encode_mov_r64_imm32(R.R15, 10), "fun t => (t.rip, t.r15, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
     ("alu_ri32:add_rsp", b'H\x81\xc4\x08\x00\x00\x00', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
     ("alu_ri32:add_reg", b'H\x81\xc0\x01\x00\x00\x00', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
     ("alu_ri32:and", b'H\x81\xe0\xff\x00\x00\x00', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
     ("mov_r64_rm64_reg", b'H\x8b\x03', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
-    ("mov_r64_rm64_sib", b'H\x8b\x03', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
-    ("mov_rm64_r64_sib", b'H\x89\x03', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
-    ("mov_rm64_r64_sib_disp8", b'H\x89C\x04', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
-    ("mov_rm64_r64_sib_disp32", b'H\x89\x83#\x01\x00\x00', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
+    # The four SIB rows must carry a SIB byte, and only a base of `rsp` (or
+    # `r12`) forces one at these displacements: `48 8b 03` is `mov rax, [rbx]`,
+    # which is `mov_r64_rm64_nodisp`, not this form.  Their earlier bytes were
+    # exactly that — a non-SIB ModRM — so the `disp8` row crashed `_resolve`
+    # reading `raw[4]` of a four-byte instruction and the other three compared
+    # against the wrong instruction.  These are `X.encode_mov_r64_rm64` and
+    # `X.encode_mov_rm64_r64`'s own output with `base=RSP`, for `[rsp]`,
+    # `[rsp+8]` and `[rsp+0x180]`, so the SIB escape cannot drift again.
+    ("mov_r64_rm64_sib", b'H\x8b\x04$', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
+    ("mov_rm64_r64_sib", b'H\x89\x04$', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
+    ("mov_rm64_r64_sib_disp8", b'H\x89D$\x08', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
+    ("mov_rm64_r64_sib_disp32", b'H\x89\x84$\x80\x01\x00\x00', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
     ("mov_r64_rm64_disp8", b'H\x8bC\x08', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
     ("mov_r64_rm64_disp32", b'H\x8b\x83\x00\x04\x00\x00', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
     ("mov_r64_rm64_nodisp", b'H\x8b\x03', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
@@ -901,6 +956,58 @@ SUCCESSOR_FORMS = (
     ("leave", b'\xc9', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
     ("ret", b'\xc3', "fun t => (t.rip, t.rax, t.zf, t.sf, t.cf, t.of_)", "{ X86State.init 10 %d with zf := true, sf := true, cf := true, of_ := true }"),
 )
+
+
+def walk_samples():
+    """`(form, encoding)` for the WALK-side model, one per `_FORMS` form.
+
+    The three tables in this file answer three different questions about one
+    instruction, and a form can be covered by two of them and not the third:
+
+      * `samples()`   — can `x86_step` STEP these bytes?  (the model)
+      * `step_lemmas()` — can the step lemma be APPLIED at a real encoding?
+      * `SUCCESSOR_FORMS` — is the emitter's successor the model's successor?
+      * and this one — can `_abs_step`, the END-TO-END emitter's constant
+        propagation, FOLLOW the form?
+
+    The fourth is the one that was missing, and its absence is why
+    `formal/examples/unary_ops.mojo` failed with `unsolved goals` instead of a
+    named coverage gap: `group3:not` had a decoder name, a model step, a
+    coverage sample and a step lemma, and `_abs_step` had no branch for it, so
+    the walk wiped every register at the first `~n` and every later store was
+    address-less.  `_abs_step` is where an unmodelled form becomes a false fact
+    rather than a report, so it needs its own coverage question.
+
+    The encodings are `SUCCESSOR_FORMS`' own: that table carries at least one
+    real encoding for every `_FORMS` form (`test_formal_successor_coverage.py`
+    asserts the coverage in both directions; it has 47 rows for 45 forms
+    because a destination that changes what the instruction WRITES gets its own
+    row), and a second hand-written table would be a second thing to keep in
+    step with the encoder.
+    """
+    return [(form, enc) for form, enc, _probe, _state in SUCCESSOR_FORMS]
+
+
+def walk_failures():
+    """`[(form, why)]` for every form `_abs_step` does not model.
+
+    A form is MODELLED when the abstract state after stepping it still knows at
+    least one register.  `_Abs.wipe` is `_abs_step`'s own word for "I do not
+    model this form" -- it is the fall-through at the bottom of the function --
+    and it sets all sixteen registers unknown, so it is distinguishable from
+    every real branch without reading the code: no form in `_FORMS` legitimately
+    ends with every register unknown.  (`X86State.init` starts with thirteen
+    known zeros and a literal RSP, and the branches that make a register unknown
+    leave the other fifteen alone.)
+    """
+    out = []
+    for form, enc in walk_samples():
+        after = ET._abs_step(ET._Abs(), form, enc, BASE, len(enc))
+        if after is None:
+            out.append((form, "no abstract state at all"))
+        elif not any(v is not None for v in after.regs):
+            out.append((form, "the walk WIPED every register"))
+    return out
 
 
 def divide_cases():
@@ -1611,6 +1718,21 @@ def main():
               "would be meaningless")
         for u in undecodable:
             print("  " + u)
+        return 1
+
+    # **The WALK, which is the fourth table and the one that reports a gap as a
+    # false fact instead.**  `_abs_step` has no typechecker: an unmodelled form
+    # is a WIPE, and a wipe makes every later store address-less, so the
+    # end-to-end emitter's failure is `unsolved goals` on a `hmem` fact rather
+    # than a coverage line naming the form.  Asking the function directly —
+    # Lean-free, before any of the work below — turns that into a name.
+    walk = walk_failures()
+    if walk:
+        print("FAIL: _abs_step does not model %d form(s) `_FORMS` will walk — "
+              "an unmodelled form wipes the abstract state and the emitter then "
+              "states a false `hmem` about a later store" % len(walk))
+        for form, why in walk:
+            print("  %s: %s" % (form, why))
         return 1
 
     # A PRIVATE, self-removing directory, and ABSOLUTE paths handed to lean.

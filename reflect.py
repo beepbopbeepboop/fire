@@ -376,7 +376,7 @@ def collect_exports(stmts, module_prefix: str = '', known_structs=None) -> list:
 # C stdlib symbols that may appear in Mojo modules but are already available
 # via dlsym from the system dylibs — no need to advertise them.
 _CLIB_SYMS = frozenset({
-    'exit', 'abort', 'puts', 'printf', 'fprintf', 'sprintf', 'snprintf',
+    'abort', 'puts', 'printf', 'fprintf', 'sprintf', 'snprintf',
     'malloc', 'free', 'calloc', 'realloc', 'memcpy', 'memset', 'memmove',
     'strlen', 'strcmp', 'strncmp', 'strcpy', 'strncpy', 'strcat', 'strncat',
     'strdup', 'strtol', 'strtod', 'atoi', 'atof', 'rand', 'srand', 'time',

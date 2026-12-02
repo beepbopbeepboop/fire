@@ -597,7 +597,7 @@ def test_elaboration_failure_is_not_cached(wd):
 
 
 def test_elaboration_failure_is_a_failed_verdict(wd):
-    """`compile_stdlib.transpile_file` reports a degraded elaboration as FAILED.
+    """`compile_stdlib.compile_file` reports a degraded elaboration as FAILED.
 
     The sweep's verdict used to be gcc's opinion of the produced C only, so
     `std/simd.mojo` counted as `passed` while the compiler printed that its C
@@ -627,9 +627,9 @@ def test_elaboration_failure_is_a_failed_verdict(wd):
     open(path, 'w').write("fn el_verdict_probe():\n    pass\n")
     compile_stdlib.compile_module_to_c_cached = _degraded
     try:
-        ok, msg, _cg, _gcc, refusals = compile_stdlib.transpile_file(path)
+        ok, msg, _cg, _gcc, refusals = compile_stdlib.compile_file(path)
         check("verdict: a module built through a failed elaboration is NOT a pass",
-              not ok, "transpile_file counted a degraded module as PASSED")
+              not ok, "compile_file counted a degraded module as PASSED")
         check("verdict: ... and the FAILED reason names the degradation",
               bool(msg) and 'elaboration' in msg
               and 'advance without converging' in msg,
@@ -859,7 +859,7 @@ def test_elaboration_refusal_is_not_console_noise(wd):
     on. The detail belongs to the run's log (module name + reason, kept
     here in `refusal_log()` / `last_degradations()` for the driver to
     write), and the console keeps a count — which `compile_stdlib.
-    transpile_file` carries back as its fifth return element, alongside the
+    compile_file` carries back as its fifth return element, alongside the
     FAILED verdict the same refusal produces.
 
     bug:CODEGEN_stdlib_run_prints_elaboration_refusals."""
@@ -929,13 +929,13 @@ def test_elaboration_refusal_is_not_console_noise(wd):
             # And the channel the sweep's console count line is built on. The
             # same call takes the verdict, so the degraded module is FAILED and
             # its reason still reaches the count/log channel.
-            ok, _msg, _cg, _gcc, refusals = compile_stdlib.transpile_file(path)
+            ok, _msg, _cg, _gcc, refusals = compile_stdlib.compile_file(path)
             check("refusal: the sweep's per-module channel carries the refusal",
                   any(reason in r for r in refusals),
-                  f"transpile_file -> ok={ok}, msg={_msg}, refusals={refusals[:1]}")
+                  f"compile_file -> ok={ok}, msg={_msg}, refusals={refusals[:1]}")
             check("refusal: ... and the sweep counts that module FAILED",
                   not ok and 'elaboration' in (_msg or ''),
-                  f"transpile_file -> ok={ok}, msg={_msg}")
+                  f"compile_file -> ok={ok}, msg={_msg}")
         finally:
             bsd._stdlib_compile_cache.clear()
             os.remove(path)
@@ -1421,23 +1421,26 @@ def test_sb1_mojo_build_cli_wrapper_modules(wd):
             f.write(src)
 
     exe = os.path.join(proj, 'main')
-    # A BUILD, not a run, and the timeout is the file's own exec budget rather
-    # than a bare literal: this call escaped as an uncaught TimeoutExpired and
-    # took the whole file with it, so every check after this one was silently
-    # not run — which is what happened in a `modcache` run alongside four other
-    # suites at -j18 (2026-10-02, 429 s of wall clock, this build at 120.0 s).
-    # A timeout here is LOAD, not a wrong answer, and it has to read as a
-    # failed check rather than as the end of the file — the same reasoning, and
-    # the same `_TIMED_OUT_PREFIX`, as `_run` above.
+    # A BUILD, not a run, so it gets the COMPILE budget like this file's three
+    # other `fire.py build` children — not the run budget doubled. It was
+    # converted to `EXE_TIMEOUT_S * 2` (240 s) after it escaped as an uncaught
+    # TimeoutExpired and took the whole file with it (2026-10-02, a `modcache`
+    # run alongside four other suites at -j18, this build at 120.0 s), and the
+    # doubling was the wrong shape: a build is a compilation, and 240 s was
+    # reached again on a loaded box (2026-11-21, this build timed out at 240 s
+    # while the healthy case measured 1.16 s). A timeout here is LOAD, not a
+    # wrong answer, and it has to read as a failed check rather than as the end
+    # of the file — the same reasoning, and the same `_TIMED_OUT_PREFIX`, as
+    # `_run` above.
     try:
         r = subprocess.run(
             [sys.executable, os.path.join(HERE, 'fire.py'), 'build', 'main.mojo'],
             cwd=proj, capture_output=True, text=True,
-            timeout=EXE_TIMEOUT_S * 2)
+            timeout=COMPILE_TIMEOUT_S)
     except subprocess.TimeoutExpired as e:
         r = subprocess.CompletedProcess(
             e.cmd, -1, stdout='', stderr=f'{_TIMED_OUT_PREFIX} after '
-            f'{EXE_TIMEOUT_S * 2}s building main.mojo')
+            f'{COMPILE_TIMEOUT_S}s building main.mojo')
     check("SB-1 (fire.py build CLI): two sibling modules' same-named free "
           "function build without a redefinition error",
           'redefinition of' not in r.stderr and 'redefinition of' not in r.stdout,
@@ -2017,6 +2020,87 @@ def test_type_param_markers_and_simd_unification(wd):
     check("unify#10: a provable default is not reported as unbound",
           el.unbound_type_parameter(_dflt, ['2']) is None
           and el.bind_type_args(_dflt, ['2']) == {'x': '2', 'y': '4'})
+    # The generic-struct binder, measured on std/collections/span.mojo's head
+    # (the unimported prelude `sort` bug, binder defects 1-4). The
+    # synthetic head has the same shape: a `//`-deduced `mut`, an origin whose
+    # annotation names `mut` inside brackets, a `*`, and a leading-dot enum
+    # default.
+    _span = ('struct S[mut: Bool, //, T: AnyType, origin: Origin[mut=mut], *,\n'
+             '         address_space: AddressSpace = .GENERIC]:\n    pass\n')
+    _sd = el.type_param_defaults(_span)
+    check("binder#1: a default is split at a top-level `=`, not inside `Origin[mut=mut]`",
+          'origin' not in _sd and _sd.get('address_space') == '.GENERIC'
+          and el.type_param_kinds(_span)[1:3] == ['type', 'type'])
+    # A leading-dot default (`.GENERIC`) stays UNPROVABLE on purpose: qualifying
+    # it to `AddressSpace.GENERIC` made std's Pointer instance elaborate and
+    # gcc reject its body (test_module_cache/stdlib: std/memory/pointer.mojo).
+    check("binder#2: a leading-dot enum default is not provable as an argument",
+          el._default_type_arg(_sd['address_space']) is None)
+    _lit = ('struct S[mut: Bool, //, T: AnyType, origin: Origin[mut=mut], *,\n'
+            '         address_space: Int = 0]:\n    pass\n')
+    check("binder#3: a short bracket deduces the `//` prefix from its origin",
+          el.bind_type_args(_lit, ['Int64', 'MutOrigin'])
+          == {'mut': 'True', 'T': 'Int64', 'origin': 'MutOrigin', 'address_space': '0'}
+          and el.bind_type_args(_lit, ['Int64', 'ImmOrigin'])['mut'] == 'False'
+          and el.bind_type_args(_lit, ['Int64']) is None
+          and el.bind_type_args(_lit, ['Int64', 'Foo']) is None
+          and el.bind_type_args(_lit, ['True', 'Int64', 'MutOrigin', '7'])
+          == {'mut': 'True', 'T': 'Int64', 'origin': 'MutOrigin', 'address_space': '7'})
+    # A list that already carries the `//` prefix but omits the trailing
+    # default is the shape `elab_intu._struct_bind_args` hands this binder (its
+    # callers fill `mut` themselves and leave `forward` to the trailing-default
+    # rule). It must be taken as written, not re-deduced: the re-deduction
+    # duplicated the prefix and declined, which turned LinkedList's
+    # `IteratorType` alias — and so `LinkedList.__iter__` — into an int64_t
+    # stub (gate job linked-list-struct-element-step4b).
+    _iter = ('struct S[mut: Bool, //, ElementType: Copyable, '
+             'origin: Origin[mut=mut], forward: Bool = True]:\n    pass\n')
+    check("binder#5: a prefixed list keeps its positions when the trailing "
+          "default is omitted",
+          el.bind_type_args(_iter, ['True', 'Int', 'MutOrigin'])
+          == {'mut': 'True', 'ElementType': 'Int', 'origin': 'MutOrigin',
+              'forward': 'True'}
+          and el.bind_type_args(_lit, ['True', 'Int64', 'MutOrigin'])
+          == {'mut': 'True', 'T': 'Int64', 'origin': 'MutOrigin',
+              'address_space': '0'})
+    # The alias expansion (`elab_intu._struct_bind_args`) writes a full prefix,
+    # with only TRAILING defaults absent, and now says so with `full_prefix`.
+    # The deduction binder#5 leans on is a GUESS about which spelling it was
+    # handed, and the guess can be wrong rather than merely unreadable: the
+    # prefixed `[True, MutOrigin, MutOrigin]` below re-deduces to
+    # ElementType='True', forward='MutOrigin' — a silently different
+    # instantiation (measured 2026-11-21 on this head).
+    check("binder#6: a full prefix binds positionally, never by a second deduction",
+          el.bind_type_args(_iter, ['True', 'MutOrigin', 'MutOrigin'],
+                            full_prefix=True)
+          == {'mut': 'True', 'ElementType': 'MutOrigin', 'origin': 'MutOrigin',
+              'forward': 'True'}
+          and el.bind_type_args(_lit, ['True', 'Int64', 'MutOrigin'],
+                                full_prefix=True)
+          == {'mut': 'True', 'T': 'Int64', 'origin': 'MutOrigin',
+              'address_space': '0'}
+          and el.bind_type_args(_lit, ['True', 'Int64', 'MutOrigin', '7'],
+                                full_prefix=True)
+          == {'mut': 'True', 'T': 'Int64', 'origin': 'MutOrigin',
+              'address_space': '7'})
+    import monomorphize as _mm
+    _shadow_src = ('def f():\n'
+                   '    var x = Pointer[Int, MutOrigin](\n'
+                   '        address_space=Self.address_space,\n'
+                   '    )\n')
+    _real_bind = ('def f():\n    T = 3\n')
+    _ok = True
+    try:
+        _mm._check_no_value_shadow(_shadow_src, ['address_space'])
+    except ValueError:
+        _ok = False
+    _raised = False
+    try:
+        _mm._check_no_value_shadow(_real_bind, ['T'])
+    except ValueError:
+        _raised = True
+    check("binder#4: a keyword label inside a bracket is not a binding; a real assignment still is",
+          _ok and _raised)
 
 
 def test_generic_instantiation_symbol_agreement(wd):

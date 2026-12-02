@@ -12,11 +12,14 @@ never fail and is not a checker. The freshness-of-truth half is exercised
 with a stub `measure`, because running Lean per row is a manual campaign,
 not a unit test.
 """
+import io
 import os
 import re
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -100,6 +103,65 @@ class StaleVerdictRows(unittest.TestCase):
                          'rewrite by symptom (commit or doc name)')
 
 
+class RatchetGreenRequiresBothClasses(unittest.TestCase):
+    """A BARE-only gain must not be reported green.
+
+    `main()`'s `--ratchet` branch used to test only the `bugs/`-prefixed half
+    of `ratchet_verdict`, so a bare gain was printed as "no file gained a
+    citation ... all at or below their baseline" and exited 0. That made
+    `BARE_BASELINE` unenforceable: the failure reporter that names the bare
+    baseline was unreachable for the one case it exists for. The decision is
+    `ratchet_green`, shared with `main()`, so this exercises the condition the
+    CLI actually takes.
+    """
+
+    def test_bare_only_gain_is_not_green(self):
+        prefixed, bare = d.ratchet_verdict(
+            {}, {'bugs/TMP_x': [('gone.md', 1)]}, {}, {})
+        self.assertEqual(prefixed, [])
+        self.assertEqual(bare, [('bugs/TMP_x', 1, 0)])
+        self.assertFalse(d.ratchet_green(prefixed, bare),
+                         'a bare gain was judged green because the prefixed '
+                         'half was clean')
+
+    def test_clean_corpus_is_green(self):
+        self.assertTrue(d.ratchet_green(*d.ratchet_verdict({}, {}, {}, {})))
+
+
+class FallbackCandidatesExcludeTheLedger(unittest.TestCase):
+    """The filesystem fallback must apply the `SELF_PATH` exclusion too.
+
+    `candidates()` has two paths, and only the `git ls-files` one dropped
+    `tools/dangling_refs_baseline.py`. The fallback is taken whenever git
+    cannot answer — a source export has no `.git`, so the census there walks
+    the filesystem — and the ledger's whole content is the names of deleted
+    docs that other files still cite. Scanning it made the ledger look like a
+    citer of every one of them, so `--ratchet` reported two fresh gains in an
+    export of the very commit that is green in a checkout: two answers for two
+    copies of one commit, which is the failure class the module's docstring
+    names.
+    """
+
+    def _fallback_candidates(self, returncode, stdout):
+        proc = subprocess.CompletedProcess(['git', 'ls-files', '-z'],
+                                           returncode, stdout, '')
+        with mock.patch('subprocess.run', return_value=proc):
+            return d.candidates()
+
+    def test_ledger_is_not_a_candidate_when_git_fails(self):
+        got = self._fallback_candidates(128, '')
+        self.assertNotIn(d.SELF_PATH, got,
+                         'the ratchet ledger is being scanned as a citer of '
+                         'the deleted docs it records')
+        self.assertIn('test_dangling_doc_refs.py', got,
+                      'the fallback dropped ordinary files as well as the '
+                      'ledger')
+
+    def test_ledger_is_not_a_candidate_when_git_returns_nothing(self):
+        got = self._fallback_candidates(0, '')
+        self.assertNotIn(d.SELF_PATH, got)
+
+
 # The hard-bug index is hand-maintained prose, so nothing but these two checks
 # ever compares it with the directory it indexes. Both were false at once on
 # 2026-10-29: nine of the names it cited were deleted docs, and three live docs
@@ -125,6 +187,65 @@ class HardIndexIsTrue(unittest.TestCase):
         on_disk = {f for f in os.listdir(HARD)
                    if f.endswith('.md') and f != 'README.md'}
         self.assertEqual(sorted(on_disk - _index_names()), [])
+
+
+# `--ratchet`'s green path used to test only the `bugs/`-prefixed half
+# (`if not regressions:`), so a BARE-only gain fell through to `return 0` while
+# the green sentence -- printed from the same walk that found the gain -- said
+# "all at or below their baseline". `test_suite.py`'s BARE row was red on
+# exactly that file. Pin both directions: a BARE-only gain fails, and the same
+# corpus with an empty BARE half stays green (so the pin cannot pass by making
+# the check always fail).
+class RatchetFailsOnBareOnlyGain(unittest.TestCase):
+    # Deliberately NOT `.md`-shaped: this file is scanned by the same walker,
+    # so a doc-shaped literal here would be read as a citation of a deleted doc
+    # and fail the ratchet. The verdict only compares a citing file's count
+    # against its ceiling, so the spelling does not matter to the check.
+    _CITER = 'bugs/PLANTED_CITER_FOR_BARE_GAIN'
+    _DELETED = 'PLANTED_DELETED_DOC_NOT_ON_DISK'
+
+    def _run_ratchet(self, prefixed, bare):
+        with mock.patch.object(d, 'find',
+                               return_value=({}, {}, prefixed)), \
+             mock.patch.object(d, 'bare_find',
+                               return_value=({}, bare)), \
+             mock.patch.object(d, 'stale_baseline_entries', return_value={}), \
+             mock.patch('sys.argv', ['dangling_doc_refs.py', '--ratchet']), \
+             mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+            rc = d.main()
+        return rc, out.getvalue()
+
+    def test_a_bare_only_gain_exits_nonzero_and_names_the_file(self):
+        rc, text = self._run_ratchet(
+            {}, {self._CITER: [(self._DELETED, 1)]})
+        self.assertEqual(rc, 1, f'a BARE-only gain was reported as green: {text}')
+        self.assertIn(self._CITER, text,
+                      'the failure does not name the file that gained')
+
+    def test_the_same_corpus_with_a_clean_bare_half_is_green(self):
+        rc, text = self._run_ratchet({}, {})
+        self.assertEqual(rc, 0, f'a clean corpus was red: {text}')
+        self.assertIn('no file gained a citation', text)
+
+
+# The gate doc for this file's job claims the job is red on master and says to
+# delete itself when the job is green there. It ran that cycle twice in one
+# day: master 8f7e64375 (2026-11-19) deleted it with the index sync, the job
+# went red again (a live doc with no index row) and the integrator re-filed it
+# (ef7029347); the re-filing's cause was closed (that doc went in merge
+# 76bfc1b8d, the c_common rows with ae81bbf68/d960ce50f) and the job has been
+# green since, but the re-filed doc sat behind. Pin its deletion: if this file
+# is red, the doc's claim is live and the real failure is beside this one; if
+# this file is green, the doc is stale.
+class GateDocOfGreenJobIsDeleted(unittest.TestCase):
+    def test_gate_doc_for_green_job_is_deleted(self):
+        doc = os.path.join(HERE, 'bugs', 'gate-doc-refs-stale-verdicts.md')
+        self.assertFalse(
+            os.path.exists(doc),
+            'the gate doc for the doc-refs-stale-verdicts job (deleted with '
+            '8f7e64375, re-filed by ef7029347) is in the tree; its own rule is '
+            'to exist only while the job is red, and every check in this file '
+            'has passed, so it is stale')
 
 
 if __name__ == '__main__':

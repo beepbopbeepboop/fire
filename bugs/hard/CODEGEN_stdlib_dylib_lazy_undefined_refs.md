@@ -553,3 +553,199 @@ path that matters. (Probe removed; tree clean.)
 
 So the probe's red is two facts: a wrong-answer fallback that is unguarded on
 this path, and a guard that exists but is wired to a different entry point.
+
+## 2026-12-01: the metric is ZERO; the one open probe is the `_flatten` instance
+
+Re-measured on this tree:
+
+    python3 tools/stdlib_dylib_ratchet.py
+    -> 0 module(s) fell back to source (0 expected), 0 symbol-collision exclusion(s)
+    -> "the built dylib defines every _std_ symbol it references and loads cleanly"
+    -> exit 0
+    build_stdlib_dylib.py: 1204 of 1204 runtime entry points advertised
+       (0 misresolved, 0 undefined)
+
+So the doc's own metric -- "the dylib references N `_std_` symbols it never
+defines", 50 at filing, 32/38 on 2026-11-15 -- is **0**. No lazy call
+reference to an undefined `_std_` symbol remains, and the load contract holds.
+
+What is still open is the LAST entry's defect, and its probe is still red:
+
+    python3 test_stdlib_dylib_lazy_undefined_refs_probes.py p1_reexport
+    AssertionError: std/itertools/itertools.mojo emits no forget_deinit
+    reference; probe is stale
+
+Measured today on that module's C (160,489 bytes): `_flatten` appears 6 times
+and `forget_deinit` 0, `indirect call via SubscriptExpr` 0. The call is no
+longer DROPPED into a silent `(int64_t)0` -- it is now an honest weak stub:
+
+    #define _MOJO_STUB__flatten
+    __attribute__((weak)) int64_t _flatten (...) { mojo_print("_flatten: unavailable in compiled mode"); return 0; }
+    _t13 = _flatten (_t12);
+
+so the wrong answer became a loud one. The remaining gap is that
+`_flatten[T: Movable, //, *InnerTs: Movable](var arg: Tuple[T, Tuple[*InnerTs]],
+out result: Tuple[*TypeList._concat[...]()])` has no instance here: it needs a
+VARIADIC type-parameter list, an `out` parameter, and a `TypeList._concat`
+comptime type argument together -- a generic-elaboration feature, not a
+naming/reference fix. That is the next step for this doc; the probes file stays
+as its Done-when until it lands.
+
+## 2026-12-01 (later): compile_stdlib is 608/2, and the two are declaration-vs-call type mismatches
+
+Re-measured after recompiling the modules fresh (the earlier `606/4` was two real
+failures plus two STALE `.ci` artifacts — the arity failure filed as
+`CODEGEN_erased_def_param_handle_not_passed` does not reproduce: the current
+compiler's `std/simd.mojo` and `std/python/bindings.mojo` emit **zero** one-arg
+self-calls and gcc accepts them; that doc is deleted):
+
+    python3 compile_stdlib.py -> 608 passed / 2 failed (0 expected)
+      std/collections/string/iterators.mojo:599:81
+        passing argument 1 of '..._grapheme_break__reset_grapheme_state_to_other_de8baa'
+        makes integer from pointer without a cast   (also :607, ..._is_grapheme_break_5d88b0)
+      std/memory/pointer.mojo:1429:8
+        assignment to 'int64_t *' from incompatible pointer type 'Pointer *'
+        (also :1441)
+
+Both are the private-struct / erased-word split this doc's part 7 describes, now
+in the DECLARATION-vs-CALL direction rather than the symbol-name direction:
+
+- the calls are coerced against `gen.func_param_types[fname]`, which here holds
+  the DEFINER's typed signature (`_GraphemeBreakState *`), so `_emit_call`'s
+  coercion loop sees pointer-vs-pointer and emits no cast;
+- the extern the same TU declares spells the parameter as the erased
+  `int64_t` word (the documented policy for a struct private to the definer),
+  so gcc sees a pointer argument in an integer slot.
+
+`pointer.mojo:1429` is the same split without a call: a `Pointer *` value
+assigned to a slot declared `int64_t *`.
+
+Next: make the call-site coercion use the SAME parameter list as the emitted
+extern (`_mangled_signature_ctypes` / the `int64_t`-erased view) instead of
+`func_param_types`' definer spelling, so a pointer argument is cast through
+`void *` into the word — the arm that already does exactly that
+(`_emit_call`'s `is_word(ptype) and ends_in_star(actual_atype)` branch) is being
+skipped only because `ptype` is the un-erased spelling.
+
+**Measured mechanism (same day).** The two tables disagree inside the ONE import
+block that writes them (`emit_infra.emit_stdlib_import_externs`, ~1765-1830):
+`sig` — the text gcc actually sees in the extern — comes from the export
+entry's `signature` field and spells the slot `int64_t state`, while
+`gen.func_param_types[sym] = ptypes` is derived from the SAME entry's
+`c_parameters` field and spells it `struct _GraphemeBreakState * state`
+(instrumented at the call: `param_types=['struct _GraphemeBreakState *']`
+against the `extern ... (int64_t state)` the TU declares). So the exporter is
+publishing two different views of one parameter — the erased C-client view and
+the definer's typed view — and the call-site coercion is handed the typed one
+while gcc checks the erased one.
+
+The next round's decision (owner-level, because it is an ABI policy, not a
+tidy-up): either (a) declare the extern with the typed spelling too — an
+incomplete `struct X *` is legal C, and the linker symbol is unchanged, but it
+means an importer names a definer-private struct in its own prototype; or
+(b) keep the erased declaration and make the call-site coercion use the
+DECLARED list, which needs the signature text's parameter types rather than
+`c_parameters`' (there is no signature-text parser today; `ptypes` is built
+straight from `c_parameters`). Option (b) is the one this doc's part 7 argues
+for; option (a) is the one gcc accepts without a cast.
+
+## 2026-12-01 (round 2): 609/1 — the call side is fixed, the return side is left
+
+The call-coercion half of the split above is fixed (`1026c5344`): the
+import-extern block records the DECLARED parameter types parsed out of the
+signature it emits, and `_emit_call` merges them into the coercion list for the
+slots the declaration spells as a word where the definer says a pointer.
+`std/collections/string/iterators.mojo` now compiles clean (`gcc -O1 -x c:
+exit 0`), and `compile_stdlib.py` is **609 passed / 1 failed (0 expected)**.
+
+The last one is the RETURN twin of the same split, and it is a different site:
+
+    std/memory/pointer.mojo:1429/1441/1855
+      assignment to 'int64_t *' from incompatible pointer type 'Pointer *'
+
+Emitted C, inside `std_memory_pointer_Pointer_unsafe_load_4d48d9`:
+
+    int64_t * _t45;                                              /* the temp  */
+    _t45 = std_memory_pointer_Pointer_unsafe_bitcast (self);     /* Pointer * */
+
+The temp's type comes from the RECORDED return type (`func_return_types`,
+the erased `int64_t *`), while the callee's own prototype in the same TU
+returns `Pointer *` (the instance's typed signature). Same policy decision as
+the parameter case, mirrored: either the recorded return type must be the
+declared one (so `_call_expr`'s temp matches), or the assignment needs an
+explicit cast. `_call_expr` creates the temp before `_emit_call` runs, so the
+fix belongs in the table `_call_expr` reads (`func_return_types`), not in the
+coercion loop -- `_safe_coerce_emit`'s pointer arm is never reached for this
+shape because the temp was declared at the wrong type, not stored wrongly.
+
+Two attempts recorded so the next round does not repeat them: a blanket
+"prefer the declared parameter list" re-typed everything (609 -> 599 inside the
+same compile, "too many arguments"); and a pointer->pointer cast arm in
+`_safe_coerce_emit` never fired here (the value is not coerced, it is assigned
+to a mis-typed temp).
+
+## 2026-12-01 (round 3): compile_stdlib is GREEN (610/0), one warning class left
+
+The return-side split above is fixed (`c83356ec8`) by making the SIGNATURE
+pre-pass apply the same rule the definition pass already had
+(`funcs_shared.self_pointer_return_ctype`): a method returning a bracketed
+instantiation of its own pointer-family type is `<Struct> *`, in both passes.
+The stale `int64_t *` came from the pre-pass, and a call emitted before that
+method's definition built its temp from it.
+
+    python3 compile_stdlib.py -> 610 passed / 0 failed (0 expected)
+    test_gimple.py            -> 477 passed / 0 failed
+    build_stdlib_dylib.py     -> built, 0 misresolved, 0 undefined
+
+Warnings went 5 -> 3. The fixed class is `cast-narrow-int-to-ptr`
+(`-Wint-to-pointer-cast`): `_lmc_pointer_word` cast an ERASED receiver word to
+the proven pointer type, and when inference had erased the word to a 32-bit
+`int` that was `(int8_t *)(int)`. It now widens through `int64_t` first
+(`std/format/_utils.mojo:439` and its twin are clean).
+
+The three left are inside ONE stubbed method and are recorded rather than
+chased further:
+
+    std/simd.mojo:2803  _t43 = mojo_dict_new ();  _t44 = (uint8_t)_t43;
+                        (uint8_t.join({}) — "uint8_t.join() stubbed")
+    std/simd.mojo:2811  _t61 = _t60; /* uint8_t.split() stubbed */
+                        _t63 = (MojoList *)_t61;
+
+`gimple-lint` reports them as `cast-narrow-int-to-ptr` on UNTAGGED functions
+("GCC-rejects-if-tagged: no"), so they are warning-only in this backend's
+contract, and the code path is a stub (it already prints "stubbed"). The cast
+statement is emitted by a path that bypasses every cast chokepoint: spies on
+`GimpleGen._cast`/`_cast_into`/`_new_val`, the module-level
+`emit_resolve._cast`/`_cast_into`/`_new_val`, `emit_infra._new_val`,
+`mojo.ir.build.assign`/`copy`/`cast_into` and `_coerce_to_type` did NOT see an
+`(uint8_t)`/`(MojoList *)` text while compiling that module. Next: grep the
+method-call lowering for the f-string that spells the argument coercion
+(`_lc_generic_method_call`/`_lmc_pointer_word`'s callers are the two places to
+start), then widen there the way `_lmc_pointer_word` does.
+
+## 2026-12-01 (round 4): compile_stdlib 610/0 with ZERO warnings
+
+The three remaining warnings are fixed (`7d04e2e3d`). They were not a
+mystery emitter after all: `_safe_coerce_emit`'s FINAL arm casts with the
+destination spelling, so `_coerce_to_type` produced
+
+    (uint8_t)<MojoDict *>          std/simd.mojo:2803
+    (MojoList *)<uint8_t>          std/simd.mojo:2811 (x2)
+
+directly from `gen._cast_into(dest, d, v)`. Every earlier probe missed it
+because the arm's own `ends_in_star(s) and is_int_word(d)` widening test does
+not cover `uint8_t` (`is_int_word` is `int`/`int64_t` only).
+
+`_ptr_cast_widen` is now applied in `_cast` and `_cast_into`: a pointer cast
+to/from an integer that is NOT the 64-bit word goes through `int64_t` first.
+The predicate is `_SCALAR_INT_TYPES` membership — a first attempt keyed on
+`is_c_int` (the C `int` spelling only) missed `uint8_t` and changed nothing.
+
+    python3 compile_stdlib.py -> 610 passed / 0 failed (0 expected)
+                                0 warnings (was 5 at the start of this round)
+    python3 tools/gimple_lint.py std_simd.ci std_format__utils.ci
+                              -> cast-narrow-int-to-ptr GONE
+                                 (2 pre-existing findings remain: the
+                                 `(void)_self` cast-illegal and an untagged
+                                 cast-int-float)
+    test_gimple.py 477/0; build_stdlib_dylib.py built, 0 misresolved/undefined

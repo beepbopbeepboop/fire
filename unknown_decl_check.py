@@ -26,7 +26,11 @@ are bound NOWHERE a valid program could bind them:
     its names are unknown here.
 
 Only loads are checked. A name in a binding position (assignment, `for`,
-`with ... as`, the target of `del`, a match capture) is a declaration.
+`with ... as`, the target of `del`, a match capture) is a declaration. The
+whole `alias NAME = value` declaration is one: its target (including bracket
+parameters) binds, and its value is not a read — the value is a compile-time
+expression this pass does not model, and an alias it cannot resolve must leave
+its consumers undecided rather than become a false positive.
 """
 
 import builtins as _py_builtins
@@ -36,6 +40,7 @@ import os
 import re
 
 import fire_compiler as N
+from fire_compiler import _COMPTIME_TYPE_FUNCS
 
 # Fields whose IdentExpr (directly, or inside a tuple/list target) is a
 # declaration rather than a read.
@@ -93,7 +98,7 @@ _KEYWORDS = frozenset({
 _COMPILE_TIME_INTRINSICS = frozenset({
     'constrained', '__mlir_op', '__mlir_attr', '__mlir_type', 'create_future',
     'Event', 'Future',
-}) | N._COMPTIME_TYPE_FUNCS
+}) | _COMPTIME_TYPE_FUNCS
 
 _RUNTIME_NAMES = frozenset({
     'self', 'Self', '__file__', '__name__', '__init__', '__class__',
@@ -170,11 +175,27 @@ class _Scan:
         self.reads: list = []   # IdentExpr nodes in read position
         self.wildcard = False
         self._unchecked = 0     # >0 while inside an _UNCHECKED_READ_FIELDS subtree
+        self._alias_values = set()   # ids of the value nodes of `alias NAME = V`
 
     def _strs(self, s: str):
         # A string field may hold a dotted module path (`import a.b`), or a
         # target list (`a, b`): every identifier it spells is bound.
         self.bound.update(_IDENT_RE.findall(s))
+
+    def _bind_alias_target(self, node):
+        """The names an `alias` declaration's target declares.
+
+        `alias NAME = ...` is a plain IdentExpr; `alias NAME[T, U] = ...` is a
+        SubscriptExpr whose index holds the bracket parameters. A subscript
+        target is normally a mutation of a value read (`xs[0] = 1` reads
+        `xs`), which is why the generic binding walk does not bind it — but in
+        an alias declaration both the subscripted name and its parameters are
+        declarations."""
+        if isinstance(node, N.SubscriptExpr):
+            self._value(node.obj, True, False)
+            self._value(node.index, True, False)
+            return
+        self._value(node, True, False)
 
     def _value(self, v, binding: bool, strs: bool):
         if isinstance(v, str):
@@ -193,11 +214,17 @@ class _Scan:
 
     def _node(self, node, binding: bool = False):
         if isinstance(node, N.IdentExpr):
+            if id(node) in self._alias_values:
+                return
             if binding:
                 self.bound.add(node.name)
             elif not self._unchecked and node.line > 0:
                 # line 0 is a synthesized node, not a source read.
                 self.reads.append(node)
+            return
+        if id(node) in self._alias_values:
+            # The VALUE of `alias NAME = V` is the alias's definition, not a
+            # read: the whole subtree is skipped, not just its head.
             return
         if binding and isinstance(node, (N.TupleExpr, N.ListExpr,
                                          N.TupleLiteral, N.ListLiteral)):
@@ -211,13 +238,30 @@ class _Scan:
         if isinstance(node, N.FromImportStmt) and node.wildcard:
             self.wildcard = True
         strs = not isinstance(node, _NON_NAME_NODES)
+        # An `alias NAME = value` declaration's value is a compile-time
+        # expression, not a read: its names may be bracket parameters, type
+        # spellings, or a name the folder cannot resolve yet, and this pass is
+        # deliberately conservative about what no valid program could bind.
+        # Reporting it made an alias whose value is not foldable a hard error,
+        # which in turn made a `where` clause consuming it undecided-but-
+        # refused instead of undecided-and-accepted. The target of the
+        # same statement is still a binding via _BINDING_FIELDS.
+        alias_value = isinstance(node, N.AssignStmt) and getattr(
+            node, 'is_alias', False)
         for f in dataclasses.fields(node):
             child = getattr(node, f.name)
             if f.name in _NON_BINDING_STR_FIELDS:
                 # An attribute name is neither a read nor a declaration.
                 if isinstance(child, str):
                     continue
-            unchecked = f.name in _UNCHECKED_READ_FIELDS
+            if alias_value and f.name == 'target':
+                # `alias Foo = ...` declares Foo, and `alias Foo[T] = ...`
+                # declares the bracket parameters the parser leaves in the
+                # subscript's index. Neither is a read.
+                self._bind_alias_target(child)
+                continue
+            unchecked = (f.name in _UNCHECKED_READ_FIELDS
+                         or (alias_value and f.name == 'value'))
             self._unchecked += unchecked
             try:
                 self._value(child, f.name in _BINDING_FIELDS, strs)
@@ -225,10 +269,36 @@ class _Scan:
                 self._unchecked -= unchecked
 
 
+def _alias_value_ids(stmts) -> set:
+    """The ids of the VALUE nodes of `alias NAME = <value>` pairs.
+
+    `alias` is not a keyword in this parser: it parses as an ExprStmt holding an
+    IdentExpr named `alias`, immediately followed by the AssignStmt that binds
+    NAME. That pairing is already how the backend finds aliases
+    (mojo/backend_gimple/module_gen.py, the `ExprStmt('alias')` + `AssignStmt`
+    scan), so this mirrors it rather than inventing a second convention.
+
+    The value is the alias's DEFINITION, not a read, so it must not be reported
+    as an unknown declaration. Otherwise `alias LIMIT = some_unknown_name` is a
+    hard error and a `where x < LIMIT` clause can never be undecided.
+    """
+    stmts = list(stmts or [])
+    out = set()
+    for a, b in zip(stmts, stmts[1:]):
+        if (isinstance(a, N.ExprStmt)
+                and isinstance(getattr(a, 'value', None), N.IdentExpr)
+                and getattr(a.value, 'name', None) == 'alias'
+                and isinstance(b, N.AssignStmt)
+                and isinstance(getattr(b, 'target', None), N.IdentExpr)):
+            out.add(id(b.value))
+    return out
+
+
 def unknown_reads(stmts: list) -> list:
     """The IdentExpr reads in `stmts` that no name in scope can supply, in
     source order. An empty list for a module with a wildcard import."""
     scan = _Scan()
+    scan._alias_values = _alias_value_ids(stmts)
     scan._value(list(stmts or []), False, True)
     if scan.wildcard:
         return []
@@ -251,7 +321,18 @@ def format_diagnostic(filename: str, src: str, node) -> str:
 
 
 def check_module(stmts: list, src: str, filename: str = "") -> None:
-    """Raise SyntaxError listing every unknown-declaration read in `stmts`."""
+    """Raise SyntaxError listing every unknown-declaration read in `stmts`.
+
+    This is Modular's MOJO diagnostic. A Python source (`.py`) resolves names
+    lazily: a read of an unbound name is a runtime NameError, and a function
+    that never runs it (dead code after a `raise`, a branch never taken) is a
+    valid program. Real: CPython's Tools/c-analyzer/c_common/tables.py reads
+    the undefined `_resolve_column` after an unconditional `raise`, and the
+    check turned that file's build into a compile error. Python sources are
+    therefore not checked.
+    """
+    if filename.endswith('.py'):
+        return
     reads = unknown_reads(stmts)
     if not reads:
         return

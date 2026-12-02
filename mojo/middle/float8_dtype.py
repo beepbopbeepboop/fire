@@ -28,6 +28,8 @@ of the same dtype family; this module is the one both production engines read,
 so the interpreter and the compiled path cannot drift apart.
 """
 
+from __future__ import annotations
+
 #: The float8 family in `DType` order.
 FLOAT8_TYPE_NAMES = (
     'Float8_e3m4', 'Float8_e4m3fn', 'Float8_e4m3fnuz',
@@ -237,7 +239,7 @@ def has_float_conversion(spelling, target_spelling) -> bool:
     return target_spelling == 'bf16'
 
 
-def _decode(bits, fmt):
+def _decode(bits: Int, fmt):
     """The real value of one bit pattern of a format, or None for a NaN."""
     ebits, mbits, bias, kind = fmt
     if kind == 'ue8m0':

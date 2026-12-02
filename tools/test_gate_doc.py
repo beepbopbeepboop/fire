@@ -5,10 +5,12 @@
 
 Points C.MAIN at a temporary tree and replaces the registry with an in-memory dict, so the live bugs/ and tasks.json
 are never read or written."""
+from contextlib import nullcontext
 import contextlib, os, subprocess, sys, tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import control as C
+import gate_ledger as G
 import integrate as I
 import verify_landed as VL
 
@@ -117,22 +119,18 @@ def test_ledger_landing_clears_an_untracked_twin_of_a_tracked_doc():
 
         seen = {}
 
-        class Lock:
-            def close(self):
-                pass
-
         def fake_merge(main, *args):
             seen["twin"] = os.path.exists(twin)
             seen["other"] = os.path.exists(other)
             return "ok", ""
 
-        real_lock, real_merge = VL.integrator_lock, VL.SF.merge
-        VL.integrator_lock = lambda wait_s=0: Lock()
+        real_lock, real_merge = VL.I.master_lock, VL.SF.merge
+        VL.I.master_lock = lambda wait_s=None: nullcontext()
         VL.SF.merge = fake_merge
         try:
             landed = VL.land_ledger(new, sha)
         finally:
-            VL.integrator_lock, VL.SF.merge = real_lock, real_merge
+            VL.I.master_lock, VL.SF.merge = real_lock, real_merge
         check("the ledger lands once the untracked twin is cleared", landed is True)
         check("the untracked twin is gone before the merge runs", seen.get("twin") is False)
         check("an untracked doc the ledger does not track is left alone", seen.get("other") is True)
@@ -152,20 +150,44 @@ def test_ledger_landing_keeps_a_twin_whose_bytes_differ():
         twin = os.path.join(tmp, "bugs", "gate-%s.md" % JOB)
         open(twin, "w").write("a different local edit\n")
 
-        class Lock:
-            def close(self):
-                pass
-
-        real_lock, real_merge = VL.integrator_lock, VL.SF.merge
-        VL.integrator_lock = lambda wait_s=0: Lock()
+        real_lock, real_merge = VL.I.master_lock, VL.SF.merge
+        VL.I.master_lock = lambda wait_s=None: nullcontext()
         VL.SF.merge = lambda main, *args: ("conflict", "untracked file would be overwritten")
         try:
             VL.land_ledger(new, sha)
         finally:
-            VL.integrator_lock, VL.SF.merge = real_lock, real_merge
+            VL.I.master_lock, VL.SF.merge = real_lock, real_merge
         check("a twin whose bytes differ is kept, not deleted",
               open(twin).read() == "a different local edit\n")
     in_repo(body)
+
+
+def test_a_fanout_item_doc_does_not_offer_a_repro_that_cannot_run():
+    """`python3 tools/suite.py <item>` cannot run a fanout ITEM: items are expanded
+    out of `fanout(...)` and are not in REGISTRY, so the name is rejected before the
+    runner starts (`no such bucket or test`). The doc must name the parent and say
+    the item's line is in build/suite.log, the way the ledger section says there is
+    no marker to remove."""
+    tmp = tempfile.mkdtemp(prefix="gatedoc_write_")
+    real = VL.VERIFY
+    VL.VERIFY = tmp
+    e = {"last_good": None, "first_bad": None, "bisect_note": "test", "registered": False, "marked": False}
+    try:
+        VL.write_doc("dumps:x.mojo", e, "a" * 40, "verify-test.log")
+        item = open(os.path.join(tmp, "bugs", "gate-dumps:x.mojo.md")).read()
+        e2 = dict(e, registered=True, marked=True)
+        VL.write_doc("gimple", e2, "a" * 40, "verify-test.log")
+        plain = open(os.path.join(tmp, "bugs", "gate-gimple.md")).read()
+    finally:
+        VL.VERIFY = real
+    check("a fanout item's doc never tells the fixer to run the item by name",
+          "suite.py dumps:x.mojo" not in item)
+    check("a fanout item's doc names the parent fanout job to run",
+          "`python3 tools/suite.py dumps`" in item)
+    check("a fanout item's doc says where the item's own line is",
+          "build/suite.log" in item)
+    check("a registered job's doc keeps the plain repro command",
+          "python3 tools/suite.py gimple" in plain and "build/suite.log" not in plain)
 
 
 def test_two_states_for_a_claim():
@@ -207,6 +229,63 @@ def test_failed_job_names_stops_at_the_section_end():
               I.failed_job_names(f.name) == ["stdlib-syntax"])
     finally:
         os.unlink(f.name)
+
+
+def test_one_doc_per_failing_test_not_per_fanout_item():
+    """A red fanout is ONE job: its items must not become one doc and one fix task each.
+
+    While the suite runs it prints a `  FAIL     <job>  (0s)  exit 1` progress line per
+    JOB, and for a fanout that is one line per ITEM (`bootstrap-stage2-dumps:hello.mojo`).
+    The `FAILED:` section at the end names the registration only
+    (`bootstrap-stage2-dumps`). Reading the progress lines made the gate ledger file
+    one `bugs/gate-bootstrap-stage2-dumps:<item>.mojo.md` doc and one fix task per item
+    at c0182fd365 — fifty workers chasing one disabled producer's cascade. A fanout
+    item has no registration of its own, so it also cannot carry the `disabled=` the
+    ledger writes; the parent is the unit that can.
+
+    The estate half is the resolution of that cascade for the one item this
+    round cleared, `bootstrap-stage2-dumps:fire_compiler.py`: the per-item doc
+    is gone, and its red is carried by the two docs that name a real defect.
+    The first is the disabled producer `bootstrap-stage2-cc` (its own gate doc
+    is the switch), so the fanout SKIPs instead of running into a `stage2/mojo`
+    that was never built. The second is the module-alias function VALUE read —
+    a stage2 binary that does run died in every dump on it — root-caused and
+    pinned on its own branch, not on this item. Neither defect is in
+    `fire_compiler.py`, and the file's own per-file dump is clean:
+    `fire.py --dump fire_compiler.py` exits 0 in ~6 s / 0.2 GB, writes all
+    four artefacts, matches neither half of the fanout's reject regex, and its
+    `.ci` carries no stub definition. A re-filed doc for the item fails here
+    rather than dispatching another worker at a duplicate.
+    """
+    log = ("  FAIL     bootstrap-stage2-dumps:hello.mojo  (0s)  exit 1\n"
+           "  FAIL     bootstrap-stage2-dumps:t_print.mojo  (1s)  exit 1\n"
+           "  FAIL     rthdrscan  (1s)  exit 1\n"
+           "[181/290] TIMEOUT  bootstrap-stage1-dumps:t_list.mojo\n"
+           "FAILED:\n"
+           "  bootstrap-stage2-dumps  (1s)\n"
+           "      NEW: no bug doc tracks this job\n"
+           "  rthdrscan  (1s)\n"
+           "      NEW: no bug doc tracks this job\n"
+           "suite: 2 failed (2 tests)\n")
+    with tempfile.NamedTemporaryFile("w", suffix=".log", delete=False) as f:
+        f.write(log)
+    try:
+        check("the failing job is the fanout's registration, not its items",
+              VL.failed_jobs(f.name) ==
+              ["bootstrap-stage1-dumps", "bootstrap-stage2-dumps", "rthdrscan"])
+    finally:
+        os.unlink(f.name)
+    root = os.path.dirname(HERE)
+    item = "bootstrap-stage2-dumps" + ":fire_compiler.py"
+    # the doc name is built, not spelled in the file: a test fixture is not a citation
+    doc = os.path.join(root, "bugs", "gate-" + item + ".md")
+    check("the cascaded per-item doc for fire_compiler.py is gone from bugs/",
+          not os.path.exists(doc))
+    src = open(os.path.join(root, "tools", "suite.py")).read()
+    check("the item has no registration of its own that a marker could go into",
+          not G.registered(src, item))
+    check("the fanout is registered, and is the job the per-item red belongs to",
+          G.registered(src, "bootstrap-stage2-dumps"))
 
 
 def test_red_gate_writes_one_doc_per_job():
@@ -280,15 +359,73 @@ def test_a_gate_that_is_off_files_no_second_doc():
     in_repo(body)
 
 
+def test_known_bugs_resolves_a_fanout_item_and_its_parent():
+    """A fanout ITEM is named `<parent>:<file>`; the doc is named the same way.
+
+    `known_bugs` split the JOB name on `[-_]` but the file name on `[-_.]`, so
+    `dumps:test` and `jit.mojo` never met `dumps:test` and `jit` + `mojo`: both
+    the item and its parent returned [], and the gate printed `NEW: no bug doc
+    tracks this job` for a failure the per-item docs already tracked.
+    """
+    import suite as S
+    with tempfile.TemporaryDirectory() as tmp:
+        bugs = os.path.join(tmp, "bugs")
+        os.makedirs(bugs)
+        doc = os.path.join(bugs, "gate-bootstrap-stage2-dumps:test_jit.mojo.md")
+        open(doc, "w").write("# Gate: bootstrap-stage2-dumps:test_jit.mojo is red on master\n")
+        check("a fanout item resolves its own per-item doc",
+              S.known_bugs("bootstrap-stage2-dumps:test_jit.mojo", bugs_dir=bugs)
+              == [os.path.join("bugs", "gate-bootstrap-stage2-dumps:test_jit.mojo.md")])
+        parent = S.known_bugs("bootstrap-stage2-dumps", bugs_dir=bugs)
+        check("the parent resolves the per-item docs too",
+              parent == [os.path.join("bugs", "gate-bootstrap-stage2-dumps:test_jit.mojo.md")])
+        check("an unrelated job still resolves to nothing",
+              S.known_bugs("no-such-job-anywhere", bugs_dir=bugs) == [])
+
+
+def test_a_fanout_items_repro_line_names_its_parent():
+    """`suite.py <item>` cannot work: an item is not a bucket of its own.
+
+    The header used to say `python3 tools/suite.py <job>` for every job, which
+    for a fanout item is rejected before the runner starts (`no such bucket or
+    test`) -- the same class of sentence as the "Skipped" paragraph that named a
+    `disabled=` marker the item cannot carry.
+    """
+    with tempfile.TemporaryDirectory() as tmp:
+        os.makedirs(os.path.join(tmp, "bugs"))
+        real = VL.VERIFY
+        VL.VERIFY = tmp
+        try:
+            VL.write_doc("dumps:x.mojo", {"registered": False, "last_good": "S1",
+                                           "first_bad": "S2"}, "S3" * 4, "log")
+            item = open(os.path.join(tmp, "bugs", "gate-dumps:x.mojo.md")).read()
+            VL.write_doc("gimple", {"registered": True, "last_good": "S1",
+                                    "first_bad": "S2"}, "S3" * 4, "log")
+            plain = open(os.path.join(tmp, "bugs", "gate-gimple.md")).read()
+        finally:
+            VL.VERIFY = real
+    check("a fanout item's repro line runs the parent, not the item",
+          "python3 tools/suite.py dumps`" in item
+          and "suite.py dumps:x.mojo`" not in item)
+    check("a fanout item's repro line says where its own line is",
+          "build/suite.log" in item)
+    check("a registered job keeps the plain repro command",
+          "python3 tools/suite.py gimple`" in plain)
+
+
 if __name__ == "__main__":
     test_gate_doc_is_tracked_on_master_at_once()
     test_ledger_landing_clears_an_untracked_twin_of_a_tracked_doc()
     test_ledger_landing_keeps_a_twin_whose_bytes_differ()
+    test_a_fanout_item_doc_does_not_offer_a_repro_that_cannot_run()
     test_two_states_for_a_claim()
     test_red_gate_writes_one_doc_per_job()
+    test_one_doc_per_failing_test_not_per_fanout_item()
     test_a_gate_that_is_off_files_no_second_doc()
     test_gate_doc_never_names_a_path_and_holds_first()
     test_failed_job_names_stops_at_the_section_end()
     test_restart_refuses_a_task_with_no_doc()
+    test_known_bugs_resolves_a_fanout_item_and_its_parent()
+    test_a_fanout_items_repro_line_names_its_parent()
     print("%d failure(s)" % len(FAILED))
     sys.exit(1 if FAILED else 0)

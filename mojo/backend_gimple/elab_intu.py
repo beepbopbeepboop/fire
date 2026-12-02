@@ -260,14 +260,14 @@ def _literal_type(node) -> str:
         if isinstance(node, cls):
             return name
     if isinstance(node, IdentExpr):
-        if node.name == 'None':
+        if gimple_ctypes.TypeLattice.is_none_type(node.name):
             return 'NoneType'
         if node.name in ('True', 'False'):
             return 'Bool'
     return ''
 
 
-def _literal_args(node) -> list:
+def _literal_args(node: CallExpr) -> list:
     """Mojo type arguments for `node`'s arguments when EVERY one of them is a
     literal this pass knows; otherwise None (the caller then refuses)."""
     if not node.args:
@@ -810,8 +810,19 @@ def _d2_ctor_args(work, base, node):
 # pointer), so materializing one as a real struct would disagree with every
 # other site that reads the word. `test_optional`'s `a[]` is the measured
 # casualty (`Optional_..___getitem__` called with the wrong arity).
-_ERASED_WORD_STRUCTS = frozenset(('Optional', 'OptionalReg', 'Pointer',
-                                 'UnsafePointer'))
+#
+# ONE table, two readers: this module's in-TU route below and
+# `emit_resolve._materialize_generic_struct_mentions` (the `.o` route's
+# annotation hook) must decline the same bases, or the two materialization
+# routes disagree about what a mention means. The second reader was added when
+# the 2-argument `Pointer[T, origin]` bracket started binding (part 2 of
+# CODEGEN_prelude_sort_is_not_resolved): `std/memory/pointer.mojo`'s own
+# `Pointer[Bool, MutOrigin]` annotation then materialized a REAL struct
+# (`_mlir_value` a struct field) in an instance TU where every other site reads
+# the erased word, and the instance died on `int64_t _Bool * _t3 = _t4;`
+# ("non-trivial conversion in 'var_decl'") — compile_stdlib's one unexpected
+# failure.
+_ERASED_WORD_STRUCTS = gimple_ctypes.ERASED_WORD_STRUCTS
 
 
 def _positional_bracket_ctor_args(work, base, node):
@@ -2848,7 +2859,7 @@ _SITER_RETURN = {
 }
 _SITER_C = {
     '_SIterBytes': [
-        '_SIterBytes * _alloc__SIterBytes (char *s)',
+        'static inline _SIterBytes * _alloc__SIterBytes (char *s)',
         '{',
         '  _SIterBytes *p = (_SIterBytes *)malloc (sizeof (_SIterBytes));',
         '  p->__mojo_type_id = 0;',
@@ -2863,7 +2874,7 @@ _SITER_C = {
         f'idom every in-TU raise-exhaustion wrapper spells (the tag is the '
         f'crc32 of the class name, the runtime hardcodes it for the builtin '
         f'exceptions). */',
-        'int64_t _SIterBytes___next__ (_SIterBytes *self)',
+        'static inline int64_t _SIterBytes___next__ (_SIterBytes *self)',
         '{',
         '  if (self->index >= self->len) {',
         f'    mojo_exc_type_set ({_SITER_STOPITER_ID});',
@@ -2880,7 +2891,7 @@ _SITER_C = {
         'payload word (measured: the Optional(2) ctor answers the payload '
         'word, None is 0), so slot 1 is the same count. Free len(<local>) '
         'reads slot 1 through this (the emit_calls bounds branch). */',
-        'MojoList * _SIterBytes_bounds (_SIterBytes *self)',
+        'static inline MojoList * _SIterBytes_bounds (_SIterBytes *self)',
         '{',
         '  int64_t rem = self->len - self->index;',
         '  MojoList *t = mojo_list_new ();',
@@ -2892,7 +2903,7 @@ _SITER_C = {
         '}',
     ],
     '_SIterCodepoints': [
-        '_SIterCodepoints * _alloc__SIterCodepoints (char *s)',
+        'static inline _SIterCodepoints * _alloc__SIterCodepoints (char *s)',
         '{',
         '  _SIterCodepoints *p = (_SIterCodepoints *)malloc (sizeof (_SIterCodepoints));',
         '  p->__mojo_type_id = 0;',
@@ -2904,7 +2915,7 @@ _SITER_C = {
         '/* family S: the UTF-8 decoder the CodepointsIter pins (1-/2-/3-/'
         '4-byte sequences; the test string "a\\u0301" answers 97 then 0x0301 '
         'and "߷കൈ\\U0001f30d!" answers its 6 codepoints). */',
-        'static int64_t _SIC_cp_at (unsigned char *u, int64_t i)',
+        'static inline int64_t _SIC_cp_at (unsigned char *u, int64_t i)',
         '{',
         '  int64_t c0 = u[i];',
         '  int64_t cp;',
@@ -2917,14 +2928,14 @@ _SITER_C = {
         '  for (k = 1; k < n; k++) { cp = (cp << 6) | (u[i + k] & 0x3F); }',
         '  return cp;',
         '}',
-        'static int64_t _SIC_cp_len (int64_t c0)',
+        'static inline int64_t _SIC_cp_len (int64_t c0)',
         '{',
         '  if (c0 < 0x80) { return 1; }',
         '  if (c0 < 0xE0) { return 2; }',
         '  if (c0 < 0xF0) { return 3; }',
         '  return 4;',
         '}',
-        'int64_t _SIterCodepoints___next__ (_SIterCodepoints *self)',
+        'static inline int64_t _SIterCodepoints___next__ (_SIterCodepoints *self)',
         '{',
         '  int64_t c0;',
         '  int64_t cp;',
@@ -2951,7 +2962,7 @@ _SITER_C = {
         'exhaustion answers 0 and a codepoint answers its ordinal, which '
         'never collides (the tests never read codepoint 0 through next()). '
         'peek_next does not advance. */',
-        'int64_t _SIterCodepoints_next (_SIterCodepoints *self)',
+        'static inline int64_t _SIterCodepoints_next (_SIterCodepoints *self)',
         '{',
         '  int64_t c0;',
         '  int64_t cp;',
@@ -2966,7 +2977,7 @@ _SITER_C = {
         '  self->len = self->len - w;',
         '  return cp;',
         '}',
-        'int64_t _SIterCodepoints_peek_next (_SIterCodepoints *self)',
+        'static inline int64_t _SIterCodepoints_peek_next (_SIterCodepoints *self)',
         '{',
         '  if (self->len <= 0) { return (int64_t)0; }',
         '  return _SIC_cp_at ((unsigned char *)(self->_slice), 0);',
@@ -2980,7 +2991,7 @@ _SITER_C = {
         's3_iter._slice.byte_length() answers the REMAINING bytes '
         '(13 -> 11 -> 8 -> 5 -> 1 -> 0 across test_chars_iter) and len is '
         'the remaining byte count. */',
-        'int64_t _SIterCodepoints___len__ (_SIterCodepoints *self)',
+        'static inline int64_t _SIterCodepoints___len__ (_SIterCodepoints *self)',
         '{',
         '  int64_t c0;',
         '  int64_t i = 0;',
@@ -3587,7 +3598,17 @@ def _struct_bind_args(tmpl, written, origin_arg):
     `written` after the infer-only `//` group: infer-only `Bool` parameters
     (`mut: Bool, //`) take `True`, an `Origin[..]` parameter takes
     `origin_arg` where the alias passed its own origin parameter, and
-    trailing defaulted parameters are left to `bind_type_args`."""
+    trailing defaulted parameters are left to `bind_type_args`.
+
+    The result is a FULL PREFIX — it starts at the template's first parameter —
+    so the caller binds it with `full_prefix=True`. Without that, a list
+    shorter than the parameter list is read as the post-`//` arguments only and
+    the prefix is deduced a second time, shifting every argument one parameter
+    right: the second read may fail — `bind_type_args`' take-as-written
+    fallback then saves `_LinkedListIter` and
+    `test_linked_list_struct_element_step4*` today — or, when the shifted read
+    happens to parse (an origin alias in the element position), bind a silently
+    different instantiation."""
     import elaborate
     import monomorphize as mm
     hm = mm.head_match(tmpl)
@@ -3667,7 +3688,8 @@ def _eval_parametrized_aliases(work, mm, base, concrete):
                         'with no struct template')
             continue
         bound = _struct_bind_args(atmpl, written, origin_arg)
-        targs = elaborate.bind_type_args(atmpl, bound) if bound else None
+        targs = (elaborate.bind_type_args(atmpl, bound, full_prefix=True)
+                 if bound else None)
         if targs is None or not all(
                 isinstance(v, str) and v for v in targs.values()):
             work.refuse(f'{base}: comptime alias {aname} names {abase}[...] '
@@ -4178,12 +4200,14 @@ def run(gen, stmts: list):
     """Materialize in-TU instantiations for `stmts`; returns the extra
     top-level statements to append to them, and fills `gen._intu_funcs` /
     `_intu_structs` (what this compile DEFINES) and `gen._intu_func_args` /
-    `_intu_struct_args` (what the `.o` route must NOT also emit)."""
-    for attr, default in (('_intu_funcs', {}), ('_intu_structs', {}),
-                          ('_intu_func_args', {}), ('_intu_struct_args', {}),
-                          ('_intu_factory_records', {})):
-        if not hasattr(gen, attr):
-            setattr(gen, attr, dict(default))
+    `_intu_struct_args` (what the `.o` route must NOT also emit).
+
+    Those five tables (with `_intu_factory_records`) are declared once in
+    `GimpleGen.__init__` and accumulate across the modules of one compile.
+    They are deliberately NOT initialised here: a lazy
+    `if not hasattr(gen, attr): setattr(...)` never runs in the compiled
+    compiler, where every declared GimpleGen field answers `hasattr` True --
+    the NULL container then crashed the first `gen._intu_funcs[...] = ...`."""
     if _skip(gen):
         return []
     local_generic_struct_defs = {

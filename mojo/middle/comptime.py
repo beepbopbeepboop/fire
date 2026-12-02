@@ -82,7 +82,7 @@ ComptimeVarStmt = _fc.ComptimeVarStmt
 # fire_compiler._as_comptimevar_node exists: a field read straight off a
 # boxed value lowers to runtime dispatch, which does not reliably carry this
 # struct (it turned `s.target` into the pointer's decimal address elsewhere).
-_as_comptimevar_node = _fc._as_comptimevar_node
+from fire_compiler import _as_comptimevar_node
 
 # Most elements a folded list comprehension may produce. Past this the value is
 # not folded (None), so the comptime-for it feeds falls back to the runtime
@@ -217,6 +217,41 @@ def fold_arith(op: str, left: int, right: int):
         return left // right
     if op == 'and': return left and right
     if op == 'or':  return left or right
+    return None
+
+
+def fold_arith_float(op: str, left: float, right: float):
+    """Fold one arithmetic operator on two FLOATS, or None.
+
+    The float half of `fold_arith`, and a separate function for the same
+    reason `fold_arith` is one: its annotated `int` parameters are what the
+    statically compiled backend types the arithmetic on, so a local that can
+    hold a `char *` must never reach that body. A caller enters here only
+    when an operand really is a float.
+
+    `eval_const_int` can never answer a float expression, so without this
+    fold the whole condition was declined and `eval_const_bool_state` read
+    the decline as CONST_FALSE: a module-level `if 1.5 * 2:` — and even
+    `if not -0.0:` — deleted its then-arm before emission. The operators are
+    `eval_const_int`'s own arithmetic set plus `/` (true division on floats),
+    and the result is checked to be a real number (`(-2.0) ** 0.5` is a
+    `complex`, not a condition) and a raising fold answers None, like every
+    other unanswerable shape here.
+    """
+    try:
+        l = float(left)
+        r = float(right)
+        if op == '+':   return l + r
+        if op == '-':   return l - r
+        if op == '*':   return l * r
+        if op == '/':   return l / r if r else None
+        if op == '//':  return l // r if r else None
+        if op == '%':   return l % r if r else None
+        if op == '**':
+            result = l ** r
+            return result if isinstance(result, float) else None
+    except (TypeError, ValueError, ZeroDivisionError, OverflowError):
+        return None
     return None
 
 
@@ -363,6 +398,31 @@ def _dtype_spelling_name(text) -> str | None:
         s = s[1:]
     s = _DTYPE_TYPE_NAMES.get(s, s).lower()
     return s or None
+
+
+def _chained_dot_predicate(func_node):
+    """`(dtype_spelling, method)` for a chained dot-relative call, else None.
+
+    The parser stores a chained dot-relative reference as ONE `DottedLiteral`
+    whose `path` is the WHOLE chain -- `.float64.is_unsigned` arrives as
+    `path='float64.is_unsigned'`, not as `MemberExpr(DottedLiteral('float64'),
+    'is_unsigned')`. So every consumer that wants to test a DType predicate has
+    to split the chain itself; the split lives here once.
+
+    `('.float64', 'is_unsigned')` is returned for that node. A path with no dot,
+    or an empty head/method, is not a predicate call and answers None. Resolved
+    by class NAME so this module needs no new import from the self-hosted
+    parser (same reason `_const_foldable` guards its own DottedLiteral use).
+    """
+    if type(func_node).__name__ != 'DottedLiteral':
+        return None
+    p = getattr(func_node, 'path', None)
+    if not isinstance(p, str) or '.' not in p:
+        return None
+    head, method = p.rsplit('.', 1)
+    if not head or not method:
+        return None
+    return '.' + head, method
 
 
 def dtype_predicate_for_spelling(text, method: str) -> bool | None:
@@ -621,6 +681,14 @@ def conforms_to(struct_name, trait_name, bases_map):
     if struct_name in TRIVIAL_REGISTER_PASSABLE_TYPES:
         if trait_name in TRIVIAL_REGISTER_PASSABLE_TRAITS:
             return True
+        # A trait THIS module declares and the stdlib does not is one no
+        # builtin scalar conforms to: a conformance is written in the
+        # conforming type's own base list, and the scalars' lists live in
+        # std, which cannot name a trait declared here. A stdlib trait (or a
+        # name the stdlib declares twice) may be one a scalar DOES conform to
+        # (`Writable`), so that stays an honest None.
+        if trait_name in bases_map and trait_name not in _stdlib_trait_index():
+            return False
         return None
     if not bases_map:
         return None
@@ -639,7 +707,12 @@ def conforms_to(struct_name, trait_name, bases_map):
             if known:
                 break
         if not known:
-            return None
+            # The trait is named by no declared base: the declaration map can
+            # still decide it by the closed-world walk (every base reached is
+            # resolved through the map or the stdlib's trait declarations).
+            # `String` conforms to nothing but its declared bases, so
+            # `conforms_to(String, TrivialRegisterPassable)` is False.
+            return _closed_world_verdict(struct_name, trait_name, bases_map)
     return trait_name in _conforms_to_bases(struct_name, bases_map)
 
 
@@ -648,7 +721,11 @@ _STDLIB_TRAIT_INDEX = None
 
 def _stdlib_trait_index():
     """`{trait name: (qualified name, [base, ...])}` for every trait the stdlib
-    declares, read from the stdlib sources once per process.
+    declares, read from the stdlib sources once per process. A stdlib
+    `comptime NAME = A & B & C` (an intersection of traits, e.g. `KeyElement`)
+    is indexed as a pseudo-trait whose bases are its conjuncts: a type that
+    conforms to `NAME` conforms to each of them, so a base list naming it can
+    be walked.
 
     A name declared by more than one stdlib file maps to None: the bare name
     does not then identify one trait, so nothing may be concluded from it.
@@ -665,6 +742,15 @@ def _stdlib_trait_index():
     index = {}
     header = re.compile(r'^trait\s+([A-Za-z_]\w*)\s*(?:\[[^\]]*\])?\s*(?:\(([^)]*)\))?\s*:',
                         re.MULTILINE)
+    intersection = re.compile(r'^comptime\s+([A-Za-z_]\w*)\s*=\s*([^\n]*&[^\n]*)$',
+                              re.MULTILINE)
+    pending = []
+
+    def _declare(name, qual, bases):
+        if name in index:
+            index[name] = None
+        else:
+            index[name] = (qual + '::' + name, bases)
     root = os.path.join(STDLIB_PATH, 'std')
     for dirpath, _dirs, files in os.walk(root):
         for fn in files:
@@ -679,16 +765,31 @@ def _stdlib_trait_index():
             rel = os.path.relpath(path, STDLIB_PATH)[:-len('.mojo')]
             qual = rel.replace(os.sep, '::')
             for m in header.finditer(text):
-                name = m.group(1)
                 bases = []
                 for part in (m.group(2) or '').split(','):
                     part = part.split('[')[0].split('.')[-1].strip()
                     if part and re.match(r'^[A-Za-z_]\w*$', part):
                         bases.append(part)
-                if name in index:
-                    index[name] = None
-                else:
-                    index[name] = (qual + '::' + name, bases)
+                _declare(m.group(1), qual, bases)
+            for m in intersection.finditer(text):
+                parts = [p.split('[')[0].split('.')[-1].strip()
+                         for p in m.group(2).split('&')]
+                if all(re.match(r'^[A-Za-z_]\w*$', p) for p in parts):
+                    pending.append((m.group(1), qual, parts))
+    # An intersection is a trait alias only when every conjunct is a trait
+    # this index already holds (or another accepted alias). A plain integer
+    # constant `comptime MASK = FLAG_A & FLAG_B` names no trait and is left out.
+    progress = True
+    while progress:
+        progress = False
+        rest = []
+        for name, qual, parts in pending:
+            if all(index.get(p) is not None for p in parts):
+                _declare(name, qual, parts)
+                progress = True
+            else:
+                rest.append((name, qual, parts))
+        pending = rest
     _STDLIB_TRAIT_INDEX = index
     return index
 
@@ -720,8 +821,18 @@ def conforms_to_closed(struct_name, trait_name, bases_map, module_name):
         index = _stdlib_trait_index()
         entry = index.get(trait_name)
         trait_q = entry[0] if entry else trait_name
+    return _closed_world_verdict(struct_name, trait_name, bases_map), trait_q
+
+
+def _closed_world_verdict(struct_name, trait_name, bases_map):
+    """True / False / None for STRUCT_NAME conforming to TRAIT_NAME by walking
+    its transitive bases: through BASES_MAP where the module declares a name,
+    then the stdlib's trait declarations. False only when every base reached
+    is itself resolved (the walk is complete); any unresolved base is None.
+    The one walk both `conforms_to` (for a name no declared base mentions) and
+    `conforms_to_closed` (diagnostics) answer from."""
     if trait_name in _AUTO_DERIVED_TRAITS:
-        return True, trait_q
+        return True
     index = _stdlib_trait_index()
     seen = set()
     todo = [struct_name]
@@ -743,11 +854,11 @@ def conforms_to_closed(struct_name, trait_name, bases_map, module_name):
             if not b:
                 continue
             if b == trait_name:
-                return True, trait_q
+                return True
             todo.append(b)
     if not complete:
-        return None, trait_q
-    return False, trait_q
+        return None
+    return False
 
 
 def _conforms_to_operand_name(node, bindings):
@@ -786,6 +897,76 @@ def _fold_conforms_to_call(node, conforms_to_pred, bindings=None):
         return None
     try:
         return conforms_to_pred(tname, trname)
+    except Exception:
+        return None
+
+
+class ConformancePredicate:
+    """The declared facts a comptime fold may ask about a named type, as one
+    object: calling it is `conforms_to(struct, trait)` over `bases_map`, and
+    `trivially_deinitable(struct)` answers the destructor question
+    `downcast[T, Deinitable].__del__is_trivial` reads.
+
+    `declare_missing(name)` supplies the declared bases of a name the map does
+    not hold yet (an imported struct, whose home module is parsed only when a
+    fold names it); `deinit_trivial(name)` supplies True/False/None. Either is
+    optional: without it the answer for that name is undecided, never guessed.
+    """
+
+    def __init__(self, bases_map, declare_missing=None, deinit_trivial=None):
+        self.bases_map = bases_map
+        self._declare_missing = declare_missing
+        self._deinit_trivial = deinit_trivial
+
+    def _declare(self, name):
+        if (isinstance(name, str) and name not in self.bases_map
+                and self._declare_missing is not None):
+            declared = self._declare_missing(name)
+            if declared is not None:
+                self.bases_map[name] = declared
+
+    def __call__(self, struct_name, trait_name):
+        self._declare(struct_name)
+        return conforms_to(struct_name, trait_name, self.bases_map)
+
+    def trivially_deinitable(self, struct_name):
+        if self._deinit_trivial is None or not isinstance(struct_name, str):
+            return None
+        return self._deinit_trivial(struct_name)
+
+
+def _downcast_deinitable_operand(node, bindings):
+    """The bound type name `T` of `downcast[T, Deinitable]`, or None when
+    NODE is not that shape. The shape is what `std/traits/deinitable.mojo`'s
+    `IsTriviallyDeinitable` names for its `__del__is_trivial` disjunct."""
+    if not (isinstance(node, MemberExpr) and node.member == '__del__is_trivial'):
+        return None
+    sub = node.obj
+    if SubscriptExpr is None or not isinstance(sub, SubscriptExpr):
+        return None
+    if not (isinstance(sub.obj, IdentExpr) and sub.obj.name == 'downcast'):
+        return None
+    idx = sub.index
+    elems = getattr(idx, 'elements', None) if TupleExpr is not None and isinstance(idx, TupleExpr) else None
+    if not elems or len(elems) != 2:
+        return None
+    trait = _conforms_to_operand_name(elems[1], bindings)
+    if trait != 'Deinitable':
+        return None
+    return _conforms_to_operand_name(elems[0], bindings)
+
+
+def _fold_del_is_trivial(node, conforms_to_pred, bindings=None):
+    """`downcast[T, Deinitable].__del__is_trivial` as True / False, or None when
+    the declared facts do not decide it (or the shape is not that read)."""
+    tname = _downcast_deinitable_operand(node, bindings)
+    if tname is None:
+        return None
+    triv = getattr(conforms_to_pred, 'trivially_deinitable', None)
+    if triv is None:
+        return None
+    try:
+        return triv(tname)
     except Exception:
         return None
 
@@ -1006,9 +1187,51 @@ def _eval_compilation_target_pred(node):
     return None
 
 
+# The tri-state answer as an INT: 1 (true), 0 (false), -1 (not a compile-time
+# constant). `eval_const_bool`'s `bool | None` cannot carry three states once
+# this file is compiled by the self-hosted compiler: its value model spells
+# None as the zero word, which is also False, so "not foldable" read as
+# "false". Every caller that branches on the answer -- a module-level `if
+# __name__ == '__main__':` the global scan resolves, a `comptime if` -- then
+# took the else-branch of a condition nobody could decide, and the stage2
+# binary dropped the whole `if __name__` body from the module's globals.
+CONST_TRUE = 1
+CONST_FALSE = 0
+CONST_UNKNOWN = -1
+
+
+def folded_truth_state(value) -> int:
+    """CONST_TRUE / CONST_FALSE for a value `eval_const` folded, or
+    CONST_UNKNOWN when the fold produced no value at all.
+
+    Truthiness is the source language's own (Python's) rule, so every folded
+    value answers it: `""`, `[]`, `{}` and `()` are false, their non-empty
+    counterparts true, and numbers are `!= 0`. Every place in this file that
+    turns a folded value into a bool goes through here, because two of them
+    used to accept only `bool`/`int`: a module-level `if` on a folded string,
+    list, tuple or dict had its then-arm deleted as CONST_FALSE, and the
+    `not` fold answered "not a number, so unfoldable" (which the same caller
+    then read as CONST_FALSE). That is how `if "x":` and `if not "":`
+    compiled to their else arms while the numbers-only cases looked right.
+
+    The answer is an INT rather than `bool | None` for the reason the CONST_*
+    block above gives: "the fold answered falsy" and "the fold answered
+    nothing" are the two states a caller must not confuse, so they cannot be
+    spelled 0 and the self-hosted value model's 0. A caller that reads a
+    declined fold as CONST_FALSE turns every operator this folder does not
+    implement into a silently wrong branch -- `if [1] + [2]:` printed its else
+    arm because only the fold's None-ness was asked, and a container `+` is
+    one arm this folder does not have.
+    """
+    if isinstance(value, (bool, int, float, str, bytes, list, tuple, dict,
+                          set, frozenset)):
+        return CONST_TRUE if value else CONST_FALSE
+    return CONST_UNKNOWN
+
+
 def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None):
-    """Evaluate `node` as any compile-time constant (int, bool, or str) — or
-    None if it isn't foldable.
+    """Evaluate `node` as any compile-time constant — an int, bool, float,
+    str, or a list/tuple/dict of them — or None if it isn't foldable.
 
     `bindings` is the backend's `comptime NAME = value` table (the gimple
     path's `gen._comptime_vals`, the arm64 path's own). A superset of
@@ -1046,6 +1269,9 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
     _ct = _fold_conforms_to_call(node, conforms_to_pred, bindings)
     if _ct is not None:
         return bool(_ct)
+    _dt = _fold_del_is_trivial(node, conforms_to_pred, bindings)
+    if _dt is not None:
+        return bool(_dt)
     if DottedLiteral is not None and isinstance(node, DottedLiteral):
         # A dot-relative value (`.float32`, `.Some`) folds to a marker for
         # enum/DType values. The node's field is `path`
@@ -1203,6 +1429,21 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
             _dv = _eval_dtype_predicate(_dn, _dm)
             if _dv is not None:
                 return _dv
+    # CompilationTarget predicate methods: `CompilationTarget.has_sse4()`, etc.
+    # These fold to host constants for the current build host.
+    _ct_pred = _eval_compilation_target_pred(node)
+    if _ct_pred is not None:
+        return _ct_pred
+    # The same predicate reached through a chained dot-value: `.float64.is_unsigned()`.
+    # Without this the condition reads CONST_UNKNOWN, BOTH arms are emitted, and
+    # `max_finite[.float64]` put `~Scalar[.float64](0)` -- a bit-complement on a
+    # float dtype -- into the C, where GCC rejects it.
+    if isinstance(node, CallExpr) and not node.args and not node.kwargs:
+        _ch = _chained_dot_predicate(node.func)
+        if _ch is not None:
+            _dv = dtype_predicate_for_spelling(_ch[0], _ch[1])
+            if _dv is not None:
+                return bool(_dv)
     # Dict/list method calls on comptime-known values
     if isinstance(node, CallExpr) and isinstance(node.func, MemberExpr) and not node.kwargs:
         _obj = node.func.obj
@@ -1252,11 +1493,25 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
         return _sv
     if isinstance(node, UnaryOp) and node.op in FOLD_UNARY_OPS:
         v = eval_const(node.operand, bindings, platform, conforms_to_pred)
+        # A float operand makes this a float fold, which `fold_unary_sign`
+        # (an integer sign table) and its `eval_const_int` fallback cannot
+        # answer at all: `if -0.5:` folded to None and its then-arm was
+        # deleted as CONST_FALSE. `+`/`-` are exact on a double; `~` has no
+        # float meaning (CPython raises), so it stays unfolded.
+        if isinstance(v, float) and node.op in ('+', '-'):
+            return -v if node.op == '-' else v
         return fold_unary_sign(node.op, v) if isinstance(v, (int, bool)) \
             and not isinstance(v, str) else None
     if isinstance(node, UnaryOp) and node.op == 'not':
-        v = eval_const(node.operand, bindings, platform, conforms_to_pred)
-        return not v if isinstance(v, (bool, int)) else None
+        # Truthiness of every folded value, not just numbers: `not "x"` is
+        # False and `not ""` is True. Answering None here made
+        # `eval_const_bool_state` read the shape as CONST_FALSE and delete
+        # the then-arm of a module-level `if not "":`.
+        _state = folded_truth_state(eval_const(node.operand, bindings, platform,
+                                               conforms_to_pred))
+        if _state == CONST_UNKNOWN:
+            return None
+        return _state == CONST_FALSE
     if isinstance(node, BinaryOp):
         op = node.op
         # DType equality is identity of the dtype, not identity of the marker's
@@ -1331,6 +1586,15 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
         if (isinstance(l, (int, bool)) and not isinstance(l, str)
                 and isinstance(r, (int, bool)) and not isinstance(r, str)):
             folded = fold_arith(op, l, r)
+            if folded is not None:
+                return folded
+        # A float operand makes the expression float-valued, and no integer
+        # folder can answer it, so this is the only place that can. Entering
+        # only on a REAL float keeps `7 % 2` and `2 ** 3` folding exactly as
+        # before (through `eval_const_int`'s fallback), which is what a
+        # `comptime` integer constant is entitled to.
+        if isinstance(l, float) or isinstance(r, float):
+            folded = fold_arith_float(op, l, r)
             if folded is not None:
                 return folded
         # String concatenation folds so comptime diagnostics can format
@@ -1495,27 +1759,25 @@ def eval_const_int(node, bindings: dict, call_hook=None, conforms_to_pred=None):
 
 
 def eval_const_bool(node, bindings: dict, call_hook=None, platform: str = None, conforms_to_pred=None):
-    """Evaluate `node` as a compile-time bool, or None."""
-    v = eval_const(node, bindings, platform, conforms_to_pred)
-    if isinstance(v, (bool, int)):
-        return bool(v)
+    """Evaluate `node` as a compile-time bool, or None.
+
+    A folded value answers PYTHON truthiness (`folded_truth_state`), not just
+    bool/int: a folded float (`bool(0.5)` is True) and a folded container
+    (`if "x":`, `if [1]:`, `if {1: 2}:` are all True in CPython, and their
+    empty forms False). A shape that folds to a value and is then not
+    answered here used to be reported FALSE by `eval_const_bool_state` below,
+    which folded `if 0.0001:` and `if "x":` to the else arm at module level,
+    deleting the then-arm before emission. A fold that DECLINES answers None
+    (CONST_UNKNOWN to `eval_const_bool_state`), never False.
+    """
+    _state = folded_truth_state(eval_const(node, bindings, platform,
+                                           conforms_to_pred))
+    if _state != CONST_UNKNOWN:
+        return _state == CONST_TRUE
     # Fallback: eval_const_int also folds what eval_const does not (calls,
     # via the hook).
     result = eval_const_int(node, bindings, call_hook, conforms_to_pred)
     return bool(result) if isinstance(result, (bool, int)) else None
-
-
-# The tri-state answer as an INT: 1 (true), 0 (false), -1 (not a compile-time
-# constant). `eval_const_bool`'s `bool | None` cannot carry three states once
-# this file is compiled by the self-hosted compiler: its value model spells
-# None as the zero word, which is also False, so "not foldable" read as
-# "false". Every caller that branches on the answer -- a module-level `if
-# __name__ == '__main__':` the global scan resolves, a `comptime if` -- then
-# took the else-branch of a condition nobody could decide, and the stage2
-# binary dropped the whole `if __name__` body from the module's globals.
-CONST_TRUE = 1
-CONST_FALSE = 0
-CONST_UNKNOWN = -1
 
 
 def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None) -> bool:
@@ -1551,6 +1813,8 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
     _ct = _fold_conforms_to_call(node, conforms_to_pred, bindings)
     if _ct is not None:
         return True
+    if _fold_del_is_trivial(node, conforms_to_pred, bindings) is not None:
+        return True
     if (isinstance(node, CallExpr) and isinstance(node.func, IdentExpr)
             and node.func.name == 'conforms_to'):
         return False
@@ -1572,6 +1836,13 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
             and not node.args and not node.kwargs):
         _dn = _resolve_dtype_name(node.func.obj, bindings)
         if _dn is not None and _eval_dtype_predicate(_dn, node.func.member) is not None:
+            return True
+    # The chained dot-value spelling of the same predicate (see
+    # `_chained_dot_predicate`). Shape-only, like the branch above: a path this
+    # folder cannot resolve stays CONST_UNKNOWN rather than reading as false.
+    if isinstance(node, CallExpr) and not node.args and not node.kwargs:
+        _ch = _chained_dot_predicate(node.func)
+        if _ch is not None and dtype_predicate_for_spelling(*_ch) is not None:
             return True
     if (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)
             and node.obj.name == 'sys' and node.member == 'platform'):
@@ -1699,14 +1970,34 @@ def eval_const_bool_state(node, bindings: dict, call_hook=None,
 
     Foldability comes first and from the expression's shape
     (`_const_foldable`); only a foldable condition is evaluated. A foldable
-    shape whose fold still fails (`1 // 0`) answers false rather than
-    unknown -- the one place the two spellings differ, and a condition that
-    divides by zero at compile time has no meaningful branch either way."""
+    shape whose fold still declines answers UNKNOWN, and the backend then
+    emits BOTH arms as a runtime branch -- the same observable behaviour, no
+    silent miscompile. Deriving FALSE from a declined fold (the pre-2026-11
+    spelling) turned every operator this folder does not implement into a
+    silently wrong branch: `[1] + [2]` is foldable by SHAPE (a BinaryOp over
+    two foldable literals), the folder has no list `+` arm, its None was read
+    as CONST_FALSE, and a module-level `if [1] + [2]:` deleted its then-arm
+    before emission while CPython printed it.
+
+    The one shape whose answer is not simply "the arm CPython printed" is a
+    fold that RAISES at compile time, `1 // 0`: CPython raises
+    ZeroDivisionError, the previous spelling answered FALSE and silently took
+    the else arm, and UNKNOWN now defers the division to RUN time, where that
+    same error is raised. The fold's own refusal to evaluate it is unchanged
+    (`fold_arith` returns None for a zero divisor, so the BUILD still
+    succeeds and only the program's run fails)."""
     if not _const_foldable(node, bindings, call_hook, conforms_to_pred):
         return CONST_UNKNOWN
-    if eval_const_bool(node, bindings, call_hook, platform, conforms_to_pred):
-        return CONST_TRUE
-    return CONST_FALSE
+    _state = folded_truth_state(eval_const(node, bindings, platform,
+                                           conforms_to_pred))
+    if _state != CONST_UNKNOWN:
+        return _state
+    # The same fallback `eval_const_bool` has: `eval_const_int` folds what
+    # `eval_const` does not (calls, via the backend's hook).
+    result = eval_const_int(node, bindings, call_hook, conforms_to_pred)
+    if isinstance(result, (bool, int)):
+        return CONST_TRUE if result else CONST_FALSE
+    return CONST_UNKNOWN
 
 
 # ── The STATEMENT-level comptime rules ────────────────────────────────────

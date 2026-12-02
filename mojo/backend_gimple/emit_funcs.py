@@ -27,7 +27,8 @@ from fire_compiler import (
     GlobalStmt, DelStmt, MatchStmt,
     StructDef, TraitDef,
     YieldExpr, YieldFromExpr, AwaitExpr,
-    Parser, py_tokenize, _as_str, _as_dict, _pair_key, _as_structdef_node, _as_funcdef_node,
+    Parser, py_tokenize, _as_str, _as_dict, _as_list, _pair_key,
+    _as_structdef_node, _as_funcdef_node,
     for_target_is_tuple, for_target_names,
     _as_comptimevar_node, _as_intlit_node, _as_boollit_node,
 )
@@ -35,6 +36,10 @@ import ast_rewriter
 import regex_compile
 import mlir
 import mojo.middle.types as gimple_ctypes
+from mojo.middle.types import _elem_name
+from mojo.middle.types import _var_put, _var_setdefault
+from mojo.middle.types import _elem_put
+import mojo.ir.build as build
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 import gimple_codegen
@@ -58,8 +63,8 @@ import mojo.backend_gimple.emit_infra as ginf
 from mojo.middle.funcs_shared import *  # noqa: F401,F403
 from mojo.middle.funcs_shared import (
     _SELFHOST_EXTRA_FIELD_CACHE, _as_dict, _as_funcdef_node, _as_str, _as_structdef_node, _find_generic_source,
-    _find_imported_struct, _find_symbol_home_module, _from_import_name_is_submodule, _resolved_export_entry, _imported_field_ctype, _local_sibling_module_exports, _note_struct_attr_alias, _note_struct_import_alias, _note_vararg_trailing_param_types, _pair_key,
-    _home_signature_ctypes, _param_ctype, _parsed_import, _reexported_defining_qualifier, _resolve_import_module_qualifier, _resolve_reexported_closure_func, _resolve_test_relative_module, _ris_base,
+    _find_imported_struct, _find_symbol_home_module, _from_import_name_is_submodule, _resolved_export_entry, _imported_field_ctype, _local_sibling_module_exports, _module_attr_module, _note_struct_attr_alias, _note_struct_import_alias, _note_vararg_trailing_param_types, _pair_key,
+    _home_signature_ctypes, _param_ctype, _parsed_import, _published_def_pts, _reexported_defining_qualifier, _resolve_import_module_qualifier, _resolve_reexported_closure_func, _resolve_test_relative_module, _ris_base,
     _ris_collect, _scan_from_imports_flat, _selfhost_begin_compile, _selfhost_extracted_fn_index, _selfhost_files_key, _selfhost_gen_self_param_ctype, _selfhost_parsed_source, _sgfs_resolve_ann, _signature_ctypes,
     _struct_method_overload_ids, _struct_method_qualifier
 )
@@ -131,7 +136,7 @@ def _gen_stmt_FunctionDef(gen, node: FunctionDef):
     outer_closures = dict(sorted(_outer_closures_map.items(), key=lambda _x: _as_str(_x[0])))
     ci = outer_closures.get(node.name)
     if ci is None:
-        gen._emit(f"  /* TODO: closure '{node.name}' (no pre-pass info) */")
+        build.comment(gen, f"/* TODO: closure '{node.name}' (no pre-pass info) */")
         return
     # `len(...) > 0`, not a bare `if ci.captures`: a non-capturing nested
     # `def` has `ci.captures == []`, and an empty MojoList is a non-null
@@ -171,8 +176,9 @@ def _gen_stmt_FunctionDef(gen, node: FunctionDef):
                 # `Tools/wasm/wasi/__main__.py`'s
                 # `subdir` -> `decorator` -> `wrapper` chain, whose
                 # `wrapper` declares `nonlocal working_dir`).
-                gen._emit(
-                    f"  {env_var}->{gimple_ctypes._c_field_name(vname)} = {_own_mut_ptr};")
+                build.assign(
+                    gen, f"{env_var}->{gimple_ctypes._c_field_name(vname)}",
+                    _own_mut_ptr)
             elif vname in ci.mut_names and not (vname in gen._captures and gen._env_param):
                 # `{mut}`-capture-spec closure (ClosureInfo.mut_names):
                 # store the local's own POINTER (not its dereferenced
@@ -199,13 +205,13 @@ def _gen_stmt_FunctionDef(gen, node: FunctionDef):
                 # falls through to the by-value branch below rather than
                 # emit something silently wrong.
                 ptr_val = gen._new_val(_fct, gen._cname(vname))
-                gen._emit(f"  {env_var}->{gimple_ctypes._c_field_name(vname)} = {ptr_val};")
+                build.assign(gen, f'{env_var}->{gimple_ctypes._c_field_name(vname)}', f'{ptr_val}')
             # If vname is captured in the current function's own env, read from _env->vname.
             elif vname in gen._captures and gen._env_param:
                 # GIMPLE: cannot use component_ref directly as RHS of struct store;
                 # load into a temp first.
                 _cur_t = _as_str(gen._captures.get(vname) or 'int64_t')
-                if _fct.endswith(' *') and not _cur_t.endswith(' *'):
+                if gimple_ctypes.TypeLattice.ends_in_star(_fct) and not gimple_ctypes.TypeLattice.ends_in_star(_cur_t):
                     # THIS function holds the name by VALUE while the closure it
                     # is building wants it by REFERENCE: forward a box, not the
                     # value. Through a plain local, since a component_ref's
@@ -214,16 +220,31 @@ def _gen_stmt_FunctionDef(gen, node: FunctionDef):
                     tmp = gen._new_val(_fct, f'&{_boxed}')
                 else:
                     tmp = gen._new_val(_fct, f"{gen._env_param}->{gimple_ctypes._c_field_name(vname)}")
-                gen._emit(f"  {env_var}->{gimple_ctypes._c_field_name(vname)} = {tmp};")
+                build.assign(gen, f'{env_var}->{gimple_ctypes._c_field_name(vname)}', f'{tmp}')
+            elif (vname not in gen.var_types
+                  and vname not in (getattr(gen, '_captures', None) or {})):
+                # A TRANSITIVE capture: the name is the nested closure's OWN
+                # local that a function nested INSIDE it captures
+                # (`_arm_is_scalar`'s `_vn`/`_bound`, read by its `_visit`).
+                # The cell has to live in THIS env for the grandchild, but the
+                # enclosing function has no such variable to copy: reading the
+                # parent's name emitted `_t61 = _bound;` for a C variable that
+                # does not exist, and the whole closure refused to compile
+                # (`_bound`/`_vn` undeclared, module_gen.py:15144). The child
+                # assigns every such local before any closure reads it, so a
+                # zero of the field type is the correct initial cell.
+                build.assign(gen, f"{env_var}->{gimple_ctypes._c_field_name(vname)}",
+                             f"({_fct})0")
             else:
                 # Use _safe_coerce_emit to handle int→int64_t and other conversions.
                 # A heap-boxed local's var_types entry is the BOX's pointer type,
                 # so its source is the value `*box` (see _boxed_capture_source).
-                _boxed = gen._boxed_capture_source(vname, _fct)
-                if _boxed is not None:
-                    local_type, cname = _boxed
+                if gen._boxed_capture_applies(vname):
+                    _boxed = gen._boxed_capture_source(vname, _fct)
+                    local_type = _boxed[0]
+                    cname = _boxed[1]
                 else:
-                    local_type = gen.var_types.get(vname, vtype)
+                    local_type = _elem_name(gen.var_types.get(vname, vtype))
                     cname = gen._write_dest(vname)  # resolve capture path if nested
                 gen._safe_coerce_emit(local_type, _fct, cname, f"{env_var}->{gimple_ctypes._c_field_name(vname)}")
         gen._closure_envs[node.name] = env_var
@@ -243,7 +264,7 @@ def _gen_stmt_FunctionDef(gen, node: FunctionDef):
     # SIGBUS).
     if node.name in gen.var_types:
         _vt, _vv = gen._closure_value(node.name, ci)
-        gen._safe_coerce_emit(_vt, gen.var_types[node.name], _vv, gen._write_dest(node.name))
+        gen._safe_coerce_emit(_vt, _elem_name(gen.var_types[node.name]), _vv, gen._write_dest(node.name))
 
 
 def _gen_stmt_ImportStmt(gen, node):
@@ -289,7 +310,7 @@ def _gen_stmt_ImportStmt(gen, node):
             # own `import struct`.
             # GIMPLE: an int64_t lvalue needs an int64_t-typed constant, not a
             # bare `0` (which is `int`) — that is a non-trivial integer_cst.
-            gen._emit(f"  {gen._cname(local_name)} = (int64_t)0;  /* module marker */")
+            build.assign(gen, f'{gen._cname(local_name)}', f'(int64_t)0', f'  /* module marker */')
 
 
 
@@ -394,8 +415,8 @@ def _gen_stmt_FromImportStmt(gen, node):
                 # comment: route through _cname so the assignment
                 # targets the same (possibly C-keyword-renamed) local
                 # _declare_var just declared.
-                gen._emit(f"  {gen._cname(symbol_name)} = (int64_t)0;  "
-                           f"/* module marker (from-import submodule) */")
+                build.assign(gen, gen._cname(symbol_name), '(int64_t)0',
+                             '  /* module marker (from-import submodule) */')
             continue
         # A module-level VALUE imported from a module that is inline-compiled
         # into this same whole-program unit (`def test(): from ctypes import
@@ -427,13 +448,13 @@ def _gen_stmt_FromImportStmt(gen, node):
                 and symbol_name not in gen.var_types):
             _gv_type = gen._global_var_types[name]
             _gv_ctype = ('int64_t'
-                         if _gv_type in ('MojoDict *', 'MojoList *', 'MojoSet *')
+                         if (gimple_ctypes.TypeLattice.is_set(_gv_type) or gimple_ctypes.TypeLattice.is_dict(_gv_type) or gimple_ctypes.TypeLattice.is_list(_gv_type))
                          else _gv_type)
             gen._declare_var(symbol_name, _gv_ctype)
             safe_owner = gimple_ctypes._c_field_name(_gv_owner) if _gv_owner else "root"
             _gv_field = f"_{safe_owner}_globals.{gimple_ctypes._c_field_name(name)}"
             _gv_decl = gen._global_c_decl_types.get(name, _gv_ctype)
-            if _gv_ctype == 'int64_t' and _gv_decl.endswith(' *'):
+            if gimple_ctypes.TypeLattice.is_word(_gv_ctype) and gimple_ctypes.TypeLattice.ends_in_star(_gv_decl):
                 # Declared pointer C type boxed as int64_t: load through the
                 # matching pointer type first, then cast via void * (the same
                 # two-step GIMPLE-safe sequence _lower_IdentExpr's global-read
@@ -830,6 +851,9 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
         for s in node.then_body:
             gen.gen_stmt(s)
         gen._close_block_scope(_bscope)
+        # If the taken branch has a top-level ReturnStmt, the function ends here
+        if any(isinstance(s, ReturnStmt) for s in node.then_body):
+            gen._function_ended = True
         return
     if val == 0:
         # Try each elif branch before falling to else
@@ -840,6 +864,9 @@ def _gen_stmt_ComptimeIfStmt(gen, node):
                 for s in elif_body:
                     gen.gen_stmt(s)
                 gen._close_block_scope(_bscope)
+                # If the taken elif branch has a top-level ReturnStmt, the function ends here
+                if any(isinstance(s, ReturnStmt) for s in elif_body):
+                    gen._function_ended = True
                 return
             if elif_val == 0:
                 continue
@@ -939,6 +966,46 @@ def _gen_stmt_ComptimeVarStmt(gen, node):
             gen._comptime_str_names.add(_ct_target)
         gen._comptime_vals[_ct_target] = val
     else:
+        # A comptime binding of an UNDER-SUPPLIED bracket specialization is a
+        # program error, not an unfoldable constant. `comptime f = param_fn[2]`
+        # for `def param_fn[x: Int, y: Int]` leaves `y` unbound: this path
+        # folded it to None, recorded nothing, and `f()` later fell to the
+        # weak-stub path (`f: unavailable in compiled mode`, then 0) -- a
+        # silent wrong answer. The CALL form `param_fn[2](1)` already
+        # diagnoses (emit_resolve's `unbound_type_parameter` guard); this is
+        # the same rule for the binding form, using the same helper.
+        _rhs0 = _ct_node.value
+        if isinstance(_rhs0, SubscriptExpr):
+            _b0 = getattr(getattr(_rhs0, 'obj', None), 'name', '')
+            _b0 = _as_str(_b0) if _b0 is not None else ''
+            _ix0 = getattr(_rhs0, 'index', None)
+            _els0 = (_ix0.elements if isinstance(_ix0, TupleExpr) else [_ix0])
+            _cfn0 = getattr(gen, '_current_filename', '') or ''
+            try:
+                _targs0 = [gen._type_expr_to_ann(e) for e in _els0]
+            except Exception:
+                _targs0 = None
+            if _b0 and _targs0 and _cfn0:
+                try:
+                    import elaborate as _elab0
+                    _tmpl0 = _elab0.extract_fn_source(
+                        gen._generic_source_text(_cfn0), _b0)
+                    _unb0 = (_elab0.unbound_type_parameter(_tmpl0, _targs0)
+                             if _tmpl0 else None)
+                    if (_unb0 and not _elab0.unbound_param_is_inferable(
+                            _tmpl0, _unb0)):
+                        _cln0 = getattr(_ct_node, 'line', 0) or 0
+                        _clc0 = getattr(_ct_node, 'col', 0) or 0
+                        _cat0 = (f'{_cfn0}:{_cln0}:{_clc0}: ' if _cfn0
+                                 else f'{_cln0}:{_clc0}: ')
+                        raise RuntimeError(
+                            f"{_cat0}error: failed to infer parameter "
+                            f"'{_unb0}', specify the parameter or use '_' or "
+                            f"'...' to unbind the parameter explicitly")
+                except RuntimeError:
+                    raise
+                except Exception:
+                    pass
         # Handle type aliases like `comptime socklen_t = c_uint` where
         # c_uint is itself a comptime alias to UInt32 (a scalar type).
         rhs = _ct_node.value
@@ -966,7 +1033,7 @@ def _gen_stmt_GlobalStmt(gen, node):
         # but do NOT let it shadow the global-access path: _func_declared_globals
         # is checked before var_types in the IdentExpr read/write paths.
         if name in gen._global_var_types and name not in gen.var_types:
-            gen.var_types[name] = gen._global_var_types[name]
+            _var_put(gen, name, gen._global_var_types[name])
 
 
 def _gen_stmt_NonlocalStmt(gen, node):
@@ -1066,7 +1133,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
             # the destination type rather than re-derived per call site.
             # See bug:CODEGEN_imported_generic_never_elaborated_calls_
             # nothing_defines.md.
-            dst = gen.var_types.get(node.target) or 'int64_t'
+            dst = _elem_name(gen.var_types.get(node.target)) or 'int64_t'
             _ct_saved = (node.target in gen._comptime_vals,
                          gen._comptime_vals.get(node.target))
             i = start
@@ -1158,7 +1225,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                                   gen._comptime_vals.get(n)) for n in _names]
                     for _combo in _combs:
                         for _t, _v in zip(_names, _combo):
-                            _dst = gen.var_types.get(_t) or 'int64_t'
+                            _dst = _elem_name(gen.var_types.get(_t)) or 'int64_t'
                             gen._safe_coerce_emit(
                                 'int', _dst, str(_v), _t)
                             gen._comptime_vals[_t] = _v
@@ -1202,7 +1269,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                     break
                 cvals.append(_v)
         if all_ok and not for_target_is_tuple(node.target):
-            dst = gen.var_types.get(node.target)
+            dst = _elem_name(gen.var_types.get(node.target))
             if dst is None:
                 # The elements decide the loop variable's ctype (a string
                 # list is `char *`, not the old int64_t default — see
@@ -1226,8 +1293,8 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                 elif isinstance(_v, str):
                     try:
                         _sv = gen._emit_string_literal(_v)
-                        if gen.var_types.get(node.target) != 'char *':
-                            gen.var_types[node.target] = 'char *'
+                        if (not gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._var_of(gen, node.target))):
+                            _var_put(gen, node.target, 'char *')
                         gen._safe_coerce_emit('char *', 'char *', _sv, node.target)
                     except Exception:
                         pass
@@ -1281,7 +1348,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                 for _row in _rows:
                     for _t, _v in zip(_names, _row):
                         gen._comptime_vals[_t] = _v
-                        _dst = gen.var_types.get(_t) or 'int64_t'
+                        _dst = _elem_name(gen.var_types.get(_t)) or 'int64_t'
                         if isinstance(_v, bool):
                             gen._safe_coerce_emit('int', _dst, '1' if _v else '0', _t)
                         elif isinstance(_v, int) and not isinstance(_v, bool):
@@ -1289,8 +1356,8 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                         elif isinstance(_v, str):
                             try:
                                 _sv = gen._emit_string_literal(_v)
-                                if gen.var_types.get(_t) != 'char *':
-                                    gen.var_types[_t] = 'char *'
+                                if (not gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._var_of(gen, _t))):
+                                    _var_put(gen, _t, 'char *')
                                 gen._safe_coerce_emit('char *', 'char *', _sv, _t)
                             except Exception:
                                 pass
@@ -1317,7 +1384,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
             cvals = list(_resolved.keys()) if isinstance(_resolved, dict) else list(_resolved)
             elems = [None] * len(cvals)
             if not for_target_is_tuple(node.target):
-                dst = gen.var_types.get(node.target)
+                dst = _elem_name(gen.var_types.get(node.target))
                 if dst is None:
                     # The elements decide the loop variable's ctype (a string
                     # list is `char *`, not the old int64_t default — see
@@ -1340,8 +1407,8 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                     elif isinstance(_v, str):
                         try:
                             _sv = gen._emit_string_literal(_v)
-                            if gen.var_types.get(node.target) != 'char *':
-                                gen.var_types[node.target] = 'char *'
+                            if (not gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._var_of(gen, node.target))):
+                                _var_put(gen, node.target, 'char *')
                             gen._safe_coerce_emit('char *', 'char *', _sv, node.target)
                         except Exception:
                             pass
@@ -1381,7 +1448,7 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                     for _row in _rows:
                         for _t, _v in zip(_names, _row):
                             gen._comptime_vals[_t] = _v
-                            _dst = gen.var_types.get(_t) or 'int64_t'
+                            _dst = _elem_name(gen.var_types.get(_t)) or 'int64_t'
                             if isinstance(_v, bool):
                                 gen._safe_coerce_emit('int', _dst, '1' if _v else '0', _t)
                             elif isinstance(_v, int) and not isinstance(_v, bool):
@@ -1389,8 +1456,8 @@ def _gen_stmt_ComptimeForStmt(gen, node):
                             elif isinstance(_v, str):
                                 try:
                                     _sv = gen._emit_string_literal(_v)
-                                    if gen.var_types.get(_t) != 'char *':
-                                        gen.var_types[_t] = 'char *'
+                                    if (not gimple_ctypes.TypeLattice.is_cstr(gimple_ctypes._var_of(gen, _t))):
+                                        _var_put(gen, _t, 'char *')
                                     gen._safe_coerce_emit('char *', 'char *', _sv, _t)
                                 except Exception:
                                     pass
@@ -1523,8 +1590,8 @@ def _selfhost_merge_field(_fields: dict[str, str], _name: str, _ct: str):
     # shim-vs-noshim divergence: `_selfhost_gimplegen_registered` etc.
     # stuck at `int64_t` self-hosted while the shim correctly settled on
     # `_Bool`).
-    if _cur is None or (_cur in ('int', 'int64_t', '_Bool')
-                         and (_ct.endswith(' *') or _ct == '_Bool')):
+    if _cur is None or (gimple_ctypes.TypeLattice.is_int_word_or_bool(_cur)
+                         and (gimple_ctypes.TypeLattice.ends_in_star(_ct) or gimple_ctypes.TypeLattice.is_bool(_ct))):
         _fields[_name] = _ct
 
 
@@ -1844,11 +1911,11 @@ def _dvt_val_cts(_ann):
     if _outer is None:
         _outer = 'int64_t'
     _nested = None
-    if _outer == 'MojoDict *':
+    if gimple_ctypes.TypeLattice.is_dict(_outer):
         _nv = _dvt_val_cts(_vann)
         if _nv is not None:
             _nested = _nv[0]
-    elif _outer in ('MojoList *', 'MojoSet *'):
+    elif (gimple_ctypes.TypeLattice.is_set(_outer) or gimple_ctypes.TypeLattice.is_list(_outer)):
         # `dict[K, list[E]]` / `dict[K, set[E]]` — E, so `d.get(k)[i]`
         # / `for x in d.get(k)` reads with the right accessor instead
         # of boxing (e.g. `func_param_types: dict[str, list[str]]` ->
@@ -1860,7 +1927,7 @@ def _dvt_val_cts(_ann):
             _eparts = gimple_ctypes._split_top_level_commas(_einner)
             if len(_eparts) == 1 and _eparts[0].strip():
                 _ec = _selfhost_ann_ctype(_eparts[0].strip())
-                if _ec is not None and _ec != 'int64_t':
+                if _ec is not None and not gimple_ctypes.TypeLattice.is_word(_ec):
                     _nested = _ec
     return (_outer, _nested)
 
@@ -2035,13 +2102,13 @@ def _sgfs_ret_ct(gen, _m, _tgt_fn):
         if getattr(_tgt_fn, 'return_type', None) is not None:
             return _sgfs_resolve_ann(gen, _tgt_fn.return_type)
         try:
-            _r = gen._infer_return_type(_tgt_fn.body)
+            _r = gen._infer_return_type(_tgt_fn.body, _tgt_fn)
             if _r:
                 return _r
         except Exception:
             pass
     try:
-        _r = gen._infer_return_type(_m.body)
+        _r = gen._infer_return_type(_m.body, _m)
         if _r:
             return _r
     except Exception:
@@ -2303,6 +2370,22 @@ def _local_def_pts(gen, bare_name: str) -> list | None:
     the `..._7a6366` definition — "implicit declaration of function" at
     g++). Only the defining unit ever writes here (only it has the node),
     and a miss falls through to the prior tiers unchanged."""
+    # The EMITTED definition outranks this unit's registration-time snapshot.
+    # Another section of the same whole-closure TU can have emitted the
+    # definition already, with the refined list (`_commit_home_def_pts`), and
+    # a call site compiled now must both NAME and COERCE against that exact
+    # signature. The committing gen corrects its own memo in place; a
+    # different gen sharing the whole-program store cannot, which is how the
+    # closure emitted `_seed_out_res_factory_9a8914 (GimpleGen *, _Work *,
+    # ..., MojoDict *, ..., char *, ModuleEntry *, ...)` called with seven
+    # bare int64_t words.
+    _st = getattr(gen, '_home_def_param_types', None)
+    if _st:
+        _ck = _pair_key(_func_qualifier(gen, bare_name), bare_name)
+        if _ck in getattr(gen, '_home_def_pts_committed', ()):
+            _cv = _st.get(_ck)
+            if _cv:
+                return list(_cv)
     m = getattr(gen, '_local_def_param_types', None)
     if m is None:
         return None
@@ -2405,10 +2488,18 @@ def _record_home_def_pts(gen, bare_name: str, pts: list) -> None:
         store[key] = list(pts)
 
 
-def _commit_home_def_pts(gen, node) -> None:
+def _commit_home_def_pts(gen, node) -> list:
     """Commit the EMITTING compilation's own signature into the shared
     `_home_def_param_types` store — the authoritative twin of
     `_record_home_def_pts` (a first-wins guess until this commit).
+
+    Returns the node's own signature list (possibly empty) in EVERY branch
+    — the caller (gen_func) uses it to pick THIS definition's suffix for an
+    overload set, so the annotation is `list`, not `None`: a `-> None` here
+    makes the self-hosted bootstrap type the call's result `void` and
+    declare `_def_pts` void (`bootstrap-stage2-cc`: `variable or field
+    '_def_pts' declared void` + `invalid use of void expression` in
+    gen_func's symbol mirror).
 
     Called from gen_func BEFORE `safe = gen._func_csym(node.name)` builds
     the emitted definition's symbol, with the function node, and commits
@@ -2457,10 +2548,11 @@ def _commit_home_def_pts(gen, node) -> None:
         local[node.name] = list(sig)
     key = _pair_key(_func_qualifier(gen, node.name), node.name)
     store[key] = list(sig)
+    gen._home_def_pts_committed.add(key)
     return sig
 
 
-def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> None:
+def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> str:
     """Publish one free function's DEFINITION-side return ctype into the
     whole-program-shared `_home_def_return_types`, under the qualifier its own
     emitted symbol was built from — the return-type twin of
@@ -2486,22 +2578,40 @@ def _record_home_def_return_type(gen, stmt, bare_name: str, ctype: str) -> None:
     knows most. That is the discipline `func_return_types[bare_name]` itself
     follows, and it is why `_func_csym` re-mirrors on every call rather than
     freezing the first value it sees.
+
+    Returns the EFFECTIVE ctype, which the definer must use for its own
+    function: the early answer the type solver froze for this name when an
+    importer needed it before this unit ran (`_early_return_decision`). A
+    frozen answer wins over the measured one, and a disagreement is a ledger
+    `conflict` line (bugs/GIR_type_solver.md, S1; the acceptance count is 0).
+    Without a freeze, or when nothing is recorded, the measured ctype comes back.
     """
     store = getattr(gen, '_home_def_return_types', None)
     if store is None or not ctype:
-        return
+        return ctype
     if id(stmt) not in getattr(gen, '_local_top_level_func_stmt_ids', ()):
-        return
+        return ctype
     # Overload sets: see `_commit_home_def_pts`. The bare-name key can hold
     # only the canonical overload's answer; the others publish their own
     # return type under their own symbol at the definition (gen_func).
     if not _def_is_canonical(gen, stmt):
-        return
+        return ctype
     # Never raises for a name this unit defines: `_func_qualifier`'s tier-1
     # check (`bare_name in _local_top_level_func_names`) answers from the
     # module being compiled itself, ahead of the `_AMBIGUOUS_FUNC_HOME`
     # refusal that tiers 2/3 can raise.
-    store[_pair_key(_func_qualifier(gen, bare_name), bare_name)] = ctype
+    qualifier = _func_qualifier(gen, bare_name)
+    key = _pair_key(qualifier, bare_name)
+    frozen = gen._tsolve_frozen.get(key)
+    if frozen is not None:
+        kind = _return_disagreement(frozen, ctype)
+        if kind != 'same':
+            _tsolve_log(gen, kind + ':' + qualifier + '.' + bare_name,
+                        kind + ' ' + qualifier + '.' + bare_name
+                        + ' early=' + frozen + ' measured=' + ctype)
+        return frozen
+    store[key] = ctype
+    return ctype
 
 
 def _home_def_return_type(gen, qualifier: str, bare_name: str):
@@ -2526,9 +2636,143 @@ def _home_def_return_type(gen, qualifier: str, bare_name: str):
     about exactly that definition.
     """
     store = getattr(gen, '_home_def_return_types', None)
-    if not store:
+    if store is None:
         return None
-    return store.get(_pair_key(qualifier, bare_name))
+    # An imported symbol's key is the MANGLED symbol (`<qualifier>_<name>_<hash>`).
+    # The store and the solver are keyed by the definer's bare name, which the
+    # symbol carries; `_definer_name` recovers it, and only a name the closure
+    # defines counts.
+    name = _definer_name(gen, qualifier, bare_name)
+    if name is not None:
+        bare_name = name
+    key = _pair_key(qualifier, bare_name)
+    got = store.get(key)
+    if got is None:
+        return _early_return_decision(gen, qualifier, bare_name)
+    return got
+
+
+def _definer_name(gen, qualifier: str, sym: str):
+    """The bare name of the definition a mangled symbol `sym` names, or None.
+
+    A mangled symbol is `<qualifier>_<name>_<6 hex digits>`, and the solver's
+    table tells us which `name` is a real definition in the qualifier's module,
+    so a symbol that is not a mangled name of a closure definition gives None."""
+    sol = getattr(gen, '_tsolve', None)
+    if sol is None:
+        return None
+    path = gen._qualifier_paths.get(qualifier)
+    if not path:
+        return None
+    pre = qualifier + '_'
+    if not sym.startswith(pre) or len(sym) < len(pre) + 8:
+        return None
+    if sym[len(sym) - 7] != '_':
+        return None
+    for ch in sym[len(sym) - 6:]:
+        if ch not in '0123456789abcdef':
+            return None
+    cand = sym[len(pre):len(sym) - 7]
+    if sol.knows(path, cand):
+        return cand
+    return None
+
+
+def _early_return_decision(gen, qualifier: str, bare_name: str):
+    """The solver's return ctype for a definition whose module has started but has
+    not finished its return-type analysis (an import-cycle back-edge): stored and
+    frozen, so the importer and the definer agree. None otherwise.
+
+    A module reading its OWN functions before its own return passes run is not a
+    back-edge (its passes are about to answer), so it is not decided here.
+    Deciding it would freeze every program's functions, not just cyclic ones."""
+    sol = getattr(gen, '_tsolve', None)
+    if sol is None:
+        return None
+    path = gen._qualifier_paths.get(qualifier)
+    if not path or path in gen._analyzed_paths:
+        return None
+    if gen._current_filename and path == os.path.abspath(gen._current_filename):
+        return None
+    # Only a NAME the closure defines is a decision. An imported-symbol key (a
+    # mangled `a_make_<hash>`) is not a definition, so there is nothing to decide.
+    if not sol.knows(path, bare_name):
+        return None
+    key = _pair_key(qualifier, bare_name)
+    if sol.is_annotated(path, bare_name):
+        # An annotated return is a fact: the definer's own routine answers it (4.4).
+        definition = sol.definition(path, bare_name)
+        ctype = annotated_return_ctype(gen, definition) if definition is not None else None
+        suffix = ' annotated'
+    else:
+        ctype = sol.ret_ctype(gen, path, bare_name)
+        suffix = ''
+    if ctype is None:
+        _tsolve_log(gen, 'undecided:' + qualifier + '.' + bare_name,
+                    'undecided ' + qualifier + '.' + bare_name
+                    + ' reason=' + sol.why_none(path, bare_name))
+        return None
+    gen._home_def_return_types[key] = ctype
+    gen._tsolve_frozen[key] = ctype
+    _tsolve_log(gen, 'early:' + qualifier + '.' + bare_name,
+                'early ' + qualifier + '.' + bare_name + ' ' + ctype + suffix)
+    return ctype
+
+
+def _return_disagreement(frozen: str, measured: str) -> str:
+    """How a frozen early return ctype and the definer's measured one differ
+    (bugs/GIR_type_solver_precision.md, 4.5):
+      same     -- identical;
+      refined  -- the frozen answer is a pointer or `_Bool` and the measured one the boxed
+                  word `int64_t`: the solver knew more than the backend (allowed, listed);
+      weak     -- the frozen answer is the boxed word and the measured one a pointer or
+                  `_Bool`: the solver lost a type the backend knew (must be 0);
+      conflict -- anything else (two pointer types, a word or pointer against `double`,
+                  `void` against a value): a miscompile risk (must be 0).
+    A boxed word and a pointer are representation-compatible (`mojo_box_word` converts)."""
+    if frozen == measured:
+        return 'same'
+    if gimple_ctypes.TypeLattice.is_word(frozen) and _is_boxable_ctype(measured):
+        return 'weak'
+    if gimple_ctypes.TypeLattice.is_word(measured) and _is_boxable_ctype(frozen):
+        return 'refined'
+    return 'conflict'
+
+
+def _is_boxable_ctype(ctype: str) -> bool:
+    """`_Bool` or a pointer: a value the runtime boxes into the boxed word."""
+    return gimple_ctypes.TypeLattice.is_bool(ctype) or gimple_ctypes.TypeLattice.ends_in_star(ctype)
+
+
+def _tsolve_log(gen, dedupe_key: str, line: str) -> None:
+    """Append one ledger line per key: a decision is made once, a read of it is not
+    a new decision (bugs/GIR_type_solver_precision.md, 4.5)."""
+    if dedupe_key in gen._tsolve_logged:
+        return
+    gen._tsolve_logged[dedupe_key] = True
+    gen._tsolve_ledger.append(line)
+
+
+def _shadow_check(gen, bare_name: str, measured: str) -> None:
+    """Ledger only (no C change): for an unannotated definer the solver answers and that
+    was not frozen, record when the solver's lowered return differs from the backend's
+    measured one. This is the S2 shadow report, measured over the whole closure by the
+    same acceptance run (bugs/GIR_type_solver_precision.md, 4.5)."""
+    sol = getattr(gen, '_tsolve', None)
+    if sol is None or not measured or not gen._current_filename:
+        return
+    path = os.path.abspath(gen._current_filename)
+    if not sol.knows(path, bare_name):
+        return
+    qualifier = _func_qualifier(gen, bare_name)
+    if _pair_key(qualifier, bare_name) in gen._tsolve_frozen:
+        return
+    solver = sol.ret_ctype(gen, path, bare_name)
+    if solver is None or solver == measured:
+        return
+    _tsolve_log(gen, 'shadow:' + qualifier + '.' + bare_name,
+                'shadow ' + qualifier + '.' + bare_name + ' solver=' + solver
+                + ' measured=' + measured)
 
 
 def _imported_def_pts(gen, bare_name: str) -> list | None:
@@ -2597,13 +2841,17 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
     # _own_imported_func_home, then shared _imported_func_home) so both
     # halves of one mangled symbol resolve the same binding.
     candidate_quals = []
-    scopes = getattr(gen, '_import_scope_stack', None)
+    # Typed views (`_as_list` / `_as_dict`), not the bare `getattr` word: the
+    # self-hosted path indexes an untyped word through `mojo_word_subscript`,
+    # which refuses a container it has not registered (TypeError: object is
+    # not subscriptable, module_loader.py under stage2).
+    scopes = _as_list(getattr(gen, '_import_scope_stack', None) or [])
     if scopes:
         # reverse-index walk (innermost scope wins), NOT `reversed(scopes)`
         # — no self-hosted `reversed(<list>)` lowering (mojo_unsupported_iter,
         # zero iterations).
         for _si in range(len(scopes) - 1, -1, -1):
-            frame = scopes[_si]
+            frame = _as_dict(scopes[_si])
             if bare_name in frame:
                 candidate_quals.append(frame[bare_name])
                 break
@@ -2617,12 +2865,55 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
         shared_home = getattr(gen, '_imported_func_home', None)
         if shared_home and bare_name in shared_home:
             candidate_quals.append(shared_home[bare_name])
+    if not candidate_quals:
+        # Last-resort candidate: the symbol's OWN import entry, the exact
+        # mirror of _func_qualifier's tier 4 (same guards: a 'signature' is
+        # present, `return_type` is not `unknown`, the module is real). A
+        # FUNCTION-BODY import binds its home only in the enclosing function's
+        # scope frame (record_flat=False, _gen_stmt_FromImportStmt's body
+        # pass), and gen_module's import-extern preamble runs after that frame
+        # is popped, so every tier above misses in the preamble while
+        # _func_qualifier STILL answers the name half from the entry — the
+        # param half then hashes the empty list and the extern goes out
+        # UNSUFFIXED next to the call site's suffixed symbol:
+        #   module_loader.py: implicit declaration of function
+        #   'mojo_middle_types_param_annotation_ctype_9f63a2' ...
+        #   conflicting types ... have 'char *(int64_t)'
+        # (bootstrap-stage2-cc). The one-half answer the entry carries is also
+        # what the call site hashed while the frame was live, so reading it
+        # here keeps name and params on one binding. The store keys below are
+        # (sanitized home module, name), so a same-bare-name entry from a
+        # different module (a reflected struct or global) cannot hit.
+        _imp_entry = _as_dict(
+            _as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name))
+        if (_imp_entry and _as_str(_imp_entry.get('signature'))
+                and _imp_entry.get('return_type') != 'unknown'):
+            _entry_mod = _as_str(_imp_entry.get('module'))
+            if _entry_mod and _entry_mod != 'unknown':
+                candidate_quals.append(_entry_mod)
     for q in candidate_quals:
         _sq = _sanitize(q)
         if _def_store:
             pts = _def_store.get(_pair_key(_sq, bare_name))
             if pts is not None:
                 return pts
+        # A SEPARATELY compiled definer committed its signature into ITS OWN
+        # instance's store, which this gen never sees; its compile published
+        # it to the process-wide registry keyed by the definer's source file
+        # (`_published_def_pts`, same helper `_definer_committed_pts` uses
+        # for the module-member spelling). It outranks the registration-time
+        # snapshot below for the same reason the in-instance store does: it
+        # is the signature the emitted definition symbol was hashed from,
+        # while the snapshot is this importer's own view of the same
+        # FunctionDef (`_home_signature_ctypes`), which for an unannotated
+        # parameter can freeze a different type and hash a different suffix
+        # (the per-file `undefined symbol _helper_f_9f63a2` against the
+        # definition's `helper_f_815e8f`). `q` is the UNsanitized ref
+        # `_parsed_import` opens — the sanitizer is a display rule for the
+        # store keys, not part of file resolution.
+        pts = _published_def_pts(gen, q, bare_name)
+        if pts is not None:
+            return pts
         if store:
             pts = store.get(_pair_key(_sq, bare_name))
             if pts is not None:
@@ -2784,7 +3075,7 @@ def _effective_param_types_hash(gen, bare_name: str) -> list | None:
     return pts
 
 
-def _home_private_struct_pts(gen, info) -> list | None:
+def _home_private_struct_pts(gen, info: dict) -> list | None:
     """`_home_signature_ctypes` of the one FunctionDef an import entry names, but
     ONLY when it names a struct private to the home module (some element is
     `struct N *`); else None, so every other import keeps its scanned types.
@@ -2828,7 +3119,7 @@ def _home_private_struct_pts(gen, info) -> list | None:
     for _p in _pts:
         _ps = _as_str(_p)
         _base = _ps[7:] if _ps[:7] == 'struct ' else _ps
-        if _base.endswith(' *'):
+        if gimple_ctypes.TypeLattice.ends_in_star(_base):
             _base = _base[:-2].strip()
         if _base in _generic_structs:
             return None
@@ -2908,7 +3199,102 @@ def _overload_suffix(gen, bare_name: str) -> str:
     # extern ("expected 'TuffBricks *' but argument is of type 'Tuff *'").
     # The qualifier tier already disambiguates the NAME; this gives the
     # SUFFIX the same per-module truth.
-    return gen.overload_suffix_for(_effective_param_types_hash(gen, bare_name))
+    _pts = _effective_param_types_hash(gen, bare_name)
+    _sfx = gen.overload_suffix_for(_pts)
+    # `_effective_param_types_hash` prefers the EMITTED definition's
+    # committed signature for this name (`_local_def_pts`'s tier-0 read), so
+    # a call site compiled after the definition names and coerces against
+    # the one symbol that exists, even when its own memo is stale.
+    _note_early_def_pts(gen, bare_name, _pts, _sfx)
+    return _sfx
+
+
+def _note_early_def_pts(gen, bare_name: str, pts, suffix: str) -> None:
+    """Remember the parameter list a call site hashed for a function whose
+    DEFINITION has not been emitted yet.
+
+    Inside an import cycle an importer can be compiled before its definer; it
+    hashes the definer's parameters from the snapshot (`int64_t` for a
+    parameter only the definer's call sites refine), and the definer then emits
+    its own, different suffix: an undefined symbol at link. The definer reads
+    this record in `_early_forwarders` and also defines the suffix the earlier
+    call sites named.
+
+    A LOCAL name is recorded too, which used to be skipped ("this unit is the
+    definer"). Being the definer does not make the two lists equal: the
+    memoized local signature a call site hashes (`_local_def_pts`) can predate
+    the emit-time refinement the definition itself commits
+    (`_commit_home_def_pts`), so a call site emitted BEFORE the definition
+    still names a suffix nothing defines. Measured in the whole closure:
+    `_seed_out_res_factory` exists as `_9a8914` (`_Work *`/`MojoDict *`/...)
+    while its call site in the same file, fifty lines above it, named
+    `_2f7fd5`. `_early_forwarders` drops an entry whose suffix EQUALS the
+    definition's own, so a matching local call site still costs no shim."""
+    if not pts or suffix == '':
+        return
+    _key = _pair_key(_func_qualifier(gen, bare_name), bare_name)
+    if _key in gen._home_def_pts_committed:
+        return
+    gen._early_def_pts_used[_key + '\x1f' + suffix] = list(pts)
+
+
+def _early_forwarders(gen, node, safe: str, ret_type: str, def_pts: list) -> list:
+    """C text of one forwarding definition per suffix an earlier call site
+    hashed for this function (`_note_early_def_pts`) that is not the suffix the
+    definition itself carries. Each forwarder has the parameter types that
+    call site assumed and calls the real definition, casting between the word
+    and the pointer the definer refined it to. Empty when nothing was hashed
+    early, or when a difference is not a word/pointer one (a double against a
+    word needs a boxing call, not a cast)."""
+    _key = _pair_key(_func_qualifier(gen, node.name), node.name)
+    _own = _as_str(gen.overload_suffix_for(def_pts))
+    _out: list = []
+    _eks: list = []
+    # Filter BEFORE sorting: every local call site now records an entry (see
+    # `_note_early_def_pts`), so the whole table is large and only this
+    # definition's own entries can match.
+    for _ek0 in gen._early_def_pts_used.keys():
+        _ek1 = _as_str(_ek0)
+        if _ek1.startswith(_key + '\x1f'):
+            _eks.append(_ek1)
+    _eks.sort()
+    for _ek in _eks:
+        _sfx = _ek[len(_key) + 1:]
+        if _sfx == _own or not _own or _sfx == '' or not safe.endswith(_own):
+            continue
+        _used = gen._early_def_pts_used[_ek]
+        if len(_used) != len(def_pts):
+            continue
+        _args = []
+        _decls = []
+        _ok = True
+        for _i in range(len(_used)):
+            _u = _as_str(_used[_i])
+            _d = _as_str(def_pts[_i])
+            if _u == '...' or _d == '...' or _u[:7] == 'struct ':
+                _ok = False
+                break
+            _decls.append(f"{_u} _p{_i}")
+            if _u == _d:
+                _args.append(f"_p{_i}")
+            elif gimple_ctypes.TypeLattice.is_double(_u) or gimple_ctypes.TypeLattice.is_double(_d):
+                _ok = False
+                break
+            elif gimple_ctypes.TypeLattice.ends_in_star(_u) or gimple_ctypes.TypeLattice.ends_in_star(_d):
+                _args.append(f"({_d})(intptr_t)_p{_i}")
+            else:
+                _args.append(f"({_d})_p{_i}")
+        if not _ok:
+            continue
+        _fsym = safe[:len(safe) - len(_own)] + _sfx
+        _arg_s = ', '.join(_args)
+        _call = f"{safe} ({_arg_s})"
+        _decl_s = ', '.join(_decls) if _decls else 'void'
+        if gimple_ctypes.TypeLattice.is_void(ret_type):
+            _out.append(f"void {_fsym} ({_decl_s}) {{ {_call}; }}")
+        else:
+            _out.append(f"{ret_type} {_fsym} ({_decl_s}) {{ return {_call}; }}")
+    return _out
 
 
 def _note_own_func_home(gen, bare_name: str, module_name: str,
@@ -3370,15 +3756,19 @@ def _func_qualifier(gen, bare_name: str) -> str:
     # sibling modules — std/memory/__init__.mojo's two `alloc` imports,
     # or the SB-1 nested-scope residual in doc/STDLIB-BUGS.md) still
     # resolves correctly instead of refusing.
-    scopes = getattr(gen, '_import_scope_stack', None)
+    # Typed views (`_as_list` / `_as_dict`), not the bare `getattr` word: the
+    # self-hosted path indexes an untyped word through `mojo_word_subscript`,
+    # which refuses a container it has not registered (TypeError: object is
+    # not subscriptable, module_loader.py under stage2).
+    scopes = _as_list(getattr(gen, '_import_scope_stack', None) or [])
     if scopes:
         # reverse-index walk (innermost scope wins), NOT `reversed(scopes)`
         # — no self-hosted `reversed(<list>)` lowering.
         for _si in range(len(scopes) - 1, -1, -1):
-            frame = scopes[_si]
+            frame = _as_dict(scopes[_si])
             if bare_name in frame:
                 return _sanitize_qualifier(frame[bare_name])
-    own_home = getattr(gen, '_own_imported_func_home', None)
+    own_home = _as_dict(getattr(gen, '_own_imported_func_home', None) or {})
     if own_home and bare_name in own_home:
         qualifier = own_home[bare_name]
         # _AMBIGUOUS_FUNC_HOME: this program transitively imports two
@@ -3405,10 +3795,10 @@ def _func_qualifier(gen, bare_name: str) -> str:
     # in this program. When no lexical body binds the name at all, the shared
     # answer stands: tier 3 is also the deliberate fallback for
     # synthesized/transitive references.
-    home = getattr(gen, '_imported_func_home', None)
+    home = _as_dict(getattr(gen, '_imported_func_home', None) or {})
     if home and bare_name in home:
         _cand = _sanitize_qualifier(home[bare_name])
-        _lex_homes = getattr(gen, '_lexical_func_import_homes', None)
+        _lex_homes = _as_dict(getattr(gen, '_lexical_func_import_homes', None) or {})
         if _lex_homes and bare_name in _lex_homes:
             for _lq in _as_str(_lex_homes[bare_name]).split('|'):
                 if _sanitize_qualifier(_lq) != _cand:
@@ -3433,7 +3823,7 @@ def _func_qualifier(gen, bare_name: str) -> str:
     # `unknown`) so a module ALIAS entry — `{module, return_type: 'unknown'}`,
     # written by `_gen_stmt_ImportStmt`/the submodule-alias path — can never
     # be mistaken for a function and inherit a bogus qualifier.
-    _imp4 = getattr(gen, 'imported_symbols', None)
+    _imp4 = _as_dict(getattr(gen, 'imported_symbols', None) or {})
     if _imp4 and bare_name in _imp4:
         _info4 = _as_dict(_imp4[bare_name])
         if _as_str(_info4.get('signature')) and _info4.get('return_type') != 'unknown':
@@ -3496,7 +3886,11 @@ def _locally_binds_name(gen, bare_name: str) -> bool:
     never binds its `open`)."""
     if bare_name in getattr(gen, '_local_top_level_func_names', ()):
         return True
-    scopes = getattr(gen, '_import_scope_stack', None)
+    # Typed views (`_as_list` / `_as_dict`), not the bare `getattr` word: the
+    # self-hosted path indexes an untyped word through `mojo_word_subscript`,
+    # which refuses a container it has not registered (TypeError: object is
+    # not subscriptable, module_loader.py under stage2).
+    scopes = _as_list(getattr(gen, '_import_scope_stack', None) or [])
     if scopes:
         # forward iteration (not `reversed(scopes)` — the self-hosted
         # backend has no `reversed(<list>)` lowering, emitting
@@ -3506,7 +3900,7 @@ def _locally_binds_name(gen, bare_name: str) -> bool:
         for frame in scopes:
             if bare_name in frame:
                 return True
-    own_home = getattr(gen, '_own_imported_func_home', None)
+    own_home = _as_dict(getattr(gen, '_own_imported_func_home', None) or {})
     if own_home and bare_name in own_home:
         return True
     return False
@@ -3520,6 +3914,14 @@ def _func_mangleable(gen, name: str) -> bool:
     if (name in gen._NO_OVERLOAD_MANGLE
             or name in gen._extra_no_mangle
             or name in gen.struct_field_types):
+        return False
+    # An entry keyed by its OWN final C symbol (`funcs_shared.register_module_
+    # member_value`: `helper_double_it_9f63a2`, recorded `csym == name`) is
+    # already the mangled name. Mangling it again would double-qualify it, so
+    # a call re-dispatched on that symbol emits exactly the extern the value
+    # form and the import stubs name.
+    _final = _as_dict(_as_dict(getattr(gen, 'imported_symbols', None)).get(name))
+    if _final and _as_str(_final.get('csym')) == name:
         return False
     # A local user def is authoritative — mangle it even if it shares a name
     # with a libc symbol (e.g. `abs` overloaded in math vs complex: both rename
@@ -3567,6 +3969,10 @@ def _func_csym(gen, bare_name: str, def_pts: list | None = None) -> str:
         rec = {}
         gen._func_csym_record = rec
     rec.setdefault(bare_name, set()).add(sym)
+    # Not when `bare_name` is already the symbol (a call site that resolved the
+    # mangled name first asks again with it): that would erase the source name.
+    if _as_str(sym) != _as_str(bare_name):
+        gen._csym_bare[_as_str(sym)] = _as_str(bare_name)
     return sym
 
 
@@ -3699,7 +4105,10 @@ def _func_csym_impl(gen, bare_name: str, def_pts: list | None = None) -> str:
         _ov_set = (getattr(gen, '_local_def_overloads', None) or {}).get(bare_name)
         if _ov_set and len(_ov_set) >= 2:
             return mangled
-        _eff_ret = _home_def_return_type(gen, qualifier, bare_name)
+        # The store is keyed by the DEFINER's name, which is `_orig` for an
+        # imported alias (the same name the symbol base above was built from).
+        _def_name = _orig if (_orig and _orig != bare_name) else bare_name
+        _eff_ret = _home_def_return_type(gen, qualifier, _def_name)
         if _eff_ret is None:
             _eff_ret = gen.func_return_types.get(bare_name)
         if _eff_ret is not None:
@@ -3743,7 +4152,7 @@ def _seed_annotated_param_elem_types(gen, node) -> None:
             # keeps its own handling.)
             if not pname.startswith('**'):
                 _vc = _annotated_elem_ctype(gen, ptype.strip())
-                if _vc and _vc != 'int64_t':
+                if _vc and not gimple_ctypes.TypeLattice.is_word(_vc):
                     gen._elem_types.setdefault(bare, _vc)
             continue
         _pa = ptype.strip()
@@ -3759,7 +4168,7 @@ def _seed_annotated_param_elem_types(gen, node) -> None:
                 continue
             _vann = _pin[1].strip()
             _vc = gen._resolve_type(_vann)
-            if _vc and _vc != 'int64_t':
+            if _vc and not gimple_ctypes.TypeLattice.is_word(_vc):
                 gen._dict_val_types.setdefault(bare, _vc)
             _vbase = _vann.split('[', 1)[0].strip()
             if _vbase in ('list', 'List', 'set', 'Set', 'frozenset') and '[' in _vann:
@@ -3767,7 +4176,7 @@ def _seed_annotated_param_elem_types(gen, node) -> None:
                     _vann[_vann.index('[') + 1:_vann.rindex(']')].strip())
                 if len(_ei) == 1 and _ei[0].strip():
                     _ec = gen._resolve_type(_ei[0].strip())
-                    if _ec and _ec != 'int64_t':
+                    if _ec and not gimple_ctypes.TypeLattice.is_word(_ec):
                         gen._dict_nested_val_types.setdefault(bare, _ec)
             continue
         # `Span[T, origin]` carries an origin parameter after the element
@@ -3804,12 +4213,12 @@ def _seed_annotated_param_elem_types(gen, node) -> None:
                 elif _t != _sc:
                     _same = False
                     break
-            if _same and _sc and _sc != 'int64_t':
+            if _same and _sc and not gimple_ctypes.TypeLattice.is_word(_sc):
                 gen._elem_types.setdefault(bare, 'MojoList *')
                 gen._nested_elem_types.setdefault(bare, _sc)
         else:
             _ec = _annotated_elem_ctype(gen, _eann)
-            if _ec == 'float':
+            if gimple_ctypes.TypeLattice.is_c_float(_ec):
                 # `Float32` elements of a container are stored as C `double`
                 # (the Array/FixedSizeArray constructor arm does the same:
                 # `MojoList`'s float elements are doubles — emit_calls.py
@@ -3819,7 +4228,7 @@ def _seed_annotated_param_elem_types(gen, node) -> None:
                 # while the same value built by a constructor read
                 # `mojo_list_get_double`/`_mojo_at_double`.
                 _ec = 'double'
-            if _ec and _ec != 'int64_t':
+            if _ec and not gimple_ctypes.TypeLattice.is_word(_ec):
                 gen._elem_types.setdefault(bare, _ec)
 
 
@@ -3834,7 +4243,11 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
     _is_coro_body = bool(getattr(node, '_mojo_coro_body', False))
     gen._cur_func_is_coro = _is_coro_body
     gen._reset_func(node.body, node.params,
-                    allow_lambda_reduction=not _is_coro_body)
+                    allow_lambda_reduction=not _is_coro_body,
+                    default_none_params=ginf.param_default_none_names(
+                        gen, node, _as_str(node.name)),
+                    mixed_field_params=ginf.param_mixed_field_names(
+                        gen, _as_str(node.name)))
     # Per-FUNCTION record of which locals hold a beta-reducible
     # capturing lambda (see mojo/middle/lambdareduce). Cleared here,
     # at a real per-function entry point, rather than in `_reset_func`
@@ -3865,7 +4278,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         gen._callable_param_ret_types = {}
         for _cpt_pn, _cpt_fn in (getattr(node, '_mojo_coro_callable_param_fns', None) or {}).items():
             _cpt_rt = gen.func_return_types.get(_as_str(_cpt_fn))
-            if _cpt_rt and _cpt_rt != 'void':
+            if _cpt_rt and not gimple_ctypes.TypeLattice.is_void(_cpt_rt):
                 gen._callable_param_ret_types[_as_str(_cpt_pn)] = _cpt_rt
     else:
         gen._callable_param_gen_api = gen._callable_param_generator_apis_of(node)
@@ -3940,15 +4353,17 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         bare = pname.lstrip('*')
         if pname.startswith('*'):
             ctype = 'MojoList *'
-        elif ptype is None:
-            ctype = (gen._inferred_param_types.get(node.name, {}).get(pname)
-                     or gen._resolve_type(ptype))
         else:
-            ctype = gen._resolve_type(ptype)
-        gen.var_types[bare] = ctype
+            # The functioning signature's own resolver, not a second direct
+            # `_resolve_type`: an annotated parameter whose body contradicts
+            # the annotation is the tagged `int64_t` word (`_param_ctype`),
+            # and return inference must see that same type or the body's
+            # `return selected` is typed by the annotation the body disproves.
+            ctype = gen._param_ctype(pname, ptype, node)
+        _var_put(gen, bare, ctype)
         # Register in _actual_types so _get_actual_type resolves the real
         # type for for-loop iterables and other dispatch paths.
-        if ctype != 'int64_t':
+        if not gimple_ctypes.TypeLattice.is_word(ctype):
             gen._actual_types[bare] = ctype
         # Record the semantic struct identity of a known-struct param so
         # member access can cast through the right struct pointer even
@@ -3980,9 +4395,35 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         e = _as_str(_pe_v[0])
         ne = _as_str(_pe_v[1])
         if e:
-            gen._elem_types[_pe_bare] = e
+            _elem_put(gen, _pe_bare, e)
             if ne:
                 gen._nested_elem_types[_pe_bare] = ne
+    # The CONTAINER-KIND half of that contract, and the reason it has to be
+    # seeded here rather than left to `param_binding_ctype`: a stack-switch
+    # generator body receives every source parameter as an `int64_t` ABI word
+    # (`var p = __mojo_gen_arg(...)`), so the declared C type of a container
+    # parameter is ALWAYS the box. `param_binding_ctype` can rewrite an
+    # ordinary function's declaration and declaration+definition agree; a
+    # generator body's declaration is fixed by the ABI and cannot.
+    #
+    # ONLY `MojoDict *` is seeded, deliberately. A dict's KIND is what makes
+    # `sorted(d)` sort string keys and `d[k]` a dict read at all; without it
+    # both fell to the int64_t path (the doc's `texts[p]` lowered as
+    # `mojo_list_get_int((MojoList *)texts, ...)`). A LIST's kind, by
+    # contrast, is not seeded: its element type already rides in
+    # `_elem_types` (the contract above), and forcing `_actual_types` to
+    # `MojoList *` changed the `enumerate` lowering from the kind-aware boxed
+    # read to `mojo_list_get_int`, so a float list param printed its raw IEEE
+    # bits (`generator_enumerate_float_element_*`). `_lower_builtin_sorted`
+    # takes the element type directly instead (see its own note).
+    # `_reset_func` has just emptied `_actual_types`, so each entry here is
+    # this function's own evidence.
+    _pct: dict = getattr(gen, '_param_container_types', {}).get(node.name, {})
+    for _pct_key in _pct:
+        _pct_bare = _as_str(_pct_key)
+        _pct_t = _as_str(_pct[_pct_bare])
+        if gimple_ctypes.TypeLattice.is_dict(_pct_t):
+            gen._actual_types[_pct_bare] = _pct_t
     # ...and the dict-VALUE half of the same contract, for the same reason and
     # beside it. A dict parameter has no binding site inside the callee, so
     # without this every `d[k]` / `d.items()` in the body fell to the
@@ -3998,7 +4439,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         gen._nested_mixed_names.add(_as_str(_pmx_bare))
     _pem = getattr(gen, '_param_elem_mixed', {}).get(node.name, ())
     for _pem_bare in _pem:
-        gen._maybe_kinds_vals.add(_as_str(_pem_bare))
+        gen._word_mark_slot_kinds(_as_str(_pem_bare))
     _pdv: dict = getattr(gen, '_param_dict_val_types', {}).get(node.name, {})
     for _pdv_key in _pdv:
         _pdv_bare = _as_str(_pdv_key)
@@ -4021,21 +4462,10 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
 
     # Determine return type: annotation takes priority; infer if absent.
     if node.return_type is not None:
-        ret_type = gen._resolve_type(node.return_type)
         # The SAME body-sensitive decision the struct-method definition
-        # pass makes below (`_gen_struct_method`): a `-> Tuple[...]` return
-        # whose body builds the tuple as a RUNTIME (list-backed) tuple
-        # literal returns `MojoList *`, not the synthesized by-value
-        # struct — without this this definition pass overwrites the
-        # signature pass's `MojoList *` back into func_return_types, the
-        # prototype declares a struct return, and the typedef is never
-        # emitted (`unknown type name 'MojoTuple_...'`; measured 2026-10-21
-        # part 4 integration on `split`'s `-> Tuple[String, String]`).
-        if (isinstance(ret_type, str)
-                and ret_type.startswith('MojoTuple_')
-                and not _body_builds_struct_tuple(
-                        getattr(node, 'body', None))):
-            ret_type = 'MojoList *'
+        # pass makes below (`_gen_struct_method`); one routine for both
+        # (annotated_return_ctype, bugs/GIR_type_solver_precision.md, 4.4).
+        ret_type = annotated_return_ctype(gen, node)
     else:
         # Seed any local holding a closure VALUE (`var f = inner`) so
         # `return f` infers the closure's real MojoBoundMethod*/void*
@@ -4049,15 +4479,19 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
             gen.var_types = dict(_saved_vt_rt)
             for _cln, _clt in _closure_locals.items():
                 if _cln not in gen.var_types:
-                    gen.var_types[_cln] = _clt
-            ret_type = gen._infer_return_type(node.body)
+                    _var_put(gen, _cln, _clt)
+            ret_type = gen._infer_return_type(node.body, node)
             gen.var_types = _saved_vt_rt
         else:
-            ret_type = gen._infer_return_type(node.body)
+            ret_type = gen._infer_return_type(node.body, node)
         # Special case: main() should return int, not void
-        if node.name == 'main' and ret_type == 'void':
+        if node.name == 'main' and gimple_ctypes.TypeLattice.is_void(ret_type):
             ret_type = 'int64_t'
 
+    # The definer's answer, made effective first: a frozen early answer (the
+    # solver decided this return type for an importer) wins over the measured one.
+    ret_type = _record_home_def_return_type(gen, node, node.name, ret_type)
+    _shadow_check(gen, node.name, ret_type)
     gen.func_ret_type = ret_type
     gen.current_func_ret_ann = (
         node.return_type if isinstance(node.return_type, str) else '')
@@ -4078,8 +4512,6 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
     # (generated line 885606) precedes its own definition (885849), so the
     # definition's own answer was not in the slot yet and the call site read
     # elab_intu's `MojoList *`.
-    _record_home_def_return_type(gen, node, node.name, ret_type)
-
     # Run layout solver for struct locals
     solver = gimple_solvers.LayoutSolver(gen.struct_field_types)
     gen._struct_layout = solver.solve(node.params, node.body)
@@ -4109,7 +4541,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         if pname.startswith('**'):
             # **kwargs: a real MojoDict* parameter (the forwarding pattern; the
             # caller passes the dict directly since the parser flattens **spreads)
-            gen.var_types[bare] = 'MojoDict *'
+            _var_put(gen, bare, 'MojoDict *')
             param_strs.append(f"MojoDict * {bare}")
             continue
         if pname.startswith('*'):
@@ -4125,9 +4557,9 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         # in the signature, stored param types and the body's var type.
         ctype = gimple_ctypes.c_client_callable_ctype(ctype)
         safe_bare = gen._param_safe_name(bare)
-        gen.var_types[bare] = ctype
+        _var_put(gen, bare, ctype)
         if safe_bare != bare:
-            gen.var_types[safe_bare] = ctype
+            _var_put(gen, safe_bare, ctype)
             gen._c_names[bare] = safe_bare
         # A parameter some nested closure captures BY REFERENCE is declared
         # under a SECOND C name: the heap box (`_boxed_mut_locals`, seeded
@@ -4156,7 +4588,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         if _pp.startswith('*'):
             continue
         _gf = _pg_apis.get(_pb)
-        if _gf is not None and gen.var_types.get(_pb) == 'MojoGenerator *':
+        if _gf is not None and gimple_ctypes.TypeLattice.is_generator(gimple_ctypes._var_of(gen, _pb)):
             _api24 = gen._generator_api.get(_gf)
             if _api24 is not None:
                 gen._generator_var_api[gen._cname(_pb)] = _api24
@@ -4239,11 +4671,25 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         gen._cattr_restore_begin(node.body)
         for stmt in node.body:
             gen.gen_stmt(stmt)
+            if getattr(gen, '_function_ended', False):
+                break
         gen._emit_fallthrough_frees(node)
         gen._cattr_restore_fallthrough(node)
         gen._cattr_restore_end()
     finally:
         gen._emitting_plain_func = False
+
+    # Stage 5c: a word-returning function that can reach the end of its body
+    # returns Python's None there. When the return slot is proven scalar
+    # beside None (`_gmp_collect_boxed_return_names`), that path is the shared
+    # None box, exactly like an explicit `return None`; without this the C
+    # function simply fell off the end and the caller read whatever the
+    # register held. `main` keeps the integer 0: its return value is the
+    # PROCESS EXIT CODE, not a Python value.
+    if (gimple_ctypes.TypeLattice.is_word(ret_type) and node.name != 'main'
+            and gimple_exprtypes._nid(node.body) in gen._mixed_return_bodies
+            and ginf.body_may_fall_off(node.body)):
+        gen._ret(gen._call_expr('int64_t', 'mojo_box_none', []))
 
     # Add implicit return 0 for main if it returns int but has no explicit
     # return. Deliberately NOT `gen.body_lines[-1:]`/`gen.body_lines[-1]`
@@ -4260,9 +4706,11 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
     # `main` with a single explicit `return <value>` statement, so
     # `body_lines` has exactly one real entry, hit the crash). Length +
     # a plain, positive-index lookup is the established-safe replacement.
-    if node.name == 'main' and ret_type in ('int', 'int64_t'):
-        _n_body_lines = len(gen.body_lines)
-        _last_body_line = gen.body_lines[_n_body_lines - 1] if _n_body_lines > 0 else ''
+    if node.name == 'main' and gimple_ctypes.TypeLattice.is_int_word(ret_type):
+        _body_text = ginf.body_text(gen)
+        _n_body_lines = len(_body_text)
+        _last_body_line = (_body_text[_n_body_lines - 1]
+                           if _n_body_lines > 0 else '')
         if not _last_body_line.strip().startswith('return'):
             gen._ret('0')
 
@@ -4281,7 +4729,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         f"{ret_type} {safe} ({params_str})",
         "{",
         *gen.decls,
-        *gen.body_lines,
+        *ginf.body_text(gen),
         "}",
     ]
 
@@ -4329,7 +4777,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
             # and keep `result` as a real `int` process exit code (this
             # wrapper's own C `main()` always returns `int`, regardless
             # of what the compiled Python `main()` itself returns).
-            if ret_type == 'void':
+            if gimple_ctypes.TypeLattice.is_void(ret_type):
                 lines.append(f"  {safe} ({call_args});")
                 lines.append(f"  int result = 0;")
             else:
@@ -4347,12 +4795,12 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
             # boxed-zero equivalent (`0`/NULL for every C type this
             # compiler uses — int64_t, char*, MojoList*, ... are all
             # represented as 0) rather than omitting the argument.
-            # Found via mojolib BUG-2026-032: transpiler.mojo's
+            # Found via mojolib BUG-2026-032: compiler.mojo's
             # `def main(args=None):`.
             call_args = ', '.join(['0'] * len(param_strs))
             # See the identical `ret_type == 'void'` guard above (`def
             # main() -> None:`) -- same fix, same reason.
-            if ret_type == 'void':
+            if gimple_ctypes.TypeLattice.is_void(ret_type):
                 lines.append(f"  {safe} ({call_args});")
                 lines.append(f"  int result = 0;")
             else:
@@ -4363,6 +4811,11 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         # `main` returns a C `int`; `result` has the Mojo `main`'s own type.
         lines.append(f"  return (int)result;")
         lines.append(f"}}")
+
+    if node.name != 'main' and _def_pts:
+        for _fwd in _early_forwarders(gen, node, safe, ret_type, _def_pts):
+            lines.append("")
+            lines.append(_fwd)
 
     gen._pop_import_scope()
     return '\n'.join(lines)
@@ -4481,7 +4934,7 @@ def _gen_toplevel(gen, toplevel_stmts: list) -> str:
         "  _ran = 1;",
         *_cai_call,
         *_dep_init_calls,
-        *gen.body_lines,
+        *ginf.body_text(gen),
         "}",
     ]
 
@@ -4775,7 +5228,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
     for f in sdef.fields:
         if not isinstance(f, gimple_ctypes.VarDecl) or f.type_ann is None:
             continue
-        if fields.get(f.name) != 'MojoList *':
+        if (not gimple_ctypes.TypeLattice.is_list(fields.get(f.name))):
             continue
         _ann2 = _as_str(f.type_ann).strip()
         if not (_ann2.startswith('List[') and _ann2.endswith(']')):
@@ -4788,7 +5241,7 @@ def _materialize_imported_struct(gen, module: str, nm: str, local: str) -> bool:
             _et2 = gen._resolve_type(_inner2[0].strip())
         except Exception:
             _et2 = None
-        if _et2 and _et2 != 'int64_t':
+        if _et2 and not gimple_ctypes.TypeLattice.is_word(_et2):
             gen._field_elem_types.setdefault(local, {})[f.name] = _et2
     gen._imported_typedef_structs.append(
         gimple_ctypes.StructDef(name=local, fields=sdef.fields, methods=_methods_for_reg))
@@ -5050,6 +5503,191 @@ def _find_struct_home_module(gen, module: str, name: str, depth: int = 0) -> str
     return _find_symbol_home_module(gen, module, name, 'struct', depth)
 
 
+def _imported_class_struct_defs(stmts: list, name: str) -> list:
+    """Every StructDef named `name` at `stmts`' module level, descending
+    into top-level `if`/`try` bodies (a class declared under a comptime
+    conditional is still that module's class; `gen_module_impl` flattens
+    the same conditionals before its struct passes). Function and method
+    bodies are not descended into — a class defined inside one is a
+    different object (`_gmi_hoist_nested_structs` gives it its own
+    spelling), never the module-level class an import names."""
+    out = []
+    nodes = list(stmts)
+    i = 0
+    while i < len(nodes):
+        s = nodes[i]
+        i += 1
+        if isinstance(s, StructDef) and _as_str(s.name) == name:
+            out.append(s)
+            continue
+        if isinstance(s, IfStmt):
+            nodes.extend(getattr(s, 'then_body', None) or [])
+            for el in (getattr(s, 'elifs', None) or []):
+                nodes.extend(el[1] or [])
+            nodes.extend(getattr(s, 'else_body', None) or [])
+            continue
+        if isinstance(s, TryStmt):
+            nodes.extend(getattr(s, 'body', None) or [])
+            for h in (getattr(s, 'handlers', None) or []):
+                nodes.extend(getattr(h, 'body', None) or [])
+            nodes.extend(getattr(s, 'else_body', None) or [])
+            nodes.extend(getattr(s, 'finally_body', None) or [])
+    return out
+
+
+def _publish_imported_class(gen, module: str, name: str) -> bool:
+    """Make `from M import C` — `C` a CLASS — fully known to THIS gen, and
+    return True when it did.
+
+    One implementation for the two scopes that need it (the function-scoped
+    `_gen_stmt_FromImportStmt` pre-scan/emission and the module-scoped
+    `_register_sym`), called through `_note_struct_import_alias`, so a class
+    import cannot mean one thing at one import site and another at the next.
+
+    The layout lives in the SHARED `struct_field_types`, but the tables a
+    call site reads are per-`gen_module` (module_gen re-seeds
+    `func_return_types` from `_RUNTIME_FUNCS` for every module it
+    compiles), and the struct PASSES only see the StructDefs of the modules
+    this gen itself inlined (`imported_stmts`). So a class whose defining
+    module a SIBLING subtree compiled has a layout here but no method
+    signatures — `C(3).get()` then lowers the `.get()` through the dynamic
+    `mojo_obj_call1` dispatch, whose compiled-path answer for a struct
+    receiver is a wrong value, not an error. And a class whose module is an
+    ANCESTOR still mid-compile has neither, because that module's struct
+    pass has not run yet: the constructor call site then never reaches the
+    constructor dispatch (the name may even be stuck in `imported_symbols`
+    as an "imported function") and emits `C (...)` against the typedef /
+    weak stub — the hard gcc error this fixes on `bootstrap-stage2-cc`
+    (`emit_resolve.py`'s `from module_loader import ModuleLoader`).
+
+    Publication is the doc-prescribed route: the defining module's REAL
+    parsed StructDef is registered through the normal passes —
+    `_gmp_assign_struct_cnames`, the owner claim, and
+    `_gmp_register_struct_fields` — and its method signatures through
+    `_gmp_register_method_sigs`. Never a synthesized StructDef: the
+    materializer types the `.py` class's `self`/parameters differently from
+    the definition side and its prototypes conflicted with the real ones.
+    (`_parsed_import` is per-gen, so the parsed node is usually a twin of
+    the node a sibling's compile registered; the owner check below accepts
+    that twin when it is the same class of the same defining module.)
+
+    The in-unit gate (`_module_is_in_unit`) is load-bearing: `from os import
+    PathLike` resolves a real class in CPython's source, but `os` is not
+    inlined here, so publishing would mint a constructor against a typedef
+    that will never be emitted."""
+    if not module or not name:
+        return False
+    _nm = _as_str(name)
+    # The compiler's OWN self-host type: its tables are the synthetic/frozen
+    # self-host registries, not the parsed source node's (see
+    # `_note_struct_import_alias`'s exemption). Publishing it desyncs a gen
+    # that emits `_alloc_GimpleGen` from the section that defines
+    # `_classattr_GimpleGen__*` (measured on this repo's own closure: 200
+    # hard C errors).
+    if _nm == 'GimpleGen':
+        return False
+    from mojo.backend_gimple.module_gen import (
+        _module_is_in_unit, _module_source_path, _gmp_assign_struct_cnames,
+        _gmp_register_struct_fields, _gmp_register_method_sigs)
+    _pkey = _as_str(module) + '::' + _as_str(name)
+    if _pkey in gen._published_class_keys:
+        return True
+    if not _module_is_in_unit(gen, module):
+        return False
+    home = gen._find_struct_home_module(module, name)
+    if not home:
+        return False
+    ref = home
+    try:
+        ref = gen._find_symbol_home_module(
+            module, name, 'struct', want_abs=True) or home
+        stmts = gen._parsed_import(ref)[2] or []
+    except Exception:
+        return False
+    defs = _imported_class_struct_defs(stmts, name)
+    if not defs:
+        return False
+    # Which StructDef owns the layout this gen will address. Identity is NOT
+    # reliable across gens (`_parsed_import` hands each gen its own parse
+    # objects), so a DIFFERENT node is accepted when it belongs to the SAME
+    # defining module (`_struct_home_by_id`) and kept the bare name — that
+    # is the same class, parsed twice. Anything else is refused: the
+    # compiler's synthetic/pre-seeded tables, and a cross-module
+    # same-bare-name collision loser, must keep exactly the behaviour they
+    # have (publishing the parsed source node alongside them desyncs the two
+    # — measured as `_alloc_GimpleGen` emitted before its
+    # `_classattr_GimpleGen__*` definitions, 200 hard C errors).
+    _name = _as_str(name)
+    _owner = gen._struct_name_owner.get(_name)
+    _mine = False
+    for sd in defs:
+        if sd is _owner:
+            _mine = True
+            break
+    _layout_here = _name in gen.struct_field_types
+    if _layout_here and not _mine:
+        _same_class = (_owner is not None
+                       and gen._struct_home_by_id.get(id(_owner)) == _as_str(home)
+                       and gen._struct_cname_by_id.get(
+                           id(_owner), _name) == _name)
+        if not _same_class:
+            return False
+    # Register the layout only when this gen has none. When it does,
+    # `_gmp_register_struct_fields` still runs below to fill this gen's
+    # PER-GEN `_class_attrs` for a class it owns (the field table itself is
+    # shared), but it skips a same-class parsed twin — whose class-attr
+    # globals the earlier defining section already emitted.
+    if not _layout_here:
+        # The home is normally recorded by the defining module's own compile
+        # (module_gen's `_struct_home_by_id` setter). A mid-compile ancestor
+        # has not reached it yet, so record it here from the module ref the
+        # import names — the same input the owner's compile would use.
+        for sd in defs:
+            if id(sd) not in gen._struct_home_by_id and home:
+                gen._struct_home_by_id[id(sd)] = _as_str(home)
+        _gmp_assign_struct_cnames(gen, defs)
+        for sd in defs:
+            cname = gen._struct_cname_by_id.get(id(sd), _as_str(sd.name))
+            if gen._struct_name_owner.get(cname) is not sd:
+                continue
+            if cname not in gen.struct_field_types:
+                gen.struct_field_types[cname] = {}
+    _gmp_register_struct_fields(gen, stmts, {}, defs, [])
+    _gmp_register_method_sigs(gen, defs)
+    # The CALL-SITE qualifier half of every method symbol: `_struct_method_
+    # qualifier` derives it from `_imported_struct_home`, which the defining
+    # module's own compile records — but a module still mid-compile (or one
+    # this gen never inlined) has not recorded it yet, and an unqualified
+    # call site then names a symbol the definition emits QUALIFIED.
+    # `_module_source_paths` is the module-name -> path record every inline
+    # compile creates, so the spelling on the compile stack is exactly the
+    # qualifier the definition side will use. A path in NEITHER (the ROOT
+    # module) defines unqualified methods — root classes keep ''.
+    if not gen._imported_struct_home.get(_as_str(name)):
+        _home_path = _module_source_path(gen, ref)
+        if _home_path:
+            _hp = os.path.abspath(_home_path)
+            for _mk in getattr(gen, '_module_source_paths', {}):
+                if os.path.abspath(_as_str(gen._module_source_paths[_mk])) == _hp:
+                    gen._imported_struct_home[_as_str(name)] = _as_str(_mk)
+                    break
+    # This gen's own prototype section must declare the class's methods:
+    # the defining module's section can come AFTER this one (an ancestor
+    # still mid-compile emits its section last), and a call before the
+    # prototype is an implicit declaration (a hard error in C99+).
+    for sd in defs:
+        _known = False
+        for _pc in gen._published_class_defs:
+            if _pc is sd:
+                _known = True
+                break
+        if not _known:
+            gen._published_class_defs.append(sd)
+    gen._published_class_keys.add(_pkey)
+    return True
+
+
+
 
 
 
@@ -5107,6 +5745,13 @@ def _register_imported_generic_structs(gen, stmts: list) -> None:
     TYPE ARGUMENT to another generic (_elaborate_generic_call's use of
     _ensure_generic_struct, e.g. `alloc[MoveOnly[Int]]`) can resolve it.
 
+    It ALSO records this module's own from-import homes for every name in
+    `gen._own_imported_struct_home` — see that field's declaration. The two
+    facts come from one walk of one statement list on purpose: the shared
+    `_imported_struct_home` is first-wins across the whole compile and cannot
+    say which module THIS one imported a bare name from, and only this
+    module's own `from M import S` lines can.
+
     Runs in the inline do_imports=True path too (same guard removal as
     _register_imported_generics, bug:CODEGEN_dylib_generic_inline_copies_share_one_symbol)."""
     for st in stmts:
@@ -5116,6 +5761,12 @@ def _register_imported_generic_structs(gen, stmts: list) -> None:
             nm = gimple_ctypes._fi_name(_fip8)
             alias = gimple_ctypes._fi_alias(_fip8)
             local = alias or nm
+            # The module a BARE `local` in THIS module means: only a
+            # from-import of THIS module binds it here, and the from-import
+            # is the one statement that says which module. Recorded for every
+            # name (not only generic structs) because the consumer decides
+            # from its own tables whether the name is a struct at all.
+            gen._own_imported_struct_home.setdefault(local, st.module)
             if (local in gen._imported_generic_structs or local in gen.struct_field_types
                     or nm != local):
                 continue
@@ -5153,6 +5804,85 @@ def _register_imported_generic_structs(gen, stmts: list) -> None:
 
 
 
+def _ensure_struct_typedef_for_home(gen, module: str, name: str) -> None:
+    """Queue the imported class's StructDef for THIS section's prototype pass.
+
+    Qualifying a cross-module struct-method call is only half of the fix: C
+    has no two-pass declarations, and the class's methods are DEFINED in the
+    home module's own section, which the whole-closure TU can place after the
+    caller. Without a prototype in front of the call, gcc reads the qualified
+    symbol as an implicit `int` function and reports `conflicting types` when
+    the definition arrives. The imported-struct extern loop
+    (gen_module_impl's `_imported_typedef_structs` walk) emits exactly these
+    prototypes — but it only walks structs registered for THIS section, and a
+    class reached by MODULE ALIAS has its fields registered by the bare-name
+    path, which does not append the StructDef. Append it here.
+
+    Idempotent by name; a no-op when the home source cannot supply a
+    StructDef (the call then keeps the previous, honest failure)."""
+    try:
+        _td = getattr(gen, '_imported_typedef_structs', None)
+        if _td is None:
+            return
+        for _s0 in _td:
+            if _as_str(_as_structdef_node(_s0).name) == name:
+                return
+        _sdef = None
+        try:
+            _sdef = gen._find_imported_struct(module, name)
+        except Exception:
+            _sdef = None
+        if _sdef is None:
+            # `_find_imported_struct` answers only for a module the loader
+            # has already materialized in this gen; `imported_symbols` can
+            # name a module whose source is in the parse cache but not in
+            # that registry yet. Fall back to the parsed source itself.
+            try:
+                _stmts0 = gen._parsed_import(module)[2] or []
+            except Exception:
+                _stmts0 = []
+            for _c0 in _stmts0:
+                if (isinstance(_c0, gimple_ctypes.StructDef)
+                        and _as_str(_c0.name) == name):
+                    _sdef = _c0
+                    break
+        if _sdef is None:
+            try:
+                _hm = gen._find_struct_home_module(module, name)
+            except Exception:
+                _hm = None
+            if _hm:
+                try:
+                    _sdef = gen._find_imported_struct(_as_str(_hm), name)
+                except Exception:
+                    _sdef = None
+        if _sdef is None:
+            return
+        _ms = []
+        try:
+            gen._struct_method_overload_ids(_sdef)
+            _ms = _sdef.methods
+        except Exception:
+            _ms = []
+        _td.append(gimple_ctypes.StructDef(
+            name=name, fields=_sdef.fields, methods=_ms))
+    except Exception:
+        pass
+
+
+def _note_struct_typedef_once(gen, name: str, module: str) -> None:
+    """`_ensure_struct_typedef_for_home`, memoized by name — this rides the
+    struct-method symbol composer, which every call site invokes."""
+    _done = getattr(gen, '_alias_typedef_done', None)
+    if _done is None:
+        _done = set()
+        gen._alias_typedef_done = _done
+    if name in _done:
+        return
+    _done.add(name)
+    _ensure_struct_typedef_for_home(gen, module, name)
+
+
 def _struct_method_csym(gen, struct_name: str, method_name: str, overload_id: str) -> str:
     """The one composer every struct-method symbol site should call:
     {qualifier_}StructName_method{overload_id}, qualifier omitted when
@@ -5164,6 +5894,13 @@ def _struct_method_csym(gen, struct_name: str, method_name: str, overload_id: st
     lookup still keyed by the historical bare mangled string keeps
     resolving — no call site needs a simultaneous flag-day rename."""
     qualifier = gen._struct_method_qualifier(struct_name)
+    if qualifier and struct_name not in getattr(gen, '_local_struct_names', ()):
+        # A QUALIFIED symbol means the struct belongs to another module, so
+        # this section needs a prototype for it (see
+        # `_ensure_struct_typedef_for_home`).
+        _hm = (getattr(gen, '_imported_struct_home', None) or {}).get(struct_name)
+        if _hm:
+            _note_struct_typedef_once(gen, struct_name, _as_str(_hm))
     bare = f"{struct_name}_{gimple_ctypes._safe_name(method_name)}{overload_id}"
     if not qualifier:
         return bare
@@ -5189,7 +5926,12 @@ def _struct_method_csym_static(qualifier: str, struct_name: str, method_name: st
 
 
 def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, overload_id: str = '') -> str:
-    gen._reset_func(node.body, node.params)
+    gen._reset_func(node.body, node.params,
+                    default_none_params=ginf.param_default_none_names(
+                        gen, node,
+                        f"{struct_name}_{_as_str(node.name)}{overload_id}"),
+                    mixed_field_params=ginf.param_mixed_field_names(
+                        gen, f"{struct_name}_{_as_str(node.name)}{overload_id}"))
     # Per-function, same reason and same placement as gen_func's.
     gen._inlined_lambdas = {}
     gen._reset_no_candidates()
@@ -5233,7 +5975,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         _me = _as_str(_mpe_v[0])
         _mne = _as_str(_mpe_v[1])
         if _me:
-            gen._elem_types[_mbare] = _me
+            _elem_put(gen, _mbare, _me)
             if _mne:
                 gen._nested_elem_types[_mbare] = _mne
     # ...and the dict-VALUE half, same reason, same qualified key. Without it a
@@ -5311,23 +6053,25 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         # Strip Mojo parameter modifiers (inout, borrowed, etc.)
         bare = gimple_ctypes._strip_mojo_param_modifiers(pname.lstrip('*'))
         if pname == 'self':
-            gen.var_types['self'] = f"{struct_name} *"
+            _var_put(gen, 'self', f"{struct_name} *")
             gen._actual_types['self'] = f"{struct_name} *"
         elif pname.startswith('*'):
-            gen.var_types[bare] = 'MojoList *'
+            _var_put(gen, bare, 'MojoList *')
             gen._actual_types[bare] = 'MojoList *'
         else:
-            ctype = gen._resolve_type(ptype)
             if ptype is None:
+                ctype = gen._resolve_type(ptype)
                 # The cross-call refinement (Pass 1.3e: every call site passes a
                 # string / float) is what the definition's signature declares, so
                 # the return-type inference below must read the parameter as it.
                 _refined = gen._inferred_param_types.get(
                     f"{struct_name}_{node.name}", {}).get(pname)
-                if _refined in ('char *', 'double'):
+                if (gimple_ctypes.TypeLattice.is_cstr(_refined) or gimple_ctypes.TypeLattice.is_double(_refined)):
                     ctype = _refined
-            gen.var_types[bare] = ctype
-            if ctype != 'int64_t':
+            else:
+                ctype = gen._param_ctype(pname, ptype, node)
+            _var_put(gen, bare, ctype)
+            if not gimple_ctypes.TypeLattice.is_word(ctype):
                 gen._actual_types[bare] = ctype
             pst = gen._param_struct_name(ptype)
             if pst:
@@ -5362,10 +6106,9 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         # `SIMD[target, Self.size]` but is represented as a boxed scalar,
         # not a struct pointer — forcing `SIMD *` there broke every
         # SIMD-returning method).
-        _ret_base = node.return_type.split('[', 1)[0].strip()
-        if (_ret_base == struct_name
-                and struct_name in ('UnsafePointer', 'OwnedPointer', 'ArcPointer', 'Pointer')):
-            ret_type = f"{struct_name} *"
+        _self_ptr = self_pointer_return_ctype(struct_name, node.return_type)
+        if _self_ptr is not None:
+            ret_type = _self_ptr
         else:
             ret_type = gen._resolve_type(node.return_type)
             # Part 4: a `Tuple[...]` return needs the SAME body-sensitive
@@ -5400,12 +6143,12 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         try:
             for _lvn, _lvt in gen._infer_local_var_types(node).items():
                 if gimple_ctypes._seedable_local_ctype(_lvt):
-                    gen.var_types.setdefault(_lvn, _lvt)
+                    _var_setdefault(gen, _lvn, _lvt)
         except Exception:
             pass
-        ret_type = gen._infer_return_type(node.body)
+        ret_type = gen._infer_return_type(node.body, node)
         gen.var_types = _saved_lv
-        if ret_type == 'void':
+        if gimple_ctypes.TypeLattice.is_void(ret_type):
             ret_type = 'void'
 
     gen.func_ret_type = ret_type
@@ -5464,14 +6207,39 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     hardcoded_params = (_suffixed_params if _suffixed_params is not None
                          else gen.func_param_types.get(method_full_name, []))
     seen_varargs = False
+    _m_boxed = ((getattr(gen, '_param_box_names', None) or {}).get(
+        method_full_name) or ())
+    # The self-hosted compiler's frozen `class GimpleGen` signature table is
+    # authoritative for this synthetic class, exactly as it is for the method
+    # EXTERNS (`gen_module_impl`'s `_imported_typedef_structs` loop installs
+    # the same rows). The definition's parameter loop below otherwise prefers
+    # `func_param_types[<Struct>_<method>]`, which a pass can have filled
+    # before the table existed / with its own inference — that is how
+    # `GimpleGen__pack_kwargs_slot_call` got an `int64_t call_has_spread`
+    # definition and a `_Bool` extern (two prototypes, a hard gcc error in
+    # the whole closure; `_pack_vararg_trailing_params` was the same).
+    # Reading the row HERE, where the emitted prototype is built, makes the
+    # definition agree by construction.
+    _fz_pcs = None
+    if _as_str(struct_name) == 'GimpleGen':
+        _fz_all = getattr(gen, '_selfhost_gimplegen_sigs', None)
+        if _fz_all:
+            _fz_row = _fz_all.get(f"GimpleGen_{_as_str(node.name)}")
+            if _fz_row:
+                _fz_pcs = _as_list(_fz_row[1])
     for i, (pname, ptype) in enumerate(node.params):
         # Strip Mojo parameter modifiers (inout, borrowed, etc.)
         bare = gimple_ctypes._strip_mojo_param_modifiers(pname.lstrip('*'))
-        if pname == 'self':
+        _fz_ctype = None
+        if _fz_pcs is not None and i < len(_fz_pcs):
+            _fz_ctype = _as_str(_fz_pcs[i])
+        if _fz_ctype is not None:
+            ctype = _fz_ctype
+        elif pname == 'self':
             ctype = f"{struct_name} *"
         elif pname.startswith('**'):
             # **kwargs: a real MojoDict* parameter (forwarding pattern)
-            gen.var_types[bare] = 'MojoDict *'
+            _var_put(gen, bare, 'MojoDict *')
             param_strs.append(f"MojoDict * {bare}")
             continue
         elif pname.startswith('*'):
@@ -5488,6 +6256,14 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
             # is authoritative — use the struct pointer, not a type a sibling
             # overload clobbered onto the shared base key.
             ctype = f"{ptype.split('[', 1)[0].split('.')[0].strip()} *"
+        elif bare in _m_boxed:
+            # Stage 5c: a parameter whose call sites pass a `None`/bool
+            # literal (or a mixed field store) is the TAGGED WORD, even
+            # though the pass that filled `func_param_types` ran before that
+            # evidence existed and recorded the usage-inferred `char *`. The
+            # call sites box the argument (`_box_param_call_args`), so the
+            # definition must declare the word the argument really is.
+            ctype = 'int64_t'
         elif (hardcoded_params and '...' not in hardcoded_params and i < len(hardcoded_params)
               and not (i == 0 and pname != 'self'
                        and hardcoded_params[i] == f"{struct_name} *")):
@@ -5508,12 +6284,12 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         # coroutine units, but a C-emitted method spells it as the runtime's
         # boxed word.
         ctype = gimple_ctypes.c_client_callable_ctype(ctype)
-        gen.var_types[bare] = ctype
+        _var_put(gen, bare, ctype)
         # Register in _actual_types so _get_actual_type resolves the real
         # type for for-loop iterables and other dispatch paths. Must happen
         # for ALL params, not just the else branch, because GimpleGen
         # methods hit hardcoded_params first and never reach the else branch.
-        if ctype != 'int64_t':
+        if not gimple_ctypes.TypeLattice.is_word(ctype):
             gen._actual_types[bare] = ctype
         # Record the semantic struct identity of a known-struct param so
         # member access can cast through the right struct pointer even
@@ -5525,7 +6301,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         safe_bare = gen._param_safe_name(bare)
         if safe_bare != bare:
             gen._c_names[bare] = safe_bare
-            gen.var_types[safe_bare] = ctype
+            _var_put(gen, safe_bare, ctype)
         # See the free-function path's identical branch: a by-reference
         # capture target is declared under a second C name so its heap box
         # can carry the source-level one.
@@ -5542,11 +6318,12 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     # _lower_call's "obj.method[...]" branch), so this signature and
     # that call-site lowering must stay in lockstep.
     for _cp_name in gen._method_threaded_comptime_params.get((struct_name, node.name), {}).get(overload_id, []):
-        gen.var_types[_cp_name] = 'int64_t'
+        _var_put(gen, _cp_name, 'int64_t')
         param_strs.append(f"int64_t {_cp_name}")
 
     params_str = ', '.join(param_strs) if param_strs else 'void'
     mangled    = gen._struct_method_csym(struct_name, node.name, overload_id)
+    gen._current_method_csym = mangled
 
     gen._seed_mut_captured_local_types(gen.current_func_name)
     gen._seed_addressed_locals(node.body)
@@ -5577,6 +6354,8 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     try:
         for stmt in node.body:
             gen.gen_stmt(stmt)
+            if getattr(gen, '_function_ended', False):
+                break
     finally:
         gen._in_struct_method_body = getattr(gen, '_in_struct_method_body', 0) - 1
         if _is_custom_self:
@@ -5587,9 +6366,33 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     gen._cattr_restore_fallthrough(node)
     gen._cattr_restore_end()
 
+    # Stage 5c: the implicit `return None` epilogue (gen_func's identical
+    # block). A method whose return slot is proven scalar beside None reaches
+    # the end of its body as the shared None box, not an uninitialised word.
+    if (gimple_ctypes.TypeLattice.is_word(ret_type)
+            and gimple_exprtypes._nid(node.body) in gen._mixed_return_bodies
+            and ginf.body_may_fall_off(node.body)):
+        gen._ret(gen._call_expr('int64_t', 'mojo_box_none', []))
+
     # Store per-overload param types so forward declarations can match definitions exactly
     param_ctypes_only = [s.rsplit(' ', 1)[0].strip() for s in param_strs]
     gen.func_param_types[mangled] = param_ctypes_only
+    # Publish this DEFINITION's final signature for any IMPORTER's declaration
+    # passes in the same whole-program compile (the
+    # `_imported_typedef_structs` extern walk and
+    # `_emit_struct_method_prototypes`, both of which also run in the ROOT for
+    # a struct it merely imported). Those passes run in a different GimpleGen
+    # whose `func_return_types`/`func_param_types` cannot carry this answer —
+    # `gen_module_impl` replaces the return-type table per call — so without
+    # this store they re-infer the method from their own state and can emit a
+    # declaration that contradicts this definition (real: Python 3.15's
+    # Lib/glob.py `_GlobberBase.special_selector` returns a captured nested
+    # function, `MojoBoundMethod *` here vs the importer's `int64_t` default —
+    # a hard gcc "conflicting types" in the shared TU). The pair stored is
+    # exactly what this unit's own prototype and definition used.
+    _hsms = getattr(gen, '_home_struct_method_sigs', None)
+    if _hsms is not None:
+        _hsms[mangled] = (ret_type, param_ctypes_only)
 
     # See _reset_func's own comment on `_func_used_setjmp`: a method
     # whose body emitted a real `setjmp` (try/except, or a `with`
@@ -5607,7 +6410,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
         f"{_sig_kw}{ret_type} {mangled} ({params_str})",
         "{",
         *gen.decls,
-        *gen.body_lines,
+        *ginf.body_text(gen),
         "}",
     ]
     gen._pop_import_scope()

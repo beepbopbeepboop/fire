@@ -20,6 +20,7 @@
 #include <ucontext.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <assert.h>
 
 /* One of these sits at the top of each coroutine stack (and one bootstrap

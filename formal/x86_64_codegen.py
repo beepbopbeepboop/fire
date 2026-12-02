@@ -30,7 +30,7 @@ had and that the proof model in lib/ProofLib.lean does not describe. They
 raise CodegenError naming the construct rather than silently miscompiling.
 """
 
-from formal.types import (IntType, DEFAULT_INT_TYPE, function_var_types,
+from formal.type_vocab import (IntType, DEFAULT_INT_TYPE, function_var_types,
                           common_type, infer_expr, resolve, cmp_signed,
                           parse_type_name, mask_of, TYPE_NAMES,
                           STRING_TYPE_NAMES, DICT_TYPE_NAMES,
@@ -122,7 +122,7 @@ _RECV_CELL_LOCAL = "__receiver_cell"
 # Condition-code pairs for the six comparisons, as (unsigned, signed) setcc
 # mnemonics. The literal's type picks the row: `int` is unsigned 64-bit, so
 # `n < 0` on an unannotated parameter is an unsigned comparison — the same
-# lattice formal/types.py encodes and the arm64 backend follows.
+# lattice formal/type_vocab.py encodes and the arm64 backend follows.
 _CMP_CONDS = {
     "<=": ("setbe", "setle"),
     "<": ("setb", "setl"),
@@ -548,6 +548,11 @@ def _callee_symbol(func) -> str | None:
         return comptime_eval.specialization_name(func)
     if isinstance(func, F.IdentExpr):
         return func.name
+    if isinstance(func, F.DottedLiteral):
+        # DottedLiteral: .VariantName - an enum variant constructor call
+        # without the owning type. The formal backend has no type context to
+        # resolve these at emission time.
+        return None
     parts = []
     node = func
     while isinstance(node, F.MemberExpr):
@@ -920,6 +925,7 @@ class X86_64Codegen:
         # it is not).
         self._statement_calls: set = set()
         self._returns_frame = None
+        self._returns_heap = False
         self._image_returns_frame: dict = {}
         self._entry_name = None
         # `{"h.a.b": slot}` — a NESTED frame read, which is two loads
@@ -1460,6 +1466,7 @@ class X86_64Codegen:
         # that does. The join is still what `_emit_call` asks, since a call site
         # carries a name; the by-name table stays name-keyed for that reason.
         self._returns_frame = getattr(f, "_returns_frame_struct", None)
+        self._returns_heap = getattr(f, "_returns_heap", False)
         if self._returns_frame is None:
             # A function that never went through the frame analysis (a
             # synthetic one in an emitter unit test) has no per-function answer,
@@ -2557,6 +2564,11 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
                 self._refuse_return_annotation_kind_mismatch(stmt.value)
                 if self._returns_frame is not None:
                     self._emit_frame_return(stmt.value)
+                elif self._returns_heap:
+                    # Heap-allocated container return: the value is already a pointer
+                    # to a heap-allocated blob, so just emit the expression and
+                    # return the pointer directly. No caller-side copy needed.
+                    self._emit_expr(stmt.value)
                 else:
                     self._emit_expr(stmt.value)
                 if self._recv_ref_receiver is not None:
@@ -2857,11 +2869,17 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
 
         if isinstance(stmt, F.VarDecl):
             # The home is allocated by _collect_var_names; only an
-            # initializer emits anything.
+            # initializer emits anything. Zero-initialize when no explicit
+            # initializer is given to avoid reading uninitialized memory.
             if stmt.value is not None:
                 self._emit_expr(stmt.value)
                 self._store_var(stmt.name, Reg.RAX)
                 self._note_binding(stmt.name, stmt.value)
+            else:
+                # Zero-initialize: mov rax, 0; store_var
+                self._emit_mov_imm(Reg.RAX, 0)
+                self._store_var(stmt.name, Reg.RAX)
+                self._note_binding(stmt.name, None)
             return
 
         if isinstance(stmt, F.FunctionDef):
@@ -9737,6 +9755,12 @@ R11 is the address scratch `_store_var` uses on the spill path, so the
         address) that neither the toy x86-64 path this was ported from nor
         lib/ProofLib.lean's x86-64 model describes. Saying so beats emitting
         something that runs and computes the wrong answer."""
+        import fire_compiler as F
+        if isinstance(expr, F.DottedLiteral):
+            return (f"unsupported expression DottedLiteral on the formal "
+                    f"x86-64 path: dot-relative enum variant '{expr.path}' "
+                    f"requires type context to resolve. Use the fully qualified "
+                    f"name (e.g., EnumName.{expr.path}) or a type annotation.")
         return (f"unsupported expression {type(expr).__name__} on the formal "
                 f"x86-64 path: the integer/boolean surface is lowered, "
                 f"container and string values are not")
@@ -12402,7 +12426,7 @@ preference.
 
         The decision is model.ValueKinds' (it has to come out the same on both
         backends); this supplies the hooks that are this backend's: the
-        annotation vocabularies from formal.types, a callee's kind from its
+        annotation vocabularies from formal.type_vocab, a callee's kind from its
         declared return type or its return statements, the local-slot key
         for a field chain, and — since a field's DECLARED type is a fact about
         the struct rather than about this function — `_declared_kind` below."""
@@ -12438,6 +12462,7 @@ ctor_field_value=self._ctor_field_value_for(name),
             dict_names=DICT_TYPE_NAMES,
             deref_kind=lambda e: M.pointer_deref_kind(
                 fn, e, self._structs, self._functions),
+            functions=self._functions,
             param_kind=self._param_kinds.for_function(name))
         self._vkinds_cache[name] = vk
         return vk
@@ -12971,6 +12996,9 @@ ctor_field_value=self._ctor_field_value_for(name),
             return M.STR_KIND
         if ann in TYPE_NAMES:
             return M.INT_KIND
+        # Check if this function returns a heap container
+        if getattr(fn, "_returns_heap", False):
+            return M.HEAP_KIND
         return vk.return_kind
 
     def _callee_is_bool(self, name, stack):
@@ -13424,6 +13452,14 @@ ctor_field_value=self._ctor_field_value_for(name),
             # always has — the residual gap the comment above declines to close.
             if base is not None and base not in self._functions:
                 raise CodegenError(M.specialization_call_refusal(base))
+            import fire_compiler as F
+            if isinstance(e.func, F.DottedLiteral):
+                raise CodegenError(
+                    f"unsupported call target on the formal x86-64 path: "
+                    f"dot-relative enum variant '{e.func.path}' used as a "
+                    f"constructor requires type context to resolve. Use the "
+                    f"fully qualified name (e.g., EnumName.{e.func.path}) or "
+                    f"a type annotation.")
             raise CodegenError(
                 "unsupported call target on the formal x86-64 path "
                 f"(got {type(e.func).__name__})")
@@ -13535,6 +13571,38 @@ ctor_field_value=self._ctor_field_value_for(name),
             if name in ("ord", "chr", "hash"):
                 self._emit_text_builtin(e, name)
                 return
+            if name == "sorted":
+                # `sorted` requires a comparison call per element, which this path
+                # cannot express (it would need to call through a value).
+                raise CodegenError(M.builtin_binding_refusal(
+                    "sorted", "a sort — a comparison call per element, and a call "
+                    "through a value is not a thing this path can express. Write "
+                    "the operation out in the source."))
+            if name == "list":
+                # `list(iterable)` converts an iterable to a list, which requires
+                # a heap allocation for the result. This path has no heap and
+                # represents lists as frame-allocated blobs that cannot be copied.
+                # List literals like `[1, 2, 3]` work because they are constructed
+                # directly in the frame. Write the operation out in the source.
+                raise CodegenError(M.builtin_binding_refusal(
+                    "list", "a list constructor — converting an iterable to a list "
+                    "requires a heap allocation which this path does not have. "
+                    "Use a list literal `[...]` or build the list element by element."))
+            if name == "sum":
+                # `sum(iterable)` folds over a sequence, which requires iterating
+                # and accumulating. This path cannot express a loop with a call
+                # through a value (the addition). Write the operation out in the source.
+                raise CodegenError(M.builtin_binding_refusal(
+                    "sum", "a fold over a sequence — requires iterating and "
+                    "accumulating with a call through a value, which this path "
+                    "cannot express. Write the loop out in the source."))
+            if name == "enumerate":
+                # `enumerate(iterable)` generates (index, value) pairs, which
+                # requires a generator or iterator that this path cannot express.
+                raise CodegenError(M.builtin_binding_refusal(
+                    "enumerate", "an iterator of pairs — requires a generator "
+                    "or iterator which this path cannot express. Write the loop "
+                    "out in the source with an explicit index variable."))
         if not is_extern_call and M.builtin_function(name) == "file_open":
             self._emit_open(e)
             return

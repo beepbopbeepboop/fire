@@ -9,10 +9,12 @@ One round:
   2. ../work-integ is reset to master and each candidate is merged in (--no-ff).
      A candidate that conflicts is aborted, marked `conflict`, and left for the
      controller to hand back to a worker; the rest carry on.
-  3. `make gate` runs in ../work-integ over everything merged, ONE time. Its
-     output goes to ../work-integ/gate.log; the two judgement lines the gate
-     cannot fail on (stdlib-dylib `skip` count, stdlib-syntax `FAILED:` line)
-     are copied to gate-judgement.txt for a human/controller to compare.
+  3. The landing gate runs in ../work-integ over everything merged, ONE time:
+     the cheap jobs in tools/gates.json `landing` (stdlib-syntax, gimple-lint),
+     minus any OFF. Its output goes to ../work-integ/gate.log; the judgement
+     line the gate cannot fail on (stdlib-syntax `FAILED:` line) is copied to
+     gate-judgement.txt for a human/controller to compare. The full `make gate`
+     is never run by the integrator (verify_landed.py runs it after landing).
   4. Green: master is fast-forwarded to integ, merged tasks are marked
      `integrated`. Red: master is untouched, merged tasks are marked
      `integration-failed` (their branches remain, so the next round re-tries
@@ -22,7 +24,8 @@ One round:
      nothing to check, and the round is refused. A red landing gate is a stop,
      not an ungate.
 """
-import argparse, fcntl, os, re, shutil, subprocess, sys, tempfile, time
+import argparse, atexit, fcntl, json, os, re, shutil, signal, subprocess, sys, tempfile, time
+from contextlib import contextmanager
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import control as C
 import stash_ff as SF
@@ -30,11 +33,136 @@ import stash_ff as SF
 INTEG = os.path.join(C.PARENT, "work-integ")
 
 
-def run(cmd, cwd, log=None):
-    if log:
-        with open(log, "w") as f:
-            return subprocess.run(cmd, cwd=cwd, stdout=f, stderr=subprocess.STDOUT).returncode
-    return subprocess.run(cmd, cwd=cwd).returncode
+def take_integrator_lock(probe):
+    """The landing round's exclusion: one landing at a time, because a landing moves master and shares ../work-integ.
+    A probe takes NO lock: it gates in its own detached tree (see main) and changes no state, so probes run side by
+    side (doc/ORCHESTRATION_REDESIGN.md, Phase 2). Returns the open lock file, or None for a probe."""
+    if probe:
+        return None
+    lock = open(os.path.join(C.ctl_dir(), "integrator.lock"), "a+")   # "a+": a losing attempt must not truncate the record
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        sys.exit("another integrator is already running (lock %s/integrator.lock): there is only ever one" % C.ctl_dir())
+    return lock
+
+
+@contextmanager
+def master_lock(wait_s=None):
+    """Only one process moves master at a time: an exclusive flock around the fast-forward (landings, and the ledger
+    commit of verify_landed.py). wait_s None blocks: a holder is bounded (it does one merge), and a landing that loses
+    the race must wait, not be dropped. wait_s N polls for N seconds, then raises TimeoutError, before the body runs."""
+    f = open(os.path.join(C.ctl_dir(), "master.lock"), "a+")
+    try:
+        if wait_s is None:
+            fcntl.flock(f, fcntl.LOCK_EX)
+        else:
+            end = time.time() + wait_s
+            while True:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    if time.time() > end:
+                        raise TimeoutError("master.lock busy for %ds" % wait_s)
+                    time.sleep(2)
+        yield
+    finally:
+        f.close()
+
+
+def regenerate_generated(tree):
+    """Generated files are a pure function of their sources, so the round regenerates them in its own tree before it
+    gates. A branch that changed runtime/*.h but not the table generated from it (mojo/middle/rt_sigs.py) used to fail
+    the freshness gate for whoever was merged with it, and the bisect blamed the wrong branch. The regeneration is
+    committed to the round's branch only when it changed something, so it lands with the merge it belongs to."""
+    r = subprocess.run(["python3", "tools/gen_rt_sigs.py"], cwd=tree, capture_output=True, text=True)
+    if r.returncode:
+        print("regenerate rt_sigs: generator failed (exit %d): %s" % (r.returncode, (r.stdout + r.stderr)[-300:]))
+        return
+    # porcelain, not `git diff --quiet`: diff ignores an untracked file, which would leave a new table uncommitted
+    if subprocess.run(["git", "status", "--porcelain", "--", "mojo/middle/rt_sigs.py"], cwd=tree,
+                      capture_output=True, text=True).stdout.strip():
+        subprocess.run(["git", "add", "mojo/middle/rt_sigs.py"], cwd=tree, check=True)
+        subprocess.run(["git", "commit", "-q", "-m", "integrate: regenerate mojo/middle/rt_sigs.py from runtime/*.h"],
+                       cwd=tree, check=True)
+        print("regenerated mojo/middle/rt_sigs.py for this round (committed)")
+
+
+def remove_probe_tree(path):
+    """Remove a probe's detached worktree when the probe ends, by any exit path (registered with atexit)."""
+    subprocess.run(["git", "worktree", "remove", "--force", path], cwd=C.MAIN, capture_output=True)
+    shutil.rmtree(path, ignore_errors=True)
+    subprocess.run(["git", "worktree", "prune"], cwd=C.MAIN, capture_output=True)
+
+# The round in progress. Set once, by main(), after the lock is won. `deadline` is an epoch time (None: no bound),
+# `lock` the open integrator.lock (its contents are the holder record, see holder()), `merged` the tasks this round
+# holds (marked integration-failed if the deadline ends it), `probe` true for a probe, which changes no registry state.
+ROUND = {"id": None, "started": None, "deadline": None, "lock": None, "merged": [], "probe": False}
+
+
+def holder(step):
+    """Rewrite integrator.lock with this round's holder record: {pid, round, started, deadline, step, tree, merged}.
+    `control.py status` reads it, so a stuck round is visible as the round, its step and its deadline, not a 0-byte
+    file. Written only while the flock is held (main() takes it first), so the record is always the current holder's."""
+    f = ROUND["lock"]
+    if f is None:
+        return
+    rec = {"pid": os.getpid(), "round": ROUND["id"], "started": ROUND["started"], "deadline": ROUND["deadline"],
+           "step": step, "tree": INTEG, "merged": ROUND["merged"]}
+    f.seek(0); f.truncate(); f.write(json.dumps(rec) + "\n"); f.flush()
+
+
+def remaining():
+    """Seconds left in the round, or None when the round has no deadline."""
+    if ROUND["deadline"] is None:
+        return None
+    return max(0.0, ROUND["deadline"] - time.time())
+
+
+def round_deadline_hit(cmd, step):
+    """The round ran past its deadline while running `cmd`: its process group has been stopped (see run()). The round
+    ends here: a landing that was not made is not made, so the merged tasks are marked integration-failed (their
+    branches remain, and the next round re-tries them). A probe reports and changes no state."""
+    print("ROUND DEADLINE: %s ran past the round's deadline during %s; the round is over, master untouched"
+          % (" ".join(cmd[:4]), step))
+    if ROUND["merged"] and not ROUND["probe"]:
+        with C.registry() as reg:
+            for n in ROUND["merged"]: reg[n]["state"] = "integration-failed"
+        print("tasks marked integration-failed: %s" % ROUND["merged"])
+    holder("deadline")
+    sys.exit(1)
+
+
+def stop_group(proc):
+    """SIGTERM the child's process group (the child was started in its own session, so the group is its own and its
+    descendants). Plain SIGTERM only, and the group is ours alone: no name match, nothing outside this child's tree.
+    Waits for it to exit; a group that will not exit is reported, not force-killed."""
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return
+    try:
+        proc.wait(timeout=60)
+    except subprocess.TimeoutExpired:
+        print("WARNING: process group %d did not exit 60 s after SIGTERM; leaving it, see `ps`" % proc.pid)
+
+
+def run(cmd, cwd, log=None, step="run"):
+    """Run `cmd` in `cwd`, output to `log` if given. Bounded by the round's deadline: on overrun the child's process
+    group is stopped and the round ends (round_deadline_hit). With no deadline (a bare call) it simply waits."""
+    out = open(log, "w") if log else None
+    try:
+        proc = subprocess.Popen(cmd, cwd=cwd, stdout=out, stderr=subprocess.STDOUT if out else None,
+                                start_new_session=True)
+        try:
+            return proc.wait(timeout=remaining())
+        except subprocess.TimeoutExpired:
+            stop_group(proc)
+            round_deadline_hit(cmd, step)
+    finally:
+        if out:
+            out.close()
 
 
 # The jobs that catch nearly every bad branch in minutes: the self-host build (the compiler compiling
@@ -93,6 +221,62 @@ def failed_job_names(log):
         if t and re.fullmatch(r"[\w.:-]+", t[0]) and "(" in line:
             names.append(t[0].split(":")[0])
     return sorted(set(names))
+
+
+# ---- the ONE reader of the suite's own per-job verdicts -----------------------------------------------------------
+#
+# A run's exit code cannot answer "did this job pass at this commit":
+#   * `python3 tools/suite.py bootstrap-stage2-dumps` exits 0 when the fanout SKIPs behind a disabled producer
+#     (`1 skipped, 2 disabled`), so `rc == 0` scored a job that never ran as "on the right track" (swarm.probe and
+#     autointegrate.probe);
+#   * a fanout ITEM (`bootstrap-stage2-dumps:class_jit.mojo`) is not selectable, so `suite.py <item>` exits 1 at EVERY
+#     commit, which collapsed a bisect's `first_bad` to the first commit after `last_good` for all fifty items;
+#   * a RESOURCE-cap killed a job before it finished, so it says nothing about the output (CLAUDE.md).
+# The runner DOES record the verdict it produced: one `[ i/n] <tag> <job>` line per job, plus the PER-TEST row that
+# aggregates a registration's jobs with the worst item (`suite.py::report`). build/suite.log is the evidence.
+#
+# Two shapes because the runner reports two units: the per-JOB line is keyed by the item for a fanout, and the
+# PER-TEST row is keyed by the registration (`ok <parent> 45 job(s)`, the worst item's status). A registration has to
+# be answered by its own row: one `ok` item must not make a fanout whose other items SKIPped look green.
+PASS_TAG = "ok"                                        # suite.py `_TAG[PASS]`: the spelling of a pass, not "PASS"
+RED_TAGS = frozenset(("FAIL", "TIMEOUT", "ERROR"))     # verdicts on the job's OUTPUT
+SUITE_TAGS = frozenset((PASS_TAG, "skip", "DISABLED", "RESOURCE", "EXPECTED")) | RED_TAGS
+
+_VERDICT_LINE = re.compile(r"^\[\s*\d+/\d+\]\s+(\S+)\s+(\S+)", re.M)      # [ 76/101] ok  job  ...
+_PER_TEST_ROW = re.compile(r"^  (\S+)\s+(\S+)\s+\d+ job\(s\)$", re.M)     #  ok  parent  45 job(s)
+
+
+def suite_verdicts(log, since=None):
+    """{job key: verdict tag} from ONE suite log's own verdict lines — the evidence a run produced about each job.
+
+    SINCE (a time.time() epoch) refuses a log older than the run being judged. build/suite.log is created when the
+    runner starts and rewritten by every run, but a run that died before the runner started (a merge that conflicted,
+    a probe whose selection the runner rejected) leaves the PREVIOUS run's log in place: without the check, that stale
+    log would answer for a run that never produced a verdict."""
+    try:
+        if since is not None and os.path.getmtime(log) < since:
+            return {}
+        txt = open(log, errors="replace").read()
+    except OSError:
+        return {}
+    v = {key: tag for tag, key in _VERDICT_LINE.findall(txt) if tag in SUITE_TAGS}
+    v.update({key: tag for tag, key in _PER_TEST_ROW.findall(txt) if tag in SUITE_TAGS})
+    return v
+
+
+def tag_verdict(tag):
+    """'green' / 'red' / 'no-evidence' for one verdict tag. SKIP, DISABLED, RESOURCE and EXPECTED are no evidence
+    about the code at that commit: the job produced no verdict on its output (a `disabled=`/`expect=` marker is a
+    statement about every commit, and a skipped job did not run at all)."""
+    if tag == PASS_TAG:
+        return "green"
+    return "red" if tag in RED_TAGS else "no-evidence"
+
+
+def job_verdict(log, job, since=None):
+    """'green', 'red' or 'no-evidence' for JOB in ONE suite log: the run's own verdict line, never its exit code.
+    A job with no line (a name the runner refused, a selection that never reached the runner) has no evidence."""
+    return tag_verdict(suite_verdicts(log, since).get(job))
 
 
 def test_failures(tree):
@@ -194,6 +378,18 @@ def enqueue_proof_review(name, t, deleted):
             "build, never git stash. Finish with the REPORT block, naming which of TEST / NOTESTCASE / restored you chose, "
             "and a CONTROL-STATUS line."
             % (t["branch"], t["summary"][:150], ", ".join(deleted)))
+    if name.startswith("fix-proof-"):
+        # A repeat review. The first reviewer finished and was NOT accepted, and without being told so this one repeats it
+        # (2026-11-23: three reviewers in a row committed `NOTESTASE:`, each amending the last one's typo, until the depth
+        # cap fired; the landing check wants exactly `NOTESTCASE:` at the start of a line). Say what was seen and why it failed.
+        seen = C.git("log", "master.." + t["branch"], "--format=--- %h%n%B", check=False)[:3000]
+        task += ("\n\nTHIS IS A REPEAT REVIEW. A previous reviewer already finished on this branch and its result was NOT "
+                 "accepted: the commits below carry no changed test file, no line that begins exactly `NOTESTCASE:` "
+                 "(spelled N-O-T-E-S-T-C-A-S-E, a colon, then a non-empty reason, at the START of a line), and the doc(s) are "
+                 "not restored. Check the spelling of any marker below first. Do not amend: add a NEW commit, then confirm "
+                 "with `git log master..HEAD --format=%%B | grep -n '^NOTESTCASE:'`. If you cannot honestly name evidence "
+                 "that the bug is fixed, restore the doc instead; a doc that records an unresolved residual must be restored."
+                 "\nCommits on the branch that master lacks:\n" + seen)
     pname = C.free_task_name("fix-proof-" + name)
     C.cmd_enqueue(_ap.Namespace(name=pname, claim=t["claims"] or ["task:" + pname], task=task, task_file=None,
                                 file=[], base=t["branch"], needs=[], model=None, cls=t.get("cls"),
@@ -404,6 +600,9 @@ def _cap_merge_fix(name, why, kind=None):
     because abandoned/superseded branches are still landing candidates (their work is finished), so without the flag
     a capped branch conflicted and was "capped" again on every pass, forever."""
     with C.registry() as reg:
+        if name not in reg:               # retired since the batch was built: nothing to cap, and no KeyError to end the pass
+            print("cap: %s is no longer registered; nothing to cap (%s)" % (name, why), flush=True)
+            return
         reg[name]["state"] = "abandoned"
         reg[name]["merge_capped"] = why
     print(why, flush=True)
@@ -520,6 +719,9 @@ def commit_doc(path, message):
         if r.returncode == 0:
             return
         last = (r.stderr or r.stdout).strip()
+        if "nothing to commit" in (r.stdout + r.stderr):
+            return                        # the doc's content is already on master: the record exists, nothing to add
+
         if "lock" not in last:
             break
         time.sleep(2 + 2 * attempt)
@@ -601,6 +803,7 @@ def gate_doc(culprit, t, failing, files=()):
 
 
 def main():
+    global INTEG
     sys.stdout.reconfigure(line_buffering=True)  # progress must be visible in a redirected log
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--dry-run", action="store_true", help="merge and report, do nothing else: no gate, no landing, no fixers queued, no registry state changed")
@@ -610,13 +813,8 @@ def main():
                          "an explicit decision by the owner, recorded in the landing log, never automatic")
     ap.add_argument("--jobs", nargs="*", metavar="JOB",
                     help="verify with just these suite jobs (e.g. bootstrap-stage1-transitive bootstrap-stage2-cc) "
-                         "instead of the full `make gate`: the way a branch's heavy verification is done, by the "
-                         "one integrator, never by a worker. Landing still requires the FULL gate; a --jobs run "
-                         "only reports (it never fast-forwards master).")
-    ap.add_argument("--stdlib", action="store_true",
-                    help="LIGHT GATE (owner's swarm policy): the gate is just the stdlib compile (`suite.py stdlib-syntax`); "
-                         "green lands on master. The wider checks (`make check`, stdlib-dylib) run AFTER landing, in "
-                         "tools/verify_landed.py, which files a fixer if they go red")
+                         "instead of the landing gate: the way a branch's heavy verification is done, by the one "
+                         "integrator, never by a worker. A --jobs run only reports (it never fast-forwards master).")
     ap.add_argument("--probe", action="store_true",
                     help="PROBE: merge and gate the named branches exactly as a landing would, then report PROBE GREEN or "
                          "PROBE RED with the failing jobs, or PROBE REFUSED when there is nothing to check (all landing "
@@ -634,16 +832,21 @@ def main():
     ap.add_argument("--allow-dirty", nargs="*", default=[], metavar="NAME",
                     help="integrate these tasks although their worktree has uncommitted files (only COMMITTED "
                          "work is merged; save the stray edits first, e.g. as a patch under ../control-stray/)")
+    ap.add_argument("--deadline", type=float, default=45, metavar="MINUTES",
+                    help="the round's time bound, from the moment it takes the lock (default 45; 0 for none). A round "
+                         "still running at its deadline has its own gate/confirm process group stopped (SIGTERM), "
+                         "marks its tasks integration-failed and ends, so a stuck round cannot hold the lock for hours")
     a = ap.parse_args()
 
     # ONE integrator, ever. It is the single mass consumer of CPU and memory on the machine (a gate's
     # program-class jobs need 55 GB; a second gate beside it is 110), so being careful with it means
     # there is only one of it. flock, kernel-released when this process dies, so a crash cannot wedge it.
-    lock = open(os.path.join(C.ctl_dir(), "integrator.lock"), "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except OSError:
-        sys.exit("another integrator is already running (lock %s/integrator.lock): there is only ever one" % C.ctl_dir())
+    # Opened WITHOUT truncation: a losing attempt must not wipe the holder's record (it used to, with "w").
+    lock = take_integrator_lock(a.probe)
+    now = time.time()
+    ROUND.update(id="%d-%d" % (os.getpid(), int(now)), started=now, lock=lock, probe=a.probe,
+                 deadline=(now + a.deadline * 60) if a.deadline else None)
+    holder("start")
 
     cands = pick_candidates(a.only, a.allow_dirty, ignore_verdict=a.ignore_verdict)
     if a.only:                                       # the caller's order is the merge order (a bisect depends on it)
@@ -651,12 +854,19 @@ def main():
     if not cands:
         print("nothing to integrate"); return
 
-    if not os.path.isdir(INTEG):
+    if a.probe:
+        # A probe gates in its own detached tree: it never touches ../work-integ or the `integ` branch, so probes can
+        # run side by side. The tree is removed on every exit path.
+        INTEG = os.path.join(C.PARENT, "work-probe-%s" % ROUND["id"])
+        C.git("worktree", "add", "--detach", INTEG, "master")
+        atexit.register(remove_probe_tree, INTEG)
+    elif not os.path.isdir(INTEG):
         C.git("worktree", "add", "-B", "integ", INTEG, "master")
     else:
         C.git("switch", "-C", "integ", "master", cwd=INTEG)
     tasks = C.load()
     merged = []
+    holder("merge")
     for name in cands:
         r = subprocess.run(["git", "merge", "--no-ff", "-m", "integrate %s" % name, tasks[name]["branch"]],
                            cwd=INTEG, capture_output=True, text=True)
@@ -676,6 +886,7 @@ def main():
         else:
             merged.append(name); print("merged %s" % name)
     print("MERGED: %s" % " ".join(merged))
+    ROUND["merged"] = merged
     if not merged or a.dry_run:
         print("merged: %s (dry-run or nothing to gate)" % merged); return
 
@@ -705,11 +916,12 @@ def main():
                 with C.registry() as reg:
                     for n in merged: reg[n]["state"] = "integration-failed"
                 print("RED in the fast lane: %s (see %s/fast.log); master untouched" % (" ".join(c[:4]), INTEG)); sys.exit(1)
-        land_on_master()
+        with master_lock():
+            land_on_master()
         mark_landed(merged)
         print("GREEN (fast lane): master is now %s; integrated %s" % (C.git("rev-parse", "--short", "master"), merged))
         return
-    if a.quick and not a.jobs and not a.stdlib:
+    if a.quick and not a.jobs:
         print("quick tier for %s: %s" % (merged, " ".join(QUICK)))
         qrc = run(["python3", "tools/suite.py"] + QUICK, INTEG, os.path.join(INTEG, "quick.log"))
         if qrc != 0:
@@ -720,16 +932,15 @@ def main():
                                  capture_output=True, text=True).stdout)
             sys.exit(1)
     # A landing runs the cheap landing gate (tools/gates.json `landing`) minus every gate that is OFF for a backlog.
-    # The full suite is NOT run here: tools/verify_landed.py runs it once per interval, under this same lock.
-    gate_cmd = (["python3", "tools/suite.py"] + a.jobs if a.jobs
-                else ["python3", "tools/suite.py"] + C.gates_cfg()["landing"] + C.gate_skip_args() if a.stdlib
-                else ["python3", "tools/suite.py", "gate"] + C.gate_skip_args())
+    # The full suite is NOT run here, and not by any landing path: tools/verify_landed.py runs it once per interval,
+    # under this same lock, and files a fixer if it goes red.
+    gate_cmd = ["python3", "tools/suite.py"] + (a.jobs if a.jobs else C.gates_cfg()["landing"] + C.gate_skip_args())
     # The landing gate can be OFF for a backlog (tools/gates.json). If every landing job is OFF there is nothing to
     # run, and the round is refused below rather than landed on zero evidence (2026-11-12: a round landed ungated after
     # the red was turned off, and broke stdlib-syntax on master).
     landing_left = [g for g in C.gates_cfg()["landing"]
                     if not any(re.search(pat, g) for pat in C.gates_cfg().get("off", {}))]
-    if a.stdlib and not a.jobs and not landing_left:
+    if not a.jobs and not landing_left:
         # Nothing would be checked at all: landing anyway would fast-forward master on zero evidence. The OFF entries are
         # an audited decision (control.py gate off names a doc and a worker), but they are not a licence to land blind.
         msg = ("every landing job is OFF (%s): refusing to land %s ungated (master untouched). "
@@ -747,7 +958,9 @@ def main():
         sys.exit(1)
     else:
         print("gating %s: %s in %s (log %s/gate.log) ..." % (merged, " ".join(gate_cmd), INTEG, INTEG))
-        rc = run(gate_cmd, INTEG, os.path.join(INTEG, "gate.log"))
+        regenerate_generated(INTEG)
+        holder("gate")
+        rc = run(gate_cmd, INTEG, os.path.join(INTEG, "gate.log"), step="gate")
     if a.jobs:
         print("--jobs run finished with exit %d; master NOT touched (only a full gate lands)" % rc)
         sys.exit(rc)
@@ -759,7 +972,8 @@ def main():
         failed = failed_job_names(os.path.join(INTEG, "gate.log"))
         if failed:
             print("gate red on %s: confirming by re-running them alone" % ", ".join(failed))
-            if run(["python3", "tools/suite.py"] + failed, INTEG, os.path.join(INTEG, "confirm.log")) == 0:
+            holder("confirm")
+            if run(["python3", "tools/suite.py"] + failed, INTEG, os.path.join(INTEG, "confirm.log"), step="confirm") == 0:
                 print("the red did NOT reproduce when the failed jobs ran alone (load): treating the gate as green")
                 rc = 0
             else:
@@ -778,7 +992,8 @@ def main():
                 pre.append(j)
         if pre:
             print("PRE-EXISTING on master (not this round's): %s; their docs are written, no branch is held" % " ".join(pre))
-            gate_doc(None, None, pre)
+            if not a.probe:                  # a probe changes no state: it reports the pre-existing jobs, files nothing
+                gate_doc(None, None, pre)
             failed = [j for j in failed if j not in pre]
             if not failed:
                 print("no failing job is new against master: the round is judged on the jobs that master also passes")
@@ -809,8 +1024,9 @@ def main():
         print("FAILED_FILES: %s" % " ".join(files))
         sys.exit(rc)
     if rc == 0:
-        land_on_master(None if a.jobs or (a.stdlib and not landing_left)
-                       else lambda: run(gate_cmd, INTEG, os.path.join(INTEG, "gate.log")))
+        holder("land")
+        with master_lock():
+            land_on_master(None if a.jobs else lambda: run(gate_cmd, INTEG, os.path.join(INTEG, "gate.log"), step="regate"))
         mark_landed(merged)
         print("GREEN: master fast-forwarded to %s; integrated %s" % (C.git("rev-parse", "--short", "master"), merged))
     else:
@@ -822,5 +1038,23 @@ def main():
         sys.exit(1)
 
 
+def run_guarded(entry):
+    """Run ENTRY (main). A --probe must end with exactly one verdict line. Any exception, or a SystemExit with a message,
+    that escapes before the PROBE line used to leave swarm.probe() with nothing to classify: EMPTY, and re-probed
+    unchanged forever. Now it prints `PROBE ERROR: ...` and exits 2, which swarm.classify_probe reads as ERROR."""
+    if "--probe" not in sys.argv:
+        return entry()
+    try:
+        return entry()
+    except SystemExit as e:
+        if isinstance(e.code, str):          # sys.exit("message"): the message is the failure, say so
+            print("PROBE ERROR: %s" % e.code, flush=True)
+            sys.exit(2)
+        raise                                # an int exit (0/1) already printed its own verdict (PROBE RED/REFUSED)
+    except BaseException as e:
+        print("PROBE ERROR: %s: %s" % (type(e).__name__, str(e)[:300]), flush=True)
+        sys.exit(2)
+
+
 if __name__ == "__main__":
-    main()
+    run_guarded(main)

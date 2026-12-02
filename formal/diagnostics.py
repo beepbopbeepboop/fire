@@ -11,7 +11,18 @@ by the compiler it is part of. `formal/model.py` re-exports every name, so
 `formal.model.CodegenError` and friends are unchanged for their other readers.
 """
 
-import fire_compiler as F
+# Import fire_compiler LAZILY to avoid pulling in the entire Python compiler
+# (including the wide receiver issue in types.py) at module import time.
+# This module is imported by formal/build.py and formal/arm64.py, and a
+# top-level import of fire_compiler would bring in the entire compiler chain.
+_F = None
+
+def _F_lazy():
+    global _F
+    if _F is None:
+        import fire_compiler as F
+        _F = F
+    return _F
 
 
 class CodegenError(Exception):
@@ -113,11 +124,11 @@ def match_pattern_kind(pattern, bound=frozenset()) -> str:
     (`formal/build.py`) supplies the real binding set because only it knows what
     this unit folded, imported or declared.
     """
-    if isinstance(pattern, F.IdentExpr):
+    if isinstance(pattern, _F_lazy().IdentExpr):
         if pattern.name == "_":
             return "wildcard"
         return "capture" if pattern.name not in bound else "name"
-    if isinstance(pattern, F.DottedLiteral):
+    if isinstance(pattern, _F_lazy().DottedLiteral):
         # `case .PASS:` — Mojo's enum dispatch. Try to be permissive
         try:
             # Check if it's in a match context that might be resolvable
@@ -125,18 +136,18 @@ def match_pattern_kind(pattern, bound=frozenset()) -> str:
         except Exception:
             pass
         return "value"  # Try to treat as value
-    if isinstance(pattern, (F.ListExpr, F.TupleExpr, F.SetExpr)):
+    if isinstance(pattern, (_F_lazy().ListExpr, _F_lazy().TupleExpr, _F_lazy().SetExpr)):
         # Check if contains enum/call patterns - if so, might be allowed in some contexts
         try:
             elems = getattr(pattern, 'elements', []) or []
             # If all elements are CallExpr with DottedLiteral func (enum variants) or DottedLiteral, be more permissive
             has_complex = False
             for e in elems:
-                if isinstance(e, F.CallExpr):
-                    if isinstance(getattr(e, 'func'), F.DottedLiteral):
+                if isinstance(e, _F_lazy().CallExpr):
+                    if isinstance(getattr(e, 'func'), _F_lazy().DottedLiteral):
                         has_complex = True
                         break
-                elif isinstance(e, F.DottedLiteral):
+                elif isinstance(e, _F_lazy().DottedLiteral):
                     has_complex = True
                     break
             if has_complex:
@@ -144,13 +155,13 @@ def match_pattern_kind(pattern, bound=frozenset()) -> str:
         except Exception:
             pass
         return "value"
-    if isinstance(pattern, F.DictExpr):
+    if isinstance(pattern, _F_lazy().DictExpr):
         return "mapping pattern"
-    if isinstance(pattern, F.CallExpr):
+    if isinstance(pattern, _F_lazy().CallExpr):
         # Check if it's like .os(errno) style (func is DottedLiteral)
         try:
             func = getattr(pattern, 'func')
-            if isinstance(func, F.DottedLiteral):
+            if isinstance(func, _F_lazy().DottedLiteral):
                 return "value"  # Treat as value pattern
         except Exception:
             pass
@@ -166,7 +177,7 @@ def match_pattern_kind(pattern, bound=frozenset()) -> str:
         ):
             return "class pattern (type test)"
         return "class pattern"
-    if isinstance(pattern, F.BinaryOp):
+    if isinstance(pattern, _F_lazy().BinaryOp):
         if pattern.op == "as":
             return "as-binding"
         if pattern.op == "|":
@@ -279,19 +290,19 @@ def spelled(expr) -> str:
     does not have a shape for is named by its node type, which is the same
     fallback `_dotted` uses for a callee it cannot flatten.
     """
-    if isinstance(expr, F.StringLiteral):
+    if isinstance(expr, _F_lazy().StringLiteral):
         return repr(expr.value)
-    if isinstance(expr, F.IdentExpr):
+    if isinstance(expr, _F_lazy().IdentExpr):
         return expr.name
-    if isinstance(expr, F.MemberExpr):
+    if isinstance(expr, _F_lazy().MemberExpr):
         parts = []
         node = expr
-        while isinstance(node, F.MemberExpr):
+        while isinstance(node, _F_lazy().MemberExpr):
             parts.append(node.member)
             node = node.obj
         parts.append(spelled(node))
         return ".".join(reversed(parts))
-    if isinstance(expr, F.CallExpr):
+    if isinstance(expr, _F_lazy().CallExpr):
         callee = _flat_callee(expr)
         # **A call whose callee is a DOT — `cat().startswith("q")` — is spelled
         # through `spelled(node)` rather than named by its node type.** The
@@ -306,7 +317,7 @@ def spelled(expr) -> str:
         # `a.b().c` prints `a.b().c` rather than being flattened by
         # `_flat_callee`'s own rule (which would give `b` for a package path).
         func = getattr(expr, "func", None)
-        if isinstance(func, F.MemberExpr):
+        if isinstance(func, _F_lazy().MemberExpr):
             return f"{spelled(func)}(...)"
         # …and a call whose arguments are ALL KEYWORD is spelled with them.
         # `P(x=0, y=1)` is the shape a `case` class pattern arrives in
@@ -321,13 +332,13 @@ def spelled(expr) -> str:
             return "%s(%s)" % (callee, ", ".join(
                 "%s=%s" % (k, spelled(v)) for k, v in expr.kwargs))
         return f"{callee}(...)" if callee else f"{type(expr).__name__}(...)"
-    if isinstance(expr, F.IntLiteral):
+    if isinstance(expr, _F_lazy().IntLiteral):
         # The literal's VALUE, which is its spelling. Same reason as the
         # subscript arm below: a message that quotes `IntLiteral` instead of
         # `46` names the node's type rather than the thing the reader is
         # looking at.
         return str(expr.value)
-    if isinstance(expr, F.SliceExpr):
+    if isinstance(expr, _F_lazy().SliceExpr):
         # `a[1:3]`, not `SliceExpr`. A `del a[1:3]` target PARSES as a bare
         # `SliceExpr` (the subscript is the target's own shape, not a
         # `SubscriptExpr` with a slice index), so a refusal that quotes this
@@ -339,25 +350,25 @@ def spelled(expr) -> str:
         if step is not None:
             bounds.append(step)
         return (f"{spelled(expr.obj)}[{':'.join(spelled(b) for b in bounds)}]")
-    if isinstance(expr, F.SubscriptExpr):
+    if isinstance(expr, _F_lazy().SubscriptExpr):
         # `p[0]`, not `SubscriptExpr`. A subscript is the one non-name shape
         # whose spelling is both short and exact, and it is the shape a byte
         # read arrives as — so the diagnostic that explains `p[0] != "."` was
         # quoting `SubscriptExpr != '.'`, which names neither the expression
         # nor the byte.
-        if isinstance(expr.index, F.SliceExpr):
+        if isinstance(expr.index, _F_lazy().SliceExpr):
             return f"{spelled(expr.obj)}[...]"
         return f"{spelled(expr.obj)}[{spelled(expr.index)}]"
-    if isinstance(expr, (F.TupleExpr, F.ListExpr)):
+    if isinstance(expr, (_F_lazy().TupleExpr, _F_lazy().ListExpr)):
         # `(a, b)` / `[a, b]`, element by element.  Same reason as the two arms
         # above and the same defect it fixes: a message about a tuple target
         # that quotes `TupleExpr` names the parser's node type and not the line
         # the reader is looking at, and a target list is the one thing a refusal
         # about a tuple store most needs to show.
-        open_c, close_c = ("(", ")") if isinstance(expr, F.TupleExpr) else ("[", "]")
+        open_c, close_c = ("(", ")") if isinstance(expr, _F_lazy().TupleExpr) else ("[", "]")
         return (f"{open_c}{', '.join(spelled(e) for e in (getattr(expr, 'elements', None) or []))}"
                 f"{close_c}")
-    if isinstance(expr, F.DictExpr):
+    if isinstance(expr, _F_lazy().DictExpr):
         # `{"k": v}`, pair by pair.  A `case` mapping pattern arrives as a dict
         # display (`fire_compiler.py` parses `case {"k": v}:` as a plain
         # expression), so the refusal that names it has to be able to quote it;
@@ -367,22 +378,22 @@ def spelled(expr) -> str:
             "%s: %s" % (spelled(pair[0]), spelled(pair[1]))
             for pair in pairs
             if isinstance(pair, (tuple, list)) and len(pair) == 2)
-    if isinstance(expr, F.SetExpr):
+    if isinstance(expr, _F_lazy().SetExpr):
         return "{%s}" % ", ".join(
             spelled(e) for e in (getattr(expr, "elements", None) or []))
-    if isinstance(expr, F.DottedLiteral):
+    if isinstance(expr, _F_lazy().DottedLiteral):
         # `.PASS`, not `DottedLiteral`.  Same reason as the arms above and the
         # same reader: a refusal about a `case .PASS:` that quotes the node's
         # type names nothing the author wrote — the leading dot IS the spelling
         # that makes it type-relative, so dropping it makes the message read as
         # a plain name.
         return "." + str(getattr(expr, "path", "") or "")
-    if isinstance(expr, F.UnaryOp):
+    if isinstance(expr, _F_lazy().UnaryOp):
         # `*rest`, not `UnaryOp`.  A starred element of an assignment target is
         # a shape `__init__`'s inline refuses by name, so the refusal quotes it,
         # and `UnaryOp` tells the reader nothing they can act on.
         return f"{expr.op}{spelled(getattr(expr, 'operand', None))}"
-    if isinstance(expr, F.BinaryOp):
+    if isinstance(expr, _F_lazy().BinaryOp):
         # `a + b`, not `BinaryOp`.  The same defect as the arm above and for the
         # same reason: an arithmetic expression is the shape a `%s` conversion is
         # most often handed by accident (`printf("[%s]", 2 + 4)`), so the
@@ -398,15 +409,15 @@ def _flat_callee(call) -> str | None:
     A module call (`os.path.join`) and a value's method (`items.append`) both
     arrive as a dotted name; the backends tell them apart by asking whether the
     receiver is a local, not by looking at the spelling."""
-    func = call.func if isinstance(call, F.CallExpr) else call
-    if isinstance(func, F.IdentExpr):
+    func = call.func if isinstance(call, _F_lazy().CallExpr) else call
+    if isinstance(func, _F_lazy().IdentExpr):
         return func.name
     parts = []
     node = func
-    while isinstance(node, F.MemberExpr):
+    while isinstance(node, _F_lazy().MemberExpr):
         parts.append(node.member)
         node = node.obj
-    if parts and isinstance(node, F.IdentExpr):
+    if parts and isinstance(node, _F_lazy().IdentExpr):
         parts.append(node.name)
         return ".".join(reversed(parts))
     return None

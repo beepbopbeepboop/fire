@@ -7,7 +7,7 @@ that reads a name the parent has not bound on every path, binds a name the
 parent reads later, or calls a nested function; a remaining `NO` arm is the
 tool's own verdict that the arm cannot be moved, not a todo.
 
-This pins the done state of the 2026-11-14/15 split (GIR.md, "Stage 6, arms
+This pins the done state of the 2026-11-14/15 split (the GIR stage 6 "arms
 of the giant functions"): a fresh arm added to one of these functions, or one
 of the already-extracted arms inlined back, makes this test fail.  The split
 itself was verified by comparing generated C for a dump corpus byte for byte;
@@ -24,7 +24,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 TOOL = os.path.join(ROOT, 'tools', 'extract_arm.py')
 BACKEND = os.path.join(ROOT, 'mojo', 'backend_gimple')
 
-# (file, function) rows of GIR.md's "Stage 6, arms of the giant functions".
+# (file, function) rows of the GIR stage 6 "arms of the giant functions" sweep.
 PARENTS = [
     ('emit_methods.py', '_lower_dict_method'),
     ('emit_calls.py', '_lower_subscript'),

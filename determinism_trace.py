@@ -104,6 +104,42 @@ def note_str(s: str) -> int:
     return note(str_hash(s))
 
 
+_TEXT_ENABLED = None  # lazily resolved on first text_enabled() call
+
+
+def text_enabled() -> bool:
+    """True when MOJO_TRACE_TEXT requests the readable sidecar. Explicit `==`
+    comparisons for the same reason as `enabled()` (no tuple membership on the
+    self-hosted path)."""
+    global _TEXT_ENABLED
+    if _TEXT_ENABLED is None:
+        _v = os.environ.get('MOJO_TRACE_TEXT', '')
+        _TEXT_ENABLED = (_v == '1' or _v == 'true' or _v == 'True'
+                         or _v == 'yes' or _v == 'on')
+    return _TEXT_ENABLED
+
+
+def _text_file() -> str:
+    return os.environ.get('MOJO_TRACE_TEXT_FILE', '/tmp/mojo_trace_text.txt')
+
+
+def note_text(entropy: int, text: str) -> int:
+    """`note(entropy)`, plus, when MOJO_TRACE_TEXT is set, the readable
+    `text` appended to MOJO_TRACE_TEXT_FILE as `<iota> <text>` on the SAME
+    iota the hash stream used. `tools/selfhost_trace_diff.py` reads the two
+    together: the hash stream finds the first differing step, the text says
+    what each side logged there. `text` must be CONTENT (never an address),
+    like `entropy`."""
+    h = note(entropy)
+    if text_enabled():
+        try:
+            with open(_text_file(), 'a') as _f:
+                _f.write(f"{_iota} {text}\n")
+        except Exception:
+            pass
+    return h
+
+
 # Portability constants: keep the running hash strictly below 2**63 so that
 # `>>` is logical on BOTH sides, and avoid multiplication entirely. CPython
 # has arbitrary-precision ints (a `h * PRIME` is exact, then masked) while

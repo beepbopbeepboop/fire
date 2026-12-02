@@ -28,7 +28,9 @@ from fire_compiler import (py_tokenize, Parser, FunctionDef, StructDef,
 from mojo.middle import comptime as _comptime
 from mojo.middle.comptime import (eval_const, eval_const_bool_state, CONST_TRUE,
                                   CONST_FALSE, conforms_to, eval_const_int)
+from mojo.middle.comptime_fn import resolve_struct_aliases, resolve_fn_comptime_refs
 from gimple_codegen import _mojo_type
+from mojo.middle.exprtypes import _is_concrete_type_arg
 from mojo.middle.types import _body_builds_struct_tuple
 
 
@@ -279,6 +281,57 @@ def extract_fn_source(module_src: str, fn_name: str, arg_count: int | None = Non
     return candidates[0]
 
 
+def _arity_overload_clash(module_src: str, fn_name: str, tmpl: str) -> bool:
+    """Whether a DIFFERENT same-named generic in the same module can mangle to
+    the SAME symbol as `tmpl`'s instantiations.
+
+    `mangle` is a function of (name, {type-param: value}) only — the VALUE
+    ARITY of the call is not in the name. Two same-named overloads with the
+    SAME type-parameter names and DIFFERENT value-parameter arities therefore
+    produce the identical symbol for every shared type-arg set: `std/builtin/
+    sort`'s `sort(span)` and `sort(span, cmp_fn)` are both `sort[T, origin,
+    stable]`, so for `T=Int, origin=MutOrigin, stable=False` they are ONE
+    symbol — the moment the 1-arg instance's own body call elaborated (its
+    `sort[stable=False](span, _cmp_fn)` selects the 2-arg overload), the
+    translation unit declared the 2-arg instance's extern beside its own
+    1-arg definition and gcc failed with "too many arguments to function"
+    (measured 2026-11-20 on the sort single-unit chain). When such a sibling
+    exists, the caller folds `ArgC` into the type args so each arity mangles
+    to its own symbol — the same fold the variadic pack case already makes,
+    keyed on arity (never on the name: the plan is to disambiguate overloads
+    by arity, not to special-case `sort`)."""
+    try:
+        candidates = extract_fn_sources(module_src, fn_name)
+    except Exception:
+        return False
+    if len(candidates) < 2:
+        return False
+
+    def _shape(c):
+        try:
+            for s in Parser(py_tokenize(textwrap.dedent(c))).parse_module():
+                if isinstance(s, FunctionDef) and s.name == fn_name:
+                    n = len([1 for pn, _ in s.params
+                             if pn != 'self' and not pn.startswith('*')])
+                    return n, set(type_param_names(c))
+        except Exception:
+            return None
+    own = _shape(tmpl)
+    if own is None:
+        return False
+    own_arity, own_pnames = own
+    for c in candidates:
+        if c.strip() == tmpl.strip():
+            continue
+        other = _shape(c)
+        if other is None:
+            continue
+        other_arity, other_pnames = other
+        if other_arity != own_arity and other_pnames == own_pnames:
+            return True
+    return False
+
+
 def extract_overloads(module_src: str, fn_name: str):
     """All non-generic overloads of fn_name: list of (src, [param_mojo_types],
     ret_mojo_type), one per definition, by indentation."""
@@ -341,6 +394,24 @@ def type_param_names(template_src: str) -> list:
             if p.strip() and not _is_param_marker(p.strip())]
 
 
+def _partition_top_level_eq(param: str):
+    """`(head, '=', default)` split at the first `=` OUTSIDE any bracket, or
+    `(param, '', '')` when there is none. A bracket parameter's annotation can
+    itself carry a keyword: `origin: Origin[mut=mut] = MutOrigin` (std's
+    `Span`) splits at the `=` inside `Origin[...]` under a plain `partition`,
+    and the default then reads `mut]`. Every reader of a bracket-parameter head
+    splits through here so they cannot disagree about where the default starts."""
+    depth = 0
+    for i, ch in enumerate(param):
+        if ch in '([{':
+            depth += 1
+        elif ch in ')]}':
+            depth -= 1
+        elif ch == '=' and depth == 0:
+            return param[:i], '=', param[i + 1:]
+    return param, '', ''
+
+
 def type_param_defaults(template_src: str):
     """Map each bracket-parameter name that has a DEFAULT to that default's
     source text: `def size_of[type: AnyType, target: CompilationTarget =
@@ -367,9 +438,9 @@ def type_param_defaults(template_src: str):
     out = {}
     for p in split_top_level_commas(m.params):
         p = p.strip()
-        if not p or _is_param_marker(p) or '=' not in p:
+        head, eq, dflt = _partition_top_level_eq(p)
+        if not p or _is_param_marker(p) or not eq:
             continue
-        head, _, dflt = p.partition('=')
         out[head.split(':')[0].strip()] = dflt.strip()
     return out
 
@@ -422,7 +493,7 @@ def type_param_kinds(template_src: str):
         p = p.strip()
         if not p or _is_param_marker(p):
             continue
-        head = p.split('=', 1)[0].strip()
+        head = _partition_top_level_eq(p)[0].strip()
         _name, sep, annot = head.partition(':')
         # The annotation's own head: `List[T]` -> `List`, `Origin[mut=x]` ->
         # `Origin`, `Movable where …` -> `Movable`.
@@ -434,13 +505,19 @@ def type_param_kinds(template_src: str):
 
 _DEFAULT_INT = re.compile(r'^-?\d+$')
 _DEFAULT_TYPE_ROOT = re.compile(r'^([A-Z]\w*)\s*(?:\.|$)')
+#: A LEADING-DOT enum member (`address_space: AddressSpace = .GENERIC`), the
+#: spelling std's `Span` head uses. The member is capital-initial for the same
+#: reason a type is: Mojo's own convention, and the one this codebase's
+#: resolution already relies on. A lowercase member (`.lower`) is not provable
+#: — it is as likely a method reference — so it binds nothing.
+_DEFAULT_DOT_MEMBER = re.compile(r'^\.([A-Z]\w*)$')
 
 
 def _default_type_arg(default: str):
     """The concrete argument to substitute for a bracket parameter the caller
     did not supply, or None when its default does not name one we can prove.
 
-    Two shapes are provable, and both are exact rather than inferred:
+    Two shapes were provable first, and both are exact rather than inferred:
 
     * a literal — `copy: Bool = False`, `N: Int = 8192`, `offset: Int = 0`.
       The default IS the value; substituting it is the call the caller wrote.
@@ -452,6 +529,17 @@ def _default_type_arg(default: str):
       part: Mojo spells types with a capital, and this codebase's whole
       type-resolution machinery already depends on that convention.
 
+    A third shape is the ENUM-VALUE default, and it is the same leading-capital
+    rule applied one level down:
+
+    * a leading-dot enum member — `address_space: AddressSpace = .GENERIC` on
+      std's `Span` head. The dot is a member access on the enum the annotation
+      names, so the member's own name is what the stdlib spells when it writes
+      `AddressSpace.GENERIC` explicitly (`span.mojo`'s trait bounds), and it is
+      the concrete argument the instantiation carries. Only a capital-initial
+      member is provable; `.lower` is as likely a method reference, so it binds
+      nothing (`_DEFAULT_DOT_MEMBER`).
+
     Anything else binds NOTHING and the caller declines exactly as before —
     `element_type=_` (a wildcard), `origin_of()._mlir_origin` (a lowercase
     call), `words_en()` (a lowercase call). That discipline is the whole reason
@@ -462,6 +550,9 @@ def _default_type_arg(default: str):
         return None
     if _DEFAULT_INT.match(d) or d in ('True', 'False'):
         return d
+    m = _DEFAULT_DOT_MEMBER.match(d)
+    if m:
+        return m.group(1)
     m = _DEFAULT_TYPE_ROOT.match(d)
     return m.group(1) if m else None
 
@@ -557,11 +648,92 @@ def unbound_param_is_inferable(template_src: str, name: str) -> bool:
                      _argument_list_text(template_src)) is not None
 
 
-def bind_type_args(template_src: str, type_args):
+#: The origin aliases whose `mut` is fixed, and that value. `Origin[mut=mut]`
+#: is the only annotation a deduced `mut` is read from in the stdlib; a
+#: `MutOrigin`/`ImmOrigin` argument pins it, anything else leaves it unknown.
+_ORIGIN_ALIAS_MUT = {'MutOrigin': 'True', 'ImmOrigin': 'False'}
+_ORIGIN_MUT_ANNOT = re.compile(r'^\s*Origin\s*\[\s*mut\s*=\s*(\w+)\s*\]')
+
+
+def _deduce_prefix_from_rest(template_src: str, params, supplied, k: int):
+    """The full ordered args for a struct bracket that names ONLY the
+    parameters after its `//` separator, or None when a deduced one cannot be
+    read.
+
+    Mojo's `//` makes the leading `k` parameters deduced: a caller writes
+    `Span[Int, MutOrigin]`, never the `mut` that the origin implies. Each
+    deduced parameter is bound from an explicit argument whose parameter is
+    annotated `Origin[mut=<that deduced name>]`, through the origin alias's
+    fixed `mut` (`_ORIGIN_ALIAS_MUT`). A deduced parameter no argument pins
+    is refused, exactly as `complete_explicit_type_args` refuses it for
+    functions. Explicit arguments are never overridden by a deduction, and
+    the explicit list must fit the parameters after the `//`."""
+    rest = params[k:]
+    if len(supplied) > len(rest):
+        return None
+    annots = {}
+    for p in split_top_level_commas(mm.head_match(template_src).params):
+        p = p.strip()
+        if not p or _is_param_marker(p):
+            continue
+        head = _partition_top_level_eq(p)[0]
+        name, _colon, annot = head.partition(':')
+        annots[name.strip()] = annot
+    deduced = {}
+    for i, arg in enumerate(supplied):
+        m = _ORIGIN_MUT_ANNOT.match(annots.get(rest[i], ''))
+        mut_name = m.group(1) if m else None
+        if mut_name in params[:k] and arg.strip() in _ORIGIN_ALIAS_MUT:
+            value = _ORIGIN_ALIAS_MUT[arg.strip()]
+            if deduced.get(mut_name, value) != value:
+                return None  # two origins that disagree about one `mut`
+            deduced[mut_name] = value
+    defaults = type_param_defaults(template_src)
+    for p in params[:k]:
+        if p not in deduced:
+            # Nothing pins it: a provable default (`mut: Bool = True`) is the
+            # only other source, and absent that the bracket cannot bind.
+            d = _default_type_arg(defaults.get(p, ''))
+            if d is None:
+                return None
+            deduced[p] = d
+    return [deduced[p] for p in params[:k]] + list(supplied)
+
+
+def bind_type_args(template_src: str, type_args, *, full_prefix: bool = False):
     """{param: concrete} for a template's bracket parameters, filling any the
     caller did not supply from their DEFAULT (`type_param_defaults`). None when
     a parameter is missing and has no provable default, or when the template has
     no bracket parameters at all.
+
+    A `//` separator (`struct Span[mut: Bool, //, T, origin: Origin[mut=mut],
+    *, address_space: ...]`) makes the leading parameters DEDUCED, so a bracket
+    that is shorter than the full parameter list names only the parameters after
+    the `//`, and the deduced prefix is read from them (`_deduce_prefix_from_rest`).
+    A full-length list is taken as written, which is what the instance's own
+    mangled mentions spell. A list that already carries the prefix but omits a
+    trailing default (`[True, T, origin]` of four, which the alias evaluators
+    produce) is taken as written too when the deduction cannot read it: the
+    deduction cannot tell the two spellings apart by length, and its own answer
+    is refused when no argument pins the prefix, so the written positions stand
+    exactly as they did before the deduction existed. That fallback is still
+    only a guess about which spelling it got, so a caller that KNOWS its list
+    is a full prefix says so with `full_prefix` instead of relying on it.
+
+    `full_prefix` says the caller ALREADY wrote the deduced prefix: its list
+    starts at the template's first parameter and only trailing defaults are
+    absent. That is what the compiler's own alias expansion builds
+    (`elab_intu._struct_bind_args` fills an infer-only `mut: Bool` with `True`),
+    so re-deducing it reads the caller's first explicit argument as a
+    post-`//` argument and shifts every position one parameter right. Measured
+    on `struct S[mut: Bool, //, T, origin: Origin[mut=mut], forward: Bool =
+    True]`: the prefixed list `[True, MutOrigin, MutOrigin]` re-deduced to
+    `mut=True, T=True, origin=MutOrigin, forward=MutOrigin` — a silently WRONG
+    instantiation, not a refusal. On `_LinkedListIter` the shifted read could
+    not be read at all, and it was the take-as-written fallback above that
+    saved that path (gate job linked-list-struct-element-step4c,
+    `test_linked_list_struct_element_step4*`); the guess remains unsound for a
+    list a caller built itself, which is why that caller says so.
 
     Supplied arguments are taken POSITIONALLY — the same `zip` the caller
     already used — and only the trailing ones can come from a default, because
@@ -581,6 +753,26 @@ def bind_type_args(template_src: str, type_args):
     if not any(p.startswith('*') for p in params):
         if len(supplied) > len(params):
             supplied = supplied[:len(params)]
+    k = deduced_param_count(template_src)
+    if (k and not full_prefix and len(supplied) < len(params)
+            and not any(p.startswith('*') for p in params)):
+        # A SHORT bracket names only the parameters after `//`, so read the
+        # deduced prefix from its origin arguments. When that cannot be read,
+        # take the list AS WRITTEN — the positional rule every full-length
+        # caller already relies on. The two spellings are indistinguishable
+        # by length alone: `_struct_bind_args` (an internal alias evaluator)
+        # fills the `//` prefix itself and leaves the trailing default to the
+        # loop below, so `[True, T, origin]` for a 4-parameter struct is a
+        # PREFIXED list, not a short one. Re-deducing it duplicated the
+        # prefix and declined the instantiation, which is what turned
+        # LinkedList's `IteratorType` alias (and so every `__iter__` caller)
+        # back into an `int64_t` stub. That caller now passes `full_prefix=True`
+        # and never reaches this guess; the fallback below still covers every
+        # other shorter-than-full list, where the deduction is the only source
+        # of a prefix.
+        deduced = _deduce_prefix_from_rest(template_src, params, supplied, k)
+        if deduced is not None:
+            supplied = deduced
     defaults = type_param_defaults(template_src) if len(supplied) < len(params) else {}
     if _first_unbound_type_param(params, supplied, defaults) is not None:
         return None
@@ -637,10 +829,10 @@ def parse_bounds(template_src: str):
             # without this the bound read as the whole
             # 'CompilationTarget = CompilationTarget.current()' and every
             # conformance check silently degraded to "unknown trait, accept".
-            bound = bound.partition('=')[0]
+            bound = _partition_top_level_eq(bound)[0]
             bounds[name.strip()] = bound.strip() or None
         else:
-            bounds[p.partition('=')[0].strip()] = None
+            bounds[_partition_top_level_eq(p)[0].strip()] = None
     return bounds
 
 
@@ -1508,7 +1700,8 @@ def _constraint_implies_text(derived_text, base_text, trait_bases, cache):
     return _atom_implies(da, ba, trait_bases, cache)
 
 
-def _ancestors_with_paths(base_name, base_where, trait_bases, cache, path=None) -> list:
+def _ancestors_with_paths(base_name: str, base_where: str, trait_bases: dict,
+                         cache: dict, path: list = None) -> list:
     """[(ancestor, where_text, path_names)] for all reachable ancestors including
     base, preorder. An eager LIST, not a generator: this module is in the
     self-host closure, and a recursive `yield from` generator is one neither the
@@ -3055,6 +3248,8 @@ def inferred_ctype_is_specific(ctype) -> bool:
 
 _SCALAR_ANN_RE = re.compile(r'^Scalar\[\s*([^,\[\]]+)\s*\]$')
 _SIMD_ANN_RE = re.compile(r'^SIMD\[\s*([^,\[\]]+)\s*(?:,\s*([^,\[\]]+)\s*)?\]$')
+_SPAN_ANN_RE = re.compile(r'^Span\[\s*([^,\[\]]+?)\s*,\s*([^,\[\]]+?)\s*\]$')
+_LIST_MOJO_RE = re.compile(r'List\[(.+)\]')
 
 
 #: The dtype a literal of a proven Mojo scalar type binds. `Int` is the 64-bit
@@ -3062,7 +3257,7 @@ _SIMD_ANN_RE = re.compile(r'^SIMD\[\s*([^,\[\]]+)\s*(?:,\s*([^,\[\]]+)\s*)?\]$')
 _LITERAL_DTYPE = {'Int': 'Int64', 'UInt': 'UInt64', 'Float64': 'Float64'}
 
 
-def _unify_param_ann(ann, pnames, arg_ctype, arg_mojo=None) -> dict:
+def _unify_param_ann(ann, pnames: list, arg_ctype, arg_mojo=None) -> dict:
     """{type-param: concrete value} from unifying ONE parameter's declared type
     annotation against ONE argument's actual C type, or `{}` when the shape is
     not one we can prove.
@@ -3119,6 +3314,56 @@ def _unify_param_ann(ann, pnames, arg_ctype, arg_mojo=None) -> dict:
         # `Foo *` cannot say: a `Foo *` is equally a `Pointer[Foo]`.
         bound = arg_mojo if arg_mojo else c_to_mojo(arg_ctype)
         return {} if bound is None else {ann: bound}
+    # `Span[T, o]` <- a List. A `List[X]` is a `MojoList *` at runtime and its
+    # C type erases the element type `X`, so the element binds `T` ONLY from a
+    # Mojo type the caller proves (`arg_mojo == 'List[Int8]'`). Without that
+    # proof the parameter is declined, exactly as every other unprovable shape
+    # is. The origin binds to the erased origin (`ERASED_TYPE_ARG`), which is
+    # what the call's Span argument is. The stdlib's `sort[T, origin]`
+    # (`std/builtin/sort.mojo`) is the first template written this way.
+    # `Span[T, o]` <- a Span. A nested chain of Span-taking generics passes
+    # the SAME proven Span down the chain (`sort` calls `_sort` calls
+    # `_insertion_sort`, each with `span: Span[T, origin]`): the argument's
+    # C type is still the erased `Span *`, so the element/origin bind ONLY
+    # from a Mojo type the caller proves (`arg_mojo == 'Span[Int,
+    # MutOrigin]'` — read from the caller's own monomorphized parameter
+    # annotation). Both slots of the proven argument must be CONCRETE type
+    # arguments: a still-generic `Span[T, origin]` passing into another
+    # `Span[T, o]` is symbol-for-symbol and never converges, so it binds
+    # nothing, exactly as every other unprovable shape does. If the
+    # annotation's own origin slot is concrete, the proven argument must
+    # agree with it — a `Span[Int, MutOrigin]` is not a `Span[Int,
+    # ImmOrigin]`.
+    m = _SPAN_ANN_RE.match(ann)
+    if m and m.group(1) in pnames:
+        # A Span the caller carries in a BOXED slot (`List[Span[X, o]].pop()`
+        # lowers to an `int64_t` word) is still a Span: the proof is the
+        # caller's Mojo type, and the call site casts the word back to
+        # `Span *` (`emit_resolve._coerce_span_args`). Accepting only the
+        # `Span *` C type here declined exactly std.builtin.sort's
+        # `_quicksort`, whose `interval` is popped from a
+        # `List[Span[T, origin]]`.
+        if arg_ctype in ('Span *', 'int64_t'):
+            sp = _SPAN_ANN_RE.fullmatch((arg_mojo or '').strip())
+            if sp is None:
+                return {}
+            _x, _y = sp.group(1).strip(), sp.group(2).strip()
+            if not (_is_concrete_type_arg(_x) and _is_concrete_type_arg(_y)):
+                return {}
+            _ao = m.group(2).strip()
+            if _ao not in pnames and _ao != _y:
+                return {}
+            out = {m.group(1): _x}
+            if _ao in pnames:
+                out[_ao] = _y
+            return out
+        lst = _LIST_MOJO_RE.fullmatch((arg_mojo or '').strip())
+        if lst is None or arg_ctype != 'MojoList *':
+            return {}
+        out = {m.group(1): lst.group(1).strip()}
+        if m.group(2) in pnames:
+            out[m.group(2)] = ERASED_TYPE_ARG
+        return out
     # `Scalar[dtype]` and `SIMD[dtype, width]`. SIMD is erased to `int64_t`, so
     # an `int64_t` argument may be ANY SIMD value or a plain Int64: it binds
     # nothing. Any other scalar C type (`double`, `float`, `int32_t`) cannot be
@@ -3779,7 +4024,8 @@ class Elaborator:
 
     def elaborate_generic_call(self, module_src: str, fn_name: str, type_args, arg_count: int | None = None,
                                arg_ctypes=None, origin_module: str | None = None,
-                               generic_paths: dict | None = None) -> dict:
+                               generic_paths: dict | None = None,
+                               generic_struct_paths: dict | None = None) -> dict:
         """Instantiate `fn_name` for `type_args` (a list of concrete type strings)
         via the CAS. Returns a dict {symbol, object, ret, params, nested_objects}
         or None.
@@ -3787,6 +4033,15 @@ class Elaborator:
         `arg_count` (the call's actual argument count, when known) disambiguates
         same-named generic overloads distinguished only by arity (e.g.
         itertools.product's 2/3/4-iterable versions) — see extract_fn_source.
+
+        `generic_struct_paths` ({base: source path}) are the GENERIC STRUCTS
+        this template's own PARAMETER annotations mention, resolved by the
+        CALLER from the callee module's imports (it has the generator that
+        resolves module names, and this method does not). They are registered
+        on the isolated unit's generator so a `Span[Int, MutOrigin]` parameter
+        can be materialized there instead of erased to the builtin `Span *`
+        (part 5 of CODEGEN_prelude_sort_is_not_resolved), and are folded into
+        the unit's CAS key with their source digests.
 
         `generic_paths` ({name: source path}) are the generic functions the
         caller can see. A body that calls one of them is elaborated too, and the
@@ -3812,18 +4067,49 @@ class Elaborator:
         # producing a real argument-count mismatch at the other call site.
         # Fold the call arity into the instantiation identity so each arity
         # gets its own mangled symbol/cache entry.
-        if arg_count is not None and any(p.startswith('*') for p in params):
+        #
+        # Same fold for arity OVERLOADS that share a name and the same
+        # type-parameter names (`_arity_overload_clash`): without it the two
+        # `sort` overloads above collide on one symbol for the same type
+        # args, and the caller's own translation unit fails to compile the
+        # moment the sibling call elaborates.
+        if arg_count is not None and (
+                any(p.startswith('*') for p in params)
+                or _arity_overload_clash(module_src, fn_name, tmpl)):
             targs['ArgC'] = arg_count
         # Slice 6: a bounded type parameter must conform before we instantiate.
         check_bounds(module_src, tmpl, targs)
 
+        # A comptime reference to ANOTHER struct's members in the body
+        # (`FPUtils[dtype].integral_type`, `FPUtils[dtype].exponent_bias()` in
+        # the stdlib's _ldexp_impl) is folded to its concrete value HERE, the
+        # way the struct path folds the struct's own aliases
+        # (resolve_struct_aliases in elaborate_generic_struct): the
+        # monomorphized instance is its own translation unit with no definition
+        # of a struct the home module merely imports, so the reference left in
+        # the source reads as a zero word and the type derived from it erases
+        # to the wrong dtype — the `float << float` that stopped the
+        # _ldexp_impl family (bugs/CODEGEN_stdlib_syntax_six_files_red_
+        # after_2026_11_20_merges). Done on the template, before
+        # monomorphize_source, so the instantiation's own key and signature see
+        # the same text. A reference that cannot be decided stays as written.
+        tmpl = resolve_fn_comptime_refs(tmpl, targs, module_src)
+
         nested_objects: list = []
+        _, concrete = mm.monomorphize_source(tmpl, targs)
+        # The instance is its own compilation unit (see elaborate_generic_struct): it
+        # sees the names its home module imports, or a plain call to one of them
+        # (`rand(p)` from std.random in a generic's body) would bind to the C
+        # library's `rand` or to a weak stub.
+        _imports = (_instance_import_text(module_src, concrete)
+                    + _instance_comptime_text(module_src, concrete))
         mangled, obj, _hit, cpp_obj = mm.instantiate(tmpl, targs, gcc=self.gcc,
                                                      conformance_bases=_where_conformance_bases(module_src),
                                                      origin_module=origin_module,
                                                      generic_paths=generic_paths,
-                                                     links_out=nested_objects)
-        _, concrete = mm.monomorphize_source(tmpl, targs)
+                                                     links_out=nested_objects,
+                                                     import_text=_imports,
+                                                     generic_struct_paths=generic_struct_paths)
         ret, ptypes = _elab_signature(concrete, mangled)
         if ret is None:
             ret = mm.defined_return_ctype(mangled) or 'void'
@@ -3854,6 +4140,18 @@ class Elaborator:
         targs = bind_type_args(tmpl, type_args)
         if targs is None:
             return None
+        # A struct's `comptime` alias that a stdlib function computes (`comptime uint_type =
+        # _uint_type_of_width[bit_width_of[Self.dtype]()]()`) takes its value here, so the fields
+        # typed with it name the concrete dtype rather than staying erased. Done once on the
+        # template so the instance object, its signature and its cache key all see the same text.
+        tmpl = resolve_struct_aliases(tmpl, targs, module_src)
+        # The same folding for references in the struct's METHOD bodies
+        # (`FPUtils[Self.dtype].mantissa_width()`): the instance unit has no
+        # definition of the referenced struct either, so the reference is
+        # folded before monomorphization, where the home module's import map
+        # still locates it. resolve_struct_aliases covers only the struct's
+        # OWN `Self.<alias>` members; this covers every other struct mention.
+        tmpl = resolve_fn_comptime_refs(tmpl, targs, module_src)
         # Slice 6: a bounded type parameter must conform before we instantiate.
         check_bounds(module_src, tmpl, targs)
         _validate_align_decorators_for_struct(module_src, tmpl, struct_name, targs)
@@ -3877,12 +4175,18 @@ class Elaborator:
         # The instance is its own compilation unit: it sees the names its home module
         # imports, or a call to one of them (`mulhi` from std.gpu.intrinsics in a
         # method body) would bind to a weak stub that fails at run time.
-        _imports = _instance_import_text(module_src, concrete)
+        _imports = (_instance_import_text(module_src, concrete)
+                    + _instance_comptime_text(module_src, concrete))
+        # The objects THIS instance's own methods call (a struct method whose
+        # parameter/annotation materialized another generic struct): the `.o`
+        # only declares them, so the caller must link them too.
+        _deps: list = []
         mangled, obj, _hit, cpp_obj = mm.instantiate(tmpl, targs, gcc=self.gcc,
                                                      nested_defs=nested_defs,
                                                      renames=renames,
                                                      conformance_bases=_where_conformance_bases(module_src),
-                                                     import_text=_imports)
+                                                     import_text=_imports,
+                                                     links_out=_deps)
         fields, methods, anns = _struct_layout_anns(_imports + concrete, mangled)
         # `symbols`: what the TU ACTUALLY defined (`nm`). The caller registers
         # its externs and its `func_return_types` keys from this rather than
@@ -3895,7 +4199,8 @@ class Elaborator:
         symbols = sorted(_defined_symbols(obj)) if obj else []
         return {'name': mangled, 'fields': fields, 'methods': methods,
                 'anns': anns, 'object': obj, 'cpp_object': cpp_obj,
-                'symbols': symbols}
+                'symbols': symbols, 'nested_objects': _deps,
+                'deferred_asserts': mm.deferred_asserts(mangled)}
 
     def elaborate_generic_struct_inferred(self, module_src: str, struct_name: str,
                                           arg_ctypes) -> dict:
@@ -3978,9 +4283,18 @@ class Elaborator:
     def elaborate_generic_call_inferred(self, module_src: str, fn_name: str, arg_ctypes,
                                         origin_module: str | None = None,
                                         arg_mojo_types=None,
-                                        generic_paths: dict | None = None) -> dict:
+                                        generic_paths: dict | None = None,
+                                        generic_struct_paths: dict | None = None) -> dict:
         """Like elaborate_generic_call but infers the type args from the call
-        argument C types (slice 2): `box(42)` with no explicit `[Int64]`."""
+        argument C types (slice 2): `box(42)` with no explicit `[Int64]`.
+
+        `generic_struct_paths` is threaded through unchanged. It was DROPPED here
+        at first, which is why every INFERRED generic instance got none while a
+        bracketed one got them — measured: `_insertion_sort` (a bare sibling
+        call inside the sort instance's TU) instantiated with `gsp=None` while
+        `sort`/`_quicksort` got `{'Span': 'span.mojo'}`. Without it that unit
+        never registers `Span`, so `span.as_ref()` composes the builtin
+        `Span_as_ref` and the sort silently does nothing."""
         tmpl = extract_fn_source(module_src, fn_name, arg_count=len(arg_ctypes),
                                  arg_ctypes=arg_ctypes)
         if tmpl is None:
@@ -3993,7 +4307,8 @@ class Elaborator:
                                                arg_count=len(arg_ctypes),
                                                arg_ctypes=arg_ctypes,
                                                origin_module=origin_module,
-                                               generic_paths=generic_paths)
+                                               generic_paths=generic_paths,
+                                               generic_struct_paths=generic_struct_paths)
         except ConformanceError:
             # A conformance failure inferred from an ERASED argument type is
             # a fact about this codegen's C representation, not about the
@@ -4549,7 +4864,28 @@ def _instance_import_text(module_src: str, body_src: str) -> str:
 
 
 def _module_import_lines(module_src: str) -> list:
-    """The module's top-level import statements (see `_module_import_text`)."""
+    """The module's top-level import statements (see `_toplevel_statements`)."""
+    out = []
+    for text in _toplevel_statements(module_src):
+        if not re.match(r'^(from|import)\s', text):
+            continue
+        if not re.match(r'^from\s+\.', text):
+            out.append(text)
+    return out
+
+
+def _toplevel_statements(module_src: str) -> list:
+    """Every top-level STATEMENT of `module_src`, as source text — one entry per
+    statement, starting at column 0, with a statement whose brackets stay open
+    kept whole.
+
+    One reader for the two textual scans an isolated instance's source text is
+    built from (the module's imports, and its foldable module `comptime`
+    constants): both must ignore lines inside a triple-quoted string, and both
+    must see only statements that START at column 0 — an indented line belongs
+    to a body, and a body's imports/comptime declarations are not the module's.
+    A trailing `\\` continuation is not handled; no stdlib module uses one for
+    a statement this file reads."""
     out = []
     lines = module_src.splitlines()
     in_doc = False
@@ -4563,17 +4899,87 @@ def _module_import_lines(module_src: str) -> list:
         if in_doc:
             i += 1
             continue
-        if re.match(r'^(from|import)\s', line):
-            stmt = [line]
-            if '(' in line and ')' not in line:
-                while i + 1 < len(lines) and ')' not in lines[i]:
-                    i += 1
-                    stmt.append(lines[i])
-            text = '\n'.join(stmt)
-            if not re.match(r'^from\s+\.', text):
-                out.append(text)
+        if not line or line[:1].isspace():
+            i += 1
+            continue
+        stmt = [line]
+        while _open_bracket_depth('\n'.join(stmt)) > 0 and i + 1 < len(lines):
+            i += 1
+            stmt.append(lines[i])
+        out.append('\n'.join(stmt))
         i += 1
     return out
+
+
+def _open_bracket_depth(text: str) -> int:
+    """How many `(`, `[` or `{` `text` leaves unclosed. Brackets inside a
+    comment or a string are counted as brackets: the only readers are textual
+    statement scans over module-level source, where an unbalanced bracket
+    inside a string is not a shape any stdlib module has, and under-counting
+    would silently split a statement in half."""
+    depth = 0
+    for ch in text:
+        if ch in '([{':
+            depth += 1
+        elif ch in ')]}':
+            depth -= 1
+    return depth
+
+
+#: A top-level `comptime NAME [: Type] = <value>` declaration. The `(?!=)`
+#: tail keeps `==` out; the name is read for the mention test.
+_TOPLEVEL_COMPTIME_RE = re.compile(
+    r'^comptime\s+([A-Za-z_]\w*)\s*(?::[^=]*)?=(?!=)\s*(.*)$')
+
+
+def _module_comptime_lines(module_src: str, body_src: str) -> list:
+    """The home module's top-level FOLDABLE `comptime NAME = <value>`
+    declarations that `body_src` mentions, as source text.
+
+    An isolated instance is its own translation unit: it holds the template's
+    own body and the module's imports, and nothing else. So a module-level
+    `comptime` constant the body reads (`std/builtin/sort.mojo`'s
+    `insertion_sort_threshold`) reached codegen as an UNDECLARED name and every
+    read of it emitted `(int64_t)0  /* ct param or undeclared */` — the
+    `len < 32` small-sort branch of `_quicksort` was dead. Splicing the
+    declaration into the unit makes it take the SAME route a module constant
+    takes in an ordinary module: module_gen's top-level `ComptimeVarStmt` scan
+    folds it into `gen._comptime_vals` and the IdentExpr read answers its
+    value.
+
+    Only declarations whose value FOLDS with no other binding are spliced
+    (`eval_const` over the parsed node), so the unit never gains a name whose
+    value this file cannot state, and a generic comptime alias (one with
+    bracket parameters) is left out — it is a template, not a value.
+    """
+    out = []
+    for text in _toplevel_statements(module_src):
+        m = _TOPLEVEL_COMPTIME_RE.match(text)
+        if not m:
+            continue
+        name = m.group(1)
+        if not re.search(r'(?<![\w.])%s(?!\w)' % re.escape(name), body_src):
+            continue
+        try:
+            stmts = Parser(py_tokenize(text + '\n')).parse_module()
+        except Exception:
+            continue
+        if len(stmts) != 1 or not isinstance(stmts[0], ComptimeVarStmt):
+            continue
+        if getattr(stmts[0], 'comptime_params', None):
+            continue
+        if eval_const(stmts[0].value, {}) is None:
+            continue
+        out.append(text)
+    return out
+
+
+def _instance_comptime_text(module_src: str, body_src: str) -> str:
+    """`_module_comptime_lines` as the source-text PRELUDE an instance's unit
+    takes, or ''. Empty when the body reads no foldable module constant, which
+    is every instance whose key and text must stay exactly as they were."""
+    lines = _module_comptime_lines(module_src, body_src)
+    return ('\n'.join(lines) + '\n\n') if lines else ''
 
 
 def _module_import_text(module_src: str) -> str:
@@ -4581,27 +4987,6 @@ def _module_import_text(module_src: str) -> str:
     parenthesised import spanning lines is kept whole). Relative imports are left
     out: an instance is compiled without a file path, so they cannot resolve.
     Lines inside a triple-quoted string (a docstring) are not statements."""
-    out = []
-    lines = module_src.splitlines()
-    in_doc = False
-    i = 0
-    while i < len(lines):
-        line = lines[i]
-        if line.count('"""') % 2 == 1:
-            in_doc = not in_doc
-            i += 1
-            continue
-        if in_doc:
-            i += 1
-            continue
-        if re.match(r'^(from|import)\s', line):
-            stmt = [line]
-            if '(' in line and ')' not in line:
-                while i + 1 < len(lines) and ')' not in lines[i]:
-                    i += 1
-                    stmt.append(lines[i])
-            text = '\n'.join(stmt)
-            if not re.match(r'^from\s+\.', text):
-                out.append(text)
-        i += 1
+    out = [t for t in _module_import_lines(module_src)
+           if not re.match(r'^from\s+\.', t)]
     return ('\n'.join(out) + '\n\n') if out else ''
