@@ -29,3 +29,54 @@ Reproduce one program: `python3 tools/pydiff.py tools/pydiff_corpus/funcs/NAME.p
 | WRONG | `37_enumerate_zip_unpack.py` | 4 | `1 ann` | `0 ann` |
 
 Status: open, re-measured 2026-12-02 (`python3 tools/pydiff.py tools/pydiff_corpus`): 20 program(s) in this theme still differ (CRASH 4, WRONG 16). The `min/` theme is now empty and its doc was deleted; `pow(int, int)` (an integer in Python, a double through libc `pow`) and scalar `min`/`max` with a float argument were fixed in the same round. Next step: group the remaining programs by their first differing construct and fix one group per round, as before.
+
+## Status 2026-12-02: subpart 1 landed (tuple sort keys and min/max of tuples and strings)
+
+- A tuple- or list-valued `key=` was appended to the key list by address (the int branch of
+  `_build_sort_keys`), so the sort kept allocation order. It is now appended as the container
+  under the nested kind `'l'` (`mojo_list_append_list_key`), which the comparator orders
+  elementwise. Fixes `10_sorted_key_lambda_ints`, `12_sort_tuples_key`, `13_sort_objects_key`,
+  `40_sort_stable_multikey`.
+- `min`/`max` of one list ordered by raw word: a string or tuple list compared by address. The
+  call site now passes the element kind (`mojo_min_kinded` / `mojo_max_kinded`) for tuple and
+  string lists, and the runtime uses the same comparator as the sort.
+- Corpus OK 204 (from 198) with no regression. `test_gimple_runner` 708/0 (new case
+  `gimple_sort_tuple_key_and_max_tuples`), `test_gimple` 481/0, header census 923, lint and
+  pydiff ratchet pass, `stdlib-syntax` passes.
+- Still open in this class: `06-09` lambdas (a lambda stored in a variable, list, or dict, and a
+  lambda default), `11` (`sorted(words, key=lambda w: w[-1:])` and the CRASH), `15`, `16`, `17`,
+  `18`, `23`-`37` (generator and closure shapes).
+
+## Open subpart 2: a lambda parameter receiving None through an indirect call
+
+`06_lambda_in_variable.py`: `is_zero = lambda x: x == 0; is_zero(None)` prints `True` (CPython
+`False`). The call goes through a function value, so no call site in the module tells the
+compiler that `x` can be `None`; the argument reaches the lambda as the word 0. The same
+construct is behind `07` (`ops[3](7, 0)` returns `None`) and `08`, `09`, `16`, `17`, `34`, `35`.
+Design needed before writing code: a function value's parameters are tagged when any use of
+the value passes a `None` or a bool or int literal (evidence over every `apply(...)`-style call
+of a lambda), or every indirect call boxes its arguments by kind. Decide which, then implement.
+
+## Subpart 2 attempt (2026-12-02): reverted, with the constraints it hit
+
+Tried: lifted lambda parameters annotated `object` (tagged words, as the `object` parameter
+decision does), each argument of a call through a function value boxed by kind, and the
+`None` / identity arms made to read dynamic-word parameters. Results before reverting:
+`06_lambda_in_variable` OK, `39_pipeline_compose` kept OK only after boxing was limited to
+None, bool and double; corpus neutral otherwise.
+
+Why it was reverted (measured, not guessed):
+- A lambda parameter annotated `object` receives a double as raw bits in a dynamic word, and
+  `sorted(xs, key=lambda x: x)` on doubles then orders the bits as integers
+  (`gimple_sorted_nested_and_double_key` fails). A dynamic parameter must keep the double box.
+- Boxing None at a call through a function value boxes it for a NAMED function too: a
+  `def f(x)` with a reference-typed parameter received the box and printed `0`
+  (`gimple_parser_shaped_node_list_none_returns`). A named function used as a value has a
+  typed ABI, so the call site cannot know the callee's ABI.
+
+What a correct design needs: a function value's callee must be known to take tagged words.
+Options, to decide before coding: (a) an adapter per named function used as a value, which
+unboxes its arguments by its declared types, so every function value has the tagged ABI; or
+(b) a distinct value kind for lambdas (a different helper for lambda values only), so named
+functions keep their ABI. (a) is the general fix; (b) is narrower. Either is a subpart of its
+own; the attempt's patch is kept outside the repo.
