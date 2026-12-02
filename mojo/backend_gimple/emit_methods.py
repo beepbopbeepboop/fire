@@ -3262,11 +3262,25 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
     _mrt = getattr(gen, '_method_returns_generator', None)
     if _mrt:
         _mret_api = _mrt.get((struct_name, method))
+    _mret_call_word = False
     if _mret_api is not None:
         ret_type = 'MojoGenerator *'
+        # THE CALLEE'S EMITTED SIGNATURE IS A WORD, not a pointer. A method
+        # whose body is `return cls._gen(...)` (A3) ends in
+        # `mojo_gen_note_a3(handle, kind)`, which returns the handle as an
+        # `int64_t`, so the definition is `int64_t m(...)`. Declaring the CALL
+        # temp as `MojoGenerator *` made the assignment an implicit
+        # int-to-pointer conversion gcc refuses ("invalid conversion in gimple
+        # call", the c-analyzer `info.py` declaration family): call into a word
+        # and cast, which is what the same call does on the class-value path.
+        _mret_call_word = True
     if gimple_ctypes.TypeLattice.is_void(ret_type):
         return gen._void_call(mangled, arg_pairs)
-    t = gen._call_expr(ret_type, mangled, arg_pairs)
+    if _mret_call_word:
+        _w = gen._call_expr('int64_t', mangled, arg_pairs)
+        t = gen._cast('MojoGenerator *', _w)
+    else:
+        t = gen._call_expr(ret_type, mangled, arg_pairs)
     if _mret_api is not None:
         gen._generator_var_api[t] = _mret_api
         gen._actual_types[t] = 'MojoGenerator *'
@@ -10360,9 +10374,21 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node) -> tuple
     _mrt = getattr(gen, '_method_returns_generator', None)
     if _mrt:
         _mret_api = _mrt.get((struct_name, method))
+    _mret_call_word = False
     if _mret_api is not None:
         ret_type = 'MojoGenerator *'
-    t = gen._call_expr(ret_type, mangled, all_arg_pairs)
+        # The callee's emitted signature is a WORD — its body ends in
+        # `mojo_gen_note_a3(...)`, which returns the handle as an `int64_t` —
+        # so call into a word and cast, exactly as the class-value path does.
+        # Assigning the word straight to a `MojoGenerator *` temp is the
+        # implicit int-to-pointer conversion gcc refuses ("invalid conversion
+        # in gimple call"), which is the c-analyzer `info.py` family.
+        _mret_call_word = True
+    if _mret_call_word:
+        _gw = gen._call_expr('int64_t', mangled, all_arg_pairs)
+        t = gen._cast('MojoGenerator *', _gw)
+    else:
+        t = gen._call_expr(ret_type, mangled, all_arg_pairs)
     # Stage 5c: a METHOD whose return slot is a scalar beside `None`
     # (`_gmp_collect_boxed_return_names`) returns the tagged word, exactly as a
     # free function in `_ret_may_hold_mixed` does. Mark the result so a caller

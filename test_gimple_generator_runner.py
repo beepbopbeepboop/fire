@@ -8966,6 +8966,21 @@ def main():
         print(v)
 """, "10\n12\n14\n")
 
+    # The runtime's METHOD generator constructors stopped at m3, while
+    # `MAX_GEN_SLOTS` is 12 parameters INCLUDING the receiver. A method
+    # generator with five or more slots therefore lowered and then failed at
+    # LINK on `__mojo_gen_new_m4` (measured on the c-analyzer
+    # `Declarations.__find`, 2026-12-01). Five slots: self + four.
+    test_generator_stdout("generator_method_with_five_slots_links", """\
+class C:
+    def gen(self, a: Int, b: Int, c: Int, d: Int):
+        yield a + b + c + d
+
+def main():
+    for v in C().gen(1, 2, 3, 4):
+        print(v)
+""", "10\n")
+
     # Pop-time shape discrimination for a heterogeneous / tagged-union
     # `stack` value model: a list holding both scalar elements and nested
     # tuples, drained with `.pop()`, each popped value discriminated with

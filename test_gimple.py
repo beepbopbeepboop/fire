@@ -402,6 +402,75 @@ def main() raises:
         _PASS += 1
 
 
+def test_dotted_base_does_not_graft_a_later_local_class():
+    """`class K(enum.Enum)` beside this module's own `class Enum`.
+
+    `bases` keeps the TRAILING name (deliberate: it is what makes
+    `commondialog.Dialog` resolve), so before `base_qualifiers` the compiled
+    inheritance merge could not tell `enum.Enum` from a local `Enum` and
+    grafted the LOCAL class's methods onto K. Measured on
+    `Tools/c-analyzer/c_parser/info.py`: `KIND` gained `Enum`'s
+    `_as_row`/`_data_as_row`/`__init__`, which are emitted as `info_Enum__*`,
+    while every class-table entry named `info_KIND__*` — 38 gcc errors, then
+    the same family in the importer's class table.
+
+    Both directions are pinned: the dotted base is NOT merged with the local
+    class, and a base name this module does not define still merges (the
+    tkinter `commondialog.Dialog` shape). `bases` itself is unchanged, because
+    `_gmi_transform_enum_classes` reads it to recognise an enum.
+    """
+    global _PASS, _FAIL
+    name = 'dotted_base_does_not_graft_a_later_local_class'
+    from fire_compiler import py_tokenize, Parser, StructDef
+    import gimple_codegen as gc
+    problems = []
+
+    own = Parser(py_tokenize(
+        "import enum\n"
+        "class K(enum.Enum):\n"
+        "    A = 1\n"
+        "class Enum:\n"
+        "    def inherited(self):\n"
+        "        return 7\n")).parse_module()
+    sds = [st for st in own if isinstance(st, StructDef)]
+    by = {st.name: st for st in sds}
+    k = by['K']
+    if k.base_qualifiers != ['enum.Enum']:
+        problems.append(f"K's base is spelled as {k.base_qualifiers!r}, not "
+                        f"['enum.Enum'] — the qualifier was lost at parse time")
+    if k.bases != ['Enum']:
+        problems.append(f"K's bases changed to {k.bases!r}; the trailing name "
+                        f"is what enum detection and name-based dispatch read")
+    gc._merge_struct_inheritance(sds, {'K', 'Enum'})
+    if any(getattr(m, 'name', '') == 'inherited' for m in k.methods):
+        problems.append("K inherited the LOCAL Enum.inherited, so a dotted "
+                        "base was resolved against this module's own class")
+
+    # …and the direction that must keep merging: a dotted base whose trailing
+    # name this module does NOT define is the imported class (tkinter's
+    # `class _Dialog(commondialog.Dialog)`), and its members must still come
+    # through.
+    base = Parser(py_tokenize(
+        "class Dialog:\n"
+        "    def show(self):\n"
+        "        return 1\n")).parse_module()
+    mine = Parser(py_tokenize(
+        "class _Dialog(commondialog.Dialog):\n"
+        "    def go(self):\n"
+        "        return 2\n")).parse_module()
+    b_sds = [st for st in base if isinstance(st, StructDef)]
+    m_sds = [st for st in mine if isinstance(st, StructDef)]
+    gc._merge_struct_inheritance(m_sds + b_sds, {'_Dialog'})
+    if not any(getattr(mm, 'name', '') == 'show' for mm in m_sds[0].methods):
+        problems.append("an imported dotted base stopped merging: _Dialog did "
+                        "not inherit Dialog.show")
+
+    if problems:
+        raise AssertionError('; '.join(problems))
+    print(f"PASS  {name}")
+    _PASS += 1
+
+
 def test_preseeded_ast_struct_tables_match_the_dataclasses():
     """Every hardcoded self-host AST struct table (`module_gen`'s
     `_gmp_preseed_ast_struct_tables`) lists EXACTLY its dataclass's fields, in the
@@ -17204,6 +17273,8 @@ main()
 
     _run_isolated(test_prelude_sort_without_import_runs_the_real_sort,
                   'prelude_sort_without_import_runs_the_real_sort')
+    _run_isolated(test_dotted_base_does_not_graft_a_later_local_class,
+                  'dotted_base_does_not_graft_a_later_local_class')
     _run_isolated(test_preseeded_ast_struct_tables_match_the_dataclasses,
                   'preseeded_ast_struct_tables_match_the_dataclasses')
     _run_isolated(test_span_param_binds_only_from_a_proven_list,

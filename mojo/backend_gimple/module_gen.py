@@ -6363,7 +6363,11 @@ def _gmp_emit_generator_cpp_units(self) -> None:
             for _cattr_gname in sorted(self._cpp_class_attr_refs):
                 _cattr_ctype = self._global_var_types.get(_cattr_gname, 'int64_t')
                 _cattr_ctype = _cattr_ctype.replace('_Bool', 'bool')
-                cpp_parts.append(f'extern {_cattr_ctype} {_cattr_gname};')
+                # `extern "C"`: the .c/.ci side DEFINES these globals with C
+                # linkage, so a plain `extern` here names a C++-mangled symbol
+                # and fails at link.
+                cpp_parts.append(
+                    f'extern "C" {_cattr_ctype} {_cattr_gname};')
             cpp_parts.append('')
         if self._cpp_struct_method_refs:
             cpp_parts.append('/* Extern declarations for struct methods')
@@ -7409,18 +7413,22 @@ def _gmp_generator_returning_methods(self, stmts: list) -> None:
                                     break
                             if not bad and api is not None:
                                 self._method_returns_generator[mk] = api
-                                self.func_return_types[f"{recv_name}_{m.name}"] = 'MojoGenerator *'
-                                self.func_return_types[f"{decl}_{m.name}"] = 'MojoGenerator *'
-                                try:
-                                    mangled = self._struct_method_csym(recv_name, m.name, '')
-                                    self.func_return_types[mangled] = 'MojoGenerator *'
-                                except Exception:
-                                    pass
-                                try:
-                                    mangled = self._struct_method_csym(decl, m.name, '')
-                                    self.func_return_types[mangled] = 'MojoGenerator *'
-                                except Exception:
-                                    pass
+                                # …and the SIGNATURE table is deliberately NOT
+                                # told `MojoGenerator *`. Such a method's body
+                                # ends in `mojo_gen_note_a3(handle, kind)`, whose
+                                # value is an `int64_t`, so its emitted
+                                # definition IS `int64_t m(...)`. Claiming a
+                                # pointer here made `_emit_call`'s return
+                                # reconciliation (emit_infra) see a mismatch and
+                                # emit a SECOND call into a `MojoGenerator *`
+                                # temp — `MojoGenerator * _t14; _t14 =
+                                # info_X__render_item(...)` — an implicit
+                                # int-to-pointer conversion gcc refuses
+                                # ("invalid conversion in gimple call", 74 of
+                                # them in the c-analyzer `info.py` chain). The
+                                # api above is what a consumer needs to know the
+                                # word holds a generator; the word type is what
+                                # the call site and the definition must agree on.
                                 _chg = True
                 if not _chg:
                     break
@@ -14213,6 +14221,9 @@ def _gmp_preseed_ast_struct_tables(self, _pseed_claimed: bool) -> None:
             'bases': 'MojoList *',
             # Parallel to `bases`: (base_name, where_text) per positional base.
             'base_constraints': 'MojoList *',
+            # Parallel to `bases`: the base list AS SPELLED (`enum.Enum`).
+            # Read by the compiled path's `_merge_struct_inheritance`.
+            'base_qualifiers': 'MojoList *',
             'keywords': 'MojoList *',
             # `where_clause` is the same shape as FunctionDef's (None / one
             # expression / a list) and takes the same boxed word.
@@ -16781,7 +16792,8 @@ def gen_module_impl(self, stmts: list):
                 _out.append(_frame_stmt)
         return _out
 
-    all_struct_defs = (_flatten_resolved_conditionals(stmts)
+    _own_struct_stmts = _flatten_resolved_conditionals(stmts)
+    all_struct_defs = (_own_struct_stmts
                        + (_flatten_resolved_conditionals(imported_stmts)
                           if (self.do_imports or self.link_imports) else []))
     self._struct_bases = {s.name: list(getattr(s, 'bases', None) or [])
@@ -16833,7 +16845,16 @@ def gen_module_impl(self, stmts: list):
         _all_stmts_for_rp.extend(imported_stmts or [])
     _check_rp_origin(_all_stmts_for_rp, _all_struct_def_nodes)
     _check_copy_move_synth(_all_struct_def_nodes, _all_trait_def_nodes)
-    _merge_struct_inheritance(all_struct_defs)
+    # `own_names`: which of these this MODULE declares. `all_struct_defs` also
+    # carries the imported structs, and the merge must keep resolving a dotted
+    # base to an imported one (`class _Dialog(commondialog.Dialog):` in
+    # tkinter/filedialog.py). Without the distinction, `class K(enum.Enum)`
+    # beside the module's own `Enum` would either keep grafting the LOCAL class
+    # on (the c-analyzer defect) or stop resolving the imported one.
+    _own_struct_names = {_as_str(_as_structdef_node(_s).name)
+                         for _s in _own_struct_stmts
+                         if isinstance(_s, StructDef)}
+    _merge_struct_inheritance(all_struct_defs, _own_struct_names)
     # Post-merge: read back, per dataclass struct, the merged-layout names
     # CPython's synthesized __init__/__match_args__ does NOT take a
     # positional parameter for. The provenance is recorded in

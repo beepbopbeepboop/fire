@@ -3932,7 +3932,20 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
         # Mojo wrapper that shares a name with a value-returning libc symbol
         # reached via external_call — so the caller's explicit ret_type wins.
         if fn_ret != ret_type and not gimple_ctypes.TypeLattice.is_void(fn_ret):
-            imported_ret = fn_ret
+            # A GENERATOR entry is a representational claim, not a signature:
+            # the handle travels as one `int64_t` word (`mojo_gen_note_a3`
+            # returns it), and a method that merely RETURNS a generator call
+            # is emitted `int64_t m(...)`. A caller that already emits that
+            # call into a WORD must not have it re-emitted into a
+            # `MojoGenerator *` temp — that is `MojoGenerator * _t14; _t14 =
+            # info_X__render_item(...)`, an implicit int-to-pointer conversion
+            # gcc refuses ("invalid conversion in gimple call"; 74 of them in
+            # the c-analyzer `info.py` chain). The other direction is kept:
+            # a caller asking for the pointer over a word-typed entry still
+            # gets the word call and the coercion.
+            if not (gimple_ctypes.TypeLattice.is_generator(_as_str(fn_ret))
+                    and gimple_ctypes.TypeLattice.is_int_word(_as_str(ret_type))):
+                imported_ret = fn_ret
     if result_var and imported_ret and imported_ret != ret_type:
         call_tmp = gen._new_temp(imported_ret)
         note_call_result(gen, _as_str(call_tmp), fname)
@@ -4462,7 +4475,16 @@ def _char_to_cstr(gen, typ: str, val: str, transient: bool = False, word_ok: boo
         # content key outright rather than pooling it, because it is a repr
         # walker's heap string and not a pool block.
         if word_ok and (gimple_ctypes.TypeLattice.ends_in_star(typ) or gimple_ctypes.TypeLattice.is_voidp(typ)):
-            word = gen._new_val('int64_t', f'(int64_t)(intptr_t){val}')
+            # ONE cast, not `(int64_t)(intptr_t)`: a GIMPLE-tagged body's
+            # assignment RHS accepts a single cast and rejects a NESTED one
+            # ("expected expression before '(' token" at the inner cast,
+            # measured on `a = (int64_t)(intptr_t)p;` and on
+            # `a = (int64_t)(void *)p;`, while `a = (int64_t)p;` compiles).
+            # The two-step spelling is fine as a call ARGUMENT, which is why
+            # the same idiom elsewhere in this file is not affected. Same bits
+            # on LP64, and `_cast` is the one place a C representation change
+            # is spelled.
+            word = gen._cast('int64_t', val)
             key = gen._call_expr('char *', 'mojo_cstr_or_int_str',
                                  [('int64_t', word)])
             gen._cstr_key_src[key] = word

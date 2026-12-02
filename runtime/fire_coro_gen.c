@@ -224,6 +224,28 @@ int64_t __mojo_gen_new_m2(int64_t body, int64_t self, int64_t a1, int64_t a2)
 int64_t __mojo_gen_new_m3(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3)
 { int64_t a[4] = { self, a1, a2, a3 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 4, 1); }
 
+/* Method slots 4..11: MAX_GEN_SLOTS is 12 parameters INCLUDING the
+   receiver, so a method generator may ask for m11. Only m0..m3 were
+   defined, and a method generator with five or more slots lowered fine
+   and then failed at LINK on `__mojo_gen_new_m4` (measured on the
+   c-analyzer `Declarations.__find`, 2026-12-01). */
+int64_t __mojo_gen_new_m4(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4)
+{ int64_t a[5] = { self, a1, a2, a3, a4 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 5, 1); }
+int64_t __mojo_gen_new_m5(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5)
+{ int64_t a[6] = { self, a1, a2, a3, a4, a5 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 6, 1); }
+int64_t __mojo_gen_new_m6(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6)
+{ int64_t a[7] = { self, a1, a2, a3, a4, a5, a6 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 7, 1); }
+int64_t __mojo_gen_new_m7(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7)
+{ int64_t a[8] = { self, a1, a2, a3, a4, a5, a6, a7 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 8, 1); }
+int64_t __mojo_gen_new_m8(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8)
+{ int64_t a[9] = { self, a1, a2, a3, a4, a5, a6, a7, a8 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 9, 1); }
+int64_t __mojo_gen_new_m9(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8, int64_t a9)
+{ int64_t a[10] = { self, a1, a2, a3, a4, a5, a6, a7, a8, a9 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 10, 1); }
+int64_t __mojo_gen_new_m10(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8, int64_t a9, int64_t a10)
+{ int64_t a[11] = { self, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 11, 1); }
+int64_t __mojo_gen_new_m11(int64_t body, int64_t self, int64_t a1, int64_t a2, int64_t a3, int64_t a4, int64_t a5, int64_t a6, int64_t a7, int64_t a8, int64_t a9, int64_t a10, int64_t a11)
+{ int64_t a[12] = { self, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11 }; return mgen_new_impl((void (*)(int64_t))(uintptr_t)body, a, 12, 1); }
+
 /* Called from inside the body (via __c) to read a stashed argument. */
 int64_t
 __mojo_gen_arg(int64_t coro, int64_t idx)

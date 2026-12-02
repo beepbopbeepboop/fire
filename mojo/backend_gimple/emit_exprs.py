@@ -4715,8 +4715,12 @@ def _lower_container_ord_refusal(gen, op, lkind, rkind, lt, rt) -> tuple[str, st
         "'%s' not supported between instances of '%s' and '%s'"
         % (op, _lt, _rt)))
     gen._emit_call('void', '', 'mojo_raise_type_error', [('char *', _msg)])
-    _t = gen._new_temp('_Bool')
-    build.assign(gen, f'{_t}', f'0')
+    # `_new_val`, NOT `_new_temp` + `assign(..., '0')`: a GIMPLE-tagged body
+    # rejects a bare integer literal assigned to `_Bool` ("non-trivial
+    # conversion in 'integer_cst'"), and `_new_val` is the one place that
+    # knows the cast its own literal needs. Measured on the c-analyzer
+    # `info.py` chain, `Function.__gt__`'s `return NotImplemented` arm.
+    _t = gen._new_val('_Bool', '0')
     return '_Bool', _t
 
 

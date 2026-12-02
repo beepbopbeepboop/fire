@@ -760,7 +760,8 @@ STRING_POOL_BASE = 10000
 # Type system helpers
 # ---------------------------------------------------------------------------
 
-def _merge_struct_inheritance(all_struct_defs: list) -> None:
+def _merge_struct_inheritance(all_struct_defs: list,
+                              local_struct_names=None) -> None:
     """`struct Child(Base1, Base2):` — Python-style class inheritance.
     Mutates each StructDef with `.bases` in place so `.fields`/`.methods`
     become the fully-merged view (base fields/methods first, in declaration
@@ -792,6 +793,20 @@ def _merge_struct_inheritance(all_struct_defs: list) -> None:
     # MojoList *` at `s.methods = inherited + s.methods`).
     def resolve(sdef0):
         sdef = _as_structdef_node(sdef0)
+        if getattr(sdef, '_inheritance_merged', False):
+            # ALREADY MERGED — by the module that OWNS this struct, in its own
+            # `gen_module_impl`. The same StructDef object reaches an importer's
+            # `all_struct_defs`, and re-running the merge there is not
+            # idempotent: `inherited + sdef.methods` appends the inherited
+            # methods a second time, and — worse — the importer re-decides the
+            # base rule with ITS own name set, so an imported `class K(M.Enum)`
+            # whose `Enum` is a class of ITS module got merged with the local
+            # one after the owner had correctly skipped it. Measured on
+            # `Tools/c-analyzer/c_parser/info.py` through
+            # `parser/__init__.py`: the struct merged three times (own pass 6
+            # methods, then 38, then 38) and the class tables referenced
+            # `info_KIND__as_row`/`info_KIND___init__`, which no unit defines.
+            return
         _sn = _as_str(sdef.name)
         if _sn in resolved:
             return
@@ -801,10 +816,49 @@ def _merge_struct_inheritance(all_struct_defs: list) -> None:
             return
         merged_fields = []
         merged_methods = {}
-        for base_name in _bases:
+        # Parallel to `bases`; entry i is base i AS SPELLED (`enum.Enum`).
+        _quals = getattr(sdef, 'base_qualifiers', None) or []
+        for _bi, base_name in enumerate(_bases):
             base = by_name.get(_as_str(base_name))
             if base is None:
                 continue
+            # A base whose SPELLING says it is not this module's local class.
+            # Two shapes, both measured on `Tools/c-analyzer/c_parser/info.py`:
+            #
+            #   * DOTTED — `class KIND(enum.Enum)` beside this module's own
+            #     `class Enum(TypeDeclaration)`. `bases` keeps the trailing
+            #     name for `commondialog.Dialog`'s sake, so the merge used to
+            #     take the LOCAL `Enum` and graft its methods onto KIND; the
+            #     inherited methods are emitted under their defining struct
+            #     (`info_Enum__*`) while every call from KIND's own classmethods
+            #     names `info_KIND__*`, which is 38 gcc errors ("implicit
+            #     declaration ... did you mean `info_Enum__...`").
+            #   * DEFINED LATER — a bare base naming a struct that comes after
+            #     the derived one. Python binds a base at class-creation time,
+            #     so that name resolves to a NameError at runtime and can never
+            #     be this module's class; merging it invents an inheritance the
+            #     source does not have.
+            #
+            # Only the LOCAL MERGE is skipped: `bases` keeps the name, so
+            # `_gmi_transform_enum_classes`'s `is_enum` test and everything
+            # else that reads `bases` are unchanged.
+            #
+            # `local_struct_names` is which of `all_struct_defs` this
+            # MODULE declares
+            # (`all_struct_defs` also carries the imported ones, and a dotted
+            # base naming an imported struct is the tkinter `commondialog.Dialog`
+            # case, which must keep merging). None means "no answer available",
+            # and then nothing is skipped — the pre-existing behaviour.
+            _spelled = _as_str(_quals[_bi]) if _bi < len(_quals) else _as_str(base_name)
+            _is_own = (local_struct_names is None
+                       or _as_str(base_name) in local_struct_names)
+            if _is_own:
+                if '.' in _spelled:
+                    continue
+                _base_line = getattr(base, 'line', 0) or 0
+                _this_line = getattr(sdef, 'line', 0) or 0
+                if _base_line and _this_line and _base_line >= _this_line:
+                    continue
             base = _as_structdef_node(base)
             resolve(base)
             merged_fields.extend(base.fields)
@@ -816,6 +870,7 @@ def _merge_struct_inheritance(all_struct_defs: list) -> None:
         inherited = [m for name, m in sorted(merged_methods.items()) if name not in own_names]
         sdef.fields = merged_fields + sdef.fields
         sdef.methods = inherited + sdef.methods
+        sdef._inheritance_merged = True
         # An in-place AST mutation, so `_walk_ast`'s memo — keyed on node
         # identity, and therefore blind to "this node now reaches more
         # children than when it was last walked" — must not be able to answer

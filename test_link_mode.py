@@ -2068,8 +2068,10 @@ def test_failed_import_attempt_does_not_poison_later_spelling() -> bool:
     ((int64_t,int64_t,char*)) while the real definition is
     `parser__regexes__ind_0f1876` — implicit declaration plus seven
     dangling toplevels in the generated C (the fixed tree unifies all 35
-    `_ind` references on 0f1876; see build/remes/r16fix3.log and
-    bugs/hard/COMPILE_FAIL_Tools_c-analyzer_c_parser_parser___init__.md).
+    `_ind` references on 0f1876; see build/remes/r16fix3.log. The whole file
+    that exposed it, `Tools/c-analyzer/c_parser/parser/__init__.py`, now
+    compiles AND LINKS (2026-12-01) — the guard-poisoning fix below is one of
+    the pieces that got it there).
 
     The fix (mojo/backend_gimple/emit_resolve.py, `_compile_imported_module`
     except handler) snapshots the attempt's guard entries, its

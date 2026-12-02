@@ -904,6 +904,17 @@ class StructDef:
     # base is unconditional. Kept separate so readers of `bases` (names only)
     # are unchanged.
     base_constraints: list = field(default_factory=list)
+    # Parallel to `bases`: the base list AS SPELLED, one entry per base —
+    # `enum.Enum` for `class K(enum.Enum):`, `Enum` for a bare `class K(Enum):`.
+    # `bases` keeps the TRAILING name only (deliberate: it is what makes
+    # `commondialog.Dialog` resolve), which throws the qualifier away and makes
+    # `enum.Enum` indistinguishable from this module's own `Enum`. The compiled
+    # inheritance merge needs the distinction (see
+    # `gimple_codegen._merge_struct_inheritance`): a DOTTED base names another
+    # module's class, and a base defined LATER in the same file cannot be a
+    # base at all (Python binds bases at class-creation time). Read by that
+    # merge only; every name reader still uses `bases`.
+    base_qualifiers: list = field(default_factory=list)
     # Keyword arguments in the class/struct base list, e.g.
     # `class M(TypedDict, extra_items=bool, closed=True):` (PEP 728/692).
     # Each entry is (name, value_expr).  The parser used to consume and
@@ -5779,6 +5790,7 @@ class Parser:
         # consumers that need them (e.g. TypedDict/PEP 728) can read them.
         bases = []
         base_constraints = []
+        base_qualifiers = []
         class_keywords = []
         if self._peek().kind == "LPAREN":
             self._advance()
@@ -5794,7 +5806,19 @@ class Parser:
                     break
                 if t.kind == "COMMA" and depth == 1:
                     self._advance(); expect_name = True; continue
-                if depth == 1 and expect_name and t.kind == "NAME":
+                # A `KW` token is a qualifier root when the next token is a
+                # DOT: `class KIND(enum.Enum)` — `enum` is in `_KEYWORDS` (the
+                # enum DECLARATION keyword), so it lexes as KW and this branch
+                # skipped it, losing the qualifier and leaving `bases` /
+                # `base_qualifiers` as if the source had written bare `Enum`.
+                # That is the c-analyzer KIND/Enum confusion: `Enum` is also a
+                # class in that file, and the compiled merge then grafted the
+                # local one on. Only a KW followed by DOT is taken, so a real
+                # keyword in the base list is still not a base NAME.
+                if (depth == 1 and expect_name
+                        and (t.kind == "NAME"
+                             or (t.kind == "KW"
+                                 and self._peek(1).kind == "DOT"))):
                     nxt = self._peek(1)
                     is_kwarg = nxt.kind in ("ASSIGN", "EQUAL") or (
                         nxt.kind == "OP" and nxt.value == "=")
@@ -5824,10 +5848,12 @@ class Parser:
                     # compiled struct from the imported commondialog
                     # module) — see COMPILE_FAIL_tkinter_filedialog.
                     last_name = t.value
+                    _base_parts = [t.value]
                     self._advance()
                     while self._peek().kind == "DOT" and self._peek(1).kind == "NAME":
                         self._advance()  # consume DOT
                         last_name = self._peek().value
+                        _base_parts.append(last_name)
                         self._advance()  # consume NAME
                     where_text = ""
                     # Conditional conformance: `Trait where conforms_to(T, X)`
@@ -5838,6 +5864,7 @@ class Parser:
                         where_text = _expr_constraint_text(where_expr)
                     bases.append(last_name)
                     base_constraints.append((last_name, where_text))
+                    base_qualifiers.append(".".join(_base_parts))
                     expect_name = False
                     continue
                 self._advance()
@@ -6043,6 +6070,7 @@ class Parser:
                          comptime_member_wheres=comptime_member_wheres,
                          bases=bases,
                          base_constraints=base_constraints,
+                         base_qualifiers=base_qualifiers,
                          keywords=class_keywords,
                          bracket_params=bracket_params,
                          type_param_names=type_param_names,

@@ -1588,6 +1588,23 @@ def _cpp_expr_static_ctype(gen, e):
         return _dt
     if isinstance(e, gimple_ctypes.StringLiteral):
         return 'char *'
+    if (isinstance(e, gimple_ctypes.MemberExpr)
+            and isinstance(e.obj, gimple_ctypes.IdentExpr)
+            and gen._cpp_declared is not None):
+        # A FIELD read off a struct-pointer local (`srcinfo->filename`): the
+        # receiver's declared struct names the field's C type, which the
+        # assignment path needs to convert a `char *` into a
+        # `_cpp_str_word_polymorphic_locals` word local. Only a pointer FIELD
+        # is answered, and only off a DECLARED receiver — a struct this unit
+        # does not know stays None, the conservative answer this function
+        # documents.
+        _mt = gen._cpp_declared.get(e.obj.name)
+        if isinstance(_mt, str) and gimple_ctypes.TypeLattice.ends_in_star(_mt):
+            _mfields = gen.struct_field_types.get(_mt[:-2].strip()) or {}
+            _mft = _mfields.get(e.member)
+            if isinstance(_mft, str) and gimple_ctypes.TypeLattice.ends_in_star(_mft):
+                return _mft
+        return None
     if isinstance(e, gimple_ctypes.BinaryOp) and e.op in ('and', 'or'):
         # `a or b` / `a and b` yields one of its OPERANDS, so when both
         # operands have the SAME static ctype the result has that ctype too
@@ -5780,6 +5797,17 @@ def _cpx_call_ident(gen, e) -> Ex:
         gen._cpp_ctor_struct_names.add(fname)
         class_attrs = gen._class_attrs.get(fname, {})
         field_map = gen.struct_field_types.get(fname, {})
+        # …and every global this seed READS is registered with the preamble's
+        # `extern "C"` block. Without that the constructor lambda names
+        # `_classattr_<Struct>_<attr>` in a translation unit that never
+        # declared it ("use of undeclared identifier", the c-analyzer
+        # `SourceInfo._ready` family) — the ordinary read paths register
+        # themselves, a construction default did not.
+        for _ca_name, _ca_gname in sorted(class_attrs.items()):
+            if (_ca_name in field_map
+                    and field_map[_ca_name] == gen._global_var_types.get(
+                        _ca_gname, field_map[_ca_name])):
+                gen._cpp_class_attr_refs.add(_ca_gname)
         attr_inits = ''.join(
             f" _t->{gimple_ctypes._safe_field(aname)} = {gname};"
             for aname, gname in sorted(class_attrs.items())
@@ -8889,6 +8917,17 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             and gimple_ctypes.TypeLattice.is_word_value(_decl_t)):
         return [_cpp_assign_line(ex_text(cpp_name), _cpp_call_ex('_mj_w', [val]), indent)]
     _acast = _cpp_assign_cast_type(gen, val)
+    if _acast is None:
+        # The emitted TEXT names no type, but the NODE can: a member read off
+        # a declared struct pointer (`filename = srcinfo->filename`, where
+        # `filename` is a `_cpp_str_word_polymorphic_locals` word) is a
+        # `char *`, and storing it unconverted is C++'s "incompatible pointer
+        # to integer conversion". Pointer fields only — a `double` field into a
+        # word local must keep its own conversion.
+        _sc = _cpp_expr_static_ctype(gen, s.value)
+        if (isinstance(_sc, str)
+                and gimple_ctypes.TypeLattice.ends_in_star(_sc)):
+            _acast = _sc
     if (_acast is None and isinstance(s.value, gimple_ctypes.IdentExpr)
             and gen._cpp_declared is not None):
         # a pointer-typed local / parameter assigned into a word-typed local
