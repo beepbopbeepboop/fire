@@ -10728,6 +10728,21 @@ static int _slot_eq(int64_t x, int64_t y, int ea, int eb, char ka, char kb)
     }
 }
 
+/* Does this list's per-slot kinds row hold more than one kind? A uniform
+ * row restates what a call site's element-type code already says; a mixed
+ * one is the only case where the row carries information the code cannot. */
+static int _kinds_mixed(MojoList *l)
+{
+    const char *k = mojo_list_get_kinds(l);
+    if (!k || l->len < 2) return 0;
+    char first = k[0] ? k[0] : MOJO_KIND_INT;
+    for (int64_t i = 1; i < l->len; i++) {
+        char c = k[i] ? k[i] : MOJO_KIND_INT;
+        if (c != first) return 1;
+    }
+    return 0;
+}
+
 int mojo_list_eq(MojoList *a, MojoList *b, int ea, int eb)
 {
     if (a == b) return 1;                    /* the same storage: equal */
@@ -10736,9 +10751,23 @@ int mojo_list_eq(MojoList *a, MojoList *b, int ea, int eb)
      * they are never equal, so the marker decides (see mojo_mark_as_tuple). */
     if (mojo_is_tuple(a) != mojo_is_tuple(b)) return 0;
     if (a->len != b->len) return 0;
+    /* A HETEROGENEOUS list's per-slot kinds row is the precise answer for
+     * each slot and outranks the call site's single element-type code for
+     * the whole list: `make_pair(0, "") == (0, "")` compared False because
+     * the returned tuple carried the joined 'char *' code (STR) for every
+     * slot, and strcmp on the int slot 0 is not "equal". A UNIFORM row says
+     * nothing the site's code does not already say, and preferring it broke
+     * `b'ab'.split(b'b') == [b'a', b'']` (the split list's row says 'p'
+     * where the call site correctly says BYTES), so only a mixed row is
+     * consulted per slot — `_slot_eq`'s own MOJO_EQ_UNKNOWN arm then derives
+     * each slot's code from that slot's kind. */
+    int mixed_a = _kinds_mixed(a), mixed_b = _kinds_mixed(b);
     for (int64_t i = 0; i < a->len; i++) {
-        if (!_slot_eq(a->data[i], b->data[i], ea, eb,
-                      mojo_list_slot_kind(a, i), mojo_list_slot_kind(b, i)))
+        char ka = mojo_list_slot_kind(a, i);
+        char kb = mojo_list_slot_kind(b, i);
+        int eaa = (mixed_a && ka) ? MOJO_EQ_UNKNOWN : ea;
+        int ebb = (mixed_b && kb) ? MOJO_EQ_UNKNOWN : eb;
+        if (!_slot_eq(a->data[i], b->data[i], eaa, ebb, ka, kb))
             return 0;
     }
     return 1;
@@ -11060,6 +11089,125 @@ void mojo_format_words_extend(MojoList *dst, MojoList *src)
     }
 }
 
+/* Resolve one format template's FIELD NAME to its argument word.
+ *
+ * `name` is the field text before any `!`/`:` (`0`, `name`, and — since
+ * `{0[0]}` / `{o.real}` are real CPython syntax that this template engine
+ * used to reject with "Replacement index out of range" — also `0[0]`,
+ * `0[-1]`, `name[key]` and `value.real`). The BASE is resolved exactly as
+ * before (auto index, digit index, keyword), then each accessor is applied
+ * left to right. A container argument arrives as a kind-'l' box (see
+ * `_format_arg_word`), so the list/dict behind it is `bx->bits`.
+ *
+ * Sets *found to 0 when the base or an index is missing; the caller raises
+ * the same messages CPython does. */
+static int64_t _fmt_field_value(const char *name, size_t nlen,
+                                MojoList *args, MojoDict *kwargs,
+                                int64_t auto_idx, int *found)
+{
+    *found = 0;
+    const char *base_end = name;
+    while (base_end < name + nlen && *base_end != '[' && *base_end != '.')
+        base_end++;
+    size_t blen = (size_t)(base_end - name);
+    int64_t w = 0;
+    if (blen == 0) {
+        if (args && auto_idx < mojo_list_len(args)) { w = mojo_list_get_int(args, auto_idx); *found = 1; }
+    } else if (name[0] >= '0' && name[0] <= '9') {
+        int64_t idx = 0;
+        for (size_t k = 0; k < blen; k++) idx = idx * 10 + (name[k] - '0');
+        if (args && idx < mojo_list_len(args)) { w = mojo_list_get_int(args, idx); *found = 1; }
+    } else {
+        char *nm = strndup(name, blen);
+        if (kwargs && mojo_dict_contains(kwargs, nm)) { w = mojo_dict_get_int(kwargs, nm); *found = 1; }
+        free(nm);
+    }
+    if (!*found) return 0;
+    const char *a = base_end;
+    const char *limit = name + nlen;
+    while (a < limit) {
+        /* The container behind a kind-'l' box. */
+        int64_t obj = mojo_is_boxed(w) ? ((MojoBox *)(uintptr_t)w)->bits : w;
+        if (*a == '[') {
+            const char *rb = a + 1;
+            const char *re = rb;
+            while (re < limit && *re != ']') re++;
+            char *key = strndup(rb, (size_t)(re - rb));
+            if (mojo_is_registered_list(obj)) {
+                MojoList *L = (MojoList *)(uintptr_t)obj;
+                int64_t idx = strtoll(key, NULL, 10);
+                if (idx < 0) idx += L->len;
+                if (idx < 0 || idx >= L->len) { free(key); *found = 0; return 0; }
+                /* boxed read: a heterogeneous list keeps each slot's kind,
+                 * so a str element renders as the string, not its address */
+                w = mojo_list_get_boxed(L, idx);
+            } else if (mojo_is_registered_dict(obj)) {
+                MojoDict *D = (MojoDict *)(uintptr_t)obj;
+                if (!mojo_dict_contains(D, key)) { free(key); *found = 0; return 0; }
+                w = mojo_dict_get_boxed(D, key);
+            } else {
+                free(key); *found = 0; return 0;
+            }
+            free(key);
+            a = (re < limit) ? re + 1 : re;
+        } else if (*a == '.') {
+            const char *re = a + 1;
+            while (re < limit && *re != '.' && *re != '[') re++;
+            char *attr = strndup(a + 1, (size_t)(re - a - 1));
+            if (strcmp(attr, "real") == 0) {
+                /* int.real / float.real / bool.real is the value itself */
+            } else if (strcmp(attr, "imag") == 0) {
+                w = 0;
+            } else if (strcmp(attr, "numerator") == 0 || strcmp(attr, "denominator") == 0) {
+                if (strcmp(attr, "denominator") == 0) w = 1;
+            } else {
+                free(attr); *found = 0; return 0;
+            }
+            free(attr);
+            a = re;
+        } else {
+            break;
+        }
+    }
+    return w;
+}
+
+/* `{w:{f}}`: a replacement field INSIDE a format spec. Expand each nested
+ * `{...}` to the rendered argument, so `"{:^{w}}".format(w=5)` and
+ * `"{x:{a}{b}}".format(a='>', b=5)` reach `_fmt_apply_spec` as literal text.
+ * One level, which is every nested spec in the corpus; a deeper one is left
+ * as written rather than misread. */
+static char *_fmt_expand_spec(const char *spec, size_t slen, MojoList *args,
+                              MojoDict *kwargs, int64_t auto_idx)
+{
+    char *out = malloc(slen + 1);
+    size_t len = 0;
+    for (size_t i = 0; i < slen; ) {
+        if (spec[i] == '{') {
+            const char *re = spec + i + 1;
+            while (re < spec + slen && *re != '}') re++;
+            if (re < spec + slen) {
+                int found = 0;
+                int64_t w = _fmt_field_value(spec + i + 1, (size_t)(re - (spec + i + 1)),
+                                             args, kwargs, auto_idx, &found);
+                if (found) {
+                    char *v = _fmt_render_word(w, 0);
+                    size_t vl = strlen(v);
+                    out = realloc(out, len + vl + (slen - (size_t)(re - spec)) + 2);
+                    memcpy(out + len, v, vl);
+                    len += vl;
+                    free(v);
+                    i = (size_t)(re - spec) + 1;
+                    continue;
+                }
+            }
+        }
+        out[len++] = spec[i++];
+    }
+    out[len] = '\0';
+    return out;
+}
+
 char *mojo_str_format_words(char *tmpl, MojoList *args, MojoDict *kwargs)
 {
     if (!tmpl) return strdup("");
@@ -11075,8 +11223,17 @@ char *mojo_str_format_words(char *tmpl, MojoList *args, MojoDict *kwargs)
         if (p[0] == '}' && p[1] == '}') { _FMT_PUT("}", 1); p += 2; continue; }
         if (*p != '{') { _FMT_PUT(p, 1); p++; continue; }
         const char *q = p + 1;
-        const char *end = strchr(q, '}');
-        if (!end) { free(out); mojo_raise_value_error("Single '{' encountered in format string"); return NULL; }
+        /* The field's closing brace: a NESTED replacement inside the spec
+         * (`{w:{f}}`) opens an inner brace that its own `}` closes, so the
+         * first `}` is not the end when a nested field is open. */
+        const char *end = q;
+        int depth = 0;
+        while (*end) {
+            if (*end == '{') depth++;
+            else if (*end == '}') { if (depth == 0) break; depth--; }
+            end++;
+        }
+        if (!*end) { free(out); mojo_raise_value_error("Single '{' encountered in format string"); return NULL; }
         const char *name_end = q;
         while (name_end < end && *name_end != '!' && *name_end != ':') name_end++;
         char conv = 0;
@@ -11089,25 +11246,23 @@ char *mojo_str_format_words(char *tmpl, MojoList *args, MojoDict *kwargs)
             spec = name_end + 1;
         }
         size_t nlen = (size_t)(name_end - q);
-        int64_t w = 0;
         int found = 0;
-        if (nlen == 0) {
-            if (args && auto_idx < mojo_list_len(args)) { w = mojo_list_get_int(args, auto_idx); found = 1; }
-            auto_idx++;
-        } else if (q[0] >= '0' && q[0] <= '9') {
-            int64_t idx = 0;
-            for (size_t k = 0; k < nlen; k++) idx = idx * 10 + (q[k] - '0');
-            if (args && idx < mojo_list_len(args)) { w = mojo_list_get_int(args, idx); found = 1; }
-        } else {
-            char *nm = strndup(q, nlen);
-            if (kwargs && mojo_dict_contains(kwargs, nm)) { w = mojo_dict_get_int(kwargs, nm); found = 1; }
-            if (!found) { free(out); mojo_raise_key_error(nm); return NULL; }
-            free(nm);
+        int64_t w = _fmt_field_value(q, nlen, args, kwargs, auto_idx, &found);
+        if (nlen == 0) auto_idx++;
+        if (!found) {
+            free(out);
+            if (nlen > 0 && !(q[0] >= '0' && q[0] <= '9')) {
+                char *nm = strndup(q, nlen);
+                mojo_raise_key_error(nm);
+                free(nm);
+            } else {
+                mojo_raise_index_error("Replacement index out of range for positional args tuple");
+            }
+            return NULL;
         }
-        if (!found) { free(out); mojo_raise_index_error("Replacement index out of range for positional args tuple"); return NULL; }
         char *val;
         size_t slen = (size_t)(end - spec);
-        if (slen > 0 && conv == 0) {
+        if (slen > 0 && conv == 0 && memchr(spec, '{', slen) == NULL) {
             /* A spec goes to the same engine an f-string uses, chosen by the
              * kind the word carries: a double box, a string, or an integer. */
             char *sp = strndup(spec, slen);
@@ -11118,7 +11273,13 @@ char *mojo_str_format_words(char *tmpl, MojoList *args, MojoDict *kwargs)
         } else {
             if (!mojo_boxed_is_str(w) && mojo_is_boxed(w)) val = mojo_repr_boxed(w);
             else val = _fmt_render_word(w, conv);
-            val = _fmt_apply_spec(val, spec, slen, !mojo_boxed_is_str(w));
+            if (slen > 0 && memchr(spec, '{', slen) != NULL) {
+                char *sp = _fmt_expand_spec(spec, slen, args, kwargs, auto_idx);
+                val = _fmt_apply_spec(val, sp, strlen(sp), !mojo_boxed_is_str(w));
+                free(sp);
+            } else {
+                val = _fmt_apply_spec(val, spec, slen, !mojo_boxed_is_str(w));
+            }
         }
         _FMT_PUT(val, strlen(val));
         free(val);

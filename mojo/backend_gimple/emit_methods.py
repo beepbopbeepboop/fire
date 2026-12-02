@@ -8393,6 +8393,18 @@ def _format_arg_word(gen, at: str, av: str) -> str:
         # a double travels as a box so the runtime can apply `:.2f` to it
         return gen._rt_call('int64_t', 'mojo_box_from_double',
                             [gen._cast('double', av)])
+    if gimple_ctypes.TypeLattice.is_list(at):
+        # A list/tuple travels as a REAL container (a kind-'l' box): the
+        # runtime renders it exactly as the str() form did, and an INDEXED
+        # field (`"{0[0]} {0[1]}".format(["zero", "one"])`) can reach its
+        # elements. Stringifying here lost the container, and `{0[0]}`
+        # parsed the bracket text as digits and raised IndexError.
+        return gen._call_expr('int64_t', 'mojo_box_from_list',
+                              [('MojoList *', av)])
+    if gimple_ctypes.TypeLattice.is_dict(at):
+        # A dict is a registered pointer the runtime already recognises; its
+        # own word keeps `{0[key]}` indexable and its repr correct.
+        return gen._cast('int64_t', av)
     if not gimple_ctypes.TypeLattice.is_cstr(at):
         at, av = 'char *', gen._stringify_value(at, av)
     _l = gen._ensure_local('char *', av)

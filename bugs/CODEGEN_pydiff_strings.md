@@ -7,12 +7,28 @@ Reproduce one program: `python3 tools/pydiff.py tools/pydiff_corpus/strings/NAME
 
 | verdict | program | first differing line | CPython | compiled |
 |---|---|---|---|---|
-| WRONG | `12_percent_repr_float.py` | 15 | `Hi` | `H�` |
-| CRASH | `14_str_format_named.py` | 8 | `zero one` | `<no line>` |
+| WRONG | `12_percent_repr_float.py` | 15 | `Hi` | `HX` |
 | WRONG | `15_str_repr_ints.py` | 11 | `100000000000000000000` | `7766279631452241920` |
 | WRONG | `18_repr_string_quotes.py` | 11 | `'\x00'` | `''` |
 | WRONG | `19_repr_containers.py` | 9 | `{1: 'one', '1': 1}` | `{'1': 1}` |
-| WRONG | `20_tuple_repr.py` | 10 | `tuple` | `list` |
 | WRONG | `33_int_from_str.py` | 16 | `99999999999999999999` | `7766279631452241919` |
 
-Status: open, re-measured 2026-12-02 (`python3 tools/pydiff.py tools/pydiff_corpus`): 7 program(s) in this theme still differ (CRASH 1, WRONG 6). `strings/30_string_compare_sort.py` was closed this round: `sorted(words, key=str.lower)` built an all-zero key list because an unbound builtin-type call (`str.lower(x)`) had no lowering; it now delegates to the same `_lower_str_method` the bound spelling uses. The `min/` theme is now empty and its doc was deleted; `pow(int, int)` (an integer in Python, a double through libc `pow`) and scalar `min`/`max` with a float argument were fixed in the same round. Next step: group the remaining programs by their first differing construct and fix one group per round, as before.
+Status: open, re-measured 2026-12-02 (`python3 tools/pydiff.py tools/pydiff_corpus`): 5 programs
+in this theme still differ (WRONG 5). Two CRASH rows closed this round:
+
+- `14_str_format_named.py` (CRASH): the runtime `str.format` engine had no INDEXED/ATTRIBUTE
+  field support. `{0[0]}` parsed the bracket text as decimal digits ("Replacement index out of
+  range"), `{o.real}` had no attribute arm, and a nested spec (`{w:{f}}`) stopped at the inner
+  brace. `_fmt_field_value` now resolves `name[key]` (list by index, dict by key) and
+  `.real`/`.imag`/`.numerator`/`.denominator`, `_fmt_expand_spec` expands a nested replacement
+  before the spec is applied, and `_format_arg_word` passes a list as a kind-'l' box (a dict as
+  its registered pointer) so `{0[...]}` can reach the container instead of its `str()` text.
+- `20_tuple_repr.py` (WRONG): `type(t).__name__` said `list` for a tuple, and
+  `make_pair(0, "") == (0, "")` was False. The `__name__` arm now asks the runtime tuple
+  registry for a container-typed name read; `mojo_list_eq` consults a HETEROGENEOUS per-slot
+  kinds row in preference to the call site's single element-type code (which is the joined
+  `char *` for a tuple mixing an int and a str, so slot 0 compared by strcmp).
+
+The remaining five are the big-int/overflow class (15, 33), NUL-in-string repr (18), the
+int-vs-str dict key domain (19), and a `%`-format float rendering bug (12) — each its own
+construct, all recorded in the table above.

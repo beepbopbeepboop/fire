@@ -2041,6 +2041,25 @@ def _lme_name_member(gen, node, ot: str, ov) -> tuple[str, str] | None:
     # using the same _struct_type_id hash as the alloc sites).
     if isinstance(node.obj, gimple_ctypes.CallExpr) and isinstance(node.obj.func, gimple_ctypes.IdentExpr) \
             and node.obj.func.name == 'type' and node.obj.args:
+        # A container VALUE is a MojoList here — and so is a TUPLE, which the
+        # runtime marks in its tuple registry. `_static_type_name` answers
+        # "list" for any `MojoList *` and the tag table cannot tell the two
+        # apart either, so `type(t).__name__` for `t = (1,)` said "list"
+        # (strings/20_tuple_repr). Ask the registry; a plain name read has no
+        # side effects, and anything else keeps the tag-only answer rather
+        # than being lowered twice.
+        _targ = node.obj.args[0]
+        if isinstance(_targ, gimple_ctypes.IdentExpr):
+            _tat, _tav = gen.lower_expr(_targ)
+            if gimple_ctypes.TypeLattice.is_list(_tat) or (
+                    gimple_ctypes.TypeLattice.is_word(_tat)
+                    and gimple_ctypes.TypeLattice.is_list(_elem_name(gen._quick_type(_targ)))):
+                _lw = gen._cast('int64_t', _tav)
+                _istup = gen._rt_call(
+                    'int', 'mojo_is_tuple',
+                    [f"(MojoList *)(intptr_t)({_lw})"])
+                return 'char *', gen._new_val(
+                    'char *', f'{_istup} ? {gen._intern_string("tuple")} : {gen._intern_string("list")}')
         # A value whose kind is certain without the runtime tag (a literal,
         # or a C type only that kind has) is named directly: the tag table
         # knows struct names only, so `type(1).__name__` answered `<type>`.
