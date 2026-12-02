@@ -1,3 +1,38 @@
+
+### Addendum (same day, two more measurements)
+
+- **`KIND.DECLS` is NOT fixed by declaring post-hoc class attrs with a
+  container RHS.** Extending `_declare_posthoc_class_attrs` to accept
+  `_class_attr_ctype(v) is not None` was tried and REVERTED: the error count went
+  23 -> 78, with new failures elsewhere (e.g. `c_analyzer/__init__.py: returning
+  'int' from a function with return type 'MojoDict *'`), because the class-body
+  initializer that the synthesis adds changes the ctype every consumer sees for
+  that attribute. The surviving shape is the one recorded above: `KIND.DECLS`
+  reads as the literal `0` in the cpp unit and makes the ternary untypeable.
+  The next attempt should start from WHY the imported class's post-hoc
+  assignment is not registered in the READING unit's `_class_attrs` (order of
+  `_gmp_register_struct_fields` vs the imported module's own
+  `gen_module_impl`), not from widening the declaration predicate.
+
+- **`'struct __info_toplev' has no member named 'STORAGE'` is a MODULE-NAME
+  COLLISION, not a missing registration.** A standalone `compile_linked` of
+  `c_parser/match.py` emits `typedef struct __info_toplev { ... int64_t STORAGE;
+  ... }` — the field is there. Measured:
+  `_c_field_name('.info') == _c_field_name('_info') == '_info'`, and both
+  `c_parser.info` and `c_analyzer.info` are reached through the RELATIVE
+  spelling `.info` (`from . import info as _info`), so in a single-unit closure
+  `_module_globals['.info']` is first-writer-wins and the emitted
+  `__info_toplev` carries whichever of the two packages registered first.
+  `match.py` then reads `c_parser.info`'s `STORAGE` off the other package's
+  struct. A minimal two-package repro built fine under link mode because each
+  module got its own unit, which is why this only shows up in the closure the
+  c-analyzer build takes. The principled fix is to canonicalize a relative
+  submodule ref to its package-qualified name (`_abs_module` against the
+  importer's own module) at BOTH the registration sites and the
+  `_compile_imported_module` call, so the compile-time name and the read-time
+  name agree; that touches the self-host's relative imports, so it wants a
+  bootstrap-level verification, not a quick edit.
+
 ## 2026-12-02 (round 5): 27 -> 23; the `with ... as (a, b)` target, set operators in cpp, and an aliased generator as a value
 
 Three measured fixes, each named by the error it removed:
