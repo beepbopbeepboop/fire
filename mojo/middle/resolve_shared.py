@@ -1442,7 +1442,7 @@ def _infer_list_elem_type(gen, elements: list) -> str:
         # The value the emitters actually produce for a function name is
         # `_callable_value_symbol`'s `void *` (`_funcptr_<sym>`), so that is
         # the storage type the literal must carry.
-        if _as_str(_qt) == 'void' and isinstance(_e, gimple_ctypes.IdentExpr):
+        if gimple_ctypes.TypeLattice.is_void(_as_str(_qt)) and isinstance(_e, gimple_ctypes.IdentExpr):
             _en0 = _as_str(_e.name)
             if (_en0 in _as_dict(getattr(gen, 'func_return_types', None) or {})
                     or _en0 in _as_dict(getattr(gen, '_generator_api', None) or {})):
