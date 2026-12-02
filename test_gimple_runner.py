@@ -16107,6 +16107,7 @@ def main():
                   test_stage5c_bool_identity_and_none_padding,
                   test_stage5c_mixed_dict_entries,
                   test_tuple_sort_keys_and_max_of_tuples,
+                  test_min_max_with_a_double_and_integer_pow,
                   test_none_prints_as_none,
                   test_none_vs_zero_distinguished,
                   test_optional_int_param_none_check_keeps_its_none_arm,
@@ -16677,6 +16678,23 @@ def main():
     print(n in ["a", None], n in ["a"], n in [0, 1], n in [1, None])
     print(n not in ["a", None], n not in ["a"])
     print(f(), g())
+
+main()
+""")
+
+
+def test_min_max_with_a_double_and_integer_pow():
+    """min/max with a double among the arguments is a double (min(3, 2.5) is 2.5), and pow of an
+    int with a literal non-negative exponent is an int (pow(2, 10) is 1024, not 1024.0).
+    `max(1.5, 2)` is not here: CPython returns the winning argument, an int, and a static double
+    cannot say so (stage 5c-style mixed-kind result; see the funcs doc)."""
+    test_gimple_matches_cpython("gimple_min_double_arg_and_int_pow", """\
+def main():
+    print(min(3, 2.5))
+    print(pow(2, 10))
+    x = pow(3, 2)
+    print(x, x + 1)
+
 
 main()
 """)
