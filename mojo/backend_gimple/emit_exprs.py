@@ -4079,9 +4079,27 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
         # A left operand NAMED as a word of unknown kind (`d or b'xy'` with `d`
         # bound from a bytes split) is one at this temp too: its truthiness is
         # the runtime's, which `_ensure_bool_cond` asks for a dyn-word temp.
-        if gimple_ctypes.TypeLattice.is_word(ltype) and gen._is_dyn_word(node.left, lval):
+        _lmaybox = (gimple_ctypes.TypeLattice.is_word(ltype)
+                    and (gen._is_dyn_word(node.left, lval)
+                         or gen._word_may_be_box(_as_str(lval))))
+        if _lmaybox:
             gen._word_mark_dyn(lval)
-        cond = gen._ensure_bool_cond(ltype, lval)
+        if gimple_ctypes.TypeLattice.is_word(ltype):
+            # A WORD operand's truth is a RUNTIME question, and the static
+            # marks cannot see a loop-carried value: in
+            # `for item in mixed: best = best or item`, `best` is a plain 0 at
+            # the one point this block is emitted and a box at the next
+            # iteration, so `w != 0` read the box as true and kept the first
+            # falsy value (`flow/40_bool_ops_in_loop` printed 0 for the first
+            # truthy). `mojo_truthy_word` is right for every word this codegen
+            # produces -- a plain int, a box (int VALUE / str / None / bool), a
+            # string word, a container -- and this is the and/or operand, not
+            # every `if`.
+            _tw = gen._call_expr('int', 'mojo_truthy_word',
+                                 [('int64_t', gen._ensure_local('int64_t', lval))])
+            cond = gen._cast('_Bool', _tw)
+        else:
+            cond = gen._ensure_bool_cond(ltype, lval)
         _rq = gen._and_or_operand_type(node.right)
         res_type = gimple_ctypes.TypeLattice.join(ltype, _rq)
         # MIXED POINTER/SCALAR OPERANDS: `TypeLattice.join` always prefers
@@ -4247,7 +4265,14 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
                                     or gimple_ctypes.TypeLattice.is_bool(res_type)):
             res_type = 'int64_t'
         result = gen._new_temp(res_type)
-        if _mixed_word or _bytes_mix:
+        # A tagged WORD on either side makes the SELECTED value a tagged word:
+        # `best = best or item` over a mixed list carries the None box / a
+        # string box / an int VALUE through the join, and the next round's
+        # truth test must ask the runtime (`flow/40_bool_ops_in_loop` kept
+        # selecting the boxed 0 because `best` was read as a bare word).
+        _rmaybox = (isinstance(_rq, str) and gimple_ctypes.TypeLattice.is_word(_rq)
+                    and gen._word_may_be_box(_as_str(gen._quick_type(node.right) or '')))
+        if _mixed_word or _bytes_mix or _lmaybox:
             gen._word_mark_dyn(result)
         bb_short = gen._new_bb()
         bb_eval_right = gen._new_bb()
@@ -4341,7 +4366,14 @@ def _lower_binary(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
         # compiler then emitted a call temp for a value-discarding call.
         if (gimple_ctypes.TypeLattice.is_word(res_type) and not _mixed_word
                 and (gen._is_dyn_word(node.left, lval)
-                     or gen._is_dyn_word(node.right, rval))):
+                     or gen._is_dyn_word(node.right, rval)
+                     # A TAGGED operand (`item` read out of a mixed-kind list
+                     # is a box: an int VALUE, a str box, the None box) makes
+                     # the selected value a tagged word too --
+                     # `best = best or item` kept selecting a boxed 0 because
+                     # `best` was then read as a bare word (`flow/40`).
+                     or gen._word_may_be_box(_as_str(lval))
+                     or gen._word_may_be_box(_as_str(rval)))):
             gen._word_mark_dyn(result)
         # The right operand LOWERED to a `_Bool` although its quick type was
         # a word (`x.flag or getattr(x, 'is_async', False)`): the merged word
