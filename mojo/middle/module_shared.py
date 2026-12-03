@@ -85,6 +85,13 @@ import mojo.middle.types as gimple_ctypes
 from mojo.middle.types import _var_put
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
+# The backend-neutral constant folder. `comptime.py` is a LEAF (fire_compiler +
+# `mojo.middle.builtin_types` only), so this edge cannot close a cycle; the
+# module-level prefold below and the import-closure collector both need one
+# answer for "is this `sys` member a host constant, and what does it fold to"
+# (`sys_host_const_member` / `host_const_value`) and one spelling of the
+# `if`/`elif`/`else` arm-liveness rule (`live_branch_bodies`).
+import mojo.middle.comptime as comptime_eval
 # Memo for _gmi_collect_self_assigns (PERF_struct_self_assign_scan_uncached)
 _SELF_ASSIGN_MEMO: dict = {}
 
@@ -489,10 +496,59 @@ def _collect_import_modules(modules_to_compile: dict, node_list: list):
     container shape. `modules_to_compile[key] = True` inside
     `_collect_import_modules_rec` then lowered as a LIST subscript
     assignment (`mojo_list_set_int` with `key`'s pointer value used as the
-    index) -> SIGBUS, wildly out of bounds. The annotation pins the ctype."""
-    _collect_import_modules_rec(modules_to_compile, node_list, 0)
+    index) -> SIGBUS, wildly out of bounds. The annotation pins the ctype.
 
-def _collect_import_modules_rec(modules_to_compile: dict, node_list: list, _depth: int):
+    "Anywhere" is qualified by the branch rule: a `CONST_FALSE` (or
+    unreachable-after-true) `if`/`elif`/`else` arm is not walked — see
+    `_collect_import_modules_rec`'s IfStmt arm. Function bodies ARE still
+    walked: a function-scoped import is inlined into this translation unit, so
+    the module it names must be compiled even though Python resolves it lazily."""
+    _bindings = _gmi_toplevel_host_const_bindings(node_list)
+    _collect_import_modules_rec(modules_to_compile, node_list, 0, _bindings)
+
+
+def _gmi_toplevel_host_const_bindings(node_list: list) -> dict:
+    """`{name: value}` for the foldable MODULE-level constants in `node_list` —
+    `NAME = <literal or sys host constant>` and `comptime NAME = <value>`.
+
+    The collector needs them because the closure walker now SKIPS statically
+    false import arms (see `_collect_import_modules_rec`), and `'nt' in _names`
+    is only statically false once `_names` has a value. Folding the same names
+    the lowering folds is what keeps the two from disagreeing — a name the
+    lowering folds but the collector does not would refuse a file whose dead
+    arm the emitted code does not contain.
+
+    Only IMMUTABLE values count (str/bool/int/float/tuple): a list or dict can
+    be mutated between the assignment and the branch that tests it, so its
+    arms stay unfolded and are scanned. The module prefold has already
+    rewritten a `sys.<host constant>` RHS into the literal it stands for
+    (`_gmi_prefold_host_const_assigns`, which runs first), which is why the
+    plain literal fold below covers the host constants too.
+
+    Top level only, for the same reason the prefold is: a name a conditional
+    arm may never assign is not a module constant."""
+    _out = {}
+    for _cn in node_list:
+        if isinstance(_cn, AssignStmt) and isinstance(_cn.target, IdentExpr):
+            _name = _as_str(_cn.target.name)
+            _val = _cn.value
+        elif isinstance(_cn, ComptimeVarStmt) and not _cn.comptime_params:
+            _name = _as_str(_cn.target)
+            _val = _cn.value
+        else:
+            continue
+        # `_out` as the binding table, not `{}`: `X = sys.platform` then
+        # `Y = X` folds in the lowering, so it must fold here too.
+        _hv = comptime_eval.eval_const(_val, _out)
+        if (_hv is None or isinstance(_hv, list) or isinstance(_hv, dict)
+                or isinstance(_hv, set)):
+            continue
+        _out[_name] = _hv
+    return _out
+
+
+def _collect_import_modules_rec(modules_to_compile: dict, node_list: list,
+                                _depth: int, _bindings: dict):
     # Depth cap: on the self-hosted path a mis-lowered `isinstance(stmt,
     # (WhileStmt, ForStmt, TryStmt))` tuple-isinstance or an aliased `.body`
     # can make this recurse without bound (observed as a multi-GB memory
@@ -548,7 +604,8 @@ def _collect_import_modules_rec(modules_to_compile: dict, node_list: list, _dept
                     if not modules_to_compile.get(_as_str(_ex[0])):
                         modules_to_compile[_as_str(_ex[0])] = _loc
         elif isinstance(stmt, FunctionDef):
-            _collect_import_modules_rec(modules_to_compile, stmt.body, _depth + 1)
+            _collect_import_modules_rec(modules_to_compile, stmt.body,
+                                        _depth + 1, _bindings)
         elif isinstance(stmt, StructDef):
             # A `from M import name` inside a CLASS/STRUCT METHOD body is a
             # real import of the module this translation unit must inline:
@@ -565,15 +622,31 @@ def _collect_import_modules_rec(modules_to_compile: dict, node_list: list, _dept
             for _sd_m in (getattr(stmt, 'methods', None) or []):
                 _collect_import_modules_rec(
                     modules_to_compile, getattr(_sd_m, 'body', None) or [],
-                    _depth + 1)
+                    _depth + 1, _bindings)
         elif isinstance(stmt, IfStmt):
-            _collect_import_modules_rec(modules_to_compile, stmt.then_body, _depth + 1)
-            for _elif_pair in stmt.elifs:
-                _collect_import_modules_rec(modules_to_compile, _elif_pair[1], _depth + 1)
-            if stmt.else_body:
-                _collect_import_modules_rec(modules_to_compile, stmt.else_body, _depth + 1)
+            # Fold-aware, matching the lowering AND the link-mode scan
+            # (`emit_resolve._register_link_imports`): an arm whose condition
+            # is provably false is not an import site, and an arm after a
+            # provably true one cannot run. Before this, `import X` in a dead
+            # `if sys.platform == 'win32':` arm was collected and then refused
+            # by `_compile_imported_module`, so `compile_to_gimple(...,
+            # do_imports=True)` rejected files that `fire.py build` (link mode)
+            # accepted — the same class of bug, at the other raise site.
+            # CONST_UNKNOWN arms are kept: only a statically FALSE arm is
+            # skipped, never an arm this compiler merely cannot decide.
+            _states = [comptime_eval.branch_condition_state(stmt.condition, _bindings)]
+            _bodies = [stmt.then_body]
+            for _elif_pair in (stmt.elifs or []):
+                _states.append(comptime_eval.branch_condition_state(
+                    _elif_pair[0], _bindings))
+                _bodies.append(_elif_pair[1])
+            for _arm in comptime_eval.live_branch_bodies(
+                    _bodies, _states, stmt.else_body):
+                _collect_import_modules_rec(
+                    modules_to_compile, _arm, _depth + 1, _bindings)
         elif isinstance(stmt, (WhileStmt, ForStmt, TryStmt)):
-            _collect_import_modules_rec(modules_to_compile, stmt.body, _depth + 1)
+            _collect_import_modules_rec(modules_to_compile, stmt.body,
+                                        _depth + 1, _bindings)
 
 def _register_sym(self, s, sym_name: str, orig_name: str, sym_info,
                   _sib_qualifier, _sib_is_local_project):
@@ -958,7 +1031,100 @@ def _gmi_prefold_toplevel_comptime(self, _node_list: list):
     showed this closure (and several siblings in the same ~8000-line
     function) called with an inconsistent apparent arity across runs
     (`f(env, x)` vs `f(env, x, 0)`), the lifted-closure-env instability
-    this session has fixed by hoisting everywhere else."""
+    this session has fixed by hoisting everywhere else.
+
+    The entry point module_gen calls, at BOTH ends of its own recursion
+    (`_gmi_prefold_comptime_deep`): step 1 is the MODULE-level host-constant
+    fold, which must not run for a nested arm's assignment (a conditional
+    `X = sys.platform` is not a module constant), and step 2 is the
+    `comptime NAME = value` prefold, which is position-independent and does
+    recurse."""
+    _gmi_prefold_host_const_assigns(self, _node_list)
+    _gmi_prefold_comptime_deep(self, _node_list)
+
+
+def _gmi_prefold_host_const_assigns(self, _node_list: list):
+    """Fold a MODULE-LEVEL `NAME = sys.<host constant>` assignment to its
+    value, in the AST and in the comptime table.
+
+    Measured need — os.py's head, which this doc is about:
+
+        _names = sys.builtin_module_names
+        if 'posix' in _names: ...
+        elif 'nt' in _names: import nt; ...
+
+    Folding only the CONDITION (`sys_host_const_member` in comptime.py) is
+    half a fix: the `elif` arm disappears, but the assignment still lowers to
+    `_mojo_dispatch_getattr(<sys marker>, "builtin_module_names")`, and a bare
+    module marker is obj=NULL there, so the compiled program died with
+    `AttributeError: builtin_module_names` before it reached any branch.
+    Rewriting the RHS to an equal literal is what removes the runtime read:
+    the global then holds the real value (a tuple lowers to a list of the same
+    strings), the branch folds, and a consumer that DID read the name at run
+    time gets CPython's answer instead of an exception.
+
+    Top level only, by construction (`_gmi_prefold_toplevel_comptime` calls
+    this before recursing, and it does not recurse itself): recording a name
+    that a conditional arm may never assign would let a later fold pick a
+    branch Python could not have taken.
+
+    The equality is exact, not approximate: the value is the COMPILING
+    process's own `sys` attribute (`comptime.host_const_value`), the same host
+    CPython this compiler already folds `sys.platform` from. A host whose
+    `sys` cannot answer (`byteorder`/`builtin_module_names` once this file is
+    compiled by mojoc) folds to None and nothing is rewritten, so the
+    self-hosted build keeps its pre-fold behaviour exactly. `sys.platform` is
+    deliberately NOT rewritten here: it already has a value-read arm of its
+    own in `_lower_MemberExpr`, and this fold must not become a second
+    spelling of it."""
+    for _cn in _node_list:
+        if not isinstance(_cn, AssignStmt):
+            continue
+        if not isinstance(_cn.target, IdentExpr):
+            continue
+        _src = _cn.value
+        _hv = comptime_eval.host_const_value(_src)
+        if _hv is None:
+            continue
+        _lit = _gmi_host_const_literal(_hv, _src)
+        if _lit is None:
+            continue
+        _cn.value = _lit
+        # The AST is shared by reference across passes and `_walk_ast` memoises
+        # a walk per node; a prefold runs after earlier walks of this same
+        # module (the parse/scan passes), so the written node's memo entry —
+        # and every containing entry — must go. Imported here, like the
+        # sibling `_walk_ast` import further down this file: `import *` cannot
+        # carry an underscore name and a module-level `from ... import` edge
+        # from this file is the one the header comment rules out.
+        from mojo.middle.exprtypes import _walk_ast_invalidate
+        _walk_ast_invalidate(_cn)
+        self._comptime_vals.setdefault(_as_str(_cn.target.name), _hv)
+
+
+def _gmi_host_const_literal(value, _src):
+    """The AST literal a folded host constant stands for, or None for a value
+    shape no literal spells (nothing in `HOST_CONST_SYS_MEMBERS` today).
+
+    `line`/`col` are carried over from the expression being replaced so the
+    emitted `#line` comment keeps pointing at the real source line."""
+    _line = getattr(_src, 'line', 0)
+    _col = getattr(_src, 'col', 0)
+    if isinstance(value, str):
+        return StringLiteral(value=value, line=_line, col=_col)
+    if isinstance(value, tuple):
+        _elems = []
+        for _e in value:
+            if not isinstance(_e, str):
+                return None
+            _elems.append(StringLiteral(value=_e, line=_line, col=_col))
+        return TupleExpr(elements=_elems, line=_line, col=_col)
+    return None
+
+
+def _gmi_prefold_comptime_deep(self, _node_list: list):
+    """The recursive `comptime NAME = value` prefold (see
+    `_gmi_prefold_toplevel_comptime`)."""
     for _cn in _node_list:
         if isinstance(_cn, ComptimeVarStmt):
             _cv = self._eval_const(_cn.value)
@@ -975,20 +1141,21 @@ def _gmi_prefold_toplevel_comptime(self, _node_list: list):
                 self._comptime_vals.setdefault(_cn.target, _cv)
             if isinstance(_cn.value, ListExpr):
                 self._comptime_list_asts.setdefault(_cn.target, _cn.value)
-            if isinstance(_cn.value, ListExpr):
-                self._comptime_list_asts.setdefault(_cn.target, _cn.value)
         elif isinstance(_cn, IfStmt):
-            _gmi_prefold_toplevel_comptime(self, _cn.then_body or [])
+            _gmi_prefold_comptime_deep(self, _cn.then_body or [])
             if _cn.else_body:
-                _gmi_prefold_toplevel_comptime(self, _cn.else_body)
-            for _, _eb in (_cn.elifs or []):
-                _gmi_prefold_toplevel_comptime(self, _eb or [])
+                _gmi_prefold_comptime_deep(self, _cn.else_body)
+            # Index, not `for _, _eb in`: a 2-tuple unpack types the module
+            # string as int64_t on the self-hosted path (see the
+            # `_collect_import_modules_rec` FromImportStmt comment).
+            for _elif_pair in (_cn.elifs or []):
+                _gmi_prefold_comptime_deep(self, _elif_pair[1] or [])
         elif isinstance(_cn, (WhileStmt, ForStmt)):
-            _gmi_prefold_toplevel_comptime(self, _cn.body or [])
+            _gmi_prefold_comptime_deep(self, _cn.body or [])
         elif isinstance(_cn, TryStmt):
-            _gmi_prefold_toplevel_comptime(self, _cn.body or [])
+            _gmi_prefold_comptime_deep(self, _cn.body or [])
             for _h in (_cn.handlers or []):
-                _gmi_prefold_toplevel_comptime(self, getattr(_h, 'body', None) or [])
+                _gmi_prefold_comptime_deep(self, getattr(_h, 'body', None) or [])
 
 def _gmi_find_comptime_one(self, _node_list: list, _target, _out: dict):
     """Hoisted out of `gen_module_impl` — see `_gmi_prefold_toplevel_
