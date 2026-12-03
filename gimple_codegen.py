@@ -2841,6 +2841,18 @@ class GimpleGen:
         # Lib/importlib/metadata/__init__.py's `def distributions(**kwargs):`
         # called as plain `distributions()`.
         self._func_kwargs_has_vararg: dict[str, bool] = {}
+        # free-fn name (both mangled and plain) -> the `*args` parameter's own
+        # index in the C signature, when the callee declares BOTH `*args` and
+        # `**kwargs`. `_func_kwargs_slot` alone cannot say where the PACK
+        # belongs: it names the `**kwargs` slot, and the code used to assume
+        # exactly one slot lay between the two (`kw_i - 1`), which is only true
+        # for `def f(*args, **kwargs)`. With a keyword-only parameter in
+        # between (`def configure(name, retries=3, *extra, verbose=False,
+        # **options)`) the pack landed in `verbose`'s slot and every value
+        # after it shifted right — params/30's `configure("a")` handed the
+        # `verbose` default to `extra` and SIGSEGV'd in the list repr.
+        # Populated by the same registration walk as `_func_kwargs_slot`.
+        self._func_vararg_slot: dict[str, int] = {}
         # free-fn name (both mangled and plain) -> (n_fixed, kind) for a
         # function that DECLARES a `*args`/`**kwargs`, exactly the pair
         # `_lower_LambdaExpr` records for a variadic lambda. Used ONLY when
@@ -6287,6 +6299,8 @@ class GimpleGen:
         return ginf._seed_addressed_locals(self, body)
     def _emit_mut_local_box_allocs(self, fn=None):
         return ginf._emit_mut_local_box_allocs(self, fn)
+    def _emit_mutable_default_prologue(self, fn):
+        return ginf._emit_mutable_default_prologue(self, fn)
     def _new_jbp_temp(self) -> str:
         return ginf._new_jbp_temp(self)
     def _closure_info_for_ident(self, name: str) -> ClosureInfo:

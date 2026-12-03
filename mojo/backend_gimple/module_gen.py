@@ -11399,8 +11399,14 @@ def _gmh_arg_struct_ptr_type(self, caller_name, a, caller_struct=None):
     return None
 
 
-def _gmh_record_param_elem(self, callee, pname, e, ne):
-    # `_as_str` on both NAME params: a nested function's untyped params
+# Sentinel element spec for `_gmh_record_param_elem`: the argument LITERAL
+# mixes a container element with a non-container one (`[1, [2, 3], 4]`), so no
+# single element type describes it. Recorded as the kind-MIXED contract rather
+# than the join (which is the pointer). See `_static_arg_elems`.
+_ELEM_SPEC_MIXED = '__elem_mixed__'
+
+
+def _gmh_record_param_elem(self, callee, pname, e, ne):    # `_as_str` on both NAME params: a nested function's untyped params
     # lift to int64_t on the self-hosted path, so `setdefault(callee, {})`
     # keyed `_param_elem_types` by the raw POINTER and every later
     # string-keyed lookup (`_pe.get('compare_stages')` in gen_func) MISSED
@@ -11411,6 +11417,13 @@ def _gmh_record_param_elem(self, callee, pname, e, ne):
     # already guard against.
     callee = _as_str(callee)
     pname = _as_str(pname)
+    if _as_str(e) == _ELEM_SPEC_MIXED:
+        # A literal that mixes container and non-container elements: the
+        # honest record is "no single element type, read each slot by its
+        # runtime kind" (see `_ELEM_SPEC_MIXED`).
+        self._param_elem_types.setdefault(callee, {})[pname] = (None, None)
+        self._param_elem_mixed.setdefault(callee, set()).add(pname)
+        return
     d = self._param_elem_types.setdefault(callee, {})
     # Compared by CONTENT through `_elem_spec_key`, never as tuples or by `==` on the words:
     # `d[pname] != (e, ne)` is an identity comparison of two list objects in the compiled
@@ -14100,6 +14113,7 @@ def _gmp_annotated_return_types(self, stmts: list, all_functions: list) -> None:
             _kw_i = -1
             _ci = 0
             _seen_star = False
+            _star_i = -1
             for _pn, _pt in (s.params or []):
                 if _pn.startswith('**'):
                     _kw_i = _ci
@@ -14108,15 +14122,24 @@ def _gmp_annotated_return_types(self, stmts: list, all_functions: list) -> None:
                     if _seen_star:
                         continue
                     _seen_star = True
+                    # The `*args` pack's OWN C slot: `_ci` has not counted it
+                    # yet, and every parameter after it is a concrete slot, so
+                    # this is the one index a call site must put the packed
+                    # list at (see `_func_vararg_slot`).
+                    _star_i = _ci
                 _ci += 1
             if _kw_i >= 0:
                 self._func_kwargs_slot[s.name] = _kw_i
                 self._func_kwargs_has_vararg[s.name] = _seen_star
+                if _seen_star and _star_i >= 0:
+                    self._func_vararg_slot[s.name] = _star_i
                 if _s_owns_tiers:
                     try:
                         _mangled_kw_name = self._func_csym(s.name)
                         self._func_kwargs_slot[_mangled_kw_name] = _kw_i
                         self._func_kwargs_has_vararg[_mangled_kw_name] = _seen_star
+                        if _seen_star and _star_i >= 0:
+                            self._func_vararg_slot[_mangled_kw_name] = _star_i
                     except Exception:
                         pass
             # Same walk, recording the packed-parameter shape for a function
@@ -19685,6 +19708,28 @@ def gen_module_impl(self, stmts: list):
             # the element as a boxed word cast to `char *` (always False).
             if not a.elements:
                 return None, None
+            # A literal that mixes a CONTAINER element with a non-container
+            # one (`[1, [2, 3], 4]`) has no single element type: `_e` is the
+            # JOIN, and the join of a word and a pointer is the pointer, so
+            # this literal used to record `MojoList *` as if every element
+            # were a list. Measured on params/19: `def sum_nested(items): for
+            # x in items: ... total + x` then declared `x` a `MojoList *` and
+            # lowered `total + x` to `mojo_list_concat(total, x)`, a SIGSEGV.
+            # The honest record is the kind-MIXED one this pass already has
+            # for disagreeing call sites (`_param_elem_mixed`): the loop over
+            # the parameter then asks each slot's runtime kind.
+            _has_container = False
+            _has_other = False
+            for _el in a.elements:
+                _lt = _gmi_as_str(self._quick_type(_el))
+                if (gimple_ctypes.TypeLattice.is_list(_lt)
+                        or gimple_ctypes.TypeLattice.is_dict(_lt)
+                        or gimple_ctypes.TypeLattice.is_set(_lt)):
+                    _has_container = True
+                else:
+                    _has_other = True
+            if _has_container and _has_other:
+                return _ELEM_SPEC_MIXED, None
             if gimple_ctypes.TypeLattice.is_word(_e):
                 _static_arg_int[0] = True
                 return None, None
@@ -22653,6 +22698,7 @@ def gen_module_impl(self, stmts: list):
         self._func_param_defaults.pop(_mdn2, None)
         self._func_kwargs_slot.pop(_mdn2, None)
         self._func_kwargs_has_vararg.pop(_mdn2, None)
+        self._func_vararg_slot.pop(_mdn2, None)
         self._vararg_trailing_param_types.pop(_mdn2, None)
     _def_sym_used: set = set()
     for _ds_pre in _flatten_resolved_conditionals(stmts):

@@ -3522,6 +3522,7 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
                                else ggc._vararg_elem_kind(atype))
         if not _has_spread:
             ggc._pack_vararg_kinds(gen, lst, ''.join(_kind_bytes))
+        ggc._mark_varargs_pack(gen, lst)
         arg_pairs = fixed_pairs + [('MojoList *', lst)]
         param_types = list(param_types[:-1]) + ['MojoList *']
     elif param_types and '...' in param_types:
@@ -3577,6 +3578,7 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
                 ggc._append_vararg_element(gen, lst, _mat, _mav)
                 _kind_bytes.append(ggc._vararg_elem_kind(_mat))
             ggc._pack_vararg_kinds(gen, lst, ''.join(_kind_bytes))
+            ggc._mark_varargs_pack(gen, lst)
             arg_pairs = arg_pairs[:i] + [('MojoList *', lst)] + suffix
             param_types = (list(param_types[:i]) + ['MojoList *']
                            + list(param_types[i + 1:]))
@@ -7201,6 +7203,84 @@ def _seed_mut_captured_local_types(gen, func_name: str):
             gen._declare_var(_crn, f"{ctype} *")
 
 
+def _emit_mutable_default_prologue(gen, fn) -> None:
+    """Give every parameter whose declared default is a MUTABLE container
+    LITERAL (`def push(item, bucket=[])`) its one shared instance, at the top
+    of the callee's own body.
+
+    Python evaluates a default expression ONCE, at `def` time, so every call
+    that omits the parameter appends to the SAME container: params/06's
+    `push(1); push(2)` answers 1 then 2, and three bare calls give 1, 2, 3.
+    The call sites cannot own that instance — there is one per call site, not
+    one per definition — and they already pad the omitted argument with a
+    typed NULL (`_default_expr_to_pair`), which is exactly the sentinel this
+    prologue claims: a NULL container parameter means "the caller omitted it".
+    The callee then substitutes the shared instance
+    (`mojo_default_container`, whose `slot` is the function-scope static
+    declared here, so it is per-DEFINITION and initialised exactly once).
+
+    A TUPLE default is skipped: it is immutable, so rebuilding it per call is
+    the same value and needs no shared storage. An explicitly passed `None`
+    also arrives as NULL and takes the default — the one residual this
+    representation has, and the same one every container-parameter NULL
+    already carries.
+
+    Called from the PLAIN-function prologue only. A struct METHOD's body is
+    `__GIMPLE`-tagged and the strict dialect rejects `&<static>`, so a method's
+    mutable default keeps its previous behaviour (an omitted argument arrives
+    NULL) until that path gets a module-scope holder.
+    """
+    _dflts = getattr(fn, 'param_defaults', None) or {}
+    if not _dflts:
+        return
+    for _p in (getattr(fn, 'params', None) or []):
+        if not isinstance(_p, (tuple, list)) or len(_p) < 1:
+            continue
+        _pn = _as_str(_p[0])
+        if _pn.startswith('*'):
+            continue
+        _dv = _dflts.get(_pn)
+        if isinstance(_dv, gimple_ctypes.ListExpr):
+            _kind = 0
+        elif isinstance(_dv, gimple_ctypes.DictExpr):
+            _kind = 1
+        elif isinstance(_dv, gimple_ctypes.SetExpr):
+            _kind = 2
+        else:
+            continue
+        _ct = _as_str(gimple_ctypes._var_of(gen, _pn))
+        if not (gimple_ctypes.TypeLattice.is_list(_ct)
+                or gimple_ctypes.TypeLattice.is_dict(_ct)
+                or gimple_ctypes.TypeLattice.is_set(_ct)):
+            continue
+        try:
+            _fsym = _as_str(gen._func_csym(_as_str(getattr(fn, 'name', 'f'))))
+        except Exception:
+            _fsym = _as_str(getattr(fn, 'name', 'f'))
+        _holder = (f"_mdef_{gimple_codegen._safe_name(_fsym)}"
+                   f"_{gimple_codegen._safe_name(_pn)}")
+        gen.decls.append(f'  static int64_t {_holder};')
+        _cn = gen._cname(_pn)
+        # ONLY when the caller omitted the argument (the call site pads a
+        # missing container default with a typed NULL). An explicitly passed
+        # container must be used as-is: without this branch every call shared
+        # the one instance and params/06's `push(3, [])` answered 3.
+        _zero = gen._new_temp('int64_t')
+        gen._cast_into(_zero, 'int64_t', '0')
+        _miss = gen._new_temp('_Bool')
+        gen._binop_into(f"{_miss}", f"{_cn}", '==', f"{_zero}")
+        _bb_def = gen._new_bb()
+        _bb_done = gen._new_bb()
+        gen._cond_goto(f"{_miss}", _bb_def, _bb_done)
+        gen._emit_label(_bb_def)
+        _v = gen._call_expr('void *', 'mojo_default_container',
+                            [('int64_t *', f'&{_holder}'),
+                             ('int64_t', str(_kind))])
+        _ip = gen._cast('int64_t', _v)
+        gen._cast_into(_cn, _ct, _ip)
+        gen._emit_label(_bb_done)
+
+
 def _emit_mut_local_box_allocs(gen, fn=None):
     """Allocate the heap box for every heap-boxed mutable local (see
     _seed_mut_captured_local_types) ONCE, in the function's prologue.
@@ -8132,8 +8212,18 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
         return gen._new_val('char *', gen._intern_string('None'))
     if gimple_ctypes.TypeLattice.is_cstr(et):
         return ev
-    if enode is not None and gimple_ctypes.TypeLattice.is_int_word(et) \
+    # A value this codegen KNOWS is a Python bool, decided BEFORE the
+    # mixed-value/container arms below: `def configure(*, verbose=False)`
+    # makes `verbose` a box-holding word (`param_default_none_names`), so its
+    # print was routed to the runtime container dispatch and answered the
+    # integer 0 (params/30). A BOX is rendered by its kind, not by casting the
+    # box's address to int — that answered True for a boxed False — and a
+    # plain word by the bool spelling.
+    if enode is not None and (gimple_ctypes.TypeLattice.is_int_word(et)
+                              or gimple_ctypes.TypeLattice.is_bool(et)) \
             and gimple_exprtypes.is_python_bool_expr(gen, enode):
+        if gen._word_may_be_box(_as_str(ev)):
+            return gen._call_expr('char *', 'mojo_repr_boxed', [('int64_t', ev)])
         return gen._call_expr('char *', 'mojo_bool_to_str',
                               [('int', gen._cast('int', ev))])
     # A REFS-ONLY word (stage 5c rule 1): its bare 0 IS None, so `str()` /
@@ -8210,6 +8300,14 @@ def _stringify_value(gen, et: str, ev: str, enode=None) -> str:
     if gimple_ctypes.TypeLattice.is_bool(et):
         # Python str(True)/str(False) → "True"/"False", not the "1"/"0"
         # the int path below would produce.
+        #
+        # ...unless the slot holds a BOX: `def f(p, *, recursive=False)` is a
+        # tagged parameter (an omitted argument arrives as `mojo_box_from_bool`),
+        # and `(int)<box>` is the box's ADDRESS, so `str(recursive)` answered
+        # True for a boxed False. `mojo_repr_boxed` spells any box by its kind,
+        # which is the same answer for the bool it holds.
+        if gen._word_may_be_box(_as_str(ev)):
+            return gen._call_expr('char *', 'mojo_repr_boxed', [('int64_t', ev)])
         return gen._call_expr('char *', 'mojo_bool_to_str', [('int', ev)])
     if (gimple_ctypes.TypeLattice.is_word(et) or gimple_ctypes.TypeLattice.is_c_int(et) or gimple_ctypes.TypeLattice.is_i8(et) or gimple_ctypes.TypeLattice.is_i16(et) or gimple_ctypes.TypeLattice.is_i32(et) or gimple_ctypes.TypeLattice.is_u8(et) or gimple_ctypes.TypeLattice.is_u16(et) or gimple_ctypes.TypeLattice.is_u32(et) or gimple_ctypes.TypeLattice.is_uword(et)):
         nv = gen._to_int64(et, ev)
@@ -11115,6 +11213,23 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
         return arg_pairs
     _pnames = (pnames if pnames is not None
                else getattr(gen, '_func_param_names', {}).get(_as_str(callee)) or [])
+    _vs = gen._func_vararg_slot.get(_as_str(callee))
+    # A VARIADIC callee's name list has the `*args`/`**kwargs` entries removed,
+    # so it is one short from the `*args` slot on and every later parameter
+    # answers the wrong name — `def configure(name, retries=3, *extra,
+    # verbose=False, **options)` had `verbose`'s slot answered None, so its
+    # padded `False` was never boxed and the callee printed the integer 0
+    # (params/30). Re-index by C slot with the pack's own (nameless) slot.
+    if _vs is not None and _pnames:
+        _slot_names = []
+        for _sj in range(len(_pnames) + 1):
+            if _sj == _vs:
+                _slot_names.append(None)
+            elif _sj < len(_pnames) + (0 if _sj < _vs else 1):
+                _slot_names.append(_as_str(_pnames[_sj if _sj < _vs else _sj - 1]))
+            else:
+                _slot_names.append(None)
+        _pnames = _slot_names
     # Positional alignment is the precondition for choosing a parameter by
     # index. A spread has no one node per slot, so it is left alone rather
     # than boxing the wrong argument; a keyword argument is placed at its
@@ -11125,10 +11240,29 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
     for _a in arg_nodes:
         if isinstance(_a, gimple_ctypes.UnaryOp) \
                 and _as_str(_a.op) in ('*', '**'):
-            return arg_pairs
+            # A spread's elements are not one-per-slot, so a callee whose pack
+            # slot this compile cannot locate leaves the alignment unknown.
+            # With `_func_vararg_slot` known the slots BEFORE the pack are
+            # still exactly the leading positional arguments, so they can be
+            # boxed — the pack's own slot and everything after it are handled
+            # below by skipping the spread pairs (`params/30`'s
+            # `configure("g", *[9, 8], **{"x": 1})` padded a bare 0 for
+            # `verbose` and printed the integer).
+            if _vs is None:
+                return arg_pairs
     _by_slot: dict = {}
     for _i in range(len(arg_nodes)):
-        _by_slot[_i] = arg_nodes[_i]
+        # Past the `*args` pack's slot a positional argument is an ELEMENT of
+        # the pack, not a parameter's value: mapping it to a slot boxed the
+        # wrong parameter (params/30's `configure("c", 1, 2, 3, ...)` mapped
+        # the pack element 3 onto `verbose`'s slot). A spread node itself is
+        # not a value for a slot either.
+        if _vs is not None and _i >= _vs:
+            break
+        _an = arg_nodes[_i]
+        if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) in ('*', '**'):
+            continue
+        _by_slot[_i] = _an
     for _kw in (kwargs or []):
         _kn = _as_str(_kw[0])
         _kv = _kw[1]
@@ -11141,6 +11275,13 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                 _ki = _j
                 break
         if _ki < 0:
+            # A keyword that names no parameter is collected into the callee's
+            # `**kwargs` dict, so it is not a positional binding at all:
+            # bailing out here left every OTHER keyword of the same call
+            # unboxed — `configure("f", verbose=False, z=[])` (params/30)
+            # passed the bare `0` for `verbose` and printed the integer.
+            if gen._func_kwargs_slot.get(_as_str(callee)) is not None:
+                continue
             return arg_pairs
         _by_slot[_ki] = _kv
     out = []
@@ -11500,6 +11641,30 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # returns a fresh buffer. Release only when the word is not a boxed str.
     _owned_boxed_reprs: list = []
     for _pi, (atype, aval) in enumerate(parts):
+        # A value this codegen KNOWS is a Python bool is printed True/False
+        # before any kind-dispatch arm below: `print(verbose)` on a parameter
+        # whose declared default is `False` reached the runtime container
+        # dispatch (its word may be a container) and came out as the integer
+        # 0 (params/30). The known-bool answer is more specific than any
+        # runtime guess, and it is the same `is_python_bool_expr` predicate the
+        # emission loop below and the dict/list stores already consult.
+        if (_pi < len(args)
+                and (gimple_ctypes.TypeLattice.is_int_word(atype)
+                     or gimple_ctypes.TypeLattice.is_bool(atype))
+                and gimple_exprtypes.is_python_bool_expr(gen, args[_pi])):
+            if gen._word_may_be_box(_as_str(aval)):
+                # A box-holding parameter (a bool default is one): the value
+                # arrives as a tag box, and the box's kind spells True/False.
+                resolved_parts.append(
+                    ('char *', gen._call_expr('char *', 'mojo_repr_boxed',
+                                             [('int64_t', aval)])))
+                continue
+            _bv = gen._new_temp('_Bool')
+            gen._cast_into(_bv, '_Bool', aval)
+            resolved_parts.append(
+                ('char *', gen._call_expr('char *', 'mojo_repr_bool',
+                                         [('_Bool', _bv)])))
+            continue
         # A DYNAMIC tagged nested-generator-tuple element (see
         # _lower_IdentExpr's _tagged_dyn_src branch): the real kind is only
         # known at runtime, so emit a tag-dispatched repr — str passes the
@@ -11613,8 +11778,13 @@ def _gen_print(gen, args: list, kwargs: list = None):
                 continue
 
             # A call result of unknown kind may be a boxed dict-slot value.
+            # ...but a call this codegen KNOWS answers a Python bool is not of
+            # unknown kind: `print(bool(x))` must say True/False, and routing
+            # it through the word discriminator printed the integer 1
+            # (params/33). The bool arm of the emission loop below spells it.
             if (_pi < len(args) and isinstance(args[_pi], gimple_ctypes.CallExpr)
-                    and gimple_ctypes.TypeLattice.is_int_word(atype)):
+                    and gimple_ctypes.TypeLattice.is_int_word(atype)
+                    and not gimple_exprtypes.is_python_bool_expr(gen, args[_pi])):
                 _stat_i = arg_static[_pi] if _pi < len(arg_static) else ''
                 _is_opt_ptr_niche = (isinstance(_stat_i, str)
                                      and _stat_i.startswith('Optional[')

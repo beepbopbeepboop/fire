@@ -1697,6 +1697,41 @@ static void _kinds_set_byte(MojoList *l, int64_t idx, char kind) {
 
 static void _kinds_forget(uint64_t addr);
 
+/* INSERT one slot's kind byte into the row at `idx`, shifting the later bytes
+ * up — the kinds half of `_mojo_list_insert_slot`, which shifts `data` and
+ * must shift this row the same way or every slot after the insertion point
+ * describes its NEIGHBOUR's kind. Measured: `q = ["b", "c"];
+ * q.insert(0, "a"); print(q)` printed `['a', 'b', <address>]`
+ * (containers/08) once a str literal began recording its slots as 'p'
+ * (`mojo_list_append_str`): the row said "pp" for three slots, and the
+ * uncovered third slot fell back to the int reader.
+ *
+ * A list with NO row keeps none — the codegen's static element type is then
+ * the only description it ever had, exactly as before. Copy-on-write for the
+ * same reason as `_kinds_set_byte` (the row may be a shared pool constant).
+ * The per-slot box cache is indexed by slot, so it is dropped. */
+static void _kinds_insert_byte(MojoList *l, int64_t idx, char kind) {
+    if (!l || idx < 0) return;
+    _KindRow *r = _kinds_row((uint64_t)(uintptr_t)l);
+    if (!r || !r->kinds) return;
+    size_t n = strlen(r->kinds);
+    size_t at = (size_t)idx;
+    if (at > n) at = n;
+    char *priv = (char *)malloc(n + 2);
+    if (!priv) return;
+    memcpy(priv, r->kinds, at);
+    priv[at] = kind;
+    memcpy(priv + at + 1, r->kinds + at, n - at);
+    priv[n + 1] = '\0';
+    if (r->owned == 2)
+        free(r->kinds - 8);
+    else if (r->owned == 1)
+        free(r->kinds);
+    r->kinds = priv;
+    r->owned = 1;
+    if (r->boxes) r->boxes = NULL;
+}
+
 /* Remove ONE slot's kind byte from the row, shifting the later bytes down.
  * Copy-on-write for the same reason as `_kinds_set_byte` (the string may be
  * a shared pool constant). The per-slot box cache is indexed by slot too, so
@@ -4680,7 +4715,7 @@ void mojo_list_set_str(MojoList *l, int64_t i, char *v)
  * FileSystem.current_dir_path (`path_parts.insert(0, name)` silently no-op'd
  * — the unknown-method fallback dropped the call entirely — leaving every
  * path "/"-rooted). */
-static void _mojo_list_insert_slot(MojoList *l, int64_t i, int64_t v)
+static void _mojo_list_insert_slot(MojoList *l, int64_t i, int64_t v, char kind)
 {
     if (!l) return;
     int64_t n = l->len;
@@ -4691,12 +4726,15 @@ static void _mojo_list_insert_slot(MojoList *l, int64_t i, int64_t v)
     for (int64_t k = n; k > i; --k)
         l->data[k] = l->data[k - 1];
     l->data[i] = v;
+    /* The kinds row is per SLOT, so it shifts with the data (see
+     * `_kinds_insert_byte`). */
+    _kinds_insert_byte(l, i, kind);
 }
 
 void mojo_list_insert_int(MojoList *l, int64_t i, int64_t v)
 {
     mojo_require_mutable_list(l, "insert");
-    _mojo_list_insert_slot(l, i, v);
+    _mojo_list_insert_slot(l, i, v, MOJO_KIND_INT);
 }
 
 void mojo_list_insert_double(MojoList *l, int64_t i, double v)
@@ -4704,13 +4742,13 @@ void mojo_list_insert_double(MojoList *l, int64_t i, double v)
     mojo_require_mutable_list(l, "insert");
     int64_t bits;
     memcpy(&bits, &v, sizeof(bits));
-    _mojo_list_insert_slot(l, i, bits);
+    _mojo_list_insert_slot(l, i, bits, MOJO_KIND_DOUBLE);
 }
 
 void mojo_list_insert_str(MojoList *l, int64_t i, char *v)
 {
     mojo_require_mutable_list(l, "insert");
-    _mojo_list_insert_slot(l, i, (int64_t)(uintptr_t)v);
+    _mojo_list_insert_slot(l, i, (int64_t)(uintptr_t)v, MOJO_KIND_STR);
 }
 
 char *mojo_list_get_str(MojoList *l, int64_t i)
@@ -4940,6 +4978,17 @@ void mojo_list_assign_step(MojoList *l,
     free(snap);
 }
 
+/* Is `k` a NON-EMPTY uniform kinds row describing exactly `n` slots? */
+static int _la_uniform(const char *k, int64_t n)
+{
+    if (!k || !k[0] || n <= 0) return 0;
+    size_t len = strlen(k);
+    if ((int64_t)len < n) return 0;
+    for (int64_t i = 1; i < n; i++)
+        if (k[i] != k[0]) return 0;
+    return 1;
+}
+
 MojoList *mojo_list_concat(MojoList *a, MojoList *b)
 {
     if (!a) a = mojo_list_new();
@@ -4972,10 +5021,30 @@ MojoList *mojo_list_concat(MojoList *a, MojoList *b)
         const char *kb = mojo_list_get_kinds(b);
         int64_t na = a->len, nb = b->len;
         if ((ka || kb) && na + nb > 0) {
+            /* A side with NO row of its own inherits the OTHER side's kind when
+             * that row is UNIFORM: Python's `+` requires compatible sequences,
+             * so `["a", "bb"] + grown` is a list of strings even though `grown`
+             * (`x = []; x.append(s)`) never recorded a row. Padding such a side
+             * with 'i' printed every appended string as its pointer's decimal —
+             * measured: test_gimple_runner's
+             * gimple_list_plus_on_unpacked_call_result (`out + nested`, where
+             * nested was built by `hoisted.append(s + "!")`).
+             *
+             * Deliberately only UNIFORM and only one-sided: two rows, or a
+             * mixed one, describe their own slots and a mixed side's uncovered
+             * tail is genuinely unknown ('i', the pre-existing answer). The
+             * alternative — recording the kind on every `mojo_list_append_str`
+             * — was measured and rejected: it allocates a row per str append,
+             * and the exception-message lists alone (`raise Error("boom")` in a
+             * 150k-iteration loop) took peak RSS from 35 MB to 80 MB in
+             * gimple_loop_scoped_containers_freed_on_exception_unwind. */
+            char _fill = 'i';
+            if (!kb && ka && _la_uniform(ka, na)) _fill = ka[0];
+            else if (!ka && kb && _la_uniform(kb, nb)) _fill = kb[0];
             char *kk = (char *)malloc((size_t)(na + nb) + 1);
             if (kk) {
                 size_t _la = ka ? strlen(ka) : 0, _lb = kb ? strlen(kb) : 0;
-                memset(kk, 'i', (size_t)(na + nb));
+                memset(kk, _fill, (size_t)(na + nb));
                 if (ka) memcpy(kk, ka, _la < (size_t)na ? _la : (size_t)na);
                 if (kb) memcpy(kk + na, kb, _lb < (size_t)nb ? _lb : (size_t)nb);
                 kk[na + nb] = '\0';
@@ -9910,6 +9979,31 @@ MojoSet *mojo_set_new(void)
     return s;
 }
 
+/* The ONE shared instance of a parameter's MUTABLE default
+ * (`def push(item, bucket=[])`), created on first use and returned on every
+ * later call. Python evaluates a default expression ONCE, at `def` time, so
+ * every call that omits the parameter appends to the SAME container:
+ * `def push(item, bucket=[]): bucket.append(item); return len(bucket)` answers
+ * 1, 2, 3 for three bare calls, and a fresh list per call would answer 1, 1, 1
+ * (params/06). The codegen emitted a NULL for the omitted argument, so the
+ * callee's own `bucket.append` dereferenced address 0 — a SIGSEGV.
+ *
+ * `slot` is the caller's function-scope `static int64_t` (one per function and
+ * parameter, so the instance is per-DEFINITION exactly as Python's is);
+ * 0/absent allocates. `kind` is the literal's own container: 0 list, 1 dict,
+ * 2 set. Nothing frees the instance, by design — it lives as long as the
+ * program, which is what a Python default does. */
+void *mojo_default_container(int64_t *slot, int64_t kind)
+{
+    if (slot && *slot) return (void *)(intptr_t)*slot;
+    void *v;
+    if (kind == 1)      v = (void *)mojo_dict_new();
+    else if (kind == 2) v = (void *)mojo_set_new();
+    else                v = (void *)mojo_list_new();
+    if (slot) *slot = (int64_t)(intptr_t)v;
+    return v;
+}
+
 void mojo_set_free(MojoSet *s)
 {
     mojo_set_destroy(s);
@@ -14824,10 +14918,25 @@ int64_t mojo_add_words(int64_t a, int64_t b)
  * Used by tagged mixed-generator values whose kind is a runtime fact. */
 int64_t mojo_mul_word(int64_t a, int64_t b)
 {
-    if (mojo_boxed_is_str(a))
+    /* `mojo_word_is_text`, not `mojo_boxed_is_str`: the latter deliberately
+     * rejects every BOX, so a str that reached this word BOXED -- the form an
+     * untyped parameter's argument takes when the call sites disagree on its
+     * kind (`def area(*, width, height=1): return width * height` called with
+     * both a str and an int, params/08) -- fell through to the integer arm and
+     * multiplied the string's pointer. `mojo_add_words` already asks the text
+     * question this way; the two arms must agree. */
+    if (mojo_word_is_text(a))
         return (int64_t)(intptr_t)mojo_cstr_repeat((char *)(intptr_t)mojo_unbox_plain(a), mojo_box_int(b));
-    if (mojo_boxed_is_str(b))
+    if (mojo_word_is_text(b))
         return (int64_t)(intptr_t)mojo_cstr_repeat((char *)(intptr_t)mojo_unbox_plain(b), mojo_box_int(a));
+    /* `[...] * n` / `n * [...]`, the same arms `mojo_pyobject_binop`'s `*`
+     * already has: without them a list operand was multiplied as an integer,
+     * so `area(width=[1], height=3)` printed the list's address times three
+     * (params/08). */
+    if (mojo_is_registered_list(a) && !mojo_is_registered_list(b))
+        return (int64_t)(intptr_t)mojo_list_repeat((MojoList *)(intptr_t)a, mojo_box_int(b));
+    if (mojo_is_registered_list(b) && !mojo_is_registered_list(a))
+        return (int64_t)(intptr_t)mojo_list_repeat((MojoList *)(intptr_t)b, mojo_box_int(a));
     {
         int da = mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd';
         int db = mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd';
@@ -17994,14 +18103,25 @@ static char *_key_slot_str(int64_t v) {
 static char *_container_key_str(int64_t v) {
     MojoList *l = (MojoList *)(intptr_t)v;
     const char *kinds = mojo_list_get_kinds(l);
-    if (kinds) return mojo_repr_list_kinds(l, kinds);
+    /* A row with an OBJECT slot ('o') describes that slot as "kind unknown,
+     * dispatch on the value" -- the meaning `_mojo_repr_list` honours by
+     * walking the list itself, and the one arm the kinds renderer has. Such a
+     * row goes through the slot loop below with the kinds applied per slot,
+     * exactly like the generic repr does: routing it to
+     * `mojo_repr_list_kinds` demoted a nested tuple key to its pointer
+     * decimal (`test_ptr_registry`'s `(('x', 0), 'y')`), because that
+     * renderer's fallback for an unowned kind is the int spelling. */
+    if (kinds && !strchr(kinds, 'o')) return mojo_repr_list_kinds(l, kinds);
     int _is_tup = l && mojo_is_tuple(l);
     if (!l) return strdup("None");
     int64_t _n = mojo_list_len(l);
     char *_buf = strdup(_is_tup ? "(" : "[");
     for (int64_t _i = 0; _i < _n; _i++) {
         if (_i > 0) _buf = mojo_str_cat_free(_buf, ", ");
-        char *_s = _key_slot_str(mojo_list_get_int(l, _i));
+        int64_t _e = mojo_list_get_int(l, _i);
+        char _k = (kinds && kinds[_i]) ? kinds[_i] : 'i';
+        char *_s = (_k != MOJO_KIND_OBJ) ? mojo_repr_slot_kind(_k, _e) : NULL;
+        if (!_s) _s = _key_slot_str(_e);
         _buf = mojo_str_cat_free(_buf, _s);
         free(_s);
     }
@@ -18034,6 +18154,53 @@ static char *_container_key_str(int64_t v) {
 static int _box_spelled_by_kind(int64_t v) {
     if (!mojo_is_boxed(v)) return 0;
     return ((MojoBox *)(intptr_t)v)->kind != 'i';
+}
+
+/* `type(x).__name__` for a value held in a WORD of statically unknown kind.
+ *
+ * Every other answer this codegen gives `type(x).__name__` comes from a static
+ * C type or a source shape (`_static_type_name`), which is exact for a
+ * literal and a lie for a word: `only_some(-1)` returns the shared None box
+ * beside an integer (a mixed-return function), and the word's C type says
+ * `int64_t`, so CPython's `NoneType` printed as `int` (params/32).
+ *
+ * The classification is `mojo_isinstance_p`'s, inverted: a box by its kind, a
+ * container by its registry, a live/registered string as a str, and the bare
+ * word as `NoneType` when it is 0 (the same "an absent optional is a 0 word
+ * far more often than the integer 0" convention that predicate documents) and
+ * `int` otherwise. A word that is none of those — a struct instance, an
+ * erased pointer — answers `fallback`, which the caller composes from the
+ * runtime struct-tag table (`_mojo_type_name`), the one source that knows
+ * this compile's struct names. */
+const char *mojo_word_type_name(int64_t w, const char *fallback)
+{
+    if (mojo_is_boxed(w)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)w;
+        if (bx->kind == 'n') return "NoneType";
+        if (bx->kind == 'b') return "bool";
+        if (bx->kind == 'd') return "float";
+        if (bx->kind == 'p') return "str";
+        if (bx->kind == 's') return "bytes";
+        if (bx->kind == 'l') {
+            MojoList *l = (MojoList *)(intptr_t)bx->bits;
+            return (l && mojo_is_tuple(l)) ? "tuple" : "list";
+        }
+        return "int";   /* kind 'i': an id() token, an int in Python */
+    }
+    if (w == 0) return "NoneType";
+    if (mojo_is_registered_list(w))
+        return mojo_is_tuple((MojoList *)(intptr_t)w) ? "tuple" : "list";
+    if (mojo_is_registered_dict(w))
+        return mojo_is_frozen_dict((MojoDict *)(intptr_t)w) ? "frozendict" : "dict";
+    if (mojo_is_registered_set(w)) return "set";
+    if (mojo_is_registered_bytes(w)) return "bytes";
+    if (mojo_boxed_is_str(w)) return "str";
+    /* A struct instance (or an erased pointer this compile's tag table can
+     * name) is the caller's answer; every other word is an integer. The
+     * predicate is the same one `mojo_isinstance_p`'s int arm asks, so the
+     * two cannot disagree about what is a struct. */
+    if (_mojo_is_struct_word(w)) return fallback;
+    return "int";
 }
 
 char *mojo_cstr_or_int_str(int64_t v) {

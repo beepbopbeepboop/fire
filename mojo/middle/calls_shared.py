@@ -499,9 +499,7 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
     # `mojo_module_not_compiled`: a name that resolved to nothing here.
     #
     # Scoped to MemberExpr on purpose. A bare `IdentExpr` default
-    # (`g=some_helper`) is NOT routed here: a module-level constant lowers to
-    # an int64 and is indistinguishable at this point from a function, and 0
-    # is already the right answer for a constant this compile could not see.
+    # (`g=some_helper`) has its own arm below.
     if (isinstance(_dflt, gimple_ctypes.MemberExpr)
             and isinstance(_dflt.obj, gimple_ctypes.IdentExpr)):
         _nm = f'{_dflt.obj.name}.{_dflt.member}'
@@ -515,6 +513,31 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
                              gen._intern_string(gimple_ctypes._c_escape(_nm)))
         gen._rt_void('mojo_set_unavailable_callable_name', [_slit])
         return ('void *', gen._rt_call('void *', 'mojo_unavailable_callable_ptr', []))
+    # A bare `IdentExpr` default that NAMES THIS MODULE'S GLOBAL
+    # (`BASE = 4` then `def scale(x, factor=BASE)`) lowers to an ordinary read
+    # of that global, which is exactly what the function BODY would emit for
+    # the same name. It used to fall through to the "no value" pair below, so
+    # every omitted argument arrived as 0: `scale(3)` printed 0 where CPython
+    # prints 12, and `clamp(20)` printed 0 instead of `LIMIT`
+    # (params/34). The read is emitted here (not folded to a literal) for the
+    # same reason every other default is evaluated at its call site: the
+    # value may be a str/float/container, and the global's own C type is what
+    # the callee's parameter coercion already expects.
+    #
+    # The gate is `bare_global_read_plan`, the ONE predicate that decides
+    # whether a bare name lowers to a module-global field read, so this arm
+    # cannot disagree with the body's own reads. A name that is not a global
+    # (a closure variable of the defining scope, an unresolvable builtin)
+    # keeps the previous null answer rather than being lowered against a name
+    # the call site may not be able to see.
+    if isinstance(_dflt, gimple_ctypes.IdentExpr):
+        from mojo.middle.module_shared import bare_global_read_plan
+        try:
+            _wins = bare_global_read_plan(gen, _dflt.name)[0]
+        except Exception:
+            _wins = False
+        if _wins:
+            return gen.lower_expr(_dflt)
     return _null_default_pair(param_ctype)
 
 # `module.attr` callables the runtime implements, as function VALUES (the

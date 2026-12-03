@@ -6742,6 +6742,15 @@ def _gen_stmt_ExprStmt(gen, node):
         # '_verbose_message' makes pointer from integer without a cast".
         _call_has_spread = any(isinstance(_a, gimple_ctypes.UnaryOp) and _a.op in ('*', '**')
                                for _a in node.value.args)
+        if not _call_has_spread:
+            # Statement-level twin of `_lower_named_call`'s keyword-only check:
+            # a bare `area(3, 4)` never reaches that path, so the surplus
+            # positional was silently dropped here and the call ran
+            # (params/08). Emitted after the arguments are lowered, which is
+            # when CPython raises too.
+            _kw_r = _ec_stmt._lnc_keyword_only_check(gen, raw_name, node.value)
+            if _kw_r is not None:
+                return
         arg_pairs, kwarg_dict = gen._pack_kwargs_slot_call(
             fname, raw_name, arg_pairs, kwarg_dict, _call_has_spread,
             _kwarg_exprs)

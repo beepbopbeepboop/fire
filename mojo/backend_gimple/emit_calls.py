@@ -148,6 +148,7 @@ def _pack_generator_star_args(gen, arg_pairs: list, star: int) -> list:
         _kind_bytes.append(_vararg_elem_kind(_gt))
     if _kind_bytes:
         _pack_vararg_kinds(gen, _lst, ''.join(_kind_bytes))
+    _mark_varargs_pack(gen, _lst)
     return _fixed + [('MojoList *', _lst)]
 
 
@@ -331,12 +332,53 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     # _func_kwargs_slot is the C signature slot index of MojoDict* for **kwargs.
     # A positional arg should not go there unless callee expects it (rare). We
     # follow normal rule: fill slots in order up to kwslot/nparams.
+    #
+    # A callee that ALSO declares a real `*args` pack owns a slot of its own,
+    # and every positional argument from that slot on is an ELEMENT of the
+    # pack, never the pack's own value. Without this the `*x` spread's
+    # already-packable list was bound to the first parameter after the fixed
+    # prefix (`configure("g", *[9, 8], **{"x": 1})` put the two-element list
+    # in `retries`, params/30). The pack is the one place a starred argument
+    # belongs; positional pairs after it are appended into the same list, and
+    # a lone list pair that IS the star passes through (it already has the
+    # right shape, and re-wrapping it would box the pointer as one element).
+    _var_slot = None
+    if kwslot is not None and kwslot >= 0:
+        _var_slot = gen._func_vararg_slot.get(fname_raw)
+        if _var_slot is None:
+            _var_slot = gen._func_vararg_slot.get(fname)
+        if _var_slot is None and gen._func_kwargs_has_vararg.get(
+                fname_raw, gen._func_kwargs_has_vararg.get(fname, False)):
+            _var_slot = kwslot - 1
     for _i in range(nparams):
         if pos_i >= len(pos_pairs):
             break
         if kwslot is not None and _i == kwslot and kwslot >= 0:
             # if kwslot is also where positional filling would go, still fill? no,
             # **kwargs slot isn't a positional param. skip it.
+            continue
+        if _var_slot is not None and _i == _var_slot:
+            _rest = pos_pairs[pos_i:]
+            _rest_nodes = pos_nodes[pos_i:] if len(pos_nodes) == len(pos_pairs) else []
+            _starred = (len(_rest_nodes) == 1
+                        and isinstance(_rest_nodes[0], gimple_ctypes.UnaryOp)
+                        and _rest_nodes[0].op == '*'
+                        and gimple_ctypes.TypeLattice.is_list(_as_str(_rest[0][0])))
+            if _starred:
+                _pl = _rest[0][1]
+            else:
+                _pl = gen._rt_call('MojoList *', 'mojo_list_new', [])
+                _pl_kinds = []
+                for _pp in _rest:
+                    _pt = _as_str(_pp[0])
+                    _pv = _as_str(_pp[1])
+                    _append_vararg_element(gen, _pl, _pt, _pv)
+                    _pl_kinds.append(_vararg_elem_kind(_pt))
+                if _pl_kinds:
+                    _pack_vararg_kinds(gen, _pl, ''.join(_pl_kinds))
+            _mark_varargs_pack(gen, _pl)
+            bound[_var_slot] = ('MojoList *', _pl)
+            pos_i = len(pos_pairs)
             continue
         bound[_i] = pos_pairs[pos_i]
         pos_i += 1
@@ -11722,19 +11764,18 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
         if gimple_ctypes.TypeLattice.is_word(at):
             # The callee's C ABI is positional and typed, and the call site
             # cannot see it: a tagged word's BOX is not the value a
-            # `char *`/int parameter wants (`twice(lambda s: s + "!", "hi")`
-            # handed the lambda the box's address and printed `!!`,
-            # funcs/31). `mojo_fnptr_unbox_arg` hands over the payload of a
-            # 'v'/'b'/'p'/'s'/'l' box and keeps None/id/double boxes, whose
-            # consumers are kind tests and bit spellings.
-            if (gen._word_may_be_box(av) or gen._word_is_dyn(av)
-                    or gen._word_is_tagged(av)):
-                av = gen._call_expr(
-                    'int64_t', 'mojo_fnptr_unbox_arg',
-                    [('int64_t', gen._ensure_local('int64_t', av))])
-            widened.append(av)
+            # `char *`/int parameter wants. Both lanes fixed this shape; the
+            # unbox is applied to EVERY word argument (identity for one that
+            # is not a box), which is what the params lane measured for a
+            # container element read out of a list, and it keeps a None box
+            # (a kind test inside the callee) and a double box (no word
+            # spelling) rather than flattening them.
+            widened.append(gen._call_expr(
+                'int64_t', 'mojo_fnptr_unbox_arg', [('int64_t', av)]))
         else:
-            widened.append(gen._cast('int64_t', f"{av}"))
+            widened.append(gen._call_expr(
+                'int64_t', 'mojo_unbox_plain',
+                [('int64_t', gen._cast('int64_t', f"{av}"))]))
     # The callee's real return type: what the caller knew, else what the
     # callable VALUE carries from where it was materialized. Both must be
     # settled BEFORE the helper is chosen — the helper's own return type is
@@ -11967,6 +12008,22 @@ def lower_call_args(gen, args: list) -> list:
                     _et, _ev = gen._tuple_elem_value(_st, _sv, _i)
                     out.append(_box_escaping_dict_slot_read(gen, None, _et, _ev))
                 continue
+            # A LIST/TUPLE LITERAL of statically known length is the same
+            # evidence as a tuple with recorded slots: `f(*[1, 2])` passes the
+            # two elements, not the list. Left as the single pass-through
+            # pair, a callee's SECOND parameter received the list itself
+            # (`configure("g", *[9, 8], **{"x": 1})` bound `retries` to
+            # `[9, 8]`, params/30) and a fixed-arity callee got one argument
+            # where CPython passes two. The elements are lowered from their
+            # own nodes, once each, in source order.
+            _lit_els = getattr(a.operand, 'elements', None)
+            if (_lit_els is not None
+                    and isinstance(a.operand, (gimple_ctypes.ListExpr,
+                                               gimple_ctypes.TupleExpr))):
+                for _el in _lit_els:
+                    _lt2, _lv2 = gen.lower_expr(_el)
+                    out.append(_box_escaping_dict_slot_read(gen, _el, _lt2, _lv2))
+                continue
             # Unknown arity: the single pass-through pair the spread path
             # expects, built from the operand already lowered rather than
             # lowering it a second time.
@@ -12172,6 +12229,199 @@ def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str,
         gen._rt_void('mojo_list_append_int', [lst, f"{cvalue}"])
 
 
+def _mark_varargs_pack(gen, lst: str) -> None:
+    """Mark a freshly packed `*args` list as a TUPLE (`mojo_mark_as_tuple`).
+
+    Python's `*args` parameter is a tuple, and a tuple is a `MojoList`
+    carrying that marker in this value model — so without the mark
+    `print(args)` said `[]` where CPython says `()`, and
+    `isinstance(args, list)` said True. Measured: params/30's
+    `configure("a")` printed `extra 0 []`.
+
+    Called AFTER the last element is appended, never before: every mutating
+    list entry point refuses a marked list (that is how `tuple` immutability
+    is enforced), so a mark placed before the fills would make the pack's
+    own construction raise."""
+    gen._rt_void('mojo_mark_as_tuple', [lst])
+
+
+def _bind_vararg_spread_call(gen, node, fname, fname_raw, arg_pairs, kwarg_dict,
+                             kwarg_exprs=None):
+    """`f(a, *xs, **kw)` for a callee that declares BOTH a real `*args` pack
+    and `**kwargs`: bind the spread's elements where a positional list of them
+    would go, put whatever overflows the named slots in the PACK, and the
+    `**` mapping in the dict slot.
+
+    Returns the completed `(arg_pairs, {})`, or None when the shape is not one
+    this binder owns (so the caller keeps the previous behaviour). The shape
+    has to be owned somewhere: the ordinary path bails out on ANY spread
+    (`_pack_kwargs_slot_call` returns early), so `configure("g", *[9, 8],
+    **{"x": 1})` handed the two-element list to `retries` and never built a
+    pack at all — CPython prints `retries 9` (params/30) — and
+    `_try_lower_call_with_dict_spreads` declines a variadic callee at all (it
+    needs one concrete name per C slot, and the pack and the dict have none).
+
+    How the elements are placed, which is exactly Python's own rule:
+
+      * every positional argument before the spread fills the slots before the
+        pack, in order (missing ones from their declared defaults);
+      * the spread's elements CONTINUE that positional sequence — a
+        statically known literal (`*[9, 8]`) therefore fills `retries` with 9
+        and puts 8 in the pack — and anything past the pack's own slot is
+        appended to the pack;
+      * an unknown-length operand (`*xs`) is the pack itself, which is only
+        expressible when the positional prefix already fills every named slot
+        before it (otherwise the split point is a run-time fact).
+
+    The narrow shaped refusals are all "return None": several `*` or `**`
+    spreads, a spread after the `**`, positional args after the spread, an
+    unknown-length spread that cannot be placed, and a callee whose two
+    variadic slots were never registered.
+    """
+    if not (getattr(node, 'args', None) and arg_pairs):
+        return None
+    _kwslot = gen._func_kwargs_slot.get(fname)
+    if _kwslot is None:
+        _kwslot = gen._func_kwargs_slot.get(fname_raw, -1)
+    if _kwslot < 0:
+        return None
+    _vslot = gen._func_vararg_slot.get(fname)
+    if _vslot is None:
+        _vslot = gen._func_vararg_slot.get(fname_raw)
+    if _vslot is None:
+        return None
+    # `lower_call_args` expands a `*<literal>` into ONE PAIR PER ELEMENT, so
+    # the node -> pair mapping is a span per argument node, not 1:1.
+    _spans = []
+    _pi = 0
+    for _ai, _an in enumerate(node.args):
+        _n = 1
+        if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '*':
+            _els = getattr(_an.operand, 'elements', None)
+            if (_els is not None
+                    and isinstance(_an.operand, (gimple_ctypes.ListExpr,
+                                                 gimple_ctypes.TupleExpr))):
+                _n = len(_els)
+        _spans.append((_ai, _pi, _n))
+        _pi += _n
+    if _pi != len(arg_pairs):
+        return None
+    _star_i = -1
+    _star_start = -1
+    _dstar_i = -1
+    _dstar_start = -1
+    for _ai, _st0, _n0 in _spans:
+        _an = node.args[_ai]
+        if isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '*':
+            if _star_i >= 0:
+                return None
+            _star_i = _ai
+            _star_start = _st0
+        elif isinstance(_an, gimple_ctypes.UnaryOp) and _as_str(_an.op) == '**':
+            if _dstar_i >= 0:
+                return None
+            _dstar_i = _ai
+            _dstar_start = _st0
+    if _star_i < 0:
+        return None
+    if _dstar_i >= 0 and _dstar_i < _star_i:
+        return None
+    if any(i > _star_i and i != _dstar_i for i in range(len(node.args))):
+        return None
+    if _dstar_i >= 0:
+        _dt = _as_str(arg_pairs[_dstar_start][0])
+        if not (gimple_ctypes.TypeLattice.is_dict(_dt)
+                or gimple_ctypes.TypeLattice.is_voidp(_dt)
+                or gimple_ctypes.TypeLattice.is_word(_dt)):
+            return None
+    # The callee's concrete parameter names (`*args`/`**kwargs` removed) sit
+    # at C slots 0.._vslot-1 and then one slot LATER than their index, because
+    # the pack owns a slot of its own.
+    _names = (gen._func_param_names.get(fname)
+              or gen._func_param_names.get(fname_raw) or [])
+    _ptypes = _callee_expected_params(gen, fname, fname_raw)
+    _dflts = {}
+    for _td in (gen._func_param_defaults.get(fname)
+                or gen._func_param_defaults.get(fname_raw) or []):
+        if isinstance(_td, tuple) and len(_td) == 2:
+            _dflts[_as_str(_td[0])] = _td[1]
+    if not _dflts:
+        _tfd = (getattr(gen, '_analysis_funcs', None) or {}).get(_as_str(fname_raw))
+        for _tpn, _tpd in (getattr(_tfd, 'param_defaults', None) or {}).items():
+            _dflts[_as_str(_tpn)] = _tpd
+
+    def _slot_pair(_slot):
+        """Value for C slot `_slot`: its keyword when the call names it, else
+        its declared default, else a typed null — the order `_lnc_pad_args`
+        uses."""
+        _ni = _slot if _slot < _vslot else _slot - 1
+        _pn2 = _as_str(_names[_ni]) if _ni < len(_names) else ''
+        if _pn2 and _pn2 in kwarg_dict:
+            return kwarg_dict.pop(_pn2)
+        _ct2 = _ptypes[_slot] if _slot < len(_ptypes) else 'int64_t'
+        if _pn2 and _pn2 in _dflts:
+            return gen._default_expr_to_pair(_dflts[_pn2], param_ctype=_ct2)
+        if _is_pointer_ctype(_ct2):
+            return (_as_cstr(_ct2), '0')
+        return ('int', '0')
+
+    _pre = list(arg_pairs[:_star_start])
+    _star_pairs = arg_pairs[_star_start:_star_start + (
+        _spans[_star_i][2])]
+    _runtime_list = (len(_star_pairs) == 1
+                     and gimple_ctypes.TypeLattice.is_list(_as_str(_star_pairs[0][0])))
+    if _runtime_list:
+        # `*xs` with a length only the runtime knows: it can BE the pack, and
+        # only when the positional prefix already fills every named slot
+        # before it — otherwise which element goes to which slot is a runtime
+        # fact this binder cannot split.
+        if len(_pre) != _vslot:
+            return None
+        _pack_v = _star_pairs[0][1]
+    else:
+        _seq = _pre + list(_star_pairs)
+        if len(_seq) < _vslot:
+            while len(_seq) < _vslot:
+                _seq.append(_slot_pair(len(_seq)))
+            _pack_v = None
+        else:
+            _over = _seq[_vslot:]
+            _seq = _seq[:_vslot]
+            if not _over:
+                _pack_v = None
+            else:
+                _pack_v = gen._rt_call('MojoList *', 'mojo_list_new', [])
+                _pk = []
+                for _pp in _over:
+                    _append_vararg_element(gen, _pack_v, _as_str(_pp[0]),
+                                           _as_str(_pp[1]))
+                    _pk.append(_vararg_elem_kind(_as_str(_pp[0])))
+                if _pk:
+                    _pack_vararg_kinds(gen, _pack_v, ''.join(_pk))
+        _pre = _seq
+    if _pack_v is None:
+        _pack_v = gen._rt_call('MojoList *', 'mojo_list_new', [])
+    _mark_varargs_pack(gen, _pack_v)
+    _tail = []
+    for _slot in range(_vslot + 1, _kwslot):
+        _tail.append(_slot_pair(_slot))
+    # The `**` mapping, merged with the call's literal keywords (a literal
+    # keyword wins — Python's own rule for `f(**d, x=1)`).
+    _kd = None
+    if _dstar_i >= 0:
+        _kd = gen._rt_call('MojoDict *', 'mojo_dict_copy',
+                           [f"{_as_str(arg_pairs[_dstar_start][1])}"])
+    if kwarg_dict:
+        _lit = gen._pack_kwargs_dict(kwarg_dict, kwarg_exprs)
+        if _kd is None:
+            _kd = _lit
+        else:
+            gen._rt_void('mojo_dict_update', [_kd, _lit])
+    if _kd is None:
+        _kd = gen._rt_call('MojoDict *', 'mojo_dict_new', [])
+    return _pre + [('MojoList *', _pack_v)] + _tail + [('MojoDict *', _kd)], {}
+
+
 def _pack_vararg_kinds(gen, lst: str, kinds: str) -> None:
     """Record the per-slot kinds of a packed `*args` list on the VALUE
     (`mojo_list_set_kinds`, runtime/fire_runtime.c): without the row the
@@ -12276,6 +12526,7 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
         _kind_bytes2.append(_vararg_elem_kind(_at2))
     if _kind_bytes2:
         _pack_vararg_kinds(gen, _lst2, ''.join(_kind_bytes2))
+    _mark_varargs_pack(gen, _lst2)
     _trailing_pairs = []
     for _i2, _tpt in enumerate(_trailing_ptypes):
         _tname = (_trailing_names_defaults[_i2][0]
@@ -12586,6 +12837,18 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
         _has_vararg = gen._func_kwargs_has_vararg.get(
             fname, gen._func_kwargs_has_vararg.get(fname_raw, True))
         _n_fixed = max(0, _kwslot_for_pack - 1) if _has_vararg else _kwslot_for_pack
+        # The PACK's own slot when the registration walk recorded it — the
+        # only way to know how many slots lie between `*args` and `**kwargs`
+        # (see `_func_vararg_slot`). The old `_kwslot - 1` guess is exactly
+        # right for `def f(*args, **kwargs)` and wrong for every callee with a
+        # keyword-only parameter in between, so it stays as the fallback for a
+        # shape no registration reached (a struct method's handwritten slot).
+        if _has_vararg:
+            _vs = gen._func_vararg_slot.get(fname)
+            if _vs is None:
+                _vs = gen._func_vararg_slot.get(fname_raw)
+            if _vs is not None:
+                _n_fixed = max(0, _vs)
         _fixed_pairs = arg_pairs[:_n_fixed]
         _vararg_pairs = arg_pairs[_n_fixed:]
         # Fewer positionals than named parameters before the `*args`/`**kw`
@@ -12600,8 +12863,7 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
             if _fill is not None:
                 _fixed_pairs = _fill.slot_pairs
                 kwarg_dict = _fill.left_kwargs
-        _packed_dict_pair = ('MojoDict *',
-                             gen._pack_kwargs_dict(kwarg_dict, kwarg_exprs))
+        _packed_dict_pair = None
         if _has_vararg:
             _lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
             _kind_bytes = []
@@ -12612,7 +12874,57 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
                 _kind_bytes.append(_vararg_elem_kind(_at))
             if _kind_bytes:
                 _pack_vararg_kinds(gen, _lst, ''.join(_kind_bytes))
-            arg_pairs = _fixed_pairs + [('MojoList *', _lst), _packed_dict_pair]
+            _mark_varargs_pack(gen, _lst)
+            # KEYWORD-ONLY parameters that live BETWEEN the `*args` pack and
+            # the `**kwargs` slot (`def configure(name, retries=3, *extra,
+            # verbose=False, **options)`) each own a C slot of their own, and
+            # this function used to append the pack and the dict back to back
+            # — so the pack landed in the FIRST keyword-only slot and every
+            # keyword-only value after it shifted one position right: measured
+            # params/30, `configure("a")` handed `verbose`'s `False` to
+            # `extra` (a SIGSEGV in the list repr) and the empty list to
+            # `verbose`. `_n_fixed` is the PACK's own slot index, so the tail
+            # is `_names[_n_fixed:]` — the callee's concrete parameter names
+            # in order, with the variadic slots removed, which is exactly how
+            # `_func_param_names` is registered. Each is bound by its own
+            # keyword when the call names it (popped, so it cannot also be
+            # collected into `**kwargs`), else by its declared default, else
+            # padded against its own C type — the same order
+            # `_lnc_pad_args` uses for a callee without variadic slots.
+            _tail_pairs = []
+            _tail_names = (gen._func_param_names.get(fname)
+                           or gen._func_param_names.get(fname_raw) or [])
+            if len(_tail_names) > _n_fixed:
+                _tail_ptypes = _callee_expected_params(gen, fname, fname_raw)
+                _tail_dflts = {}
+                for _td in (gen._func_param_defaults.get(fname)
+                            or gen._func_param_defaults.get(fname_raw) or []):
+                    if isinstance(_td, tuple) and len(_td) == 2:
+                        _tail_dflts[_as_str(_td[0])] = _td[1]
+                if not _tail_dflts:
+                    _tfd = (getattr(gen, '_analysis_funcs', None) or {}).get(
+                        _as_str(fname_raw))
+                    for _tpn, _tpd in (getattr(_tfd, 'param_defaults', None)
+                                       or {}).items():
+                        _tail_dflts[_as_str(_tpn)] = _tpd
+                for _ti in range(_n_fixed, len(_tail_names)):
+                    _tn = _as_str(_tail_names[_ti])
+                    if _tn in kwarg_dict:
+                        _tail_pairs.append(kwarg_dict.pop(_tn))
+                        continue
+                    _tct = (_tail_ptypes[_n_fixed + 1 + (_ti - _n_fixed)]
+                            if _n_fixed + 1 + (_ti - _n_fixed) < len(_tail_ptypes)
+                            else 'int64_t')
+                    if _tn in _tail_dflts:
+                        _tail_pairs.append(gen._default_expr_to_pair(
+                            _tail_dflts[_tn], param_ctype=_tct))
+                    elif _is_pointer_ctype(_tct):
+                        _tail_pairs.append((_as_cstr(_tct), '0'))
+                    else:
+                        _tail_pairs.append(('int', '0'))
+            _packed_dict_pair = ('MojoDict *',
+                                 gen._pack_kwargs_dict(kwarg_dict, kwarg_exprs))
+            arg_pairs = _fixed_pairs + [('MojoList *', _lst)] + _tail_pairs + [_packed_dict_pair]
         else:
             # No `*args` slot at all: any leftover positional args (a
             # real Python-level TypeError against a kwargs-only
@@ -12622,6 +12934,8 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
             # than silently discarding them, mirroring `_fixed_pairs`'
             # existing "leave it to the generic arity/coercion handling
             # further down" convention for a genuinely malformed call.
+            _packed_dict_pair = ('MojoDict *',
+                                 gen._pack_kwargs_dict(kwarg_dict, kwarg_exprs))
             arg_pairs = _fixed_pairs + _vararg_pairs + [_packed_dict_pair]
         kwarg_dict = {}
 
@@ -12957,6 +13271,62 @@ def _imported_function_param_defaults(gen, bare_name: str) -> list:
     if len(_defs) != 1:
         return []
     return param_default_pairs(getattr(_defs[0], 'param_defaults', None) or {})
+
+
+def _lnc_keyword_only_check(gen, fname_raw: str, node) -> tuple[str, str] | None:
+    """Refuse a call that violates the callee's KEYWORD-ONLY parameters, the
+    way CPython does: a positional argument for a parameter declared after a
+    bare `*`, or a required keyword-only parameter the call never names.
+
+    Both facts are static once the callee's declaration is known, so this is a
+    compile-time decision and the emitted code is the runtime's own TypeError
+    (`mojo_raise_type_error`), which the enclosing `try`/`except TypeError`
+    catches exactly as it would from CPython. Before this the surplus
+    positional arguments were silently DROPPED (the arity truncation) and a
+    missing one arrived as 0, so `area(3, 4)` and `area(height=2)` against
+    `def area(*, width, height=1)` both printed a number (params/08).
+
+    Returns a `(ctype, value)` pair when it raised — the caller returns it
+    instead of emitting the call. Only a plain, uniquely named, undecorated
+    callee of THIS module is asked (`_analysis_funcs`); anything else keeps the
+    previous behaviour, which is the same conservative line every other
+    signature-based padding site draws.
+    """
+    _fn = (getattr(gen, '_analysis_funcs', None) or {}).get(_as_str(fname_raw))
+    if _fn is None:
+        return None
+    _kwonly = [gimple_ctypes._as_str(_k) for _k in (getattr(_fn, 'kwonly', None) or [])]
+    if not _kwonly:
+        return None
+    _params = getattr(_fn, 'params', None) or []
+    _n_pos = 0
+    _has_star_args = False
+    for _p in _params:
+        _pn = gimple_ctypes._as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
+        if _pn.startswith('*'):
+            if not _pn.startswith('**'):
+                _has_star_args = True
+            break
+        _n_pos += 1
+    _kwargs = {gimple_ctypes._as_str(_kn) for _kn, _ke in (getattr(node, 'kwargs', None) or [])}
+    _msg = None
+    # A `*args` pack absorbs every surplus positional, so only the bare-`*`
+    # spelling can reject one.
+    if not _has_star_args and len(getattr(node, 'args', None) or []) > _n_pos:
+        _msg = (f"{_as_str(fname_raw)}() takes {_n_pos} positional argument"
+                f"{'' if _n_pos == 1 else 's'} but {len(node.args)} were given")
+    if _msg is None:
+        _dflts = getattr(_fn, 'param_defaults', None) or {}
+        _missing = [k for k in _kwonly
+                    if k not in _kwargs and _dflts.get(k) is None]
+        if _missing:
+            _msg = (f"{_as_str(fname_raw)}() missing required keyword-only "
+                    f"argument: '{_missing[0]}'")
+    if _msg is None:
+        return None
+    gen._emit_call('void', '', 'mojo_raise_type_error',
+                   [('char *', gen._intern_string(gimple_ctypes._c_escape(_msg)))])
+    return 'int64_t', gen._new_val('int64_t', '0')
 
 
 def _lnc_pad_args(gen, fname_raw: str, node: gimple_ctypes.CallExpr, _call_has_spread: bool, arg_pairs: list, expected_params: list, fname: str, kwarg_dict: dict) -> tuple[str, str] | None:
@@ -13715,6 +14085,11 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         if _stub_r is not None:
             return _stub_r
     _args = node.args
+    # A keyword-only violation is a static fact about the callee, decided
+    # BEFORE any argument is lowered only for the raise itself; the arguments
+    # are still evaluated (CPython evaluates them before binding), so the
+    # check runs after `arg_pairs` exists, just below.
+    _kwonly_raise = None
     if (gimple_ctypes.TypeLattice.is_cpp_bool(fname_raw) and len(_args) == 1 and not node.kwargs
             and not gen._locally_binds_name('bool')):
         _args = [_truthy_operand(_args[0])]
@@ -13750,6 +14125,12 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     if fname_raw in ('min', 'max', 'iter') and not gen._locally_binds_name(fname_raw):
         for _at, _ in arg_pairs:
             _refuse_namedtuple_tuple_use(gen, _at, f'calling {fname_raw} on')
+    # The arguments are evaluated; Python then binds them, and a keyword-only
+    # violation is a TypeError at that point (see the helper).
+    if _spread_bound is None:
+        _kwonly_raise = _lnc_keyword_only_check(gen, fname_raw, node)
+        if _kwonly_raise is not None:
+            return _kwonly_raise
     # `PythonObject(<int literal>)` (2026-10-21 part 4, further,
     # test_python_object): the constructor's C extern is VARIADIC
     # (`int64_t PythonObject (int64_t, ...)` — a named dummy before the
@@ -13842,9 +14223,22 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     if _spread_bound is not None:
         _call_has_spread = False
     else:
-        arg_pairs, kwarg_dict = gen._pack_kwargs_slot_call(
-            fname, fname_raw, arg_pairs, kwarg_dict, _call_has_spread,
-            {_ggc_as_str(_kn): _ke for _kn, _ke in kwargs})
+        # `f(a, *xs, **kw)` against a callee with BOTH variadic slots: the
+        # pack and the mapping are each at a known slot, so the spread can be
+        # bound rather than falling through to positional padding (see
+        # `_bind_vararg_spread_call`).
+        _vsb = None
+        if _call_has_spread:
+            _vsb = _bind_vararg_spread_call(
+                gen, node, fname, fname_raw, arg_pairs, kwarg_dict,
+                {_ggc_as_str(_kn): _ke for _kn, _ke in kwargs})
+        if _vsb is not None:
+            arg_pairs, kwarg_dict = _vsb
+            _call_has_spread = False
+        else:
+            arg_pairs, kwarg_dict = gen._pack_kwargs_slot_call(
+                fname, fname_raw, arg_pairs, kwarg_dict, _call_has_spread,
+                {_ggc_as_str(_kn): _ke for _kn, _ke in kwargs})
 
     # `def f(fixed, *args, trailing_kwonly=default, ...)` — a vararg
     # followed by more (keyword-only) params but no `**kwargs`; see
@@ -14501,6 +14895,7 @@ def _lower_varargs_pack(gen, pack_args: list) -> tuple:
             continue
         aval = gen._coerce_to_type(atype, 'int64_t', aval)
         gen._rt_void('mojo_list_append_int', [lst, f"{aval}"])
+    _mark_varargs_pack(gen, lst)
     return ('MojoList *', lst)
 
 

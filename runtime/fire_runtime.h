@@ -2141,6 +2141,11 @@ typedef struct {
 } MojoSet;
 
 MojoSet *mojo_set_new(void);
+/* The shared instance of a parameter's MUTABLE default (`def f(x=[], ...)`):
+ * one per function+parameter, created on first use — see its definition for
+ * why a per-call container is the wrong answer. `slot` points at the callee's
+ * own function-scope static; `kind` is 0 list, 1 dict, 2 set. */
+void *mojo_default_container(int64_t *slot, int64_t kind);
 void     mojo_set_free(MojoSet *s);
 /* mojo_set_init/mojo_set_destroy: see mojo_list_init/mojo_list_destroy's
  * comment above (same Phase 6 rationale, same shape). */
@@ -2510,6 +2515,10 @@ void   *mojo_unavailable_callable_ptr(void);
 /* An int64_t used as a C string: itself when it is a boxed char*, else its
    decimal string (see mojo_cstr_or_int_str's comment in the .c). */
 char *mojo_cstr_or_int_str(int64_t v);
+/* `type(x).__name__` for a word of statically unknown kind: the box's kind, a
+ * container's registry, a string's provenance, else `fallback` (the caller's
+ * struct-tag name). NULL is never answered — see the definition. */
+const char *mojo_word_type_name(int64_t w, const char *fallback);
 /* The VALUE-parameter twin of the entry above: a word handed to a `char *`
    parameter of a callee that dispatches on the word's kind. A str or a
    registered bytes object comes back as the word itself (borrowed, NOT a
