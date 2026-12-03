@@ -14309,6 +14309,13 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # the `_return_elem_types` block just below: the callee's slot types are
     # keyed by ITS internal value, so they have to be re-keyed by this
     # result for `a, b = f()` to read slot 0 with slot 0's type.
+    if fname_raw in getattr(gen, '_ret_boxed_word_funcs', ()):
+        # The callee returns a word of unknown kind (see emit_stmts' return
+        # handler): the result carries a kind, so `is None`/print/arithmetic
+        # must ask it rather than read the word's bits.
+        gen._word_mark_boxed(t)
+        gen._word_mark_maybe_none(t)
+        gen._word_mark_dyn(t)
     if fname_raw in gen._return_slot_types:
         gen._tuple_slot_types[t] = gen._return_slot_types[fname_raw]
     if fname_raw in getattr(gen, '_return_runtime_kinded', ()):

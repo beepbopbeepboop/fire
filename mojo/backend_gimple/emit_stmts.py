@@ -4378,6 +4378,17 @@ def _gen_stmt_ReturnStmt(gen, node):
                         gen._return_slot_types.pop(gen.current_func_name, None)
                         gen._return_slot_types_conflict.add(gen.current_func_name)
                         break
+        # A returned WORD of unknown kind (a `pair[0]` subscript on an untyped
+        # parameter, a dyn read): the caller must know the word may carry a
+        # BOX. The value facts do not survive the `return`, so without this
+        # the caller's `is None` compared the box's ADDRESS with 0 and
+        # answered False for a None slot (`first_of(lookup("b")) is None`,
+        # params/35_tuple_with_none_items). By FUNCTION name, module-scoped,
+        # and read at the call site as a boxed/maybe-none/dyn word.
+        if (gen.current_func_name
+                and gimple_ctypes.TypeLattice.is_word(_as_str(vtype))
+                and (gen._word_may_be_box(_as_str(v)) or gen._word_is_dyn(_as_str(v)))):
+            gen._ret_boxed_word_funcs.add(gen.current_func_name)
         # Same idea for a returned CALLABLE: `def mk(): return lambda: False`
         # hands back a `void *`, and the `mk()(...)` call site would then read
         # the homogenized int64_t box. The lowered value is what
