@@ -7248,6 +7248,38 @@ def _gmp_emit_struct_typedefs(self, stmts: list, imported_stmts: list, parts: li
                         self._emitted_dispatch_typedefs.add(dispatch_table.name)
 
 
+def _gmp_class_attr_reader_arms(self) -> list[str]:
+    """One reader arm per class-body attribute word: the run-time class table
+    asks a reader `(tag, name) -> live word`, and this answers an attribute a
+    class BODY declares (`Kind.TYPE = ...`, `Variable.kind = ...`) from the
+    class's own `_classattr_<Cls>__<attr>` global.
+
+    Shared by the owning unit's full reader and the per-module reader an
+    imported temp gen emits (`_gmp_class_attr_reader_arms`'s second caller):
+    two spellings of this arm loop drifted before, and the value a reader hands
+    back must be the SAME word the class-body store wrote."""
+    out = []
+    for _wn, _wa, _wm, _wt, _wf in (getattr(self, '_class_attr_words', None) or []):
+        _wn = _as_str(_wn)
+        if _wf is not None:
+            # `_wf` is `_float_c_literal`'s C spelling, already a valid
+            # `double` expression (decimal point, exponent, or INFINITY/NAN) —
+            # no suffixing needed here.
+            _wexpr = f'mojo_box_from_double({_wf})'
+        elif gimple_ctypes.TypeLattice.is_word(_wt):
+            _wexpr = _wm
+        elif gimple_ctypes.TypeLattice.is_double(_wt):
+            _wexpr = f'mojo_box_from_double({_wm})'
+        elif gimple_ctypes.TypeLattice.ends_with_star(_wt):
+            _wexpr = f'(int64_t)(intptr_t){_wm}'
+        else:
+            continue
+        out.append(f'    if (tag == {gimple_exprtypes._struct_type_id(_wn)}LL '
+                   f'&& !strcmp(name, "{_c_escape(_as_str(_wa))}")) '
+                   f'{{ *out = {_wexpr}; return 1; }}')
+    return out
+
+
 def _gmp_class_attr_globals(self, _cai_structs: list, class_attr_decls: list[str], class_attr_inits: list[str], class_attr_words: list) -> None:
     """Emit a global for every class-body attribute and record it in the run-time class table.
 
@@ -25157,24 +25189,7 @@ def gen_module_impl(self, stmts: list):
             # the live global, as one word (a float boxed, a string/container by address).
             parts.append('static int _mojo_classattr_read(int64_t tag, char *name, int64_t *out) {')
             if _has_classattr_words:
-                for _wn, _wa, _wm, _wt, _wf in self._class_attr_words:
-                    _wn = _as_str(_wn)
-                    if _wf is not None:
-                        # `_wf` is `_float_c_literal`'s C spelling, already a
-                        # valid `double` expression (decimal point, exponent,
-                        # or INFINITY/NAN) — no suffixing needed here.
-                        _wexpr = f'mojo_box_from_double({_wf})'
-                    elif gimple_ctypes.TypeLattice.is_word(_wt):
-                        _wexpr = _wm
-                    elif gimple_ctypes.TypeLattice.is_double(_wt):
-                        _wexpr = f'mojo_box_from_double({_wm})'
-                    elif gimple_ctypes.TypeLattice.ends_with_star(_wt):
-                        _wexpr = f'(int64_t)(intptr_t){_wm}'
-                    else:
-                        continue
-                    parts.append(f'    if (tag == {gimple_exprtypes._struct_type_id(_wn)}LL '
-                                 f'&& !strcmp(name, "{_c_escape(_as_str(_wa))}")) '
-                                 f'{{ *out = {_wexpr}; return 1; }}')
+                parts.extend(_gmp_class_attr_reader_arms(self))
             for _me_line in _method_entries:
                 parts.append(_me_line)
             parts.append('    return 0;')
@@ -25184,6 +25199,40 @@ def gen_module_impl(self, stmts: list):
             parts.append('    mojo_register_classattr_reader(_mojo_classattr_read);')
             parts.append('}')
             parts.append('')
+
+
+
+    if (not self.emit_struct_defs) and getattr(self, '_class_attr_words', None):
+        # A per-module reader for an IMPORTED module's class-body
+        # attributes. The reader above is emitted only where
+        # `emit_struct_defs` is true — ONE `static` name per translation
+        # unit — and the root's `all_struct_defs` is captured before the
+        # link-mode import loop fills `imported_stmts`, so a class defined
+        # in an imported temp gen had its `_classattr_<Cls>__<attr>`
+        # STORED but could not be READ back through the run-time class
+        # table: `[cls.kind for cls in [Base, Child]]` over a two-level
+        # package raised `AttributeError: kind` at
+        # `mojo_obj_getattr(<class tag>, "kind")` (the c-analyzer's
+        # `KIND_CLASSES`, c_parser/info.py). The runtime keeps a LIST of
+        # readers, so one per module is the natural form: a unique static
+        # name (the shared shadow counter makes it unique across gens in
+        # one TU) and a per-module constructor name. Attributes only —
+        # the method slots stay with the owning unit's full reader, so no
+        # symbol this unit does not define is referenced here.
+        self._shadow_seq_box[0] += 1
+        _cr_seq = self._shadow_seq_box[0]
+        _cr_sym = _ctor_sym(self, '_mojo_classattr_read') + '_' + str(_cr_seq)
+        _cr_ctor = (_ctor_sym(self, '__mojo_register_classattr_reader')
+                    + '_' + str(_cr_seq))
+        parts.append(f'static int {_cr_sym}(int64_t tag, char *name, int64_t *out) {{')
+        parts.extend(_gmp_class_attr_reader_arms(self))
+        parts.append('    return 0;')
+        parts.append('}')
+        parts.append('void ' + _cr_ctor + '(void) __attribute__((constructor, used));\n'
+                     'void ' + _cr_ctor + '(void) {')
+        parts.append(f'    mojo_register_classattr_reader({_cr_sym});')
+        parts.append('}')
+        parts.append('')
 
     if self.emit_struct_defs:
         class_attr_inits = getattr(self, '_class_attr_inits', [])

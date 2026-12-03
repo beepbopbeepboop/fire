@@ -1,3 +1,82 @@
+## 2026-12-03 (round 11): one classattr reader per module — `kind` resolves; next wall is the corpus's own CLI
+
+**Landed: per-module class-body-attribute readers.** The run-time class table
+asks registered READERS for an attribute a class body declares, and the reader
+used to exist only in the unit that owns the struct typedefs
+(`emit_struct_defs`) under ONE fixed `static` name — so an imported module
+compiled by a throwaway temp gen STORED `_classattr_<Cls>__<attr>` and could
+never read it back: `[cls.kind for cls in [Base, Child]]` raised
+`AttributeError: kind` at `mojo_obj_getattr(<class tag>, "kind")` (the
+c-analyzer's `KIND_CLASSES`, `c_parser/info.py:1358`).
+
+`mojo/backend_gimple/module_gen.py`:
+* `_gmp_class_attr_reader_arms(self)` — the arm loop (type→expression,
+  `tag == <hash> && !strcmp(name, ...)`) extracted so the owning unit's reader
+  and the new per-module reader cannot drift;
+* every gen with `emit_struct_defs=False` and class-body attribute words now
+  emits its OWN reader (`static int _mojo_classattr_read_<module>_<seq>`, the
+  sequence from the shared shadow counter so two gens in one TU never collide)
+  and its own constructor
+  (`__mojo_register_classattr_reader_<module>_<seq>`) registering it through
+  `mojo_register_classattr_reader` — the runtime already keeps a LIST of
+  readers, so the `emit_struct_defs` gate and the single-name dedup are no
+  longer load-bearing. Attributes only: the method slots stay with the owning
+  unit's full reader, so this block never names a symbol the unit does not
+  define. The runtime needed no change.
+
+Regression: **`test_classattr_module_reader.py`** (registered
+`classattr-module-reader`, `check`, mem tiny, 1.7 s / 0.1 GB). A package module
+defines `class Base: kind = SEVEN` / `class Child(Base): kind = EIGHT` (the
+values are module GLOBALS — a literal class-body value is seeded only by the
+owning unit's `_classattr_init`), then reads them through class OBJECTS with
+`for cls in [Base, Child]: print(cls.kind)` in the imported module. Before the
+fix: `AttributeError: kind`, exit 1. After: `7\n8`, matching CPython on the
+same files.
+
+**Next wall: the c-analyzer corpus's own CLI, not the compiler.** With the
+reader fix the binary passes `kind` and now exits 1 with
+`IndexError: list index out of range`; lldb:
+`mojo_raise_index_error` <- `mojo_list_get_boxed` <- `mojo_list_get_untyped`
+<- `c_common_scriptutil_add_commands_cli_e24338` <- `parse_args_37bd8e` <-
+`_toplevel.part.0` <- `main`. The statement is
+`c_common/scriptutil.py:442`, `description, argspecs, _ = commands[cmdname]`,
+and the cause is one line in the corpus:
+`c_analyzer/__main__.py:499` passes
+`commands={k: v[1] for k, v in COMMANDS.items()}` — one-element lists — to a
+helper that unpacks a 3-tuple. **CPython on the same corpus raises
+`ValueError: not enough values to unpack (expected 3, got 1)` for ANY argv**, so
+the `.tmp/ca` copy is internally inconsistent (a `c_analyzer/__main__.py` from
+one CPython version against a `c_common/scriptutil.py` from another); this is a
+fixture bug, not a codegen one. Measured: patching that one line to
+`commands=COMMANDS` makes CPython parse `['check', '--help']` correctly, and
+`parse_args([])` then fails at `KeyError: None` — the tool REQUIRES a
+subcommand even in CPython (the build's entry is the tool's own `__main__`, so
+"startup" is CLI parsing). Next round should (1) fix the corpus line as part of
+the fixture, (2) build and run with a real subcommand (`check <file>`), and
+(3) consider a separate fidelity fix: a too-short tuple unpack in the compiled
+code raises `IndexError` where CPython raises `ValueError` (the tuple-target
+lowering in `emit_stmts` reads slots without a length guard) — that is a
+compiler bug worth its own doc, not a blocker for this lane.
+
+Measured: c-analyzer build exit 0 (`Built:`; only the intermediate
+stdlib-dylib `Undefined symbols` note); binary `IndexError` as above;
+`test_gimple.py` 481 passed / 1 failed (the pre-existing
+`kinds_marker_does_not_leak_into_a_later_function`); `test_enum_desugar.py`
+PASS; `classattr-module-reader`, `logging-shim`, `python3-absolute-imports`,
+`import-relative-signature` 4/4 through `tools/suite.py`; `py_compile` clean.
+No runtime header change this round, so the census is unchanged.
+
+**Related observation, measured on the same minimal repro.** When the
+class-body attribute is read inside a COMPREHENSION
+(`[cls.kind for cls in [Base, Child]]`), the element is appended with
+`mojo_list_append_str` — the element type is predicted `char *` from the
+name-based field table — so an int/pointer attribute prints as `None` even
+though the reader now answers correctly. The c-analyzer's `KIND_CLASSES` is a
+DICT comprehension of exactly that shape (`{cls.kind: cls ...}` with `kind` a
+`KIND *`), so once the CLI fixture is fixed expect the next wall to be the
+element/key typing of `cls.kind`, not the reader. Use the `for`-loop spelling
+(the regression test does) to exercise the reader in isolation.
+
 ## 2026-12-03 (round 10): `logging` shim landed; startup now stops at a class-body attribute read (`kind`)
 
 **Landed: Option B, the `logging` diagnostics shim.** `logging` is not compiled
