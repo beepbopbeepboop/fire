@@ -1687,6 +1687,14 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
     # negate a double box's address. See `_tagged_unary_neg`.
     if node.op == '-' and gimple_ctypes.TypeLattice.is_word(ot) and _is_tagged_box_operand(gen, node.operand, ov):
         return 'int64_t', _tagged_unary_neg(gen, ov)
+    # `-x` where x may be an 'I' box (`-(2 ** 63)`, strings/15): negating the
+    # WORD negated the box's address.
+    if (node.op == '-' and gimple_ctypes.TypeLattice.is_word(ot)
+            and (gen._word_may_be_box(_as_str(ov)) or gen._word_is_dyn(_as_str(ov)))):
+        t = gen._call_expr('int64_t', 'mojo_neg_word', [('int64_t', ov)])
+        gen._word_mark_boxed(t)
+        gen._word_mark_dyn(t)
+        return 'int64_t', t
     c_op = {'-': '-', '~': '~'}.get(node.op, node.op)
     # Struct pointers can't be negated/inverted — coerce to int64_t first.
     # char* included: `-<char*>` is never valid Python (negating a string
@@ -5297,6 +5305,24 @@ def _tagged_arith_select(gen, op: str, left_node, lt: str, lv: str,
     box holds, and the tail's double arm already gives that."""
     if op not in ginf._FLOAT_PARAM_OPS:
         return ''
+    # `//` and `%` on a word that may be an INT box go through the limb
+    # divmod, not the double select: `3 ** 40 % 1000` computed in a double
+    # loses every digit above 2**53 (flow/19 printed 680.0 for 801). The
+    # helpers ask the box kind, so a 'd' box keeps float semantics.
+    if (op in ('//', '%')
+            and gimple_ctypes.TypeLattice.is_int_word(lt)
+            and gimple_ctypes.TypeLattice.is_int_word(rt)
+            and (gen._word_may_be_box(lv) or gen._word_may_be_box(rv)
+                 or gen._word_is_dyn(lv) or gen._word_is_dyn(rv))):
+        if op == '//':
+            _t = gen._call_expr('int64_t', 'mojo_floordiv_word',
+                                [('int64_t', lv), ('int64_t', rv)])
+        else:
+            _t = gen._call_expr('int64_t', 'mojo_mod_word',
+                                [('int64_t', lv), ('int64_t', rv)])
+        gen._word_mark_boxed(_t)
+        gen._word_mark_dyn(_t)
+        return _t
     _tag_l = gen._word_is_tagged(lv)
     _tag_r = gen._word_is_tagged(rv)
     _box_l = _tag_l or _kind_arith_operand(gen, lt, lv, op)
@@ -5336,6 +5362,20 @@ def _tagged_arith_select(gen, op: str, left_node, lt: str, lv: str,
         _t = gen._call_expr('int64_t', 'mojo_mul_word',
                             [('int64_t', lv),
                              ('int64_t', rv)])
+        gen._word_mark_dyn(_t)
+        return _t
+    if op in ('//', '%') and (_box_l or _box_r):
+        # The floor/modulo of an INT box is integer arithmetic: the float
+        # select below computes it in a double, and `3 ** 40 % 1000` lost
+        # every digit above 2**53 (flow/19 printed 248.0 for 801). The word
+        # helpers ask the box kind (a 'd' box keeps float semantics).
+        if op == '//':
+            _t = gen._call_expr('int64_t', 'mojo_floordiv_word',
+                                [('int64_t', lv), ('int64_t', rv)])
+        else:
+            _t = gen._call_expr('int64_t', 'mojo_mod_word',
+                                [('int64_t', lv), ('int64_t', rv)])
+        gen._word_mark_boxed(_t)
         gen._word_mark_dyn(_t)
         return _t
     _t = ginf._float_param_arith_flags(gen, op, left_node, lt, lv, right_node, rt, rv,
@@ -7914,6 +7954,9 @@ def _lower_pow(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     rv64 = gen._to_int64(rt, rv_for_double)
     t4 = gen._rt_call('int64_t', 'mojo_ipow', [lv64, rv64])
     gen._word_mark_int_word(t4)
+    # `**` is unbounded in Python: `mojo_ipow` boxes a result that does not fit
+    # int64_t (flow/19's `3 ** 40`, strings/15's `10 ** 20`).
+    gen._word_mark_boxed(t4)
     return 'int64_t', t4
 
 

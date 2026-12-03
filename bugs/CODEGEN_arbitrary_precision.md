@@ -104,3 +104,45 @@ The compiler compiles itself with these arithmetic paths. Every stage has to
 keep the self-host chain green (the 3-stage bootstrap compares generated C byte
 for byte), so the box kind and the overflow-only fallback must be introduced
 before any op switches to them.
+
+## 2026-12-03 stage 1 (landed): the `'I'` box and the unbounded producers
+
+Corpus: `flow/19`, `strings/15`, `strings/33` closed; the whole corpus is
+**288 programs, OK 285 / WRONG 3** (`flow/20`, `classes/21`, `strings/19`).
+
+Landed, all in runtime + the two producer sites:
+
+- `MojoBigInt`: sign + base-1e9 limbs (a limb product fits int64_t exactly, and
+  the decimal spelling/parse are the limb digits). add/sub/mul, general
+  divmod (digit-wise with a binary-search quotient, Python's floor rule),
+  `pow` by squaring, `to_str`/`from_str`.
+- Box kind `'I'` (`_bi_box`, `_box_new`): `mojo_repr_boxed`, `mojo_repr_box`,
+  `mojo_repr_int`, `mojo_cstr_or_int_str`, `mojo_truthy_word`,
+  `mojo_isinstance_p` (int), `mojo_box_eq`, `mojo_box_word`, `mojo_unbox_plain`
+  and `mojo_list_append_word` each learned it. Small values stay bare words —
+  nothing allocates unless the value leaves int64_t.
+- Producers: `mojo_ipow` runs the uint64 fast path with `__builtin_mul_overflow`
+  and boxes on overflow (`3 ** 40`, `10 ** 20`, `2 ** 63`); `mojo_make_int_base`
+  promotes its decimal accumulation when the uint64 accumulate overflows, so
+  `int("9"*20)` is exact.
+- Consumers: `mojo_add_words`/`mojo_mul_word` add/multiply through the vectors
+  when an operand is an `'I'` box; new `mojo_floordiv_word`, `mojo_mod_word`
+  (limb divmod, float boxes keep float semantics) and `mojo_neg_word`; the
+  header's `__mojo_floordiv`/`__mojo_floormod` delegate to them; the codegen
+  marks the `**`/`int(str)` results and the word results as may-be-box, routes
+  `//`/`%` on such a word through the helpers (the float select computed
+  `3 ** 40 % 1000` in a double and lost every digit above 2**53), and lowers
+  unary minus on such a word through `mojo_neg_word`.
+
+### Residual (stage 2): plain-int arithmetic is still unchecked
+
+`flow/20`'s `x = 1; for _ in range(40): x = x * 3` overflows an `int64_t`
+multiply whose operands are both PLAIN words, and nothing in stage 1 changes
+that: `+ - *` on two provably-int operands still emit the native C operator.
+Closing it needs the checked helpers used at every int arithmetic site (the
+runtime side already exists — `mojo_mul_word` would box on overflow once its
+plain path uses `__builtin_*_overflow`) plus box-aware `<`, `>`, `max`/`min`
+and every other consumer of an int word, because the result of such an op may
+then be a box. That is the "every arithmetic site" stage the plan describes;
+the producers, the representation and the consumers of an ALREADY-boxed value
+are now in place for it.

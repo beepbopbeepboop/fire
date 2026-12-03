@@ -13568,7 +13568,10 @@ def _lnc_int(gen, arg_pairs: list) -> tuple[str, str] | None:
     # load_raw_data: `stats[key.strip()] += int(value)`.
     if gimple_ctypes.TypeLattice.is_int_word_or_bool(at) and gimple_ctypes.TypeLattice.is_cstr(gen._actual_types.get(av)):
         cp = gen._cast('char *', f"{av}")
-        return 'int64_t', gen._call_expr('int64_t', 'mojo_make_int', [('char *', cp)])
+        _mk = gen._call_expr('int64_t', 'mojo_make_int', [('char *', cp)])
+        gen._word_mark_int_word(_mk)
+        gen._word_mark_boxed(_mk)
+        return 'int64_t', _mk
     if gimple_ctypes.TypeLattice.is_double(at):
         return 'int64_t', gen._cast('int64_t', f"{av}")
     # A word of UNKNOWN KIND in an int64_t slot: the old pass-through
@@ -13603,6 +13606,11 @@ def _lnc_int(gen, arg_pairs: list) -> tuple[str, str] | None:
         # None -- or raising `unhashable type: 'list'` when a prior line made
         # the token's kind visible.
         gen._word_mark_int_word(_iow)
+        # `int(<str>)` is unbounded in Python: the parse hands back an 'I' box
+        # when the digits do not fit int64_t (strings/33). The int record above
+        # keeps dict-key/range dispatch; this one makes every renderer ask the
+        # box (`_gen_print`'s may-be-box arm, `mojo_repr_int`'s own box arm).
+        gen._word_mark_boxed(_iow)
         return 'int64_t', _iow
     if (gimple_ctypes.TypeLattice.is_c_int(at) or gimple_ctypes.TypeLattice.is_bool(at)):
         return 'int64_t', gen._cast('int64_t', f"{av}")

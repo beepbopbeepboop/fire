@@ -821,6 +821,9 @@ int64_t mojo_next_word(int64_t w, int has_default, int64_t dflt);   /* next(x[, 
 int64_t mojo_getitem_word(int64_t w, int64_t i);   /* list element / string character of an unknown-kind word */
 void    mojo_chain_extend(MojoList *dst, int64_t src);   /* itertools.chain, one argument */
 int64_t mojo_add_words(int64_t a, int64_t b);   /* str+str concatenates, else integer add */
+int64_t mojo_floordiv_word(int64_t a, int64_t b); /* a // b, unbounded ints included */
+int64_t mojo_mod_word(int64_t a, int64_t b);      /* a % b, Python's sign rule */
+int64_t mojo_neg_word(int64_t v);                 /* -x for a word of unknown kind */
 int64_t mojo_mul_word(int64_t a, int64_t b);     /* str*int repeats (a str box/ptr), else integer mul */
 MojoList *mojo_iter_word(int64_t v);   /* list / dict keys / set / str / bytes of a word of unknown kind */
 /* Compiled-generator signatures (filled by each unit's constructor) and the
@@ -2789,6 +2792,9 @@ static inline int64_t mojo_int_divisor(int64_t b) {
 
 /* Lowered floor-division for use in __GIMPLE code. */
 static inline int64_t __mojo_floordiv(int64_t a, int64_t b) {
+    /* An unbounded int operand: the limb divmod (flow/20's
+     * `x // (3 ** 39)`), which also applies Python's floor rule. */
+    if (mojo_is_boxed(a) || mojo_is_boxed(b)) return mojo_floordiv_word(a, b);
     b = mojo_int_divisor(b);
     int64_t q = a / b;
     return q - (a % b != 0 && (a ^ b) < 0);
@@ -2798,6 +2804,7 @@ static inline int64_t __mojo_floordiv(int64_t a, int64_t b) {
  * divisor's sign, where C's `%` truncates toward zero. Signed operands only;
  * an unsigned `%` is already floored. */
 static inline int64_t __mojo_floormod(int64_t a, int64_t b) {
+    if (mojo_is_boxed(a) || mojo_is_boxed(b)) return mojo_mod_word(a, b);
     b = mojo_int_divisor(b);
     int64_t r = a % b;
     return r + (r != 0 && (r ^ b) < 0) * b;

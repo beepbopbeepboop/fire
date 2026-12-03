@@ -2694,6 +2694,9 @@ void mojo_list_append_word(MojoList *l, int64_t w)
              * container, so it takes the container kind — not the int word,
              * which is the pointer and printed as a decimal address. */
             case 'l': _list_word_push(l, MOJO_KIND_LIST, bx->bits, 'i'); return;
+            /* An unbounded int slot holds the BOX (under 'i', the kind whose
+             * renderer asks the box), not the limb vector's address. */
+            case 'I': _list_word_push(l, 'i', (int64_t)(intptr_t)bx, 'i'); return;
             default:  _list_word_push(l, 'i', bx->bits, 'i'); return;
         }
     }
@@ -2801,6 +2804,8 @@ int64_t mojo_int_of_word(int64_t w)
         MojoBox *bx = (MojoBox *)(intptr_t)w;
         if (bx->kind == 'd') return (int64_t)mojo_box_double(w);
         if (bx->kind == 'i') return w;
+        /* An unbounded int is already an int: `int(big)` is itself. */
+        if (bx->kind == 'I') return w;
         if (bx->kind == 's' || bx->kind == 'p')
             return mojo_make_int((char *)(intptr_t)bx->bits);
         if (bx->kind == 'n')
@@ -2825,8 +2830,390 @@ int64_t mojo_box_word(int64_t v)
 {
     if (!mojo_is_boxed(v)) return v;
     MojoBox *bx = (MojoBox *)(intptr_t)v;
-    if (bx->kind == 'd' || bx->kind == 'i') return v;
+    /* A double has no word spelling, and a kind-'i' box IS its integer token;
+     * an unbounded int has no word spelling either, so it stays the box. */
+    if (bx->kind == 'd' || bx->kind == 'i' || bx->kind == 'I') return v;
     return bx->bits;
+}
+
+/* ── Python's unbounded int: a heap limb vector behind a kind-'I' box ─────────
+ *
+ * The value model is "one 64-bit word", so `int` is the C `int64_t` and every
+ * Python integer outside it wrapped silently (`3 ** 40 % 1000` printed 185 for
+ * 801; `int("9"*20)` wrapped; flow/19, flow/20, strings/15, strings/33). The
+ * staged answer is a heap BigInt that a word can point at: a box of kind 'I'
+ * whose `bits` is the vector, exactly as the 'd' box points at nothing and the
+ * 'l' box at a list. Small values stay bare words — nothing allocates unless a
+ * value actually leaves the 64-bit range — so the compiler's own arithmetic is
+ * unchanged except at the overflow edges.
+ *
+ * Limbs are base 1e9 (one decimal digit group per limb, values < 1e9): a
+ * product of two limbs is < 1e18 and fits `int64_t` exactly, and `to_str` /
+ * `from_str` are the limb digits themselves. Python's own `bignum` uses
+ * 2**30; the base choice is invisible outside this file.
+ */
+typedef struct MojoBigInt { int sign; int64_t n; int64_t *d; } MojoBigInt;
+static MojoBigInt *_bi_copy(const MojoBigInt *a);
+
+static MojoBigInt *_bi_new(int64_t cap)
+{
+    MojoBigInt *a = (MojoBigInt *)malloc(sizeof(MojoBigInt));
+    if (!a) return NULL;
+    if (cap < 1) cap = 1;
+    a->d = (int64_t *)calloc((size_t)cap, sizeof(int64_t));
+    if (!a->d) { free(a); return NULL; }
+    a->sign = 0;
+    a->n = 0;
+    return a;
+}
+
+static void _bi_free(MojoBigInt *a) { if (a) { free(a->d); free(a); } }
+
+static void _bi_norm(MojoBigInt *a)
+{
+    while (a->n > 0 && a->d[a->n - 1] == 0) a->n--;
+    if (a->n == 0) a->sign = 0;
+}
+
+static MojoBigInt *_bi_from_i64(int64_t v)
+{
+    MojoBigInt *a = _bi_new(3);
+    if (!a) return NULL;
+    uint64_t u = v < 0 ? (uint64_t)0 - (uint64_t)v : (uint64_t)v;
+    a->sign = v < 0 ? -1 : (v > 0 ? 1 : 0);
+    while (u) { a->d[a->n++] = (int64_t)(u % 1000000000ULL); u /= 1000000000ULL; }
+    return a;
+}
+
+/* The int64_t value of `a`, or 0 with `*ok = 0` when it does not fit. */
+static int64_t _bi_to_i64(const MojoBigInt *a, int *ok)
+{
+    uint64_t u = 0;
+    *ok = 1;
+    if (a->n > 4) { *ok = 0; return 0; }
+    for (int64_t i = a->n - 1; i >= 0; i--) {
+        if (u > (uint64_t)0xFFFFFFFFFFFFFFFFULL / 1000000000ULL) { *ok = 0; return 0; }
+        u = u * 1000000000ULL + (uint64_t)a->d[i];
+    }
+    if (a->sign >= 0) {
+        if (u > (uint64_t)INT64_MAX) { *ok = 0; return 0; }
+        return (int64_t)u;
+    }
+    if (u > (uint64_t)INT64_MAX + 1ULL) { *ok = 0; return 0; }
+    return (int64_t)((uint64_t)0 - u);
+}
+
+static int _bi_cmp_abs(const MojoBigInt *a, const MojoBigInt *b)
+{
+    if (a->n != b->n) return a->n < b->n ? -1 : 1;
+    for (int64_t i = a->n - 1; i >= 0; i--) {
+        if (a->d[i] != b->d[i]) return a->d[i] < b->d[i] ? -1 : 1;
+    }
+    return 0;
+}
+
+static MojoBigInt *_bi_add_abs(const MojoBigInt *a, const MojoBigInt *b)
+{
+    int64_t n = (a->n > b->n ? a->n : b->n) + 1;
+    MojoBigInt *r = _bi_new(n);
+    if (!r) return NULL;
+    int64_t carry = 0;
+    for (int64_t i = 0; i < n; i++) {
+        int64_t v = carry;
+        if (i < a->n) v += a->d[i];
+        if (i < b->n) v += b->d[i];
+        r->d[i] = v % 1000000000LL;
+        carry = v / 1000000000LL;
+    }
+    r->n = n;
+    r->sign = 1;
+    _bi_norm(r);
+    return r;
+}
+
+/* |a| - |b|, requires |a| >= |b|. */
+static MojoBigInt *_bi_sub_abs(const MojoBigInt *a, const MojoBigInt *b)
+{
+    MojoBigInt *r = _bi_new(a->n);
+    if (!r) return NULL;
+    int64_t borrow = 0;
+    for (int64_t i = 0; i < a->n; i++) {
+        int64_t v = a->d[i] - borrow - (i < b->n ? b->d[i] : 0);
+        borrow = 0;
+        if (v < 0) { v += 1000000000LL; borrow = 1; }
+        r->d[i] = v;
+    }
+    r->n = a->n;
+    r->sign = 1;
+    _bi_norm(r);
+    return r;
+}
+
+static MojoBigInt *_bi_add(const MojoBigInt *a, const MojoBigInt *b)
+{
+    if (a->sign == 0) return b->n == 0 ? _bi_from_i64(0) : _bi_copy(b);
+    if (b->sign == 0) return _bi_copy(a);
+    if (a->sign == b->sign) {
+        MojoBigInt *r = _bi_add_abs(a, b);
+        if (r) r->sign = a->sign;
+        return r;
+    }
+    int c = _bi_cmp_abs(a, b);
+    if (c == 0) return _bi_from_i64(0);
+    if (c > 0) {
+        MojoBigInt *r = _bi_sub_abs(a, b);
+        if (r) r->sign = a->sign;
+        return r;
+    }
+    MojoBigInt *r = _bi_sub_abs(b, a);
+    if (r) r->sign = b->sign;
+    return r;
+}
+
+static MojoBigInt *_bi_copy(const MojoBigInt *a)
+{
+    MojoBigInt *r = _bi_new(a->n > 0 ? a->n : 1);
+    if (!r) return NULL;
+    for (int64_t i = 0; i < a->n; i++) r->d[i] = a->d[i];
+    r->n = a->n;
+    r->sign = a->sign;
+    return r;
+}
+
+static MojoBigInt *_bi_sub(const MojoBigInt *a, const MojoBigInt *b)
+{
+    MojoBigInt nb = *b;
+    if (nb.sign != 0) nb.sign = -nb.sign;
+    return _bi_add(a, &nb);
+}
+
+static MojoBigInt *_bi_mul(const MojoBigInt *a, const MojoBigInt *b)
+{
+    if (a->sign == 0 || b->sign == 0) return _bi_from_i64(0);
+    MojoBigInt *r = _bi_new(a->n + b->n);
+    if (!r) return NULL;
+    for (int64_t i = 0; i < a->n; i++) {
+        int64_t carry = 0;
+        for (int64_t j = 0; j < b->n; j++) {
+            int64_t v = r->d[i + j] + a->d[i] * b->d[j] + carry;
+            r->d[i + j] = v % 1000000000LL;
+            carry = v / 1000000000LL;
+        }
+        int64_t k = i + b->n;
+        while (carry) {
+            int64_t v = r->d[k] + carry;
+            r->d[k] = v % 1000000000LL;
+            carry = v / 1000000000LL;
+            k++;
+        }
+    }
+    r->n = a->n + b->n;
+    r->sign = a->sign * b->sign;
+    _bi_norm(r);
+    return r;
+}
+
+static MojoBigInt *_bi_mul_small(const MojoBigInt *a, int64_t m)
+{
+    MojoBigInt mb;
+    int64_t md[3];
+    int64_t n = 0;
+    int64_t u = m;
+    mb.d = md; mb.sign = m > 0 ? 1 : (m < 0 ? -1 : 0);
+    while (u) { md[n++] = u % 1000000000LL; u /= 1000000000LL; }
+    mb.n = n;
+    return _bi_mul(a, &mb);
+}
+
+/* |a| / m and |a| % m for a positive small m; the quotient's sign is a's. */
+static MojoBigInt *_bi_divmod_small(const MojoBigInt *a, int64_t m, int64_t *rem)
+{
+    MojoBigInt *q = _bi_new(a->n > 0 ? a->n : 1);
+    int64_t r = 0;
+    for (int64_t i = a->n - 1; i >= 0; i--) {
+        int64_t cur = r * 1000000000LL + a->d[i];
+        q->d[i] = cur / m;
+        r = cur % m;
+    }
+    q->n = a->n;
+    q->sign = a->sign;
+    _bi_norm(q);
+    *rem = r;
+    return q;
+}
+
+/* `a * 10 + digit`, owning and returning `a`'s replacement. The decimal digit
+ * accumulator (`int("...")`); the limb base is 1e9, so this is a small
+ * multiply with carry, NOT a limb shift. */
+static MojoBigInt *_bi_mul10_add(MojoBigInt *a, int64_t digit)
+{
+    MojoBigInt *r = _bi_new(a->n + 2);
+    int64_t carry = digit;
+    if (!r) { _bi_free(a); return NULL; }
+    for (int64_t i = 0; i < a->n; i++) {
+        int64_t v = a->d[i] * 10 + carry;
+        r->d[i] = v % 1000000000LL;
+        carry = v / 1000000000LL;
+    }
+    r->n = a->n;
+    if (carry) r->d[r->n++] = carry;
+    r->sign = r->n == 0 ? 0 : 1;
+    _bi_free(a);
+    return r;
+}
+
+/* `a * (1e9) + limb`, for the long-division walk (a limb IS one base unit). */
+static MojoBigInt *_bi_shift_add(MojoBigInt *a, int64_t limb)
+{
+    MojoBigInt *r = _bi_new(a->n + 2);
+    if (!r) { _bi_free(a); return NULL; }
+    r->d[0] = limb;
+    for (int64_t i = 0; i < a->n; i++) r->d[i + 1] = a->d[i];
+    r->n = a->n + 1;
+    r->sign = 1;
+    _bi_free(a);
+    _bi_norm(r);
+    return r;
+}
+
+/* floor division / modulo with Python's sign rule: q = floor(a/b), r = a - q*b
+ * (r has b's sign). */
+static void _bi_divmod(const MojoBigInt *a, const MojoBigInt *b,
+                       MojoBigInt **qout, MojoBigInt **rout)
+{
+    MojoBigInt *q = _bi_new(a->n > 0 ? a->n : 1);
+    MojoBigInt *r = _bi_from_i64(0);
+    for (int64_t i = a->n - 1; i >= 0; i--) {
+        r = _bi_shift_add(r, a->d[i]);
+        /* largest digit in [0, 1e9) with |b| * digit <= r (r >= 0) */
+        int64_t lo = 0, hi = 999999999LL;
+        while (lo < hi) {
+            int64_t mid = (lo + hi + 1) / 2;
+            MojoBigInt *p = _bi_mul_small(b, mid);
+            int c = _bi_cmp_abs(p, r);
+            _bi_free(p);
+            if (c <= 0) lo = mid; else hi = mid - 1;
+        }
+        q->d[i] = lo;
+        if (lo) {
+            MojoBigInt *p = _bi_mul_small(b, lo);
+            MojoBigInt *nr = _bi_sub_abs(r, p);
+            _bi_free(p);
+            _bi_free(r);
+            r = nr;
+        }
+    }
+    q->n = a->n;
+    q->sign = (a->sign == 0 || q->n == 0) ? 0 : a->sign * b->sign;
+    _bi_norm(q);
+    if (r) r->sign = r->n == 0 ? 0 : 1;
+    if (r && r->n && b->sign < 0) r->sign = -1;
+    /* Python: r has the divisor's sign. q was truncated toward zero, so
+     * adjust when the remainder is non-zero and the signs differ. */
+    if (r && r->n != 0 && a->sign * b->sign < 0) {
+        /* q = q - 1, r = r + |b| */
+        MojoBigInt *one = _bi_from_i64(1);
+        MojoBigInt *q2 = _bi_sub(q, one);
+        MojoBigInt *r2 = _bi_add(r, b);
+        _bi_free(one);
+        _bi_free(q);
+        _bi_free(r);
+        q = q2;
+        r = r2;
+    }
+    *qout = q;
+    *rout = r;
+}
+
+static MojoBigInt *_bi_pow(int64_t base, int64_t exp)
+{
+    MojoBigInt *r = _bi_from_i64(1);
+    MojoBigInt *b = _bi_from_i64(base);
+    int64_t e = exp;
+    while (e > 0) {
+        if (e & 1) { MojoBigInt *t = _bi_mul(r, b); _bi_free(r); r = t; }
+        e >>= 1;
+        if (e) { MojoBigInt *t = _bi_mul(b, b); _bi_free(b); b = t; }
+    }
+    _bi_free(b);
+    return r;
+}
+
+/* The decimal spelling, owned by the caller. */
+static char *_bi_str(const MojoBigInt *a)
+{
+    if (a->n == 0) return strdup("0");
+    int64_t cap = a->n * 9 + 3;
+    char *buf = (char *)malloc((size_t)cap);
+    if (!buf) return strdup("0");
+    int64_t pos = 0;
+    if (a->sign < 0) buf[pos++] = '-';
+    pos += snprintf(buf + pos, (size_t)(cap - pos), "%lld", (long long)a->d[a->n - 1]);
+    for (int64_t i = a->n - 2; i >= 0; i--)
+        pos += snprintf(buf + pos, (size_t)(cap - pos), "%09lld", (long long)a->d[i]);
+    return buf;
+}
+
+/* Parse `[+-]?[0-9](_?[0-9])*` with surrounding whitespace, Python's int(str)
+ * rules for the shapes the compiler accepts; NULL with *ok = 0 otherwise. */
+static MojoBigInt *_bi_from_str(const char *s, int *ok)
+{
+    *ok = 0;
+    if (!s) return NULL;
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
+    int sign = 1;
+    if (*s == '+' || *s == '-') { if (*s == '-') sign = -1; s++; }
+    if (*s < '0' || *s > '9') return NULL;
+    MojoBigInt *a = _bi_new(4);
+    int digits = 0;
+    for (; *s; s++) {
+        if (*s == '_') continue;
+        if (*s < '0' || *s > '9') break;
+        a = _bi_mul10_add(a, *s - '0');
+        digits++;
+    }
+    while (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r') s++;
+    if (*s != '\0' || digits == 0) { _bi_free(a); return NULL; }
+    if (a->n == 0) a->sign = 0; else a->sign = sign;
+    *ok = 1;
+    return a;
+}
+
+/* Box a BigInt as kind 'I'. The vector is owned by the box's registry entry and
+ * lives for the process (the same lifetime rule every other box has). */
+static int64_t _bi_box(MojoBigInt *a)
+{
+    return _box_new('I', (int64_t)(uintptr_t)a);
+}
+
+/* Defined with the repr family far below; `mojo_repr_int` asks it to spell a
+ * box that reached the int renderer. */
+static int _box_spelled_by_kind(int64_t v);
+
+/* The BigInt a word stands for: its own vector for an 'I' box, else the word as
+ * an int64. NULL only on allocation failure. */
+static MojoBigInt *_bi_of_word(int64_t w)
+{
+    if (mojo_is_boxed(w)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)w;
+        if (bx->kind == 'I') return (MojoBigInt *)(intptr_t)bx->bits;
+        if (bx->kind == 'd') return _bi_from_i64((int64_t)mojo_double_from_bits(bx->bits));
+        if (bx->kind == 'v' || bx->kind == 'i') return _bi_from_i64(bx->bits);
+        return _bi_from_i64(0);
+    }
+    return _bi_from_i64(w);
+}
+
+/* A BigInt result as the word model wants it: the bare int64 when it fits,
+ * else an 'I' box. */
+static int64_t _bi_result(MojoBigInt *a)
+{
+    int ok = 0;
+    int64_t v = _bi_to_i64(a, &ok);
+    int64_t w;
+    if (ok) { _bi_free(a); return v; }
+    w = _bi_box(a);
+    return w;
 }
 
 /* See the header. The shared kind-'n' box is the only word that IS None when
@@ -2965,6 +3352,8 @@ int mojo_truthy_word(int64_t w)
         MojoBox *bx = (MojoBox *)(intptr_t)w;
         if (bx->kind == 'n') return 0;
         if (bx->kind == 'd') return mojo_double_from_bits(bx->bits) != 0.0;
+        if (bx->kind == 'I')
+            return ((MojoBigInt *)(intptr_t)bx->bits)->sign != 0;
         return mojo_truthy_word(bx->bits);
     }
     /* A compiled-class instance answers through its own protocol (see
@@ -3045,6 +3434,8 @@ char *mojo_repr_box(int64_t v)
         case 'p': return mojo_repr_str((char *)(intptr_t)bx->bits);
         case 's': return mojo_bytes_repr((MojoBytes *)(intptr_t)bx->bits);
         case 'l': return mojo_repr_list_kinds((MojoList *)(intptr_t)bx->bits, NULL);
+        /* An unbounded int: its decimal spelling, however many digits. */
+        case 'I': return _bi_str((MojoBigInt *)(intptr_t)bx->bits);
         case 'n': return strdup("None");
         case 'b': return strdup(bx->bits ? "True" : "False");
         default:  return mojo_repr_int(bx->bits);
@@ -3102,6 +3493,8 @@ char *mojo_repr_boxed(int64_t v)
             case 's': return mojo_bytes_repr((MojoBytes *)(intptr_t)bx->bits);
             case 'l': return mojo_repr_list_kinds(
                 (MojoList *)(intptr_t)bx->bits, NULL);
+            /* str() of an unbounded int is its decimal, like every int. */
+            case 'I': return _bi_str((MojoBigInt *)(intptr_t)bx->bits);
             case 'n': return strdup("None");
             case 'b': return strdup(bx->bits ? "True" : "False");
             default:  return mojo_repr_int(bx->bits);
@@ -11965,6 +12358,30 @@ int mojo_box_eq(int64_t a, int64_t b)
         if (mojo_is_boxed(b)) {
             MojoBox *bx = (MojoBox *)(intptr_t)b;
             if (bx->kind == 'n') return 0;
+            /* An unbounded int compares by VALUE with another big int or a
+             * small one; the raw `bits` comparison below is the pointer. */
+            if (ax->kind == 'I' || bx->kind == 'I') {
+                if (ax->kind != 'I' || bx->kind != 'I') {
+                    /* box vs box: the non-'I' side is an int only if it is a
+                     * 'v' box or a plain word; a str/None/float is not equal */
+                    MojoBox *ib = ax->kind == 'I' ? bx : ax;
+                    MojoBigInt *big = (MojoBigInt *)(intptr_t)
+                        (ax->kind == 'I' ? ax->bits : bx->bits);
+                    int ok = 0;
+                    int64_t v;
+                    if (ib->kind == 'v' || ib->kind == 'i') v = ib->bits;
+                    else return 0;
+                    v = _bi_to_i64(big, &ok);
+                    if (!ok) return 0;
+                    return v == (ib->kind == 'v' || ib->kind == 'i' ? ib->bits : 0);
+                }
+                {
+                    MojoBigInt *ba = (MojoBigInt *)(intptr_t)ax->bits;
+                    MojoBigInt *bb = (MojoBigInt *)(intptr_t)bx->bits;
+                    if (ba->sign != bb->sign) return 0;
+                    return _bi_cmp_abs(ba, bb) == 0;
+                }
+            }
             if (ax->kind == 'p' && bx->kind == 'p') {
                 if (ax->bits == 0 || bx->bits == 0) return ax->bits == bx->bits;
                 return strcmp((char *)(intptr_t)ax->bits,
@@ -11987,6 +12404,11 @@ int mojo_box_eq(int64_t a, int64_t b)
                 && strcmp((char *)(intptr_t)ax->bits, (char *)(intptr_t)b) == 0;
         }
         if (ax->kind == 'l') return 0;
+        if (ax->kind == 'I') {
+            int ok = 0;
+            int64_t v = _bi_to_i64((MojoBigInt *)(intptr_t)ax->bits, &ok);
+            return ok && v == b;
+        }
         return ax->bits == b;
     }
     if (mojo_is_boxed(b)) return mojo_box_eq(b, a);
@@ -12457,6 +12879,8 @@ int mojo_isinstance_p(int64_t obj, int type_id) {
          * keep answering False for that. `containers/05` classified a mixed
          * list's `0` as `other` before this. */
         if (bx->kind == 'v') return type_id == 2;
+        /* An unbounded int is an int (and not a bool). */
+        if (bx->kind == 'I') return type_id == 2;
         /* A bool IS an int in Python (`isinstance(False, int)` is True), and
          * unwrapping its 0/1 word answered that through the int arm below
          * only for True -- False's word is 0, which the int arm must keep
@@ -12676,6 +13100,12 @@ char *mojo_repr_int(int64_t obj) {
      * mojo.py's own `--dump`'s `repr(ast)` on a parsed AST list producing a
      * garbage number as the .ast file's entire content. */
     { char *_sr = _mojo_try_struct_repr(obj); if (_sr) return _sr; }
+    /* A BOX reaching the int renderer is a value stored through a dynamic
+     * local or a list slot of kind 'i' (`[0, -1, 1, 255, -1000, 10 ** 20]`):
+     * its decimal, not the box's address. `'i'` (an id() token) is the one box
+     * that IS an integer by design and is excluded, exactly as
+     * `_box_spelled_by_kind` documents. */
+    if (_box_spelled_by_kind(obj)) return mojo_repr_boxed(obj);
     static char buffer[32];
     snprintf(buffer, sizeof(buffer), "%" PRId64, obj);
     /* Fresh heap copy, NOT the shared `static buffer`: callers routinely
@@ -15044,6 +15474,17 @@ int64_t mojo_add_words(int64_t a, int64_t b)
     if (mojo_is_registered_list(a) && mojo_is_registered_list(b))
         return (int64_t)(intptr_t)mojo_list_concat((MojoList *)(intptr_t)a,
                                                   (MojoList *)(intptr_t)b);
+    /* An unbounded int: add through the limb vector, and stay a box unless the
+     * sum fits the word again. */
+    if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'I')
+            || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'I')) {
+        MojoBigInt *ba = _bi_of_word(a);
+        MojoBigInt *bb = _bi_of_word(b);
+        MojoBigInt *r = _bi_add(ba, bb);
+        if (ba != NULL && !(mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'I')) _bi_free(ba);
+        if (bb != NULL && !(mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'I')) _bi_free(bb);
+        return _bi_result(r);
+    }
     {
         int da = mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd';
         int db = mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd';
@@ -15086,6 +15527,16 @@ int64_t mojo_mul_word(int64_t a, int64_t b)
         if (mojo_is_registered_list(_lb))
             return (int64_t)(intptr_t)mojo_list_repeat((MojoList *)(intptr_t)_lb, mojo_box_int(a));
     }
+    /* An unbounded int operand: multiply through the limb vectors. */
+    if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'I')
+            || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'I')) {
+        MojoBigInt *ba = _bi_of_word(a);
+        MojoBigInt *bb = _bi_of_word(b);
+        MojoBigInt *r = _bi_mul(ba, bb);
+        if (ba != NULL && !(mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'I')) _bi_free(ba);
+        if (bb != NULL && !(mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'I')) _bi_free(bb);
+        return _bi_result(r);
+    }
     {
         int da = mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd';
         int db = mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd';
@@ -15096,6 +15547,88 @@ int64_t mojo_mul_word(int64_t a, int64_t b)
         }
     }
     return mojo_box_int(a) * mojo_box_int(b);
+}
+
+/* `-x` for a word of unknown kind: a big int negates its vector, a double its
+ * bits, a small int the word, and a str/container is the TypeError CPython
+ * raises. Used by the unary minus when the operand may be a box. */
+int64_t mojo_neg_word(int64_t v)
+{
+    if (mojo_is_boxed(v)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)v;
+        if (bx->kind == 'I') {
+            MojoBigInt *a = (MojoBigInt *)(intptr_t)bx->bits;
+            MojoBigInt *r = _bi_copy(a);
+            if (r && r->sign) r->sign = -r->sign;
+            return _bi_result(r);
+        }
+        if (bx->kind == 'd') return mojo_box_from_double(-mojo_double_from_bits(bx->bits));
+        if (bx->kind == 'v' || bx->kind == 'i') return -bx->bits;
+        if (bx->kind == 'b') return -(bx->bits ? 1 : 0);
+        return -bx->bits;
+    }
+    return -v;
+}
+
+/* `a // b` / `a % b` where an operand may be an unbounded int: the limb
+ * divmod for an 'I' operand, the native operator otherwise. Python's sign rule
+ * is `_bi_divmod`'s (floor division, the remainder has the divisor's sign). */
+int64_t mojo_floordiv_word(int64_t a, int64_t b)
+{
+    /* A double box: Python's float floor division, boxed so the `.0` prints. */
+    if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd')
+            || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd')) {
+        double da = mojo_box_double(a), db = mojo_box_double(b);
+        if (db == 0.0) return 0;
+        return mojo_box_from_double(floor(da / db));
+    }
+    if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'I')
+            || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'I')) {
+        MojoBigInt *ba = _bi_of_word(a), *bb = _bi_of_word(b);
+        MojoBigInt *q = NULL, *r = NULL;
+        int64_t w;
+        if (bb->sign == 0) { _bi_free(ba); _bi_free(bb); return 0; }
+        _bi_divmod(ba, bb, &q, &r);
+        _bi_free(ba); _bi_free(bb); _bi_free(r);
+        w = _bi_result(q);
+        return w;
+    }
+    {
+        int64_t x = mojo_box_int(a), y = mojo_box_int(b);
+        if (y == 0) return 0;
+        if (x >= 0 || y < 0 || x % y == 0) return x / y;
+        return x / y - 1;
+    }
+}
+
+int64_t mojo_mod_word(int64_t a, int64_t b)
+{
+    if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd')
+            || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd')) {
+        double da = mojo_box_double(a), db = mojo_box_double(b);
+        double r;
+        if (db == 0.0) return 0;
+        r = fmod(da, db);
+        if (r != 0.0 && ((r < 0) != (db < 0))) r += db;
+        return mojo_box_from_double(r);
+    }
+    if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'I')
+            || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'I')) {
+        MojoBigInt *ba = _bi_of_word(a), *bb = _bi_of_word(b);
+        MojoBigInt *q = NULL, *r = NULL;
+        int64_t w;
+        if (bb->sign == 0) { _bi_free(ba); _bi_free(bb); return 0; }
+        _bi_divmod(ba, bb, &q, &r);
+        _bi_free(ba); _bi_free(bb); _bi_free(q);
+        w = _bi_result(r);
+        return w;
+    }
+    {
+        int64_t x = mojo_box_int(a), y = mojo_box_int(b);
+        if (y == 0) return 0;
+        if (x >= 0 || y < 0 || x % y == 0) return x % y;
+        return x % y + y;
+    }
 }
 
 MojoList *mojo_iter_boxed_list(int64_t v)
@@ -19897,6 +20430,8 @@ int64_t mojo_make_int_base(char *s, int64_t base)
      * base prefix (`0x_1f`). */
     int ndig = 0, ok = 1, prev_us = 0;
     int all_zero = 1;
+    int big = 0;                 /* the decimal value left uint64_t */
+    const char *digit_start = p; /* first digit, for the BigInt re-parse */
     for (; *p; p++) {
         if (*p == '_') {
             if (prev_us || (ndig == 0 && !prefixed)) { ok = 0; break; }
@@ -19906,7 +20441,16 @@ int64_t mojo_make_int_base(char *s, int64_t base)
         int d = _mojo_digit_value(*p);
         if (d >= b) break;
         if (d != 0) all_zero = 0;
-        acc = acc * (uint64_t)b + (uint64_t)d;
+        if (!big) {
+            uint64_t t;
+            if (__builtin_mul_overflow(acc, (uint64_t)b, &t)
+                    || __builtin_add_overflow(t, (uint64_t)d, &acc)) {
+                /* Python's int() is unbounded: keep consuming the digits for
+                 * VALIDATION and build the limb vector from the text below
+                 * (re-accumulating here cannot recover the lost carries). */
+                if (b == 10) big = 1;   /* other bases keep the old wrap */
+            }
+        }
         ndig++;
         prev_us = 0;
     }
@@ -19927,6 +20471,26 @@ int64_t mojo_make_int_base(char *s, int64_t base)
         snprintf(msg, sizeof msg, "invalid literal for int() with base %lld: '%s'",
                  (long long)base, s);
         mojo_raise_value_error(msg);
+        return 0;
+    }
+    if (big) {
+        /* The decimal digits, underscores dropped, as a limb vector. */
+        size_t _len = (size_t)(p - digit_start);
+        char *_buf = (char *)malloc(_len + 2);
+        size_t _j = 0;
+        if (_buf) {
+            if (neg) _buf[_j++] = '-';
+            for (const char *q = digit_start; q < p; q++)
+                if (*q != '_') _buf[_j++] = *q;
+            _buf[_j] = '\0';
+            {
+                int _ok = 0;
+                MojoBigInt *_bi = _bi_from_str(_buf, &_ok);
+                free(_buf);
+                if (_ok) return _bi_result(_bi);
+                _bi_free(_bi);
+            }
+        }
         return 0;
     }
     int64_t v = (int64_t)acc;
@@ -20258,19 +20822,39 @@ MojoList *mojo_divmod(int64_t a, int64_t b) {
  * Python; truncating it to an integer, as the old `(int) pow()` did, gives 0
  * except for the bases whose power is still +-1 or 1. */
 int64_t mojo_ipow(int64_t base, int64_t exp) {
+    /* Python's `int ** non-negative int` is unbounded: `3 ** 40` is a 63-bit
+     * number and `2 ** 64` needs 65. The repeated squaring runs on the limb
+     * vector when the product leaves int64_t, and the result stays a bare word
+     * when it fits (`2 ** 62`, the compiler's own `3 ** 20` dict keys), so the
+     * fast path is the same arithmetic it always was. */
     if (exp < 0) {
         if (base == 1) return 1;
         if (base == -1) return (exp & 1) ? -1 : 1;
         return 0;
     }
-    uint64_t r = 1, b = (uint64_t)base;
-    uint64_t e = (uint64_t)exp;
-    while (e) {
-        if (e & 1) r *= b;
-        b *= b;
-        e >>= 1;
+    {
+        /* Try the uint64 fast path, watching for overflow. */
+        uint64_t r = 1, b = (uint64_t)base, e = (uint64_t)exp;
+        int overflow = 0;
+        while (e) {
+            if (e & 1) {
+                if (__builtin_mul_overflow(r, b, &r)) { overflow = 1; break; }
+            }
+            e >>= 1;
+            if (e) {
+                if (__builtin_mul_overflow(b, b, &b)) { overflow = 1; break; }
+            }
+        }
+        if (!overflow) {
+            /* `2 ** 63` fits uint64 but not int64: it is a big int. */
+            if (r <= (uint64_t)INT64_MAX || (base == -1)) return (int64_t)r;
+        }
     }
-    return (int64_t)r;
+    {
+        MojoBigInt *r = _bi_pow(base, exp);
+        int64_t w = _bi_result(r);
+        return w;
+    }
 }
 
 int64_t mojo_pow_mod(int64_t base, int64_t exp, int64_t mod) {
