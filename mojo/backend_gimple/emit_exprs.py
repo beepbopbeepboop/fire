@@ -709,6 +709,50 @@ def _closure_value(gen, name: str, _ci) -> tuple:
     return 'void *', fp
 
 
+def _note_func_value(gen, word: str, name: str, ctype: str = None) -> None:
+    """Tell the runtime that `word` is a FUNCTION VALUE: `mojo_func_note(word,
+    "<name>")`, emitted once per word.
+
+    A compiled function used as a value is a bare `int64_t` C-function address
+    with no heap object, so before this its attributes had nowhere to go:
+    `functools.wraps`'s `wrapper.__name__ = f.__name__` /
+    `wrapper.__doc__ = f.__doc__` compiled and then died with
+    `AttributeError: __name__` at module init (measured on Lib/signal.py's
+    `_wraps`). The note is what lets the runtime tell a function word from any
+    other pointer — `mojo_obj_getattr` then answers CPython's defaults for an
+    attribute-less function (`__doc__`/`__module__` None, `__name__`/
+    `__qualname__` the noted name, `__dict__` an empty dict) and
+    `mojo_setattr`'s existing per-word table carries whatever was set. A word
+    never noted keeps the old behaviour exactly (a miss still raises).
+
+    `name` is the SOURCE name (what CPython's `f.__name__` is), not the mangled
+    C symbol."""
+    if not word:
+        return
+    _seen = getattr(gen, '_noted_func_words', None)
+    if _seen is None:
+        _seen = set()
+        gen._noted_func_words = _seen
+    if word in _seen:
+        return
+    _seen.add(word)
+    # The word goes through REAL temps: `mojo_func_note` takes an int64_t, and a
+    # `void *` operand is an int-conversion error under this build's flags
+    # (measured on the stdlib dylib); `-fgimple` additionally rejects a cast
+    # whose operand is a VAR_DECL (`_t5 = (int64_t) _funcptr_x;` → "invalid
+    # operand in unary operation"), so the word is first loaded into a temp
+    # (`_ensure_local`) and the cast is its own statement (`_cast_into`).
+    _src = gen._ensure_local(ctype or 'int64_t', f"{word}")
+    _w = gen._new_temp('int64_t')
+    gen._cast_into(_w, 'int64_t', _src)
+    # The name literal goes through a temp too: a GLOBAL DECL (the interned
+    # string var) is not a legal raw-GIMPLE call operand either (measured:
+    # `mojo_func_note (_t5, _slit_10001)` → "invalid argument to gimple call").
+    _nm = gen._ensure_local('char *', gen._intern_string(
+        gimple_ctypes._c_escape(_as_str(name))))
+    gen._rt_void('mojo_func_note', [_w, _nm])
+
+
 def _lie_comptime_val(gen, name: str) -> tuple[str, str] | None:
     """`name` bound in the current scope's comptime values: a bool as a bool literal, a string as its literal, an int as a constant, and None as a null word.
 
@@ -1371,6 +1415,9 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
         if isinstance(_cvv, str) and _cvv.startswith('_funcptr_'):
             gen._callable_ret_types[_cvv] = gen.func_return_types.get(name, 'int64_t')
             gen._func_value_names[_cvv] = name
+            # Note the function word for the runtime's attribute table
+            # (`functools.wraps` sets `wrapper.__name__`/`__doc__` from it).
+            _note_func_value(gen, _cvv, _as_str(name), _as_str(_ct))
         return _cv
     # Module-level global variable (persistent type known across functions).
     # Also catches `global x` declarations inside functions

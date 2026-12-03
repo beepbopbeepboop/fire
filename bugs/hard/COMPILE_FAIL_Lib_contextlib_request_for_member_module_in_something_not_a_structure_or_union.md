@@ -1,3 +1,115 @@
+## 2026-12-03 (seventh session) — function-value attributes: the runtime table landed, and the boundary is closure IDENTITY
+
+The sixth session's plan step 1/2, as far as the shape allows. What `_wraps`
+needs is `wrapper.__doc__ = wrapped.__doc__` on a function VALUE; a compiled
+function used as a value is an `int64_t` C-function address with no heap
+object, so the read raised `AttributeError: __doc__` at module init.
+
+### Landed
+
+**1. Runtime (`runtime/fire_runtime.c/.h`) — a noted function word's
+attributes.** `mojo_func_note(fn, name)` records a word as a FUNCTION value in
+a small table (`"%p" -> source name`; the name pointer is an interned string
+literal in the producing TU, so the note allocates nothing, and a function is
+immortal so an entry never needs removal). `mojo_obj_getattr` then answers
+CPython's defaults for a NOTED word — `__doc__`/`__module__` None,
+`__name__`/`__qualname__` the noted name, `__dict__` a fresh empty dict — in
+ONE line, placed *after* the existing dynamic-attribute table so a value
+`functools.wraps` actually set wins. **Storage** is that same per-word table
+(`mojo_setattr` already accepts any receiver), so no second store exists. A
+word that was never noted keeps the old behaviour exactly: a miss still raises
+`AttributeError` (nothing was widened to "any pointer has attributes").
+
+**2. Codegen (`emit_exprs._note_func_value`).** `mojo_func_note(word, "<source
+name>")` is emitted where the codegen materializes a function value — the
+`_callable_value_symbol` arm of `_lower_IdentExpr` (a def name used as a value),
+which is exactly what a decorator call passes. Both operands go through real
+tempos (`_ensure_local` + `_cast_into`): `-fgimple` rejects a cast whose operand
+is a GLOBAL DECL (`_t5 = (int64_t) _funcptr_x;` → "invalid operand in unary
+operation") and a global decl as a call operand (`mojo_func_note(..., _slit_N)`
+→ "invalid argument to gimple call"). Measured both ways before the fix; both
+now emit `mojo_func_note (_t6, _t7)`.
+
+**3. `rt_sigs.py` regenerated** (`tools/gen_rt_sigs.py`: 1144 signatures, the 3
+new ones) and **the runtime census refreshed** with
+`test_runtime_header_scan.py --fix`: FORMAL.md, formal/model/builtins.py,
+formal/build.py, build_stdlib_dylib.py, test_runtime_header_scan.py — total
+1068 → 1071, `fire_runtime.h` 958 → 961, word 515 → 518, word_pct 48.2 → 48.4,
+export_gap 88 → 91, `fire_runtime_c_kb` 970 → 974. **84/84 checks pass.**
+
+While there: the census test also requires `mojo_raise_attribute_error` to
+appear inside the first 1200 bytes of `mojo_obj_getattr`'s body, and the new
+line pushed it out — the `MOJO_ATTR_DBG` diagnostic is now
+`_mojo_getattr_debug_miss`, a helper above the function, so the body is short
+again (and the check passes for the right reason, not by widening its window).
+
+### Measured
+
+| probe | CPython | compiled |
+|---|---|---|
+| the requested `functools.wraps` shape (`*a, **k` forwarding, `wrapper.__name__ = f.__name__`, `wrapper.__doc__ = f.__doc__`, `@deco def g`) | `3` / `base` / `True` / `11` | identical |
+| signal's own `_wraps` body (`wrapper.__doc__ = wrapped.__doc__`, `@_wraps(base) def wrapped`) at top level | `6` / `True` | identical |
+| `print(g.__name__)` AFTER the rebinding (`g` = the decorator's returned wrapper) | `g` | **`AttributeError: __name__`** — the boundary below |
+
+### The boundary: closure identity, not the attribute table
+
+The wrapper is a nested `def`, and this codegen materializes it as a **fresh
+`MojoBoundMethod` every time it is read** (`emit_exprs._closure_value` calls
+`mojo_bound_method_new(fp, env)` per materialization). So the object
+`wrapper.__name__ = ...` was set on inside the decorator is not the object the
+rebound global holds: the store lands in the per-word table under the first
+pointer, and the read sees a different one → miss → AttributeError. In CPython
+the nested `def` creates ONE function object per execution of the enclosing
+function, so `g.__name__` is `g` (or, under `wraps`, the wrapped function's
+name).
+
+Fixing it needs stable one-object-per-def-execution identity, which is a
+**per-object identity model**, not more attribute storage:
+* an identity slot on the closure environment struct (one field per nested def,
+  filled on first materialization) — the environment structs are emitted in
+  `module_gen`/`emit_infra`, outside this round's files; or
+* a runtime cache keyed by `(fn, env)` returning one object — which brings an
+  env-lifetime hazard (envs are heap-allocated per closure creation and never
+  freed in this runtime, so a cache would pin them; if that ever changes, a
+  stale bound method would be a use-after-free).
+
+This round stops here, as its own boundary clause allows: the runtime table and
+the `__doc__`/`__name__` special case are in, and the *decorator itself*
+(reads + stores + call) works.
+
+### `signal.py`: still refused, and now for ONE reason outside this round's files
+
+    decorator '_wraps' on 'pthread_sigmask' is inside a module-level block,
+    which the compiled path cannot rebind yet   (module_gen._gmi_decorator_pass)
+
+`module_gen` belongs to the other lane this round. With the refusal lifted the
+rebinding is already emitted correctly (sixth session's `_gmh_drop_defs`), and
+the `_wraps` body itself now runs (measured above with signal's exact
+`_wraps`), so the remaining work for signal is: lift that one refusal condition
+and verify `signal.py` compiles and initialises. Its block-decorated wrappers
+(`pthread_sigmask`, `sigpending`, `sigwait`, `valid_signals`) are
+`_wraps`-only, which is exactly the shape measured green here — except that
+they are *inside a block*, so the closure-identity boundary above applies to
+`signal.pthread_sigmask.__name__` reads (nothing in signal.py reads them).
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile runtime-adjacent backends + test_gimple_runner.py -> OK
+    gcc -fsyntax-only -Iruntime runtime/fire_runtime.c                     -> OK
+    python3 test_runtime_header_scan.py                                    -> 84 passed, 0 failed
+    python3 test_gimple.py                          -> 481 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    test_functools_wraps_shape_reads_function_attributes_matches_cpython() -> PASS
+    compile_to_gimple(<emit_exprs.py>)(self-host proxy) -> 7,670,907 B, `_note_func_value` present
+
+New regression case:
+`test_gimple_runner.py::test_functools_wraps_shape_reads_function_attributes_matches_cpython`
+— the `functools.wraps` body, a `*a, **k` forwarding wrapper called through the
+rebound global, and `base.__name__` / `base.__doc__` read directly, compiled and
+RUN against CPython. `g.__name__` after the rebinding is deliberately not
+asserted (the boundary above).
+
 ## 2026-12-03 (sixth session) — `signal`'s `_wraps` wall: the SILENT half was a real bug (fixed); the rest is function-value attributes (refused again, tree green)
 
 `signal.py` stops at `module_gen.py`'s decorator pass:

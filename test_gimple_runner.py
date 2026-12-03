@@ -18687,6 +18687,54 @@ main()
 """)
 
 
+def test_functools_wraps_shape_reads_function_attributes_matches_cpython():
+    """`functools.wraps`'s body — `wrapper.__name__ = f.__name__`,
+    `wrapper.__doc__ = f.__doc__` — runs, and a compiled function used as a
+    VALUE has CPython's attribute defaults.
+
+    A compiled function used as a value is a bare `int64_t` C-function address
+    with no heap object, so `f.__name__` had nowhere to go: the decorator
+    compiled and then died with `AttributeError: __name__` at module init
+    (measured on Lib/signal.py's `_wraps`, which is the reason signal.py could
+    not be built). `mojo_func_note` (emitted where the codegen materializes a
+    function value) records the word in a runtime table, so
+    `mojo_obj_getattr` answers CPython's defaults for an attribute-less
+    function — `__name__`/`__qualname__` the noted source name, `__doc__`/
+    `__module__` None — and `mojo_setattr`'s existing per-word table carries
+    whatever a decorator sets. A word that was never noted keeps the old
+    behaviour exactly (a miss still raises).
+
+    The decorator's wrapper here is called through the rebound global (so the
+    `*a, **k` forwarding is exercised), and `base.__name__` / `base.__doc__`
+    are read directly. What is NOT asserted is `g.__name__` after the
+    rebinding: the wrapper is a nested `def`, which this codegen materializes
+    as a FRESH closure object each time it is read, so an attribute set on it
+    inside the decorator does not survive to the rebound global — a per-object
+    identity limit, not an attribute-table one (see the contextlib doc).
+    """
+    test_gimple_matches_cpython(
+        "gimple_functools_wraps_shape", """\
+def deco(f):
+    def wrapper(*a, **k):
+        return f(*a, **k)
+    wrapper.__name__ = f.__name__
+    wrapper.__doc__ = f.__doc__
+    return wrapper
+
+def base(x):
+    return x + 1
+
+@deco
+def g(x):
+    return x + 1
+
+print(g(2))
+print(base.__name__)
+print(base.__doc__ is None)
+print(g(10))
+""", filename='functools_wraps_shape.py')
+
+
 def test_statement_after_a_promoted_def_in_module_block_matches_cpython():
     """A statement after a promoted `def` in a module-level block still runs.
 
@@ -19065,6 +19113,10 @@ main()
 # The test will be discovered by name if run differently, but easier to just run it directly
 if __name__ == '__main__':
     # Run all tests including our new one
+    try:
+        test_functools_wraps_shape_reads_function_attributes_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
     try:
         test_statement_after_a_promoted_def_in_module_block_matches_cpython()
     except Exception as e:

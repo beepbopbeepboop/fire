@@ -2415,6 +2415,16 @@ int mojo_getattr(int obj, char *attr);
  * doc comment in fire_runtime.c) — no longer a no-op. */
 void mojo_setattr(void *obj, char *attr, int64_t val);
 void mojo_delattr(void *obj, char *attr);
+/* Function-value attributes: the codegen NOTES every function value it
+ * materializes as a word (`mojo_func_note`), which is what lets this runtime
+ * tell a function word from any other pointer; `mojo_obj_getattr` then answers
+ * CPython's defaults for an attribute-less function (`__doc__`/`__module__`
+ * None, `__name__`/`__qualname__` the noted name, `__dict__` an empty dict)
+ * and `mojo_setattr`'s existing per-word table carries anything set on it
+ * (`functools.wraps`'s `wrapper.__name__ = f.__name__`). */
+void        mojo_func_note(int64_t fn, char *name);
+int         mojo_func_is_value(int64_t fn);
+char       *mojo_func_value_name(int64_t fn);
 char *mojo_str_cat(char *a, char *b);
 /* `mojo_str_cat` with `a` (which the caller owns) released. Declared here
  * rather than kept file-local because the repr walkers the CODEGEN emits into

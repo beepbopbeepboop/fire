@@ -14611,6 +14611,102 @@ static void _mojo_dynattr_key(void *obj, char *buf, size_t buflen) {
     snprintf(buf, buflen, "%p", obj);
 }
 
+/* ── Function-value attributes ────────────────────────────────────────────────
+ *
+ * A compiled function used as a VALUE is an int64_t word holding the address of
+ * its C function: there is no heap object, so `f.attr` had nowhere to go. That
+ * is the whole of `functools.wraps`'s job — `wrapper.__name__ = f.__name__`,
+ * `wrapper.__doc__ = f.__doc__` — and without it such a decorator compiled and
+ * then died with `AttributeError: __name__` at module init (measured on
+ * Lib/signal.py's `_wraps`).
+ *
+ * The codegen NOTES every function value it materializes (`mojo_func_note`,
+ * called where the word is produced — a bare def name used as a value, a module
+ * function read as a value). That note is what lets this runtime tell a function
+ * word from any other pointer; a word that was never noted keeps the old
+ * behaviour exactly (a miss still raises AttributeError).
+ *
+ * STORAGE is the existing dynamic-attribute table (`mojo_setattr`),
+ * keyed by the word's own address — a function is immortal, so an entry never
+ * needs removal, and the value is a word the ordinary machinery already reads
+ * back. This adds only the DEFAULTS CPython gives an attribute-less function:
+ * `__doc__`/`__module__` are None, `__name__`/`__qualname__` are the noted name,
+ * `__dict__` is a fresh empty dict. Everything else on a function word still
+ * raises, because nothing models it.
+ *
+ * Noted names are stored as the pointer the codegen passed (an interned string
+ * literal in that translation unit, which lives as long as the program), so the
+ * note itself allocates nothing. */
+static MojoDict *_mojo_func_words = NULL;   /* "%p" -> name (char *, as int) */
+
+static const char *_mojo_func_word_key(int64_t fn, char *buf, size_t buflen) {
+    snprintf(buf, buflen, "%p", (void *)(intptr_t)fn);
+    return buf;
+}
+
+static int _mojo_is_func_word(int64_t fn) {
+    if (!_mojo_func_words || !fn) return 0;
+    char key[32];
+    _mojo_func_word_key(fn, key, sizeof key);
+    return mojo_dict_contains(_mojo_func_words, key);
+}
+
+/* Record `fn` as a function value whose `__name__` is `name`. Idempotent: the
+ * first note wins (the codegen may materialize the same function word in more
+ * than one place, and the name it passes is the source name either way). */
+void mojo_func_note(int64_t fn, char *name) {
+    if (!fn) return;
+    if (!_mojo_func_words) _mojo_func_words = mojo_dict_new();
+    char key[32];
+    _mojo_func_word_key(fn, key, sizeof key);
+    if (mojo_dict_contains(_mojo_func_words, key)) return;
+    mojo_dict_set_int(_mojo_func_words, key, (int64_t)(intptr_t)name);
+}
+
+/* 1 when `fn` was noted, 0 otherwise. */
+int mojo_func_is_value(int64_t fn) {
+    return _mojo_is_func_word(fn);
+}
+
+/* The noted name of `fn`, or NULL. */
+char *mojo_func_value_name(int64_t fn) {
+    if (!_mojo_is_func_word(fn)) return NULL;
+    char key[32];
+    _mojo_func_word_key(fn, key, sizeof key);
+    return (char *)(intptr_t)mojo_dict_get_int(_mojo_func_words, key);
+}
+
+/* The CPython default for a function attribute that was never set, or 0 when
+ * `attr` is not one of them (the caller then raises). `__doc__`/`__module__`
+ * are None (the word 0); `__name__`/`__qualname__` are the noted name;
+ * `__dict__` is a fresh empty dict (CPython's function namespace). */
+static int _mojo_func_attr_default(int64_t fn, char *attr, int64_t *out) {
+    if (!strcmp(attr, "__doc__") || !strcmp(attr, "__module__")) {
+        *out = 0;
+        return 1;
+    }
+    if (!strcmp(attr, "__name__") || !strcmp(attr, "__qualname__")) {
+        *out = (int64_t)(intptr_t)mojo_func_value_name(fn);
+        return 1;
+    }
+    if (!strcmp(attr, "__dict__")) {
+        *out = (int64_t)(intptr_t)mojo_dict_new();
+        return 1;
+    }
+    return 0;
+}
+
+/* 1 and *out set when `obj` is a noted function word and `attr` is one of the
+ * attributes an attribute-less function exposes (`_mojo_func_attr_default`).
+ * `mojo_obj_getattr` calls this in ONE line after its dynamic table, so the
+ * raise past it stays inside that function's own body (the header-scan test
+ * looks for `mojo_raise_attribute_error` within 1200 bytes of its start). */
+static int _mojo_func_word_attr(void *obj, char *attr, int64_t *out) {
+    int64_t fn = (int64_t)(intptr_t)obj;
+    if (!_mojo_is_func_word(fn)) return 0;
+    return _mojo_func_attr_default(fn, attr, out);
+}
+
 /* A real, catchable AttributeError — same runtime call sequence compiled
  * `raise AttributeError(...)` itself lowers to (see gimple_codegen.py's
  * _gen_stmt_RaiseStmt: mojo_exc_type_set + mojo_exc_msg_set +
@@ -15113,6 +15209,18 @@ static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth)
  * raise as before, and the only false positive is an INTEGER that happens to
  * equal a 31-bit class-name hash, which CPython would reject with the same
  * AttributeError this replaces. */
+/* `MOJO_ATTR_DBG=1`: one line on stderr for every dynamic-getattr miss, with
+ * the object's tag — the diagnostic that found several reflection gaps. Hoisted
+ * out of `mojo_obj_getattr`'s own body so the body stays short: the runtime
+ * header-scan test looks for `mojo_raise_attribute_error` inside the first
+ * 1200 bytes of that function. */
+static void _mojo_getattr_debug_miss(void *obj, char *attr) {
+    if (!getenv("MOJO_ATTR_DBG")) return;
+    int64_t tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);
+    fprintf(stderr, "MOJO_ATTR_DBG: getattr '%s' miss on obj=%p tag=%lld\n",
+            attr ? attr : "?", obj, (long long)tag);
+}
+
 int64_t mojo_obj_getattr(void *obj, char *attr) {
     { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) return _cw; }
     { int64_t _rw = mojo_re_getattr((int64_t)(intptr_t)obj, attr); if (_rw) return _rw; }
@@ -15126,17 +15234,14 @@ int64_t mojo_obj_getattr(void *obj, char *attr) {
                 return mojo_dict_get_int(attrs, attr);
         }
     }
+    { int64_t _fo; if (_mojo_func_word_attr(obj, attr, &_fo)) return _fo; }
     { int64_t _iw; if (mojo_instobj_class_lookup(obj, attr, &_iw)) return _iw; }
     { int64_t _cw; if (_class_lookup((int64_t)(intptr_t)obj, attr, &_cw, 0)) return _cw; }
     if (_mojo_getattr_nothrow) {
         _mojo_getattr_missed = 1;
         return 0;
     }
-    if (getenv("MOJO_ATTR_DBG")) {
-        int64_t tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);
-        fprintf(stderr, "MOJO_ATTR_DBG: getattr '%s' miss on obj=%p tag=%lld\n",
-                attr ? attr : "?", obj, (long long)tag);
-    }
+    _mojo_getattr_debug_miss(obj, attr);
     mojo_raise_attribute_error(attr);
     return 0;  /* unreached: mojo_raise_attribute_error always raises (mojo_raise
                   either longjmps into an enclosing try, or exit(1)s if none is
