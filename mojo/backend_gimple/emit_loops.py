@@ -2856,7 +2856,13 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
                 and it_val not in gen._dict_items_int_keys):
             _mkv = False
         if _mkv:
-            elem64 = gen._rt_call('int64_t', 'mojo_list_get_boxed', [f"{list_ptr}", idx_t])
+            # The TAGGED read: an int slot comes back as an integer VALUE box
+            # ('v'), so a target that is passed on to an untyped consumer
+            # (`describe(item)`, an `isinstance(item, int)` in the callee) can
+            # answer what it is. The plain read leaves the int bare, where 0 is
+            # also the NULL/None word (containers/05). Every consumer of a loop
+            # target already dispatches by this mark.
+            elem64 = gen._rt_call('int64_t', 'mojo_list_get_boxed_tagged', [f"{list_ptr}", idx_t])
             # The loop TARGET is a new name, not a read of an existing one,
             # so it is the cname that the print/str resolution is keyed on
             # (gen._boxed_vals).

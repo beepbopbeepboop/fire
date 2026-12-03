@@ -9178,7 +9178,7 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
         # the runtime hands back (a float / str slot is boxed), exactly as the
         # `for` statement over such a list does, so the target IS the element
         # and a comprehension over it keeps each element's kind.
-        elem64 = gen._rt_call('int64_t', 'mojo_list_get_boxed', [_iv, idx64])
+        elem64 = gen._rt_call('int64_t', 'mojo_list_get_boxed_tagged', [_iv, idx64])
         gen._word_mark_boxed(_tgt)
         # ...and the NARROW "may be the None box" fact: an `is None` on the
         # target must ask the box (`mojo_word_is_none`), and boxed-but-untagged

@@ -2037,6 +2037,8 @@ int mojo_is_listiter(int64_t v)
 
 static int64_t _norm_idx(MojoList *l, int64_t i);
 
+static int64_t _slot_box_cached(MojoList *l, int64_t idx, char kind);
+
 int64_t mojo_list_get_boxed(MojoList *l, int64_t i)
 {
     if (!l) return 0;
@@ -2068,6 +2070,18 @@ int64_t mojo_list_get_boxed(MojoList *l, int64_t i)
      * kind, and a container's repr needs no kind to be told apart. */
     if (_k == MOJO_KIND_LIST)
         return l->data[idx];
+    return _slot_box_cached(l, idx, _k);
+}
+
+/* The cached box for slot IDX under KIND, created on first use.
+ *
+ * The cache lives on the list's kinds row, one cell per slot, so a repeated
+ * read of the same slot is the same box and the allocation is bounded by the
+ * list's length (not by the number of reads). Both reads that hand a slot out
+ * as a tagged word use it: `mojo_list_get_boxed` under the slot's own kind,
+ * and `mojo_list_get_boxed_tagged` under 'v' for an int slot. */
+static int64_t _slot_box_cached(MojoList *l, int64_t idx, char kind)
+{
     uint64_t addr = (uint64_t)(uintptr_t)l;
     int fresh = 0;
     _KindRow *r = _kinds_row_for_write(addr, &fresh);
@@ -2077,7 +2091,7 @@ int64_t mojo_list_get_boxed(MojoList *l, int64_t i)
         if (r->boxes) free(r->boxes);
         r->boxes = nb;
     }
-    if (idx >= l->len) return l->data[idx];
+    if (idx < 0 || idx >= l->len) return l->data[idx];
     if (!r->boxes[idx]) {
         MojoBox *bx = (MojoBox *)malloc(sizeof(MojoBox));
         if (!bx) return l->data[idx];
@@ -2087,11 +2101,39 @@ int64_t mojo_list_get_boxed(MojoList *l, int64_t i)
          * it is what mojo_list_get_double does. Storing the double TRUNCATED
          * to an int64_t instead would read back 2.5 as 2.0. */
         bx->bits = l->data[idx];
-        bx->kind = _k;
+        bx->kind = kind;
         _pr_add(&_reg_box, (uint64_t)(uintptr_t)bx);
         r->boxes[idx] = bx;
     }
     return (int64_t)(uintptr_t)r->boxes[idx];
+}
+
+/* The integer an INT SLOT must keep for a word: a 'v' box's payload (an
+ * integer VALUE in a tagged word -- see _slot_box_cached), the word itself
+ * for everything else. Shared by every int-slot store, so a value read out of
+ * a kinded list and stored back into one cannot leave the box's ADDRESS in a
+ * slot whose kind says int. */
+static int64_t _int_slot_word(int64_t v)
+{
+    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'v')
+        return ((MojoBox *)(intptr_t)v)->bits;
+    return v;
+}
+
+/* `mojo_list_get_boxed` for a CODEGEN consumer: every slot comes back as a
+ * tagged word, including an int slot, which the plain read leaves bare. The
+ * codegen marks exactly these results "may be a box", so every consumer of
+ * this entry point already dispatches by kind; the runtime's own walkers
+ * (repr, sort, len) keep the plain read. */
+int64_t mojo_list_get_boxed_tagged(MojoList *l, int64_t i)
+{
+    if (!l) return 0;
+    int64_t idx = _norm_idx(l, i);
+    if (idx < 0 || idx >= l->len)
+        return mojo_list_get_boxed(l, i);      /* raises IndexError */
+    if (mojo_list_slot_kind(l, idx) == 'i')
+        return _slot_box_cached(l, idx, 'v');
+    return mojo_list_get_boxed(l, i);
 }
 
 /* The read an UNTYPED list element takes (`a = args[i]` on a `list` parameter):
@@ -2654,6 +2696,7 @@ int64_t mojo_unbox_plain(int64_t v)
     MojoBox *bx = (MojoBox *)(intptr_t)v;
     if (bx->kind == 'n') return 0;
     if (bx->kind == 'b') return bx->bits ? 1 : 0;
+    if (bx->kind == 'v') return bx->bits;
     /* A string / bytes slot is its own pointer: the box only carried the kind.
      * Handing the box on made a tuple-unpacked `char *` target (the type name
      * in `at, av = gen.lower_expr(...)`) compare unequal to every literal, so
@@ -4158,6 +4201,7 @@ static void _list_grow(MojoList *l)
 
 void mojo_list_append_int(MojoList *l, int64_t v)
 {
+    v = _int_slot_word(v);
     mojo_require_mutable_list(l, "append");
     if (l->len == l->cap) _list_grow(l);
     l->data[l->len++] = v;
@@ -4525,7 +4569,7 @@ void mojo_list_set_int(MojoList *l, int64_t i, int64_t v)
 {
     mojo_require_mutable_list(l, NULL);
     int64_t idx = _norm_idx(l, i);
-    l->data[idx] = v;
+    l->data[idx] = _int_slot_word(v);
     _kinds_set_byte(l, idx, MOJO_KIND_INT);
 }
 
@@ -8704,7 +8748,7 @@ int64_t *mojo_dict_order_indices(MojoDict *d)
 
 void mojo_dict_set_int(MojoDict *d, char *key, int64_t v)
 {
-    _dict_set_raw(d, key, v, 0);
+    _dict_set_raw(d, key, _int_slot_word(v), 0);
 }
 
 void mojo_dict_set_double(MojoDict *d, char *key, double v)
@@ -9977,6 +10021,7 @@ static void _set_grow(MojoSet *s)
 
 void mojo_set_add_int(MojoSet *s, int64_t v)
 {
+    v = _int_slot_word(v);
     char *k = _set_word_key(v);
     if (s->used * 2 >= s->cap) _set_grow(s);
     int64_t idx = _set_slot_int_k(s, v, k);
@@ -12093,6 +12138,13 @@ int mojo_isinstance_p(int64_t obj, int type_id) {
         MojoBox *bx = (MojoBox *)(intptr_t)obj;
         if (bx->kind == 'd') return type_id == 3;
         if (bx->kind == 'n') return 0;
+        /* An integer VALUE box (the kinded read's 'v' box,
+         * spelling of an int slot): the box IS the evidence that the word is
+         * an integer, which the bare 0 word cannot give -- 0 is also the
+         * NULL/None word of an absent optional, and the int arm below must
+         * keep answering False for that. `containers/05` classified a mixed
+         * list's `0` as `other` before this. */
+        if (bx->kind == 'v') return type_id == 2;
         obj = bx->bits;
         if (mojo_is_boxed(obj)) return 0;   /* never nested; never loop */
     }
@@ -18205,6 +18257,7 @@ static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind)
     }
     if (d->used * 2 >= d->cap) _dict_grow(d);
     _DictSlot *sl = _dict_find_ik(d, k);
+    if (kind == 0) val = _int_slot_word(val);
     if (!sl->key) {
         sl->key = _ikey_lazy;
         sl->keykind = 2;

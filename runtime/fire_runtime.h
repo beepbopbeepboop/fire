@@ -918,6 +918,9 @@ char *mojo_list_repr_elem(MojoList *l, int64_t v);
  * value that is only going to be printed. Boxes are cached per (list, slot),
  * so a loop boxes each slot once, and the cache is released with the list. */
 int64_t     mojo_list_get_boxed(MojoList *l, int64_t i);
+/* The CODEGEN's kinded read: every slot as a tagged word, an int slot
+ * included (the plain read leaves an int bare). See the definition. */
+int64_t     mojo_list_get_boxed_tagged(MojoList *l, int64_t i);
 int64_t     mojo_list_get_untyped(MojoList *l, int64_t i);   /* an untyped element: the box, with None/bool unwrapped to their word */
 int64_t     mojo_list_get_untyped_keep_none(MojoList *l, int64_t i);   /* as mojo_list_get_untyped, but a None element stays the None box (for == against a box) */
 int         mojo_is_boxed(int64_t v);
