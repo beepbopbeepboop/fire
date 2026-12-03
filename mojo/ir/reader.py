@@ -472,6 +472,13 @@ class Reader:
         names = self.params(sig)
         self.skip_attrs()
         old = self.mod.sigs.get(name)
+        # Two DIFFERENT checked prototypes for one symbol in the same .ci is a clash the
+        # C compiler rejects (`conflicting types for 'X'`); the overwrite below would hide it.
+        if (old is not None and not self.header_mode and not old.unchecked
+                and not sig.unchecked and not old.origin == 'header'
+                and (old.ret.name != sig.ret.name
+                     or [t.name for t in old.params] != [t.name for t in sig.params])):
+            self.mod.conflicts.append((name, self.plines[self.i], old, sig))
         # a real prototype beats `f(...)`; the .ci's own beats a header's
         if old is None or old.unchecked or not sig.unchecked:
             if not (self.header_mode and old is not None and not old.unchecked):

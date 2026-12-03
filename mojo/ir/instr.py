@@ -388,3 +388,5 @@ class Module:
         self.consts: dict[str, bool] = {}     # macro / enumerator names
         self.functions: list[Function] = []
         self.skipped: int = 0                 # top-level items not modelled
+        # (name, out_line, first, second): one symbol declared with two different prototypes
+        self.conflicts: list[tuple] = []
