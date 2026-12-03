@@ -3616,6 +3616,16 @@ def _format_percent_spec(gen, full_spec: str, conv: str, et: str, ev: str,
         args.append(rval)
         return gen._sprintf_n(full_spec[:-1] + 's', args)
     if conv == 'c':
+        # CPython's `%c` accepts an integer CODE or a ONE-CHARACTER STRING;
+        # a str operand is the character itself, never its pointer. Reading
+        # it as an int printed the pointer's low byte -- `"%c%c" % (72, "i")`
+        # gave `Hx` where CPython gives `Hi` (strings/12). A width applies to
+        # the character as text, so the spec's conversion becomes `s`.
+        if gimple_ctypes.TypeLattice.is_cstr(et):
+            if width_ints:
+                return gen._sprintf_n(full_spec[:-1] + 's',
+                                      list(width_ints) + [ev])
+            return ev
         nv = gen._to_int64(et, ev)
         if width_ints:
             # `%*c`: C takes the code as an `int`, so route it through sprintf
