@@ -1,3 +1,202 @@
+## 2026-12-03 (ninth session) — the c-analyzer corpus's last gcc diagnostic is GONE; the wall that remains is LINK time
+
+Round 20 of `COMPILE_FAIL_Tools_c-analyzer_c_analyzer___main.md` ended with one
+real gcc diagnostic in the fresh corpus:
+
+    cpython/__main__.py:227:1: error: invalid operand in unary operation
+        _t10 = (int64_t)_funcptr__parse_files;
+
+`-fgimple -x c` (the flags `fire.py`'s `build` uses) rejects a cast whose
+operand is a file-scope VAR_DECL. Two spellings of the same defect existed in
+that build's 13 MB `.ci` (`_funcptr__parse_files`, `_funcptr_get_preprocessor`).
+
+**Where it actually was.** Not `emit_exprs`: the value comes from
+`_default_expr_to_pair` — a callable DEFAULT (`parse_files=_parse_files`, a
+generator; `_get_preprocessor` likewise) — which answers with
+`_callable_value_symbol`'s bare `static void * _funcptr_<sym>` spelling. The
+call that carries it has a `**dict` spread, so `_try_lower_call_with_dict_spreads`
+pads the unbound slot from the default and cast it directly:
+
+    _dcv = gen._cast('int64_t', _dcv)          # _dcv == '_funcptr__parse_files'
+
+**The fix** (`emit_calls._raw_gimple_operand`, used at both padding sites —
+`_try_lower_call_with_dict_spreads`'s word slot and its explicit-kwarg store):
+load the value into a local of its OWN type first, then cast, which is exactly
+the step `emit_exprs._note_func_value` documents (`_ensure_local` + `_cast_into`
+are the two halves; here `gen._cast('int64_t', gen._ensure_local(ct, val))`).
+
+    _t9  = _funcptr__parse_files;      /* void * local: a legal assignment */
+    _t10 = (int64_t)_t9;               /* register operand: a legal cast  */
+
+A local, a literal and a call result pass through `_ensure_local` unchanged, so
+this adds a temp only where raw GIMPLE demands one, and the litmus is general:
+it is the same restriction that forced `_note_func_value`'s own temps and
+`_callable_value_symbol`'s variadic arm.
+
+**Measured (fresh corpus, this tree).**
+
+| build | before | after |
+|---|---|---|
+| `fire.py build .tmp/ca/c-analyzer.py` | 1 gcc diagnostic, never reached the linker | **0 gcc diagnostics**; compile+assemble OK; **link fails**: 7 undefined symbols |
+| the two `(int64_t)_funcptr_` statements in the emitted `.ci` | 2 | **0** |
+| `fire.py build .tmp/ca/c_analyzer/__main__.py` | — | build succeeds (one internal link retry then `Built:`), 2.0 MB binary |
+
+**The true remaining wall is now LINK-time, not codegen.** The `c-analyzer.py`
+closure declares seven functions it never defines:
+
+    _Analysis_from_results          (c_analyzer/_analyzer.py)
+    _SystemType___init__            (c_parser/info.py)
+    __parser_parse_files_d6bd19     (cpython/_parser.py)
+    _analyze_816ff1                 (c_analyzer/analyze.py)
+    _check_all_37bd8e               (c_analyzer/__main__.py)
+    _get_preprocessor_57bf70        (c_parser/preprocessor/__main__.py)
+    _parse_file_736984              (c_parser/__main__.py)
+
+They are the functions of modules that fell back to INTERPRETED execution; the
+one the build logs is `._parser`:
+
+    # ERROR: compiling imported module '._parser' … unexpected keyword argument
+    'match_kind' in call to '_parse_files' with **dict spread
+
+so their bodies are interpreted at run time while the emitted TU still calls
+their C symbols by name. That is the c-analyzer lane's module-closure/fallback
+work, not a codegen operand problem (and `c_analyzer/__main__.py`, whose
+closure does not include `cpython/`, builds and produces a binary — it raises
+`IndexError: list index out of range` at `--help` instead, a separate rung).
+
+**Regression case** (`test_gimple_runner.py`, compiled and RUN against CPython):
+`test_function_value_as_dict_value_and_call_argument_matches_cpython` — a
+function used as a dict value, in a list, and passed as a call argument.
+
+**Verification:** `test_gimple.py` 481 passed / 1 failed (the standing
+`kinds_marker_does_not_leak_into_a_later_function`); both runner cases PASS;
+import diagnostics 15/15 and 8/8; `py_compile` OK.
+
+## 2026-12-03 (eighth session) — the module-level-block refusal is lifted for the attribute-only identity decorator (signal.py compiles)
+
+The seventh session measured that signal.py was refused by exactly one
+condition, in `module_gen._gmi_decorator_pass`:
+
+    decorator '_wraps' on 'pthread_sigmask' is inside a module-level block,
+    which the compiled path cannot rebind yet
+
+and that the `_wraps` body itself now works (`wrapper.__doc__ = wrapped.__doc__`
+reads a function value's attributes). This round lifts the refusal for the shape
+that is proven safe and keeps it for every other one.
+
+### The rule: identity is a semantic property, not a spelling
+
+A rebinding inside a module-level block is only a risk when the decorator hands
+back a DIFFERENT callable: then a call site observes the undecorated function if
+the statement is dropped, and a changed one if it is kept. So the lift is gated
+on the decorator being an **attribute-only identity**: it writes attributes on
+its parameter and returns that same parameter. `functools.wraps` is exactly
+this, and signal.py's `_wraps` is `functools.wraps` minus `__wrapped__`:
+
+    def _wraps(wrapped):
+        def decorator(wrapper):
+            wrapper.__doc__ = wrapped.__doc__
+            return wrapper
+        return decorator
+
+Two static predicates in `module_gen.py`, next to `_gmi_decorator_head`:
+
+* `_gmh_attr_only_identity_param(fn)` — a `def` whose body is only
+  `param.attr = <any expr>` statements, `pass`, and one `return param`, and
+  returns that parameter's name; '' otherwise. Any other statement kind
+  (including a docstring, which is a statement) → ''.
+* `_gmi_decorator_is_attr_identity(gen, dec, scope)` — for `@deco`, `deco`
+  itself must satisfy the above; for `@deco(x)`, `deco`'s body must be exactly
+  one nested `def` plus `return <that def>`, and the nested def must satisfy the
+  above. The RHS of the attribute stores is not inspected: only metadata can
+  change, never what a call does.
+
+`_gmi_decorator_pass` then `continue`s instead of raising when both
+`isinstance(_rb_d, FunctionDef)` and the predicate hold; the rebinding statement
+is still emitted in the block (the sixth session's `_gmh_drop_defs` is what
+keeps the block, rather than replacing it with the promoted defs). Struct
+decorators never take this path.
+
+Because the parameter is returned unchanged, the lift cannot change behaviour
+even where the *attributes* are lost: a nested `def` read through a global is a
+fresh `MojoBoundMethod` per materialization (the seventh session's
+closure-identity boundary), so `wrapper.__doc__` may miss — the call result is
+unaffected. The refused half of the pair (`twice`, which returns a new
+function) is still refused, and still pinned by
+`test_gimple.py::decorator_in_a_module_level_block_is_refused` (its comment now
+says *why* it is refused: the decorator returns a different callable, not the
+old "the global machinery only sees top-level bindings").
+
+### Measured
+
+The allowed shape, two block-decorated wrapper defs, compiled and RUN:
+
+    def _wraps(wrapped):
+        def decorator(wrapper):
+            wrapper.__doc__ = wrapped.__doc__
+            return wrapper
+        return decorator
+
+    if True:
+        @_wraps(base)
+        def wrapped(x):     return x * 2
+        @_wraps(base)
+        def wrapped2(x):    return x + 100
+
+CPython `6` / `104`; compiled `6` / `104`. The still-refused shape:
+
+    def twice(f):
+        def wrap(x):
+            return f(x) * 2
+        return wrap
+    if True:
+        @twice
+        def step(x): return x + 1
+
+→ `RuntimeError: decorator 'twice' on 'step' is inside a module-level block …`,
+unchanged.
+
+### signal.py: compiles; its ENTRY build is blocked by the import closure
+
+* **Module compile**: `compile_to_gimple_with_cpp(signal.py, do_imports=False)`
+  → COMPILED, 82,231 bytes of `.ci`, no refusal (before this round it raised at
+  the first block-decorated wrapper).
+* **As an import**, with `sys.path` NOT containing a CPython `Lib/`: the
+  compiler does not resolve `signal` at all (no candidate path), so the module
+  is a stub and the first real call raises `NotImplementedError:
+  signal.getsignal: module 'signal' is not compiled into this binary`
+  (`signal.SIGINT` still prints `2` — a compile-time constant lookup).
+* **With `Lib/` on `sys.path`** (entry text does
+  `sys.path.insert(0, '<3.14 Lib>')`) and **as the entry file**
+  (`fire.py build -o … Lib/signal.py`): both compile the whole import closure
+  and were **stopped at the 1500 s timeout** with 93 / 87
+  `# ERROR: compiling imported module` lines — `re`, `typing`, `random`,
+  `email.*`, `tarfile`, `runpy`, … — i.e. the pre-existing, independently
+  documented walls (`_compile`'s container/str param, `_eval_type`'s
+  `globalns`, email's runtime `type()` class creation, `MojoBytes *` ->
+  `MojoList *` in tarfile, …), preceded by a `g++` companion rejection
+  (`Popen*` -> `int`, `int64_t` -> `char*`, `.remove` on an `int64_t`) and no
+  binary. **None of those is signal.py's body**: the `_wraps` shape it needs is
+  the one measured green above, and the module compiles on its own.
+
+So the decorator wall in this doc is closed for signal; what remains for a
+runnable `signal` binary is the import closure of `enum`/`_signal`, which are
+separate open docs, not this one.
+
+### Verification
+
+    python3 test_gimple.py                              -> 481 passed, 1 failed (standing)
+    runner: block `_wraps` shape, compiled+RUN           -> PASS
+    runner: functools.wraps shape, compiled+RUN          -> PASS
+    test_import_missing_module_diagnostic.py            -> all tests passed
+    test_ambiguous_import_diagnostic.py                 -> all tests passed
+    py_compile module_gen.py + both test files          -> OK
+
+New regression case
+`test_gimple_runner.py::test_wraps_style_decorator_inside_a_module_level_block_matches_cpython`
+compiles and RUNS the allowed shape against CPython (two wrappers, so the
+per-def rebinding is exercised twice).
+
 ## 2026-12-03 (seventh session) — function-value attributes: the runtime table landed, and the boundary is closure IDENTITY
 
 The sixth session's plan step 1/2, as far as the shape allows. What `_wraps`

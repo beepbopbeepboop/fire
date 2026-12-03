@@ -5367,6 +5367,84 @@ def _gmi_decorator_head(dec):
     return None
 
 
+def _gmh_attr_only_identity_param(fn) -> str:
+    """The parameter `fn` hands back UNCHANGED after only writing attributes on
+    it, or '' when `fn` does anything else.
+
+    The accepted shape is `functools.wraps`'s: a body of `self.attr = <expr>`
+    stores on the parameter (any RHS — a copied attribute, a literal) and one
+    `return <that parameter>`. Because the parameter is returned as-is, the
+    decorated name still holds the SAME callable: a call site cannot observe a
+    different function, and the attribute writes are metadata. That is what
+    makes a rebinding inside a module-level block safe to emit (the compiled
+    path's closure identity may drop the attributes — a known, separate
+    boundary — but it can never change what the call does)."""
+    if not isinstance(fn, FunctionDef) or not fn.params:
+        return ''
+    _p0 = _as_str(fn.params[0][0]).lstrip('*')
+    if not _p0:
+        return ''
+    _returned = False
+    for _st in (fn.body or []):
+        if isinstance(_st, ReturnStmt):
+            _v = _st.value
+            if not (isinstance(_v, IdentExpr) and _as_str(_v.name) == _p0):
+                return ''
+            _returned = True
+            continue
+        if isinstance(_st, PassStmt):
+            continue
+        if (isinstance(_st, AssignStmt) and isinstance(_st.target, MemberExpr)
+                and isinstance(_st.target.obj, IdentExpr)
+                and _as_str(_st.target.obj.name) == _p0):
+            continue
+        return ''
+    return _p0 if _returned else ''
+
+
+def _gmi_decorator_is_attr_identity(gen, dec, scope: dict) -> bool:
+    """True when `dec` — a bare name or a factory call naming a same-module def —
+    is an ATTRIBUTE-ONLY identity decorator (see
+    `_gmh_attr_only_identity_param`).
+
+    `@deco` needs `deco` itself to hand its argument back; `@deco(x)` needs the
+    factory to return a nested def that does. Anything else — a decorator that
+    calls the wrapped function, wraps it in another callable, or returns
+    something else — is NOT this shape and keeps the module-level-block
+    refusal, because only this shape is proven not to change behaviour."""
+    _head = _gmi_decorator_head(dec)
+    if _head is None:
+        return False
+    _fn = scope.get(_head)
+    if not isinstance(_fn, FunctionDef):
+        return False
+    if not isinstance(dec, CallExpr):
+        return _gmh_attr_only_identity_param(_fn) != ''
+    # A factory: its body must be exactly one nested def and `return <nested>`.
+    _nested = None
+    _ret = None
+    for _st in (_fn.body or []):
+        if isinstance(_st, FunctionDef):
+            if _nested is not None:
+                return False
+            _nested = _st
+            continue
+        if isinstance(_st, ReturnStmt):
+            if _ret is not None:
+                return False
+            _ret = _st
+            continue
+        if isinstance(_st, PassStmt):
+            continue
+        return False
+    if _nested is None or _ret is None:
+        return False
+    _rv = _ret.value
+    if not (isinstance(_rv, IdentExpr) and _as_str(_rv.name) == _as_str(_nested.name)):
+        return False
+    return _gmh_attr_only_identity_param(_nested) != ''
+
+
 def _gmi_decorator_pass(self, stmts: list, outer_defs: dict, at_module: bool) -> list:
     """Return `stmts` with each `def` decorated by a same-module decorator
     REBOUND to the decoration's value, in source order, at every depth.
@@ -5424,6 +5502,19 @@ def _gmi_decorator_pass(self, stmts: list, outer_defs: dict, at_module: bool) ->
                 if isinstance(_rb_d, (FunctionDef, StructDef)):
                     for _rb_dec in _rb_d.decorators or []:
                         if _gmi_is_rebindable(self, _rb_dec, _rb_scope, _rb_d.name):
+                            # An ATTRIBUTE-ONLY identity decorator (`functools.wraps`'s
+                            # shape: hand the same callable back, having written only
+                            # attributes on it) is rebindable here: the rebinding
+                            # statement stays in the block (`_gmh_drop_defs`, which
+                            # stopped the block being replaced by the promoted defs),
+                            # the value remains the same callable, so no call site can
+                            # see a different function. Every other decorator keeps the
+                            # refusal — signal.py's block-decorated `_wraps` wrappers
+                            # are this shape, and were measured working (including the
+                            # `__doc__` copy) before the refusal was lifted for them.
+                            if (isinstance(_rb_d, FunctionDef)
+                                    and _gmi_decorator_is_attr_identity(self, _rb_dec, _rb_scope)):
+                                continue
                             raise RuntimeError(
                                 f"decorator {_gmi_decorator_head(_rb_dec)!r} on {_rb_d.name!r} is inside a "
                                 f"module-level block, which the compiled path cannot rebind yet; it would "

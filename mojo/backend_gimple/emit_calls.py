@@ -284,6 +284,29 @@ def _adopt_emitted_sig(gen, fname):
     return _as_str(_rec[0])
 
 
+def _raw_gimple_operand(gen, ctype: str, val: str) -> str:
+    """`val` as a raw-GIMPLE OPERAND: loaded into a local when it is a GLOBAL
+    DECL.
+
+    `-fgimple` rejects a cast whose operand is a file-scope VAR_DECL ("invalid
+    operand in unary operation") — and a global decl as a call operand
+    ("invalid argument to gimple call"). Both spellings the tree already had
+    to work around: `emit_exprs._note_func_value` (a function value passed to
+    `mojo_func_note`) and `_callable_value_symbol`'s variadic arm. This is the
+    third one, measured on the c-analyzer corpus: a function-valued DEFAULT
+    padded into a call that has a `**dict` spread arrives from
+    `_default_expr_to_pair` as the bare `static void * _funcptr_<sym>`
+    spelling, and the padding cast it directly —
+
+        _t10 = (int64_t)_funcptr__parse_files;   /* "invalid operand ..." */
+
+    `_ensure_local` loads the global into a temp of the SAME type (a legal
+    assignment, unlike pointer-to-integer), so the cast that follows has a
+    register for its operand. A local, a literal and a call result are
+    returned unchanged, so this adds a temp only where GIMPLE demands one."""
+    return gen._ensure_local(ctype, val)
+
+
 def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                                       expected_params, defaults,
                                       param_names, kwslot=-1,
@@ -492,7 +515,9 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
             _dct = _dv_pair[0]
             _dcv = _dv_pair[1]
             if not gimple_ctypes.TypeLattice.is_word(_dct):
-                _dcv = gen._cast('int64_t', _dcv)
+                # The default may be a function VALUE, whose pair carries the
+                # bare `_funcptr_<sym>` global (see `_raw_gimple_operand`).
+                _dcv = gen._cast('int64_t', _raw_gimple_operand(gen, _dct, _dcv))
             _val = gen._call_expr('int64_t', 'mojo_dict_pop_int',
                                   [('MojoDict *', _dvar), ('char *', _key), ('int64_t', _dcv)])
             # Cast back to expected param type if needed.
@@ -658,7 +683,8 @@ def _bind_call_with_dict_splat(gen, prefix, operand, kwargs, pnames, pctypes,
                          [f"{_dv}", f'"{_kns}"', _kvv])
         else:
             _kwv = (_kvv if gimple_ctypes.TypeLattice.is_word(_kvt)
-                    else gen._cast('int64_t', _kvv))
+                    else gen._cast(
+                        'int64_t', _raw_gimple_operand(gen, _kvt, _kvv)))
             gen._rt_void('mojo_dict_set_int',
                          [f"{_dv}", f'"{_kns}"', _kwv])
     _bound = [None] * _n

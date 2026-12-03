@@ -18735,6 +18735,92 @@ print(g(10))
 """, filename='functools_wraps_shape.py')
 
 
+def test_wraps_style_decorator_inside_a_module_level_block_matches_cpython():
+    """A `_wraps`-shaped decorator on a def INSIDE a module-level block is
+    rebound and runs.
+
+    `module_gen._gmi_decorator_pass` refused every decorated def inside a
+    module-level `if`/`for`/`with`/`try` block ("the global machinery only sees
+    top-level bindings"), because a rebinding that was silently dropped would
+    leave the call sites calling the undecorated function. The sixth session's
+    `_gmh_drop_defs` made the block's other statements survive the promoted
+    defs, so the rebinding is emitted; this case pins the shape that is now
+    allowed and the one still refused.
+
+    The ALLOWED shape is `functools.wraps`'s: the decorator (or the def its
+    factory returns) only writes attributes on its parameter and hands the
+    SAME parameter back, so the decorated name still holds the same callable —
+    no call site can observe a different function. That is `Lib/signal.py`'s
+    `_wraps`, whose four block-decorated wrappers are the reason for this. The
+    still-refused shape (`twice`, which returns a NEW function) is pinned by
+    `test_gimple.py::decorator_in_a_module_level_block_is_refused`.
+
+    Deliberately not asserted: the attributed reads. A nested `def` read
+    through the rebound global is a FRESH `MojoBoundMethod` per materialization
+    (see the contextlib doc's closure-identity boundary), so `wrapped.__doc__`
+    may miss — the attributes are metadata and the call result is the contract.
+    """
+    test_gimple_matches_cpython(
+        "gimple_block_wraps_style", """\
+def _wraps(wrapped):
+    def decorator(wrapper):
+        wrapper.__doc__ = wrapped.__doc__
+        return wrapper
+    return decorator
+
+def base(x):
+    return x
+
+if True:
+    @_wraps(base)
+    def wrapped(x):
+        return x * 2
+
+    @_wraps(base)
+    def wrapped_abs(x):
+        return x if x >= 0 else -x
+
+print(wrapped(3))
+print(wrapped_abs(-4))
+""", filename='block_wraps_style.py')
+
+
+def test_function_value_as_dict_value_and_call_argument_matches_cpython():
+    """A function used as a VALUE — in a dict, in a list, and as a call
+    argument — compiles and runs.
+
+    This is the shape the c-analyzer corpus's last diagnostic was made of: a
+    function-valued DEFAULT padded into a call that has a `**dict` spread is
+    lowered from `_default_expr_to_pair` as the bare `static void *
+    _funcptr_<sym>` spelling, and the padding cast it directly —
+    `_t10 = (int64_t)_funcptr__parse_files;` — which `-fgimple -x c` rejects
+    ("invalid operand in unary operation": a cast's operand must be a
+    register, not a file-scope VAR_DECL). `emit_calls._raw_gimple_operand`
+    now loads the global into a temp of its own type first (the same
+    `_ensure_local` step `emit_exprs._note_func_value` uses).
+
+    The corpus build is the end-to-end proof (`gcc -x c` over 13 MB of .ci,
+    0 diagnostics); this case pins the VALUE spellings themselves, which is
+    where the emitter and the consumer have to agree on what a function value
+    looks like at run time.
+    """
+    test_gimple_matches_cpython(
+        "gimple_function_value_dict_and_argument", """\
+def inc(x):
+    return x + 1
+
+def call(fn, x):
+    return fn(x)
+
+table = {"inc": inc}
+items = [inc, inc]
+
+print(table["inc"](4))
+print(call(inc, 5))
+print(items[0](6))
+""", filename='function_value_dict_argument.py')
+
+
 def test_statement_after_a_promoted_def_in_module_block_matches_cpython():
     """A statement after a promoted `def` in a module-level block still runs.
 
@@ -19115,6 +19201,14 @@ if __name__ == '__main__':
     # Run all tests including our new one
     try:
         test_functools_wraps_shape_reads_function_attributes_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_wraps_style_decorator_inside_a_module_level_block_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_function_value_as_dict_value_and_call_argument_matches_cpython()
     except Exception as e:
         print(f"ERR: {e}")
     try:

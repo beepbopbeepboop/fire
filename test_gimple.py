@@ -16504,9 +16504,13 @@ def outer(n):
 
 print(outer(7))
 """, "returns int64_t (not callable)"), 'nested_scalar_decorator_rebind_is_refused')
-    # A decorated def inside a MODULE-level block cannot be rebound (the global
-    # machinery only sees top-level bindings), so it is refused, not silently
-    # left as the undecorated function.
+    # A decorated def inside a MODULE-level block is refused when the decorator
+    # returns a DIFFERENT callable: the block's rebinding would change what a
+    # call site sees, and the compiled path could silently leave it undecorated.
+    # Only the attribute-only identity shape (`functools.wraps`: hand the same
+    # callable back having written metadata) is lifted; the runner case
+    # `test_wraps_style_decorator_inside_a_module_level_block_matches_cpython`
+    # pins the allowed half of this pair.
     _run_isolated(lambda: test_raises("decorator_in_a_module_level_block_is_refused", """\
 def twice(f):
     def wrap(x):
