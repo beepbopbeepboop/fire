@@ -11721,7 +11721,8 @@ main()
     # line here was wrong before the change in exactly the way the comment
     # says. `for k in d` is deliberately NOT in this case: dict ITERATION still
     # goes through `mojo_dict_iter_key` and still yields the key's text, which
-    # is the next round's work (see bugs/CODEGEN_pydiff_containers.md).
+    # is the next round's work (see
+    # bugs/CODEGEN_dict_iteration_yields_key_text.md).
     test_gimple_matches_cpython("gimple_dict_views_yield_key_objects", """\
 def int_keyed() -> Int:
     squares = {}
