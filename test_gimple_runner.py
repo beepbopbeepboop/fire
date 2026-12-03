@@ -16177,6 +16177,7 @@ def main():
                   test_dict_get_unknown_domain_into_a_list_local,
                   test_none_dict_slot_read_is_none,
                   test_none_list_search_sees_kinds,
+                  test_textwrap_indent_matches_cpython,
                   test_textwrap_dedent_matches_cpython,
                   test_mixed_return_none_string_and_set_arms,
                   test_none_held_in_local_with_if_join_is_none_needle,
@@ -17337,6 +17338,43 @@ def main():
     print(d["a"] == 0)
     print(d["e"])
 main()
+""")
+
+
+def test_textwrap_indent_matches_cpython():
+    """`textwrap.indent` is the sibling runtime helper of `dedent` above (same reason: the
+    module is not compiled into the binary). `Tools/c-analyzer/c_parser/_regexes.py` calls it
+    at import — `text = textwrap.indent(text, indent)` — and with no arm the call fell to the
+    unresolved-module stub, so the next read off `text` raised `AttributeError: indent` at
+    startup. The corpus is the default predicate's corners: a blank and a whitespace-only line
+    are NOT prefixed, `\\r\\n` is one terminator, a missing trailing newline still prefixes the
+    last line, empty and all-blank inputs, an empty prefix, and the `'    ' * level` spelling
+    the c-analyzer uses."""
+    test_gimple_matches_cpython("gimple_textwrap_indent_matches_cpython", r"""
+import textwrap
+
+def indent(text, prefix):
+    return textwrap.indent(text, prefix)
+
+cases = [
+    ("", "> "),
+    ("\n", "> "),
+    ("   \n", "> "),
+    ("   ", "> "),
+    ("a\nb\n", "> "),
+    ("a\n\n  \nb\n", ".."),
+    ("a\r\nb", "-"),
+    ("a\r\nb\r\n", "-"),
+    ("no newline", "    "),
+    ("  already  \n", "x"),
+    ("\ta\n\t\n\tb\n", "--"),
+    ("a\nb", ""),
+]
+for text, prefix in cases:
+    print(repr(indent(text, prefix)))
+
+level = 2
+print(repr(textwrap.indent("x\ny", "    " * level)))
 """)
 
 

@@ -2745,6 +2745,10 @@ char *mojo_shlex_join(MojoList *parts);
 /* textwrap.dedent(text): see the definition for the exact (CPython 3.14) rule. */
 char *mojo_textwrap_dedent(char *text);
 
+/* textwrap.indent(text, prefix): prefix every line whose `line.strip()` is
+ * non-empty; see the definition for the exact (CPython 3.14) rule. */
+char *mojo_textwrap_indent(char *text, char *prefix);
+
 /* ── SIMD select helper ──────────────────────────────────────────────────
  * Lowers SIMD[_Bool,N].select(a, b) → cond ? a : b for scalar path.   */
 static inline int64_t _Bool_select(int64_t cond, int64_t a, int64_t b) {

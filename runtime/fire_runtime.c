@@ -14257,6 +14257,58 @@ char *mojo_textwrap_dedent(char *text) {
     return out;
 }
 
+/* textwrap.indent(text, prefix), CPython 3.14's default predicate: every line for
+ * which `line.strip()` is non-empty is prefixed, the rest are copied unchanged,
+ * and the lines are the `text.splitlines(True)` ones (the terminator is kept and
+ * a `\r\n` stays one terminator). ASCII line boundaries only — `\n`, `\r`, `\v`,
+ * `\f`, `\x1c`-`\x1e` — the same "ASCII whitespace only" limit `_dedent_blank`
+ * documents for `dedent`, so the two textwrap helpers cannot disagree about what
+ * a blank line is. The prefix is a byte string here (the runtime has no
+ * str-object model), which is what every caller passes. */
+static int _indent_blank(const char *l, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)l[i];
+        if (!(c == ' ' || c == '\t' || c == '\v' || c == '\f' || c == '\r' || c == '\n'))
+            return 0;
+    }
+    return 1;
+}
+
+char *mojo_textwrap_indent(char *text, char *prefix) {
+    if (!text) return text;
+    if (!prefix) prefix = "";
+    size_t n = strlen(text), pn = strlen(prefix), cap = n + (n + 1) * pn + 1;
+    char *out = (char *)malloc(cap);
+    if (!out) return text;
+    char *p = out;
+    size_t i = 0;
+    while (i < n) {
+        size_t e = i;
+        while (e < n) {
+            unsigned char c = (unsigned char)text[e];
+            if (c == '\n' || c == '\r' || c == '\v' || c == '\f'
+                || c == 0x1c || c == 0x1d || c == 0x1e) break;
+            e++;
+        }
+        size_t te = e;
+        if (te < n) {
+            if (text[te] == '\r' && te + 1 < n && text[te + 1] == '\n') te += 2;
+            else te += 1;
+        }
+        /* `predicate(line)` is `line.strip()`: a line whose BODY is all ASCII
+         * whitespace (or empty) is left alone. */
+        if (e > i && !_indent_blank(text + i, e - i)) {
+            memcpy(p, prefix, pn);
+            p += pn;
+        }
+        memcpy(p, text + i, te - i);
+        p += te - i;
+        i = te;
+    }
+    *p = '\0';
+    return out;
+}
+
 char *string_lower(char *str) {
     if (!str) return str;
     size_t len = strlen(str);

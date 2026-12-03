@@ -3797,6 +3797,31 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
         t = gen._call_expr('char *', 'mojo_textwrap_dedent', [('char *', arg_val)])
         return 'char *', t
 
+    # textwrap.indent(text, prefix[, predicate]): the sibling of `dedent` above,
+    # missing for the same reason (no compiled `textwrap`). c_parser/_regexes.py
+    # calls it at import (`text = textwrap.indent(text, indent)`), and with no
+    # arm the call fell to the unresolved-module stub, leaving `text` an opaque
+    # word whose later attribute read raised `AttributeError` at startup.
+    # CPython's third argument is a PREDICATE; the runtime helper implements
+    # only the default `line.strip()` rule, so a call that passes a predicate
+    # (positionally or as `predicate=`) is refused here rather than silently
+    # getting the default one.
+    if module_name == 'textwrap' and method_name == 'indent' and 2 <= len(node.args) <= 3:
+        if len(node.args) > 2 or getattr(node, 'kwargs', None):
+            raise RuntimeError(
+                'textwrap.indent(..., predicate) is not supported by the '
+                'compiled backend: only CPython\'s default predicate is '
+                'implemented (runtime mojo_textwrap_indent)')
+        arg_type, arg_val = gen.lower_expr(node.args[0])
+        if not gimple_ctypes.TypeLattice.is_cstr(arg_type):
+            arg_val = gen._cast('char *', arg_val)
+        pre_type, pre_val = gen.lower_expr(node.args[1])
+        if not gimple_ctypes.TypeLattice.is_cstr(pre_type):
+            pre_val = gen._cast('char *', pre_val)
+        t = gen._call_expr('char *', 'mojo_textwrap_indent',
+                           [('char *', arg_val), ('char *', pre_val)])
+        return 'char *', t
+
     # os.getcwd() -> char* (runtime helper int_getcwd, a real getcwd(3)
     # call). This call shape had NO lowering case anywhere in this file
     # (or gimple_gen_exprs.py/gimple_gen_calls.py — confirmed via a full

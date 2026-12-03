@@ -125,18 +125,115 @@ twice this round:
    imported temp_gen with `emit_struct_defs=False` never registered its classes
    in the runtime class table. Fixed by the `_class_find(v)` early return and
    the tags/bases-only `__mojo_register_classes_<module>` constructor.
-3. `AttributeError: indent` — NOW: `c_parser/parser/_regexes.py:11` calls
-   `textwrap.indent(text, indent)` at module scope. `textwrap.dedent` already
-   has a runtime helper/lowering arm (`mojo_textwrap_dedent`,
-   `emit_methods`'s `module_name == 'textwrap' and method_name == 'dedent'`),
-   but `indent` has none, so the call becomes a dynamic getattr on the
-   unresolved `textwrap` module marker (0) and raises. The next step is the
-   symmetric `mojo_textwrap_indent` helper + lowering arm (prefix each
-   non-blank line, `text.splitlines(True)` semantics) and a re-run.
+3. `AttributeError: indent` — FIXED this round: `c_parser/parser/_regexes.py:11`
+   calls `textwrap.indent(text, indent)` at module scope, and only `dedent` had
+   a runtime helper/lowering arm, so the call became a dynamic getattr on the
+   unresolved `textwrap` marker (0). Landed: `mojo_textwrap_indent(text, prefix)`
+   in `runtime/fire_runtime.c/.h` (CPython 3.14's default predicate: prefix the
+   lines of `text.splitlines(True)` whose `line.strip()` is non-empty; `\r\n` is
+   one terminator; ASCII whitespace only, the same limit `dedent` documents),
+   its `rt_sigs.py` row, the symmetric arm in `emit_methods`
+   (`module_name == 'textwrap' and method_name == 'indent'`, 2 or 3 args; a
+   positional/keyword PREDICATE is refused with a RuntimeError rather than
+   silently replaced by the default), and
+   `test_gimple_runner.py::test_textwrap_indent_matches_cpython` (12-corner
+   corpus + the `'    ' * level` spelling, compared against CPython; the
+   emitted call is `mojo_textwrap_indent(...)`, not a stub). The C++ unit needs
+   no arm: `cpp_core` models no `textwrap` call at all (`dedent` has none
+   either), and the c-analyzer is a `.py` consumer.
+4. `AttributeError: getLogger` — NOW, a MODULE-IDENTITY wall, not a missing
+   helper. `c_common/logging.py` is compiled under the BARE module name
+   `logging`: `.tmp/ca/c_common/{scriptutil,strutil}.py` do `import logging`,
+   and `_module_candidate_paths_from` searches the IMPORTING FILE's directory
+   first, so it picks the sibling `c_common/logging.py` (real Python resolves
+   that to the HOST stdlib package; `c_common.logging` is only reachable as
+   `c_common.logging`). Inside that file its own `import logging` is then the
+   re-entrant self-import, which the cycle guard skips, leaving the module word
+   0 — so line 9's `logging.getLogger(...)` is
+   `mojo_obj_getattr(obj=0, "getLogger")`. Evidence: the kept build's .ci has
+   `void _logging_toplevel (void)` whose body is `#line 5/9
+   ".../c_common/logging.py"`, and lldb's frame chain is
+   `mojo_raise_attribute_error` <- `mojo_obj_getattr` <- `_logging_toplevel.part.0`.
+   The sibling-shadow shape is exactly two sites in this closure
+   (`c_common/scriptutil.py`, `c_common/strutil.py`); the compiler's own tree has
+   zero (measured by an AST scan for bare imports that name a sibling `.py` or
+   package from a directory that has `__init__.py`).
 
-Measured on `06e555ec2` + the enum work: c-analyzer build exit 0; binary exits 1
-with `AttributeError: indent`; `test_enum_desugar.py` PASS;
-`test_gimple.py` 480/1 (the pre-existing `kinds_marker...` only).
+Measured on `06e555ec2` + the enum work + `textwrap.indent`: c-analyzer build
+exit 0 (`Built:`; the only `error:`-matching line is the intermediate
+stdlib-dylib `ld` note); binary exits 1 with `AttributeError: getLogger`;
+`test_enum_desugar.py` PASS; `test_gimple.py` 480/1 (the pre-existing
+`kinds_marker...` only); `test_runtime_header_scan.py` 84/84 after `--fix`
+(952 `fire_runtime.h` entry points); `test_formal_doc_truth.py` 462/0.
+
+### The next wall (logging) — plan, measurements, decision
+
+The next startup failure is the module-identity defect above, and it needs a
+decision because the two honest fixes have different blast radii. Measurements
+already taken:
+
+- `imports.cpython_lib_root()` returns **None** for `.tmp/ca/{,c_common,c_analyzer}`
+  — the host here is a binary Python install (`/opt/homebrew/.../python3.15`),
+  not a CPython source checkout, so the "CPython `Lib/`" candidate that
+  `_module_candidate_paths_from` appends last never appears.
+- `_module_candidate_paths_from` (`mojo/backend_gimple/emit_resolve.py`, the
+  `search_dirs` assembly around the "Explicit `sys.path.insert(...)` directories
+  win outright" comment) is, in order: `_extra_search_paths`, the importer's own
+  dir, six ancestor dirs of it, `.`, `..`, `script_dir`, then (only if detected)
+  the CPython `Lib/` root. A bare import from a packaged module therefore always
+  sees its own package directory first.
+- The logging API the c-analyzer actually uses: `logging.getLogger` (12 sites),
+  `StreamHandler(sys.stdout)`, `FileHandler(path)`, `Formatter()`,
+  `logging.raiseExceptions` (read/written), levels (`CRITICAL`/`ERROR`/...), and
+  logger methods `setLevel/addHandler/debug/info/warn/error/log` (~30 sites).
+  Nothing reads a log record or formats one for the program's output.
+
+Option A — Python-3 import semantics + a host-stdlib root (the principled fix):
+1. In `_module_candidate_paths_from`, for a BARE `module_name` whose importer
+   sits in a package (`os.path.exists(join(importer_dir,'__init__.py'))`) and
+   whose `importer_dir` is not the entry directory, do not search
+   `importer_dir`/its ancestors. Keep them for flat scripts (the BUG-2026-014
+   sibling shape is a flat `parser.mojo` beside the entry file). The entry dir
+   is `gen._src_dir` (already passed to `_run_pipeline`); add it as an explicit
+   root so `fire.py build path/to/main.py` keeps working.
+2. Add a host-stdlib root: a leaf helper (beside `stdlib_path.py`, which must
+   stay leaf-only for `cas.stdlib_fingerprint`) returning
+   `sysconfig.get_paths()['stdlib']`; append it LAST for a bare name, exactly
+   like the detected CPython `Lib/` root. Then `.tmp/ca/c_common/logging.py` is
+   only compiled as `c_common.logging`, and `import logging` compiles the host
+   package.
+   Risk to measure before committing to this: compiling
+   `logging/__init__.py` (2337 lines) pulls `threading`, `atexit`, `weakref`,
+   `warnings`, `io`, `time`, `collections.abc` into the closure. That is a
+   compile-size/wall question, not a resolution one; if the closure refuses a
+   shape, the fallback is Option B or a narrow Option C.
+3. Tests: the shadow repro (`/tmp/shadow`: `pkg/scriptutil.py` + `pkg/logging.py`)
+   must print the stdlib logger, not the sibling's; the existing import suites
+   (`test_import_missing_module_diagnostic.py` 9, `test_ambiguous_import_diagnostic.py`
+   8, `test_imports.py`, `test_link_mode.py`) pin the search-order change; the
+   c-analyzer startup must advance past `logging`.
+
+Option B — a runtime `logging` shim (the `os`/`re` model): `getLogger` returns a
+registered stub logger word whose getattr arms answer no-op `setLevel`,
+`addHandler`, `debug`, `info`, `log`, `error`, `warn` and an empty `handlers`
+list; `StreamHandler`/`FileHandler`/`Formatter` construct identically;
+`logging.raiseExceptions` is a word global; level constants are literals. Small
+(one runtime entry point + one emitter arm, both shaped like the existing
+`os.getcwd`/`shlex.join` arms), but it makes every log line vanish silently,
+which is a deliberate decision about a diagnostics channel, not an
+implementation detail.
+
+Option C — narrow host-stdlib special case: resolve `logging` (and only names on
+an explicit allowlist) from the host stdlib root of step A.2 while leaving the
+general search order alone. Cheapest to unblock, but it leaves the sibling
+shadow (silent wrong module) in place for every other name; only do this if A's
+element 2 is too expensive and B is rejected.
+
+Recommendation: A for the general fix, with A.2 measured first; if the host
+`logging` closure is too costly, land A.1 alone (it turns a silent wrong module
+into an honest missing-module diagnostic) and then decide A.2 vs B with that
+measurement in hand.
+
 
 Verification for this round: the c-analyzer build exits 0 with `Built:` and no
 gcc diagnostics; `test_gimple.py` 480 passed / 1 failed — the failure
