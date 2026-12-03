@@ -1546,6 +1546,13 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 break
         if _star_idx is not None:
             vtype, v = gen.lower_expr(node.value)
+            # A starred unpack of a NAMEDTUPLE would materialize the struct
+            # pointer as a list and fail at RUN time ("TypeError: object is not
+            # iterable", measured); the class has named fields and no tuple
+            # protocol, so refuse it by name like every other tuple operation
+            # on one. The plain `a, b = nt` form IS lowered (field reads, see
+            # `_unpack_namedtuple_fields`).
+            ggc._refuse_namedtuple_tuple_use(gen, vtype, 'unpacking')
             # DESIGN.html R1/R5: shares _materialize_as_list with all()/
             # any()/enumerate()/*.join() - `*a, b = some_dict` is real
             # Python (unpacks the dict's keys).
@@ -1642,6 +1649,10 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         else:
             # RHS is a single iterable — lower it, then index each element
             vtype, v = gen.lower_expr(node.value)
+            # A namedtuple value unpacks by FIELD, not by slot (see the
+            # helper); every other tuple operation on one is still refused.
+            if _unpack_namedtuple_fields(gen, vtype, v, targets):
+                return
             ggc._refuse_namedtuple_tuple_use(gen, vtype, 'unpacking')
             # CPython's unpack raises ValueError on a length mismatch instead of
             # reading past the end / dropping the excess (see _unpack_len_guard).
@@ -6699,8 +6710,9 @@ def _gen_stmt_ExprStmt(gen, node):
             if gen.emit_entry_points:
                 fname = gimple_ctypes._safe_name('_gimple_main')
             else:
-                _mod_id = gen.module_name.replace('.', '_').replace('-', '_') if gen.module_name else ''
-                fname = gimple_ctypes._safe_name(f"_{_mod_id}_main" if _mod_id else '_lib_main')
+                import mojo.backend_gimple.emit_funcs as _ggf_ownmain
+                fname = gimple_ctypes._safe_name(
+                    _ggf_ownmain._module_main_symbol(gen.module_name))
             # Mirror the identical fix in _lower_call's own copy of this
             # exact redirect guard: _emit_call below looks up expected
             # param/return types under the RENAMED key (`fname`), but
@@ -6722,11 +6734,19 @@ def _gen_stmt_ExprStmt(gen, node):
             if 'main' in gen.func_return_types and fname not in gen.func_return_types:
                 gen.func_return_types[fname] = gen.func_return_types['main']
         else:
+            # An imported function whose REAL name is `main` is emitted by
+            # `gen_func` as `_<module>_main` (`_func_csym` pins `main`
+            # unmangled), so the bare statement call must name the same
+            # symbol. See `emit_funcs.imported_main_symbol`.
+            import mojo.backend_gimple.emit_funcs as _ggf_impsym
+            _imp_main = _ggf_impsym.imported_main_symbol(gen, raw_name)
+            if _imp_main:
+                fname = _imp_main
             # Mirror the rename logic in _lower_call: only rename _C_RESERVED_FUNCS
             # names when they are locally defined OR imported — otherwise keep the
             # C stdlib name (e.g. abort() from a monomorphized template that has no
             # import statement should stay as abort(), not become mojo_abort()).
-            if (raw_name in gimple_ctypes._C_RESERVED_FUNCS
+            elif (raw_name in gimple_ctypes._C_RESERVED_FUNCS
                     and raw_name not in gen.func_return_types
                     and raw_name not in gimple_ctypes._FORCE_RENAME_RESERVED
                     and (raw_name not in gen.imported_symbols
@@ -6844,11 +6864,19 @@ def _gen_stmt_ExprStmt(gen, node):
         # mirror _func_csym's (which picked this very call site's mangled
         # symbol) so arity and symbol can't disagree.
         import mojo.backend_gimple.emit_funcs as _ggf_stmt_eff
-        expected_params = _ggf_stmt_eff._effective_param_types(gen, raw_name)
-        if not expected_params:
-            expected_params = gen.func_param_types.get(raw_name, [])
-        if not expected_params and fname in gen._KNOWN_SIGS:
-            expected_params = gen._KNOWN_SIGS[fname][1]
+        # Statement-level twin of `_lower_named_call`'s record-first rule: a
+        # call whose value is discarded is still checked by gcc against the
+        # declaration, so it has to coerce against the SAME emitted-signature
+        # list (exact mangled symbol; a miss keeps the tiers below).
+        _adopted_ret = ggc._adopt_emitted_sig(gen, fname)
+        if _adopted_ret is not None:
+            expected_params = gen.func_param_types.get(_as_str(fname), [])
+        else:
+            expected_params = _ggf_stmt_eff._effective_param_types(gen, raw_name)
+            if not expected_params:
+                expected_params = gen.func_param_types.get(raw_name, [])
+            if not expected_params and fname in gen._KNOWN_SIGS:
+                expected_params = gen._KNOWN_SIGS[fname][1]
         # `f(*iterable)` unpacking against a fixed-arity callee — shared
         # with _lower_named_call's identical expansion (see there).
         arg_pairs = gen._expand_sole_spread_into_fixed_slots(
@@ -7548,6 +7576,131 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         gen._exc_obj_names.discard(bind_name)
 
 
+def _unpack_word_container_guard(gen, w: str, pred: str, lenfn: str, ctype: str,
+                                 n64: str, m64: str, mode: int,
+                                 bb_done: str) -> None:
+    """One word-container arm of `_unpack_len_guard`: if `w` really is a
+    `ctype` (per the runtime registry `pred`), raise CPython's ValueError when
+    its length (`lenfn`) disagrees with `n64`, else fall through to the next
+    predicate. `n64`/`m64` are the caller's pre-made literal temps (see that
+    function); `bb_done` is the shared exit the successful arm jumps to.
+
+    Split out of `_unpack_len_guard` so the three container kinds are three
+    calls with LITERAL strings rather than a loop over a tuple table — a
+    multi-target `for` over tuples re-boxes every string on the self-hosted
+    path, which would hand `pred`/`lenfn`/`ctype` to the emitters as decimal
+    addresses.
+    """
+    _is_c = gen._call_expr('int', pred, [('int64_t', w)])
+    _bb_try = gen._new_bb(); _bb_next = gen._new_bb()
+    gen._cond_goto(_is_c, _bb_try, _bb_next)
+    gen._emit_label(_bb_try)
+    _cp = gen._coerce_to_type('int64_t', ctype, w)
+    _ln = gen._rt_call('int64_t', lenfn, [_cp])
+    _is_ok = gen._new_temp('_Bool')
+    gen._binop_into(_is_ok, _ln, '>=' if mode == 2 else '==', n64)
+    _bb_ok = gen._new_bb(); _bb_bad = gen._new_bb()
+    gen._cond_goto(_is_ok, _bb_ok, _bb_bad)
+    gen._emit_label(_bb_bad)
+    gen._rt_void('mojo_raise_unpack_error', [f'{n64}', f'{_ln}', f'{m64}'])
+    gen._goto(_bb_ok)
+    gen._emit_label(_bb_ok)
+    gen._goto(bb_done)
+    gen._emit_label(_bb_next)
+
+
+def _raise_unpack_value_error(gen, msg: str) -> None:
+    """Raise `ValueError(msg)` with `str(e)` EXACTLY `msg`.
+
+    The runtime's `mojo_raise_unpack_error` helper builds the same two texts
+    but prefixes them with "ValueError: " (its message slot is the
+    runtime-convention text), so `print(e)` on the compiled path printed
+    `ValueError: too many values to unpack (expected 2)` where CPython prints
+    `too many values to unpack (expected 2)`. This emits the same sequence a
+    program's own `raise ValueError("...")` lowers to (`_gen_stmt_RaiseStmt`),
+    which is prefix-free and keeps the message owned for the handler."""
+    _mv = gen._call_expr('char *', 'mojo_str_dup_registered',
+                         [('char *', gen._intern_string(
+                             gimple_ctypes._c_escape(msg)))])
+    _args = gen._new_temp('MojoList *')
+    gen._rt_into(_args, 'mojo_list_new', [])
+    gen._rt_void('mojo_list_append_str', [_args, _mv])
+    _tag = gen._new_val('int64_t', f"{gen._exc_type_id('ValueError')}")
+    _exc = gen._call_expr('char *', 'mojo_exc_text_new',
+                          [('int64_t', _tag), ('char *', _mv),
+                           ('MojoList *', _args)])
+    gen._rt_void('mojo_exc_obj_set', [_exc])
+    gen._rt_void('mojo_exc_msg_set', [_exc])
+    gen._rt_void('mojo_raise', [])
+
+
+def _unpack_namedtuple_fields(gen, vtype, v, targets: list) -> bool:
+    """`a, b, c = <namedtuple value>` — read the class's fields IN ORDER into
+    the targets. True when `vtype` is a namedtuple class this module lowered
+    (so the statement is handled), False otherwise.
+
+    A namedtuple value has named fields and no tuple protocol: indexing it read
+    struct storage as a tuple (`p[0]` printed a stack address), which is why
+    every other tuple operation on one is still refused. UNPACKING is the one
+    operation the lowered class can serve exactly — the field order is the
+    class's own — and CPython's own semantics are pure field access. Keyed on
+    the value's STATIC C type (not on a tracked name), so it also reaches a
+    namedtuple RETURNED by a call: platform.py's
+    `system, release, _ , _ = ios_ver()` unpacks `IOSVersionInfo(...)` through
+    `ios_ver`'s return type, which no name tracking at the desugar can see.
+
+    A target count that differs from the field count is CPython's ValueError
+    ("too many values to unpack (expected N)" / "not enough values to unpack
+    (expected N, got M)"), raised at this statement so an enclosing
+    `except ValueError:` catches it; `mojo_raise_unpack_error` takes the
+    TARGET count as `expected` and the VALUE length as `got`, exactly the
+    counts CPython prints."""
+    if not isinstance(vtype, str):
+        return False
+    base = vtype.rstrip(' *')
+    if base not in (getattr(gen, '_namedtuple_class_names', None) or ()):
+        return False
+    _fields = list((gen.struct_field_types.get(base) or {}).keys())
+    # A synthesized type-id member is storage, not a namedtuple field.
+    _fields = [_f for _f in _fields if _as_str(_f) != '__mojo_type_id']
+    if not _fields:
+        return False
+    # A STARRED target (`a, *rest = nt`) needs the tuple protocol for the
+    # middle fields, and the class has none. Refuse it (the caller's
+    # `_refuse_namedtuple_tuple_use` names the reason) rather than lowering a
+    # list whose element kinds a namedtuple's mixed field types cannot all
+    # carry: built naively that path raised `TypeError: object is not
+    # iterable` at RUN time, which is worse than a compile-time refusal.
+    for _st_t in targets:
+        if isinstance(_st_t, gimple_ctypes.UnaryOp) and _as_str(_st_t.op) == '*':
+            return False
+    _n = len(targets)
+    if _n != len(_fields):
+        # CPython names the TARGET count as "expected" and the VALUE length as
+        # "got": a 4-field value unpacked into 2 names is "too many values to
+        # unpack (expected 2)".
+        if len(_fields) > _n:
+            _msg = 'too many values to unpack (expected %d)' % _n
+        else:
+            _msg = 'not enough values to unpack (expected %d, got %d)' % (
+                _n, len(_fields))
+        _raise_unpack_value_error(gen, _msg)
+        # The raise never returns; bind the targets anyway so every later read
+        # of them still has a declared C type to lower against.
+        for _t in targets:
+            if isinstance(_t, gimple_ctypes.IdentExpr):
+                gen._assign_target(_t, 'int64_t',
+                                   gen._new_val('int64_t', '0'))
+        return True
+    for _i in range(_n):
+        _fname = _as_str(_fields[_i])
+        _ftype = gen.struct_field_types[base][_fname]
+        _t = gen._new_temp(_ftype)
+        gen._copy(f"{_t}", f"{v}->{gimple_ctypes._safe_field(_fname)}")
+        gen._assign_target(targets[_i], _ftype, _t)
+    return True
+
+
 def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
                       mode: int = 0) -> None:
     """Emit CPython's `ValueError` when the iterable being unpacked has the
@@ -7565,6 +7718,14 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     being materialized on a path that was never measured.
     """
     T = gimple_ctypes.TypeLattice
+    # The two literal arguments go through a REAL temp each, at the top:
+    # `_rt_void` takes VALUES, and a cast spelled as one (`'(int64_t)1'`) has
+    # no C type the repr-fix can find, so it was emitted verbatim — and
+    # `-fgimple` rejects a cast as a call operand ("expected expression
+    # before '(' token", then "invalid argument to gimple call"). The WORD
+    # arm below also needs them before the type dispatch runs.
+    n64 = gen._new_val('int64_t', f'(int64_t){n_targets}')
+    _m64 = gen._new_val('int64_t', f'(int64_t){mode}')
     if T.is_list(vtype):
         ln = gen._rt_call('int64_t', 'mojo_list_len', [f"{v}"])
     elif T.is_cstr(vtype):
@@ -7577,17 +7738,48 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
         ln = gen._rt_call('int64_t', 'mojo_dict_len', [f"{v}"])
     elif T.is_set(vtype):
         ln = gen._rt_call('int64_t', 'mojo_set_len', [f"{v}"])
+    elif T.is_int_word_or_voidp(vtype):
+        # A WORD whose runtime kind is a CONTAINER (a dict subscript, a boxed
+        # member, a call result typed `int64_t`): CPython's unpack raises
+        # ValueError on a length mismatch, but with no static container type
+        # the slot reads went straight past the end — `description, argspecs,
+        # _ = commands[cmdname]` on a one-element list raised IndexError
+        # instead (the c-analyzer's CLI wall). Probe the registry for each
+        # container kind this runtime can measure; a word that is none of them
+        # (a generator, an opaque handle) keeps the old behaviour, because it
+        # has no slot layout here to guard.
+        #
+        # Three calls with LITERAL strings, not a loop over a tuple table: a
+        # `for pred, lenfn, ct in (...)` target unpacks boxes on the
+        # self-hosted path, and the f-string/predicate arguments would be
+        # decimal addresses (the trap this file's other emission loops avoid).
+        _w = gen._to_int64(vtype, v)
+        _bb_done = gen._new_bb()
+        _unpack_word_container_guard(gen, _w, 'mojo_is_registered_list',
+                                     'mojo_list_len', 'MojoList *',
+                                     n64, _m64, mode, _bb_done)
+        _unpack_word_container_guard(gen, _w, 'mojo_is_registered_dict',
+                                     'mojo_dict_len', 'MojoDict *',
+                                     n64, _m64, mode, _bb_done)
+        _unpack_word_container_guard(gen, _w, 'mojo_is_registered_set',
+                                     'mojo_set_len', 'MojoSet *',
+                                     n64, _m64, mode, _bb_done)
+        gen._emit_label(_bb_done)
+        return
     else:
         return
-    n64 = gen._new_val('int64_t', f'(int64_t){n_targets}')
     ok = gen._new_temp('_Bool')
     gen._binop_into(ok, ln, '>=' if mode == 2 else '==', n64)
     bb_ok = gen._new_bb()
     bb_bad = gen._new_bb()
     gen._cond_goto(f"{ok}", bb_ok, bb_bad)
     gen._emit_label(bb_bad)
-    gen._rt_void('mojo_raise_unpack_error',
-                 [f'(int64_t){n_targets}', f'{ln}', f'(int64_t){mode}'])
+    # `n64`/`_m64` are the temps declared at the top (a cast as a call operand
+    # is rejected by -fgimple); reachable whenever a STARRED target unpacks a
+    # list/str/bytes/dict/set (`*values, _ = cls._parse(raw)`,
+    # Tools/c-analyzer/c_common/tables.py), which was 188 gcc errors in the
+    # c-analyzer build before this.
+    gen._rt_void('mojo_raise_unpack_error', [f'{n64}', f'{ln}', f'{_m64}'])
     # `mojo_raise` never returns, but -fgimple wants every branch to name its
     # successor explicitly (the same rule every other raiser call obeys).
     gen._goto(bb_ok)

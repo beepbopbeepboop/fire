@@ -2417,6 +2417,44 @@ def _local_def_pts(gen, bare_name: str) -> list | None:
     return pts
 
 
+def _module_relative_alias_qualifier(gen) -> str:
+    """The basename-derived qualifier a RELATIVE import of this unit's file
+    computes — the second spelling one file's committed signature must be
+    readable under.
+
+    When this unit is compiled under a RELATIVE module name
+    (`.parser._regexes`, produced by `from .parser._regexes import ...` in a
+    module of the parent package), `_func_qualifier` spells its own emitted
+    symbol prefix `parser__regexes`; a sibling in the SAME directory that
+    imports it as `from ._regexes import ...` derives `_regexes` from its own
+    import string (`module_shared._register_sym`'s `_qual`). Both name one
+    file. Without a second key the sibling's `_imported_def_pts` misses the
+    committed entry, the extern keeps the text scan's erased `int64_t`
+    parameters while the symbol suffix came from the definer's refined list —
+    measured as the c-analyzer's
+    `parser__regexes__ind_0f1876: conflicting types ... have
+    'char *(int64_t, int64_t, char *)'` against the definition's
+    `char *(char *, int64_t, char *)`, plus `passing argument 1 ... makes
+    integer from pointer`.
+
+    `module_loader.module_name_for_path` answers the file's basename for
+    either spelling, so `module_qualifier` of that is the shared identity.
+    Only RELATIVE-named units need the alias: an absolute module name already
+    matches what its importers derive. Returns '' when there is no alias."""
+    name = _as_str(getattr(gen, 'module_name', '') or '')
+    if not name.startswith('.') or not name.strip('.'):
+        return ''
+    path = _as_str(getattr(gen, '_current_filename', '') or '')
+    if not path:
+        return ''
+    try:
+        import module_loader as _ml_alias
+        from mojo.middle.module_shared import module_qualifier
+        return module_qualifier(_ml_alias.module_name_for_path(path))
+    except Exception:
+        return ''
+
+
 def _record_home_def_pts(gen, bare_name: str, pts: list) -> None:
     """Publish `bare_name`'s DEFINITION-side parameter ctypes into the
     whole-program-shared `_home_def_param_types` store, under the qualifier
@@ -2490,6 +2528,13 @@ def _record_home_def_pts(gen, bare_name: str, pts: list) -> None:
     key = _pair_key(_func_qualifier(gen, bare_name), bare_name)
     if key not in store:
         store[key] = list(pts)
+    # The same file under the basename spelling a sibling's relative import
+    # derives — see `_module_relative_alias_qualifier`.
+    _alias_q = _module_relative_alias_qualifier(gen)
+    if _alias_q:
+        _akey = _pair_key(_alias_q, bare_name)
+        if _akey not in store:
+            store[_akey] = list(pts)
 
 
 def _commit_home_def_pts(gen, node) -> list:
@@ -2553,6 +2598,14 @@ def _commit_home_def_pts(gen, node) -> list:
     key = _pair_key(_func_qualifier(gen, node.name), node.name)
     store[key] = list(sig)
     gen._home_def_pts_committed.add(key)
+    # The basename spelling a sibling's relative import of this same file
+    # derives (`from ._regexes import ...`); the commit is authoritative for
+    # both keys, exactly like the primary one.
+    _alias_q = _module_relative_alias_qualifier(gen)
+    if _alias_q:
+        _akey = _pair_key(_alias_q, node.name)
+        store[_akey] = list(sig)
+        gen._home_def_pts_committed.add(_akey)
     return sig
 
 
@@ -2681,6 +2734,66 @@ def _home_def_return_type(gen, qualifier: str, bare_name: str):
     if got is None:
         return _early_return_decision(gen, qualifier, bare_name)
     return got
+
+
+def _effective_def_name(gen, module: str, declared_name, symbol) -> str:
+    """The DEFINING function's bare name for an import record.
+
+    `declared_name` (`sym_info['original_name']`) is the definition's name when
+    the registration recorded one. It can legitimately be None: an entry made
+    from a CALL SITE carries only the mangled `symbol`, and the store keys are
+    `(module_qualifier(module), <bare name>)` — so looking a mangled symbol up
+    directly misses and the extern fell through to the importer's snapshot
+    (measured: `c_analyzer___main___cmd_check_f944d5` asked as-is returned
+    `MojoList *` for a parameter the definition types `int64_t`, a hard gcc
+    `conflicting types`). Recover the name part of the mangled symbol
+    (`<module_qualifier>_<name>_<6 hex>`), which is the spelling the store uses.
+    """
+    _n = _as_str(declared_name)
+    if _n and _n != 'None' and _n != 'unknown':
+        return _n
+    _sym = _as_str(symbol)
+    from mojo.middle.module_shared import module_qualifier
+    _q = module_qualifier(_as_str(module))
+    _pre = _q + '_'
+    if _q and _sym.startswith(_pre) and len(_sym) > len(_pre) + 7 and _sym[-7] == '_':
+        _tail = _sym[-6:]
+        _hexok = True
+        for _ch in _tail:
+            if _ch not in '0123456789abcdef':
+                _hexok = False
+                break
+        if _hexok:
+            return _sym[len(_pre):len(_sym) - 7]
+    return _n
+
+
+def _home_def_return_type_by_module(gen, module: str, bare_name: str):
+    """`_home_def_return_type` addressed by the symbol's actual HOME MODULE.
+
+    An import record carries both halves of the definition's identity
+    (`module`, `original_name`), and the store the DEFINING unit wrote is
+    keyed `(module_qualifier(module), name)`. The name-based
+    `_func_qualifier` tiers it otherwise goes through are first-claim shared
+    registries, so two same-named definitions in one closure make them answer
+    for the wrong module — the measured
+    `c_parser.preprocessor.get_preprocessor` (returns a closure,
+    `MojoBoundMethod *`) vs `cpython._parser.get_preprocessor` (`int64_t`),
+    where the extern took the latter and gcc refused the unit with
+    `conflicting types`.
+
+    None when that module's definition was not compiled into this closure
+    (a dylib link, or a re-export whose module does not define the name), so
+    every caller keeps its existing fallback unchanged.
+    """
+    _store = getattr(gen, '_home_def_return_types', None)
+    _mod = _as_str(module)
+    _name = _as_str(bare_name)
+    if _store is None or not _mod or not _name or _mod == 'unknown':
+        return None
+    from mojo.middle.module_shared import module_qualifier
+    return _store.get(_pair_key(module_qualifier(_mod),
+                                _effective_def_name(gen, _mod, _name, _name)))
 
 
 def _definer_name(gen, qualifier: str, sym: str):
@@ -4472,6 +4585,53 @@ def _seed_annotated_param_elem_types(gen, node) -> None:
                 gen._elem_types.setdefault(bare, _ec)
 
 
+def imported_main_symbol(gen, raw_name: str) -> str:
+    """The C symbol to CALL for an imported function whose real name is `main`.
+
+    `gen_func` emits an imported module's `main` under `_<module>_main`, while
+    `_func_csym` pins `main` unmangled (`_NO_OVERLOAD_MANGLE`), so a call site
+    emitted a bare `main (…)` nothing declares: `from helper import main;
+    main(7)` -> `implicit declaration of function 'main'`. Returns '' for
+    every other name, and for an ALIAS TO main (`from X import Y as main`),
+    whose `original_name` is not 'main' and which keeps the
+    `_unresolved_import_main` rule.
+    """
+    if _as_str(raw_name) != 'main':
+        return ''
+    _rec = _as_dict(_as_dict(getattr(gen, 'imported_symbols', None)).get('main'))
+    if not _rec:
+        return ''
+    _orig = _as_str(_rec.get('original_name'))
+    _mod = _as_str(_rec.get('module'))
+    # A call-site-registered entry carries no `original_name`; keyed under
+    # `main` that is the real name (an ALIAS to main records its own source
+    # name here and is excluded below).
+    if (_orig == 'main' or not _orig) and _mod:
+        return _module_main_symbol(_mod)
+    return ''
+
+
+def _module_main_symbol(module_name: str) -> str:
+    """The C symbol a LIBRARY module's `def main` is emitted under.
+
+    `gen_func` renames an imported module's `main` to `_<module>_main` (and the
+    root's, with entry points, to `_gimple_main`) so it cannot collide with the
+    C entry point. `main` is pinned in `_NO_OVERLOAD_MANGLE`, so `_func_csym`
+    cannot express this rule and a CALL site emitted a bare `main (…)` that
+    nothing declares — measured: `from helper import main; main(7)` →
+    `implicit declaration of function 'main'`. Both halves ask THIS function.
+
+    The module spelling goes through `module_qualifier` — the one sanitization
+    every cross-module registry uses — so a dotted name and its relative form
+    agree (`cpython.__main__` → `cpython___main__`).
+    """
+    _m = _as_str(module_name)
+    if not _m:
+        return '_lib_main'
+    from mojo.middle.module_shared import module_qualifier
+    return f"_{module_qualifier(_m)}_main"
+
+
 def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
     # A COROUTINE BODY is lowered by a dedicated pass whose body model is
     # scalar-only, so the lambda beta-reduction must not inline a capturing
@@ -4980,10 +5140,11 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         if gen.emit_entry_points:
             safe = '_gimple_main'
         else:
-            # Sub-module's main: rename to avoid collision with root main()
-            # Module name may contain dots (e.g. "test.builtin.foo") — replace with underscores
-            _mod_id = gen.module_name.replace('.', '_').replace('-', '_') if gen.module_name else ''
-            safe = f"_{_mod_id}_main" if _mod_id else '_lib_main'
+            # Sub-module's main: rename to avoid collision with root main().
+            # Shared with the CALL site (`_lower_named_call`), which otherwise
+            # emits a bare `main(…)` nothing declares; see
+            # `_module_main_symbol`.
+            safe = _module_main_symbol(gen.module_name)
 
     lines = [
         f"{ret_type} {safe} ({params_str})",

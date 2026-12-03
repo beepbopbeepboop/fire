@@ -2197,6 +2197,7 @@ def _cpp_dyn_word_lambda(gen, fn_arg: str, parts: list) -> Ex:
     lam.body = [
         _cpp_opaque("struct _W { int64_t w; operator int64_t() const { return w; } "
                     "operator char *() const { return (char *)w; } "
+                    "operator void *() const { return (void *)w; } "
                     + ''.join(gen._cpp_word_container_operator(_k, False) + ' '
                               for _k in ('MojoList', 'MojoDict', 'MojoSet'))
                     + "};"),
@@ -2888,7 +2889,15 @@ def _cpp_struct_word_lambda(ops: str, body: list) -> Ex:
     """`[&]() { struct _W { int64_t w; <ops> }; <body> }()`: a word-holding struct with its conversions,
     then the statements that build the value it returns (`body`)."""
     lam = Ex('lambda')
-    lam.body = ([_cpp_opaque("struct _W { int64_t w; operator int64_t() const { return w; } " + ops + " };")]
+    # `operator void *` is NOT decoration: every `mojo_str((void *)(<word>))`
+    # cast (the f-string arms) over a word lambda was AMBIGUOUS in C++ between
+    # the `operator char *` and `operator MojoList *` conversions — g++:
+    # `conversion from '...::_W' to 'void*' is ambiguous` (the c-analyzer's
+    # `_fmt_raw_impl` companion). An exact conversion to `void*` ranks above
+    # both (identity vs pointer conversion), so the cast resolves while
+    # `(char *)`/`(MojoList *)` still pick their exact operators.
+    lam.body = ([_cpp_opaque("struct _W { int64_t w; operator int64_t() const { return w; } "
+                             "operator void *() const { return (void *)w; } " + ops + " };")]
                 + body)
     return lam
 
@@ -5458,6 +5467,7 @@ def _cpx_call_ident(gen, e) -> Ex:
         _wcp.body = [
             _cpp_opaque("struct _W { int64_t w; operator int64_t() const { return w; } "
                         "operator char *() const { return (char *)w; } "
+                        "operator void *() const { return (void *)w; } "
                         + gen._cpp_word_container_operator('MojoList', False) + " };"),
             _cpp_instr('decl', ex_cat("MojoList *_mg_cp = mojo_list_copy(", _cpp_iter_word_ex(args[0]), ")")),
                 # `tuple(x)` IS a tuple in Python (a `list(x)` copy is
@@ -6893,11 +6903,40 @@ def _cpx_subscript_expr(gen, e) -> Ex:
             and isinstance(e.obj.func, gimple_ctypes.MemberExpr)
             and e.obj.func.member in ('partition', 'rpartition')):
         return _cpp_call_ex('mojo_list_get_str', [_cpp_as('MojoList *', obj), f"(int64_t)({idx})"])
+    # `obj[i]` where obj is a FIELD / ATTRIBUTE of a statically-known type
+    # (`c.items[i]`, `self.name[i]`, `o.cache[key]`): route to the same
+    # runtime read the IdentExpr arm above uses. Without this the generic
+    # fallback below emitted a raw C++ `(obj)[i]`, which is invalid C++ for
+    # `MojoList *`/`MojoDict *` (neither overloads operator[]) and a plain
+    # `char` for a `char *` field where Python's `s[i]` is a 1-char string.
+    # Measured on Lib/pkgutil.py's compiled-generator body
+    # (`zipimport._zip_directory_cache[importer.archive]`), which reached the
+    # fallback and crashed the renderer; the crate/struct-field spellings are
+    # what a test can exercise without an imported private cache.
+    _obj_ct = _cpp_receiver_ctype(gen, e.obj)
+    if _obj_ct is not None and gimple_ctypes.TypeLattice.is_dict(_obj_ct):
+        key_expr = gen._cpp_dict_key_expr(e.index, idx)
+        return _cpp_call_ex('mojo_dict_get_int',
+                            [_cpp_as('MojoDict *', obj), key_expr])
     _cpp_refuse_str_key_subscript(gen, e)
+    if _obj_ct is not None:
+        if gimple_ctypes.TypeLattice.is_cstr(_obj_ct):
+            return _cpp_call_ex('mojo_char_at_str_cp',
+                                [_cpp_as('char *', obj), f"(int64_t)({idx})"])
+        if gimple_ctypes.TypeLattice.is_list(_obj_ct):
+            return _cpp_call_ex('mojo_list_get_int',
+                                [_cpp_as('MojoList *', obj), f"(int64_t)({idx})"])
     e_ix = Ex('index')
     e_ix.a = _paren_ex(ex_text(obj))
     e_ix.b = ex_text(idx)
-    return ex_text(e_ix)
+    # `e_ix` is ALREADY an operand: the generic subscript fallback returns the
+    # `index` Ex itself. It used to be wrapped in `ex_text(...)`, which is
+    # `Ex('str')` whose `.text` must be C TEXT — handing it an `Ex` made
+    # `show()` return that object instead of a string, and the renderer then
+    # died with `TypeError: can only concatenate str (not "Ex") to str` at the
+    # first `'(' + a.show()` above it. Measured on Lib/pkgutil.py, whose
+    # compiled-generator body subscripts a str/container with this fallback.
+    return e_ix
 
 
 def _coawait_ex(a) -> Ex:
@@ -9182,9 +9221,22 @@ def _cps_assign_stmt(gen, s, declared: dict, indent: str) -> list[Instr]:
             _acast = _sc
     if (_acast is None and isinstance(s.value, gimple_ctypes.IdentExpr)
             and gen._cpp_declared is not None):
-        # a pointer-typed local / parameter assigned into a word-typed local
+        # A pointer-typed local / parameter assigned into a word-typed local,
+        # OR the reverse: a WORD local/parameter assigned into a pointer-typed
+        # slot. The second direction is the one `is_word` adds — a container
+        # or string slot is `is_word_value` too (both are one pointer-sized
+        # word), so the branch below already reinterprets it; it just needs
+        # `_acast` to say the SOURCE is a word. Without this the producer's
+        # static type is unknown for an unannotated parameter whose call
+        # sites pass a string (`c_common/tables.py`'s
+        # `parse_table(..., rawsep=None)` then `_sep = rawsep`; a tuple from
+        # `read_table` then `declinfo = row`), and g++ refuses the plain C++
+        # conversion — `invalid conversion from 'int64_t' to 'char *'
+        # [-fpermissive]` (the c-analyzer's two companion errors).
         _vt0 = gen._cpp_declared.get(s.value.name)
-        if (gimple_ctypes.TypeLattice.is_set(_vt0) or gimple_ctypes.TypeLattice.is_dict(_vt0) or gimple_ctypes.TypeLattice.is_cstr(_vt0) or gimple_ctypes.TypeLattice.is_list(_vt0)):
+        if (gimple_ctypes.TypeLattice.is_set(_vt0) or gimple_ctypes.TypeLattice.is_dict(_vt0)
+                or gimple_ctypes.TypeLattice.is_cstr(_vt0) or gimple_ctypes.TypeLattice.is_list(_vt0)
+                or gimple_ctypes.TypeLattice.is_word(_vt0)):
             _acast = _vt0
     if (_acast is not None and gimple_ctypes.TypeLattice.is_word_value(_decl_t)
             and _acast != _decl_t):

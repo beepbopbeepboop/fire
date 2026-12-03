@@ -2190,6 +2190,21 @@ def _emit_imported_global_accessors(gen, stmts: list) -> None:
             import module_loader as _mlmod_g
             _home_qual = (_spelled_quals.get(os.path.abspath(_hp))
                           or _mlmod_g.module_name_for_path(_hp) or qual)
+        # The DEFINER emitted its accessor under the module name it was
+        # COMPILED under, which for a relative import is a relative spelling
+        # (`._regexes` or `.sub._regexes`) while this reader derives the file's
+        # basename (`_regexes`). `_inline_module_qualifiers` is the map from
+        # every spelling the inline-compile loop registered to that compiled
+        # name (path -> name, and name-key -> name), so remap through it and
+        # the accessor symbol matches the definition instead of failing to
+        # link (`_regexes__mojo_global_get_X` vs the emitted
+        # `_sub__regexes__mojo_global_get_X`).
+        if _home_qual:
+            _iq_map = getattr(gen, '_inline_module_qualifiers', None)
+            if _iq_map:
+                _qk = msh.module_qualifier(_home_qual)
+                if _qk in _iq_map:
+                    _home_qual = _iq_map[_qk]
         accessor_csym = (f'{gimple_ctypes._c_field_name(_home_qual)}__mojo_global_get_'
                          f'{gimple_ctypes._c_field_name(name)}')
         guard = gimple_ctypes._stub_guard_name(accessor_csym)
@@ -4903,6 +4918,21 @@ def tagged_next_bind_name(gen, name, _seen=frozenset()) -> bool:
                 and v.func.name == 'next'
                 and v.args
                 and isinstance(v.args[0], gimple_ctypes.IdentExpr)):
+            return False
+        # ... and the iterator must really be a TAGGED one. "`g` is bound once"
+        # says it is ONE generator, not that its yields are tagged: pprint.py's
+        # `_format_items` does `it = iter(items)` then `next_ent = next(it)`,
+        # which is a LIST iterator whose element is read with a typed accessor,
+        # so the word is not a box at all. Claiming one here made every store
+        # into such a name "must keep the box", which the first store never did
+        # (there was nothing to keep) — and the first COPY of it then raised
+        # `internal: copy of a tagged for-loop target into 'ent' did not keep
+        # the box (source 'next_ent')` while both values were ordinary
+        # int64_t. `_tagged_generator_iterable` is the precise question
+        # (`_generator_api[...]['mixed_slots']`, the same test
+        # `tagged_mixed_name` already uses), so a genuinely mixed generator
+        # keeps the rule and a plain iterator stops claiming a box.
+        if not _tagged_generator_iterable(gen, v.args[0]):
             return False
         gen_names.add(v.args[0].name)
     if len(gen_names) > 1:

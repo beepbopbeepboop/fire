@@ -1,3 +1,1369 @@
+## 2026-12-03 (tenth session) — pkgutil's `str + "Ex"` renderer crash: an `Ex` in a text slot, and the raw `(obj)[i]` under it
+
+`Lib/pkgutil.py` used to die inside the C++ companion renderer:
+
+    File "mojo/ir/instr.py", line 104, in show
+        return '(' + self.a.show() + ')'
+    TypeError: can only concatenate str (not "Ex") to str
+
+Found by instrumenting `Ex` itself: a `kind='str'` operand whose `.text` was an
+`Ex` object. `mojo/ir/instr.py`'s `ex_text(text)` builds exactly that
+(`Ex('str')` + `text`), and its contract is C TEXT. The producer was
+`cpp_core._cpx_subscript_expr`'s generic fallback:
+
+    e_ix = Ex('index')
+    e_ix.a = _paren_ex(ex_text(obj))
+    e_ix.b = ex_text(idx)
+    return ex_text(e_ix)          # an Ex wrapped in a TEXT slot
+
+The subscript in pkgutil is
+`zipimport._zip_directory_cache[importer.archive]`, inside the compiled
+generator `iter_zipimport_modules`: `e.obj` is a `MemberExpr`, which the
+function's earlier arms (identifier / literal / call-result bases) do not
+handle, so it reached the fallback. Nothing is wrong with the `index` Ex — it
+just must be RETURNED, not wrapped.
+
+**Two defects, both in `cpp_core.py`:**
+
+1. `return e_ix` instead of `return ex_text(e_ix)`. That alone removes the
+   crash; the renderer then had nothing to print for a `MojoList *`/`MojoDict *`
+   field, because the fallback's own spelling is a raw C++ `(obj)[i]` — invalid
+   for both containers (neither overloads `operator[]`) and a plain `char` for a
+   `char *` field, where Python's `s[i]` is a 1-char string.
+2. A **typed arm for a field/attribute base**, before that fallback: resolve the
+   base's declared C type with `cpp_core._cpp_receiver_ctype` (the existing
+   single answer for `self.<field>`, `<local>.<field>`, `cls.<attr>` and
+   `ClassName.<attr>`) and route to the same runtime read the identifier arm
+   already uses — `mojo_char_at_str_cp` for a `char *` field, `mojo_list_get_int`
+   for a `MojoList *` field, `mojo_dict_get_int` for a `MojoDict *` field (with
+   `_cpp_dict_key_expr`, so a str key stays a str key). The str-key refusal
+   keeps firing first for every non-dict subject, exactly as before.
+
+**Measured**
+
+| | before | after |
+|---|---|---|
+| `pkgutil.py` compile | `TypeError: can only concatenate str (not "Ex") to str` | gets past the renderer; refused only by `walk_packages` |
+| the same shape compiled with the C++ backend and RUN (`yield c.name[c.k]`, `name="abcdef"`, `k=1`) | render crash | prints `b`, CPython's answer |
+
+**Next wall for pkgutil — `__import__` in a compiled generator.** With the
+renderer fixed, the whole module has exactly one refusal left:
+
+    Unsupported shape(s): walk_packages: a call to unresolved callee
+    '__import__(...)' is not supported in a compiled generator/coroutine body
+
+`Lib/pkgutil.py:76`'s `walk_packages` does `__import__(info.name)` in its
+`yield` loop. This is a real gap, not a coroutine-path detail: the plain GIMPLE
+path's own `__import__` lowering (`emit_calls._lower_builtin_import`) is a
+STUB — it lowers the arguments and returns `0 /* __import__ stubbed */`, so the
+same program would call address 0. A dynamic import that returns the module
+word (then `sys.modules`/`getattr` on it) is the feature that closes this rung;
+the coroutine emitter would need the same runtime call the plain path grows,
+spelled in `_cpp_expr`.
+
+**Regression case** (`test_gimple_generator_runner.py`,
+`run_cpp_member_subscript_tests`): a str-field subscript inside a generator,
+compiled with `coro.pinned('cpp')` (the C++ backend escape hatch) and RUN
+against CPython. It fails at render before this round and at `g++`
+(`char` into a `yield_value(char *)` slot) with only the `Ex` half.
+
+**Verification:** `test_gimple.py` 481/1 (standing `kinds_marker…`);
+`test_gimple_generator_runner.py` **503 passed / 11 failed** — the round-20
+baseline was 502/11 with the SAME eleven pre-existing failures (nine `unknown
+type name 'MojoGenerator'`, plus `scan_opcodes_nested_tuple_slot` and
+`generator_self_recursive_through_a_path_join`), and the +1 is this round's new
+case, so nothing regressed; import diagnostics 15/15 and 8/8; `py_compile` OK.
+
+## 2026-12-03 (ninth session) — the c-analyzer corpus's last gcc diagnostic is GONE; the wall that remains is LINK time
+
+Round 20 of `COMPILE_FAIL_Tools_c-analyzer_c_analyzer___main.md` ended with one
+real gcc diagnostic in the fresh corpus:
+
+    cpython/__main__.py:227:1: error: invalid operand in unary operation
+        _t10 = (int64_t)_funcptr__parse_files;
+
+`-fgimple -x c` (the flags `fire.py`'s `build` uses) rejects a cast whose
+operand is a file-scope VAR_DECL. Two spellings of the same defect existed in
+that build's 13 MB `.ci` (`_funcptr__parse_files`, `_funcptr_get_preprocessor`).
+
+**Where it actually was.** Not `emit_exprs`: the value comes from
+`_default_expr_to_pair` — a callable DEFAULT (`parse_files=_parse_files`, a
+generator; `_get_preprocessor` likewise) — which answers with
+`_callable_value_symbol`'s bare `static void * _funcptr_<sym>` spelling. The
+call that carries it has a `**dict` spread, so `_try_lower_call_with_dict_spreads`
+pads the unbound slot from the default and cast it directly:
+
+    _dcv = gen._cast('int64_t', _dcv)          # _dcv == '_funcptr__parse_files'
+
+**The fix** (`emit_calls._raw_gimple_operand`, used at both padding sites —
+`_try_lower_call_with_dict_spreads`'s word slot and its explicit-kwarg store):
+load the value into a local of its OWN type first, then cast, which is exactly
+the step `emit_exprs._note_func_value` documents (`_ensure_local` + `_cast_into`
+are the two halves; here `gen._cast('int64_t', gen._ensure_local(ct, val))`).
+
+    _t9  = _funcptr__parse_files;      /* void * local: a legal assignment */
+    _t10 = (int64_t)_t9;               /* register operand: a legal cast  */
+
+A local, a literal and a call result pass through `_ensure_local` unchanged, so
+this adds a temp only where raw GIMPLE demands one, and the litmus is general:
+it is the same restriction that forced `_note_func_value`'s own temps and
+`_callable_value_symbol`'s variadic arm.
+
+**Measured (fresh corpus, this tree).**
+
+| build | before | after |
+|---|---|---|
+| `fire.py build .tmp/ca/c-analyzer.py` | 1 gcc diagnostic, never reached the linker | **0 gcc diagnostics**; compile+assemble OK; **link fails**: 7 undefined symbols |
+| the two `(int64_t)_funcptr_` statements in the emitted `.ci` | 2 | **0** |
+| `fire.py build .tmp/ca/c_analyzer/__main__.py` | — | build succeeds (one internal link retry then `Built:`), 2.0 MB binary |
+
+**The true remaining wall is now LINK-time, not codegen.** The `c-analyzer.py`
+closure declares seven functions it never defines:
+
+    _Analysis_from_results          (c_analyzer/_analyzer.py)
+    _SystemType___init__            (c_parser/info.py)
+    __parser_parse_files_d6bd19     (cpython/_parser.py)
+    _analyze_816ff1                 (c_analyzer/analyze.py)
+    _check_all_37bd8e               (c_analyzer/__main__.py)
+    _get_preprocessor_57bf70        (c_parser/preprocessor/__main__.py)
+    _parse_file_736984              (c_parser/__main__.py)
+
+They are the functions of modules that fell back to INTERPRETED execution; the
+one the build logs is `._parser`:
+
+    # ERROR: compiling imported module '._parser' … unexpected keyword argument
+    'match_kind' in call to '_parse_files' with **dict spread
+
+so their bodies are interpreted at run time while the emitted TU still calls
+their C symbols by name. That is the c-analyzer lane's module-closure/fallback
+work, not a codegen operand problem (and `c_analyzer/__main__.py`, whose
+closure does not include `cpython/`, builds and produces a binary — it raises
+`IndexError: list index out of range` at `--help` instead, a separate rung).
+
+**Regression case** (`test_gimple_runner.py`, compiled and RUN against CPython):
+`test_function_value_as_dict_value_and_call_argument_matches_cpython` — a
+function used as a dict value, in a list, and passed as a call argument.
+
+**Verification:** `test_gimple.py` 481 passed / 1 failed (the standing
+`kinds_marker_does_not_leak_into_a_later_function`); both runner cases PASS;
+import diagnostics 15/15 and 8/8; `py_compile` OK.
+
+## 2026-12-03 (eighth session) — the module-level-block refusal is lifted for the attribute-only identity decorator (signal.py compiles)
+
+The seventh session measured that signal.py was refused by exactly one
+condition, in `module_gen._gmi_decorator_pass`:
+
+    decorator '_wraps' on 'pthread_sigmask' is inside a module-level block,
+    which the compiled path cannot rebind yet
+
+and that the `_wraps` body itself now works (`wrapper.__doc__ = wrapped.__doc__`
+reads a function value's attributes). This round lifts the refusal for the shape
+that is proven safe and keeps it for every other one.
+
+### The rule: identity is a semantic property, not a spelling
+
+A rebinding inside a module-level block is only a risk when the decorator hands
+back a DIFFERENT callable: then a call site observes the undecorated function if
+the statement is dropped, and a changed one if it is kept. So the lift is gated
+on the decorator being an **attribute-only identity**: it writes attributes on
+its parameter and returns that same parameter. `functools.wraps` is exactly
+this, and signal.py's `_wraps` is `functools.wraps` minus `__wrapped__`:
+
+    def _wraps(wrapped):
+        def decorator(wrapper):
+            wrapper.__doc__ = wrapped.__doc__
+            return wrapper
+        return decorator
+
+Two static predicates in `module_gen.py`, next to `_gmi_decorator_head`:
+
+* `_gmh_attr_only_identity_param(fn)` — a `def` whose body is only
+  `param.attr = <any expr>` statements, `pass`, and one `return param`, and
+  returns that parameter's name; '' otherwise. Any other statement kind
+  (including a docstring, which is a statement) → ''.
+* `_gmi_decorator_is_attr_identity(gen, dec, scope)` — for `@deco`, `deco`
+  itself must satisfy the above; for `@deco(x)`, `deco`'s body must be exactly
+  one nested `def` plus `return <that def>`, and the nested def must satisfy the
+  above. The RHS of the attribute stores is not inspected: only metadata can
+  change, never what a call does.
+
+`_gmi_decorator_pass` then `continue`s instead of raising when both
+`isinstance(_rb_d, FunctionDef)` and the predicate hold; the rebinding statement
+is still emitted in the block (the sixth session's `_gmh_drop_defs` is what
+keeps the block, rather than replacing it with the promoted defs). Struct
+decorators never take this path.
+
+Because the parameter is returned unchanged, the lift cannot change behaviour
+even where the *attributes* are lost: a nested `def` read through a global is a
+fresh `MojoBoundMethod` per materialization (the seventh session's
+closure-identity boundary), so `wrapper.__doc__` may miss — the call result is
+unaffected. The refused half of the pair (`twice`, which returns a new
+function) is still refused, and still pinned by
+`test_gimple.py::decorator_in_a_module_level_block_is_refused` (its comment now
+says *why* it is refused: the decorator returns a different callable, not the
+old "the global machinery only sees top-level bindings").
+
+### Measured
+
+The allowed shape, two block-decorated wrapper defs, compiled and RUN:
+
+    def _wraps(wrapped):
+        def decorator(wrapper):
+            wrapper.__doc__ = wrapped.__doc__
+            return wrapper
+        return decorator
+
+    if True:
+        @_wraps(base)
+        def wrapped(x):     return x * 2
+        @_wraps(base)
+        def wrapped2(x):    return x + 100
+
+CPython `6` / `104`; compiled `6` / `104`. The still-refused shape:
+
+    def twice(f):
+        def wrap(x):
+            return f(x) * 2
+        return wrap
+    if True:
+        @twice
+        def step(x): return x + 1
+
+→ `RuntimeError: decorator 'twice' on 'step' is inside a module-level block …`,
+unchanged.
+
+### signal.py: compiles; its ENTRY build is blocked by the import closure
+
+* **Module compile**: `compile_to_gimple_with_cpp(signal.py, do_imports=False)`
+  → COMPILED, 82,231 bytes of `.ci`, no refusal (before this round it raised at
+  the first block-decorated wrapper).
+* **As an import**, with `sys.path` NOT containing a CPython `Lib/`: the
+  compiler does not resolve `signal` at all (no candidate path), so the module
+  is a stub and the first real call raises `NotImplementedError:
+  signal.getsignal: module 'signal' is not compiled into this binary`
+  (`signal.SIGINT` still prints `2` — a compile-time constant lookup).
+* **With `Lib/` on `sys.path`** (entry text does
+  `sys.path.insert(0, '<3.14 Lib>')`) and **as the entry file**
+  (`fire.py build -o … Lib/signal.py`): both compile the whole import closure
+  and were **stopped at the 1500 s timeout** with 93 / 87
+  `# ERROR: compiling imported module` lines — `re`, `typing`, `random`,
+  `email.*`, `tarfile`, `runpy`, … — i.e. the pre-existing, independently
+  documented walls (`_compile`'s container/str param, `_eval_type`'s
+  `globalns`, email's runtime `type()` class creation, `MojoBytes *` ->
+  `MojoList *` in tarfile, …), preceded by a `g++` companion rejection
+  (`Popen*` -> `int`, `int64_t` -> `char*`, `.remove` on an `int64_t`) and no
+  binary. **None of those is signal.py's body**: the `_wraps` shape it needs is
+  the one measured green above, and the module compiles on its own.
+
+So the decorator wall in this doc is closed for signal; what remains for a
+runnable `signal` binary is the import closure of `enum`/`_signal`, which are
+separate open docs, not this one.
+
+### Verification
+
+    python3 test_gimple.py                              -> 481 passed, 1 failed (standing)
+    runner: block `_wraps` shape, compiled+RUN           -> PASS
+    runner: functools.wraps shape, compiled+RUN          -> PASS
+    test_import_missing_module_diagnostic.py            -> all tests passed
+    test_ambiguous_import_diagnostic.py                 -> all tests passed
+    py_compile module_gen.py + both test files          -> OK
+
+New regression case
+`test_gimple_runner.py::test_wraps_style_decorator_inside_a_module_level_block_matches_cpython`
+compiles and RUNS the allowed shape against CPython (two wrappers, so the
+per-def rebinding is exercised twice).
+
+## 2026-12-03 (seventh session) — function-value attributes: the runtime table landed, and the boundary is closure IDENTITY
+
+The sixth session's plan step 1/2, as far as the shape allows. What `_wraps`
+needs is `wrapper.__doc__ = wrapped.__doc__` on a function VALUE; a compiled
+function used as a value is an `int64_t` C-function address with no heap
+object, so the read raised `AttributeError: __doc__` at module init.
+
+### Landed
+
+**1. Runtime (`runtime/fire_runtime.c/.h`) — a noted function word's
+attributes.** `mojo_func_note(fn, name)` records a word as a FUNCTION value in
+a small table (`"%p" -> source name`; the name pointer is an interned string
+literal in the producing TU, so the note allocates nothing, and a function is
+immortal so an entry never needs removal). `mojo_obj_getattr` then answers
+CPython's defaults for a NOTED word — `__doc__`/`__module__` None,
+`__name__`/`__qualname__` the noted name, `__dict__` a fresh empty dict — in
+ONE line, placed *after* the existing dynamic-attribute table so a value
+`functools.wraps` actually set wins. **Storage** is that same per-word table
+(`mojo_setattr` already accepts any receiver), so no second store exists. A
+word that was never noted keeps the old behaviour exactly: a miss still raises
+`AttributeError` (nothing was widened to "any pointer has attributes").
+
+**2. Codegen (`emit_exprs._note_func_value`).** `mojo_func_note(word, "<source
+name>")` is emitted where the codegen materializes a function value — the
+`_callable_value_symbol` arm of `_lower_IdentExpr` (a def name used as a value),
+which is exactly what a decorator call passes. Both operands go through real
+tempos (`_ensure_local` + `_cast_into`): `-fgimple` rejects a cast whose operand
+is a GLOBAL DECL (`_t5 = (int64_t) _funcptr_x;` → "invalid operand in unary
+operation") and a global decl as a call operand (`mojo_func_note(..., _slit_N)`
+→ "invalid argument to gimple call"). Measured both ways before the fix; both
+now emit `mojo_func_note (_t6, _t7)`.
+
+**3. `rt_sigs.py` regenerated** (`tools/gen_rt_sigs.py`: 1144 signatures, the 3
+new ones) and **the runtime census refreshed** with
+`test_runtime_header_scan.py --fix`: FORMAL.md, formal/model/builtins.py,
+formal/build.py, build_stdlib_dylib.py, test_runtime_header_scan.py — total
+1068 → 1071, `fire_runtime.h` 958 → 961, word 515 → 518, word_pct 48.2 → 48.4,
+export_gap 88 → 91, `fire_runtime_c_kb` 970 → 974. **84/84 checks pass.**
+
+While there: the census test also requires `mojo_raise_attribute_error` to
+appear inside the first 1200 bytes of `mojo_obj_getattr`'s body, and the new
+line pushed it out — the `MOJO_ATTR_DBG` diagnostic is now
+`_mojo_getattr_debug_miss`, a helper above the function, so the body is short
+again (and the check passes for the right reason, not by widening its window).
+
+### Measured
+
+| probe | CPython | compiled |
+|---|---|---|
+| the requested `functools.wraps` shape (`*a, **k` forwarding, `wrapper.__name__ = f.__name__`, `wrapper.__doc__ = f.__doc__`, `@deco def g`) | `3` / `base` / `True` / `11` | identical |
+| signal's own `_wraps` body (`wrapper.__doc__ = wrapped.__doc__`, `@_wraps(base) def wrapped`) at top level | `6` / `True` | identical |
+| `print(g.__name__)` AFTER the rebinding (`g` = the decorator's returned wrapper) | `g` | **`AttributeError: __name__`** — the boundary below |
+
+### The boundary: closure identity, not the attribute table
+
+The wrapper is a nested `def`, and this codegen materializes it as a **fresh
+`MojoBoundMethod` every time it is read** (`emit_exprs._closure_value` calls
+`mojo_bound_method_new(fp, env)` per materialization). So the object
+`wrapper.__name__ = ...` was set on inside the decorator is not the object the
+rebound global holds: the store lands in the per-word table under the first
+pointer, and the read sees a different one → miss → AttributeError. In CPython
+the nested `def` creates ONE function object per execution of the enclosing
+function, so `g.__name__` is `g` (or, under `wraps`, the wrapped function's
+name).
+
+Fixing it needs stable one-object-per-def-execution identity, which is a
+**per-object identity model**, not more attribute storage:
+* an identity slot on the closure environment struct (one field per nested def,
+  filled on first materialization) — the environment structs are emitted in
+  `module_gen`/`emit_infra`, outside this round's files; or
+* a runtime cache keyed by `(fn, env)` returning one object — which brings an
+  env-lifetime hazard (envs are heap-allocated per closure creation and never
+  freed in this runtime, so a cache would pin them; if that ever changes, a
+  stale bound method would be a use-after-free).
+
+This round stops here, as its own boundary clause allows: the runtime table and
+the `__doc__`/`__name__` special case are in, and the *decorator itself*
+(reads + stores + call) works.
+
+### `signal.py`: still refused, and now for ONE reason outside this round's files
+
+    decorator '_wraps' on 'pthread_sigmask' is inside a module-level block,
+    which the compiled path cannot rebind yet   (module_gen._gmi_decorator_pass)
+
+`module_gen` belongs to the other lane this round. With the refusal lifted the
+rebinding is already emitted correctly (sixth session's `_gmh_drop_defs`), and
+the `_wraps` body itself now runs (measured above with signal's exact
+`_wraps`), so the remaining work for signal is: lift that one refusal condition
+and verify `signal.py` compiles and initialises. Its block-decorated wrappers
+(`pthread_sigmask`, `sigpending`, `sigwait`, `valid_signals`) are
+`_wraps`-only, which is exactly the shape measured green here — except that
+they are *inside a block*, so the closure-identity boundary above applies to
+`signal.pthread_sigmask.__name__` reads (nothing in signal.py reads them).
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile runtime-adjacent backends + test_gimple_runner.py -> OK
+    gcc -fsyntax-only -Iruntime runtime/fire_runtime.c                     -> OK
+    python3 test_runtime_header_scan.py                                    -> 84 passed, 0 failed
+    python3 test_gimple.py                          -> 481 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    test_functools_wraps_shape_reads_function_attributes_matches_cpython() -> PASS
+    compile_to_gimple(<emit_exprs.py>)(self-host proxy) -> 7,670,907 B, `_note_func_value` present
+
+New regression case:
+`test_gimple_runner.py::test_functools_wraps_shape_reads_function_attributes_matches_cpython`
+— the `functools.wraps` body, a `*a, **k` forwarding wrapper called through the
+rebound global, and `base.__name__` / `base.__doc__` read directly, compiled and
+RUN against CPython. `g.__name__` after the rebinding is deliberately not
+asserted (the boundary above).
+
+## 2026-12-03 (sixth session) — `signal`'s `_wraps` wall: the SILENT half was a real bug (fixed); the rest is function-value attributes (refused again, tree green)
+
+`signal.py` stops at `module_gen.py`'s decorator pass:
+
+    decorator '_wraps' on 'pthread_sigmask' is inside a module-level block,
+    which the compiled path cannot rebind yet; it would silently call the
+    undecorated function (see COMPILE_FAIL_decorator_application_dropped)
+
+signal.py:68-74 is `if 'pthread_sigmask' in _globals:` / `@_wraps(_signal.pthread_sigmask)`
+/ `def pthread_sigmask(...)`. Investigated end to end; the outcome is one
+real silent-miscompile fix (landed) and one feature that is bigger than this
+round (signal stays refused).
+
+### What the investigation established
+
+1. **The decorator machinery is already supported.** `_wraps` is a factory
+   returning a nested `decorator` closure; the compiled path emits the env
+   struct (`_wraps_decorator_env`), the bound method and `_wraps_decorator`
+   itself. Nothing about "decorator with a closure" is missing.
+2. **The silent half was the module-level conditional-def promotion.** For a
+   module-level `if`/`for`/`with`/`try` block, `module_gen` promotes the
+   `def`s inside it to module functions and then did
+   `if _promoted: _replaced.extend(_promoted)` — i.e. it REPLACED the block.
+   Every other statement of the block was dropped:
+   * a decorated def's rebinding `f = deco(f__undecorated)` (so `f` kept the
+     unresolved-name stub: measured `g: unavailable in compiled mode`, exit 0);
+   * any plain statement after a promoted def: measured
+     `if True: def h(); z = 5` → `z` was never stored, `print(z)` read the
+     undeclared-name placeholder and printed `0` where CPython prints `5`.
+   `_gmh_drop_defs` now removes only the promoted defs from a COPY of the
+   block, so the rest of it still runs. Pinned by
+   `test_gimple_runner.py::test_statement_after_a_promoted_def_in_module_block_matches_cpython`
+   (compiled and RUN against CPython).
+3. **The remaining half is a feature, not a small fix: function-value
+   attributes.** With the block kept, a decorated def in a block compiles and
+   the rebinding runs — but `_wraps`'s body is
+   `wrapper.__doc__ = wrapped.__doc__`, and a function value on the compiled
+   path is an `int64_t` word with no attribute store: measured
+   `Unhandled exception: AttributeError: __doc__`, exit 1, at module init.
+   `emit_infra`'s `_func_attrs` models `f.attr = v` only for a STATICALLY
+   NAMED function (`f` a literal name), never for a function passed as a
+   parameter, which is exactly what a decorator receives. So signal's four
+   block-decorated wrappers (`pthread_sigmask`, `sigpending`, `sigwait`,
+   `valid_signals`) would compile and then abort the module.
+
+So the refusal is CORRECT today, and the c-analyzer gate's
+`decorator_in_a_module_level_block_is_refused` (test_gimple.py) pins it. It was
+restored verbatim (functions AND classes, the original predicate) after the
+experiment; no probe-only disable (`if False and ...`) remains in the tree.
+
+**Plan for signal, when the feature is wanted** (the raise site is
+`module_gen._gmi_decorator_pass`'s `at_module` refusal, the fix site is not):
+
+1. function-value attribute storage: a runtime table keyed by the function
+   word (`mojo_func_setattr`/`mojo_func_getattr` next to `_func_attrs`), and
+   lower `f.attr = v` / `f.attr` on a NON-static receiver through it;
+2. then lift the `at_module` refusal for FunctionDefs — the rebinding inside
+   the block is already emitted correctly (`_gmh_drop_defs`);
+3. `emit_calls`'s call of a rebound global already goes through the global
+   function-value machinery (`_global_func_value_names`), which the decorator
+   pass sets for `at_module` block recursion too.
+
+### Also landed: `typing.py`'s crash (`'StructDef' object has no attribute 'body'`)
+
+`module_gen._gmi_refuse_scalar_decorator_rebind` read `_rd_target.body` after
+looking the decorator head up in a scope that holds StructDefs as well as
+FunctionDefs (a class is a callable decorator). typing.py decorates classes, so
+the pass crashed with an `AttributeError` inside the compiler. Guarded: a
+non-FunctionDef target is skipped (a class returns the class, which is
+callable, so the scalar-rebind refusal cannot apply). `typing.py` now reaches
+its next wall — `_gmh_refuse_mixed_container_params`: `parameter 'globalns' of
+'_eval_type' is passed a container at one call site and a str or number at
+another` (an inference question, not a crash).
+
+### Measured
+
+| probe | before | after |
+|---|---|---|
+| `if True: def h(); z = 5` + `print(z)` | `0` (statement dropped) | `5` |
+| decorated def in a module-level block | refused | still refused (feature, see above) |
+| the same program with the refusal lifted | `g: unavailable in compiled mode`, exit 0 | rebinding emitted; `AttributeError: __doc__` at run time for `_wraps` |
+| `typing.py` | crashed (`AttributeError: 'StructDef' object has no attribute 'body'`) | reaches `globalns` mixed-container refusal |
+| `signal.py` | refused (`_wraps`) | refused (`_wraps`) — unchanged, by design |
+| `platform.py`, `ssl.py`, `statistics.py`, `pprint.py` | COMPILED | unchanged |
+
+`fire.py build Lib/pprint.py`: 94 `# ERROR` lines over the same 21 modules
+(86/92/94 across sessions; the module set does not change), still past a
+1500 s `timeout`, no binary.
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile mojo/backend_gimple/module_gen.py test_gimple_runner.py -> OK
+    python3 test_gimple.py                          -> 481 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    test_statement_after_a_promoted_def_in_module_block_matches_cpython() -> PASS
+    test_gimple.py::decorator_in_a_module_level_block_is_refused -> PASS (restored)
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function`.
+
+## 2026-12-03 (fifth session) — a namedtuple's COMPUTED field list; `inspect.py` reaches `f_locals`
+
+Started from the fourth session's remaining-wall list. Every candidate was
+measured with a targeted compile, and its raise site recorded first:
+
+| module | refusal | raise site | in this round's file set? |
+|---|---|---|---|
+| `signal.py` | module-level `_wraps` decorator | `module_gen.py:5422` | **no** (other lane) |
+| `typing.py` | `'StructDef' object has no attribute 'body'` | `module_gen.py:5626` | **no** |
+| `tarfile.py`, `http/server.py` | `MojoBytes *` → `MojoList *` | `emit_resolve.py:3190` | **no** |
+| `pkgutil.py` | `can only concatenate str (not "Ex") to str` | `cpp_core.py` → `ir/instr.py` | **no** (the cpp companion renderer) |
+| `inspect.py` | `namedtuple(...)` refused | `emit_calls.py:6781` | yes — root cause is the DESUGAR |
+| `bdb.py` | frame attribute `f_locals` | `emit_exprs.py:2402` | yes, but it is a whole feature |
+
+So the one tractable codegen bug in scope was `inspect.py`'s.
+
+### The wall: a namedtuple spec built at "run time"
+
+    _FrameInfo = namedtuple('_FrameInfo', ('frame',) + Traceback._fields)   # inspect.py:1616
+
+`fire_compiler.desugar_namedtuples` accepted only a LITERAL field spec, so this
+assignment stayed a `namedtuple(...)` call, which `emit_calls` refuses by name
+(the blanket refusal). `Traceback` is not a namedtuple itself: it is a
+`class Traceback(_Traceback)` SUBCLASS of one (`_Traceback`, line 1543), so the
+field list comes from the base class.
+
+### The fix (`fire_compiler.py`, the desugar)
+
+* `_nt_spec_names(node, known_fields)` resolves a spec expression to its field
+  names: the literal spellings (string / list / tuple of strings), a `+`
+  concatenation (nested included), and `X._fields` of a namedtuple THIS module
+  has already lowered — CPython's `_fields` IS that tuple, so this is the
+  value, not a guess.
+* `desugar_namedtuples` runs one pre-pass, in source order, that REWRITES such
+  a spec argument into the literal tuple it denotes, recording each lowered
+  namedtuple's fields; a `class Y(X)` whose single base is a known namedtuple
+  inherits its fields (a tuple subclass cannot add slots — inspect's
+  `Traceback`). Rewriting (not just resolving) is what keeps the tuple-op scan
+  clean: a `_fields` read left in the tree is refused, because the lowered
+  class has named fields and no tuple protocol.
+* Anything that does not resolve is left alone and still refused by name —
+  never guessed.
+
+### Measured
+
+| probe | before | after |
+|---|---|---|
+| `Ext = namedtuple('Ext', ('first',) + Base._fields + ('last',))` | REFUSED | `Ext(first=1, a=2, b=3, last=4)` |
+| `Alias = namedtuple('Alias', Sub._fields)` where `class Sub(Base)` | REFUSED | `5 6` |
+| `inspect.py` ENTRY | REFUSED (`namedtuple(...)`) | namedtuple wall GONE; now `frame attribute f_locals` |
+| `platform.py`, `ssl.py`, `statistics.py`, `pydoc.py`, `re/__init__.py` | COMPILED | unchanged |
+
+`fire.py build Lib/pprint.py`: 92 `# ERROR` lines over the SAME 21 modules as
+the fourth session's run (`86` lines then; the count moves with per-parent
+retry counts, the module set does not), and `inspect`'s line changed from
+`cannot compile namedtuple(...) here` to `frame attribute f_locals is not
+modelled` — the computed-spec wall is gone, the next one is shared with `bdb`.
+Still exceeds a 1500 s `timeout` and produces no binary.
+
+### The next wall, now shared by TWO modules
+
+`inspect.py` and `bdb.py` both stop at
+
+    cannot compile module: frame attribute `f_locals` is not modelled on the
+    compiled path (CODEGEN_frame_f_locals_and_settrace)
+
+`emit_exprs._lower_MemberExpr` refuses it deliberately: compiled C locals have
+no runtime names or addresses, so a frame's locals dict needs a real model
+(a synthesized per-frame name->value table populated at the `_getframe` site,
+plus `f_settrace`/`f_trace`). That is the feature doc
+`CODEGEN_frame_f_locals_and_settrace` names, not a small bug; the other frame
+attributes are already served (`mojo_frame_get_attr`).
+
+### Remaining walls
+
+| module | first refusal | owner |
+|---|---|---|
+| `inspect.py`, `bdb.py` | frame `f_locals` | feature (`CODEGEN_frame_f_locals_and_settrace`) |
+| `signal.py` | module-level `_wraps` | `module_gen` |
+| `typing.py` | `StructDef.body` | `module_gen` |
+| `tarfile.py`, `http/server.py` | `MojoBytes *`→`MojoList *` | `emit_resolve` |
+| `pkgutil.py` | IR render crash (`Ex` in a text slot) | `cpp_core` |
+| `pdb.py` / `traceback.py` | async / generators | the async/generator work |
+| `random`, `runpy`, `test.support`, `email.*` | as listed | mixed |
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile fire_compiler.py test_gimple_runner.py -> OK
+    python3 test_gimple.py                          -> 481 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    test_namedtuple_computed_field_list_matches_cpython() -> PASS
+    compile_to_gimple(<fire_compiler.py>)(self-host proxy) -> 4,502,533 B,
+        `_nt_spec_names` / `_nt_spec_literal` present
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function`.
+
+New regression case:
+`test_gimple_runner.py::test_namedtuple_computed_field_list_matches_cpython`
+— `('first',) + Base._fields + ('last',)`, a namedtuple SUBCLASS's `_fields`
+used as another spec (`Alias = namedtuple('Alias', Sub._fields)`), the
+subclass's own attribute access, and the computed namedtuple unpacked — all
+compiled and RUN against CPython.
+
+## 2026-12-03 (fourth session) — namedtuple UNPACKING reads fields; `platform.py` compiles
+
+The third session's next wall. One helper in `emit_stmts.py`, plus the
+desugar's unpacking refusal lifted.
+
+### The wall
+
+    system, release, model, is_simulator = IOSVersionInfo(*result)   # platform.py:537
+    system, release, _, _ = ios_ver()                               # platform.py:1074
+
+The lowered namedtuple class has named fields and no tuple protocol, so BOTH
+the desugar (`_namedtuple_tuple_use`) and the codegen
+(`_refuse_namedtuple_tuple_use`) refused every unpack by name. The second
+line is the harder half: the value is a CALL, and `ios_ver` merely RETURNS the
+namedtuple — no name tracking at the desugar can see through a return type,
+while the codegen can (the call's static type is `IOSVersionInfo *`).
+
+### The fix
+
+`emit_stmts._unpack_namedtuple_fields(gen, vtype, v, targets)`, called from
+`_gen_stmt_AssignStmt`'s single-iterable unpack path before the refusal:
+
+* keyed on the value's STATIC C TYPE (`vtype` in `gen._namedtuple_class_names`),
+  so it reaches a namedtuple returned by a call as well;
+* reads the class's fields in declaration order
+  (`gen.struct_field_types[<class>]`, skipping a synthesized
+  `__mojo_type_id`), one `gen._copy` + `gen._assign_target` per target, so each
+  target gets the field's real C type (no `mojo_list_get_*` slot guessing);
+* a target count that differs from the field count raises CPython's own
+  ValueError text, at that statement, so an enclosing `except ValueError:`
+  catches it. `_raise_unpack_value_error` emits the same sequence a program's
+  own `raise ValueError("...")` lowers to, because the runtime's
+  `mojo_raise_unpack_error` prefixes the message with `"ValueError: "` —
+  measured: `print(e)` printed `ValueError: too many values to unpack
+  (expected 2)` where CPython prints `too many values to unpack (expected 2)`.
+
+`fire_compiler._namedtuple_tuple_use` no longer refuses 'unpacking' (the one
+tuple operation the class can serve); indexing / iteration / tuple builtins /
+`_fields` are still refused, because those really do read struct storage as a
+tuple.
+
+A STARRED target (`a, *rest = nt`) stays REFUSED, by name, in both places it
+could be lowered: the plain-target helper declines it, and the starred branch
+of `_gen_stmt_AssignStmt` now refuses a namedtuple before `_materialize_as_list`
+turns the struct pointer into a list — which is what it did before, and the
+built binary died with `TypeError: object is not iterable` (measured). Building
+the middle list correctly needs the tuple protocol the class does not have.
+
+### Measured
+
+| probe | before | after |
+|---|---|---|
+| `x, y, z, w = Point(1,2,3,4)` (4 fields) | REFUSED | `1 2 3 4` |
+| `a, b, c, d = make(5,6,7,8)` (returned by a call) | REFUSED | `5 6 7 8` |
+| `n, v = Pair(name='n', value=9)` | REFUSED | `n 9` |
+| `m1, m2 = <4-field value>` (wrong arity) | REFUSED | `too many values to unpack (expected 2)` |
+| `m1, m2, m3 = <2-field value>` | REFUSED | `not enough values to unpack (expected 3, got 2)` |
+| `platform.py` ENTRY | REFUSED (unpacking) | **COMPILED** ci 857,956 B, cpp 0 |
+| `ssl.py`, `statistics.py`, `unittest/util.py` | COMPILED | unchanged |
+
+`fire.py build Lib/pprint.py`: 86 `# ERROR` lines over 21 modules (down from
+92); still exceeds a 1500 s `timeout` and produces no binary. `platform` now
+fails there for an UNRELATED reason — `platform.py:544: unable to locate
+module 'java'`, i.e. the lazy function-body import of a module no host build
+has (`from java.lang import System` inside `_java_getprop`, which CPython only
+resolves if that function is ever called). That is the `lazy` half of the
+import-floor plan (function-body imports must not be refused at compile time),
+not an unpacking issue.
+
+### Remaining walls, measured one by one as ENTRY compiles
+
+| module | first refusal |
+|---|---|
+| `inspect.py` | `namedtuple(...)` on a COMPUTED field list (`('frame',) + Traceback._fields`) |
+| `pkgutil.py` | `can only concatenate str (not "Ex") to str` |
+| `bdb.py` | frame attribute `f_locals` (`CODEGEN_frame_f_locals_and_settrace`) |
+| `pdb.py` | async functions |
+| `traceback.py` | generator functions |
+| `signal.py` | module-level `_wraps` decorator |
+| `typing.py` | `'StructDef' object has no attribute 'body'` |
+| `tarfile.py`, `http/server.py` | `MojoBytes *` → `MojoList *` coercion (tarfile.py:563, http/server.py:1194) |
+| `multiprocessing/resource_tracker.py` | a name bound to `MojoBytes *` and to a tagged word |
+| `platform.py` (as an IMPORT) | lazy `import java` in a function body |
+| `random`, `runpy`, `test.support`, `email.*` | the ambiguity/polymorphic/3-arg-`type()` walls already listed |
+| `pydoc.py`, `re/__init__.py` | **COMPILED** |
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile fire_compiler.py mojo/backend_gimple/emit_stmts.py \
+        test_gimple_runner.py                                       -> OK
+    python3 test_gimple.py                          -> 481 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    test_namedtuple_unpack_reads_fields_matches_cpython() -> PASS
+    compile_to_gimple(<emit_stmts.py>)  (self-host proxy) -> 6,668,368 B,
+        `_unpack_namedtuple_fields` / `_raise_unpack_value_error` present
+    compile_to_gimple(<fire_compiler.py>)(self-host proxy) -> 4,457,583 B
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function`.
+
+New regression case:
+`test_gimple_runner.py::test_namedtuple_unpack_reads_fields_matches_cpython`
+— a 4-field namedtuple unpacked by name, the same unpacked from a helper's
+RETURN value, a 2-field one built by keyword, and both wrong-arity cases
+printed through `except ValueError as e: print(e)` — compiled and RUN against
+CPython.
+
+### Next wall
+
+`platform.py` as an IMPORT: the lazy function-body `import java`. The
+import-floor plan's step 1 already names it (`scan(..., lazy=True)` so a
+missing module inside a function body is a run-time ImportError, not a
+compile-time refusal); it is `emit_resolve`/`module_shared` work, outside this
+round's file set. After that, `inspect.py`'s computed namedtuple field list is
+the nearest namedtuple item.
+
+## 2026-12-03 (third session) — a call splat binds to the constructor's fields; `ssl` compiles
+
+The second session's next-wall #1. One binder plus one hook in
+`emit_calls.py`, plus the namedtuple desugar's splat refusal lifted.
+
+### Measured before
+
+    class C:
+        def __init__(self, a, b): self.a = a; self.b = b
+    xs = [1, 2]
+    C(*xs)
+
+emitted `C___init__(_t8, <the list>, 0)` — the ITERABLE bound to field `a`,
+`b` padded with 0 (CPython prints `1 2`), and `C(**kw)` passed the DICT as
+`a` (`4348523632 0`). Two independent reasons:
+
+* `_lower_struct_constructor` lowered every positional argument with
+  `lower_expr` and left the padding to the single-signature path;
+  `_resolve_overload` cannot resolve a splat at all, because a splat's arity
+  is a run-time value, so the splat never even reached a binder;
+* the `**dict` binder that DOES exist for plain function calls
+  (`_try_lower_call_with_dict_spreads`) was not wired into the constructor
+  path.
+
+The desugar refused such a construction outright
+(`constructing DefaultVerifyPaths with a `*` splat argument …`), so
+`ssl.py`/`platform.py` never reached the codegen at all.
+
+### The fix
+
+**`emit_calls.py`** — `_call_splat_parts` + `_bind_call_with_star_splat`
+(+ `_bind_call_with_dict_splat`, `_splat_element_pair`), wired into
+`_lower_struct_constructor` before overload resolution when the struct has
+exactly ONE `__init__` candidate without varargs:
+
+* `*` of a LITERAL list/tuple: the arity is a compile-time fact, so the
+  elements fill the positional slots and CPython's errors are decided here
+  (too many, unexpected keyword, multiple values, missing argument);
+* `*` of any other iterable: `mojo_list_len` is checked against the slots the
+  splat must fill, with a real catchable `TypeError` whose message carries the
+  run-time count (`mojo_cstr_or_int_str` + `mojo_str_cat`), and each element is
+  read with the accessor its parameter type needs (`mojo_list_get_str`,
+  `_double`, or the `int64_t` word);
+* `**` of a dict: the dict is COPIED first (`mojo_dict_copy` — popping the
+  caller's dict emptied it across two `C(**kw)` calls, measured), explicit
+  keywords beside it are merged into the copy (a name on both sides raises
+  "multiple values for argument"), required parameters get a
+  `mojo_dict_contains` guard that raises CPython's "missing 1 required
+  positional argument", and a key left over after every parameter was popped
+  raises "unexpected keyword argument". The first version of this REFUSED the
+  `**dict` + explicit-keyword shape, which turned `json.py`'s `JSONEncoder`,
+  `textwrap.py`'s `TextWrapper` and `unittest.mock.MagicMock` into compile
+  errors — they are green again with the merge.
+
+It returns None (old path) only when it cannot judge: an unknown or vararg
+parameter list, two splats, or `*` together with keywords on a RUNTIME splat
+(whether a keyword duplicates a splat-filled slot depends on the splat's
+length; `f(*[], x=1)` is legal Python, and that per-slot dynamic decision is
+not implemented — it is refused by name rather than miscompiled).
+
+**`fire_compiler.py`** — the namedtuple desugar no longer refuses a splat: the
+visible literal arguments still type their fields, the rest keep the
+kind-neutral word, and the CALL binder now checks the arity at run time.
+
+### Measured after
+
+| probe | before | after |
+|---|---|---|
+| `C(*xs).a, .b` with `xs=[1,2]` | `[1, 2] 0` | `1 2` (CPython) |
+| `C(*[3,4])` (literal) | `[3, 4] 0` | `3 4` |
+| `Wide('a','b',*parts)` (6 fields) | list bound to field 1 | `a b c d e f` |
+| `C(**kw)` (twice, one dict) | dict as `a`; then "missing argument" (the pop emptied it) | `5 6` twice |
+| `C(**half, b=6)` | — | `5 6` |
+| run-time too many / literal too many / too few | silent 0s | `TypeError`, caught |
+| missing kw / unexpected kw / multiple values | silent | `TypeError`, caught |
+| `ssl.py` ENTRY | REFUSED (`*` splat) | **COMPILED** ci 731,545 B, cpp 0 |
+| `platform.py` ENTRY | REFUSED (`*` splat) | next wall: **namedtuple UNPACKING** (`system, release, model, is_simulator = IOSVersionInfo(*result)`) — the class has named fields and no tuple protocol |
+| `json/__init__.py`, `textwrap.py` | (not reported before) | **COMPILED** after the `**`-merge fix |
+
+`fire.py build Lib/pprint.py`: 92 `# ERROR` lines over 21 modules (down from
+110 over 24); `json`, `textwrap`, `ssl`, `statistics`, `selectors` and
+`urllib.parse` no longer appear. The run still exceeds a 1500 s `timeout` (it
+compiles many more modules than before, each through the cpp-companion/gcc
+path) and produces no binary.
+
+### Remaining walls, measured one by one as ENTRY compiles
+
+| module | first refusal |
+|---|---|
+| `platform.py` | namedtuple unpacking (`IOSVersionInfo(*result)` unpacked) |
+| `inspect.py` | `namedtuple(...)` on a COMPUTED field list (`('frame',) + Traceback._fields`) — the desugar lowers only a literal spec |
+| `pkgutil.py` | `can only concatenate str (not "Ex") to str` |
+| `bdb.py` | frame attribute `f_locals` (`CODEGEN_frame_f_locals_and_settrace`) |
+| `pdb.py` | async functions (`set_trace_async`) |
+| `traceback.py` | generator functions |
+| `signal.py` | module-level `_wraps` decorator (`COMPILE_FAIL_decorator_application_dropped`) |
+| `typing.py` | `'StructDef' object has no attribute 'body'` |
+| `tarfile.py`, `http/server.py` | `MojoBytes *` → `MojoList *` coercion (tarfile.py:563, http/server.py:1194) |
+| `multiprocessing/resource_tracker.py` | a name bound to `MojoBytes *` and to a tagged word |
+| `random`, `runpy`, `test.support`, `email.*` | the ambiguity/polymorphic/3-arg-`type()` walls already listed |
+| `pydoc.py`, `re/__init__.py` | **COMPILED** (5,403,409 B / 240,949 B) |
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile fire_compiler.py mojo/backend_gimple/emit_calls.py \
+        test_gimple_runner.py                                       -> OK
+    python3 test_gimple.py                          -> 481 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    test_call_splat_binds_constructor_fields_matches_cpython() -> PASS
+    compile_to_gimple(<emit_calls.py>) (self-host proxy) -> 13,153,336 B,
+        `_bind_call_with_star_splat` / `_bind_call_with_dict_splat` present
+    compile_to_gimple(<fire_compiler.py>) (self-host proxy) -> 4,454,160 B
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function`.
+
+New regression case:
+`test_gimple_runner.py::test_call_splat_binds_constructor_fields_matches_cpython`
+— `C(*xs)` twice, `C(*[3,4])`, a 6-field `Wide('a','b',*parts)`, `C(**kw)`
+twice on one dict, `C(**half, b=6)`, and every error (run-time too many,
+literal too many, too few, missing kw, unexpected kw, multiple values) caught
+by the program's own `except TypeError:` — compiled and RUN against CPython.
+
+### Next wall
+
+`platform.py`'s namedtuple UNPACKING, and `inspect.py`'s computed namedtuple
+field list — both in the namedtuple lowering this lane already owns. Then the
+`MojoBytes *`→`MojoList *` coercions (tarfile:563, http/server:1194), which are
+the container-kind class of defect.
+
+## 2026-12-03 (second session) — the shared `namedtuple(...)` wall: TWO walls, both closed for statistics/selectors/unittest.util
+
+Measured first, as entries (`compile_to_gimple(do_imports=False)`) on
+`/Users/mrs/net/Python-3.14.6/Lib`:
+
+| module | first refusal |
+|---|---|
+| `statistics.py` | `constructing LinearRegression with keyword or wrong-arity arguments … only with its 2 fields positionally` |
+| `ssl.py` | `constructing DefaultVerifyPaths with keyword or wrong-arity arguments … 6 fields positionally` |
+| `selectors.py` | `constructing SelectorKey with a non-literal argument for field 'fileobj'` |
+| `unittest/util.py` | `constructing _Mismatch with a non-literal argument for field 'actual'` |
+
+and the same four modules as IMPORTS reported a *different* message — `cannot
+compile namedtuple(...) here: the compiled path lowers only a module-level
+`Name = namedtuple(...)``. So there were **two** walls:
+
+1. `fire_compiler._namedtuple_field_types` typed each field from LITERAL,
+   POSITIONAL arguments and refused everything else (that is the four
+   messages above);
+2. `mojo/middle/module_parse.parse_module_source` — the only path an IMPORTED
+   module's source takes — never ran `desugar_namedtuples`, so the entry
+   pipeline lowered a module-level namedtuple and an imported module kept the
+   `namedtuple(...)` CALL in its tree, where `emit_calls` refuses it by name.
+   Statistics/selectors/urllib.parse were therefore uncompilable *as imports*
+   while `statistics.py` compiled as an entry.
+
+### The fix
+
+**(1) `fire_compiler.py`, the desugar's construction typing:**
+* keyword arguments are matched to fields by NAME (Python's own rule); an
+  unknown name, a repeated field, or more positional args than fields is still
+  refused — those are programs CPython itself raises TypeError on;
+* a float literal types its field `float` (measured: `x: float` emits
+  `double x;`, the same as `Float64`), which is what `LinearRegression
+  (slope=0.1, intercept=1.5)` needs;
+* a non-literal argument (a name, a call, a ternary) no longer refuses: the
+  field keeps the kind-neutral `int` word — the same default a never-constructed
+  field already had, and the representation the runtime renders by kind
+  (`mojo_cstr_or_int_str` walks box/str/bytes/re/struct/int). A literal at
+  ANOTHER site still wins, because a literal is a fact about the value;
+* a `*`/`**` splat (a `UnaryOp` inside `args`) is refused with a message that
+  names the real missing feature instead of claiming wrong arity.
+
+**(2) `mojo/middle/module_parse.py`:** `desugar_namedtuples` runs for imported
+modules too, beside `desugar_enums` (same reason: the entry pipeline runs it,
+this is the only imported-module path). It runs on a COPY with the refusal
+CAUGHT, because `parse_module_source` is also the whole-closure type solver's
+parse entry (`funcs_shared.ClosureLoader.resolve` → `parse_module_file`) and
+the solver only SUMMARIZES modules it may never compile: a refusal escaping
+there was fatal for the whole build (measured: `platform.py`'s
+`IOSVersionInfo(*result)` took the pprint build down with a traceback). On
+refusal the module keeps its original statements, and `emit_calls` refuses the
+leftover call by name if and only if that module is compiled — the same
+per-module `# ERROR` every other unlowerable shape gets.
+
+### Measured after
+
+| module | verdict |
+|---|---|
+| `statistics.py` | **COMPILED** (ci 995,077 B + cpp 9,281 B — its `_fail_neg` generators need a companion, so plain `compile_to_gimple` reports the single-`.ci` limit, not this module's error) |
+| `unittest/util.py` | **COMPILED** 140,195 B |
+| `selectors.py` | namedtuple wall gone; the ENTRY compile now stops on a pre-existing container-kind coercion (`MojoSet *` → `MojoList *`, selectors.py:317, in `SelectSelector.select`); as an IMPORT it compiles with 0 errors |
+| `ssl.py` | still refused, now honestly: `DefaultVerifyPaths(cafile if … else None, capath if … else None, *parts)` is a `*` SPLAT. Behind it, `class _ASN1Object(namedtuple(...))` uses a namedtuple as a BASE CLASS, which this desugar does not lower either |
+| `platform.py` | same `*` splat refusal (`IOSVersionInfo(*result)`, platform.py:537) |
+| cheap import probes | `import statistics` (sibling copy) → COMPILED ci 825,542 B, 0 module errors; `import selectors` → COMPILED 673,064 B, 0 module errors |
+| `fire.py build Lib/pprint.py` | `statistics`, `selectors` and `urllib.parse` NO LONGER APPEAR in the report (they were 2 lines each); the solver no longer dies. The run now exceeds a 900 s `timeout` (more modules compile, so more C + gcc; `parse_module_file` itself is 0.03-0.12 s per stdlib module, so the desugar is not the cost) and still produces no binary |
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile fire_compiler.py mojo/middle/module_parse.py test_gimple_runner.py -> OK
+    python3 test_gimple.py                          -> 481 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    test_namedtuple_keyword_and_nonliteral_construction_matches_cpython() -> PASS
+    compile_to_gimple(<fire_compiler.py>)  (self-host proxy) -> 4,426,885 B
+    compile_to_gimple(<module_parse.py>)   (self-host proxy) -> 65,747 B
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function` (`mojo_list_get_boxed=2`,
+want 1).
+
+New regression case: `test_gimple_runner.py::test_namedtuple_keyword_and_nonliteral_construction_matches_cpython`
+— two module-level namedtuples, one constructed entirely by keyword with a
+float and a str field, one built from a helper whose arguments are names
+(unknown-typed fields), plus a keyword construction; compiled and RUN against
+CPython (which pins `Pair(left=1.5, right='x')`, the generated `__repr__`, and
+`Rec(a=1, b=2)` for the kind-neutral fields).
+
+### Next wall
+
+1. **`*`/`**` splats in a call.** Not a namedtuple problem: `C(*xs)` on a
+   two-field class currently passes the LIST as `a` and leaves `b` 0 (measured,
+   CPython prints `1 2`) — a silent wrong answer for every class. That is the
+   missing feature behind ssl.py and platform.py, and it needs the call
+   lowering (`emit_calls`), not this desugar.
+2. A namedtuple as a BASE CLASS (`class X(namedtuple(...))`, ssl's
+   `_ASN1Object`) — the desugar lowers only `Name = namedtuple(...)`.
+3. Then the modules whose own bodies still refuse: `selectors`' container-kind
+   coercion at :317 (entry only), `typing` (`'StructDef' object has no
+   attribute 'body'`), `email._header_value_parser`/`headerregistry`/`message`,
+   `tarfile`'s bytes→list, `signal`'s module-level `_wraps`
+   (`COMPILE_FAIL_decorator_application_dropped`), and the `ipaddress` cpp
+   companions.
+
+## 2026-12-03 — `enum.py` as an IMPORTED module: `issubclass`'s first operand is a class, not a container
+
+The fifth entry's next-wall #2, first half. One rule in
+`mojo/middle/infra_infer.py`; no other file changed.
+
+### The wall, and where it actually came from
+
+The `pprint` link build reported
+
+    # ERROR: compiling imported module 'enum' — issubclass() argument
+    'enumeration' is not a class (statically typed MojoList *)
+
+while `enum.py` compiled as an ENTRY (3 MB of C). The refusal is
+`emit_calls._issubclass_refuse_known_nonclass` firing on the operand's static
+C type (`MojoList *`), and the site is enum.py:1940 —
+`verify.__call__(self, enumeration)`, whose body is `issubclass(enumeration,
+Flag)`, `enumeration.__members__...items()` and `set(e.value for e in
+enumeration)`.
+
+Measured with a one-line instrumentation of `gen._inferred_param_types` at
+that site, the two pipelines disagreed about the SAME function and body:
+
+| path | `_inferred_param_types['verify___call__']` |
+|---|---|
+| entry | `{'self': 'verify *'}` → `enumeration` stays `int64_t`, module compiles |
+| imported (temp_gen) | `{'self': 'verify *', 'enumeration': 'MojoList *'}` → refused |
+
+So this was never "the temp_gen lacks the entry pipeline's class state": it
+was an inference answer that depended on pass ordering. The body's iteration
+evidence (`set(e.value for e in enumeration)`) reached the signature in the
+imported path only, and a container-typed operand can never be the class word
+`issubclass` needs.
+
+### The fix
+
+`_infer_param_types` now leaves a parameter passed as the FIRST argument of
+`issubclass(...)` the kind-neutral `int64_t` — the same rule, 40 lines above,
+that already keeps an `isinstance(param, ...)` operand polymorphic. The
+justification is the language's: `issubclass`'s first operand IS a class (or a
+tuple of classes), never an element-typed container, so iteration/subscript
+evidence about that name is not evidence about its C type, and the runtime
+class table answers for whatever word arrives.
+
+### Measured
+
+* Cheap repro (`/tmp/enumtest`: a copy of `enum.py` beside a two-line
+  `import enum` entry, so the sibling is compiled through the temp_gen path
+  without dragging in enum's whole closure — 2.9 s):
+
+      before: # ERROR: compiling imported module 'enum' — issubclass() argument
+              'enumeration' is not a class (statically typed MojoList *)
+      after:  ci = 2,796,353 B, cpp = 0 B, 0 module errors
+
+  (`compile_to_gimple` alone refuses this entry with "20 C++20-coroutine
+  generator symbol(s) ... whose definitions are in a companion .cpp" — enum's
+  `Flag.__iter_member` generators — so the measurement uses
+  `compile_to_gimple_with_cpp`; that is the single-.ci limit, not enum's
+  error.)
+
+* `fire.py build Lib/pprint.py`: the `enum` line is GONE from the report.
+  What remains there is every module's OWN refusal (measured standalone as
+  entries, so none of them is an import-path bug):
+
+      statistics         constructing LinearRegression with keyword or wrong-arity arguments;
+                         the compiled path lowers namedtuple LinearRegression only (entry too)
+      urllib.parse       generator function(s) _generate_unquoted_parts (entry too)
+      signal             decorator '_wraps' on 'pthread_sigmask' is inside a module-level block (entry too)
+      email.*            polymorphic struct receiver, 3-arg type(), tagged/container mix
+      typing             'StructDef' object has no attribute 'body'
+      tarfile            cannot coerce MojoBytes * to MojoList * (tarfile.py:563)
+      ipaddress          the cpp companion shapes (std::function cast, address_class arity)
+
+  No binary is produced (those walls plus the cpp shapes).
+
+* Per-module entry table (in-process, this tree): `enum` 3,010,015 B,
+  `quopri` 297,833, `re/__init__.py` 241,531, `unittest/loader.py` 368,951,
+  `os.py` ci 369,563 + cpp 40,844, `ipaddress.py` ci 2,211,041 + cpp 34,040,
+  `pprint.py` 427,676 — all COMPILED, same verdicts as the fourth/fifth
+  entries (the byte counts drift with the concurrent lanes' commits).
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile mojo/middle/infra_infer.py test_gimple.py      -> OK
+    python3 test_gimple.py                          -> 481 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    compile_to_gimple(<infra_infer.py>) (self-host proxy) -> 3,906,676 B
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function` (`mojo_list_get_boxed=2`,
+want 1), unchanged from the second entry's measurement.
+
+New regression case: `test_gimple.py::imported_issubclass_arg_is_not_inferred_a_container`
+— a sibling `issubclass_shapes.py` (`def check(cls)` that iterates `cls` and
+returns `issubclass(cls, Base)`) imported by a two-line entry, compiled through
+the imported-module path; asserts no `# ERROR: compiling imported module`, no
+`MojoList * cls`, and that the emitted signature kept `int64_t cls`.
+
+### Next wall
+
+The import-path class of wall is now empty for this closure: every remaining
+`# ERROR` line names a module whose OWN body refuses as an entry, and they are
+one-wall-each rather than shared — `namedtuple(...)` (statistics, ssl,
+selectors, unittest.util; all `COMPILE_FAIL_collections___init__`),
+`typing`'s `StructDef.body`, `email.*`, `tarfile`'s bytes/list, `signal`'s
+module-level `_wraps` (`COMPILE_FAIL_decorator_application_dropped`), and the
+`ipaddress` cpp companions. The shortest of those to close next is
+`statistics`' namedtuple-with-keyword-arguments construction, which is the same
+`namedtuple` wall five modules share.
+
+## 2026-12-02 (fifth session) — `pprint`'s `next_ent`/`ent` copy: the tagged-name rule claimed a box for a plain list iterator
+
+The fourth entry's (1). One predicate changed, in `emit_infra.tagged_next_bind_name`.
+
+### The repro and the exact failure
+
+The 12-line repro recorded by the fourth entry (`it = iter(items)`, `next_ent =
+next(it)`, then `ent = next_ent` inside a `while`), CPython prints `1 2 3`.
+Compiled, it did not produce wrong output — it produced NO output, because the
+module was refused at the second store:
+
+    internal: copy of a tagged for-loop target into 'ent' did not keep the box
+    (source 'next_ent')
+
+Raised from `emit_stmts._gen_stmt_AssignStmt`, whose invariant is:
+`tagged_next_bind_name(name)` says every store into `name` is a tagged word, so
+a store that cannot keep the box is an internal inconsistency and refused.
+
+### Root cause: the rule answered a shape question, not the tagging question
+
+`emit_infra.tagged_next_bind_name` accepted ANY `name = next(g)` whose `g` is
+bound exactly once — "so it is one generator" — and did not ask whether that
+generator's yields are TAGGED. pprint's `_format_items` (pprint.py:441-446) is
+`it = iter(items)` / `next_ent = next(it)` / `ent = next_ent`: `it` is a plain
+LIST iterator, whose element is lowered as a TYPED accessor read
+(`mojo_list_get_int` for the int repro), so nothing is boxed at all. The rule
+claimed a box for `next_ent` anyway; the store of `next(it)` never kept one
+(there was nothing to keep — it is not gated by the refusal), and the first
+COPY of the name then tripped the invariant. `pprint.py` could therefore not be
+compiled at all.
+
+### The fix
+
+`tagged_next_bind_name`'s `next(...)` arm now also requires
+`_tagged_generator_iterable(gen, v.args[0])` — the precise question
+(`_generator_api[<fn>]['mixed_slots']`), already used by `tagged_mixed_name`,
+which resolves the iterable through a local bound once to a generator CALL.
+A genuinely mixed generator keeps the rule (and its box); a plain iterator
+stops claiming one. One predicate, no new table.
+
+### Measured
+
+| probe | before | after |
+|---|---|---|
+| the 12-line repro | REFUSED (the message above) | **COMPILED** 31,962 B; emitted `ent = next_ent;` between two `int64_t` locals fed by `mojo_list_get_int` |
+| the same repro built and run | — | prints `1`, `2`, `3`, rc=0 (CPython identical) |
+| `pprint.py` | REFUSED | **COMPILED** 424,394 B (`compile_to_gimple`), and the same 424,394 B + cpp 0 B on `compile_to_gimple_with_cpp` (no coroutine companions) |
+| `enum` / `quopri` / `re/__init__.py` / `unittest/loader.py` / `os.py` / `ipaddress.py` | the fourth entry's table | byte-for-byte UNCHANGED (3,008,036 / 296,157 / 239,998 / 368,951 / ci 368,881+cpp 40,844 / ci 2,208,663+cpp 34,040) |
+| `fire.py build Lib/pprint.py` (link mode) | pprint's OWN refusal, plus the closure's | pprint is not named anywhere; the build still fails on OTHER modules (below) |
+
+Regression half: `test_gimple_generator_runner.py::run_tagged_word_bind_tests`
+— the 11 cases that pin a REAL tagged next over a mixed generator
+(`x = next(g)`, a copy `y = x` then `print(y, x)`, arithmetic on the box, `is
+None`, the cpp path) — all 11 PASS with the tightened rule.
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile mojo/backend_gimple/emit_infra.py test_gimple_runner.py   -> OK
+    python3 test_gimple.py                          -> 480 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    run_tagged_word_bind_tests()                    -> 11 passed, 0 failed
+    test_plain_list_iterator_next_copied_between_locals_matches_cpython() -> PASS
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function` (`mojo_list_get_boxed=2`,
+want 1), unchanged from the second entry's measurement and not this lane's.
+
+New regression case:
+`test_gimple_runner.py::test_plain_list_iterator_next_copied_between_locals_matches_cpython`
+— the 12-line repro plus a straight `a = next(it)` / `b = a`, compiled and RUN
+against CPython.
+
+### Correction to the fourth entry's `ipaddress` row
+
+The fourth entry said the two recorded `ipaddress` cpp errors were "GONE"
+because `compile_to_gimple_with_cpp(ipaddress.py)` succeeds. That measures cpp
+GENERATION only, and the link build compiles a different unit: `fire.py build
+pprint.py` — whose closure includes `ipaddress` — still fails g++ with exactly
+
+    invalid cast from type 'std::function<long long int()>' to type 'int64_t'
+    too many arguments to function 'int64_t ipaddress__BaseNetwork__address_class(_BaseNetwork*)'
+
+so those two cpp shapes stand, and the fourth entry's row should be read as
+"generation OK, link build still fails". The per-module numbers themselves are
+unaffected (they are all generation-level).
+
+### Two more walls the pprint link build measured (pre-existing, NOT this round's)
+
+`fire.py build Lib/pprint.py` now gets past pprint and reports exactly two
+imported-module errors from its closure:
+
+    # ERROR: compiling imported module 'enum'       — issubclass() argument 'enumeration' is not a class (statically typed MojoList *)
+    # ERROR: compiling imported module 'statistics' — cannot compile namedtuple(...) here
+
+Both modules compile standalone today (`enum.py` 3,008,036 B, `statistics.py`
+was already a documented namedtuple wall). So `enum` has a path-dependent
+failure: fine as an ENTRY, refused as an IMPORTED module — the temp_gen that
+compiles an import starts without the class/struct state the entry pipeline
+built. That is the next concrete import-floor item after this round's, and it
+is measurable without any closure (compile `enum.py` alone, then as an imported
+module of a two-line entry).
+
+### The next wall this exposed (measured, pre-existing, NOT this round's)
+
+`pprint` now COMPILES, but a heterogeneous list iterator still miscompiles at
+RUN time, and it does so with no `next()`, no copy and no tagged name involved:
+
+    def f(items):
+        for x in items:
+            print(x)
+    f([1, 'x', 2.5])        # CPython: 1 / x / 2.5; compiled: 1 / x / SIGSEGV
+
+(SIGSEGV inside `mojo_print`; the same crash happens for the `iter`/`next`
+spelling, so it predates this change.) The element accessor chosen for a list
+literal passed to an untyped parameter:
+
+| literal | accessor | slot-kinds marker |
+|---|---|---|
+| `[1, 2]` | `mojo_list_get_boxed_tagged` | yes |
+| `['a', 'b']` | `mojo_list_get_str` | no |
+| `[1.5, 2.5]` | `mojo_list_get_double` | yes |
+| `[1, 'x', 2.5]` | **`mojo_list_get_str`** | yes |
+
+i.e. `[1, 'x', 2.5]` stores KINDED slots but is read as `str`, so its int and
+double elements are read as `char *`. The fix belongs to the element-kind
+inference for a heterogeneous list literal / the for-loop read over a kinded
+list (the boxed accessor, as `[1, 2]` already gets), which is a different file
+from this round's. That is the wall `pprint`'s `_format_items` would hit at
+runtime, after everything else.
+
+### What is still NOT done, in order
+
+1. The heterogeneous-list element accessor above (pprint's runtime behaviour).
+2. `enum` as an IMPORTED module (it compiles as an entry; the temp_gen refuses
+   it) — then `statistics`' namedtuple.
+3. The `unittest` relative-import resolution (`from .case import ...` → bare
+   `case` in the imported-module path).
+4. The `ipaddress` cpp shapes (`std::function` cast, `address_class` arity,
+   plus the `char*`↔`int64_t` / `Popen*`→`int` / `.rstrip`-on-`char*` ones the
+   fourth entry measured).
+5. `TryStmt` handler/else/finally collection (measured plan in the fourth entry).
+6. Then the three async functions this doc is named for.
+
+## 2026-12-02 (fourth session) — the value read lands as a tuple; the per-module wall list re-measured (four of six are gone); `__main__` is runtime-provided
+
+Two edits, both in the import/lowering lane, plus the per-module re-measurement
+below. No full-closure run this round: the instrument is a single-module
+compile (`compile_to_gimple(..., do_imports=False)`, or
+`compile_to_gimple_with_cpp` where the module owns coroutine generators).
+
+### 1. `sys.builtin_module_names` as a VALUE (`emit_exprs._lower_MemberExpr`)
+
+The third entry's (a). The module-level prefold covers
+`_names = sys.builtin_module_names`; a bare EXPRESSION had no arm, so
+`len(sys.builtin_module_names)` / `x in sys.builtin_module_names` /
+`print(sys.builtin_module_names)` all lowered to
+`_mojo_dispatch_getattr(<bare sys marker>, "builtin_module_names")` — obj=NULL
+there, a fatal run-time `AttributeError`. The new arm sits beside the
+`sys.platform` one and reuses both existing pieces rather than adding a third
+spelling: the VALUE is `gen._eval_const(node)` (comptime's own host fold, which
+DECLINES on the self-hosted compiler because its `sys` has no such attribute —
+the arm then falls through to the previous behaviour), and the SHAPE is
+`module_shared._gmi_host_const_literal`, the same AST-literal builder the
+module-level prefold uses. It lowers through the ordinary TupleExpr path
+(list + `mojo_mark_as_tuple` + element kinds), because CPython's value IS a
+tuple.
+
+Measured on the four shapes that matter (emitted C, then the built binary):
+
+| probe | before | after |
+|---|---|---|
+| `n = len(sys.builtin_module_names); print(n > 0)` | getattr on the bare marker | tuple literal + `mojo_list_len` |
+| `print('posix' in sys.builtin_module_names)` | getattr | tuple literal + membership |
+| `print(sys.builtin_module_names)` | getattr | tuple literal |
+| `first(sys.builtin_module_names)` (passed to a function) | getattr | tuple literal |
+| `unittest/loader.py`, the whole real module (its `the_module.__name__ in sys.builtin_module_names`) | 358,391 B, **1** attribute read | 368,951 B, **0** attribute reads |
+
+`fire.py build` of the membership/len/iteration probe prints exactly CPython's
+five lines (`True`, `False`, `True`, `found posix by iteration`, `True`), rc=0.
+Before the arm the same program died with `AttributeError:
+builtin_module_names` at its first read. Real readers of the value:
+`pydoc.py:504`, `pyclbr.py:144`, `modulefinder.py:489`, `unittest/loader.py:309`.
+
+### 2. `_module_missing`: `__main__` is not a missing module (`emit_resolve`)
+
+The previous entry's Measurement 3, landed as the one-line exemption it called
+for: `find_spec('__main__')` RAISES `ValueError: __main__.__spec__ is None` for
+a script/`-c` main, and the probe's `except` read that as "missing". `pdb.py`'s
+`import __main__; __main__.__dict__...` (line 2558) is the real reader.
+`import __main__` and `from __main__ import x` compile; `import mian` still
+refuses with the same diagnostic. What the compiled runtime can do with
+`__main__`'s ATTRIBUTES is a separate, unmodelled question (there is no
+provider), so this removes a false compile-time refusal, not the runtime gap.
+(Landed and committed with the merge; `_module_missing` now answers `False` for
+`_mn == '__main__'` before it ever asks `find_spec`.)
+
+### The per-module wall list, re-measured (this tree)
+
+| module | recorded wall (second entry) | measured now |
+|---|---|---|
+| `enum.py` | `issubclass() argument 'enumeration' is not a class (statically typed MojoList *)` | **COMPILED** 3,008,036 B |
+| `quopri.py` | `cannot coerce MojoList * to MojoBytes *` (`encode_write`) | **COMPILED** 296,157 B |
+| `re/__init__.py` (3.14: a package) | `re`'s dual-kind `code` | **COMPILED** 239,998 B |
+| `unittest/loader.py` | `issubclass() argument 'testCaseClass' is not a class (MojoList *)` | **COMPILED** 368,951 B, 0 `builtin_module_names` reads |
+| `os.py` | `unable to locate module 'nt'`, then `AttributeError: builtin_module_names` | **COMPILED** whole module: ci 368,881 B + cpp 40,844 B (`compile_to_gimple_with_cpp`) |
+| `ipaddress.py` | cpp: `invalid cast from std::function<long long int()> to int64_t`, `too many arguments to address_class` | **both recorded cpp errors are GONE**; ci 2,208,663 B + cpp 34,040 B generated. The link build still fails g++ on DIFFERENT shapes — `invalid conversion from 'char*' to 'int64_t'` (2 sites), `cast from 'Popen*' to 'int' loses precision`, `request for member 'rstrip' in difflib__keep_original_ws(...)`, of non-class type `char*` — and on the two import resolutions below |
+| `pprint.py` | `internal: copy of a tagged for-loop target into 'ent' did not keep the box (source 'next_ent')` | **unchanged** |
+
+Four of the six recorded member-module walls are closed, and the two
+`ipaddress` cpp errors are closed with them. `enum`/`re`/`unittest.loader` went
+with the enum/class-table work of the concurrent lane, `quopri` with the
+container-kind work, `os` with this doc's own two rounds.
+
+`pprint` minimal repro (12 lines, `compile_to_gimple(do_imports=False)`):
+
+    def f(items):
+        it = iter(items)
+        try:
+            next_ent = next(it)
+        except StopIteration:
+            return
+        last = False
+        while not last:
+            ent = next_ent
+            try:
+                next_ent = next(it)
+            except StopIteration:
+                last = True
+            print(ent)
+    f([1, 2, 3])
+
+→ `internal: copy of a tagged for-loop target into 'ent' did not keep the box
+(source 'next_ent')`. That is `next()`'s tagged word copied between two
+ordinary locals, i.e. tagged-slot codegen (`emit_stmts`/`emit_loops`), NOT this
+lane; pprint needs it before anything else there.
+
+### The remaining import-path walls, measured by the `ipaddress` link build
+
+    # ERROR: compiling imported module 'pdb'          — pdb.py:2558 unable to locate module '__main__'  [FIXED this round]
+    # ERROR: compiling imported module '.async_case'  — unittest/async_case.py:6 unable to locate module 'case'
+    # ERROR: compiling imported module 'unittest'     — unittest/__init__.py:78 unable to locate module 'async_case'
+
+The two `unittest` lines are ONE defect: inside a package module, `from .case
+import ...` is resolved as the BARE `case` in the imported-module path, so a
+relative import loses its package anchor. That is
+`_module_candidate_paths_from` / relative-import resolution, the area the
+concurrent lane was working in (its Python-3 absolute-import rule for bare
+names, commit `650b8ce6d`); this round did not touch it, and it is why
+`unittest` cannot be part of any closure that reaches it.
+
+### (b) `TryStmt` arms: measured precisely, NOT landed
+
+The collector walks only `TryStmt.body`. Measured with
+`compile_to_gimple(..., do_imports=True)` and a missing-module import in each arm:
+
+| probe | result |
+|---|---|
+| `try: import totally_fake_module_zz` / `except ImportError: pass` | REFUSED (the body IS walked) |
+| `try: x = 1` / `except ImportError: import totally_fake_module_zz` | **COMPILED** — handler not walked |
+| `try: x = 1` / `except ImportError: from totally_fake_mod_zz import thing` | **COMPILED** |
+| `try: x = 1` / `except ImportError: pass` / `else: import totally_fake_module_zz` | **COMPILED** |
+| `try: x = 1` / `finally: import totally_fake_module_zz` | **COMPILED** |
+
+The fix is mechanical: split `TryStmt` out of the `(WhileStmt, ForStmt,
+TryStmt)` arm of `module_shared._collect_import_modules_rec` and walk
+`stmt.handlers[*].body`, `stmt.else_body`, `stmt.finally_body` — no folding,
+every arm can run. The reason it is not landed is that it ENLARGES the
+collected set for every module, and a handler-only import of a module that does
+not compile would turn a working build into a failing one. Measured on the one
+real instance in reach — `random.py`'s `except ImportError: from hashlib import
+sha512` — `hashlib.py` compiles standalone (131,995 B), so `random` would not
+newly break; a wider audit (which handler-only imports exist across the
+contextlib closure, and does each compile?) is the precondition for landing it.
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile mojo/backend_gimple/emit_exprs.py mojo/backend_gimple/emit_resolve.py \
+        test_import_missing_module_diagnostic.py test_gimple_runner.py            -> OK
+    python3 test_import_missing_module_diagnostic.py  -> all tests passed (15; 2 new)
+    python3 test_ambiguous_import_diagnostic.py       -> all tests passed (8)
+    python3 test_gimple.py                            -> 480 passed, 1 failed
+    python3 -c "import test_gimple_runner as t; t.test_sys_builtin_module_names_value_read_matches_cpython()"
+                                                      -> PASS (the new run case)
+    fire.py build of the value-read probe             -> prints CPython's five lines, rc=0
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function` (`mojo_list_get_boxed=2`,
+want 1) recorded by the second entry as the concurrent round's — its source has
+no import and no `sys` reference, and the count is unchanged from that
+measurement.
+
+New regression cases:
+`test_import_missing_module_diagnostic.py::test_builtin_module_names_value_read_is_a_tuple_literal`
+(C shape: the attribute name cannot appear; the value is a marked tuple),
+`::test_dunder_main_is_runtime_provided` (both `__main__` forms compile, a typo
+still refuses), and
+`test_gimple_runner.py::test_sys_builtin_module_names_value_read_matches_cpython`
+(compiled stdout == CPython for `len`, membership, iteration and element
+identity).
+
+### What is still NOT done, in order
+
+1. `pprint`'s tagged-local copy (not this lane; minimal repro above).
+2. The `unittest` relative-import resolution (`from .case import ...` → bare
+   `case` in the imported-module path).
+3. The cpp shapes the `ipaddress` link build still hits (`char*`↔`int64_t`,
+   `Popen*`→`int`, `.rstrip` on a `char*` receiver).
+4. `TryStmt` handler/else/finally collection (measured plan above).
+5. Then the three async functions this doc is named for.
+
 ## 2026-12-02 (third session) — `sys.builtin_module_names` folds to the host's value, and the `do_imports` closure collector is fold-aware
 
 Both walls the second entry left are closed. Three files changed:

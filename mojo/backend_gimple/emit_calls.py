@@ -174,8 +174,29 @@ def _call_has_double_star_spread(node) -> bool:
 def _callee_expected_params(gen, fname, fname_raw):
     """The C parameter types the callee `fname_raw` (emitted as `fname`)
     expects, or an empty list when nothing is known about it."""
-    # Function-local import: gimple_gen_funcs already imports this module.
+    # EXACT-SYMBOL signature from the emitted record FIRST. The declaration
+    # gcc checks this call against is the one the DEFINING unit emitted
+    # (`_emitted_sym_sigs`, keyed by the mangled symbol); every other tier
+    # below answers a NAME question, which is wrong whenever two modules in
+    # one closure define the same bare name and can be a pre-emission guess.
+    # A record miss (definition outside this closure, or not yet emitted)
+    # keeps the existing tiers untouched. No name-keyed fallback here: the
+    # lookup is the emitted symbol itself.
     import mojo.backend_gimple.emit_funcs as _ggf_eff
+    _rec = (getattr(gen, '_emitted_sym_sigs', None) or {}).get(_as_str(fname))
+    if _rec is not None:
+        _rec_pts = []
+        _rpl = _rec[1] or []
+        _rpi = 0
+        while _rpi < len(_rpl):
+            _rec_pts.append(_as_str(_rpl[_rpi]))
+            _rpi = _rpi + 1
+        return _rec_pts
+    # A sole local definition answers with its OWN ctypes — the same list its
+    # prototype/symbol were built from, immune to a foreign homonym's slot.
+    _sole_pts = _sole_local_def_params(gen, fname_raw)
+    if _sole_pts is not None:
+        return [_as_str(_p) for _p in _sole_pts]
     # For a call this module resolved to ONE of its own same-named free
     # functions, the arity/coercion contract is THAT overload's, not the
     # canonical first declaration's: `_effective_param_types(fname_raw)` reads
@@ -206,6 +227,84 @@ def _callee_expected_params(gen, fname, fname_raw):
         # not just "doesn't crash."
         expected_params = gen._KNOWN_SIGS[fname][1]
     return expected_params
+
+
+def _sole_local_def_params(gen, fname_raw: str):
+    """The parameter ctypes of the ONE top-level definition of `fname_raw` in
+    this unit, or None.
+
+    The twin of `_sole_local_def_symbol` for ARITY/coercion: a same-named
+    homonym in another module overwrites the shared name-keyed slot
+    (`func_param_types['read_known']` = the 3-parameter
+    `c_analyzer/datafiles.read_known`), so a call to the NO-ARG local
+    `read_known()` was padded to three phantom arguments:
+    `too many arguments to function '_analyzer_read_known'; expected 0,
+    have 3`. The local definition's own `_def_param_ctypes` — the exact list
+    its prototype and symbol were built from — is the authority. Overload
+    sets stay with the argument-typed chooser.
+    """
+    _ov = getattr(gen, '_local_def_overloads', None) or {}
+    _nodes = _ov.get(fname_raw)
+    if not _nodes or len(_nodes) != 1:
+        return None
+    try:
+        import mojo.backend_gimple.emit_funcs as _ggf_sole
+        return _ggf_sole._def_param_ctypes(gen, _nodes[0])
+    except Exception:
+        return None
+
+
+def _adopt_emitted_sig(gen, fname):
+    """Make this symbol's CALL SITE coerce against the definition's EMITTED
+    signature.
+
+    `_emit_call` coerces every argument against `gen.func_param_types[fname]`
+    (it is the table it falls back to after the runtime/libc signature maps),
+    so storing the recorded list there is what makes the emitted call agree
+    with the extern/prototype the same TU declares — the corpus's
+    `conflicting types` family was fixed by the record, and the call sites then
+    disagreed with the corrected declarations (measured 2026-12-03: 7
+    "passing argument ... makes integer from pointer" errors). Keyed by the
+    EXACT mangled symbol; a miss changes nothing. Returns the recorded RETURN
+    ctype (so the caller's result temp is the definition's), or None.
+
+    The list is rebuilt element by element: the record lives in a dict of
+    tuples, whose value type erases on the self-hosted path.
+    """
+    _rec = (getattr(gen, '_emitted_sym_sigs', None) or {}).get(_as_str(fname))
+    if _rec is None:
+        return None
+    _pts = []
+    _pl = _rec[1] or []
+    _i = 0
+    while _i < len(_pl):
+        _pts.append(_as_str(_pl[_i]))
+        _i = _i + 1
+    gen.func_param_types[_as_str(fname)] = _pts
+    return _as_str(_rec[0])
+
+
+def _raw_gimple_operand(gen, ctype: str, val: str) -> str:
+    """`val` as a raw-GIMPLE OPERAND: loaded into a local when it is a GLOBAL
+    DECL.
+
+    `-fgimple` rejects a cast whose operand is a file-scope VAR_DECL ("invalid
+    operand in unary operation") — and a global decl as a call operand
+    ("invalid argument to gimple call"). Both spellings the tree already had
+    to work around: `emit_exprs._note_func_value` (a function value passed to
+    `mojo_func_note`) and `_callable_value_symbol`'s variadic arm. This is the
+    third one, measured on the c-analyzer corpus: a function-valued DEFAULT
+    padded into a call that has a `**dict` spread arrives from
+    `_default_expr_to_pair` as the bare `static void * _funcptr_<sym>`
+    spelling, and the padding cast it directly —
+
+        _t10 = (int64_t)_funcptr__parse_files;   /* "invalid operand ..." */
+
+    `_ensure_local` loads the global into a temp of the SAME type (a legal
+    assignment, unlike pointer-to-integer), so the cast that follows has a
+    register for its operand. A local, a literal and a call result are
+    returned unchanged, so this adds a temp only where GIMPLE demands one."""
+    return gen._ensure_local(ctype, val)
 
 
 def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
@@ -456,7 +555,9 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
             _dct = _dv_pair[0]
             _dcv = _dv_pair[1]
             if not gimple_ctypes.TypeLattice.is_word(_dct):
-                _dcv = gen._cast('int64_t', _dcv)
+                # The default may be a function VALUE, whose pair carries the
+                # bare `_funcptr_<sym>` global (see `_raw_gimple_operand`).
+                _dcv = gen._cast('int64_t', _raw_gimple_operand(gen, _dct, _dcv))
             _val = gen._call_expr('int64_t', 'mojo_dict_pop_int',
                                   [('MojoDict *', _dvar), ('char *', _key), ('int64_t', _dcv)])
             # Cast back to expected param type if needed.
@@ -505,6 +606,327 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                 else:
                     bound[_i] = _null_default_pair(_pct)
     return bound
+
+
+def _call_splat_parts(args):
+    """`(prefix, op, operand, suffix)` for a call whose POSITIONAL argument
+    list contains exactly one `*`/`**` splat, or None when there is none or
+    more than one.
+
+    The parser puts splats INSIDE `args` as `UnaryOp(op='*'|'**')` (never in
+    `kwargs`), so `f(a, *xs, b)` is `[a, UnaryOp*, b]`. Two splats are not
+    split here: their combined arity is a function of two runtime values, and
+    the binder below only proves the arity when there is one."""
+    _at = -1
+    for _i in range(len(args or [])):
+        _a = args[_i]
+        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) in ('*', '**'):
+            if _at >= 0:
+                return None
+            _at = _i
+    if _at < 0:
+        return None
+    return (list(args[:_at]), _as_str(args[_at].op), args[_at].operand,
+            list(args[_at + 1:]))
+
+
+def _splat_element_pair(gen, lst_v: str, idx: int, pctype: str):
+    """Element `idx` of the list `lst_v`, read as the parameter C type
+    `pctype` needs: the str/double accessor for those, the int64 word
+    otherwise (`_emit_call` coerces a word to the declared pointer/scalar)."""
+    _ix = gen._new_val('int64_t', str(idx))
+    if gimple_ctypes.TypeLattice.is_cstr(pctype):
+        return ('char *', gen._rt_call('char *', 'mojo_list_get_str',
+                                       [f"{lst_v}", _ix]))
+    if gimple_ctypes.TypeLattice.is_double(pctype):
+        return ('double', gen._rt_call('double', 'mojo_list_get_double',
+                                       [f"{lst_v}", _ix]))
+    return ('int64_t', gen._rt_call('int64_t', 'mojo_list_get_int',
+                                    [f"{lst_v}", _ix]))
+
+
+def _bind_call_with_dict_splat(gen, prefix, operand, kwargs, pnames, pctypes,
+                               defaults, what: str):
+    """`C(1, **kw)` — the positional prefix, then the dict's entries bound by
+    parameter NAME, with CPython's two errors.
+
+    Values come from the dict at run time (`mojo_dict_contains` /
+    `mojo_dict_pop_*`), so the parameter list is the only static fact this
+    needs. A required parameter the dict does not carry raises CPython's
+    "missing required positional argument"; a key left over after every
+    parameter was popped raises "unexpected keyword argument" (the entry that
+    was not a parameter; the message does not name it, the TypeError does).
+    Returns None when the splat is not a dict at all."""
+    _dt, _dv = gen.lower_expr(operand)
+    _dat = gen._get_actual_type(_dt, _dv)
+    if not (gimple_ctypes.TypeLattice.is_dict(_dt)
+            or gimple_ctypes.TypeLattice.is_dict(_dat)):
+        return None
+    if not gimple_ctypes.TypeLattice.is_dict(_dt):
+        _dv = gen._cast('MojoDict *', _dv)
+    _dv = gen._ensure_local('MojoDict *', _dv)
+    # Pop from a COPY: `mojo_dict_pop_*` REMOVES the key, and the argument is
+    # the CALLER's dict — CPython's `f(**kw)` does not mutate `kw`, and the
+    # same dict is routinely passed twice (`print(C(**kw).a, C(**kw).b)`
+    # emptied it on the first call and then failed the required-argument
+    # check on the second). The function-level `**` binder copies for exactly
+    # this reason; this one did not.
+    _dv = gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_dv}"])
+    _n = len(pnames)
+    _p = len(prefix)
+    if _p > _n:
+        _emit_binding_type_error(
+            gen, '%s() takes %d positional argument%s but %d were given' % (
+                what, _n, '' if _n == 1 else 's', _p))
+        return [('int64_t', gen._new_val('int64_t', '0')) for _ in range(_n)]
+    # Explicit keywords beside the `**` splat are MERGED into the copy
+    # (CPython binds them together); a name on both sides is a TypeError.
+    # Doing the merge first makes the presence/pop/leftover rules below the
+    # single rule for both sources, which is how the function-level `**`
+    # binder does it too. Refusing the shape instead (the first version of
+    # this) turned json.py's and textwrap.py's constructors into compile
+    # errors -- both were previously reported clean.
+    for _kwi in range(len(kwargs or [])):
+        _kwp = kwargs[_kwi]
+        _kn = (_kwp[0] if isinstance(_kwp[0], str)
+               else getattr(_kwp[0], 'name', None))
+        _kns = _as_str(_kn)
+        _kidx = -1
+        for _i in range(_n):
+            if _as_str(pnames[_i]) == _kns:
+                _kidx = _i
+                break
+        if _kidx < 0:
+            _emit_binding_type_error(
+                gen, "%s() got an unexpected keyword argument '%s'" % (
+                    what, _kns))
+            continue
+        _has_kw = gen._call_expr(
+            'int', 'mojo_dict_contains',
+            [('MojoDict *', _dv), ('char *', f'"{_kns}"')])
+        _bb_dup = gen._new_bb()
+        _bb_kw = gen._new_bb()
+        gen._cond_goto(_has_kw, _bb_dup, _bb_kw)
+        gen._emit_label(_bb_dup)
+        _emit_binding_type_error(
+            gen, "%s() got multiple values for argument '%s'" % (what, _kns))
+        gen._emit_label(_bb_kw)
+        _kvt, _kvv = gen.lower_expr(_kwp[1])
+        # `_rt_void` takes the runtime call's VALUE strings (its own
+        # `_repr_fix_args` re-types scalars from the headers); the
+        # `(ctype, value)` pair spelling belongs to `gen._call_expr`.
+        if gimple_ctypes.TypeLattice.is_cstr(_kvt):
+            gen._rt_void('mojo_dict_set_str',
+                         [f"{_dv}", f'"{_kns}"', _kvv])
+        elif gimple_ctypes.TypeLattice.is_double(_kvt):
+            gen._rt_void('mojo_dict_set_double',
+                         [f"{_dv}", f'"{_kns}"', _kvv])
+        else:
+            _kwv = (_kvv if gimple_ctypes.TypeLattice.is_word(_kvt)
+                    else gen._cast(
+                        'int64_t', _raw_gimple_operand(gen, _kvt, _kvv)))
+            gen._rt_void('mojo_dict_set_int',
+                         [f"{_dv}", f'"{_kns}"', _kwv])
+    _bound = [None] * _n
+    for _i in range(_p):
+        _bound[_i] = gen.lower_expr(prefix[_i])
+    for _i in range(_p, _n):
+        _pn = _as_str(pnames[_i])
+        _pct = _as_str(pctypes[_i])
+        # Presence first: a required parameter the dict lacks must raise, not
+        # receive the null default (`_null_default_pair`) silently.
+        if (defaults or {}).get(_pn) is None:
+            _has = gen._call_expr('int', 'mojo_dict_contains',
+                                  [('MojoDict *', _dv), ('char *', f'"{_pn}"')])
+            _bb_bad = gen._new_bb()
+            _bb_ok = gen._new_bb()
+            gen._cond_goto(_has, _bb_ok, _bb_bad)
+            gen._emit_label(_bb_bad)
+            _emit_binding_type_error(
+                gen, "%s() missing 1 required positional argument: '%s'" % (
+                    what, _pn))
+            gen._emit_label(_bb_ok)
+        if gimple_ctypes.TypeLattice.is_cstr(_pct):
+            _dv2 = gen._call_expr('char *', 'mojo_dict_pop_str',
+                                  [('MojoDict *', _dv), ('char *', f'"{_pn}"'),
+                                   ('char *', '0')])
+            _bound[_i] = ('char *', _dv2)
+        elif gimple_ctypes.TypeLattice.is_double(_pct):
+            _dv2 = gen._call_expr('double', 'mojo_dict_pop_double',
+                                  [('MojoDict *', _dv), ('char *', f'"{_pn}"'),
+                                   ('double', '0.0')])
+            _bound[_i] = ('double', _dv2)
+        else:
+            _dv2 = gen._call_expr('int64_t', 'mojo_dict_pop_int',
+                                  [('MojoDict *', _dv), ('char *', f'"{_pn}"'),
+                                   ('int64_t', '0')])
+            _bound[_i] = ('int64_t', _dv2)
+    # Every parameter was popped: a key still in the dict is not a parameter.
+    _left = gen._rt_call('int64_t', 'mojo_dict_len', [f"{_dv}"])
+    _zero = gen._new_val('int64_t', '0')
+    _has_left = gen._cmp(_left, '!=', _zero)
+    _bb_u = gen._new_bb()
+    _bb_done = gen._new_bb()
+    gen._cond_goto(_has_left, _bb_u, _bb_done)
+    gen._emit_label(_bb_u)
+    _emit_binding_type_error(
+        gen, '%s() got an unexpected keyword argument' % what)
+    gen._emit_label(_bb_done)
+    return _bound
+
+
+def _bind_call_with_star_splat(gen, args, kwargs, pnames, pctypes, defaults,
+                               what: str):
+    """Arg pairs for a call whose positional list carries ONE `*iterable`
+    splat, bound to the callee's KNOWN parameter list (`pnames`/`pctypes`), or
+    None when this cannot bind it safely.
+
+    Why this exists: the ordinary path lowers a `*xs` argument as the
+    iterable VALUE, so `C(*[1,2])` on a two-field class called
+    `C___init__(c, xs, 0)` — the list bound to `a`, `b` padded with 0. A
+    silent wrong answer for every class (measured before this; CPython prints
+    `1 2`).
+
+    Two shapes, both with CPython's binding rules and its TypeError:
+
+    * a LITERAL list/tuple splat — the arity is a compile-time fact, so the
+      elements are expanded into the positional slots and every error
+      (too many, unexpected keyword, duplicate, missing) is decided here;
+    * any other iterable — the arity is a runtime value, so the length is
+      checked against the slots the splat must fill (`mojo_list_len` ==
+      nparams - fixed) with a real catchable `TypeError` on a mismatch, and
+      each element is read with the accessor its parameter type needs.
+      A keyword argument beside a RUNTIME splat is refused: whether it
+      duplicates a splat-filled slot depends on the splat's length, and this
+      binder does not emit the per-slot dynamic decision (`f(*[], x=1)` must
+      bind `x`, `f(*[1], x=1)` must raise).
+
+    Returns None (the caller keeps its old path) only when the shape is not
+    a splice this binder can judge: no splat, a `**` splat, an unknown or
+    vararg parameter list."""
+    _parts = _call_splat_parts(args)
+    if _parts is None:
+        return None
+    _prefix, _op, _operand, _suffix = _parts
+    if _op == '**':
+        return _bind_call_with_dict_splat(
+            gen, _prefix, _operand, kwargs, pnames, pctypes, defaults, what)
+    if _op != '*':
+        return None
+    if not pnames or not pctypes or len(pnames) != len(pctypes):
+        return None
+    for _pn in pnames:
+        _p = _as_str(_pn)
+        if _p.startswith('*'):
+            return None          # a `*args`/`**kwargs` pack owns the surplus
+    _n = len(pnames)
+    _p = len(_prefix)
+    _s = len(_suffix)
+    _bound = [None] * _n
+
+    if isinstance(_operand, (ListExpr, TupleExpr)):
+        _nodes = _prefix + list(_operand.elements) + _suffix
+        if len(_nodes) > _n:
+            _emit_binding_type_error(
+                gen, '%s() takes %d positional argument%s but %d were given' % (
+                    what, _n, '' if _n == 1 else 's', len(_nodes)))
+            return [('int64_t', gen._new_val('int64_t', '0')) for _ in range(_n)]
+        for _i, _a in enumerate(_nodes):
+            _bound[_i] = gen.lower_expr(_a)
+        _splat_fills = []        # no runtime middle slots in the literal arm
+    else:
+        if kwargs:
+            raise RuntimeError(
+                'cannot compile module: a call to %s with a `*` splat of a '
+                'non-literal iterable AND keyword arguments cannot be bound '
+                'statically: whether a keyword duplicates a splat-filled slot '
+                'depends on the splat\'s length' % what)
+        if _p + _s > _n:
+            _emit_binding_type_error(
+                gen, '%s() takes %d positional argument%s but at least %d '
+                'were given' % (what, _n, '' if _n == 1 else 's', _p + _s))
+            return [('int64_t', gen._new_val('int64_t', '0')) for _ in range(_n)]
+        _expect = _n - _p - _s
+        _lt, _lv = gen.lower_expr(_operand)
+        # A tuple lowers to a real `MojoList *` in this codegen (marked as a
+        # tuple), so `is_list` is the one predicate for both spellings. The
+        # operand is often a WORD slot rather than a `MojoList *` — a module
+        # global's declared type is `int64_t` (`xs = [1, 2]`), and so is an
+        # unannotated parameter — so the recorded ACTUAL type is asked too,
+        # and the word is cast to the list pointer the runtime calls take.
+        _lat = gen._get_actual_type(_lt, _lv)
+        if gimple_ctypes.TypeLattice.is_list(_lat):
+            _lv = gen._cast('MojoList *', _lv)
+        elif not gimple_ctypes.TypeLattice.is_list(_lt):
+            return None          # a non-list iterable keeps its own handling
+        _lv = gen._ensure_local(_lt, _lv)
+        _nlen = gen._rt_call('int64_t', 'mojo_list_len', [f"{_lv}"])
+        _exp_v = gen._new_val('int64_t', str(_expect))
+        _bb_bad = gen._new_bb()
+        _bb_ok = gen._new_bb()
+        _cmp = gen._cmp(_nlen, '!=', _exp_v)
+        gen._cond_goto(_cmp, _bb_bad, _bb_ok)
+        gen._emit_label(_bb_bad)
+        _tot = gen._binop('int64_t', _nlen, '+',
+                          gen._new_val('int64_t', str(_p + _s)))
+        _tot_s = gen._rt_call('char *', 'mojo_cstr_or_int_str', [f"{_tot}"])
+        _m1 = gen._rt_call(
+            'char *', 'mojo_str_cat',
+            [gen._intern_string(gimple_ctypes._c_escape(
+                '%s() takes %d positional argument%s but ' % (
+                    what, _n, '' if _n == 1 else 's'))), _tot_s])
+        _msg = gen._rt_call('char *', 'mojo_str_cat',
+                            [_m1, gen._intern_string(' were given')])
+        gen._emit_call('void', '', 'mojo_raise_type_error', [('char *', _msg)])
+        gen._emit_label(_bb_ok)
+        for _i, _a in enumerate(_prefix):
+            _bound[_i] = gen.lower_expr(_a)
+        for _j in range(_s):
+            _bound[_n - _s + _j] = gen.lower_expr(_suffix[_j])
+        for _j in range(_expect):
+            _bound[_p + _j] = _splat_element_pair(
+                gen, _lv, _j, _as_str(pctypes[_p + _j]))
+        _splat_fills = list(range(_p, _p + _expect))
+
+    # Keyword arguments, by NAME, with CPython's two errors.
+    for _kn, _kv in (kwargs or []):
+        _ks = _as_str(_kn)
+        _ki = -1
+        for _i in range(_n):
+            if _as_str(pnames[_i]) == _ks:
+                _ki = _i
+                break
+        if _ki < 0:
+            _emit_binding_type_error(
+                gen, "%s() got an unexpected keyword argument '%s'" % (what, _ks))
+            continue
+        if _ki in _splat_fills or _bound[_ki] is not None:
+            _emit_binding_type_error(
+                gen, "%s() got multiple values for argument '%s'" % (what, _ks))
+            continue
+        _bound[_ki] = gen.lower_expr(_kv)
+
+    # Anything still unbound is a real default or a missing-argument error.
+    _missing = []
+    for _i in range(_n):
+        if _bound[_i] is not None:
+            continue
+        _dn = _as_str(pnames[_i])
+        _dflt = (defaults or {}).get(_dn)
+        if _dflt is not None:
+            _bound[_i] = gen._default_expr_to_pair(
+                _dflt, param_ctype=_as_str(pctypes[_i]))
+        else:
+            _missing.append(_dn)
+    if _missing:
+        _emit_binding_type_error(
+            gen, '%s() missing %d required positional argument%s: %s' % (
+                what, len(_missing), '' if len(_missing) == 1 else 's',
+                ', '.join(repr(_m) for _m in _missing)))
+        for _i in range(_n):
+            if _bound[_i] is None:
+                _bound[_i] = _null_default_pair(_as_str(pctypes[_i]))
+    return [_bound[_i] for _i in range(_n)]
 
 
 def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
@@ -5902,8 +6324,8 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         if gen.emit_entry_points:
             fname_raw = '_gimple_main'
         else:
-            _mod_id = gen.module_name.replace('.', '_').replace('-', '_') if gen.module_name else ''
-            fname_raw = f"_{_mod_id}_main" if _mod_id else '_lib_main'
+            import mojo.backend_gimple.emit_funcs as _ggf_ownmain
+            fname_raw = _ggf_ownmain._module_main_symbol(gen.module_name)
         # _lower_named_call's missing-arg padding (below, via
         # self.func_param_types.get(fname_raw, [])) looks up the
         # RENAMED symbol, but _collect_function_param_types registered
@@ -10401,7 +10823,19 @@ def _pack_closure_star_slots(gen, ci, node: gimple_ctypes.CallExpr, arg_pairs: l
 
 
 def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
-    lifted   = f'{gen.current_func_name}_{fname_raw}'
+    # The REGISTERED closure's lifted name, not a fresh composition: the name
+    # now carries its DEFINING module's tag (`closures.closure_lift_tag`), so
+    # `f'{current_func_name}_{fname_raw}'` spelled an untagged symbol the
+    # definition never emits — measured by `test_ambiguous_import_diagnostic`'s
+    # `test_lifted_closure_sees_enclosing_function_import`: the body called
+    # `outer_inner ()` while the definition was `imports_main_outer_inner`.
+    # The registry is keyed by the enclosing function name and holds the SAME
+    # `ClosureInfo` the definition and prototype were emitted from.
+    _ci_here = (gen._all_closures.get(gen.current_func_name, {}) or {}).get(fname_raw)
+    if _ci_here is not None:
+        lifted = _as_str(_ci_here.lifted_name)
+    else:
+        lifted = f'{gen.current_func_name}_{fname_raw}'
     env_var  = gen._closure_envs[fname_raw]
     ret_type = gen.func_return_types.get(lifted, 'int64_t')
     arg_pairs = [gen.lower_expr(a) for a in node.args]
@@ -10416,7 +10850,6 @@ def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tu
     # non-null pointer -> truthy in the self-hosted backend, so a bare
     # check wrongly prepended an empty env arg (`outer_inner (, x)`).
     _has_env = len(env_var) > 0
-    _ci_here = (gen._all_closures.get(gen.current_func_name, {}) or {}).get(fname_raw)
     if _ci_here is not None:
         arg_pairs = _bind_closure_kwargs(gen, _ci_here, node, arg_pairs)
         arg_pairs = _pack_closure_star_slots(gen, _ci_here, node, arg_pairs)
@@ -14126,6 +14559,30 @@ def _local_overload_call_symbol(gen, fname_raw: str, node: gimple_ctypes.CallExp
     return _choose_overload_symbol(gen, fname_raw, node, nodes, None)
 
 
+def _sole_local_def_symbol(gen, fname_raw: str):
+    """The emitted symbol of the ONE top-level definition of `fname_raw` in
+    this unit, or None.
+
+    `_func_csym(name)` hashes `_overload_suffix(name)`, a NAME-keyed answer: a
+    homonym in another module (c_analyzer/datafiles.read_known(infile,
+    extracolumns, relroot) vs cpython/_analyzer.read_known()) overwrites the
+    shared param slot, so a call inside the NO-ARG definition's own module
+    hashed the OTHER signature's suffix and emitted
+    `_analyzer_read_known_dd0393` against the definition's
+    `_analyzer_read_known` — `implicit declaration of function ...; did you
+    mean '_analyzer_read_known'?`. `_def_sym_by_id` is the map the definition,
+    its prototype and `func_return_types` were built from, so a call that
+    resolves through it names the SAME symbol by construction (single-def
+    names only; an overload set goes through the argument-typed chooser).
+    """
+    _ov = getattr(gen, '_local_def_overloads', None) or {}
+    _nodes = _ov.get(fname_raw)
+    if not _nodes or len(_nodes) != 1:
+        return None
+    _sym = (getattr(gen, '_def_sym_by_id', None) or {}).get(id(_nodes[0]))
+    return _as_str(_sym) if _sym else None
+
+
 def _imported_overload_home_module(gen, fname_raw: str):
     """The ABSOLUTE module that DEFINES the overloads a `from <module> import <fname_raw>`
     statement of this module names (a relative import such as `from ._macos import f` is
@@ -14518,6 +14975,10 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # module locally binds the name.
     _over_sym = _local_overload_call_symbol(gen, fname_raw, node)
     if _over_sym is None:
+        # A sole local definition: name the symbol its own emitter chose, not
+        # the name-keyed suffix a foreign homonym may have poisoned.
+        _over_sym = _sole_local_def_symbol(gen, fname_raw)
+    if _over_sym is None:
         _over_sym = _imported_overload_call_symbol(gen, fname_raw, node)
     if _over_sym:
         fname = _over_sym
@@ -14560,6 +15021,23 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     else:
         # _func_csym applies the same overload suffix the definition used.
         fname = gen.BUILTIN_VALUE_MAP.get(fname_raw, gen._func_csym(fname_raw))
+    if _as_str(fname_raw) == 'main' and fname == 'main':
+        # A function whose REAL name is `main`, defined in an imported module:
+        # `gen_func` emits it under `_<module>_main` (see
+        # `_module_main_symbol`), while `_func_csym` pins `main` unmangled, so
+        # this call site used to emit a bare `main (…)` no unit declares —
+        # measured `implicit declaration of function 'main'` for
+        # `from helper import main; main(7)`. An ALIAS to `main`
+        # (`from X import Y as main`) has `original_name != 'main'` and keeps
+        # the `_unresolved_import_main` branch below.
+        import mojo.backend_gimple.emit_funcs as _ggf_mainsym
+        _imp_main = _ggf_mainsym.imported_main_symbol(gen, 'main')
+        if _imp_main:
+            fname = _imp_main
+        elif getattr(gen, 'emit_entry_points', False) and 'main' in gen.func_return_types:
+            # THIS module defines `main` and emits the C entry point; the
+            # definition was renamed to `_gimple_main` (`gen_func`).
+            fname = '_gimple_main'
     if fname == 'main' and fname_raw in gen._unresolved_import_aliases:
         # See bugs/hard/CODEGEN_aliased_external_import_no_backing_
         # symbol.md: `from X import Y as main; main()` — 'main' is kept
@@ -14604,8 +15082,14 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # choice for a name only one module defines — there the two agree.
     # Nothing consults the bare slot before this that a per-definition answer
     # would contradict, so the whole correction is this one lookup order.
-    ret_type = gen.func_return_types.get(
-        fname, gen.func_return_types.get(fname_raw, 'int64_t'))
+    _adopted_ret = _adopt_emitted_sig(gen, fname)
+    if _adopted_ret is not None:
+        # The definition's emitted return type — the same declaration the
+        # extern/prototype now uses. A miss keeps the established lookup.
+        ret_type = _adopted_ret
+    else:
+        ret_type = gen.func_return_types.get(
+            fname, gen.func_return_types.get(fname_raw, 'int64_t'))
 
     # Self-host hardcoded functions declared via concrete prototypes in
     # gen_module's `_is_selfhost_file` block.  Their return types are not
@@ -15596,6 +16080,31 @@ def _lower_struct_constructor(gen, struct_name: str,
     # (see `_emit_call`'s `arg_nodes`).
     _arg_nodes = [None] + list(args) if args else None
     _init_candidates = gen._struct_method_signatures.get(_sms_key(struct_name, '__init__'))
+    # A `*iterable` splat: the field list is known from the struct's own
+    # `__init__` signature, so bind the iterable's elements to it (see
+    # `_bind_call_with_star_splat`). Resolved BEFORE `_resolve_overload`,
+    # whose arity test cannot see through a splat (its length is a runtime
+    # value), which is how the splat used to fall to the single-signature
+    # path and pass the LIST as field 0 with the rest padded to 0.
+    if _init_candidates and len(_init_candidates) == 1 \
+            and not _init_candidates[0].get('has_varargs'):
+        _splat_cand = _init_candidates[0]
+        _splat_pairs = _bind_call_with_star_splat(
+            gen, args, kwargs, list(_splat_cand.get('param_names') or []),
+            list(_splat_cand.get('param_ctypes') or []),
+            gen._struct_init_defaults.get(struct_name, {}),
+            what=_as_str(struct_name))
+        if _splat_pairs is not None:
+            init_fname = gen._struct_method_csym(
+                struct_name, '__init__', _splat_cand['overload_id'])
+            _iinit = _as_str(struct_name) + '___init__'
+            if (getattr(gen, '_param_box_names', None) or {}).get(_iinit):
+                _splat_pairs = ginf._box_param_call_args(
+                    gen, _iinit, _splat_pairs, list(args), kwargs,
+                    (getattr(gen, '_method_param_names', None) or {}).get(_iinit))
+            gen._emit_call('void', '', init_fname,
+                           [(f"{struct_name} *", t)] + _splat_pairs, _arg_nodes)
+            return ctype, t
     if _init_candidates:
         _chosen = gen._resolve_overload(_init_candidates, args, kwargs)
         if _chosen is not None:

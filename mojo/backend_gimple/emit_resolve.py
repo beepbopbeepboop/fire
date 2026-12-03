@@ -239,8 +239,38 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
     # matching search_dirs walk), then CWD and its parent, and only
     # then this repo's own installation directory as a last resort.
     search_dirs = list(gen._extra_search_paths)
+    # Python 3 ABSOLUTE-import rule for a BARE name: a module inside a PACKAGE
+    # does NOT search its own package directory — `import logging` in
+    # `c_common/scriptutil.py` is the stdlib/installed `logging`, never the
+    # sibling `c_common/logging.py` (that one is only reachable as
+    # `c_common.logging`). Searching the importer's directory here compiled the
+    # sibling under the BARE module name, so its own `import logging` became a
+    # re-entrant self-import that the cycle guard skips, leaving module word 0 —
+    # the c-analyzer's startup `AttributeError: getLogger`
+    # (`_logging_toplevel` was `#line 9 .../c_common/logging.py`). Kept for:
+    #   * RELATIVE imports (handled above, before this line); and
+    #   * a FLAT importer (its directory has no `__init__.py`) — that is
+    #     Python's script-directory behaviour this compiler has always
+    #     supported (BUG-2026-014's sibling `parser.mojo`); and
+    #   * the entry script's own directory, which IS sys.path[0] for every
+    #     module of the program (`gen._entry_dir`).
+    # Only the importer's OWN directory is dropped; the bounded ANCESTOR walk
+    # below is kept for every importer, because it is what reaches a package
+    # ROOT for a dotted absolute import from a nested package member (the
+    # `Lib/ctypes/macholib/dyld.py` case in the comment below).
+    _entry_dir = getattr(gen, '_entry_dir', '') or ''
+    _importer_packaged = False
     if importer_dir:
-        search_dirs.append(importer_dir)
+        _importer_packaged = gimple_ctypes.os.path.exists(
+            gimple_ctypes.os.path.join(importer_dir, '__init__.py'))
+    _skip_importer_scope = bool(
+        importer_dir) and _importer_packaged and (
+            not _entry_dir
+            or gimple_ctypes.os.path.abspath(importer_dir)
+            != gimple_ctypes.os.path.abspath(_entry_dir))
+    if importer_dir:
+        if not _skip_importer_scope:
+            search_dirs.append(importer_dir)
         _anc = gimple_ctypes.os.path.dirname(importer_dir)
         for _ in range(6):
             if not _anc or _anc == '/':   # os.path.sep — opaque on the compiled path
@@ -250,6 +280,8 @@ def _module_candidate_paths_from(gen, module_name: str, _importer) -> list:
             if _parent == _anc:
                 break
             _anc = _parent
+    if _entry_dir and _entry_dir not in search_dirs:
+        search_dirs.append(_entry_dir)
     search_dirs += ['.', '..', script_dir]
     # A CPython source checkout's `Lib/`, when the IMPORTING FILE is inside one.
     # Appended LAST on purpose: every directory above it is more specific — the
@@ -388,31 +420,57 @@ def _module_missing(gen, module_name: str) -> bool:
     """True when `module_name` is neither importable as a real Python module
     nor resolvable to a source file on the compiler's search path. A missing
     module is a compile-time error (modular: `error: unable to locate module
-    'X'`), not something to silently skipped."""
+    'X'`), not something to silently skipped.
+
+    `module_name` may be a RELATIVE spelling (`._regexes`): the source probe
+    must receive it verbatim (that is what anchors it at the importing
+    package), while the host-importability checks use the stripped suffix —
+    `find_spec('._regexes')` is not a thing. This used to strip the dots for
+    BOTH, so a valid `from ._regexes import X` was checked as the ABSOLUTE
+    `_regexes`; that only ever passed because the resolver searched the
+    importer's own package directory, which Python-3 absolute-import
+    semantics (correctly) no longer do — measured as the c-analyzer build's
+    `unable to locate module '_regexes'`."""
+    _dots = len(module_name or '') - len((module_name or '').lstrip('.'))
     _mn = (module_name or '').lstrip('.')
     if not _mn:
         return False
-    import importlib.util as _ilu
-    try:
-        if _ilu.find_spec(_mn) is not None:
-            return False
-    except Exception:
-        pass
+    if _mn == '__main__':
+        # The running program's own module always exists. `find_spec` cannot
+        # be asked: for a script or `-c` main CPython raises
+        # `ValueError: __main__.__spec__ is None`, and the `except` below read
+        # that as "missing" — measured on `pdb.py:2558`
+        # (`import __main__; __main__.__dict__...`), a real module the runtime
+        # always has, the same class as `sys`/`posix` which pass this check.
+        # What the compiled runtime can DO with `__main__`'s attributes is a
+        # separate (unmodelled) question; refusing the import at compile time
+        # is simply the wrong answer to "does this module exist".
+        return False
+    if not _dots:
+        # Host-importability is a question about an ABSOLUTE name only.
+        import importlib.util as _ilu
+        try:
+            if _ilu.find_spec(_mn) is not None:
+                return False
+        except Exception:
+            pass
     # A sibling/source module on the compiler's search path (the same
-    # resolution `_compile_imported_module` uses).
+    # resolution `_compile_imported_module` uses). The ORIGINAL spelling:
+    # a relative name resolves against the importing file's package.
     try:
-        if gen._submodule_source_path(_mn):
+        if gen._submodule_source_path(module_name):
             return False
     except Exception:
         pass
-    # A dotted name may be a symbol inside its parent package, not a module;
-    # only the leaf is missing when the parent resolves.
-    try:
-        import imports as _imp
-        if _imp.resolve(_mn).source:
-            return False
-    except Exception:
-        pass
+    if not _dots:
+        # A dotted name may be a symbol inside its parent package, not a
+        # module; only the leaf is missing when the parent resolves.
+        try:
+            import imports as _imp
+            if _imp.resolve(_mn).source:
+                return False
+        except Exception:
+            pass
     # LAST, and only after every real resolution above came back empty: a name
     # only SOME platform's CPython build provides is not a typo. `os.py` does
     # `import nt` in its `elif 'nt' in _names:` arm and
@@ -444,13 +502,17 @@ def _raise_missing_module(gen, module_name: str, loc=None):
     wrong-case root (`from TEST_BINARY_PACKAGE.inner1 import x`) reports
     `TEST_BINARY_PACKAGE`.
     """
-    _mn = (module_name or '').lstrip('.')
-    if not _module_missing(gen, _mn):
+    _dots = len(module_name or '') - len((module_name or '').lstrip('.'))
+    _mn = (module_name or '')[_dots:]
+    if not _module_missing(gen, module_name):
         return
     _leaf = _mn
     _parts = _mn.split('.')
     for _i in range(1, len(_parts) + 1):
-        if _module_missing(gen, '.'.join(_parts[:_i])):
+        # Probe with the DEPTH DOTS kept: a relative import's source exists
+        # relative to the importer, and `_module_missing` resolves it by the
+        # spelling it is given.
+        if _module_missing(gen, '.' * _dots + '.'.join(_parts[:_i])):
             _leaf = _parts[_i - 1]
             break
     _fn = getattr(gen, '_current_filename', '') or ''
@@ -971,6 +1033,11 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # self-hosted `mojoc fire.py --dump-full` run vs the real
                 # absolute path on the next, for the identical invocation.
                 temp_gen._current_filename = _abspath  # Set filename for #line directives
+                # The ROOT entry's directory (sys.path[0] for the whole
+                # compile), not this module's: `_module_candidate_paths_from`
+                # consults it to decide whether a packaged importer may search
+                # its own directory (it may not — see the rule there).
+                temp_gen._entry_dir = getattr(gen, '_entry_dir', '')
                 # Record which FILE this module's statements really came
                 # from, on the SHARED gen (and hand the same dict to the
                 # temp_gen), so an ancestor that later re-emits one of
@@ -1069,6 +1136,13 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # halves of one method symbol can only agree through a store
                 # that is shared by reference for the whole program compile.
                 temp_gen._home_struct_method_sigs = gen._home_struct_method_sigs
+                # The SYMBOL-keyed emitted-signature record (see its
+                # declaration): the importer's extern pass and a sibling
+                # unit's duplicate closure prototype must read the
+                # declaration the DEFINING unit actually emitted, and the two
+                # halves live in different temp_gens of one whole-program
+                # compile.
+                temp_gen._emitted_sym_sigs = gen._emitted_sym_sigs
                 # The type solver's state, shared by reference (see GimpleGen.__init__).
                 temp_gen._tsolve = gen._tsolve
                 temp_gen._qualifier_paths = gen._qualifier_paths

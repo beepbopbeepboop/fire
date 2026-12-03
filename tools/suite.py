@@ -4674,6 +4674,46 @@ test('sync-restart-guards', [PY, 'tools/test_sync_restart_guards.py'], mem='tiny
      desc='registered by the estate audit (every test file runs)')
 test('enum-desugar', [PY, 'test_enum_desugar.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
+test('python3-absolute-imports', [PY, 'test_import_python3_absolute.py'], mem='tiny',
+     desc='a packaged importer does not search its own directory for a bare import; '
+          'flat, entry-dir and relative imports still resolve')
+test('import-relative-signature', [PY, 'test_import_relative_signature.py'], mem='tiny',
+     desc='a relative sibling import keeps the definition\'s char * first parameter '
+          '(one canonical module name and one committed signature per file)')
+test('logging-shim', [PY, 'test_logging_shim.py'], mem='tiny',
+     desc='the logging runtime shim: level gating, stderr warnings/errors, '
+          'constants and the empty handler list')
+test('classattr-module-reader', [PY, 'test_classattr_module_reader.py'], mem='tiny',
+     desc='an imported module reads its own classes\' body attributes through a '
+          'class object (one classattr reader per module)')
+test('classattr-comprehension', [PY, 'test_classattr_comprehension.py'], mem='tiny',
+     desc='a class-body attribute keeps its real C type inside a '
+          'comprehension (int word vs char *, list and dict spellings)')
+test('unpack-length-error', [PY, 'test_unpack_length_error.py'], mem='tiny',
+     desc='a too-short/too-long tuple unpack raises ValueError with CPython\'s '
+          'wording, not IndexError (the opaque-word unpack guard)')
+test('cpp-callable-c-signature', [PY, 'test_cpp_callable_c_signature.py'], mem='tiny',
+     desc='a callable-valued default is an int64_t word in C output and the '
+          'std::function spelling survives only as string data')
+test('closure-return-extern', [PY, 'test_closure_return_extern.py'], mem='tiny',
+     desc='a closure-returning function imported from a sibling is declared '
+          'once, with the definition\'s return/parameter shape')
+test('coroutine-decl-agreement', [PY, 'test_coroutine_decl_agreement.py'], mem='tiny',
+     desc='a stack-switch generator body with a qualified self struct has ONE '
+          'declaration across the prototype and the trampoline extern')
+test('relative-compiled-module-global', [PY, 'test_relative_compiled_module_global.py'], mem='tiny',
+     desc='a module compiled under a relative name is read back through the '
+          'globals struct it was registered under (path identity, not basename)')
+test('imported-main-call', [PY, 'test_imported_main_call.py'], mem='tiny',
+     desc='a call to an imported function whose real name is `main` names the '
+          '`_<module>_main` symbol its definition was emitted under')
+test('closure-symbol-identity', [PY, 'test_closure_symbol_identity.py'], mem='tiny',
+     desc='a lifted closure\'s symbol carries its DEFINING module (two modules\' '
+          'same-named closures differ; one closure via two spellings is emitted once)')
+test('cpp-companion-word-slots', [PY, 'test_cpp_companion_word_slots.py'], mem='tiny',
+     desc='the C++ companion unit\'s word slots compile: a word lambda gets an '
+          'exact void* conversion (no ambiguous cast) and a word stored into a '
+          'pointer slot reinterprets through intptr_t')
 test('linked-list-hash-step1', [PY, 'test_linked_list_hash_step1.py'], mem='tiny',
      desc='registered by the estate audit (every test file runs)')
 
@@ -5083,7 +5123,7 @@ test('mojoc-implicit-default-conformance',
 
 BUCKETS = {
     # The everyday green gate — parallel, no exclusive members, minutes.
-    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'linked-list-hash-step1', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
+    'check': ['ambiguous-import-diagnostic', 'attr-error-messages', 'backtick-import-literals', 'bootstrap-hotspots', 'compile-linked-result', 'comptime-assert-diagnostic', 'comptime-dtype-diagnostic', 'constrained-diagnostic', 'defaulted-trait-method-conformance-diagnostic', 'dict-none-key', 'downcast-witness-diagnostic', 'floatliteral-special', 'foreign-callable-lambda-default', 'implicit-string-concat', 'import-missing-module-diagnostic', 'lexer-double-slash-operator', 'linked-list-link-symbols', 'linked-list-struct-element-step4', 'linked-list-struct-element-step4b', 'linked-list-struct-element-step4c', 'module-loader-stdlib', 'mro', 'out-param-return-type-diagnostic', 'parser-param-for', 'python315-free-threaded-abi', 'python315-frozendict', 'python315-sentinel', 'qualified-member-no-leak', 'reg-conditional-conformance-synthesis-diagnostic', 'reg-formal-ast-bridge-two-arg', 'selfhost-debug-flag', 'selfhost-moduleloader-method-symbols', 'sys-utf8-default-encoding', 'trait-requirement-evidence-diagnostic', 'tuple-enumerate-var-refinement', 'unpacking-in-comprehensions', 'where-clause-call-site-diagnostic', 'modular', 'enum-desugar', 'python3-absolute-imports', 'import-relative-signature', 'logging-shim', 'classattr-module-reader', 'classattr-comprehension', 'unpack-length-error', 'cpp-callable-c-signature', 'closure-return-extern', 'coroutine-decl-agreement', 'relative-compiled-module-global', 'imported-main-call', 'closure-symbol-identity', 'cpp-companion-word-slots', 'linked-list-hash-step1', 'gimple', 'runner', 'modcache', 'selfhost', 'runtimediff',
 
               'reg-conditional-conformance-candidate-diagnostic',
               'interp-tokenizer-oracle',

@@ -16177,6 +16177,7 @@ def main():
                   test_dict_get_unknown_domain_into_a_list_local,
                   test_none_dict_slot_read_is_none,
                   test_none_list_search_sees_kinds,
+                  test_textwrap_indent_matches_cpython,
                   test_textwrap_dedent_matches_cpython,
                   test_mixed_return_none_string_and_set_arms,
                   test_none_held_in_local_with_if_join_is_none_needle,
@@ -17353,6 +17354,43 @@ def main():
     print(d["a"] == 0)
     print(d["e"])
 main()
+""")
+
+
+def test_textwrap_indent_matches_cpython():
+    """`textwrap.indent` is the sibling runtime helper of `dedent` above (same reason: the
+    module is not compiled into the binary). `Tools/c-analyzer/c_parser/_regexes.py` calls it
+    at import — `text = textwrap.indent(text, indent)` — and with no arm the call fell to the
+    unresolved-module stub, so the next read off `text` raised `AttributeError: indent` at
+    startup. The corpus is the default predicate's corners: a blank and a whitespace-only line
+    are NOT prefixed, `\\r\\n` is one terminator, a missing trailing newline still prefixes the
+    last line, empty and all-blank inputs, an empty prefix, and the `'    ' * level` spelling
+    the c-analyzer uses."""
+    test_gimple_matches_cpython("gimple_textwrap_indent_matches_cpython", r"""
+import textwrap
+
+def indent(text, prefix):
+    return textwrap.indent(text, prefix)
+
+cases = [
+    ("", "> "),
+    ("\n", "> "),
+    ("   \n", "> "),
+    ("   ", "> "),
+    ("a\nb\n", "> "),
+    ("a\n\n  \nb\n", ".."),
+    ("a\r\nb", "-"),
+    ("a\r\nb\r\n", "-"),
+    ("no newline", "    "),
+    ("  already  \n", "x"),
+    ("\ta\n\t\n\tb\n", "--"),
+    ("a\nb", ""),
+]
+for text, prefix in cases:
+    print(repr(indent(text, prefix)))
+
+level = 2
+print(repr(textwrap.indent("x\ny", "    " * level)))
 """)
 
 
@@ -18665,6 +18703,482 @@ main()
 """)
 
 
+def test_functools_wraps_shape_reads_function_attributes_matches_cpython():
+    """`functools.wraps`'s body — `wrapper.__name__ = f.__name__`,
+    `wrapper.__doc__ = f.__doc__` — runs, and a compiled function used as a
+    VALUE has CPython's attribute defaults.
+
+    A compiled function used as a value is a bare `int64_t` C-function address
+    with no heap object, so `f.__name__` had nowhere to go: the decorator
+    compiled and then died with `AttributeError: __name__` at module init
+    (measured on Lib/signal.py's `_wraps`, which is the reason signal.py could
+    not be built). `mojo_func_note` (emitted where the codegen materializes a
+    function value) records the word in a runtime table, so
+    `mojo_obj_getattr` answers CPython's defaults for an attribute-less
+    function — `__name__`/`__qualname__` the noted source name, `__doc__`/
+    `__module__` None — and `mojo_setattr`'s existing per-word table carries
+    whatever a decorator sets. A word that was never noted keeps the old
+    behaviour exactly (a miss still raises).
+
+    The decorator's wrapper here is called through the rebound global (so the
+    `*a, **k` forwarding is exercised), and `base.__name__` / `base.__doc__`
+    are read directly. What is NOT asserted is `g.__name__` after the
+    rebinding: the wrapper is a nested `def`, which this codegen materializes
+    as a FRESH closure object each time it is read, so an attribute set on it
+    inside the decorator does not survive to the rebound global — a per-object
+    identity limit, not an attribute-table one (see the contextlib doc).
+    """
+    test_gimple_matches_cpython(
+        "gimple_functools_wraps_shape", """\
+def deco(f):
+    def wrapper(*a, **k):
+        return f(*a, **k)
+    wrapper.__name__ = f.__name__
+    wrapper.__doc__ = f.__doc__
+    return wrapper
+
+def base(x):
+    return x + 1
+
+@deco
+def g(x):
+    return x + 1
+
+print(g(2))
+print(base.__name__)
+print(base.__doc__ is None)
+print(g(10))
+""", filename='functools_wraps_shape.py')
+
+
+def test_wraps_style_decorator_inside_a_module_level_block_matches_cpython():
+    """A `_wraps`-shaped decorator on a def INSIDE a module-level block is
+    rebound and runs.
+
+    `module_gen._gmi_decorator_pass` refused every decorated def inside a
+    module-level `if`/`for`/`with`/`try` block ("the global machinery only sees
+    top-level bindings"), because a rebinding that was silently dropped would
+    leave the call sites calling the undecorated function. The sixth session's
+    `_gmh_drop_defs` made the block's other statements survive the promoted
+    defs, so the rebinding is emitted; this case pins the shape that is now
+    allowed and the one still refused.
+
+    The ALLOWED shape is `functools.wraps`'s: the decorator (or the def its
+    factory returns) only writes attributes on its parameter and hands the
+    SAME parameter back, so the decorated name still holds the same callable —
+    no call site can observe a different function. That is `Lib/signal.py`'s
+    `_wraps`, whose four block-decorated wrappers are the reason for this. The
+    still-refused shape (`twice`, which returns a NEW function) is pinned by
+    `test_gimple.py::decorator_in_a_module_level_block_is_refused`.
+
+    Deliberately not asserted: the attributed reads. A nested `def` read
+    through the rebound global is a FRESH `MojoBoundMethod` per materialization
+    (see the contextlib doc's closure-identity boundary), so `wrapped.__doc__`
+    may miss — the attributes are metadata and the call result is the contract.
+    """
+    test_gimple_matches_cpython(
+        "gimple_block_wraps_style", """\
+def _wraps(wrapped):
+    def decorator(wrapper):
+        wrapper.__doc__ = wrapped.__doc__
+        return wrapper
+    return decorator
+
+def base(x):
+    return x
+
+if True:
+    @_wraps(base)
+    def wrapped(x):
+        return x * 2
+
+    @_wraps(base)
+    def wrapped_abs(x):
+        return x if x >= 0 else -x
+
+print(wrapped(3))
+print(wrapped_abs(-4))
+""", filename='block_wraps_style.py')
+
+
+def test_function_value_as_dict_value_and_call_argument_matches_cpython():
+    """A function used as a VALUE — in a dict, in a list, and as a call
+    argument — compiles and runs.
+
+    This is the shape the c-analyzer corpus's last diagnostic was made of: a
+    function-valued DEFAULT padded into a call that has a `**dict` spread is
+    lowered from `_default_expr_to_pair` as the bare `static void *
+    _funcptr_<sym>` spelling, and the padding cast it directly —
+    `_t10 = (int64_t)_funcptr__parse_files;` — which `-fgimple -x c` rejects
+    ("invalid operand in unary operation": a cast's operand must be a
+    register, not a file-scope VAR_DECL). `emit_calls._raw_gimple_operand`
+    now loads the global into a temp of its own type first (the same
+    `_ensure_local` step `emit_exprs._note_func_value` uses).
+
+    The corpus build is the end-to-end proof (`gcc -x c` over 13 MB of .ci,
+    0 diagnostics); this case pins the VALUE spellings themselves, which is
+    where the emitter and the consumer have to agree on what a function value
+    looks like at run time.
+    """
+    test_gimple_matches_cpython(
+        "gimple_function_value_dict_and_argument", """\
+def inc(x):
+    return x + 1
+
+def call(fn, x):
+    return fn(x)
+
+table = {"inc": inc}
+items = [inc, inc]
+
+print(table["inc"](4))
+print(call(inc, 5))
+print(items[0](6))
+""", filename='function_value_dict_argument.py')
+
+
+def test_statement_after_a_promoted_def_in_module_block_matches_cpython():
+    """A statement after a promoted `def` in a module-level block still runs.
+
+    `module_gen`'s conditional-def promotion lifts a `def` out of a
+    module-level `if`/`for`/`with`/`try` block so it becomes a real module
+    function — and it used to REPLACE the block with the promoted defs alone,
+    so every other statement of the block was dropped:
+
+        if True:
+            def h(x): ...
+            z = 5            # never emitted: `z` read as an undeclared name (printed 0)
+
+    (Measured on HEAD: the block's `z = 5` produced no store and `print(z)`
+    read the undeclared-name placeholder.) `_gmh_drop_defs` now removes only
+    the promoted defs from a copy of the block, so the rest of it runs.
+
+    A *decorated* def in such a block stays REFUSED (see
+    `decorator_in_a_module_level_block_is_refused` in test_gimple.py): the
+    rebinding needs `functools.wraps`-style function-value attributes the
+    compiled path does not model. The top-level decorated def here is the
+    control: decoration outside a block already worked.
+    """
+    test_gimple_matches_cpython(
+        "gimple_statement_after_promoted_def_in_module_block", """\
+def deco(f):
+    def wrapper(x):
+        return f(x) + 1
+    return wrapper
+
+if True:
+    def h(x):
+        return x * 2
+    z = 5
+
+@deco
+def top(x):
+    return x * 3
+
+print(h(3), z)
+print(top(1))
+""", filename='promoted_def_block.py')
+
+
+def test_namedtuple_computed_field_list_matches_cpython():
+    """`namedtuple('X', ('a',) + Base._fields)` lowers, including the field
+    list of a namedtuple SUBCLASS.
+
+    The desugar only accepted a literal spec, so a COMPUTED one stayed a
+    `namedtuple(...)` call, which the compiled path refuses by name —
+    inspect.py:1616's `_FrameInfo = namedtuple('_FrameInfo', ('frame',) +
+    Traceback._fields)` was the one stdlib site, and it kept `inspect` (and
+    everything importing it) uncompilable. `Traceback` there is a SUBCLASS of
+    `_Traceback`, so the field list comes from the base.
+
+    `fire_compiler._nt_spec_names` resolves a spec expression — a string, a
+    literal list/tuple, a `+` concatenation, or `X._fields` of a namedtuple
+    this module already lowered (a tuple subclass cannot add slots, so a
+    subclass inherits its base's list) — and the spec argument is REWRITTEN to
+    the literal tuple it denotes, so the tuple-op scan never sees a `_fields`
+    read the lowered class cannot serve.
+    """
+    test_gimple_matches_cpython(
+        "gimple_namedtuple_computed_field_list", """\
+from collections import namedtuple
+
+Base = namedtuple('Base', ('a', 'b'))
+Ext = namedtuple('Ext', ('first',) + Base._fields + ('last',))
+e = Ext(1, 2, 3, 4)
+print(e.first, e.a, e.b, e.last)
+print(e)
+
+class Sub(Base):
+    def show(self):
+        return self.a + self.b
+
+s = Sub(10, 20)
+print(s.show(), s.a, s.b)
+Alias = namedtuple('Alias', Sub._fields)
+al = Alias(5, 6)
+print(al.a, al.b)
+x, y, z, w = Ext(7, 8, 9, 10)
+print(x, y, z, w)
+""", filename='namedtuple_computed.py')
+
+
+def test_namedtuple_unpack_reads_fields_matches_cpython():
+    """`x, y, z, w = <namedtuple value>` binds the class's FIELDS in order,
+    with CPython's ValueError when the target count differs.
+
+    The lowered namedtuple class has named fields and no tuple protocol, so
+    unpacking used to be refused outright (`unpacking a namedtuple P value;
+    ... has no tuple protocol`) — that refusal is what kept `platform.py`
+    uncompilable: `system, release, _, _ = ios_ver()` unpacks a value whose
+    namedtuple-ness only the CALL's return type reveals.
+    `emit_stmts._unpack_namedtuple_fields` now keys on the value's static C
+    type, so it also reaches a namedtuple returned by a call, and reads each
+    field into its target. A count mismatch raises CPython's own texts
+    ("too many values to unpack (expected N)" / "not enough values to unpack
+    (expected N, got M)") as a real catchable ValueError whose `str(e)` is the
+    message alone (the runtime's `mojo_raise_unpack_error` prefixes
+    "ValueError: ", so this uses the same prefix-free sequence a program's own
+    `raise ValueError(...)` lowers to).
+    """
+    test_gimple_matches_cpython(
+        "gimple_namedtuple_unpack_reads_fields", """\
+from collections import namedtuple
+
+Point = namedtuple('Point', ('x', 'y', 'z', 'w'))
+Pair = namedtuple('Pair', ('name', 'value'))
+
+def make(a, b, c, d):
+    return Point(a, b, c, d)
+
+p = Point(1, 2, 3, 4)
+x, y, z, w = p
+print(x, y, z, w)
+a, b, c, d = make(5, 6, 7, 8)
+print(a, b, c, d)
+n, v = Pair(name='n', value=9)
+print(n, v)
+q, r, s, t = Point(10, 11, 12, 13)
+print(q, r, s, t)
+try:
+    m1, m2 = p
+except ValueError as e:
+    print(e)
+try:
+    m1, m2, m3 = Pair('m', 2)
+except ValueError as e:
+    print(e)
+""", filename='namedtuple_unpack.py')
+
+
+def test_call_splat_binds_constructor_fields_matches_cpython():
+    """`C(*xs)` / `C(**kw)` bind to the class's fields, with CPython's
+    TypeError for the arity/binding mistakes.
+
+    Before this the ordinary call path lowered a `*xs` argument as the
+    ITERABLE VALUE, so `C(*[1, 2])` on a two-field class called
+    `C___init__(c, xs, 0)` — the list bound to field `a`, `b` padded with 0 —
+    and `C(**kw)` passed the dict as field `a`. Both printed a wrong line and
+    exited 0 (a silent wrong answer for every class; `ssl`'s
+    `DefaultVerifyPaths(..., *parts)` and `platform`'s
+    `IOSVersionInfo(*result)` are the stdlib shapes).
+
+    `emit_calls._bind_call_with_star_splat` now binds against the
+    constructor's own parameter list: a literal splat by arity at compile
+    time, any other iterable with a runtime `mojo_list_len` check against the
+    slots the splat must fill, and a `**dict` by parameter NAME from a COPY of
+    the dict (popping the caller's dict made `C(**kw)` twice silently empty it
+    after the first call). Each mistake raises a real catchable TypeError —
+    the excess/defect count, a missing required field, a key that is not a
+    field — which the program's own `except TypeError:` arm catches.
+    """
+    test_gimple_matches_cpython(
+        "gimple_call_splat_binds_constructor_fields", """\
+class C:
+    def __init__(self, a, b):
+        self.a = a
+        self.b = b
+
+class Wide:
+    def __init__(self, a, b, c, d, e, f):
+        self.a = a
+        self.b = b
+        self.c = c
+        self.d = d
+        self.e = e
+        self.f = f
+
+xs = [1, 2]
+print(C(*xs).a, C(*xs).b)
+print(C(*[3, 4]).a, C(*[3, 4]).b)
+three = [1, 2, 3]
+try:
+    C(*three)
+except TypeError:
+    print('runtime too many')
+try:
+    C(*[1, 2, 3])
+except TypeError:
+    print('too many')
+try:
+    C(*[1])
+except TypeError:
+    print('too few')
+kw = {'a': 5, 'b': 6}
+print(C(**kw).a, C(**kw).b)
+try:
+    C(**{'a': 1})
+except TypeError:
+    print('missing kw')
+try:
+    C(**{'a': 1, 'b': 2, 'z': 3})
+except TypeError:
+    print('unexpected kw')
+parts = ('c', 'd', 'e', 'f')
+w = Wide('a', 'b', *parts)
+print(w.a, w.b, w.c, w.d, w.e, w.f)
+half = {'a': 5}
+print(C(**half, b=6).a, C(**half, b=6).b)
+try:
+    C(**{'a': 1, 'b': 2}, b=3)
+except TypeError:
+    print('multiple values')
+try:
+    C(**half, z=1)
+except TypeError:
+    print('unexpected explicit kw')
+""", filename='call_splat.py')
+
+
+def test_namedtuple_keyword_and_nonliteral_construction_matches_cpython():
+    """A namedtuple constructed with KEYWORD arguments, or with values whose
+    type no literal reveals, lowers and runs like CPython's.
+
+    `fire_compiler.desugar_namedtuples` types each field from the literal
+    arguments of every construction site. It used to require *only* literals
+    and *only* positional arguments, and refused everything else, which kept
+    `statistics` (`LinearRegression(slope=0.1, intercept=1.5)` and
+    `LinearRegression(slope=slope, intercept=intercept)`), `selectors`
+    (`SelectorKey(fileobj, self._fileobj_lookup(fileobj), events, data)`),
+    `unittest.util` (`_Mismatch(cnt_s, cnt_t, elem)`) and `ssl`
+    (`DefaultVerifyPaths(...)`) from compiling — the shared
+    `namedtuple(...)` wall of the contextlib closure
+    (bug:COMPILE_FAIL_collections___init__).
+
+    Now: a keyword argument is matched to its field by NAME (and an unknown
+    name or a repeated field is still refused, because CPython raises
+    TypeError there), a float literal types its field `float` → `double`, and
+    a non-literal argument leaves the field the kind-neutral word the rest of
+    this codegen uses for an unknown value (`mojo_cstr_or_int_str` renders
+    such a word by its own kind). `print` of the namedtuple itself exercises
+    the generated `__repr__`, field by field.
+    """
+    test_gimple_matches_cpython(
+        "gimple_namedtuple_keyword_and_nonliteral_construction", """\
+from collections import namedtuple
+
+Pair = namedtuple('Pair', ('left', 'right'))
+Rec = namedtuple('Rec', ('a', 'b'))
+
+def mk(a, b):
+    return Pair(left=a, right=b)
+
+def build(x, y):
+    return Rec(x, y)
+
+p = Pair(left=1.5, right='x')
+q = mk(2.5, 'y')
+print(p.left, p.right)
+print(q.left, q.right)
+print(p)
+r = build(1, 2)
+print(r.a, r.b)
+print(r)
+s = Rec(a=5, b=6)
+print(s.a, s.b)
+""", filename='namedtuple_construction.py')
+
+
+def test_plain_list_iterator_next_copied_between_locals_matches_cpython():
+    """`next(it)` over a plain list iterator, copied into a second local, is a
+    plain element read — not a tagged generator word.
+
+    `tagged_next_bind_name` used to accept any `name = next(g)` whose `g` is
+    bound once, so an `it = iter(items)` / `next_ent = next(it)` /
+    `ent = next_ent` chain (pprint.py's `_format_items`, and the 12-line repro
+    recorded in the contextlib bug doc) claimed a BOX for names that hold an
+    ordinary typed element. Nothing ever stored a box into them, so the first
+    COPY raised `internal: copy of a tagged for-loop target into 'ent' did not
+    keep the box (source 'next_ent')` and the module could not compile at all.
+    The rule now asks the precise question (`_tagged_generator_iterable`: is
+    the iterator a mixed-slot generator?), so this shape compiles to
+    `ent = next_ent;` between two int64_t locals and prints the elements.
+    """
+    test_gimple_matches_cpython(
+        "gimple_plain_iterator_next_copy_is_not_a_tagged_box", """\
+def f(items):
+    it = iter(items)
+    try:
+        next_ent = next(it)
+    except StopIteration:
+        return
+    last = False
+    while not last:
+        ent = next_ent
+        try:
+            next_ent = next(it)
+        except StopIteration:
+            last = True
+        print(ent)
+f([1, 2, 3])
+
+def g(items):
+    it = iter(items)
+    a = next(it)
+    b = a
+    print(b)
+g([7])
+""", filename='plain_iter_copy.py')
+
+
+def test_sys_builtin_module_names_value_read_matches_cpython():
+    """`sys.builtin_module_names` read as a VALUE is the host's tuple, not a
+    dead `sys` marker read.
+
+    The fold (`comptime.HOST_CONST_SYS_MEMBERS`) already decided a
+    `if 'nt' in sys.builtin_module_names:` branch, but a bare VALUE read had no
+    arm in `_lower_MemberExpr`, so it fell to the generic dynamic-getattr
+    dispatch where a `sys` module marker is obj=NULL: a fatal
+    `AttributeError: builtin_module_names` at run time. Real readers of it as a
+    value are `pydoc.py:504`, `pyclbr.py:144`, `modulefinder.py:489`,
+    `unittest/loader.py:309`. The arm lowers the AST tuple literal through the
+    ordinary TupleExpr path (marked as a tuple, with element kinds), so `len`,
+    membership and iteration behave exactly as CPython's tuple does.
+
+    The ASSIGNMENT half of the same constant (os.py's
+    `_names = sys.builtin_module_names`, which crashed at module init) is the
+    module-level prefold; `test_import_missing_module_diagnostic.py` pins the
+    emitted shape for that one.
+    """
+    test_gimple_matches_cpython(
+        "gimple_sys_builtin_module_names_value_read_is_a_tuple", """\
+import sys
+
+names = sys.builtin_module_names
+print(len(names) > 0)
+print(len(sys.builtin_module_names) > 0)
+print(len(sys.builtin_module_names) == len(names))
+found = ''
+for x in sys.builtin_module_names:
+    if x == 'sys':
+        found = 'yes'
+print(found)
+first = sys.builtin_module_names[0]
+print(first == names[0])
+print('sys' in sys.builtin_module_names)
+print('definitely_not_a_builtin_module' in sys.builtin_module_names)
+""", filename='sysbmn.py')
+
+
 def test_del_missing_dict_key_raises_matches_cpython():
     """`del d[k]` raises a catchable KeyError for an ABSENT key and really
     removes a PRESENT one. It used to lower to `mojo_dict_pop_int(d, k, 0)`,
@@ -18701,6 +19215,46 @@ main()
 # The test will be discovered by name if run differently, but easier to just run it directly
 if __name__ == '__main__':
     # Run all tests including our new one
+    try:
+        test_functools_wraps_shape_reads_function_attributes_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_wraps_style_decorator_inside_a_module_level_block_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_function_value_as_dict_value_and_call_argument_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_statement_after_a_promoted_def_in_module_block_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_namedtuple_computed_field_list_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_namedtuple_unpack_reads_fields_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_call_splat_binds_constructor_fields_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_namedtuple_keyword_and_nonliteral_construction_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_plain_list_iterator_next_copied_between_locals_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_sys_builtin_module_names_value_read_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
     try:
         test_list_slice_of_mixed_list_reads_slots_as_values()
     except Exception as e:

@@ -1395,7 +1395,24 @@ def _gen_for_iter(gen, node: gimple_ctypes.ForStmt):
                 _low_c = gen._cmp(_it64v, '<', _z32)
                 gen._cond_goto(_zero_c, bb_nonnum, bb_rngchk)
                 gen._emit_label(bb_rngchk)
-                gen._cond_goto(_low_c, bb_raise, bb_nonnum)
+                # A CLASS used directly as an iterable (`for k in SomeEnum:`):
+                # a desugared plain-Enum class registers its member list as the
+                # `__members__` class attribute (ast_rewriter._desugar_one_enum),
+                # and an IMPORTED enum class reaches this loop as its type-tag
+                # word — which is a SCALAR below the pointer range, so the raise
+                # below would fire for every enum class. Route a registered class
+                # tag to the ordinary value arm (`bb_nonnum`), whose
+                # `mojo_iter_boxed_list` call now answers the member list; every
+                # other small scalar still raises.
+                bb_nocls = gen._new_bb()
+                _cm = gen._call_expr('MojoList *', 'mojo_class_members',
+                                     [('int64_t', it64)])
+                _cm64 = gen._to_int64('MojoList *', _cm)
+                _cmz = gen._new_val('int64_t', '0')
+                _cm_null = gen._cmp(_cm64, '==', _cmz)
+                gen._cond_goto(_low_c, bb_nocls, bb_nonnum)
+                gen._emit_label(bb_nocls)
+                gen._cond_goto(_cm_null, bb_raise, bb_nonnum)
                 gen._emit_label(bb_raise)
                 gen._emit_call(
                     'void', '', 'mojo_raise_type_error',

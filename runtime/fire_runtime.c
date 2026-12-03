@@ -1075,6 +1075,81 @@ void mojo_print_stderr(char *str) {
     fflush(stderr);
 }
 
+/* ── `logging`: a DIAGNOSTICS shim, not a logging subsystem ─────────────
+ *
+ * Python's `logging` package is not compiled into a built program, so
+ * `logging.getLogger` used to be an attribute read on an unresolved module
+ * marker (0) and raised `AttributeError: getLogger` at import time —
+ * `Tools/c-analyzer/c_common/logging.py:9` is the measured instance.
+ *
+ * The model is deliberately minimal and is the whole of it:
+ *   * every `getLogger(...)` answers ONE shared handle (1); there is no
+ *     per-name logger object and therefore no per-logger level;
+ *   * ONE process-wide threshold, WARNING (30) by default, set by
+ *     `logger.setLevel(n)` / `logging.basicConfig(level=n)`;
+ *   * `debug`/`info` (and a `log(n, ...)` below the threshold) are dropped;
+ *     `warning` and above are written to STDERR as `<LEVEL>: <message>\n`;
+ *   * handlers and formatters are accepted and ignored — `addHandler` /
+ *     `removeHandler` / `setLevel` on a handler are no-ops, and a logger's
+ *     `.handlers` reads as an empty list (see the emitter arm), which is the
+ *     truthful "nothing configured" for a shim that writes straight to
+ *     `stderr`;
+ *   * printf-style arguments (`logger.warning("%s", x)`) are NOT
+ *     interpolated: only the message argument is printed. Nothing in this
+ *     tree's diagnostics relies on the interpolation at a level that is on by
+ *     default.
+ * Callers that need a real logging engine (handlers, formatters, records,
+ * per-logger levels, propagation) have no representation here — this shim
+ * exists so a program's own diagnostics are visible, not silenced. */
+static int64_t _mojo_logging_level = 30;
+
+int64_t mojo_logging_get_logger(char *name) {
+    (void)name;   /* one shared handle; see the block comment */
+    return 1;
+}
+
+void mojo_logging_set_level(int64_t logger, int64_t level) {
+    (void)logger;
+    /* CPython accepts any int; NOTSET (0) means "inherit", which for a shim
+     * with no hierarchy is the default WARNING, not "log everything". */
+    if (level > 0) _mojo_logging_level = level;
+}
+
+int64_t mojo_logging_get_level(int64_t logger) {
+    (void)logger;
+    return _mojo_logging_level;
+}
+
+void mojo_logging_add_handler(int64_t logger, int64_t handler) {
+    (void)logger; (void)handler;
+}
+void mojo_logging_remove_handler(int64_t logger, int64_t handler) {
+    (void)logger; (void)handler;
+}
+
+void mojo_logging_emit(int64_t logger, int64_t level, char *msg) {
+    (void)logger;
+    if (level < _mojo_logging_level) return;   /* debug/info gating */
+    if (!msg) msg = "";
+    const char *name = "LOG";
+    if (level >= 50) name = "CRITICAL";
+    else if (level >= 40) name = "ERROR";
+    else if (level >= 30) name = "WARNING";
+    else if (level >= 20) name = "INFO";
+    else if (level >= 10) name = "DEBUG";
+    size_t n = strlen(msg), nn = strlen(name);
+    char *line = (char *)malloc(nn + n + 3);
+    if (!line) { mojo_print_stderr(msg); return; }
+    memcpy(line, name, nn);
+    line[nn] = ':';
+    line[nn + 1] = ' ';
+    memcpy(line + nn + 2, msg, n);
+    line[nn + 2 + n] = '\n';
+    line[nn + 3 + n] = '\0';
+    mojo_print_stderr(line);
+    free(line);
+}
+
 /* File I/O — via Python (if enabled) or via C stdio */
 /* The open-file registry's definition is below (`_reg_file`, next to the
  * container registries); the opaque open/close pair above it needs these
@@ -2093,6 +2168,11 @@ static int64_t _norm_idx(MojoList *l, int64_t i);
 
 static int64_t _slot_box_cached(MojoList *l, int64_t idx, char kind);
 static int _mojo_ptr_shaped(int64_t addr);
+/* The run-time class table's finder, defined with the table further down.
+ * `mojo_list_get_boxed_tagged` needs it to tell a CLASS OBJECT word from an
+ * integer value (see the call). */
+typedef struct MojoClassRec MojoClassRec;
+static MojoClassRec *_class_find(int64_t tag);
 
 int64_t mojo_list_get_boxed(MojoList *l, int64_t i)
 {
@@ -14915,6 +14995,58 @@ char *mojo_textwrap_dedent(char *text) {
     return out;
 }
 
+/* textwrap.indent(text, prefix), CPython 3.14's default predicate: every line for
+ * which `line.strip()` is non-empty is prefixed, the rest are copied unchanged,
+ * and the lines are the `text.splitlines(True)` ones (the terminator is kept and
+ * a `\r\n` stays one terminator). ASCII line boundaries only — `\n`, `\r`, `\v`,
+ * `\f`, `\x1c`-`\x1e` — the same "ASCII whitespace only" limit `_dedent_blank`
+ * documents for `dedent`, so the two textwrap helpers cannot disagree about what
+ * a blank line is. The prefix is a byte string here (the runtime has no
+ * str-object model), which is what every caller passes. */
+static int _indent_blank(const char *l, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)l[i];
+        if (!(c == ' ' || c == '\t' || c == '\v' || c == '\f' || c == '\r' || c == '\n'))
+            return 0;
+    }
+    return 1;
+}
+
+char *mojo_textwrap_indent(char *text, char *prefix) {
+    if (!text) return text;
+    if (!prefix) prefix = "";
+    size_t n = strlen(text), pn = strlen(prefix), cap = n + (n + 1) * pn + 1;
+    char *out = (char *)malloc(cap);
+    if (!out) return text;
+    char *p = out;
+    size_t i = 0;
+    while (i < n) {
+        size_t e = i;
+        while (e < n) {
+            unsigned char c = (unsigned char)text[e];
+            if (c == '\n' || c == '\r' || c == '\v' || c == '\f'
+                || c == 0x1c || c == 0x1d || c == 0x1e) break;
+            e++;
+        }
+        size_t te = e;
+        if (te < n) {
+            if (text[te] == '\r' && te + 1 < n && text[te + 1] == '\n') te += 2;
+            else te += 1;
+        }
+        /* `predicate(line)` is `line.strip()`: a line whose BODY is all ASCII
+         * whitespace (or empty) is left alone. */
+        if (e > i && !_indent_blank(text + i, e - i)) {
+            memcpy(p, prefix, pn);
+            p += pn;
+        }
+        memcpy(p, text + i, te - i);
+        p += te - i;
+        i = te;
+    }
+    *p = '\0';
+    return out;
+}
+
 char *string_lower(char *str) {
     if (!str) return str;
     size_t len = strlen(str);
@@ -15149,6 +15281,102 @@ static MojoDict *_mojo_dynattr_objects = NULL;
 
 static void _mojo_dynattr_key(void *obj, char *buf, size_t buflen) {
     snprintf(buf, buflen, "%p", obj);
+}
+
+/* ── Function-value attributes ────────────────────────────────────────────────
+ *
+ * A compiled function used as a VALUE is an int64_t word holding the address of
+ * its C function: there is no heap object, so `f.attr` had nowhere to go. That
+ * is the whole of `functools.wraps`'s job — `wrapper.__name__ = f.__name__`,
+ * `wrapper.__doc__ = f.__doc__` — and without it such a decorator compiled and
+ * then died with `AttributeError: __name__` at module init (measured on
+ * Lib/signal.py's `_wraps`).
+ *
+ * The codegen NOTES every function value it materializes (`mojo_func_note`,
+ * called where the word is produced — a bare def name used as a value, a module
+ * function read as a value). That note is what lets this runtime tell a function
+ * word from any other pointer; a word that was never noted keeps the old
+ * behaviour exactly (a miss still raises AttributeError).
+ *
+ * STORAGE is the existing dynamic-attribute table (`mojo_setattr`),
+ * keyed by the word's own address — a function is immortal, so an entry never
+ * needs removal, and the value is a word the ordinary machinery already reads
+ * back. This adds only the DEFAULTS CPython gives an attribute-less function:
+ * `__doc__`/`__module__` are None, `__name__`/`__qualname__` are the noted name,
+ * `__dict__` is a fresh empty dict. Everything else on a function word still
+ * raises, because nothing models it.
+ *
+ * Noted names are stored as the pointer the codegen passed (an interned string
+ * literal in that translation unit, which lives as long as the program), so the
+ * note itself allocates nothing. */
+static MojoDict *_mojo_func_words = NULL;   /* "%p" -> name (char *, as int) */
+
+static const char *_mojo_func_word_key(int64_t fn, char *buf, size_t buflen) {
+    snprintf(buf, buflen, "%p", (void *)(intptr_t)fn);
+    return buf;
+}
+
+static int _mojo_is_func_word(int64_t fn) {
+    if (!_mojo_func_words || !fn) return 0;
+    char key[32];
+    _mojo_func_word_key(fn, key, sizeof key);
+    return mojo_dict_contains(_mojo_func_words, key);
+}
+
+/* Record `fn` as a function value whose `__name__` is `name`. Idempotent: the
+ * first note wins (the codegen may materialize the same function word in more
+ * than one place, and the name it passes is the source name either way). */
+void mojo_func_note(int64_t fn, char *name) {
+    if (!fn) return;
+    if (!_mojo_func_words) _mojo_func_words = mojo_dict_new();
+    char key[32];
+    _mojo_func_word_key(fn, key, sizeof key);
+    if (mojo_dict_contains(_mojo_func_words, key)) return;
+    mojo_dict_set_int(_mojo_func_words, key, (int64_t)(intptr_t)name);
+}
+
+/* 1 when `fn` was noted, 0 otherwise. */
+int mojo_func_is_value(int64_t fn) {
+    return _mojo_is_func_word(fn);
+}
+
+/* The noted name of `fn`, or NULL. */
+char *mojo_func_value_name(int64_t fn) {
+    if (!_mojo_is_func_word(fn)) return NULL;
+    char key[32];
+    _mojo_func_word_key(fn, key, sizeof key);
+    return (char *)(intptr_t)mojo_dict_get_int(_mojo_func_words, key);
+}
+
+/* The CPython default for a function attribute that was never set, or 0 when
+ * `attr` is not one of them (the caller then raises). `__doc__`/`__module__`
+ * are None (the word 0); `__name__`/`__qualname__` are the noted name;
+ * `__dict__` is a fresh empty dict (CPython's function namespace). */
+static int _mojo_func_attr_default(int64_t fn, char *attr, int64_t *out) {
+    if (!strcmp(attr, "__doc__") || !strcmp(attr, "__module__")) {
+        *out = 0;
+        return 1;
+    }
+    if (!strcmp(attr, "__name__") || !strcmp(attr, "__qualname__")) {
+        *out = (int64_t)(intptr_t)mojo_func_value_name(fn);
+        return 1;
+    }
+    if (!strcmp(attr, "__dict__")) {
+        *out = (int64_t)(intptr_t)mojo_dict_new();
+        return 1;
+    }
+    return 0;
+}
+
+/* 1 and *out set when `obj` is a noted function word and `attr` is one of the
+ * attributes an attribute-less function exposes (`_mojo_func_attr_default`).
+ * `mojo_obj_getattr` calls this in ONE line after its dynamic table, so the
+ * raise past it stays inside that function's own body (the header-scan test
+ * looks for `mojo_raise_attribute_error` within 1200 bytes of its start). */
+static int _mojo_func_word_attr(void *obj, char *attr, int64_t *out) {
+    int64_t fn = (int64_t)(intptr_t)obj;
+    if (!_mojo_is_func_word(fn)) return 0;
+    return _mojo_func_attr_default(fn, attr, out);
 }
 
 /* A real, catchable AttributeError — same runtime call sequence compiled
@@ -15430,6 +15658,12 @@ MojoList *mojo_iter_word(int64_t v)
     }
     if (mojo_is_registered_dict(v)) return mojo_dict_keys((MojoDict *)(intptr_t)v);
     if (mojo_is_registered_set(v)) return mojo_set_to_list((MojoSet *)(intptr_t)v);
+    /* A desugared enum CLASS used as an iterable (`for k in SomeEnum`): its
+     * `__members__` class attribute is the member list. Imported enum classes
+     * reach a consumer's loop as the class's type-tag word, which no registry
+     * above claims; the defining module's class-attribute reader is what
+     * answers here. */
+    { MojoList *cm = mojo_class_members(v); if (cm) return cm; }
     { MojoList *g = mojo_iter_gen_handle(v); if (g) return g; }
     return mojo_iter_boxed_list(v);
 }
@@ -15636,6 +15870,13 @@ MojoList *mojo_iter_boxed_list(int64_t v)
     /* A live generator handle returned by a call through a function value
      * (`mojo_gen_note`) drains into the list its signature reads. */
     { MojoList *g = mojo_iter_gen_handle(v); if (g) return g; }
+    /* A desugared enum CLASS used as an iterable (`for k in SomeEnum` in a
+     * GENERATOR body, `list(SomeEnum)`, a comprehension): the class's
+     * `__members__` class attribute (see `mojo_class_members`). This arm is
+     * what the pre-fix `KIND._GROUPS.update((k.value, {k}) for k in KIND)`
+     * reached with the struct tag 2306964 and answered with the TypeError
+     * below. */
+    { MojoList *cm = mojo_class_members(v); if (cm) return cm; }
     /* A type-erased bytes value iterates its bytes as ints 0-255
      * (CPython), the same element source the statically-typed
      * `MojoBytes *` arm of `_materialize_as_list` uses. Before this arm,
@@ -15752,6 +15993,37 @@ static void mojo_raise_tuple_item_error(const char *verb) {
 int _mojo_getattr_nothrow = 0;
 int _mojo_getattr_missed = 0;
 
+/* The run-time class table's lookup, defined with the table itself further
+ * down (it postdates `mojo_obj_getattr`, which needs its answer for a class
+ * object that reaches it as a plain word — see the fallback in its body). */
+static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth);
+
+/* A CLASS OBJECT travelling as a word arrives here when nothing else claims it:
+ * `_KIND = _info.KIND`, a class in a list (`{cls.kind: cls for cls in
+ * [Variable, Function, ...]}`, c_parser/info.py), a class passed to a
+ * function. Its word is the class's type tag, and CPython's attribute lookup
+ * on a class object IS the class table's — the same answer
+ * `mojo_class_getattr` gives when the class was named statically. Without the
+ * fallback the read raised `AttributeError` for a class-valued name the
+ * compiler could not resolve statically.
+ *
+ * It is a MISS-ONLY fallback: everything above has already declined the word,
+ * a word that is not a registered class tag answers 0 and reaches the same
+ * raise as before, and the only false positive is an INTEGER that happens to
+ * equal a 31-bit class-name hash, which CPython would reject with the same
+ * AttributeError this replaces. */
+/* `MOJO_ATTR_DBG=1`: one line on stderr for every dynamic-getattr miss, with
+ * the object's tag — the diagnostic that found several reflection gaps. Hoisted
+ * out of `mojo_obj_getattr`'s own body so the body stays short: the runtime
+ * header-scan test looks for `mojo_raise_attribute_error` inside the first
+ * 1200 bytes of that function. */
+static void _mojo_getattr_debug_miss(void *obj, char *attr) {
+    if (!getenv("MOJO_ATTR_DBG")) return;
+    int64_t tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);
+    fprintf(stderr, "MOJO_ATTR_DBG: getattr '%s' miss on obj=%p tag=%lld\n",
+            attr ? attr : "?", obj, (long long)tag);
+}
+
 int64_t mojo_obj_getattr(void *obj, char *attr) {
     { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) return _cw; }
     { int64_t _rw = mojo_re_getattr((int64_t)(intptr_t)obj, attr); if (_rw) return _rw; }
@@ -15765,16 +16037,14 @@ int64_t mojo_obj_getattr(void *obj, char *attr) {
                 return mojo_dict_get_int(attrs, attr);
         }
     }
+    { int64_t _fo; if (_mojo_func_word_attr(obj, attr, &_fo)) return _fo; }
     { int64_t _iw; if (mojo_instobj_class_lookup(obj, attr, &_iw)) return _iw; }
+    { int64_t _cw; if (_class_lookup((int64_t)(intptr_t)obj, attr, &_cw, 0)) return _cw; }
     if (_mojo_getattr_nothrow) {
         _mojo_getattr_missed = 1;
         return 0;
     }
-    if (getenv("MOJO_ATTR_DBG")) {
-        int64_t tag = mojo_read_type_tag_safe((int64_t)(intptr_t)obj);
-        fprintf(stderr, "MOJO_ATTR_DBG: getattr '%s' miss on obj=%p tag=%lld\n",
-                attr ? attr : "?", obj, (long long)tag);
-    }
+    _mojo_getattr_debug_miss(obj, attr);
     mojo_raise_attribute_error(attr);
     return 0;  /* unreached: mojo_raise_attribute_error always raises (mojo_raise
                   either longjmps into an enclosing try, or exit(1)s if none is
@@ -16723,6 +16993,32 @@ MojoDict *mojo_dict_from_pairs(MojoList *pairs) {
     MojoDict *out = mojo_dict_new();
     mojo_dict_update_pairs(out, pairs);
     return out;
+}
+
+/* `dst.update(x)` where `x`'s kind is a RUNTIME fact: CPython's update takes
+ * a MAPPING (its entries are copied) or any ITERABLE of key/value pairs. The
+ * codegen used to hand every non-list argument to `mojo_dict_update`, which
+ * takes a `MojoDict *` and walks `src->used`/`src->slots` — so the generator
+ * object a genexp produces was read as a dict, and
+ * `d.update((k, v) for k in xs)` stored one garbage pair (measured: a one-entry
+ * dict with key "") instead of the pairs; with the argument reversed it read
+ * the generator's own memory. That is `Tools/c-analyzer/c_parser/info.py`'s
+ * `KIND._GROUPS.update((k.value, {k}) for k in KIND)`.
+ *
+ * The dispatch belongs here because the SAME call site can be reached with
+ * either kind depending on what a boxed attribute held: a registered dict goes
+ * through the pair-preserving mapping copy, anything else is materialised with
+ * `mojo_iter_word` (list is itself, generator drained, set/str as itself) and
+ * walked by the kinds-aware pair store. A non-iterable reaches
+ * `mojo_iter_word`'s `TypeError`, which is the closest this model has to
+ * CPython's "cannot convert dictionary update sequence element". */
+void mojo_dict_update_any(MojoDict *dst, int64_t src) {
+    if (!dst) return;
+    if (mojo_is_registered_dict(src)) {
+        mojo_dict_update(dst, (MojoDict *)(intptr_t)src);
+        return;
+    }
+    mojo_dict_update_pairs(dst, mojo_iter_word(src));
 }
 
 static void _dict_fromkeys_set(MojoDict *out, MojoList *keys, int64_t val, int64_t vkind) {
@@ -22359,6 +22655,26 @@ int64_t mojo_class_getattr(int64_t tag, char *name)
     if (_class_lookup(tag, name, &w, 0)) return w;
     mojo_raise_attribute_error(name);
     return 0;
+}
+/* The MEMBER LIST a desugared enum class registers as its `__members__` class
+ * attribute, or 0 for any other word. This is what makes
+ * `for k in SomeEnum:` / `list(SomeEnum)` / `[k for k in SomeEnum]` work for a
+ * class reached as a VALUE — the imported-class case, where the compile-time
+ * enum desugar of the DEFINING module cannot rewrite the consumer's loop.
+ *
+ * `ast_rewriter._desugar_one_enum` binds `K.__members__ = K__members` as a
+ * class attribute after the member globals, so the class table (which every
+ * module's class-attribute reader feeds and `mojo_class_register` files by
+ * tag) has it here. A word that is not a registered class tag, or a class
+ * with no such attribute, answers 0 — the callers treat that as "not a class"
+ * and fall through to their other arms, so this is a probe, not a claim. */
+MojoList *mojo_class_members(int64_t w)
+{
+    int64_t m = 0;
+    if (w <= 0) return 0;
+    if (!_class_lookup(w, "__members__", &m, 0)) return 0;
+    if (!mojo_is_registered_list(m)) return 0;
+    return (MojoList *)(intptr_t)m;
 }
 /* `getattr(cls, name, default)` */
 int64_t mojo_class_getattr_default(int64_t tag, char *name, int64_t dflt)

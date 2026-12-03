@@ -2530,7 +2530,11 @@ def test_nested_def_is_not_a_module_level_fn_export() -> bool:
                                                 filename='a_os.py')
         i = code.index('void * _mk (void)\n{')
         mk_body = code[i:code.index('\n}', i)]
-        module_side_ok = ('_funcptr__mk_f' in mk_body
+        # The `_funcptr_` static's spelling now carries the lifted name's
+        # DEFINING-module tag (`closures.closure_lift_tag`), so match the
+        # symbol by its composed suffix; the assertion's subject — the body
+        # reads the LIFTED CLOSURE, not the module global — is unchanged.
+        module_side_ok = (re.search(r'_funcptr_\w*_mk_f', mk_body) is not None
                           and '_root_globals.f' not in mk_body)
     except Exception as e:
         mk_body = f'<exception {type(e).__name__}: {str(e)[:80]}>'

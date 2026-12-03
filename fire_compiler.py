@@ -4409,13 +4409,74 @@ def _namedtuple_spec(call, target: str):
     return target, names, typename.value
 
 
+def _nt_spec_names(node, known_fields):
+    """The field NAMES a `namedtuple(...)` spec expression denotes, or None.
+
+    Handles the literal spellings `_namedtuple_spec` already accepted
+    (`'a b'`, `['a', 'b']`, `('a', 'b')`) AND the two computed shapes real
+    stdlib code uses:
+
+      * `('frame',) + Traceback._fields` — a concatenation, resolved when every
+        side resolves (nested `+` included);
+      * `X._fields` — the field tuple of a namedtuple THIS module already
+        lowered, read from `known_fields` (name -> names). CPython's `_fields`
+        is exactly that tuple, so this is the value, not a guess.
+
+    Returning None leaves the assignment alone, which the compiled path still
+    refuses by name (never a guess)."""
+    if isinstance(node, StringLiteral) and not node.is_bytes:
+        return node.value.replace(',', ' ').split()
+    if isinstance(node, (ListExpr, TupleExpr)):
+        out = []
+        for e in (node.elements or []):
+            if not isinstance(e, StringLiteral):
+                return None
+            out.append(e.value)
+        return out
+    if isinstance(node, BinaryOp) and node.op == '+':
+        l = _nt_spec_names(node.left, known_fields)
+        if l is None:
+            return None
+        r = _nt_spec_names(node.right, known_fields)
+        if r is None:
+            return None
+        return list(l) + list(r)
+    if (isinstance(node, MemberExpr) and node.member == '_fields'
+            and isinstance(node.obj, IdentExpr)):
+        _k = _as_str(node.obj.name)
+        if _k in known_fields:
+            return list(known_fields[_k])
+    return None
+
+
+def _nt_spec_literal(names) -> TupleExpr:
+    """A `('a', 'b')` TupleExpr of StringLiterals for the field `names`, so a
+    resolved spec REPLACES the computed expression in the tree (see
+    `desugar_namedtuples`): leaving `Traceback._fields` in place made the
+    tuple-op scan below report a `_fields` read on a namedtuple value, which
+    the lowered class cannot serve."""
+    els = [StringLiteral(value=n) for n in names]
+    return TupleExpr(elements=els)
+
+
 def _namedtuple_arg_type(e):
     """The Mojo type of a LITERAL constructor argument, or None when the
-    argument is not a literal this can type (a name, a call, a float...)."""
+    argument is not a literal this can type (a name, a call, a container...)."""
     if isinstance(e, IntLiteral):
         return 'int'
     if isinstance(e, UnaryOp) and e.op == '-' and isinstance(e.operand, IntLiteral):
         return 'int'
+    if isinstance(e, FloatLiteral):
+        # A float literal IS type evidence, and the one spelling `_resolve_type`
+        # maps to `double` is `float` (measured: `x: float` emits `double x;`,
+        # the same as `x: Float64`). Before this the only float field a lowered
+        # namedtuple could have was the `int` default, so every `LinearRegression
+        # (slope=0.1, intercept=1.5)` was refused outright — statistics.py:97's
+        # module-level example call is exactly that. A unary minus over one is
+        # the same kind (`slope=-0.5`).
+        return 'float'
+    if (isinstance(e, UnaryOp) and e.op == '-' and isinstance(e.operand, FloatLiteral)):
+        return 'float'
     if isinstance(e, StringLiteral) and not e.is_bytes:
         return 'str'
     return None
@@ -4440,30 +4501,121 @@ def _all_nodes(stmts: list) -> list:
 
 def _namedtuple_field_types(nodes: list, name: str, fields: list) -> list:
     """The Mojo type of each field of namedtuple `name`, read off every call
-    in the module that constructs it or calls `._replace`. Each argument must
-    be a literal of one consistent type per field; anything else is a named
-    refusal, because the compiled path cannot type a field from a value it
-    cannot see (and an untyped field is one type for ALL instances, so a
-    mixed int/str field would silently print its ints as strings).
+    in the module that constructs it or calls `._replace`.
+
+    Evidence is a LITERAL argument: `int`/`str`/`float` is a fact about the
+    value. Everything else (a name, a call, a container, a ternary) is left
+    untyped, which the class builder spells as the kind-neutral `int` word —
+    the runtime renders such a word by its own kind (`mojo_cstr_or_int_str`),
+    the same representation every unannotated parameter and class field in
+    this codegen already has. Such a field used to be a named REFUSAL, and
+    that refusal is what kept selectors.py (`SelectorKey(fileobj,
+    self._fileobj_lookup(fileobj), events, data)`), unittest/util.py
+    (`_Mismatch(cnt_s, cnt_t, elem)`) and statistics.py's `LinearRegression
+    (slope=..., intercept=...)` out of the compiled stdlib (bug:
+    COMPILE_FAIL_collections___init__). Keyword arguments are matched to
+    fields by NAME (Python's own rule); an unknown name or a field given twice
+    is still refused, because that is a program CPython itself rejects.
 
     A namedtuple that is never constructed defaults its fields to `int`: no
     value ever reaches them."""
     kinds: list = [None] * len(fields)
 
+    def _field_index(nm) -> int:
+        # An explicit scan, not `fields.index(nm)`: this file is compiled by
+        # the self-hosted backend for --dump-full, where a str-keyed list
+        # `.index` is not one of the shapes the lowering vouches for (the same
+        # reason the surrounding code avoids `any(<genexpr>)`).
+        for _i in range(len(fields)):
+            if fields[_i] == nm:
+                return _i
+        return -1
+
     def note(call, what: str):
-        if call.kwargs or len(call.args) != len(fields):
+        # `*`/`**` splats are `UnaryOp` nodes INSIDE `args` (the parser never
+        # puts them in `kwargs`), so their arity and types are a RUN-TIME fact:
+        # the CALL is what binds them now (`emit_calls._bind_call_with_star_
+        # splat` checks the length against the constructor's parameter list and
+        # raises CPython's TypeError). This pass only TYPES the fields, so it
+        # types what is still visible — the literal arguments before the splat
+        # and a literal keyword whose name is a field — and leaves the rest the
+        # kind-neutral word, exactly as it does for any other non-literal
+        # argument. (platform.py's `IOSVersionInfo(*result)` and ssl.py's
+        # `DefaultVerifyPaths(..., *parts)` are the two stdlib shapes.)
+        _splat_op = ''
+        for _a in (call.args or []):
+            if isinstance(_a, UnaryOp) and _a.op in ('*', '**'):
+                _splat_op = _a.op
+                break
+        if _splat_op != '':
+            if what == 'constructing':
+                for _ai, _a in enumerate(call.args or []):
+                    if isinstance(_a, UnaryOp) and _a.op in ('*', '**'):
+                        break
+                    _t = _namedtuple_arg_type(_a)
+                    if _t is not None and _ai < len(fields) and kinds[_ai] is None:
+                        kinds[_ai] = _t
+                for _kwi in range(len(call.kwargs or [])):
+                    _kwp = call.kwargs[_kwi]
+                    _kwn = (_kwp[0] if isinstance(_kwp[0], str)
+                            else getattr(_kwp[0], 'name', None))
+                    _kidx = _field_index(_kwn)
+                    if _kidx < 0:
+                        continue
+                    _t = _namedtuple_arg_type(_kwp[1])
+                    if _t is not None and kinds[_kidx] is None:
+                        kinds[_kidx] = _t
+            return
+        # Positional slots first, then keywords by NAME — `namedtuple` is
+        # Python's `collections.namedtuple`, so a keyword must name a field and
+        # no field may be given twice. Anything else (a name that is not a
+        # field, a repeat) keeps the hard refusal: those are programs CPython
+        # would raise TypeError on, not shapes to guess about.
+        slots: list = [None] * len(fields)
+        if len(call.args) > len(fields):
             raise RuntimeError(
-                f'cannot compile module: {what} {name} with keyword or wrong-arity '
-                f'arguments; the compiled path lowers namedtuple {name} only with '
-                f'its {len(fields)} fields positionally '
+                f'cannot compile module: {what} {name} with {len(call.args)} '
+                f'positional arguments; the compiled path lowers namedtuple '
+                f'{name} only with its {len(fields)} fields '
                 '(bug:COMPILE_FAIL_collections___init__)')
         for i, a in enumerate(call.args):
+            slots[i] = a
+        # Index, not `for kw, a in (call.kwargs or [])`: a 2-tuple unpack over
+        # list elements boxes both slots to int64_t once this file is compiled
+        # by the self-hosted backend, which would make every keyword look
+        # unknown and refuse a valid construction there.
+        for _kwi in range(len(call.kwargs or [])):
+            _kwp = call.kwargs[_kwi]
+            kw = _kwp[0]
+            a = _kwp[1]
+            kn = kw if isinstance(kw, str) else getattr(kw, 'name', None)
+            _ki = _field_index(kn)
+            if _ki < 0 or slots[_ki] is not None:
+                raise RuntimeError(
+                    f'cannot compile module: {what} {name} with keyword {kn!r}, '
+                    f'which is not one of its {len(fields)} fields or is given '
+                    'twice; the compiled path lowers namedtuple keyword '
+                    'arguments by field name only '
+                    '(bug:COMPILE_FAIL_collections___init__)')
+            slots[_ki] = a
+        _unfilled = False
+        for _si in range(len(slots)):
+            if slots[_si] is None:
+                _unfilled = True
+        if _unfilled:
+            raise RuntimeError(
+                f'cannot compile module: {what} {name} without a value for '
+                f'every one of its {len(fields)} fields; the compiled path '
+                'lowers namedtuple construction only when every field is '
+                'given (bug:COMPILE_FAIL_collections___init__)')
+        for i, a in enumerate(slots):
             t = _namedtuple_arg_type(a)
             if t is None:
-                raise RuntimeError(
-                    f'cannot compile module: {what} {name} with a non-literal argument '
-                    f'for field {fields[i]!r}; the compiled path types a namedtuple '
-                    'field only from literals (bug:COMPILE_FAIL_collections___init__)')
+                # Not a literal: the field keeps the kind-neutral word (see
+                # this function's docstring). A field that IS typed by some
+                # other site's literal keeps that answer — a literal is a fact
+                # about the value, an opaque expression is not.
+                continue
             if kinds[i] is None:
                 kinds[i] = t
             elif kinds[i] != t:
@@ -4521,18 +4673,16 @@ _NT_TUPLE_BUILTINS = frozenset((
 _NT_TUPLE_MEMBERS = frozenset(('_asdict', '_make', '_fields', '_field_defaults'))
 
 
-def _namedtuple_tuple_use(nodes: list, name: str):
-    """A description of the first place a value of namedtuple `name` is used as
-    a TUPLE (indexed, unpacked, iterated, passed to a tuple builtin, or given a
-    tuple-only member), or None.
+def _namedtuple_value_names(nodes: list, name: str) -> set:
+    """The local names that hold a value of namedtuple `name` SOMEWHERE in
+    this module: a `name(...)` construction, a `._replace(...)` of one, the
+    name it is assigned to, or a parameter annotated `name`.
 
-    A value is one built by a `name(...)` call or a `._replace(...)` of one,
-    the name it is assigned to, or a parameter annotated `name`. Tracking is by
-    name across the whole module, so a name that is a namedtuple value anywhere
-    is checked everywhere: a false refusal, never a silent one. A value that
-    reaches a tuple operation WITHOUT passing through one of those names (an
-    element of a container, a field of another struct) is not seen here; that
-    gap is recorded in bug:COMPILE_FAIL_collections___init__."""
+    Tracking is by name across the whole module, so a name that is a
+    namedtuple value anywhere is treated as one everywhere — a false
+    positive, never a silent miss. Shared by `_namedtuple_tuple_use` (which
+    refuses the tuple operations the lowered class cannot serve) and
+    `_rewrite_namedtuple_unpacks` (which lowers the one it can)."""
     tracked: set = set()
 
     def is_value(e):
@@ -4557,14 +4707,38 @@ def _namedtuple_tuple_use(nodes: list, name: str):
                     and n.target.name not in tracked and is_value(n.value)):
                 tracked.add(n.target.name)
                 changed = True
+    return tracked
+
+
+def _namedtuple_tuple_use(nodes: list, name: str):
+    """A description of the first place a value of namedtuple `name` is used as
+    a TUPLE (indexed, iterated, passed to a tuple builtin, or given a
+    tuple-only member), or None.
+
+    UNPACKING is not in this list: `_rewrite_namedtuple_unpacks` lowers it into
+    field reads (`a, b = point` → `_nt = point; a = _nt.a; b = _nt.b`), which
+    the lowered class CAN serve, with CPython's ValueError when the target
+    count does not match the field count. Everything else here reads the
+    struct's storage as a tuple, which no lowering can fix: `p[0]` printed a
+    stack address with exit 0, `len(p)` was 0.
+
+    A value that reaches a tuple operation WITHOUT passing through one of the
+    tracked names (an element of a container, a field of another struct) is not
+    seen here; that gap is recorded in bug:COMPILE_FAIL_collections___init__."""
+    tracked = _namedtuple_value_names(nodes, name)
+
+    def is_value(e):
+        if isinstance(e, CallExpr):
+            if isinstance(e.func, IdentExpr) and e.func.name == name:
+                return True
+            if isinstance(e.func, MemberExpr) and e.func.member == '_replace':
+                return is_value(e.func.obj)
+            return False
+        return isinstance(e, IdentExpr) and e.name in tracked
+
     for n in nodes:
         if isinstance(n, SubscriptExpr) and is_value(n.obj):
             return 'indexing'
-        if isinstance(n, AssignStmt) and isinstance(n.target, (TupleExpr, ListExpr)) \
-                and is_value(n.value):
-            return 'unpacking'
-        if isinstance(n, MultiAssignStmt) and is_value(n.value):
-            return 'unpacking'
         if isinstance(n, ForStmt) and is_value(n.iterable):
             return 'iterating over'
         if isinstance(n, CallExpr) and isinstance(n.func, IdentExpr) \
@@ -4594,6 +4768,49 @@ def desugar_namedtuples(stmts: list) -> list:
     # Cleared in place, not rebound: gimple_codegen imports this list by name,
     # so a rebound global would leave its copy pointing at the previous call's.
     del DESUGARED_NAMEDTUPLE_NAMES[:]
+    # Resolve a COMPUTED spec (`('frame',) + Traceback._fields`) to the literal
+    # tuple it denotes, in source order, before the main loop and before any
+    # tuple-op scan: `_fields` of a namedtuple this module already lowered is a
+    # known value, but the class this pass emits has named fields only, so the
+    # scan below would refuse the read. Rewriting the spec argument removes the
+    # read from the tree entirely and lets `_namedtuple_spec` accept the same
+    # literal it always did. (Measured: inspect.py:1616's `_FrameInfo`, the one
+    # stdlib site; the modules that read `_fields` at RUN time, platform.py's
+    # `cls._fields`, are a different question this does not touch.)
+    _nt_known: dict = {}
+    for _st0 in stmts:
+        # A CLASS whose base is a namedtuple this module lowered INHERITS its
+        # `_fields` (a tuple subclass cannot add slots), so `class
+        # Traceback(_Traceback):` makes `Traceback._fields` the base's list —
+        # inspect.py:1616's spec refers to the subclass, not to `_Traceback`.
+        if isinstance(_st0, StructDef) and len(_st0.bases or []) == 1:
+            _b0 = _as_str(_st0.bases[0])
+            if _b0 in _nt_known:
+                _nt_known[_as_str(_st0.name)] = list(_nt_known[_b0])
+            continue
+        if not (isinstance(_st0, AssignStmt) and isinstance(_st0.target, IdentExpr)
+                and isinstance(_st0.value, CallExpr)):
+            continue
+        _c0 = _st0.value
+        _fn0 = _c0.func
+        _is_nt0 = ((isinstance(_fn0, IdentExpr) and _fn0.name == 'namedtuple')
+                   or (isinstance(_fn0, MemberExpr) and _fn0.member == 'namedtuple'
+                       and isinstance(_fn0.obj, IdentExpr)
+                       and _fn0.obj.name == 'collections'))
+        if not _is_nt0 or len(_c0.args or []) != 2:
+            continue
+        _names0 = _nt_spec_names(_c0.args[1], _nt_known)
+        if _names0 is None:
+            continue
+        _ok0 = True
+        for _n0 in _names0:
+            if (not isinstance(_n0, str) or not _n0.isidentifier()
+                    or _n0.startswith('_') or _n0 == 'self'):
+                _ok0 = False
+        if not _ok0:
+            continue
+        _c0.args[1] = _nt_spec_literal(_names0)
+        _nt_known[_as_str(_st0.target.name)] = list(_names0)
     nodes = _all_nodes(stmts)
     for i, st in enumerate(stmts):
         if not (isinstance(st, AssignStmt) and isinstance(st.target, IdentExpr)

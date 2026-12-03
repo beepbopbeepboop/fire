@@ -2794,6 +2794,78 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
     return gen._stub_result(ot, ov_local, f'{ot}.{method}() stubbed')
 
 
+_LOGGING_METHOD_LEVELS = {
+    'debug': 10, 'info': 20,
+    'warning': 30, 'warn': 30,
+    'error': 40, 'exception': 40,
+    'critical': 50, 'fatal': 50,
+}
+_LOGGING_MODULE_LEVELS = dict(_LOGGING_METHOD_LEVELS)
+_LOGGING_MODULE_LEVELS['log'] = 0   # the level is the first ARGUMENT
+
+
+def _lmc_logging_method(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov) -> tuple[str, str] | None:
+    """A `logging` shim method on an opaque word receiver (logger or handler).
+
+    The runtime model is ONE shared logger handle and ONE process-wide level
+    (see runtime/fire_runtime.c's block comment), so these arms only need the
+    level a call names and its message. `setLevel` on a handler sets the same
+    shared level — `c_common/logging.py` calls it with the value the logger
+    just received, so the two agree where it matters.
+
+    One arm of `_lower_method_call`, which tests the condition and calls this."""
+    _h = gen._to_int64(ot, ov)
+    if method in ('addHandler', 'removeHandler'):
+        if node.args:
+            _at, _av = gen.lower_expr(node.args[0])
+            gen._rt_void('mojo_logging_%s_handler' % (
+                'add' if method == 'addHandler' else 'remove'),
+                [_h, gen._to_int64(_at, _av)])
+        for _a in node.args[1:]:
+            gen.lower_expr(_a)
+        return 'int', gen._new_val('int', '0')
+    if method == 'setLevel':
+        _lvl = '30'
+        if node.args:
+            _lt, _lv = gen.lower_expr(node.args[0])
+            _lvl = gen._to_int64(_lt, _lv)
+        gen._rt_void('mojo_logging_set_level', [_h, _lvl])
+        return 'int', gen._new_val('int', '0')
+    if method == 'getEffectiveLevel':
+        return 'int64_t', gen._rt_call('int64_t', 'mojo_logging_get_level', [_h])
+    if method == 'isEnabledFor' and node.args:
+        _lt, _lv = gen.lower_expr(node.args[0])
+        _lvl = gen._to_int64(_lt, _lv)
+        _cur = gen._rt_call('int64_t', 'mojo_logging_get_level', [_h])
+        return '_Bool', gen._new_val('_Bool', f'{_lvl} >= {_cur}')
+    if method in _LOGGING_METHOD_LEVELS:
+        _level = str(_LOGGING_METHOD_LEVELS[method])
+        _msg = gen._new_val('char *', gen._intern_string(''))
+        if node.args:
+            _mt, _mv = gen.lower_expr(node.args[0])
+            if not gimple_ctypes.TypeLattice.is_cstr(_mt):
+                _mv = gen._cast('char *', _mv)
+            _msg = _mv
+        for _a in node.args[1:]:
+            # printf-style arguments have no interpolation in the shim; they
+            # are still evaluated for their side effects (see the runtime
+            # comment: the message argument alone is printed).
+            gen.lower_expr(_a)
+        gen._rt_void('mojo_logging_emit', [_h, _level, _msg])
+        return 'int', gen._new_val('int', '0')
+    if method == 'log' and len(node.args) >= 2:
+        _lt, _lv = gen.lower_expr(node.args[0])
+        _lvl = gen._to_int64(_lt, _lv)
+        _mt, _mv = gen.lower_expr(node.args[1])
+        if not gimple_ctypes.TypeLattice.is_cstr(_mt):
+            _mv = gen._cast('char *', _mv)
+        for _a in node.args[2:]:
+            gen.lower_expr(_a)
+        gen._rt_void('mojo_logging_emit', [_h, _lvl, _mv])
+        return 'int', gen._new_val('int', '0')
+    return None
+
+
 def _lmc_file_handle(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov) -> tuple[str, str] | None:
     """A file-handle method on an integer handle (`read`, `write`, `close`, ...).
 
@@ -2885,8 +2957,21 @@ def _lmc_word_update(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[st
     if _od_sub:
         other_val = gen._new_val('MojoDict *', f"{other_val}->_data")
         other_type = 'MojoDict *'
-    other_val_cast = gen._coerce_to_type(other_type, 'MojoDict *', other_val)
-    gen._rt_void('mojo_dict_update', [dp, other_val_cast])
+    if gimple_ctypes.TypeLattice.is_dict(other_type):
+        other_val_cast = gen._coerce_to_type(other_type, 'MojoDict *', other_val)
+        gen._rt_void('mojo_dict_update', [dp, other_val_cast])
+    elif gimple_ctypes.TypeLattice.is_generator(other_type):
+        # A generator expression / generator call is an iterable of pairs: a
+        # raw A3 handle has no runtime registry entry, so drain it statically
+        # (`_materialize_as_list`'s generator arm) and use the pair walk.
+        gen._rt_void('mojo_dict_update_pairs',
+                     [dp, gen._materialize_as_list(other_type, other_val)])
+    else:
+        # The receiver is a dict at run time but its ARGUMENT need not be: an
+        # opaque word that may be a mapping or any iterable of pairs goes
+        # through the runtime dispatch (see `mojo_dict_update_any`).
+        gen._rt_void('mojo_dict_update_any',
+                     [dp, gen._to_int64(other_type, other_val)])
     gen._emit_label(bb_after)
     return 'int', gen._new_val('int', '0')
 
@@ -3237,7 +3322,11 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
     """`Class.method(...)` where `Class` is not a variable or a compiled module.
 
     One arm of `_lower_method_call`, which tests the condition and calls this."""
-    struct_name = func.obj.name
+    # The call symbol and `_classmethod_names`/`func_return_types` keys are the
+    # DEFINING class's, so an import alias (`from M import C as _C`) resolves
+    # here exactly as the gate above resolved it.
+    struct_name = ((getattr(gen, '_struct_import_aliases', None) or {})
+                   .get(func.obj.name, func.obj.name))
     # _static_methods is keyed by the historical BARE mangled name
     # (populated elsewhere from source, never module-qualified), so
     # the membership check below must use that bare form even though
@@ -3787,6 +3876,102 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
             arg_val = gen._cast('char *', arg_val)
         t = gen._call_expr('char *', 'mojo_textwrap_dedent', [('char *', arg_val)])
         return 'char *', t
+
+    # textwrap.indent(text, prefix[, predicate]): the sibling of `dedent` above,
+    # missing for the same reason (no compiled `textwrap`). c_parser/_regexes.py
+    # calls it at import (`text = textwrap.indent(text, indent)`), and with no
+    # arm the call fell to the unresolved-module stub, leaving `text` an opaque
+    # word whose later attribute read raised `AttributeError` at startup.
+    # CPython's third argument is a PREDICATE; the runtime helper implements
+    # only the default `line.strip()` rule, so a call that passes a predicate
+    # (positionally or as `predicate=`) is refused here rather than silently
+    # getting the default one.
+    if module_name == 'textwrap' and method_name == 'indent' and 2 <= len(node.args) <= 3:
+        if len(node.args) > 2 or getattr(node, 'kwargs', None):
+            raise RuntimeError(
+                'textwrap.indent(..., predicate) is not supported by the '
+                'compiled backend: only CPython\'s default predicate is '
+                'implemented (runtime mojo_textwrap_indent)')
+        arg_type, arg_val = gen.lower_expr(node.args[0])
+        if not gimple_ctypes.TypeLattice.is_cstr(arg_type):
+            arg_val = gen._cast('char *', arg_val)
+        pre_type, pre_val = gen.lower_expr(node.args[1])
+        if not gimple_ctypes.TypeLattice.is_cstr(pre_type):
+            pre_val = gen._cast('char *', pre_val)
+        t = gen._call_expr('char *', 'mojo_textwrap_indent',
+                           [('char *', arg_val), ('char *', pre_val)])
+        return 'char *', t
+
+    # `logging`: a diagnostics SHIM (see runtime/fire_runtime.c's block
+    # comment). The module is not compiled into a built program, so every
+    # `logging.X` used to be an attribute read on the unresolved module marker
+    # (0) — `AttributeError: getLogger` at import
+    # (Tools/c-analyzer/c_common/logging.py:9). One shared logger handle, one
+    # process-wide level (WARNING), `warning`+ to stderr, handlers/formatters
+    # accepted and ignored. Level differences are carried here because they
+    # are the only per-call fact the runtime needs.
+    if module_name == 'logging':
+        if method_name == 'getLogger':
+            if node.args:
+                _lg_at, _lg_av = gen.lower_expr(node.args[0])
+                if not gimple_ctypes.TypeLattice.is_cstr(_lg_at):
+                    _lg_av = gen._cast('char *', _lg_av)
+            else:
+                _lg_av = gen._new_val('char *', gen._intern_string(''))
+            _lg_t = gen._call_expr('int64_t', 'mojo_logging_get_logger',
+                                   [('char *', _lg_av)])
+            return 'int64_t', _lg_t
+        if method_name in ('StreamHandler', 'FileHandler', 'Formatter',
+                           'Handler', 'NullHandler', 'Filter'):
+            # No handler model: the constructor's arguments are evaluated for
+            # their side effects and the handle is a plain word. `setLevel` /
+            # `addHandler` on it are the no-op arms of the logger shim.
+            for _lg_a in node.args:
+                gen.lower_expr(_lg_a)
+            for _lg_kn, _lg_kv in (getattr(node, 'kwargs', None) or []):
+                gen.lower_expr(_lg_kv)
+            return 'int64_t', gen._new_val('int64_t', '0')
+        if method_name == 'basicConfig':
+            # `level=` sets the shared threshold; every other keyword
+            # (filename/stream/format/handlers/...) is accepted and ignored.
+            _lg_lvl = None
+            for _lg_a in node.args:
+                gen.lower_expr(_lg_a)
+            for _lg_kn, _lg_kv in (getattr(node, 'kwargs', None) or []):
+                _lg_kt, _lg_kv2 = gen.lower_expr(_lg_kv)
+                if _lg_kn == 'level':
+                    _lg_lvl = gen._to_int64(_lg_kt, _lg_kv2)
+            if _lg_lvl is not None:
+                gen._rt_void('mojo_logging_set_level', ['1', _lg_lvl])
+            return 'int', gen._new_val('int', '0')
+        if method_name in ('addLevelName', 'disable', 'captureWarnings',
+                           'shutdown', 'setLoggerClass'):
+            for _lg_a in node.args:
+                gen.lower_expr(_lg_a)
+            for _lg_kn, _lg_kv in (getattr(node, 'kwargs', None) or []):
+                gen.lower_expr(_lg_kv)
+            return 'int', gen._new_val('int', '0')
+        _lg_lvl = _LOGGING_MODULE_LEVELS.get(method_name)
+        if _lg_lvl is not None:
+            # `logging.warning("...")` and friends: the same emit through the
+            # shared root handle.
+            _lg_msg = gen._new_val('char *', gen._intern_string(''))
+            _lg_off = 1 if method_name == 'log' else 0
+            _lg_lvl_v = str(_lg_lvl)
+            if method_name == 'log':
+                if len(node.args) < 2:
+                    return 'int', gen._new_val('int', '0')
+                _lg_lt, _lg_lv = gen.lower_expr(node.args[0])
+                _lg_lvl_v = gen._to_int64(_lg_lt, _lg_lv)
+            if len(node.args) > _lg_off:
+                _lg_mt, _lg_mv = gen.lower_expr(node.args[_lg_off])
+                if not gimple_ctypes.TypeLattice.is_cstr(_lg_mt):
+                    _lg_mv = gen._cast('char *', _lg_mv)
+                _lg_msg = _lg_mv
+            for _lg_a in node.args[_lg_off + 1:]:
+                gen.lower_expr(_lg_a)
+            gen._rt_void('mojo_logging_emit', ['1', _lg_lvl_v, _lg_msg])
+            return 'int', gen._new_val('int', '0')
 
     # os.getcwd() -> char* (runtime helper int_getcwd, a real getcwd(3)
     # call). This call shape had NO lowering case anywhere in this file
@@ -6289,12 +6474,22 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # hardcoded ctypes-structure shim (e.g. `_ReflectTable.in_dll` → a `char *`
     # dlsym stub in the unimplemented-helpers preamble, which is NOT in
     # func_return_types and must keep its historical opaque-int handling).
+    # A static/classmethod reached through an IMPORT ALIAS (`from M import C as
+    # _C`, then `_C.cm(...)`; the c-analyzer's `_KIND.get_group(k)`): both the
+    # emitted call symbol and the `_classmethod_names`/`func_return_types`
+    # entries are keyed by the DEFINING name, so the gate has to resolve the
+    # alias first or the call fell through to the scalar-method stub and
+    # answered the class tag.
+    _cm_cls = None
+    if isinstance(func.obj, gimple_ctypes.IdentExpr):
+        _cm_cls = ((getattr(gen, '_struct_import_aliases', None) or {})
+                   .get(func.obj.name, func.obj.name))
     if (isinstance(func.obj, gimple_ctypes.IdentExpr)
             and func.obj.name not in gen.var_types
             and func.obj.name not in gen._compiled_modules
-            and (f"{func.obj.name}_{gimple_ctypes._safe_name(method)}" in gen.func_return_types
-                 or (func.obj.name in gen.struct_field_types
-                     and _declared_method_return(gen, func.obj.name, method) is not None))
+            and (f"{_cm_cls}_{gimple_ctypes._safe_name(method)}" in gen.func_return_types
+                 or (_cm_cls in gen.struct_field_types
+                     and _declared_method_return(gen, _cm_cls, method) is not None))
             and gimple_ctypes.TypeLattice.is_int_word(ot)):
         return _lmc_unbound_class_receiver(gen, node, func, method, ot, ov)
 
@@ -6608,6 +6803,9 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
 
     # File handle operations (int64_t handles from mojo_open_file)
     if gimple_ctypes.TypeLattice.is_int_word(ot):
+        _arm_r = _lmc_logging_method(gen, node, method, ot, ov)
+        if _arm_r is not None:
+            return _arm_r
         _arm_r = _lmc_file_handle(gen, node, method, ot, ov)
         if _arm_r is not None:
             return _arm_r
@@ -7562,7 +7760,7 @@ def _ldm_update(gen, ov: str, args: list, kwargs: list) -> tuple:
             # says a `None` was stored AS THE BOX (see `_dict_slot_none_is_box`).
             if gen._dict_val_types.get(ov) != ginf._DICT_VAL_MIXEDBOX_MARKER:
                 gen._dict_val_types[ov] = ginf._DICT_VAL_MIXED_MARKER
-        else:
+        elif gimple_ctypes.TypeLattice.is_dict(other_type):
             other_val_cast = gen._coerce_to_type(other_type, 'MojoDict *', other_val)
             gen._rt_void('mojo_dict_update', [ov_cast, other_val_cast])
             # ...and the source's KEY DOMAIN, which `mojo_dict_update` carries at
@@ -7573,6 +7771,25 @@ def _ldm_update(gen, ov: str, args: list, kwargs: list) -> tuple:
             # allows.
             ginf._merge_dict_key_domain(gen, ov, _as_str(other_val))
             ginf._merge_dict_key_domain(gen, ov, _as_str(other_val_cast))
+        elif gimple_ctypes.TypeLattice.is_generator(other_type):
+            # A generator expression / generator call: drain it to the pair
+            # list its yields spell (`_materialize_as_list`'s generator arm),
+            # then the kinds-aware pair walk. A raw A3 handle has no runtime
+            # registry entry, so the generic word dispatch could not drain it.
+            _gpairs = gen._materialize_as_list(other_type, other_val)
+            gen._rt_void('mojo_dict_update_pairs', [ov_cast, _gpairs])
+            if gen._dict_val_types.get(ov) != ginf._DICT_VAL_MIXEDBOX_MARKER:
+                gen._dict_val_types[ov] = ginf._DICT_VAL_MIXED_MARKER
+        else:
+            # Any OTHER argument is CPython's second update form: an iterable
+            # of key/value pairs. The runtime dispatch decides
+            # mapping-vs-iterable, because the same call site can be reached
+            # with a word whose kind only the runtime knows. `mixed` for the
+            # same reason as the list arm.
+            other_val_word = gen._to_int64(other_type, other_val)
+            gen._rt_void('mojo_dict_update_any', [ov_cast, other_val_word])
+            if gen._dict_val_types.get(ov) != ginf._DICT_VAL_MIXEDBOX_MARKER:
+                gen._dict_val_types[ov] = ginf._DICT_VAL_MIXED_MARKER
     for _kw_key, _kw_val in (kwargs or []):
         # `d.update(g=7)`: the SAME per-pair store the dict literal and
         # `dict(k=v)` use (`_emit_dict_pair_store`), so the key coercion and the

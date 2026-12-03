@@ -69,7 +69,7 @@ def _selfhost_fn_reassigns_method(_fn) -> bool:
     return False
 
 
-def closure_lifted_name(outer_name: str, inner_name: str) -> str:
+def closure_lifted_name(outer_name: str, inner_name: str, tag: str = '') -> str:
     """The C function name a nested `def` is emitted under.
 
     ONE definition, because two places must agree on it to the character or
@@ -81,8 +81,69 @@ def closure_lifted_name(outer_name: str, inner_name: str) -> str:
     which IS this name while the lifted body is being lowered. Two separate
     f-strings would silently drift and the evidence would be written to a key
     nobody reads, which looks exactly like no fix at all.
+
+    `tag` is the DEFINING module's identity (`closure_lift_tag(ctx)`), applied
+    ONCE at the front: two modules' same-named factories each nesting a
+    same-named `def` (the c-analyzer's `c_parser.__main__.add_output_cli` and
+    `c_analyzer.__main__.add_output_cli`, both nesting `process_args`) used to
+    share one C symbol — `redefinition of 'add_output_cli_process_args'`. The
+    tag is left alone when the composed name already carries it, which is what
+    the nested recursion passes: a nested closure composes `<parent>_<child>`
+    from the parent's LIFTED name, so tagging every level would spell the same
+    name differently at every depth.
     """
+    if tag and not (outer_name == tag or outer_name.startswith(tag + '_')):
+        return f"{tag}_{outer_name}_{inner_name}"
     return f"{outer_name}_{inner_name}"
+
+
+def closure_lift_tag(ctx) -> str:
+    """The DEFINING module's identity for a lifted closure name, or ''.
+
+    Derived from the unit's SOURCE FILE whenever its module name is relative:
+    the same file is compiled under more than one spelling in one closure
+    (`.submod` by its package's `__init__`, `pkg.submod` by a later importer),
+    and a tag taken from the COMPILE spelling renamed one and not the other —
+    measured on the first attempt at this fix: 12 -> 81 diagnostics, with
+    stdlib closures called under a symbol only their own unit declared
+    (`implicit declaration of UTFNChunks___next___safe_get`). The file is the
+    identity both spellings agree on (`module_loader.module_name_for_path` is
+    the same source the relative-name alias in `emit_funcs` uses).
+    """
+    # The FILE is the identity, for absolute and relative module spellings
+    # alike: both compiles of one path must produce one tag. STDLIB files keep
+    # `module_name_for_path`'s dotted identity (`std_os___init__`, the
+    # established prefix); everything else is parent-dir + file stem, because
+    # outside STDLIB_PATH that function answers the BASENAME and the corpus has
+    # TWO `__main__.py` files (`c_parser/__main__.py` and
+    # `c_analyzer/__main__.py`) whose same-named `add_output_cli.process_args`
+    # is exactly the collision this tag exists to break.
+    _path = _as_str(getattr(ctx, '_current_filename', '') or '')
+    if _path:
+        try:
+            import os as _os
+            import module_loader as _ml
+            from mojo.middle.module_shared import module_qualifier as _mq
+            _ap = _os.path.abspath(_path)
+            _pfx = _as_str(_ml.STDLIB_PATH).rstrip('/') + '/'
+            if _ap.startswith(_pfx):
+                return _mq(_ml.module_name_for_path(_ap))
+            _parts = _ap.split(_os.sep)
+            _stem = _as_str(_parts[-1])
+            if '.' in _stem:
+                _stem = _stem.rsplit('.', 1)[0]
+            _parent = _as_str(_parts[-2]) if len(_parts) >= 2 else ''
+            if _stem == '__init__' and _parent:
+                _stem = _parent
+                _parent = _as_str(_parts[-3]) if len(_parts) >= 3 else ''
+            return _mq((_parent + '_' + _stem) if _parent else _stem)
+        except Exception:
+            pass
+    _m = _as_str(getattr(ctx, 'module_name', '') or '')
+    if not _m:
+        return ''
+    from mojo.middle.module_shared import module_qualifier
+    return module_qualifier(_m)
 
 
 def _gmi_all_stmts_nonfunc(stmts: list) -> list:
@@ -263,6 +324,10 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
     signatures added), _func_param_defaults (lifted defaults), _all_closures.
     """
     ctx._all_closures: dict = {}  # outer_name → {inner_name → ClosureInfo}
+    # The DEFINING module's identity every lifted name carries (see
+    # `closure_lift_tag`), computed once per discovery: the unit's module
+    # spelling can differ between compiles of the same file, the FILE cannot.
+    _lift_tag = closure_lift_tag(ctx)
     # `ctx._skip_closure_factory_lift` (closure factories with a `nonlocal` in
     # the returned closure) is filled by gen_module_impl, and only for a module
     # with a generator/async function; this pass just reads it. It is declared
@@ -428,7 +493,8 @@ def discover_closures(ctx: 'GimpleGen', stmts: list) -> dict:
             skip_set = getattr(ctx, '_skip_closure_factory_lift', set())
             if id(inner) in skip_set or _as_str(inner.name) in skip_set:
                 continue
-            lifted    = closure_lifted_name(outer_name, _as_str(inner.name))
+            lifted    = closure_lifted_name(outer_name, _as_str(inner.name),
+                                           _lift_tag)
             # `_as_str` each element: `_used_idents_node` returns a set whose
             # str members erase to boxed int64_t under self-compile, so the
             # `used - inner_declared` difference below misses a declared name

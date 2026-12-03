@@ -1,3 +1,1115 @@
+## 2026-12-03 (round 20): the companion unit's word slots — the last four g++ errors are GONE
+
+**Corpus: 7 → 1 diagnostic.** The four C++ companion rejections were all one
+bug class, the one-pointer-sized-word model used where a value's real kind is
+only decided at run time. Both fixes are in `cpp_core.py`:
+
+1. **A word lambda's `_W` gets an exact `operator void *()`.** The
+   `tuple(x)` copy / f-string word lambda declares `operator char *()` AND
+   `operator MojoList *()`; a `(void *)` cast on it has two equally good
+   user-defined conversions, so g++ refuses
+   `conversion from '...::_W' to 'void*' is ambiguous` (candidate 1: `char*`,
+   candidate 2: `MojoList*`) — `_fmt_raw_impl`'s
+   `mojo_str((void *)([&]() { struct _W ... }()))`. An exact `operator void *`
+   ranks above both (identity vs pointer conversion), so the `void *` cast
+   resolves while `(char *)` / `(MojoList *)` still pick their own exact
+   operators. Applied to the three `_W` builders (`_cpp_dyn_word_lambda`,
+   the shared `_cpp_struct_word_lambda`, and `_cpx_call_ident`'s tuple copy).
+   `_MjWord` (the cross-module `_mj_w(...)` wrapper in the preamble) needs no
+   such operator TODAY: no site casts one to `void *`; noted here so the next
+   one that does is a one-line fix, not a rediscovery.
+
+2. **A WORD stored into a POINTER-declared slot reinterprets through
+   `intptr_t`.** `_cps_assign_stmt`'s existing "receiver is a word, cast the
+   source" branch fires for `is_word_value(_decl_t)` — which is ALSO true of
+   `char *` and of container pointers — but it needs `_acast` to name the
+   SOURCE's static type, and an unannotated parameter read as an `IdentExpr`
+   only had that when it was a set/dict/str/list. Adding `is_word(_vt0)` to
+   that gate makes `c_common/tables.py`'s `parse_table(..., rawsep=None)` →
+   `_sep = rawsep` and `c_parser/datafiles.py`'s `declinfo = row` emit
+   `_sep = (char *)(intptr_t)(rawsep);` instead of a plain C++ conversion g++
+   refuses (`invalid conversion from 'int64_t' to 'char *' [-fpermissive]`).
+   One line, reusing the branch that was already there — no second
+   reinterpreting path.
+
+**Regression: `test_cpp_companion_word_slots.py`** (registered
+`cpp-companion-word-slots`, `check`, `tiny`). It takes the REAL emitted
+fragments (`_cpp_struct_word_lambda`'s `_W` and `_cps_assign_stmt`'s
+assignment line, rendered through the IR) and compiles them as one
+translation unit with the tree's own `g++ -std=c++20`. Reverted one fix at a
+time it fails with exactly the corpus's two messages — the ambiguous `_W` →
+`void*` conversion and `invalid conversion from 'int64_t' to 'char *'` — so
+the test pins the defects, not just the patch.
+
+**Remaining (1):** `cpython/__main__.py:240:1: error: invalid operand in
+unary operation`, the only real gcc diagnostic in the build (the other two
+`error:` lines `grep -c` counts are source excerpts of `if error:`, not
+diagnostics). It is the function-VALUE word conversion, not the companion
+unit: `cpython/_analyzer.py:159`'s `parse_files=_parser.parse_files` compiles
+to `_t10 = (int64_t) _funcptr__parse_files;`, and `-fgimple` rejects a cast
+whose operand is a VAR_DECL — the exact shape
+`emit_exprs._note_func_value` already documents and works around
+(`_ensure_local` + `_cast_into`); this dict/argument slot still casts the
+var directly. That file belongs to the function-attribute lane, which is
+working it. `conflicting types` 0, link-mode companion failures 0, binary
+not produced until that one is fixed.
+
+**Verification:** `test_gimple.py` 481/1 (pre-existing
+`kinds_marker_does_not_leak_into_a_later_function`), `test_link_mode.py`
+57/0, `cpp-callable-c-signature` and `closure-symbol-identity` PASS,
+`test_ambiguous_import_diagnostic.py` 8/8. `gimplegenerators`
+(`test_gimple_generator_runner.py`) shows 11 failures
+(`unknown type name 'MojoGenerator'`, the C preamble emitting the toplev
+struct's `MojoGenerator *` field at `prog.c:1077` before the typedef at
+`prog.c:1087`, plus two behavioural rows) — **identical at HEAD's
+`cpp_core.py`** (502 passed / 11 failed both ways), i.e. pre-existing in the
+C path, untouched by this change and in the other lane's area (module-global
+generator preamble), reported not fixed here.
+
+## 2026-12-03 (round 19): lifted closure names carry their DEFINING module — `redefinition of add_output_cli_process_args` is GONE
+
+**Landed: `closures.closure_lift_tag(ctx)` + a `tag` on `closure_lifted_name`.**
+The tag is derived from the unit's SOURCE FILE, not from the compile-time
+module spelling: stdlib files keep `module_name_for_path`'s dotted identity,
+everything else is parent-directory + file stem (outside `STDLIB_PATH` that
+function answers the BASENAME, and the corpus has TWO `__main__.py` files —
+`c_parser/__main__.py` and `c_analyzer/__main__.py` — whose same-named
+`add_output_cli.process_args` is exactly the collision). The tag is applied
+ONCE at the front (`<tag>_<outer>_<inner>`; a nested closure composes from its
+parent's LIFTED name, so a name that already starts with the tag is left
+alone). `discover_closures` computes it once per discovery; the three
+`closure_lifted_name` recomputations in `module_gen` thread the same tag
+(including `_gmh_gmi_scope_bodies`, whose recursion now takes it).
+
+Two properties are pinned by **`test_closure_symbol_identity.py`** (registered
+`closure-symbol-identity`), which builds both in one program:
+* two DIFFERENT modules' same-named factory + nested def get DIFFERENT symbols
+  (`closdup_a_add_output_process_args` / `closdup_b_...`) — the redefinition;
+* the SAME module imported once relatively (`from . import sub`, compiled as
+  `.sub`) and once absolutely (`import pkg.sub`) is ONE file, so it gets ONE
+  tag and ONE emitted body (`pkg_sub_outer_process`), reached by both units.
+
+**One more untagged call site was found and fixed by
+`test_ambiguous_import_diagnostic`'s `test_lifted_closure_sees_enclosing_
+function_import`:** `emit_calls._lower_closure_call` composed
+`f'{gen.current_func_name}_{fname_raw}'` instead of using the REGISTERED
+`ClosureInfo.lifted_name`, so the enclosing body called `outer_inner ()` while
+the definition was `<tag>_outer_inner`. It now reads the registry (the same
+`ClosureInfo` the definition/prototype came from). The test's own lookup was
+updated to match the definition by its composed suffix (`\w*outer_inner`); its
+two assertions (calls A, not B) are unchanged. 8/8.
+
+**Measurements (fresh corpus, concurrent lane's `mojo_func_note` WIP in the
+tree):** 12 diagnostics (round 18 end) → **49** with the tag but BEFORE the
+`_lower_closure_call` fix (21 `check_slice_bounds_*`, 3 `SIMD_*_slice_body`,
+`UTFNChunks___next_safe_get`, `b64decode_decode`, … — every one a call to a
+nested def composed from the current function name) → **5** after it:
+* 2 × `invalid conversion from 'int64_t' to 'char*'` and 2 × the
+  `_fmt_raw_impl` lambda `_W` → `void*` ambiguity (pre-existing C++ companion),
+* 1 × `invalid operand in unary operation` (`(int64_t) _funcptr__parse_files`,
+  the concurrent lane's function-attribute WIP).
+The `redefinition of 'add_output_cli_process_args'` and the 21/3 stdlib
+implicit declarations are GONE; `conflicting types` stays 0.
+
+**Two test assertions pin the OLD spelling and were generalised, not
+weakened.** `test_ambiguous_import_diagnostic.py`'s
+`test_lifted_closure_sees_enclosing_function_import` located the closure body
+by the literal `__GIMPLE int64_t outer_inner`; it now matches
+`\w*outer_inner` (the tag is the prefix) and keeps both semantic checks
+(calls `wildcard_shadow_a`, not `b`). 8/8. `test_link_mode.py`'s
+`test_nested_def_is_not_a_module_level_fn_export` asserted the body contains
+the literal `_funcptr__mk_f`; it now matches `_funcptr_\w*_mk_f` and keeps
+`'_root_globals.f' not in body` — the subject (reads the lifted closure, not
+the module global) is unchanged. 57/0. `test_gimple.py`: 481/1 (the
+pre-existing `kinds_marker…`); `test_import_missing_module_diagnostic.py`:
+all passed.
+
+## 2026-12-03 (round 18): `implicit main` and the homonym-mangled `_analyzer_read_*` pair fixed; the duplicate lifted-closure body needs the DEFINING module's identity
+
+**Landed 1: a call to an imported function whose real name is `main`.** The
+definition is emitted as `_<module>_main` (`gen_func`: an imported module's
+`main` must not collide with the C entry point; the root's own becomes
+`_gimple_main`), but `main` is in `_NO_OVERLOAD_MANGLE`, so `_func_csym`
+cannot produce that spelling and the call site emitted a bare `main (7);` that
+nothing declares — the c-analyzer's `implicit declaration of function 'main'`.
+`emit_funcs._module_main_symbol` (module spelling through `module_qualifier`)
+is now asked by the definition AND by all three call paths (`_lower_named_call`,
+`_lower_call`'s own-main redirect, and `emit_stmts`' statement twin).
+Regression: **`test_imported_main_call.py`** (registered `imported-main-call`):
+`from helper import main; main(7)` — before, gcc `implicit declaration of
+function 'main'`; after, it builds and prints like CPython.
+
+**Landed 2: a call to a sole LOCAL definition names that definition's symbol
+and arity.** `read_known`/`read_ignored` exist twice in the closure
+(`cpython/_analyzer.py` no-arg; `c_analyzer/datafiles.py` with parameters). The
+call inside the no-arg definition's own module hashed the NAME-keyed suffix —
+poisoned by the other homonym — and emitted `_analyzer_read_known_dd0393`
+against the definition's `_analyzer_read_known` (`implicit declaration … did
+you mean`), then padded the zero-argument call to the homonym's three
+(`too many arguments to function '_analyzer_read_known'; expected 0, have 3`,
+and `assignment to 'MojoDict *' from 'int'`). Two exact-answer helpers in
+`emit_calls`: `_sole_local_def_symbol` (`_def_sym_by_id` of the single local
+definition — the map the definition/prototype were built from) and
+`_sole_local_def_params` (`_def_param_ctypes` of that definition, consulted by
+`_callee_expected_params` right after the emitted-signature record). Probe
+evidence: the first `_callee_expected_params('_analyzer_read_known',
+'read_known')` missed both the record and the local path and answered the
+3-parameter list; with the helpers it answers `[]`. Both errors are gone. No
+local repro of the corpus trigger was constructible (the simple two-homonym
+shapes resolve through tier 1 correctly), so this has probe evidence only.
+
+**Duplicate lifted-closure bodies: two designs measured, both grew the count,
+both reverted.** The family is one symbol defined twice —
+`redefinition of 'add_output_cli_process_args'` — because
+`closures.closure_lifted_name` composes `<enclosing>_<inner>` with NO module
+identity, and `c_parser.__main__.add_output_cli` / `c_analyzer.__main__.
+add_output_cli` each nest `process_args`:
+* **Always prefix every lifted name** with `_lift_<module>_` (prefix applied
+  once for nested composition; re-keying `func_return_types`,
+  `_func_param_defaults`, `_closure_call_site_types`, `_nested_async_api`,
+  nested scope maps and env structs; the three `closure_lifted_name`
+  recomputations in `module_gen` updated too): **12 → 81 errors**. Closures
+  are discovered from IMPORTED statements as well, so a stdlib closure got the
+  *compiling* unit's tag in one unit and its home's in another — `implicit
+  declaration of UTFNChunks___next___safe_get`,
+  `StringSpan_is_ascii_whitespace__is_space_char`, … (46
+  `mojo_func_note` argument errors were the concurrent lane's WIP on top).
+* **Collision-only rename**, keyed by AST-node identity
+  (`id(inner_def)` registries shared across the TU): **12 → 20 errors**, with
+  a new `conflicting types for HighlevelParsedItem_render_rowdata_data_as_row`
+  and unary/gimple-call errors. The same source closure is parsed into
+  DIFFERENT nodes in different units, so node identity cannot recognise it;
+  renaming the second copy desynchronises its references.
+Both were reverted; the `redefinition` remains.
+
+**Next step for it:** the lifted name must carry the DEFINING module's
+identity at DISCOVERY — `mojo/middle/closures.py::closure_lifted_name` /
+`discover_closures` is the only place that knows the module a closure belongs
+to, and it was outside this round's authorized files. An emission-layer rename
+cannot recover it (the two reverted designs are the proof). The alternative, if
+that file stays out of scope, is an assembly-time rename keyed by the
+definition's SOURCE FILE (both units' nodes share the file, not the object).
+
+**Measurements (fresh corpus, all runs carrying the concurrent lane's
+`mojo_func_note` WIP):** 12 (start) → 20 (always-prefix, reverted) → 20
+(collision-only, reverted) → 18 (read_known symbol+arity helpers) → 12. The
+current 12 diagnostics are: 5 from the concurrent lane's in-flight
+`mojo_func_note` (`invalid argument to gimple call` ×4, `invalid operand in
+unary operation`), 4 C++ companion (pre-existing), 1 `redefinition of
+'add_output_cli_process_args'`, and 2 lines that are source text inside
+warnings. `implicit main`, `_analyzer_read_known`/`_read_ignored` are GONE;
+`conflicting types` stays 0.
+
+## 2026-12-03 (round 17): a relatively-compiled module is read by the globals key it was registered under — the 31 `expected ';'` and 9 undeclared-globals errors are gone
+
+**Symptom.** 31 × `expected ';' before '.' token` in `cpython/__main__.py`
+(`_analyzer.KNOWN_IN_DOT_C` at 231, `_capi.KINDS` at 290/293,
+`_capi._FORMATS` at 306) plus 9 × `_cpython__parser_globals` /
+`_cpython__capi_globals undeclared (first use)`. Every one names a struct that
+does not exist in the unit.
+
+**Minimal repro** (`/tmp/modglob2`):
+* `pkg/submod.py`: `K = {'a': 1}`; `pkg/__init__.py` empty.
+* `pkg/__main__.py`: `from . import submod` + `def run(): print(submod.K)`.
+* `app.py`: `from pkg.__main__ import run; run()`.
+
+The package's submodule is compiled under its RELATIVE key `.submod` (that is
+the spelling of its first import), so its globals struct is
+`struct __submod_toplev __submod_globals`. The read inside `pkg/__main__`
+binds the same module by its ABSOLUTE name `pkg.submod`, and the emitted line
+was
+
+    _t1 = _pkg_submod_globals.K;
+
+gcc: `'_pkg_submod_globals' undeclared (first use in this function); did you
+mean '__submod_globals'?` — and where the value feeds `in`, the parser reports
+`expected ';' before '.'` at the `.`.
+
+**Fix (emit_exprs).** `_resolve_module_globals_name(gen, bound_mod)`: when the
+bound spelling has no `_module_globals` entry, resolve it to the registered key
+whose SOURCE PATH equals the bound module's source path
+(`gen._module_candidate_paths` + `os.path.exists`; the same resolution
+`_compile_imported_module` uses). Path identity, never basename — a different
+module that merely shares a name has a different file. The loop runs only on a
+miss. It is applied in `_lower_MemberExpr`'s submodule-global branch right
+after the existing relativize-to-absolute step (the absolute spelling is still
+tried first, so the `.info` two-packages fix is untouched).
+`_imported_src_cache` was tried first and is NOT usable here: the import pass
+populates it AFTER this unit's bodies are lowered (measured — the read fired
+while the cache held only `['.', '.submod']`).
+
+Regression: **`test_relative_compiled_module_global.py`** (registered
+`relative-compiled-module-global`, tiny). The shape above, compiled with the
+runtime and compared with CPython. Before: gcc refuses the unit
+(`'_pkg_submod_globals' undeclared`). After: prints `{'a': 1}`, matching
+CPython. The test also asserts the emitted C does not contain
+`_pkg_submod_globals`.
+
+**Measurements on the fresh corpus:** total gcc `error:` lines **55 → 12**
+(the 4 C++ companion diagnostics are unchanged, so `.ci`-only **51 → 8**).
+Gone: all 31 `expected ';'`, all 9 `_cpython__*_globals undeclared`, and
+`invalid use of undefined type 'struct _c_parser_info_toplev'` (the same root
+cause: a struct read through the wrong globals name). `conflicting types`
+stays 0. The bare from-import spelling (`from .submod import K`) already
+worked — the registration records the relative home, which matches the key.
+
+**Next wall (8 `.ci` errors + 4 C++):**
+* `redefinition of 'add_output_cli_process_args'` — a lifted closure's
+  DEFINITION emitted twice (the record aligns prototypes; this one is two
+  bodies).
+* `implicit declaration of '_analyzer_read_known'` and
+  `'_analyzer_read_ignored'` (2) — helper symbols referenced but never declared
+  in the unit.
+* `assignment to 'MojoDict *' from 'int' makes pointer from integer`.
+* `invalid operand in unary operation`.
+* `implicit declaration of function 'main'` (a function named `main` in an
+  imported module is not declared — the reserved entry-point name).
+* C++ companion: 2 × `invalid conversion from 'int64_t' to 'char*'`, 2 × the
+  `_fmt_raw_impl` lambda `_W` → `void*` ambiguity.
+
+## 2026-12-03 (round 16): the CALL SITE coerces against the same exact-symbol record — the 7 argument mismatches are gone
+
+**Landed: call-site coercion consults `_emitted_sym_sigs` by the emitted
+symbol.** With the extern/prototype now following the definition, gcc reached
+argument checking and reported 7 `passing argument …` mismatches for exactly
+the symbols the record had corrected. Both call paths now adopt the record:
+
+* `emit_calls._callee_expected_params` returns the recorded list FIRST (an
+  exact-symbol hash; every existing name-keyed tier remains the fallback for a
+  miss). All its callers benefit: arity padding, surplus truncation,
+  `f(*xs)` expansion and the `**dict` binder.
+* `emit_calls._adopt_emitted_sig(gen, fname)` stores that list in
+  `gen.func_param_types[fname]` — the table `_emit_call` actually coerces each
+  argument against — and returns the recorded return ctype, which
+  `_lower_named_call` uses for the result temp. (Mirrors what `_func_csym`
+  already does for the definer's list, but authoritative and exact.)
+* `emit_stmts`' statement-level call twin (a bare, value-discarding call never
+  reaches `_lower_named_call`) does the same adoption before its padding.
+
+No name-keyed fallback was added anywhere; a record miss keeps the previous
+behaviour byte for byte.
+
+**Measurements on the fresh corpus.** The tree also carried a concurrent
+agent's `module_gen.py` edit (decorator rebinding) during the final runs, so
+the before/after was also measured in isolation, in-process, with the SAME
+tree: the call-site record readers were disabled for the "before" arm by
+wrapping `_callee_expected_params` with a record-hiding view and making
+`_adopt_emitted_sig` a no-op, then the generated `.ci` was compiled with the
+same gcc command both times.
+* **`.ci`-only gcc errors: 58 → 51.** A kind-by-kind diff shows ONLY the seven
+  `passing argument` lines removed (`_parser_get_preprocessor_f58a4e` ×3,
+  `cmd_check`, `cmd_analyze`, `cmd_data`, `cmd_parse`) and nothing added.
+  `conflicting types` stays **0** in both arms.
+* Full `fire.py build` log (whose tally also includes the 4 pre-existing C++
+  companion diagnostics that are not `.ci` gcc errors): 62 on the round-15
+  tree, 55 on the current one (51 + 4).
+
+Regression: could not construct the cross-unit call shape locally. Three
+reduced shapes were tried and all coerced identically with `_adopt_emitted_sig`
+disabled (a list-typed unannotated parameter called with a scalar; two
+same-named functions `conv` imported under aliases from different modules; a
+re-exporting middle module), because the importer's own inference happened to
+agree with the definition in each. The corpus measurement above (a 7-error
+reduction with a kind-level diff proving no additions) is the evidence; the
+existing invariant tests still pass. No test file was added.
+
+**Next wall (the remaining 55 errors, all pre-existing):**
+* 31 × `expected ';' before '.' token` in `cpython/__main__.py` (lines ~231,
+  290, 293, 306) — a statement-level lowering emitting a member expression
+  where a statement should end.
+* 9 × `_cpython__parser_globals` / `_cpython__capi_globals undeclared (first
+  use)` — the module-globals struct is not declared in the unit that
+  references it (5 + 4).
+* 2 × C++ companion `invalid conversion from 'int64_t' to 'char*'`, 2 × the
+  `_fmt_raw_impl` lambda `_W` → `void*` ambiguity.
+* `redefinition of 'add_output_cli_process_args'`,
+  `invalid use of undefined type 'struct _c_parser_info_toplev'`,
+  `invalid operand in unary operation`,
+  `implicit declaration of function 'main'`,
+  2 × `implicit declaration of '_analyzer_read_known' / '_analyzer_read_ignored'`,
+  `assignment to 'MojoDict *' from 'int'`.
+
+## 2026-12-03 (round 15): symbol-keyed emitted-signature record — the `conflicting types` family is GONE (8 → 0)
+
+**Landed: `_emitted_sym_sigs`** (`gimple_codegen.GimpleGen.__init__`), a record
+keyed by the EXACT mangled C symbol, value `(return ctype, [parameter ctype,
+...])` as the DEFINING unit emitted the declaration; shared by reference across
+temp_gens next to `_home_def_return_types`/`_home_struct_method_sigs`
+(`emit_resolve.py`'s sharing block). Every lookup is a hash on the symbol
+itself — no name-keyed fallback anywhere, so two modules' same-named functions
+cannot cross-contaminate and a pre-emission guess cannot leak in.
+
+Writers/adopters (identical pattern): `_gmp_emit_func_prototypes` (free
+functions, including the injected coroutine body FunctionDef) and
+`_gmp_emit_closure_env_helpers` (lifted closures). If the symbol is already in
+the record, the declaration ADOPTS the recorded shape (and is emitted with it);
+otherwise this declaration is published. That single rule removes the
+duplicate-prototype class: a second unit that lifts the same closure can no
+longer emit a different arity for one symbol.
+
+Readers:
+1. **Import-extern rewrite** (`_gmp_emit_imported_symbol_stubs`): a record hit
+   supplies BOTH the parameter list (used in place of the scan
+   metadata/`_effective_param_types` gate) and the return type (ahead of the
+   module-keyed and name-keyed lookups). This is what the round-14 parameter
+   attempt could not do safely: the record holds the EMITTED list, while
+   `_home_def_param_types` was first-wins and could hold 2 params for a
+   definition that emits 3.
+2. **Closure prototypes**: the adopt rule above.
+3. **Coroutine API declaration**: the stack-switch trampoline text
+   (`_stackswitch_coro_c_units`, produced by `mojo/middle/coro.py`) spells the
+   body's declaration from the generator's own view (`Analysis *`), while the
+   body's prototype comes from the resolved struct (`c_analyzer_info_Analysis
+   *`). `module_gen` now rewrites every `extern ...;` LINE in those blocks whose
+   symbol has an exact record entry (the runtime shims and the `<base>_*`
+   definitions are not record keys and are left byte-identical).
+
+**Measurements on the fresh corpus** (`conflicting types` distinct symbols /
+total gcc `error:` lines):
+* start of round: **8 distinct / 71 errors**.
+* after the record + emitter adoption + extern reader: **1 distinct / 63**.
+* after the trampoline rewrite: **0 distinct / 62**.
+No step grew the count; the two steps were measured separately (each a full
+`fire.py build` of `/tmp/ca14/c-analyzer.py`).
+
+**Next wall: call-site coercion versus the now-correct declarations.** With the
+externs following the definitions, gcc reaches argument checking and reports 7
+mismatches at the CALL SITES, all for symbols whose extern the record fixed:
+`_parser_get_preprocessor_f58a4e` args 1/2/3, `c_analyzer___main___cmd_check`
+arg 1, `cmd_analyze` arg 1, `cmd_data` arg 5, `c_parser___main___cmd_parse`
+arg 1 (`makes integer from pointer without a cast` / `makes pointer from
+integer`). The call sites still coerce from `_effective_param_types` (the
+name-keyed/importer snapshot) — the same table the extern used before this
+round. The fix is the same record consulted at the call-site coercion point
+(`emit_calls`, outside this round's scope), keyed by the symbol the call
+emits. Note the trade is strictly better: the 8 pre-existing
+`parser__regexes__ind` call-site errors are GONE (the record fixed them too),
+so the error total fell 71 → 62 while the family went to zero.
+
+Other errors now visible (all pre-existing, unchanged counts):
+31 × `expected ';' before '.' token` in `cpython/__main__.py`;
+9 × `_cpython__parser_globals` / `_cpython__capi_globals undeclared` (5+4);
+`redefinition of 'add_output_cli_process_args'`;
+`invalid use of undefined type 'struct _c_parser_info_toplev'`;
+`implicit declaration of function 'main'`; the 4 C++ companion lambda
+`_W`-ambiguity failures.
+
+Regression: **`test_coroutine_decl_agreement.py`** (registered
+`coroutine-decl-agreement`, tiny): two modules define the same class name so
+the generator method's struct is qualified (`b_Analysis`); the test asserts
+every declaration of the `__mgco_*_body` symbol (prototype and the trampoline
+extern) has ONE parameter shape, then checks behaviour on the same-module
+spelling (iterating an imported class's stack-switch generator at module level
+is a separate pre-existing segfault, measured). Honest scope: I could not
+construct the corpus's cross-unit split — six reduced shapes (closure per
+importer, dual class names, generator methods, module-member values) all
+emitted agreeing declarations pre-fix — so this and the round-14 closure test
+are invariant guards; the corpus counts above are the fix's evidence.
+
+## 2026-12-03 (round 14): the extern takes the definition's RETURN type by module; the parameter half is not safe with the existing stores
+
+**Landed: extern return types are resolved by the symbol's HOME MODULE.**
+`c_parser_preprocessor_get_preprocessor_57bf70` (extern `int64_t` vs definition
+`MojoBoundMethod *`) is gone: **9 → 8 distinct** conflicting-type symbols, no
+new ones. The extern site in `module_gen.py` now asks
+`emit_funcs._home_def_return_type_by_module(gen, sym_info['module'], name)`
+first — the shared store is keyed `(module_qualifier(module), bare_name)`, and
+the import record knows both halves, so no name resolution is involved. The
+previous lookup went through `_func_home_qualifier(bare_name)`, whose tier 3
+(`_imported_func_home`) is a first-claim shared registry: with
+`c_parser.preprocessor.get_preprocessor` (a closure) and
+`cpython._parser.get_preprocessor` (an int) both defined in the closure, the
+first-registered home answered for both, and the extern took the other
+definition's type.
+
+`_effective_def_name` recovers the bare name when a call-site-registered entry
+carries `original_name=None` and its key is the MANGLED symbol
+(`c_analyzer___main___cmd_check_f944d5`); the store is keyed by the bare name
+and the module qualifier.
+
+**Measured negative — the PARAMETER half must not be done this way.** Extending
+the same module-keyed trust to `_imported_def_pts`/`_effective_param_types`
+made the family GROW: **8 → 13 distinct** with five new symbols
+(`_analyzer_analyze_1ba23b`, `c_analyzer___main____cli_check_1ba23b`,
+`c_analyzer___main____cli_data_37bd8e`,
+`c_parser___main___add_output_cli_9f63a2`, `gcc_preprocess_57bf70`). Cause:
+`_home_def_param_types` is FIRST-WINS and can hold a pre-emission guess, not
+the emitted list — measured `cpython/_analyzer.py`'s `analyze` has **2**
+params in the store while the definition emits **3**, and `_cli_check` **2**
+vs **3**; trusting the store then gives the extern FEWER parameters than the
+definition (`have 'int64_t(int64_t, MojoDict *)'` vs `'int64_t(int64_t,
+int64_t, MojoDict *)'`). Reverted in this round; the parameter side needs a
+record of the EMITTED signature (see the plan).
+
+**Item 2 (frozen vs measured) is not implicated in this family.** A probe of
+`_record_home_def_return_type` / `_early_return_decision` for
+`get_preprocessor` over a full codegen shows: an early inference pass stores
+`int64_t`; the definition's own measurement then stores `MojoBoundMethod *`
+(`frozen=None`); later passes re-measure `int64_t` but are not this unit's own
+definition and do not store. The store ends on the measured value. The conflict
+was the QUALIFIER (which module's entry), not a frozen overwrite, so the store
+precedence was left unchanged.
+
+**Remaining 8, by mechanism.**
+* Five free functions — `c_analyzer___main___cmd_{check,analyze,data}_*`,
+  `c_parser___main___cmd_parse_*`, `_parser_get_preprocessor_f58a4e` — extern
+  parameter LIST/ARITY against the definition (`cmd_check` extern
+  `MojoList *` first vs definition `int64_t`; `_parser_get_preprocessor`
+  `int64_t` vs `MojoList *` for three params).
+* `parser__regexes__ind_0f1876` — a lifted closure: extern's last parameter
+  `char *` vs the definition's.
+* `fmt_summary_section` — TWO PROTOTYPES of one closure, arity 2 vs 3,
+  emitted by two units that lifted the same source closure with different
+  inferred params (the later one at `c_parser/__main__.py:793`).
+* `__mgco_Analysis___iter___body` — the coroutine unit's own API prototype
+  (`c_analyzer_info_Analysis *`) vs the `.ci` forward declaration
+  (`Analysis *`): a struct-spelling mismatch inside the coroutine lowering.
+
+**Plan for the next round (the redesign this one was told not to attempt).**
+Add a SYMBOL-keyed emitted-signature record written at EMISSION time (in
+`gen_func` / the prototype pass, last-wins, shared by reference like
+`_home_def_return_types`) and consult it in (a) the import-extern parameter
+rewrite, (b) the closure-prototype emitter, and (c) the coroutine API
+declaration. The existing stores answer "what does this NAME mean here" — the
+wrong question when two modules share a name and when a guess is written before
+the definition emits; a record keyed by the emitted symbol answers "what did the
+definition actually declare". Until then the family is a declared red in this
+lane's measurements, and the container-parameter wall is still behind it.
+
+Regression: **`test_closure_return_extern.py`** (registered
+`closure-return-extern`, `check`, tiny). Two modules: `helper.make()` returns a
+nested `def`; `main` imports it, calls it through the module object, and the
+test scans the emitted C — the mangled symbol must have an `extern`, and every
+declaration (extern, definition prototype, definition) must share one return
+type and one parameter shape — then builds and runs the program against
+CPython. Honest scope: on this simple two-module shape the name tiers already
+answer correctly, so the test passes with the module-keyed lookup disabled; it
+is an invariant guard for the declaration bookkeeping, while the corpus run
+above is the fix's evidence.
+
+## 2026-12-03 (round 13): no C++-only callable spelling in any C-emitting path
+
+The fresh-corpus build died with exactly one gcc error:
+`c_common/tables.py:192:104: error: unknown type name 'std'; did you mean
+'stdin'?`. The emitted C carried `std::function<int64_t()>` in FOUR places:
+the free-function prototype (`c_common_tables_write_table_1cab62 (..., 
+std::function<int64_t()>, ...)`), two call-site temps for an OMITTED callable
+default (`std::function<int64_t()> _t15;`), and their casts. `write_table`'s
+`_open=open` / `_get_writer=csv.writer` defaults type those parameters as
+callables; the cpp coroutine spelling is `std::function<...>`, the C ABI is
+the runtime's boxed `int64_t` word (`c_client_callable_ctype`).
+
+**Root cause, fixed in the emitters (module_gen.py).** The free-function
+prototype pass mapped with `c_client_callable_ctype` only in its VARARG branch;
+its plain branch joined `_param_ctype`/`_default_literal_param_ctype` answers
+raw — so the prototype said `std::function` while the DEFINITION (emit_funcs)
+already said `int64_t`. Both branches now map, the sanitized list is what
+`func_param_types` stores (the declaration is the ABI), and the return type is
+mapped too. The same mapping was added to the other prototype/declaration
+emitters in this unit that could carry a callable slot: struct-method
+prototypes, the elaborated imported-method externs, trait vtable function
+pointers, and lifted-closure prototypes.
+
+**Boundary guarantee (gimple_codegen.py).** `_c_client_sanitize_c_text(text)`
+is applied to the returned C text by `compile_to_gimple`,
+`compile_to_gimple_parallel_frozen`, `compile_to_gimple_with_cpp` and
+`compile_linked` (which `driver.compile_program` uses), so no emitter can leak
+the token into an artifact again. It rewrites PER LINE and **skips any line
+that carries a `"`**: this compiler names `std::function<...>` in its own
+string DATA (`mojo/middle/types.py::callable_ctype` builds the spelling), so a
+whole-text rewrite corrupts a compiled `mojo/middle/types.py`.
+
+**That hazard was real, not hypothetical.** `compile_linked` used to apply the
+blunt whole-text rewrite. The new regression's pre-fix run shows it: a program
+that prints the token as a string produced C with the literal replaced by
+`int64_t` ("the std::function string literal was lost") — i.e. link-mode
+compiles of the compiler's own `types.py` would have had a corrupted type
+spelling at run time. The per-line helper fixes that too.
+
+Audit result per file: `cpp_core.py` emits only C++ companion text (the
+`std::function` spelling is legitimate and unchanged there); `emit_infra.py`'s
+imported-symbol externs already sanitized the signature and mapped the
+recorded return/param types; `driver.py` composes no signature of its own (it
+consumes `compile_linked`), so it needed no edit.
+
+Regression: **`test_cpp_callable_c_signature.py`** (registered
+`cpp-callable-c-signature`, `check`, tiny). A builtin-callable default
+(`def write(path, rows, *, _open=open)`) plus a literal containing the token;
+for `compile_to_gimple`, `compile_to_gimple_with_cpp` and `compile_linked` it
+asserts every `std::`-mentioning line of the C text is a string-literal line,
+and it compiles+runs the program and compares stdout with CPython (the literal
+must survive unchanged, and the callable default must still work). Before the
+fix: `char * mojo_write_2e8122 (char *, char *, std::function<int64_t()>);` in
+the plain path and the literal corrupted in the link path. After: clean, and
+the program matches CPython.
+
+**Fresh-corpus rebuild: the `std` wall is gone; the next one is a conflicting
+return type.** Regenerated `.ci` (9.48 MB) has **zero** `std::` occurrences
+(it had 9 before), and gcc now parses the whole translation unit (its last
+warning is the last function in the file) and stops on ONE error:
+
+    /tmp/ca14/c_parser/__init__.py:203:16: error: conflicting types for
+    'c_parser_preprocessor_get_preprocessor_57bf70'; have 'int64_t(int64_t x6)'
+    /tmp/ca14/c_parser/preprocessor/__init__.py:136:19: note: previous definition
+    ... with type 'MojoBoundMethod *(int64_t x6)'
+
+So `c_parser/preprocessor/__init__.py:86`'s `get_preprocessor(...)` — a
+function whose body RETURNS a nested `def` (`return get_file_preprocessor`,
+whose own `preprocess` is the closure) — is DEFINED in this TU with return
+`MojoBoundMethod *` and RE-DECLARED by the import extern as `int64_t`. The
+extern side is not the naive scan default: probing
+`_home_def_return_type` on this symbol during a full codegen shows the
+whole-program store already holds
+`('c_parser_preprocessor', 'get_preprocessor') -> 'int64_t'`, so the
+"home answer wins" rewrite (`module_gen.py`, the `_home_ret_hit` block)
+faithfully propagated a value that disagrees with the definition it is
+supposed to mirror. The store entry came from the type solver's EARLY/frozen
+decision (`_early_return_decision`) rather than from the definition's measured
+`MojoBoundMethod *`: the closure-returning body's measured answer and the
+solver's callable/word answer disagree, and the frozen write lands in
+`_home_def_return_types` even though the definition has already published the
+measured one.
+
+It is a FAMILY, not one symbol. The same build reports **9 distinct**
+`conflicting types` symbols (73 diagnostic lines): the closure returns above
+plus their alias (`_parser_get_preprocessor_f58a4e`,
+`parser__regexes__ind_0f1876`), the four unannotated `cmd_*` entry points
+(`c_parser___main___cmd_parse_895447`,
+`c_analyzer___main___cmd_{data,check,analyze}_*`, the `void`-body vs
+`int64_t`-scan disagreement the `pathlib/_os.py` note in `module_gen.py`
+describes), `fmt_summary_section`, and one coroutine-unit symbol
+(`__mgco_Analysis___iter___body`: `void(int64_t, Analysis *)` vs the
+companion's spelling). Every one of them is an imported EXTERN disagreeing
+with a definition that IS in this translation unit — the whole-program inline
+compile's declaration bookkeeping, not a codegen semantic.
+
+Next round (plan, not a one-liner — the candidate fixes are outside this
+round's file scope):
+1. **Whole-program extern bookkeeping (the general fix).** In a
+   `do_imports=True` compile every definition lands in the SAME translation
+   unit, so an imported symbol's `extern` must not disagree with the
+   definition's own prototype. Two levers, both in-scope next time:
+   `module_gen.py`'s extern site can take the signature the defining unit
+   actually emitted for the symbol (the per-symbol records exist for
+   parameters — `_effective_param_types` — and the definition publishes its
+   return through `_home_def_return_types`/`_home_struct_method_sigs`), and
+   the `#ifndef` guard around the extern should be the SAME guard the
+   definition's prototype uses (`_stub_guard_name`), so whichever is emitted
+   first is the only declaration and the redundant one is skipped.
+2. **Store precedence (root of the measured return mismatches):**
+   `_record_home_def_return_type` / `_early_return_decision`
+   (`emit_funcs.py`) must not let an early/frozen solver answer OVERWRITE a
+   value the definition already measured in this compile. That is what made
+   `get_preprocessor`'s extern `int64_t` against a `MojoBoundMethod *`
+   definition, and (the same shape) the `cmd_*` `int64_t`-scan vs `void`-body
+   group.
+3. **Definition side (optional, semantic):** a function whose body returns a
+   nested `def` could return the boxed word (`int64_t`) its callers transport
+   rather than `MojoBoundMethod *`; that is `_infer_return_type`'s
+   closure-return arm (`mojo/middle/infra_infer.py`) plus `emit_exprs`' record
+   for a returned bound method. Fixing (1)/(2) makes the declarations agree
+   without changing the call convention, so this is a follow-up.
+4. **Coroutine unit:** `__mgco_Analysis___iter___body`'s conflicting
+   declaration is between the `.ci` and its companion's spelling; check
+   whether the companion's prototype is emitted twice with different argument
+   names/types or once from each side.
+5. Regression: a module-level function returning a nested `def`, imported by a
+   second module and CALLED there; plus a `void`-bodied `def` whose body ends
+   in a call. Both compile clean in CPython today and are hard gcc
+   `conflicting types` compiled. Assert build + run against CPython.
+
+The unannotated container-parameter wall (`add_commands_cli`'s dict passed
+through a `MojoList *` cast) is still behind this one; it is not yet reached.
+
+## 2026-12-03 (round 12): two general fidelity bugs the run exposed — tuple-unpack length and classattr element typing
+
+**1. A length-mismatched tuple unpack raises `ValueError`, not `IndexError`.**
+`description, argspecs, _ = commands[cmdname]` (`c_common/scriptutil.py:442`)
+where the subscript's static type is an opaque WORD (a dict value, a boxed
+member, a call result typed `int64_t`) read its slots with no length test: a
+one-element list raised `IndexError: list index out of range`, and a too-long
+list silently dropped the excess. CPython raises
+`ValueError: not enough values to unpack (expected 3, got 1)` /
+`ValueError: too many values to unpack (expected 2)` from the unpack itself.
+
+`mojo/backend_gimple/emit_stmts.py::_unpack_len_guard` grew an
+`is_int_word_or_voidp` arm: it probes the runtime's container registry
+(`mojo_is_registered_list` / `_dict` / `_set`) and, for whichever kind the
+word really is, compares that container's length against the target count
+before any slot read and calls `mojo_raise_unpack_error` (the existing raiser,
+which already spells both messages and sets `_MOJO_EXC_TAG_VALUEERROR`). A word
+that is none of them (a generator, an opaque handle) keeps the old behaviour —
+there is no slot layout to guard. The literal counts moved to `_new_val`
+temporaries at the top of the guard: `_rt_void` takes VALUES, and a cast
+spelled as an operand (`'(int64_t)3'`) has no C type the repr-fix can find, so
+`-fgimple` rejected it ("expected expression before '(' token"); the existing
+list/str/dict arms use the same two temps. Starred targets already passed
+`mode=2` ("expected at least"), so they inherit the guard unchanged.
+
+Regression: **`test_unpack_length_error.py`** (registered
+`unpack-length-error`, `check`, tiny). Spellings — too short, too long,
+exactly short, exact, plus a word-typed DICT and a word-typed SET — each
+wrapped in `except ValueError` / `except IndexError` so the exception TYPE is
+observable, compared line-for-line with CPython's stdout (the runtime prefixes
+the message with `ValueError: `, which the comparison strips). Before the fix:
+`short-index IndexError: list index out of range` (and the dict/set spellings
+likewise); after: `not enough values to unpack (expected 3, got 1)`, and the
+too-long case reports `too many values to unpack (expected 2)`.
+
+**2. A class-body attribute read through a class OBJECT keeps the attribute's
+C type.** `[cls.kind for cls in [Base, Child]]` and the dict spelling
+`{cls.kind: cls for cls in [Base, Child]}` (the c-analyzer's `KIND_CLASSES`)
+read `kind` on a class tag held in a plain word. There is no static class for
+`_lower_MemberExpr`'s `_class_attrs` path, so the type came from
+`_known_field_type` — a name-only scan over every struct in the compilation,
+including the compiler's own AST nodes. `Comprehension.kind` is a `char *`, so
+an INT class-body attribute was typed as a string and appended with
+`mojo_list_append_str`: `kind = 0` printed `None` and `kind = 100000` was a
+wild pointer dereference (measured: SIGSEGV, exit 139, `_mojo_repr_list`).
+
+`mojo/middle/infra_infer.py::_classattr_member_ctype` answers the declared type
+of a class-body attribute by name, from `_class_attrs` (class → attr →
+`_classattr_<Cls>__<attr>`) against `_global_var_types` (the words row is the
+fallback; it is filled by the classattr-globals pass, which runs AFTER the
+module body, so it was empty at every read that needed it). Names are matched
+across classes — the receiver is a variable — and classes must agree, exactly
+like `_known_field_type`. A `double` attribute answers None on purpose: its
+reader hands back a BOX (`mojo_box_from_double`), so those keep the boxed-word
+path. `emit_exprs.py::_lower_MemberExpr`'s opaque-word branch consults it
+before `_known_field_type`; both consumers (list element and dict key) lower
+through that one function, so one consult fixes both spellings.
+
+Regression: **`test_classattr_comprehension.py`** (registered
+`classattr-comprehension`, `check`, tiny). Two programs — int attributes
+(`100000/100001`, a dict comprehension, the `0` spelling, arithmetic on the
+result) and `char *` attributes (must still append as strings) — each compared
+with CPython. Before: the int program died with SIGSEGV in `_mojo_repr_list`;
+after: both match CPython exactly.
+
+Residual, measured on the same minimal programs and NOT part of this fix:
+* A direct class-NAME read of a `double` class-body attribute
+  (`print(A.kind)` where `A.kind = 1.5`) prints `0.0`, while the comprehension
+  over the same attribute prints `1.5`. Pre-existing (identical before and
+  after this round): the static path reads the `double` global, the reader
+  path boxes. Separate bug.
+* In a `do_imports=True` single TU, a package module with a STRING class-body
+  attribute whose value is a module global is declared `char *` by the
+  imported temp gen and `int64_t` by the root's re-inlined copy →
+  `conflicting types for '_classattr_Base__kind'`. Link mode (separate TUs)
+  links fine, so it does not block the c-analyzer; single-TU compiles of that
+  shape are the ones that hit it.
+* A literal class-body value (`class Base: kind = 7`) in an IMPORTED module is
+  seeded only by the owning unit's `_classattr_init`, and the imported temp
+  gen's init is empty — the reader then answers 0. Module-global values are
+  stored inline and work (that is what the round-11 regression uses).
+
+**Fresh-corpus measurement (`/tmp/ca14` = a copy of
+`/Users/mrs/net/Python-3.14.6/Tools/c-analyzer`, unmodified).** The entry the
+tree itself supports is `c-analyzer.py` (→ `cpython.__main__`); the
+`c_analyzer/__main__.py` entry is internally inconsistent IN CPYTHON TOO —
+it passes `commands={k: v[1] for k, v in COMMANDS.items()}` (one-element
+lists) to `c_common/scriptutil.py:442`, which unpacks a 3-tuple, so any argv
+raises `ValueError: not enough values to unpack` there. On macOS the
+PREPROCESSOR default is also unusable in this tree: `_get_default_compiler()`
+answers `clang` and `_COMPILERS['clang'] is None` → `unsupported tool clang`
+for every file, in CPython as well. With a one-line local patch of the temp
+copy only (default → `unix`) CPython analyzes a self-contained `synth.c`
+end-to-end (`variable 'global_x' failed (not supported (mutable)  int)`,
+exit 1) — but the vendored `gcc.py` then rejects Apple clang's `-E` line
+markers (`NotImplementedError: '# 1 "<built-in>" 1'`), so the pure
+preprocessor was patched in for BOTH sides of the comparison. These are
+corpus/host facts, not codegen.
+
+**The fresh corpus does not build with the current compiler.** Three blocks,
+all pre-existing and unrelated to this round's fixes:
+1. `cpython/_parser.py`: `# ERROR: compiling imported module '._parser' ...
+   cannot compile module: unexpected keyword argument 'match_kind' in call to
+   '_parse_files' with **dict spread` (rolls back to source inclusion).
+2. `c_parser/__main__.py`'s generator companion: four
+   `[gimple_codegen] failed to compile link-mode inline-module cpp unit`
+   failures on `_fmt_raw_impl` (`conversion from ...::<lambda()>::_W to
+   'void*' is ambiguous`, plus `invalid conversion from 'int64_t' to 'char*'`).
+3. The final `.ci` (9.5 MB, regenerated by hand from
+   `compile_to_gimple_with_cpp`) fails with exactly ONE gcc error:
+   `c_common/tables.py:192:104: error: unknown type name 'std'; did you mean
+   'stdin'?` — the emitted C carries `std::function<int64_t()>` in
+   `c_common_tables_write_table_...`'s prototype and body (9 occurrences).
+   `compile_linked` applies `c_client_sanitize_signature_text` to the final
+   text; **`compile_to_gimple_with_cpp`, the entry point `fire.py build` uses,
+   does not**, so a C++-only type reaches a C translation unit. That is the
+   next compiler-side wall for this lane.
+
+Next round: (1) sanitize `std::function<…>`/`std::` at
+`compile_to_gimple_with_cpp`'s boundary (same function `compile_linked`
+already calls), which unblocks the fresh corpus' final compile; (2) the
+`**dict` keyword-argument check on an inferred callee; (3) the generator
+companion's lambda conversion; then re-run `c-analyzer.py check <file>` with
+the patched preprocessor on both sides and compare the reports.
+
+**The older corpus' binary moves past both fixes and stops on a parameter
+type.** `/tmp/caold` is a COPY of `.tmp/ca` with the corpus' own CLI line fixed
+(`c_analyzer/__main__.py` `commands={k: v[1] for k, v in COMMANDS.items()}` →
+`commands=COMMANDS`, the same one-line inconsistency CPython hits; the real
+tree's `.tmp/ca` is untouched). `python3 fire.py build -o /tmp/caoldout/out
+/tmp/caold/c_analyzer/__main__.py`: exit 0, `Built:`, peak 1.1 GB. The binary
+now gets through the CLI construction — the tuple unpack that used to raise
+`IndexError` takes the 3-tuple path and all three subparsers are added — and
+stops at:
+
+    Unhandled exception: TypeError: object is not iterable
+    mojo_raise_type_error <- mojo_iter_boxed_list <-
+    c_common_scriptutil_add_commands_cli_e24338+1472 <- parse_args_37bd8e+112 <-
+    _toplevel.part.0 <- main
+
+The statement is `c_common/scriptutil.py:442`'s `for cmdname in cmdnames:`
+where `cmdnames = list(commands)`. In the generated C the caller passes its
+module-global `COMMANDS` dict (declared `int64_t`) through a
+`(MojoList *)_t14` cast, and the CALLEE's parameter is emitted as
+`MojoList * commands` even though every caller passes a DICT — the callee body
+does `list(commands)`, `len(commands)`, `commands[cmdname]` and
+`k in commands`, and the unannotated parameter's inferred type picked a list.
+`list()` then treats the dict object as a `MojoList` and the `for` reports it
+not iterable. **Next wall: unannotated container-parameter typing (dict vs
+list) for a cross-module callee** — either infer from the body's dict-only
+operations (subscript + membership + `list(...)`) or pass the argument at its
+real type instead of casting to the first inferred one.
+
+## 2026-12-03 (round 11): one classattr reader per module — `kind` resolves; next wall is the corpus's own CLI
+
+**Landed: per-module class-body-attribute readers.** The run-time class table
+asks registered READERS for an attribute a class body declares, and the reader
+used to exist only in the unit that owns the struct typedefs
+(`emit_struct_defs`) under ONE fixed `static` name — so an imported module
+compiled by a throwaway temp gen STORED `_classattr_<Cls>__<attr>` and could
+never read it back: `[cls.kind for cls in [Base, Child]]` raised
+`AttributeError: kind` at `mojo_obj_getattr(<class tag>, "kind")` (the
+c-analyzer's `KIND_CLASSES`, `c_parser/info.py:1358`).
+
+`mojo/backend_gimple/module_gen.py`:
+* `_gmp_class_attr_reader_arms(self)` — the arm loop (type→expression,
+  `tag == <hash> && !strcmp(name, ...)`) extracted so the owning unit's reader
+  and the new per-module reader cannot drift;
+* every gen with `emit_struct_defs=False` and class-body attribute words now
+  emits its OWN reader (`static int _mojo_classattr_read_<module>_<seq>`, the
+  sequence from the shared shadow counter so two gens in one TU never collide)
+  and its own constructor
+  (`__mojo_register_classattr_reader_<module>_<seq>`) registering it through
+  `mojo_register_classattr_reader` — the runtime already keeps a LIST of
+  readers, so the `emit_struct_defs` gate and the single-name dedup are no
+  longer load-bearing. Attributes only: the method slots stay with the owning
+  unit's full reader, so this block never names a symbol the unit does not
+  define. The runtime needed no change.
+
+Regression: **`test_classattr_module_reader.py`** (registered
+`classattr-module-reader`, `check`, mem tiny, 1.7 s / 0.1 GB). A package module
+defines `class Base: kind = SEVEN` / `class Child(Base): kind = EIGHT` (the
+values are module GLOBALS — a literal class-body value is seeded only by the
+owning unit's `_classattr_init`), then reads them through class OBJECTS with
+`for cls in [Base, Child]: print(cls.kind)` in the imported module. Before the
+fix: `AttributeError: kind`, exit 1. After: `7\n8`, matching CPython on the
+same files.
+
+**Next wall: the c-analyzer corpus's own CLI, not the compiler.** With the
+reader fix the binary passes `kind` and now exits 1 with
+`IndexError: list index out of range`; lldb:
+`mojo_raise_index_error` <- `mojo_list_get_boxed` <- `mojo_list_get_untyped`
+<- `c_common_scriptutil_add_commands_cli_e24338` <- `parse_args_37bd8e` <-
+`_toplevel.part.0` <- `main`. The statement is
+`c_common/scriptutil.py:442`, `description, argspecs, _ = commands[cmdname]`,
+and the cause is one line in the corpus:
+`c_analyzer/__main__.py:499` passes
+`commands={k: v[1] for k, v in COMMANDS.items()}` — one-element lists — to a
+helper that unpacks a 3-tuple. **CPython on the same corpus raises
+`ValueError: not enough values to unpack (expected 3, got 1)` for ANY argv**, so
+the `.tmp/ca` copy is internally inconsistent (a `c_analyzer/__main__.py` from
+one CPython version against a `c_common/scriptutil.py` from another); this is a
+fixture bug, not a codegen one. Measured: patching that one line to
+`commands=COMMANDS` makes CPython parse `['check', '--help']` correctly, and
+`parse_args([])` then fails at `KeyError: None` — the tool REQUIRES a
+subcommand even in CPython (the build's entry is the tool's own `__main__`, so
+"startup" is CLI parsing). Next round should (1) fix the corpus line as part of
+the fixture, (2) build and run with a real subcommand (`check <file>`), and
+(3) consider a separate fidelity fix: a too-short tuple unpack in the compiled
+code raises `IndexError` where CPython raises `ValueError` (the tuple-target
+lowering in `emit_stmts` reads slots without a length guard) — that is a
+compiler bug worth its own doc, not a blocker for this lane.
+
+Measured: c-analyzer build exit 0 (`Built:`; only the intermediate
+stdlib-dylib `Undefined symbols` note); binary `IndexError` as above;
+`test_gimple.py` 481 passed / 1 failed (the pre-existing
+`kinds_marker_does_not_leak_into_a_later_function`); `test_enum_desugar.py`
+PASS; `classattr-module-reader`, `logging-shim`, `python3-absolute-imports`,
+`import-relative-signature` 4/4 through `tools/suite.py`; `py_compile` clean.
+No runtime header change this round, so the census is unchanged.
+
+**Related observation, measured on the same minimal repro.** When the
+class-body attribute is read inside a COMPREHENSION
+(`[cls.kind for cls in [Base, Child]]`), the element is appended with
+`mojo_list_append_str` — the element type is predicted `char *` from the
+name-based field table — so an int/pointer attribute prints as `None` even
+though the reader now answers correctly. The c-analyzer's `KIND_CLASSES` is a
+DICT comprehension of exactly that shape (`{cls.kind: cls ...}` with `kind` a
+`KIND *`), so once the CLI fixture is fixed expect the next wall to be the
+element/key typing of `cls.kind`, not the reader. Use the `for`-loop spelling
+(the regression test does) to exercise the reader in isolation.
+
+## 2026-12-03 (round 10): `logging` shim landed; startup now stops at a class-body attribute read (`kind`)
+
+**Landed: Option B, the `logging` diagnostics shim.** `logging` is not compiled
+into a built program, so `logging.getLogger` was an attribute read on the
+unresolved module marker (0) and `c_common/logging.py:9` raised at import. The
+shim is deliberately a diagnostics channel, not a logging subsystem — the
+limits are documented at the definition in `runtime/fire_runtime.c` and in the
+emitter arms:
+
+* `getLogger(...)` returns ONE shared handle (1): no per-name logger object;
+* ONE process-wide level, WARNING (30) by default, moved by
+  `logger.setLevel(n)` or `logging.basicConfig(level=n)` (NOTSET keeps the
+  default rather than "log everything");
+* `debug`/`info` below it are dropped; `warning` and above are written to
+  **stderr** as `<LEVEL>: <message>\n` via `mojo_print_stderr`;
+  `logger.log(n, msg)` gates on its own `n`;
+* handlers/formatters are accepted and ignored — `addHandler`,
+  `removeHandler` and `setLevel` on a handler are no-ops, and
+  `logger.handlers` reads as an empty list (`emit_exprs` arm; the truthful
+  "nothing configured" for a shim that writes straight to stderr);
+* `logging.CRITICAL/FATAL/ERROR/WARNING/WARN/INFO/DEBUG/NOTSET` and
+  `raiseExceptions` are plain words (50/50/40/30/30/20/10/0/1); a STORE to
+  `raiseExceptions` goes through the generic module-attribute setattr, which no
+  handler machinery reads — the read stays 1;
+* printf-style arguments are NOT interpolated (`logger.warning("%s", x)` prints
+  the message with `%s`; the extra arguments are evaluated and dropped). No
+  default-on diagnostic in this tree relies on that interpolation.
+
+Files: `runtime/fire_runtime.c/.h` (6 entry points:
+`mojo_logging_get_logger`, `_set_level`, `_get_level`, `_add_handler`,
+`_remove_handler`, `_emit`), `mojo/middle/rt_sigs.py` (regenerated),
+`mojo/backend_gimple/emit_methods.py` (module arm for `getLogger`, the handler
+constructors, `basicConfig`, the no-op module functions and the module-level
+`debug/info/.../log`; word-method arm `_lmc_logging_method` for
+`setLevel/addHandler/removeHandler/getEffectiveLevel/isEnabledFor` and the
+emit methods), `mojo/backend_gimple/emit_exprs.py` (the level/`raiseExceptions`
+constants and the `.handlers` read).
+
+Regression: `test_logging_shim.py` (registered `logging-shim`, `check`, mem
+tiny; peak 0.2 GB). It asserts the documented observable behaviour: constants,
+default-WARNING gating (`debug`/`info`/`log(1)` never appear), warning/error to
+stderr, `setLevel(DEBUG)` showing debug/info, `basicConfig(level=ERROR)`
+suppressing a warning and keeping an error, an empty handler list, and no
+leaked gated message anywhere. The build log is clean of any
+`the surface needs threading/weakref`-class growth: 6 runtime functions, the
+whole measured API surface, nothing more.
+
+**Next wall: `AttributeError: kind` — a class-body attribute read on a class
+OBJECT whose module's reader did not survive.** With the shim in place the
+binary starts past `logging` and dies in `c_parser/info.py:1358`'s
+`KIND_CLASSES = {cls.kind: cls for cls in [Variable, Function, ...]}`, at
+`cls.kind`: lldb `mojo_obj_getattr(obj=0x395f369c = _struct_type_id('Variable'),
+"kind")`, and the runtime class-table fallback `_class_lookup` misses.
+Measured on the kept build (`.main.build/main.ci`): the store is emitted
+(`_classattr_Variable__kind = ...`), but the ONE registered
+`_mojo_classattr_read` is the ROOT's and its arms list only
+`c_common.logging`/`c_common.scriptutil` classes; imported temp gens' class-body
+attributes never reach a reader, because the reader is emitted only where
+`emit_struct_defs` is true (one `static` per TU) and the root's
+`all_struct_defs` is captured before the link-mode import loop fills
+`imported_stmts`.
+
+Fix (module_gen — OFF-LIMITS this round, another agent): emit ONE READER PER
+MODULE with a unique static name (`static int _mojo_classattr_read_<module>`)
+and register each with `mojo_register_classattr_reader` (the runtime already
+keeps a LIST of readers); the `emit_struct_defs` gate and the single-name
+dedup then stop being load-bearing. Expected signal: `cls.kind.value` resolves
+for `Variable`/`Function`/... in the c-analyzer's `KIND_CLASSES`. If module_gen
+is unavailable for longer, the fallback is to answer a class-body attribute
+read on a class word from `gen._class_attrs` by tag at the read site
+(`emit_exprs`), which duplicates the reader in a second place and is therefore
+the second choice.
+
+Measured: c-analyzer build exit 0 (`Built:`; only the intermediate
+stdlib-dylib `Undefined symbols` note), binary now `AttributeError: kind`;
+`test_gimple.py` 480 passed / 1 failed (the pre-existing
+`kinds_marker_does_not_leak_into_a_later_function`); `test_enum_desugar.py`
+PASS; `logging-shim` 1/1 through `tools/suite.py`; runtime census regenerated
+(`fire_runtime.h` 958 entry points) and `test_runtime_header_scan.py` 84/84;
+`test_formal_doc_truth.py` 462/0; `py_compile` clean.
+
+## 2026-12-03 (round 9): one signature per file — the relative-import qualifier wall; next startup wall is `logging`
+
+The wall recorded last round (`parser__regexes__ind_0f1876: conflicting
+types ... have 'char *(int64_t, int64_t, char *)'` against the definition's
+`char *(char *, int64_t, char *)`, plus `passing argument 1 ... makes integer
+from pointer`) is FIXED, and so is the link-mode accessor half it exposed. The
+cause was module identity, not type inference: ONE file (`_regexes.py`) is
+reached under two relative spellings — `.sub._regexes` from a module of the
+parent package and `._regexes` from its sibling — so it compiled twice under
+two module names, the definer committed its signature under only its own
+spelling (`parser__regexes`), and the sibling's `_imported_def_pts` lookup
+(`_regexes`) missed and left the extern typed by the text scan.
+
+Four measured pieces, each in the family the round-6 item-6 fix started:
+
+1. **`emit_funcs._module_relative_alias_qualifier`** — a unit compiled under a
+   RELATIVE module name (`._regexes`, `.sub._regexes`) also publishes its
+   committed parameter signature under the file's basename qualifier
+   (`module_loader.module_name_for_path` -> `_regexes`), which is the spelling a
+   relative import derives. Written in both `_record_home_def_pts` (first-wins
+   guess) and `_commit_home_def_pts` (authoritative emit-time commit), so
+   `_imported_def_pts` hits the DEFINITION's list and the extern is typed from
+   it instead of the scan. This alone removes the conflicting-types pair.
+2. **`module_gen._gmp_pre_register_inline_module_names`** — every spelling of
+   every imported module (link mode: `_link_inline_modules`; inline temp gens:
+   their `_collect_import_modules` walk) is mapped to ONE canonical compiled
+   name BEFORE any module compiles, under the path key, the module's own
+   sanitized spelling, and the file's basename. Called right after
+   `_register_link_imports`, before `_emit_stdlib_import_externs` /
+   `_emit_imported_global_accessors` read a qualifier. The walk is reused by
+   `_gmp_compile_imports` (`_pre_registered_import_modules`) instead of walking
+   the statements twice.
+3. **`emit_infra._register_global`** — the home qualifier of an imported global
+   is remapped through `_inline_module_qualifiers`, so the accessor symbol an
+   importer emits is the one the definer emits
+   (`_sub__regexes__mojo_global_get_X`, not `_regexes__...`). This is the
+   link-time half of the same divergence.
+4. **`module_gen`: the file's canonical name is FIRST-WINS** — the
+   `_inline_module_qualifiers[abspath(current file)] = module_name`
+   registration is now `setdefault`. A second spelling compiling the same file
+   no longer repoints the path, which is what made a later call site resolve
+   `sub_tri` against a definition emitted as `p_sub_tri`; that regression was
+   caught by `test_gimple.py`'s
+   `aliased_and_reexported_imports_resolve_to_the_defining_module [single-TU]`
+   and is fixed by the `setdefault` (a by-file compile DEDUPE was tried and
+   reverted: skipping the second spelling removed the unqualified struct-method
+   symbols that unit's `_mojo_getattr_<S>` still names, an undefined
+   `_Dialog___init__`).
+
+Regression: **`test_import_relative_signature.py`** (registered
+`import-relative-signature`, `check` bucket, mem tiny). It builds a three-module
+package where the definer freezes its first parameter to `char *` with its own
+literal call, a sibling imports it relatively and calls it with a string-typed
+module global, and a parent-package module reaches the same file by the longer
+relative spelling. Before the fix the build dies with exactly the two
+diagnostics above; after it the build links and the binary starts (the check
+asserts the absence of `conflicting types` / `passing argument` /
+`Undefined symbols` and a zero-exit run, not a value — see the note below).
+Fail-before/pass-after confirmed by stashing the three source files.
+
+Measured on this round's tree: c-analyzer build **exit 0**, `Built:` (only the
+intermediate stdlib-dylib `Undefined symbols` note, as always), with **zero**
+`conflicting types` / `passing argument` diagnostics; the binary now starts past
+the regex tables and exits 1 with `AttributeError: getLogger`
+(`c_common/logging.py:9`, the round-8 module-identity wall). `test_gimple.py`
+480 passed / 1 failed (the pre-existing `kinds_marker...` only);
+`test_enum_desugar.py` PASS; `python3-absolute-imports` and
+`import-relative-signature` 2/2 through `tools/suite.py`; `py_compile` clean.
+
+**Next wall: `logging` — the round-8 plan stands (Option B).** After A.1,
+`import logging` is a host-importable name, so `_module_missing` leaves it as a
+runtime-provided module word with no source compiled, and no shim implements
+`logging.getLogger`. Needed API (measured across `.tmp/ca`): `getLogger` (12
+sites), `StreamHandler(sys.stdout)` / `FileHandler(path)` / `Formatter()`,
+`logging.raiseExceptions` (read and written), the level constants
+(`CRITICAL`/`ERROR`/...), and logger methods
+`setLevel/addHandler/debug/info/warn/error/log` (~30 sites). Nothing formats or
+reads a record for the program's output. Implement either as
+  1. a runtime shim (`mojo_logging_getLogger` returning a registered stub
+     logger word with no-op arms, plus handler/formatter constructors and the
+     level words) wired the way `os.getcwd`/`shlex.join` are, or
+  2. compiling the host `logging` package by giving bare names a host-stdlib
+     source root (`sysconfig.get_paths()['stdlib']`, appended last, the place
+     the CPython `Lib/` candidate already occupies) — measured 2369 lines plus
+     its `threading`/`weakref`/`warnings` closure, which may hit other walls.
+  The shim is the smaller, honest next step for a diagnostics channel; the doc
+  keeps both so the choice is explicit.
+
+**Unrelated observation (recorded, not this lane).** A `from pkg.sub._mod
+import X` in a LINK-mode root whose module is compiled as its own unit still
+reads `X` as `(int64_t)0  /* ct param or undeclared: X */` (the small
+relative-signature program printed 0 where CPython prints 3). It is a
+cross-module GLOBAL read gap for a separately-compiled sibling — the
+c-analyzer's globals travel the inline/accessor routes and are unaffected — and
+the regression test deliberately asserts compile+start, not that value.
+
+## 2026-12-02 (round 8): Python-3 absolute imports for packaged importers (A.1); next wall is a signature divergence
+
+Landed (no commits): **A.1, the absolute-import rule for a packaged importer.**
+A bare `import name` written in a module that lives in a package no longer
+searches that package's own directory; relative imports (`.`, `..`) are the
+only spelling that reaches the sibling. This removes the silent wrong-module
+compile that made `c_common/logging.py` the bare module `logging`.
+
+- `mojo/backend_gimple/emit_resolve.py::_module_candidate_paths_from`: when a
+  BARE name's importer sits in a package (`<importer_dir>/__init__.py` exists)
+  and that directory is not the entry directory, the importer's OWN directory
+  is not searched. The bounded 6-ancestor walk is kept for every importer
+  (package-root imports, the `Lib/ctypes/macholib/dyld.py` shape), and the
+  entry script's directory is added explicitly as CPython's sys.path[0]
+  (`gen._entry_dir`, set once in `gimple_codegen._run_pipeline`, shared into
+  every imported temp_gen).
+- `_module_missing`/`_raise_missing_module` now probe a RELATIVE spelling with
+  its depth dots (so `from ._regexes import X` resolves against the importer)
+  and ask `importlib.find_spec` only about ABSOLUTE names. Without this, A.1
+  turned every relative import into a link-mode
+  `error: unable to locate module 'x'` — because the diagnostic stripped the
+  dots and then probed the bare name, which A.1 correctly refuses.
+- `test_import_python3_absolute.py`, registered as `python3-absolute-imports`
+  (mem tiny, `check` bucket): a packaged sibling named like a stdlib module is
+  not resolved by a bare import; a FLAT importer still searches its own
+  directory; the entry directory is still searched when it is a package; and
+  `from . import sibling` resolves and compiles in BOTH do_imports and link
+  mode. Measured: `python3 tools/suite.py python3-absolute-imports` → 1 passed.
+
+**A.2 measured and rejected for this round (decision recorded).** The host
+stdlib root exists (`sysconfig.get_paths()['stdlib']` =
+`/opt/homebrew/.../python3.15`; `logging/__init__.py` is 2369 lines), but after
+A.1 `import logging` does NOT become a diagnostic: `_module_missing` returns
+False for anything `importlib.util.find_spec` can find, so the compiler binds
+it as a runtime-provided module word — its documented policy for host stdlib
+names it does not compile (the runtime dylib/shim model). Appending the host
+root would override that policy and pull host stdlib source (logging, and its
+`threading`/`weakref`/`warnings` closure) into a program that was deliberately
+compiling none of it. So the `AttributeError: getLogger` wall is still Option B
+in the plan below — a `logging` runtime/emitter shim — not A.2. The measured
+logging API surface the c-analyzer uses is unchanged from the plan:
+`getLogger` (12), handler/formatter constructors, `raiseExceptions`, level
+constants, and logger methods `setLevel/addHandler/debug/info/warn/error/log`.
+
+**New wall after A.1 (build, not startup): a same-symbol signature
+divergence.** The c-analyzer now compiles the relative `._regexes` module for
+real (before A.1 the bare sibling hit gave both halves one key), and gcc
+reports exactly two diagnostics:
+
+    _common.py:42: error: conflicting types for 'parser__regexes__ind_0f1876'
+      have 'char *(int64_t, int64_t, char *)'
+    _regexes.py:238: note: previous definition with type 'char *(char *, int64_t, char *)'
+    _common.py:50: error: passing argument 1 of 'parser__regexes__ind_0f1876'
+      makes integer from pointer without a cast (passed: char *)
+
+Same mangled symbol (suffix `0f1876`) on both sides, so the overload suffix and
+the emitted extern's parameter list disagree: this is the
+`_home_def_param_types` / `_imported_home_param_types` family recorded as item 6
+in round 6, now first reached because the relative module is compiled. The
+call site is `_common.py`'s module-level `_PAREN_RE` using `_ind(STRING_LITERAL,
+3)` (`from ._regexes import _ind`), and its extern erased `_ind`'s first
+parameter to `int64_t` while the definer's own signature says `char *`.
+Next step: make the key the DEFINING module commits and the key the importer
+looks up agree for a RELATIVE from-import — `mojo/middle/module_shared.py`
+`_register_sym` (~lines 891-1024) derives `_qual` by
+`s.module.lstrip('.').replace('.', '_')`, while the definer now commits under
+the module name it was compiled under (`._regexes`); `emit_funcs._commit_home_
+def_pts`/`_home_def_param_types` and the extern lookup
+(`emit_funcs`'s import-extern block) must use one canonical key. Signal: no
+`conflicting types`/`passing argument` diagnostic for any
+`parser__regexes__ind_*` symbol.
+
+Measured on this round's tree (HEAD `749582f9d` + A.1): c-analyzer build exits
+1 with exactly those 2 gcc diagnostics (no `unable to locate module` any more);
+`test_gimple.py` 480 passed / 1 failed (the pre-existing
+`kinds_marker_does_not_leak_into_a_later_function`); `test_enum_desugar.py`
+PASS; `test_import_missing_module_diagnostic.py` 14/14;
+`test_ambiguous_import_diagnostic.py` 8/8; `python3-absolute-imports` 1/1;
+`py_compile` clean on every touched file.
+
 ## 2026-12-02 (round 6): 23 -> 0 compile errors; BUILD SUCCEEDS; the binary fails at startup (new follow-up)
 
 Measured on `python3 fire.py build -o .tmp/out/cam31 .tmp/ca/c_analyzer/__main__.py`:
@@ -110,18 +1222,130 @@ Measured on `python3 fire.py build -o .tmp/out/cam31 .tmp/ca/c_analyzer/__main__
    body now raises the honest "not registered yet" shape so the existing
    module-level retry loop re-attempts it after the callee registers.
 
-### Remaining: the build, not the compile
+### Remaining: startup, after the enum work
 
-The build now links, but the produced binary exits immediately with
-`Unhandled exception: TypeError: object is not iterable` (for any argv,
-including no arguments), so this file is NOT done. That is a RUNTIME/module-init
-defect, not a diagnostic: the compile has no `error:` line left. The build log
-also still shows one intermediate `link failed: Undefined symbols
-_c_common_tables_read_table_55d2ea` from the stdlib-dylib attempt before the
-source fallback, which does not stop the final link. Next round should start
-from the startup exception (likely a module-level value whose static type is a
-word being iterated, given the `TRACEBACK = os.environ.get(...).strip()` and
-regex tables in this module's import closure), NOT from the old error list.
+The build now links (exit 0, `Built:`; the only `error:`-matching line is the
+intermediate stdlib-dylib `ld` note). The binary's startup crash has been moved
+twice this round:
+
+1. `TypeError: object is not iterable` — iterating the compiled `KIND` enum
+   class (`c_parser/info.py:141`, `for k in KIND`). Fixed by the enum work:
+   `module_parse.desugar_enums`, enum-member class attrs, and iteration over a
+   compiled enum class.
+2. `AttributeError: kind` — a class object read out of a tagged container was
+   boxed by the new read-side boxing (`mojo_list_get_boxed_tagged`), and an
+   imported temp_gen with `emit_struct_defs=False` never registered its classes
+   in the runtime class table. Fixed by the `_class_find(v)` early return and
+   the tags/bases-only `__mojo_register_classes_<module>` constructor.
+3. `AttributeError: indent` — FIXED this round: `c_parser/parser/_regexes.py:11`
+   calls `textwrap.indent(text, indent)` at module scope, and only `dedent` had
+   a runtime helper/lowering arm, so the call became a dynamic getattr on the
+   unresolved `textwrap` marker (0). Landed: `mojo_textwrap_indent(text, prefix)`
+   in `runtime/fire_runtime.c/.h` (CPython 3.14's default predicate: prefix the
+   lines of `text.splitlines(True)` whose `line.strip()` is non-empty; `\r\n` is
+   one terminator; ASCII whitespace only, the same limit `dedent` documents),
+   its `rt_sigs.py` row, the symmetric arm in `emit_methods`
+   (`module_name == 'textwrap' and method_name == 'indent'`, 2 or 3 args; a
+   positional/keyword PREDICATE is refused with a RuntimeError rather than
+   silently replaced by the default), and
+   `test_gimple_runner.py::test_textwrap_indent_matches_cpython` (12-corner
+   corpus + the `'    ' * level` spelling, compared against CPython; the
+   emitted call is `mojo_textwrap_indent(...)`, not a stub). The C++ unit needs
+   no arm: `cpp_core` models no `textwrap` call at all (`dedent` has none
+   either), and the c-analyzer is a `.py` consumer.
+4. `AttributeError: getLogger` — NOW, a MODULE-IDENTITY wall, not a missing
+   helper. `c_common/logging.py` is compiled under the BARE module name
+   `logging`: `.tmp/ca/c_common/{scriptutil,strutil}.py` do `import logging`,
+   and `_module_candidate_paths_from` searches the IMPORTING FILE's directory
+   first, so it picks the sibling `c_common/logging.py` (real Python resolves
+   that to the HOST stdlib package; `c_common.logging` is only reachable as
+   `c_common.logging`). Inside that file its own `import logging` is then the
+   re-entrant self-import, which the cycle guard skips, leaving the module word
+   0 — so line 9's `logging.getLogger(...)` is
+   `mojo_obj_getattr(obj=0, "getLogger")`. Evidence: the kept build's .ci has
+   `void _logging_toplevel (void)` whose body is `#line 5/9
+   ".../c_common/logging.py"`, and lldb's frame chain is
+   `mojo_raise_attribute_error` <- `mojo_obj_getattr` <- `_logging_toplevel.part.0`.
+   The sibling-shadow shape is exactly two sites in this closure
+   (`c_common/scriptutil.py`, `c_common/strutil.py`); the compiler's own tree has
+   zero (measured by an AST scan for bare imports that name a sibling `.py` or
+   package from a directory that has `__init__.py`).
+
+Measured on `06e555ec2` + the enum work + `textwrap.indent`: c-analyzer build
+exit 0 (`Built:`; the only `error:`-matching line is the intermediate
+stdlib-dylib `ld` note); binary exits 1 with `AttributeError: getLogger`;
+`test_enum_desugar.py` PASS; `test_gimple.py` 480/1 (the pre-existing
+`kinds_marker...` only); `test_runtime_header_scan.py` 84/84 after `--fix`
+(952 `fire_runtime.h` entry points); `test_formal_doc_truth.py` 462/0.
+
+### The next wall (logging) — plan, measurements, decision
+
+The next startup failure is the module-identity defect above, and it needs a
+decision because the two honest fixes have different blast radii. Measurements
+already taken:
+
+- `imports.cpython_lib_root()` returns **None** for `.tmp/ca/{,c_common,c_analyzer}`
+  — the host here is a binary Python install (`/opt/homebrew/.../python3.15`),
+  not a CPython source checkout, so the "CPython `Lib/`" candidate that
+  `_module_candidate_paths_from` appends last never appears.
+- `_module_candidate_paths_from` (`mojo/backend_gimple/emit_resolve.py`, the
+  `search_dirs` assembly around the "Explicit `sys.path.insert(...)` directories
+  win outright" comment) is, in order: `_extra_search_paths`, the importer's own
+  dir, six ancestor dirs of it, `.`, `..`, `script_dir`, then (only if detected)
+  the CPython `Lib/` root. A bare import from a packaged module therefore always
+  sees its own package directory first.
+- The logging API the c-analyzer actually uses: `logging.getLogger` (12 sites),
+  `StreamHandler(sys.stdout)`, `FileHandler(path)`, `Formatter()`,
+  `logging.raiseExceptions` (read/written), levels (`CRITICAL`/`ERROR`/...), and
+  logger methods `setLevel/addHandler/debug/info/warn/error/log` (~30 sites).
+  Nothing reads a log record or formats one for the program's output.
+
+Option A — Python-3 import semantics + a host-stdlib root (the principled fix):
+1. In `_module_candidate_paths_from`, for a BARE `module_name` whose importer
+   sits in a package (`os.path.exists(join(importer_dir,'__init__.py'))`) and
+   whose `importer_dir` is not the entry directory, do not search
+   `importer_dir`/its ancestors. Keep them for flat scripts (the BUG-2026-014
+   sibling shape is a flat `parser.mojo` beside the entry file). The entry dir
+   is `gen._src_dir` (already passed to `_run_pipeline`); add it as an explicit
+   root so `fire.py build path/to/main.py` keeps working.
+2. Add a host-stdlib root: a leaf helper (beside `stdlib_path.py`, which must
+   stay leaf-only for `cas.stdlib_fingerprint`) returning
+   `sysconfig.get_paths()['stdlib']`; append it LAST for a bare name, exactly
+   like the detected CPython `Lib/` root. Then `.tmp/ca/c_common/logging.py` is
+   only compiled as `c_common.logging`, and `import logging` compiles the host
+   package.
+   Risk to measure before committing to this: compiling
+   `logging/__init__.py` (2337 lines) pulls `threading`, `atexit`, `weakref`,
+   `warnings`, `io`, `time`, `collections.abc` into the closure. That is a
+   compile-size/wall question, not a resolution one; if the closure refuses a
+   shape, the fallback is Option B or a narrow Option C.
+3. Tests: the shadow repro (`/tmp/shadow`: `pkg/scriptutil.py` + `pkg/logging.py`)
+   must print the stdlib logger, not the sibling's; the existing import suites
+   (`test_import_missing_module_diagnostic.py` 9, `test_ambiguous_import_diagnostic.py`
+   8, `test_imports.py`, `test_link_mode.py`) pin the search-order change; the
+   c-analyzer startup must advance past `logging`.
+
+Option B — a runtime `logging` shim (the `os`/`re` model): `getLogger` returns a
+registered stub logger word whose getattr arms answer no-op `setLevel`,
+`addHandler`, `debug`, `info`, `log`, `error`, `warn` and an empty `handlers`
+list; `StreamHandler`/`FileHandler`/`Formatter` construct identically;
+`logging.raiseExceptions` is a word global; level constants are literals. Small
+(one runtime entry point + one emitter arm, both shaped like the existing
+`os.getcwd`/`shlex.join` arms), but it makes every log line vanish silently,
+which is a deliberate decision about a diagnostics channel, not an
+implementation detail.
+
+Option C — narrow host-stdlib special case: resolve `logging` (and only names on
+an explicit allowlist) from the host stdlib root of step A.2 while leaving the
+general search order alone. Cheapest to unblock, but it leaves the sibling
+shadow (silent wrong module) in place for every other name; only do this if A's
+element 2 is too expensive and B is rejected.
+
+Recommendation: A for the general fix, with A.2 measured first; if the host
+`logging` closure is too costly, land A.1 alone (it turns a silent wrong module
+into an honest missing-module diagnostic) and then decide A.2 vs B with that
+measurement in hand.
+
 
 Verification for this round: the c-analyzer build exits 0 with `Built:` and no
 gcc diagnostics; `test_gimple.py` 480 passed / 1 failed — the failure

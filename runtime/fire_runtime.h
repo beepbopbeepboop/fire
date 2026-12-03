@@ -1694,6 +1694,10 @@ void    mojo_register_classattr_reader(int (*fn)(int64_t, char *, int64_t *));
 int     mojo_class_hasattr(int64_t tag, char *name);
 int64_t mojo_class_getattr(int64_t tag, char *name);                       /* AttributeError when absent */
 int64_t mojo_class_getattr_default(int64_t tag, char *name, int64_t dflt);
+/* The `__members__` list a desugared `class K(enum.Enum)` registers, or 0 for
+ * any other word: the iterable behind `for k in K` when K reaches the loop as
+ * a class-as-value (an imported enum class). */
+MojoList *mojo_class_members(int64_t w);
 void    mojo_class_delattr(int64_t tag, char *name);
 /* a class made at run time (`type(name, bases, ns)`): a handle word, see mojo_type_new */
 #define MOJO_INSTOBJ_MAGIC 0x4d494e31LL   /* an instance of a run-time class */
@@ -1904,6 +1908,9 @@ MojoDict   *mojo_dict_union(MojoDict *a, MojoDict *b);  /* a | b */
  * the slot domain and kind their readers need. */
 void        mojo_dict_update_pairs(MojoDict *dst, MojoList *pairs);
 MojoDict   *mojo_dict_from_pairs(MojoList *pairs);  /* dict(list_of_pairs) */
+/* `dst.update(x)` for an `x` whose kind is only known at run time: a mapping
+ * copies its entries, any other iterable is walked as (key, value) pairs. */
+void        mojo_dict_update_any(MojoDict *dst, int64_t src);
 MojoList   *mojo_list_copy(MojoList *l);
 int         mojo_list_all(MojoList *l);
 int         mojo_list_any(MojoList *l);
@@ -2323,6 +2330,17 @@ void mojo_print(char *str);
 void mojo_print_stderr(char *str);
 char *mojo_input(char *prompt);
 
+/* `logging`, as a diagnostics shim only (no handlers/records/hierarchy):
+ * `getLogger` answers one shared handle, one process-wide level (WARNING by
+ * default), `debug`/`info` below it are dropped, `warning` and above go to
+ * stderr as `<LEVEL>: <message>`. See the block comment at the definition. */
+int64_t mojo_logging_get_logger(char *name);
+void    mojo_logging_set_level(int64_t logger, int64_t level);
+int64_t mojo_logging_get_level(int64_t logger);
+void    mojo_logging_add_handler(int64_t logger, int64_t handler);
+void    mojo_logging_remove_handler(int64_t logger, int64_t handler);
+void    mojo_logging_emit(int64_t logger, int64_t level, char *msg);
+
 /* Python built-in functions for C strings */
 /* Both take the handle at FULL width — a 32-bit `obj` silently truncated
  * every heap pointer past 4 GB and made isinstance(x, list/dict) answer NO
@@ -2422,6 +2440,16 @@ int mojo_getattr(int obj, char *attr);
  * doc comment in fire_runtime.c) — no longer a no-op. */
 void mojo_setattr(void *obj, char *attr, int64_t val);
 void mojo_delattr(void *obj, char *attr);
+/* Function-value attributes: the codegen NOTES every function value it
+ * materializes as a word (`mojo_func_note`), which is what lets this runtime
+ * tell a function word from any other pointer; `mojo_obj_getattr` then answers
+ * CPython's defaults for an attribute-less function (`__doc__`/`__module__`
+ * None, `__name__`/`__qualname__` the noted name, `__dict__` an empty dict)
+ * and `mojo_setattr`'s existing per-word table carries anything set on it
+ * (`functools.wraps`'s `wrapper.__name__ = f.__name__`). */
+void        mojo_func_note(int64_t fn, char *name);
+int         mojo_func_is_value(int64_t fn);
+char       *mojo_func_value_name(int64_t fn);
 char *mojo_str_cat(char *a, char *b);
 /* `mojo_str_cat` with `a` (which the caller owns) released. Declared here
  * rather than kept file-local because the repr walkers the CODEGEN emits into
@@ -2772,6 +2800,10 @@ char *mojo_shlex_join(MojoList *parts);
 
 /* textwrap.dedent(text): see the definition for the exact (CPython 3.14) rule. */
 char *mojo_textwrap_dedent(char *text);
+
+/* textwrap.indent(text, prefix): prefix every line whose `line.strip()` is
+ * non-empty; see the definition for the exact (CPython 3.14) rule. */
+char *mojo_textwrap_indent(char *text, char *prefix);
 
 /* ── SIMD select helper ──────────────────────────────────────────────────
  * Lowers SIMD[_Bool,N].select(a, b) → cond ? a : b for scalar path.   */

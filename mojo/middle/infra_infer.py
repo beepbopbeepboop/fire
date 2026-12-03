@@ -1368,6 +1368,34 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
             if is_polymorphic:
                 continue  # leave as int64_t (default for unannotated)
 
+            # ...and the same for `issubclass(param, X)`'s FIRST argument: by
+            # the language's own contract that operand is a CLASS (or a tuple
+            # of classes), never an element-typed container. A body that
+            # iterates it (`for e in cls:` — enum.py's `set(e.value for e in
+            # enumeration)`) or subscripts it therefore does not make it a
+            # list: the caller passes a class word and the class table is what
+            # answers for it.
+            #
+            # Measured: enum.py's `verify.__call__(self, enumeration)` does
+            # `issubclass(enumeration, Flag)`, `enumeration.__members__...items()`
+            # and `set(e.value for e in enumeration)`. As an ENTRY module the
+            # parameter came out `int64_t` and the module compiled; as an
+            # IMPORTED module the same body typed it `MojoList *` and the
+            # module was refused with `issubclass() argument 'enumeration' is
+            # not a class (statically typed MojoList *)` — which is what kept
+            # every closure containing enum.py (contextlib's among them) from
+            # compiling. The two paths run the same inference; this rule makes
+            # the answer the same one the language requires, instead of
+            # whichever of the two the pass ordering happened to produce.
+            is_class_arg = False
+            for _fc in function_calls:
+                _fcp = _as_str(_fc).split(_FC_SEP)
+                if _fcp[0] == 'issubclass' and int(_fcp[1]) == 0:
+                    is_class_arg = True
+                    break
+            if is_class_arg:
+                continue  # leave as int64_t (the kind-neutral class word)
+
             # `param.decode(...)` / `param.hex()` anywhere in the body is
             # unambiguous "param is bytes" — no str/list/dict method shares
             # those names. Wins over every other signal (subscript / `in` /
@@ -4839,6 +4867,72 @@ def _known_field_type(gen, member: str) -> str | None:
     if len(_types) == 1:
         return _as_str(_types[0])
     return None
+
+def _classattr_member_ctype(gen, member: str) -> str | None:
+    """The DECLARED C type of a class-body attribute named `member`, or None
+    when this module's class bodies declare no such attribute (or declare it
+    with more than one type).
+
+    `cls.kind`, where `cls` is a class OBJECT held in a plain word, has no
+    static class, so the `_class_attrs` site in `_lower_MemberExpr` cannot
+    resolve it and the C type came from `_known_field_type` — a name-only scan
+    over EVERY struct in the compilation, including the compiler's own AST
+    nodes. `Comprehension.kind` is a `char *` (the node table in
+    `mojo/backend_gimple/module_gen.py`), so an INT class-body attribute was
+    typed as a string: `[cls.kind for cls in [Base, Child]]` appended through
+    `mojo_list_append_str`, and a value too large for `mojo_print`'s small-int
+    check was dereferenced as a string (SIGSEGV, exit 139; the small-value
+    spelling printed 0 as `None` because NULL is the "no string" sentinel).
+
+    The author is the run-time class table's own answer: a reader registered
+    by `mojo_register_classattr_reader` hands back the word stored in
+    `_classattr_<Cls>__<attr>`, and that global's declared type is recorded in
+    `_global_var_types` (with `_class_attr_words`'s own column as the
+    fallback). Names are matched ACROSS classes because the receiver is a
+    variable; classes must agree, exactly like `_known_field_type`'s rule.
+
+    A `double` attribute is deliberately None: the reader hands back a BOX
+    (`mojo_box_from_double`), so casting that box pointer to `double` would
+    read the box header as the value. Those keep the boxed-word path
+    (`_word_may_be_box`).
+
+    Read from `_class_attrs` (class -> attr -> `_classattr_<Cls>__<attr>`
+    global) rather than from `_class_attr_words`: the words row is filled by
+    the classattr-globals pass, which runs AFTER the module body is lowered,
+    so that table was empty at every member read that needed it (measured:
+    `rows: []` while `_global_var_types` already named both globals). The
+    words row stays the fallback for a class published from an import.
+    """
+    _decl_types = getattr(gen, '_global_var_types', None) or {}
+    _class_attrs = getattr(gen, '_class_attrs', None) or {}
+    _found = None
+    for _cls_key in _class_attrs:
+        _cattrs: dict = _class_attrs[_as_str(_cls_key)]
+        if member not in _cattrs:
+            continue
+        _ct = _as_str(_decl_types.get(_as_str(_cattrs[member]))) or ''
+        if _ct == '':
+            continue
+        if _found is None:
+            _found = _ct
+        elif _found != _ct:
+            return None
+    if _found is None:
+        _words = getattr(gen, '_class_attr_words', None) or []
+        for _row in _words:
+            if _as_str(_row[1]) != member:
+                continue
+            _ct = _as_str(_decl_types.get(_as_str(_row[2]))) or _as_str(_row[3])
+            if _ct == '':
+                continue
+            if _found is None:
+                _found = _ct
+            elif _found != _ct:
+                return None
+    if _found is None or gimple_ctypes.TypeLattice.is_double(_found):
+        return None
+    return _found
+
 
 def _resolve_member_expr_type(gen, node) -> str | None:
     """Resolve the actual C type of a nested member expression like self.parent.
