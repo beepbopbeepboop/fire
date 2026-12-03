@@ -11442,8 +11442,12 @@ def _lower_fnptr_call(gen, fname_raw: str, var_ctype: str,
     cast-and-call in a single expression.  All args are widened to int64_t;
     the result is then narrowed to the expected return type.
     """
-    arg_pairs = [gen.lower_expr(a) for a in node.args]
-    n = len(arg_pairs)
+    # The arguments are lowered ONCE, by the value-based twin this delegates
+    # to below (`_lower_fnptr_call_value`). Lowering them here as well
+    # evaluated every argument TWICE: `return f(f(x))` called `f(x)` twice, a
+    # discarded call plus the real one — `twice(lambda s: s + "!", "hi")`
+    # printed "!!" and a side-effecting argument ran twice (funcs/31).
+    # `n` was computed from that list and never used.
     # Load the raw function pointer value.
     # For captured vars, _lower_IdentExpr reads from _env->name.
     # For a module-level GLOBAL not shadowed by a same-named local (the
