@@ -4782,7 +4782,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (isinstance(node.func, gimple_ctypes.SubscriptExpr)
             and isinstance(node.func.obj, gimple_ctypes.IdentExpr)
             and _as_str(node.func.obj.name) == 'inlined_assembly'):
-        gimple_ctypes._debug_note(f'_lower_call: calling _lower_inlined_assembly_call for {node}')
+        gimple_ctypes._debug_note(f'_lower_call: calling _lower_inlined_assembly_call at line {node.line}')
         return _lower_inlined_assembly_call(gen, node)
     # Module-scope `globals()`: the compiled namespace is the module's own
     # globals struct and its earlier bindings are statically known, so answer
@@ -15619,7 +15619,7 @@ def _lower_inlined_assembly_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str
     The type parameters are in the SubscriptExpr's index (a TupleExpr).
     The runtime arguments are in node.args.
     """
-    gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: called for {node}')
+    gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: called at line {node.line}')
     func = node.func
     if not isinstance(func, gimple_ctypes.SubscriptExpr):
         gimple_ctypes._debug_note(f'_lower_inlined_assembly_call: not a SubscriptExpr')

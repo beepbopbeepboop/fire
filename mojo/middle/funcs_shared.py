@@ -1681,7 +1681,7 @@ def _struct_derives_from(gen, sub: str, base: str) -> bool:
     return False
 
 
-def _arm_is_struct_union_call(gen, arm, owner: str, known) -> bool:
+def _arm_is_struct_union_call(gen, arm, owner: str, known: set) -> bool:
     """Is the return arm expression a call to a function or method already
     recorded as returning a struct union (`known`: the names set)?"""
     if not isinstance(arm, CallExpr):
@@ -1701,7 +1701,7 @@ def _arm_is_struct_union_call(gen, arm, owner: str, known) -> bool:
     return False
 
 
-def returns_struct_union(gen, acc: list, arms: list, owner: str, known) -> bool:
+def returns_struct_union(gen, acc: list, arms: list, owner: str, known: set) -> bool:
     """Does a function with these return arms return a RAW struct pointer of
     one of several unrelated struct types?
 

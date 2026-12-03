@@ -15,3 +15,25 @@ commit:
 Next step: reproduce `myinterpreter.py` under `stage2/mojo` (the segfault), and find whether the
 fire.py timeout is the same fault or a slow path. Verify is the acceptance: stage1 == stage2 ==
 stage3 byte for byte.
+
+## Status 2026-12-02 (segfaults fixed; a KeyError is next)
+
+The stage-2 binary (built from HEAD plus these fixes, in a clean copy) crashed with a segfault in
+three different compiled membership tests and debug-note formats. Fixed:
+
+- `funcs_shared._arm_is_struct_union_call` / `returns_struct_union`: `known` is annotated `set`.
+  The compiled path lowered `name in known` as a list membership, and a set is not a list.
+- `emit_funcs._gen_struct_method`: `_m_boxed` and the self-hosted locked-types test are typed
+  `set`; both were a dict-or-tuple or getattr-or-tuple value, so membership used list lookup.
+- `emit_calls` (two sites) and `emit_infra` (one site): debug notes formatted a whole AST node
+  (`{node}`) with an eager f-string. In the compiled path that node's list fields crashed
+  `mojo_repr_list_kinds`. They now format `node.line`.
+
+Result: `bootstrap_test_classes.mojo` and all 80 tracked `.mojo` files dump with exit 0.
+
+Still open: the full `./mojo --dump ../myinterpreter.py` (about 45 min) ends with
+`compile_to_gimple failed: KeyError: cursor` (exit 0, so the bootstrap's reject regex is what
+catches it). The `KeyError` is a compiled-dict read of a record's `'cursor'` key. Candidate
+records: `emit_stmts` (`_list_iter_cursor`), `emit_calls` (`_rec` in the list-iteration helper),
+`cpp_core` (`_cpp_list_iter_cursor`). Next step: find which record lacks `'cursor'` in the
+compiled run, by printing the record's keys at the `rec['cursor']` sites in a copy.

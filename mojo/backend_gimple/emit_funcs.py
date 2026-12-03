@@ -6105,7 +6105,8 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
                 gen._param_struct_types[bare] = pst
 
     _locked_key = f"{struct_name}_{node.name}"
-    if (_locked_key in getattr(gen, '_selfhost_locked_param_types', ())
+    _slpt: set = set(getattr(gen, '_selfhost_locked_param_types', None) or ())
+    if (_locked_key in _slpt
             and _locked_key in gen.func_return_types):
         # Self-hosting bootstrap: the frozen GimpleGen signature table
         # (gimple_gen_funcs._selfhost_gimplegen_frozen_sigs, applied in
@@ -6234,7 +6235,7 @@ def _gen_struct_method(gen, struct_name: str, node: gimple_ctypes.FunctionDef, o
     hardcoded_params = (_suffixed_params if _suffixed_params is not None
                          else gen.func_param_types.get(method_full_name, []))
     seen_varargs = False
-    _m_boxed = ((getattr(gen, '_param_box_names', None) or {}).get(
+    _m_boxed: set = set((getattr(gen, '_param_box_names', None) or {}).get(
         method_full_name) or ())
     # The self-hosted compiler's frozen `class GimpleGen` signature table is
     # authoritative for this synthetic class, exactly as it is for the method
