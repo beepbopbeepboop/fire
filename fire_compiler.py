@@ -4483,22 +4483,39 @@ def _namedtuple_field_types(nodes: list, name: str, fields: list) -> list:
 
     def note(call, what: str):
         # `*`/`**` splats are `UnaryOp` nodes INSIDE `args` (the parser never
-        # puts them in `kwargs`), so their arity and types are a run-time fact.
-        # A starred call against a fixed-arity constructor is not lowered for
-        # ANY class yet — measured: `C(*xs)` on a two-field class passes the
-        # list as `a` and leaves `b` 0, a silent wrong answer — so a namedtuple
-        # construction that uses one is refused by name, pointing at the real
-        # missing feature instead of reporting a wrong-arity call (platform.py's
-        # `IOSVersionInfo(*result)` and ssl.py's `DefaultVerifyPaths(..., *parts)`
-        # are the two stdlib shapes).
+        # puts them in `kwargs`), so their arity and types are a RUN-TIME fact:
+        # the CALL is what binds them now (`emit_calls._bind_call_with_star_
+        # splat` checks the length against the constructor's parameter list and
+        # raises CPython's TypeError). This pass only TYPES the fields, so it
+        # types what is still visible — the literal arguments before the splat
+        # and a literal keyword whose name is a field — and leaves the rest the
+        # kind-neutral word, exactly as it does for any other non-literal
+        # argument. (platform.py's `IOSVersionInfo(*result)` and ssl.py's
+        # `DefaultVerifyPaths(..., *parts)` are the two stdlib shapes.)
+        _splat_op = ''
         for _a in (call.args or []):
             if isinstance(_a, UnaryOp) and _a.op in ('*', '**'):
-                raise RuntimeError(
-                    f'cannot compile module: {what} {name} with a `{_a.op}` '
-                    'splat argument; a splat\'s arity and field types are a '
-                    'run-time fact and no starred call against a fixed-arity '
-                    'constructor is lowered yet '
-                    '(bug:COMPILE_FAIL_collections___init__)')
+                _splat_op = _a.op
+                break
+        if _splat_op != '':
+            if what == 'constructing':
+                for _ai, _a in enumerate(call.args or []):
+                    if isinstance(_a, UnaryOp) and _a.op in ('*', '**'):
+                        break
+                    _t = _namedtuple_arg_type(_a)
+                    if _t is not None and _ai < len(fields) and kinds[_ai] is None:
+                        kinds[_ai] = _t
+                for _kwi in range(len(call.kwargs or [])):
+                    _kwp = call.kwargs[_kwi]
+                    _kwn = (_kwp[0] if isinstance(_kwp[0], str)
+                            else getattr(_kwp[0], 'name', None))
+                    _kidx = _field_index(_kwn)
+                    if _kidx < 0:
+                        continue
+                    _t = _namedtuple_arg_type(_kwp[1])
+                    if _t is not None and kinds[_kidx] is None:
+                        kinds[_kidx] = _t
+            return
         # Positional slots first, then keywords by NAME — `namedtuple` is
         # Python's `collections.namedtuple`, so a keyword must name a field and
         # no field may be given twice. Anything else (a name that is not a

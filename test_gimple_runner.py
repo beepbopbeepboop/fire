@@ -18687,6 +18687,85 @@ main()
 """)
 
 
+def test_call_splat_binds_constructor_fields_matches_cpython():
+    """`C(*xs)` / `C(**kw)` bind to the class's fields, with CPython's
+    TypeError for the arity/binding mistakes.
+
+    Before this the ordinary call path lowered a `*xs` argument as the
+    ITERABLE VALUE, so `C(*[1, 2])` on a two-field class called
+    `C___init__(c, xs, 0)` — the list bound to field `a`, `b` padded with 0 —
+    and `C(**kw)` passed the dict as field `a`. Both printed a wrong line and
+    exited 0 (a silent wrong answer for every class; `ssl`'s
+    `DefaultVerifyPaths(..., *parts)` and `platform`'s
+    `IOSVersionInfo(*result)` are the stdlib shapes).
+
+    `emit_calls._bind_call_with_star_splat` now binds against the
+    constructor's own parameter list: a literal splat by arity at compile
+    time, any other iterable with a runtime `mojo_list_len` check against the
+    slots the splat must fill, and a `**dict` by parameter NAME from a COPY of
+    the dict (popping the caller's dict made `C(**kw)` twice silently empty it
+    after the first call). Each mistake raises a real catchable TypeError —
+    the excess/defect count, a missing required field, a key that is not a
+    field — which the program's own `except TypeError:` arm catches.
+    """
+    test_gimple_matches_cpython(
+        "gimple_call_splat_binds_constructor_fields", """\
+class C:
+    def __init__(self, a, b):
+        self.a = a
+        self.b = b
+
+class Wide:
+    def __init__(self, a, b, c, d, e, f):
+        self.a = a
+        self.b = b
+        self.c = c
+        self.d = d
+        self.e = e
+        self.f = f
+
+xs = [1, 2]
+print(C(*xs).a, C(*xs).b)
+print(C(*[3, 4]).a, C(*[3, 4]).b)
+three = [1, 2, 3]
+try:
+    C(*three)
+except TypeError:
+    print('runtime too many')
+try:
+    C(*[1, 2, 3])
+except TypeError:
+    print('too many')
+try:
+    C(*[1])
+except TypeError:
+    print('too few')
+kw = {'a': 5, 'b': 6}
+print(C(**kw).a, C(**kw).b)
+try:
+    C(**{'a': 1})
+except TypeError:
+    print('missing kw')
+try:
+    C(**{'a': 1, 'b': 2, 'z': 3})
+except TypeError:
+    print('unexpected kw')
+parts = ('c', 'd', 'e', 'f')
+w = Wide('a', 'b', *parts)
+print(w.a, w.b, w.c, w.d, w.e, w.f)
+half = {'a': 5}
+print(C(**half, b=6).a, C(**half, b=6).b)
+try:
+    C(**{'a': 1, 'b': 2}, b=3)
+except TypeError:
+    print('multiple values')
+try:
+    C(**half, z=1)
+except TypeError:
+    print('unexpected explicit kw')
+""", filename='call_splat.py')
+
+
 def test_namedtuple_keyword_and_nonliteral_construction_matches_cpython():
     """A namedtuple constructed with KEYWORD arguments, or with values whose
     type no literal reveals, lowers and runs like CPython's.
@@ -18853,6 +18932,10 @@ main()
 # The test will be discovered by name if run differently, but easier to just run it directly
 if __name__ == '__main__':
     # Run all tests including our new one
+    try:
+        test_call_splat_binds_constructor_fields_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
     try:
         test_namedtuple_keyword_and_nonliteral_construction_matches_cpython()
     except Exception as e:

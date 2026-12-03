@@ -1,3 +1,134 @@
+## 2026-12-03 (third session) — a call splat binds to the constructor's fields; `ssl` compiles
+
+The second session's next-wall #1. One binder plus one hook in
+`emit_calls.py`, plus the namedtuple desugar's splat refusal lifted.
+
+### Measured before
+
+    class C:
+        def __init__(self, a, b): self.a = a; self.b = b
+    xs = [1, 2]
+    C(*xs)
+
+emitted `C___init__(_t8, <the list>, 0)` — the ITERABLE bound to field `a`,
+`b` padded with 0 (CPython prints `1 2`), and `C(**kw)` passed the DICT as
+`a` (`4348523632 0`). Two independent reasons:
+
+* `_lower_struct_constructor` lowered every positional argument with
+  `lower_expr` and left the padding to the single-signature path;
+  `_resolve_overload` cannot resolve a splat at all, because a splat's arity
+  is a run-time value, so the splat never even reached a binder;
+* the `**dict` binder that DOES exist for plain function calls
+  (`_try_lower_call_with_dict_spreads`) was not wired into the constructor
+  path.
+
+The desugar refused such a construction outright
+(`constructing DefaultVerifyPaths with a `*` splat argument …`), so
+`ssl.py`/`platform.py` never reached the codegen at all.
+
+### The fix
+
+**`emit_calls.py`** — `_call_splat_parts` + `_bind_call_with_star_splat`
+(+ `_bind_call_with_dict_splat`, `_splat_element_pair`), wired into
+`_lower_struct_constructor` before overload resolution when the struct has
+exactly ONE `__init__` candidate without varargs:
+
+* `*` of a LITERAL list/tuple: the arity is a compile-time fact, so the
+  elements fill the positional slots and CPython's errors are decided here
+  (too many, unexpected keyword, multiple values, missing argument);
+* `*` of any other iterable: `mojo_list_len` is checked against the slots the
+  splat must fill, with a real catchable `TypeError` whose message carries the
+  run-time count (`mojo_cstr_or_int_str` + `mojo_str_cat`), and each element is
+  read with the accessor its parameter type needs (`mojo_list_get_str`,
+  `_double`, or the `int64_t` word);
+* `**` of a dict: the dict is COPIED first (`mojo_dict_copy` — popping the
+  caller's dict emptied it across two `C(**kw)` calls, measured), explicit
+  keywords beside it are merged into the copy (a name on both sides raises
+  "multiple values for argument"), required parameters get a
+  `mojo_dict_contains` guard that raises CPython's "missing 1 required
+  positional argument", and a key left over after every parameter was popped
+  raises "unexpected keyword argument". The first version of this REFUSED the
+  `**dict` + explicit-keyword shape, which turned `json.py`'s `JSONEncoder`,
+  `textwrap.py`'s `TextWrapper` and `unittest.mock.MagicMock` into compile
+  errors — they are green again with the merge.
+
+It returns None (old path) only when it cannot judge: an unknown or vararg
+parameter list, two splats, or `*` together with keywords on a RUNTIME splat
+(whether a keyword duplicates a splat-filled slot depends on the splat's
+length; `f(*[], x=1)` is legal Python, and that per-slot dynamic decision is
+not implemented — it is refused by name rather than miscompiled).
+
+**`fire_compiler.py`** — the namedtuple desugar no longer refuses a splat: the
+visible literal arguments still type their fields, the rest keep the
+kind-neutral word, and the CALL binder now checks the arity at run time.
+
+### Measured after
+
+| probe | before | after |
+|---|---|---|
+| `C(*xs).a, .b` with `xs=[1,2]` | `[1, 2] 0` | `1 2` (CPython) |
+| `C(*[3,4])` (literal) | `[3, 4] 0` | `3 4` |
+| `Wide('a','b',*parts)` (6 fields) | list bound to field 1 | `a b c d e f` |
+| `C(**kw)` (twice, one dict) | dict as `a`; then "missing argument" (the pop emptied it) | `5 6` twice |
+| `C(**half, b=6)` | — | `5 6` |
+| run-time too many / literal too many / too few | silent 0s | `TypeError`, caught |
+| missing kw / unexpected kw / multiple values | silent | `TypeError`, caught |
+| `ssl.py` ENTRY | REFUSED (`*` splat) | **COMPILED** ci 731,545 B, cpp 0 |
+| `platform.py` ENTRY | REFUSED (`*` splat) | next wall: **namedtuple UNPACKING** (`system, release, model, is_simulator = IOSVersionInfo(*result)`) — the class has named fields and no tuple protocol |
+| `json/__init__.py`, `textwrap.py` | (not reported before) | **COMPILED** after the `**`-merge fix |
+
+`fire.py build Lib/pprint.py`: 92 `# ERROR` lines over 21 modules (down from
+110 over 24); `json`, `textwrap`, `ssl`, `statistics`, `selectors` and
+`urllib.parse` no longer appear. The run still exceeds a 1500 s `timeout` (it
+compiles many more modules than before, each through the cpp-companion/gcc
+path) and produces no binary.
+
+### Remaining walls, measured one by one as ENTRY compiles
+
+| module | first refusal |
+|---|---|
+| `platform.py` | namedtuple unpacking (`IOSVersionInfo(*result)` unpacked) |
+| `inspect.py` | `namedtuple(...)` on a COMPUTED field list (`('frame',) + Traceback._fields`) — the desugar lowers only a literal spec |
+| `pkgutil.py` | `can only concatenate str (not "Ex") to str` |
+| `bdb.py` | frame attribute `f_locals` (`CODEGEN_frame_f_locals_and_settrace`) |
+| `pdb.py` | async functions (`set_trace_async`) |
+| `traceback.py` | generator functions |
+| `signal.py` | module-level `_wraps` decorator (`COMPILE_FAIL_decorator_application_dropped`) |
+| `typing.py` | `'StructDef' object has no attribute 'body'` |
+| `tarfile.py`, `http/server.py` | `MojoBytes *` → `MojoList *` coercion (tarfile.py:563, http/server.py:1194) |
+| `multiprocessing/resource_tracker.py` | a name bound to `MojoBytes *` and to a tagged word |
+| `random`, `runpy`, `test.support`, `email.*` | the ambiguity/polymorphic/3-arg-`type()` walls already listed |
+| `pydoc.py`, `re/__init__.py` | **COMPILED** (5,403,409 B / 240,949 B) |
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile fire_compiler.py mojo/backend_gimple/emit_calls.py \
+        test_gimple_runner.py                                       -> OK
+    python3 test_gimple.py                          -> 481 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    test_call_splat_binds_constructor_fields_matches_cpython() -> PASS
+    compile_to_gimple(<emit_calls.py>) (self-host proxy) -> 13,153,336 B,
+        `_bind_call_with_star_splat` / `_bind_call_with_dict_splat` present
+    compile_to_gimple(<fire_compiler.py>) (self-host proxy) -> 4,454,160 B
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function`.
+
+New regression case:
+`test_gimple_runner.py::test_call_splat_binds_constructor_fields_matches_cpython`
+— `C(*xs)` twice, `C(*[3,4])`, a 6-field `Wide('a','b',*parts)`, `C(**kw)`
+twice on one dict, `C(**half, b=6)`, and every error (run-time too many,
+literal too many, too few, missing kw, unexpected kw, multiple values) caught
+by the program's own `except TypeError:` — compiled and RUN against CPython.
+
+### Next wall
+
+`platform.py`'s namedtuple UNPACKING, and `inspect.py`'s computed namedtuple
+field list — both in the namedtuple lowering this lane already owns. Then the
+`MojoBytes *`→`MojoList *` coercions (tarfile:563, http/server:1194), which are
+the container-kind class of defect.
+
 ## 2026-12-03 (second session) — the shared `namedtuple(...)` wall: TWO walls, both closed for statistics/selectors/unittest.util
 
 Measured first, as entries (`compile_to_gimple(do_imports=False)`) on

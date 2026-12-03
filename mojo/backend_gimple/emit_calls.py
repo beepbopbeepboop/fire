@@ -467,6 +467,326 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     return bound
 
 
+def _call_splat_parts(args):
+    """`(prefix, op, operand, suffix)` for a call whose POSITIONAL argument
+    list contains exactly one `*`/`**` splat, or None when there is none or
+    more than one.
+
+    The parser puts splats INSIDE `args` as `UnaryOp(op='*'|'**')` (never in
+    `kwargs`), so `f(a, *xs, b)` is `[a, UnaryOp*, b]`. Two splats are not
+    split here: their combined arity is a function of two runtime values, and
+    the binder below only proves the arity when there is one."""
+    _at = -1
+    for _i in range(len(args or [])):
+        _a = args[_i]
+        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) in ('*', '**'):
+            if _at >= 0:
+                return None
+            _at = _i
+    if _at < 0:
+        return None
+    return (list(args[:_at]), _as_str(args[_at].op), args[_at].operand,
+            list(args[_at + 1:]))
+
+
+def _splat_element_pair(gen, lst_v: str, idx: int, pctype: str):
+    """Element `idx` of the list `lst_v`, read as the parameter C type
+    `pctype` needs: the str/double accessor for those, the int64 word
+    otherwise (`_emit_call` coerces a word to the declared pointer/scalar)."""
+    _ix = gen._new_val('int64_t', str(idx))
+    if gimple_ctypes.TypeLattice.is_cstr(pctype):
+        return ('char *', gen._rt_call('char *', 'mojo_list_get_str',
+                                       [f"{lst_v}", _ix]))
+    if gimple_ctypes.TypeLattice.is_double(pctype):
+        return ('double', gen._rt_call('double', 'mojo_list_get_double',
+                                       [f"{lst_v}", _ix]))
+    return ('int64_t', gen._rt_call('int64_t', 'mojo_list_get_int',
+                                    [f"{lst_v}", _ix]))
+
+
+def _bind_call_with_dict_splat(gen, prefix, operand, kwargs, pnames, pctypes,
+                               defaults, what: str):
+    """`C(1, **kw)` — the positional prefix, then the dict's entries bound by
+    parameter NAME, with CPython's two errors.
+
+    Values come from the dict at run time (`mojo_dict_contains` /
+    `mojo_dict_pop_*`), so the parameter list is the only static fact this
+    needs. A required parameter the dict does not carry raises CPython's
+    "missing required positional argument"; a key left over after every
+    parameter was popped raises "unexpected keyword argument" (the entry that
+    was not a parameter; the message does not name it, the TypeError does).
+    Returns None when the splat is not a dict at all."""
+    _dt, _dv = gen.lower_expr(operand)
+    _dat = gen._get_actual_type(_dt, _dv)
+    if not (gimple_ctypes.TypeLattice.is_dict(_dt)
+            or gimple_ctypes.TypeLattice.is_dict(_dat)):
+        return None
+    if not gimple_ctypes.TypeLattice.is_dict(_dt):
+        _dv = gen._cast('MojoDict *', _dv)
+    _dv = gen._ensure_local('MojoDict *', _dv)
+    # Pop from a COPY: `mojo_dict_pop_*` REMOVES the key, and the argument is
+    # the CALLER's dict — CPython's `f(**kw)` does not mutate `kw`, and the
+    # same dict is routinely passed twice (`print(C(**kw).a, C(**kw).b)`
+    # emptied it on the first call and then failed the required-argument
+    # check on the second). The function-level `**` binder copies for exactly
+    # this reason; this one did not.
+    _dv = gen._rt_call('MojoDict *', 'mojo_dict_copy', [f"{_dv}"])
+    _n = len(pnames)
+    _p = len(prefix)
+    if _p > _n:
+        _emit_binding_type_error(
+            gen, '%s() takes %d positional argument%s but %d were given' % (
+                what, _n, '' if _n == 1 else 's', _p))
+        return [('int64_t', gen._new_val('int64_t', '0')) for _ in range(_n)]
+    # Explicit keywords beside the `**` splat are MERGED into the copy
+    # (CPython binds them together); a name on both sides is a TypeError.
+    # Doing the merge first makes the presence/pop/leftover rules below the
+    # single rule for both sources, which is how the function-level `**`
+    # binder does it too. Refusing the shape instead (the first version of
+    # this) turned json.py's and textwrap.py's constructors into compile
+    # errors -- both were previously reported clean.
+    for _kwi in range(len(kwargs or [])):
+        _kwp = kwargs[_kwi]
+        _kn = (_kwp[0] if isinstance(_kwp[0], str)
+               else getattr(_kwp[0], 'name', None))
+        _kns = _as_str(_kn)
+        _kidx = -1
+        for _i in range(_n):
+            if _as_str(pnames[_i]) == _kns:
+                _kidx = _i
+                break
+        if _kidx < 0:
+            _emit_binding_type_error(
+                gen, "%s() got an unexpected keyword argument '%s'" % (
+                    what, _kns))
+            continue
+        _has_kw = gen._call_expr(
+            'int', 'mojo_dict_contains',
+            [('MojoDict *', _dv), ('char *', f'"{_kns}"')])
+        _bb_dup = gen._new_bb()
+        _bb_kw = gen._new_bb()
+        gen._cond_goto(_has_kw, _bb_dup, _bb_kw)
+        gen._emit_label(_bb_dup)
+        _emit_binding_type_error(
+            gen, "%s() got multiple values for argument '%s'" % (what, _kns))
+        gen._emit_label(_bb_kw)
+        _kvt, _kvv = gen.lower_expr(_kwp[1])
+        # `_rt_void` takes the runtime call's VALUE strings (its own
+        # `_repr_fix_args` re-types scalars from the headers); the
+        # `(ctype, value)` pair spelling belongs to `gen._call_expr`.
+        if gimple_ctypes.TypeLattice.is_cstr(_kvt):
+            gen._rt_void('mojo_dict_set_str',
+                         [f"{_dv}", f'"{_kns}"', _kvv])
+        elif gimple_ctypes.TypeLattice.is_double(_kvt):
+            gen._rt_void('mojo_dict_set_double',
+                         [f"{_dv}", f'"{_kns}"', _kvv])
+        else:
+            _kwv = (_kvv if gimple_ctypes.TypeLattice.is_word(_kvt)
+                    else gen._cast('int64_t', _kvv))
+            gen._rt_void('mojo_dict_set_int',
+                         [f"{_dv}", f'"{_kns}"', _kwv])
+    _bound = [None] * _n
+    for _i in range(_p):
+        _bound[_i] = gen.lower_expr(prefix[_i])
+    for _i in range(_p, _n):
+        _pn = _as_str(pnames[_i])
+        _pct = _as_str(pctypes[_i])
+        # Presence first: a required parameter the dict lacks must raise, not
+        # receive the null default (`_null_default_pair`) silently.
+        if (defaults or {}).get(_pn) is None:
+            _has = gen._call_expr('int', 'mojo_dict_contains',
+                                  [('MojoDict *', _dv), ('char *', f'"{_pn}"')])
+            _bb_bad = gen._new_bb()
+            _bb_ok = gen._new_bb()
+            gen._cond_goto(_has, _bb_ok, _bb_bad)
+            gen._emit_label(_bb_bad)
+            _emit_binding_type_error(
+                gen, "%s() missing 1 required positional argument: '%s'" % (
+                    what, _pn))
+            gen._emit_label(_bb_ok)
+        if gimple_ctypes.TypeLattice.is_cstr(_pct):
+            _dv2 = gen._call_expr('char *', 'mojo_dict_pop_str',
+                                  [('MojoDict *', _dv), ('char *', f'"{_pn}"'),
+                                   ('char *', '0')])
+            _bound[_i] = ('char *', _dv2)
+        elif gimple_ctypes.TypeLattice.is_double(_pct):
+            _dv2 = gen._call_expr('double', 'mojo_dict_pop_double',
+                                  [('MojoDict *', _dv), ('char *', f'"{_pn}"'),
+                                   ('double', '0.0')])
+            _bound[_i] = ('double', _dv2)
+        else:
+            _dv2 = gen._call_expr('int64_t', 'mojo_dict_pop_int',
+                                  [('MojoDict *', _dv), ('char *', f'"{_pn}"'),
+                                   ('int64_t', '0')])
+            _bound[_i] = ('int64_t', _dv2)
+    # Every parameter was popped: a key still in the dict is not a parameter.
+    _left = gen._rt_call('int64_t', 'mojo_dict_len', [f"{_dv}"])
+    _zero = gen._new_val('int64_t', '0')
+    _has_left = gen._cmp(_left, '!=', _zero)
+    _bb_u = gen._new_bb()
+    _bb_done = gen._new_bb()
+    gen._cond_goto(_has_left, _bb_u, _bb_done)
+    gen._emit_label(_bb_u)
+    _emit_binding_type_error(
+        gen, '%s() got an unexpected keyword argument' % what)
+    gen._emit_label(_bb_done)
+    return _bound
+
+
+def _bind_call_with_star_splat(gen, args, kwargs, pnames, pctypes, defaults,
+                               what: str):
+    """Arg pairs for a call whose positional list carries ONE `*iterable`
+    splat, bound to the callee's KNOWN parameter list (`pnames`/`pctypes`), or
+    None when this cannot bind it safely.
+
+    Why this exists: the ordinary path lowers a `*xs` argument as the
+    iterable VALUE, so `C(*[1,2])` on a two-field class called
+    `C___init__(c, xs, 0)` — the list bound to `a`, `b` padded with 0. A
+    silent wrong answer for every class (measured before this; CPython prints
+    `1 2`).
+
+    Two shapes, both with CPython's binding rules and its TypeError:
+
+    * a LITERAL list/tuple splat — the arity is a compile-time fact, so the
+      elements are expanded into the positional slots and every error
+      (too many, unexpected keyword, duplicate, missing) is decided here;
+    * any other iterable — the arity is a runtime value, so the length is
+      checked against the slots the splat must fill (`mojo_list_len` ==
+      nparams - fixed) with a real catchable `TypeError` on a mismatch, and
+      each element is read with the accessor its parameter type needs.
+      A keyword argument beside a RUNTIME splat is refused: whether it
+      duplicates a splat-filled slot depends on the splat's length, and this
+      binder does not emit the per-slot dynamic decision (`f(*[], x=1)` must
+      bind `x`, `f(*[1], x=1)` must raise).
+
+    Returns None (the caller keeps its old path) only when the shape is not
+    a splice this binder can judge: no splat, a `**` splat, an unknown or
+    vararg parameter list."""
+    _parts = _call_splat_parts(args)
+    if _parts is None:
+        return None
+    _prefix, _op, _operand, _suffix = _parts
+    if _op == '**':
+        return _bind_call_with_dict_splat(
+            gen, _prefix, _operand, kwargs, pnames, pctypes, defaults, what)
+    if _op != '*':
+        return None
+    if not pnames or not pctypes or len(pnames) != len(pctypes):
+        return None
+    for _pn in pnames:
+        _p = _as_str(_pn)
+        if _p.startswith('*'):
+            return None          # a `*args`/`**kwargs` pack owns the surplus
+    _n = len(pnames)
+    _p = len(_prefix)
+    _s = len(_suffix)
+    _bound = [None] * _n
+
+    if isinstance(_operand, (ListExpr, TupleExpr)):
+        _nodes = _prefix + list(_operand.elements) + _suffix
+        if len(_nodes) > _n:
+            _emit_binding_type_error(
+                gen, '%s() takes %d positional argument%s but %d were given' % (
+                    what, _n, '' if _n == 1 else 's', len(_nodes)))
+            return [('int64_t', gen._new_val('int64_t', '0')) for _ in range(_n)]
+        for _i, _a in enumerate(_nodes):
+            _bound[_i] = gen.lower_expr(_a)
+        _splat_fills = []        # no runtime middle slots in the literal arm
+    else:
+        if kwargs:
+            raise RuntimeError(
+                'cannot compile module: a call to %s with a `*` splat of a '
+                'non-literal iterable AND keyword arguments cannot be bound '
+                'statically: whether a keyword duplicates a splat-filled slot '
+                'depends on the splat\'s length' % what)
+        if _p + _s > _n:
+            _emit_binding_type_error(
+                gen, '%s() takes %d positional argument%s but at least %d '
+                'were given' % (what, _n, '' if _n == 1 else 's', _p + _s))
+            return [('int64_t', gen._new_val('int64_t', '0')) for _ in range(_n)]
+        _expect = _n - _p - _s
+        _lt, _lv = gen.lower_expr(_operand)
+        # A tuple lowers to a real `MojoList *` in this codegen (marked as a
+        # tuple), so `is_list` is the one predicate for both spellings. The
+        # operand is often a WORD slot rather than a `MojoList *` — a module
+        # global's declared type is `int64_t` (`xs = [1, 2]`), and so is an
+        # unannotated parameter — so the recorded ACTUAL type is asked too,
+        # and the word is cast to the list pointer the runtime calls take.
+        _lat = gen._get_actual_type(_lt, _lv)
+        if gimple_ctypes.TypeLattice.is_list(_lat):
+            _lv = gen._cast('MojoList *', _lv)
+        elif not gimple_ctypes.TypeLattice.is_list(_lt):
+            return None          # a non-list iterable keeps its own handling
+        _lv = gen._ensure_local(_lt, _lv)
+        _nlen = gen._rt_call('int64_t', 'mojo_list_len', [f"{_lv}"])
+        _exp_v = gen._new_val('int64_t', str(_expect))
+        _bb_bad = gen._new_bb()
+        _bb_ok = gen._new_bb()
+        _cmp = gen._cmp(_nlen, '!=', _exp_v)
+        gen._cond_goto(_cmp, _bb_bad, _bb_ok)
+        gen._emit_label(_bb_bad)
+        _tot = gen._binop('int64_t', _nlen, '+',
+                          gen._new_val('int64_t', str(_p + _s)))
+        _tot_s = gen._rt_call('char *', 'mojo_cstr_or_int_str', [f"{_tot}"])
+        _m1 = gen._rt_call(
+            'char *', 'mojo_str_cat',
+            [gen._intern_string(gimple_ctypes._c_escape(
+                '%s() takes %d positional argument%s but ' % (
+                    what, _n, '' if _n == 1 else 's'))), _tot_s])
+        _msg = gen._rt_call('char *', 'mojo_str_cat',
+                            [_m1, gen._intern_string(' were given')])
+        gen._emit_call('void', '', 'mojo_raise_type_error', [('char *', _msg)])
+        gen._emit_label(_bb_ok)
+        for _i, _a in enumerate(_prefix):
+            _bound[_i] = gen.lower_expr(_a)
+        for _j in range(_s):
+            _bound[_n - _s + _j] = gen.lower_expr(_suffix[_j])
+        for _j in range(_expect):
+            _bound[_p + _j] = _splat_element_pair(
+                gen, _lv, _j, _as_str(pctypes[_p + _j]))
+        _splat_fills = list(range(_p, _p + _expect))
+
+    # Keyword arguments, by NAME, with CPython's two errors.
+    for _kn, _kv in (kwargs or []):
+        _ks = _as_str(_kn)
+        _ki = -1
+        for _i in range(_n):
+            if _as_str(pnames[_i]) == _ks:
+                _ki = _i
+                break
+        if _ki < 0:
+            _emit_binding_type_error(
+                gen, "%s() got an unexpected keyword argument '%s'" % (what, _ks))
+            continue
+        if _ki in _splat_fills or _bound[_ki] is not None:
+            _emit_binding_type_error(
+                gen, "%s() got multiple values for argument '%s'" % (what, _ks))
+            continue
+        _bound[_ki] = gen.lower_expr(_kv)
+
+    # Anything still unbound is a real default or a missing-argument error.
+    _missing = []
+    for _i in range(_n):
+        if _bound[_i] is not None:
+            continue
+        _dn = _as_str(pnames[_i])
+        _dflt = (defaults or {}).get(_dn)
+        if _dflt is not None:
+            _bound[_i] = gen._default_expr_to_pair(
+                _dflt, param_ctype=_as_str(pctypes[_i]))
+        else:
+            _missing.append(_dn)
+    if _missing:
+        _emit_binding_type_error(
+            gen, '%s() missing %d required positional argument%s: %s' % (
+                what, len(_missing), '' if len(_missing) == 1 else 's',
+                ', '.join(repr(_m) for _m in _missing)))
+        for _i in range(_n):
+            if _bound[_i] is None:
+                _bound[_i] = _null_default_pair(_as_str(pctypes[_i]))
+    return [_bound[_i] for _i in range(_n)]
+
+
 def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
                                fname_raw: str) -> str:
     """Shared lowering for every bare-call CONSTRUCTION of a compiled
@@ -14566,6 +14886,31 @@ def _lower_struct_constructor(gen, struct_name: str,
     # (see `_emit_call`'s `arg_nodes`).
     _arg_nodes = [None] + list(args) if args else None
     _init_candidates = gen._struct_method_signatures.get(_sms_key(struct_name, '__init__'))
+    # A `*iterable` splat: the field list is known from the struct's own
+    # `__init__` signature, so bind the iterable's elements to it (see
+    # `_bind_call_with_star_splat`). Resolved BEFORE `_resolve_overload`,
+    # whose arity test cannot see through a splat (its length is a runtime
+    # value), which is how the splat used to fall to the single-signature
+    # path and pass the LIST as field 0 with the rest padded to 0.
+    if _init_candidates and len(_init_candidates) == 1 \
+            and not _init_candidates[0].get('has_varargs'):
+        _splat_cand = _init_candidates[0]
+        _splat_pairs = _bind_call_with_star_splat(
+            gen, args, kwargs, list(_splat_cand.get('param_names') or []),
+            list(_splat_cand.get('param_ctypes') or []),
+            gen._struct_init_defaults.get(struct_name, {}),
+            what=_as_str(struct_name))
+        if _splat_pairs is not None:
+            init_fname = gen._struct_method_csym(
+                struct_name, '__init__', _splat_cand['overload_id'])
+            _iinit = _as_str(struct_name) + '___init__'
+            if (getattr(gen, '_param_box_names', None) or {}).get(_iinit):
+                _splat_pairs = ginf._box_param_call_args(
+                    gen, _iinit, _splat_pairs, list(args), kwargs,
+                    (getattr(gen, '_method_param_names', None) or {}).get(_iinit))
+            gen._emit_call('void', '', init_fname,
+                           [(f"{struct_name} *", t)] + _splat_pairs, _arg_nodes)
+            return ctype, t
     if _init_candidates:
         _chosen = gen._resolve_overload(_init_candidates, args, kwargs)
         if _chosen is not None:
