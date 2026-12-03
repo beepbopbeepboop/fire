@@ -4482,11 +4482,22 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                 # function nothing defines (`mlines_iter_lines_9f63a2`, undefined
                 # at link time). It takes the bare-name route, as it did before
                 # the symbol route existed, and `_lower_call` finds its api.
-                if (_mgc_csym is not None
-                        and _as_str(_mgc_csym[1]) not in (
-                            getattr(gen, '_generator_api', None) or {})):
-                    _mgc_raw = None
-                    _mgc_callee = _as_str(_mgc_csym[0])
+                # Generators may also be imported (`from X import Y as Z`);
+                # those are tracked in `_imported_generator_bindings` under the
+                # alias/bare name. If the member is a generator (local or
+                # imported), use the bare name; otherwise use the C symbol.
+                if _mgc_csym is not None:
+                    _def_name = _as_str(_mgc_csym[1])
+                    _is_generator = (
+                        _def_name in (getattr(gen, '_generator_api', None) or {})
+                        or _def_name in (getattr(gen, '_imported_generator_bindings', None) or {})
+                    )
+                    if _is_generator:
+                        _mgc_raw = None
+                        _mgc_callee = _def_name
+                    else:
+                        _mgc_raw = None
+                        _mgc_callee = _as_str(_mgc_csym[0])
                 else:
                     _mgc_sub_ref, _mgc_raw = _register_sibling_module_member(
                         gen, module_name, method_name, _mgc_sub_ref)
@@ -5449,6 +5460,30 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         for _rk_a in node.args:
             gen.lower_expr(_rk_a)
         return 'int64_t', gen._new_val('int64_t', '0')
+
+    # `mod.SystemType(...)` / `mod.Analysis.from_results(...)` — QUALIFIED
+    # CLASS CONSTRUCTOR / CLASSMETHOD CALLS: the receiver names an imported
+    # module and the member is a class constructor (`__init__`) or a method
+    # on a struct/class from that module. The `mod_a.Dialog(...)` block below
+    # handles the case where the member IS the struct name (e.g. `Dialog`)
+    # for constructor calls; this block handles the constructor call case too
+    # when the receiver is the module alias itself (`mod.SystemType(...)`).
+    # Without this, the call falls through to generic dispatch and emits a
+    # mangled C symbol (`_SystemType___init__`) that nothing defines,
+    # causing link failures.
+    if (isinstance(func.obj, gimple_ctypes.IdentExpr)
+            and func.obj.name in gen.imported_symbols
+            and func.obj.name in getattr(gen, '_module_alias_names', ())
+            and func.obj.name not in gen.struct_field_types
+            and func.obj.name not in gen.var_types
+            and func.member in gen.struct_field_types
+            and func.member not in gen.var_types):
+        _note_module_alias_struct_home(gen, func.obj.name, func.member)
+        _qcls = _as_str(_ctor_cname_via_module(gen, func.obj.name, func.member))
+        if _qcls in gen.struct_field_types:
+            # `mod.ClassName(args)` — class constructor via module alias
+            return gen._lower_struct_constructor(
+                _qcls, node.args, node.kwargs)
 
     # `mod_a.Dialog(...)` — a QUALIFIED CONSTRUCTOR CALL: the receiver names
     # a real module marker and the member names a real, already-inlined
