@@ -2609,6 +2609,15 @@ def _virt_coerce_arg(expr: str, from_ctype: str, to_ctype: str) -> str:
     return '(' + _t + ')' + expr
 
 
+def _mixed_field_fn(gen, sn, fname) -> bool:
+    """Whether `sn.fname` is a MIXED (tagged-word) field — one rule, read from
+    `emit_infra.mixed_field_names` through its cache. Local import: this file
+    is in the compiler's own compile closure and `emit_infra` reaches back
+    into `module_gen`'s tables."""
+    import mojo.backend_gimple.emit_infra as _mei
+    return _mei.mixed_field_read(gen, sn, fname)
+
+
 def _emit_reflection_dispatch(self, parts):
     """Emit the generic reflection dispatch (getattr/setattr/repr/
     dataclasses.fields/asdict). Extracted from gen_module_impl so its
@@ -2943,6 +2952,19 @@ def _emit_reflection_dispatch(self, parts):
             if fname in bool_fields:
                 val_expr = f'({fref} ? "True" : "False")'
                 owned = 'F'
+            elif _mixed_field_fn(self, sn, fname):
+                # A MIXED field (a scalar beside a reference or `None`,
+                # `emit_infra.mixed_field_names`) is a TAGGED word, and its
+                # DECLARED C type is only the usage inference's last guess:
+                # `Plain.v` is `char *` because one call site passed a string.
+                # Rendering it with that type's own arm handed a box (or an
+                # integer word) to `mojo_repr_str`, which dereferences it as a
+                # C string — a live SIGSEGV on `repr(Plain(5))` as soon as a
+                # sibling call site passed a string. The word renderer is the
+                # same one every container element uses, and it dispatches by
+                # the word's own kind.
+                val_expr = f'_mojo_generic_elem_repr((int64_t)(intptr_t){fref})'
+                owned = 'T'
             elif fname in boxed and (gimple_ctypes.TypeLattice.is_word(ftype) or gimple_ctypes.TypeLattice.is_c_int(ftype) or gimple_ctypes.TypeLattice.is_i8(ftype) or gimple_ctypes.TypeLattice.is_i16(ftype) or gimple_ctypes.TypeLattice.is_i32(ftype) or gimple_ctypes.TypeLattice.is_u8(ftype) or gimple_ctypes.TypeLattice.is_u16(ftype) or gimple_ctypes.TypeLattice.is_u32(ftype) or gimple_ctypes.TypeLattice.is_uword(ftype)):
                 val_expr = f'_mojo_generic_elem_repr((int64_t){fref})'
                 owned = 'T'
@@ -3919,6 +3941,45 @@ def _module_class_attr_global_ctype(gen, value):
     return None
 
 
+def _class_attr_inherited_mangled(gen, cls, aname):
+    """The BASE global that holds `cls.<aname>` when `cls` only INHERITS it,
+    else ''.
+
+    Python: `class Gadget(Widget): pass` leaves `Gadget.created` being
+    `Widget.created` — ONE attribute object, so `Widget.created += 1` moves
+    the number `Gadget.created` reads. This codegen mangles a class attribute
+    into a per-class `_classattr_<Cls>__<attr>` global, and
+    `_merge_struct_inheritance` puts the base's declarations into the derived
+    class's `.fields` (reusing the BASE's declaration NODE objects), so the
+    registration loop minted a second global for the inherited attribute,
+    initialised from the base's default and never written: `Gadget.created`
+    printed 0 where CPython prints 3 (classes/36).
+
+    Node IDENTITY against a base's `.fields` is the exact test for "this
+    class did not declare it": the merge appends the base's own nodes, so an
+    OVERRIDE (`class Child(Base): tag = 9`) has a second, different node and
+    keeps its own global, which `_own_class_field_index`'s last-match rule
+    already selects."""
+    _own_idx = _own_class_field_index(cls.fields, aname)
+    if _own_idx < 0:
+        return ''
+    _node = _as_list(cls.fields)[_own_idx]
+    _cfd = _class_field_decl(_node)
+    if _cfd is None or _as_str(_cfd[0]) != aname:
+        return ''
+    for _b in (getattr(cls, 'bases', None) or []):
+        _bname = _as_str(_b)
+        _bsd = gen._struct_name_owner.get(_bname)
+        if _bsd is None:
+            continue
+        for _bf in (_as_list(getattr(_bsd, 'fields', None))):
+            if _bf is _node:
+                _bm = (gen._class_attrs.get(_bname) or {}).get(aname)
+                if _bm:
+                    return _as_str(_bm)
+    return ''
+
+
 def _module_class_attr_global_stores(gen, cls):
     """Top-level `C.attr = <global>` statements for a module-scope `class`
     statement's class attributes whose value names a module global.
@@ -3946,6 +4007,12 @@ def _module_class_attr_global_stores(gen, cls):
     for _aname in _cattrs:
         _aname = _as_str(_aname)
         _mangled = _as_str(_cattrs[_aname])
+        # An INHERITED attribute is the base's slot and the base's store; a
+        # second store here would write it from the derived class's own (base
+        # copied) declaration, which is the same value but a second write to
+        # one global.
+        if _class_attr_inherited_mangled(gen, cls, _aname):
+            continue
         _own_idx = _own_class_field_index(cls.fields, _aname)
         if _own_idx < 0:
             continue
@@ -7112,6 +7179,13 @@ def _gmp_class_attr_globals(self, _cai_structs: list, class_attr_decls: list[str
     """Emit a global for every class-body attribute and record it in the run-time class table.
 
     One pass of `gen_module_impl`, which calls this once."""
+    # One global per SLOT, not per (class, attr) entry: a subclass that only
+    # INHERITS an attribute maps to the base's `_classattr_<Base>__<attr>`
+    # name (`_class_attr_inherited_mangled`), so a second declaration and a
+    # second init at the base's default would both be emitted for it — and the
+    # later init line would reset a base counter the program had already
+    # incremented.
+    _ca_emitted = set()
     for s in _cai_structs:
         if isinstance(s, StructDef):
             class_attrs = self._class_attrs
@@ -7126,6 +7200,9 @@ def _gmp_class_attr_globals(self, _cai_structs: list, class_attr_decls: list[str
             for aname in _ca_map:
                 mangled = _as_str(_ca_map[aname])
                 aname = _as_str(aname)
+                if mangled in _ca_emitted:
+                    continue
+                _ca_emitted.add(mangled)
                 # Stop at the class's OWN declaration of `aname`, which is the
                 # LAST one in the merged `.fields` (see
                 # `_own_class_field_index`). Scanning to the first match took
@@ -8327,6 +8404,12 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                 else:
                     continue
                 mangled = f"_classattr_{s.name}__{aname}"
+                # An INHERITED class attribute is the BASE's slot, not a fresh
+                # copy of it — see `_class_attr_inherited_mangled`.
+                _inh = _class_attr_inherited_mangled(self, s, aname)
+                if _inh:
+                    self._class_attrs[s.name][aname] = _inh
+                    continue
                 self._class_attrs[s.name][aname] = mangled
                 ctype = _class_attr_ctype(v)
                 # A class attribute holding a `struct.Struct('<fmt>')` with a
