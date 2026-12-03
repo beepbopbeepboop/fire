@@ -1476,6 +1476,14 @@ void mojo_struct_tag_register(int64_t tag) {
 
 static int _mojo_tagged_addr_ok(int64_t addr);
 
+/* Defined far below, beside the class-dispatch tables they ask
+ * (`_struct_word_eq`/`_struct_word_lt`'s own comment has the measured
+ * failures): the generic slot comparator and the sort comparator call them
+ * long before the tables exist, so the prototypes live here with the
+ * registry predicate they are gated on. */
+static int _struct_word_eq(int64_t a, int64_t b, int *known);
+static int _struct_word_lt(int64_t a, int64_t b, int *known);
+
 /* Is this pointer-shaped heap word a codegen-emitted struct instance? */
 static int _mojo_is_struct_word(int64_t v) {
     if (!_reg_struct_tag.used || !_mojo_tagged_addr_ok(v)) return 0;
@@ -4401,9 +4409,20 @@ int mojo_list_contains_int(MojoList *l, int64_t v)
     /* A None slot holds the NULL word, which is 0, so `0 in [1, None]` would
      * match it. Only the word 0 can be a None slot, so the kinds row is
      * consulted only for that needle and costs nothing on the common path. */
-    for (int64_t i = 0; i < l->len; i++)
+    for (int64_t i = 0; i < l->len; i++) {
         if (l->data[i] == v && !(v == 0 && mojo_list_slot_kind(l, i) == 'n'))
             return 1;
+        /* `obj in [other, ...]` is membership by `==`, not by address, so an
+         * INSTANCE of a user class is compared through its own `__eq__` (see
+         * `_struct_word_eq`; `classes/22`'s `a in [c, b]` answered False for
+         * an object that `a == b` already called equal). Every other slot /
+         * needle pair is left to the word compare above. */
+        {
+            int _ci_kw = 0;
+            int _ci_eq = _struct_word_eq(l->data[i], v, &_ci_kw);
+            if (_ci_kw && _ci_eq) return 1;
+        }
+    }
     return 0;
 }
 
@@ -10992,6 +11011,12 @@ static int _slot_eq(int64_t x, int64_t y, int ea, int eb, char ka, char kb)
          * plain integer is never a registered container address, so the probe
          * cannot turn an unequal pair into an equal one. */
         if (x == y) return 1;
+        /* Two INSTANCES of user classes compare through `__eq__` — CPython's
+         * rule: `a.__eq__(b)`, then `b.__eq__(a)`, then identity; see
+         * `_struct_word_eq`. `known` is 0 for any word that is not a
+         * registered struct, so the integer path below is untouched. */
+        { int _se_kw = 0; int _se_eq = _struct_word_eq(x, y, &_se_kw);
+          if (_se_kw) return _se_eq; }
         /* ...and only when one of the words IS one: `mojo_value_eq` answers a
          * non-container pair THROUGH this function (`_slot_eq`), so calling it
          * unconditionally here recursed forever on two unequal plain integers
@@ -16330,6 +16355,16 @@ static int _mojo_sort_cmp_at(int64_t a, int64_t b, int kind, int depth)
 static int _mojo_sort_cmp(int64_t a, int64_t b, int kind)
 
 {
+    /* Instances of user classes order through their own `__lt__`, which is
+     * what `sorted(vs)` / `min(vs)` / `max(vs)` over a list of objects means
+     * (classes/34 ordered five Versions by heap address). Gated on the INT /
+     * OBJECT kinds — the only ones a slot without a per-kind byte takes — and
+     * on `_mojo_is_struct_word`, so an integer or string sort is unchanged. */
+    if (kind == MOJO_KIND_INT || kind == MOJO_KIND_OBJ || kind == 0) {
+        int _so_kw = 0;
+        int _so_c = _struct_word_lt(a, b, &_so_kw);
+        if (_so_kw) return _so_c;
+    }
     switch (kind) {
     case MOJO_KIND_DOUBLE: {
         /* A list stores a double as its IEEE-754 bits in the slot (see the
@@ -21688,6 +21723,79 @@ int64_t mojo_getattr_default(void *obj, char *attr, int64_t dflt)
     int found;
     int64_t r = _getattr_any_lookup(obj, attr, &found);
     return found ? r : dflt;
+}
+
+/* ── Instances of compiled classes inside the GENERIC comparison paths ─────
+ *
+ * A container slot has no static type here (`MojoList.data` is a flat array
+ * of int64_t), so `[a] == [b]` and `sorted(vs)` over instances of a user class
+ * reached the INT comparison and answered by ADDRESS: two equal
+ * `Money(150, "usd")` objects compared unequal (classes/22) and
+ * `sorted(vs)` came back in input — or arbitrary — order, exit 0
+ * (classes/34).
+ *
+ * Python's rules are `a.__eq__(b)`, then `b.__eq__(a)`, then identity, and
+ * `a < b` for ordering. The classes' own methods are in the per-tag dispatch
+ * tables every translation unit registers
+ * (`mojo_register_getattr_dispatch`), so the runtime can ask an object for its
+ * own dunder — the same lookup `getattr(obj, "__eq__")` performs.
+ * `_mojo_is_struct_word` gates it: that is the registry's own answer to "is
+ * this word a struct instance this program allocated", so an ordinary integer
+ * (or a string, or a live list) never reaches a class-table deref.
+ *
+ * `*known` is 0 whenever neither rule applies, and then the caller keeps
+ * exactly the answer it gave before this existed. */
+static int _struct_word_eq(int64_t a, int64_t b, int *known)
+{
+    *known = 0;
+    /* Cheap negative first: a small int (the overwhelmingly common slot), or a
+     * misaligned one, can never be a heap struct, and `_mojo_is_struct_word`'s
+     * live-block probe is the expensive half of this test. */
+    if ((uint64_t)a < 0x10000ULL || (uint64_t)b < 0x10000ULL
+        || (((uint64_t)a | (uint64_t)b) & 7ULL)) return 0;
+    if (!_mojo_is_struct_word(a) || !_mojo_is_struct_word(b)) return 0;
+    *known = 1;
+    {
+        int found = 0;
+        int64_t m = _getattr_any_lookup((void *)(intptr_t)a, "__eq__", &found);
+        if (found) return mojo_maybe_bound_call_1((void *)(intptr_t)m, b) != 0;
+        found = 0;
+        m = _getattr_any_lookup((void *)(intptr_t)b, "__eq__", &found);
+        if (found) return mojo_maybe_bound_call_1((void *)(intptr_t)m, a) != 0;
+    }
+    /* Neither class defines `__eq__`: Python falls back to identity, and the
+     * addresses differ (the equal ones were answered by the caller's `x == y`
+     * before this was asked). */
+    return 0;
+}
+
+static int _struct_word_lt(int64_t a, int64_t b, int *known)
+{
+    *known = 0;
+    if ((uint64_t)a < 0x10000ULL || (uint64_t)b < 0x10000ULL
+        || (((uint64_t)a | (uint64_t)b) & 7ULL)) return 0;
+    if (!_mojo_is_struct_word(a) || !_mojo_is_struct_word(b)) return 0;
+    if (a == b) { *known = 1; return 0; }
+    {
+        int found = 0;
+        int64_t m = _getattr_any_lookup((void *)(intptr_t)a, "__lt__", &found);
+        if (found) {
+            *known = 1;
+            if (mojo_maybe_bound_call_1((void *)(intptr_t)m, b) != 0) return -1;
+        }
+        found = 0;
+        m = _getattr_any_lookup((void *)(intptr_t)b, "__lt__", &found);
+        if (found) {
+            *known = 1;
+            if (mojo_maybe_bound_call_1((void *)(intptr_t)m, a) != 0) return 1;
+        }
+    }
+    /* One side's `__lt__` answered False in both directions: the two are
+     * equal for ordering purposes (Python's sort asks only `<`). Neither
+     * side has one at all: `known` stays 0 and the caller's own fallback
+     * (address order) stands — CPython raises TypeError there, which this
+     * runtime's total-order contract cannot express. */
+    return 0;
 }
 
 /* Peek a registered generator handle's signature without removing it.
