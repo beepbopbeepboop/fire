@@ -2186,7 +2186,12 @@ def _type_obj_static_name(gen, arg) -> str:
         return 'bytes'
     if T.is_cstr(_t):
         return 'str'
-    if T.is_int(_t):
+    # ONLY the plain `int` C type names a Python int. An `int64_t` is this
+    # backend's word: it is also every erased pointer and every MIXED return
+    # (`describe(True)` yields 42 or "forty-two"), so answering 'int' for it
+    # made `type(b) == str` a compile-time False (flow/33). The literal shapes
+    # and `_STATIC_TYPE_NAMES` above still name a genuine int.
+    if _t == 'int':
         return 'int'
     return ''
 
@@ -2229,6 +2234,66 @@ def _type_obj_compare_constant(gen, op: str, lnode, rnode):
             continue
         _same = (_tn == _bn)
         return _same if op in ('==', 'is') else (not _same)
+    return None
+
+
+def _type_obj_compare_runtime(gen, op: str, lnode, lt: str, lv: str,
+                              rnode, rt: str, rv: str):
+    """`type(<expr>) == <builtin type>` where the operand's Python type is a
+    RUNTIME fact — a mixed-return word, a slot read — and the static arm above
+    could not answer.
+
+    It asks the value itself: `_mojo_type_name_word` names a word's own kind
+    (struct tag, then the box/registry kind, then int), and the answer is
+    compared with the builtin's name by CONTENT (`mojo_cstr_cmp`, which is
+    plain strcmp for two live strings). Without this, the generic comparison
+    compared `type(x)`'s struct TAG with the builtin's constructor function
+    address — always unequal — so `type(a) == int` answered False for an
+    integer `a` (`describe(True)`'s mixed int/str return, flow/33).
+
+    `_lower_call`'s `type()` arm records the argument's WORD beside its tag in
+    `_type_tag_words`, which is why the word is still available here: both
+    operands are lowered before `_lower_binary_tail` runs.
+
+    Answers None when the shape is not this one (the caller keeps the
+    existing path)."""
+    if op not in ('==', '!=', 'is', 'is not'):
+        return None
+    for _an, _at, _av, _bn in ((lnode, lt, lv, rnode),
+                               (rnode, rt, rv, lnode)):
+        if not (isinstance(_an, gimple_ctypes.CallExpr)
+                and isinstance(_an.func, gimple_ctypes.IdentExpr)
+                and _as_str(_an.func.name) == 'type'
+                and len(getattr(_an, 'args', None) or []) == 1
+                and not gen._locally_binds_name('type')):
+            continue
+        if not isinstance(_bn, gimple_ctypes.IdentExpr):
+            continue
+        _bname = _as_str(_bn.name)
+        if _bname not in _PY_BUILTIN_TYPE_NAMES:
+            continue
+        if gen._locally_binds_name(_bname):
+            continue
+        if not gimple_ctypes.TypeLattice.is_word(_as_str(_at)):
+            continue
+        _word = (getattr(gen, '_type_tag_words', None) or {}).get(_as_str(_av))
+        if _word is None:
+            continue
+        gen._needs_type_name_table = True
+        _nm = gen._rt_call('char *', '_mojo_type_name_word', [f"{_word}"])
+        # `_rt_call` takes argument TEXT, and a `_slit_` pool name is not a
+        # legal GIMPLE operand — load it into a `char *` temp first (the same
+        # spelling the dict-literal key load uses).
+        _lit = gen._new_val('char *', gen._intern_string(_bname))
+        _cmp = gen._rt_call('int', 'mojo_cstr_cmp', [f"{_nm}", f"{_lit}"])
+        _eq = gen._cmp(_cmp, '==', '0')
+        if op in ('==', 'is'):
+            return '_Bool', _eq
+        _ne = gen._new_temp('_Bool')
+        _t = gen._new_temp('int')
+        build.assign(gen, f'{_t}', f'(int) {_eq}')
+        gen._binop_into(_ne, _t, '==', '0')
+        return '_Bool', _ne
     return None
 
 
@@ -5826,6 +5891,12 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     _toc = _type_obj_compare_constant(gen, op, left_node, right_node)
     if _toc is not None:
         return '_Bool', gen._new_val('_Bool', '1' if _toc else '0')
+    # ...and the same question for an operand whose Python type is a RUNTIME
+    # fact (`type(a) == int` for a mixed int/str return, flow/33).
+    _tor = _type_obj_compare_runtime(gen, op, left_node, lt, lv,
+                                     right_node, rt, rv)
+    if _tor is not None:
+        return _tor
     # `x == None` / `x != None` on a BOXED name (a tagged-generator value, or
     # any slot read kept as a box). This must be decided BEFORE the boxed
     # operand conversion below, which unwraps the box to its word: a None
