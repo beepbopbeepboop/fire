@@ -10879,6 +10879,11 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     are pre-signature and either may be the first to see a function."""
     import mojo.middle.infra_infer as ginf
     self._param_box_names: dict[str, set] = {}
+    # The SUBSET of each callee's boxed parameters that is boxed because the
+    # body only asks the value's KIND (`param_kind_test_names`): an int
+    # argument for one of these must become a kind-'v' box even when it is 0,
+    # which `box_word_value`'s default int arm leaves bare (funcs/17).
+    self._param_kind_names: dict[str, set] = {}
     self._method_param_names: dict[str, list] = {}
     # Whole-module call-site evidence for the tagged word (a bool or None
     # LITERAL passed for an unannotated parameter); read by
@@ -10899,6 +10904,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
             _fk_pb = _as_str(s.name)
             self._param_box_names[_fk_pb] = ginf.param_boxed_names(
                 self, _fs_pb, _fk_pb)
+            self._param_kind_names[_fk_pb] = ginf.param_kind_test_names(
+                self, _fs_pb)
             self._param_box_defaults[_fk_pb] = ginf.param_tagged_defaults(
                 _fs_pb, ginf.param_default_none_names(self, _fs_pb, _fk_pb))
     for s in all_structs_for_methods:
@@ -10909,6 +10916,8 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
                 _pbk = f"{_as_str(_sd_pb.name)}_{_as_str(_pm_pb.name)}"
                 self._param_box_names[_pbk] = ginf.param_boxed_names(
                     self, _pm_pb, _pbk)
+                self._param_kind_names[_pbk] = ginf.param_kind_test_names(
+                    self, _pm_pb)
                 # The positional parameter names a CALL of this method binds
                 # (the receiver excluded), for `_box_param_call_args`. A method
                 # call has no `_func_param_names` row: that table is the free

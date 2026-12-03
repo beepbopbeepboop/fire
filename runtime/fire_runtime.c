@@ -2479,6 +2479,39 @@ int64_t mojo_box_from_bool(int64_t v)
     return (int64_t)(uintptr_t)bx;
 }
 
+/* An INTEGER travelling in a TAGGED word: a fresh kind-'v' box. `mojo_box_int`
+ * is a de-boxer (it hands back a non-box word unchanged), so it cannot spell
+ * "this zero is the integer 0"; and the bare 0 word is also None/NULL to every
+ * kind test. A parameter whose body only asks the value's KIND (an
+ * `isinstance(x, int)` lambda called through a function value, funcs/17) needs
+ * the tag, and the same box kind the kinded list read makes for a 0 slot
+ * (`_slot_box_cached(..., 'v')`) is the answer. */
+static int64_t _box_new(char kind, int64_t bits)
+{
+    MojoBox *bx = (MojoBox *)malloc(sizeof(MojoBox));
+    if (!bx) return bits;
+    bx->magic = MOJO_BOX_MAGIC;
+    bx->bits = bits;
+    bx->kind = kind;
+    _pr_add(&_reg_box, (uint64_t)(uintptr_t)bx);
+    return (int64_t)(uintptr_t)bx;
+}
+
+int64_t mojo_box_int_value(int64_t v)
+{
+    /* Small integers are INTERNED. A kind-tested parameter is boxed on every
+     * call (`f(0)` inside a 200k-iteration loop), and a fresh heap cell per
+     * call is exactly the leak shape the kinded-read note records (60 MB over
+     * 200k iterations). One static table per process; this runtime's
+     * programs are single-threaded. */
+    static int64_t _vbox[1025];
+    if (v >= 0 && v <= 1024) {
+        if (!_vbox[v]) _vbox[v] = _box_new('v', v);
+        return _vbox[v];
+    }
+    return _box_new('v', v);
+}
+
 /* A str travelling in a TAGGED word (a generator whose yields are not all one
  * kind): a fresh kind-'p' box holding the pointer, so the consumer renders the
  * string and not its address. A bare pointer is recognised as a string only
@@ -12424,6 +12457,12 @@ int mojo_isinstance_p(int64_t obj, int type_id) {
          * keep answering False for that. `containers/05` classified a mixed
          * list's `0` as `other` before this. */
         if (bx->kind == 'v') return type_id == 2;
+        /* A bool IS an int in Python (`isinstance(False, int)` is True), and
+         * unwrapping its 0/1 word answered that through the int arm below
+         * only for True -- False's word is 0, which the int arm must keep
+         * answering False for the bare/absent word. The box is the evidence:
+         * kind 'b' is a bool (type_id 1) and an int (type_id 2). */
+        if (bx->kind == 'b') return type_id == 1 || type_id == 2;
         obj = bx->bits;
         if (mojo_is_boxed(obj)) return 0;   /* never nested; never loop */
     }

@@ -8236,7 +8236,18 @@ def _build_per_element_list(gen, fn_expr, it_val: str, elem: str | None,
         _read64 = gen._rt_call('int64_t', 'mojo_list_get_int', [_iv, kidx])
         _reads64.append(_read64)
         if _kinded_flags[_i]:
-            _read = gen._rt_call('int64_t', 'mojo_list_get_boxed', [_iv, kidx])
+            # The same read the `for` statement takes (`_gen_for_list`'s tagged
+            # read): a plain `mojo_list_get_boxed` leaves an int slot's ZERO
+            # bare, and the one ambiguous word is then None/absent to every
+            # kind test -- `filter(lambda x: isinstance(x, int), [0, 1])`
+            # dropped the 0 (funcs/17). A list of CALLABLES keeps the plain
+            # read for the reason `_gen_for_list` documents: its int slot is a
+            # function pointer and the integer VALUE box would be called.
+            if gen._container_callable_ret.get(_iv):
+                _read = gen._rt_call('int64_t', 'mojo_list_get_boxed', [_iv, kidx])
+            else:
+                _read = gen._rt_call('int64_t', 'mojo_list_get_boxed_tagged',
+                                     [_iv, kidx])
         elif gimple_ctypes.TypeLattice.is_double(_kt):
             _read = gen._rt_call('double', 'mojo_list_get_double', [_iv, kidx])
         elif gimple_ctypes.TypeLattice.is_word(_kt):
@@ -8287,8 +8298,20 @@ def _build_per_element_list(gen, fn_expr, it_val: str, elem: str | None,
             gen._void_call('mojo_list_append_double',
                            [('MojoList *', res), ('double', gen._cname(_vars[0]))])
         elif gimple_ctypes.TypeLattice.is_word(_first_t):
-            gen._void_call('mojo_list_append_int',
-                           [('MojoList *', res), ('int64_t', gen._cname(_vars[0]))])
+            if _kinded_flags[0]:
+                # The element is a tagged word: append it as the word so the
+                # list records each slot's kind. `append_int` unboxed the 0's
+                # integer VALUE box and the row-less result then printed that
+                # slot through the None-sentinel heuristic (`[None, 1, -2,
+                # False, 7]`, funcs/17).
+                gen._void_call('mojo_list_append_word',
+                               [('MojoList *', res),
+                                ('int64_t', gen._cname(_vars[0]))])
+                gen._struct_slot_kinds[res] = ginf._RuntimeKinded(['int', 'str'])
+                gen._word_mark_slot_kinds(res)
+            else:
+                gen._void_call('mojo_list_append_int',
+                               [('MojoList *', res), ('int64_t', gen._cname(_vars[0]))])
         else:
             # A container element keeps its pointer: the accessor hands back
             # an int64_t slot, which is exactly what the append takes.
@@ -10619,6 +10642,69 @@ def _env_field_value(gen, name: str, field_ctype: str,
 
 
 
+def _append_value_is_text(gen, node) -> bool:
+    """Does `node` lower to a `char *` even though `_quick_type` cannot say so?
+
+    `_quick_type` answers a best-effort C type WITHOUT evaluating, and it does
+    not know the two shapes whose result is a string by their own lowering:
+    `type(x).__name__` (a MemberExpr over the `type` builtin) and the string
+    builtins. `seen.append(type(x).__name__)` therefore looked like an int64_t
+    append to the capture seed (funcs/34)."""
+    if (isinstance(node, gimple_ctypes.MemberExpr)
+            and _as_str(node.member) == '__name__'
+            and isinstance(node.obj, gimple_ctypes.CallExpr)
+            and isinstance(node.obj.func, gimple_ctypes.IdentExpr)
+            and _as_str(node.obj.func.name) == 'type'):
+        return True
+    if (isinstance(node, gimple_ctypes.CallExpr)
+            and isinstance(node.func, gimple_ctypes.IdentExpr)
+            and _as_str(node.func.name) in ('str', 'repr', 'chr', 'hex', 'oct', 'bin')
+            and not gen._locally_binds_name(_as_str(node.func.name))):
+        return True
+    return False
+
+
+def _seed_captured_append_kinds(gen, lam_node) -> None:
+    """Record the ELEMENT kind a lambda's `capture.append(<value>)` gives a
+    captured list, on the ENCLOSING function's record.
+
+    A captured `seen = []` is built by the enclosing function and appended by
+    the lifted lambda. The lifted body is emitted AFTER the enclosing
+    function (gen_module flushes `_lambda_parts` later), so the append's own
+    `_elem_put` lands too late to choose the enclosing `print(seen)`'s repr —
+    which used the empty literal's `int64_t` DEFAULT and printed the appended
+    strings' addresses (`mojo_repr_list_ints`, funcs/34). The kind is a
+    compile-time fact about the lambda's source, so it is read here, at the
+    point the enclosing function still has time to use it.
+
+    Only a capture whose recorded element type is the empty-literal default
+    is updated: a list that already has positive evidence (`[1, 2]`, an
+    appended int) keeps it, so this cannot turn a real int list into a str
+    one. Only the two kinds with no int64_t spelling need the record."""
+    if getattr(gen, '_env_param', ''):
+        # We are INSIDE a lifted closure ourselves: the names belong to this
+        # body's own scope, whose records are already the right ones.
+        return
+    for _n in gimple_exprtypes._walk_ast([lam_node.body]):
+        if not (isinstance(_n, gimple_ctypes.CallExpr)
+                and isinstance(_n.func, gimple_ctypes.MemberExpr)
+                and _as_str(_n.func.member) == 'append'
+                and isinstance(_n.func.obj, gimple_ctypes.IdentExpr)
+                and getattr(_n, 'args', None)):
+            continue
+        _cap = _as_str(_n.func.obj.name)
+        _cur = gimple_ctypes._elem_name(gen._elem_types.get(_cap))
+        if _cur not in (None, '', 'int64_t', 'int'):
+            continue
+        _an = _n.args[0]
+        _vt = _as_str(gen._quick_type(_an) or '')
+        if (gimple_ctypes.TypeLattice.is_cstr(_vt)
+                or _append_value_is_text(gen, _an)):
+            _elem_put(gen, _cap, 'char *')
+        elif gimple_ctypes.TypeLattice.is_double(_vt):
+            _elem_put(gen, _cap, 'double')
+
+
 def _lower_LambdaExpr(gen, node) -> tuple:
     """Lift a lambda expression to a top-level C function.
 
@@ -10635,6 +10721,8 @@ def _lower_LambdaExpr(gen, node) -> tuple:
     # lowered after that point would see an empty map even though the scan
     # already classified it. The stamp is set on the node once, at the
     # enclosing function's `_reset_func`, and persists.
+    # A captured `acc = []` the lambda appends to (see the helper's own note).
+    _seed_captured_append_kinds(gen, node)
     _bl = getattr(node, '_bound_local', None)
     if _bl:
         # Record the reduction under the LOCAL's name. The call site reads
@@ -10727,6 +10815,18 @@ def _lower_LambdaExpr(gen, node) -> tuple:
         return_type=None,
         body=syn_body,
     )
+    # Which parameters the body only ever asks the KIND of (`isinstance(x, T)`,
+    # `type(x)`). A call through an ordinary def boxes those at the call site
+    # (`_box_param_call_args`), but a lambda is not in `_param_box_names` — it
+    # has no FunctionDef in the module — so the answer is stamped on the NODE
+    # and `_lower_fnptr_call_value` reads it for this reference (funcs/17's
+    # `filter(lambda x: isinstance(x, int), vals)`).
+    try:
+        _kt = ginf.param_kind_test_names(gen, syn_def)
+    except Exception:
+        _kt = set()
+    if _kt:
+        node._kind_tested_params = _kt
 
     # Infer param types from captures + existing var_types context.
     # `node.params` elements are (pname, default_value_AST_or_None) —
@@ -11756,9 +11856,78 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     # in `f'(int64_t){av}'` as a decimal address — confirmed via a real
     # --dump-full fire.py determinism diff at myinterpreter.py:1027's
     # `return func(interpreter, *args, **kwargs)`.
+    # Which of THIS callee's parameters only ever ask the value's KIND
+    # (`isinstance(x, T)` / `type(x)`) — stamped by `_lower_LambdaExpr`, and
+    # resolvable here for a lambda the enclosing body binds to a local.
+    _lam_node = None
+    if isinstance(node.func, gimple_ctypes.LambdaExpr):
+        _lam_node = node.func
+    elif isinstance(node.func, gimple_ctypes.IdentExpr):
+        try:
+            _lam_node = _gld.lambda_bound_to(gen, _as_str(node.func.name))
+        except Exception:
+            _lam_node = None
+    _kt_names = (set(getattr(_lam_node, '_kind_tested_params', ()) or ())
+                 if _lam_node is not None else set())
+    _kt_slots: set = set()
+    if _kt_names:
+        _psi = 0
+        for _pn, _pd in (getattr(_lam_node, 'params', None) or []):
+            if _as_str(_pn) in _kt_names:
+                _kt_slots.add(_psi)
+            _psi += 1
+    _node_args = list(getattr(node, 'args', None) or [])
+    _aligned = len(_node_args) == len(arg_pairs)
     widened = []
-    for _ap in arg_pairs:
+    for _ai in range(len(arg_pairs)):
+        _ap = arg_pairs[_ai]
         at, av = _as_str(_ap[0]), _as_str(_ap[1])
+        _anode = _node_args[_ai] if (_aligned and _ai < len(_node_args)) else None
+        # Both special arms run BEFORE the C-type split below: `None` and a
+        # bool LITERAL lower to the C type `int`, not the word, so a test on
+        # `is_word(at)` never saw them (funcs/06's `is_zero(None)` was passed
+        # as `mojo_unbox_plain(0)` and `x == 0` answered True).
+        if _ai in _kt_slots:
+            # The parameter asks the value's KIND, so it must NOT be unboxed:
+            # a bare 0 is also the NULL/None word, so `isinstance(0, int)`
+            # answered False for both the int 0 and False (funcs/17's filter).
+            # A LITERAL int/bool/None has no address to preserve and is boxed
+            # explicitly (the integer VALUE box, so a literal 0 keeps its
+            # tag). Everything else passes through as it already is: a struct
+            # instance is recognised by its own type tag, a str by the
+            # string registry, a container by its registry — and boxing an
+            # unknown word would tag a POINTER as an integer (`check(o)` over
+            # a list of instances answered "unrelated", classes/26).
+            _bw, _bt = av, at
+            _is_lit = (_anode is not None
+                       and (gen._is_none_literal(_anode)
+                            or isinstance(_anode,
+                                          (gimple_ctypes.BoolLiteral,
+                                           gimple_ctypes.IntLiteral))))
+            if _is_lit:
+                _bw, _bt = ginf.box_word_value(gen, _anode, at, av,
+                                               kind_word=True)
+            elif gimple_ctypes.TypeLattice.is_double(at):
+                _bw, _bt = ginf.box_word_value(gen, _anode, at, av)
+            widened.append(gen._cast('int64_t', _bw))
+            continue
+        if (_anode is not None
+                and (gen._is_none_literal(_anode)
+                     or isinstance(_anode, gimple_ctypes.BoolLiteral))):
+            # A None / bool LITERAL argument: its bare word is the integer 0,
+            # so the BOX is the value — the callee's `x == 0` then answers
+            # False for None and True for False.
+            _bw, _bt = ginf.box_word_value(gen, _anode, at, av)
+            widened.append(gen._cast('int64_t', _bw))
+            continue
+        if gimple_ctypes.TypeLattice.is_double(at):
+            # A double has no int64_t spelling: the `mojo_unbox_plain((int64_t)
+            # <double>)` below truncates it to the integer (funcs/06's
+            # `concat(0, 0.5)` answered 0). The word functions dispatch on a
+            # double BOX, which is how every other tagged word carries one.
+            _bw, _bt = ginf.box_word_value(gen, _anode, at, av)
+            widened.append(gen._cast('int64_t', _bw))
+            continue
         if gimple_ctypes.TypeLattice.is_word(at):
             # The callee's C ABI is positional and typed, and the call site
             # cannot see it: a tagged word's BOX is not the value a

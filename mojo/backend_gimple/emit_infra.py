@@ -6708,7 +6708,8 @@ def is_box_word_expr(gen, el, ev, include_dyn: bool = True) -> bool:
     return False
 
 
-def box_word_value(gen, value_node, vtype: str, v: str) -> tuple:
+def box_word_value(gen, value_node, vtype: str, v: str,
+                   kind_word: bool = False) -> tuple:
     """The tagged-word spelling of one value, as `(v, vtype)` ready to store
     into an `int64_t` box. Shared by the store into a box-holding NAME
     (`box_mixed_store`) and the argument bound for a box-holding PARAMETER
@@ -6720,7 +6721,13 @@ def box_word_value(gen, value_node, vtype: str, v: str) -> tuple:
     True/False, and a literal `None` by `mojo_box_none` so it stays distinct
     from the integer 0 (the two share a bare word otherwise). A plain int is
     boxed with `mojo_box_int`, because the consumers read by kind and a bare
-    word would be read as an unboxed integer. A container is its own word: it
+    word would be read as an unboxed integer.
+
+    `kind_word=True` is for a parameter whose body only asks the value's KIND
+    (`isinstance(x, int)`, `param_kind_test_names`): there an int must become
+    a kind-'v' box even when it is the value 0, because `mojo_box_int` is a
+    DE-boxer (it hands a non-box word back unchanged) and the bare 0 is also
+    the None/NULL word that every kind test reads as absent. A container is its own word: it
     has no box kind, and the runtime recognises it by its registry membership
     (`mojo_cstr_or_int_str`, `mojo_len_word`, `mojo_truthy_word`). A value
     that already IS a box (a tagged word, or another box-holding name copied
@@ -6744,6 +6751,8 @@ def box_word_value(gen, value_node, vtype: str, v: str) -> tuple:
         _w = gen._to_int64(vtype, v)
         if gimple_exprtypes.is_python_bool_expr(gen, value_node):
             return gen._call_expr('int64_t', 'mojo_box_from_bool', [('int64_t', _w)]), 'int64_t'
+        if kind_word:
+            return gen._call_expr('int64_t', 'mojo_box_int_value', [('int64_t', _w)]), 'int64_t'
         return gen._call_expr('int64_t', 'mojo_box_int', [('int64_t', _w)]), 'int64_t'
     return v, vtype
 
@@ -11322,7 +11331,17 @@ def _box_param_call_args(gen, callee: str, arg_pairs: list,
                 continue
             out.append((_at, _av))
             continue
-        _bv, _bt = box_word_value(gen, _node, _at, _av)
+        # The kind-'v' spelling is only for a value that IS an integer: a
+        # literal, or a word this compile recorded as one. Boxing an arbitrary
+        # word tagged a struct POINTER as an integer and `isinstance(o, Base)`
+        # answered False (classes/26's `check(o)` over a list of instances).
+        _kind_p = (_pn in ((getattr(gen, '_param_kind_names', None) or {}).get(
+            _as_str(callee)) or ()))
+        _kind_p = _kind_p and (
+            isinstance(_node, (gimple_ctypes.IntLiteral, gimple_ctypes.BoolLiteral))
+            or gen._is_none_literal(_node)
+            or gen._word_is_int_word(_av))
+        _bv, _bt = box_word_value(gen, _node, _at, _av, kind_word=_kind_p)
         out.append((_bt, _bv))
         gen._tagged_call_arg_vals.add(_as_str(_bv))
     return out

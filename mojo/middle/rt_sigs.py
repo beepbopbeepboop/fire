@@ -115,6 +115,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_box_from_list': ['int64_t', 'MojoList *'],
     'mojo_box_from_str': ['int64_t', 'char *'],
     'mojo_box_int': ['int64_t', 'int64_t'],
+    'mojo_box_int_value': ['int64_t', 'int64_t'],
     'mojo_box_kind_name': ['char *', 'int64_t'],
     'mojo_box_none': ['int64_t'],
     'mojo_box_word': ['int64_t', 'int64_t'],
