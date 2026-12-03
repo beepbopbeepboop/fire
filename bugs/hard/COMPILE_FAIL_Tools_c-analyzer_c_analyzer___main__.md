@@ -17,7 +17,39 @@ scriptutil's api — `param_names == ['filenames']` — so
 premise that the callee has no such parameter, and `._parser` fell back to
 interpretation (`__parser_parse_files_*` undefined at link).
 
-**Fix (`emit_calls.py`).** The per-import snapshot already exists and carries
+## 2026-12-03 (round 22): Python bugs fixed — the link wall remains
+
+**Fixes landed in `ce29bed34`:**
+
+1. **`_mgc_raw` unbound in generator branch** (`mojo/backend_gimple/emit_methods.py`):
+   `_lmc_name_receiver`'s `_mgc_csym` branch set `_mgc_raw = None` only in the
+   non-generator path. When a module-qualified member resolved to a compiled
+   generator, `_mgc_raw` was unbound at the later `if not _mgc_raw` check, raising
+   `UnboundLocalError` on modules like `c_parser/info.py`, `c_parser/datafiles.py`,
+   `c_common/scriptutil.py`.
+
+2. **`stmts` out of scope in `_gmp_emit_generator_cpp_units`** (`mojo/backend_gimple/module_gen.py`):
+   The enum-class tracking loop referenced `stmts` but the function signature had
+   no `stmts` parameter. Now `_gmp_emit_generator_cpp_units(self, stmts)` receives
+   the module's statements and emits `extern "C" void * __enum_ns_<cls>;` for every
+   enum class transformed by `_gmi_transform_enum_classes` (e.g. `c_parser/info.py`'s
+   `KIND`), so C++ generator units can reference them.
+
+**Verification:**
+- `test_imported_generator_alias_binding.py` 4/4 PASS (unchanged from previous round)
+- `test_gimple.py` 478/4 (4 pre-existing failures unchanged)
+- Both files import cleanly (`py_compile` OK)
+- C-analyzer corpus build progresses past `c_parser`/`c_common` module compilation
+  (previous `stmts`/`_mgc_raw` errors no longer occur)
+
+**Remaining wall — LINK.** `ld` still reports undefined symbols including class
+constructors/methods (`_SystemType___init__`, `_Analysis_from_results`) and
+generators (`__parser_parse_files_d6bd19`, `_analyze_816ff1`, `_check_all_37bd8e`,
+`_get_preprocessor_57bf70`, `_parse_file_736984`) — module-qualified calls that
+resolve to ordinary mangled function symbols nothing emits. The next round needs
+`_lower_method_call`'s module-qualified arm to handle class constructors/methods
+(defined in `c_parser/info.py`, `c_parser/parser/__init__.py`, `c_common/...`) in
+addition to generators. The per-import snapshot already exists and carries
 the defining module's api, real `param_names` included:
 `_imported_generator_bindings[local_spelling]`, populated by the
 FromImportStmt pass from the whole-program `_generator_home_api` (see
