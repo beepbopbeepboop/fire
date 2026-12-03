@@ -7,7 +7,6 @@ Reproduce one program: `python3 tools/pydiff.py tools/pydiff_corpus/containers/N
 
 | verdict | program | first differing line | CPython | compiled |
 |---|---|---|---|---|
-| WRONG | `05_mixed_list.py` | 3 | `int:0` | `other` |
 | WRONG | `15_dict_int_keys.py` | 11 | `[-2, -1, 0, 1, 2, 3]` | `['-1', '-2', '0', '1', '2', '3']` |
 | WRONG | `16_dict_tuple_keys.py` | 10 | `[(-1, 0), (0, 0), (0, 1), (1, 0)]` | `['T1100032I100030I100030', 'T1100032I100030I100031', 'T1100032I100031I100030', 'T1100032I20002d31I100030']` |
 
@@ -265,3 +264,32 @@ statically-typed `MojoSet *` argument (`def put(x): x[0] = 3` called with
 `{1, 2}`) is a GCC error — "conversion to non-scalar type requested" from
 `_mojo_at_MojoSet` + struct copy; it fails identically on the commit before
 this round.
+
+## 2026-12-02 round (6): an int read out of a kinded list is a tagged integer VALUE
+
+Closed `05_mixed_list`. The remaining difference was `describe(item)`'s
+`isinstance(item, int)` answering False for the mixed list's `0`: the read
+hands an int slot back as the bare word, and a bare 0 is also the NULL/None
+word of an absent optional, which `mojo_isinstance_p`'s int arm must keep
+answering False for (5f5842951 — the self-hosted compiler's untyped walks
+depend on it). There was no way for the CALLEE to tell the two apart, so the
+tag has to travel with the value.
+
+- `mojo_list_get_boxed_tagged` — the codegen's kinded read, every slot as a
+  tagged word; an int slot is a kind-'v' box (an integer VALUE whose value is
+  its PAYLOAD, deliberately not `mojo_id`'s kind 'i', whose value is its own
+  box word). Cached per (list, slot) on the kinds row like every other box,
+  so a loop does not allocate one per iteration.
+- Used by the `for` statement's and the comprehension's mixed-kind read. The
+  runtime's own walkers (repr, sort, len) keep the plain read, which is why
+  the first attempt — boxing int slots inside `mojo_list_get_boxed` itself —
+  broke sort keys, `enumerate` and `len` (measured: 5 rows).
+- `mojo_isinstance_p` answers int for a 'v' box; `mojo_unbox_plain` returns
+  its payload; every int-slot store (`_int_slot_word`) keeps the payload, so
+  a value read back into a list slot, used as a sort key or stored in a dict
+  never leaves the box address behind.
+
+Measured: containers/ 39 -> 40 OK (only 15/16 remain, see above), no other
+row changed; test_container_equality 25/25, ordering 50/50, membership 18/18,
+dict_tuple_key 17/17, runtime_diff 69/69; compile_stdlib 610/610 with 0
+unexpected and 0 skips.
