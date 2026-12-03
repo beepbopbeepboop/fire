@@ -32,3 +32,17 @@ in this theme still differ (WRONG 5). Two CRASH rows closed this round:
 The remaining five are the big-int/overflow class (15, 33), NUL-in-string repr (18), the
 int-vs-str dict key domain (19), and a `%`-format float rendering bug (12) — each its own
 construct, all recorded in the table above.
+
+## 2026-12-02 round: 35 OK -> 36 OK
+
+`12_percent_repr_float` closed: `%c` accepts a ONE-CHARACTER STRING as well as an
+integer code, and the string operand was read as an integer, so
+`"%c%c" % (72, "i")` printed `Hx` (the pointer's low byte) where CPython prints
+`Hi`. A str operand is the character itself; a width applies to it as text, so
+the spec's conversion becomes `s`.
+
+Remaining four are the doc's known classes, each with its measured first
+difference: `15`, `33` arbitrary-precision integers (only values above 2^63
+differ), `18` a NUL inside a C string (`repr('\x00')` truncates), `19` the
+int-vs-str dict key DOMAIN (`{1: 'one', '1': 1}` aliases, the two-sided change
+`CODEGEN_dict_iteration_yields_key_text.md` describes).
