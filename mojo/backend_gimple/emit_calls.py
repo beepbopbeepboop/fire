@@ -192,6 +192,11 @@ def _callee_expected_params(gen, fname, fname_raw):
             _rec_pts.append(_as_str(_rpl[_rpi]))
             _rpi = _rpi + 1
         return _rec_pts
+    # A sole local definition answers with its OWN ctypes — the same list its
+    # prototype/symbol were built from, immune to a foreign homonym's slot.
+    _sole_pts = _sole_local_def_params(gen, fname_raw)
+    if _sole_pts is not None:
+        return [_as_str(_p) for _p in _sole_pts]
     # For a call this module resolved to ONE of its own same-named free
     # functions, the arity/coercion contract is THAT overload's, not the
     # canonical first declaration's: `_effective_param_types(fname_raw)` reads
@@ -222,6 +227,31 @@ def _callee_expected_params(gen, fname, fname_raw):
         # not just "doesn't crash."
         expected_params = gen._KNOWN_SIGS[fname][1]
     return expected_params
+
+
+def _sole_local_def_params(gen, fname_raw: str):
+    """The parameter ctypes of the ONE top-level definition of `fname_raw` in
+    this unit, or None.
+
+    The twin of `_sole_local_def_symbol` for ARITY/coercion: a same-named
+    homonym in another module overwrites the shared name-keyed slot
+    (`func_param_types['read_known']` = the 3-parameter
+    `c_analyzer/datafiles.read_known`), so a call to the NO-ARG local
+    `read_known()` was padded to three phantom arguments:
+    `too many arguments to function '_analyzer_read_known'; expected 0,
+    have 3`. The local definition's own `_def_param_ctypes` — the exact list
+    its prototype and symbol were built from — is the authority. Overload
+    sets stay with the argument-typed chooser.
+    """
+    _ov = getattr(gen, '_local_def_overloads', None) or {}
+    _nodes = _ov.get(fname_raw)
+    if not _nodes or len(_nodes) != 1:
+        return None
+    try:
+        import mojo.backend_gimple.emit_funcs as _ggf_sole
+        return _ggf_sole._def_param_ctypes(gen, _nodes[0])
+    except Exception:
+        return None
 
 
 def _adopt_emitted_sig(gen, fname):
@@ -6187,8 +6217,8 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         if gen.emit_entry_points:
             fname_raw = '_gimple_main'
         else:
-            _mod_id = gen.module_name.replace('.', '_').replace('-', '_') if gen.module_name else ''
-            fname_raw = f"_{_mod_id}_main" if _mod_id else '_lib_main'
+            import mojo.backend_gimple.emit_funcs as _ggf_ownmain
+            fname_raw = _ggf_ownmain._module_main_symbol(gen.module_name)
         # _lower_named_call's missing-arg padding (below, via
         # self.func_param_types.get(fname_raw, [])) looks up the
         # RENAMED symbol, but _collect_function_param_types registered
@@ -13535,6 +13565,30 @@ def _local_overload_call_symbol(gen, fname_raw: str, node: gimple_ctypes.CallExp
     return _choose_overload_symbol(gen, fname_raw, node, nodes, None)
 
 
+def _sole_local_def_symbol(gen, fname_raw: str):
+    """The emitted symbol of the ONE top-level definition of `fname_raw` in
+    this unit, or None.
+
+    `_func_csym(name)` hashes `_overload_suffix(name)`, a NAME-keyed answer: a
+    homonym in another module (c_analyzer/datafiles.read_known(infile,
+    extracolumns, relroot) vs cpython/_analyzer.read_known()) overwrites the
+    shared param slot, so a call inside the NO-ARG definition's own module
+    hashed the OTHER signature's suffix and emitted
+    `_analyzer_read_known_dd0393` against the definition's
+    `_analyzer_read_known` — `implicit declaration of function ...; did you
+    mean '_analyzer_read_known'?`. `_def_sym_by_id` is the map the definition,
+    its prototype and `func_return_types` were built from, so a call that
+    resolves through it names the SAME symbol by construction (single-def
+    names only; an overload set goes through the argument-typed chooser).
+    """
+    _ov = getattr(gen, '_local_def_overloads', None) or {}
+    _nodes = _ov.get(fname_raw)
+    if not _nodes or len(_nodes) != 1:
+        return None
+    _sym = (getattr(gen, '_def_sym_by_id', None) or {}).get(id(_nodes[0]))
+    return _as_str(_sym) if _sym else None
+
+
 def _imported_overload_home_module(gen, fname_raw: str):
     """The ABSOLUTE module that DEFINES the overloads a `from <module> import <fname_raw>`
     statement of this module names (a relative import such as `from ._macos import f` is
@@ -13879,6 +13933,10 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # module locally binds the name.
     _over_sym = _local_overload_call_symbol(gen, fname_raw, node)
     if _over_sym is None:
+        # A sole local definition: name the symbol its own emitter chose, not
+        # the name-keyed suffix a foreign homonym may have poisoned.
+        _over_sym = _sole_local_def_symbol(gen, fname_raw)
+    if _over_sym is None:
         _over_sym = _imported_overload_call_symbol(gen, fname_raw, node)
     if _over_sym:
         fname = _over_sym
@@ -13921,6 +13979,23 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     else:
         # _func_csym applies the same overload suffix the definition used.
         fname = gen.BUILTIN_VALUE_MAP.get(fname_raw, gen._func_csym(fname_raw))
+    if _as_str(fname_raw) == 'main' and fname == 'main':
+        # A function whose REAL name is `main`, defined in an imported module:
+        # `gen_func` emits it under `_<module>_main` (see
+        # `_module_main_symbol`), while `_func_csym` pins `main` unmangled, so
+        # this call site used to emit a bare `main (…)` no unit declares —
+        # measured `implicit declaration of function 'main'` for
+        # `from helper import main; main(7)`. An ALIAS to `main`
+        # (`from X import Y as main`) has `original_name != 'main'` and keeps
+        # the `_unresolved_import_main` branch below.
+        import mojo.backend_gimple.emit_funcs as _ggf_mainsym
+        _imp_main = _ggf_mainsym.imported_main_symbol(gen, 'main')
+        if _imp_main:
+            fname = _imp_main
+        elif getattr(gen, 'emit_entry_points', False) and 'main' in gen.func_return_types:
+            # THIS module defines `main` and emits the C entry point; the
+            # definition was renamed to `_gimple_main` (`gen_func`).
+            fname = '_gimple_main'
     if fname == 'main' and fname_raw in gen._unresolved_import_aliases:
         # See bugs/hard/CODEGEN_aliased_external_import_no_backing_
         # symbol.md: `from X import Y as main; main()` — 'main' is kept

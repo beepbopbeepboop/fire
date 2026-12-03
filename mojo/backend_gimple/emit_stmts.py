@@ -6649,8 +6649,9 @@ def _gen_stmt_ExprStmt(gen, node):
             if gen.emit_entry_points:
                 fname = gimple_ctypes._safe_name('_gimple_main')
             else:
-                _mod_id = gen.module_name.replace('.', '_').replace('-', '_') if gen.module_name else ''
-                fname = gimple_ctypes._safe_name(f"_{_mod_id}_main" if _mod_id else '_lib_main')
+                import mojo.backend_gimple.emit_funcs as _ggf_ownmain
+                fname = gimple_ctypes._safe_name(
+                    _ggf_ownmain._module_main_symbol(gen.module_name))
             # Mirror the identical fix in _lower_call's own copy of this
             # exact redirect guard: _emit_call below looks up expected
             # param/return types under the RENAMED key (`fname`), but
@@ -6672,11 +6673,19 @@ def _gen_stmt_ExprStmt(gen, node):
             if 'main' in gen.func_return_types and fname not in gen.func_return_types:
                 gen.func_return_types[fname] = gen.func_return_types['main']
         else:
+            # An imported function whose REAL name is `main` is emitted by
+            # `gen_func` as `_<module>_main` (`_func_csym` pins `main`
+            # unmangled), so the bare statement call must name the same
+            # symbol. See `emit_funcs.imported_main_symbol`.
+            import mojo.backend_gimple.emit_funcs as _ggf_impsym
+            _imp_main = _ggf_impsym.imported_main_symbol(gen, raw_name)
+            if _imp_main:
+                fname = _imp_main
             # Mirror the rename logic in _lower_call: only rename _C_RESERVED_FUNCS
             # names when they are locally defined OR imported — otherwise keep the
             # C stdlib name (e.g. abort() from a monomorphized template that has no
             # import statement should stay as abort(), not become mojo_abort()).
-            if (raw_name in gimple_ctypes._C_RESERVED_FUNCS
+            elif (raw_name in gimple_ctypes._C_RESERVED_FUNCS
                     and raw_name not in gen.func_return_types
                     and raw_name not in gimple_ctypes._FORCE_RENAME_RESERVED
                     and (raw_name not in gen.imported_symbols

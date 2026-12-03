@@ -1,3 +1,79 @@
+## 2026-12-03 (round 18): `implicit main` and the homonym-mangled `_analyzer_read_*` pair fixed; the duplicate lifted-closure body needs the DEFINING module's identity
+
+**Landed 1: a call to an imported function whose real name is `main`.** The
+definition is emitted as `_<module>_main` (`gen_func`: an imported module's
+`main` must not collide with the C entry point; the root's own becomes
+`_gimple_main`), but `main` is in `_NO_OVERLOAD_MANGLE`, so `_func_csym`
+cannot produce that spelling and the call site emitted a bare `main (7);` that
+nothing declares — the c-analyzer's `implicit declaration of function 'main'`.
+`emit_funcs._module_main_symbol` (module spelling through `module_qualifier`)
+is now asked by the definition AND by all three call paths (`_lower_named_call`,
+`_lower_call`'s own-main redirect, and `emit_stmts`' statement twin).
+Regression: **`test_imported_main_call.py`** (registered `imported-main-call`):
+`from helper import main; main(7)` — before, gcc `implicit declaration of
+function 'main'`; after, it builds and prints like CPython.
+
+**Landed 2: a call to a sole LOCAL definition names that definition's symbol
+and arity.** `read_known`/`read_ignored` exist twice in the closure
+(`cpython/_analyzer.py` no-arg; `c_analyzer/datafiles.py` with parameters). The
+call inside the no-arg definition's own module hashed the NAME-keyed suffix —
+poisoned by the other homonym — and emitted `_analyzer_read_known_dd0393`
+against the definition's `_analyzer_read_known` (`implicit declaration … did
+you mean`), then padded the zero-argument call to the homonym's three
+(`too many arguments to function '_analyzer_read_known'; expected 0, have 3`,
+and `assignment to 'MojoDict *' from 'int'`). Two exact-answer helpers in
+`emit_calls`: `_sole_local_def_symbol` (`_def_sym_by_id` of the single local
+definition — the map the definition/prototype were built from) and
+`_sole_local_def_params` (`_def_param_ctypes` of that definition, consulted by
+`_callee_expected_params` right after the emitted-signature record). Probe
+evidence: the first `_callee_expected_params('_analyzer_read_known',
+'read_known')` missed both the record and the local path and answered the
+3-parameter list; with the helpers it answers `[]`. Both errors are gone. No
+local repro of the corpus trigger was constructible (the simple two-homonym
+shapes resolve through tier 1 correctly), so this has probe evidence only.
+
+**Duplicate lifted-closure bodies: two designs measured, both grew the count,
+both reverted.** The family is one symbol defined twice —
+`redefinition of 'add_output_cli_process_args'` — because
+`closures.closure_lifted_name` composes `<enclosing>_<inner>` with NO module
+identity, and `c_parser.__main__.add_output_cli` / `c_analyzer.__main__.
+add_output_cli` each nest `process_args`:
+* **Always prefix every lifted name** with `_lift_<module>_` (prefix applied
+  once for nested composition; re-keying `func_return_types`,
+  `_func_param_defaults`, `_closure_call_site_types`, `_nested_async_api`,
+  nested scope maps and env structs; the three `closure_lifted_name`
+  recomputations in `module_gen` updated too): **12 → 81 errors**. Closures
+  are discovered from IMPORTED statements as well, so a stdlib closure got the
+  *compiling* unit's tag in one unit and its home's in another — `implicit
+  declaration of UTFNChunks___next___safe_get`,
+  `StringSpan_is_ascii_whitespace__is_space_char`, … (46
+  `mojo_func_note` argument errors were the concurrent lane's WIP on top).
+* **Collision-only rename**, keyed by AST-node identity
+  (`id(inner_def)` registries shared across the TU): **12 → 20 errors**, with
+  a new `conflicting types for HighlevelParsedItem_render_rowdata_data_as_row`
+  and unary/gimple-call errors. The same source closure is parsed into
+  DIFFERENT nodes in different units, so node identity cannot recognise it;
+  renaming the second copy desynchronises its references.
+Both were reverted; the `redefinition` remains.
+
+**Next step for it:** the lifted name must carry the DEFINING module's
+identity at DISCOVERY — `mojo/middle/closures.py::closure_lifted_name` /
+`discover_closures` is the only place that knows the module a closure belongs
+to, and it was outside this round's authorized files. An emission-layer rename
+cannot recover it (the two reverted designs are the proof). The alternative, if
+that file stays out of scope, is an assembly-time rename keyed by the
+definition's SOURCE FILE (both units' nodes share the file, not the object).
+
+**Measurements (fresh corpus, all runs carrying the concurrent lane's
+`mojo_func_note` WIP):** 12 (start) → 20 (always-prefix, reverted) → 20
+(collision-only, reverted) → 18 (read_known symbol+arity helpers) → 12. The
+current 12 diagnostics are: 5 from the concurrent lane's in-flight
+`mojo_func_note` (`invalid argument to gimple call` ×4, `invalid operand in
+unary operation`), 4 C++ companion (pre-existing), 1 `redefinition of
+'add_output_cli_process_args'`, and 2 lines that are source text inside
+warnings. `implicit main`, `_analyzer_read_known`/`_read_ignored` are GONE;
+`conflicting types` stays 0.
+
 ## 2026-12-03 (round 17): a relatively-compiled module is read by the globals key it was registered under — the 31 `expected ';'` and 9 undeclared-globals errors are gone
 
 **Symptom.** 31 × `expected ';' before '.' token` in `cpython/__main__.py`

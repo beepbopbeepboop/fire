@@ -4585,6 +4585,53 @@ def _seed_annotated_param_elem_types(gen, node) -> None:
                 gen._elem_types.setdefault(bare, _ec)
 
 
+def imported_main_symbol(gen, raw_name: str) -> str:
+    """The C symbol to CALL for an imported function whose real name is `main`.
+
+    `gen_func` emits an imported module's `main` under `_<module>_main`, while
+    `_func_csym` pins `main` unmangled (`_NO_OVERLOAD_MANGLE`), so a call site
+    emitted a bare `main (…)` nothing declares: `from helper import main;
+    main(7)` -> `implicit declaration of function 'main'`. Returns '' for
+    every other name, and for an ALIAS TO main (`from X import Y as main`),
+    whose `original_name` is not 'main' and which keeps the
+    `_unresolved_import_main` rule.
+    """
+    if _as_str(raw_name) != 'main':
+        return ''
+    _rec = _as_dict(_as_dict(getattr(gen, 'imported_symbols', None)).get('main'))
+    if not _rec:
+        return ''
+    _orig = _as_str(_rec.get('original_name'))
+    _mod = _as_str(_rec.get('module'))
+    # A call-site-registered entry carries no `original_name`; keyed under
+    # `main` that is the real name (an ALIAS to main records its own source
+    # name here and is excluded below).
+    if (_orig == 'main' or not _orig) and _mod:
+        return _module_main_symbol(_mod)
+    return ''
+
+
+def _module_main_symbol(module_name: str) -> str:
+    """The C symbol a LIBRARY module's `def main` is emitted under.
+
+    `gen_func` renames an imported module's `main` to `_<module>_main` (and the
+    root's, with entry points, to `_gimple_main`) so it cannot collide with the
+    C entry point. `main` is pinned in `_NO_OVERLOAD_MANGLE`, so `_func_csym`
+    cannot express this rule and a CALL site emitted a bare `main (…)` that
+    nothing declares — measured: `from helper import main; main(7)` →
+    `implicit declaration of function 'main'`. Both halves ask THIS function.
+
+    The module spelling goes through `module_qualifier` — the one sanitization
+    every cross-module registry uses — so a dotted name and its relative form
+    agree (`cpython.__main__` → `cpython___main__`).
+    """
+    _m = _as_str(module_name)
+    if not _m:
+        return '_lib_main'
+    from mojo.middle.module_shared import module_qualifier
+    return f"_{module_qualifier(_m)}_main"
+
+
 def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
     # A COROUTINE BODY is lowered by a dedicated pass whose body model is
     # scalar-only, so the lambda beta-reduction must not inline a capturing
@@ -5088,10 +5135,11 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
         if gen.emit_entry_points:
             safe = '_gimple_main'
         else:
-            # Sub-module's main: rename to avoid collision with root main()
-            # Module name may contain dots (e.g. "test.builtin.foo") — replace with underscores
-            _mod_id = gen.module_name.replace('.', '_').replace('-', '_') if gen.module_name else ''
-            safe = f"_{_mod_id}_main" if _mod_id else '_lib_main'
+            # Sub-module's main: rename to avoid collision with root main().
+            # Shared with the CALL site (`_lower_named_call`), which otherwise
+            # emits a bare `main(…)` nothing declares; see
+            # `_module_main_symbol`.
+            safe = _module_main_symbol(gen.module_name)
 
     lines = [
         f"{ret_type} {safe} ({params_str})",
