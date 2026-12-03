@@ -142,3 +142,144 @@ Still open (8), with what each needs:
   0 (no `_funcptr_abs`) and `twice(str, 5)` prints a pointer; `twice(lambda s:
   s + "!", "hi")` prints `!!` because the call site boxes "hi" for the untyped
   parameter and the lambda's `char *` ABI receives the box. Same gap as above.
+
+## 2026-12-03: 32 OK -> 34 OK (builtin values, zip pair kinds, type names)
+
+Corpus `funcs/`: **40 programs, 34 OK / 6 WRONG** (the one CRASH became WRONG).
+
+- `37`: `list(zip("ab", [None, False]))` printed `[('a', 0), ('b', 0)]`. The
+  kind-less `mojo_zip` appended both pair slots as ints, and the codegen's
+  static kind for a mixed literal was its promoted `int64_t`. `mojo_zip` now
+  appends each element from its SOURCE's per-slot kinds row (`mojo_list_get_boxed`
+  + `mojo_list_append_word`), and a zip input that carries its own row counts as
+  "kind unknown" on the static path, so the pair is built per slot.
+- `31` (was the bucket's only CRASH): `twice(abs, -4)` called address 0 and
+  `twice(lambda s: s + "!", "hi")` printed `!!`. `abs` as a VALUE has an int64
+  signature (`mojo_abs_int`, mapped in `BUILTIN_VALUE_MAP`); a call through a
+  function VALUE hands over the PAYLOAD of a `'v'/'b'/'p'/'s'/'l'` box
+  (`mojo_fnptr_unbox_arg` — `'n'/'i'/'d'` keep theirs for kind tests, token
+  identity and double bits), because the call site cannot see the callee's typed
+  C ABI; `mojo_str`'s two static buffers are REGISTERED (a `__DATA` static is not
+  "a string" to the provenance predicate, so `str(5)`'s answer printed as its
+  address through a function value); and the variadic "renamed builtin" stub is
+  not emitted for a name `rt_sigs.RT_SIGS` declares (it conflicted with
+  `mojo_abs_int`'s real signature and broke 10 corpus programs to GCC errors).
+  The row's LAST line still differs on the SPELLING of a bool (`False` vs `0`):
+  the dynamic-scalar project.
+- `34` (partial): `type(x).__name__` on a word of unknown kind read the box's
+  MAGIC field as a type tag, so `type(False)` said "int". `mojo_box_kind_name`
+  answers NoneType/bool/float/str/bytes/dict/set/tuple/list/int, and the
+  generated `_mojo_type_name_word` asks it after the struct-tag path declines.
+  The row's own last step still differs: a `seen = []` list's element record is
+  the EMPTY-LITERAL `int64_t` default, so the appended type names are stored and
+  printed as addresses. That is the list-element-evidence question (the same
+  "int64_t from `[]` is not evidence" rule the container docs record), not the
+  type-name question.
+
+## 2026-12-03 (later): 34 OK -> 35 OK (spread literal kinds, generator list kinds)
+
+Corpus `funcs/`: **40 programs, 35 OK / 5 WRONG** (`06`, `08`, `17`, `31`, `34`).
+
+- `27` (a regression from the params lane's `*args` binding): `tagged("",
+  *[None, False])` packed two INT slots, so the comprehension's `str(i)` printed
+  `['0', '0']`. `lower_call_args` expands a literal spread into one argument
+  pair per element, and the pairs carried no kind: `None` is the word 0 and
+  `False` the word 0 too. `_append_vararg_element` now owns BOTH the stored
+  value and the slot's kind byte (`None` -> the None box under 'n', a bool
+  literal -> a bool box under 'b'), every packing site uses its return instead
+  of recomputing the kind from the C type, and `lower_call_args` records the
+  node of such an argument on a TEMP (literal pairs all spell `"0"`, so a value
+  key collided: `None` answered with `False`'s node). `25`'s False/None line
+  was the same shape and closed with it.
+- `23`: `sum(0.5 for _ in range(4))` printed `1.84e19`. `_generator_to_list`
+  appended the yields with `mojo_list_append_double` (bits, NO kinds row) and
+  `mojo_sum_double` with no row converts each slot's IEEE bits numerically. The
+  double and str arms now use the kinded accessors, so the row exists.
+
+Remaining five are the documented live boundaries: arbitrary precision is not
+involved; `06`/`08`/`17` are the dynamic-scalar/`isinstance`-on-a-word family
+(they need the callee to see the tagged word, not only the call site), `31` is
+the function-value ABI for builtins, and `34` is the list-element-evidence
+question (a closure-captured `seen = []` keeps the empty literal's `int64_t`
+record, so its appended strings render through `mojo_repr_list_ints`).
+
+## 2026-12-03 (later still): 35 OK -> 37 OK of 40 (kind-tested parameters, captured appends, per-key callables)
+
+Corpus `funcs/`: **40 programs, 38 OK / 2 WRONG** (`08`, `31`; `34` closed below).
+
+- `17` and `06` closed by one rule plus its call-site half.
+  `infra_infer.param_kind_test_names` names an UNANNOTATED parameter whose
+  body only ever asks the value's KIND (`isinstance(x, T)`, `type(x)`) and
+  never uses it as a value; `param_boxed_names` then boxes it at the call site,
+  and `box_word_value(kind_word=True)` (a new `mojo_box_int_value`, interned
+  for small ints) gives an INT the kind-'v' box even when it is 0 — on a bare
+  word `isinstance(0, int)` and `isinstance(False, int)` are both False, since
+  0 is also the NULL/None word (`mojo_isinstance_p` now also answers bool(1)
+  and int(2) for a kind-'b' box). The call through a function VALUE
+  (`_lower_fnptr_call_value`) no longer unboxes a kind-tested slot, boxes a
+  None/bool LITERAL argument (its bare word is the integer 0: `is_zero(None)`
+  answered True) and boxes a double (`mojo_unbox_plain((int64_t)0.5)` truncated
+  it, `concat(0, 0.5)` answered 0).
+- `34` (partial): a lambda's `capture.append(<str>)` now records the element
+  kind on the ENCLOSING function's list record at LIFT time
+  (`_seed_captured_append_kinds`) — the lifted body is emitted after the
+  enclosing function, so the append's own record landed too late and
+  `print(seen)` used `mojo_repr_list_ints` (the appended type names printed as
+  addresses). Only a list whose record is still the empty-literal default is
+  updated. Its remaining line: `False` crosses `for_each` -> `callback` ->
+  `type(x)`, and `callback` is a runtime function VALUE whose parameter's kind
+  no call site can see, so the box is unboxed at that boundary.
+- `08` (closed later by the fnptr return kind, below): a dict literal keeps each LITERAL key's callable return type
+  (`_dict_key_callable_ret`, read by the subscript-callee gate), so
+  `table["is_empty"]("")` prints `True`; the container-wide table is
+  unanimous-or-nothing and this table holds five kinds. The remaining line
+  reads the callee through a LOOP variable (a run-time key), which needs the
+  entry's return kind in the value itself.
+
+### 2026-12-03 (last): `34` closed — the callback's box survives the forwarding call
+
+`for_each([0, "", False], lambda x: seen.append(type(x).__name__))` forwards
+`x` through `mojo_fnptr_call_1`, whose call site cannot see the callee's C ABI
+and therefore UNBOXED the tagged word, so `False` reached the lambda as the
+bare 0 and `type(x).__name__` said "int". The lambda is VISIBLE at the
+`for_each(...)` call site, so `infra_infer.callback_kind_param_names` records
+which of the callee's parameters receive a lambda whose own parameter only
+asks a value's kind (`param_kind_test_names`), and the forwarding call inside
+the callee keeps the word as-is (`_kind_fwd` in `_lower_fnptr_call_value`).
+Only a literal lambda argument is read; a name bound to one is not chased.
+
+The two remaining rows (`08`, `31`) are the RETURN half of the same gap: a
+first-class callable's result kind does not cross `mojo_fnptr_call_N`, so a
+`_Bool`-returning callee's 0/1 word prints as `0`/`1` (`31`'s
+`twice(lambda b: not b, False)`), and a call site whose key is a run-time
+value has no entry to read (`08`'s loop-variable line). Landing it means
+registering each callable's return kind and having the helpers box the result,
+with every consumer of an indirect call's result taught to read a box.
+
+## 2026-12-03 (final): `31` and `08` closed — a callable's RETURN kind crosses the fnptr ABI
+
+Corpus `funcs/`: **40 programs, 40 OK**.
+
+`twice(lambda b: not b, False)` printed `0` and `table[key](...)` for a
+run-time key printed `1`: a fnptr call's C ABI is one int64_t in and out, so a
+callee returning a Python bool handed back the plain 0/1 word, and a call site
+that is a FORWARDING call (`f(f(x))` inside `twice`) cannot see the callee at
+all. The kind is now recorded where the callable VALUE is built and read where
+it is called:
+
+- `runtime`: `mojo_fnptr_retkind_set/of` (keyed by the function pointer, a
+  bound method's inner function included) and `mojo_fpret(fp, r)`, which boxes
+  a result whose registered kind is `'b'` (`mojo_box_from_bool`). All 35 return
+  paths of the `mojo_fnptr_call_0..8` family go through it. An UNREGISTERED
+  callable keeps the old plain-word behaviour, so nothing changes for a call
+  the compile knows nothing about.
+- `module_gen`: the `_funcptr_` statics' own pass emits a module constructor
+  that registers every callable whose compiled return type is `_Bool`
+  (`mojo_fnptr_retkind_set`), which is the only point by which every lifted
+  body's return type is known.
+- `emit_calls`: a call whose call site KNOWS the callee returns a bool unboxes
+  the result back to 0/1 (`mojo_box_int`) and keeps returning `_Bool`, so
+  every existing bool consumer — print's cast, `map`/`filter`'s verdict, a
+  list's `_Bool` element repr — sees exactly what it saw before; only the
+  unknown-kinded forwarding call keeps the box. That unbox is what kept
+  funcs/06, 16 and 17 green when the runtime started boxing.

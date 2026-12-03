@@ -74,3 +74,41 @@ Still open: `21_str_and_repr`, the default-object-repr gap recorded in
 renders the compiler's own AST nodes in `--dump`/`--dump-full`, so it is a
 whole-tree behaviour change that needs its own round and the owner's call on the
 `.ast` baselines.
+
+## 2026-12-03: 40 OK / 1 WRONG (18 and 24 closed; 21 remains)
+
+- `18` (`type(zoo[0]).__name__` said "int" for an `Animal` in a mixed list):
+  the struct-tag fallback passed the WORD instead of the word's TAG to
+  `_mojo_type_name`, so the fallback name was derived from the pointer value
+  and `mojo_word_type_name` declined to it only for a struct word. The word
+  helper `_mojo_type_name_word` is the single answer now (tag, then the word's
+  own kind) and it takes `mojo_read_type_tag_safe(word)`.
+- `24` (`"ann" in team` said False): an untyped `__contains__(self, name)`
+  parameter holds a str POINTER in an `int64_t`, and the str-list membership
+  chose `mojo_list_contains_mixed_int` because the needle's C type is a word.
+  `mojo_list_contains_word` classifies the word at run time (str box /
+  registered str / None box / double box / int) exactly as
+  `mojo_set_contains_word` does, and the word arm uses it.
+- `21` (default object repr) remains: it is the owner's call on the `.ast`
+  baselines (see the doc's own section).
+
+## 2026-12-03: `21` measured against the runner — the default repr is a real decision, not a row
+
+Attempted the CPython default (`<module.Name object at 0x...>`) for a class with
+no `__repr__` and no `@dataclass`, gated on the decorator so the compiler's own
+`@dataclass` AST dumps (and the `.ast` baselines) are untouched, in a scratch
+worktree:
+
+- the corpus row passes (`str(Plain(5)).startswith("<")`), and the whole corpus
+  is 281 OK / 7 WRONG there;
+- but `test_gimple_runner.py`'s `gimple_struct_field_dump_is_not_an_address`
+  FAILS: it pins `PlainHolder(p=Q(x='b'))` / `DunderHolder(p=R(x='c'))` for
+  undundered holder classes, i.e. the reflective field dump, where the change
+  prints `<__main__.PlainHolder object at 0x...>`.
+
+That test cannot be updated mechanically: the CPython-correct text contains a
+heap ADDRESS, so its exact-output assertion becomes a prefix assertion and the
+row loses the exact-value pin it exists for ("not a decimal address"). Changing
+it is a deliberate decision about what the compiler's own `--dump` renders for
+a non-dataclass struct, so it stays the owner's call. The worktree change was
+NOT landed; the corpus row remains open.

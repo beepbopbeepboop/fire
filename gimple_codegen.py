@@ -929,6 +929,9 @@ import mojo.backend_gimple.emit_resolve as grsl
 class GimpleGen:
     # Map Python builtin names to their C/runtime equivalents when used as values
     BUILTIN_VALUE_MAP: dict[str, str] = {
+        # `abs` as a VALUE (`twice(abs, -4)`): C's `abs` is int32; this is
+        # the int64 helper (see its comment).
+        'abs': 'mojo_abs_int',
         # The libm entries (`sqrt`, `exp`, `log`, ...) are generated from
         # the KEYS of mojo.middle.types._LIBM_FN_RETVALS — the single place
         # that says which math functions this compiler supports. The value
@@ -2092,6 +2095,20 @@ class GimpleGen:
         # `_funcattr_` decls for jit/arm64.py's `_toolchain_id._cached`.
         self._func_attrs: dict[str, dict[str, str]] = {}
         self._emitted_funcattr_decls: set = set()
+        # Mutable DEFAULT-argument cells, keyed by the DEFAULT EXPRESSION
+        # NODE's identity: `def push(item, bucket=[])` must share ONE list
+        # across calls (Python evaluates the default once, at `def` time), so
+        # the def site lowers the literal into a file-scope static
+        # (`_static_cell_decls`) and every padding site reads THAT static.
+        # Without a cell the default lowered to the "unrepresentable" NULL and
+        # the first `bucket.append` dereferenced address 0 (params/06,
+        # SIGSEGV in mojo_list_append_word).
+        #
+        # Keyed by identity, not by (function, parameter): the padding sites
+        # receive only the AST node, and the node in `param_defaults` IS the
+        # one every site passes. Nested defs are deliberately NOT given a cell
+        # (a static cannot be rebuilt per execution); only top-level defs are.
+        self._dflt_cells: dict = {}
         self._class_attr_inits: list = []
         # Set when a `type(x).__name__` call was actually lowered (see
         # _lower_MemberExpr) — gates emitting the `_mojo_type_name` tag→name
@@ -2583,6 +2600,13 @@ class GimpleGen:
         # dict value -> the single callable return type stored into it ('' when
         # ambiguous); see emit_infra._reset_func's `_container_callable_ret` entry.
         self._container_callable_ret: dict = {}
+        # (container, literal-key) -> a callable's return type for THAT key.
+        # The container-wide map above is unanimous-or-nothing, so a dict of
+        # lambdas with different return types (`{"f": lambda: 1, "b": lambda:
+        # True}`) loses every entry and `table["b"]()` printed its bool as 1
+        # (funcs/08). A literal key is a compile-time fact at both the store
+        # and the call.
+        self._dict_key_callable_ret: dict = {}
         self._module_int_consts_cache: dict = {}
         self._seen_generator_base_names: dict = {}
         self._cpp_module_fn_asts: dict = {}
@@ -2838,6 +2862,24 @@ class GimpleGen:
         # Lib/importlib/metadata/__init__.py's `def distributions(**kwargs):`
         # called as plain `distributions()`.
         self._func_kwargs_has_vararg: dict[str, bool] = {}
+        # free-fn name (both mangled and plain) -> the `*args` parameter's own
+        # index in the C signature, when the callee declares BOTH `*args` and
+        # `**kwargs`. `_func_kwargs_slot` alone cannot say where the PACK
+        # belongs: it names the `**kwargs` slot, and the code used to assume
+        # exactly one slot lay between the two (`kw_i - 1`), which is only true
+        # for `def f(*args, **kwargs)`. With a keyword-only parameter in
+        # between (`def configure(name, retries=3, *extra, verbose=False,
+        # **options)`) the pack landed in `verbose`'s slot and every value
+        # after it shifted right — params/30's `configure("a")` handed the
+        # `verbose` default to `extra` and SIGSEGV'd in the list repr.
+        # Populated by the same registration walk as `_func_kwargs_slot`.
+        self._func_vararg_slot: dict[str, int] = {}
+        # lowered-argument value -> the `None`/bool LITERAL node it came from.
+        # The two kinds whose Python identity survives in no C type, looked up
+        # by `_append_vararg_element` when extra positional arguments are
+        # packed into a `*args` list (`*[None, False]` was packed as two int
+        # slots, funcs/27).
+        self._literal_arg_nodes: dict[str, object] = {}
         # free-fn name (both mangled and plain) -> (n_fixed, kind) for a
         # function that DECLARES a `*args`/`**kwargs`, exactly the pair
         # `_lower_LambdaExpr` records for a variadic lambda. Used ONLY when
@@ -6216,9 +6258,10 @@ class GimpleGen:
     # attribute that did not exist, and the answer was an `AttributeError` during
     # codegen: no exit code, no artifact, no test that does not lower this shape.
     def _emit_dict_int_value_store(self, dict_val: str, key_ctype: str, key_val: str,
-                                   val_ctype: str, val: str, val_node=None) -> None:
+                                   val_ctype: str, val: str, val_node=None,
+                                   key_node=None) -> None:
         return ginf.emit_dict_int_value_store(self, dict_val, key_ctype, key_val,
-                                              val_ctype, val, val_node)
+                                              val_ctype, val, val_node, key_node)
     def _declared_int_ctype(self, val: str) -> str | None:
         return ginf._declared_int_ctype(self, val)
     def _ensure_local(self, ctype: str, val: str) -> str:
@@ -6301,6 +6344,8 @@ class GimpleGen:
         return ginf._seed_addressed_locals(self, body)
     def _emit_mut_local_box_allocs(self, fn=None):
         return ginf._emit_mut_local_box_allocs(self, fn)
+    def _emit_mutable_default_prologue(self, fn):
+        return ginf._emit_mutable_default_prologue(self, fn)
     def _new_jbp_temp(self) -> str:
         return ginf._new_jbp_temp(self)
     def _closure_info_for_ident(self, name: str) -> ClosureInfo:
@@ -6385,9 +6430,10 @@ class GimpleGen:
         return ginf._gen_print(self, args, kwargs)
     def _note_container_callable_ret(self, container_val: str, value_text: str,
                                      value_ctype: str = 'int64_t',
-                                     value_node=None) -> None:
+                                     value_node=None, key_text=None) -> None:
         return ginf.note_container_callable_ret(self, container_val, value_text,
-                                                value_ctype, value_node)
+                                                value_ctype, value_node,
+                                                key_text)
     # THIN DELEGATES for the backend functions that two sibling modules call
     # on each other across the compiler's own import cycle
     # (`emit_methods` -> `emit_infra` -> ... -> `emit_funcs` -> `emit_infra`).

@@ -5039,6 +5039,11 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
 
     gen._seed_mut_captured_local_types(node.name)
     gen._seed_addressed_locals(node.body)
+    # A parameter whose default is a mutable container gets its ONE shared
+    # instance here, before the body can use it (see the helper's docstring:
+    # Python evaluates the default once per `def`, and the call sites pad an
+    # omitted argument with the NULL this substitutes).
+    gen._emit_mutable_default_prologue(node)
     # Allocate each heap-boxed ({mut}-captured) local's box once, here in
     # the prologue -- NOT lazily at its first-binding statement (the old
     # VarDecl-time scheme): real Python source's first binding is a plain

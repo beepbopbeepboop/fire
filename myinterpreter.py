@@ -2998,6 +2998,17 @@ class MojoFunction:
                             f"argument: '{param}'")
                     raise TypeError(
                         f"{self.name}() missing required argument: '{param}'")
+        # Surplus positionals with no `*rest` to absorb them: CPython raises
+        # here, and a keyword-only parameter is exactly what makes them
+        # surplus (`def area(*, width, height=1)` called as `area(3, 4)`).
+        # The old answer bound nothing and ran the body with the defaults, so
+        # the call silently "worked" (params/08; the compiled path dropped the
+        # extras the same way and now raises too, through
+        # `_lnc_keyword_only_check`).
+        if _pos_i < len(args) and not _var_pos_name:
+            raise TypeError(
+                f"{self.name}() takes {_pos_i} positional argument"
+                f"{'' if _pos_i == 1 else 's'} but {len(args)} were given")
         # Leftover positionals -> `*rest`; leftover keywords -> `**kw`. Built
         # with plain loops rather than a slice/comprehension: this file is
         # itself self-hosted, and plain loops are what that compiler lowers

@@ -1736,6 +1736,14 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
     # negate a double box's address. See `_tagged_unary_neg`.
     if node.op == '-' and gimple_ctypes.TypeLattice.is_word(ot) and _is_tagged_box_operand(gen, node.operand, ov):
         return 'int64_t', _tagged_unary_neg(gen, ov)
+    # `-x` where x may be an 'I' box (`-(2 ** 63)`, strings/15): negating the
+    # WORD negated the box's address.
+    if (node.op == '-' and gimple_ctypes.TypeLattice.is_word(ot)
+            and (gen._word_may_be_box(_as_str(ov)) or gen._word_is_dyn(_as_str(ov)))):
+        t = gen._call_expr('int64_t', 'mojo_neg_word', [('int64_t', ov)])
+        gen._word_mark_boxed(t)
+        gen._word_mark_dyn(t)
+        return 'int64_t', t
     c_op = {'-': '-', '~': '~'}.get(node.op, node.op)
     # Struct pointers can't be negated/inverted — coerce to int64_t first.
     # char* included: `-<char*>` is never valid Python (negating a string
@@ -1785,6 +1793,47 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
     return actual_ot, t
 
 
+def _ternary_arms_need_word(gen, tnode, enode, res_type) -> bool:
+    """Do the two arms of `a if c else b` belong to different VALUE KINDS, so
+    the C type `join` picked would silently reinterpret one of them?
+
+    Measured: `get_count(2) if get_count(2) is not None else "never"`
+    (params/33) joins an `int64_t` arm with a `char *` arm, and the joined
+    type is `char *` — so the integer 0 became a NULL pointer and `print`
+    rendered it `None` where CPython prints `0`. The correct representation is
+    the tagged word: a str/bytes/container arm is boxed by its kind, an
+    integer stays the bare word, and every consumer (print, str, `==`,
+    truthiness) already resolves that word by the kind it carries.
+
+    Deliberately narrow: only a NUMERIC arm beside a TEXT arm (or vice
+    versa) is re-represented. Two pointers of any kind, two numbers, or a
+    container beside anything keep the join's answer, because those are the
+    shapes where the joined C type is already the value's real type —
+    re-representing a container would hand a `for` loop a word where it needs
+    the container itself.
+    """
+    def _fam(t):
+        t = _as_str(t)
+        if (gimple_ctypes.TypeLattice.is_cstr(t)
+                or gimple_ctypes.TypeLattice.is_bytes(t)):
+            return 'text'
+        if (gimple_ctypes.TypeLattice.is_list(t)
+                or gimple_ctypes.TypeLattice.is_dict(t)
+                or gimple_ctypes.TypeLattice.is_set(t)):
+            return 'container'
+        if (gimple_ctypes.TypeLattice.is_int_word_or_bool(t)
+                or gimple_ctypes.TypeLattice.is_c_int(t)
+                or gimple_ctypes.TypeLattice.is_double(t)):
+            return 'num'
+        return None
+
+    _tf = _fam(gen._quick_type(tnode))
+    _ef = _fam(gen._quick_type(enode))
+    if _tf is None or _ef is None or _tf == _ef:
+        return False
+    return 'num' in (_tf, _ef) and 'text' in (_tf, _ef)
+
+
 def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
     # Real branching, not a C `?:` built from two already-evaluated
     # operands: the previous lowering unconditionally emitted code for
@@ -1803,32 +1852,61 @@ def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
     ct, cv = gen.lower_expr(node.condition)
     cv = gen._ensure_bool_cond(ct, cv)
     res_type = gimple_ctypes.TypeLattice.join(gen._quick_type(node.then_val), gen._quick_type(node.else_val))
+    # Two arms of different KINDS (a number beside a str) cannot share the C
+    # type `join` picks: it picks one of them and coerces the other, so the
+    # number becomes a pointer (printed `None` for the integer 0 — params/33).
+    # The word IS the shared representation here: `box_word_value` below boxes
+    # each arm by its own kind and every consumer resolves the result by the
+    # kind it carries (see `_ternary_arms_need_word`).
+    _arm_word = _ternary_arms_need_word(gen, node.then_val, node.else_val, res_type)
+    # The scalar/str mix is the case this arm's word representation exists
+    # for; the per-arm `box_word_value` below is what records each arm's kind,
+    # and the RESULT is marked dynamic so print/str render it by the runtime
+    # word rule instead of by the joined C type (`get_count(2) if ... is not
+    # None else "never"` printed None for the integer 0, params/33).
+    _qt_then = gen._quick_type(node.then_val)
+    _qt_else = gen._quick_type(node.else_val)
+    _mix_str_int = (
+        (gimple_ctypes.TypeLattice.is_cstr(_qt_then)
+         and gimple_ctypes.TypeLattice.is_int_word(_qt_else))
+        or (gimple_ctypes.TypeLattice.is_int_word(_qt_then)
+            and gimple_ctypes.TypeLattice.is_cstr(_qt_else)))
+    if _arm_word:
+        res_type = 'int64_t'
     # A `None` branch of a WORD-typed ternary is the shared None box, not the
     # integer 0: `a // b if b else None` returned 0 where CPython returns None
     # (funcs/30_dispatch_dict_by_string). A refs-only slot keeps its NULL None
     # (rule 1), so this is gated on the joined result being a word.
     _tn_none = gen._is_none_literal(node.then_val)
     _te_none = gen._is_none_literal(node.else_val)
-    if (_tn_none or _te_none) and gimple_ctypes.TypeLattice.is_word(res_type):
+    if ((_tn_none or _te_none) and gimple_ctypes.TypeLattice.is_word(res_type)) or _arm_word:
         result = gen._new_temp(res_type)
         gen._word_mark_boxed(result)
         gen._word_mark_tagged(result)
     else:
         result = gen._new_temp(res_type)
+        if _mix_str_int:
+            gen._word_mark_dyn(result)
     bb_then = gen._new_bb()
     bb_else = gen._new_bb()
     bb_merge = gen._new_bb()
     gen._cond_goto(f"{cv}", bb_then, bb_else)
     gen._emit_label(bb_then)
     tt, tv = gen.lower_expr(node.then_val)
-    if _tn_none and gimple_ctypes.TypeLattice.is_word(res_type):
+    if _arm_word:
+        _bw, _bt = ginf.box_word_value(gen, node.then_val, tt, tv)
+        gen._safe_coerce_emit(_bt, res_type, _bw, result)
+    elif _tn_none and gimple_ctypes.TypeLattice.is_word(res_type):
         gen._copy(result, gen._call_expr('int64_t', 'mojo_box_none', []))
     else:
         gen._safe_coerce_emit(tt, res_type, tv, result)
     gen._goto(bb_merge)
     gen._emit_label(bb_else)
     et, ev = gen.lower_expr(node.else_val)
-    if _te_none and gimple_ctypes.TypeLattice.is_word(res_type):
+    if _arm_word:
+        _bw, _bt = ginf.box_word_value(gen, node.else_val, et, ev)
+        gen._safe_coerce_emit(_bt, res_type, _bw, result)
+    elif _te_none and gimple_ctypes.TypeLattice.is_word(res_type):
         gen._copy(result, gen._call_expr('int64_t', 'mojo_box_none', []))
     else:
         gen._safe_coerce_emit(et, res_type, ev, result)
@@ -2165,7 +2243,12 @@ def _type_obj_static_name(gen, arg) -> str:
         return 'bytes'
     if T.is_cstr(_t):
         return 'str'
-    if T.is_int(_t):
+    # ONLY the plain `int` C type names a Python int. An `int64_t` is this
+    # backend's word: it is also every erased pointer and every MIXED return
+    # (`describe(True)` yields 42 or "forty-two"), so answering 'int' for it
+    # made `type(b) == str` a compile-time False (flow/33). The literal shapes
+    # and `_STATIC_TYPE_NAMES` above still name a genuine int.
+    if _t == 'int':
         return 'int'
     return ''
 
@@ -2211,6 +2294,66 @@ def _type_obj_compare_constant(gen, op: str, lnode, rnode):
     return None
 
 
+def _type_obj_compare_runtime(gen, op: str, lnode, lt: str, lv: str,
+                              rnode, rt: str, rv: str):
+    """`type(<expr>) == <builtin type>` where the operand's Python type is a
+    RUNTIME fact — a mixed-return word, a slot read — and the static arm above
+    could not answer.
+
+    It asks the value itself: `_mojo_type_name_word` names a word's own kind
+    (struct tag, then the box/registry kind, then int), and the answer is
+    compared with the builtin's name by CONTENT (`mojo_cstr_cmp`, which is
+    plain strcmp for two live strings). Without this, the generic comparison
+    compared `type(x)`'s struct TAG with the builtin's constructor function
+    address — always unequal — so `type(a) == int` answered False for an
+    integer `a` (`describe(True)`'s mixed int/str return, flow/33).
+
+    `_lower_call`'s `type()` arm records the argument's WORD beside its tag in
+    `_type_tag_words`, which is why the word is still available here: both
+    operands are lowered before `_lower_binary_tail` runs.
+
+    Answers None when the shape is not this one (the caller keeps the
+    existing path)."""
+    if op not in ('==', '!=', 'is', 'is not'):
+        return None
+    for _an, _at, _av, _bn in ((lnode, lt, lv, rnode),
+                               (rnode, rt, rv, lnode)):
+        if not (isinstance(_an, gimple_ctypes.CallExpr)
+                and isinstance(_an.func, gimple_ctypes.IdentExpr)
+                and _as_str(_an.func.name) == 'type'
+                and len(getattr(_an, 'args', None) or []) == 1
+                and not gen._locally_binds_name('type')):
+            continue
+        if not isinstance(_bn, gimple_ctypes.IdentExpr):
+            continue
+        _bname = _as_str(_bn.name)
+        if _bname not in _PY_BUILTIN_TYPE_NAMES:
+            continue
+        if gen._locally_binds_name(_bname):
+            continue
+        if not gimple_ctypes.TypeLattice.is_word(_as_str(_at)):
+            continue
+        _word = (getattr(gen, '_type_tag_words', None) or {}).get(_as_str(_av))
+        if _word is None:
+            continue
+        gen._needs_type_name_table = True
+        _nm = gen._rt_call('char *', '_mojo_type_name_word', [f"{_word}"])
+        # `_rt_call` takes argument TEXT, and a `_slit_` pool name is not a
+        # legal GIMPLE operand — load it into a `char *` temp first (the same
+        # spelling the dict-literal key load uses).
+        _lit = gen._new_val('char *', gen._intern_string(_bname))
+        _cmp = gen._rt_call('int', 'mojo_cstr_cmp', [f"{_nm}", f"{_lit}"])
+        _eq = gen._cmp(_cmp, '==', '0')
+        if op in ('==', 'is'):
+            return '_Bool', _eq
+        _ne = gen._new_temp('_Bool')
+        _t = gen._new_temp('int')
+        build.assign(gen, f'{_t}', f'(int) {_eq}')
+        gen._binop_into(_ne, _t, '==', '0')
+        return '_Bool', _ne
+    return None
+
+
 def _lme_name_member(gen, node, ot: str, ov) -> tuple[str, str] | None:
     """`x.__name__`: for the `type(node)` receiver the real struct name is recovered from the runtime type tag, and every other object gets its dynamic attribute through the runtime dispatch.
 
@@ -2247,18 +2390,38 @@ def _lme_name_member(gen, node, ot: str, ov) -> tuple[str, str] | None:
                     [f"(MojoList *)(intptr_t)({_lw})"])
                 return 'char *', gen._new_val(
                     'char *', f'{_istup} ? {gen._intern_string("tuple")} : {gen._intern_string("list")}')
+            # A WORD of unknown kind (`for x in [0, "", False]: type(x).__name__`):
+            # the tag read of a bare 0/bool word is 0 and named "int", so ask
+            # the word itself. `_mojo_type_name_word` names bool/None/float/
+            # str/containers (`funcs/34` collected `int`/`str`/`bool`).
+            if (gimple_ctypes.TypeLattice.is_word(_tat)
+                    and (gen._word_is_dyn(_tav) or gen._word_may_be_box(_tav)
+                         or _as_str(_tav) in gen._dyn_word_locals)):
+                gen._needs_type_name_table = True
+                return 'char *', gen._rt_call('char *', '_mojo_type_name_word', [f"{_tav}"])
         # A value whose kind is certain without the runtime tag (a literal,
         # or a C type only that kind has) is named directly: the tag table
         # knows struct names only, so `type(1).__name__` answered `<type>`.
-        _tn = _static_type_name(gen, node.obj.args[0])
-        # ...except the ambiguous WORD: `int64_t` is also every erased struct
-        # pointer, so a heterogeneous list's element (`zoo[0]`, a known
-        # `Animal` at run time) was named "int" and `type(x).__name__` could
-        # never dispatch on the instance's own class (classes/18). The tag
-        # path below answers the real class, and `_mojo_type_name` falls back
-        # to "int" for a word that is not a struct instance, so a genuine
-        # integer keeps the answer it had.
-        if _tn and _tn != _AMBIGUOUS_WORD_TYPE_NAME:
+        _targ = node.obj.args[0]
+        _tn = _static_type_name(gen, _targ)
+        _targct = _as_str(gen._quick_type(_targ) or '')
+        if _tn and not gimple_ctypes.TypeLattice.is_int_word(_targct):
+            return 'char *', gen._new_val('char *', gen._intern_string(_tn))
+        # A WORD's Python type is a run-time fact, not its C type: an
+        # int-or-None function hands back the shared None box beside an
+        # integer, so `type(only_some(-1)).__name__` said "int" where CPython
+        # says "NoneType" (params/32). `mojo_word_type_name` classifies the
+        # box/container/string kinds, and its fallback is the struct-tag name
+        # this compile can spell — the one answer the runtime does not know.
+        if gimple_ctypes.TypeLattice.is_int_word(_targct):
+            _w = gen._cast('int64_t', f"{ov}")
+            _fb = gen._rt_call('char *', '_mojo_type_name',
+                               [gen._cast('int64_t', f"{ov}")])
+            gen._needs_type_name_table = True
+            t = gen._rt_call('char *', 'mojo_word_type_name',
+                             [f"{_w}", f"{_fb}"])
+            return 'char *', t
+        if _tn:
             return 'char *', gen._new_val('char *', gen._intern_string(_tn))
         # node.obj (`type(x)`) was already lowered above to ov = the
         # runtime type tag; map it to the struct name.
@@ -2407,6 +2570,62 @@ def _lme_frame_attr(gen, node) -> tuple[str, str]:
     return 'char *', gen._call_expr('char *', 'mojo_frame_name', [('int64_t', _fr_w)])
 
 
+def _lme_type_call_name(gen, arg) -> tuple[str, str] | None:
+    """`type(<arg>).__name__`, lowering `<arg>` exactly ONCE and keeping its
+    VALUE.
+
+    The generic `type(x)` lowering answers the runtime type TAG
+    (`mojo_read_type_tag_safe`), which is lossy for a word: an int-or-None
+    function returns the shared None box beside an integer, and both are the
+    same word to the tag reader, so `type(only_some(-1)).__name__` said "int"
+    where CPython says "NoneType" (params/32, and params/29's `parse`). The
+    tag is still what names a STRUCT, so both the value and the tag are
+    needed, and the value cannot be recovered from the tag — hence this arm
+    runs on the AST (`_lower_MemberExpr` calls it before lowering the
+    `type(...)` call it replaces), so the argument is evaluated once.
+
+    Answers None for anything it cannot classify (so the caller keeps the
+    existing tag-only path)."""
+    # A LITERAL's Python type is certain whatever its C spelling is, and it has
+    # no side effects, so it is answered without lowering: `True` is an
+    # `int64_t` 1, whose word classifies as "int" — `type(True).__name__`
+    # printed `int` (min/type_name_static). `type(None)` (the 0 word),
+    # `type(1)` and `type(1.5)` are the same shape; a bytes literal is "bytes".
+    if (gen._is_none_literal(arg)
+            or isinstance(arg, (gimple_ctypes.BoolLiteral,
+                                gimple_ctypes.IntLiteral,
+                                gimple_ctypes.FloatLiteral,
+                                gimple_ctypes.StringLiteral))):
+        _ln = _static_type_name(gen, arg)
+        if _ln:
+            return 'char *', gen._new_val('char *', gen._intern_string(_ln))
+    _at, _av = gen.lower_expr(arg)
+    _at = _as_str(_at)
+    if gimple_ctypes.TypeLattice.is_int_word(_at):
+        _w = gen._cast('int64_t', _av)
+        # One helper answers the whole question: the struct tag when the word
+        # is an instance (`_mojo_type_name` over `mojo_read_type_tag_safe`),
+        # then the word's OWN kind (None box/bool box/float/str/containers,
+        # `mojo_box_kind_name`), then the integer. `mojo_word_type_name` is
+        # deliberately NOT used here: it answers `NoneType` for the bare word
+        # 0 (the absent-optional convention of the mixed-return design), but a
+        # None that reaches a parameter is BOXED now (`mojo_word_is_none` asks
+        # the box kind), so a bare 0 is the integer 0 and `type(0).__name__`
+        # said "NoneType" (params/29's `type_name(parse("0"))`).
+        gen._needs_type_name_table = True
+        return 'char *', gen._rt_call('char *', '_mojo_type_name_word', [f"{_w}"])
+    if gimple_ctypes.TypeLattice.is_list(_at):
+        _lw = gen._cast('int64_t', _av)
+        _istup = gen._rt_call('int', 'mojo_is_tuple',
+                              [f"(MojoList *)(intptr_t)({_lw})"])
+        return 'char *', gen._new_val(
+            'char *', f'{_istup} ? {gen._intern_string("tuple")} : {gen._intern_string("list")}')
+    _tn = _static_type_name(gen, arg)
+    if _tn:
+        return 'char *', gen._new_val('char *', gen._intern_string(_tn))
+    return None
+
+
 _LOGGING_CONSTANTS = {
     'CRITICAL': 50, 'FATAL': 50, 'ERROR': 40, 'WARNING': 30, 'WARN': 30,
     'INFO': 20, 'DEBUG': 10, 'NOTSET': 0,
@@ -2474,6 +2693,20 @@ def _resolve_module_globals_name(gen, bound_mod: str) -> str:
 
 
 def _lower_MemberExpr(gen, node) -> tuple[str, str]:
+    # `type(x).__name__` first: it must lower its ARGUMENT, not the
+    # `type(...)` result, or the value that decides the answer is gone (see
+    # `_lme_type_call_name`).
+    if (_as_str(node.member) == '__name__'
+            and isinstance(node.obj, gimple_ctypes.CallExpr)
+            and isinstance(node.obj.func, gimple_ctypes.IdentExpr)
+            and _as_str(node.obj.func.name) == 'type'
+            and len(getattr(node.obj, 'args', None) or []) == 1
+            and not getattr(node.obj, 'kwargs', None)
+            and not gen._locally_binds_name('type')
+            and 'type' not in getattr(gen, 'imported_symbols', ())):
+        _rn = _lme_type_call_name(gen, node.obj.args[0])
+        if _rn is not None:
+            return _rn
     # `logging` LEVELS and `raiseExceptions`: stdlib constants with no
     # compiled module behind them (the runtime shim keeps the process-wide
     # threshold, so these are plain words). `raiseExceptions` reads as True;
@@ -5241,6 +5474,36 @@ def _kind_arith_operand(gen, ctype: str, val: str, op: str) -> bool:
         _as_str(gen._get_actual_type(ctype, val)))
 
 
+def _untyped_word_of_unknown_kind(gen, node, ctype: str) -> bool:
+    """Is `node` a bare UNTYPED parameter whose kind this compile never learned?
+
+    Such a parameter's C slot is the `int64_t` default (`_param_ctype`'s
+    fallback), which is a word, and the word may hold an int, a str or a
+    container at run time: the function's call sites were never visible (it is
+    stored in a dict/list and called through a function value — params/40's
+    `table = {"add": op_add, ...}; fn(a, b)`), so no cross-call contract could
+    type it. Treating `a + b` as integer addition then added two string
+    POINTERS and printed the address. The dynamic word operations
+    (`mojo_add_words` / `mojo_mul_word`) are exactly the answer for that
+    representation, and they cost nothing for two plain integers.
+
+    Deliberately requires "no recorded type at all" (`_inferred_param_types`
+    has no entry for it): a parameter the usage/cross-call inference typed —
+    even to `int64_t` — is real evidence, and keeps its typed arithmetic."""
+    if not isinstance(node, gimple_ctypes.IdentExpr):
+        return False
+    if not gimple_ctypes.TypeLattice.is_int_word(ctype):
+        return False
+    _n = _as_str(node.name)
+    if _n not in getattr(gen, '_cur_untyped_params', ()):
+        return False
+    _inferred = (getattr(gen, '_inferred_param_types', None) or {}).get(
+        _as_str(getattr(gen, 'current_func_name', '') or ''))
+    if _inferred is None:
+        return True
+    return _n not in _inferred
+
+
 def _tagged_arith_select(gen, op: str, left_node, lt: str, lv: str,
                          right_node, rt: str, rv: str) -> str:
     """`lhs OP rhs` where a TAGGED generator word (`_tagged_word_vals`) or a
@@ -5259,10 +5522,38 @@ def _tagged_arith_select(gen, op: str, left_node, lt: str, lv: str,
     box holds, and the tail's double arm already gives that."""
     if op not in ginf._FLOAT_PARAM_OPS:
         return ''
+    # `//` and `%` on a word that may be an INT box go through the limb
+    # divmod, not the double select: `3 ** 40 % 1000` computed in a double
+    # loses every digit above 2**53 (flow/19 printed 680.0 for 801). The
+    # helpers ask the box kind, so a 'd' box keeps float semantics.
+    if (op in ('//', '%')
+            and gimple_ctypes.TypeLattice.is_int_word(lt)
+            and gimple_ctypes.TypeLattice.is_int_word(rt)
+            and (gen._word_may_be_box(lv) or gen._word_may_be_box(rv)
+                 or gen._word_is_dyn(lv) or gen._word_is_dyn(rv))):
+        if op == '//':
+            _t = gen._call_expr('int64_t', 'mojo_floordiv_word',
+                                [('int64_t', lv), ('int64_t', rv)])
+        else:
+            _t = gen._call_expr('int64_t', 'mojo_mod_word',
+                                [('int64_t', lv), ('int64_t', rv)])
+        gen._word_mark_boxed(_t)
+        gen._word_mark_dyn(_t)
+        return _t
     _tag_l = gen._word_is_tagged(lv)
     _tag_r = gen._word_is_tagged(rv)
     _box_l = _tag_l or _kind_arith_operand(gen, lt, lv, op)
     _box_r = _tag_r or _kind_arith_operand(gen, rt, rv, op)
+    if not (_box_l or _box_r) and op in ('+', '*'):
+        # Both operands are untyped parameters whose kind nothing recorded:
+        # the dynamic word operations are the honest answer (see
+        # `_untyped_word_of_unknown_kind`), and they need BOTH sides to be
+        # taken that way — a single one beside a typed value is that value's
+        # arithmetic.
+        if (_untyped_word_of_unknown_kind(gen, left_node, lt)
+                and _untyped_word_of_unknown_kind(gen, right_node, rt)):
+            _box_l = True
+            _box_r = True
     if not (_box_l or _box_r):
         return ''
     if not gimple_ctypes.TypeLattice.is_int_word(lt) or not gimple_ctypes.TypeLattice.is_int_word(rt):
@@ -5288,6 +5579,20 @@ def _tagged_arith_select(gen, op: str, left_node, lt: str, lv: str,
         _t = gen._call_expr('int64_t', 'mojo_mul_word',
                             [('int64_t', lv),
                              ('int64_t', rv)])
+        gen._word_mark_dyn(_t)
+        return _t
+    if op in ('//', '%') and (_box_l or _box_r):
+        # The floor/modulo of an INT box is integer arithmetic: the float
+        # select below computes it in a double, and `3 ** 40 % 1000` lost
+        # every digit above 2**53 (flow/19 printed 248.0 for 801). The word
+        # helpers ask the box kind (a 'd' box keeps float semantics).
+        if op == '//':
+            _t = gen._call_expr('int64_t', 'mojo_floordiv_word',
+                                [('int64_t', lv), ('int64_t', rv)])
+        else:
+            _t = gen._call_expr('int64_t', 'mojo_mod_word',
+                                [('int64_t', lv), ('int64_t', rv)])
+        gen._word_mark_boxed(_t)
         gen._word_mark_dyn(_t)
         return _t
     _t = ginf._float_param_arith_flags(gen, op, left_node, lt, lv, right_node, rt, rv,
@@ -5635,6 +5940,34 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
     _proven_int = False
     if gimple_exprtypes.scalar_shape_arm_kind(_on) is not None:
         _proven_int = True
+    elif isinstance(_on, gimple_ctypes.CallExpr) and isinstance(_on.func, gimple_ctypes.IdentExpr):
+        # A call to a function this compile knows returns a SCALAR INTEGER by
+        # its own annotation (`def get_count(flag: int) -> int`). Its result
+        # word has no boxing mark to read, so the generic identity arm below
+        # compared it with 0 and answered `get_count(2) is not None` False —
+        # the ternary then printed "never" where CPython prints 0
+        # (params/33). The annotation is the same DECLARED evidence the
+        # parameter arm above insists on: a resolved C type alone cannot say
+        # (`Optional[Int]` also erases to int64_t), and a boxed/maybe-None
+        # call result has already taken `_lbt_boxed_none_compare` above.
+        from mojo.backend_gimple.emit_calls import _root_function_def
+        from mojo.backend_gimple.emit_stmts import _annotation_scalar_family
+        _fd = _root_function_def(gen, _as_str(_on.func.name))
+        if _fd is not None:
+            # `or ''`: a function with NO return annotation hands back None,
+            # and `_as_str(None)` is None — the `.strip()` below then killed
+            # the whole compile with an AttributeError (the frame/generator
+            # runner test, `def t1(): return frame.f_generator`).
+            _ann = _as_str(getattr(_fd, 'return_type', None)) or ''
+            _fam = _annotation_scalar_family(_ann)
+            if _fam is None and _ann.strip() in ('int', 'bool'):
+                # `_annotation_scalar_family` speaks the MOJO spellings
+                # (`Int`, `Int64`, `Bool`); a plain Python source's `-> int`
+                # / `-> bool` is the same declaration in the corpus's own
+                # spelling (params/33's `def get_count(flag: int) -> int`).
+                _fam = 'int'
+            if gimple_ctypes.TypeLattice.is_c_int(_fam) or gimple_ctypes.TypeLattice.is_cpp_bool(_fam):
+                _proven_int = True
     elif isinstance(_on, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_int_word_or_bool(_ot):
         _onm = _as_str(_on.name)
         _oann = (getattr(gen, '_cur_param_ann', None) or {}).get(_onm)
@@ -5647,6 +5980,34 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
                     gen._cur_func_body, _onm)
             except Exception:
                 _proven_int = False
+    elif isinstance(_on, gimple_ctypes.CallExpr):
+        # `get_count(2) is not None` where the callee's own body only ever
+        # returns an integer (params/33). Without this the word compare ran,
+        # and since `int 0` and the absent/None word are the same bits, a
+        # callee answering 0 was reported as None: CPython prints the 0, the
+        # compiled program printed the `else` branch.
+        #
+        # The evidence is the callee's DECLARED `-> int` return, not its
+        # recorded C return type: an inferred `int64_t` is what a function
+        # returning a container SLOT also gets (`def first_of(pair): return
+        # pair[0]` answers the whole word, which may be a None — params/35
+        # regressed on exactly that reading), and an int-or-None function is
+        # `int64_t` too. An annotation is the one statement of fact this
+        # compiler trusts everywhere else (`_declared_scalar_int_param`), and
+        # only a body this compile can see is asked at all; an imported
+        # callee keeps the word compare.
+        _cfd = (getattr(gen, '_analysis_funcs', None) or {}).get(
+            _as_str(getattr(_on.func, 'name', '')))
+        _cret_ann = getattr(_cfd, 'return_type', None) if _cfd is not None else None
+        if _cfd is not None and _cret_ann is not None and gimple_ctypes.TypeLattice.is_int_word_or_bool(_ot):
+            try:
+                _cret_ct = gen._resolve_type(_cret_ann)
+            except Exception:
+                _cret_ct = None
+            _cbody = getattr(_cfd, 'body', None) or []
+            if (gimple_ctypes.TypeLattice.is_int_word_or_bool(_cret_ct)
+                    and gimple_exprtypes._nid(_cbody) not in gen._mixed_return_bodies):
+                _proven_int = True
     if _proven_int:
         _t = gen._new_temp('_Bool')
         _ans = 0 if op == 'is' else 1
@@ -5720,6 +6081,19 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # box; see `valueinfo.FLAG_MAYBE_NONE`. Only the None question asks the
     # box -- the same word is a bare str pointer for every other reader.
     _maybe_none = gen._word_is_maybe_none(_other)
+    # An UNANNOTATED PARAMETER is a word of unknown kind by construction
+    # (`_cur_untyped_params`), and a caller that passes `None` passes the
+    # SHARED NONE BOX (every `None` argument lowering does: `collect(1,
+    # None)` handed the callee `mojo_box_none()`), so the box kind is the
+    # right test here. Without this, `def type_name(v): if v is None:` inside
+    # the callee compared the word with 0: `parse("0")` returned a bare int 0
+    # and `type_name` called it NoneType where CPython says int
+    # (params/29). This is NOT the dyn-word case the note below excludes: an
+    # untyped parameter has an ARGUMENT (a boxed None or a converted value),
+    # while an erased pointer word has a same-shaped NULL.
+    if (isinstance(_other_node, gimple_ctypes.IdentExpr)
+            and _as_str(_other_node.name) in getattr(gen, '_cur_untyped_params', ())):
+        _maybe_none = True
     # NOTE: a merely-DYN word is deliberately NOT in this gate. A dyn word is
     # the union of two conventions: a container-slot read (whose None 5c
     # boxes, so a bare 0 there is the integer 0) and an ERASED POINTER word
@@ -5774,6 +6148,12 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     _toc = _type_obj_compare_constant(gen, op, left_node, right_node)
     if _toc is not None:
         return '_Bool', gen._new_val('_Bool', '1' if _toc else '0')
+    # ...and the same question for an operand whose Python type is a RUNTIME
+    # fact (`type(a) == int` for a mixed int/str return, flow/33).
+    _tor = _type_obj_compare_runtime(gen, op, left_node, lt, lv,
+                                     right_node, rt, rv)
+    if _tor is not None:
+        return _tor
     # `x == None` / `x != None` on a BOXED name (a tagged-generator value, or
     # any slot read kept as a box). This must be decided BEFORE the boxed
     # operand conversion below, which unwraps the box to its word: a None
@@ -6134,18 +6514,26 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             gen._free_fresh_container(rv, 'MojoList *')
         return 'MojoList *', t
 
-    # MojoList * + <int word> → mojo_list_concat. The MIRROR of the
-    # `<opaque int64_t> + MojoList *` arm below. The old arm returned the list
-    # unchanged, silently dropping the right operand; adding an integer to a
-    # list is never meaningful, so a list operand makes this a concat of the
-    # word, read as the list it carries at run time.
+    # MojoList * + <int word> → a run-time-dispatched add. The MIRROR of the
+    # `<opaque int64_t> + MojoList *` arm below, and like it this used to emit
+    # a bare `mojo_list_concat`, on the assumption that the word side is
+    # always the list it was inferred to be. That assumption is false for a
+    # value whose static type came from ONE branch: in `sum_nested`
+    # (params/19) the loop element `x` is `MojoList *` only because another
+    # branch passes it to `sum_nested(x)`; the else branch's `x` is an int, and
+    # `mojo_list_concat(total, x)` dereferenced address 1 (SIGSEGV, exit 139).
+    # `mojo_add_words` answers the question the static types cannot — two
+    # registered lists concat, a double box adds as a double, everything else
+    # as integers — and a genuine concat (`path + [fname]`) still gets one.
+    def _concat_or_add(_lt, _lv, _rt, _rv):
+        _w = gen._rt_call('int64_t', 'mojo_add_words',
+                          [gen._to_int64(_lt, _lv), gen._to_int64(_rt, _rv)])
+        _t = gen._cast('MojoList *', _w)
+        _concat_result_kinds(_t, _lv, _rv)
+        return 'MojoList *', _t
+
     if op == '+' and gimple_ctypes.TypeLattice.is_list(lt) and gimple_ctypes.TypeLattice.is_int_word(rt):
-        rcast = gen._coerce_to_type(rt, 'MojoList *', rv)
-        t = gen._rt_call('MojoList *', 'mojo_list_concat', [f"{lv}", f"{rcast}"])
-        if lv in gen._elem_types:
-            _elem_put(gen, t, gen._elem_types[lv])
-        _concat_result_kinds(t, lv, rcast)
-        return 'MojoList *', t
+        return _concat_or_add(lt, lv, rt, rv)
 
     # MojoList * + <pointer-ish> → mojo_list_concat after casting the RHS to
     # MojoList *. Covers polymorphic locals: a name (e.g. `body`) that is a
@@ -6164,21 +6552,19 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         _concat_result_kinds(t, lv, rcast)
         return 'MojoList *', t
 
-    # <opaque int64_t> + MojoList * → mojo_list_concat. The MIRROR of the
-    # two cases above, for when it's the LEFT side whose type was lost:
-    # `path + [fname]` in ast_rewriter.py, where `path` is an untyped
-    # (boxed int64_t) parameter and the right side is a list literal.
-    # Adding a list to an integer is never meaningful arithmetic, so a
-    # MojoList* on either side makes this unambiguously a concat — without
-    # it we emitted a literal `path + _t38`, i.e. pointer arithmetic on a
-    # boxed handle, producing a garbage list that faulted later in
-    # mojo_str_join (A5-BUG.md section 1's bootstrap failure).
+    # <opaque int64_t> + MojoList * → the same run-time-dispatched add. The
+    # MIRROR of the case just above, for when it's the LEFT side whose type
+    # was lost: `path + [fname]` in ast_rewriter.py, where `path` is an
+    # untyped (boxed int64_t) parameter and the right side is a list literal.
+    # Without this arm we emitted a literal `path + _t38`, i.e. pointer
+    # arithmetic on a boxed handle, producing a garbage list that faulted later
+    # in mojo_str_join (A5-BUG.md section 1's bootstrap failure) — so the
+    # comment used to conclude "a MojoList* on either side makes this
+    # unambiguously a concat". It does not: a statically-list operand can be an
+    # int at run time (params/19), and `mojo_add_words` answers BOTH shapes by
+    # the operands' real kinds.
     if op == '+' and gimple_ctypes.TypeLattice.is_list(rt) and gimple_ctypes.TypeLattice.is_int_word_or_voidp(lt):
-        lcast = gen._coerce_to_type(lt, 'MojoList *', lv)
-        t = gen._rt_call('MojoList *', 'mojo_list_concat', [f"{lcast}", f"{rv}"])
-        if rv in gen._elem_types:
-            _elem_put(gen, t, gen._elem_types[rv])
-        return 'MojoList *', t
+        return _concat_or_add(lt, lv, rt, rv)
 
     # MojoStr + MojoStr → mojo_str_concat
     if op == '+' and gimple_ctypes.TypeLattice.is_str(lt) and gimple_ctypes.TypeLattice.is_str(rt):
@@ -7785,6 +8171,9 @@ def _lower_pow(gen, node: gimple_ctypes.BinaryOp) -> tuple[str, str]:
     rv64 = gen._to_int64(rt, rv_for_double)
     t4 = gen._rt_call('int64_t', 'mojo_ipow', [lv64, rv64])
     gen._word_mark_int_word(t4)
+    # `**` is unbounded in Python: `mojo_ipow` boxes a result that does not fit
+    # int64_t (flow/19's `3 ** 40`, strings/15's `10 ** 20`).
+    gen._word_mark_boxed(t4)
     return 'int64_t', t4
 
 
@@ -8350,8 +8739,18 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
             # `1 in ["a", 1]`. Each slot is compared in its own domain
             # instead; see mojo_list_contains_mixed_int.
             xv64 = gen._to_int64(xt, xv)
-            gen._emit_call('int', ti, 'mojo_list_contains_mixed_int',
-                           [('MojoList *', rv), ('int64_t', xv64)])
+            if _set_needle_is_word(gen, xv):
+                # ...but an `int64_t` WORD is only "an int" if something said
+                # so: an untyped parameter over a str list held a str pointer
+                # and the int-domain compare answered False for every element
+                # (classes/24's `Team.__contains__(self, name)` called with
+                # "ann"). The runtime classifies the word itself; see
+                # mojo_list_contains_word.
+                gen._emit_call('int', ti, 'mojo_list_contains_word',
+                               [('MojoList *', rv), ('int64_t', xv64)])
+            else:
+                gen._emit_call('int', ti, 'mojo_list_contains_mixed_int',
+                               [('MojoList *', rv), ('int64_t', xv64)])
         elif gimple_ctypes.TypeLattice.is_double(xt) and gimple_ctypes.TypeLattice.is_word_or_cstr(list_elem):
             # A float needle over a str / kind-mixed list. It was cast to
             # `char *` by _cast_for_list below, a gcc error for
@@ -8811,7 +9210,14 @@ def _lower_list_literal(gen, node: gimple_ctypes.ListExpr) -> tuple[str, str]:
     # lower. Appending each element by its own type is what makes the
     # per-slot record below describe the list that was actually built.
     per_element = (('str' in scalar_sufs and scalar_sufs != {'str'})
-                   or ('double' in scalar_sufs and scalar_sufs != {'double'}))
+                   or ('double' in scalar_sufs and scalar_sufs != {'double'})
+                   # The JOINED element type disagreeing with the elements'
+                   # own suffixes is the same mix one level up: `[0, *a]` over
+                   # a str joins to `char *`, so the int 0 was appended with
+                   # `mojo_list_append_str` — the integer became a NULL `char *`
+                   # and the list printed `[None, 'a', 'b']`
+                   # (test_gimple_runner's gimple_star_spread_of_string_beside_own_slot).
+                   or (bool(scalar_sufs) and suf not in scalar_sufs))
 
     # For a literal containing a spread, record its statically-known PREFIX
     # kinds BEFORE the spread extends the list, so the runtime can append the
@@ -9446,10 +9852,19 @@ def _literal_needs_kinds(gen, elem: str, kinds: str, lowered: list = None, is_tu
     ks = set(kinds)
     if len(ks) > 1 or 'n' in ks:
         return True
-    # A STRING row is recorded only for a tuple: a tuple is the one display that
-    # becomes a dict KEY (`mojo_dict_key_for` renders its slots by kind), and a
-    # list of strings never is, so a list keeps no row and no allocation.
-    if not _is_scalar_elem_kind(elem) and not (is_tuple and gimple_ctypes.TypeLattice.is_cstr(elem)):
+    # A STRING row is recorded for a LIST as well as for a tuple.
+    #
+    # It used to be tuples only, on the reasoning that "a list of strings is
+    # never a dict key, and the generic walker names those slots correctly".
+    # The second half is false for every DERIVED read: the row is the only
+    # thing that travels with the value, so once a str list reaches a reader
+    # that resolves slots at run time — `_mojo_repr_list` for a boxed word
+    # (`collect("b", ["x", "y"])`, params/05) or a concatenated list
+    # (`items + ["copy"]`, params/36) — an undescribed slot falls back to 'i'
+    # and the string prints as its pointer's decimal. One byte per slot, on
+    # the one element kind whose readers are otherwise exact, is the price of
+    # the value describing itself.
+    if not _is_scalar_elem_kind(elem) and not gimple_ctypes.TypeLattice.is_cstr(elem):
         return False
     # A homogeneous INTEGER row is only true of integers: an `int64_t`
     # element that is a boxed node or string would be rendered as its address
@@ -9814,7 +10229,7 @@ def _emit_dict_pair_store(gen, t: str, key_expr, val_expr) -> None:
     # uses `_emit_call` and not a raw emit, and it is why handing the `char *`
     # case to it changed no generated text — the raw emit this arm used for a
     # non-container key and `_emit_call` agree there.
-    gen._emit_dict_int_value_store(t, kt, kv, vt, vv, val_expr)
+    gen._emit_dict_int_value_store(t, kt, kv, vt, vv, val_expr, key_expr)
     # The KEY DOMAIN this pair contributes, through the one store-side writer —
     # read by `.keys()`/`.items()`/`sorted(<dict>)` to type the list they build
     # (see `_dict_key_store_kind`). Recorded from the PRE-conversion operand

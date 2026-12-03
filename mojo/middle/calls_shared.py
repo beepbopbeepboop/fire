@@ -392,6 +392,64 @@ def _as_cstr(param_ctype):
     return param_ctype if isinstance(param_ctype, str) else str(param_ctype)
 
 
+_MODULE_CONST_TABLE: dict = {}
+
+
+def _module_const_table(stmts) -> dict:
+    """The module's foldable top-level constants, built once per statement list.
+
+    `module_shared._gmi_toplevel_host_const_bindings` is the ONE collector for
+    `NAME = <foldable>` / `comptime NAME = <value>` at module scope (the import
+    closure already folds through it), so a default resolved here cannot
+    disagree with the values the rest of the lowering sees. Keyed by the
+    statement list's identity, the same memo convention
+    `literal_bindings.binding_index` uses: one compile keeps one parsed list
+    per module, so a repeated key is the same module, never a stale one."""
+    _key = id(stmts)
+    _hit = _MODULE_CONST_TABLE.get(_key)
+    if _hit is not None:
+        return _hit
+    from mojo.middle.module_shared import _gmi_toplevel_host_const_bindings
+    _vals = _gmi_toplevel_host_const_bindings(stmts)
+    _MODULE_CONST_TABLE[_key] = _vals
+    return _vals
+
+
+def _folded_const_default_pair(gen, node):
+    """`(ctype, rvalue)` when a default is a FOLDABLE module-level constant
+    (`def scale(x, factor=BASE)`, `hi=BASE * 2`), else None.
+
+    Python evaluates a default ONCE, at `def` time; a module-level constant's
+    value at that point is exactly what its top-level assignment folded to
+    (the same table the import closure folds with). The fallthrough convention
+    — an "unrepresentable default" becomes 0 — was silently wrong here:
+    `params/34_default_from_constant` compiled `scale(3)` as `3 * 0 = 0` (CPython
+    12) and `clamp(20)` as 0 (CPython 8), with no diagnostic at any stage.
+
+    Only IMMUTABLE values are folded (the collector's own rule). A MUTABLE
+    default — `def push(x, bucket=[])` — must NOT be folded to a constant: in
+    Python one object is shared by every call, which needs def-time evaluation
+    (params/06), not a value this function can spell."""
+    if not isinstance(node, (IdentExpr, BinaryOp, UnaryOp)):
+        return None
+    _stmts = getattr(gen, '_current_module_stmts', None)
+    if not _stmts:
+        return None
+    import mojo.middle.comptime as _comptime_eval
+    _v = _comptime_eval.eval_const(node, _module_const_table(_stmts))
+    if _v is None:
+        return None
+    if isinstance(_v, bool):
+        return ('_Bool', '1' if _v else '0')
+    if isinstance(_v, int):
+        return ('int', str(_v))
+    if isinstance(_v, float):
+        return ('double', _float_c_literal(_v))
+    if isinstance(_v, str):
+        return ('char *', f'"{gimple_ctypes._c_escape(_v)}"')
+    return None
+
+
 def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
                           param_ctype=None) -> tuple:
     """Convert a default-arg expression AST node to a (ctype, rvalue) pair,
@@ -459,6 +517,16 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
         return ('double', _float_c_literal(_dflt.value))
     if isinstance(_dflt, gimple_ctypes.IntLiteral):
         return ('int', str(_dflt.value))
+    # A MUTABLE container default (`def push(item, bucket=[])`): the def site
+    # lowered it ONCE into a static cell (`_emit_default_cell_inits`), and
+    # every call that omits the argument reads that same object. Python shares
+    # one default value across calls, so building a fresh literal here (or, as
+    # the fallthrough did, passing NULL) is wrong: the NULL crashed the first
+    # `bucket.append` (params/06). The lookup is by the DEFAULT NODE's
+    # identity, which is the only handle a padding site has.
+    _cell = (getattr(gen, '_dflt_cells', None) or {}).get(id(_dflt))
+    if _cell is not None:
+        return _cell
     if isinstance(_dflt, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr, gimple_ctypes.SetExpr, gimple_ctypes.DictExpr)):
         # part 4 (measured 2026-10-22, _progress's `_get_terminal_size()`):
         # a tuple-literal default padded into a call whose param is a
@@ -479,6 +547,12 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
         return ('int', '1')
     if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name in ('False', 'None'):
         return _null_default_pair(param_ctype)
+    # A default that is a FOLDABLE module-level constant (`factor=BASE`,
+    # `hi=LIMIT`). Before this the fallthrough below turned it into 0 —
+    # params/34 measured `scale(3)` printing 0 for CPython's 12.
+    _cp = _folded_const_default_pair(gen, _dflt)
+    if _cp is not None:
+        return _cp
     # A `module.attr` default (`def probe(x, *, g=os.walk)`) is a reference to
     # something this compile cannot resolve: whether `os.walk` was translated
     # into this translation unit at all is a property of the whole import
@@ -499,9 +573,7 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
     # `mojo_module_not_compiled`: a name that resolved to nothing here.
     #
     # Scoped to MemberExpr on purpose. A bare `IdentExpr` default
-    # (`g=some_helper`) is NOT routed here: a module-level constant lowers to
-    # an int64 and is indistinguishable at this point from a function, and 0
-    # is already the right answer for a constant this compile could not see.
+    # (`g=some_helper`) has its own arm below.
     if (isinstance(_dflt, gimple_ctypes.MemberExpr)
             and isinstance(_dflt.obj, gimple_ctypes.IdentExpr)):
         _nm = f'{_dflt.obj.name}.{_dflt.member}'
@@ -515,6 +587,31 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
                              gen._intern_string(gimple_ctypes._c_escape(_nm)))
         gen._rt_void('mojo_set_unavailable_callable_name', [_slit])
         return ('void *', gen._rt_call('void *', 'mojo_unavailable_callable_ptr', []))
+    # A bare `IdentExpr` default that NAMES THIS MODULE'S GLOBAL
+    # (`BASE = 4` then `def scale(x, factor=BASE)`) lowers to an ordinary read
+    # of that global, which is exactly what the function BODY would emit for
+    # the same name. It used to fall through to the "no value" pair below, so
+    # every omitted argument arrived as 0: `scale(3)` printed 0 where CPython
+    # prints 12, and `clamp(20)` printed 0 instead of `LIMIT`
+    # (params/34). The read is emitted here (not folded to a literal) for the
+    # same reason every other default is evaluated at its call site: the
+    # value may be a str/float/container, and the global's own C type is what
+    # the callee's parameter coercion already expects.
+    #
+    # The gate is `bare_global_read_plan`, the ONE predicate that decides
+    # whether a bare name lowers to a module-global field read, so this arm
+    # cannot disagree with the body's own reads. A name that is not a global
+    # (a closure variable of the defining scope, an unresolvable builtin)
+    # keeps the previous null answer rather than being lowered against a name
+    # the call site may not be able to see.
+    if isinstance(_dflt, gimple_ctypes.IdentExpr):
+        from mojo.middle.module_shared import bare_global_read_plan
+        try:
+            _wins = bare_global_read_plan(gen, _dflt.name)[0]
+        except Exception:
+            _wins = False
+        if _wins:
+            return gen.lower_expr(_dflt)
     return _null_default_pair(param_ctype)
 
 # `module.attr` callables the runtime implements, as function VALUES (the

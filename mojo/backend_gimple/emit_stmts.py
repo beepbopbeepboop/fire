@@ -3429,6 +3429,14 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
 
 def _gen_stmt_AugAssignStmt(gen, node):
     base_op = node.op[:-1]
+    # `flag = True; flag += 1` is the INTEGER 2 in Python: the augmented
+    # arithmetic REBINDS the target to the operator's result, so the bool
+    # print mark the first store set must be cleared by the same rule every
+    # plain store uses (flow/25 printed True for 2).
+    if isinstance(node.target, gimple_ctypes.IdentExpr):
+        _record_bool_valued(gen, node.target.name, gimple_ctypes.BinaryOp(
+            op=base_op, left=node.target, right=node.value,
+            line=getattr(node, 'line', 0), col=getattr(node, 'col', 0)))
     # Box tracking (part 4, further, test_python_object): `c += 100` on a
     # box local lowers through the fake BinaryOp below, so the box
     # expression check runs on that op — `c` stays a box (and a truediv
@@ -3494,6 +3502,22 @@ def _gen_stmt_AugAssignStmt(gen, node):
                 return
             except Exception:
                 pass
+    # `lst += other` is Python's IN-PLACE `list.__iadd__`: it extends the
+    # SAME list object, which aliasing observes — `alias = lst;
+    # alias += [9]; print(lst is alias, lst)` printed
+    # `False [1, 2, 3, 1, 2, 3]` where CPython prints the extended list and
+    # True (flow/25). The fake BinaryOp below is `lst = lst + other`, a
+    # CONCAT, which builds a new list.
+    if (base_op == '+'
+            and isinstance(node.target, gimple_ctypes.IdentExpr)
+            and gimple_ctypes.TypeLattice.is_list(
+                _as_str(gen._type_of(node.target.name)))):
+        _it_t, _it_v = gen.lower_expr(node.target)
+        _ir_t, _ir_v = gen.lower_expr(node.value)
+        if gimple_ctypes.TypeLattice.is_list(_as_str(_ir_t)):
+            gen._rt_void('mojo_list_extend',
+                         [f"{_as_str(_it_v)}", f"{_as_str(_ir_v)}"])
+            return
     if base_op in ('//', '**', '+', '-', '*', '/', '%', '|', '&', '^', '<<', '>>', '@'):
         if (base_op == '|'
                 and isinstance(node.target, gimple_ctypes.IdentExpr)
@@ -3573,6 +3597,18 @@ def _gen_stmt_AugAssignStmt(gen, node):
         # a SIGSEGV in the middle of a perfectly ordinary increment loop.
         # The chokepoint's own `discard` branch is what keeps it sound:
         # `k += "x"` clears the record rather than leaving it.
+        # A BOX-HOLDING local (`x = 9` then `x /= 2`, or a bool beside an
+        # int) is the `int64_t` word: the augmented store is a store of a NEW
+        # kind into it, so it boxes by kind exactly as the plain-assignment
+        # path does. Without this a double result was C-cast into the box
+        # slot (`y += 0.5` printed 13 for 13.5, min/float_arith).
+        if ginf.mixed_box_name(gen, tname):
+            v, vtype = ginf.box_mixed_store(gen, node.value, vtype, v, tname)
+            _bv = gen._cname(tname)
+            gen._word_mark_boxed(_bv)
+            gen._word_mark_tagged(_bv)
+            gen._dyn_word_locals.add(tname)
+            dst = 'int64_t'
         gen._track_pointer_actual_type(tname, dst, v, vtype)
         gen._safe_coerce_emit(vtype, dst, v, gen._write_dest(tname))
     elif isinstance(node.target, gimple_ctypes.MemberExpr):
@@ -4398,6 +4434,12 @@ def _gen_stmt_ReturnStmt(gen, node):
         # and read at the call site as a boxed/maybe-none/dyn word.
         if (gen.current_func_name
                 and gimple_ctypes.TypeLattice.is_word(_as_str(vtype))
+                # The DECLARED C return type must be the word too: a `-> bool`
+                # body coerces the arm to `_Bool`, which drops any box, so the
+                # caller must not read it as one (flow/35's `read_flags` printed
+                # `1` through mojo_repr_boxed).
+                and gimple_ctypes.TypeLattice.is_word(
+                    _as_str(getattr(gen, 'func_ret_type', '') or ''))
                 and (gen._word_may_be_box(_as_str(v)) or gen._word_is_dyn(_as_str(v)))):
             gen._ret_boxed_word_funcs.add(gen.current_func_name)
         # Same idea for a returned CALLABLE: `def mk(): return lambda: False`
@@ -4449,6 +4491,25 @@ def _gen_stmt_ReturnStmt(gen, node):
             else:
                 vtype, v = _box_mixed_return_arm(gen, vtype, v)
         ret = gen.func_ret_type
+        # A BOX-HOLDING local returned where the declared type is a FLOAT: the
+        # word is a double BOX, and a C cast reads its address
+        # (`print(g())` for `x = 9; x /= 2; return x` printed 4.3e9,
+        # min/true_division_truncates). `mojo_box_double` is the de-boxer the
+        # arithmetic already uses for exactly this word.
+        if (ret
+                and gimple_ctypes.TypeLattice.is_word(_as_str(vtype))
+                and (gimple_ctypes.TypeLattice.is_double(_as_str(ret))
+                     or gimple_ctypes.TypeLattice.is_c_float(_as_str(ret)))
+                and (gen._word_may_be_box(_as_str(v)) or gen._word_is_dyn(_as_str(v)))):
+            tmp = gen._new_temp(_as_str(ret))
+            gen._safe_coerce_emit(
+                'double', _as_str(ret),
+                gen._call_expr('double', 'mojo_box_double',
+                               [('int64_t', f"{v}")]), tmp)
+            gen._ret(tmp)
+            if not gen._block_scope_frames:
+                gen._function_ended = True
+            return
         if gimple_ctypes.TypeLattice.is_void(ret):
             gen._ret_void()
         elif ret and not gimple_ctypes.TypeLattice.is_void(ret) and vtype != ret:
@@ -6762,6 +6823,15 @@ def _gen_stmt_ExprStmt(gen, node):
         # '_verbose_message' makes pointer from integer without a cast".
         _call_has_spread = any(isinstance(_a, gimple_ctypes.UnaryOp) and _a.op in ('*', '**')
                                for _a in node.value.args)
+        if not _call_has_spread:
+            # Statement-level twin of `_lower_named_call`'s keyword-only check:
+            # a bare `area(3, 4)` never reaches that path, so the surplus
+            # positional was silently dropped here and the call ran
+            # (params/08). Emitted after the arguments are lowered, which is
+            # when CPython raises too.
+            _kw_r = _ec_stmt._lnc_keyword_only_check(gen, raw_name, node.value)
+            if _kw_r is not None:
+                return
         arg_pairs, kwarg_dict = gen._pack_kwargs_slot_call(
             fname, raw_name, arg_pairs, kwarg_dict, _call_has_spread,
             _kwarg_exprs)

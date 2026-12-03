@@ -2535,6 +2535,185 @@ def untyped_param_mixed_kinds(gen, pname: str, body) -> str | None:
     return _untyped_param_mixed_kinds_cached(gen, pname, body)
 
 
+def param_none_test_names(gen, func) -> set:
+    """UNANNOTATED parameter names whose body asks a question only the TAGGED
+    word can answer: an identity/equality test against `None`
+    (`x is None`, `x is not None`, `x == None`, `x != None`).
+
+    `param_boxed_names` INCLUDES these, for the same reason it includes a
+    `= None` default: `None` and the integer 0 are the same bare word, so the
+    only way the callee can tell them apart is the box the call site hands it.
+    Without this the call site UNBOXED the None (`_emit_call`'s
+    `mojo_unbox_plain`) and the body's test became `word == 0`, which answers
+    True for the integer 0: `def type_name(v): if v is None: ...` reported the
+    integer 0 as NoneType where CPython says int (params/29).
+
+    The test must be on the parameter NAME itself, and the parameter must be
+    unannotated: an annotated `Optional[...]` slot keeps its own (erased)
+    representation, which every other rule already handles.
+
+    A parameter that the body uses as a REFERENCE — an attribute read off it
+    (`node.left`), a subscript, or a `for` iterable — is NOT included, even
+    when it is also tested against None. `None` for a reference word is the
+    NULL pointer, which the call site passes as the bare 0 and which the
+    callee's own word compare already answers; boxing it would turn the NULL
+    into a heap cell that is not the shared None box and the test would then
+    answer False for the tree's empty child (classes/13_binary_tree_inorder
+    dereferenced address 0). The box is the answer only for a WORD whose
+    kinds are all values (`def type_name(v): ... type(v) ...`)."""
+    out: set = set()
+    _untyped = set()
+    for _p in (getattr(func, 'params', None) or []):
+        _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
+        if _pn.startswith('*'):
+            continue
+        _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
+        if _ann is None:
+            _untyped.add(_pn)
+    if not _untyped:
+        return out
+    _none_tested: set = set()
+    _reference_used: set = set()
+    for _n in gimple_exprtypes._walk_ast(getattr(func, 'body', None) or []):
+        if isinstance(_n, gimple_ctypes.BinaryOp) and _as_str(_n.op) in ('is', 'is not', '==', '!='):
+            for _a, _b in ((_n.left, _n.right), (_n.right, _n.left)):
+                if isinstance(_a, gimple_ctypes.IdentExpr) \
+                        and _as_str(_a.name) in _untyped \
+                        and (isinstance(_b, gimple_ctypes.NoneLiteral)
+                             or (isinstance(_b, gimple_ctypes.IdentExpr)
+                                 and _as_str(_b.name) == 'None')):
+                    _none_tested.add(_as_str(_a.name))
+        elif isinstance(_n, gimple_ctypes.MemberExpr) \
+                and isinstance(_n.obj, gimple_ctypes.IdentExpr) \
+                and _as_str(_n.obj.name) in _untyped:
+            _reference_used.add(_as_str(_n.obj.name))
+        elif isinstance(_n, gimple_ctypes.SubscriptExpr) \
+                and isinstance(_n.obj, gimple_ctypes.IdentExpr) \
+                and _as_str(_n.obj.name) in _untyped:
+            _reference_used.add(_as_str(_n.obj.name))
+        elif isinstance(_n, gimple_ctypes.ForStmt) \
+                and isinstance(_n.iterable, gimple_ctypes.IdentExpr) \
+                and _as_str(_n.iterable.name) in _untyped:
+            _reference_used.add(_as_str(_n.iterable.name))
+    for _pn in _none_tested:
+        if _pn not in _reference_used:
+            out.add(_pn)
+    return out
+
+
+# The calls whose argument is asked about its KIND, not its value. `type(x)`
+# and `isinstance(x, T)` are the question itself; `str`/`repr`/`print`/`bool`
+# are renderings the runtime dispatches on a box too.
+_KIND_NEUTRAL_CALLS = ('type', 'str', 'repr', 'print', 'bool')
+_KIND_NEUTRAL_NONE_OPS = ('is', 'is not', '==', '!=')
+
+
+def param_kind_test_names(gen, func) -> set:
+    """UNANNOTATED parameter names that the body only ever asks the KIND of:
+    `isinstance(x, T)` or `type(x)`.
+
+    Such a parameter has to reach the callee as the TAGGED word, the same rule
+    `param_none_test_names` states for `x is None`: on a bare word,
+    `isinstance(0, int)` is False (0 is also the NULL/None word) and
+    `isinstance(False, int)` is False too (False is the word 0), where CPython
+    says True for both — `filter(lambda x: isinstance(x, int), [0, 1, None,
+    False])` dropped the 0 and the False (funcs/17). The box carries the kind
+    and `mojo_isinstance_p` reads it.
+
+    Conservative on purpose: EVERY occurrence of the parameter must be a
+    neutral position — the first argument of `isinstance`, the operand of
+    `type`/`str`/`repr`/`print`/`bool`, a truthiness position (the bare body,
+    an `if` test, `not x`), or a comparison against `None`. Any other use
+    (arithmetic, ordering, an attribute read, a subscript, a `for` iterable,
+    an argument to some other call) answers "this body wants the VALUE", and
+    a tagged word would then be pointer bits — so the parameter is not
+    included and nothing changes for it."""
+    out: set = set()
+    _untyped: set = set()
+    for _p in (getattr(func, 'params', None) or []):
+        _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
+        if _pn.startswith('*'):
+            continue
+        _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
+        if _ann is None:
+            _untyped.add(_pn)
+    if not _untyped:
+        return out
+    _body = getattr(func, 'body', None) or []
+    _tested: set = set()
+    _allowed: dict = {_pn: set() for _pn in _untyped}
+    for _n in gimple_exprtypes._walk_ast(_body):
+        if isinstance(_n, gimple_ctypes.CallExpr) \
+                and isinstance(_n.func, gimple_ctypes.IdentExpr):
+            _fname = _as_str(_n.func.name)
+            _args = list(getattr(_n, 'args', None) or [])
+            if _fname == 'isinstance' and _args:
+                _a0 = _args[0]
+                if isinstance(_a0, gimple_ctypes.IdentExpr) \
+                        and _as_str(_a0.name) in _untyped:
+                    _tested.add(_as_str(_a0.name))
+                    _allowed[_as_str(_a0.name)].add(id(_a0))
+            elif _fname == 'type' and _args:
+                _a0 = _args[0]
+                if isinstance(_a0, gimple_ctypes.IdentExpr) \
+                        and _as_str(_a0.name) in _untyped:
+                    _tested.add(_as_str(_a0.name))
+                    _allowed[_as_str(_a0.name)].add(id(_a0))
+            elif _fname in _KIND_NEUTRAL_CALLS:
+                for _a in _args:
+                    if isinstance(_a, gimple_ctypes.IdentExpr) \
+                            and _as_str(_a.name) in _untyped:
+                        _allowed[_as_str(_a.name)].add(id(_a))
+        elif isinstance(_n, gimple_ctypes.BinaryOp) \
+                and _as_str(_n.op) in _KIND_NEUTRAL_NONE_OPS:
+            _other_none = (isinstance(_n.left, gimple_ctypes.NoneLiteral)
+                           or isinstance(_n.right, gimple_ctypes.NoneLiteral))
+            if _other_none:
+                for _a in (_n.left, _n.right):
+                    if isinstance(_a, gimple_ctypes.IdentExpr) \
+                            and _as_str(_a.name) in _untyped:
+                        _allowed[_as_str(_a.name)].add(id(_a))
+        elif isinstance(_n, gimple_ctypes.UnaryOp) \
+                and _as_str(_n.op) == 'not' \
+                and isinstance(_n.operand, gimple_ctypes.IdentExpr) \
+                and _as_str(_n.operand.name) in _untyped:
+            _allowed[_as_str(_n.operand.name)].add(id(_n.operand))
+    if not _tested:
+        return out
+    # Every OTHER reference disqualifies the name. A truthiness position is a
+    # bare `x` as a statement value / return value / if test; those nodes are
+    # IdentExprs the loop above did not mark, so they are recognised here by
+    # their parent-shaped absence — the one place that knows is the walker,
+    # so a bare IdentExpr counts as a truthiness use unless it is a CALL
+    # argument or a member/subscript base (which the neutral arms above have
+    # already excluded by not marking them).
+    _disq: set = set()
+    _bare: set = set()
+    for _n in gimple_exprtypes._walk_ast(_body):
+        if isinstance(_n, gimple_ctypes.IdentExpr) \
+                and _as_str(_n.name) in _tested \
+                and id(_n) not in _allowed[_as_str(_n.name)]:
+            _bare.add(id(_n))
+    for _n in gimple_exprtypes._walk_ast(_body):
+        if not (isinstance(_n, gimple_ctypes.IdentExpr)
+                and id(_n) in _bare):
+            continue
+        # `_walk_ast` is flat, so a parent is reconstructed by the shapes a
+        # value use takes. The neutral positions were pre-marked; anything
+        # that is not a plain truthiness/return/if-test node disqualifies.
+        _disq.add(_as_str(_n.name))
+    # A disqualifying use is any unmarked reference that is NOT the whole
+    # expression of a truthiness position. Since the flat walk cannot tell
+    # the parent, the safe direction is a full disqualification whenever an
+    # unmarked reference exists at all — the corpus case (`x` used only in
+    # `isinstance`) has none.
+    for _pn in _tested:
+        if _pn in _disq:
+            continue
+        out.add(_pn)
+    return out
+
+
 def param_boxed_names(gen, func, func_key: str = None) -> set:
     """The parameter names of `func` that need the tagged word: an
     ANNOTATION the body contradicts (a scalar beside a container, or two
@@ -2569,7 +2748,63 @@ def param_boxed_names(gen, func, func_key: str = None) -> set:
         if _conf == 'value' or _conf == 'scalar':
             out.add(_pn)
     out |= param_default_none_names(gen, func, func_key)
+    out |= param_none_test_names(gen, func)
+    out |= param_kind_test_names(gen, func)
     return out
+
+def callback_kind_param_names(gen, all_functions, module_stmts) -> dict:
+    """Which of a function's PARAMETERS receive a first-class callable whose
+    own parameter only asks a value's KIND, keyed `{function: {param_name}}`.
+
+    A call `for_each(items, callback)` passes a lambda, and inside `for_each`
+    the forwarding call `callback(x)` goes through a function VALUE — where the
+    call site cannot see the callee's C ABI and therefore UNBOXES a tagged
+    word. For a callback whose body is `type(x).__name__` / `isinstance(x, T)`
+    that loses the kind: `False` arrives as the bare 0 and `type(x).__name__`
+    says "int" (funcs/34). The lambda is visible at the CALL SITE, so the fact
+    is recorded here, before any body is emitted, and the forwarding call keeps
+    the box.
+
+    Only a literal lambda argument is read (a name bound to one is a second
+    hop this rule deliberately does not chase); a parameter marked by ANY such
+    call site is treated as kind-transmitting for the whole function, which is
+    the conservative direction for a box (a word is still a word)."""
+    _pn_by_fn: dict = {}
+    for s in all_functions:
+        if isinstance(s, gimple_ctypes.FunctionDef):
+            _names = []
+            for _p in (getattr(s, 'params', None) or []):
+                _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
+                _names.append(_pn)
+            _pn_by_fn[_as_str(s.name)] = _names
+    out: dict = {}
+    for _n in gimple_exprtypes._walk_ast(list(module_stmts or [])):
+        if not (isinstance(_n, gimple_ctypes.CallExpr)
+                and isinstance(_n.func, gimple_ctypes.IdentExpr)):
+            continue
+        _fname = _as_str(_n.func.name)
+        _pnames = _pn_by_fn.get(_fname)
+        if not _pnames:
+            continue
+        _args = list(getattr(_n, 'args', None) or [])
+        for _j in range(min(len(_args), len(_pnames))):
+            _an = _args[_j]
+            if not isinstance(_an, gimple_ctypes.LambdaExpr):
+                continue
+            _syn = gimple_ctypes.FunctionDef(
+                name='<callback>',
+                params=[(_as_str(_p), None) for _p, _pd in (_an.params or [])],
+                return_type=None,
+                body=[gimple_ctypes.ReturnStmt(value=_an.body, line=0, col=0)])
+            _kt = param_kind_test_names(gen, _syn)
+            if not _kt:
+                continue
+            _param = _pnames[_j]
+            if _param.startswith('*'):
+                continue
+            out.setdefault(_fname, set()).add(_param)
+    return out
+
 
 def _seed_addressed_locals(gen, body: list):
     """Pre-scan `body` (BEFORE any statement in it compiles) for every

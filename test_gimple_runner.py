@@ -17009,6 +17009,22 @@ def test_list_remove_absent_value_raises():
     """`list.remove(x)` with `x` absent is a ValueError in CPython, for a str, an int
     and a None needle alike; the compiled path used to return silently (stage 5c's
     error-semantics subpart)."""
+    test_gimple_matches_cpython("gimple_tuple_set_slot_unpacks_as_set", """\
+def g(node):
+    if node:
+        return False, {"a"}
+    return True, {"b"}
+
+
+def f(node):
+    names = set()
+    c, n = g(node)
+    names |= n
+    return names
+
+
+print(sorted(f(1)), sorted(f(0)))
+""")
     test_gimple_matches_cpython("gimple_list_remove_absent_str_raises", """\
 def main():
     xs = ["a", "b"]

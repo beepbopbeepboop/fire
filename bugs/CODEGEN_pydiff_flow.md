@@ -80,3 +80,61 @@ differ), `25`, `33` (and `23`'s other rows) the dynamic SCALAR kind — a value
 whose Python type is a run-time fact (`n = 10 … n /= 2` joins the local to
 `double`; `x = [x, 1]` after `x` was a str) — the same tagged-scalar
 representation `containers/05` needed, and `29` the int-key/str-key dict domain.
+
+## 2026-12-03: 36 OK / 4 WRONG
+
+- `35` (`print(read_flags())` printed `1`): a `-> bool` body whose arm was a
+  boxed word marked the function `_ret_boxed_word_funcs`, but the declared C
+  return type coerces the arm to `_Bool`, so the caller's `mojo_repr_boxed`
+  read the boolean as a box address. The mark now requires the DECLARED return
+  type to be the word as well.
+- Remaining: `19`/`20` are arbitrary precision, `25` is one C variable holding
+  both an int and a float over its lifetime, `33` is `type(a) == int` for a
+  value whose static type is the ambiguous word.
+
+- `33` (partial): `type(a) == int` / `type(b) == str` for a mixed-return word
+  now ask the value's runtime type name. `_type_obj_static_name` had answered
+  'int' for the ambiguous `int64_t` word (its own docstring says it must not),
+  which folded `type(b) == str` to a compile-time False; it names only the
+  plain `int` C type now, and a word operand falls to a runtime comparison
+  (`_mojo_type_name_word` + `mojo_cstr_cmp`) using the word the `type()` arm
+  records beside the tag. The row's next line — one local rebound through
+  int/str/list/None/float, whose list literal then stores the string as an int
+  slot — is the dynamic-variable representation.
+
+## 2026-12-03 (final): the remaining rows are two design projects, now specified
+
+Corpus `flow/`: **36 OK / 4 WRONG** (`19`, `20`, `25`, `33`).
+
+- `19`/`20` are arbitrary-precision integers: `3 ** 40 % 1000` printed 185 for
+  CPython's 801 (an int64 wrap). The representation, the runtime entry points,
+  the coercion sites and the staged landing plan are written in
+  `CODEGEN_arbitrary_precision.md`; it is a project (the compiler's own
+  arithmetic is the hot path) and it needs the representation decision the doc
+  states.
+- `25`/`33` are the dynamic-LOCAL representation: one local assigned values of
+  different Python kinds gets one C type, so `n = 10; n += 5` prints `15.0`
+  once a later `n /= 2` promotes `n`, and `x = [x, 1]` stores the string
+  pointer in an int slot. `CODEGEN_dynamic_local_representation.md` has the
+  rule (the local twin of the parameter rule already in `infra_infer`), the
+  five consumers to check, and the tests.
+
+### 2026-12-03 (final): `25` and `33` closed — the dynamic LOCAL now keeps its kinds
+
+Corpus `flow/`: **40 programs, 38 OK / 2 WRONG** (`19`, `20` — the bignum pair).
+
+- `25` (`n = 10; n += 5` printed 15.0): `mixed_scalar_locals` now scans
+  `AugAssignStmt`, so a local rebound by an operator joins the RESULT kind —
+  `n /= 2` makes `n` the `int64_t` box. The augmented store into a box-holding
+  local goes through `box_mixed_store` (a double result was C-cast into the
+  slot: `y += 0.5` printed 13), the augmented bool mark is re-recorded from
+  the result (`flag = True; flag += 1` printed True for 2), and a returned
+  box-holding word with a float return type is de-boxed with `mojo_box_double`
+  (`print(g())` for `x = 9; x /= 2; return x` printed 4.3e9). `lst += [9]` is
+  now Python's IN-PLACE `list.__iadd__` (`mojo_list_extend`), so
+  `alias = lst; alias += [9]` grows `lst` and `lst is alias` is True.
+- `33` (`x = [x, 1]` printed the string's address): an `'o'` (kind-unknown)
+  list slot now renders by the VALUE's own kind (`mojo_repr_word`) instead of
+  declining to the int spelling, so a string stored through a dynamic local
+  prints as text. The `type(a) == int` / `type(b) == str` half was already
+  fixed by the runtime type-name comparison.

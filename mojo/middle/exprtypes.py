@@ -746,6 +746,16 @@ def record_bool_params(gen, node) -> None:
             continue
         if _p[1] is not None and TypeLattice.is_cpp_bool(_as_str(_p[1]).strip()):
             _names.add(_pn)
+            continue
+        # An UNANNOTATED parameter whose DEFAULT is a bool literal
+        # (`def configure(..., verbose=False)`) is bool-valued for the same
+        # reason and with the same evidence: the default IS a Python bool, so
+        # every value bound to it comes from a `True`/`False` argument (or
+        # that default). Without this `print(verbose)` formatted the C `int`
+        # as `0` where CPython prints `False` (params/30).
+        _dfl = (getattr(node, 'param_defaults', None) or {}).get(_pn)
+        if isinstance(_dfl, BoolLiteral):
+            _names.add(_pn)
 
 
 def bool_param_in_scope(gen, name: str) -> bool:
@@ -773,6 +783,43 @@ def bool_param_in_scope(gen, name: str) -> bool:
         _names = _tbl.get(_base)
         if _names is not None and name in _names:
             return True
+    return False
+
+
+def bool_default_param_in_scope(gen, name: str) -> bool:
+    """Is `name` a parameter of the function being lowered whose DECLARED
+    DEFAULT is a bool literal (`def configure(*, verbose=False)`)?
+
+    The fourth source of bool evidence, beside the `bool` annotation
+    (`bool_param_in_scope`), a field's annotation and a recorded local. A
+    parameter is the one binding whose value the codegen may never see: an
+    omitted argument is padded with the declared default, and when that
+    default is `False` the value IS a Python bool — but the parameter's C slot
+    is the plain `int64_t` word (defaults are not type evidence for
+    `_param_ctype`'s bool case, because a call site may pass an int), so
+    `print(verbose)` printed `0` where CPython prints `False` (params/30).
+
+    Only an UNANNOTATED parameter is asked: an annotation is stronger evidence
+    and `bool_param_in_scope` already answers it, and a parameter annotated
+    `Int` beside a `False` default is genuinely an int.
+
+    The function is resolved through `_analysis_funcs`, the same
+    plain-uniquely-named-def table the return-type proofs use, so an overload
+    set or a method simply answers False and keeps its previous formatting.
+    """
+    _cf = _as_str(getattr(gen, 'current_func_name', '') or '')
+    if not _cf or not name:
+        return False
+    _fd = (getattr(gen, '_analysis_funcs', None) or {}).get(_cf)
+    if _fd is None:
+        return False
+    _dflts = getattr(_fd, 'param_defaults', None) or {}
+    _d = _dflts.get(name)
+    if not isinstance(_d, BoolLiteral):
+        return False
+    for _p in (getattr(_fd, 'params', None) or []):
+        if isinstance(_p, (tuple, list)) and len(_p) > 1 and _as_str(_p[0]) == name:
+            return _p[1] is None
     return False
 
 
@@ -834,6 +881,11 @@ def is_python_bool_expr(gen, node) -> bool:
         return True
     if isinstance(node, IdentExpr) and bool_param_in_scope(gen, _as_str(node.name)):
         return True
+    if isinstance(node, IdentExpr) and bool_default_param_in_scope(gen, _as_str(node.name)):
+        # `def f(*, verbose=False)` + `print(verbose)`: the padded default IS
+        # a bool, though the parameter's slot is a plain word. See the
+        # predicate's own docstring.
+        return True
     # A bare-imported module global whose defining value is a Python bool
     # (`from helper import FLAG` with `FLAG = True`). Its accessor is a C
     # `int`, so the bool-ness is recorded beside it. A same-named LOCAL
@@ -856,6 +908,17 @@ def is_python_bool_expr(gen, node) -> bool:
     if isinstance(node, MemberExpr):
         return _is_python_bool_field(gen, node)
     if isinstance(node, CallExpr):
+        # `bool(x)` IS a Python bool value, whatever x is: `print(bool(-1))`
+        # must say `True`, not the integer 1 the C `int` result otherwise
+        # prints as (params/33's `bool(get_count(3))`). The builtin is
+        # checked before the recorded-return arm below because its own
+        # symbol returns the plain `int` this predicate exists to see
+        # through; a module that shadows the name with its own `def bool`
+        # keeps whatever that definition's return says.
+        if (isinstance(node.func, IdentExpr) and node.func.name == 'bool'
+                and not gen._locally_binds_name('bool')
+                and 'bool' not in getattr(gen, 'imported_symbols', ())):
+            return True
         # The read of a boxed (nested-def captured) local: `__mojo_box_get_i64(n)`
         # holds the bool iff `n` was bound to one (`_record_bool_valued` looks
         # through the `__mojo_box_new_i64(...)` of the first binding).
