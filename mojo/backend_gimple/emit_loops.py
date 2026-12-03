@@ -2864,7 +2864,20 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
             # answer what it is. The plain read leaves the int bare, where 0 is
             # also the NULL/None word (containers/05). Every consumer of a loop
             # target already dispatches by this mark.
-            elem64 = gen._rt_call('int64_t', 'mojo_list_get_boxed_tagged', [f"{list_ptr}", idx_t])
+            #
+            # EXCEPT a list this compile recorded as holding CALLABLES: an
+            # int slot there holds a FUNCTION POINTER (a lambda lowers to
+            # one), and boxing it as an integer VALUE handed the caller the
+            # box's address as the callee -- SIGBUS in `mojo_fnptr_call_N`
+            # (`apply_all(ops, 0, 0)` over a list of lambdas,
+            # funcs/07_lambda_in_list). The plain read leaves that word.
+            if (gen._container_callable_ret.get(_as_str(it_val))
+                    or gen._container_callable_ret.get(_as_str(list_ptr))):
+                elem64 = gen._rt_call('int64_t', 'mojo_list_get_boxed',
+                                      [f"{list_ptr}", idx_t])
+            else:
+                elem64 = gen._rt_call('int64_t', 'mojo_list_get_boxed_tagged',
+                                      [f"{list_ptr}", idx_t])
             # The loop TARGET is a new name, not a read of an existing one,
             # so it is the cname that the print/str resolution is keyed on
             # (gen._boxed_vals).

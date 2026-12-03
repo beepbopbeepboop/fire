@@ -1663,6 +1663,11 @@ static void _kinds_set_byte(MojoList *l, int64_t idx, char kind) {
     if (!r || !r->kinds) return;
     size_t li = (size_t)idx;
     if (!r->kinds[li] || r->kinds[li] == kind) return;
+    /* The slot's per-slot BOX (mojo_list_get_boxed's cache) holds the OLD
+     * kind and the old bits; a kind change must drop it, exactly as
+     * `_kinds_remove_byte` does. `xs[0] = 5` on a float slot used to leave
+     * the double box in place for every later read. */
+    if (r->boxes) r->boxes = NULL;
     if (r->owned != 0) {
         r->kinds[li] = kind;
         return;
@@ -2038,6 +2043,7 @@ int mojo_is_listiter(int64_t v)
 static int64_t _norm_idx(MojoList *l, int64_t i);
 
 static int64_t _slot_box_cached(MojoList *l, int64_t idx, char kind);
+static int _mojo_ptr_shaped(int64_t addr);
 
 int64_t mojo_list_get_boxed(MojoList *l, int64_t i)
 {
@@ -2131,8 +2137,22 @@ int64_t mojo_list_get_boxed_tagged(MojoList *l, int64_t i)
     int64_t idx = _norm_idx(l, i);
     if (idx < 0 || idx >= l->len)
         return mojo_list_get_boxed(l, i);      /* raises IndexError */
-    if (mojo_list_slot_kind(l, idx) == 'i')
+    if (mojo_list_slot_kind(l, idx) == 'i') {
+        int64_t v = l->data[idx];
+        /* ...unless the word is ADDRESS-SHAPED, which an integer value in
+         * this runtime never is: an int slot legitimately holds a function
+         * pointer (a list of lambdas: `ops = [lambda a, b: a + b, ...]`),
+         * an `id()` token's payload or a container word, and boxing one
+         * handed the consumer the BOX as the value -- a lambda invoked
+         * through its box's address was a SIGBUS in `mojo_fnptr_call_N`
+         * (funcs/07_lambda_in_list). `_mojo_ptr_shaped` is the runtime's own
+         * shared half of "this word is a pointer, not an integer" (see
+         * mojo_boxed_is_str); the >2 GiB integer that also passes it keeps
+         * the bare word it has always had, which is the same known limit the
+         * int-key note records. */
+        if (_mojo_ptr_shaped(v)) return v;
         return _slot_box_cached(l, idx, 'v');
+    }
     return mojo_list_get_boxed(l, i);
 }
 
