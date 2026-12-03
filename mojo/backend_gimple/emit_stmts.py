@@ -917,6 +917,14 @@ def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
             gen._dict_val_types[tname] = gen._dict_val_types[v]
             if v in gen._dict_nested_val_types:
                 gen._dict_nested_val_types[tname] = gen._dict_nested_val_types[v]
+        # ...and the dict's KEY DOMAIN, which is the third piece of per-dict
+        # metadata and travels on exactly the same route: `d = {"a": 1}` records
+        # the domain on the LITERAL's temp, and without this carry a later
+        # `d.keys()` sees no domain and reads the view through the
+        # runtime-kinded (boxed) accessors — correct, but not the answer the
+        # literal's own stores gave.
+        if gimple_ctypes.TypeLattice.is_dict(dst) and v in gen._dict_key_types:
+            gen._dict_key_types[tname] = gen._dict_key_types[v]
         # ...and the dict's RECORDED struct repr, which is the one piece of
         # per-dict metadata that is not a TYPE and so was left behind by every
         # arm above. It matters because it is not recoverable at the read:
@@ -958,6 +966,10 @@ def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
         gen._dict_val_types[tname] = gen._dict_val_types[v]
         if v in gen._dict_nested_val_types:
             gen._dict_nested_val_types[tname] = gen._dict_nested_val_types[v]
+    # The KEY DOMAIN on the same alias route (see the typed arm above): an
+    # `e = d` alias of a dict parameter must answer `.keys()` the way `d` does.
+    if v in gen._dict_key_types:
+        gen._dict_key_types[tname] = gen._dict_key_types[v]
     if v in gen._struct_field_owners:
         gen._struct_field_owners[tname] = list(gen._struct_field_owners[v])
     if tname in gen._actual_types:
@@ -977,6 +989,8 @@ def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
                 gen._dict_val_types[tname] = gen._dict_val_types[v]
                 if v in gen._dict_nested_val_types:
                     gen._dict_nested_val_types[tname] = gen._dict_nested_val_types[v]
+            if v in gen._dict_key_types:
+                gen._dict_key_types[tname] = gen._dict_key_types[v]
 
 
 
@@ -1097,6 +1111,12 @@ def _note_global_store_types(gen, tname: str, vtype: str, v: str,
             gen._dict_val_types[tname] = gen._dict_val_types[v]
             if v in gen._dict_nested_val_types:
                 gen._dict_nested_val_types[tname] = gen._dict_nested_val_types[v]
+        # ...and the KEY DOMAIN, for the same reason and by the same route: a
+        # later `d.keys()` reads the global back into a fresh temp
+        # (`_lower_IdentExpr` copies this entry onto it), and without it an
+        # int-keyed global would hand out text keys.
+        if v in gen._dict_key_types:
+            gen._dict_key_types[tname] = gen._dict_key_types[v]
     elif gimple_ctypes.TypeLattice.is_list(vtype):
         if v in gen._elem_types:
             _elem_put(gen, tname, gen._elem_types[v])
@@ -1395,6 +1415,11 @@ def _ost_opaque_dict_store(gen, obj_v: str, idx_v: str, vtype: str, v: str,
         _gjoined = _join_dict_store(gen, _as_str(target_obj.name), value_node, vtype)
         if _gjoined is not None:
             _note_global_dict_store(gen, target_obj, _gjoined)
+        # ...and the KEY DOMAIN, on the same route: the receiver reads back as a
+        # boxed word, so the only name a later `d.keys()` can find is the
+        # global's. `it`/`idx_v` are the key operand's pre-conversion type and
+        # value, which is what the domain is decided from.
+        gen._join_dict_key(_as_str(target_obj.name), None, it, idx_v)
 
 
 def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
@@ -2957,6 +2982,11 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 _joined_vt = _join_dict_store(gen, obj_v, node.value, vtype)
                 if _joined_vt is not None:
                     _note_global_dict_store(gen, node.target.obj, _joined_vt)
+                # ...and the KEY DOMAIN, from the key operand's own lowered
+                # type/value (`it`/`idx_v`), before the conversion below turns
+                # both into a `char *`. A later `d.keys()`/`sorted(d)` types its
+                # list from this.
+                gen._join_dict_key(obj_v, node.target.index, it, idx_v)
             # dict[key] = val → mojo_dict_set_str_* (key coerced via
             # _char_to_cstr, the single dict-key-to-string conversion
             # used by both read and write sides — see its docstring).

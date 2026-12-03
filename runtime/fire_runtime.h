@@ -1565,6 +1565,27 @@ typedef struct {
                      * The dict's one recorded function (val_repr) describes kind-5
                      * slots only, so a second struct type otherwise had no repr at
                      * all and printed its address. NULL everywhere else. */
+    void    *keyobj;  /* A CONTAINER key's OBJECT — the tuple, as an owned
+                     * `MojoList *` — for the slots whose key is a tuple
+                     * (`d[(0, 0)] = ...`). `key` stays the entry's IDENTITY: the
+                     * `T1...` content key that is hashed, strcmp'd and rendered
+                     * by `_slot_key`, so `_dict_find_k`/`_slot_key` and every
+                     * probe keep working exactly as they did. This is the OBJECT
+                     * half, which only `keys()`/`items()` (and so iteration over
+                     * them, a sort, and a repr) hand out — CPython's views yield
+                     * key OBJECTS, and a tuple key rendered from its content key
+                     * was the `T1100032...` string (containers/16).
+                     *
+                     * OWNED by the slot, and a COPY of what the store was
+                     * given (`_dict_note_key_object`): the store's operand is
+                     * the caller's tuple — a literal, or a variable the program
+                     * still uses (`key = (2, 3); d[key] = v`) — so taking that
+                     * pointer would free the program's own tuple with the slot.
+                     * Freed with the slot by `_slot_free_key` and carried whole
+                     * by grow/copy/merge, like every other slot field. NULL for
+                     * every non-container key, which is every key that is not a
+                     * tuple: a list/dict/set key raises `unhashable type` in
+                     * `mojo_dict_key_for` before it can reach a slot. */
 } _DictSlot;
 
 /* Value-kind tags for _DictSlot.kind. Kept in the header so generated code

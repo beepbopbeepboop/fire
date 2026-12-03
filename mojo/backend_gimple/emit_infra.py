@@ -95,6 +95,7 @@ from mojo.middle.stmts_shared import _annotation_container_elem_type, _iter_ast
 from mojo.middle.loops_shared import (
     _emit_starred_slot_list, _single_loop_target_name, starred_slot_index,
     starred_slot_name, loop_elem_needs_kinded_read, enumerate_start_node,
+    _tuple_unpack_slot_elems,
 )
 
 # Separator for `function_calls`' `name<sep>index` composite strings — see
@@ -780,6 +781,11 @@ def _reset_func(gen, body: list = None, params: list = None,
     # `_collect_return_elems`).
     gen._dict_items_val_elems: dict[str, str] = {}
     gen._dict_items_int_keys: set = set()
+    # ...and the third pair shape: an items list whose KEY domain is a runtime
+    # fact (mixed stores, a tuple key). Slot 0 is then an int64_t word read
+    # boxed, exactly as the int-keyed set above reads an integer, because the
+    # runtime's pair kinds row says what each slot 0 holds.
+    gen._dict_items_mixed_keys: set = set()
     gen._dict_item_int_key_vars: set = set()
     gen._int_key_loop_vars: set = set()
     gen._tuple_slot_types: dict[str, list] = {}
@@ -985,6 +991,11 @@ def _reset_func(gen, body: list = None, params: list = None,
         **{k: v for k, v in gen._global_dict_val_types.items()
            if k not in _reset_locally_bound},
     }  # dict var → value C type
+    # dict var/temp → its KEY DOMAIN (`int`/`str`/`mixed`, absent = `str`) —
+    # see the field's comment in gimple_codegen.py. Reset with the value table
+    # beside it, and for the same reason: local names recycle, so a domain this
+    # function never recorded must not be inherited from another one.
+    gen._dict_key_types:  dict[str, str]   = {}
     # dict var/temp → the value C type of the dicts held AS this dict's
     # values (one nesting level down); mirrors _nested_elem_types for lists.
     gen._dict_nested_val_types: dict[str, str] = {}
@@ -1140,6 +1151,7 @@ class FuncState:
         self.fs_nested_elem_types: dict = {}
         self.fs_dict_items_val_elems: dict = {}
         self.fs_dict_items_int_keys: set = set()
+        self.fs_dict_items_mixed_keys: set = set()
         self.fs_dict_item_int_key_vars: set = set()
         self.fs_int_key_loop_vars: set = set()
         self.fs_tuple_slot_types: dict = {}
@@ -1169,6 +1181,7 @@ class FuncState:
         self.fs_none_only_names: object = None
         self.fs_flow_none_state: object = None
         self.fs_dict_val_types: dict = {}
+        self.fs_dict_key_types: dict = {}
         self.fs_dict_nested_val_types: dict = {}
         self.fs_struct_layout: dict = {}
         self.fs_layout_hint: str = ''
@@ -1264,6 +1277,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_nested_elem_types = gen._nested_elem_types
     st.fs_dict_items_val_elems = gen._dict_items_val_elems
     st.fs_dict_items_int_keys = gen._dict_items_int_keys
+    st.fs_dict_items_mixed_keys = gen._dict_items_mixed_keys
     st.fs_dict_item_int_key_vars = gen._dict_item_int_key_vars
     st.fs_int_key_loop_vars = gen._int_key_loop_vars
     st.fs_tuple_slot_types = gen._tuple_slot_types
@@ -1293,6 +1307,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_none_only_names = gen._none_only_names
     st.fs_flow_none_state = dict(gen._flow_none_state or {})
     st.fs_dict_val_types = gen._dict_val_types
+    st.fs_dict_key_types = gen._dict_key_types
     st.fs_dict_nested_val_types = gen._dict_nested_val_types
     st.fs_struct_layout = gen._struct_layout
     st.fs_layout_hint = gen._layout_hint
@@ -1398,6 +1413,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._nested_elem_types = st.fs_nested_elem_types
     gen._dict_items_val_elems = st.fs_dict_items_val_elems
     gen._dict_items_int_keys = st.fs_dict_items_int_keys
+    gen._dict_items_mixed_keys = st.fs_dict_items_mixed_keys
     gen._dict_item_int_key_vars = st.fs_dict_item_int_key_vars
     gen._int_key_loop_vars = st.fs_int_key_loop_vars
     gen._tuple_slot_types = st.fs_tuple_slot_types
@@ -1427,6 +1443,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._none_only_names = st.fs_none_only_names
     gen._flow_none_state = dict(st.fs_flow_none_state or {})
     gen._dict_val_types = st.fs_dict_val_types
+    gen._dict_key_types = st.fs_dict_key_types
     gen._dict_nested_val_types = st.fs_dict_nested_val_types
     gen._struct_layout = st.fs_struct_layout
     gen._layout_hint = st.fs_layout_hint
@@ -2953,7 +2970,7 @@ def _dict_val_is_known(gen, name: str) -> bool:
 
 
 def _copy_dict_metadata(gen, dst: str, src: str) -> None:
-    """Carry a copied dict's VALUE type and recorded struct repr to `dst`.
+    """Carry a copied dict's VALUE type, KEY domain and recorded struct repr to `dst`.
 
     The same argument `mojo_list_copy` makes for `mojo_list_inherit_kinds`, and
     it is the same two properties: a copy holds the same values, so it has to
@@ -2982,6 +2999,135 @@ def _copy_dict_metadata(gen, dst: str, src: str) -> None:
     _vr = gen._dict_val_repr.get(src)
     if _vr:
         gen._dict_val_repr[dst] = _vr
+    _kt = gen._dict_key_types.get(src)
+    if _kt:
+        gen._dict_key_types[dst] = _kt
+
+
+# ── The dict KEY DOMAIN ────────────────────────────────────────────────────
+# Which KIND of key a dict holds, as far as this compile can tell. Three
+# markers, plus absence meaning `mixed` (see `_dict_key_of`):
+#
+#   _DICT_KEY_INT_MARKER    every key store was a proven integer word (or an
+#                           integral float literal), so `keys()` hands out
+#                           integers and can be typed `int64_t` outright;
+#   _DICT_KEY_STR_MARKER    every key store was a string: `keys()` stays
+#                           `char *`, exactly as it always was;
+#   _DICT_KEY_MIXED_MARKER  the stores disagree, the key is something whose
+#                           domain only the runtime knows (an untyped word, a
+#                           non-integral float, a tuple), or NOBODY recorded a
+#                           store at all — a dict that crossed a function
+#                           boundary. `keys()` is then a RUNTIME-KINDED list —
+#                           `int64_t` plus `_word_mark_slot_kinds` — because
+#                           the runtime records a per-slot kinds row on every
+#                           key view (`mojo_dict_keys`).
+#
+# `char *` is only ever claimed from EVIDENCE, never by default. A key list
+# typed `char *` whose slots are integers is a SIGSEGV (an integer read as a
+# string pointer: `gimple_dict_key_computed_reaches_every_dict_consumer`), while
+# the runtime-kinded answer is correct for every domain — the row says what each
+# slot holds, so a str key still reads as its string and an int key as its
+# integer. That asymmetry is why the unknown case is `mixed` and not `str`.
+_DICT_KEY_INT_MARKER = 'int'
+_DICT_KEY_STR_MARKER = 'str'
+_DICT_KEY_MIXED_MARKER = 'mixed'
+
+
+def _dict_key_of(gen, name: str) -> str:
+    """The KEY DOMAIN of dict `name`: `int`, `str` or `mixed`.
+
+    Three sources, in order:
+    1. the stores this compile watched (`_dict_key_types`, written by
+       `_join_dict_key` / `_merge_dict_key_domain`);
+    2. an annotated `Dict[Int, V]` NAME (`gen._int_keyed_dicts`) — the existing
+       whole-function analysis, and the only evidence there is for a dict this
+       function never stores into (a parameter). It is what `for k in d` and
+       `for k, v in d.items()` already consult; a `d.keys()` on the same name
+       must not disagree with them about what a key IS. The table wins where
+       both speak: a store this compile saw is the stronger fact (an annotated
+       `Dict[Int, V]` that really holds a non-canonical str key is `mixed`).
+    3. otherwise `mixed` — "only the runtime knows". That is the answer for a
+       dict whose stores this function never saw (a parameter with no
+       annotation, a call result), and it is a RUNTIME-KINDED list rather than
+       a `char *` one on purpose: the runtime's per-slot kinds row describes
+       every domain correctly, while a `char *` claim about integer slots is a
+       SIGSEGV.
+
+    See the marker block above."""
+    _k = gen._dict_key_types.get(name)
+    if _k:
+        return _k
+    if name in getattr(gen, '_int_keyed_dicts', ()):
+        return _DICT_KEY_INT_MARKER
+    return _DICT_KEY_MIXED_MARKER
+
+
+def _dict_key_int(gen, name: str) -> bool:
+    """True when the dict's keys are provably integers, so `keys()`/`items()`
+    can be typed `int64_t` with no per-slot kinds row to consult."""
+    return _dict_key_of(gen, name) == _DICT_KEY_INT_MARKER
+
+
+def _dict_key_runtime_kinded(gen, name: str) -> bool:
+    """True when the dict's key domain is only a RUNTIME fact (mixed stores, an
+    untyped key word, a float, a tuple key). The list `keys()`/`items()` builds
+    then carries a per-slot kinds row, and every element read must go through
+    the boxed accessor — the same rule `_dict_val_mixed` applies to values."""
+    return _dict_key_of(gen, name) == _DICT_KEY_MIXED_MARKER
+
+
+def _merge_dict_key_domain(gen, dst: str, src: str) -> None:
+    """Join `src`'s recorded KEY DOMAIN into `dst`'s.
+
+    For the dict-to-dict operations where no key OPERAND exists at the store
+    site — `d.update(other)`, `d | other`, and the multi-clause dict
+    comprehension's `mojo_dict_update` merge — so there is nothing for
+    `_join_dict_key` to classify. Without it, `d = {}; d.update(int_keyed)`
+    would leave `d` on the `mixed` default and `.keys()` on `d` would hand out
+    a runtime-kinded view — correct, but the entries' own integer/str domain is
+    a fact this compile HAS seen, so it is recorded rather than given up on.
+
+    A join, not an assignment: the destination may already have recorded a
+    different domain of its own, and two disagreeing domains are `mixed`.
+    """
+    _k = gen._dict_key_types.get(src)
+    if not _k:
+        return
+    _prev = gen._dict_key_types.get(dst)
+    if _prev is None or _prev == _k:
+        gen._dict_key_types[dst] = _k
+    else:
+        gen._dict_key_types[dst] = _DICT_KEY_MIXED_MARKER
+
+
+def _dict_key_list_elem(gen, name: str) -> tuple[str, bool]:
+    """The C element type a KEY VIEW of dict `name` must be recorded with, and
+    whether it needs the runtime-kinded marker: `(elem_ctype, slot_kinded)`.
+
+    `('char *', False)` — the answer only for a dict whose every observed key
+    store was a string. Anything less certain is `int64_t` + the runtime-kinded
+    marker, because that reading is correct for every domain and a `char *`
+    claim about integer slots is a SIGSEGV.
+
+    `('int64_t', False)` for a dict whose every key store was a proven integer:
+    the list really does hold integers, and no kinds row is needed.
+    `('int64_t', True)` when the domain is a runtime fact (mixed stores, an
+    untyped key word, a float, a tuple key, or no observed store at all): the
+    runtime records a per-slot kinds row on every key view, so the element must
+    be read boxed and the temp marked `_word_mark_slot_kinds` — the same
+    convention `_ldm_values`' mixed case uses for values.
+
+    This is the codegen half of the change that makes `d.keys()` hand back key
+    OBJECTS; the runtime half alone SIGSEGV'd a loop that read an integer key as
+    a `char *` (`gimple_dict_key_computed_reaches_every_dict_consumer`). One
+    helper rather than one per call site (`keys`, `items`, `sorted(d)`), so the
+    three cannot type the same dict's key list three ways."""
+    _d = _dict_key_of(gen, name)
+    if _d == _DICT_KEY_INT_MARKER:
+        return 'int64_t', False
+    if _d == _DICT_KEY_MIXED_MARKER:
+        return 'int64_t', True
+    return 'char *', False
 
 
 _CAST_ONLY_RE = re.compile(r'^\(\s*[A-Za-z_][A-Za-z0-9_ ]*\*?\s*\)\s*\(?\s*'
@@ -8992,15 +9138,15 @@ def _compr_list_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
                               or _as_str(_iv) in gen._dict_items_val_elems
                               or (slot_types is None
                                   and _iv not in gen._nested_elem_types))
-        slot_elems = []
-        for i, vn in enumerate(var_names):
-            if is_dict_items:
-                se = 'char *' if i == 0 else (value_elem or 'int64_t')
-            elif slot_types is not None and i < len(slot_types):
-                se = slot_types[i]
-            else:
-                se = pair_elem
-            slot_elems.append(se)
+        # The per-slot C types, from the ONE shared rule `_gen_for_list` uses
+        # (`loops_shared._tuple_unpack_slot_elems`) rather than a copy of it:
+        # this arm had its own hand-rolled version, and it drifted the moment
+        # `d.items()` started handing out key OBJECTS — slot 0 stayed `char *`
+        # for an integer or tuple key, so the key word was read as a string
+        # pointer (`flow/29_dict_comprehension`: a SIGSEGV in
+        # `mojo_dict_set_word`'s key probe). Two implementations of one rule is
+        # exactly how that happens, so there is one now.
+        slot_elems = _tuple_unpack_slot_elems(gen, _iv, len(var_names))
 
         def _declare_target_name(vn, se):
             # A parenthesized slot is not itself a variable — recurse so

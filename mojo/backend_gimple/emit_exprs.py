@@ -897,6 +897,12 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # dispatches d["key"] to mojo_dict_get_str — see BUG-2026-044.
     if name in gen._dict_val_types:
         gen._dict_val_types[t] = gen._dict_val_types[name]
+    # ...and the KEY domain, on the same route and for the same reason: a
+    # module-scope dict reads back into a fresh temp, so `d.keys()` in a later
+    # statement would see no domain and hand out text keys for a dict whose
+    # slots are integers.
+    if name in gen._dict_key_types:
+        gen._dict_key_types[t] = gen._dict_key_types[name]
     if name in gen._dict_nested_val_types:
         gen._dict_nested_val_types[t] = gen._dict_nested_val_types[name]
     # Same for the list element type of a boxed MojoList * global:
@@ -8997,6 +9003,101 @@ def _provably_int_word(gen, el, ev: str) -> bool:
     return gen._word_is_int_word(ev)
 
 
+# ── The dict KEY DOMAIN, store side (see gimple_codegen's `_dict_key_types`) ─
+
+def _float_key_is_integral(key_node) -> bool:
+    """Is this FLOAT key operand a literal whose value is a whole number?
+
+    `d[1.0]` and `d[1]` are one key in Python, and the runtime's
+    `mojo_double_key_str` renders an integral float as the integer's decimal for
+    exactly that reason, so such a store lands in the dict's INTEGER key domain
+    (`_canon_int` normalises it). `d[1.5]` stays a string key. Only a literal
+    can be decided here; any other float expression is 'mixed'.
+
+    The range guard is what keeps `int(v)` total: it raises on an infinity and
+    on a NaN, and this code runs inside the compiler's own lowering where a
+    raise is a failed compile.
+    """
+    v = None
+    if isinstance(key_node, FloatLiteral):
+        v = _as_floatlit_node(key_node).value
+    elif (isinstance(key_node, UnaryOp) and _as_str(key_node.op) == '-'
+            and isinstance(key_node.operand, FloatLiteral)):
+        v = -_as_floatlit_node(key_node.operand).value
+    if v is None or not (v == v and -9.0e18 < v < 9.0e18):
+        return False
+    return v == int(v)
+
+
+def _dict_key_store_kind(gen, key_node, ktype: str, kname: str = '') -> str:
+    """The KEY DOMAIN one store into a dict contributes: `int`, `str`, `mixed`,
+    or '' when this store says nothing about it.
+
+    `ktype`/`kname` are the key operand's LOWERED C type and value, taken
+    BEFORE `_emit_dict_pair_store`'s conversion chain rewrites them to a `char *`
+    — after that the domain is unrecoverable, which is why this is asked at the
+    store site and not at the runtime call.
+
+    The three answers are not symmetric, so the '' arm matters:
+    * `int` — a proven integer word, or an integral float literal. `keys()` can
+      be typed `int64_t` outright, with no per-slot kinds row.
+    * `str` — a str/bytes operand. `keys()` stays `char *`, unchanged.
+    * `mixed` — the domain is a RUNTIME fact: an untyped word (`d[i]` where `i`
+      came from a `for` target, so nothing proved it an integer), a
+      non-integral float, the `None` key, or a CONTAINER key (the tuple OBJECT,
+      which the runtime records under kind 'l'). `keys()` is then a
+      runtime-kinded list, and the runtime's per-slot kinds row is what every
+      reader consults.
+    * '' — this store says nothing (a key of a type none of the above names: a
+      struct pointer, which the runtime files as a plain text key). Recording
+      nothing keeps the dict on the `str` answer it has always had, which is
+      the honest and the safe one: `str` is the DEFAULT (see
+      `ginf._dict_key_of`), so silence cannot change any reader's C type.
+    """
+    t = _as_str(ktype)
+    TL = gimple_ctypes.TypeLattice
+    if TL.is_bytes(t) or TL.is_cstr(t) or TL.is_str(t):
+        return ginf._DICT_KEY_STR_MARKER
+    if _is_none_literal(key_node):
+        return ginf._DICT_KEY_MIXED_MARKER
+    if TL.is_int_word_or_bool(t):
+        return (ginf._DICT_KEY_INT_MARKER
+                if _provably_int_word(gen, key_node, kname)
+                else ginf._DICT_KEY_MIXED_MARKER)
+    if TL.is_double(t) or TL.is_c_float(t):
+        return (ginf._DICT_KEY_INT_MARKER
+                if _float_key_is_integral(key_node)
+                else ginf._DICT_KEY_MIXED_MARKER)
+    if TL.is_list(t) or TL.is_set(t) or TL.is_dict(t):
+        return ginf._DICT_KEY_MIXED_MARKER
+    return ''
+
+
+def _join_dict_key(gen, name: str, key_node, ktype: str, kname: str = '') -> str:
+    """Record a dict store's KEY DOMAIN under `name`, joined with what is
+    already recorded. The ONE store-side writer for it, beside
+    `_join_dict_store` (which does the same for the value type), so a store
+    cannot update one half and leave the other stale.
+
+    The join is what makes `mixed` mean what it says: two stores that agree
+    keep their answer, two that disagree make the domain a runtime fact, and a
+    dict that later stores a str key after an int one is `mixed` rather than
+    whichever came last. Returns the recorded marker, or '' when this store
+    said nothing.
+    """
+    if not name:
+        return ''
+    _k = _dict_key_store_kind(gen, key_node, ktype, kname)
+    if not _k:
+        return ''
+    _prev = gen._dict_key_types.get(name)
+    if _prev is None or _prev == _k:
+        gen._dict_key_types[name] = _k
+        return _k
+    gen._dict_key_types[name] = ginf._DICT_KEY_MIXED_MARKER
+    return ginf._DICT_KEY_MIXED_MARKER
+
+
 def _literal_needs_kinds(gen, elem: str, kinds: str, lowered: list = None, is_tuple=False) -> bool:
     """Whether a list/tuple LITERAL must record `mojo_list_set_kinds`.
 
@@ -9196,6 +9297,11 @@ def _lower_dict_literal(gen, node: gimple_ctypes.DictExpr) -> tuple[str, str]:
         # the literal reads it with the right accessor.
         if _sv_raw in gen._dict_val_types:
             gen._dict_val_types[t] = gen._dict_val_types[_sv_raw]
+        # ...and its KEY DOMAIN, on the same terms: a spread of an int-keyed
+        # dict makes this literal int-keyed, and `.keys()` on the literal must
+        # say so or it would hand out text keys for integer slots.
+        if _sv_raw in gen._dict_key_types:
+            gen._dict_key_types[t] = gen._dict_key_types[_sv_raw]
     gen._note_fresh_result(t)
     return 'MojoDict *', t
 
@@ -9210,11 +9316,21 @@ def _emit_dict_pair_store(gen, t: str, key_expr, val_expr) -> None:
     argparse.py's real `text % dict(prog=self._prog)` shape through it.
     Single source of truth for key coercion + per-type setter dispatch."""
     if _is_none_literal(key_expr):
+        # The None KEY domain (`d[None] = v`): keys() yields the None box, and
+        # the domain is a runtime fact, so record it as such.
+        _join_dict_key(gen, t, key_expr, 'int64_t', '')
         vt, vv = gen.lower_expr(val_expr)
         ginf.emit_dict_none_key_store(gen, t, vt, vv, val_expr)
         return
     kt, kv = gen.lower_expr(key_expr)
     vt, vv = gen.lower_expr(val_expr)
+    # The KEY DOMAIN this store contributes, taken from the key operand BEFORE
+    # the conversion chain below rewrites `kt`/`kv` into a `char *`: after the
+    # chain an integer key and a string key are the same C type, which is
+    # exactly the information `keys()` needs and cannot recover (see
+    # `_dict_key_store_kind`).
+    _key_domain_type = _as_str(kt)
+    _key_domain_val = _as_str(kv)
     # A bytes key is its OWN key domain in the runtime (see `_DictSlot.keykind`).
     # Decided from the key's lowered type BEFORE the conversion chain below,
     # because two of those arms re-type `kt` and one of them is this one.
@@ -9375,6 +9491,11 @@ def _emit_dict_pair_store(gen, t: str, key_expr, val_expr) -> None:
     # case to it changed no generated text — the raw emit this arm used for a
     # non-container key and `_emit_call` agree there.
     gen._emit_dict_int_value_store(t, kt, kv, vt, vv, val_expr)
+    # The KEY DOMAIN this pair contributes, through the one store-side writer —
+    # read by `.keys()`/`.items()`/`sorted(<dict>)` to type the list they build
+    # (see `_dict_key_store_kind`). Recorded from the PRE-conversion operand
+    # type/value captured at the top of this function.
+    _join_dict_key(gen, t, key_expr, _key_domain_type, _key_domain_val)
     # The value's LOWERED ctype, for the caller that has to record it as the
     # dict's value kind (`_ldm_update`'s `d.update(g=...)` arm, through the one
     # store-side writer `_join_dict_store`). Ignored by the literal and

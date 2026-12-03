@@ -2687,6 +2687,26 @@ class GimpleGen:
         self._nested_elem_types: dict[str, str] = {}
         self._param_struct_types: dict[str, str] = {}
         self._dict_val_types: dict[str, str] = {}
+        # Per dict C name, its KEY DOMAIN — which of `int`, `str`, `mixed` its
+        # keys are. Absent means `mixed`, i.e. "only the runtime knows": a dict
+        # this function never stores into (a parameter, a call result) may hold
+        # any key domain, and the runtime-kinded reading is the one that is
+        # right for all of them.
+        #
+        # Why a table rather than the annotated-name set
+        # (`_int_keyed_dicts`): that set names an annotated `Dict[Int, V]`
+        # local or parameter, and the corpus's `squares = {}` + `squares[i] =
+        # i * i` is not annotated, so the only int-key knowledge this backend
+        # had did not cover it. The annotated set is still consulted — as a
+        # fallback for a name with no recorded store — by `ginf._dict_key_of`.
+        #
+        # Read by `_lower_dict_method`'s `keys`/`items` arms and by
+        # `sorted(<dict>)` to type the list a key view builds. `char *` is only
+        # claimed when every store this compile saw was a string: a `char *`
+        # key list whose slots are integers is a SIGSEGV (an integer read as a
+        # string pointer, `gimple_dict_key_computed_reaches_every_dict_consumer`),
+        # while the runtime-kinded answer is right for every domain.
+        self._dict_key_types: dict[str, str] = {}
         # Per dict C name, the `_mojo_elem_repr_<Struct>` shim its `kind == 5`
         # slots are rendered with — or '' once that dict has been seen to hold
         # values the one function cannot render (a second struct type, or a
@@ -6421,6 +6441,8 @@ class GimpleGen:
         return gex._emit_dict_pair_store(self, t, key_expr, val_expr)
     def _join_dict_store(self, key: str, value_node, vtype: str):
         return gst._join_dict_store(self, key, value_node, vtype)
+    def _join_dict_key(self, key: str, key_node, ktype: str, kname: str = ''):
+        return gex._join_dict_key(self, key, key_node, ktype, kname)
     def _future_done_callback_kind_tag(self, cb_ctype: str) -> int:
         return ggc._future_done_callback_kind_tag(cb_ctype)
     def _lower_generator_next(self, av: str, api: dict) -> tuple[str, str]:

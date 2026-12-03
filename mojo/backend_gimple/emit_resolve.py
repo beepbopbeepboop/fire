@@ -5857,6 +5857,10 @@ def _gen_compr_append(gen, node: gimple_ctypes.Comprehension, gen0, res: str,
         # consumers key it (`d[k]` / `d.get(k)` read `_dict_val_types`).
         if _iv_raw in gen._dict_val_types:
             gen._dict_val_types[res] = gen._dict_val_types[_iv_raw]
+        # ...and the inner comprehension's KEY DOMAIN, on the same route: the
+        # merge carries the entries' keykind/key objects at run time, and this
+        # is what makes a later `.keys()` on the result read them as objects.
+        ginf._merge_dict_key_domain(gen, res, _iv_raw)
         return
 
     if node.kind == 'list' or node.kind == 'generator':

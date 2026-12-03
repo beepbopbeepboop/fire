@@ -7705,7 +7705,10 @@ def _lower_next_iter_container(gen, node: gimple_ctypes.CallExpr) -> tuple[str, 
         src = av
     result = gen._new_temp(elem)
     if _dict_items_val is not None:
-        gen._tuple_slot_types[result] = ['char *', _dict_items_val]
+        # Slot 0 is the key OBJECT, so its type is the dict's key domain — not
+        # the `char *` this recorded unconditionally (`_dict_key_list_elem`).
+        _dik, _ = ginf._dict_key_list_elem(gen, av)
+        gen._tuple_slot_types[result] = [_dik, _dict_items_val]
     n_t = gen._rt_call('int64_t', 'mojo_list_len', [f"{src}"])
     zero = gen._new_val('int64_t', "(int64_t)0")
     have = gen._cmp(n_t, '>', zero)
@@ -8550,6 +8553,14 @@ def _lower_builtin_sorted_keyed(gen, node, arg0, key_expr, reverse: bool):
     # d.items()` does.
     if av in gen._dict_items_val_elems:
         gen._dict_items_val_elems[res] = gen._dict_items_val_elems[av]
+    # ...and the KEY half of the pair shape, on the same route: slot 0's
+    # accessor is decided from these two sets (`_tuple_unpack_slot_elems`), so
+    # a keyed sort of an int- or tuple-keyed `.items()` list must carry them or
+    # the unpack reads an integer key as a `char *`.
+    if av in gen._dict_items_int_keys:
+        gen._dict_items_int_keys.add(res)
+    if av in gen._dict_items_mixed_keys:
+        gen._dict_items_mixed_keys.add(res)
     if av in gen._nested_elem_types:
         gen._nested_elem_types[res] = gen._nested_elem_types[av]
     return 'MojoList *', res
@@ -8715,6 +8726,15 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
         if _siv in ('mixed', 'mixedbox'):
             _siv = 'int64_t'
         gen._dict_items_val_elems[t] = _siv or 'int64_t'
+        # ...and the KEY half, which `mojo_dict_items` now records per pair
+        # (integer / None / tuple objects beside str). The pair walkers ask
+        # these two sets for slot 0's accessor, so leaving them unset here
+        # would type an integer or tuple key as `char *` — the SIGSEGV shape
+        # the whole change exists to avoid.
+        if ginf._dict_key_int(gen, ov_v) or ginf._dict_key_int(gen, ov_c):
+            gen._dict_items_int_keys.add(t)
+        elif ginf._dict_key_runtime_kinded(gen, ov_v) or ginf._dict_key_runtime_kinded(gen, ov_c):
+            gen._dict_items_mixed_keys.add(t)
         return 'MojoList *', t
 
     at, av = gen.lower_expr(arg0)
@@ -8744,7 +8764,15 @@ def _lower_builtin_sorted(gen, node: gimple_ctypes.CallExpr,
         return 'MojoList *', t
     if gimple_ctypes.TypeLattice.is_dict(at):
         t = gen._call_expr('MojoList *', 'mojo_dict_sorted_keys', [(at, av)])
-        _elem_put(gen, t, 'char *')
+        # `sorted(d)` is `sorted(d.keys())`, so it takes the same key-domain
+        # element type `_lower_dict_method`'s `keys` arm records — the runtime
+        # half (`mojo_dict_sorted_keys` → `mojo_list_sorted_str`) already
+        # orders by the per-slot kinds row, and this is what makes the RESULT
+        # readable as the objects that row describes.
+        _ke, _kk = ginf._dict_key_list_elem(gen, av)
+        _elem_put(gen, t, _ke)
+        if _kk:
+            gen._word_mark_slot_kinds(t)
         return 'MojoList *', t
     if gimple_ctypes.TypeLattice.is_bytes(at):
         # Iterating `bytes` yields its INTEGERS, so `sorted(b'cba')` is

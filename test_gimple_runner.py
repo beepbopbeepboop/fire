@@ -11701,6 +11701,68 @@ main()
 """, "15\n15\n-1\nTrue\n15\nFalse\n7\nlit\n3000000003\n")
 
 
+    # `d.keys()`/`d.items()` hand back key OBJECTS, not their text spelling —
+    # CPython's view contract, and the last thing the int-key/tuple-key domain
+    # was missing (`tools/pydiff_corpus/containers/15`, `/16`). Three shapes,
+    # because each one is a different producer in the runtime and a different
+    # element type in the codegen:
+    #
+    #  * an INTEGER key (`squares[i] = i * i`, no annotation anywhere) —
+    #    `sorted(d.keys())` used to sort the decimal SPELLINGS and print them
+    #    quoted (`['-1', '-2', '0', '1', '2', '3']`);
+    #  * a TUPLE key, which the slot keeps as an owned OBJECT beside its
+    #    content key — `sorted(d.keys())` used to print the `T1100032...`
+    #    content spelling, and `sorted(d.items())` sorted those spellings;
+    #  * a dict that CROSSED a function boundary, where no store was observed,
+    #    so the codegen can only say "the runtime knows" and the per-slot kinds
+    #    row must carry a str key's 'p' through a list typed `int64_t`.
+    #
+    # CPython is the oracle (no hand-written expectation to rot), and every
+    # line here was wrong before the change in exactly the way the comment
+    # says. `for k in d` is deliberately NOT in this case: dict ITERATION still
+    # goes through `mojo_dict_iter_key` and still yields the key's text, which
+    # is the next round's work (see bugs/CODEGEN_pydiff_containers.md).
+    test_gimple_matches_cpython("gimple_dict_views_yield_key_objects", """\
+def int_keyed() -> Int:
+    squares = {}
+    for i in range(-2, 4):
+        squares[i] = i * i
+    print(squares)
+    print(sorted(squares.keys()))
+    print(sorted(squares.values()))
+    print(sorted(squares.items())[0])
+    print(list(squares.keys()))
+    print(1.0 in squares, squares.get(2.0))
+    return len(squares.keys())
+
+def tuple_keyed() -> Int:
+    grid = {}
+    grid[(0, 0)] = "origin"
+    grid[(0, 1)] = "east"
+    grid[(1, 0)] = ""
+    grid[(-1, 0)] = 0
+    print(sorted(grid.keys()))
+    print(sorted(grid.items())[0])
+    for k in grid.keys():
+        print(k, k[0])
+    return len(grid.keys())
+
+def str_keyed(d) -> Int:
+    n = 0
+    for k in d.keys():
+        if k.startswith("a"):
+            n += 1
+    print(sorted(d.keys()))
+    print(sorted(d.items()))
+    return n
+
+def main():
+    print(int_keyed())
+    print(tuple_keyed())
+    print(str_keyed({"apple": 1, "bob": 2, "avocado": 3}))
+main()
+""")
+
     # SIGSEGV on the tree before, printing nothing at all: `i + 1` computed
     # from a large literal, `-1` (a negative word is outside the predicate's
     # window, so it is the ASSIGNMENT that must recognise it), a
