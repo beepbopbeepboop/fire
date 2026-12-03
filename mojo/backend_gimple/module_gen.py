@@ -2339,6 +2339,13 @@ def _emit_struct_method_prototypes(self, parts, struct_defs) -> None:
                 if _ell < len(param_ctypes) - 1:
                     param_ctypes = ['MojoList *' if c == '...' else c
                                     for c in param_ctypes]
+            # C TU: a callable parameter/return is the runtime's boxed word,
+            # never the cpp coroutine spelling (see the free-function
+            # prototype pass; a C++-only type in a C prototype is a hard
+            # "unknown type name 'std'" from gcc).
+            ret = gimple_ctypes.c_client_callable_ctype(ret)
+            param_ctypes = [gimple_ctypes.c_client_callable_ctype(_ct)
+                            for _ct in param_ctypes]
             ptypes = ', '.join(param_ctypes) if param_ctypes else 'void'
             parts.append(f"{ret} {mangled_name} ({ptypes});")
             # THE DECLARATION IS THE ABI FACT for every later call site in this
@@ -6937,6 +6944,8 @@ def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_de
         # missed even though the plain unpack's `pn` hashes correctly.
         if gimple_ctypes._params_have_vararg(fdef.params):
             param_ctypes = self._signature_ctypes(fdef.params, fdef, sentinel='MojoList *')
+            param_ctypes = [gimple_ctypes.c_client_callable_ctype(_ct)
+                            for _ct in param_ctypes]
             self.func_param_types[fdef.name] = [gimple_ctypes.c_client_callable_ctype(t) for t in self._signature_ctypes(fdef.params, fdef)]
             self._note_vararg_trailing_param_types(fdef)
         else:
@@ -6970,7 +6979,21 @@ def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_de
                             getattr(fdef, 'param_defaults', None) or {}))
                 else:
                     param_ctypes.append(self._param_ctype(pn, pt, fdef))
+            # This is a C translation unit: a callable-valued parameter is the
+            # runtime's boxed `int64_t` word here, never the cpp coroutine
+            # spelling. `emit_funcs` already maps the DEFINITION's parameter
+            # list through `c_client_callable_ctype`; without the same map on
+            # this prototype the two disagreed — and the C++-only type in a C
+            # prototype is a hard gcc error ("unknown type name 'std'"), which
+            # is exactly what the c-analyzer's `c_common/tables.py:192`
+            # (`write_table(..., _open=open, _get_writer=csv.writer)`) hit.
+            # The vararg branch above has always mapped its list; this plain
+            # branch did not. Stored as well as joined: call sites read
+            # `func_param_types`, and the C spelling is the ABI.
+            param_ctypes = [gimple_ctypes.c_client_callable_ctype(_ct)
+                            for _ct in param_ctypes]
             self.func_param_types[fdef.name] = param_ctypes
+        ret = gimple_ctypes.c_client_callable_ctype(ret)
         ptypes = ', '.join(param_ctypes) if param_ctypes else 'void'
         # Per-DEFINITION symbol from the up-front map, so this prototype and
         # the body gen_func emits agree one-for-one (including the `_<n>`
@@ -12664,6 +12687,13 @@ def _gmp_emit_closure_env_helpers(self, parts: list[str]) -> None:
                     ptypes_list.append(ci.inferred_params[pn])
                 else:
                     ptypes_list.append(self._param_ctype(pn, pt, node))
+            # A lifted closure is compiled into this C TU, so a
+            # callable-valued parameter/return is the boxed word there, never
+            # the cpp `std::function` spelling (see the free-function
+            # prototype pass).
+            ret = gimple_ctypes.c_client_callable_ctype(ret)
+            ptypes_list = [gimple_ctypes.c_client_callable_ctype(_ct)
+                           for _ct in ptypes_list]
             ptypes = ', '.join(ptypes_list) if ptypes_list else 'void'
             parts.append(f"{ret} {ci.lifted_name} ({ptypes});")
             if ci.is_re_sub_callback:
@@ -18628,6 +18658,9 @@ def gen_module_impl(self, stmts: list):
             if _hmsig is not None:
                 ret_type = _as_str(_hmsig[0])
                 param_ctypes = [_as_str(_p) for _p in (_hmsig[1] or [])]
+            ret_type = gimple_ctypes.c_client_callable_ctype(ret_type)
+            param_ctypes = [gimple_ctypes.c_client_callable_ctype(_ct)
+                            for _ct in param_ctypes]
             if any('...' in p for p in param_ctypes):
                 params_str = '...'
             else:
@@ -23078,6 +23111,11 @@ def gen_module_impl(self, stmts: list):
                             ptypes = ', '.join(_vt_parts)
                         else:
                             ptypes = 'void'
+                    # Same C-TU rule as every other prototype site: a
+                    # callable-valued trait method parameter is a boxed word
+                    # in C, not the cpp `std::function` spelling.
+                    ret = gimple_ctypes.c_client_callable_ctype(ret)
+                    ptypes = gimple_ctypes.c_client_sanitize_signature_text(ptypes)
                     lines.append(f"  {ret} (*{safe_mname}) ({ptypes});")
                 lines.append(f"}} {stmt.name}_vtable;")
                 func_parts.extend(lines)

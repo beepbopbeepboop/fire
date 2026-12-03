@@ -7939,6 +7939,58 @@ def compile_to_gimple_cached(mojo_src: str, do_imports: bool = False, filename: 
         _compile_cache)
 
 
+def _c_client_sanitize_c_text(text: str) -> str:
+    """Spell a C++-only callable type as the C runtime's boxed word in every
+    C SIGNATURE/FIELD this translation unit carries.
+
+    A callable-valued slot (a parameter whose default is a function, a
+    `lambda` value, a closure passed across a call) is `std::function<R(P...)>`
+    in cpp coroutine typing, but the C translation unit represents it as the
+    runtime's boxed `int64_t` word (`c_client_callable_ctype`). Most emitters
+    already apply that mapping, but the ones that do not — the free-function
+    prototype pass, a temp declared for an omitted callable default, a cast of
+    a stored callable word — used to leak the C++ spelling into the `.ci`:
+
+        c_common_tables_write_table_1cab62 (..., std::function<int64_t()>, ...)
+
+    which gcc rejects with `error: unknown type name 'std'`. This is the
+    boundary that makes the whole artifact correct regardless of which emitter
+    composed the text (`compile_to_gimple`, `compile_to_gimple_with_cpp`,
+    `compile_linked` and the parallel-frozen path all funnel through here).
+
+    PER LINE, and a line carrying a `"` is left alone. That is not
+    defensive noise: this compiler's OWN sources build the `std::function<...>`
+    spelling as string data (`mojo.middle.types.callable_ctype`), so a
+    whole-text rewrite would corrupt the `_slit_N` global of a compiled
+    `mojo/middle/types.py` and hand every runtime `callable_ctype` caller an
+    `int64_t` string. A C signature never contains a string literal (prototypes
+    and temp declarations have no defaults, and `#line` directives are
+    comments), so the line test is exact rather than a heuristic: the token
+    only appears in a string-literal line when it is DATA.
+
+    Idempotent and cheap when the token is absent (one `in` scan).
+    """
+    if not isinstance(text, str) or 'std::function<' not in text:
+        return text
+    import mojo.middle.types as _mtypes
+    # Index-based, like `_strip_duplicate_guards`' own line walk: a plain
+    # `for line in text.split('\n')` target can be re-typed to an integer on
+    # the self-hosted path, and both `in` tests below would then degrade to
+    # their "not found" answer — silently rewriting every line, string data
+    # included. `lines[i]` keeps the element a real string (proven shape).
+    lines = text.split('\n')
+    out = []
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        if 'std::function<' in line and '"' not in line:
+            line = _mtypes.c_client_sanitize_signature_text(line)
+        out.append(line)
+        i = i + 1
+    return '\n'.join(out)
+
+
 def compile_to_gimple(mojo_src: str, do_imports: bool = False, filename: str = "",
                       auto_gpu: bool = True) -> str:
     """Parse Mojo source and return a C string with __GIMPLE annotations.
@@ -7964,7 +8016,7 @@ def compile_to_gimple(mojo_src: str, do_imports: bool = False, filename: str = "
     result, _gen = _run_pipeline(mojo_src, do_imports=do_imports, filename=filename,
                                  auto_gpu=auto_gpu)
     _refuse_dropped_companion(result, _gen)
-    return result
+    return _c_client_sanitize_c_text(result)
 
 
 def compile_to_gimple_parallel_frozen(mojo_src: str, do_imports: bool = False,
@@ -7986,7 +8038,7 @@ def compile_to_gimple_parallel_frozen(mojo_src: str, do_imports: bool = False,
     result, _gen = _run_pipeline(mojo_src, do_imports=do_imports, filename=filename,
                                  auto_gpu=auto_gpu)
     _refuse_dropped_companion(result, _gen)
-    return result
+    return _c_client_sanitize_c_text(result)
 
 
 def _refuse_dropped_companion(code: str, gen) -> None:
@@ -8113,7 +8165,7 @@ def compile_to_gimple_with_cpp(mojo_src: str, do_imports: bool = False,
                                 auto_gpu=auto_gpu)
     if link_objects_out is not None:
         link_objects_out.extend(dict.fromkeys(gen._link_objects))
-    return c_code, gen.generated_cpp
+    return _c_client_sanitize_c_text(c_code), gen.generated_cpp
 
 
 def module_may_have_supported_generator(mojo_src: str, filename: str = "") -> bool:
@@ -8201,9 +8253,7 @@ def compile_linked(mojo_src: str, filename: str = "",
     # but the C translation unit (client.c) must spell it as the runtime's
     # boxed `int64_t` word. Sanitize any residual form at the C-emission
     # boundary so link-mode clients never see C++-only types in C output.
-    if 'std::function<' in code:
-        import mojo.middle.types as _mtypes
-        code = _mtypes.c_client_sanitize_signature_text(code)
+    code = _c_client_sanitize_c_text(code)
     return (code,
             list(dict.fromkeys(gen._link_dylibs)),
             list(dict.fromkeys(gen._link_objects)),

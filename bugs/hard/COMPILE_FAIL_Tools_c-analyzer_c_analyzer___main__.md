@@ -1,3 +1,137 @@
+## 2026-12-03 (round 13): no C++-only callable spelling in any C-emitting path
+
+The fresh-corpus build died with exactly one gcc error:
+`c_common/tables.py:192:104: error: unknown type name 'std'; did you mean
+'stdin'?`. The emitted C carried `std::function<int64_t()>` in FOUR places:
+the free-function prototype (`c_common_tables_write_table_1cab62 (..., 
+std::function<int64_t()>, ...)`), two call-site temps for an OMITTED callable
+default (`std::function<int64_t()> _t15;`), and their casts. `write_table`'s
+`_open=open` / `_get_writer=csv.writer` defaults type those parameters as
+callables; the cpp coroutine spelling is `std::function<...>`, the C ABI is
+the runtime's boxed `int64_t` word (`c_client_callable_ctype`).
+
+**Root cause, fixed in the emitters (module_gen.py).** The free-function
+prototype pass mapped with `c_client_callable_ctype` only in its VARARG branch;
+its plain branch joined `_param_ctype`/`_default_literal_param_ctype` answers
+raw — so the prototype said `std::function` while the DEFINITION (emit_funcs)
+already said `int64_t`. Both branches now map, the sanitized list is what
+`func_param_types` stores (the declaration is the ABI), and the return type is
+mapped too. The same mapping was added to the other prototype/declaration
+emitters in this unit that could carry a callable slot: struct-method
+prototypes, the elaborated imported-method externs, trait vtable function
+pointers, and lifted-closure prototypes.
+
+**Boundary guarantee (gimple_codegen.py).** `_c_client_sanitize_c_text(text)`
+is applied to the returned C text by `compile_to_gimple`,
+`compile_to_gimple_parallel_frozen`, `compile_to_gimple_with_cpp` and
+`compile_linked` (which `driver.compile_program` uses), so no emitter can leak
+the token into an artifact again. It rewrites PER LINE and **skips any line
+that carries a `"`**: this compiler names `std::function<...>` in its own
+string DATA (`mojo/middle/types.py::callable_ctype` builds the spelling), so a
+whole-text rewrite corrupts a compiled `mojo/middle/types.py`.
+
+**That hazard was real, not hypothetical.** `compile_linked` used to apply the
+blunt whole-text rewrite. The new regression's pre-fix run shows it: a program
+that prints the token as a string produced C with the literal replaced by
+`int64_t` ("the std::function string literal was lost") — i.e. link-mode
+compiles of the compiler's own `types.py` would have had a corrupted type
+spelling at run time. The per-line helper fixes that too.
+
+Audit result per file: `cpp_core.py` emits only C++ companion text (the
+`std::function` spelling is legitimate and unchanged there); `emit_infra.py`'s
+imported-symbol externs already sanitized the signature and mapped the
+recorded return/param types; `driver.py` composes no signature of its own (it
+consumes `compile_linked`), so it needed no edit.
+
+Regression: **`test_cpp_callable_c_signature.py`** (registered
+`cpp-callable-c-signature`, `check`, tiny). A builtin-callable default
+(`def write(path, rows, *, _open=open)`) plus a literal containing the token;
+for `compile_to_gimple`, `compile_to_gimple_with_cpp` and `compile_linked` it
+asserts every `std::`-mentioning line of the C text is a string-literal line,
+and it compiles+runs the program and compares stdout with CPython (the literal
+must survive unchanged, and the callable default must still work). Before the
+fix: `char * mojo_write_2e8122 (char *, char *, std::function<int64_t()>);` in
+the plain path and the literal corrupted in the link path. After: clean, and
+the program matches CPython.
+
+**Fresh-corpus rebuild: the `std` wall is gone; the next one is a conflicting
+return type.** Regenerated `.ci` (9.48 MB) has **zero** `std::` occurrences
+(it had 9 before), and gcc now parses the whole translation unit (its last
+warning is the last function in the file) and stops on ONE error:
+
+    /tmp/ca14/c_parser/__init__.py:203:16: error: conflicting types for
+    'c_parser_preprocessor_get_preprocessor_57bf70'; have 'int64_t(int64_t x6)'
+    /tmp/ca14/c_parser/preprocessor/__init__.py:136:19: note: previous definition
+    ... with type 'MojoBoundMethod *(int64_t x6)'
+
+So `c_parser/preprocessor/__init__.py:86`'s `get_preprocessor(...)` — a
+function whose body RETURNS a nested `def` (`return get_file_preprocessor`,
+whose own `preprocess` is the closure) — is DEFINED in this TU with return
+`MojoBoundMethod *` and RE-DECLARED by the import extern as `int64_t`. The
+extern side is not the naive scan default: probing
+`_home_def_return_type` on this symbol during a full codegen shows the
+whole-program store already holds
+`('c_parser_preprocessor', 'get_preprocessor') -> 'int64_t'`, so the
+"home answer wins" rewrite (`module_gen.py`, the `_home_ret_hit` block)
+faithfully propagated a value that disagrees with the definition it is
+supposed to mirror. The store entry came from the type solver's EARLY/frozen
+decision (`_early_return_decision`) rather than from the definition's measured
+`MojoBoundMethod *`: the closure-returning body's measured answer and the
+solver's callable/word answer disagree, and the frozen write lands in
+`_home_def_return_types` even though the definition has already published the
+measured one.
+
+It is a FAMILY, not one symbol. The same build reports **9 distinct**
+`conflicting types` symbols (73 diagnostic lines): the closure returns above
+plus their alias (`_parser_get_preprocessor_f58a4e`,
+`parser__regexes__ind_0f1876`), the four unannotated `cmd_*` entry points
+(`c_parser___main___cmd_parse_895447`,
+`c_analyzer___main___cmd_{data,check,analyze}_*`, the `void`-body vs
+`int64_t`-scan disagreement the `pathlib/_os.py` note in `module_gen.py`
+describes), `fmt_summary_section`, and one coroutine-unit symbol
+(`__mgco_Analysis___iter___body`: `void(int64_t, Analysis *)` vs the
+companion's spelling). Every one of them is an imported EXTERN disagreeing
+with a definition that IS in this translation unit — the whole-program inline
+compile's declaration bookkeeping, not a codegen semantic.
+
+Next round (plan, not a one-liner — the candidate fixes are outside this
+round's file scope):
+1. **Whole-program extern bookkeeping (the general fix).** In a
+   `do_imports=True` compile every definition lands in the SAME translation
+   unit, so an imported symbol's `extern` must not disagree with the
+   definition's own prototype. Two levers, both in-scope next time:
+   `module_gen.py`'s extern site can take the signature the defining unit
+   actually emitted for the symbol (the per-symbol records exist for
+   parameters — `_effective_param_types` — and the definition publishes its
+   return through `_home_def_return_types`/`_home_struct_method_sigs`), and
+   the `#ifndef` guard around the extern should be the SAME guard the
+   definition's prototype uses (`_stub_guard_name`), so whichever is emitted
+   first is the only declaration and the redundant one is skipped.
+2. **Store precedence (root of the measured return mismatches):**
+   `_record_home_def_return_type` / `_early_return_decision`
+   (`emit_funcs.py`) must not let an early/frozen solver answer OVERWRITE a
+   value the definition already measured in this compile. That is what made
+   `get_preprocessor`'s extern `int64_t` against a `MojoBoundMethod *`
+   definition, and (the same shape) the `cmd_*` `int64_t`-scan vs `void`-body
+   group.
+3. **Definition side (optional, semantic):** a function whose body returns a
+   nested `def` could return the boxed word (`int64_t`) its callers transport
+   rather than `MojoBoundMethod *`; that is `_infer_return_type`'s
+   closure-return arm (`mojo/middle/infra_infer.py`) plus `emit_exprs`' record
+   for a returned bound method. Fixing (1)/(2) makes the declarations agree
+   without changing the call convention, so this is a follow-up.
+4. **Coroutine unit:** `__mgco_Analysis___iter___body`'s conflicting
+   declaration is between the `.ci` and its companion's spelling; check
+   whether the companion's prototype is emitted twice with different argument
+   names/types or once from each side.
+5. Regression: a module-level function returning a nested `def`, imported by a
+   second module and CALLED there; plus a `void`-bodied `def` whose body ends
+   in a call. Both compile clean in CPython today and are hard gcc
+   `conflicting types` compiled. Assert build + run against CPython.
+
+The unannotated container-parameter wall (`add_commands_cli`'s dict passed
+through a `MojoList *` cast) is still behind this one; it is not yet reached.
+
 ## 2026-12-03 (round 12): two general fidelity bugs the run exposed — tuple-unpack length and classattr element typing
 
 **1. A length-mismatched tuple unpack raises `ValueError`, not `IndexError`.**
