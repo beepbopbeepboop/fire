@@ -1,3 +1,83 @@
+## 2026-12-02 (round 8): Python-3 absolute imports for packaged importers (A.1); next wall is a signature divergence
+
+Landed (no commits): **A.1, the absolute-import rule for a packaged importer.**
+A bare `import name` written in a module that lives in a package no longer
+searches that package's own directory; relative imports (`.`, `..`) are the
+only spelling that reaches the sibling. This removes the silent wrong-module
+compile that made `c_common/logging.py` the bare module `logging`.
+
+- `mojo/backend_gimple/emit_resolve.py::_module_candidate_paths_from`: when a
+  BARE name's importer sits in a package (`<importer_dir>/__init__.py` exists)
+  and that directory is not the entry directory, the importer's OWN directory
+  is not searched. The bounded 6-ancestor walk is kept for every importer
+  (package-root imports, the `Lib/ctypes/macholib/dyld.py` shape), and the
+  entry script's directory is added explicitly as CPython's sys.path[0]
+  (`gen._entry_dir`, set once in `gimple_codegen._run_pipeline`, shared into
+  every imported temp_gen).
+- `_module_missing`/`_raise_missing_module` now probe a RELATIVE spelling with
+  its depth dots (so `from ._regexes import X` resolves against the importer)
+  and ask `importlib.find_spec` only about ABSOLUTE names. Without this, A.1
+  turned every relative import into a link-mode
+  `error: unable to locate module 'x'` — because the diagnostic stripped the
+  dots and then probed the bare name, which A.1 correctly refuses.
+- `test_import_python3_absolute.py`, registered as `python3-absolute-imports`
+  (mem tiny, `check` bucket): a packaged sibling named like a stdlib module is
+  not resolved by a bare import; a FLAT importer still searches its own
+  directory; the entry directory is still searched when it is a package; and
+  `from . import sibling` resolves and compiles in BOTH do_imports and link
+  mode. Measured: `python3 tools/suite.py python3-absolute-imports` → 1 passed.
+
+**A.2 measured and rejected for this round (decision recorded).** The host
+stdlib root exists (`sysconfig.get_paths()['stdlib']` =
+`/opt/homebrew/.../python3.15`; `logging/__init__.py` is 2369 lines), but after
+A.1 `import logging` does NOT become a diagnostic: `_module_missing` returns
+False for anything `importlib.util.find_spec` can find, so the compiler binds
+it as a runtime-provided module word — its documented policy for host stdlib
+names it does not compile (the runtime dylib/shim model). Appending the host
+root would override that policy and pull host stdlib source (logging, and its
+`threading`/`weakref`/`warnings` closure) into a program that was deliberately
+compiling none of it. So the `AttributeError: getLogger` wall is still Option B
+in the plan below — a `logging` runtime/emitter shim — not A.2. The measured
+logging API surface the c-analyzer uses is unchanged from the plan:
+`getLogger` (12), handler/formatter constructors, `raiseExceptions`, level
+constants, and logger methods `setLevel/addHandler/debug/info/warn/error/log`.
+
+**New wall after A.1 (build, not startup): a same-symbol signature
+divergence.** The c-analyzer now compiles the relative `._regexes` module for
+real (before A.1 the bare sibling hit gave both halves one key), and gcc
+reports exactly two diagnostics:
+
+    _common.py:42: error: conflicting types for 'parser__regexes__ind_0f1876'
+      have 'char *(int64_t, int64_t, char *)'
+    _regexes.py:238: note: previous definition with type 'char *(char *, int64_t, char *)'
+    _common.py:50: error: passing argument 1 of 'parser__regexes__ind_0f1876'
+      makes integer from pointer without a cast (passed: char *)
+
+Same mangled symbol (suffix `0f1876`) on both sides, so the overload suffix and
+the emitted extern's parameter list disagree: this is the
+`_home_def_param_types` / `_imported_home_param_types` family recorded as item 6
+in round 6, now first reached because the relative module is compiled. The
+call site is `_common.py`'s module-level `_PAREN_RE` using `_ind(STRING_LITERAL,
+3)` (`from ._regexes import _ind`), and its extern erased `_ind`'s first
+parameter to `int64_t` while the definer's own signature says `char *`.
+Next step: make the key the DEFINING module commits and the key the importer
+looks up agree for a RELATIVE from-import — `mojo/middle/module_shared.py`
+`_register_sym` (~lines 891-1024) derives `_qual` by
+`s.module.lstrip('.').replace('.', '_')`, while the definer now commits under
+the module name it was compiled under (`._regexes`); `emit_funcs._commit_home_
+def_pts`/`_home_def_param_types` and the extern lookup
+(`emit_funcs`'s import-extern block) must use one canonical key. Signal: no
+`conflicting types`/`passing argument` diagnostic for any
+`parser__regexes__ind_*` symbol.
+
+Measured on this round's tree (HEAD `749582f9d` + A.1): c-analyzer build exits
+1 with exactly those 2 gcc diagnostics (no `unable to locate module` any more);
+`test_gimple.py` 480 passed / 1 failed (the pre-existing
+`kinds_marker_does_not_leak_into_a_later_function`); `test_enum_desugar.py`
+PASS; `test_import_missing_module_diagnostic.py` 14/14;
+`test_ambiguous_import_diagnostic.py` 8/8; `python3-absolute-imports` 1/1;
+`py_compile` clean on every touched file.
+
 ## 2026-12-02 (round 6): 23 -> 0 compile errors; BUILD SUCCEEDS; the binary fails at startup (new follow-up)
 
 Measured on `python3 fire.py build -o .tmp/out/cam31 .tmp/ca/c_analyzer/__main__.py`:

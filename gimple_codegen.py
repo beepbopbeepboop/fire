@@ -7279,6 +7279,13 @@ def _run_pipeline(mojo_src: str, *, do_imports: bool = False, filename: str = ""
         gimple_gen_coro.register(gen, _coro_meta)
         grsl.publish_a3_generators(gen, _coro_meta)
     gen._current_filename = filename
+    # The entry file's directory is CPython's sys.path[0] for the whole compile.
+    # It is the ONE importer directory a bare import may still search after the
+    # Python-3 absolute-import rule (`_module_candidate_paths_from`): a packaged
+    # importer does not get its own directory, but the entry script's directory
+    # is on sys.path for every module in the program.
+    gen._entry_dir = (os.path.dirname(os.path.abspath(filename))
+                      if filename else '')
     # Self-hosting bootstrap: when compiling this compiler's own source as a
     # transitive closure (`python3 fire.py build fire.py`, `--dump-full
     # fire.py`, `--dump-full fire_compiler.py`, `make bootstrap` stage 1,
