@@ -1,3 +1,80 @@
+## 2026-12-03 (round 15): symbol-keyed emitted-signature record — the `conflicting types` family is GONE (8 → 0)
+
+**Landed: `_emitted_sym_sigs`** (`gimple_codegen.GimpleGen.__init__`), a record
+keyed by the EXACT mangled C symbol, value `(return ctype, [parameter ctype,
+...])` as the DEFINING unit emitted the declaration; shared by reference across
+temp_gens next to `_home_def_return_types`/`_home_struct_method_sigs`
+(`emit_resolve.py`'s sharing block). Every lookup is a hash on the symbol
+itself — no name-keyed fallback anywhere, so two modules' same-named functions
+cannot cross-contaminate and a pre-emission guess cannot leak in.
+
+Writers/adopters (identical pattern): `_gmp_emit_func_prototypes` (free
+functions, including the injected coroutine body FunctionDef) and
+`_gmp_emit_closure_env_helpers` (lifted closures). If the symbol is already in
+the record, the declaration ADOPTS the recorded shape (and is emitted with it);
+otherwise this declaration is published. That single rule removes the
+duplicate-prototype class: a second unit that lifts the same closure can no
+longer emit a different arity for one symbol.
+
+Readers:
+1. **Import-extern rewrite** (`_gmp_emit_imported_symbol_stubs`): a record hit
+   supplies BOTH the parameter list (used in place of the scan
+   metadata/`_effective_param_types` gate) and the return type (ahead of the
+   module-keyed and name-keyed lookups). This is what the round-14 parameter
+   attempt could not do safely: the record holds the EMITTED list, while
+   `_home_def_param_types` was first-wins and could hold 2 params for a
+   definition that emits 3.
+2. **Closure prototypes**: the adopt rule above.
+3. **Coroutine API declaration**: the stack-switch trampoline text
+   (`_stackswitch_coro_c_units`, produced by `mojo/middle/coro.py`) spells the
+   body's declaration from the generator's own view (`Analysis *`), while the
+   body's prototype comes from the resolved struct (`c_analyzer_info_Analysis
+   *`). `module_gen` now rewrites every `extern ...;` LINE in those blocks whose
+   symbol has an exact record entry (the runtime shims and the `<base>_*`
+   definitions are not record keys and are left byte-identical).
+
+**Measurements on the fresh corpus** (`conflicting types` distinct symbols /
+total gcc `error:` lines):
+* start of round: **8 distinct / 71 errors**.
+* after the record + emitter adoption + extern reader: **1 distinct / 63**.
+* after the trampoline rewrite: **0 distinct / 62**.
+No step grew the count; the two steps were measured separately (each a full
+`fire.py build` of `/tmp/ca14/c-analyzer.py`).
+
+**Next wall: call-site coercion versus the now-correct declarations.** With the
+externs following the definitions, gcc reaches argument checking and reports 7
+mismatches at the CALL SITES, all for symbols whose extern the record fixed:
+`_parser_get_preprocessor_f58a4e` args 1/2/3, `c_analyzer___main___cmd_check`
+arg 1, `cmd_analyze` arg 1, `cmd_data` arg 5, `c_parser___main___cmd_parse`
+arg 1 (`makes integer from pointer without a cast` / `makes pointer from
+integer`). The call sites still coerce from `_effective_param_types` (the
+name-keyed/importer snapshot) — the same table the extern used before this
+round. The fix is the same record consulted at the call-site coercion point
+(`emit_calls`, outside this round's scope), keyed by the symbol the call
+emits. Note the trade is strictly better: the 8 pre-existing
+`parser__regexes__ind` call-site errors are GONE (the record fixed them too),
+so the error total fell 71 → 62 while the family went to zero.
+
+Other errors now visible (all pre-existing, unchanged counts):
+31 × `expected ';' before '.' token` in `cpython/__main__.py`;
+9 × `_cpython__parser_globals` / `_cpython__capi_globals undeclared` (5+4);
+`redefinition of 'add_output_cli_process_args'`;
+`invalid use of undefined type 'struct _c_parser_info_toplev'`;
+`implicit declaration of function 'main'`; the 4 C++ companion lambda
+`_W`-ambiguity failures.
+
+Regression: **`test_coroutine_decl_agreement.py`** (registered
+`coroutine-decl-agreement`, tiny): two modules define the same class name so
+the generator method's struct is qualified (`b_Analysis`); the test asserts
+every declaration of the `__mgco_*_body` symbol (prototype and the trampoline
+extern) has ONE parameter shape, then checks behaviour on the same-module
+spelling (iterating an imported class's stack-switch generator at module level
+is a separate pre-existing segfault, measured). Honest scope: I could not
+construct the corpus's cross-unit split — six reduced shapes (closure per
+importer, dual class names, generator methods, module-member values) all
+emitted agreeing declarations pre-fix — so this and the round-14 closure test
+are invariant guards; the corpus counts above are the fix's evidence.
+
 ## 2026-12-03 (round 14): the extern takes the definition's RETURN type by module; the parameter half is not safe with the existing stores
 
 **Landed: extern return types are resolved by the symbol's HOME MODULE.**

@@ -1136,6 +1136,13 @@ def _compile_imported_module(gen, module_name: str, loc=None) -> tuple:
                 # halves of one method symbol can only agree through a store
                 # that is shared by reference for the whole program compile.
                 temp_gen._home_struct_method_sigs = gen._home_struct_method_sigs
+                # The SYMBOL-keyed emitted-signature record (see its
+                # declaration): the importer's extern pass and a sibling
+                # unit's duplicate closure prototype must read the
+                # declaration the DEFINING unit actually emitted, and the two
+                # halves live in different temp_gens of one whole-program
+                # compile.
+                temp_gen._emitted_sym_sigs = gen._emitted_sym_sigs
                 # The type solver's state, shared by reference (see GimpleGen.__init__).
                 temp_gen._tsolve = gen._tsolve
                 temp_gen._qualifier_paths = gen._qualifier_paths

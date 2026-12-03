@@ -3662,6 +3662,23 @@ class GimpleGen:
         # read by that extern pass, and shared by reference across temp_gens
         # like `_home_def_return_types` itself.
         self._home_struct_method_sigs: dict = {}
+        # EXACT C symbol -> `(return ctype, [parameter ctype, ...])` as the
+        # DEFINING unit actually emitted the declaration. The free-function /
+        # closure / coroutine-body twin of `_home_struct_method_sigs`, and the
+        # only signature record keyed by the SYMBOL rather than by a name:
+        # every name-keyed tier (`_func_qualifier`, `_effective_param_types`,
+        # `_home_def_return_types`) answers "what does this NAME mean in this
+        # unit", which is the wrong question when two modules define the same
+        # bare name in one closure, and `_home_def_param_types` can hold a
+        # pre-emission guess (measured: `analyze` 2 params there vs 3 emitted).
+        # A declaration is rewritten from this record ONLY when its symbol is
+        # exactly a key — never through a name fallback — so a hit is the
+        # definition's own spelling by construction. Written where a
+        # declaration is emitted (`_gmp_emit_func_prototypes`, the closure
+        # prototype pass), shared by reference across temp_gens like
+        # `_home_def_return_types`, last-wins (re-emission of the same symbol
+        # is the same signature; a later refinement is an improvement).
+        self._emitted_sym_sigs: dict = {}
         # The whole-closure type solver (bugs/GIR_type_solver.md, S1). `_tsolve` is
         # the solution for this compile (None without imports); `_qualifier_paths`
         # maps a module qualifier to its abspath once the module starts compiling;

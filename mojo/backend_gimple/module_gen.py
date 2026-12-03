@@ -7001,6 +7001,22 @@ def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_de
         _c_fn_name = (getattr(self, '_def_sym_by_id', None) or {}).get(id(fdef)) \
             or self._func_csym(fdef.name, _ggf_dup._def_param_ctypes(self, fdef))
         _guard_name = _c_fn_name
+        # SYMBOL-keyed emitted signature: adopt the record when this exact
+        # symbol was already declared in this translation unit (another unit's
+        # emission of the same definition), else publish this declaration.
+        # Keyed by the mangled symbol, NEVER by a bare name, so two modules'
+        # same-named functions cannot cross-contaminate. The adoption is what
+        # makes two declarations of one symbol agree by construction; it is
+        # also where a duplicate prototype's differing arity comes from.
+        _rec_sigs = getattr(self, '_emitted_sym_sigs', None)
+        if _rec_sigs is not None:
+            _rec = _rec_sigs.get(_as_str(_c_fn_name))
+            if _rec is not None:
+                ret = _as_str(_rec[0])
+                param_ctypes = [_as_str(_p) for _p in (_rec[1] or [])]
+                ptypes = ', '.join(param_ctypes) if param_ctypes else 'void'
+            else:
+                _rec_sigs[_as_str(_c_fn_name)] = (ret, list(param_ctypes))
         stub_guard = _stub_guard_name(_guard_name)
         parts.append(f'#ifndef {stub_guard}')
         parts.append(f"{ret} {_c_fn_name} ({ptypes});")
@@ -12694,6 +12710,19 @@ def _gmp_emit_closure_env_helpers(self, parts: list[str]) -> None:
             ret = gimple_ctypes.c_client_callable_ctype(ret)
             ptypes_list = [gimple_ctypes.c_client_callable_ctype(_ct)
                            for _ct in ptypes_list]
+            # Same symbol-keyed rule as the free-function prototype pass:
+            # a second unit that lifts the SAME source closure must not emit
+            # a different arity for its symbol (measured: `fmt_summary_section`
+            # 2 vs 3 params, `void(env*, int64_t)` against
+            # `void(env*, int64_t, int64_t)` — a hard gcc `conflicting types`).
+            _rec_sigs = getattr(self, '_emitted_sym_sigs', None)
+            if _rec_sigs is not None:
+                _rec = _rec_sigs.get(_as_str(ci.lifted_name))
+                if _rec is not None:
+                    ret = _as_str(_rec[0])
+                    ptypes_list = [_as_str(_p) for _p in (_rec[1] or [])]
+                else:
+                    _rec_sigs[_as_str(ci.lifted_name)] = (ret, list(ptypes_list))
             ptypes = ', '.join(ptypes_list) if ptypes_list else 'void'
             parts.append(f"{ret} {ci.lifted_name} ({ptypes});")
             if ci.is_re_sub_callback:
@@ -12864,6 +12893,18 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                     f'home def pts for {sym_name!r} from {sym_info.get("module")!r}', _e)
                 _safe_home_pts = None
         safe = _recorded_csym or self._func_csym(_as_str(sym_name), _safe_home_pts or None)
+        # The EXACT symbol's emitted signature, when its definition was already
+        # declared in this translation unit. `_emitted_sym_sigs` is keyed by the
+        # mangled symbol, so this hit is the definition's own spelling — the
+        # only rewrite rule that cannot be fooled by two modules' same-named
+        # functions (the `get_preprocessor` pair) or by a pre-emission guess
+        # (`_home_def_param_types` answers 2 params for a definition that emits
+        # 3). No record (definition outside this closure, or the extern emitted
+        # before it) leaves every existing path unchanged.
+        _sym_rec = None
+        _rec_store = getattr(self, '_emitted_sym_sigs', None)
+        if _rec_store is not None:
+            _sym_rec = _rec_store.get(_as_str(safe))
         if 'signature' in sym_info:
             if _sn in _C_RESERVED_FUNCS:
                 _system_types_skip = {'time_t', 'suseconds_t', 'size_t', 'ssize_t', 'off_t', 'socklen_t', 'pid_t', 'uid_t', 'gid_t', 'useconds_t', 'clock_t', 'fd_set', 'sa_family_t', 'in_addr_t', 'in_port_t'}
@@ -12998,9 +13039,12 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                 # and the import tests read it); a parameter the scan DROPPED
                 # has no scanned position to sit in, so that list is emitted
                 # types-only. Never a variadic.
-                if (sym_info.get('parameters') or sym_info.get('c_parameters')) \
-                        and not sym_info.get('variadic'):
-                    _def_pts = _ggf_dup._effective_param_types(self, _sn)
+                _rec_pts = _sym_rec[1] if _sym_rec is not None else None
+                if _rec_pts is not None or (
+                        (sym_info.get('parameters') or sym_info.get('c_parameters'))
+                        and not sym_info.get('variadic')):
+                    _def_pts = _rec_pts if _rec_pts is not None else \
+                        _ggf_dup._effective_param_types(self, _sn)
                     if _def_pts:
                         _m_sig = re.match(
                             r'^(.*?\b' + re.escape(safe) + r'\s*)\((.*)\)\s*$',
@@ -13129,12 +13173,15 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                 # `cpython._parser.get_preprocessor`'s `int64_t`, and gcc
                 # refused the TU with `conflicting types`. A module with no
                 # entry (dylib link, re-export) falls through unchanged.
-                _home_ret_hit = _ggf_dup._home_def_return_type_by_module(
-                    self, module,
-                    _ggf_dup._effective_def_name(self, module, orig_name, _sn))
-                if not _home_ret_hit:
-                    _home_ret_hit = _ggf_dup._home_def_return_type(
-                        self, _ggf_dup._func_home_qualifier(self, _sn), _sn)
+                if _sym_rec is not None:
+                    _home_ret_hit = _as_str(_sym_rec[0])
+                else:
+                    _home_ret_hit = _ggf_dup._home_def_return_type_by_module(
+                        self, module,
+                        _ggf_dup._effective_def_name(self, module, orig_name, _sn))
+                    if not _home_ret_hit:
+                        _home_ret_hit = _ggf_dup._home_def_return_type(
+                            self, _ggf_dup._func_home_qualifier(self, _sn), _sn)
                 if _home_ret_hit:
                     # The return type is a POSSIBLY-MULTI-TOKEN prefix
                     # (`char *`, `MojoList *`) ending where the function
@@ -25304,6 +25351,48 @@ def gen_module_impl(self, stmts: list):
     # bridge it to the runtime shim (runtime/mojo_coro_gen.c).
     _ss_units = getattr(self, '_stackswitch_coro_c_units', None)
     if _ss_units:
+        # The trampoline template spells the coroutine BODY's declaration from
+        # the generator's own view of the value/self type (`Analysis *`), while
+        # the body itself is an injected FunctionDef whose prototype this unit
+        # emitted from the QUALIFIED struct name (`c_analyzer_info_Analysis *`).
+        # Both are declarations of ONE symbol in one TU, so gcc refuses the
+        # unit. Rewrite every `extern ...;` line in the block whose symbol has
+        # an EXACT entry in the emitted-signature record — the definition's
+        # spelling — and touch nothing else (the runtime shims and the
+        # `<base>_*` definitions are not record keys).
+        _rec_sigs = getattr(self, '_emitted_sym_sigs', None)
+        if _rec_sigs:
+            _unit_i = 0
+            while _unit_i < len(_ss_units):
+                _txt = _as_str(_ss_units[_unit_i])
+                _lines = _txt.split('\n')
+                _new_lines = []
+                _li = 0
+                while _li < len(_lines):
+                    _line = _as_str(_lines[_li])
+                    _m_decl = re.match(
+                        r'^extern\s+(.+?)\s+(\w+)\s*\(([^)]*)\)\s*;\s*$', _line)
+                    if _m_decl is not None:
+                        _dsym = _as_str(_m_decl.group(2))
+                        _drec = _rec_sigs.get(_dsym)
+                        if _drec is not None:
+                            # Index + `_as_str`, never `', '.join(_drec[1])`:
+                            # the dict's value type erases on the self-hosted
+                            # path, so the list must be rebuilt element by
+                            # element (the same rule the emission loops follow).
+                            _dparts = []
+                            _pl = _drec[1] or []
+                            _pi = 0
+                            while _pi < len(_pl):
+                                _dparts.append(_as_str(_pl[_pi]))
+                                _pi = _pi + 1
+                            _dparams = ', '.join(_dparts)
+                            _line = ('extern ' + _as_str(_drec[0]) + ' ' + _dsym
+                                     + ' (' + _dparams + ');')
+                    _new_lines.append(_line)
+                    _li = _li + 1
+                _ss_units[_unit_i] = '\n'.join(_new_lines)
+                _unit_i = _unit_i + 1
         parts.append('')
         parts.extend(_ss_units)
 
