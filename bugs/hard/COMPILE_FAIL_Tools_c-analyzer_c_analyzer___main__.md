@@ -1,3 +1,73 @@
+## 2026-12-03 (round 21): the `**dict` spread stops refusing a real kw-only parameter — the module fallback is gone, LINK is the wall
+
+**Corpus: 0 gcc diagnostics, 0 module fallbacks, and the link now gets all
+the way to `ld`** (it fails there — see below). The `._parser` refusal that
+was forcing that module to interpretation was NOT about the import record
+missing names: the api the binder was reading had names, but from the WRONG
+callee.
+
+**Root cause: `_generator_api` is keyed by BARE NAME and shared by every
+module of a `do_imports=True` compile.** `c_common/scriptutil.py` defines its
+own generator `_parse_files(filenames)`; `cpython/_parser.py` imports
+`c_parser.parse_files as _parse_files` and calls it with a `**dict` spread
+plus three explicit keyword-only arguments (`match_kind`,
+`get_file_preprocessor`, `file_maxsizes`). The bare-name entry answered with
+scriptutil's api — `param_names == ['filenames']` — so
+`_try_lower_call_with_dict_spreads` refused `match_kind` from the false
+premise that the callee has no such parameter, and `._parser` fell back to
+interpretation (`__parser_parse_files_*` undefined at link).
+
+**Fix (`emit_calls.py`).** The per-import snapshot already exists and carries
+the defining module's api, real `param_names` included:
+`_imported_generator_bindings[local_spelling]`, populated by the
+FromImportStmt pass from the whole-program `_generator_home_api` (see
+`gimple_codegen.GimpleGen._generator_api`'s own comment: the bare table
+"is keyed by bare name alone and is SHARED ... so two sibling modules'
+same-named generators overwrite each other's entry (last-compiled-wins)").
+`_generator_api_for_call(gen, name)` now prefers that binding for a name
+this module does not define at top level, and
+`_emit_imported_generator_start` (one implementation for both the
+alias-first and the fallback-binding branches) does the `setdefault`
+seeding. A local `def _parse_files` still wins, so shadowing is unchanged.
+
+**Regression: `test_imported_generator_alias_binding.py`** (registered
+`imported-generator-alias-binding`, `check`, `tiny`). It lowers the corpus's
+exact call in-process against a `GimpleGen` holding both competing entries:
+the aliased import must resolve to `c_parser`'s api, the `**dict` spread
+must bind `match_kind` by name (not raise), the constructed handle must
+carry the defining module's api, and a locally defined name must still win.
+Run against the pre-fix dispatch it fails with the corpus message verbatim —
+`unexpected keyword argument 'match_kind' in call to '_parse_files' with
+**dict spread` — so it pins the defect, not just the patch.
+
+**Remaining wall — LINK, and it is deeper than the binder.** `ld` reports 7
+declared-but-undefined symbols:
+
+    _Analysis_from_results, _SystemType___init__,
+    __parser_parse_files_d6bd19, _analyze_816ff1, _check_all_37bd8e,
+    _get_preprocessor_57bf70, _parse_file_736984
+
+They are **module-qualified calls** (`_parser.parse_files(...)`,
+`_analyzer.Analysis.from_results(...)`, `_parser.get_preprocessor(...)`,
+`c_analyzer.analyze(...)`) lowered to ordinary mangled function symbols even
+though the callee is a compiled generator / a class constructor defined in
+another module of the same closure — nothing emits those symbols. The next
+round starts at the module-member call path
+(`_lower_method_call`'s module-qualified arm) and its generator/class
+resolution, not at this binder. Stopping here with the spread fix landed.
+
+**Verification** (re-run on the merged tree, `3ddde8d52`, after the fix
+landed as `3cf7329cb`): fresh corpus 0 gcc diagnostics / 0 spread refusals /
+0 imported-module fallbacks / 1 link failure (the 7 symbols above);
+`test_imported_generator_alias_binding.py` 4/4 (2/4 under the pre-fix
+dispatch, failing with the corpus message verbatim); `test_link_mode.py`
+57/0; `py_compile` clean. `test_gimple.py` 478/4 on the merged tree:
+`kinds_marker_does_not_leak_into_a_later_function` and
+`func_state_snapshot_covers_reset_func` are pre-existing, and the two
+`generator_bool_*_slot_is_bool` rows arrived with the merge — self-contained
+`compile_to_gimple` snippets with no imports and no `**dict` spread, outside
+this change's path.
+
 ## 2026-12-03 (round 20): the companion unit's word slots — the last four g++ errors are GONE
 
 **Corpus: 7 → 1 diagnostic.** The four C++ companion rejections were all one
