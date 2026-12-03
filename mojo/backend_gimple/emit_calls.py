@@ -14178,6 +14178,41 @@ def _direct_call_binding_message(gen, fname_raw: str, node) -> str:
             if _as_str(_kn) not in _names:
                 return "%s() got an unexpected keyword argument '%s'" % (
                     _as_str(fname_raw), _as_str(_kn))
+    # A REQUIRED keyword-only parameter the call names nowhere: CPython raises
+    # TypeError, and the padding loop used to supply 0 instead (its positional
+    # `_first_dflt` arithmetic cannot see that `*, width, height=1` has a
+    # required param BEFORE a defaulted one), so `area(height=2)` computed
+    # `0 * 2` and the program just ended where CPython prints the caught
+    # handler's line (params/08, `width missing`).
+    #
+    # The signature is read from the callee's own FunctionDef — `kwonly` and
+    # `param_has_default` are the parser's declarations, so this cannot drift
+    # from what the binder does. Only a *required* keyword-only name can be
+    # "missing" here: a positional one is covered by the pad-with-0 convention
+    # (a call the compile cannot see the argument for), which is deliberately
+    # left alone, and a `**kwargs` callee accepts anything by name.
+    if _kwonly and not _has_kwargs:
+        _given = set()
+        for _kn, _kv in (getattr(node, 'kwargs', None) or []):
+            _given.add(_as_str(_kn))
+        _fd = _root_function_def(gen, fname_raw)
+        _has_dflt = getattr(_fd, 'param_has_default', None) if _fd is not None else None
+        if _has_dflt is None:
+            _has_dflt = {}
+            for _pn, _dv in (gen._func_param_defaults.get(fname_raw) or []):
+                _has_dflt[_as_str(_pn)] = True
+        _missing = []
+        for _kn in _kwonly:
+            _kn = _as_str(_kn)
+            if _kn not in _given and not _has_dflt.get(_kn):
+                _missing.append("'%s'" % _kn)
+        if _missing:
+            if len(_missing) == 1:
+                return "%s() missing 1 required keyword-only argument: %s" % (
+                    _as_str(fname_raw), _missing[0])
+            return "%s() missing %d required keyword-only arguments: %s" % (
+                _as_str(fname_raw), len(_missing),
+                ', '.join(_missing[:-1]) + ' and ' + _missing[-1])
     return ''
 
 

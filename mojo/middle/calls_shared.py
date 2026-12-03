@@ -392,6 +392,64 @@ def _as_cstr(param_ctype):
     return param_ctype if isinstance(param_ctype, str) else str(param_ctype)
 
 
+_MODULE_CONST_TABLE: dict = {}
+
+
+def _module_const_table(stmts) -> dict:
+    """The module's foldable top-level constants, built once per statement list.
+
+    `module_shared._gmi_toplevel_host_const_bindings` is the ONE collector for
+    `NAME = <foldable>` / `comptime NAME = <value>` at module scope (the import
+    closure already folds through it), so a default resolved here cannot
+    disagree with the values the rest of the lowering sees. Keyed by the
+    statement list's identity, the same memo convention
+    `literal_bindings.binding_index` uses: one compile keeps one parsed list
+    per module, so a repeated key is the same module, never a stale one."""
+    _key = id(stmts)
+    _hit = _MODULE_CONST_TABLE.get(_key)
+    if _hit is not None:
+        return _hit
+    from mojo.middle.module_shared import _gmi_toplevel_host_const_bindings
+    _vals = _gmi_toplevel_host_const_bindings(stmts)
+    _MODULE_CONST_TABLE[_key] = _vals
+    return _vals
+
+
+def _folded_const_default_pair(gen, node):
+    """`(ctype, rvalue)` when a default is a FOLDABLE module-level constant
+    (`def scale(x, factor=BASE)`, `hi=BASE * 2`), else None.
+
+    Python evaluates a default ONCE, at `def` time; a module-level constant's
+    value at that point is exactly what its top-level assignment folded to
+    (the same table the import closure folds with). The fallthrough convention
+    — an "unrepresentable default" becomes 0 — was silently wrong here:
+    `params/34_default_from_constant` compiled `scale(3)` as `3 * 0 = 0` (CPython
+    12) and `clamp(20)` as 0 (CPython 8), with no diagnostic at any stage.
+
+    Only IMMUTABLE values are folded (the collector's own rule). A MUTABLE
+    default — `def push(x, bucket=[])` — must NOT be folded to a constant: in
+    Python one object is shared by every call, which needs def-time evaluation
+    (params/06), not a value this function can spell."""
+    if not isinstance(node, (IdentExpr, BinaryOp, UnaryOp)):
+        return None
+    _stmts = getattr(gen, '_current_module_stmts', None)
+    if not _stmts:
+        return None
+    import mojo.middle.comptime as _comptime_eval
+    _v = _comptime_eval.eval_const(node, _module_const_table(_stmts))
+    if _v is None:
+        return None
+    if isinstance(_v, bool):
+        return ('_Bool', '1' if _v else '0')
+    if isinstance(_v, int):
+        return ('int', str(_v))
+    if isinstance(_v, float):
+        return ('double', _float_c_literal(_v))
+    if isinstance(_v, str):
+        return ('char *', f'"{gimple_ctypes._c_escape(_v)}"')
+    return None
+
+
 def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
                           param_ctype=None) -> tuple:
     """Convert a default-arg expression AST node to a (ctype, rvalue) pair,
@@ -489,6 +547,12 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
         return ('int', '1')
     if isinstance(_dflt, gimple_ctypes.IdentExpr) and _dflt.name in ('False', 'None'):
         return _null_default_pair(param_ctype)
+    # A default that is a FOLDABLE module-level constant (`factor=BASE`,
+    # `hi=LIMIT`). Before this the fallthrough below turned it into 0 —
+    # params/34 measured `scale(3)` printing 0 for CPython's 12.
+    _cp = _folded_const_default_pair(gen, _dflt)
+    if _cp is not None:
+        return _cp
     # A `module.attr` default (`def probe(x, *, g=os.walk)`) is a reference to
     # something this compile cannot resolve: whether `os.walk` was translated
     # into this translation unit at all is a property of the whole import

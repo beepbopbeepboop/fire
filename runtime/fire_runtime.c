@@ -14925,6 +14925,15 @@ int64_t mojo_add_words(int64_t a, int64_t b)
     if (mojo_word_is_text(a) && mojo_word_is_text(b))
         return (int64_t)(intptr_t)mojo_str_cat((char *)(intptr_t)mojo_unbox_plain(a),
                                                (char *)(intptr_t)mojo_unbox_plain(b));
+    /* A LIST operand may arrive BOXED too: a kind-'l' box is how a list travels
+     * in a word when the value's kind is a runtime fact (`mojo_box_from_list`,
+     * a tagged return, a mixed slot read). `mojo_is_registered_list` answers
+     * False for the box itself, so without this arm two boxed lists added as
+     * integers — the pointer sum — instead of concatenating. */
+    if (mojo_is_registered_list(a) || (mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'l'))
+        a = (int64_t)(intptr_t)mojo_unbox_plain(a);
+    if (mojo_is_registered_list(b) || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'l'))
+        b = (int64_t)(intptr_t)mojo_unbox_plain(b);
     if (mojo_is_registered_list(a) && mojo_is_registered_list(b))
         return (int64_t)(intptr_t)mojo_list_concat((MojoList *)(intptr_t)a,
                                                   (MojoList *)(intptr_t)b);
@@ -14947,25 +14956,29 @@ int64_t mojo_add_words(int64_t a, int64_t b)
  * Used by tagged mixed-generator values whose kind is a runtime fact. */
 int64_t mojo_mul_word(int64_t a, int64_t b)
 {
-    /* `mojo_word_is_text`, not `mojo_boxed_is_str`: the latter deliberately
-     * rejects every BOX, so a str that reached this word BOXED -- the form an
-     * untyped parameter's argument takes when the call sites disagree on its
-     * kind (`def area(*, width, height=1): return width * height` called with
-     * both a str and an int, params/08) -- fell through to the integer arm and
-     * multiplied the string's pointer. `mojo_add_words` already asks the text
-     * question this way; the two arms must agree. */
+    /* `mojo_word_is_text`, not `mojo_boxed_is_str`: a string operand reaches
+     * this function as a bare `char *` OR as a kind-'p' BOX (the call-site
+     * coercion boxes a str argument into an `int64_t` slot), and
+     * `mojo_boxed_is_str` deliberately rejects every box. With the box arm
+     * missing, `area(width="ab", height=2)` (`width * height` in an untyped
+     * parameter) multiplied the BOX ADDRESS by 2 and printed 8682684944 where
+     * CPython prints "abab" (params/08). */
     if (mojo_word_is_text(a))
         return (int64_t)(intptr_t)mojo_cstr_repeat((char *)(intptr_t)mojo_unbox_plain(a), mojo_box_int(b));
     if (mojo_word_is_text(b))
         return (int64_t)(intptr_t)mojo_cstr_repeat((char *)(intptr_t)mojo_unbox_plain(b), mojo_box_int(a));
-    /* `[...] * n` / `n * [...]`, the same arms `mojo_pyobject_binop`'s `*`
-     * already has: without them a list operand was multiplied as an integer,
-     * so `area(width=[1], height=3)` printed the list's address times three
-     * (params/08). */
-    if (mojo_is_registered_list(a) && !mojo_is_registered_list(b))
-        return (int64_t)(intptr_t)mojo_list_repeat((MojoList *)(intptr_t)a, mojo_box_int(b));
-    if (mojo_is_registered_list(b) && !mojo_is_registered_list(a))
-        return (int64_t)(intptr_t)mojo_list_repeat((MojoList *)(intptr_t)b, mojo_box_int(a));
+    /* A CONTAINER word repeats, exactly as `[...] * n` does: this is the other
+     * half of the same untyped-parameter shape (`area(width=[1], height=3)`
+     * printed the list pointer times 3 where CPython prints [1, 1, 1]).
+     * `mojo_unbox_plain` gives the pointer of a kind-'l' box, and
+     * `mojo_list_repeat` keeps the tuple marker. */
+    {
+        int64_t _la = mojo_unbox_plain(a), _lb = mojo_unbox_plain(b);
+        if (mojo_is_registered_list(_la))
+            return (int64_t)(intptr_t)mojo_list_repeat((MojoList *)(intptr_t)_la, mojo_box_int(b));
+        if (mojo_is_registered_list(_lb))
+            return (int64_t)(intptr_t)mojo_list_repeat((MojoList *)(intptr_t)_lb, mojo_box_int(a));
+    }
     {
         int da = mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd';
         int db = mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd';
