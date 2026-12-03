@@ -7494,12 +7494,22 @@ def _generator_to_list(gen, value: str) -> str:
         gen._struct_slot_kinds[res] = _RuntimeKinded(['int', 'str'])
         gen._word_mark_slot_kinds(res)
     elif (gimple_ctypes.TypeLattice.is_str(vct) or gimple_ctypes.TypeLattice.is_cstr(vct)):
-        gen._void_call('mojo_list_append_str',
+        # Same rule as the double arm: the slot's kind travels with the value
+        # (`_literal_needs_kinds`' argument one level up), so a generic repr
+        # or a word sum reads a string slot as a string.
+        gen._void_call('mojo_list_append_str_kinded',
                        [('MojoList *', res), ('const char *', val)])
         _elem_put(gen, res, 'char *')
     elif gimple_ctypes.TypeLattice.is_double(vct):
-        gen._void_call('mojo_list_append_double',
-                       [('MojoList *', res), ('double', val)])
+        # Record the slot kind as well as the bits: a plain
+        # `mojo_list_append_double` leaves the list with NO kinds row, and
+        # `sum()` of the materialized list then has no way to know the slots
+        # are doubles — `mojo_sum_double` with no row converts each slot's
+        # IEEE bits NUMERICALLY (`sum(0.5 for _ in range(4))` printed
+        # 1.84e19, funcs/23). The static `_elem_put` below is not enough:
+        # the runtime helper is the reader.
+        gen._void_call('mojo_list_append_double_kinded',
+                       [('MojoList *', res), ('double', val), ('char', "'i'")])
         _elem_put(gen, res, 'double')
     else:
         boxed = gen._new_val('int64_t', gen._to_int64(vct, val))
