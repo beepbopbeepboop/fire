@@ -1,3 +1,107 @@
+## 2026-12-03 (second session) — the shared `namedtuple(...)` wall: TWO walls, both closed for statistics/selectors/unittest.util
+
+Measured first, as entries (`compile_to_gimple(do_imports=False)`) on
+`/Users/mrs/net/Python-3.14.6/Lib`:
+
+| module | first refusal |
+|---|---|
+| `statistics.py` | `constructing LinearRegression with keyword or wrong-arity arguments … only with its 2 fields positionally` |
+| `ssl.py` | `constructing DefaultVerifyPaths with keyword or wrong-arity arguments … 6 fields positionally` |
+| `selectors.py` | `constructing SelectorKey with a non-literal argument for field 'fileobj'` |
+| `unittest/util.py` | `constructing _Mismatch with a non-literal argument for field 'actual'` |
+
+and the same four modules as IMPORTS reported a *different* message — `cannot
+compile namedtuple(...) here: the compiled path lowers only a module-level
+`Name = namedtuple(...)``. So there were **two** walls:
+
+1. `fire_compiler._namedtuple_field_types` typed each field from LITERAL,
+   POSITIONAL arguments and refused everything else (that is the four
+   messages above);
+2. `mojo/middle/module_parse.parse_module_source` — the only path an IMPORTED
+   module's source takes — never ran `desugar_namedtuples`, so the entry
+   pipeline lowered a module-level namedtuple and an imported module kept the
+   `namedtuple(...)` CALL in its tree, where `emit_calls` refuses it by name.
+   Statistics/selectors/urllib.parse were therefore uncompilable *as imports*
+   while `statistics.py` compiled as an entry.
+
+### The fix
+
+**(1) `fire_compiler.py`, the desugar's construction typing:**
+* keyword arguments are matched to fields by NAME (Python's own rule); an
+  unknown name, a repeated field, or more positional args than fields is still
+  refused — those are programs CPython itself raises TypeError on;
+* a float literal types its field `float` (measured: `x: float` emits
+  `double x;`, the same as `Float64`), which is what `LinearRegression
+  (slope=0.1, intercept=1.5)` needs;
+* a non-literal argument (a name, a call, a ternary) no longer refuses: the
+  field keeps the kind-neutral `int` word — the same default a never-constructed
+  field already had, and the representation the runtime renders by kind
+  (`mojo_cstr_or_int_str` walks box/str/bytes/re/struct/int). A literal at
+  ANOTHER site still wins, because a literal is a fact about the value;
+* a `*`/`**` splat (a `UnaryOp` inside `args`) is refused with a message that
+  names the real missing feature instead of claiming wrong arity.
+
+**(2) `mojo/middle/module_parse.py`:** `desugar_namedtuples` runs for imported
+modules too, beside `desugar_enums` (same reason: the entry pipeline runs it,
+this is the only imported-module path). It runs on a COPY with the refusal
+CAUGHT, because `parse_module_source` is also the whole-closure type solver's
+parse entry (`funcs_shared.ClosureLoader.resolve` → `parse_module_file`) and
+the solver only SUMMARIZES modules it may never compile: a refusal escaping
+there was fatal for the whole build (measured: `platform.py`'s
+`IOSVersionInfo(*result)` took the pprint build down with a traceback). On
+refusal the module keeps its original statements, and `emit_calls` refuses the
+leftover call by name if and only if that module is compiled — the same
+per-module `# ERROR` every other unlowerable shape gets.
+
+### Measured after
+
+| module | verdict |
+|---|---|
+| `statistics.py` | **COMPILED** (ci 995,077 B + cpp 9,281 B — its `_fail_neg` generators need a companion, so plain `compile_to_gimple` reports the single-`.ci` limit, not this module's error) |
+| `unittest/util.py` | **COMPILED** 140,195 B |
+| `selectors.py` | namedtuple wall gone; the ENTRY compile now stops on a pre-existing container-kind coercion (`MojoSet *` → `MojoList *`, selectors.py:317, in `SelectSelector.select`); as an IMPORT it compiles with 0 errors |
+| `ssl.py` | still refused, now honestly: `DefaultVerifyPaths(cafile if … else None, capath if … else None, *parts)` is a `*` SPLAT. Behind it, `class _ASN1Object(namedtuple(...))` uses a namedtuple as a BASE CLASS, which this desugar does not lower either |
+| `platform.py` | same `*` splat refusal (`IOSVersionInfo(*result)`, platform.py:537) |
+| cheap import probes | `import statistics` (sibling copy) → COMPILED ci 825,542 B, 0 module errors; `import selectors` → COMPILED 673,064 B, 0 module errors |
+| `fire.py build Lib/pprint.py` | `statistics`, `selectors` and `urllib.parse` NO LONGER APPEAR in the report (they were 2 lines each); the solver no longer dies. The run now exceeds a 900 s `timeout` (more modules compile, so more C + gcc; `parse_module_file` itself is 0.03-0.12 s per stdlib module, so the desugar is not the cost) and still produces no binary |
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile fire_compiler.py mojo/middle/module_parse.py test_gimple_runner.py -> OK
+    python3 test_gimple.py                          -> 481 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    test_namedtuple_keyword_and_nonliteral_construction_matches_cpython() -> PASS
+    compile_to_gimple(<fire_compiler.py>)  (self-host proxy) -> 4,426,885 B
+    compile_to_gimple(<module_parse.py>)   (self-host proxy) -> 65,747 B
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function` (`mojo_list_get_boxed=2`,
+want 1).
+
+New regression case: `test_gimple_runner.py::test_namedtuple_keyword_and_nonliteral_construction_matches_cpython`
+— two module-level namedtuples, one constructed entirely by keyword with a
+float and a str field, one built from a helper whose arguments are names
+(unknown-typed fields), plus a keyword construction; compiled and RUN against
+CPython (which pins `Pair(left=1.5, right='x')`, the generated `__repr__`, and
+`Rec(a=1, b=2)` for the kind-neutral fields).
+
+### Next wall
+
+1. **`*`/`**` splats in a call.** Not a namedtuple problem: `C(*xs)` on a
+   two-field class currently passes the LIST as `a` and leaves `b` 0 (measured,
+   CPython prints `1 2`) — a silent wrong answer for every class. That is the
+   missing feature behind ssl.py and platform.py, and it needs the call
+   lowering (`emit_calls`), not this desugar.
+2. A namedtuple as a BASE CLASS (`class X(namedtuple(...))`, ssl's
+   `_ASN1Object`) — the desugar lowers only `Name = namedtuple(...)`.
+3. Then the modules whose own bodies still refuse: `selectors`' container-kind
+   coercion at :317 (entry only), `typing` (`'StructDef' object has no
+   attribute 'body'`), `email._header_value_parser`/`headerregistry`/`message`,
+   `tarfile`'s bytes→list, `signal`'s module-level `_wraps`
+   (`COMPILE_FAIL_decorator_application_dropped`), and the `ipaddress` cpp
+   companions.
+
 ## 2026-12-03 — `enum.py` as an IMPORTED module: `issubclass`'s first operand is a class, not a container
 
 The fifth entry's next-wall #2, first half. One rule in

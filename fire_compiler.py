@@ -4411,11 +4411,22 @@ def _namedtuple_spec(call, target: str):
 
 def _namedtuple_arg_type(e):
     """The Mojo type of a LITERAL constructor argument, or None when the
-    argument is not a literal this can type (a name, a call, a float...)."""
+    argument is not a literal this can type (a name, a call, a container...)."""
     if isinstance(e, IntLiteral):
         return 'int'
     if isinstance(e, UnaryOp) and e.op == '-' and isinstance(e.operand, IntLiteral):
         return 'int'
+    if isinstance(e, FloatLiteral):
+        # A float literal IS type evidence, and the one spelling `_resolve_type`
+        # maps to `double` is `float` (measured: `x: float` emits `double x;`,
+        # the same as `x: Float64`). Before this the only float field a lowered
+        # namedtuple could have was the `int` default, so every `LinearRegression
+        # (slope=0.1, intercept=1.5)` was refused outright — statistics.py:97's
+        # module-level example call is exactly that. A unary minus over one is
+        # the same kind (`slope=-0.5`).
+        return 'float'
+    if (isinstance(e, UnaryOp) and e.op == '-' and isinstance(e.operand, FloatLiteral)):
+        return 'float'
     if isinstance(e, StringLiteral) and not e.is_bytes:
         return 'str'
     return None
@@ -4440,30 +4451,104 @@ def _all_nodes(stmts: list) -> list:
 
 def _namedtuple_field_types(nodes: list, name: str, fields: list) -> list:
     """The Mojo type of each field of namedtuple `name`, read off every call
-    in the module that constructs it or calls `._replace`. Each argument must
-    be a literal of one consistent type per field; anything else is a named
-    refusal, because the compiled path cannot type a field from a value it
-    cannot see (and an untyped field is one type for ALL instances, so a
-    mixed int/str field would silently print its ints as strings).
+    in the module that constructs it or calls `._replace`.
+
+    Evidence is a LITERAL argument: `int`/`str`/`float` is a fact about the
+    value. Everything else (a name, a call, a container, a ternary) is left
+    untyped, which the class builder spells as the kind-neutral `int` word —
+    the runtime renders such a word by its own kind (`mojo_cstr_or_int_str`),
+    the same representation every unannotated parameter and class field in
+    this codegen already has. Such a field used to be a named REFUSAL, and
+    that refusal is what kept selectors.py (`SelectorKey(fileobj,
+    self._fileobj_lookup(fileobj), events, data)`), unittest/util.py
+    (`_Mismatch(cnt_s, cnt_t, elem)`) and statistics.py's `LinearRegression
+    (slope=..., intercept=...)` out of the compiled stdlib (bug:
+    COMPILE_FAIL_collections___init__). Keyword arguments are matched to
+    fields by NAME (Python's own rule); an unknown name or a field given twice
+    is still refused, because that is a program CPython itself rejects.
 
     A namedtuple that is never constructed defaults its fields to `int`: no
     value ever reaches them."""
     kinds: list = [None] * len(fields)
 
+    def _field_index(nm) -> int:
+        # An explicit scan, not `fields.index(nm)`: this file is compiled by
+        # the self-hosted backend for --dump-full, where a str-keyed list
+        # `.index` is not one of the shapes the lowering vouches for (the same
+        # reason the surrounding code avoids `any(<genexpr>)`).
+        for _i in range(len(fields)):
+            if fields[_i] == nm:
+                return _i
+        return -1
+
     def note(call, what: str):
-        if call.kwargs or len(call.args) != len(fields):
+        # `*`/`**` splats are `UnaryOp` nodes INSIDE `args` (the parser never
+        # puts them in `kwargs`), so their arity and types are a run-time fact.
+        # A starred call against a fixed-arity constructor is not lowered for
+        # ANY class yet — measured: `C(*xs)` on a two-field class passes the
+        # list as `a` and leaves `b` 0, a silent wrong answer — so a namedtuple
+        # construction that uses one is refused by name, pointing at the real
+        # missing feature instead of reporting a wrong-arity call (platform.py's
+        # `IOSVersionInfo(*result)` and ssl.py's `DefaultVerifyPaths(..., *parts)`
+        # are the two stdlib shapes).
+        for _a in (call.args or []):
+            if isinstance(_a, UnaryOp) and _a.op in ('*', '**'):
+                raise RuntimeError(
+                    f'cannot compile module: {what} {name} with a `{_a.op}` '
+                    'splat argument; a splat\'s arity and field types are a '
+                    'run-time fact and no starred call against a fixed-arity '
+                    'constructor is lowered yet '
+                    '(bug:COMPILE_FAIL_collections___init__)')
+        # Positional slots first, then keywords by NAME — `namedtuple` is
+        # Python's `collections.namedtuple`, so a keyword must name a field and
+        # no field may be given twice. Anything else (a name that is not a
+        # field, a repeat) keeps the hard refusal: those are programs CPython
+        # would raise TypeError on, not shapes to guess about.
+        slots: list = [None] * len(fields)
+        if len(call.args) > len(fields):
             raise RuntimeError(
-                f'cannot compile module: {what} {name} with keyword or wrong-arity '
-                f'arguments; the compiled path lowers namedtuple {name} only with '
-                f'its {len(fields)} fields positionally '
+                f'cannot compile module: {what} {name} with {len(call.args)} '
+                f'positional arguments; the compiled path lowers namedtuple '
+                f'{name} only with its {len(fields)} fields '
                 '(bug:COMPILE_FAIL_collections___init__)')
         for i, a in enumerate(call.args):
+            slots[i] = a
+        # Index, not `for kw, a in (call.kwargs or [])`: a 2-tuple unpack over
+        # list elements boxes both slots to int64_t once this file is compiled
+        # by the self-hosted backend, which would make every keyword look
+        # unknown and refuse a valid construction there.
+        for _kwi in range(len(call.kwargs or [])):
+            _kwp = call.kwargs[_kwi]
+            kw = _kwp[0]
+            a = _kwp[1]
+            kn = kw if isinstance(kw, str) else getattr(kw, 'name', None)
+            _ki = _field_index(kn)
+            if _ki < 0 or slots[_ki] is not None:
+                raise RuntimeError(
+                    f'cannot compile module: {what} {name} with keyword {kn!r}, '
+                    f'which is not one of its {len(fields)} fields or is given '
+                    'twice; the compiled path lowers namedtuple keyword '
+                    'arguments by field name only '
+                    '(bug:COMPILE_FAIL_collections___init__)')
+            slots[_ki] = a
+        _unfilled = False
+        for _si in range(len(slots)):
+            if slots[_si] is None:
+                _unfilled = True
+        if _unfilled:
+            raise RuntimeError(
+                f'cannot compile module: {what} {name} without a value for '
+                f'every one of its {len(fields)} fields; the compiled path '
+                'lowers namedtuple construction only when every field is '
+                'given (bug:COMPILE_FAIL_collections___init__)')
+        for i, a in enumerate(slots):
             t = _namedtuple_arg_type(a)
             if t is None:
-                raise RuntimeError(
-                    f'cannot compile module: {what} {name} with a non-literal argument '
-                    f'for field {fields[i]!r}; the compiled path types a namedtuple '
-                    'field only from literals (bug:COMPILE_FAIL_collections___init__)')
+                # Not a literal: the field keeps the kind-neutral word (see
+                # this function's docstring). A field that IS typed by some
+                # other site's literal keeps that answer — a literal is a fact
+                # about the value, an opaque expression is not.
+                continue
             if kinds[i] is None:
                 kinds[i] = t
             elif kinds[i] != t:

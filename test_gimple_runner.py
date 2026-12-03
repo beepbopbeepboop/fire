@@ -18687,6 +18687,55 @@ main()
 """)
 
 
+def test_namedtuple_keyword_and_nonliteral_construction_matches_cpython():
+    """A namedtuple constructed with KEYWORD arguments, or with values whose
+    type no literal reveals, lowers and runs like CPython's.
+
+    `fire_compiler.desugar_namedtuples` types each field from the literal
+    arguments of every construction site. It used to require *only* literals
+    and *only* positional arguments, and refused everything else, which kept
+    `statistics` (`LinearRegression(slope=0.1, intercept=1.5)` and
+    `LinearRegression(slope=slope, intercept=intercept)`), `selectors`
+    (`SelectorKey(fileobj, self._fileobj_lookup(fileobj), events, data)`),
+    `unittest.util` (`_Mismatch(cnt_s, cnt_t, elem)`) and `ssl`
+    (`DefaultVerifyPaths(...)`) from compiling — the shared
+    `namedtuple(...)` wall of the contextlib closure
+    (bug:COMPILE_FAIL_collections___init__).
+
+    Now: a keyword argument is matched to its field by NAME (and an unknown
+    name or a repeated field is still refused, because CPython raises
+    TypeError there), a float literal types its field `float` → `double`, and
+    a non-literal argument leaves the field the kind-neutral word the rest of
+    this codegen uses for an unknown value (`mojo_cstr_or_int_str` renders
+    such a word by its own kind). `print` of the namedtuple itself exercises
+    the generated `__repr__`, field by field.
+    """
+    test_gimple_matches_cpython(
+        "gimple_namedtuple_keyword_and_nonliteral_construction", """\
+from collections import namedtuple
+
+Pair = namedtuple('Pair', ('left', 'right'))
+Rec = namedtuple('Rec', ('a', 'b'))
+
+def mk(a, b):
+    return Pair(left=a, right=b)
+
+def build(x, y):
+    return Rec(x, y)
+
+p = Pair(left=1.5, right='x')
+q = mk(2.5, 'y')
+print(p.left, p.right)
+print(q.left, q.right)
+print(p)
+r = build(1, 2)
+print(r.a, r.b)
+print(r)
+s = Rec(a=5, b=6)
+print(s.a, s.b)
+""", filename='namedtuple_construction.py')
+
+
 def test_plain_list_iterator_next_copied_between_locals_matches_cpython():
     """`next(it)` over a plain list iterator, copied into a second local, is a
     plain element read — not a tagged generator word.
@@ -18804,6 +18853,10 @@ main()
 # The test will be discovered by name if run differently, but easier to just run it directly
 if __name__ == '__main__':
     # Run all tests including our new one
+    try:
+        test_namedtuple_keyword_and_nonliteral_construction_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
     try:
         test_plain_list_iterator_next_copied_between_locals_matches_cpython()
     except Exception as e:
