@@ -1,3 +1,65 @@
+## 2026-12-03 (round 16): the CALL SITE coerces against the same exact-symbol record — the 7 argument mismatches are gone
+
+**Landed: call-site coercion consults `_emitted_sym_sigs` by the emitted
+symbol.** With the extern/prototype now following the definition, gcc reached
+argument checking and reported 7 `passing argument …` mismatches for exactly
+the symbols the record had corrected. Both call paths now adopt the record:
+
+* `emit_calls._callee_expected_params` returns the recorded list FIRST (an
+  exact-symbol hash; every existing name-keyed tier remains the fallback for a
+  miss). All its callers benefit: arity padding, surplus truncation,
+  `f(*xs)` expansion and the `**dict` binder.
+* `emit_calls._adopt_emitted_sig(gen, fname)` stores that list in
+  `gen.func_param_types[fname]` — the table `_emit_call` actually coerces each
+  argument against — and returns the recorded return ctype, which
+  `_lower_named_call` uses for the result temp. (Mirrors what `_func_csym`
+  already does for the definer's list, but authoritative and exact.)
+* `emit_stmts`' statement-level call twin (a bare, value-discarding call never
+  reaches `_lower_named_call`) does the same adoption before its padding.
+
+No name-keyed fallback was added anywhere; a record miss keeps the previous
+behaviour byte for byte.
+
+**Measurements on the fresh corpus.** The tree also carried a concurrent
+agent's `module_gen.py` edit (decorator rebinding) during the final runs, so
+the before/after was also measured in isolation, in-process, with the SAME
+tree: the call-site record readers were disabled for the "before" arm by
+wrapping `_callee_expected_params` with a record-hiding view and making
+`_adopt_emitted_sig` a no-op, then the generated `.ci` was compiled with the
+same gcc command both times.
+* **`.ci`-only gcc errors: 58 → 51.** A kind-by-kind diff shows ONLY the seven
+  `passing argument` lines removed (`_parser_get_preprocessor_f58a4e` ×3,
+  `cmd_check`, `cmd_analyze`, `cmd_data`, `cmd_parse`) and nothing added.
+  `conflicting types` stays **0** in both arms.
+* Full `fire.py build` log (whose tally also includes the 4 pre-existing C++
+  companion diagnostics that are not `.ci` gcc errors): 62 on the round-15
+  tree, 55 on the current one (51 + 4).
+
+Regression: could not construct the cross-unit call shape locally. Three
+reduced shapes were tried and all coerced identically with `_adopt_emitted_sig`
+disabled (a list-typed unannotated parameter called with a scalar; two
+same-named functions `conv` imported under aliases from different modules; a
+re-exporting middle module), because the importer's own inference happened to
+agree with the definition in each. The corpus measurement above (a 7-error
+reduction with a kind-level diff proving no additions) is the evidence; the
+existing invariant tests still pass. No test file was added.
+
+**Next wall (the remaining 55 errors, all pre-existing):**
+* 31 × `expected ';' before '.' token` in `cpython/__main__.py` (lines ~231,
+  290, 293, 306) — a statement-level lowering emitting a member expression
+  where a statement should end.
+* 9 × `_cpython__parser_globals` / `_cpython__capi_globals undeclared (first
+  use)` — the module-globals struct is not declared in the unit that
+  references it (5 + 4).
+* 2 × C++ companion `invalid conversion from 'int64_t' to 'char*'`, 2 × the
+  `_fmt_raw_impl` lambda `_W` → `void*` ambiguity.
+* `redefinition of 'add_output_cli_process_args'`,
+  `invalid use of undefined type 'struct _c_parser_info_toplev'`,
+  `invalid operand in unary operation`,
+  `implicit declaration of function 'main'`,
+  2 × `implicit declaration of '_analyzer_read_known' / '_analyzer_read_ignored'`,
+  `assignment to 'MojoDict *' from 'int'`.
+
 ## 2026-12-03 (round 15): symbol-keyed emitted-signature record — the `conflicting types` family is GONE (8 → 0)
 
 **Landed: `_emitted_sym_sigs`** (`gimple_codegen.GimpleGen.__init__`), a record

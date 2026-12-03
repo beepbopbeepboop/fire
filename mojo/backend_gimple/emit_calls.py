@@ -174,8 +174,24 @@ def _call_has_double_star_spread(node) -> bool:
 def _callee_expected_params(gen, fname, fname_raw):
     """The C parameter types the callee `fname_raw` (emitted as `fname`)
     expects, or an empty list when nothing is known about it."""
-    # Function-local import: gimple_gen_funcs already imports this module.
+    # EXACT-SYMBOL signature from the emitted record FIRST. The declaration
+    # gcc checks this call against is the one the DEFINING unit emitted
+    # (`_emitted_sym_sigs`, keyed by the mangled symbol); every other tier
+    # below answers a NAME question, which is wrong whenever two modules in
+    # one closure define the same bare name and can be a pre-emission guess.
+    # A record miss (definition outside this closure, or not yet emitted)
+    # keeps the existing tiers untouched. No name-keyed fallback here: the
+    # lookup is the emitted symbol itself.
     import mojo.backend_gimple.emit_funcs as _ggf_eff
+    _rec = (getattr(gen, '_emitted_sym_sigs', None) or {}).get(_as_str(fname))
+    if _rec is not None:
+        _rec_pts = []
+        _rpl = _rec[1] or []
+        _rpi = 0
+        while _rpi < len(_rpl):
+            _rec_pts.append(_as_str(_rpl[_rpi]))
+            _rpi = _rpi + 1
+        return _rec_pts
     # For a call this module resolved to ONE of its own same-named free
     # functions, the arity/coercion contract is THAT overload's, not the
     # canonical first declaration's: `_effective_param_types(fname_raw)` reads
@@ -206,6 +222,36 @@ def _callee_expected_params(gen, fname, fname_raw):
         # not just "doesn't crash."
         expected_params = gen._KNOWN_SIGS[fname][1]
     return expected_params
+
+
+def _adopt_emitted_sig(gen, fname):
+    """Make this symbol's CALL SITE coerce against the definition's EMITTED
+    signature.
+
+    `_emit_call` coerces every argument against `gen.func_param_types[fname]`
+    (it is the table it falls back to after the runtime/libc signature maps),
+    so storing the recorded list there is what makes the emitted call agree
+    with the extern/prototype the same TU declares — the corpus's
+    `conflicting types` family was fixed by the record, and the call sites then
+    disagreed with the corrected declarations (measured 2026-12-03: 7
+    "passing argument ... makes integer from pointer" errors). Keyed by the
+    EXACT mangled symbol; a miss changes nothing. Returns the recorded RETURN
+    ctype (so the caller's result temp is the definition's), or None.
+
+    The list is rebuilt element by element: the record lives in a dict of
+    tuples, whose value type erases on the self-hosted path.
+    """
+    _rec = (getattr(gen, '_emitted_sym_sigs', None) or {}).get(_as_str(fname))
+    if _rec is None:
+        return None
+    _pts = []
+    _pl = _rec[1] or []
+    _i = 0
+    while _i < len(_pl):
+        _pts.append(_as_str(_pl[_i]))
+        _i = _i + 1
+    gen.func_param_types[_as_str(fname)] = _pts
+    return _as_str(_rec[0])
 
 
 def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
@@ -13919,8 +13965,14 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # choice for a name only one module defines — there the two agree.
     # Nothing consults the bare slot before this that a per-definition answer
     # would contradict, so the whole correction is this one lookup order.
-    ret_type = gen.func_return_types.get(
-        fname, gen.func_return_types.get(fname_raw, 'int64_t'))
+    _adopted_ret = _adopt_emitted_sig(gen, fname)
+    if _adopted_ret is not None:
+        # The definition's emitted return type — the same declaration the
+        # extern/prototype now uses. A miss keeps the established lookup.
+        ret_type = _adopted_ret
+    else:
+        ret_type = gen.func_return_types.get(
+            fname, gen.func_return_types.get(fname_raw, 'int64_t'))
 
     # Self-host hardcoded functions declared via concrete prototypes in
     # gen_module's `_is_selfhost_file` block.  Their return types are not

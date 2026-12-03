@@ -6785,11 +6785,19 @@ def _gen_stmt_ExprStmt(gen, node):
         # mirror _func_csym's (which picked this very call site's mangled
         # symbol) so arity and symbol can't disagree.
         import mojo.backend_gimple.emit_funcs as _ggf_stmt_eff
-        expected_params = _ggf_stmt_eff._effective_param_types(gen, raw_name)
-        if not expected_params:
-            expected_params = gen.func_param_types.get(raw_name, [])
-        if not expected_params and fname in gen._KNOWN_SIGS:
-            expected_params = gen._KNOWN_SIGS[fname][1]
+        # Statement-level twin of `_lower_named_call`'s record-first rule: a
+        # call whose value is discarded is still checked by gcc against the
+        # declaration, so it has to coerce against the SAME emitted-signature
+        # list (exact mangled symbol; a miss keeps the tiers below).
+        _adopted_ret = ggc._adopt_emitted_sig(gen, fname)
+        if _adopted_ret is not None:
+            expected_params = gen.func_param_types.get(_as_str(fname), [])
+        else:
+            expected_params = _ggf_stmt_eff._effective_param_types(gen, raw_name)
+            if not expected_params:
+                expected_params = gen.func_param_types.get(raw_name, [])
+            if not expected_params and fname in gen._KNOWN_SIGS:
+                expected_params = gen._KNOWN_SIGS[fname][1]
         # `f(*iterable)` unpacking against a fixed-arity callee — shared
         # with _lower_named_call's identical expansion (see there).
         arg_pairs = gen._expand_sole_spread_into_fixed_slots(
