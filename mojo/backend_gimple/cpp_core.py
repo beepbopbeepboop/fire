@@ -636,8 +636,20 @@ def _cpp_try_unpack_call(gen, e):
             # callable-value emission (_callable_value_symbol, fixed
             # for the parameter-callee case on 2026-08-26) provides the
             # call site; the spread only needs to provide the container.
-            param_ctype = (getattr(gen, 'func_param_types', {}).get(fname)
-                           or getattr(gen, '_cpp_param_ctype', {}).get(fname))
+            #
+            # `_cpp_param_ctype` holds ONE ctype per callable-value
+            # parameter. `func_param_types[fname]` is that shape only for
+            # a callable-valued PARAMETER; for an ordinary FUNCTION it is
+            # the whole parameter LIST, and passing that list to
+            # `TypeLattice.is_word` crashes (`'list' object has no
+            # attribute 'strip'` in `type_named`) — measured on
+            # `c_common/scriptutil.py`'s `super().__init__(*args,
+            # **kwargs)`. Only a STRING entry is a callable-value ctype.
+            param_ctype = getattr(gen, '_cpp_param_ctype', {}).get(fname)
+            if param_ctype is None:
+                _fpt = getattr(gen, 'func_param_types', {}).get(fname)
+                if isinstance(_fpt, str):
+                    param_ctype = _fpt
             if not (param_ctype is not None and not gimple_ctypes.TypeLattice.is_word(param_ctype)):
                 return None  # callee is neither a variadic local nor a
                              # callable-value parameter — let the caller's
@@ -1554,6 +1566,23 @@ def _cpp_refuse_str_key_subscript(gen, e):
             "scalar model cannot represent)")
 
 
+def _cpp_ternary_word_join(then_t, else_t) -> str | None:
+    """The static ctype of `a if c else b` when its two arms are a WORD and a
+    POINTER: `int64_t`. C++ has no common type for that pair, and the
+    assignment path needs one answer to convert a container/struct value into
+    a word local. Every other mixed pair stays None (the conservative answer
+    that leaves the caller's own default in place)."""
+    if then_t is None or else_t is None or then_t == else_t:
+        return None
+    if (gimple_ctypes.TypeLattice.is_word(then_t)
+            and gimple_ctypes.TypeLattice.ends_in_star(else_t)):
+        return 'int64_t'
+    if (gimple_ctypes.TypeLattice.is_word(else_t)
+            and gimple_ctypes.TypeLattice.ends_in_star(then_t)):
+        return 'int64_t'
+    return None
+
+
 def _cpp_expr_static_ctype(gen, e):
     """Best-effort static C type of an expression in a coroutine body —
     the small intersection of shapes this emitter types reliably:
@@ -1617,7 +1646,9 @@ def _cpp_expr_static_ctype(gen, e):
         # "invalid conversion from 'MojoSet*' to 'int64_t'".
         _tl = _cpp_expr_static_ctype(gen, e.then_val)
         _el = _cpp_expr_static_ctype(gen, e.else_val)
-        return _tl if _tl is not None and _tl == _el else None
+        if _tl is not None and _tl == _el:
+            return _tl
+        return _cpp_ternary_word_join(_tl, _el)
     if (isinstance(e, gimple_ctypes.MemberExpr)
             and isinstance(e.obj, gimple_ctypes.IdentExpr)
             and gen._cpp_declared is not None):
@@ -1634,7 +1665,12 @@ def _cpp_expr_static_ctype(gen, e):
             _mft = _mfields.get(e.member)
             if isinstance(_mft, str) and gimple_ctypes.TypeLattice.ends_in_star(_mft):
                 return _mft
-        return None
+            return None
+        # The receiver is NOT a declared struct-pointer local (a class NAME,
+        # a module name): fall through to the member arms below — the class-
+        # attribute read (`KIND.DECLS`), the module-global read, and the
+        # struct-field read on `self`/`cls`. Returning None here made every
+        # such read untyped whenever `_cpp_declared` was populated.
     if isinstance(e, gimple_ctypes.BinaryOp) and e.op in ('and', 'or'):
         # `a or b` / `a and b` yields one of its OPERANDS, so when both
         # operands have the SAME static ctype the result has that ctype too
@@ -1645,6 +1681,17 @@ def _cpp_expr_static_ctype(gen, e):
         _lt = _cpp_expr_static_ctype(gen, e.left)
         _rt = _cpp_expr_static_ctype(gen, e.right)
         return _lt if _lt is not None and _lt == _rt else None
+    if isinstance(e, gimple_ctypes.BinaryOp) and e.op in ('&', '|', '^', '-'):
+        # A SET operation (`KIND.DECLS & set(kinds)`, `xs | ys`) is a
+        # `MojoSet *`; `_cpx_binary_op` has a set arm for all four
+        # operators. One operand may have no static type (a class
+        # attribute read through the run-time class table is a word), so
+        # ANY operand known to be a set is enough to type the result.
+        if (gimple_ctypes.TypeLattice.is_set(
+                _cpp_expr_static_ctype(gen, e.left))
+                or gimple_ctypes.TypeLattice.is_set(
+                    _cpp_expr_static_ctype(gen, e.right))):
+            return 'MojoSet *'
     if isinstance(e, (gimple_ctypes.SubscriptExpr, gimple_ctypes.SliceExpr)):
         # A subscript on a DECLARED `MojoList *`/`MojoDict *` local is NOT
         # a string: `_cpp_expr`'s own SubscriptExpr branch reads those
@@ -1729,6 +1776,24 @@ def _cpp_expr_static_ctype(gen, e):
             if (gimple_ctypes.TypeLattice.is_word_value(_ft)
                     or gimple_ctypes.TypeLattice.is_double(_ft)):
                 return _ft
+        # A CLASS-ATTRIBUTE read (`KIND.DECLS`, `KIND.FUNCTION`): the value
+        # lives in the `_classattr_<Cls>__<attr>` global, whose declared
+        # type is in `_global_var_types`. Without this the read had no
+        # static type, so a ternary pairing it with a container arm
+        # (`KIND.DECLS if kinds is None else KIND.DECLS & set(kinds)`) could
+        # not type-check.
+        _ca_gname = gen._class_attrs.get(_obj_name, {}).get(e.member)
+        if _ca_gname is not None:
+            _ca_ctype = gen._global_var_types.get(_ca_gname)
+            if _ca_ctype is not None:
+                return _ca_ctype
+        # A class attribute this unit does not know (an imported class's
+        # post-hoc attribute): `_cpp_expr` reads it through the run-time
+        # class table, whose answer is an `int64_t` word.
+        if (e.obj.name in gen.struct_field_types
+                and e.member not in gen._struct_method_names.get(e.obj.name, ())
+                and e.member not in gen.struct_field_types.get(e.obj.name, {})):
+            return 'int64_t'
         # A module-level CONSTANT read as a value (`os.linesep`) — the same
         # real field read `_cpp_expr`'s MemberExpr case now emits, and the
         # same ctype, so a `not os.linesep` / `x == os.linesep` test is
@@ -1787,6 +1852,9 @@ def _cpp_module_global_field(gen, marker, name):
     bound = (gen.imported_symbols.get(marker) or {}).get('module')
     if not bound:
         return None
+    if str(bound).startswith('.'):
+        bound = gimple_ctypes._absolutize_import_module(
+            str(getattr(gen, 'module_name', '') or ''), str(bound))
     # A constant this compiler knows BY VALUE rather than by compiled module
     # body: `os` and `signal` are never inlined into this TU, so the
     # per-module field lookup below has nothing for them — see
@@ -3349,6 +3417,21 @@ def _cpx_ident_expr(gen, e) -> Ex:
     # Every read of it must agree with that renamed identifier.
     if e.name in gen._cpp_kw_param_renames:
         return ex_text(gen._cpp_kw_param_renames[e.name])
+    # An identifier DECLARED NOWHERE in this unit — no local/param
+    # (`_cpp_declared`), no module global, no function value, no generator,
+    # no import alias. CPython raises `NameError` for `filenames` in
+    # `c_analyzer/__init__.py`'s `def analyze(filenmes, ...)` (its own
+    # typo), so emitting the bare identifier only moves that into a g++
+    # `'filenames' was not declared in this scope` error against generated
+    # code. The ordinary GIMPLE path already answers its unknown-identifier
+    # fallback with a zero word; mirror it, but ONLY with the full
+    # "declared nowhere" predicate — an earlier blanket version replaced
+    # real parameters/globals in this same body. Every branch above has
+    # already established the positive facts (declared local, known global,
+    # known function value, known alias); when `_cpp_declared` is None this
+    # body has no declaration map to ask, so keep the old text.
+    if gen._cpp_declared is not None and e.name not in gen._cpp_declared:
+        return ex_text('(int64_t)0')
     return ex_text(e.name)
 
 
@@ -3556,7 +3639,17 @@ def _cpx_member_expr(gen, e) -> Ex:
     if (isinstance(e.obj, gimple_ctypes.IdentExpr)
             and gen._cpp_declared is not None
             and e.obj.name not in gen._cpp_declared
-            and e.obj.name in gen._cpp_early_global_names):
+            and e.obj.name in gen._cpp_early_global_names
+            # A name imported as a CLASS is in `_cpp_early_global_names`
+            # too (that set includes every module-level import binding),
+            # but it is not a module OBJECT: `KIND.DECLS` must reach the
+            # `ClassName.<attr>` branch below, which reads the class-
+            # attribute global / run-time class table. Letting this stub
+            # win answered a literal `0` for every imported enum member
+            # read in a coroutine body (`KIND.DECLS` in the c-analyzer
+            # closure), which then made the surrounding ternary
+            # untypeable.
+            and e.obj.name not in gen.struct_field_types):
         # A module-level CONSTANT read as a value (`os.linesep`,
         # `fsutil.USE_CWD`, `signal.SIGTERM`) is NOT a module OBJECT —
         # it is a field of that module's globals struct, which this
@@ -5040,6 +5133,19 @@ def _cpx_call_ident(gen, e) -> Ex:
         _gc_api = _cpp_resolve_generator_call_api(gen, e.func)
         if _gc_api is not None:
             return _as_ex(_cpp_emit_generator_start_expr(gen, e, _gc_api))
+        # A generator of THIS module that is not registered yet (defined
+        # LATER, so its unit has not compiled on this pass): falling through
+        # emitted an ordinary call to `<name>_<suffix>`, which nothing
+        # defines (`Undefined symbols: _iter_decls_...` at link). Refusing
+        # instead makes the module-level retry loop re-attempt this consumer
+        # after the callee registers, exactly as it already does for a
+        # `yield from`/`for` consumer. A generator that is unclaimed for a
+        # real shape reason keeps the same honest refusal.
+        if fname in getattr(gen, '_all_generator_names', ()):
+            raise gimple_exprtypes._UnsupportedGeneratorShape(
+                f"'{fname}(...)': the consumed generator is not registered "
+                "yet in this pass (it is defined later in the module, or it "
+                "is not a generator this codegen supports)")
     args = [_cpp_call_arg_expr(gen, a) for a in e.args]
     # Python builtins that map directly onto runtime helpers —
     # mirrors the GIMPLE path's own builtin lowering (len/range/
@@ -5949,14 +6055,37 @@ def _cpx_call_ident(gen, e) -> Ex:
         # body is lowered BEFORE the callee's parameter types are
         # final, and the overload suffix is a hash of those types.
         _mf_ptypes = list(gen.func_param_types.get(fname, []))
+        if not _mf_ptypes:
+            # An IMPORTED function can have only its mangled symbol in
+            # `func_param_types` in this unit: the extern/definition is
+            # declared from the definer's committed list, while the bare
+            # name's own slot was never written here. Without this fallback
+            # the call was emitted with the written arguments only while its
+            # declaration had the callee's full arity — `too few arguments
+            # to function '_common_log_match_...'` for
+            # `log_match(group, m, depth_before=None, depth_after=None)`.
+            try:
+                import mojo.backend_gimple.emit_funcs as _ef_dp
+                _mf_eff = _ef_dp._effective_param_types(gen, fname)
+            except Exception:
+                _mf_eff = None
+            if _mf_eff:
+                _mf_ptypes = [gimple_ctypes.c_client_callable_ctype(_dp)
+                              for _dp in _mf_eff]
         _mf_pnames = list(getattr(gen, '_func_param_names', {}).get(fname) or [])
         _mf_kw = list(getattr(e, 'kwargs', None) or [])
         _mf_args = list(args)
         if _mf_ptypes and (_mf_kw or len(_mf_args) < len(_mf_ptypes)):
             if len(_mf_pnames) != len(_mf_ptypes):
-                raise gimple_exprtypes._UnsupportedGeneratorShape(
-                    f"a keyword or defaulted call to '{fname}': its "
-                    "parameter names are not known here")
+                # Names are only needed to bind KEYWORDS. An omitted
+                # trailing default is positional, and filling it here is
+                # exactly what keeps the call's arity equal to the
+                # declaration's.
+                if _mf_kw:
+                    raise gimple_exprtypes._UnsupportedGeneratorShape(
+                        f"a keyword or defaulted call to '{fname}': its "
+                        "parameter names are not known here")
+                _mf_pnames = ['_p' + str(_pi) for _pi in range(len(_mf_ptypes))]
             _mf_slots = _mf_args + [None] * (len(_mf_ptypes) - len(_mf_args))
             for _kn, _kv in _mf_kw:
                 if _kn not in _mf_pnames:
@@ -7068,6 +7197,27 @@ def _cpp_expr_ex(gen, e):
                     return "(int64_t)(intptr_t)mojo_list_new()"
                 return f"(int64_t)({gen._cpp_expr(b)})"
             return _paren_ex(_cpp_cond_ex(ex_text(gen._cpp_expr(e.condition)), ex_text(_tb(e.then_val)), ex_text(_tb(e.else_val))))
+        # A WORD arm beside a POINTER arm (`kinds = KIND.DECLS if kinds is
+        # None else KIND.DECLS & set(kinds)` when the class attribute is
+        # read through the run-time class table, so it is an int64_t word):
+        # C++ has no common type for the two, so carry the pointer arm as the
+        # same `(int64_t)(intptr_t)` word every other container-as-word site
+        # uses. `_cpp_expr_static_ctype` answers the same way, so the target
+        # local's conversion agrees with this emission.
+        _tj = _cpp_ternary_word_join(
+            _cpp_expr_static_ctype(gen, e.then_val),
+            _cpp_expr_static_ctype(gen, e.else_val))
+        if _tj is not None:
+            _tv = gen._cpp_expr(e.then_val)
+            _ev = gen._cpp_expr(e.else_val)
+            if gimple_ctypes.TypeLattice.ends_in_star(
+                    _cpp_expr_static_ctype(gen, e.then_val)):
+                _tv = f"(int64_t)(intptr_t)({_tv})"
+            else:
+                _ev = f"(int64_t)(intptr_t)({_ev})"
+            return _paren_ex(_cpp_cond_ex(
+                ex_text(_cpp_untyped_word_truth(gen, e.condition, gen._cpp_expr(e.condition))),
+                ex_text(_tv), ex_text(_ev)))
         return _paren_ex(_cpp_cond_ex(ex_text(_cpp_untyped_word_truth(gen, e.condition, gen._cpp_expr(e.condition))),
                                       ex_text(gen._cpp_expr(e.then_val)), ex_text(gen._cpp_expr(e.else_val))))
     if isinstance(e, gimple_ctypes.BinaryOp):

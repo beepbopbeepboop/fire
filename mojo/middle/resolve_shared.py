@@ -121,6 +121,48 @@ def _struct_unpack_elem_ctype(gen, call, index):
     return _struct_elem_ctype(codes)
 
 
+def _ospath_part_ctype(gen, call):
+    """C type of one part of a statically-known `os.path` split, or None.
+
+    `os.path.splitext` / `split` / `splitdrive` / `splitroot` return a
+    tuple/list of string parts — the lowering appends `char *` slots
+    (`int64_t_splitext` and friends). So both spellings that read one part
+    have ONE statically known element type:
+
+      * a subscript: `os.path.splitext(path)[1]`
+      * a tuple unpack: `_, ext = os.path.splitext(path)`
+
+    Answering it here keeps the two consumers from each owning a copy of
+    the same fact. Without it, the unpack scan fell to its unknown
+    `int64_t` storage default, so `_get_format`'s `ext` was `int64_t` in
+    the local table while the body declared it `char *` — and return
+    inference (`ext[1:]`) then flipped between `int64_t` and `char *`
+    across passes, so the call site could allocate an `int64_t` temp for a
+    function the definition emitted as `char *` (gcc: "assignment to
+    'int64_t' from 'char *'").
+
+    A BYTES argument yields bytes parts, whose element kind the lowering
+    leaves unrecorded — a word of unknown kind, same as the subscript arm
+    has always answered.
+    """
+    if not isinstance(call, gimple_ctypes.CallExpr):
+        return None
+    fn = call.func
+    if not (isinstance(fn, gimple_ctypes.MemberExpr)
+            and isinstance(fn.obj, gimple_ctypes.MemberExpr)
+            and isinstance(fn.obj.obj, gimple_ctypes.IdentExpr)
+            and _as_str(fn.obj.obj.name) == 'os'
+            and _as_str(fn.obj.member) == 'path'
+            and _as_str(fn.member) in ('splitext', 'split', 'splitdrive',
+                                       'splitroot')):
+        return None
+    if (fn.member in ('split', 'splitext') and call.args
+            and gimple_ctypes.TypeLattice.is_bytes(
+                gen._quick_type(call.args[0]))):
+        return 'int64_t'
+    return 'char *'
+
+
 def _operand_is_dict(gen, node, t: str, v=None) -> bool:
     """Is this operand's value a DICT, on more evidence than its C type?
 
@@ -1276,21 +1318,12 @@ def _quick_type_raw(gen, node) -> str:
         # os.path.splitext(...)[0]: the CallExpr case above returns
         # 'MojoList *' for splitext's own type, but this needs the
         # *element* type for the subscript — always char* (root, ext),
-        # for any index. Same os.path.* blind spot as above.
-        if (isinstance(obj, gimple_ctypes.CallExpr) and isinstance(obj.func, gimple_ctypes.MemberExpr)
-                and isinstance(obj.func.obj, gimple_ctypes.MemberExpr)
-                and isinstance(obj.func.obj.obj, gimple_ctypes.IdentExpr)
-                and obj.func.obj.obj.name == 'os' and obj.func.obj.member == 'path'
-                and obj.func.member in ('splitext', 'split', 'splitdrive', 'splitroot')):
-            # os.path.split / splitext of a BYTES argument yields bytes parts:
-            # the lowering builds them with the bytes runtime helpers and leaves
-            # the element kind unrecorded, so the subscript is a word of unknown
-            # kind -- a `char *` here cast the bytes pointer to text
-            # (`os.path.split(b'a/b')[0]`).
-            if (obj.func.member in ('split', 'splitext') and obj.args
-                    and gimple_ctypes.TypeLattice.is_bytes(gen._quick_type(obj.args[0]))):
-                return 'int64_t'
-            return 'char *'
+        # for any index. Same os.path.* blind spot as above; the fact
+        # lives in `_ospath_part_ctype`, which the tuple-unpack scan also
+        # reads so the two spellings cannot disagree.
+        _oc = _ospath_part_ctype(gen, obj)
+        if _oc is not None:
+            return _oc
         # struct.unpack("<f", buf)[0] / struct.unpack_from(fmt, buf, 0)[2]:
         # the callee's own type is 'MojoList *' (the CallExpr case above),
         # but a subscript of it needs the ELEMENT type, and that is a
@@ -2191,8 +2224,20 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
                             isinstance(_cv, gimple_ctypes.CallExpr)
                             and isinstance(_cv.func, gimple_ctypes.MemberExpr)
                             and _cv.func.member == '_decode_str_literal_text')
-                        elem_types = [('char *' if _is_decode else 'int64_t')] * len(targets)
-                        if not _is_decode:
+                        # `_, ext = os.path.splitext(path)`: the parts are
+                        # `char *`, a fact the subscript spelling of the same
+                        # call already had (see `_ospath_part_ctype`). The
+                        # unknown default here typed `ext` int64_t, the body
+                        # then declared it `char *` from the emitted slot, and
+                        # return inference over `ext[1:]` alternated between
+                        # the two across passes.
+                        _oc = _ospath_part_ctype(gen, _cv)
+                        if _is_decode:
+                            elem_types = ['char *'] * len(targets)
+                        elif _oc is not None:
+                            elem_types = [_oc] * len(targets)
+                        else:
+                            elem_types = ['int64_t'] * len(targets)
                             for _tu in targets:
                                 if isinstance(_tu, gimple_ctypes.IdentExpr):
                                     unpacked_locals.add(_as_str(_tu.name))

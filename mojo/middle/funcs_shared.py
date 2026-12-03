@@ -657,6 +657,57 @@ def _erased_note_param_instance(gen, pname, ptype) -> None:
     _m[_as_str(pname).lstrip('*')] = _as_str(cname)
 
 
+def _default_literal_param_ctype(ctype, pname: str, ptype, defaults) -> str:
+    """Apply DEFAULT-VALUE evidence to an unannotated parameter's C type.
+
+    The default expression is type evidence exactly as strong as an
+    annotation for the omitted-argument case: every call site that omits the
+    param gets the literal padded in (`_default_expr_to_pair`), and the
+    literal has an unambiguous C representation. Only fires on the unresolved
+    generic `int64_t` box (or, for a `bytes` default, on a weak usage-
+    inferred `char *`), so explicit annotations and stronger inference keep
+    their precedence.
+
+    Extracted because TWO halves of one signature consult it: `_param_ctype`
+    for the definition and `module_gen`'s forward-declaration pass for the
+    prototype. They must answer identically or gcc rejects the pair with
+    "conflicting types" (measured on `add_output_cli(parser, *,
+    default='summary')`: `int64_t` prototype against a `char *` definition).
+    """
+    _pdflt = (defaults or {}).get(_as_str(pname).lstrip('*'))
+    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
+            and isinstance(_pdflt, StringLiteral)):
+        # A `b'...'` default is a `bytes` param; a plain string default is a
+        # `str` (char *). bytes must NOT be conflated with str — b[i] is an
+        # int, not a 1-char string.
+        return 'MojoBytes *' if getattr(_pdflt, 'is_bytes', False) else 'char *'
+    if (ptype is None and gimple_ctypes.TypeLattice.is_cstr(ctype)
+            and isinstance(_pdflt, StringLiteral)
+            and getattr(_pdflt, 'is_bytes', False)):
+        # A `b'...'` default outranks a usage-inferred `char *` (len(b) is
+        # the only body signal for many bytes params and resolves to str).
+        return 'MojoBytes *'
+    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
+            and isinstance(_pdflt, FloatLiteral)):
+        # `scale=0.5` is a float parameter; the int64_t box padded the
+        # omitted argument with the literal's bits as an integer.
+        return 'double'
+    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
+            and isinstance(_pdflt, (DictExpr, TupleExpr, ListExpr, SetExpr))):
+        # A container-literal default states the container kind. A
+        # tuple/list is a MojoList (NOT the dict answer): `no_mangle=()`
+        # against a definition that inferred `MojoList *` from
+        # `set(no_mangle)` was a "conflicting types" that took out
+        # bootstrap-stage2-cc, selfhost, mojoc and stdlib-syntax together.
+        _pdflt_name = type(_pdflt).__name__
+        if _pdflt_name in ('TupleExpr', 'ListExpr'):
+            return 'MojoList *'
+        if _pdflt_name == 'SetExpr':
+            return 'MojoSet *'
+        return 'MojoDict *'
+    return ctype
+
+
 def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
                  is_self: bool = False) -> str:
     """Resolve parameter C type, applying argument convention qualifiers."""
@@ -722,71 +773,8 @@ def _param_ctype(gen, pname: str, ptype, node: gimple_ctypes.FunctionDef,
     # keep their existing precedence. param_defaults is keyed by the
     # bare declared name (the parser stores no star prefixes there),
     # matching how dup_def_signature_key looks the same table up.
-    _pdflt = (getattr(node, 'param_defaults', None) or {}).get(pname.lstrip('*'))
-    if (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
-            and isinstance(_pdflt, StringLiteral)):
-        # A `b'...'` default makes the param a `bytes` param; a plain string
-        # default makes it a `str` (char *) param. bytes must NOT be
-        # conflated with str — b[i] is an int, not a 1-char string.
-        ctype = 'MojoBytes *' if getattr(_pdflt, 'is_bytes', False) else 'char *'
-    elif (ptype is None and gimple_ctypes.TypeLattice.is_cstr(ctype)
-          and isinstance(_pdflt, StringLiteral) and getattr(_pdflt, 'is_bytes', False)):
-        # A `b'...'` default is unambiguous `bytes` evidence and must win
-        # over a weak usage-inferred `char *` — `len(b)` alone (the only
-        # body signal for many bytes params) resolves to str, which would
-        # then pass a real `MojoBytes *` argument into a `char *` slot and
-        # `strlen()` the struct (non-deterministic length). An explicit
-        # annotation still takes precedence (ptype is not None there).
-        ctype = 'MojoBytes *'
-    elif (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
-          and isinstance(_pdflt, FloatLiteral)):
-        # The float half of the same rule: `scale=0.5` is a float parameter.
-        # Left as the int64_t box, an omitted argument was padded with the
-        # literal's bits as an integer. Generator parameters follow the same
-        # rule (cpp_async's parameter loop reaches it through this resolver).
-        ctype = 'double'
-    elif (ptype is None and gimple_ctypes.TypeLattice.is_word(ctype)
-          and isinstance(_pdflt, (DictExpr, TupleExpr, ListExpr, SetExpr))):
-        # The CONTAINER-literal half of the rule the two branches above
-        # state for strings: an unannotated parameter whose declared
-        # default is a `{}` / `[]` / `set()` literal IS a container
-        # parameter, by exactly the same "the default expression is type
-        # evidence as strong as an annotation" argument (an omitted
-        # argument gets the literal itself padded in, and the literal has
-        # an unambiguous C representation).
-        #
-        # Without it the param stays the generic `int64_t` box and every
-        # real container operation on it is either a coercion of a
-        # pointer through a scalar (silently wrong) or a hard error --
-        # `def updated_env(updates={})` in
-        # `Tools/wasm/wasi/__main__.py` fed that box straight into
-        # `mojo_dict_union(env_defaults | os.environ | updates)` as
-        # argument 2, an `int64_t` where a `MojoDict *` is expected.
-        #
-        # A tuple/list default is a MojoList, so it must NOT take this
-        # branch's MojoDict answer. `('gen', 'self')` is the case that
-        # mattered: `_selfhost_fn_reassigns_method(_fn, _pnames=('gen',
-        # 'self'))` kept the int64_t box, the call site padded the omitted
-        # default as a real `(MojoList *)0`, and gcc rejected the self-host
-        # closure with "passing argument 2 ... makes integer from pointer
-        # without a cast". `GimpleGen.__init__(..., no_mangle=(), ...)` is
-        # the same bug with a worse outcome: the definition inferred
-        # `MojoList *` from `set(no_mangle)` while the declaration said
-        # `int64_t`, and gcc's "conflicting types" took out
-        # bootstrap-stage2-cc, selfhost, mojoc, silentnoop and
-        # stdlib-syntax together.
-        #
-        # Fires ONLY on the unresolved generic box (`ctype ==
-        # 'int64_t'`), so an explicit annotation and any usage- or
-        # cross-call-inferred type keep their existing precedence --
-        # same guard the `StringLiteral` branch above uses.
-        _pdflt_name = type(_pdflt).__name__
-        if _pdflt_name in ('TupleExpr', 'ListExpr'):
-            ctype = 'MojoList *'
-        elif _pdflt_name == 'SetExpr':
-            ctype = 'MojoSet *'
-        else:
-            ctype = 'MojoDict *'
+    ctype = _default_literal_param_ctype(
+        ctype, pname, ptype, getattr(node, 'param_defaults', None) or {})
     # Compile-time string types (StaticString, StringLiteral, StringRef,
     # StringSlice) are REAL strings in this codegen — a NUL-terminated
     # `char *`. The general resolver boxes them as opaque int64_t handles

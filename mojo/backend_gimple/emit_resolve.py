@@ -408,6 +408,25 @@ def _module_missing(gen, module_name: str) -> bool:
             return False
     except Exception:
         pass
+    # LAST, and only after every real resolution above came back empty: a name
+    # only SOME platform's CPython build provides is not a typo. `os.py` does
+    # `import nt` in its `elif 'nt' in _names:` arm and
+    # `multiprocessing/popen_spawn_win32.py` does `import _winapi` with no
+    # guard at all, so a platform-neutral `Lib/` checkout names both sides of
+    # the if; refusing them here made those stdlib modules uncompilable on the
+    # other platform (bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md,
+    # 2026-12-02). At this point membership means "the name is real; this
+    # host's build just does not carry it", so the failure belongs to run time
+    # (ImportError), not to compilation. Ordered AFTER `resolve()` on purpose:
+    # on a POSIX host `posix`/`pwd`/`fcntl`/... are in that table AND
+    # resolvable, and a resolvable module must be imported for real (see
+    # `imports.is_platform_only`'s own contract).
+    try:
+        import imports as _imp2
+        if _imp2.is_platform_only(_mn):
+            return False
+    except Exception:
+        pass
     return True
 
 
@@ -1830,6 +1849,31 @@ def _inline_bare_import_struct(gen, stmt, marker_reads) -> None:
             _classify_unresolved_export(gen, _m, _m, _mod, _path, _text)
 
 
+def _import_scan_cond_state(gen, cond) -> int:
+    """`1`/`0`/`-1` (CONST_TRUE/FALSE/UNKNOWN) for a branch condition, folded
+    with the SAME evaluator the lowering uses (`gen._eval_const_bool_state`,
+    which folds `sys.platform` and `sys.byteorder` against the host).
+
+    The import scan below must agree with the lowering about which branches
+    can run. It did not: `scan` walked every arm of every `if`, so a
+    platform-only import in an arm that the lowering drops — CPython's
+    `if sys.platform == 'win32': import _winapi` idiom, `shutil.py:49` — was
+    reported as `error: unable to locate module '_winapi'` while the emitted
+    C contained no trace of the branch (measured: the same file builds, links
+    and runs correctly once that diagnostic is suppressed; see
+    bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md).
+    A condition this compiler cannot fold answers `-1` and everything is
+    scanned exactly as before, so an unprovable arm keeps its diagnostic.
+
+    An exception is `-1`, never `0`: a fold that breaks must not silently
+    delete a live branch's imports."""
+    try:
+        return gen._eval_const_bool_state(cond)
+    except Exception as e:
+        gimple_ctypes._debug_note('import-scan branch fold failed', e)
+        return -1
+
+
 def _register_link_imports(gen, stmts: list) -> list:
     """Link mode (MODULE_CACHE_DESIGN.md): `import` is the seam. For each
     imported symbol, resolve its signature from the module's dylib
@@ -2259,10 +2303,23 @@ def _register_link_imports(gen, stmts: list) -> list:
             elif isinstance(stmt, gimple_ctypes.FunctionDef):
                 scan(stmt.body)
             elif isinstance(stmt, gimple_ctypes.IfStmt):
-                scan(stmt.then_body)
-                for _, eb in stmt.elifs:
-                    scan(eb)
-                if stmt.else_body:
+                # Fold-aware, matching the lowering: an arm whose condition is
+                # provably false is not an import site (see
+                # `_import_scan_cond_state`). `-1` (unfoldable) scans every
+                # arm, so nothing that could run loses its diagnostic.
+                _cond = _import_scan_cond_state(gen, stmt.condition)
+                if _cond != 0:
+                    scan(stmt.then_body)
+                _taken = (_cond == 1)
+                for _elif_cond, eb in stmt.elifs:
+                    if _taken:
+                        break
+                    _ev = _import_scan_cond_state(gen, _elif_cond)
+                    if _ev != 0:
+                        scan(eb)
+                    if _ev == 1:
+                        _taken = True
+                if not _taken and stmt.else_body:
                     scan(stmt.else_body)
             elif isinstance(stmt, (gimple_ctypes.WhileStmt, gimple_ctypes.ForStmt, gimple_ctypes.TryStmt)):
                 scan(stmt.body)

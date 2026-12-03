@@ -2383,9 +2383,13 @@ def _local_def_pts(gen, bare_name: str) -> list | None:
     if _st:
         _ck = _pair_key(_func_qualifier(gen, bare_name), bare_name)
         if _ck in getattr(gen, '_home_def_pts_committed', ()):
-            _cv = _st.get(_ck)
-            if _cv:
-                return list(_cv)
+            _be = _as_dict(
+                _as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name)) or {}
+            _bon = _as_str(_be.get('original_name'))
+            if not (_bon and _bon != bare_name):
+                _cv = _st.get(_ck)
+                if _cv:
+                    return list(_cv)
     m = getattr(gen, '_local_def_param_types', None)
     if m is None:
         return None
@@ -2920,6 +2924,23 @@ def _imported_def_pts(gen, bare_name: str) -> list | None:
                 candidate_quals.append(_entry_mod)
     for q in candidate_quals:
         _sq = _sanitize(q)
+        _be = _as_dict(
+            _as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name)) or {}
+        _bon = _as_str(_be.get('original_name'))
+        _bmod = _as_str(_be.get('module'))
+        if (_bon and _bon != bare_name and _bmod
+                and _sanitize(_bmod) == _sq):
+            if _def_store:
+                _apts = _def_store.get(_pair_key(_sq, _bon))
+                if _apts is not None:
+                    return _apts
+            if store:
+                _apts = store.get(_pair_key(_sq, _bon))
+                if _apts is not None:
+                    return _apts
+            _apts = _imported_alias_def_pts(gen, bare_name)
+            if _apts is not None:
+                return _apts
         if _def_store:
             pts = _def_store.get(_pair_key(_sq, bare_name))
             if pts is not None:
@@ -3046,6 +3067,46 @@ def _imported_src_def_pts(gen, bare_name: str) -> list | None:
                     # never emits.
                     pts = gen._home_signature_ctypes(home, _fs)
                     break
+    except Exception:
+        pts = None
+    memo[_key] = pts
+    return pts
+
+
+def _imported_alias_def_pts(gen, bare_name: str) -> list | None:
+    """Parameter ctypes of the function an ALIASED import binding names,
+    read from its defining module's own source. The local-name store key can
+    belong to a DIFFERENT function of that module (`get_preprocessor as
+    _get_preprocessor` vs the module's own `_get_preprocessor`)."""
+    info = _as_dict(_as_dict(getattr(gen, 'imported_symbols', None)).get(bare_name))
+    orig = _as_str(info.get('original_name')) if info else ''
+    if not orig or orig == bare_name:
+        return None
+    mod = _as_str(info.get('module')) if info else ''
+    if not mod or mod == 'unknown':
+        return None
+    memo = getattr(gen, '_imported_alias_pts', None)
+    if memo is None:
+        memo = {}
+        gen._imported_alias_pts = memo
+    _key = mod + '::' + orig
+    if _key in memo:
+        return memo[_key]
+    home = mod
+    try:
+        found = _find_symbol_home_module(gen, mod, orig, 'fn')
+        if found:
+            home = found
+    except Exception:
+        pass
+    pts = None
+    try:
+        for _fs in (_parsed_import(gen, home)[2] or []):
+            if (isinstance(_fs, gimple_ctypes.FunctionDef)
+                    and _as_str(_fs.name) == orig
+                    and not (getattr(_fs, 'comptime_params', None) or [])):
+                pts = gen._home_signature_ctypes(home, _fs)
+                break
     except Exception:
         pts = None
     memo[_key] = pts
@@ -3435,7 +3496,8 @@ def _pop_import_scope(gen) -> None:
 
 
 def _collect_body_import_bindings(gen, node_list: list, scope: dict,
-                                  nested_defs: list | None = None) -> None:
+                                  nested_defs: list | None = None,
+                                  sibling_homes: dict | None = None) -> None:
     """Record every `from X import ...` in a function body into `scope`
     (the lexical scope of that body), so a bare-name reference anywhere in
     the body resolves to the module its lexically-closest import statement
@@ -3450,6 +3512,22 @@ def _collect_body_import_bindings(gen, node_list: list, scope: dict,
     control-flow bodies are descended into, a nested def's own body is
     not — so the pre-scan can recurse into each nested scope under the
     lifted name its body will actually be emitted under.
+
+    MUTUALLY EXCLUSIVE ARMS are recorded independently, not as one flat
+    sequence: an `if`/`elif`/`else` chain's arms and a `try` body versus its
+    `except` handlers can never both bind the same name in one execution, so
+    two different modules imported in two different arms is NOT an ambiguity.
+    CPython's own `random.Random.seed` is that idiom — `from _sha2 import
+    sha512 as _sha512` / `except ImportError: from hashlib import sha512 as
+    _sha512` — and flattening the two arms used to refuse `random` outright.
+    A `try`'s `else` runs only after its body completed, so body+else is ONE
+    arm (sequential inside it); `finally` runs after every arm and is
+    sequential with the whole statement. `while`/`for`/`with` bodies are
+    sequential with their surroundings (a loop body either runs or not, and
+    its bindings are ordered relative to the outside), so they recurse
+    directly. Conflicts WITHIN one arm, or between an arm and a binding the
+    arm can co-execute with, are still refused exactly as before — see
+    `_collect_body_import_arms` for the merge.
 
     Every binding recorded here is also appended to
     `gen._lexical_func_import_homes` (name -> module spellings seen in
@@ -3532,23 +3610,63 @@ def _collect_body_import_bindings(gen, node_list: list, scope: dict,
                 if not q:
                     continue
                 _local_nm = alias if alias else nm
+                if sibling_homes is not None:
+                    # This arm is one of several MUTUALLY EXCLUSIVE arms (see
+                    # `_collect_body_import_arms`). Two arms binding one local
+                    # name to *statically compiled* definitions cannot be
+                    # represented: the post-construct reference would have to
+                    # be one C symbol, and the body pass pins it to whichever
+                    # arm it lowered last (measured: a sibling-.mojo pair here
+                    # emitted `m2_thing` while only `m1` was registered, i.e.
+                    # a call to the fallback's symbol on the happy path). Keep
+                    # refusing that pair, with the same message as a
+                    # same-arm conflict. A pair with NO static home on either
+                    # side is left alone: `random.Random.seed`'s
+                    # `_sha2`/`hashlib` `sha512` are dynamic/unresolved, so
+                    # both arms lower through the same dynamic path and the
+                    # choice cannot pick a wrong static symbol.
+                    _sib_mod = sibling_homes.get(_local_nm)
+                    if _sib_mod is not None and _sib_mod != stmt.module:
+                        _sib_home = gen._find_symbol_home_module(
+                            _sib_mod, nm, 'fn')
+                        _my_home = gen._find_symbol_home_module(
+                            stmt.module, nm, 'fn')
+                        if _sib_home and _my_home:
+                            from mojo.middle.import_ambiguity import (
+                                ambiguous_import_error)
+                            raise RuntimeError(ambiguous_import_error(
+                                gen, _local_nm, _sib_mod, stmt.module,
+                                getattr(stmt, 'line', 0) or 0))
+                    else:
+                        sibling_homes[_local_nm] = stmt.module
                 _prev_q = scope.get(_local_nm)
                 if (_prev_q is not None and _prev_q != q
                         and ('__impmod__' + _local_nm) not in scope):
                     # The same name imported from two different modules into
                     # one function scope is ambiguous (modular's
                     # import_fn_scope_ambiguous.mojo). A re-import from the
-                    # SAME module is a harmless shadow. Checked here, in the
-                    # pre-scan, so the diagnostic points at the SECOND import
-                    # (the body pass runs after this map is already filled and
-                    # would otherwise flag the first one).
+                    # SAME module is a harmless shadow, and so are two
+                    # spellings of ONE re-exported definition — that is what
+                    # `import_ambiguity._canonical_home` answers, and the
+                    # module-scope check has always used it (`random`'s
+                    # `_sha2`/`hashlib` pair is caught by the ARM rule below,
+                    # but a same-arm pair must not be refused on spelling
+                    # alone). Checked here, in the pre-scan, so the diagnostic
+                    # points at the SECOND import (the body pass runs after
+                    # this map is already filled and would otherwise flag the
+                    # first one).
                     # The message and its notes come from the one shared
                     # formatter (mojo/middle/import_ambiguity.py), the same one
                     # the module-scope check uses.
-                    from mojo.middle.import_ambiguity import ambiguous_import_error
-                    raise RuntimeError(ambiguous_import_error(
-                        gen, _local_nm, scope.get('__mod__' + _local_nm), stmt.module,
-                        getattr(stmt, 'line', 0) or 0))
+                    from mojo.middle.import_ambiguity import (
+                        _canonical_home, ambiguous_import_error)
+                    _prev_mod = gimple_ctypes._as_str(
+                        scope.get('__mod__' + _local_nm) or '')
+                    if (_canonical_home(gen, _prev_mod, nm)
+                            != _canonical_home(gen, stmt.module, nm)):
+                        raise RuntimeError(ambiguous_import_error(
+                            gen, _local_nm, _prev_mod, stmt.module,
+                            getattr(stmt, 'line', 0) or 0))
                 scope[_local_nm] = q
                 scope['__mod__' + _local_nm] = stmt.module
                 _lex = getattr(gen, '_lexical_func_import_homes', None)
@@ -3562,24 +3680,119 @@ def _collect_body_import_bindings(gen, node_list: list, scope: dict,
             if nested_defs is not None:
                 nested_defs.append(stmt)
         elif isinstance(stmt, gimple_ctypes.IfStmt):
-            gen._collect_body_import_bindings(stmt.then_body, scope, nested_defs)
-            for _, eb in stmt.elifs:
-                gen._collect_body_import_bindings(eb, scope, nested_defs)
+            # Arms of ONE if/elif/else chain are mutually exclusive; record
+            # each against the pre-chain scope (see the docstring).
+            _arms = [stmt.then_body]
+            for _, _eb in stmt.elifs:
+                _arms.append(_eb)
             if stmt.else_body:
-                gen._collect_body_import_bindings(stmt.else_body, scope, nested_defs)
+                _arms.append(stmt.else_body)
+            _collect_body_import_arms(gen, _arms, scope, nested_defs)
         elif isinstance(stmt, (gimple_ctypes.WhileStmt, gimple_ctypes.ForStmt, gimple_ctypes.WithStmt)):
-            gen._collect_body_import_bindings(stmt.body, scope, nested_defs)
+            # Sequential with their surroundings, but still inside THIS arm —
+            # so the arm registry travels with them (a bare `gen.` delegate
+            # call would drop it: the delegate has no such slot).
+            _collect_body_import_bindings(gen, stmt.body, scope, nested_defs,
+                                          sibling_homes)
             if getattr(stmt, 'else_body', None):
-                gen._collect_body_import_bindings(stmt.else_body, scope, nested_defs)
+                _collect_body_import_bindings(gen, stmt.else_body, scope,
+                                              nested_defs, sibling_homes)
         elif isinstance(stmt, gimple_ctypes.TryStmt):
-            gen._collect_body_import_bindings(stmt.body, scope, nested_defs)
+            # body+else is ONE arm (the else runs only after the body
+            # completed), each handler is its own arm, and `finally` is
+            # sequential with the whole statement.
+            _arms = []
+            _arm0 = []
+            for _s0 in (stmt.body or []):
+                _arm0.append(_s0)
+            for _s0 in (getattr(stmt, 'else_body', None) or []):
+                _arm0.append(_s0)
+            _arms.append(_arm0)
             for h in stmt.handlers:
-                gen._collect_body_import_bindings(
-                    getattr(h, 'body', None) or [], scope, nested_defs)
-            if getattr(stmt, 'else_body', None):
-                gen._collect_body_import_bindings(stmt.else_body, scope, nested_defs)
+                _arms.append(getattr(h, 'body', None) or [])
+            _collect_body_import_arms(gen, _arms, scope, nested_defs)
             if getattr(stmt, 'finally_body', None):
-                gen._collect_body_import_bindings(stmt.finally_body, scope, nested_defs)
+                _collect_body_import_bindings(gen, stmt.finally_body, scope,
+                                              nested_defs, sibling_homes)
+
+
+def _collect_body_import_arms(gen, arms: list, scope: dict,
+                              nested_defs: list | None = None) -> None:
+    """Record the import bindings of mutually exclusive statement `arms`.
+
+    Each arm is walked against a snapshot of the scope OUTSIDE the compound
+    statement, so a binding in one arm is never compared with (and can never
+    be refused against) a binding in a sibling arm: at most one arm executes.
+    Conflicts inside an arm are still raised by
+    `_collect_body_import_bindings`, which sees the inherited snapshot.
+
+    Back into `scope` goes only what the arms AGREE on. A name bound by one
+    arm is propagated; a name two arms bind with the SAME qualifier is
+    propagated; a name two arms bind to DIFFERENT modules is dropped, so a
+    reference AFTER the construct is resolved by the ordinary machinery
+    instead of being silently pinned to whichever arm happened to be walked
+    last. Two such bindings that are both STATICALLY bound definitions are
+    additionally refused AT the second import by the `sibling_homes` check in
+    `_collect_body_import_bindings`: there the post-construct reference would
+    have to be one C symbol, and pinning either arm is a real miscompile —
+    measured on a sibling-.mojo pair, which emitted `m2_thing` while only
+    `m1` was registered (gcc: `implicit declaration of function 'm2_thing';
+    did you mean 'm1_thing'?`). A pair with no static home on at least one
+    side is the case this exemption exists for: CPython's
+    `random.Random.seed` imports `sha512` from `_sha2` and falls back to
+    `hashlib`, neither of which is a sibling-module function home, so both
+    arms lower through the same dynamic/unresolved path a single-arm import
+    already used and no static symbol can be picked wrongly.
+
+    Deliberately flat dicts and plain loops (no container of dicts, no tuple
+    unpacking): this file is inside the self-host closure, where a tuple's
+    element type and a nested container's shape are the documented failure
+    modes (see the surrounding comments and `_prescan_func_import_frames`'s
+    note)."""
+    if len(arms) <= 1:
+        if arms:
+            gen._collect_body_import_bindings(arms[0], scope, nested_defs)
+        return
+    _base = {}
+    for _k in scope:
+        _base[_k] = scope[_k]
+    _merged = {}
+    _disagreed = {}
+    _sib = {}
+    _i = len(arms) - 1
+    while _i >= 0:
+        # Reset to the pre-chain state, then walk this arm alone.
+        for _k in list(scope.keys()):
+            if _k not in _base:
+                del scope[_k]
+        for _k in _base:
+            scope[_k] = _base[_k]
+        # Direct module-level call, NOT the `gen.` delegate: the delegate's
+        # signature has no `sibling_homes` slot (it lives in gimple_codegen.py),
+        # and the arm registry must reach the walk.
+        _collect_body_import_bindings(gen, arms[_i], scope, nested_defs, _sib)
+        for _k in scope:
+            if _k in _disagreed:
+                continue
+            if _k in _base and scope[_k] == _base[_k]:
+                continue          # this arm did not touch it
+            if _k not in _merged:
+                _merged[_k] = scope[_k]
+            elif _merged[_k] != scope[_k]:
+                del _merged[_k]
+                _disagreed[_k] = 1
+        _i -= 1
+    # A name the arms DISAGREE on must not keep whichever arm happened to be
+    # walked last: restore the pre-construct binding (usually none), so the
+    # post-construct reference is resolved by the ordinary machinery instead
+    # of being silently pinned to one arm.
+    for _k in _disagreed:
+        if _k in _base:
+            scope[_k] = _base[_k]
+        elif _k in scope:
+            del scope[_k]
+    for _k in _merged:
+        scope[_k] = _merged[_k]
 
 
 def _prescan_func_import_frames(gen, body: list, owner_name: str) -> None:

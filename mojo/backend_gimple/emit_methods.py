@@ -10178,8 +10178,18 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id):
             continue
         if _ret != base_ret:
             continue
+        # Snapshot this case's own parameter list. It is only a FALLBACK for
+        # emission time (the current table wins when it has the same arity),
+        # but the plan can be created before the case's body refined a
+        # `*args`/`**kwargs` slot, so the forward must be able to re-read the
+        # refinement and, when the base never declared one (`*args` on the
+        # SUBCLASS only), convert the word the helper holds back to the
+        # pointer that slot expects.
+        _cpts = []
+        for _px in _p:
+            _cpts.append(_gmm_as_str(_px))
         cases.append((_c, _callee, _gmm_as_str(_p[0]),
-                      _vk if _api is not None else None))
+                      _vk if _api is not None else None, _cpts))
     if not cases:
         return None
     helpers = getattr(gen, '_virt_dispatch_helpers', None)
@@ -10194,6 +10204,11 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id):
         helpers[helper] = {
             'self_ctype': self_ctype,
             'param_ctypes': _pct,
+            # The key the plan's own `func_param_types` lookup falls back to;
+            # `_virt_refresh_param_ctypes` must read the same slot, or a
+            # refinement written only there is invisible at emission time.
+            'param_key': struct_name + '_' + method + overload_id,
+            'default_param_ctypes': [_gmm_as_str(_x) for _x in base_p],
             'ret': base_ret,
             'cases': cases,
             'default_callee': base_csym,

@@ -92,6 +92,39 @@ def test_future_import_passes():
     _compile('from __future__ import annotations\n\nfn main():\n    pass\n')
 
 
+def test_platform_only_module_is_not_a_typo():
+    """A module only ANOTHER platform's CPython build provides is not a typo.
+
+    `nt`/`_winapi`/`winreg` are real modules of CPython's Windows build and
+    `posix`/`pwd`/`fcntl` of its POSIX build, so a platform-neutral CPython
+    `Lib/` checkout legitimately names both (`os.py` does `import nt` in its
+    `elif 'nt' in _names:` arm; `multiprocessing/popen_spawn_win32.py` does
+    `import _winapi` with no guard at all). The resolution authority owns that
+    answer (`imports.is_platform_only`); the missing-module raise sites consult
+    it after their own resolution fails, so "this host's build does not carry
+    it" stays a run-time ImportError instead of a compile-time refusal. The
+    compiler-side wiring is the next step in
+    bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md
+    (2026-12-02 entry); this pins the table itself so it cannot drift into
+    "every name this compiler cannot resolve", which would silence real typos.
+    """
+    import imports
+
+    for name in ('nt', '_winapi', '_overlapped', '_wmi', 'msvcrt', 'winreg',
+                 'winsound',
+                 'posix', 'pwd', 'grp', 'fcntl', 'termios', 'resource',
+                 'syslog', '_posixsubprocess', '_posixshmem',
+                 '_scproxy'):
+        assert imports.is_platform_only(name), name
+
+    # Real modules (host-provided or ordinary source) and plain typos alike
+    # must stay out of the table: the first group is imported for real, the
+    # second must keep its diagnostic.
+    for name in ('os', 'sys', 'random', 'json', 'hashlib', '_sha2', '_json',
+                 '_csv', '_pickle', 'does_not_exist', 'no_such_pkg'):
+        assert not imports.is_platform_only(name), name
+
+
 if __name__ == '__main__':
     for name, fn in sorted(list(globals().items())):
         if name.startswith('test_') and callable(fn):

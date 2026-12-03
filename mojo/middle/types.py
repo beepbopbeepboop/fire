@@ -2937,6 +2937,33 @@ def _fromimport_names(node) -> list:
         out.append((_as_str(_pair[0]), _as_str(_pair[1])))
     return out
 
+def _absolutize_import_module(importer_module: str, module: str) -> str:
+    """Resolve a RELATIVE import spelling against the importing module's own
+    dotted name; an absolute spelling is returned unchanged.
+
+    Used where a bound module's GLOBALS STRUCT is looked up: `from . import
+    info` binds `.info`, and two packages can both spell their `info.py` that
+    way, while each module's `_module_globals` entry is keyed by the name the
+    module was compiled under (often the package-qualified spelling). Only
+    the lookup key is canonicalized here; symbol qualifiers keep their own
+    (stricter, bootstrap-verified) spelling."""
+    if not module or not module.startswith('.') or not importer_module:
+        return module
+    suffix = module.lstrip('.')
+    level = len(module) - len(suffix)
+    parts = importer_module.split('.')
+    # Relative imports resolve against the importing module's PACKAGE: for
+    # `pkg/mod.py` that is `pkg`; for `pkg/__init__.py` it is `pkg` itself.
+    if parts and parts[-1] != '__init__':
+        parts = parts[:-1]
+    up = level - 1
+    if up > 0:
+        parts = parts[:-up] if up < len(parts) else []
+    if suffix:
+        parts = parts + suffix.split('.')
+    return '.'.join(parts)
+
+
 def _join_import_member(mod: str, name: str) -> str:
     """Canonical dotted string naming what `from mod import name` binds —
     the exact string _module_candidate_paths/_compile_imported_module must

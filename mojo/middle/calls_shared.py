@@ -126,6 +126,20 @@ def _callable_value_symbol(gen, node, cxx: bool = False):
         if _rtf is not None and node.obj.name not in getattr(gen, 'var_types', ()):
             if cxx:
                 return ('void *', f'(void *){_rtf}')
+            if _rtf in _RUNTIME_CALLABLE_DATA_SYMBOLS:
+                # A runtime callable stored as a GLOBAL DATA WORD, not a C
+                # function: `fire_runtime.h` declares
+                # `extern void *mojo_csv_reader_w;` and the runtime fills it
+                # at init. The word's VALUE is the callable, so this must be
+                # a load, not the `_funcptr_` route below — that route emits
+                # `static void * _funcptr_mojo_csv_reader_w = (void *)
+                # mojo_csv_reader_w;` at file scope, and a global's value is
+                # not a constant expression ("initializer element is not
+                # constant" for every TU that used csv.reader as a value,
+                # e.g. c_parser/datafiles.py through `_tables.read_table`'s
+                # `_get_reader=csv.reader` default). The load is also what
+                # the C++ companion and `_default_expr_to_pair` already do.
+                return ('void *', gen._new_val('void *', _rtf))
             gen._funcptr_builtins_needed.add(_rtf)
             return ('void *', f'_funcptr_{_rtf}')
     _fname = None
@@ -512,6 +526,16 @@ _RUNTIME_CALLABLE_VALUES = {
     'glob.iglob': 'mojo_glob_w',
     'csv.reader': 'mojo_csv_reader_w',
 }
+
+# The entries above that are declared as GLOBAL DATA (`void *` variables the
+# runtime initializes), not C functions. `runtime/fire_runtime.h`:
+# `extern void *mojo_csv_reader_w;` — so a use site must LOAD the word, and
+# a file-scope `static void * _funcptr_... = (void *)<name>;` initializer is
+# not a constant expression. Every other entry names a real function whose
+# address is constant. Membership is spelled out rather than inferred: the
+# distinction is a property of the runtime's declaration, which a compile
+# cannot see.
+_RUNTIME_CALLABLE_DATA_SYMBOLS = frozenset(('mojo_csv_reader_w',))
 
 def _resolve_overload(gen, candidates: list, args: list, kwargs: list | None) -> dict | None:
     """Pick the candidate overload matching a call site's argument count/
