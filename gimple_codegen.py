@@ -929,6 +929,9 @@ import mojo.backend_gimple.emit_resolve as grsl
 class GimpleGen:
     # Map Python builtin names to their C/runtime equivalents when used as values
     BUILTIN_VALUE_MAP: dict[str, str] = {
+        # `abs` as a VALUE (`twice(abs, -4)`): C's `abs` is int32; this is
+        # the int64 helper (see its comment).
+        'abs': 'mojo_abs_int',
         # The libm entries (`sqrt`, `exp`, `log`, ...) are generated from
         # the KEYS of mojo.middle.types._LIBM_FN_RETVALS — the single place
         # that says which math functions this compiler supports. The value

@@ -11713,6 +11713,18 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
     for _ap in arg_pairs:
         at, av = _as_str(_ap[0]), _as_str(_ap[1])
         if gimple_ctypes.TypeLattice.is_word(at):
+            # The callee's C ABI is positional and typed, and the call site
+            # cannot see it: a tagged word's BOX is not the value a
+            # `char *`/int parameter wants (`twice(lambda s: s + "!", "hi")`
+            # handed the lambda the box's address and printed `!!`,
+            # funcs/31). `mojo_fnptr_unbox_arg` hands over the payload of a
+            # 'v'/'b'/'p'/'s'/'l' box and keeps None/id/double boxes, whose
+            # consumers are kind tests and bit spellings.
+            if (gen._word_may_be_box(av) or gen._word_is_dyn(av)
+                    or gen._word_is_tagged(av)):
+                av = gen._call_expr(
+                    'int64_t', 'mojo_fnptr_unbox_arg',
+                    [('int64_t', gen._ensure_local('int64_t', av))])
             widened.append(av)
         else:
             widened.append(gen._cast('int64_t', f"{av}"))

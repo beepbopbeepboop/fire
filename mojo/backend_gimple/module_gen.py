@@ -46,6 +46,11 @@ import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
 import mojo.middle.coro as gimple_gen_coro
 import mojo.middle.float8_dtype as _float8_dtype
+
+def _is_rt_fn(fname: str) -> bool:
+    """Is `fname` declared by a runtime header (rt_sigs.RT_SIGS)?"""
+    from mojo.middle.rt_call import is_runtime_function
+    return is_runtime_function(fname)
 # `mojo.middle.infra_infer` is imported at its USE SITE, not here, and that is
 # the layering rule rather than a style choice. The middle tier's own
 # `module_shared` says it: the direction that stays top-level is
@@ -23346,7 +23351,14 @@ def gen_module_impl(self, stmts: list):
         _rb_rt = _as_str(_rb_rt)
         if (_rb_fn not in _skip_util and _rb_fn not in _imported_names
                 and _rb_fn not in _local_funcs and _rb_fn not in _local_funcs_renamed
-                and _rb_fn not in _imported_names_renamed):
+                and _rb_fn not in _imported_names_renamed
+                # A RUNTIME entry point (`mojo_abs_int`, the `abs` VALUE's
+                # target) is declared with its real signature by
+                # fire_runtime.h; the variadic stub here would be a
+                # conflicting type ("conflicting types for 'mojo_abs_int'",
+                # 10 corpus programs). `rt_sigs.RT_SIGS` is the census of
+                # those declarations.
+                and not _is_rt_fn(_rb_fn)):
             _renamed_lines.append(f'{_rb_rt} {_rb_fn}(...);')
     _gmp_emit_utility_stubs(self, _renamed_lines, _util_stubs, parts)
 

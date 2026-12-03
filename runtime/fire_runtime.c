@@ -12411,17 +12411,29 @@ int64_t mojo_read_type_tag_safe(int64_t addr) {
 
 char *mojo_str(void *obj) {
     /* Flexible: handle both int (cast as pointer) and actual char* pointers */
-    if (obj == NULL) {
-        static char none[] = "None";
-        return none;
+    static char none[] = "None";
+    static char buffer[64];
+    /* The two STATIC buffers are REGISTERED once, because every string
+     * consumer decides by provenance (`mojo_boxed_is_str`: a registered
+     * literal, a live heap block, or a non-code section of the image -- and
+     * a `static` array lives in __DATA, which that test rejects). Without
+     * this, `str(5)`'s answer was printed as its ADDRESS when it came back
+     * through a function value (`twice(str, 5)` printed 4333340800,
+     * funcs/31). Registration is once per process; the buffer is reused, so
+     * this allocates nothing. */
+    static int registered = 0;
+    if (!registered) {
+        mojo_str_register(none);
+        mojo_str_register(buffer);
+        registered = 1;
     }
+    if (obj == NULL) return none;
     /* If it looks like a valid string pointer (high address), return as-is */
     intptr_t val = (intptr_t)obj;
     if (val > 65536) {  /* Likely a heap/stack pointer */
         return (char *)obj;
     }
     /* Treat as small integer and convert */
-    static char buffer[64];
     snprintf(buffer, sizeof(buffer), "%" PRIdPTR, val);
     return buffer;
 }
@@ -19660,6 +19672,35 @@ float  mojo_div_float(float a, float b)    { if (b == 0.0f) mojo_raise_zero_divi
  * Libc fabs is fine here: this file is compiled as ordinary C, never under
  * gcc -fgimple, so the builtin-on-a-computed-temp ICE that keeps `abs` an
  * inline fold in the generated code cannot happen. */
+/* `abs(x)` for this runtime's int64_t: C's `abs` takes and returns `int`,
+ * so a value beyond 32 bits was truncated. It is also the C function the
+ * `abs` VALUE is bound to (`BUILTIN_VALUE_MAP`), so a function pointer to it
+ * has the int64 signature every other callable here uses (`twice(abs, -4)`
+ * called address 0 before: funcs/31). The unsigned negation keeps INT64_MIN
+ * defined rather than UB. */
+/* One argument of a call through a FUNCTION VALUE: the callee's C ABI is
+ * positional and typed, so a tagged word's box is not the value it wants.
+ * A 'v' (integer VALUE), 'b', 'p', 's' or 'l' box hands over its PAYLOAD;
+ * 'n' (None), 'i' (`id()` token) and 'd' (double) KEEP their box, because
+ * their consumers there are kind tests (`x is None`), token identity and the
+ * double-bits spelling -- unboxing them would answer differently. Used by
+ * `_lower_fnptr_call_value`/`_lower_fnptr_spread_call` at every call through
+ * a value, where the call site cannot see the callee's parameter types:
+ * `twice(lambda s: s + "!", "hi")` handed the lambda's `char *` parameter
+ * the box's address and printed `!!` (funcs/31). */
+int64_t mojo_fnptr_unbox_arg(int64_t w)
+{
+    if (!mojo_is_boxed(w)) return w;
+    char k = ((MojoBox *)(intptr_t)w)->kind;
+    if (k == 'n' || k == 'i' || k == 'd') return w;
+    return ((MojoBox *)(intptr_t)w)->bits;
+}
+
+int64_t mojo_abs_int(int64_t a)
+{
+    return a < 0 ? (int64_t)(0 - (uint64_t)a) : a;
+}
+
 double mojo_abs_double(double a) { return fabs(a); }
 
 /* divmod(a, b) on floats. Python's floor division on floats floors toward
