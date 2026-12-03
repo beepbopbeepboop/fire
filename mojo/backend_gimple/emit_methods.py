@@ -5881,6 +5881,22 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # `cls` placeholder in its receiver slot, so the raw int64_t pair is
     # what must be passed for it (see the branch's own comment).
     _recv_ot_raw, _recv_ov_raw = ot, ov
+    # A DICT whose value type this compile recorded as a struct pointer:
+    # `players["ann"].win()` read the pointer through the boxed accessor (a
+    # struct slot comes back as its pointer), so the receiver's static type is
+    # known and the call resolves to the class's own method. That matters
+    # beyond typing: a runtime-dispatched call cannot apply a method's
+    # DEFAULTED arguments, so `win(points=10)` read an uninitialised register
+    # and returned garbage (classes/15).
+    if (gimple_ctypes.TypeLattice.is_int_word(ot)
+            and isinstance(func.obj, gimple_ctypes.SubscriptExpr)
+            and isinstance(func.obj.obj, gimple_ctypes.IdentExpr)):
+        _dvt = _as_str(gen._dict_val_types.get(_as_str(func.obj.obj.name), ''))
+        if (_dvt and gimple_ctypes.TypeLattice.ends_in_star(_dvt)
+                and not gimple_ctypes.TypeLattice.is_cstr(_dvt)
+                and _dvt[:-2].strip() in gen.struct_field_types):
+            _dvt_w = gen._to_int64(ot, ov)
+            ot, ov = _dvt, gen._coerce_to_type('int64_t', _dvt, _dvt_w)
     # `split` is both a string method and a pattern method: on a word of UNKNOWN kind
     # (a compiled pattern held in a local, `re.compile(...)`'s result) the run time
     # picks (`mojo_split_dyn`).
