@@ -2003,6 +2003,12 @@ _STATIC_TYPE_NAMES = {
 }
 _STATIC_CTYPE_NAMES = {'double': 'float', '_Bool': 'bool',
                        'MojoDict *': 'dict', 'MojoSet *': 'set',
+                       # A function with no `return` lowers to a `void` C
+                       # function, and `type(f()).__name__` on its result is
+                       # `NoneType` — the tag table knows struct tags only, so
+                       # the runtime path answered the `<type>` placeholder
+                       # (funcs/25's `type(show()).__name__`).
+                       'void': 'NoneType',
                        # A value whose C type is the word or a container
                        # still has a Python type name. int64_t is ambiguous
                        # in GENERAL (it also carries erased pointers), but

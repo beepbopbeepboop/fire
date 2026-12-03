@@ -46,6 +46,7 @@ from fire_compiler import is_fstring_literal, decode_c_escapes
 from mojo.middle.exprtypes import _walk_ast_invalidate
 import mojo.middle.itcursor as itc
 import mojo.middle.lambdareduce as _gld
+import mojo.middle.loops_shared as _gls
 import mojo.middle.iter_factory as iter_factory
 import gimple_codegen
 import mojo.backend_gimple.emit_exprs as gex
@@ -5948,11 +5949,14 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (fname_raw == 'zip' and len(node.args) >= 1
             and not gen._locally_binds_name('zip')):
         return _lower_builtin_zip_n(gen, node)
-    # map(f, xs) / filter(f, xs) in VALUE position. Intercepted only when the
-    # name does NOT resolve to a real user/stdlib function, mirroring the
-    # `reversed` gate below, and only for the one-iterable forms the lowering
-    # implements (both refuse anything else honestly).
-    if (fname_raw in ('map', 'filter') and len(node.args) == 2
+    # map(f, xs[, ys, ...]) / filter(f, xs) in VALUE position. Intercepted
+    # when the name does NOT resolve to a real user/stdlib function, mirroring
+    # the `reversed` gate below. `filter` implements one iterable (Python's
+    # own arity) and refuses the rest honestly; `map` takes any number, since
+    # an unsupported arity used to fall through to the identity stub and
+    # return the FIRST iterable as the answer (see _lower_builtin_map).
+    if (fname_raw in ('map', 'filter') and len(node.args) >= 2
+            and (fname_raw == 'map' or len(node.args) == 2)
             and not gen._locally_binds_name(fname_raw)
             and fname_raw not in gen.func_return_types
             and fname_raw not in getattr(gen, '_imported_func_home', ())
@@ -7868,10 +7872,47 @@ def _callable_return_elem_type(gen, fn_expr) -> str:
     return 'int64_t'
 
 
+def _bind_callable_param_types(gen, fn_expr, types: list) -> dict:
+    """Bind a callable EXPRESSION's own parameter NAMES to the types their
+    arguments have at this synthesized call, in POSITIONAL order, and record
+    the same types ON THE NODE so the lifted function it becomes is given
+    them too. `types` is per parameter; a parameter past the end keeps
+    `int64_t`.
+
+    One consumer of the mechanism, two spellings of the binding: the
+    single-iterable `map`/`filter` path passes one type for every parameter
+    (`_bind_callable_element_param`), the multi-iterable `map(f, xs, ys)`
+    passes one per iterable, because `a` and `b` really are read from
+    different lists (see `_lower_builtin_map`).
+
+    The rest of the contract is `_bind_callable_element_param`'s: the live
+    `var_types` binding keeps a lambda's FORWARD DECLARATION in step with its
+    definition (a container-typed param declared `int64_t f(int64_t)` in one
+    place and `int64_t f(MojoList *)` in the other is a GCC "conflicting
+    types"), and the node stamp (`_call_site_param_types`) carries the fact
+    about THIS call to the lifted function, whose own parameter resolution is
+    usage-based. Plain loops, NOT comprehensions: a comprehension whose
+    target unpacks a `list[tuple[str, str]]` boxes BOTH slots to int64_t on
+    the self-hosted compiled path (see `_lower_LambdaExpr`'s own `syn_params`
+    loop for the same reason)."""
+    saved: dict = {}
+    if isinstance(fn_expr, gimple_ctypes.LambdaExpr):
+        _stamp: dict = {}
+        _i = 0
+        for _pn, _pd in fn_expr.params:
+            _t = types[_i] if _i < len(types) else 'int64_t'
+            saved[_pn] = _elem_name(gen.var_types.get(_pn, None))
+            _var_put(gen, _pn, _t)
+            _stamp[_pn] = _t
+            _i = _i + 1
+        fn_expr._call_site_param_types = _stamp
+    return saved
+
+
 def _bind_callable_element_param(gen, fn_expr, kelem_t: str) -> dict:
-    """Bind `fn_expr`'s own parameter NAMES to the element type `kelem_t`
-    for the duration of one synthesized call, and record that type ON THE
-    NODE so the lifted function it becomes can be given it too.
+    """Bind EVERY parameter of `fn_expr` to the element type `kelem_t` for
+    the duration of one synthesized call, and record that type ON THE NODE so
+    the lifted function it becomes can be given it too.
 
     Two consumers, one binding:
 
@@ -7901,23 +7942,15 @@ def _bind_callable_element_param(gen, fn_expr, kelem_t: str) -> dict:
     `_lower_LambdaExpr` may lift each one separately. Same convention as
     `node._callable_ret`.
 
-    Plain loops, NOT comprehensions: a comprehension whose target unpacks a
-    `list[tuple[str, str]]` boxes BOTH slots to int64_t on the self-hosted
-    compiled path (see `_lower_LambdaExpr`'s own `syn_params` loop for the
-    same reason).
-
     Returns the saved `var_types` entries for
     `_unbind_callable_element_param`, and `{}` for a non-lambda callee.
     """
-    saved: dict = {}
-    if isinstance(fn_expr, gimple_ctypes.LambdaExpr):
-        _stamp: dict = {}
-        for _pn, _pd in fn_expr.params:
-            saved[_pn] = _elem_name(gen.var_types.get(_pn, None))
-            _var_put(gen, _pn, kelem_t)
-            _stamp[_pn] = kelem_t
-        fn_expr._call_site_param_types = _stamp
-    return saved
+    if not isinstance(fn_expr, gimple_ctypes.LambdaExpr):
+        return {}
+    _types: list = []
+    for _pn, _pd in fn_expr.params:
+        _types.append(kelem_t)
+    return _bind_callable_param_types(gen, fn_expr, _types)
 
 
 def _unbind_callable_element_param(gen, fn_expr, saved: dict) -> None:
@@ -7989,7 +8022,8 @@ def _resolve_container_kind(gen, at: str, av: str) -> tuple[str, str]:
 
 def _build_per_element_list(gen, fn_expr, it_val: str, elem: str | None,
                             keep: str = 'map',
-                            var_prefix: str = '_fcall_elem'):
+                            var_prefix: str = '_fcall_elem',
+                            more: list = None):
     """New MojoList built by applying `fn_expr` to each element of `it_val`,
     selected by `keep`:
 
@@ -8017,37 +8051,100 @@ def _build_per_element_list(gen, fn_expr, it_val: str, elem: str | None,
     appends — and both append the INPUT element, never the verdict: appending
     the verdict (as `'map'` does with its result) made
     `filter(lambda v: v > 1, [1, 2, 3])` produce `[1, 1]`.
+
+    `more` is the `(value, element type)` of every FURTHER iterable of a
+    multi-iterable `map` (`map(f, xs, ys)`), in source order after `it_val`:
+    the callee is called with ONE argument per iterable, bound positionally
+    like Python's own `map`, and the walk stops at the SHORTEST input, which
+    is `zip`'s rule. `keep` only ever reads the first iterable (filter takes
+    exactly one), so it ignores `more`.
     """
     _keeps_element = keep in ('truthy', 'falsy')
+    # The iterables in Python's order: the callee binds its parameters to
+    # them positionally, so this order is part of the semantics.
+    _iters: list = [(it_val, elem)]
+    if more:
+        for _m in more:
+            _iters.append(_m)
+    _n_iter = len(_iters)
     # Unique per call: `_declare_var` is first-decl-wins, so two `map`/`filter`
     # calls in one function would otherwise share the first one's element type
     # and emit a conflicting-types error.
-    _kvar = f'{var_prefix}_{gen.temp_counter}'
+    _base = f'{var_prefix}_{gen.temp_counter}'
     gen.temp_counter += 1
-    _kelem_t = 'int64_t'
-    if gimple_ctypes.TypeLattice.is_double(elem):
-        _kelem_t = 'double'
-    elif elem and gimple_ctypes.TypeLattice.ends_in_star(elem):
-        _kelem_t = elem
+    # One element local and one element C type per iterable. `_first_t` is
+    # also the INPUT element's type the keep-element append reads.
+    _vars: list = []
+    _ctypes: list = []
+    _reads64: list = []
+    _kinded_flags: list = []
+    _first_t = 'int64_t'
+    for _i in range(_n_iter):
+        _iv = _as_str(_iters[_i][0])
+        _ie = _iters[_i][1]
+        _kt = 'int64_t'
+        if gimple_ctypes.TypeLattice.is_double(_ie):
+            _kt = 'double'
+        elif _ie and gimple_ctypes.TypeLattice.ends_in_star(_ie):
+            _kt = _ie
+        # A list that describes its slots PER SLOT (a heterogeneous literal,
+        # a `struct.unpack` of a mixed format, a copy of one) has no single
+        # element accessor: the promoted element type says `char *` for
+        # `[1, "a", None]`, and reading the int slot through it handed the
+        # callee `(char *)-1` (funcs/16's `map(lambda x: str(x) + "!", ...)`
+        # printed `''` for both the 1 and the None). The kinded read is the
+        # one rule the `for` statement, `enumerate` and the comprehension
+        # clause already share (`loops_shared.loop_elem_needs_kinded_read`);
+        # the loop variable is then the kind-neutral word, which is what the
+        # callee's parameter is stamped with below.
+        _kinded = _gls.loop_elem_needs_kinded_read(gen, _iv, _iv)
+        if _kinded:
+            _kt = 'int64_t'
+        if _i == 0:
+            _first_t = _kt
+        _vars.append(f'{_base}_{_i}')
+        _ctypes.append(_kt)
+        _kinded_flags.append(_kinded)
     res = gen._new_temp('MojoList *')
     gen._rt_into(res, 'mojo_list_new', [])
-    klen = gen._rt_call('int64_t', 'mojo_list_len', [it_val])
+    # The shortest input decides the walk (zip's rule).
+    klen = gen._rt_call('int64_t', 'mojo_list_len', [_as_str(_iters[0][0])])
+    for _i in range(1, _n_iter):
+        _nl = gen._rt_call('int64_t', 'mojo_list_len', [_as_str(_iters[_i][0])])
+        _cmp = gen._cmp(_nl, '<', klen)
+        klen = gen._select_val('int64_t', '_Bool', _cmp, _nl, klen)
     kidx = gen._new_val('int64_t', '(int64_t)0')
     bb_cond = gen._new_bb(); bb_body = gen._new_bb(); bb_after = gen._new_bb()
     gen._loop_head(kidx, klen, bb_cond, bb_body, '', bb_after, False)
-    _read64 = gen._rt_call('int64_t', 'mojo_list_get_int', [it_val, kidx])
-    if gimple_ctypes.TypeLattice.is_double(_kelem_t):
-        _read = gen._rt_call('double', 'mojo_list_get_double', [it_val, kidx])
-    elif gimple_ctypes.TypeLattice.is_word(_kelem_t):
-        _read = _read64
-    else:
-        _read = gen._coerce_to_type('int64_t', _kelem_t, _read64)
-    gen._declare_var(_kvar, _kelem_t)
-    gen._copy(f"{gen._cname(_kvar)}", f"{_read}")
-    _saved_param_types = _bind_callable_element_param(gen, fn_expr, _kelem_t)
+    for _i in range(_n_iter):
+        _iv = _as_str(_iters[_i][0])
+        _kt = _ctypes[_i]
+        _kv = _vars[_i]
+        _read64 = gen._rt_call('int64_t', 'mojo_list_get_int', [_iv, kidx])
+        _reads64.append(_read64)
+        if _kinded_flags[_i]:
+            _read = gen._rt_call('int64_t', 'mojo_list_get_boxed', [_iv, kidx])
+        elif gimple_ctypes.TypeLattice.is_double(_kt):
+            _read = gen._rt_call('double', 'mojo_list_get_double', [_iv, kidx])
+        elif gimple_ctypes.TypeLattice.is_word(_kt):
+            _read = _read64
+        else:
+            _read = gen._coerce_to_type('int64_t', _kt, _read64)
+        gen._declare_var(_kv, _kt)
+        gen._copy(f"{gen._cname(_kv)}", f"{_read}")
+        if _kinded_flags[_i]:
+            # The element is a word whose kind only the box carries: mark it so
+            # the callee's body (and this loop's own consumers) dispatch on it
+            # (`mojo_str_word_fresh` for `str(x)`, `mojo_add_words` for `+`).
+            gen._word_mark_boxed(_kv)
+            gen._word_mark_dyn(_kv)
+    _saved_param_types = _bind_callable_param_types(gen, fn_expr, _ctypes)
     try:
+        _call_args: list = []
+        for _i in range(_n_iter):
+            _call_args.append(gimple_ctypes.IdentExpr(_vars[_i]))
         kret_t, kret_v = gen.lower_expr(gimple_ctypes.CallExpr(
-            func=fn_expr, args=[gimple_ctypes.IdentExpr(_kvar)],
+            func=fn_expr, args=_call_args,
             line=getattr(fn_expr, 'line', 0), col=getattr(fn_expr, 'col', 0)))
     finally:
         _unbind_callable_element_param(gen, fn_expr, _saved_param_types)
@@ -8055,30 +8152,63 @@ def _build_per_element_list(gen, fn_expr, it_val: str, elem: str | None,
         # The predicate's verdict selects the element; `'falsy'` is
         # `itertools.filterfalse`, which keeps exactly the elements whose
         # verdict is FALSE, so its yes-branch is the negated test.
+        #
+        # A verdict that is a WORD OF UNKNOWN KIND (`lambda x: x` — the
+        # element itself, whose kind the runtime knows: "" is a string
+        # pointer, 0.0 a double box, None the None box) is tested with
+        # PYTHON truthiness (`mojo_truthy_word`), not `word != 0`: an empty
+        # string is a live non-zero pointer, so `filter(lambda x: x, [0, 1,
+        # -2, "", "x", None, False, 7])` kept the `""` (funcs/17).
+        _verdict = kret_v
+        if (gimple_ctypes.TypeLattice.is_word(kret_t)
+                and gen._word_is_dyn(kret_v)):
+            _verdict = gen._rt_call('int', 'mojo_truthy_word', [kret_v])
         bb_yes = gen._new_bb(); bb_no = gen._new_bb()
         if keep == 'falsy':
-            _t = gen._cmp(f'({kret_v})', '==', '0')
+            _t = gen._cmp(f'({_verdict})', '==', '0')
         else:
-            _t = gen._cmp(f'({kret_v})', '!=', '0')
+            _t = gen._cmp(f'({_verdict})', '!=', '0')
         gen._cond_goto(_t, bb_yes, bb_no)
         gen._emit_label(bb_yes)
-        if gimple_ctypes.TypeLattice.is_double(_kelem_t):
+        if gimple_ctypes.TypeLattice.is_double(_first_t):
             gen._void_call('mojo_list_append_double',
-                           [('MojoList *', res), ('double', gen._cname(_kvar))])
-        elif gimple_ctypes.TypeLattice.is_word(_kelem_t):
+                           [('MojoList *', res), ('double', gen._cname(_vars[0]))])
+        elif gimple_ctypes.TypeLattice.is_word(_first_t):
             gen._void_call('mojo_list_append_int',
-                           [('MojoList *', res), ('int64_t', gen._cname(_kvar))])
+                           [('MojoList *', res), ('int64_t', gen._cname(_vars[0]))])
         else:
             # A container element keeps its pointer: the accessor hands back
             # an int64_t slot, which is exactly what the append takes.
             gen._void_call('mojo_list_append_int',
-                           [('MojoList *', res), ('int64_t', _read64)])
+                           [('MojoList *', res),
+                            ('int64_t', _as_str(_reads64[0]))])
         gen._emit_label(bb_no)
     elif gimple_ctypes.TypeLattice.is_cstr(kret_t):
         gen._void_call('mojo_list_append_str', [('MojoList *', res), ('char *', kret_v)])
     else:
         _kret = gen._to_int64(kret_t, kret_v)
         gen._void_call('mojo_list_append_int', [('MojoList *', res), ('int64_t', _kret)])
+    # The RESULT's element type is what the append arm just stored, which is
+    # the one fact the caller cannot re-derive: `map`'s callee returns through
+    # a function VALUE, and `list()` copies this record onto the copy it
+    # builds (`_lower_ctor_from_iterable`'s `_copy_src` hand-off), so a record
+    # of `int64_t` for a string-returning callee printed `list(map(lambda s:
+    # s.upper(), xs))` as the elements' ADDRESSES (funcs/16). The verdict is
+    # this function's own — `kret_t` from the call it lowered — not a second
+    # guess made by the caller.
+    _res_elem = 'int64_t'
+    if _keeps_element:
+        _res_elem = _first_t
+    elif gimple_ctypes.TypeLattice.is_cstr(kret_t):
+        _res_elem = 'char *'
+    elif gimple_ctypes.TypeLattice.is_double(kret_t):
+        _res_elem = 'double'
+    elif gimple_ctypes.TypeLattice.is_bool(kret_t):
+        # A predicate (`map(lambda x: x == 0, ...)`) returns a Python bool:
+        # the slot holds 0/1, so only the recorded kind can make the repr say
+        # True/False (`mojo_repr_list_bools`, funcs/16's last line).
+        _res_elem = '_Bool'
+    _elem_put(gen, res, _res_elem)
     gen._loop_tail(kidx, bb_cond, '', bb_after, False)
     return res
 
@@ -8089,21 +8219,32 @@ def _lower_builtin_map(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     what every call site in this codebase consumes — the same trade
     `_lower_builtin_reversed` documents for `reversed`.
 
-    Python allows several iterables (`map(f, xs, ys)`); only the one-iterable
-    form is lowered, and the rest is an honest refusal rather than a silent
-    wrong answer.
+    Python's multi-iterable form (`map(f, xs, ys)`) is lowered too: the walk
+    stops at the shortest input and `f` is called with one argument per
+    iterable, bound positionally. Before this it fell through to
+    BUILTIN_VALUE_MAP's `mojo_map`, which is an identity STUB — so
+    `list(map(lambda a, b: a + b, [1, 2, 3], [10, 20, 30]))` printed the
+    FIRST list, `[1, 2, 3]`, where CPython prints `[11, 22, 33]` (funcs/16).
+    A silent wrong answer is worse than `_lower_builtin_map`'s old honest
+    refusal, which is why the gate below now admits every arity.
     """
-    if len(node.args) != 2:
+    if len(node.args) < 2:
         raise RuntimeError(
-            f"map() with {len(node.args)} iterables is not supported yet "
-            f"(only map(f, xs))")
+            f"map() with {len(node.args)} argument(s) is not supported "
+            f"(map(f, xs[, ys, ...]))")
     fn_expr = node.args[0]
-    at, av = gen.lower_expr(node.args[1])
-    if not gimple_ctypes.TypeLattice.is_list(at):
-        av = gen._materialize_as_list(at, av)
-    elem = gen._elem_of(av)
-    res = _build_per_element_list(gen, fn_expr, av, elem, var_prefix='_map_elem')
-    _elem_put(gen, res, _callable_return_elem_type(gen, fn_expr))
+    _more: list = []
+    _at, _av = gen.lower_expr(node.args[1])
+    if not gimple_ctypes.TypeLattice.is_list(_at):
+        _av = gen._materialize_as_list(_at, _av)
+    for _ai in range(2, len(node.args)):
+        _bt, _bv = gen.lower_expr(node.args[_ai])
+        if not gimple_ctypes.TypeLattice.is_list(_bt):
+            _bv = gen._materialize_as_list(_bt, _bv)
+        _more.append((_bv, gen._elem_of(_bv)))
+    elem = gen._elem_of(_av)
+    res = _build_per_element_list(gen, fn_expr, _av, elem, var_prefix='_map_elem',
+                                  more=_more)
     return 'MojoList *', res
 
 
@@ -11263,6 +11404,20 @@ def _pad_lambda_defaults(gen, node: gimple_ctypes.CallExpr,
         before. It is not padded with 0: this function fixes a value the
         source states, and inventing one for a source that states none would
         turn a visible failure into a silent answer.
+
+    A parameter whose default is an IDENTIFIER bound in the enclosing scope
+    (`lambda e, self=self: ...`, `lambda x=n: ...`) is the ONE case left to
+    the lambda's ENV: `_lower_LambdaExpr` stores that value in the env struct
+    under the parameter's name, so the lifted body reads it from there, and
+    the env field and a call-site argument would name the same slot (the env
+    read wins, silently overriding the value the program passed — the
+    measured `lambda x=n, *a: x + a[0]` printed 8 for CPython's 5). Such a
+    parameter is padded only while NO call site supplies it, which is what
+    makes the idiom work. A default that is a LITERAL or any other expression
+    is NOT captured, so it is padded at each call that omits it: without
+    that, `power = lambda x, k=2: x ** k; power(3)` called a two-parameter C
+    function with ONE argument and `k` took whatever the ABI left there
+    (funcs/09 printed `-278600621316844415`).
     """
     if getattr(node, 'kwargs', None):
         return
@@ -11273,10 +11428,24 @@ def _pad_lambda_defaults(gen, node: gimple_ctypes.CallExpr,
     if _lam is None:
         return
     _supplied = _gld.params_supplied_at_calls(gen, _lam)
+    _n_pos = len(getattr(node, 'args', None) or [])
+    _idx = 0
     for _pname, _pdefault in (getattr(_lam, 'params', None) or []):
         if not isinstance(_pname, str) or _pname.startswith('*'):
             return
-        if _pname in _supplied:
+        _here = _idx < _n_pos
+        _idx = _idx + 1
+        if _here:
+            # Supplied by THIS call, positionally.
+            continue
+        # An identifier default bound in the enclosing scope
+        # (`lambda e, self=self: ...`) rides in the lambda's ENV, and the
+        # lifted body reads it from there: padding it would only pass a
+        # value nothing reads. Left to the env whenever no call site passes
+        # it by name, exactly as before.
+        _captured = (isinstance(_pdefault, gimple_ctypes.IdentExpr)
+                     and _as_str(_pdefault.name) in gen.var_types)
+        if _captured and _pname not in _supplied:
             continue
         if _pdefault is None:
             continue
@@ -11654,36 +11823,39 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
     garbage, and the loop silently ran zero times because
     opendir(list-pointer-as-path) fails.
 
-    Expands the spread across ALL fixed slots, each guarded by an in-range
-    check: slot i past the list's end falls back to the callee's own
-    recorded parameter DEFAULT (same _func_param_defaults source the
-    missing-argument padding loops use), else a typed zero — mirroring
-    `convertdir(dir)` leaving dirprefix/nameprefix/comments at their
-    defaults. Surplus list elements beyond the fixed slots are ignored,
-    matching _lower_named_call's documented surplus-drop convention.
+    EVERY argument is packed into one fresh list in source order first — a
+    positional argument as one element, a `*spread` as its own elements
+    (`mojo_args_extend_word`) — and that list is then expanded across ALL
+    fixed slots, each guarded by an in-range check: slot i past the list's
+    end falls back to the callee's own recorded parameter DEFAULT (same
+    _func_param_defaults source the missing-argument padding loops use),
+    else a typed zero — mirroring `convertdir(dir)` leaving dirprefix/
+    nameprefix/comments at their defaults. Surplus elements beyond the fixed
+    slots are ignored, matching _lower_named_call's documented surplus-drop
+    convention.
 
-    Narrow shape on purpose: exactly one '*'-spread as the SOLE positional
-    argument, no '**'-spread, no literal keyword args, and only concrete
-    fixed C param types. Returns arg_pairs unchanged for every other shape.
+    The packing is what makes MORE THAN ONE spread work: the old shape was
+    "some leading positionals, then exactly one `*`", so `add3(*[1], *[2,
+    3])` passed the two LISTS as parameters 0 and 1 and left `c` at 0 —
+    printed `[1, 2, 3]` for CPython's `6` (funcs/28). A positional argument
+    after a spread is appended in order for the same reason.
+
+    `arg_pairs` are the ALREADY-lowered argument pairs, so no argument's side
+    effects are emitted twice; each is appended with the accessor its C type
+    needs (`_append_vararg_element`) and read back per the PARAMETER's type.
+
+    Narrow shape on purpose: at least one '*'-spread, no '**'-spread, no
+    literal keyword args, and only concrete fixed C param types. Returns
+    arg_pairs unchanged for every other shape.
 
     Shared by `_lower_named_call` (value-consuming call sites) and
     _gen_stmt_ExprStmt's statement-level twin (bare, value-discarding
     calls — which never reach _lower_named_call at all)."""
-    # The spread may also be the LAST of several positional arguments
-    # (`_coerce_to_bytes(gen, *arg_pairs[0])`): the arguments before it fill
-    # the leading slots one-for-one, and the spread's elements fill the rest.
-    # A spread whose arity `lower_call_args` could not see (a subscript of a
-    # list of tuples) used to pass through as ONE pair -- the tuple itself in
-    # the second slot and nothing in the third -- so the compiled compiler's
-    # bytes-method lowering coerced `(MojoBytes *)` of an empty value.
     _nargs = len(node.args)
     if not (_nargs >= 1
-            and isinstance(node.args[_nargs - 1], gimple_ctypes.UnaryOp)
-            and node.args[_nargs - 1].op == '*'
             and not getattr(node, 'kwargs', None)
             and expected_params
-            and len(arg_pairs) == _nargs
-            and _nargs <= len(expected_params)):
+            and len(arg_pairs) == _nargs):
         return arg_pairs
     # An explicit loop, not `any(<generator>)`: the compiled compiler has no
     # generators, the `any` answered False there, and a `*parts` forward to a
@@ -11692,33 +11864,44 @@ def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fnam
         _eps = _as_str(_ep)
         if '...' in _eps or gimple_ctypes.TypeLattice.is_list(_eps) or gimple_ctypes.TypeLattice.is_dict(_eps):
             return arg_pairs
-    for _ea in node.args[:_nargs - 1]:
-        if isinstance(_ea, gimple_ctypes.UnaryOp) and (_ea.op == '*' or _ea.op == '**'):
+    _has_star = False
+    for _ea in node.args:
+        if isinstance(_ea, gimple_ctypes.UnaryOp) and _ea.op == '*':
+            _has_star = True
+        elif isinstance(_ea, gimple_ctypes.UnaryOp) and _ea.op == '**':
             return arg_pairs
-    _lead = _nargs - 1
-    _sp_t = _as_str(arg_pairs[_lead][0]) if arg_pairs else ''
-    if not gimple_ctypes.TypeLattice.is_list(_sp_t) and not gimple_ctypes.TypeLattice.is_word(_sp_t):
+    if not _has_star:
         return arg_pairs
-    # `_as_str`: the spread list's C-expr and each `expected_params` element
-    # re-box to int64_t when read out of a tuple / `enumerate` pair on the
-    # self-hosted path — the emitted `mojo_list_get_int (<list>, i)` list
-    # handle and the `(<ptype>)<raw>` cast type then came out as decimal heap
-    # addresses, different every run.
-    _lst_v = _as_str(arg_pairs[_lead][1])
-    if gimple_ctypes.TypeLattice.is_word(_sp_t):
-        # A word of unknown kind (a tuple read out of a list of tuples):
-        # `_materialize_as_list` asks the runtime what the word is, the same
-        # view a `for` over it gets.
-        _lst_v = _as_str(gen._materialize_as_list('int64_t', _lst_v))
+    # Pack every argument in source order into one list. A spread contributes
+    # its elements, whose own kinds `mojo_args_extend_word` preserves by
+    # appending each `mojo_box_word` (a str/None/bool element stays tagged);
+    # a positional argument is appended through its own accessor. NO static
+    # kinds row: a spread's length is unknown here, so a
+    # one-byte-per-argument row would describe the wrong slots. The slot
+    # reads below are type-directed (`mojo_list_get_str` / `_get_double` /
+    # `_get_int`), which do not need the row.
+    _lst_v = gen._rt_call('MojoList *', 'mojo_list_new', [])
+    for _ai in range(_nargs):
+        _an = node.args[_ai]
+        _at = _as_str(arg_pairs[_ai][0])
+        _av = _as_str(arg_pairs[_ai][1])
+        if isinstance(_an, gimple_ctypes.UnaryOp) and _an.op == '*':
+            _w = _av if gimple_ctypes.TypeLattice.is_word(_at) else gen._cast('int64_t', f"{_av}")
+            if gimple_ctypes.TypeLattice.is_word(_at):
+                # A word of unknown kind (a tuple read out of a list of
+                # tuples): `_materialize_as_list` asks the runtime what the
+                # word is, the same view a `for` over it gets.
+                _w = _as_str(gen._materialize_as_list('int64_t', _w))
+            gen._rt_void('mojo_args_extend_word', [_lst_v, f"{_w}"])
+        else:
+            _append_vararg_element(gen, _lst_v, _at, _av, _an)
     _dflts = gen._func_param_defaults.get(fname) or \
         gen._func_param_defaults.get(fname_raw) or []
     _first_dflt = len(expected_params) - len(_dflts)
     _expanded: list = []
-    for _lp in range(_lead):
-        _expanded.append(arg_pairs[_lp])
-    for _pos in range(_lead, len(expected_params)):
+    for _pos in range(len(expected_params)):
         _ptype = _as_str(expected_params[_pos])
-        _idx64 = gen._cast('int64_t', f"{_pos - _lead}")
+        _idx64 = gen._cast('int64_t', f"{_pos}")
         _len64 = gen._call_expr('int64_t', 'mojo_list_len',
                                  [('MojoList *', _lst_v)])
         _inrange = gen._cmp(f"{_idx64}", '<', _len64)
@@ -14731,10 +14914,28 @@ def _ls_pointer_arith(gen, iv, ot, ov) -> tuple[str, str]:
     return ot, addr
 
 
-def _ls_scalar_word(gen, idx_type, iv, ot, ov) -> tuple[str, str]:
-    """`x[i]` where `x` is an int, int64_t or bool word: a tagged word dispatches on its runtime kind, and an untagged word is read as a list of boxed values.
+def _ls_scalar_word(gen, idx_type, iv, ot, ov, obj_node=None) -> tuple[str, str]:
+    """`x[i]` where `x` is an int, int64_t or bool word: a word of unknown kind dispatches on its runtime kind here, a tagged word there, and an untagged word is read as a list of boxed values.
 
     One arm of `_lower_subscript`, which tests the condition and calls this."""
+    # A WORD OF UNKNOWN KIND — an unannotated parameter, a dyn local, a
+    # dict-slot read — may hold a list, a str, a bytes or a dict, and the
+    # subscript lowering used to guess `MojoList *` for it. That guess was a
+    # SIGSEGV for every string receiver: `mojo_list_get_untyped` on a
+    # `char *` reads the string's own bytes as a list header (measured:
+    # `def by_last(s): return s[-1]` called with a word from `sorted(...,
+    # key=by_last)`, and `lambda w: w[-1:]`, funcs corpus 2026-12-02).
+    # `mojo_word_subscript` is the same runtime dispatcher `mojo_len_word`
+    # and `mojo_word_slice` already provide for this value model, and it
+    # raises TypeError for a scalar receiver instead of reading its heap
+    # cell as a container. Checked FIRST because unlike the tagged arm below
+    # there is no box to read a kind from: the name is the only evidence.
+    if obj_node is not None and _is_dyn_word_operand(gen, obj_node, ov):
+        _wi = gen._to_int64(idx_type, iv)
+        _wt = gen._call_expr('int64_t', 'mojo_word_subscript',
+                             [('int64_t', ov), ('int64_t', _wi)])
+        gen._word_mark_dyn(_wt)
+        return 'int64_t', _wt
     # A TAGGED word (`_tagged_word_vals`: the result of a float+pointer
     # mixed return, or a kind-mixed yield) may hold a list/tuple, a str,
     # a bytes or a scalar. Its kind is a runtime fact, so the subscript is
@@ -15482,7 +15683,7 @@ def _lower_subscript(gen, node: gimple_ctypes.SubscriptExpr) -> tuple[str, str]:
             _lp = gen._coerce_to_type(ot, 'MojoList *', gen._ensure_local(ot, ov))
             gen._tuple_slot_types.setdefault(_as_str(_lp), _tsv)
             return _ls_list(gen, node, iv, _lp)
-        return _ls_scalar_word(gen, idx_type, iv, ot, ov)
+        return _ls_scalar_word(gen, idx_type, iv, ot, ov, node.obj)
 
     # Struct pointer subscript: Span[i] → Span->_data[i] etc. Guarded to
     # EXACTLY one level of pointer (`ot[:-2]` itself must not also end in

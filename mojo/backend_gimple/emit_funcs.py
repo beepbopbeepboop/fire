@@ -4765,6 +4765,9 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
     param_strs = []
     has_varargs = gimple_ctypes._params_have_vararg(node.params)
     seen_varargs = False
+    # The `*args` parameter's bare names, so the body's prologue can mark its
+    # packed list as a TUPLE (see the prologue comment below).
+    _vararg_bare: list = []
     # Plain `for pname, ptype in node.params:` — NOT indexed. Unlike a
     # tuple-of-tuples built ad hoc at runtime (see analyze_param_usage's
     # `==`/`+` operand scans), a for-loop unpack over `node.params`
@@ -4789,6 +4792,7 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
                 continue  # only one MojoList* for all *args
             seen_varargs = True
             ctype = 'MojoList *'
+            _vararg_bare.append(bare)
         else:
             ctype = gen._param_ctype(pname, ptype, node)
         # A callable-valued parameter is typed `std::function<...>` for C++
@@ -4907,6 +4911,17 @@ def gen_func(gen, node: gimple_ctypes.FunctionDef) -> str:
     gen._emitting_plain_func = True
     try:
         gen._begin_function(node)
+        # `*args` IS A TUPLE in Python, and this backend hands the callee a
+        # freshly packed MojoList (direct call, `mojo_vararg_call_N`,
+        # `mojo_dyn_call` — every producer builds its own list, so marking it
+        # here cannot reach a caller's value). Without the marker `print(args)`
+        # spelled `[]` for CPython's `()`, `isinstance(args, tuple)` was False
+        # and the mutating list entry points accepted an `args.append` Python
+        # refuses (funcs/25). At the CALLEE entry because that is the one point
+        # every call shape passes through; the marker's own contract is
+        # `mojo_mark_as_tuple`'s in fire_runtime.c.
+        for _vb in _vararg_bare:
+            gen._rt_void('mojo_mark_as_tuple', [gen._cname(_vb)])
         gen._frame_enter(node)
         gen._cattr_restore_begin(node.body)
         for stmt in node.body:

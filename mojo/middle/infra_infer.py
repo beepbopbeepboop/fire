@@ -1528,7 +1528,25 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                                 or pname in getattr(func, '_ptr_forwarded', ())):
                             _os_path_arg = True
                         _fallback = 'MojoList *'
-                        if not is_subscripted:
+                        # SUBSCRIPT-ONLY evidence (`return s[-1]`,
+                        # `sorted(xs, key=lambda w: w[-1:])`) pins no kind
+                        # either: the same source shape is a list element read
+                        # or a str character read, and the runtime kind is a
+                        # caller-side fact. The list guess committed a
+                        # `MojoList *` parameter for a lambda the sort engine
+                        # calls with a `char *` key, and `mojo_list_get_untyped`
+                        # then read the string's own bytes as a list header
+                        # (SIGSEGV; measured on the funcs corpus' `by_last` and
+                        # `w[-1:]` programs, 2026-12-02). Leaving the slot the
+                        # kind-neutral word is what the lowering now dispatches
+                        # at run time (`mojo_word_subscript` / `mojo_word_slice`,
+                        # the same pair the tagged-word arms already use), so
+                        # both receivers work. A METHOD CALL or an ITERATION is
+                        # real evidence and keeps the list answer below.
+                        _has_method_use = len(called_methods) > 0
+                        _sub_only = (is_subscripted and not is_iterated
+                                     and not _has_method_use)
+                        if not is_subscripted or _sub_only:
                             # ITERATION-ONLY evidence (`for x in param:` with no
                             # subscript anywhere) pins no container kind, and
                             # the runtime kind is a caller-side fact, not a
@@ -1546,14 +1564,10 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
                             # list / dict keys / set / str / bytes decided at
                             # run time) and the committed signature is the
                             # kind-neutral word every caller hashes identically.
-                            # The SUBSCRIPT case keeps the list guess unchanged:
-                            # an int-keyed `param[0]` is what this runtime's
-                            # subscript lowering defaults to.
-                            if not is_subscripted and not (getattr(gen, 'do_imports', True)
-                                                           or getattr(gen, 'link_imports', False)):
-                                # ITERATION-ONLY evidence pins no container kind;
-                                # leaving the slot UNWRITTEN keeps it the generic
-                                # int64_t word and the runtime dispatch decides.
+                            if _sub_only or not (getattr(gen, 'do_imports', True)
+                                                 or getattr(gen, 'link_imports', False)):
+                                # Keep the kind-neutral word (see the two
+                                # comments above for which evidence is enough).
                                 _fallback = None
                         # Three statements, not one `a.get(k) or b.get(k) or (x if c else
                         # None)` chain: a `.get` with no default on an unnamed value domain is

@@ -506,7 +506,13 @@ def _reset_func(gen, body: list = None, params: list = None,
     # The LOCALS such a word was bound to (`x = obj.attr`, or one slot of an
     # unpack whose source carries no element type): same question, asked of
     # the name, because a later read of the local is the local itself.
-    gen._dyn_word_locals: set = set()
+    #
+    # An UNANNOTATED PARAMETER is bound to such a word by its callers: see
+    # `_cur_untyped_params` ("a container, a string, None or an int"), which
+    # was already the input to the truthiness question. Seeded here, at the
+    # one point the set is created, because every kind-sensitive consumer
+    # asks `_dyn_word_locals` and not `_cur_untyped_params`.
+    gen._dyn_word_locals: set = set(gen._cur_untyped_params)
     # Temp names `_ldm_get` boxed for a no-default `d.get(k)`: a store of one
     # into a container/pointer local unwraps it (see emit_stmts). Temp names
     # restart per function, so the set does too.
