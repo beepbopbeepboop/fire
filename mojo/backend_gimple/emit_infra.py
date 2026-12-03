@@ -5335,6 +5335,16 @@ def mixed_scalar_locals(gen) -> set:
                     _t = s.target.elements[_i]
                     if isinstance(_t, gimple_ctypes.IdentExpr):
                         note(_t.name, s.value.elements[_i])
+        elif isinstance(s, gimple_ctypes.AugAssignStmt):
+            # `n += 5` / `n /= 2`: an augmented store BINDS its target to the
+            # operator's result kind, and that is how one local comes to hold
+            # an int and then a float (`n = 10; n += 5; ...; n /= 2`), which
+            # is exactly the mix this scan exists to box (flow/25's first
+            # line printed 15.0). The result kind is the synthetic BinaryOp's.
+            if isinstance(s.target, gimple_ctypes.IdentExpr):
+                note(s.target.name, gimple_ctypes.BinaryOp(
+                    op=_as_str(s.op)[:-1], left=s.target, right=s.value,
+                    line=getattr(s, 'line', 0), col=getattr(s, 'col', 0)))
         elif isinstance(s, gimple_ctypes.MultiAssignStmt):
             _mts = s.targets
             if _mts is not None:

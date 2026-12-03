@@ -13286,10 +13286,15 @@ char *mojo_repr_slot_kind(char kind, int64_t v)
     case MOJO_KIND_NONE:
         return strdup("None");
     case MOJO_KIND_OBJ:
-        /* NULL is this word's None; anything else is declined exactly as a
-         * non-zero MOJO_KIND_INT word is, for the same reason (it may be a
-         * handle only the caller's dispatch can render). */
-        return v ? NULL : strdup("None");
+        if (!v) return strdup("None");
+        /* The 'o' slot's documented meaning is "kind unknown, dispatch on the
+         * VALUE": a word stored through a dynamic local (`x = "now text";
+         * x = [x, 1]`) is a live string or container, and declining here
+         * demoted it to its address (`[4302207176, 1]` for `['now text', 1]`,
+         * flow/33). `mojo_repr_word` is the ONE renderer that asks a word's
+         * own kind with repr semantics (registered str/list/set/bytes, a box
+         * by its kind), which is exactly what this slot is. */
+        return mojo_repr_word(v);
     case MOJO_KIND_BOOL:
         return strdup(v ? "True" : "False");
     case MOJO_KIND_DOUBLE: {
