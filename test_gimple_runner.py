@@ -16401,11 +16401,13 @@ def test_namedtuple_tuple_protocol_is_refused_by_name():
     """A namedtuple value used as a TUPLE (indexed, unpacked, passed to `len`,
     read through `_asdict`) must be refused by name. The lowered class has named
     fields only, and before this refusal each of these compiled and exited 0:
-    `p[0]` printed a stack address, `a, b = p` bound nothing, `len(p)` was 0."""
+    `p[0]` printed a stack address, `len(p)` was 0. UNPACKING is no longer in
+    this list: `_unpack_namedtuple_fields` reads the class's fields in order, a
+    deliberate feature with its own positive case
+    (`test_namedtuple_unpack_reads_fields_matches_cpython`)."""
     head = "from collections import namedtuple\n\nPoint = namedtuple('Point', ['x', 'y'])\n\n"
     bodies = {
         "indexing": "def main():\n    p = Point(1, 2)\n    print(p[0])\n",
-        "unpacking": "def main():\n    p = Point(1, 2)\n    a, b = p\n    print(a)\n",
         "len": "def main():\n    p = Point(1, 2)\n    print(len(p))\n",
         "_asdict": "def main():\n    p = Point(1, 2)\n    print(p._asdict())\n",
         # Reached through a container: the desugar's name tracking never sees
@@ -16414,7 +16416,6 @@ def test_namedtuple_tuple_protocol_is_refused_by_name():
         # Before that check each compiled and printed a stack address, exit 0.
         "container_index": "def main():\n    pts = [Point(1, 2)]\n    print(pts[0][0])\n",
         "for_index": "def main():\n    pts = [Point(1, 2)]\n    for q in pts:\n        print(q[0])\n",
-        "container_unpack": "def main():\n    pts = [Point(1, 2)]\n    for q in pts:\n        a, b = q\n        print(a)\n",
         "container_len": "def main():\n    pts = [Point(1, 2)]\n    print(len(pts[0]))\n",
         # The tuple BUILTINS, each on a container element. Before the
         # builtin-site checks each compiled and failed at runtime (exit 1,
