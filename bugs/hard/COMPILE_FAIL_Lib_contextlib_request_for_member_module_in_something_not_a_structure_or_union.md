@@ -1,3 +1,140 @@
+## 2026-12-03 (eleventh session) — typing.py's `globalns` wall: a swapped dict local counted as "a proven number"
+
+`Lib/typing.py` stopped at
+
+    parameter 'globalns' of '_eval_type' is passed a container at one call
+    site and a str or number at another, and the body uses it as a container
+
+The fix landed in `mojo/middle/resolve_shared.py` — the body of
+`GimpleGen._infer_local_var_types`, where the confidence is computed — not in
+`emit_calls`/`module_gen` (the other lane's in-flight files) and not in
+`emit_resolve`/`gimple_codegen`. Flagged for the lane that owns that pass.
+
+The parameter is a dict at EVERY real call site (`get_type_hints` passes
+`base_globals`/`globalns`, and `None`). The "number" evidence is bogus, and it
+comes from the mixed-container contract's confidence rule, not from the call
+sites.
+
+### Exact site
+
+`_eval_type(t, globalns, localns, type_params)` uses `globalns` as a dict in its
+own body (`dict(globalns)`, `globalns[name] = ...`) and passes it recursively
+(`_eval_type(a, globalns, ...)`), so the parameter really is a container
+(`_inferred_param_types['_eval_type']['globalns'] == 'MojoDict *'`, container
+observation from the recursive call). The call it is refused over is
+`get_type_hints`'s class branch:
+
+    base_globals, base_locals = base_locals, base_globals     # swap
+    ...
+    base_globals, base_locals = _add_type_params_to_scope(
+        type_params, base_globals, base_locals, True)
+    value = _eval_type(value, base_globals, base_locals, ())
+
+### Root cause
+
+`_infer_local_var_types_core` marks a name a PROVEN scalar
+(`confident_scalars`) WHILE the scan runs, judging `_is_confident_scalar`
+against `gen.var_types` as it is at that statement. For a name whose real kind
+is decided later — an unannotated parameter, a local bound from a call, an
+unpack target — that entry is the `int64_t` STORAGE DEFAULT, not proof of a
+number. In `get_type_hints`, the swap bound `base_globals` from `base_locals`,
+whose `var_types` entry was still that default, so `base_globals` was recorded
+confident; the mixed-container contract then read
+`_eval_type(value, base_globals, ...)` as "a NUMBER passed where a container is
+expected" and refused. Measured directly: with the fix disabled,
+`_confident_scalar_locals['get_type_hints'] == {'base_globals', 'localns',
+'nsobj'}`, and `_param_numeric_obs['_eval_type']` contains `'globalns'`.
+
+`bools`/`1`s are not involved: the false confidence is the scan's own default,
+which the same file's `_is_confident_scalar` docstring already says is "the
+box, not proof".
+
+### Fix (`mojo/middle/resolve_shared.py`, `_infer_local_var_types_core`)
+
+After the per-name type join, withdraw the confidence from any name whose
+bindings include a container — directly (`inferred[name]` holds a
+`MojoList */MojoDict */MojoSet *`), or through a plain copy/swap edge
+(`alias_src`: `x = y`, `a, b = b, a`, an unpack element), to a fixpoint over the
+final join. So `base_globals` (→ `base_locals` → `dict(...)`) is no longer a
+"proven number", and the contract stops inventing a mixed call site.
+
+The alias edges are recorded in the assignment branch that already decides the
+confidence, one `setdefault` per IdentExpr source; the filter is a short
+explicit loop (no comprehensions or `next()`, per this file's self-hosting
+rules).
+
+A container-bound name that ALSO has a DIRECT scalar binding (a literal or
+arithmetic, recorded in `_direct_scalar`, inherited through the alias edges)
+stays confident: `x = 3` beside `x = [1, 2]` really is a number at one of its
+call sites, which is the mixed case the refusal exists for. Only a name whose
+whole claim rests on another name's DEFAULT is withdrawn — the exact shape
+`base_globals` has.
+
+**Blast radius is one consumer**: `_confident_scalar_locals` is read only by
+`module_gen`'s `_gmh_is_noncontainer_arg` (the mixed-container contract), so
+this can only take away that contract's NUMBER evidence for a name bound from a
+container. No declaration, no C type and no emitted code changes. The contract's
+negative control (`PROVEN_INT_BESIDE_LIST`, a literal `n = 3` beside a list)
+still refuses.
+
+(While there: the assignment branch carried the same
+`if _is_confident_scalar(...): confident_scalars.add(vname)` block twice,
+verbatim — a no-op on a set; the duplicate is gone.)
+
+### Measured
+
+| | before | after |
+|---|---|---|
+| `typing.py` (`compile_to_gimple_with_cpp`, `do_imports=False`) | refused: the `globalns` message | compiles past it; next wall below |
+| the reduced shape (`_add_type_params_to_scope` + the swap + recursive `_eval_type`), compiled and RUN | refused, same message | compiles and prints CPython's `3` |
+
+**Next wall for typing.py — runtime class creation**
+
+    cannot compile module: type.__new__(metacls, name, bases, namespace)
+    creates a class at run time, which the compiled path models only for
+    metacls `type`, a literal, dict-variable or dict-call-result namespace and
+    tuple/list bases (bug:CODEGEN_enum_runtime_class_creation)
+
+at `Lib/typing.py:3110`:
+
+    _NamedTuple = type.__new__(NamedTupleMeta, 'NamedTuple', (), {})
+
+That is the metaclass-variable arm of the documented
+`CODEGEN_enum_runtime_class_creation` feature (the `type`-metaclass arm is
+implemented; `NamedTupleMeta`/`_TypedDictMeta` at 3162/3360 are not), i.e. a
+runtime class factory that takes a metaclass VALUE — a real feature, not a
+coercion bug.
+
+### Verification
+
+    test_gimple.py                                   -> 481 passed / 1 failed (standing)
+    test_link_mode.py                                -> 57 passed / 0 failed
+    test_gimple_generator_runner.py                  -> 503 passed / 11 failed (the
+                                                        same 11 pre-existing rows:
+                                                        nine `unknown type name
+                                                        'MojoGenerator'`, plus
+                                                        `scan_opcodes_nested_tuple_slot`
+                                                        and
+                                                        `generator_self_recursive_through_a_path_join`)
+    test_codegen_container_param_unknown_arg.py      -> PASS (5 cases, both modes)
+    test_import_missing_module_diagnostic.py         -> all tests passed
+    test_ambiguous_import_diagnostic.py              -> all tests passed
+    py_compile resolve_shared.py + both test files   -> OK
+    self-host proxy compile of resolve_shared.py     -> 1,519,277 B, `_alias_src` present
+
+New cases:
+* `test_gimple_runner.py::test_swapped_container_local_beside_a_container_parameter_matches_cpython`
+  — the reduced shape, compiled and RUN against CPython.
+* `test_codegen_container_param_unknown_arg.py::test_a_swapped_container_local_is_not_a_number_observation`
+  — the same source in both compile modes (it is that contract's own test
+  file), beside the still-refused `PROVEN_INT_BESIDE_LIST` control.
+
+**Unrelated gap found while reducing** (reported, not fixed): a function
+returning a tuple whose second element is a dict mangles it —
+`def _eval(t, g): return (t, g)` with `g={'w': 2}` prints `(2, [0])` where
+CPython prints `(2, {'w': 2})`, on this tree and independent of this change.
+It is why the reduced runnable fixture returns a scalar instead of that pair.
+
 ## 2026-12-03 (tenth session) — pkgutil's `str + "Ex"` renderer crash: an `Ex` in a text slot, and the raw `(obj)[i]` under it
 
 `Lib/pkgutil.py` used to die inside the C++ companion renderer:

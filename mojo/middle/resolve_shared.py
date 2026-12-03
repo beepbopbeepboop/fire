@@ -2156,6 +2156,13 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
     # is tracked through `_quick_type`'s shape, not just direct literals, so
     # `q = n + 0` (n a real int parameter) boxes too.
     confident_scalars: set = set()
+    # name -> the local names it was last/also bound FROM (a copy, a swap, an
+    # unpack element), and the names with at least one binding that is NOT
+    # just another name (a literal, or arithmetic over proven scalars).
+    # Together these are the confident-scalar filter below: a name copied from
+    # another name inherits that name's default, not its proof.
+    _alias_src: dict = {}
+    _direct_scalar: set = set()
     # Names bound by an UNPACK of a single iterable (whose per-element C type
     # this scan does not know, so each target gets the int64_t storage
     # default below). They are not evidence of a scalar at a call site: the
@@ -2300,11 +2307,25 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
                                 and _zi < len(_as_node.value.elements)
                                 and _is_confident_scalar(gen, _as_node.value.elements[_zi])):
                             confident_scalars.add(vname)
-                        if _is_confident_scalar(gen, _as_node.value) or (
-                                isinstance(_as_node.value, gimple_ctypes.TupleExpr)
-                                and _zi < len(_as_node.value.elements)
-                                and _is_confident_scalar(gen, _as_node.value.elements[_zi])):
-                            confident_scalars.add(vname)
+                        # The NAME this binding copies from, when it is a plain
+                        # copy or a multi-value unpack element. `_is_confident_
+                        # scalar` above judges through `gen.var_types`, whose
+                        # entry for that source may still be the scan's
+                        # `int64_t` default (the source has not been joined
+                        # yet), so the post-join filter below needs the edge to
+                        # withdraw the confidence again. Measured on
+                        # Lib/typing.py: `base_globals, base_locals = base_locals,
+                        # base_globals` marked `base_globals` a proven scalar
+                        # from `base_locals`'s pre-join default.
+                        _src_node = _as_node.value
+                        if (isinstance(_src_node, gimple_ctypes.TupleExpr)
+                                and _zi < len(_src_node.elements)):
+                            _src_node = _src_node.elements[_zi]
+                        if isinstance(_src_node, gimple_ctypes.IdentExpr):
+                            _alias_src.setdefault(vname, set()).add(
+                                _as_str(_src_node.name))
+                        elif _is_confident_scalar(gen, _src_node):
+                            _direct_scalar.add(vname)
             elif (isinstance(node, gimple_ctypes.AugAssignStmt)
                     and isinstance(node.target, gimple_ctypes.IdentExpr)):
                 # `x += 0.5` / `x /= 2`: the target is REBOUND to the
@@ -2456,6 +2477,74 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
         if not types:
             types = ['int64_t']
         result[_as_str(vname)] = gimple_ctypes.TypeLattice.join_all(types)
+
+    # A name the scan called a confident scalar is only that if NONE of its
+    # bindings is a container. `confident_scalars.add` is decided while the
+    # scan runs, against `gen.var_types` as it is at that statement -- and for
+    # an unannotated parameter, or a local not yet rebound to its real kind,
+    # that entry is the `int64_t` STORAGE DEFAULT, not proof of a number. A
+    # later binding (or a plain copy/swap of a local that is later a
+    # container) then makes the name a dict/list/set while the confidence
+    # stays.
+    #
+    # Measured on Lib/typing.py's `get_type_hints`:
+    #     base_globals, base_locals = base_locals, base_globals     # swap
+    #     base_globals, base_locals = _add_type_params_to_scope(...)
+    # marked `base_globals` confident (its `var_types` entry was `int64_t`
+    # from `base_globals = globalns`, and the swap's `base_locals` source had
+    # not been joined yet), and the `_eval_type(value, base_globals, ...)`
+    # call below then counted as "a NUMBER passed where a container is
+    # expected". The mixed-container contract refused `_eval_type`'s
+    # `globalns` for that -- a parameter whose real call sites pass a dict (or
+    # `None`), never a number.
+    #
+    # Only the mixed-container contract reads this set (`module_gen`'s
+    # `_gmh_is_noncontainer_arg`), so dropping a name here can only take away
+    # that contract's NUMBER evidence for it; no declaration changes.
+    _container_bound: set = set()
+    for _cb_name in inferred:
+        for _cb_t in _as_list(inferred[_cb_name]):
+            _cb_s = _as_str(_cb_t)
+            if (gimple_ctypes.TypeLattice.is_list(_cb_s)
+                    or gimple_ctypes.TypeLattice.is_dict(_cb_s)
+                    or gimple_ctypes.TypeLattice.is_set(_cb_s)):
+                _container_bound.add(_as_str(_cb_name))
+                break
+    # …and the same through a copy/swap edge, to a fixpoint: a name copied
+    # from a container-typed one carries a container, however many copies deep.
+    _cb_changed = True
+    while _cb_changed:
+        _cb_changed = False
+        for _cb_name in _alias_src:
+            if _cb_name in _container_bound:
+                continue
+            for _cb_src in _alias_src[_cb_name]:
+                if _cb_src in _container_bound:
+                    _container_bound.add(_cb_name)
+                    _cb_changed = True
+                    break
+    # …but keep a container-bound name that is also DIRECTLY proven a scalar
+    # (a literal or arithmetic binding): `x = 3` beside `x = [1, 2]` really is
+    # a number at one of its call sites, and that is the mixed case the
+    # refusal exists for. Only a name whose whole claim rests on another
+    # name's default is withdrawn.
+    _alias_proven: set = set()
+    for _ap_name in _direct_scalar:
+        _alias_proven.add(_ap_name)
+    _ap_changed = True
+    while _ap_changed:
+        _ap_changed = False
+        for _ap_name in _alias_src:
+            if _ap_name in _alias_proven:
+                continue
+            for _ap_src in _alias_src[_ap_name]:
+                if _ap_src in _alias_proven:
+                    _alias_proven.add(_ap_name)
+                    _ap_changed = True
+                    break
+    for _cb_name in _container_bound:
+        if _cb_name not in _alias_proven:
+            confident_scalars.discard(_cb_name)
 
     # Names bound to containers/structs of MORE THAN ONE kind, recorded in
     # their own table because the join above cannot say WHICH of the two

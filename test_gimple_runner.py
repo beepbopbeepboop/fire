@@ -18821,6 +18821,63 @@ print(items[0](6))
 """, filename='function_value_dict_argument.py')
 
 
+def test_swapped_container_local_beside_a_container_parameter_matches_cpython():
+    """A dict local that a SWAP rebound is not "a proven number" at a call site.
+
+    Lib/typing.py's `get_type_hints` does
+
+        base_globals, base_locals = base_locals, base_globals     # the swap
+        base_globals, base_locals = _add_type_params_to_scope(...)
+        value = _eval_type(value, base_globals, base_locals, ())
+
+    and `_eval_type`'s own body types `globalns` as a dict (`dict(globalns)`,
+    `globalns[name] = ...`), while the recursive call inside it passes the
+    parameter again — so the mixed-container contract saw "a container at one
+    call site". The other observation was the swap: the pre-pass judges
+    `_is_confident_scalar` against `gen.var_types` AS THE SCAN RUNS, where the
+    swap's source was still the `int64_t` STORAGE DEFAULT, so `base_globals`
+    counted as a number. typing.py was refused for that; the fix withdraws the
+    confidence for a name bound from a container (directly or through a
+    copy/swap edge) after the join, in `resolve_shared._infer_local_var_types`.
+
+    This case is the reduced shape — same functions, same swap, same recursive
+    `_eval_type` call — and it compiles AND runs to CPython's answer. Before
+    the fix it was refused with the typing.py message.
+    """
+    test_gimple_matches_cpython(
+        "gimple_swapped_container_local", """\
+def _add_type_params_to_scope(type_params, globalns, localns, is_class):
+    if not type_params:
+        return globalns, localns
+    globalns = dict(globalns)
+    for param in type_params:
+        if not is_class or param not in globalns:
+            globalns[param] = 1
+    return globalns, localns
+
+def _eval_type(t, globalns, localns, type_params):
+    if t == 9:
+        globalns = None
+        globalns = dict(globalns)
+        globalns['p'] = 1
+    if t == 1:
+        return _eval_type(2, globalns, localns, type_params) + 1
+    globalns['z'] = t
+    return len(globalns)
+
+def get_type_hints(obj, globalns=None, localns=None):
+    base_globals = globalns
+    base_locals = dict() if localns is None else localns
+    if localns is None and globalns is None:
+        base_globals, base_locals = base_locals, base_globals
+    base_globals, base_locals = _add_type_params_to_scope(
+        [], base_globals, base_locals, True)
+    return _eval_type(1, base_globals, base_locals, ())
+
+print(get_type_hints({'q': 1}, {'w': 2}))
+""", filename='swapped_container_local.py')
+
+
 def test_statement_after_a_promoted_def_in_module_block_matches_cpython():
     """A statement after a promoted `def` in a module-level block still runs.
 
@@ -19209,6 +19266,10 @@ if __name__ == '__main__':
         print(f"ERR: {e}")
     try:
         test_function_value_as_dict_value_and_call_argument_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
+    try:
+        test_swapped_container_local_beside_a_container_parameter_matches_cpython()
     except Exception as e:
         print(f"ERR: {e}")
     try:
