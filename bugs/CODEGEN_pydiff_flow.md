@@ -91,3 +91,13 @@ representation `containers/05` needed, and `29` the int-key/str-key dict domain.
 - Remaining: `19`/`20` are arbitrary precision, `25` is one C variable holding
   both an int and a float over its lifetime, `33` is `type(a) == int` for a
   value whose static type is the ambiguous word.
+
+- `33` (partial): `type(a) == int` / `type(b) == str` for a mixed-return word
+  now ask the value's runtime type name. `_type_obj_static_name` had answered
+  'int' for the ambiguous `int64_t` word (its own docstring says it must not),
+  which folded `type(b) == str` to a compile-time False; it names only the
+  plain `int` C type now, and a word operand falls to a runtime comparison
+  (`_mojo_type_name_word` + `mojo_cstr_cmp`) using the word the `type()` arm
+  records beside the tag. The row's next line — one local rebound through
+  int/str/list/None/float, whose list literal then stores the string as an int
+  slot — is the dynamic-variable representation.
