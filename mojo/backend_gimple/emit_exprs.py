@@ -2367,6 +2367,65 @@ _LOGGING_CONSTANTS = {
 }
 
 
+def _resolve_module_globals_name(gen, bound_mod: str) -> str:
+    """The `_module_globals` KEY naming the globals struct of `bound_mod`.
+
+    A module can be COMPILED under a relative name — `pkg/submod.py` imported
+    as `.submod` by its package `__init__` gets the key `.submod` and the
+    struct `__submod_globals` — while a later importer inside a sibling
+    submodule (`pkg/__main__.py`'s `from . import submod`) binds the SAME
+    module by its ABSOLUTE name (`pkg.submod`). The read then named a struct
+    that does not exist:
+
+        _t1 = _pkg_submod_globals.K;      /* emitted */
+        struct __submod_toplev __submod_globals;   /* declared */
+
+    which gcc reports as `'_pkg_submod_globals' undeclared` and, for a
+    membership/`in` operand, `expected ';' before '.' token` — the c-analyzer's
+    31 errors at `cpython/__main__.py` (`_analyzer.KNOWN_IN_DOT_C`,
+    `_capi.KINDS`, `_capi._FORMATS`).
+
+    Resolve by SOURCE-PATH IDENTITY: the import cache holds BOTH spellings
+    pointing at the same file, and only the spelling that actually compiled
+    has a `_module_globals` entry. The loop runs only on a miss (the common
+    absolute-module read answers from the first `in`). No basename guessing:
+    a different module that merely shares a basename has a different path.
+    """
+    _mod = _as_str(bound_mod)
+    if not _mod:
+        return _mod
+    _globals = getattr(gen, '_module_globals', None) or {}
+    if _mod in _globals:
+        return _mod
+    # The module's own source file, resolved through the same candidate-path
+    # rules `_compile_imported_module` uses. (`_imported_src_cache` is NOT
+    # usable here: the import pass populates it AFTER the bodies of this unit
+    # are lowered — measured: the read fired with only `['.', '.submod']`
+    # cached while `pkg.submod` was still absent.)
+    _path = ''
+    try:
+        for _cand in gen._module_candidate_paths(_mod):
+            if os.path.exists(_cand):
+                _path = _as_str(_cand)
+                break
+    except Exception:
+        _path = ''
+    if not _path:
+        return _mod
+    for _key in _globals:
+        _kpath = ''
+        try:
+            for _cand in gen._module_candidate_paths(_as_str(_key)):
+                if os.path.exists(_cand):
+                    _kpath = _as_str(_cand)
+                    break
+        except Exception:
+            _kpath = ''
+        if _kpath and _kpath == _path:
+            return _as_str(_key)
+    return _mod
+
+
 def _lower_MemberExpr(gen, node) -> tuple[str, str]:
     # `logging` LEVELS and `raiseExceptions`: stdlib constants with no
     # compiled module behind them (the runtime shim keeps the process-wide
@@ -2781,6 +2840,12 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         if _bound_mod and _bound_mod.startswith('.'):
             _bound_mod = gimple_ctypes._absolutize_import_module(
                 _as_str(getattr(gen, 'module_name', '') or ''), _as_str(_bound_mod))
+        # The absolutized spelling can name a module that was COMPILED under a
+        # relative name (its package `__init__` imported it first): resolve to
+        # the key its globals struct was actually registered under, by source
+        # path. See `_resolve_module_globals_name`.
+        if _bound_mod:
+            _bound_mod = _resolve_module_globals_name(gen, _as_str(_bound_mod))
         # THIS module's own field triple is the authoritative answer for what
         # `_<mod>_globals.NAME` actually holds — it is the exact
         # (name, c_type, g_mtype) the struct typedef, the initializer and the

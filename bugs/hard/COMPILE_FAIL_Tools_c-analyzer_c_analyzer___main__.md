@@ -1,3 +1,70 @@
+## 2026-12-03 (round 17): a relatively-compiled module is read by the globals key it was registered under — the 31 `expected ';'` and 9 undeclared-globals errors are gone
+
+**Symptom.** 31 × `expected ';' before '.' token` in `cpython/__main__.py`
+(`_analyzer.KNOWN_IN_DOT_C` at 231, `_capi.KINDS` at 290/293,
+`_capi._FORMATS` at 306) plus 9 × `_cpython__parser_globals` /
+`_cpython__capi_globals undeclared (first use)`. Every one names a struct that
+does not exist in the unit.
+
+**Minimal repro** (`/tmp/modglob2`):
+* `pkg/submod.py`: `K = {'a': 1}`; `pkg/__init__.py` empty.
+* `pkg/__main__.py`: `from . import submod` + `def run(): print(submod.K)`.
+* `app.py`: `from pkg.__main__ import run; run()`.
+
+The package's submodule is compiled under its RELATIVE key `.submod` (that is
+the spelling of its first import), so its globals struct is
+`struct __submod_toplev __submod_globals`. The read inside `pkg/__main__`
+binds the same module by its ABSOLUTE name `pkg.submod`, and the emitted line
+was
+
+    _t1 = _pkg_submod_globals.K;
+
+gcc: `'_pkg_submod_globals' undeclared (first use in this function); did you
+mean '__submod_globals'?` — and where the value feeds `in`, the parser reports
+`expected ';' before '.'` at the `.`.
+
+**Fix (emit_exprs).** `_resolve_module_globals_name(gen, bound_mod)`: when the
+bound spelling has no `_module_globals` entry, resolve it to the registered key
+whose SOURCE PATH equals the bound module's source path
+(`gen._module_candidate_paths` + `os.path.exists`; the same resolution
+`_compile_imported_module` uses). Path identity, never basename — a different
+module that merely shares a name has a different file. The loop runs only on a
+miss. It is applied in `_lower_MemberExpr`'s submodule-global branch right
+after the existing relativize-to-absolute step (the absolute spelling is still
+tried first, so the `.info` two-packages fix is untouched).
+`_imported_src_cache` was tried first and is NOT usable here: the import pass
+populates it AFTER this unit's bodies are lowered (measured — the read fired
+while the cache held only `['.', '.submod']`).
+
+Regression: **`test_relative_compiled_module_global.py`** (registered
+`relative-compiled-module-global`, tiny). The shape above, compiled with the
+runtime and compared with CPython. Before: gcc refuses the unit
+(`'_pkg_submod_globals' undeclared`). After: prints `{'a': 1}`, matching
+CPython. The test also asserts the emitted C does not contain
+`_pkg_submod_globals`.
+
+**Measurements on the fresh corpus:** total gcc `error:` lines **55 → 12**
+(the 4 C++ companion diagnostics are unchanged, so `.ci`-only **51 → 8**).
+Gone: all 31 `expected ';'`, all 9 `_cpython__*_globals undeclared`, and
+`invalid use of undefined type 'struct _c_parser_info_toplev'` (the same root
+cause: a struct read through the wrong globals name). `conflicting types`
+stays 0. The bare from-import spelling (`from .submod import K`) already
+worked — the registration records the relative home, which matches the key.
+
+**Next wall (8 `.ci` errors + 4 C++):**
+* `redefinition of 'add_output_cli_process_args'` — a lifted closure's
+  DEFINITION emitted twice (the record aligns prototypes; this one is two
+  bodies).
+* `implicit declaration of '_analyzer_read_known'` and
+  `'_analyzer_read_ignored'` (2) — helper symbols referenced but never declared
+  in the unit.
+* `assignment to 'MojoDict *' from 'int' makes pointer from integer`.
+* `invalid operand in unary operation`.
+* `implicit declaration of function 'main'` (a function named `main` in an
+  imported module is not declared — the reserved entry-point name).
+* C++ companion: 2 × `invalid conversion from 'int64_t' to 'char*'`, 2 × the
+  `_fmt_raw_impl` lambda `_W` → `void*` ambiguity.
+
 ## 2026-12-03 (round 16): the CALL SITE coerces against the same exact-symbol record — the 7 argument mismatches are gone
 
 **Landed: call-site coercion consults `_emitted_sym_sigs` by the emitted
