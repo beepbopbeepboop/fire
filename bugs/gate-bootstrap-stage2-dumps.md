@@ -50,7 +50,12 @@ build dumps `myinterpreter.py` to exit 0 with no error output, and `test_gimple`
 `compile_stdlib` has 0 failures.
 
 Blocked: stage2 no longer builds from HEAD. `gcc -fgimple` fails on `ownership_destruct.py`
-line 1446 (`names |= n`, "cannot convert to a pointer type"). See
-`bugs/CODEGEN_tuple_slot_set_word_unpack.md`. It was introduced by `c9f9094f1` (the
+line 1446 (`names |= n`, "cannot convert to a pointer type"). Fixed in `9964e2c74` (a pointer slot of a destructured tuple is read as its own type). It was introduced by `c9f9094f1` (the
 returned-tuple slot join); the parent of that commit builds. Until it is fixed, the stage-2
 dumps and the rest of `make bootstrap` cannot be run from HEAD.
+
+## Current blocker (2026-12-02, after 9964e2c74)
+
+HEAD still fails the gcc stage with 95 "expected expression before '('" errors from the unpack
+arity guard. See `bugs/CODEGEN_unpack_arity_guard_gcc_errors.md`. Until it is fixed,
+`bootstrap-stage2-dumps` and `make bootstrap` cannot run from HEAD.
