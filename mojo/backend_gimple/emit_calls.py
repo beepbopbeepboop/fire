@@ -241,6 +241,29 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
     #   - a callee whose parameter names are not known statically;
     #   - more positional arguments than named slots;
     #   - a `double` parameter (no runtime pop for it yet).
+    # A `*` spread of a LITERAL beside the `**` one: its arity is a
+    # compile-time fact, so its elements become positional argument NODES and
+    # the call binds by name like any other -- `add3(*[], **kwargs)` and
+    # `label(*["a", "-"], **{"tail": ""})` are ordinary Python. Before this
+    # the whole call declined to the fallback, which passed the spread list as
+    # parameter 0 (a pointer printed for `add3(*[], **kwargs)`, funcs/28). A
+    # spread whose arity is not literal still declines, as does a literal that
+    # itself contains a starred element.
+    if has_star_spread:
+        _expanded = []
+        for _a in pos_nodes:
+            if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) == '*':
+                _op = _a.operand
+                if not isinstance(_op, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr)):
+                    return None
+                for _el in list(_op.elements):
+                    if isinstance(_el, gimple_ctypes.UnaryOp) and _as_str(_el.op) in ('*', '**'):
+                        return None
+                    _expanded.append(_el)
+            else:
+                _expanded.append(_a)
+        pos_nodes = _expanded
+        has_star_spread = False
     if len(spread_args) != 1 or has_star_spread:
         return None
     if not param_names or not expected_params or len(param_names) != len(expected_params):
