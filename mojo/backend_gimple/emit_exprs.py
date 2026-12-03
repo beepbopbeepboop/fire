@@ -1816,6 +1816,8 @@ def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
         gen._word_mark_tagged(result)
     else:
         result = gen._new_temp(res_type)
+        if _mix_str_int:
+            gen._word_mark_dyn(result)
     bb_then = gen._new_bb()
     bb_else = gen._new_bb()
     bb_merge = gen._new_bb()
@@ -5602,6 +5604,30 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
     _proven_int = False
     if gimple_exprtypes.scalar_shape_arm_kind(_on) is not None:
         _proven_int = True
+    elif isinstance(_on, gimple_ctypes.CallExpr) and isinstance(_on.func, gimple_ctypes.IdentExpr):
+        # A call to a function this compile knows returns a SCALAR INTEGER by
+        # its own annotation (`def get_count(flag: int) -> int`). Its result
+        # word has no boxing mark to read, so the generic identity arm below
+        # compared it with 0 and answered `get_count(2) is not None` False —
+        # the ternary then printed "never" where CPython prints 0
+        # (params/33). The annotation is the same DECLARED evidence the
+        # parameter arm above insists on: a resolved C type alone cannot say
+        # (`Optional[Int]` also erases to int64_t), and a boxed/maybe-None
+        # call result has already taken `_lbt_boxed_none_compare` above.
+        from mojo.backend_gimple.emit_calls import _root_function_def
+        from mojo.backend_gimple.emit_stmts import _annotation_scalar_family
+        _fd = _root_function_def(gen, _as_str(_on.func.name))
+        if _fd is not None:
+            _ann = _as_str(getattr(_fd, 'return_type', None))
+            _fam = _annotation_scalar_family(_ann)
+            if _fam is None and _ann.strip() in ('int', 'bool'):
+                # `_annotation_scalar_family` speaks the MOJO spellings
+                # (`Int`, `Int64`, `Bool`); a plain Python source's `-> int`
+                # / `-> bool` is the same declaration in the corpus's own
+                # spelling (params/33's `def get_count(flag: int) -> int`).
+                _fam = 'int'
+            if gimple_ctypes.TypeLattice.is_c_int(_fam) or gimple_ctypes.TypeLattice.is_cpp_bool(_fam):
+                _proven_int = True
     elif isinstance(_on, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_int_word_or_bool(_ot):
         _onm = _as_str(_on.name)
         _oann = (getattr(gen, '_cur_param_ann', None) or {}).get(_onm)
