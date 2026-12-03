@@ -6428,7 +6428,11 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # (Python's `x + list` is only defined for a list), so keep the word rather
     # than boxing it as a double.
     if gen._word_may_be_box(lv) and (gimple_ctypes.TypeLattice.is_cstr(rt)
-                                     or gimple_ctypes.TypeLattice.is_list(rt)) and op == '+':
+                                     or gimple_ctypes.TypeLattice.is_list(rt)) and op in ('+', '*'):
+        # `str * n` / `list * n` repetition keeps the count word: converting it
+        # to a double here made the repeat arm (which wants an INT count) miss
+        # and emitted `char * * double` (`"y" * (width + 1)` no longer compiled
+        # once `+` results were marked may-be-box).
         gen._word_mark_dyn(lv)
     elif gen._word_may_be_box(lv):
         if op in _ident_ops and (op in ('is', 'is not')
@@ -6447,7 +6451,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         _as_str(gen._get_actual_type(rt, rv))) \
         if gen._word_may_be_box(rv) else False
     if gen._word_may_be_box(rv) and (gimple_ctypes.TypeLattice.is_cstr(lt)
-                                     or gimple_ctypes.TypeLattice.is_list(lt)) and op == '+':
+                                     or gimple_ctypes.TypeLattice.is_list(lt)) and op in ('+', '*'):
         gen._word_mark_dyn(rv)
     elif gen._word_may_be_box(rv):
         if op in _ident_ops and (op in ('is', 'is not')
