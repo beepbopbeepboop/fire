@@ -1053,7 +1053,7 @@ def _join_dict_store(gen, key: str, value_node, vtype: str):
     # through the runtime's dynamic call — which cannot fill the method's
     # defaulted arguments (classes/15). A struct pointer kind is strictly more
     # informative than the default, so it replaces it.
-    if (_prev_vt == 'int64_t' and _kind
+    if (gimple_ctypes.TypeLattice.is_int_word(_prev_vt) and _kind
             and gimple_ctypes.TypeLattice.ends_in_star(_kind)
             and not gimple_ctypes.TypeLattice.is_cstr(_kind)):
         _prev_vt = None

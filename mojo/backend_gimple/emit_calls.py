@@ -72,6 +72,9 @@ from mojo.middle.calls_shared import (
 from mojo.middle.stmts_shared import _annotation_container_elem_type
 from mojo.middle.methods_shared import _is_selfhost_source_file
 
+# `isinstance(x, bool)`'s SOURCE spelling: a Python type name, not a C type.
+_PY_BOOL_TYPE_NAME = 'bool'
+
 def _module_generic_function_names(gen) -> set:
     """Names of this module's top-level generic FUNCTIONS (a `comptime_params`
     list on a FunctionDef), read from the root statements the pipeline gave the
@@ -191,7 +194,7 @@ def _callee_expected_params(gen, fname, fname_raw):
         expected_params = gen._KNOWN_SIGS[fname_raw][1]
     elif not expected_params and fname in gen._KNOWN_SIGS:
         # `fname_raw` (the ORIGINAL Python name, e.g. 'eval') is never
-        # itself a _KNOWN_SIGS key — only its BUILTIN_VALUE_MAP-renamed
+        # itself a _KNOWN_SIGS key — only its `BUILTIN_VALUE_MAP`-renamed
         # C symbol ('mojo_eval') is. Python's 1-arg `eval(expr)` (the
         # overwhelmingly common form; globals/locals default to the
         # caller's own scope) called this renamed 3-arg C function with
@@ -6249,7 +6252,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (fname_raw == 'pow' and len(node.args) == 2
             and _pow_exp_const is not None and _pow_exp_const >= 0):
         _pb, _pv = gen.lower_expr(node.args[0])
-        if _pb in ('int64_t', 'int', '_Bool') or gimple_ctypes.TypeLattice.is_int_word(_pb):
+        if gimple_ctypes.TypeLattice.is_int_word(_pb):
             _pe = gen.lower_expr(node.args[1])
             return 'int64_t', gen._call_expr(
                 'int64_t', 'mojo_ipow',
@@ -7130,7 +7133,7 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
     # SOURCE expression's static type can tell: ask `_quick_type`, which
     # answers `_Bool` for a bool literal and for every name it inferred as a
     # bool.
-    if obj_node is not None and type_name == 'bool':
+    if obj_node is not None and type_name == _PY_BOOL_TYPE_NAME:
         try:
             _bq = _as_str(gen._quick_type(obj_node))
         except Exception:
