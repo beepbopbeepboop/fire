@@ -46,3 +46,14 @@ difference: `15`, `33` arbitrary-precision integers (only values above 2^63
 differ), `18` a NUL inside a C string (`repr('\x00')` truncates), `19` the
 int-vs-str dict key DOMAIN (`{1: 'one', '1': 1}` aliases, the two-sided change
 `CODEGEN_dict_iteration_yields_key_text.md` describes).
+
+## 2026-12-03: `18` closed — repr of a NUL-containing string LITERAL
+
+`repr("\x00")` printed `''`: a NUL cannot travel in a C string at all, so
+every runtime repr read a truncated string. The text is a compile-time
+constant, so `_lc_repr` folds exactly that case to CPython's own repr
+(`_python_repr_text`: quote choice, backslash/quote/`\n\r\t`, `\xNN` for other
+non-printables), with the backslash doubled before `_c_escape` so the interned
+C text really contains the six characters `'\x00'` instead of a raw NUL (the
+first attempt produced C `'\000'` and printed `'`). Every other literal still
+uses the runtime's quoting, which was already exact.
