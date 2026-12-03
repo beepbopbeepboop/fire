@@ -3883,17 +3883,6 @@ static int _mojo_is_stack_addr(uint64_t u)
 static size_t _mojo_heap_block_size(uint64_t u)
 {
 #if defined(__linux__)
-    /* ASan shadow memory region: reject addresses in the shadow gap [2GB, 1TB)
-     * and shadow memory [1TB, 1.5TB). Also reject unrealistically large addresses
-     * (>10TB) which also cause malloc_usable_size to crash. */
-    if (u >= 0x80000000ULL && u < 0x18000000000ULL) {
-        return 0;
-    }
-    /* Also reject unrealistically large addresses (>10TB) which crash malloc_usable_size */
-    if (u >= 0x280000000000ULL) {
-        return 0;
-    }
-    
     if (_mojo_in_static_image(u, 0)) return 0;
     /* Stack addresses: avoid calling malloc_usable_size on them. */
     if (_mojo_is_stack_addr(u)) return 0;
