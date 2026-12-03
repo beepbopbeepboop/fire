@@ -1429,11 +1429,11 @@ representation and belong to their own docs.
 
 `stdlib-syntax` re-run on the committed tree (after the `_kw` twins, 2026-12-02): passes.
 
-**Remaining corpus work, decomposed (re-measured 2026-12-02).** The non-OK programs are split
-by class into their own docs, none of them a None-representation problem, each listing its
-programs with their first differing line and re-tabulated from the current run:
-`CODEGEN_pydiff_funcs.md` (20), `_containers` (16), `_params` (14), `_classes` (12), `_flow`
-(12), `_strings` (7). The counts are per doc and go stale with every fix — the docs' own tables
-are the census. The former `_min` doc (one program) is gone: `min/minmax_args.py` passes after
-the mixed int/float `min`/`max` and integer-`pow` fixes. Subpart F, the owner's `make
-bootstrap`, is still to be run by the owner.
+**Corpus work: closed (2026-12-03).** `tools/pydiff_corpus/` is 288/288 OK — every
+per-class doc this paragraph used to enumerate (funcs/containers/params/classes/flow/strings,
+then min) has been deleted with its fix: the last rows were the arbitrary-precision
+producers and checked arithmetic, the dynamic LOCAL, the fnptr result/parameter kinds, and
+the dict int/str key domain (see `CODEGEN_arbitrary_precision.md` for the one recorded
+residual: a box-aware `<`/`>`/`max` consumer sweep). Subpart F, the owner's `make
+bootstrap`, is still to be run by the owner — and the dict key-domain split in particular
+wants it, since `d[5]` and `d["5"]` are now distinct keys for the compiler's own dicts.
