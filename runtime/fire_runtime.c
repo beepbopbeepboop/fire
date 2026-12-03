@@ -15739,7 +15739,53 @@ int64_t mojo_add_words(int64_t a, int64_t b)
             return mojo_box_from_double(av + bv);
         }
     }
-    return mojo_box_int(a) + mojo_box_int(b);
+    {
+        /* Two plain integers: Python's sum is unbounded, so a sum that leaves
+         * int64_t becomes an 'I' box instead of wrapping (`2**62 + 2**62`). */
+        int64_t x = mojo_box_int(a), y = mojo_box_int(b);
+        int64_t r;
+        if (__builtin_add_overflow(x, y, &r)) {
+            MojoBigInt *ba = _bi_from_i64(x), *bb = _bi_from_i64(y);
+            MojoBigInt *rs = _bi_add(ba, bb);
+            _bi_free(ba); _bi_free(bb);
+            return _bi_result(rs);
+        }
+        return r;
+    }
+}
+
+/* Python's `a - b` for words of unknown kind: str/list do not support it,
+ * doubles subtract numerically, and the integer path is overflow-checked. */
+int64_t mojo_sub_words(int64_t a, int64_t b)
+{
+    {
+        int da = mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd';
+        int db = mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd';
+        if (da || db) {
+            double av = da ? mojo_box_double(a) : (double)mojo_box_int(a);
+            double bv = db ? mojo_box_double(b) : (double)mojo_box_int(b);
+            return mojo_box_from_double(av - bv);
+        }
+    }
+    if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'I')
+            || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'I')) {
+        MojoBigInt *ba = _bi_of_word(a), *bb = _bi_of_word(b);
+        MojoBigInt *r = _bi_sub(ba, bb);
+        if (ba != NULL && !(mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'I')) _bi_free(ba);
+        if (bb != NULL && !(mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'I')) _bi_free(bb);
+        return _bi_result(r);
+    }
+    {
+        int64_t x = mojo_box_int(a), y = mojo_box_int(b);
+        int64_t r;
+        if (__builtin_sub_overflow(x, y, &r)) {
+            MojoBigInt *ba = _bi_from_i64(x), *bb = _bi_from_i64(y);
+            MojoBigInt *rs = _bi_sub(ba, bb);
+            _bi_free(ba); _bi_free(bb);
+            return _bi_result(rs);
+        }
+        return r;
+    }
 }
 
 /* `a * b` where one side is a word of unknown kind that may be a string (a
@@ -15791,7 +15837,51 @@ int64_t mojo_mul_word(int64_t a, int64_t b)
             return mojo_box_from_double(av * bv);
         }
     }
-    return mojo_box_int(a) * mojo_box_int(b);
+    {
+        int64_t x = mojo_box_int(a), y = mojo_box_int(b);
+        int64_t r;
+        if (__builtin_mul_overflow(x, y, &r)) {
+            MojoBigInt *ba = _bi_from_i64(x), *bb = _bi_from_i64(y);
+            MojoBigInt *rs = _bi_mul(ba, bb);
+            _bi_free(ba); _bi_free(bb);
+            return _bi_result(rs);
+        }
+        return r;
+    }
+}
+
+/* `a <cmp> b` for words of unknown kind that may be 'I' boxes: Python's
+ * ordering of two unbounded ints (and of an int against a double box). The
+ * caller compares the answer with zero. */
+int mojo_cmp_word(int64_t a, int64_t b)
+{
+    if ((mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'I')
+            || (mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'I')) {
+        MojoBigInt *ba = _bi_of_word(a), *bb = _bi_of_word(b);
+        int c;
+        if (ba->sign != bb->sign) { c = ba->sign < bb->sign ? -1 : 1; }
+        else if (ba->sign == 0) { c = 0; }
+        else {
+            c = _bi_cmp_abs(ba, bb);
+            if (ba->sign < 0) c = -c;
+        }
+        if (!(mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'I')) _bi_free(ba);
+        if (!(mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'I')) _bi_free(bb);
+        return c;
+    }
+    {
+        int da = mojo_is_boxed(a) && ((MojoBox *)(intptr_t)a)->kind == 'd';
+        int db = mojo_is_boxed(b) && ((MojoBox *)(intptr_t)b)->kind == 'd';
+        if (da || db) {
+            double av = da ? mojo_box_double(a) : (double)mojo_box_int(a);
+            double bv = db ? mojo_box_double(b) : (double)mojo_box_int(b);
+            return av < bv ? -1 : (av > bv ? 1 : 0);
+        }
+    }
+    {
+        int64_t x = mojo_box_int(a), y = mojo_box_int(b);
+        return x < y ? -1 : (x > y ? 1 : 0);
+    }
 }
 
 /* `-x` for a word of unknown kind: a big int negates its vector, a double its
