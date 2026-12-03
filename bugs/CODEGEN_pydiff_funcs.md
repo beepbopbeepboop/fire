@@ -202,3 +202,40 @@ involved; `06`/`08`/`17` are the dynamic-scalar/`isinstance`-on-a-word family
 the function-value ABI for builtins, and `34` is the list-element-evidence
 question (a closure-captured `seen = []` keeps the empty literal's `int64_t`
 record, so its appended strings render through `mojo_repr_list_ints`).
+
+## 2026-12-03 (later still): 35 OK -> 37 OK of 40 (kind-tested parameters, captured appends, per-key callables)
+
+Corpus `funcs/`: **40 programs, 37 OK / 3 WRONG** (`08`, `31`, `34`).
+
+- `17` and `06` closed by one rule plus its call-site half.
+  `infra_infer.param_kind_test_names` names an UNANNOTATED parameter whose
+  body only ever asks the value's KIND (`isinstance(x, T)`, `type(x)`) and
+  never uses it as a value; `param_boxed_names` then boxes it at the call site,
+  and `box_word_value(kind_word=True)` (a new `mojo_box_int_value`, interned
+  for small ints) gives an INT the kind-'v' box even when it is 0 — on a bare
+  word `isinstance(0, int)` and `isinstance(False, int)` are both False, since
+  0 is also the NULL/None word (`mojo_isinstance_p` now also answers bool(1)
+  and int(2) for a kind-'b' box). The call through a function VALUE
+  (`_lower_fnptr_call_value`) no longer unboxes a kind-tested slot, boxes a
+  None/bool LITERAL argument (its bare word is the integer 0: `is_zero(None)`
+  answered True) and boxes a double (`mojo_unbox_plain((int64_t)0.5)` truncated
+  it, `concat(0, 0.5)` answered 0).
+- `34` (partial): a lambda's `capture.append(<str>)` now records the element
+  kind on the ENCLOSING function's list record at LIFT time
+  (`_seed_captured_append_kinds`) — the lifted body is emitted after the
+  enclosing function, so the append's own record landed too late and
+  `print(seen)` used `mojo_repr_list_ints` (the appended type names printed as
+  addresses). Only a list whose record is still the empty-literal default is
+  updated. Its remaining line: `False` crosses `for_each` -> `callback` ->
+  `type(x)`, and `callback` is a runtime function VALUE whose parameter's kind
+  no call site can see, so the box is unboxed at that boundary.
+- `08` (partial): a dict literal keeps each LITERAL key's callable return type
+  (`_dict_key_callable_ret`, read by the subscript-callee gate), so
+  `table["is_empty"]("")` prints `True`; the container-wide table is
+  unanimous-or-nothing and this table holds five kinds. The remaining line
+  reads the callee through a LOOP variable (a run-time key), which needs the
+  entry's return kind in the value itself.
+
+The three remaining rows (`08`, `31`, `34`) are one gap: a first-class callable
+carries no return/parameter KIND through `mojo_fnptr_call_N`, so a bool result
+or a kind-tested parameter degrades to its int word at that boundary.
