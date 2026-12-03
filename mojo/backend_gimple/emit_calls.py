@@ -13845,7 +13845,15 @@ def _direct_call_binding_message(gen, fname_raw: str, node) -> str:
         if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) in ('*', '**'):
             return ''
     _kwonly = getattr(gen, '_func_kwonly', {}).get(fname_raw) or ()
-    _has_star = '...' in (gen.func_param_types.get(fname_raw) or [])
+    # A callee that DECLARES `*args` accepts any positional surplus. The
+    # `'...'` sentinel is only there while the definition's own body is still
+    # being emitted; after that the C signature is concrete and the pack has
+    # its own slot, recorded in `_func_vararg_slot` (params/30's
+    # `configure(name, retries=3, *extra, verbose=False, **options)` called
+    # with 4 positionals raised "takes 2").
+    _has_star = ('...' in (gen.func_param_types.get(fname_raw) or [])
+                 or (getattr(gen, '_func_vararg_slot', {}) or {}).get(
+                     fname_raw) not in (None, -1))
     _has_kwargs = fname_raw in gen._func_kwargs_slot
     _n_pos = len(_names) - len(_kwonly)
     _nargs = len(node.args or [])
