@@ -1,3 +1,71 @@
+## 2026-12-03 (round 20): the companion unit's word slots — the last four g++ errors are GONE
+
+**Corpus: 7 → 1 diagnostic.** The four C++ companion rejections were all one
+bug class, the one-pointer-sized-word model used where a value's real kind is
+only decided at run time. Both fixes are in `cpp_core.py`:
+
+1. **A word lambda's `_W` gets an exact `operator void *()`.** The
+   `tuple(x)` copy / f-string word lambda declares `operator char *()` AND
+   `operator MojoList *()`; a `(void *)` cast on it has two equally good
+   user-defined conversions, so g++ refuses
+   `conversion from '...::_W' to 'void*' is ambiguous` (candidate 1: `char*`,
+   candidate 2: `MojoList*`) — `_fmt_raw_impl`'s
+   `mojo_str((void *)([&]() { struct _W ... }()))`. An exact `operator void *`
+   ranks above both (identity vs pointer conversion), so the `void *` cast
+   resolves while `(char *)` / `(MojoList *)` still pick their own exact
+   operators. Applied to the three `_W` builders (`_cpp_dyn_word_lambda`,
+   the shared `_cpp_struct_word_lambda`, and `_cpx_call_ident`'s tuple copy).
+   `_MjWord` (the cross-module `_mj_w(...)` wrapper in the preamble) needs no
+   such operator TODAY: no site casts one to `void *`; noted here so the next
+   one that does is a one-line fix, not a rediscovery.
+
+2. **A WORD stored into a POINTER-declared slot reinterprets through
+   `intptr_t`.** `_cps_assign_stmt`'s existing "receiver is a word, cast the
+   source" branch fires for `is_word_value(_decl_t)` — which is ALSO true of
+   `char *` and of container pointers — but it needs `_acast` to name the
+   SOURCE's static type, and an unannotated parameter read as an `IdentExpr`
+   only had that when it was a set/dict/str/list. Adding `is_word(_vt0)` to
+   that gate makes `c_common/tables.py`'s `parse_table(..., rawsep=None)` →
+   `_sep = rawsep` and `c_parser/datafiles.py`'s `declinfo = row` emit
+   `_sep = (char *)(intptr_t)(rawsep);` instead of a plain C++ conversion g++
+   refuses (`invalid conversion from 'int64_t' to 'char *' [-fpermissive]`).
+   One line, reusing the branch that was already there — no second
+   reinterpreting path.
+
+**Regression: `test_cpp_companion_word_slots.py`** (registered
+`cpp-companion-word-slots`, `check`, `tiny`). It takes the REAL emitted
+fragments (`_cpp_struct_word_lambda`'s `_W` and `_cps_assign_stmt`'s
+assignment line, rendered through the IR) and compiles them as one
+translation unit with the tree's own `g++ -std=c++20`. Reverted one fix at a
+time it fails with exactly the corpus's two messages — the ambiguous `_W` →
+`void*` conversion and `invalid conversion from 'int64_t' to 'char *'` — so
+the test pins the defects, not just the patch.
+
+**Remaining (1):** `cpython/__main__.py:240:1: error: invalid operand in
+unary operation`, the only real gcc diagnostic in the build (the other two
+`error:` lines `grep -c` counts are source excerpts of `if error:`, not
+diagnostics). It is the function-VALUE word conversion, not the companion
+unit: `cpython/_analyzer.py:159`'s `parse_files=_parser.parse_files` compiles
+to `_t10 = (int64_t) _funcptr__parse_files;`, and `-fgimple` rejects a cast
+whose operand is a VAR_DECL — the exact shape
+`emit_exprs._note_func_value` already documents and works around
+(`_ensure_local` + `_cast_into`); this dict/argument slot still casts the
+var directly. That file belongs to the function-attribute lane, which is
+working it. `conflicting types` 0, link-mode companion failures 0, binary
+not produced until that one is fixed.
+
+**Verification:** `test_gimple.py` 481/1 (pre-existing
+`kinds_marker_does_not_leak_into_a_later_function`), `test_link_mode.py`
+57/0, `cpp-callable-c-signature` and `closure-symbol-identity` PASS,
+`test_ambiguous_import_diagnostic.py` 8/8. `gimplegenerators`
+(`test_gimple_generator_runner.py`) shows 11 failures
+(`unknown type name 'MojoGenerator'`, the C preamble emitting the toplev
+struct's `MojoGenerator *` field at `prog.c:1077` before the typedef at
+`prog.c:1087`, plus two behavioural rows) — **identical at HEAD's
+`cpp_core.py`** (502 passed / 11 failed both ways), i.e. pre-existing in the
+C path, untouched by this change and in the other lane's area (module-global
+generator preamble), reported not fixed here.
+
 ## 2026-12-03 (round 19): lifted closure names carry their DEFINING module — `redefinition of add_output_cli_process_args` is GONE
 
 **Landed: `closures.closure_lift_tag(ctx)` + a `tag` on `closure_lifted_name`.**
