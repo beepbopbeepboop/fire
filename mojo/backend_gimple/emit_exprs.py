@@ -2198,6 +2198,15 @@ def _lme_name_member(gen, node, ot: str, ov) -> tuple[str, str] | None:
                     [f"(MojoList *)(intptr_t)({_lw})"])
                 return 'char *', gen._new_val(
                     'char *', f'{_istup} ? {gen._intern_string("tuple")} : {gen._intern_string("list")}')
+            # A WORD of unknown kind (`for x in [0, "", False]: type(x).__name__`):
+            # the tag read of a bare 0/bool word is 0 and named "int", so ask
+            # the word itself. `_mojo_type_name_word` names bool/None/float/
+            # str/containers (`funcs/34` collected `int`/`str`/`bool`).
+            if (gimple_ctypes.TypeLattice.is_word(_tat)
+                    and (gen._word_is_dyn(_tav) or gen._word_may_be_box(_tav)
+                         or _as_str(_tav) in gen._dyn_word_locals)):
+                gen._needs_type_name_table = True
+                return 'char *', gen._rt_call('char *', '_mojo_type_name_word', [f"{_tav}"])
         # A value whose kind is certain without the runtime tag (a literal,
         # or a C type only that kind has) is named directly: the tag table
         # knows struct names only, so `type(1).__name__` answered `<type>`.
