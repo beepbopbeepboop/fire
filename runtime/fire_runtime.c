@@ -19360,8 +19360,14 @@ void *mojo_zip(void *a, void *b) {
     int64_t n = la->len < lb->len ? la->len : lb->len;
     for (int64_t i = 0; i < n; i++) {
         MojoList *pair = mojo_list_new();
-        mojo_list_append_int(pair, mojo_list_get_int(la, i));
-        mojo_list_append_int(pair, mojo_list_get_int(lb, i));
+        /* Each element under ITS OWN kind from the source's kinds row, not
+         * the kind-less int append: `zip("ab", [None, False])` printed
+         * `[('a', 0), ('b', 0)]` because both pair slots were 'i' (the None
+         * box's word and the bool's 0/1), while `mojo_list_append_word`
+         * records 'n' / 'b' / 'p' / 'd' / 'l' from the word it is given --
+         * the same per-slot record the literal arms use (funcs/37). */
+        mojo_list_append_word(pair, mojo_list_get_boxed(la, i));
+        mojo_list_append_word(pair, mojo_list_get_boxed(lb, i));
         /* zip() yields TUPLES in Python, and this model's tuple marker is
          * what the repr reads to choose `(...)` over `[...]` (see
          * mojo_mark_as_tuple). Unmarked, `print(zip([1,2],[3,4]))` printed

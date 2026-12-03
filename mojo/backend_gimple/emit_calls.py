@@ -8893,6 +8893,13 @@ def _zip_elem_kind(gen, arg_node, arg_val: str):
     _et = gen._elem_types.get(_as_str(arg_val))
     if not _et:
         return None
+    # A list that carries its OWN per-slot kinds row (`[None, False]`, a mixed
+    # literal) says more than its promoted element type: the row is per SLOT,
+    # and the kind-less `mojo_zip` reads it for each element. Answering the
+    # promoted 'i' here forced both pair slots to int and `zip("ab", [None,
+    # False])` printed `[('a', 0), ('b', 0)]` (funcs/37).
+    if gen._word_has_slot_kinds(_as_str(arg_val)):
+        return None
     _b = gimple_ctypes.TypeLattice.slot_kind_byte(_as_str(_et))
     return _b if _b in ('i', 'd', 'p', 's', 'b', 'l') else None
 
@@ -8925,7 +8932,7 @@ def _lower_builtin_zip_n(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if len(node.args) == 2:
         _ka = _zip_elem_kind(gen, node.args[0], arg_pairs[0][1])
         _kb = _zip_elem_kind(gen, node.args[1], arg_pairs[1][1])
-        if _ka is not None or _kb is not None:
+        if _ka is not None and _kb is not None:
             acc_v = gen._call_expr('void *', 'mojo_zip2_kinds', [
                 arg_pairs[0], arg_pairs[1],
                 ('char', "'" + (_ka or 'i') + "'"),
