@@ -165,3 +165,10 @@ are now in place for it.
 - `mojo_cmp_word` (new) orders two words including 'I' boxes and double boxes;
   it is the runtime half a box-aware `<`/`>` needs (the remaining consumer
   sweep the plan names; the corpus rows no longer exercise it).
+- Marking `+` results may-be-box exposed one shape that had relied on a plain
+  int word: `"y" * (width + 1)` — the tail's boxed-operand block turned the
+  may-be-box count into a double and the string-repeat arm (which wants an int
+  count) missed, emitting `char * * double` and failing two stdlib files
+  (`std/benchmark/_progress.mojo`, `test/collections/string/
+  test_string_span.mojo`). The str/list exception in that block now covers `*`
+  as well as `+`, and `compile_stdlib` is clean again.
