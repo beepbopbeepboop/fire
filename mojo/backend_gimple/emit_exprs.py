@@ -5715,6 +5715,19 @@ def _lbt_boxed_none_compare(gen, op: str, left_node, lt: str, lv: str, right_nod
     # box; see `valueinfo.FLAG_MAYBE_NONE`. Only the None question asks the
     # box -- the same word is a bare str pointer for every other reader.
     _maybe_none = gen._word_is_maybe_none(_other)
+    # An UNANNOTATED PARAMETER is a word of unknown kind by construction
+    # (`_cur_untyped_params`), and a caller that passes `None` passes the
+    # SHARED NONE BOX (every `None` argument lowering does: `collect(1,
+    # None)` handed the callee `mojo_box_none()`), so the box kind is the
+    # right test here. Without this, `def type_name(v): if v is None:` inside
+    # the callee compared the word with 0: `parse("0")` returned a bare int 0
+    # and `type_name` called it NoneType where CPython says int
+    # (params/29). This is NOT the dyn-word case the note below excludes: an
+    # untyped parameter has an ARGUMENT (a boxed None or a converted value),
+    # while an erased pointer word has a same-shaped NULL.
+    if (isinstance(_other_node, gimple_ctypes.IdentExpr)
+            and _as_str(_other_node.name) in getattr(gen, '_cur_untyped_params', ())):
+        _maybe_none = True
     # NOTE: a merely-DYN word is deliberately NOT in this gate. A dyn word is
     # the union of two conventions: a container-slot read (whose None 5c
     # boxes, so a bare 0 there is the integer 0) and an ERASED POINTER word
