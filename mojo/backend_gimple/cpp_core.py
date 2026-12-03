@@ -6903,11 +6903,40 @@ def _cpx_subscript_expr(gen, e) -> Ex:
             and isinstance(e.obj.func, gimple_ctypes.MemberExpr)
             and e.obj.func.member in ('partition', 'rpartition')):
         return _cpp_call_ex('mojo_list_get_str', [_cpp_as('MojoList *', obj), f"(int64_t)({idx})"])
+    # `obj[i]` where obj is a FIELD / ATTRIBUTE of a statically-known type
+    # (`c.items[i]`, `self.name[i]`, `o.cache[key]`): route to the same
+    # runtime read the IdentExpr arm above uses. Without this the generic
+    # fallback below emitted a raw C++ `(obj)[i]`, which is invalid C++ for
+    # `MojoList *`/`MojoDict *` (neither overloads operator[]) and a plain
+    # `char` for a `char *` field where Python's `s[i]` is a 1-char string.
+    # Measured on Lib/pkgutil.py's compiled-generator body
+    # (`zipimport._zip_directory_cache[importer.archive]`), which reached the
+    # fallback and crashed the renderer; the crate/struct-field spellings are
+    # what a test can exercise without an imported private cache.
+    _obj_ct = _cpp_receiver_ctype(gen, e.obj)
+    if _obj_ct is not None and gimple_ctypes.TypeLattice.is_dict(_obj_ct):
+        key_expr = gen._cpp_dict_key_expr(e.index, idx)
+        return _cpp_call_ex('mojo_dict_get_int',
+                            [_cpp_as('MojoDict *', obj), key_expr])
     _cpp_refuse_str_key_subscript(gen, e)
+    if _obj_ct is not None:
+        if gimple_ctypes.TypeLattice.is_cstr(_obj_ct):
+            return _cpp_call_ex('mojo_char_at_str_cp',
+                                [_cpp_as('char *', obj), f"(int64_t)({idx})"])
+        if gimple_ctypes.TypeLattice.is_list(_obj_ct):
+            return _cpp_call_ex('mojo_list_get_int',
+                                [_cpp_as('MojoList *', obj), f"(int64_t)({idx})"])
     e_ix = Ex('index')
     e_ix.a = _paren_ex(ex_text(obj))
     e_ix.b = ex_text(idx)
-    return ex_text(e_ix)
+    # `e_ix` is ALREADY an operand: the generic subscript fallback returns the
+    # `index` Ex itself. It used to be wrapped in `ex_text(...)`, which is
+    # `Ex('str')` whose `.text` must be C TEXT — handing it an `Ex` made
+    # `show()` return that object instead of a string, and the renderer then
+    # died with `TypeError: can only concatenate str (not "Ex") to str` at the
+    # first `'(' + a.show()` above it. Measured on Lib/pkgutil.py, whose
+    # compiled-generator body subscripts a str/container with this fallback.
+    return e_ix
 
 
 def _coawait_ex(a) -> Ex:

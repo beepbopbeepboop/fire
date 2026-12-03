@@ -1,3 +1,79 @@
+## 2026-12-03 (tenth session) — pkgutil's `str + "Ex"` renderer crash: an `Ex` in a text slot, and the raw `(obj)[i]` under it
+
+`Lib/pkgutil.py` used to die inside the C++ companion renderer:
+
+    File "mojo/ir/instr.py", line 104, in show
+        return '(' + self.a.show() + ')'
+    TypeError: can only concatenate str (not "Ex") to str
+
+Found by instrumenting `Ex` itself: a `kind='str'` operand whose `.text` was an
+`Ex` object. `mojo/ir/instr.py`'s `ex_text(text)` builds exactly that
+(`Ex('str')` + `text`), and its contract is C TEXT. The producer was
+`cpp_core._cpx_subscript_expr`'s generic fallback:
+
+    e_ix = Ex('index')
+    e_ix.a = _paren_ex(ex_text(obj))
+    e_ix.b = ex_text(idx)
+    return ex_text(e_ix)          # an Ex wrapped in a TEXT slot
+
+The subscript in pkgutil is
+`zipimport._zip_directory_cache[importer.archive]`, inside the compiled
+generator `iter_zipimport_modules`: `e.obj` is a `MemberExpr`, which the
+function's earlier arms (identifier / literal / call-result bases) do not
+handle, so it reached the fallback. Nothing is wrong with the `index` Ex — it
+just must be RETURNED, not wrapped.
+
+**Two defects, both in `cpp_core.py`:**
+
+1. `return e_ix` instead of `return ex_text(e_ix)`. That alone removes the
+   crash; the renderer then had nothing to print for a `MojoList *`/`MojoDict *`
+   field, because the fallback's own spelling is a raw C++ `(obj)[i]` — invalid
+   for both containers (neither overloads `operator[]`) and a plain `char` for a
+   `char *` field, where Python's `s[i]` is a 1-char string.
+2. A **typed arm for a field/attribute base**, before that fallback: resolve the
+   base's declared C type with `cpp_core._cpp_receiver_ctype` (the existing
+   single answer for `self.<field>`, `<local>.<field>`, `cls.<attr>` and
+   `ClassName.<attr>`) and route to the same runtime read the identifier arm
+   already uses — `mojo_char_at_str_cp` for a `char *` field, `mojo_list_get_int`
+   for a `MojoList *` field, `mojo_dict_get_int` for a `MojoDict *` field (with
+   `_cpp_dict_key_expr`, so a str key stays a str key). The str-key refusal
+   keeps firing first for every non-dict subject, exactly as before.
+
+**Measured**
+
+| | before | after |
+|---|---|---|
+| `pkgutil.py` compile | `TypeError: can only concatenate str (not "Ex") to str` | gets past the renderer; refused only by `walk_packages` |
+| the same shape compiled with the C++ backend and RUN (`yield c.name[c.k]`, `name="abcdef"`, `k=1`) | render crash | prints `b`, CPython's answer |
+
+**Next wall for pkgutil — `__import__` in a compiled generator.** With the
+renderer fixed, the whole module has exactly one refusal left:
+
+    Unsupported shape(s): walk_packages: a call to unresolved callee
+    '__import__(...)' is not supported in a compiled generator/coroutine body
+
+`Lib/pkgutil.py:76`'s `walk_packages` does `__import__(info.name)` in its
+`yield` loop. This is a real gap, not a coroutine-path detail: the plain GIMPLE
+path's own `__import__` lowering (`emit_calls._lower_builtin_import`) is a
+STUB — it lowers the arguments and returns `0 /* __import__ stubbed */`, so the
+same program would call address 0. A dynamic import that returns the module
+word (then `sys.modules`/`getattr` on it) is the feature that closes this rung;
+the coroutine emitter would need the same runtime call the plain path grows,
+spelled in `_cpp_expr`.
+
+**Regression case** (`test_gimple_generator_runner.py`,
+`run_cpp_member_subscript_tests`): a str-field subscript inside a generator,
+compiled with `coro.pinned('cpp')` (the C++ backend escape hatch) and RUN
+against CPython. It fails at render before this round and at `g++`
+(`char` into a `yield_value(char *)` slot) with only the `Ex` half.
+
+**Verification:** `test_gimple.py` 481/1 (standing `kinds_marker…`);
+`test_gimple_generator_runner.py` **503 passed / 11 failed** — the round-20
+baseline was 502/11 with the SAME eleven pre-existing failures (nine `unknown
+type name 'MojoGenerator'`, plus `scan_opcodes_nested_tuple_slot` and
+`generator_self_recursive_through_a_path_join`), and the +1 is this round's new
+case, so nothing regressed; import diagnostics 15/15 and 8/8; `py_compile` OK.
+
 ## 2026-12-03 (ninth session) — the c-analyzer corpus's last gcc diagnostic is GONE; the wall that remains is LINK time
 
 Round 20 of `COMPILE_FAIL_Tools_c-analyzer_c_analyzer___main.md` ended with one
