@@ -4884,7 +4884,13 @@ def _lmc_super_call(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, str]:
     # type label.
     if self_type != fake_obj_type:
         self_val = gen._cast(fake_obj_type, self_val)
-    _ret_t, _ret_v = gen._lower_struct_method_call(self_val, fake_obj_type, func.member, node)
+    # STATIC binding: `super().m()` is the base's own definition, never the
+    # virtual dispatch (that would call back into this very override --
+    # `Square.info`'s `super().info()` recursed until the stack died,
+    # classes/19_super_init).
+    _ret_t, _ret_v = gen._lower_struct_method_call(self_val, fake_obj_type,
+                                                   func.member, node,
+                                                   virtual=False)
     if func.member == '__init__' and cur_struct:
         # `super().__init__` writes the base's fields straight into THIS
         # instance, but the derived struct presence-tracks a base field
@@ -10216,8 +10222,15 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id):
     return {'helper': helper, 'ret': base_ret}
 
 
-def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node) -> tuple:
-    """Lower struct/class method calls: obj.method(args) → StructName_method(self, args)."""
+def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
+                              virtual: bool = True) -> tuple:
+    """Lower struct/class method calls: obj.method(args) → StructName_method(self, args).
+
+    `virtual=False` forces the STATIC binding: `super().m()` must call the
+    base's own definition even when a subclass overrides `m`, and the virtual
+    helper would dispatch straight back into the override (`Square.info`'s
+    `super().info()` became an infinite recursion, containers/.. classes/19).
+    """
     func = node.func
     # Origin/ref accessors are semantically pointer identity in this
     # codegen's lowered representation (refs/origins erase to addresses).
@@ -10468,8 +10481,9 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node) -> tuple
     # instance) and `cls.method(...)` classmethod receivers keep the
     # static binding: there is no object tag to switch on.
     _vdp = None
-    if not is_class_ref and not (isinstance(func.obj, gimple_ctypes.IdentExpr)
-                                 and _gmm_as_str(func.obj.name) == 'cls'):
+    if (virtual and not is_class_ref
+            and not (isinstance(func.obj, gimple_ctypes.IdentExpr)
+                     and _gmm_as_str(func.obj.name) == 'cls')):
         _vdp = _virt_dispatch_plan(gen, struct_name, method, _method_overload_suffix)
     if _vdp is not None:
         mangled = _vdp['helper']

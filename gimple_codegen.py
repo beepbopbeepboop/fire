@@ -5035,8 +5035,9 @@ class GimpleGen:
         return gmp._lower_memoryview_method(self, ov, method, args, kwargs)
     def _repack_method_call_spread_args(self, mangled: str, struct_name: str, method: str, call_args: list, arg_pairs: list) -> list:
         return gmp._repack_method_call_spread_args(self, mangled, struct_name, method, call_args, arg_pairs)
-    def _lower_struct_method_call(self, ov: str, ot: str, method: str, node) -> tuple:
-        return gmp._lower_struct_method_call(self, ov, ot, method, node)
+    def _lower_struct_method_call(self, ov: str, ot: str, method: str, node,
+                                  virtual: bool = True) -> tuple:
+        return gmp._lower_struct_method_call(self, ov, ot, method, node, virtual)
 
 
     # ---- delegates: calls family (bodies in gimple_gen_calls.py) ----
