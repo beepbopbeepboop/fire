@@ -6498,7 +6498,7 @@ def _cpp_generator_param_names(fn, receiver: str = '') -> list:
     return names
 
 
-def _gmp_emit_generator_cpp_units(self) -> None:
+def _gmp_emit_generator_cpp_units(self, stmts: list) -> None:
     """Write the C++ units for the compiled generators and coroutines.
 
     One pass of `gen_module_impl`, which calls this once."""
@@ -6634,6 +6634,19 @@ def _gmp_emit_generator_cpp_units(self) -> None:
             cpp_parts.append('')
         if (self._supported_generator_methods or self._cpp_param_struct_names
                 or self._cpp_ctor_struct_names or self._cpp_value_struct_names):
+            # Track enum class names emitted as __enum_ns_<cls_name> by
+            # _gmi_transform_enum_classes, so the C++ preamble can declare them
+            # before generator bodies reference them (e.g. c_parser/info.py's KIND).
+            _enum_names_seen: set = set()
+            for _sd in stmts:
+                if isinstance(_sd, StructDef):
+                    try:
+                        s_node = _as_structdef_node(_sd)
+                        if _is_enum_class_def(_sd):
+                            cls_name = _as_str(s_node.name)
+                            _enum_names_seen.add(f'__enum_ns_{cls_name}')
+                    except Exception:
+                        pass
             cpp_parts.append('/* Struct layout(s) needed by this module\'s')
             cpp_parts.append('   compiled generator method(s) -- verbatim copy of')
             cpp_parts.append('   the same typedef(s) emitted into the .c/.ci output. */')
@@ -6690,6 +6703,10 @@ def _gmp_emit_generator_cpp_units(self) -> None:
             for _gm_fwd_sn in sorted(_gm_struct_names_seen):
                 if _gm_typedef_text(_gm_fwd_sn) is not None:
                     cpp_parts.append(f'struct {_gm_fwd_sn};')
+            # Emit extern declarations for enum class runtime objects
+            # (generated as __enum_ns_<name> = type(...) in GIMPLE)
+            for _enum_name in sorted(_enum_names_seen):
+                cpp_parts.append(f'extern "C" void * {_enum_name};')
             if any(_gm_typedef_text(_fwd) is not None for _fwd in _gm_struct_names_seen):
                 cpp_parts.append('')
             for _gm_method_struct_name in sorted(_gm_struct_names_seen):
@@ -25694,7 +25711,7 @@ def gen_module_impl(self, stmts: list):
         parts.append("}")
         parts.append('')
 
-    _gmp_emit_generator_cpp_units(self)
+    _gmp_emit_generator_cpp_units(self, stmts)
 
     # A3 stack-switch coroutine trampolines (gimple_gen_coro.register): plain
     # C, emitted straight into this module's .c/.ci output — the generator

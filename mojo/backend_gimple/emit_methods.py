@@ -4493,6 +4493,7 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                         or _def_name in (getattr(gen, '_imported_generator_bindings', None) or {})
                     )
                     if _is_generator:
+                        _mgc_raw = None
                         _mgc_callee = _def_name
                     else:
                         _mgc_raw = None
