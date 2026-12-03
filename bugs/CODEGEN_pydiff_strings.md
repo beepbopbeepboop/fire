@@ -57,3 +57,14 @@ non-printables), with the backslash doubled before `_c_escape` so the interned
 C text really contains the six characters `'\x00'` instead of a raw NUL (the
 first attempt produced C `'\000'` and printed `'`). Every other literal still
 uses the runtime's quoting, which was already exact.
+
+Remaining: `15`/`33` are the arbitrary-precision rows (see
+`CODEGEN_arbitrary_precision.md` — `3 ** 40` wraps, `int("9"*30)` wraps), and
+`19_repr_containers` is the int-vs-str DICT KEY DOMAIN: the runtime stores
+every key as text and canonicalizes a decimal-looking key into its integer
+slot (`_canon_int`, `keykind 2`), so `{1: "one", "1": 1}` collapses to one
+entry. Making a str key never canonicalize changes `d[5]`/`d["5"]` for the
+compiler's own dicts, which is the two-sided change the containers round left
+for an owner-level bootstrap check; the codegen would have to pass the key's
+domain (an int key is an int slot by construction) rather than let the runtime
+guess from the text.

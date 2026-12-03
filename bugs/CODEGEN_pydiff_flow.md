@@ -101,3 +101,20 @@ representation `containers/05` needed, and `29` the int-key/str-key dict domain.
   records beside the tag. The row's next line — one local rebound through
   int/str/list/None/float, whose list literal then stores the string as an int
   slot — is the dynamic-variable representation.
+
+## 2026-12-03 (final): the remaining rows are two design projects, now specified
+
+Corpus `flow/`: **36 OK / 4 WRONG** (`19`, `20`, `25`, `33`).
+
+- `19`/`20` are arbitrary-precision integers: `3 ** 40 % 1000` printed 185 for
+  CPython's 801 (an int64 wrap). The representation, the runtime entry points,
+  the coercion sites and the staged landing plan are written in
+  `CODEGEN_arbitrary_precision.md`; it is a project (the compiler's own
+  arithmetic is the hot path) and it needs the representation decision the doc
+  states.
+- `25`/`33` are the dynamic-LOCAL representation: one local assigned values of
+  different Python kinds gets one C type, so `n = 10; n += 5` prints `15.0`
+  once a later `n /= 2` promotes `n`, and `x = [x, 1]` stores the string
+  pointer in an int slot. `CODEGEN_dynamic_local_representation.md` has the
+  rule (the local twin of the parameter rule already in `infra_infer`), the
+  five consumers to check, and the tests.
