@@ -8466,6 +8466,16 @@ def struct_instance_truthiness(gen, sn: str, ctype: str, val: str):
             # called with an undeclared return type. Nothing to call then.
             continue
         _ret = gen.func_return_types[_sym]
+        if (gimple_ctypes.TypeLattice.ends_in_star(_ret)
+                and not gimple_ctypes.TypeLattice.is_cstr(_ret)):
+            # A `__bool__` that answers a STRUCT — Mojo's own
+            # `Bool.__bool__(self) -> Bool` (std/builtin/bool.mojo) — has no
+            # scalar truth value to convert, and asking its truthiness again
+            # is an infinite regress at COMPILE time (measured: that module
+            # died with "maximum recursion depth exceeded"). The caller's
+            # pointer test is what this type got before the dunder arm
+            # existed, so skipping the dunder keeps its behaviour exactly.
+            continue
         _call = gen._call_expr(_ret, _sym, [(ctype, val)])
         if _dn == '__len__':
             # `__len__` answers a COUNT; its truthiness is `!= 0`.
