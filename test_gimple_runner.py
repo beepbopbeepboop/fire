@@ -18687,6 +18687,48 @@ main()
 """)
 
 
+def test_plain_list_iterator_next_copied_between_locals_matches_cpython():
+    """`next(it)` over a plain list iterator, copied into a second local, is a
+    plain element read — not a tagged generator word.
+
+    `tagged_next_bind_name` used to accept any `name = next(g)` whose `g` is
+    bound once, so an `it = iter(items)` / `next_ent = next(it)` /
+    `ent = next_ent` chain (pprint.py's `_format_items`, and the 12-line repro
+    recorded in the contextlib bug doc) claimed a BOX for names that hold an
+    ordinary typed element. Nothing ever stored a box into them, so the first
+    COPY raised `internal: copy of a tagged for-loop target into 'ent' did not
+    keep the box (source 'next_ent')` and the module could not compile at all.
+    The rule now asks the precise question (`_tagged_generator_iterable`: is
+    the iterator a mixed-slot generator?), so this shape compiles to
+    `ent = next_ent;` between two int64_t locals and prints the elements.
+    """
+    test_gimple_matches_cpython(
+        "gimple_plain_iterator_next_copy_is_not_a_tagged_box", """\
+def f(items):
+    it = iter(items)
+    try:
+        next_ent = next(it)
+    except StopIteration:
+        return
+    last = False
+    while not last:
+        ent = next_ent
+        try:
+            next_ent = next(it)
+        except StopIteration:
+            last = True
+        print(ent)
+f([1, 2, 3])
+
+def g(items):
+    it = iter(items)
+    a = next(it)
+    b = a
+    print(b)
+g([7])
+""", filename='plain_iter_copy.py')
+
+
 def test_sys_builtin_module_names_value_read_matches_cpython():
     """`sys.builtin_module_names` read as a VALUE is the host's tuple, not a
     dead `sys` marker read.
@@ -18762,6 +18804,10 @@ main()
 # The test will be discovered by name if run differently, but easier to just run it directly
 if __name__ == '__main__':
     # Run all tests including our new one
+    try:
+        test_plain_list_iterator_next_copied_between_locals_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
     try:
         test_sys_builtin_module_names_value_read_matches_cpython()
     except Exception as e:

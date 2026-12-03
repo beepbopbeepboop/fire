@@ -4891,6 +4891,21 @@ def tagged_next_bind_name(gen, name, _seen=frozenset()) -> bool:
                 and v.args
                 and isinstance(v.args[0], gimple_ctypes.IdentExpr)):
             return False
+        # ... and the iterator must really be a TAGGED one. "`g` is bound once"
+        # says it is ONE generator, not that its yields are tagged: pprint.py's
+        # `_format_items` does `it = iter(items)` then `next_ent = next(it)`,
+        # which is a LIST iterator whose element is read with a typed accessor,
+        # so the word is not a box at all. Claiming one here made every store
+        # into such a name "must keep the box", which the first store never did
+        # (there was nothing to keep) — and the first COPY of it then raised
+        # `internal: copy of a tagged for-loop target into 'ent' did not keep
+        # the box (source 'next_ent')` while both values were ordinary
+        # int64_t. `_tagged_generator_iterable` is the precise question
+        # (`_generator_api[...]['mixed_slots']`, the same test
+        # `tagged_mixed_name` already uses), so a genuinely mixed generator
+        # keeps the rule and a plain iterator stops claiming a box.
+        if not _tagged_generator_iterable(gen, v.args[0]):
+            return False
         gen_names.add(v.args[0].name)
     if len(gen_names) > 1:
         return False

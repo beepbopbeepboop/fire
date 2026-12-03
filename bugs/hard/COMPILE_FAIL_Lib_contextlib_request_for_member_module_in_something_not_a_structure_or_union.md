@@ -1,3 +1,147 @@
+## 2026-12-02 (fifth session) — `pprint`'s `next_ent`/`ent` copy: the tagged-name rule claimed a box for a plain list iterator
+
+The fourth entry's (1). One predicate changed, in `emit_infra.tagged_next_bind_name`.
+
+### The repro and the exact failure
+
+The 12-line repro recorded by the fourth entry (`it = iter(items)`, `next_ent =
+next(it)`, then `ent = next_ent` inside a `while`), CPython prints `1 2 3`.
+Compiled, it did not produce wrong output — it produced NO output, because the
+module was refused at the second store:
+
+    internal: copy of a tagged for-loop target into 'ent' did not keep the box
+    (source 'next_ent')
+
+Raised from `emit_stmts._gen_stmt_AssignStmt`, whose invariant is:
+`tagged_next_bind_name(name)` says every store into `name` is a tagged word, so
+a store that cannot keep the box is an internal inconsistency and refused.
+
+### Root cause: the rule answered a shape question, not the tagging question
+
+`emit_infra.tagged_next_bind_name` accepted ANY `name = next(g)` whose `g` is
+bound exactly once — "so it is one generator" — and did not ask whether that
+generator's yields are TAGGED. pprint's `_format_items` (pprint.py:441-446) is
+`it = iter(items)` / `next_ent = next(it)` / `ent = next_ent`: `it` is a plain
+LIST iterator, whose element is lowered as a TYPED accessor read
+(`mojo_list_get_int` for the int repro), so nothing is boxed at all. The rule
+claimed a box for `next_ent` anyway; the store of `next(it)` never kept one
+(there was nothing to keep — it is not gated by the refusal), and the first
+COPY of the name then tripped the invariant. `pprint.py` could therefore not be
+compiled at all.
+
+### The fix
+
+`tagged_next_bind_name`'s `next(...)` arm now also requires
+`_tagged_generator_iterable(gen, v.args[0])` — the precise question
+(`_generator_api[<fn>]['mixed_slots']`), already used by `tagged_mixed_name`,
+which resolves the iterable through a local bound once to a generator CALL.
+A genuinely mixed generator keeps the rule (and its box); a plain iterator
+stops claiming one. One predicate, no new table.
+
+### Measured
+
+| probe | before | after |
+|---|---|---|
+| the 12-line repro | REFUSED (the message above) | **COMPILED** 31,962 B; emitted `ent = next_ent;` between two `int64_t` locals fed by `mojo_list_get_int` |
+| the same repro built and run | — | prints `1`, `2`, `3`, rc=0 (CPython identical) |
+| `pprint.py` | REFUSED | **COMPILED** 424,394 B (`compile_to_gimple`), and the same 424,394 B + cpp 0 B on `compile_to_gimple_with_cpp` (no coroutine companions) |
+| `enum` / `quopri` / `re/__init__.py` / `unittest/loader.py` / `os.py` / `ipaddress.py` | the fourth entry's table | byte-for-byte UNCHANGED (3,008,036 / 296,157 / 239,998 / 368,951 / ci 368,881+cpp 40,844 / ci 2,208,663+cpp 34,040) |
+| `fire.py build Lib/pprint.py` (link mode) | pprint's OWN refusal, plus the closure's | pprint is not named anywhere; the build still fails on OTHER modules (below) |
+
+Regression half: `test_gimple_generator_runner.py::run_tagged_word_bind_tests`
+— the 11 cases that pin a REAL tagged next over a mixed generator
+(`x = next(g)`, a copy `y = x` then `print(y, x)`, arithmetic on the box, `is
+None`, the cpp path) — all 11 PASS with the tightened rule.
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile mojo/backend_gimple/emit_infra.py test_gimple_runner.py   -> OK
+    python3 test_gimple.py                          -> 480 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    run_tagged_word_bind_tests()                    -> 11 passed, 0 failed
+    test_plain_list_iterator_next_copied_between_locals_matches_cpython() -> PASS
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function` (`mojo_list_get_boxed=2`,
+want 1), unchanged from the second entry's measurement and not this lane's.
+
+New regression case:
+`test_gimple_runner.py::test_plain_list_iterator_next_copied_between_locals_matches_cpython`
+— the 12-line repro plus a straight `a = next(it)` / `b = a`, compiled and RUN
+against CPython.
+
+### Correction to the fourth entry's `ipaddress` row
+
+The fourth entry said the two recorded `ipaddress` cpp errors were "GONE"
+because `compile_to_gimple_with_cpp(ipaddress.py)` succeeds. That measures cpp
+GENERATION only, and the link build compiles a different unit: `fire.py build
+pprint.py` — whose closure includes `ipaddress` — still fails g++ with exactly
+
+    invalid cast from type 'std::function<long long int()>' to type 'int64_t'
+    too many arguments to function 'int64_t ipaddress__BaseNetwork__address_class(_BaseNetwork*)'
+
+so those two cpp shapes stand, and the fourth entry's row should be read as
+"generation OK, link build still fails". The per-module numbers themselves are
+unaffected (they are all generation-level).
+
+### Two more walls the pprint link build measured (pre-existing, NOT this round's)
+
+`fire.py build Lib/pprint.py` now gets past pprint and reports exactly two
+imported-module errors from its closure:
+
+    # ERROR: compiling imported module 'enum'       — issubclass() argument 'enumeration' is not a class (statically typed MojoList *)
+    # ERROR: compiling imported module 'statistics' — cannot compile namedtuple(...) here
+
+Both modules compile standalone today (`enum.py` 3,008,036 B, `statistics.py`
+was already a documented namedtuple wall). So `enum` has a path-dependent
+failure: fine as an ENTRY, refused as an IMPORTED module — the temp_gen that
+compiles an import starts without the class/struct state the entry pipeline
+built. That is the next concrete import-floor item after this round's, and it
+is measurable without any closure (compile `enum.py` alone, then as an imported
+module of a two-line entry).
+
+### The next wall this exposed (measured, pre-existing, NOT this round's)
+
+`pprint` now COMPILES, but a heterogeneous list iterator still miscompiles at
+RUN time, and it does so with no `next()`, no copy and no tagged name involved:
+
+    def f(items):
+        for x in items:
+            print(x)
+    f([1, 'x', 2.5])        # CPython: 1 / x / 2.5; compiled: 1 / x / SIGSEGV
+
+(SIGSEGV inside `mojo_print`; the same crash happens for the `iter`/`next`
+spelling, so it predates this change.) The element accessor chosen for a list
+literal passed to an untyped parameter:
+
+| literal | accessor | slot-kinds marker |
+|---|---|---|
+| `[1, 2]` | `mojo_list_get_boxed_tagged` | yes |
+| `['a', 'b']` | `mojo_list_get_str` | no |
+| `[1.5, 2.5]` | `mojo_list_get_double` | yes |
+| `[1, 'x', 2.5]` | **`mojo_list_get_str`** | yes |
+
+i.e. `[1, 'x', 2.5]` stores KINDED slots but is read as `str`, so its int and
+double elements are read as `char *`. The fix belongs to the element-kind
+inference for a heterogeneous list literal / the for-loop read over a kinded
+list (the boxed accessor, as `[1, 2]` already gets), which is a different file
+from this round's. That is the wall `pprint`'s `_format_items` would hit at
+runtime, after everything else.
+
+### What is still NOT done, in order
+
+1. The heterogeneous-list element accessor above (pprint's runtime behaviour).
+2. `enum` as an IMPORTED module (it compiles as an entry; the temp_gen refuses
+   it) — then `statistics`' namedtuple.
+3. The `unittest` relative-import resolution (`from .case import ...` → bare
+   `case` in the imported-module path).
+4. The `ipaddress` cpp shapes (`std::function` cast, `address_class` arity,
+   plus the `char*`↔`int64_t` / `Popen*`→`int` / `.rstrip`-on-`char*` ones the
+   fourth entry measured).
+5. `TryStmt` handler/else/finally collection (measured plan in the fourth entry).
+6. Then the three async functions this doc is named for.
+
 ## 2026-12-02 (fourth session) — the value read lands as a tuple; the per-module wall list re-measured (four of six are gone); `__main__` is runtime-provided
 
 Two edits, both in the import/lowering lane, plus the per-module re-measurement
