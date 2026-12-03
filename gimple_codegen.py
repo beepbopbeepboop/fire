@@ -2600,6 +2600,13 @@ class GimpleGen:
         # dict value -> the single callable return type stored into it ('' when
         # ambiguous); see emit_infra._reset_func's `_container_callable_ret` entry.
         self._container_callable_ret: dict = {}
+        # (container, literal-key) -> a callable's return type for THAT key.
+        # The container-wide map above is unanimous-or-nothing, so a dict of
+        # lambdas with different return types (`{"f": lambda: 1, "b": lambda:
+        # True}`) loses every entry and `table["b"]()` printed its bool as 1
+        # (funcs/08). A literal key is a compile-time fact at both the store
+        # and the call.
+        self._dict_key_callable_ret: dict = {}
         self._module_int_consts_cache: dict = {}
         self._seen_generator_base_names: dict = {}
         self._cpp_module_fn_asts: dict = {}
@@ -6234,9 +6241,10 @@ class GimpleGen:
     # attribute that did not exist, and the answer was an `AttributeError` during
     # codegen: no exit code, no artifact, no test that does not lower this shape.
     def _emit_dict_int_value_store(self, dict_val: str, key_ctype: str, key_val: str,
-                                   val_ctype: str, val: str, val_node=None) -> None:
+                                   val_ctype: str, val: str, val_node=None,
+                                   key_node=None) -> None:
         return ginf.emit_dict_int_value_store(self, dict_val, key_ctype, key_val,
-                                              val_ctype, val, val_node)
+                                              val_ctype, val, val_node, key_node)
     def _declared_int_ctype(self, val: str) -> str | None:
         return ginf._declared_int_ctype(self, val)
     def _ensure_local(self, ctype: str, val: str) -> str:
@@ -6405,9 +6413,10 @@ class GimpleGen:
         return ginf._gen_print(self, args, kwargs)
     def _note_container_callable_ret(self, container_val: str, value_text: str,
                                      value_ctype: str = 'int64_t',
-                                     value_node=None) -> None:
+                                     value_node=None, key_text=None) -> None:
         return ginf.note_container_callable_ret(self, container_val, value_text,
-                                                value_ctype, value_node)
+                                                value_ctype, value_node,
+                                                key_text)
     # THIN DELEGATES for the backend functions that two sibling modules call
     # on each other across the compiler's own import cycle
     # (`emit_methods` -> `emit_infra` -> ... -> `emit_funcs` -> `emit_infra`).

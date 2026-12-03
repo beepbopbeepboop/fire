@@ -3476,6 +3476,17 @@ def _lc_non_ident_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                 # whole-program table can answer here. Same two-table
                 # shape as `_lower_fnptr_call`'s global callee lookup.
                 _vt = gen._global_container_callable_ret.get(node.func.obj.name)
+            # A LITERAL key names ONE dict entry, and its callable's return
+            # type was recorded at the store (the container-wide rule forgets
+            # every entry once two return kinds appear; funcs/08's table of
+            # lambdas has five). This is the specific answer, so it wins.
+            _kidxn = getattr(node.func, 'index', None)
+            if isinstance(_kidxn, gimple_ctypes.StringLiteral):
+                _kvt = ((getattr(gen, '_dict_key_callable_ret', None) or {}).get(
+                    (_as_str(node.func.obj.name),
+                     _as_str(getattr(_kidxn, 'value', '')))))
+                if _kvt:
+                    _vt = _kvt
             if not _vt:
                 _vt = 'int64_t'
             # Stage 5c: a container holding a callable whose lifted body

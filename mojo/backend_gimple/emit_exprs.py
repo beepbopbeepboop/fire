@@ -9894,7 +9894,7 @@ def _emit_dict_pair_store(gen, t: str, key_expr, val_expr) -> None:
     # uses `_emit_call` and not a raw emit, and it is why handing the `char *`
     # case to it changed no generated text — the raw emit this arm used for a
     # non-container key and `_emit_call` agree there.
-    gen._emit_dict_int_value_store(t, kt, kv, vt, vv, val_expr)
+    gen._emit_dict_int_value_store(t, kt, kv, vt, vv, val_expr, key_expr)
     # The KEY DOMAIN this pair contributes, through the one store-side writer —
     # read by `.keys()`/`.items()`/`sorted(<dict>)` to type the list they build
     # (see `_dict_key_store_kind`). Recorded from the PRE-conversion operand

@@ -911,6 +911,7 @@ def _reset_func(gen, body: list = None, params: list = None,
     # stored, where the store site actually knows.
     # Reset per function for the same reason as the maps above.
     gen._container_callable_ret = {}
+    gen._dict_key_callable_ret = {}
     # Stage 5c: containers holding a callable whose lifted body's return slot
     # is a scalar beside None (`_ret_boxed_names`), keyed like the map above.
     gen._container_callable_tagged = {}
@@ -2773,6 +2774,14 @@ def carry_value_info(gen, dst: str, src: str) -> None:
         gen._tuple_slot_tagged[dst] = gen._tuple_slot_tagged[src]
     if src in gen._container_callable_ret and dst not in gen._container_callable_ret:
         gen._container_callable_ret[dst] = gen._container_callable_ret[src]
+    # The per-key half (`_dict_key_callable_ret`) is keyed by (container, key),
+    # so it travels entry by entry: `table = {...}` binds the literal's temp to
+    # a name and the call site names the local, not the temp (funcs/08).
+    _dkcr = getattr(gen, '_dict_key_callable_ret', None)
+    if _dkcr:
+        for (_ck, _ckey) in list(_dkcr.keys()):
+            if _ck == src and (dst, _ckey) not in _dkcr:
+                _dkcr[(dst, _ckey)] = _dkcr[(src, _ckey)]
     if src in gen._func_value_names and dst not in gen._func_value_names:
         gen._func_value_names[dst] = gen._func_value_names[src]
     if src in gen._builtin_method_values and dst not in gen._builtin_method_values:
@@ -10006,7 +10015,7 @@ def _compr_set_loop(gen, node, gen0, res: str, res_type: str, it_val: str):
 
 def note_container_callable_ret(gen, container_val: str, value_text: str,
                                 value_ctype: str = 'int64_t',
-                                value_node=None) -> None:
+                                value_node=None, key_text=None) -> None:
     """A callable stored into a CONTAINER keeps its return type for a later
     `d[k](...)` / `lst[0](...)` call, which is the one place a container
     subscript can be a CALLEE. Called from every store of an int64 slot into
@@ -10087,6 +10096,11 @@ def note_container_callable_ret(gen, container_val: str, value_text: str,
     if _tag:
         gen._container_callable_tagged[container_val] = 1
     _cur = gen._container_callable_ret.get(container_val)
+    if key_text is not None:
+        # A dict LITERAL entry with a literal key: remember THIS key's
+        # callable return type, which the container-wide unanimity rule above
+        # deliberately forgets once a second kind appears (funcs/08).
+        gen._dict_key_callable_ret[(container_val, _as_str(key_text))] = _rt
     if _cur is None:
         gen._container_callable_ret[container_val] = _rt
     elif _cur and _cur != _rt:
@@ -10182,7 +10196,8 @@ def emit_dict_none_key_store(gen, dict_val: str, val_ctype: str, val: str, val_n
 
 
 def emit_dict_int_value_store(gen, dict_val: str, key_ctype: str, key_val: str,
-                              val_ctype: str, val: str, val_node) -> None:
+                              val_ctype: str, val: str, val_node,
+                              key_node=None) -> None:
     """The one dict store, for EVERY value kind, shared by the dict literal
     (`_emit_dict_pair_store`), the dict comprehension (`_gen_compr_append`), the
     subscript store `d[k] = v`, the same store under a bytes key, and the two
@@ -10236,7 +10251,14 @@ def emit_dict_int_value_store(gen, dict_val: str, key_ctype: str, key_val: str,
     integer key arrives as a raw machine word and `_apply_kw_keys` rewrites the
     call to the `_kw` twin (`mojo_dict_set_int_kw(d, 3, v)`). A raw emit skips
     that and hands the runtime `(char *)3` as a key to hash, which segfaults."""
-    gen._note_container_callable_ret(dict_val, val, val_ctype, val_node)
+    # A LITERAL string key lets the callable's return type be kept for THAT
+    # key alone (`_dict_key_callable_ret`), which the container-wide
+    # unanimity rule cannot do once a second kind is stored (funcs/08).
+    _key_text = None
+    if isinstance(key_node, gimple_ctypes.StringLiteral):
+        _key_text = _as_str(getattr(key_node, 'value', ''))
+    gen._note_container_callable_ret(dict_val, val, val_ctype, val_node,
+                                     key_text=_key_text)
     _bs = 'bytes_' if gimple_ctypes.TypeLattice.is_bytes(key_ctype) else ''
     # A `char *` value, through `mojo_dict_set_str`, which tags the slot
     # `kind == 2`. This arm is why the function is not named for the int case
