@@ -9784,7 +9784,12 @@ static _DictSlot *_dict_lookup_k(MojoDict *d, char *key, int64_t keykind)
      * a program with an `==` hit. */
     if (!key) return NULL;
     int64_t iv;
-    if (keykind == 0 && _canon_int(key, &iv)) return _dict_lookup_ik(d, iv);
+    /* The READ side of `_dict_find_k`'s domain rule: only text the INT-key
+     * conversion produced is looked up in the integer domain, so a str key
+     * that spells a decimal stays a str key (`{1: 'one', '1': 1}` must keep
+     * two entries AND `d["1"]` must find the one it stored, strings/19). */
+    if (keykind == 0 && _key_is_int_text(key) && _canon_int(key, &iv))
+        return _dict_lookup_ik(d, iv);
     /* cap is always a power of two (mojo_dict_init: 8, _dict_grow: doubles). */
     uint64_t mask = (uint64_t)d->cap - 1;
     uint64_t h = _str_hash(key) & mask;

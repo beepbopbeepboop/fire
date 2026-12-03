@@ -10539,16 +10539,16 @@ fn main():
     # an absent key is still absent, and the mixed-domain dict answers both
     print(count_str(["f0", "f9"], byname))
     print(count_int([1, 9], bynum))
-    # a numeric STRING key and the integer it spells are one entry in this
-    # runtime (see _dict_set_raw's keykind note), so an erased int needle
-    # finds the "1" entry too -- the established answer for d["1"], asserted
-    # here because the new dict branch now shares that decision with the
-    # dict-subscript path and the two must not drift apart.
+    # A numeric STRING key and the integer it spells are DIFFERENT keys, as
+    # in CPython: `1 in {"1": 100}` is False and `{"1": 100}["1"]` is 100.
+    # (They used to be one entry, because the dict canonicalized every
+    # decimal-looking key into its integer slot; the owner-approved key-domain
+    # split makes the key's ORIGIN decide -- see bugs' strings/19 round.)
     var numeric = {}
     numeric["1"] = 100
     print(count_int([1, 2], numeric), 1 if numeric["1"] == 100 else 0)
     return 0
-""", "2\n2\n1\n1\n1 1\n")
+""", "2\n2\n1\n1\n0 1\n")
 
     # A set's loop TARGET is a fresh binding, not a read of an existing
     # name, so two loops over sets of different element domains in one
