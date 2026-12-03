@@ -2645,7 +2645,8 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
         # pair branch records (see `_pair_str_keyed`), so asking the runtime what
         # the word is would print the pair's address.
         _pair_target = (not is_tuple and it_val in gen._dict_items_val_elems
-                        and it_val not in gen._dict_items_int_keys)
+                        and it_val not in gen._dict_items_int_keys
+                        and it_val not in gen._dict_items_mixed_keys)
         if ((not elem or gimple_ctypes.TypeLattice.is_word(elem))
                 and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, var)) and not _pair_target):
             gen._dyn_word_locals.add(_as_str(var))
@@ -2853,10 +2854,30 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
         # below records it as a MojoList * (see `_pair_str_keyed`); a boxed
         # target here made `print(v)` print the pair's address as an integer.
         if (not is_tuple and it_val in gen._dict_items_val_elems
-                and it_val not in gen._dict_items_int_keys):
+                and it_val not in gen._dict_items_int_keys
+                and it_val not in gen._dict_items_mixed_keys):
             _mkv = False
         if _mkv:
-            elem64 = gen._rt_call('int64_t', 'mojo_list_get_boxed', [f"{list_ptr}", idx_t])
+            # The TAGGED read: an int slot comes back as an integer VALUE box
+            # ('v'), so a target that is passed on to an untyped consumer
+            # (`describe(item)`, an `isinstance(item, int)` in the callee) can
+            # answer what it is. The plain read leaves the int bare, where 0 is
+            # also the NULL/None word (containers/05). Every consumer of a loop
+            # target already dispatches by this mark.
+            #
+            # EXCEPT a list this compile recorded as holding CALLABLES: an
+            # int slot there holds a FUNCTION POINTER (a lambda lowers to
+            # one), and boxing it as an integer VALUE handed the caller the
+            # box's address as the callee -- SIGBUS in `mojo_fnptr_call_N`
+            # (`apply_all(ops, 0, 0)` over a list of lambdas,
+            # funcs/07_lambda_in_list). The plain read leaves that word.
+            if (gen._container_callable_ret.get(_as_str(it_val))
+                    or gen._container_callable_ret.get(_as_str(list_ptr))):
+                elem64 = gen._rt_call('int64_t', 'mojo_list_get_boxed',
+                                      [f"{list_ptr}", idx_t])
+            else:
+                elem64 = gen._rt_call('int64_t', 'mojo_list_get_boxed_tagged',
+                                      [f"{list_ptr}", idx_t])
             # The loop TARGET is a new name, not a read of an existing one,
             # so it is the cname that the print/str resolution is keyed on
             # (gen._boxed_vals).
@@ -2941,8 +2962,10 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
     # UNIFORM kind row by design (a uniform `struct.unpack` format is already
     # exact under its uniform helper; a pair is not, and that uniform case is
     # a separate piece of missing evidence — the same one `v.value` on a
-    # container-valued dict needs).
-    _pair_str_keyed = _is_pair_var and it_val not in gen._dict_items_int_keys
+    # container-valued dict needs). A runtime-kinded key domain is the same
+    # shape: slot 0 is an int64_t word, so it takes the int-pair route below.
+    _pair_str_keyed = (_is_pair_var and it_val not in gen._dict_items_int_keys
+                       and it_val not in gen._dict_items_mixed_keys)
     if _is_pair_var:
         gen._dict_item_pair_vars[var] = gen._dict_items_val_elems[it_val]
     if _pair_str_keyed:
@@ -2978,7 +3001,8 @@ def _gen_for_list(gen, var: str, it_val: str, body: list, shadow_name: str | Non
         gen._actual_types[_pcv] = 'MojoList *'
     # `item.key` reads slot 0 as an integer when the pairs came from an
     # Int-keyed dict; scoped to the body like the pair var itself.
-    _int_pair = _is_pair_var and it_val in gen._dict_items_int_keys
+    _int_pair = _is_pair_var and (it_val in gen._dict_items_int_keys
+                                  or it_val in gen._dict_items_mixed_keys)
     _had_int_pair = var in gen._dict_item_int_key_vars
     if _int_pair:
         gen._dict_item_int_key_vars.add(var)

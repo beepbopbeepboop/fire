@@ -4884,7 +4884,13 @@ def _lmc_super_call(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, str]:
     # type label.
     if self_type != fake_obj_type:
         self_val = gen._cast(fake_obj_type, self_val)
-    _ret_t, _ret_v = gen._lower_struct_method_call(self_val, fake_obj_type, func.member, node)
+    # STATIC binding: `super().m()` is the base's own definition, never the
+    # virtual dispatch (that would call back into this very override --
+    # `Square.info`'s `super().info()` recursed until the stack died,
+    # classes/19_super_init).
+    _ret_t, _ret_v = gen._lower_struct_method_call(self_val, fake_obj_type,
+                                                   func.member, node,
+                                                   virtual=False)
     if func.member == '__init__' and cur_struct:
         # `super().__init__` writes the base's fields straight into THIS
         # instance, but the derived struct presence-tracks a base field
@@ -5168,6 +5174,31 @@ def _erased_span_local_receiver(gen, node):
 def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """Lower obj.method(args) — handles module calls, raw C pointers (UnsafePointer) and structs."""
     func = node.func  # MemberExpr
+
+    # `Exception.__init__(self, msg)` written inside a user exception class's
+    # own `__init__`. There is no Exception struct here (it is a builtin with
+    # no fields), so the call used to fall to the unknown-scalar method stub
+    # (`int64_t.__init__() stubbed`) and the message was thrown away: a
+    # field-bearing exception raised as an instance then had no text, and
+    # `print(e)`/`str(e)` had nothing to answer. CPython's contract is that
+    # this call sets the exception's args/message; the compiled convention for
+    # "the live exception's message" is the runtime's msg slot (the same one
+    # every builtin raiser fills), so record it there. Registered copy, because
+    # the fresh concat/f-string the caller built is an owned frame temp that
+    # the unwind frees (`mojo_raise`'s own message arm does the same).
+    if (func.member == '__init__'
+            and isinstance(func.obj, gimple_ctypes.IdentExpr)
+            and _gmm_as_str(func.obj.name) in ('Exception', 'BaseException')
+            and func.obj.name not in gen.struct_field_types
+            and len(node.args) >= 2):
+        _ei_t, _ei_v = gen.lower_expr(node.args[1])
+        for _ei_extra in node.args[2:]:
+            gen.lower_expr(_ei_extra)
+        if gimple_ctypes.TypeLattice.is_cstr(_ei_t):
+            gen._rt_void('mojo_exc_msg_set', [
+                gen._call_expr('char *', 'mojo_str_dup_registered',
+                               [('char *', _gmm_as_str(_ei_v))])])
+        return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
 
     # A receiver whose PROVEN type is an erased fat-pointer mention (`Span[X, o]`)
     # is a boxed word holding the span header: lower the call against the
@@ -6761,7 +6792,13 @@ def _ldm_setdefault(gen, ov: str, args: list) -> tuple:
     # `d.setdefault(k, []).append(x)` accumulator pattern (this compiler's
     # own `gen_module_impl` uses it) appended to a NULL list and
     # segfaulted the self-hosted binary.
-    key_type, key_val, key_is_bytes = _dict_key_probe(gen, *gen.lower_expr(args[0]))
+    # `setdefault` is a STORE when the key is absent, so the key domain it can
+    # create is the dict's. Recorded from the operand's pre-conversion type and
+    # value — lowered ONCE, then handed to the probe — the same way the
+    # subscript store records it.
+    _sd_kt, _sd_kv = gen.lower_expr(args[0])
+    gen._join_dict_key(ov, args[0], _sd_kt, _sd_kv)
+    key_type, key_val, key_is_bytes = _dict_key_probe(gen, _sd_kt, _sd_kv)
     if len(args) >= 2:
         dt, dv = gen.lower_expr(args[1])
     else:
@@ -7461,6 +7498,14 @@ def _ldm_update(gen, ov: str, args: list, kwargs: list) -> tuple:
         else:
             other_val_cast = gen._coerce_to_type(other_type, 'MojoDict *', other_val)
             gen._rt_void('mojo_dict_update', [ov_cast, other_val_cast])
+            # ...and the source's KEY DOMAIN, which `mojo_dict_update` carries at
+            # run time (its entries keep their keykind/key object) but which the
+            # codegen has to record too: without it a later `d.keys()` on the
+            # receiver falls back to the runtime-kinded default and reads every
+            # entry through the boxed accessor instead of the one its domain
+            # allows.
+            ginf._merge_dict_key_domain(gen, ov, _as_str(other_val))
+            ginf._merge_dict_key_domain(gen, ov, _as_str(other_val_cast))
     for _kw_key, _kw_val in (kwargs or []):
         # `d.update(g=7)`: the SAME per-pair store the dict literal and
         # `dict(k=v)` use (`_emit_dict_pair_store`), so the key coercion and the
@@ -7484,17 +7529,42 @@ def _lower_dict_method(gen, ov: str, method: str, args: list, kwargs: list = Non
     """Lower MojoDict * method calls."""
     if method == 'keys':
         t = gen._rt_call('MojoList *', 'mojo_dict_keys', [ov])
-        _elem_put(gen, t, 'char *')
+        # The list holds key OBJECTS (see the runtime's `mojo_dict_keys`), so
+        # its element type is the dict's KEY DOMAIN — not the `char *` this arm
+        # used to record unconditionally. That single line is what made
+        # `sorted(squares.keys())` sort the decimal spellings and print them
+        # quoted (containers/15), and it is why the runtime half cannot land
+        # alone.
+        _ke, _kk = ginf._dict_key_list_elem(gen, ov)
+        _elem_put(gen, t, _ke)
+        if _kk:
+            gen._word_mark_slot_kinds(t)
         return 'MojoList *', t
     if method == 'values':
         return _ldm_values(gen, ov)
     if method == 'items':
+        # An INT-keyed dict takes the existing integer-key reader: its pair
+        # slot 0 is the integer, and `_dict_items_int_keys` is what the pair
+        # walkers consult for slot 0's accessor.
+        if ginf._dict_key_int(gen, ov):
+            t = gen._rt_call('MojoList *', 'mojo_dict_items_int', [ov])
+            gen._dict_items_int_keys.add(t)
+            gen._dict_items_val_elems[t] = gen._dict_val_of(ov)
+            return 'MojoList *', t
         t = gen._rt_call('MojoList *', 'mojo_dict_items', [ov])
         # Record the dict's VALUE type on the item-list temp so the
         # for-loop tuple branch can read the (boxed) value slot with the
         # right accessor — the key slot is always a string (see
         # _dict_items_val_elems's docstring).
         gen._dict_items_val_elems[t] = gen._dict_val_of(ov)
+        # A RUNTIME-KINDED key domain (mixed stores, a tuple key) means the
+        # pair's slot 0 is not always a `char *`: the runtime records its kind
+        # in the pair's kinds row, so the key slot must be read boxed — the
+        # same marking the value slot already gets below, now also applied to
+        # the key half (`_dict_items_mixed_keys` is what
+        # `_tuple_unpack_slot_elems` consults for slot 0's C type).
+        if ginf._dict_key_runtime_kinded(gen, ov):
+            gen._dict_items_mixed_keys.add(t)
         # The pair's value slot carries its RUNTIME kind in the pair's kinds
         # row (mojo_dict_items sets it from the dict slot's setter): a loop
         # that unpacks the pair must read the value slot through the
@@ -7564,6 +7634,10 @@ def _lower_dict_method(gen, ov: str, method: str, args: list, kwargs: list = Non
         t = gen._rt_call('MojoDict *', 'mojo_dict_union', [ov, ov2])
         if ov in gen._dict_val_types:
             gen._dict_val_types[t] = gen._dict_val_types[ov]
+        # A union holds the keys of BOTH operands, so its key domain is the
+        # join of the two (`_merge_dict_key_domain`).
+        ginf._merge_dict_key_domain(gen, t, ov)
+        ginf._merge_dict_key_domain(gen, t, ov2)
         return 'MojoDict *', t
     if method == '__ror__' and args:
         ot2, ov2 = gen.lower_expr(args[0])
@@ -7572,6 +7646,8 @@ def _lower_dict_method(gen, ov: str, method: str, args: list, kwargs: list = Non
         t = gen._rt_call('MojoDict *', 'mojo_dict_union', [ov2, ov])
         if ov in gen._dict_val_types:
             gen._dict_val_types[t] = gen._dict_val_types[ov]
+        ginf._merge_dict_key_domain(gen, t, ov)
+        ginf._merge_dict_key_domain(gen, t, ov2)
         return 'MojoDict *', t
     if method == '__ior__':
         gen._rt_void('mojo_frozendict_check_no_mut_method', [f"{ov}", '"__ior__"'])
@@ -10216,8 +10292,15 @@ def _virt_dispatch_plan(gen, struct_name, method, overload_id):
     return {'helper': helper, 'ret': base_ret}
 
 
-def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node) -> tuple:
-    """Lower struct/class method calls: obj.method(args) → StructName_method(self, args)."""
+def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node,
+                              virtual: bool = True) -> tuple:
+    """Lower struct/class method calls: obj.method(args) → StructName_method(self, args).
+
+    `virtual=False` forces the STATIC binding: `super().m()` must call the
+    base's own definition even when a subclass overrides `m`, and the virtual
+    helper would dispatch straight back into the override (`Square.info`'s
+    `super().info()` became an infinite recursion, containers/.. classes/19).
+    """
     func = node.func
     # Origin/ref accessors are semantically pointer identity in this
     # codegen's lowered representation (refs/origins erase to addresses).
@@ -10468,8 +10551,9 @@ def _lower_struct_method_call(gen, ov: str, ot: str, method: str, node) -> tuple
     # instance) and `cls.method(...)` classmethod receivers keep the
     # static binding: there is no object tag to switch on.
     _vdp = None
-    if not is_class_ref and not (isinstance(func.obj, gimple_ctypes.IdentExpr)
-                                 and _gmm_as_str(func.obj.name) == 'cls'):
+    if (virtual and not is_class_ref
+            and not (isinstance(func.obj, gimple_ctypes.IdentExpr)
+                     and _gmm_as_str(func.obj.name) == 'cls')):
         _vdp = _virt_dispatch_plan(gen, struct_name, method, _method_overload_suffix)
     if _vdp is not None:
         mangled = _vdp['helper']

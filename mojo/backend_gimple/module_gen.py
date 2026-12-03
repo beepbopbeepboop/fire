@@ -18384,6 +18384,23 @@ def gen_module_impl(self, stmts: list):
             _sfn = _as_str(s.name)
             self._func_param_names[_sfn] = [
                 _as_str(pn) for pn, _pt in (s.params or []) if not _as_str(pn).startswith('*')]
+            # The KEYWORD-ONLY subset: `def f(w, *, h=1)` AND every parameter
+            # after a `*args` (`def g(*parts, sep=" ")`) — Python makes both
+            # keyword-only, while the parser's own `kwonly` list only records
+            # the bare-star spelling. A positional argument may not reach one
+            # of these (CPython's TypeError), and this backend otherwise binds
+            # it there silently. See `_direct_call_binding_message`.
+            _kw_set = set(
+                _as_str(_kw) for _kw in (getattr(s, 'kwonly', None) or []))
+            _after_star = False
+            for _kpn, _kpt in (s.params or []):
+                _kpn_s = _as_str(_kpn)
+                if _kpn_s.startswith('*'):
+                    _after_star = True
+                    continue
+                if _after_star:
+                    _kw_set.add(_kpn_s)
+            self._func_kwonly[_sfn] = _kw_set
             _ann_for = self._annotated_params.get(_sfn)
             for _spn, _spt in (s.params or []):
                 if _spt is not None:

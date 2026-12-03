@@ -1663,6 +1663,11 @@ static void _kinds_set_byte(MojoList *l, int64_t idx, char kind) {
     if (!r || !r->kinds) return;
     size_t li = (size_t)idx;
     if (!r->kinds[li] || r->kinds[li] == kind) return;
+    /* The slot's per-slot BOX (mojo_list_get_boxed's cache) holds the OLD
+     * kind and the old bits; a kind change must drop it, exactly as
+     * `_kinds_remove_byte` does. `xs[0] = 5` on a float slot used to leave
+     * the double box in place for every later read. */
+    if (r->boxes) r->boxes = NULL;
     if (r->owned != 0) {
         r->kinds[li] = kind;
         return;
@@ -2037,6 +2042,9 @@ int mojo_is_listiter(int64_t v)
 
 static int64_t _norm_idx(MojoList *l, int64_t i);
 
+static int64_t _slot_box_cached(MojoList *l, int64_t idx, char kind);
+static int _mojo_ptr_shaped(int64_t addr);
+
 int64_t mojo_list_get_boxed(MojoList *l, int64_t i)
 {
     if (!l) return 0;
@@ -2068,6 +2076,18 @@ int64_t mojo_list_get_boxed(MojoList *l, int64_t i)
      * kind, and a container's repr needs no kind to be told apart. */
     if (_k == MOJO_KIND_LIST)
         return l->data[idx];
+    return _slot_box_cached(l, idx, _k);
+}
+
+/* The cached box for slot IDX under KIND, created on first use.
+ *
+ * The cache lives on the list's kinds row, one cell per slot, so a repeated
+ * read of the same slot is the same box and the allocation is bounded by the
+ * list's length (not by the number of reads). Both reads that hand a slot out
+ * as a tagged word use it: `mojo_list_get_boxed` under the slot's own kind,
+ * and `mojo_list_get_boxed_tagged` under 'v' for an int slot. */
+static int64_t _slot_box_cached(MojoList *l, int64_t idx, char kind)
+{
     uint64_t addr = (uint64_t)(uintptr_t)l;
     int fresh = 0;
     _KindRow *r = _kinds_row_for_write(addr, &fresh);
@@ -2077,7 +2097,7 @@ int64_t mojo_list_get_boxed(MojoList *l, int64_t i)
         if (r->boxes) free(r->boxes);
         r->boxes = nb;
     }
-    if (idx >= l->len) return l->data[idx];
+    if (idx < 0 || idx >= l->len) return l->data[idx];
     if (!r->boxes[idx]) {
         MojoBox *bx = (MojoBox *)malloc(sizeof(MojoBox));
         if (!bx) return l->data[idx];
@@ -2087,11 +2107,53 @@ int64_t mojo_list_get_boxed(MojoList *l, int64_t i)
          * it is what mojo_list_get_double does. Storing the double TRUNCATED
          * to an int64_t instead would read back 2.5 as 2.0. */
         bx->bits = l->data[idx];
-        bx->kind = _k;
+        bx->kind = kind;
         _pr_add(&_reg_box, (uint64_t)(uintptr_t)bx);
         r->boxes[idx] = bx;
     }
     return (int64_t)(uintptr_t)r->boxes[idx];
+}
+
+/* The integer an INT SLOT must keep for a word: a 'v' box's payload (an
+ * integer VALUE in a tagged word -- see _slot_box_cached), the word itself
+ * for everything else. Shared by every int-slot store, so a value read out of
+ * a kinded list and stored back into one cannot leave the box's ADDRESS in a
+ * slot whose kind says int. */
+static int64_t _int_slot_word(int64_t v)
+{
+    if (mojo_is_boxed(v) && ((MojoBox *)(intptr_t)v)->kind == 'v')
+        return ((MojoBox *)(intptr_t)v)->bits;
+    return v;
+}
+
+/* `mojo_list_get_boxed` for a CODEGEN consumer: every slot comes back as a
+ * tagged word, including an int slot, which the plain read leaves bare. The
+ * codegen marks exactly these results "may be a box", so every consumer of
+ * this entry point already dispatches by kind; the runtime's own walkers
+ * (repr, sort, len) keep the plain read. */
+int64_t mojo_list_get_boxed_tagged(MojoList *l, int64_t i)
+{
+    if (!l) return 0;
+    int64_t idx = _norm_idx(l, i);
+    if (idx < 0 || idx >= l->len)
+        return mojo_list_get_boxed(l, i);      /* raises IndexError */
+    if (mojo_list_slot_kind(l, idx) == 'i') {
+        int64_t v = l->data[idx];
+        /* ...unless the word is ADDRESS-SHAPED, which an integer value in
+         * this runtime never is: an int slot legitimately holds a function
+         * pointer (a list of lambdas: `ops = [lambda a, b: a + b, ...]`),
+         * an `id()` token's payload or a container word, and boxing one
+         * handed the consumer the BOX as the value -- a lambda invoked
+         * through its box's address was a SIGBUS in `mojo_fnptr_call_N`
+         * (funcs/07_lambda_in_list). `_mojo_ptr_shaped` is the runtime's own
+         * shared half of "this word is a pointer, not an integer" (see
+         * mojo_boxed_is_str); the >2 GiB integer that also passes it keeps
+         * the bare word it has always had, which is the same known limit the
+         * int-key note records. */
+        if (_mojo_ptr_shaped(v)) return v;
+        return _slot_box_cached(l, idx, 'v');
+    }
+    return mojo_list_get_boxed(l, i);
 }
 
 /* The read an UNTYPED list element takes (`a = args[i]` on a `list` parameter):
@@ -2654,6 +2716,7 @@ int64_t mojo_unbox_plain(int64_t v)
     MojoBox *bx = (MojoBox *)(intptr_t)v;
     if (bx->kind == 'n') return 0;
     if (bx->kind == 'b') return bx->bits ? 1 : 0;
+    if (bx->kind == 'v') return bx->bits;
     /* A string / bytes slot is its own pointer: the box only carried the kind.
      * Handing the box on made a tuple-unpacked `char *` target (the type name
      * in `at, av = gen.lower_expr(...)`) compare unequal to every literal, so
@@ -3842,6 +3905,17 @@ MojoList *mojo_iter_gen_handle(int64_t w)
     MojoGenSig *sg = _gen_handle_take(w);
     return sg ? _gen_drain((void *)(intptr_t)w, sg) : 0;
 }
+
+/* The key TEXT of one dict slot, materialising a lazy integer key's decimal on
+ * first use. Defined with the rest of the dict internals much further down; the
+ * keyword-binding helpers below need it early because they read a keyword NAME,
+ * not the key OBJECT a `keys()` view now yields (see `mojo_dict_keys`). */
+static char *_slot_key(_DictSlot *sl);
+/* Record the tuple OBJECT a content-keyed store filed under a content key (see
+ * `_DictSlot.keyobj`). Also defined with the dict internals; `mojo_dict_update`
+ * below carries a source dict's key objects through it. */
+static void _dict_note_key_object(MojoDict *d, char *ck, int64_t kw);
+
 /* Bind positional + keyword arguments to a registered generator's parameters
  * and start it; the handle is recorded so an iteration over the returned word
  * can drain it. */
@@ -3859,12 +3933,17 @@ static int64_t _gen_sig_call(MojoGenSig *sg, MojoList *args, MojoDict *kw)
         else { mojo_raise_type_error((char *)"missing a required argument"); return 0; }
     }
     if (kw) {
-        MojoList *keys = mojo_dict_keys(kw);
-        for (int64_t i = 0; i < mojo_list_len(keys); i++) {
-            char *k = mojo_list_get_str(keys, i); int ok = 0;
+        /* The key TEXT of each keyword, walked in insertion order rather than
+         * through `mojo_dict_keys`: a key view yields key OBJECTS (see
+         * `mojo_dict_keys`), and what this needs is the name to compare and
+         * print. */
+        int64_t *_korder = mojo_dict_order_indices(kw);
+        for (int64_t i = 0; i < kw->used; i++) {
+            char *k = _slot_key(&kw->slots[_korder[i]]); int ok = 0;
             for (int j = 0; j < np; j++) if (!strcmp(k, sg->names[j])) { ok = 1; break; }
-            if (!ok) { { char _m[200]; snprintf(_m, sizeof _m, "got an unexpected keyword argument '%s'", k); mojo_raise_type_error(_m); } return 0; }
+            if (!ok) { { char _m[200]; snprintf(_m, sizeof _m, "got an unexpected keyword argument '%s'", k); mojo_raise_type_error(_m); } free(_korder); return 0; }
         }
+        free(_korder);
     }
     /* The integer and floating-point argument registers are assigned
      * independently (AAPCS64 and SysV x86-64 alike), so the words are split
@@ -3918,9 +3997,11 @@ int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
     {   const char *_k = args ? mojo_list_get_kinds(args) : 0;
         int dbl = _k && strchr(_k, 'd') != 0;
         if (!dbl && kw) {
-            MojoList *_ks = mojo_dict_keys(kw);
-            for (int64_t i = 0; i < mojo_list_len(_ks); i++)
-                if (mojo_dict_slot_kind(kw, mojo_list_get_str(_ks, i)) == 1) { dbl = 1; break; }
+            /* Key TEXT, not the key view's objects — see `_gen_sig_call`. */
+            int64_t *_korder = mojo_dict_order_indices(kw);
+            for (int64_t i = 0; i < kw->used; i++)
+                if (mojo_dict_slot_kind(kw, _slot_key(&kw->slots[_korder[i]])) == 1) { dbl = 1; break; }
+            free(_korder);
         }
         if (dbl) {
             mojo_raise_type_error((char *)"a float argument cannot be passed through a dynamic call to a function value that is not a compiled generator");
@@ -3941,11 +4022,14 @@ int64_t mojo_dyn_call(int64_t fn, MojoList *args, MojoDict *kw)
     if (kw && mojo_dict_len(kw) > 0) {
         _merged_args = mojo_list_new();
         for (int64_t i = 0; i < n; i++) mojo_list_append_int(_merged_args, mojo_list_get_int(args, i));
-        MojoList *_kws = mojo_dict_keys(kw);
-        for (int64_t i = 0; i < mojo_list_len(_kws); i++) {
-            char *_k = mojo_list_get_str(_kws, i);
+        /* Key TEXT in insertion order (see `_gen_sig_call`): the keyword names
+         * are what the callee binds, and `keys()` yields objects now. */
+        int64_t *_korder = mojo_dict_order_indices(kw);
+        for (int64_t i = 0; i < kw->used; i++) {
+            char *_k = _slot_key(&kw->slots[_korder[i]]);
             mojo_list_append_int(_merged_args, mojo_dict_get_int(kw, _k));
         }
+        free(_korder);
         args = _merged_args;
         n = mojo_list_len(args);
     }
@@ -3975,11 +4059,14 @@ MojoDict *mojo_kwargs_merge_word(MojoDict *dst, int64_t src)
 {
     if (!mojo_is_registered_dict(src)) return dst;
     MojoDict *d = (MojoDict *)(intptr_t)src;
-    MojoList *keys = mojo_dict_keys(d);
-    for (int64_t i = 0; i < mojo_list_len(keys); i++) {
-        char *key = mojo_list_get_str(keys, i);
+    /* Key TEXT in insertion order (see `_gen_sig_call`): these are keyword
+     * names, and `keys()` yields key objects now. */
+    int64_t *order = mojo_dict_order_indices(d);
+    for (int64_t i = 0; i < d->used; i++) {
+        char *key = _slot_key(&d->slots[order[i]]);
         mojo_dict_set_int(dst, key, mojo_dict_get_int(d, key));
     }
+    free(order);
     return dst;
 }
 
@@ -4158,6 +4245,7 @@ static void _list_grow(MojoList *l)
 
 void mojo_list_append_int(MojoList *l, int64_t v)
 {
+    v = _int_slot_word(v);
     mojo_require_mutable_list(l, "append");
     if (l->len == l->cap) _list_grow(l);
     l->data[l->len++] = v;
@@ -4525,7 +4613,7 @@ void mojo_list_set_int(MojoList *l, int64_t i, int64_t v)
 {
     mojo_require_mutable_list(l, NULL);
     int64_t idx = _norm_idx(l, i);
-    l->data[idx] = v;
+    l->data[idx] = _int_slot_word(v);
     _kinds_set_byte(l, idx, MOJO_KIND_INT);
 }
 
@@ -8379,6 +8467,12 @@ static char *_slot_key(_DictSlot *sl)
 static void _slot_free_key(_DictSlot *sl)
 {
     if (sl->key != _ikey_lazy) free(sl->key);
+    /* ...and the KEY OBJECT of a tuple-keyed slot (see `_DictSlot.keyobj`),
+     * which the slot OWNS. Cleared as well as freed: the callers
+     * (`mojo_dict_destroy`, `mojo_dict_clear`, `_dict_remove_slot`) reuse or
+     * inspect the slot afterwards, and a stale pointer there would be freed a
+     * second time. */
+    if (sl->keyobj) { mojo_list_free((MojoList *)sl->keyobj); sl->keyobj = NULL; }
 }
 
 /* For generated code (the compiler's dict repr) that used to read
@@ -8704,7 +8798,7 @@ int64_t *mojo_dict_order_indices(MojoDict *d)
 
 void mojo_dict_set_int(MojoDict *d, char *key, int64_t v)
 {
-    _dict_set_raw(d, key, v, 0);
+    _dict_set_raw(d, key, _int_slot_word(v), 0);
 }
 
 void mojo_dict_set_double(MojoDict *d, char *key, double v)
@@ -9977,6 +10071,7 @@ static void _set_grow(MojoSet *s)
 
 void mojo_set_add_int(MojoSet *s, int64_t v)
 {
+    v = _int_slot_word(v);
     char *k = _set_word_key(v);
     if (s->used * 2 >= s->cap) _set_grow(s);
     int64_t idx = _set_slot_int_k(s, v, k);
@@ -12093,6 +12188,13 @@ int mojo_isinstance_p(int64_t obj, int type_id) {
         MojoBox *bx = (MojoBox *)(intptr_t)obj;
         if (bx->kind == 'd') return type_id == 3;
         if (bx->kind == 'n') return 0;
+        /* An integer VALUE box (the kinded read's 'v' box,
+         * spelling of an int slot): the box IS the evidence that the word is
+         * an integer, which the bare 0 word cannot give -- 0 is also the
+         * NULL/None word of an absent optional, and the int arm below must
+         * keep answering False for that. `containers/05` classified a mixed
+         * list's `0` as `other` before this. */
+        if (bx->kind == 'v') return type_id == 2;
         obj = bx->bits;
         if (mojo_is_boxed(obj)) return 0;   /* never nested; never loop */
     }
@@ -14438,6 +14540,40 @@ void mojo_raise_value_error(char *detail) {
     mojo_raise();
 }
 
+/* `x, y = <iterable>` with the wrong number of elements. CPython's three
+ * spellings, verbatim:
+ *   too few, plain:   not enough values to unpack (expected N, got M)
+ *   too many:         too many values to unpack (expected N)
+ *   too few, starred: not enough values to unpack (expected at least N, got M)
+ * `mode` is 0 for an exact unpack (the runtime picks too-many vs too-few from
+ * the two counts) and 2 for the starred form (only "at least" can fail). The
+ * codegen used to read the elements by index with no length test at all, so
+ * `left, right = "10".split(",")` read a garbage second slot and the program
+ * continued with a value Python never produces (flow/16: `parse_pair("10")`
+ * took its ZeroDivisionError branch because the missing slot read as 0). The
+ * text is built here rather than in the caller because it interpolates both
+ * counts, and the caller has already branched on "length is acceptable". */
+void mojo_raise_unpack_error(int64_t expected, int64_t got, int mode) {
+    char msg[256];
+    if (mode == 2)
+        snprintf(msg, sizeof msg,
+                 "ValueError: not enough values to unpack (expected at least %lld, got %lld)",
+                 (long long)expected, (long long)got);
+    else if (got > expected)
+        snprintf(msg, sizeof msg,
+                 "ValueError: too many values to unpack (expected %lld)",
+                 (long long)expected);
+    else
+        snprintf(msg, sizeof msg,
+                 "ValueError: not enough values to unpack (expected %lld, got %lld)",
+                 (long long)expected, (long long)got);
+    char *heap_msg = strdup(msg);
+    mojo_exc_type_set(_MOJO_EXC_TAG_VALUEERROR);
+    mojo_exc_msg_set(heap_msg);
+    mojo_exc_obj_set(heap_msg);
+    mojo_raise();
+}
+
 /* `IndexError: <detail>` — the fifth typed raiser, same mechanism and same
  * hardcoded-tag derivation as the four above. Needed because an
  * out-of-range read used to answer a VALUE: `b'abc'[10]` and `b''[0]`
@@ -15115,24 +15251,81 @@ static int _dict_uniform_val_kind(MojoDict *d)
     return kind;
 }
 
+/* The per-slot KIND BYTE a `keys()`/`items()` list records for one slot, in the
+ * `mojo_list_set_kinds` alphabet (MOJO_KIND_*). The key's storage domain
+ * (`_DictSlot.keykind`) is not that alphabet, so this is where they meet — the
+ * same role `mojo_dict_kind_byte` plays for values.
+ *
+ *  - keykind 2 (an integer key) yields the INTEGER, so 'i'. `_slot_key`'s text
+ *    is the decimal spelling of the same number, and it is what the dict's own
+ *    repr prints; a key VIEW must yield the object, which is what makes
+ *    `sorted(d.keys())` numeric and `[k for k in d.keys()]` print `[-2, -1]`
+ *    instead of `['-2', '-1']` (containers/15).
+ *  - keykind 3 (the `None` key) yields the None box under 'n'.
+ *  - a slot with a `keyobj` (a tuple key) yields that object under 'l', so the
+ *    repr, the sort and a loop's boxed read all see the tuple, not its `T1...`
+ *    content spelling (containers/16).
+ *  - everything else is a str/bytes key whose object IS its text, so 'p'. A
+ *    bytes key's text is what this runtime has always handed out for it, and
+ *    it stays a str slot: the `MojoBytes` object is not kept on the slot. */
+static char _dict_key_kind_byte(_DictSlot *sl)
+{
+    if (sl->keyobj) return MOJO_KIND_LIST;
+    if (sl->keykind == 2) return MOJO_KIND_INT;
+    if (sl->keykind == 3) return MOJO_KIND_NONE;
+    return MOJO_KIND_STR;
+}
+
+/* `keys()`/`items()` record a per-slot kinds row on EVERY view they build, and
+ * that is a rule rather than an optimisation: the codegen types a key list by
+ * the dict's key DOMAIN, and the domain of a dict that crossed a function
+ * boundary is `mixed` — "the row is the truth". A view of a str-keyed dict
+ * therefore carries a row of 'p' bytes: the same answer an absent row implies,
+ * spelled out so a consumer that was told `int64_t` cannot render a string key
+ * as its address. (`sorted(d.keys())` on such a dict printed three addresses
+ * before this, because the int-typed repr helper found no row to defer to.) */
+
 MojoList *mojo_dict_keys(MojoDict *d) {
     /* Walks in insertion order (mojo_dict_order_indices), matching Python's
      * dict.keys() guarantee — not raw hash-slot order.
      *
-     * The keys are the text spelling of each slot. Returning the key OBJECTS
-     * instead (an integer for an integer-domain slot) was tried and reverted:
-     * the codegen still types `d.keys()` as `char *` everywhere, so a loop
-     * over `sorted(d.keys())` read the integer 3000000003 as a string pointer
-     * and SIGSEGV'd (`gimple_dict_key_computed_reaches_every_dict_consumer`).
-     * That representation change is the two-sided one described in
-     * CODEGEN_pydiff_containers.md's design note and needs the codegen half
-     * (element kinds for keys()/values()/items()) in the same change.
-     */
+     * Each slot contributes its key OBJECT, not its text spelling: the integer
+     * for an integer-domain slot, the shared None box for the `None` key, the
+     * tuple for a container key, and the key text for a str/bytes key (whose
+     * object IS its text here). That is CPython's contract, and the text
+     * spelling was visibly wrong for the other three: `sorted(squares.keys())`
+     * printed `['-1', '-2', '0']` (sorted as strings, quoted) where CPython
+     * prints `[-2, -1, 0]`, and a tuple key printed its `T1100032...` content
+     * key (containers/15, containers/16).
+     *
+     * Returning the objects was tried BEFORE and reverted, because the codegen
+     * still typed `d.keys()` as `char *` and a loop read the integer
+     * 3000000003 as a string pointer — a SIGSEGV
+     * (`gimple_dict_key_computed_reaches_every_dict_consumer`). The halves are
+     * one change: this one records the per-slot kinds row, and
+     * `_lower_dict_method`'s `keys` arm reads the dict's key DOMAIN
+     * (`gen._dict_key_types`) to type the list `int64_t` (plus
+     * `_word_mark_slot_kinds`) for anything but a str key domain.
+     *
+     * The objects are BORROWED, exactly as the key text always was: the list
+     * is a view. `ownership_destruct.key_views_consumed` is what keeps a dict
+     * with a live key view from being freed, and a mutating store replaces a
+     * slot's object only under the same key, which no view consumer holds. */
     MojoList *out = mojo_list_new();
     if (!d) return out;
     int64_t *order = mojo_dict_order_indices(d);
-    for (int64_t oi = 0; oi < d->used; oi++)
-        mojo_list_append_str(out, _slot_key(&d->slots[order[oi]]));
+    /* Each slot is appended under its OWN kind byte (`_dict_key_kind_byte`),
+     * which is what builds the per-slot row every downstream reader consults.
+     * The kinded appenders are the runtime's one spelling for that (they own
+     * and extend the row buffer), so the row is freed with the list rather than
+     * leaked. */
+    for (int64_t oi = 0; oi < d->used; oi++) {
+        _DictSlot *sl = &d->slots[order[oi]];
+        if (sl->keyobj) mojo_list_append_list_key(out, (MojoList *)sl->keyobj);
+        else if (sl->keykind == 2) mojo_list_append_kinded_int(out, sl->ikey);
+        else if (sl->keykind == 3) mojo_list_append_kinded_none(out);
+        else mojo_list_append_str_kinded(out, _slot_key(sl));
+    }
     free(order);
     return out;
 }
@@ -15204,7 +15397,15 @@ MojoList *mojo_dict_items(MojoDict *d) {
     for (int64_t oi = 0; oi < d->used; oi++) {
         int64_t i = order[oi];
         MojoList *pair = mojo_list_new();
-        mojo_list_append_str(pair, _slot_key(&d->slots[i]));
+        /* The key OBJECT, the same one `.keys()` yields (see
+         * `mojo_dict_keys`): CPython's items() yields `(key, value)` with the
+         * key object, and the text spelling printed a tuple key as its
+         * `T1100032...` content key (`sorted(grid.items())[0]`,
+         * containers/16). */
+        if (d->slots[i].keyobj) mojo_list_append_int(pair, (int64_t)(intptr_t)d->slots[i].keyobj);
+        else if (d->slots[i].keykind == 2) mojo_list_append_int(pair, d->slots[i].ikey);
+        else if (d->slots[i].keykind == 3) mojo_list_append_int(pair, 0);
+        else mojo_list_append_str(pair, _slot_key(&d->slots[i]));
         mojo_list_append_int(pair, d->slots[i].val);
         /* Same reason as mojo_zip's: `dict.items()` yields (key, value)
          * TUPLES, so mark them — `print({"a": 1}.items())` printed
@@ -15247,17 +15448,19 @@ MojoList *mojo_dict_items(MojoDict *d) {
          * which DEREFERENCES them: `print(d.items())` on a dict holding 1.5 was
          * a SIGSEGV with no output at all.
          *
-         * Slot 0 is the key, appended as text just above, so it is
-         * MOJO_KIND_STR unconditionally — `mojo_dict_items_int` is the spelling
-         * that carries an integer key, and it records 'i' there instead. Two
-         * bytes, one `strdup` per pair: `mojo_list_set_kinds` stores the
-         * pointer, so a string literal would be handed to code that documents
-         * itself as freeing kinds rows (`_kinds_forget`), and a per-pair
-         * allocation on a method that already allocates a pair is not the cost
-         * anyone is protecting here. */
+         * Slot 0 is the key. It is MOJO_KIND_STR only when the key IS its text;
+         * an integer key, the None key and a tuple key are their own OBJECTS
+         * now (`_dict_key_kind_byte`), and the pair walker renders slot 0 by
+         * that byte. `mojo_dict_items_int` is the other spelling, for a caller
+         * that statically knows the dict is integer-keyed and wants every key
+         * slot an integer. Two bytes, one `strdup` per pair: `mojo_list_set_kinds`
+         * stores the pointer, so a string literal would be handed to code that
+         * documents itself as freeing kinds rows (`_kinds_forget`), and a
+         * per-pair allocation on a method that already allocates a pair is not
+         * the cost anyone is protecting here. */
         {
             char pk[3];
-            pk[0] = MOJO_KIND_STR;
+            pk[0] = _dict_key_kind_byte(&d->slots[i]);
             pk[1] = mojo_dict_kind_byte(d->slots[i].kind);
             if (!pk[1]) pk[1] = MOJO_KIND_INT;
             pk[2] = 0;
@@ -15333,6 +15536,14 @@ void mojo_dict_update(MojoDict *dst, MojoDict *src) {
             _dict_set_ik(dst, s->ikey, s->val, s->kind);
         else
             _dict_set_raw_seq_kind_k(dst, _slot_key(s), s->val, -1, s->kind, s->keykind);
+        /* A TUPLE key's OBJECT travels with the entry, or a copy/merge/union of
+         * a tuple-keyed dict would hand out `T1...` strings from `.keys()` where
+         * the original hands out tuples (containers/16's shape, one call away).
+         * Re-recorded through the same helper the setters use, so the COPY in
+         * the destination is the destination's own — the two dicts must not
+         * share one owned object. */
+        if (s->keyobj)
+            _dict_note_key_object(dst, _slot_key(s), (int64_t)(intptr_t)s->keyobj);
     }
     free(order);
     /* The struct REPR travels with the pairs it renders, on the same terms:
@@ -18194,6 +18405,47 @@ static int _kw_is_container_key(int64_t kw)
  * as text, compared with strcmp, and the string released afterwards — over half
  * of an Int-keyed dict access. A string word takes the ordinary string path. */
 
+/* A private COPY of a container key's object, for the slot to own (see
+ * `_DictSlot.keyobj`).
+ *
+ * The copy is what makes ownership unambiguous: the store's operand is the
+ * CALLER's tuple, and `key = (2, 3); d[key] = v` keeps using it afterwards, so
+ * a slot that freed its operand would free the program's own value. A shallow
+ * copy is the right depth — CPython's tuple also shares its elements, and a
+ * dict never mutates a key object.
+ *
+ * `mojo_list_copy` deliberately does NOT carry the tuple MARKER (it backs
+ * `list(t)` and `t[:]`, which yield lists), so it is restored here: without it
+ * `print(sorted(d.keys()))` would render a tuple key as `[-1, 0]` where CPython
+ * prints `(-1, 0)` — the same list/tuple distinction `_slot_key`'s `T1...`
+ * spelling is blind to. */
+static MojoList *_dict_key_object_copy(int64_t kw)
+{
+    MojoList *src = (MojoList *)(intptr_t)kw;
+    if (!src) return NULL;
+    MojoList *cp = mojo_list_copy(src);
+    if (cp && mojo_is_tuple(src)) mojo_mark_as_tuple(cp);
+    return cp;
+}
+
+/* Record the tuple OBJECT that a content-keyed store just filed under `ck`
+ * (the `T1...` content key `mojo_dict_key_for` built). Called by every `_kw`
+ * setter's `_KW_CONT` arm AFTER the store, so grow and the key-domain
+ * normalisation are the ordinary ones and this only adds the object half.
+ *
+ * The probe reuses `_dict_lookup_k`, the same lookup every reader uses, rather
+ * than trusting the slot the store found: `_dict_set_*_kw` delegates to a
+ * plain setter which may have grown the table. */
+static void _dict_note_key_object(MojoDict *d, char *ck, int64_t kw)
+{
+    if (!d || !ck) return;
+    _DictSlot *sl = _dict_lookup_k(d, ck, 0);
+    if (!sl || !sl->key) return;
+    /* An overwrite of the same key must not leak the object already there. */
+    if (sl->keyobj) { mojo_list_free((MojoList *)sl->keyobj); sl->keyobj = NULL; }
+    sl->keyobj = _dict_key_object_copy(kw);
+}
+
 /* Insert or overwrite the entry for integer key `k`. A NEW key allocates
  * nothing: its decimal string is built on first read (`_slot_key`). */
 static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind)
@@ -18205,6 +18457,7 @@ static void _dict_set_ik(MojoDict *d, int64_t k, int64_t val, int64_t kind)
     }
     if (d->used * 2 >= d->cap) _dict_grow(d);
     _DictSlot *sl = _dict_find_ik(d, k);
+    if (kind == 0) val = _int_slot_word(val);
     if (!sl->key) {
         sl->key = _ikey_lazy;
         sl->keykind = 2;
@@ -18431,6 +18684,7 @@ void mojo_dict_set_int_kw(MojoDict *d, int64_t kw, int64_t v)
     if (k == _KW_STR) { mojo_dict_set_int(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_int(d, ck, v);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
@@ -18443,6 +18697,7 @@ void mojo_dict_set_double_kw(MojoDict *d, int64_t kw, double v)
     if (k == _KW_STR) { mojo_dict_set_double(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_double(d, ck, v);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
@@ -18457,6 +18712,7 @@ void mojo_dict_set_str_kw(MojoDict *d, int64_t kw, char *v)
     if (k == _KW_STR) { mojo_dict_set_str(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_str(d, ck, v);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
@@ -18487,6 +18743,7 @@ void mojo_dict_set_bool_kw(MojoDict *d, int64_t kw, int64_t v)
     if (k == _KW_STR) { mojo_dict_set_bool(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_bool(d, ck, v);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
@@ -18499,6 +18756,7 @@ void mojo_dict_set_none_kw(MojoDict *d, int64_t kw)
     if (k == _KW_STR) { mojo_dict_set_none(d, (char *)(intptr_t)kw); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_none(d, ck);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
@@ -18515,6 +18773,7 @@ void mojo_dict_set_word_kw(MojoDict *d, int64_t kw, int64_t w)
     if (k == _KW_STR) { mojo_dict_set_word(d, (char *)(intptr_t)kw, w); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_word(d, ck, w);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
@@ -18529,6 +18788,7 @@ void mojo_dict_set_struct_kw(MojoDict *d, int64_t kw, void *v)
     if (k == _KW_STR) { mojo_dict_set_struct(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_struct(d, ck, v);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
@@ -18541,6 +18801,7 @@ void mojo_dict_set_other_struct_kw(MojoDict *d, int64_t kw, void *v)
     if (k == _KW_STR) { mojo_dict_set_other_struct(d, (char *)(intptr_t)kw, v); return; }
     if (k == _KW_CONT) {
         mojo_dict_set_other_struct(d, ck, v);
+        _dict_note_key_object(d, ck, kw);
         mojo_dict_key_free(ck);
         return;
     }
@@ -18643,8 +18904,18 @@ int64_t mojo_dict_setdefault_int_kw(MojoDict *d, int64_t kw, int64_t dflt)
         return dflt;
     }
     if (k == _KW_CONT) {
-        int64_t v = mojo_dict_contains(d, ck) ? mojo_dict_get_int(d, ck)
-                                              : (mojo_dict_set_int(d, ck, dflt), dflt);
+        int64_t v;
+        if (mojo_dict_contains(d, ck)) v = mojo_dict_get_int(d, ck);
+        else {
+            mojo_dict_set_int(d, ck, dflt);
+            /* The insert is a store, so the slot must get its tuple OBJECT
+             * too, exactly as `mojo_dict_set_int_kw`'s own arm does — a
+             * `d.setdefault((1,), 0)` entry whose `.keys()` handed out the
+             * `T1...` content spelling would be one assignment with two
+             * views. */
+            _dict_note_key_object(d, ck, kw);
+            v = dflt;
+        }
         mojo_dict_key_free(ck);
         return v;
     }
@@ -18665,7 +18936,7 @@ char *mojo_dict_setdefault_str_kw(MojoDict *d, int64_t kw, char *dflt)
     if (k == _KW_CONT) {
         char *v;
         if (mojo_dict_contains(d, ck)) v = mojo_dict_get_str(d, ck);
-        else { mojo_dict_set_str(d, ck, dflt); v = dflt; }
+        else { mojo_dict_set_str(d, ck, dflt); _dict_note_key_object(d, ck, kw); v = dflt; }
         mojo_dict_key_free(ck);
         return v;
     }
@@ -18865,8 +19136,19 @@ MojoList *mojo_dict_sorted_keys(MojoDict *d) {
 }
 
 /* `sorted(d.items())` — a list of (key, value) 2-element sub-lists, sorted by
- * KEY (string comparison on element 0), matching Python's lexicographic tuple
- * ordering (keys are distinct so the key comparison decides every pair).
+ * KEY, matching Python's lexicographic tuple ordering (keys are distinct, so
+ * the key comparison decides every pair).
+ *
+ * The comparison is `_mojo_sort_cmp_at` on the pair's SLOT-0 KIND, not a
+ * `strcmp` on the key text: `.items()` now yields key OBJECTS, so an integer
+ * key must order numerically (`{10: 'a', 9: 'b'}` sorted by text puts "10"
+ * before "9") and a tuple key must order ELEMENTWISE (`[(-1, 0), (0, 0)]`,
+ * where a text compare ordered the `T1100032...` content keys). The pair
+ * records its own per-slot kinds row (`mojo_dict_items`), which is exactly the
+ * byte this needs, so no static type has to reach here. A str-keyed dict —
+ * every dict in ordinary code — takes the same 'p' arm `strcmp` did, through
+ * `_mojo_sorted_str_cmp`'s range guard.
+ *
  * `mojo_sorted`'s int64 payload sort would order the tuple POINTERS, a
  * non-deterministic order that diverges from `python3 mojo.py --dump`
  * (visible in generated struct-typedef field order, e.g.
@@ -18878,7 +19160,10 @@ MojoList *mojo_dict_items_sorted(MojoDict *d) {
         for (int64_t j = i + 1; j < items->len; j++) {
             MojoList *a = (MojoList *)(uintptr_t)items->data[i];
             MojoList *b = (MojoList *)(uintptr_t)items->data[j];
-            if (strcmp((char *)(uintptr_t)a->data[0], (char *)(uintptr_t)b->data[0]) > 0) {
+            const char *ka = mojo_list_get_kinds(a);
+            const char *kb = mojo_list_get_kinds(b);
+            int kind = (ka && ka[0]) ? ka[0] : ((kb && kb[0]) ? kb[0] : MOJO_KIND_STR);
+            if (_mojo_sort_cmp_at(a->data[0], b->data[0], kind, 0) > 0) {
                 int64_t tmp = items->data[i];
                 items->data[i] = items->data[j];
                 items->data[j] = tmp;
@@ -19282,6 +19567,30 @@ void *mojo_map(void *func, void *iterable) { (void)func; return iterable; }
    regularly-compiled translation unit, where it works correctly. */
 double mojo_div_double(double a, double b) { if (b == 0.0) mojo_raise_zero_division(); return a / b; }
 float  mojo_div_float(float a, float b)    { if (b == 0.0f) mojo_raise_zero_division(); return a / b; }
+
+/* `abs(x)` of a float: fabs clears the sign bit, so `abs(-0.0)` is `0.0`
+ * instead of the `-0.0` the inline `x < 0 ? -x : x` fold produces (flow/24).
+ * Libc fabs is fine here: this file is compiled as ordinary C, never under
+ * gcc -fgimple, so the builtin-on-a-computed-temp ICE that keeps `abs` an
+ * inline fold in the generated code cannot happen. */
+double mojo_abs_double(double a) { return fabs(a); }
+
+/* divmod(a, b) on floats. Python's floor division on floats floors toward
+ * minus infinity, and the remainder takes the DIVISOR's sign:
+ * `divmod(-17.5, 5)` is `(-4.0, 2.5)`. The tuple carries a per-slot kinds row
+ * ('d' for both slots) so repr prints `(3.0, 2.5)` and not `(3, 2)`; a list
+ * of raw double bits with no row prints as two huge integers (flow/24). */
+MojoList *mojo_divmod_double(double a, double b) {
+    if (b == 0.0) mojo_raise_zero_division();
+    double q = floor(a / b);
+    double r = a - q * b;
+    MojoList *out = mojo_list_new();
+    mojo_list_append_double_kinded(out, q, 'i');
+    mojo_list_append_double_kinded(out, r, 'd');
+    /* after the appends: a marked tuple refuses append */
+    mojo_mark_as_tuple(out);
+    return out;
+}
 
 /* Decimal string of an integer (heap-allocated). Used when a string is
    concatenated with a numeric operand (String + Int) so codegen never has

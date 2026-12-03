@@ -2687,6 +2687,26 @@ class GimpleGen:
         self._nested_elem_types: dict[str, str] = {}
         self._param_struct_types: dict[str, str] = {}
         self._dict_val_types: dict[str, str] = {}
+        # Per dict C name, its KEY DOMAIN — which of `int`, `str`, `mixed` its
+        # keys are. Absent means `mixed`, i.e. "only the runtime knows": a dict
+        # this function never stores into (a parameter, a call result) may hold
+        # any key domain, and the runtime-kinded reading is the one that is
+        # right for all of them.
+        #
+        # Why a table rather than the annotated-name set
+        # (`_int_keyed_dicts`): that set names an annotated `Dict[Int, V]`
+        # local or parameter, and the corpus's `squares = {}` + `squares[i] =
+        # i * i` is not annotated, so the only int-key knowledge this backend
+        # had did not cover it. The annotated set is still consulted — as a
+        # fallback for a name with no recorded store — by `ginf._dict_key_of`.
+        #
+        # Read by `_lower_dict_method`'s `keys`/`items` arms and by
+        # `sorted(<dict>)` to type the list a key view builds. `char *` is only
+        # claimed when every store this compile saw was a string: a `char *`
+        # key list whose slots are integers is a SIGSEGV (an integer read as a
+        # string pointer, `gimple_dict_key_computed_reaches_every_dict_consumer`),
+        # while the runtime-kinded answer is right for every domain.
+        self._dict_key_types: dict[str, str] = {}
         # Per dict C name, the `_mojo_elem_repr_<Struct>` shim its `kind == 5`
         # slots are rendered with — or '' once that dict has been seen to hold
         # values the one function cannot render (a second struct type, or a
@@ -2788,6 +2808,15 @@ class GimpleGen:
         # `_t32 = (MojoDict *)_t31;` for `h(1, x=7, y=8)`, i.e. the integer 7
         # reinterpreted as a dict pointer, which segfaults on first use.
         self._func_kwargs_slot: dict[str, int] = {}
+        # free-fn (and method) name -> the set of its KEYWORD-ONLY parameter
+        # names (`def f(w, *, h=1)`). A call site's positional count may not
+        # exceed the number of non-keyword-only, non-star parameters, and a
+        # keyword not in the callee's parameter list is an error — CPython
+        # raises TypeError for both, and this backend used to bind the
+        # surplus positionally / drop the unknown keyword silently
+        # (funcs/29). Read by `_direct_call_binding_error`, which needs the
+        # count, not just the names `_func_param_names` already carries.
+        self._func_kwonly: dict[str, set] = {}
         # free-fn name (both mangled and plain) -> whether a real `*args`
         # parameter precedes its `**kwargs` (as opposed to `**kwargs` being
         # the function's ONLY vararg-style parameter, e.g. `def f(**kwargs)`
@@ -5035,8 +5064,9 @@ class GimpleGen:
         return gmp._lower_memoryview_method(self, ov, method, args, kwargs)
     def _repack_method_call_spread_args(self, mangled: str, struct_name: str, method: str, call_args: list, arg_pairs: list) -> list:
         return gmp._repack_method_call_spread_args(self, mangled, struct_name, method, call_args, arg_pairs)
-    def _lower_struct_method_call(self, ov: str, ot: str, method: str, node) -> tuple:
-        return gmp._lower_struct_method_call(self, ov, ot, method, node)
+    def _lower_struct_method_call(self, ov: str, ot: str, method: str, node,
+                                  virtual: bool = True) -> tuple:
+        return gmp._lower_struct_method_call(self, ov, ot, method, node, virtual)
 
 
     # ---- delegates: calls family (bodies in gimple_gen_calls.py) ----
@@ -5081,8 +5111,10 @@ class GimpleGen:
     def _lower_builtin_len(self, node: CallExpr) -> tuple[str, str]:
         return ggc._lower_builtin_len(self, node)
 
-    def _isinstance_one_type(self, obj_type: str, obj_val: str, type_name: str) -> str:
-        return ggc._isinstance_one_type(self, obj_type, obj_val, type_name)
+    def _isinstance_one_type(self, obj_type: str, obj_val: str, type_name: str,
+                             obj_node=None) -> str:
+        return ggc._isinstance_one_type(self, obj_type, obj_val, type_name,
+                                        obj_node=obj_node)
 
     def _lower_builtin_isinstance(self, node: CallExpr) -> tuple[str, str]:
         return ggc._lower_builtin_isinstance(self, node)
@@ -6409,6 +6441,8 @@ class GimpleGen:
         return gex._emit_dict_pair_store(self, t, key_expr, val_expr)
     def _join_dict_store(self, key: str, value_node, vtype: str):
         return gst._join_dict_store(self, key, value_node, vtype)
+    def _join_dict_key(self, key: str, key_node, ktype: str, kname: str = ''):
+        return gex._join_dict_key(self, key, key_node, ktype, kname)
     def _future_done_callback_kind_tag(self, cb_ctype: str) -> int:
         return ggc._future_done_callback_kind_tag(cb_ctype)
     def _lower_generator_next(self, av: str, api: dict) -> tuple[str, str]:

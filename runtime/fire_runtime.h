@@ -918,6 +918,9 @@ char *mojo_list_repr_elem(MojoList *l, int64_t v);
  * value that is only going to be printed. Boxes are cached per (list, slot),
  * so a loop boxes each slot once, and the cache is released with the list. */
 int64_t     mojo_list_get_boxed(MojoList *l, int64_t i);
+/* The CODEGEN's kinded read: every slot as a tagged word, an int slot
+ * included (the plain read leaves an int bare). See the definition. */
+int64_t     mojo_list_get_boxed_tagged(MojoList *l, int64_t i);
 int64_t     mojo_list_get_untyped(MojoList *l, int64_t i);   /* an untyped element: the box, with None/bool unwrapped to their word */
 int64_t     mojo_list_get_untyped_keep_none(MojoList *l, int64_t i);   /* as mojo_list_get_untyped, but a None element stays the None box (for == against a box) */
 int         mojo_is_boxed(int64_t v);
@@ -1562,6 +1565,27 @@ typedef struct {
                      * The dict's one recorded function (val_repr) describes kind-5
                      * slots only, so a second struct type otherwise had no repr at
                      * all and printed its address. NULL everywhere else. */
+    void    *keyobj;  /* A CONTAINER key's OBJECT — the tuple, as an owned
+                     * `MojoList *` — for the slots whose key is a tuple
+                     * (`d[(0, 0)] = ...`). `key` stays the entry's IDENTITY: the
+                     * `T1...` content key that is hashed, strcmp'd and rendered
+                     * by `_slot_key`, so `_dict_find_k`/`_slot_key` and every
+                     * probe keep working exactly as they did. This is the OBJECT
+                     * half, which only `keys()`/`items()` (and so iteration over
+                     * them, a sort, and a repr) hand out — CPython's views yield
+                     * key OBJECTS, and a tuple key rendered from its content key
+                     * was the `T1100032...` string (containers/16).
+                     *
+                     * OWNED by the slot, and a COPY of what the store was
+                     * given (`_dict_note_key_object`): the store's operand is
+                     * the caller's tuple — a literal, or a variable the program
+                     * still uses (`key = (2, 3); d[key] = v`) — so taking that
+                     * pointer would free the program's own tuple with the slot.
+                     * Freed with the slot by `_slot_free_key` and carried whole
+                     * by grow/copy/merge, like every other slot field. NULL for
+                     * every non-container key, which is every key that is not a
+                     * tuple: a list/dict/set key raises `unhashable type` in
+                     * `mojo_dict_key_for` before it can reach a slot. */
 } _DictSlot;
 
 /* Value-kind tags for _DictSlot.kind. Kept in the header so generated code
@@ -1944,6 +1968,7 @@ void        mojo_raise_type_error(char *detail);
  * operation rejects its ARGUMENT rather than failing to find something
  * (mojo_bytes_partition's empty separator). */
 void        mojo_raise_value_error(char *detail);
+void        mojo_raise_unpack_error(int64_t expected, int64_t got, int mode);
 void        mojo_frame_clear(int64_t w);
 int64_t     mojo_frame_get_attr(int64_t w, int64_t id);
 void        mojo_frame_set_attr(int64_t w, int64_t id, int64_t v);
@@ -2428,6 +2453,18 @@ double mojo_make_float(char *s);
 int mojo_make_bool(int val);
 double mojo_div_double(double a, double b);
 float  mojo_div_float(float a, float b);
+/* `abs(x)` of a float, as its own runtime entry point rather than an inline
+ * sign flip: `x < 0 ? -x : x` answers `-0.0` for `abs(-0.0)`, because -0.0 is
+ * not less than 0 (flow/24). fabs() clears the sign bit, which is what
+ * CPython's `abs` does and also keeps NaN/inf behaviour. Kept out of the
+ * generated C so gcc -fgimple never sees the libc builtin on a computed
+ * temp (the same `-fgimple` ICE class the integer `llabs` comment records). */
+double mojo_abs_double(double a);
+/* `divmod(a, b)` on FLOATS: the pair `(floor(a / b), a - floor(a / b) * b)`
+ * with Python's sign rule for the remainder. The integer entry point below
+ * reads its arguments as int64_t, so `divmod(17.5, 5)` answered (3, 2)
+ * instead of (3.0, 2.5) (flow/24). */
+MojoList *mojo_divmod_double(double a, double b);
 int64_t mojo_max(void *args);
 int64_t mojo_min(void *args);
 int64_t mojo_sum(void *args);

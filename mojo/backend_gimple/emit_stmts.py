@@ -836,6 +836,13 @@ def _gen_stmt_VarDecl(gen, node):
     gen._layout_hint = gimple_solvers.LayoutSolver.HEAP
 
 
+def _dyn_word_locals_add(gen, name: str) -> None:
+    """Record NAME as a word whose runtime kind is unknown (see
+    `_gen_for_list`'s identical mark): its truthiness, stringification and
+    `is None` must ask the runtime, never the raw bits."""
+    gen._dyn_word_locals.add(name)
+
+
 def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
                                rhs_is_none: bool = False) -> None:
     """When storing a pointer value into an int64_t-declared local (either
@@ -910,6 +917,14 @@ def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
             gen._dict_val_types[tname] = gen._dict_val_types[v]
             if v in gen._dict_nested_val_types:
                 gen._dict_nested_val_types[tname] = gen._dict_nested_val_types[v]
+        # ...and the dict's KEY DOMAIN, which is the third piece of per-dict
+        # metadata and travels on exactly the same route: `d = {"a": 1}` records
+        # the domain on the LITERAL's temp, and without this carry a later
+        # `d.keys()` sees no domain and reads the view through the
+        # runtime-kinded (boxed) accessors — correct, but not the answer the
+        # literal's own stores gave.
+        if gimple_ctypes.TypeLattice.is_dict(dst) and v in gen._dict_key_types:
+            gen._dict_key_types[tname] = gen._dict_key_types[v]
         # ...and the dict's RECORDED struct repr, which is the one piece of
         # per-dict metadata that is not a TYPE and so was left behind by every
         # arm above. It matters because it is not recoverable at the read:
@@ -951,6 +966,10 @@ def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
         gen._dict_val_types[tname] = gen._dict_val_types[v]
         if v in gen._dict_nested_val_types:
             gen._dict_nested_val_types[tname] = gen._dict_nested_val_types[v]
+    # The KEY DOMAIN on the same alias route (see the typed arm above): an
+    # `e = d` alias of a dict parameter must answer `.keys()` the way `d` does.
+    if v in gen._dict_key_types:
+        gen._dict_key_types[tname] = gen._dict_key_types[v]
     if v in gen._struct_field_owners:
         gen._struct_field_owners[tname] = list(gen._struct_field_owners[v])
     if tname in gen._actual_types:
@@ -970,6 +989,8 @@ def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
                 gen._dict_val_types[tname] = gen._dict_val_types[v]
                 if v in gen._dict_nested_val_types:
                     gen._dict_nested_val_types[tname] = gen._dict_nested_val_types[v]
+            if v in gen._dict_key_types:
+                gen._dict_key_types[tname] = gen._dict_key_types[v]
 
 
 
@@ -1090,6 +1111,12 @@ def _note_global_store_types(gen, tname: str, vtype: str, v: str,
             gen._dict_val_types[tname] = gen._dict_val_types[v]
             if v in gen._dict_nested_val_types:
                 gen._dict_nested_val_types[tname] = gen._dict_nested_val_types[v]
+        # ...and the KEY DOMAIN, for the same reason and by the same route: a
+        # later `d.keys()` reads the global back into a fresh temp
+        # (`_lower_IdentExpr` copies this entry onto it), and without it an
+        # int-keyed global would hand out text keys.
+        if v in gen._dict_key_types:
+            gen._dict_key_types[tname] = gen._dict_key_types[v]
     elif gimple_ctypes.TypeLattice.is_list(vtype):
         if v in gen._elem_types:
             _elem_put(gen, tname, gen._elem_types[v])
@@ -1388,6 +1415,11 @@ def _ost_opaque_dict_store(gen, obj_v: str, idx_v: str, vtype: str, v: str,
         _gjoined = _join_dict_store(gen, _as_str(target_obj.name), value_node, vtype)
         if _gjoined is not None:
             _note_global_dict_store(gen, target_obj, _gjoined)
+        # ...and the KEY DOMAIN, on the same route: the receiver reads back as a
+        # boxed word, so the only name a later `d.keys()` can find is the
+        # global's. `it`/`idx_v` are the key operand's pre-conversion type and
+        # value, which is what the domain is decided from.
+        gen._join_dict_key(_as_str(target_obj.name), None, it, idx_v)
 
 
 def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
@@ -1510,6 +1542,10 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             before, after = targets[:_star_idx], targets[_star_idx + 1:]
             star_target = targets[_star_idx].operand
             n_before, n_after = len(before), len(after)
+            # `a, *b, c = xs` needs at least one element per non-starred target
+            # (CPython raises ValueError from the unpack itself, not from the
+            # slice); the starred remainder then takes whatever is left.
+            _unpack_len_guard(gen, 'MojoList *', f"{lp}", n_before + n_after, mode=2)
             elem_type = gen._elem_of(lp)
             suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, lp))
             set_et = elem_type if elem_type != 'unknown' else 'int64_t'
@@ -1563,7 +1599,8 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # `_ensure_local` copies every non-temp into a fresh temp, which
             # is exactly the "evaluate the RHS once" snapshot Python takes.
             _pairs = []
-            for _rhs in node.value.elements:
+            _none_tis = []
+            for _ri, _rhs in enumerate(node.value.elements):
                 if gen._is_none_literal(_rhs):
                     # `x, y, z = (0, "", None)`: the None slot binds the
                     # shared None BOX — the same value a single `z = None`
@@ -1573,6 +1610,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                     # `0` (containers/23).
                     _pairs.append(('int64_t', gen._call_expr(
                         'int64_t', 'mojo_box_none', [])))
+                    _none_tis.append(_ri)
                     continue
                 _et, _ev = gen.lower_expr(_rhs)
                 _ev = gen._ensure_local(_et, _ev)
@@ -1581,10 +1619,22 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 gen._assign_target(targets[_ti],
                                    _as_str(_pairs[_ti][0]),
                                    _as_str(_pairs[_ti][1]))
+                # The None-bound target is a WORD whose runtime kind is a
+                # box, so it is truthy-unknown, not an integer: `in_str = None`
+                # in `parts, buf, in_str, depth = [], [], None, 0` is a real
+                # shape, and `if in_str:` read the box's ADDRESS as True —
+                # the string splitter then never left its "inside a string"
+                # state and `containers/14`'s input was never split
+                # (test_gimple_runner's gimple_erase_slot_holding_a_string).
+                if _ti in _none_tis and isinstance(targets[_ti], gimple_ctypes.IdentExpr):
+                    _dyn_word_locals_add(gen, _as_str(targets[_ti].name))
         else:
             # RHS is a single iterable — lower it, then index each element
             vtype, v = gen.lower_expr(node.value)
             ggc._refuse_namedtuple_tuple_use(gen, vtype, 'unpacking')
+            # CPython's unpack raises ValueError on a length mismatch instead of
+            # reading past the end / dropping the excess (see _unpack_len_guard).
+            _unpack_len_guard(gen, vtype, v, len(targets))
             # A TAGGED nested generator tuple (`args` from
             # `for what, args in scan_opcodes(co):`, see
             # `_emit_generator_tuple_unpack`'s nested-slot path): destructure
@@ -2932,6 +2982,11 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 _joined_vt = _join_dict_store(gen, obj_v, node.value, vtype)
                 if _joined_vt is not None:
                     _note_global_dict_store(gen, node.target.obj, _joined_vt)
+                # ...and the KEY DOMAIN, from the key operand's own lowered
+                # type/value (`it`/`idx_v`), before the conversion below turns
+                # both into a `char *`. A later `d.keys()`/`sorted(d)` types its
+                # list from this.
+                gen._join_dict_key(obj_v, node.target.index, it, idx_v)
             # dict[key] = val → mojo_dict_set_str_* (key coerced via
             # _char_to_cstr, the single dict-key-to-string conversion
             # used by both read and write sides — see its docstring).
@@ -6202,6 +6257,20 @@ def _gen_stmt_ContinueStmt(gen, node):
 def _gen_stmt_ExprStmt(gen, node):
     if isinstance(node.value, gimple_ctypes.CallExpr) and isinstance(node.value.func, gimple_ctypes.IdentExpr):
         raw_name = gen._ident_call_name(node.value.func)
+        # CPython's argument-binding errors, on the ONE call path that never
+        # reaches `_lower_named_call` (a bare value-discarding statement call).
+        # The arguments are lowered first, in source order, because Python
+        # evaluates them before it binds; the raise then longjmps to the
+        # enclosing try frame, so `try: f(1, 2) except TypeError:` runs
+        # (funcs/29). Same helper and same rules as the value path.
+        _bind_msg = ggc._direct_call_binding_message(gen, raw_name, node.value)
+        if _bind_msg:
+            for _ba in (node.value.args or []):
+                gen.lower_expr(_ba)
+            for _bk, _bv in (getattr(node.value, 'kwargs', None) or []):
+                gen.lower_expr(_bv)
+            ggc._emit_binding_type_error(gen, _bind_msg)
+            return
         # `constrained(cond, msg)` in statement position: this bare-call fast
         # path never reaches _lower_call, so route through the shared
         # compile-time checker before any other statement lowering.
@@ -6985,6 +7054,31 @@ def _gen_stmt_AssertStmt(gen, node):
     gen._emit_label(bb_ok)
 
 
+def _is_user_exception_class(gen, name: str) -> bool:
+    """Is the compiled struct `name` an exception class (a subclass, however
+    indirectly, of `Exception`/`BaseException` or of a known builtin
+    exception)? Walked over the compile's own `_struct_bases` table, so
+    `class LimitError(Exception)` and `class MyErr(LimitError)` both answer
+    True. `_exc_descendants` cannot be used here: it only keys an ancestor a
+    builtin exception declares as a parent (`OSError`, `LookupError`, ...) and
+    `Exception` itself has no such entry."""
+    _bases = getattr(gen, '_struct_bases', None) or {}
+    _known = getattr(gen, '_KNOWN_EXCEPTION_NAMES', ())
+    _todo = [name]
+    _seen: dict = {}
+    while _todo:
+        _cur = _as_str(_todo.pop())
+        if _cur in _seen:
+            continue
+        _seen[_cur] = True
+        for _b in (_bases.get(_cur) or []):
+            _b = _as_str(_b)
+            if _b in ('Exception', 'BaseException') or _b in _known:
+                return True
+            _todo.append(_b)
+    return False
+
+
 def _gen_stmt_RaiseStmt(gen, node):
     # Bare `raise` (re-raise): the currently-live exception's type tag,
     # message, and object were already set when it was first raised (or
@@ -6992,6 +7086,56 @@ def _gen_stmt_RaiseStmt(gen, node):
     if node.value is None:
         gen._rt_void('mojo_raise', [])
         return
+    val = node.value
+
+    # `raise e` where `e` is a USER EXCEPTION INSTANCE (a struct-typed local
+    # or a struct-bound `except ... as e`): CPython derives the type from the
+    # object, so the compiled runtime slots have to be told about it. The
+    # re-raise arm below assumed "the type tag set when this was originally
+    # raised is still live", which is false for an instance built by a plain
+    # `e = LimitError(...)`: the tag was 0 and the object slot stale, and a
+    # handler casting the slot to `LimitError *` dereferenced it (a hard
+    # SIGSEGV). Setting both from the value is the same pairing the
+    # constructor form above records.
+    if isinstance(val, gimple_ctypes.IdentExpr):
+        _rv_t = _as_str(gen._quick_type(val))
+        if gimple_ctypes.TypeLattice.ends_in_star(_rv_t):
+            _rv_sn = gimple_exprtypes._struct_name_of(_rv_t)
+            if (_rv_sn and _rv_sn in gen.struct_field_types
+                    and _is_user_exception_class(gen, _rv_sn)):
+                _rv_vt, _rv_vv = gen.lower_expr(val)
+                gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id(_rv_sn)}"])
+                gen._rt_void('mojo_exc_obj_set', [f'(void *){_rv_vv}'])
+                gen._rt_void('mojo_raise', [])
+                return
+
+    # `raise <UserExcClass>(args...)` where the class is a registered struct
+    # with fields of its own: the exception travels as a real INSTANCE, not as
+    # a message string. `except LimitError as e: e.value` reads a struct field,
+    # and the handler casts the runtime object slot to `LimitError *`
+    # (`_emit_except_handler`'s rule: a field-bearing exception class binds as
+    # its struct), so an object slot holding the message text was read as that
+    # struct's fields -- garbage for every attribute, and `print(e)` printed
+    # the pointer (`flow/17_custom_exception` printed
+    # `limit: 77051896 858595386 0`). Constructing the instance here runs the
+    # class's own `__init__`, which is what fills those fields.
+    #
+    # The message is NOT dropped: `Exception.__init__(self, msg)` records it
+    # through `mojo_exc_msg_set` (see `_lower_method_call`'s arm), and the
+    # type tag is set AFTER construction because `mojo_exc_value_set` state
+    # does not matter here but `mojo_exc_type_set` must not be undone.
+    if (isinstance(val, gimple_ctypes.CallExpr)
+            and isinstance(val.func, gimple_ctypes.IdentExpr)):
+        _ie_name = _as_str(val.func.name)
+        if (_ie_name in gen.struct_field_types
+                and len(gen.struct_field_types[_ie_name]) > 0
+                and _is_user_exception_class(gen, _ie_name)
+                and not gen._locally_binds_name(_ie_name)):
+            _ie_t, _ie_v = gen.lower_expr(val)
+            gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id(_ie_name)}"])
+            gen._rt_void('mojo_exc_obj_set', [f'(void *){_ie_v}'])
+            gen._rt_void('mojo_raise', [])
+            return
 
     # `raise ExcName(...)` / `raise ExcName` (constructor call or bare
     # class reference): tag the runtime's exception slot with a stable
@@ -7000,7 +7144,6 @@ def _gen_stmt_RaiseStmt(gen, node):
     # running the first handler. Exception *constructors* still can't be
     # generally lowered to GIMPLE, but a single string argument is a
     # common enough case (str(e) / the message) to special-case.
-    val = node.value
     exc_name = None
     msg_arg = None
     if isinstance(val, gimple_ctypes.CallExpr) and isinstance(val.func, gimple_ctypes.IdentExpr):
@@ -7118,6 +7261,7 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
     # site referencing `e`) and reproduced standalone with a 2-line
     # `except Exception as e: note(e)`.
     bind_name = _as_str(gen._handler_bind_name(handler))
+    _exc_obj_bound = False
     if bind_name:
         # Exception handlers are typed as pointers to exception objects.
         exc_type_name = gen._handler_exc_name(handler)
@@ -7129,6 +7273,15 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         if (exc_type_name and exc_type_name in gen.struct_field_types
                 and len(gen.struct_field_types[exc_type_name]) > 0):
             exc_ctype = f"{exc_type_name} *"
+            # A struct-bound exception object is str()ed as the message its
+            # `__init__` recorded (`Exception.__init__` -> the runtime msg
+            # slot). `_gen_print` needs to know which NAMES are such objects:
+            # printing the receiver itself as a `%s` would print its address,
+            # which is what flow/17's `print("limit:", e, ...)` did. Recorded
+            # for exactly this handler body and dropped after it, like
+            # `_except_as_names` below.
+            gen._exc_obj_names.add(bind_name)
+            _exc_obj_bound = True
         else:
             # Builtin exceptions (ValueError, KeyError, ...) and bare
             # `except as e` have no struct: the object slot is populated
@@ -7220,10 +7373,30 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
             _box_ct = gen._boxed_mut_locals[bind_name]
             build.assign(gen, f'{_box_dest}', f'({_box_ct}) {bound}')
     gen._last_was_terminal = False
-    _bscope = ginf._open_block_scope(gen)
-    for s in handler.body:
-        gen.gen_stmt(s)
-    ginf._close_block_scope(gen, _bscope)
+    # An early `return` INSIDE a handler must run the `finally` before it
+    # returns, exactly like one in the try body (`_gen_stmt_TryStmt`'s own
+    # `bb_finally` frame). The handler body used to be emitted with no frame,
+    # so `except X: return -1` emitted the `return` where it stood and the
+    # `finally` copy below became unreachable dead code:
+    # `try: ... except ZeroDivisionError: return -1 ... finally: print(...)`
+    # printed nothing for the handler's own finally (flow/15's `nested(0)`).
+    # The frame rewrites each return to `mojo_exc_pop (); goto <handler
+    # finally>;`, the landing pad below runs the finally once and returns the
+    # saved value. The fall-through path still runs the inline copy, and the
+    # landing pad is emitted AFTER it, so neither path runs it twice.
+    _hframe = None
+    if node.finally_body:
+        _hframe = ginf.new_emit_frame('try')
+        _hframe.bb_finally = gen._new_bb()
+        ginf.push_emit_frame(gen, _hframe)
+    try:
+        _bscope = ginf._open_block_scope(gen)
+        for s in handler.body:
+            gen.gen_stmt(s)
+        ginf._close_block_scope(gen, _bscope)
+    finally:
+        if _hframe is not None:
+            ginf.pop_emit_frame(gen)
     if node.finally_body:
         _bscope = ginf._open_block_scope(gen)
         for s in node.finally_body:
@@ -7232,6 +7405,23 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
     # Only emit goto if the exception handler didn't end with a return
     if not gen._last_was_terminal:
         gen._goto(bb_after)
+    # The early-return landing pad (see `_hframe` above): the handler body
+    # jumped here with the return value saved, and the finally copy just
+    # emitted is not on this path.
+    if _hframe is not None and _hframe.saw_return:
+        gen._emit_label(_hframe.bb_finally)
+        _bscope = ginf._open_block_scope(gen)
+        for s in node.finally_body:
+            gen.gen_stmt(s)
+        ginf._close_block_scope(gen, _bscope)
+        if _hframe.has_return_value:
+            gen._ret(f"{_hframe.return_value}")
+        else:
+            # A valueless `return;` in the handler: `_gen_stmt_ReturnStmt`
+            # rewrites a non-void `return` to a typed `return 0`/None temp,
+            # so this arm is the void (generator) body, exactly as
+            # `_gen_stmt_TryStmt`'s own deferred-return block documents.
+            gen._ret_void()
     if bind_name:
         if had_c_name:
             gen._c_names[bind_name] = restore_c_name
@@ -7243,6 +7433,54 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
             del gen.var_types[bind_name]
         if added_except_as:
             gen._except_as_names.discard(bind_name)
+    if _exc_obj_bound:
+        gen._exc_obj_names.discard(bind_name)
+
+
+def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
+                      mode: int = 0) -> None:
+    """Emit CPython's `ValueError` when the iterable being unpacked has the
+    wrong length: `mode` 0 = exactly `n_targets`, 2 = at least (starred target).
+    The runtime picks the exact text from the two counts (see
+    `mojo_raise_unpack_error`).
+
+    The single-iterable unpack path below indexes each target's slot with no
+    length test, so a short iterable read past its end and a long one dropped
+    the excess -- both silently. `left, right = text.split(",")` on "10"
+    produced a garbage `right` (read as 0), so flow/16's `parse_pair("10")`
+    took a ZeroDivisionError branch where CPython raises ValueError from the
+    unpack itself. Emitted only for the containers whose length this runtime
+    can ask; a generator or an erased word keeps the old behaviour rather than
+    being materialized on a path that was never measured.
+    """
+    T = gimple_ctypes.TypeLattice
+    if T.is_list(vtype):
+        ln = gen._rt_call('int64_t', 'mojo_list_len', [f"{v}"])
+    elif T.is_cstr(vtype):
+        # A str unpacks its CHARACTERS, so the count is the codepoint count,
+        # not strlen of a UTF-8 byte sequence.
+        ln = gen._rt_call('int64_t', 'mojo_str_codepoint_len', [f"{v}"])
+    elif T.is_bytes(vtype):
+        ln = gen._rt_call('int64_t', 'mojo_bytes_len', [f"{v}"])
+    elif T.is_dict(vtype):
+        ln = gen._rt_call('int64_t', 'mojo_dict_len', [f"{v}"])
+    elif T.is_set(vtype):
+        ln = gen._rt_call('int64_t', 'mojo_set_len', [f"{v}"])
+    else:
+        return
+    n64 = gen._new_val('int64_t', f'(int64_t){n_targets}')
+    ok = gen._new_temp('_Bool')
+    gen._binop_into(ok, ln, '>=' if mode == 2 else '==', n64)
+    bb_ok = gen._new_bb()
+    bb_bad = gen._new_bb()
+    gen._cond_goto(f"{ok}", bb_ok, bb_bad)
+    gen._emit_label(bb_bad)
+    gen._rt_void('mojo_raise_unpack_error',
+                 [f'(int64_t){n_targets}', f'{ln}', f'(int64_t){mode}'])
+    # `mojo_raise` never returns, but -fgimple wants every branch to name its
+    # successor explicitly (the same rule every other raiser call obeys).
+    gen._goto(bb_ok)
+    gen._emit_label(bb_ok)
 
 
 def _gen_stmt_TryStmt(gen, node):

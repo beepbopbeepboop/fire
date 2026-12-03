@@ -11701,6 +11701,69 @@ main()
 """, "15\n15\n-1\nTrue\n15\nFalse\n7\nlit\n3000000003\n")
 
 
+    # `d.keys()`/`d.items()` hand back key OBJECTS, not their text spelling —
+    # CPython's view contract, and the last thing the int-key/tuple-key domain
+    # was missing (`tools/pydiff_corpus/containers/15`, `/16`). Three shapes,
+    # because each one is a different producer in the runtime and a different
+    # element type in the codegen:
+    #
+    #  * an INTEGER key (`squares[i] = i * i`, no annotation anywhere) —
+    #    `sorted(d.keys())` used to sort the decimal SPELLINGS and print them
+    #    quoted (`['-1', '-2', '0', '1', '2', '3']`);
+    #  * a TUPLE key, which the slot keeps as an owned OBJECT beside its
+    #    content key — `sorted(d.keys())` used to print the `T1100032...`
+    #    content spelling, and `sorted(d.items())` sorted those spellings;
+    #  * a dict that CROSSED a function boundary, where no store was observed,
+    #    so the codegen can only say "the runtime knows" and the per-slot kinds
+    #    row must carry a str key's 'p' through a list typed `int64_t`.
+    #
+    # CPython is the oracle (no hand-written expectation to rot), and every
+    # line here was wrong before the change in exactly the way the comment
+    # says. `for k in d` is deliberately NOT in this case: dict ITERATION still
+    # goes through `mojo_dict_iter_key` and still yields the key's text, which
+    # is the next round's work (see
+    # bugs/CODEGEN_dict_iteration_yields_key_text.md).
+    test_gimple_matches_cpython("gimple_dict_views_yield_key_objects", """\
+def int_keyed() -> Int:
+    squares = {}
+    for i in range(-2, 4):
+        squares[i] = i * i
+    print(squares)
+    print(sorted(squares.keys()))
+    print(sorted(squares.values()))
+    print(sorted(squares.items())[0])
+    print(list(squares.keys()))
+    print(1.0 in squares, squares.get(2.0))
+    return len(squares.keys())
+
+def tuple_keyed() -> Int:
+    grid = {}
+    grid[(0, 0)] = "origin"
+    grid[(0, 1)] = "east"
+    grid[(1, 0)] = ""
+    grid[(-1, 0)] = 0
+    print(sorted(grid.keys()))
+    print(sorted(grid.items())[0])
+    for k in grid.keys():
+        print(k, k[0])
+    return len(grid.keys())
+
+def str_keyed(d) -> Int:
+    n = 0
+    for k in d.keys():
+        if k.startswith("a"):
+            n += 1
+    print(sorted(d.keys()))
+    print(sorted(d.items()))
+    return n
+
+def main():
+    print(int_keyed())
+    print(tuple_keyed())
+    print(str_keyed({"apple": 1, "bob": 2, "avocado": 3}))
+main()
+""")
+
     # SIGSEGV on the tree before, printing nothing at all: `i + 1` computed
     # from a large literal, `-1` (a negative word is outside the predicate's
     # window, so it is the ASSIGNMENT that must recognise it), a
@@ -16137,7 +16200,8 @@ def main():
                   test_gimple_values_print_as_pointers_inside_containers,
                   test_dataclass_default_factory_fields_start_empty_and_per_instance,
                   test_param_annotation_contradicted_by_the_body,
-                  test_untyped_parameter_word_kind_not_recovered):
+                  test_untyped_parameter_word_kind_not_recovered,
+                  test_flow_bucket_control_flow_and_builtins):
         try:
             _late()
         except AssertionError as e:
@@ -16148,6 +16212,134 @@ def main():
     print(f"Results: {_PASS} passed, {_FAIL} failed"
           + (f", {_TIMEOUT} timed out" if _TIMEOUT else ""))
     sys.exit(0 if _FAIL == 0 else 1)
+
+
+def test_flow_bucket_control_flow_and_builtins():
+    """The `tools/pydiff_corpus/flow/` fixes (2026-12-02). Each case is
+    CPython-compared, and each names the compiled answer that was wrong:
+
+    * a `finally` must run when the `return` that leaves the try comes from an
+      `except` HANDLER, not only from the try body;
+    * `a, b = <iterable>` of the wrong length raises ValueError (it used to
+      read a garbage slot / drop the excess silently);
+    * a local inferred as `bool` keeps `_Bool` into a return slot, and bool
+      ARITHMETIC is an int (`True + False` is 1), while `&`/`|`/`^` stay bool;
+    * `abs(-0.0)` is `0.0`, `divmod` on floats answers floats, `pow` with a
+      constant non-negative exponent is an int, and `min`/`max` of two lists
+      compares them lexicographically;
+    * a user exception class with fields raises a real instance (`e.value`
+      reads the field, `print(e)` prints the message `Exception.__init__`
+      recorded, and `raise e` on a bound instance is not a stale-tag
+      re-raise);
+    * `type(<exactly-typed expr>) == <builtin type>` is decided statically,
+      and `isinstance(<bool>, bool)` is True for a bool literal (it used to be
+      False because the literal lowers to a plain `int`).
+    """
+    test_gimple_matches_cpython("gimple_python_finally_runs_on_a_handler_return", """\
+def nested(n):
+    try:
+        try:
+            print("inner try", n)
+            return 100 // n
+        finally:
+            print("inner finally")
+    except ZeroDivisionError:
+        print("outer caught")
+        return -1
+    finally:
+        print("outer finally")
+
+def main():
+    print(nested(4))
+    print(nested(0))
+main()
+""", filename='flow_finally.py')
+
+    test_gimple_matches_cpython("gimple_python_unpack_length_raises_value_error", """\
+def pair(text):
+    try:
+        left, right = text.split(",")
+        return left + "/" + right
+    except ValueError:
+        return "VE"
+
+def main():
+    print(pair("a,b"))
+    print(pair("a"))
+    print(pair("a,b,c"))
+    try:
+        first, *rest = []
+    except ValueError:
+        print("VE starred")
+main()
+""", filename='flow_unpack.py')
+
+    test_gimple_matches_cpython("gimple_python_bool_local_return_and_arithmetic", """\
+def is_even(n: int) -> bool:
+    return n % 2 == 0
+
+def combine(n):
+    even = is_even(n)
+    both = even and even
+    return both
+
+def main():
+    r1 = combine(4)
+    r3 = combine(3)
+    print(r1, r3)
+    print(r1 + r3, r1 * 3, r1 & r3, r1 + True)
+main()
+""", filename='flow_bool.py')
+
+    test_gimple_matches_cpython("gimple_python_abs_divmod_pow_and_list_min", """\
+def main():
+    print(abs(-3), abs(3.5), abs(-0.0))
+    print(divmod(17.5, 5), divmod(-17.5, 5))
+    print(pow(3, -1 + 3), pow(3, 2), 3 ** 3)
+    print(min([3, 1], [2, 9]), max([3, 1], [2, 9]), min([1, 2], [1, 3]))
+main()
+""", filename='flow_builtins.py')
+
+    test_gimple_matches_cpython("gimple_python_user_exception_instance_attributes", """\
+class LimitError(Exception):
+    def __init__(self, value, limit):
+        Exception.__init__(self, "value " + str(value) + " exceeds " + str(limit))
+        self.value = value
+        self.limit = limit
+
+def check(x):
+    if x > 100:
+        raise LimitError(x, 100)
+    return x * 2
+
+def run(x):
+    try:
+        return check(x)
+    except LimitError as e:
+        print("limit:", e, e.value, e.limit)
+        return -1
+
+def main():
+    print(run(5))
+    print(run(101))
+    e = LimitError(7, 3)
+    try:
+        raise e
+    except LimitError as caught:
+        print(caught.value, caught.limit)
+main()
+""", filename='flow_exc.py')
+
+    test_gimple_matches_cpython("gimple_python_type_object_and_bool_isinstance", """\
+def main():
+    print(type(4 / 2) == float, type(4 / 2) is float)
+    print(type(4 / 2) == int, type(1) == int, type(1) == float)
+    print(type("s") == str, type(True) == int, type(True) == bool)
+    b = 1 < 2
+    print(type(b) == bool, type(b) == int)
+    print(isinstance(True, bool), isinstance(1, bool), isinstance(b, bool))
+main()
+""", filename='flow_type.py')
 
 
 def test_namedtuple_literal_lowers_and_runs():
