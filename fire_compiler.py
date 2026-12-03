@@ -4409,6 +4409,56 @@ def _namedtuple_spec(call, target: str):
     return target, names, typename.value
 
 
+def _nt_spec_names(node, known_fields):
+    """The field NAMES a `namedtuple(...)` spec expression denotes, or None.
+
+    Handles the literal spellings `_namedtuple_spec` already accepted
+    (`'a b'`, `['a', 'b']`, `('a', 'b')`) AND the two computed shapes real
+    stdlib code uses:
+
+      * `('frame',) + Traceback._fields` — a concatenation, resolved when every
+        side resolves (nested `+` included);
+      * `X._fields` — the field tuple of a namedtuple THIS module already
+        lowered, read from `known_fields` (name -> names). CPython's `_fields`
+        is exactly that tuple, so this is the value, not a guess.
+
+    Returning None leaves the assignment alone, which the compiled path still
+    refuses by name (never a guess)."""
+    if isinstance(node, StringLiteral) and not node.is_bytes:
+        return node.value.replace(',', ' ').split()
+    if isinstance(node, (ListExpr, TupleExpr)):
+        out = []
+        for e in (node.elements or []):
+            if not isinstance(e, StringLiteral):
+                return None
+            out.append(e.value)
+        return out
+    if isinstance(node, BinaryOp) and node.op == '+':
+        l = _nt_spec_names(node.left, known_fields)
+        if l is None:
+            return None
+        r = _nt_spec_names(node.right, known_fields)
+        if r is None:
+            return None
+        return list(l) + list(r)
+    if (isinstance(node, MemberExpr) and node.member == '_fields'
+            and isinstance(node.obj, IdentExpr)):
+        _k = _as_str(node.obj.name)
+        if _k in known_fields:
+            return list(known_fields[_k])
+    return None
+
+
+def _nt_spec_literal(names) -> TupleExpr:
+    """A `('a', 'b')` TupleExpr of StringLiterals for the field `names`, so a
+    resolved spec REPLACES the computed expression in the tree (see
+    `desugar_namedtuples`): leaving `Traceback._fields` in place made the
+    tuple-op scan below report a `_fields` read on a namedtuple value, which
+    the lowered class cannot serve."""
+    els = [StringLiteral(value=n) for n in names]
+    return TupleExpr(elements=els)
+
+
 def _namedtuple_arg_type(e):
     """The Mojo type of a LITERAL constructor argument, or None when the
     argument is not a literal this can type (a name, a call, a container...)."""
@@ -4718,6 +4768,49 @@ def desugar_namedtuples(stmts: list) -> list:
     # Cleared in place, not rebound: gimple_codegen imports this list by name,
     # so a rebound global would leave its copy pointing at the previous call's.
     del DESUGARED_NAMEDTUPLE_NAMES[:]
+    # Resolve a COMPUTED spec (`('frame',) + Traceback._fields`) to the literal
+    # tuple it denotes, in source order, before the main loop and before any
+    # tuple-op scan: `_fields` of a namedtuple this module already lowered is a
+    # known value, but the class this pass emits has named fields only, so the
+    # scan below would refuse the read. Rewriting the spec argument removes the
+    # read from the tree entirely and lets `_namedtuple_spec` accept the same
+    # literal it always did. (Measured: inspect.py:1616's `_FrameInfo`, the one
+    # stdlib site; the modules that read `_fields` at RUN time, platform.py's
+    # `cls._fields`, are a different question this does not touch.)
+    _nt_known: dict = {}
+    for _st0 in stmts:
+        # A CLASS whose base is a namedtuple this module lowered INHERITS its
+        # `_fields` (a tuple subclass cannot add slots), so `class
+        # Traceback(_Traceback):` makes `Traceback._fields` the base's list —
+        # inspect.py:1616's spec refers to the subclass, not to `_Traceback`.
+        if isinstance(_st0, StructDef) and len(_st0.bases or []) == 1:
+            _b0 = _as_str(_st0.bases[0])
+            if _b0 in _nt_known:
+                _nt_known[_as_str(_st0.name)] = list(_nt_known[_b0])
+            continue
+        if not (isinstance(_st0, AssignStmt) and isinstance(_st0.target, IdentExpr)
+                and isinstance(_st0.value, CallExpr)):
+            continue
+        _c0 = _st0.value
+        _fn0 = _c0.func
+        _is_nt0 = ((isinstance(_fn0, IdentExpr) and _fn0.name == 'namedtuple')
+                   or (isinstance(_fn0, MemberExpr) and _fn0.member == 'namedtuple'
+                       and isinstance(_fn0.obj, IdentExpr)
+                       and _fn0.obj.name == 'collections'))
+        if not _is_nt0 or len(_c0.args or []) != 2:
+            continue
+        _names0 = _nt_spec_names(_c0.args[1], _nt_known)
+        if _names0 is None:
+            continue
+        _ok0 = True
+        for _n0 in _names0:
+            if (not isinstance(_n0, str) or not _n0.isidentifier()
+                    or _n0.startswith('_') or _n0 == 'self'):
+                _ok0 = False
+        if not _ok0:
+            continue
+        _c0.args[1] = _nt_spec_literal(_names0)
+        _nt_known[_as_str(_st0.target.name)] = list(_names0)
     nodes = _all_nodes(stmts)
     for i, st in enumerate(stmts):
         if not (isinstance(st, AssignStmt) and isinstance(st.target, IdentExpr)

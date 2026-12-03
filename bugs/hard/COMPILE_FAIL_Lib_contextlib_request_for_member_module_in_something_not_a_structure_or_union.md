@@ -1,3 +1,108 @@
+## 2026-12-03 (fifth session) — a namedtuple's COMPUTED field list; `inspect.py` reaches `f_locals`
+
+Started from the fourth session's remaining-wall list. Every candidate was
+measured with a targeted compile, and its raise site recorded first:
+
+| module | refusal | raise site | in this round's file set? |
+|---|---|---|---|
+| `signal.py` | module-level `_wraps` decorator | `module_gen.py:5422` | **no** (other lane) |
+| `typing.py` | `'StructDef' object has no attribute 'body'` | `module_gen.py:5626` | **no** |
+| `tarfile.py`, `http/server.py` | `MojoBytes *` → `MojoList *` | `emit_resolve.py:3190` | **no** |
+| `pkgutil.py` | `can only concatenate str (not "Ex") to str` | `cpp_core.py` → `ir/instr.py` | **no** (the cpp companion renderer) |
+| `inspect.py` | `namedtuple(...)` refused | `emit_calls.py:6781` | yes — root cause is the DESUGAR |
+| `bdb.py` | frame attribute `f_locals` | `emit_exprs.py:2402` | yes, but it is a whole feature |
+
+So the one tractable codegen bug in scope was `inspect.py`'s.
+
+### The wall: a namedtuple spec built at "run time"
+
+    _FrameInfo = namedtuple('_FrameInfo', ('frame',) + Traceback._fields)   # inspect.py:1616
+
+`fire_compiler.desugar_namedtuples` accepted only a LITERAL field spec, so this
+assignment stayed a `namedtuple(...)` call, which `emit_calls` refuses by name
+(the blanket refusal). `Traceback` is not a namedtuple itself: it is a
+`class Traceback(_Traceback)` SUBCLASS of one (`_Traceback`, line 1543), so the
+field list comes from the base class.
+
+### The fix (`fire_compiler.py`, the desugar)
+
+* `_nt_spec_names(node, known_fields)` resolves a spec expression to its field
+  names: the literal spellings (string / list / tuple of strings), a `+`
+  concatenation (nested included), and `X._fields` of a namedtuple THIS module
+  has already lowered — CPython's `_fields` IS that tuple, so this is the
+  value, not a guess.
+* `desugar_namedtuples` runs one pre-pass, in source order, that REWRITES such
+  a spec argument into the literal tuple it denotes, recording each lowered
+  namedtuple's fields; a `class Y(X)` whose single base is a known namedtuple
+  inherits its fields (a tuple subclass cannot add slots — inspect's
+  `Traceback`). Rewriting (not just resolving) is what keeps the tuple-op scan
+  clean: a `_fields` read left in the tree is refused, because the lowered
+  class has named fields and no tuple protocol.
+* Anything that does not resolve is left alone and still refused by name —
+  never guessed.
+
+### Measured
+
+| probe | before | after |
+|---|---|---|
+| `Ext = namedtuple('Ext', ('first',) + Base._fields + ('last',))` | REFUSED | `Ext(first=1, a=2, b=3, last=4)` |
+| `Alias = namedtuple('Alias', Sub._fields)` where `class Sub(Base)` | REFUSED | `5 6` |
+| `inspect.py` ENTRY | REFUSED (`namedtuple(...)`) | namedtuple wall GONE; now `frame attribute f_locals` |
+| `platform.py`, `ssl.py`, `statistics.py`, `pydoc.py`, `re/__init__.py` | COMPILED | unchanged |
+
+`fire.py build Lib/pprint.py`: 92 `# ERROR` lines over the SAME 21 modules as
+the fourth session's run (`86` lines then; the count moves with per-parent
+retry counts, the module set does not), and `inspect`'s line changed from
+`cannot compile namedtuple(...) here` to `frame attribute f_locals is not
+modelled` — the computed-spec wall is gone, the next one is shared with `bdb`.
+Still exceeds a 1500 s `timeout` and produces no binary.
+
+### The next wall, now shared by TWO modules
+
+`inspect.py` and `bdb.py` both stop at
+
+    cannot compile module: frame attribute `f_locals` is not modelled on the
+    compiled path (CODEGEN_frame_f_locals_and_settrace)
+
+`emit_exprs._lower_MemberExpr` refuses it deliberately: compiled C locals have
+no runtime names or addresses, so a frame's locals dict needs a real model
+(a synthesized per-frame name->value table populated at the `_getframe` site,
+plus `f_settrace`/`f_trace`). That is the feature doc
+`CODEGEN_frame_f_locals_and_settrace` names, not a small bug; the other frame
+attributes are already served (`mojo_frame_get_attr`).
+
+### Remaining walls
+
+| module | first refusal | owner |
+|---|---|---|
+| `inspect.py`, `bdb.py` | frame `f_locals` | feature (`CODEGEN_frame_f_locals_and_settrace`) |
+| `signal.py` | module-level `_wraps` | `module_gen` |
+| `typing.py` | `StructDef.body` | `module_gen` |
+| `tarfile.py`, `http/server.py` | `MojoBytes *`→`MojoList *` | `emit_resolve` |
+| `pkgutil.py` | IR render crash (`Ex` in a text slot) | `cpp_core` |
+| `pdb.py` / `traceback.py` | async / generators | the async/generator work |
+| `random`, `runpy`, `test.support`, `email.*` | as listed | mixed |
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile fire_compiler.py test_gimple_runner.py -> OK
+    python3 test_gimple.py                          -> 481 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    test_namedtuple_computed_field_list_matches_cpython() -> PASS
+    compile_to_gimple(<fire_compiler.py>)(self-host proxy) -> 4,502,533 B,
+        `_nt_spec_names` / `_nt_spec_literal` present
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function`.
+
+New regression case:
+`test_gimple_runner.py::test_namedtuple_computed_field_list_matches_cpython`
+— `('first',) + Base._fields + ('last',)`, a namedtuple SUBCLASS's `_fields`
+used as another spec (`Alias = namedtuple('Alias', Sub._fields)`), the
+subclass's own attribute access, and the computed namedtuple unpacked — all
+compiled and RUN against CPython.
+
 ## 2026-12-03 (fourth session) — namedtuple UNPACKING reads fields; `platform.py` compiles
 
 The third session's next wall. One helper in `emit_stmts.py`, plus the

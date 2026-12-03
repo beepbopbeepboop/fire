@@ -18687,6 +18687,48 @@ main()
 """)
 
 
+def test_namedtuple_computed_field_list_matches_cpython():
+    """`namedtuple('X', ('a',) + Base._fields)` lowers, including the field
+    list of a namedtuple SUBCLASS.
+
+    The desugar only accepted a literal spec, so a COMPUTED one stayed a
+    `namedtuple(...)` call, which the compiled path refuses by name —
+    inspect.py:1616's `_FrameInfo = namedtuple('_FrameInfo', ('frame',) +
+    Traceback._fields)` was the one stdlib site, and it kept `inspect` (and
+    everything importing it) uncompilable. `Traceback` there is a SUBCLASS of
+    `_Traceback`, so the field list comes from the base.
+
+    `fire_compiler._nt_spec_names` resolves a spec expression — a string, a
+    literal list/tuple, a `+` concatenation, or `X._fields` of a namedtuple
+    this module already lowered (a tuple subclass cannot add slots, so a
+    subclass inherits its base's list) — and the spec argument is REWRITTEN to
+    the literal tuple it denotes, so the tuple-op scan never sees a `_fields`
+    read the lowered class cannot serve.
+    """
+    test_gimple_matches_cpython(
+        "gimple_namedtuple_computed_field_list", """\
+from collections import namedtuple
+
+Base = namedtuple('Base', ('a', 'b'))
+Ext = namedtuple('Ext', ('first',) + Base._fields + ('last',))
+e = Ext(1, 2, 3, 4)
+print(e.first, e.a, e.b, e.last)
+print(e)
+
+class Sub(Base):
+    def show(self):
+        return self.a + self.b
+
+s = Sub(10, 20)
+print(s.show(), s.a, s.b)
+Alias = namedtuple('Alias', Sub._fields)
+al = Alias(5, 6)
+print(al.a, al.b)
+x, y, z, w = Ext(7, 8, 9, 10)
+print(x, y, z, w)
+""", filename='namedtuple_computed.py')
+
+
 def test_namedtuple_unpack_reads_fields_matches_cpython():
     """`x, y, z, w = <namedtuple value>` binds the class's FIELDS in order,
     with CPython's ValueError when the target count differs.
@@ -18980,6 +19022,10 @@ main()
 # The test will be discovered by name if run differently, but easier to just run it directly
 if __name__ == '__main__':
     # Run all tests including our new one
+    try:
+        test_namedtuple_computed_field_list_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
     try:
         test_namedtuple_unpack_reads_fields_matches_cpython()
     except Exception as e:
