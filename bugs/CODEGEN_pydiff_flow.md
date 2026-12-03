@@ -118,3 +118,23 @@ Corpus `flow/`: **36 OK / 4 WRONG** (`19`, `20`, `25`, `33`).
   pointer in an int slot. `CODEGEN_dynamic_local_representation.md` has the
   rule (the local twin of the parameter rule already in `infra_infer`), the
   five consumers to check, and the tests.
+
+### 2026-12-03 (final): `25` and `33` closed — the dynamic LOCAL now keeps its kinds
+
+Corpus `flow/`: **40 programs, 38 OK / 2 WRONG** (`19`, `20` — the bignum pair).
+
+- `25` (`n = 10; n += 5` printed 15.0): `mixed_scalar_locals` now scans
+  `AugAssignStmt`, so a local rebound by an operator joins the RESULT kind —
+  `n /= 2` makes `n` the `int64_t` box. The augmented store into a box-holding
+  local goes through `box_mixed_store` (a double result was C-cast into the
+  slot: `y += 0.5` printed 13), the augmented bool mark is re-recorded from
+  the result (`flag = True; flag += 1` printed True for 2), and a returned
+  box-holding word with a float return type is de-boxed with `mojo_box_double`
+  (`print(g())` for `x = 9; x /= 2; return x` printed 4.3e9). `lst += [9]` is
+  now Python's IN-PLACE `list.__iadd__` (`mojo_list_extend`), so
+  `alias = lst; alias += [9]` grows `lst` and `lst is alias` is True.
+- `33` (`x = [x, 1]` printed the string's address): an `'o'` (kind-unknown)
+  list slot now renders by the VALUE's own kind (`mojo_repr_word`) instead of
+  declining to the int spelling, so a string stored through a dynamic local
+  prints as text. The `type(a) == int` / `type(b) == str` half was already
+  fixed by the runtime type-name comparison.
