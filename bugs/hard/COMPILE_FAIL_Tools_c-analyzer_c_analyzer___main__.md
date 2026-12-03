@@ -1,3 +1,61 @@
+## 2026-12-03 (round 19): lifted closure names carry their DEFINING module — `redefinition of add_output_cli_process_args` is GONE
+
+**Landed: `closures.closure_lift_tag(ctx)` + a `tag` on `closure_lifted_name`.**
+The tag is derived from the unit's SOURCE FILE, not from the compile-time
+module spelling: stdlib files keep `module_name_for_path`'s dotted identity,
+everything else is parent-directory + file stem (outside `STDLIB_PATH` that
+function answers the BASENAME, and the corpus has TWO `__main__.py` files —
+`c_parser/__main__.py` and `c_analyzer/__main__.py` — whose same-named
+`add_output_cli.process_args` is exactly the collision). The tag is applied
+ONCE at the front (`<tag>_<outer>_<inner>`; a nested closure composes from its
+parent's LIFTED name, so a name that already starts with the tag is left
+alone). `discover_closures` computes it once per discovery; the three
+`closure_lifted_name` recomputations in `module_gen` thread the same tag
+(including `_gmh_gmi_scope_bodies`, whose recursion now takes it).
+
+Two properties are pinned by **`test_closure_symbol_identity.py`** (registered
+`closure-symbol-identity`), which builds both in one program:
+* two DIFFERENT modules' same-named factory + nested def get DIFFERENT symbols
+  (`closdup_a_add_output_process_args` / `closdup_b_...`) — the redefinition;
+* the SAME module imported once relatively (`from . import sub`, compiled as
+  `.sub`) and once absolutely (`import pkg.sub`) is ONE file, so it gets ONE
+  tag and ONE emitted body (`pkg_sub_outer_process`), reached by both units.
+
+**One more untagged call site was found and fixed by
+`test_ambiguous_import_diagnostic`'s `test_lifted_closure_sees_enclosing_
+function_import`:** `emit_calls._lower_closure_call` composed
+`f'{gen.current_func_name}_{fname_raw}'` instead of using the REGISTERED
+`ClosureInfo.lifted_name`, so the enclosing body called `outer_inner ()` while
+the definition was `<tag>_outer_inner`. It now reads the registry (the same
+`ClosureInfo` the definition/prototype came from). The test's own lookup was
+updated to match the definition by its composed suffix (`\w*outer_inner`); its
+two assertions (calls A, not B) are unchanged. 8/8.
+
+**Measurements (fresh corpus, concurrent lane's `mojo_func_note` WIP in the
+tree):** 12 diagnostics (round 18 end) → **49** with the tag but BEFORE the
+`_lower_closure_call` fix (21 `check_slice_bounds_*`, 3 `SIMD_*_slice_body`,
+`UTFNChunks___next_safe_get`, `b64decode_decode`, … — every one a call to a
+nested def composed from the current function name) → **5** after it:
+* 2 × `invalid conversion from 'int64_t' to 'char*'` and 2 × the
+  `_fmt_raw_impl` lambda `_W` → `void*` ambiguity (pre-existing C++ companion),
+* 1 × `invalid operand in unary operation` (`(int64_t) _funcptr__parse_files`,
+  the concurrent lane's function-attribute WIP).
+The `redefinition of 'add_output_cli_process_args'` and the 21/3 stdlib
+implicit declarations are GONE; `conflicting types` stays 0.
+
+**Two test assertions pin the OLD spelling and were generalised, not
+weakened.** `test_ambiguous_import_diagnostic.py`'s
+`test_lifted_closure_sees_enclosing_function_import` located the closure body
+by the literal `__GIMPLE int64_t outer_inner`; it now matches
+`\w*outer_inner` (the tag is the prefix) and keeps both semantic checks
+(calls `wildcard_shadow_a`, not `b`). 8/8. `test_link_mode.py`'s
+`test_nested_def_is_not_a_module_level_fn_export` asserted the body contains
+the literal `_funcptr__mk_f`; it now matches `_funcptr_\w*_mk_f` and keeps
+`'_root_globals.f' not in body` — the subject (reads the lifted closure, not
+the module global) is unchanged. 57/0. `test_gimple.py`: 481/1 (the
+pre-existing `kinds_marker…`); `test_import_missing_module_diagnostic.py`:
+all passed.
+
 ## 2026-12-03 (round 18): `implicit main` and the homonym-mangled `_analyzer_read_*` pair fixed; the duplicate lifted-closure body needs the DEFINING module's identity
 
 **Landed 1: a call to an imported function whose real name is `main`.** The

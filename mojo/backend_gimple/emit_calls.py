@@ -10666,7 +10666,19 @@ def _pack_closure_star_slots(gen, ci, node: gimple_ctypes.CallExpr, arg_pairs: l
 
 
 def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
-    lifted   = f'{gen.current_func_name}_{fname_raw}'
+    # The REGISTERED closure's lifted name, not a fresh composition: the name
+    # now carries its DEFINING module's tag (`closures.closure_lift_tag`), so
+    # `f'{current_func_name}_{fname_raw}'` spelled an untagged symbol the
+    # definition never emits — measured by `test_ambiguous_import_diagnostic`'s
+    # `test_lifted_closure_sees_enclosing_function_import`: the body called
+    # `outer_inner ()` while the definition was `imports_main_outer_inner`.
+    # The registry is keyed by the enclosing function name and holds the SAME
+    # `ClosureInfo` the definition and prototype were emitted from.
+    _ci_here = (gen._all_closures.get(gen.current_func_name, {}) or {}).get(fname_raw)
+    if _ci_here is not None:
+        lifted = _as_str(_ci_here.lifted_name)
+    else:
+        lifted = f'{gen.current_func_name}_{fname_raw}'
     env_var  = gen._closure_envs[fname_raw]
     ret_type = gen.func_return_types.get(lifted, 'int64_t')
     arg_pairs = [gen.lower_expr(a) for a in node.args]
@@ -10681,7 +10693,6 @@ def _lower_closure_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tu
     # non-null pointer -> truthy in the self-hosted backend, so a bare
     # check wrongly prepended an empty env arg (`outer_inner (, x)`).
     _has_env = len(env_var) > 0
-    _ci_here = (gen._all_closures.get(gen.current_func_name, {}) or {}).get(fname_raw)
     if _ci_here is not None:
         arg_pairs = _bind_closure_kwargs(gen, _ci_here, node, arg_pairs)
         arg_pairs = _pack_closure_star_slots(gen, _ci_here, node, arg_pairs)

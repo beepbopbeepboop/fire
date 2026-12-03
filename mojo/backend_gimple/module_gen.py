@@ -93,7 +93,7 @@ from mojo.middle.literal_bindings import (
 from mojo.middle.exprtypes import _gmi_nested_struct_defs
 import gimple_codegen
 import mojo.backend_gimple.emit_funcs as _ggf_dup
-from mojo.middle.closures import discover_closures, closure_lifted_name
+from mojo.middle.closures import discover_closures, closure_lifted_name, closure_lift_tag
 import mojo.backend_gimple.device_select as _gmi_device_select
 import mojo.middle.offload as _gmi_offload
 import mojo.backend_gimple.device_glue as _gmi_device_glue
@@ -593,7 +593,7 @@ def _gmi_closure_call_site_param_evidence(gen, stmts: list) -> None:
                     continue
                 if not (gimple_ctypes.TypeLattice.is_cstr(_as_str(cts[0])) or gimple_ctypes.TypeLattice.is_double(_as_str(cts[0]))):
                     continue
-                lifted = closure_lifted_name(outer, iname)
+                lifted = closure_lifted_name(outer, iname, closure_lift_tag(gen))
                 gen._closure_call_site_types.setdefault(lifted, {})[pname] = _as_str(cts[0])
 
 
@@ -12155,7 +12155,7 @@ def _gmh_refuse_mixed_container_params(self):
 #   * ANNOTATED parameters are skipped, the same rule the loop above
 #     applies: a real annotation is real evidence, so the slot never needs
 #     the discriminator.
-def _gmh_gmi_scope_bodies(body, outer_lifted: str) -> list:
+def _gmh_gmi_scope_bodies(body, outer_lifted: str, tag: str = '') -> list:
     """(compiled-under name, body) for `body` and every `def` nested in
     it, at any depth. The name is what `_arg_scalar_type(caller_name, ...)`
     has to be given for a call inside that scope: the enclosing function's
@@ -12172,7 +12172,9 @@ def _gmh_gmi_scope_bodies(body, outer_lifted: str) -> list:
             continue
         out.extend(_gmh_gmi_scope_bodies(_as_list(_nf.body),
                                      closure_lifted_name(outer_lifted,
-                                                         _as_str(_nf.name))))
+                                                         _as_str(_nf.name),
+                                                         tag),
+                                     tag))
     return out
 
 
@@ -15891,7 +15893,8 @@ def _gmp_collect_nested_lift_candidates(self, _gmi_def: list, _gmi_lift: list, _
             _lname = _as_str(_lsf.name)
             _gmi_own.append(_scope_name)
             _gmi_src.append(_lname)
-            _gmi_lift.append(closure_lifted_name(_scope_name, _lname))
+            _gmi_lift.append(closure_lifted_name(_scope_name, _lname,
+                                                 closure_lift_tag(self)))
             _gmi_pn.append(_lpn)
             _gmi_def.append(_lsf)
 
@@ -20684,7 +20687,8 @@ def gen_module_impl(self, stmts: list):
         if isinstance(_cs_s, FunctionDef):
             _cs_fn = _as_funcdef_node(_cs_s)
             _gmi_scopes.extend(_gmh_gmi_scope_bodies(_as_list(_cs_fn.body),
-                                                 _as_str(_cs_fn.name)))
+                                                 _as_str(_cs_fn.name),
+                                                 closure_lift_tag(self)))
     # PARALLEL LISTS, not tuples indexed positionally through a for-target
     # unpack: on the self-hosted path a multi-element `for` target erases
     # each element to int64_t (`discover_closures` and `lambdareduce` both
