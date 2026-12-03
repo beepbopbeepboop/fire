@@ -7478,6 +7478,39 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         gen._exc_obj_names.discard(bind_name)
 
 
+def _unpack_word_container_guard(gen, w: str, pred: str, lenfn: str, ctype: str,
+                                 n64: str, m64: str, mode: int,
+                                 bb_done: str) -> None:
+    """One word-container arm of `_unpack_len_guard`: if `w` really is a
+    `ctype` (per the runtime registry `pred`), raise CPython's ValueError when
+    its length (`lenfn`) disagrees with `n64`, else fall through to the next
+    predicate. `n64`/`m64` are the caller's pre-made literal temps (see that
+    function); `bb_done` is the shared exit the successful arm jumps to.
+
+    Split out of `_unpack_len_guard` so the three container kinds are three
+    calls with LITERAL strings rather than a loop over a tuple table — a
+    multi-target `for` over tuples re-boxes every string on the self-hosted
+    path, which would hand `pred`/`lenfn`/`ctype` to the emitters as decimal
+    addresses.
+    """
+    _is_c = gen._call_expr('int', pred, [('int64_t', w)])
+    _bb_try = gen._new_bb(); _bb_next = gen._new_bb()
+    gen._cond_goto(_is_c, _bb_try, _bb_next)
+    gen._emit_label(_bb_try)
+    _cp = gen._coerce_to_type('int64_t', ctype, w)
+    _ln = gen._rt_call('int64_t', lenfn, [_cp])
+    _is_ok = gen._new_temp('_Bool')
+    gen._binop_into(_is_ok, _ln, '>=' if mode == 2 else '==', n64)
+    _bb_ok = gen._new_bb(); _bb_bad = gen._new_bb()
+    gen._cond_goto(_is_ok, _bb_ok, _bb_bad)
+    gen._emit_label(_bb_bad)
+    gen._rt_void('mojo_raise_unpack_error', [f'{n64}', f'{_ln}', f'{m64}'])
+    gen._goto(_bb_ok)
+    gen._emit_label(_bb_ok)
+    gen._goto(bb_done)
+    gen._emit_label(_bb_next)
+
+
 def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
                       mode: int = 0) -> None:
     """Emit CPython's `ValueError` when the iterable being unpacked has the
@@ -7495,6 +7528,14 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     being materialized on a path that was never measured.
     """
     T = gimple_ctypes.TypeLattice
+    # The two literal arguments go through a REAL temp each, at the top:
+    # `_rt_void` takes VALUES, and a cast spelled as one (`'(int64_t)1'`) has
+    # no C type the repr-fix can find, so it was emitted verbatim — and
+    # `-fgimple` rejects a cast as a call operand ("expected expression
+    # before '(' token", then "invalid argument to gimple call"). The WORD
+    # arm below also needs them before the type dispatch runs.
+    n64 = gen._new_val('int64_t', f'(int64_t){n_targets}')
+    _m64 = gen._new_val('int64_t', f'(int64_t){mode}')
     if T.is_list(vtype):
         ln = gen._rt_call('int64_t', 'mojo_list_len', [f"{v}"])
     elif T.is_cstr(vtype):
@@ -7507,26 +7548,48 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
         ln = gen._rt_call('int64_t', 'mojo_dict_len', [f"{v}"])
     elif T.is_set(vtype):
         ln = gen._rt_call('int64_t', 'mojo_set_len', [f"{v}"])
+    elif T.is_int_word_or_voidp(vtype):
+        # A WORD whose runtime kind is a CONTAINER (a dict subscript, a boxed
+        # member, a call result typed `int64_t`): CPython's unpack raises
+        # ValueError on a length mismatch, but with no static container type
+        # the slot reads went straight past the end — `description, argspecs,
+        # _ = commands[cmdname]` on a one-element list raised IndexError
+        # instead (the c-analyzer's CLI wall). Probe the registry for each
+        # container kind this runtime can measure; a word that is none of them
+        # (a generator, an opaque handle) keeps the old behaviour, because it
+        # has no slot layout here to guard.
+        #
+        # Three calls with LITERAL strings, not a loop over a tuple table: a
+        # `for pred, lenfn, ct in (...)` target unpacks boxes on the
+        # self-hosted path, and the f-string/predicate arguments would be
+        # decimal addresses (the trap this file's other emission loops avoid).
+        _w = gen._to_int64(vtype, v)
+        _bb_done = gen._new_bb()
+        _unpack_word_container_guard(gen, _w, 'mojo_is_registered_list',
+                                     'mojo_list_len', 'MojoList *',
+                                     n64, _m64, mode, _bb_done)
+        _unpack_word_container_guard(gen, _w, 'mojo_is_registered_dict',
+                                     'mojo_dict_len', 'MojoDict *',
+                                     n64, _m64, mode, _bb_done)
+        _unpack_word_container_guard(gen, _w, 'mojo_is_registered_set',
+                                     'mojo_set_len', 'MojoSet *',
+                                     n64, _m64, mode, _bb_done)
+        gen._emit_label(_bb_done)
+        return
     else:
         return
-    n64 = gen._new_val('int64_t', f'(int64_t){n_targets}')
     ok = gen._new_temp('_Bool')
     gen._binop_into(ok, ln, '>=' if mode == 2 else '==', n64)
     bb_ok = gen._new_bb()
     bb_bad = gen._new_bb()
     gen._cond_goto(f"{ok}", bb_ok, bb_bad)
     gen._emit_label(bb_bad)
-    # The two literal arguments go through a REAL temp each: `_rt_void` takes
-    # VALUES, and a cast spelled as one (`'(int64_t)1'`) has no C type the
-    # repr-fix can find, so it was emitted verbatim — and `-fgimple` rejects a
-    # cast as a call operand ("expected expression before '(' token", then
-    # "invalid argument to gimple call"). Reachable whenever a STARRED target
-    # unpacks a list/str/bytes/dict/set (`*values, _ = cls._parse(raw)`,
-    # Tools/c-analyzer/c_common/tables.py), which is 188 gcc errors in the
+    # `n64`/`_m64` are the temps declared at the top (a cast as a call operand
+    # is rejected by -fgimple); reachable whenever a STARRED target unpacks a
+    # list/str/bytes/dict/set (`*values, _ = cls._parse(raw)`,
+    # Tools/c-analyzer/c_common/tables.py), which was 188 gcc errors in the
     # c-analyzer build before this.
-    _n_arg = gen._new_val('int64_t', f'(int64_t){n_targets}')
-    _m_arg = gen._new_val('int64_t', f'(int64_t){mode}')
-    gen._rt_void('mojo_raise_unpack_error', [f'{_n_arg}', f'{ln}', f'{_m_arg}'])
+    gen._rt_void('mojo_raise_unpack_error', [f'{n64}', f'{ln}', f'{_m64}'])
     # `mojo_raise` never returns, but -fgimple wants every branch to name its
     # successor explicitly (the same rule every other raiser call obeys).
     gen._goto(bb_ok)

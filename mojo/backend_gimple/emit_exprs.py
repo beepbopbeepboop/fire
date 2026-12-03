@@ -3959,7 +3959,19 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # ReturnStmt/ExprStmt but char* in Token, double in FloatLiteral), the
         # boxed int64_t default is kept (correct for the overwhelmingly common
         # boxed-expression/IntLiteral use).
-        _boxed_ft = gen._known_field_type(node.member)
+        # A CLASS-BODY attribute read through a class OBJECT (`cls.kind` in
+        # `[cls.kind for cls in [Base, Child]]`) has no static class to
+        # resolve against, so the name-only scan below may land on one of the
+        # compiler's own AST nodes (`Comprehension.kind` is a `char *`). That
+        # typed an int attribute as a string, so a comprehension appended it
+        # through `mojo_list_append_str` (measured: `kind = 100000` was a
+        # SIGSEGV in the list repr, and the 0-value spelling printed `None`).
+        # The class-body word table is exactly what the registered reader
+        # answers, so it wins over the name guess; `_known_field_type` stays
+        # the fallback for a name that is not a class-body attribute here.
+        _boxed_ft = ginf_mid._classattr_member_ctype(gen, node.member)
+        if _boxed_ft is None:
+            _boxed_ft = gen._known_field_type(node.member)
         # `_known_field_type` answers None when a member name is shared by
         # struct families that type it differently (`methods` is a
         # `MojoList *` on the AST's StructDef/TraitDef but a `MojoDict *` on

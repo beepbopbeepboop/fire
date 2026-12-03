@@ -1,3 +1,156 @@
+## 2026-12-03 (round 12): two general fidelity bugs the run exposed — tuple-unpack length and classattr element typing
+
+**1. A length-mismatched tuple unpack raises `ValueError`, not `IndexError`.**
+`description, argspecs, _ = commands[cmdname]` (`c_common/scriptutil.py:442`)
+where the subscript's static type is an opaque WORD (a dict value, a boxed
+member, a call result typed `int64_t`) read its slots with no length test: a
+one-element list raised `IndexError: list index out of range`, and a too-long
+list silently dropped the excess. CPython raises
+`ValueError: not enough values to unpack (expected 3, got 1)` /
+`ValueError: too many values to unpack (expected 2)` from the unpack itself.
+
+`mojo/backend_gimple/emit_stmts.py::_unpack_len_guard` grew an
+`is_int_word_or_voidp` arm: it probes the runtime's container registry
+(`mojo_is_registered_list` / `_dict` / `_set`) and, for whichever kind the
+word really is, compares that container's length against the target count
+before any slot read and calls `mojo_raise_unpack_error` (the existing raiser,
+which already spells both messages and sets `_MOJO_EXC_TAG_VALUEERROR`). A word
+that is none of them (a generator, an opaque handle) keeps the old behaviour —
+there is no slot layout to guard. The literal counts moved to `_new_val`
+temporaries at the top of the guard: `_rt_void` takes VALUES, and a cast
+spelled as an operand (`'(int64_t)3'`) has no C type the repr-fix can find, so
+`-fgimple` rejected it ("expected expression before '(' token"); the existing
+list/str/dict arms use the same two temps. Starred targets already passed
+`mode=2` ("expected at least"), so they inherit the guard unchanged.
+
+Regression: **`test_unpack_length_error.py`** (registered
+`unpack-length-error`, `check`, tiny). Spellings — too short, too long,
+exactly short, exact, plus a word-typed DICT and a word-typed SET — each
+wrapped in `except ValueError` / `except IndexError` so the exception TYPE is
+observable, compared line-for-line with CPython's stdout (the runtime prefixes
+the message with `ValueError: `, which the comparison strips). Before the fix:
+`short-index IndexError: list index out of range` (and the dict/set spellings
+likewise); after: `not enough values to unpack (expected 3, got 1)`, and the
+too-long case reports `too many values to unpack (expected 2)`.
+
+**2. A class-body attribute read through a class OBJECT keeps the attribute's
+C type.** `[cls.kind for cls in [Base, Child]]` and the dict spelling
+`{cls.kind: cls for cls in [Base, Child]}` (the c-analyzer's `KIND_CLASSES`)
+read `kind` on a class tag held in a plain word. There is no static class for
+`_lower_MemberExpr`'s `_class_attrs` path, so the type came from
+`_known_field_type` — a name-only scan over every struct in the compilation,
+including the compiler's own AST nodes. `Comprehension.kind` is a `char *`, so
+an INT class-body attribute was typed as a string and appended with
+`mojo_list_append_str`: `kind = 0` printed `None` and `kind = 100000` was a
+wild pointer dereference (measured: SIGSEGV, exit 139, `_mojo_repr_list`).
+
+`mojo/middle/infra_infer.py::_classattr_member_ctype` answers the declared type
+of a class-body attribute by name, from `_class_attrs` (class → attr →
+`_classattr_<Cls>__<attr>`) against `_global_var_types` (the words row is the
+fallback; it is filled by the classattr-globals pass, which runs AFTER the
+module body, so it was empty at every read that needed it). Names are matched
+across classes — the receiver is a variable — and classes must agree, exactly
+like `_known_field_type`. A `double` attribute answers None on purpose: its
+reader hands back a BOX (`mojo_box_from_double`), so those keep the boxed-word
+path. `emit_exprs.py::_lower_MemberExpr`'s opaque-word branch consults it
+before `_known_field_type`; both consumers (list element and dict key) lower
+through that one function, so one consult fixes both spellings.
+
+Regression: **`test_classattr_comprehension.py`** (registered
+`classattr-comprehension`, `check`, tiny). Two programs — int attributes
+(`100000/100001`, a dict comprehension, the `0` spelling, arithmetic on the
+result) and `char *` attributes (must still append as strings) — each compared
+with CPython. Before: the int program died with SIGSEGV in `_mojo_repr_list`;
+after: both match CPython exactly.
+
+Residual, measured on the same minimal programs and NOT part of this fix:
+* A direct class-NAME read of a `double` class-body attribute
+  (`print(A.kind)` where `A.kind = 1.5`) prints `0.0`, while the comprehension
+  over the same attribute prints `1.5`. Pre-existing (identical before and
+  after this round): the static path reads the `double` global, the reader
+  path boxes. Separate bug.
+* In a `do_imports=True` single TU, a package module with a STRING class-body
+  attribute whose value is a module global is declared `char *` by the
+  imported temp gen and `int64_t` by the root's re-inlined copy →
+  `conflicting types for '_classattr_Base__kind'`. Link mode (separate TUs)
+  links fine, so it does not block the c-analyzer; single-TU compiles of that
+  shape are the ones that hit it.
+* A literal class-body value (`class Base: kind = 7`) in an IMPORTED module is
+  seeded only by the owning unit's `_classattr_init`, and the imported temp
+  gen's init is empty — the reader then answers 0. Module-global values are
+  stored inline and work (that is what the round-11 regression uses).
+
+**Fresh-corpus measurement (`/tmp/ca14` = a copy of
+`/Users/mrs/net/Python-3.14.6/Tools/c-analyzer`, unmodified).** The entry the
+tree itself supports is `c-analyzer.py` (→ `cpython.__main__`); the
+`c_analyzer/__main__.py` entry is internally inconsistent IN CPYTHON TOO —
+it passes `commands={k: v[1] for k, v in COMMANDS.items()}` (one-element
+lists) to `c_common/scriptutil.py:442`, which unpacks a 3-tuple, so any argv
+raises `ValueError: not enough values to unpack` there. On macOS the
+PREPROCESSOR default is also unusable in this tree: `_get_default_compiler()`
+answers `clang` and `_COMPILERS['clang'] is None` → `unsupported tool clang`
+for every file, in CPython as well. With a one-line local patch of the temp
+copy only (default → `unix`) CPython analyzes a self-contained `synth.c`
+end-to-end (`variable 'global_x' failed (not supported (mutable)  int)`,
+exit 1) — but the vendored `gcc.py` then rejects Apple clang's `-E` line
+markers (`NotImplementedError: '# 1 "<built-in>" 1'`), so the pure
+preprocessor was patched in for BOTH sides of the comparison. These are
+corpus/host facts, not codegen.
+
+**The fresh corpus does not build with the current compiler.** Three blocks,
+all pre-existing and unrelated to this round's fixes:
+1. `cpython/_parser.py`: `# ERROR: compiling imported module '._parser' ...
+   cannot compile module: unexpected keyword argument 'match_kind' in call to
+   '_parse_files' with **dict spread` (rolls back to source inclusion).
+2. `c_parser/__main__.py`'s generator companion: four
+   `[gimple_codegen] failed to compile link-mode inline-module cpp unit`
+   failures on `_fmt_raw_impl` (`conversion from ...::<lambda()>::_W to
+   'void*' is ambiguous`, plus `invalid conversion from 'int64_t' to 'char*'`).
+3. The final `.ci` (9.5 MB, regenerated by hand from
+   `compile_to_gimple_with_cpp`) fails with exactly ONE gcc error:
+   `c_common/tables.py:192:104: error: unknown type name 'std'; did you mean
+   'stdin'?` — the emitted C carries `std::function<int64_t()>` in
+   `c_common_tables_write_table_...`'s prototype and body (9 occurrences).
+   `compile_linked` applies `c_client_sanitize_signature_text` to the final
+   text; **`compile_to_gimple_with_cpp`, the entry point `fire.py build` uses,
+   does not**, so a C++-only type reaches a C translation unit. That is the
+   next compiler-side wall for this lane.
+
+Next round: (1) sanitize `std::function<…>`/`std::` at
+`compile_to_gimple_with_cpp`'s boundary (same function `compile_linked`
+already calls), which unblocks the fresh corpus' final compile; (2) the
+`**dict` keyword-argument check on an inferred callee; (3) the generator
+companion's lambda conversion; then re-run `c-analyzer.py check <file>` with
+the patched preprocessor on both sides and compare the reports.
+
+**The older corpus' binary moves past both fixes and stops on a parameter
+type.** `/tmp/caold` is a COPY of `.tmp/ca` with the corpus' own CLI line fixed
+(`c_analyzer/__main__.py` `commands={k: v[1] for k, v in COMMANDS.items()}` →
+`commands=COMMANDS`, the same one-line inconsistency CPython hits; the real
+tree's `.tmp/ca` is untouched). `python3 fire.py build -o /tmp/caoldout/out
+/tmp/caold/c_analyzer/__main__.py`: exit 0, `Built:`, peak 1.1 GB. The binary
+now gets through the CLI construction — the tuple unpack that used to raise
+`IndexError` takes the 3-tuple path and all three subparsers are added — and
+stops at:
+
+    Unhandled exception: TypeError: object is not iterable
+    mojo_raise_type_error <- mojo_iter_boxed_list <-
+    c_common_scriptutil_add_commands_cli_e24338+1472 <- parse_args_37bd8e+112 <-
+    _toplevel.part.0 <- main
+
+The statement is `c_common/scriptutil.py:442`'s `for cmdname in cmdnames:`
+where `cmdnames = list(commands)`. In the generated C the caller passes its
+module-global `COMMANDS` dict (declared `int64_t`) through a
+`(MojoList *)_t14` cast, and the CALLEE's parameter is emitted as
+`MojoList * commands` even though every caller passes a DICT — the callee body
+does `list(commands)`, `len(commands)`, `commands[cmdname]` and
+`k in commands`, and the unannotated parameter's inferred type picked a list.
+`list()` then treats the dict object as a `MojoList` and the `for` reports it
+not iterable. **Next wall: unannotated container-parameter typing (dict vs
+list) for a cross-module callee** — either infer from the body's dict-only
+operations (subscript + membership + `list(...)`) or pass the argument at its
+real type instead of casting to the first inferred one.
+
 ## 2026-12-03 (round 11): one classattr reader per module — `kind` resolves; next wall is the corpus's own CLI
 
 **Landed: per-module class-body-attribute readers.** The run-time class table
