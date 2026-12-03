@@ -6227,6 +6227,20 @@ def _gen_stmt_ContinueStmt(gen, node):
 def _gen_stmt_ExprStmt(gen, node):
     if isinstance(node.value, gimple_ctypes.CallExpr) and isinstance(node.value.func, gimple_ctypes.IdentExpr):
         raw_name = gen._ident_call_name(node.value.func)
+        # CPython's argument-binding errors, on the ONE call path that never
+        # reaches `_lower_named_call` (a bare value-discarding statement call).
+        # The arguments are lowered first, in source order, because Python
+        # evaluates them before it binds; the raise then longjmps to the
+        # enclosing try frame, so `try: f(1, 2) except TypeError:` runs
+        # (funcs/29). Same helper and same rules as the value path.
+        _bind_msg = ggc._direct_call_binding_message(gen, raw_name, node.value)
+        if _bind_msg:
+            for _ba in (node.value.args or []):
+                gen.lower_expr(_ba)
+            for _bk, _bv in (getattr(node.value, 'kwargs', None) or []):
+                gen.lower_expr(_bv)
+            ggc._emit_binding_type_error(gen, _bind_msg)
+            return
         # `constrained(cond, msg)` in statement position: this bare-call fast
         # path never reaches _lower_call, so route through the shared
         # compile-time checker before any other statement lowering.

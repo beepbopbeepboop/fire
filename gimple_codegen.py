@@ -2788,6 +2788,15 @@ class GimpleGen:
         # `_t32 = (MojoDict *)_t31;` for `h(1, x=7, y=8)`, i.e. the integer 7
         # reinterpreted as a dict pointer, which segfaults on first use.
         self._func_kwargs_slot: dict[str, int] = {}
+        # free-fn (and method) name -> the set of its KEYWORD-ONLY parameter
+        # names (`def f(w, *, h=1)`). A call site's positional count may not
+        # exceed the number of non-keyword-only, non-star parameters, and a
+        # keyword not in the callee's parameter list is an error — CPython
+        # raises TypeError for both, and this backend used to bind the
+        # surplus positionally / drop the unknown keyword silently
+        # (funcs/29). Read by `_direct_call_binding_error`, which needs the
+        # count, not just the names `_func_param_names` already carries.
+        self._func_kwonly: dict[str, set] = {}
         # free-fn name (both mangled and plain) -> whether a real `*args`
         # parameter precedes its `**kwargs` (as opposed to `**kwargs` being
         # the function's ONLY vararg-style parameter, e.g. `def f(**kwargs)`

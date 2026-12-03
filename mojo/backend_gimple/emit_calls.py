@@ -13288,6 +13288,83 @@ def _choose_overload_symbol(gen, fname_raw: str, node, nodes, home):
     return _sym
 
 
+def _direct_call_binding_error(gen, fname_raw: str, node) -> tuple[str, str] | None:
+    """CPython's own argument-BINDING errors at a call site, for a direct call
+    to a function THIS module defines: too many positional arguments, or a
+    keyword the function does not accept.
+
+    Without this both shapes silently succeeded. `make_box(w, *, h=1)` called
+    `make_box(2, 3)` bound 3 to `h` positionally — the surplus-positional
+    convention the rest of this file follows — where CPython raises TypeError,
+    and `join_all(*parts, sep=" ")` called `join_all("a", "b", "c", sepp="x")`
+    dropped the misspelled keyword and ran the call. Both printed a line and
+    exited 0 instead of reaching the program's `except TypeError` arm
+    (funcs/29).
+
+    Only the shapes whose arity is a COMPILE-TIME fact are judged:
+
+      * a `*`/`**` spread makes the positional count a runtime value, so such
+        a call is left alone (the spread binders own it);
+      * a callee declaring `*args` accepts any positional surplus (`'...'` in
+        its recorded C parameter list) and is judged only for keywords;
+      * a callee with a `**kwargs` slot accepts any keyword;
+      * an overload set is keyed last-def-wins in `_func_param_names` (the
+        same rule the interpreter binds by), so this is the arity the call
+        resolves to.
+
+    The raise is `mojo_raise_type_error`, the same call `_lower_container_ord_
+    refusal` makes for CPython's other TypeError shapes: it longjmps into the
+    innermost try frame, so `except TypeError` catches it. The never-taken word
+    returned beside it keeps the expression typechecking. Called AFTER the
+    arguments are lowered, because Python evaluates them before binding.
+    """
+    _msg = _direct_call_binding_message(gen, fname_raw, node)
+    if not _msg:
+        return None
+    return _emit_binding_type_error(gen, _msg)
+
+
+def _direct_call_binding_message(gen, fname_raw: str, node) -> str:
+    """The TypeError text CPython would raise for this direct call, or ''.
+
+    Split from `_direct_call_binding_error` because a bare statement call
+    (`_gen_stmt_ExprStmt`) never reaches `_lower_named_call` and has to ask
+    the same question before it lowers the arguments itself."""
+    _names = gen._func_param_names.get(fname_raw)
+    if not _names:
+        return ''
+    # `_func_param_names` is built from THIS module's `all_functions`, so a
+    # hit already means "a definition of this translation unit"; its key is
+    # the SOURCE name while `func_return_types` is keyed by the mangled
+    # symbol, so that table cannot answer this question.
+    for _a in (node.args or []):
+        if isinstance(_a, gimple_ctypes.UnaryOp) and _as_str(_a.op) in ('*', '**'):
+            return ''
+    _kwonly = getattr(gen, '_func_kwonly', {}).get(fname_raw) or ()
+    _has_star = '...' in (gen.func_param_types.get(fname_raw) or [])
+    _has_kwargs = fname_raw in gen._func_kwargs_slot
+    _n_pos = len(_names) - len(_kwonly)
+    _nargs = len(node.args or [])
+    if not _has_star and _nargs > _n_pos:
+        return '%s() takes %d positional argument%s but %d %s given' % (
+            _as_str(fname_raw), _n_pos, '' if _n_pos == 1 else 's',
+            _nargs, 'was' if _nargs == 1 else 'were')
+    if not _has_kwargs:
+        for _kn, _kv in (getattr(node, 'kwargs', None) or []):
+            if _as_str(_kn) not in _names:
+                return "%s() got an unexpected keyword argument '%s'" % (
+                    _as_str(fname_raw), _as_str(_kn))
+    return ''
+
+
+def _emit_binding_type_error(gen, msg: str) -> tuple[str, str]:
+    """Emit `raise TypeError(msg)` at a call site and hand back the never-taken
+    word the surrounding expression still typechecks with."""
+    _m = gen._intern_string(gimple_ctypes._c_escape(msg))
+    gen._emit_call('void', '', 'mojo_raise_type_error', [('char *', _m)])
+    return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
+
+
 def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """Final dispatch for user-defined and C stdlib functions."""
     # `_locally_binds_name` gate: BUILTIN_VALUE_MAP's entries (open,
@@ -13529,6 +13606,13 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         arg_pairs = _spread_bound
     else:
         arg_pairs = lower_call_args(gen, _args)
+    # CPython's own argument-binding errors, for the shapes whose arity is a
+    # compile-time fact (funcs/29). AFTER the arguments are lowered, because
+    # Python evaluates them before it binds. See
+    # `_direct_call_binding_error`'s docstring for the shapes left alone.
+    _bind_err = _direct_call_binding_error(gen, fname_raw, node)
+    if _bind_err is not None:
+        return _bind_err
     if fname_raw in ('min', 'max', 'iter') and not gen._locally_binds_name(fname_raw):
         for _at, _ in arg_pairs:
             _refuse_namedtuple_tuple_use(gen, _at, f'calling {fname_raw} on')
