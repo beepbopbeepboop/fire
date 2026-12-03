@@ -2507,6 +2507,72 @@ def untyped_param_mixed_kinds(gen, pname: str, body) -> str | None:
     return _untyped_param_mixed_kinds_cached(gen, pname, body)
 
 
+def param_none_test_names(gen, func) -> set:
+    """UNANNOTATED parameter names whose body asks a question only the TAGGED
+    word can answer: an identity/equality test against `None`
+    (`x is None`, `x is not None`, `x == None`, `x != None`).
+
+    `param_boxed_names` INCLUDES these, for the same reason it includes a
+    `= None` default: `None` and the integer 0 are the same bare word, so the
+    only way the callee can tell them apart is the box the call site hands it.
+    Without this the call site UNBOXED the None (`_emit_call`'s
+    `mojo_unbox_plain`) and the body's test became `word == 0`, which answers
+    True for the integer 0: `def type_name(v): if v is None: ...` reported the
+    integer 0 as NoneType where CPython says int (params/29).
+
+    The test must be on the parameter NAME itself, and the parameter must be
+    unannotated: an annotated `Optional[...]` slot keeps its own (erased)
+    representation, which every other rule already handles.
+
+    A parameter that the body uses as a REFERENCE — an attribute read off it
+    (`node.left`), a subscript, or a `for` iterable — is NOT included, even
+    when it is also tested against None. `None` for a reference word is the
+    NULL pointer, which the call site passes as the bare 0 and which the
+    callee's own word compare already answers; boxing it would turn the NULL
+    into a heap cell that is not the shared None box and the test would then
+    answer False for the tree's empty child (classes/13_binary_tree_inorder
+    dereferenced address 0). The box is the answer only for a WORD whose
+    kinds are all values (`def type_name(v): ... type(v) ...`)."""
+    out: set = set()
+    _untyped = set()
+    for _p in (getattr(func, 'params', None) or []):
+        _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
+        if _pn.startswith('*'):
+            continue
+        _ann = _p[1] if isinstance(_p, (tuple, list)) and len(_p) > 1 else None
+        if _ann is None:
+            _untyped.add(_pn)
+    if not _untyped:
+        return out
+    _none_tested: set = set()
+    _reference_used: set = set()
+    for _n in gimple_exprtypes._walk_ast(getattr(func, 'body', None) or []):
+        if isinstance(_n, gimple_ctypes.BinaryOp) and _as_str(_n.op) in ('is', 'is not', '==', '!='):
+            for _a, _b in ((_n.left, _n.right), (_n.right, _n.left)):
+                if isinstance(_a, gimple_ctypes.IdentExpr) \
+                        and _as_str(_a.name) in _untyped \
+                        and (isinstance(_b, gimple_ctypes.NoneLiteral)
+                             or (isinstance(_b, gimple_ctypes.IdentExpr)
+                                 and _as_str(_b.name) == 'None')):
+                    _none_tested.add(_as_str(_a.name))
+        elif isinstance(_n, gimple_ctypes.MemberExpr) \
+                and isinstance(_n.obj, gimple_ctypes.IdentExpr) \
+                and _as_str(_n.obj.name) in _untyped:
+            _reference_used.add(_as_str(_n.obj.name))
+        elif isinstance(_n, gimple_ctypes.SubscriptExpr) \
+                and isinstance(_n.obj, gimple_ctypes.IdentExpr) \
+                and _as_str(_n.obj.name) in _untyped:
+            _reference_used.add(_as_str(_n.obj.name))
+        elif isinstance(_n, gimple_ctypes.ForStmt) \
+                and isinstance(_n.iterable, gimple_ctypes.IdentExpr) \
+                and _as_str(_n.iterable.name) in _untyped:
+            _reference_used.add(_as_str(_n.iterable.name))
+    for _pn in _none_tested:
+        if _pn not in _reference_used:
+            out.add(_pn)
+    return out
+
+
 def param_boxed_names(gen, func, func_key: str = None) -> set:
     """The parameter names of `func` that need the tagged word: an
     ANNOTATION the body contradicts (a scalar beside a container, or two
@@ -2541,6 +2607,7 @@ def param_boxed_names(gen, func, func_key: str = None) -> set:
         if _conf == 'value' or _conf == 'scalar':
             out.add(_pn)
     out |= param_default_none_names(gen, func, func_key)
+    out |= param_none_test_names(gen, func)
     return out
 
 def _seed_addressed_locals(gen, body: list):
