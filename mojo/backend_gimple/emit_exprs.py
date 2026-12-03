@@ -5632,7 +5632,11 @@ def _lbt_proven_int_is_none(gen, op: str, left_node, lt: str, right_node, rt: st
         from mojo.backend_gimple.emit_stmts import _annotation_scalar_family
         _fd = _root_function_def(gen, _as_str(_on.func.name))
         if _fd is not None:
-            _ann = _as_str(getattr(_fd, 'return_type', None))
+            # `or ''`: a function with NO return annotation hands back None,
+            # and `_as_str(None)` is None — the `.strip()` below then killed
+            # the whole compile with an AttributeError (the frame/generator
+            # runner test, `def t1(): return frame.f_generator`).
+            _ann = _as_str(getattr(_fd, 'return_type', None)) or ''
             _fam = _annotation_scalar_family(_ann)
             if _fam is None and _ann.strip() in ('int', 'bool'):
                 # `_annotation_scalar_family` speaks the MOJO spellings
