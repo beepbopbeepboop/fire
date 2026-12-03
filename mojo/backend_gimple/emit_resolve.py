@@ -3242,7 +3242,21 @@ def _sce_simple_emit(gen, dest: str, v: str, s: str, d: str) -> None:
             # element access) cast directly to a pointer type is the
             # same -Wint-to-pointer-cast size mismatch as 'int' — widen
             # through int64_t first, same as the other narrow sources.
+            #
+            # A word of UNKNOWN KIND may be a TAGGED box, and the pointer is
+            # the box's PAYLOAD, not its address: `struct.unpack('<if',
+            # buf[0])` on an untyped list parameter passed the kind-'s' box
+            # where the bytes object was expected and the unpacker read the
+            # box header as a MojoBytes (SIGSEGV, no output). `mojo_box_word`
+            # unwraps 'p'/'s'/'l' and keeps an int/'i'/'d' word (a cast,
+            # exactly as before).
+            _wbox = (gimple_ctypes.TypeLattice.is_int_word(s)
+                     and (gen._word_may_be_box(_as_str(v))
+                          or gen._word_is_dyn(_as_str(v))))
             v = gen._ensure_local(s, v)
+            if _wbox:
+                v = gen._call_expr('int64_t', 'mojo_box_word',
+                                   [('int64_t', _as_str(v))])
             ip = gen._cast('int64_t', f"{v}")
             gen._cast_into(dest, d, ip)
         elif gimple_ctypes.TypeLattice.ends_in_star(d) and (gimple_ctypes.TypeLattice.is_double(s) or gimple_ctypes.TypeLattice.is_c_float(s)):

@@ -11561,10 +11561,28 @@ def _pad_lambda_defaults(gen, node: gimple_ctypes.CallExpr,
         return
     _supplied = _gld.params_supplied_at_calls(gen, _lam)
     _n_pos = len(getattr(node, 'args', None) or [])
+    _params = list(getattr(_lam, 'params', None) or [])
+    if any(not isinstance(_pn, str) or _pn.startswith('*') for _pn, _ in _params):
+        return
+    # Which parameter slots this call CONTRIBUTES an argument for: supplied
+    # positionally, or padded below. The C signature is positional, so a
+    # skipped ENV parameter that precedes a contributing one still needs a
+    # PLACEHOLDER here — `r_dup`'s `lambda x, y=n, z=10` called as `e(4)`
+    # passed (4, 10) and `z`'s 10 landed in `y`'s slot (the body's env read
+    # of `y` hid that, and `z` took garbage: a pointer printed for 17).
+    _contributes = []
+    for _i, (_pn0, _pd0) in enumerate(_params):
+        if _i < _n_pos:
+            _contributes.append(True)
+            continue
+        _cap0 = (isinstance(_pd0, gimple_ctypes.IdentExpr)
+                 and _as_str(_pd0.name) in gen.var_types)
+        if (_cap0 and _pn0 not in _supplied) or _pd0 is None:
+            _contributes.append(False)
+            continue
+        _contributes.append(True)
     _idx = 0
-    for _pname, _pdefault in (getattr(_lam, 'params', None) or []):
-        if not isinstance(_pname, str) or _pname.startswith('*'):
-            return
+    for _pi, (_pname, _pdefault) in enumerate(_params):
         _here = _idx < _n_pos
         _idx = _idx + 1
         if _here:
@@ -11575,11 +11593,11 @@ def _pad_lambda_defaults(gen, node: gimple_ctypes.CallExpr,
         # lifted body reads it from there: padding it would only pass a
         # value nothing reads. Left to the env whenever no call site passes
         # it by name, exactly as before.
-        _captured = (isinstance(_pdefault, gimple_ctypes.IdentExpr)
-                     and _as_str(_pdefault.name) in gen.var_types)
-        if _captured and _pname not in _supplied:
-            continue
-        if _pdefault is None:
+        if not _contributes[_pi]:
+            if any(_contributes[_pi + 1:]):
+                # Later parameters DO contribute: keep their positions by
+                # passing a placeholder THIS slot's body never reads.
+                arg_pairs.append(('int64_t', gen._new_val('int64_t', '(int64_t)0')))
             continue
         _dt, _dv = gen.lower_expr(_pdefault)
         if not gimple_ctypes.TypeLattice.is_word(_dt):

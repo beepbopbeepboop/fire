@@ -3634,8 +3634,10 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
             slit_name = gen._str_literal_to_slit(aval)
             temp = gen._new_val('char *', f'{slit_name}')
             aval = temp
-        if (gimple_ctypes.TypeLattice.is_word(atype) and gen._word_may_be_box(aval)
-                and _is_pointer_view_helper(fname)):
+        if (gimple_ctypes.TypeLattice.is_word(atype)
+                and (gen._word_may_be_box(aval) or gen._word_is_dyn(aval))
+                and (gimple_ctypes.TypeLattice.ends_in_star(ptype)
+                     or _is_pointer_view_helper(fname))):
             # `_as_dict(t[1])` / `_as_list(...)` / `_as_set(...)` / `_as_str(...)`
             # exist to put a pointer-typed STATIC view on a value the compiled
             # backend erased to int64_t -- and a slot read out of a
@@ -3651,8 +3653,17 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
             # come apart before the cast; `mojo_box_int` returns a non-double
             # box's raw word (the pointer) and anything that is not a box
             # unchanged.
+            # A POINTER-typed parameter is the general case of the helpers
+            # above: the pointer is the box's PAYLOAD. `struct.unpack('<if',
+            # buf[0])` on an untyped list parameter received the kind-'s' box
+            # where the bytes object was expected, and the unpacker read the
+            # box header as a MojoBytes (SIGSEGV, no output:
+            # gimple_struct_mixed_reads_survive_a_function_boundary).
+            # `mojo_box_word` unwraps 'p'/'s'/'l' and keeps an int/'i'/'d'
+            # word, so a scalar argument still casts as it always did.
             _ub = gen._new_temp('int64_t')
-            gen._rt_into(_ub, 'mojo_box_int', [f"{aval}"])
+            gen._rt_into(_ub, 'mojo_box_int' if _is_pointer_view_helper(fname)
+                         else 'mojo_box_word', [f"{aval}"])
             aval = _ub
         if (gimple_ctypes.TypeLattice.is_double(ptype)
                 and gimple_ctypes.TypeLattice.is_word(atype)
@@ -3945,7 +3956,19 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
             # int passed where pointer expected — convert via int64_t
             ip = gen._new_temp('int64_t')
             pp = gen._new_temp(ptype)
-            gen._cast_into(ip, 'int64_t', f"{aval}")
+            if (gimple_ctypes.TypeLattice.is_word(atype)
+                    and (gen._word_may_be_box(aval) or gen._word_is_dyn(aval))):
+                # A word of UNKNOWN KIND may be a TAGGED box, and the pointer
+                # the callee wants is the box's PAYLOAD. `struct.unpack('<if',
+                # buf[0])` on an untyped list parameter passed the kind-'s'
+                # box as the MojoBytes argument, and the unpacker read the
+                # box header as a bytes object (SIGSEGV, no output:
+                # gimple_struct_mixed_reads_survive_a_function_boundary).
+                # `mojo_box_word` unwraps 'p'/'s'/'l' and keeps an
+                # int/'i'/'d' word, which then casts exactly as before.
+                gen._rt_into(ip, 'mojo_box_word', [f"{aval}"])
+            else:
+                gen._cast_into(ip, 'int64_t', f"{aval}")
             gen._cast_into(pp, ptype, ip)
             coerced_args.append(pp)
         elif gimple_ctypes.TypeLattice.is_cstr(ptype) and gimple_ctypes.TypeLattice.is_voidp(atype):

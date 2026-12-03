@@ -1553,6 +1553,14 @@ def _struct_buffer_arg(gen, node_arg):
         return gen._call_expr('MojoBytes *', 'mojo_bytes_from_cstr', [('char *', bv)])
     if gimple_ctypes.TypeLattice.is_memoryview(bt):
         return gen._call_expr('MojoBytes *', 'mojo_memoryview_tobytes', [('MojoMemoryView *', bv)])
+    # A WORD of unknown kind (a slot read out of a list whose element type
+    # the compile could not name, e.g. an untyped parameter's `buf[0]`): the
+    # bytes object is the tagged word's PAYLOAD, and casting the box handed
+    # the unpacker a MojoBytes header made of the box -- SIGSEGV with no
+    # output (gimple_struct_mixed_reads_survive_a_function_boundary).
+    if (gimple_ctypes.TypeLattice.is_word(bt)
+            and (gen._word_may_be_box(_as_str(bv)) or gen._word_is_dyn(_as_str(bv)))):
+        bv = gen._call_expr('int64_t', 'mojo_box_word', [('int64_t', bv)])
     vp = gen._cast('void *', bv)
     return gen._coerce_to_type('void *', 'MojoBytes *', vp)
 
