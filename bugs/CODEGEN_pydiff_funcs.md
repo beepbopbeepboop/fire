@@ -175,3 +175,30 @@ Corpus `funcs/`: **40 programs, 34 OK / 6 WRONG** (the one CRASH became WRONG).
   printed as addresses. That is the list-element-evidence question (the same
   "int64_t from `[]` is not evidence" rule the container docs record), not the
   type-name question.
+
+## 2026-12-03 (later): 34 OK -> 35 OK (spread literal kinds, generator list kinds)
+
+Corpus `funcs/`: **40 programs, 35 OK / 5 WRONG** (`06`, `08`, `17`, `31`, `34`).
+
+- `27` (a regression from the params lane's `*args` binding): `tagged("",
+  *[None, False])` packed two INT slots, so the comprehension's `str(i)` printed
+  `['0', '0']`. `lower_call_args` expands a literal spread into one argument
+  pair per element, and the pairs carried no kind: `None` is the word 0 and
+  `False` the word 0 too. `_append_vararg_element` now owns BOTH the stored
+  value and the slot's kind byte (`None` -> the None box under 'n', a bool
+  literal -> a bool box under 'b'), every packing site uses its return instead
+  of recomputing the kind from the C type, and `lower_call_args` records the
+  node of such an argument on a TEMP (literal pairs all spell `"0"`, so a value
+  key collided: `None` answered with `False`'s node). `25`'s False/None line
+  was the same shape and closed with it.
+- `23`: `sum(0.5 for _ in range(4))` printed `1.84e19`. `_generator_to_list`
+  appended the yields with `mojo_list_append_double` (bits, NO kinds row) and
+  `mojo_sum_double` with no row converts each slot's IEEE bits numerically. The
+  double and str arms now use the kinded accessors, so the row exists.
+
+Remaining five are the documented live boundaries: arbitrary precision is not
+involved; `06`/`08`/`17` are the dynamic-scalar/`isinstance`-on-a-word family
+(they need the callee to see the tagged word, not only the call site), `31` is
+the function-value ABI for builtins, and `34` is the list-element-evidence
+question (a closure-captured `seen = []` keeps the empty literal's `int64_t`
+record, so its appended strings render through `mojo_repr_list_ints`).

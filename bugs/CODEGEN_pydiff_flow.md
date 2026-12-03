@@ -80,3 +80,14 @@ differ), `25`, `33` (and `23`'s other rows) the dynamic SCALAR kind — a value
 whose Python type is a run-time fact (`n = 10 … n /= 2` joins the local to
 `double`; `x = [x, 1]` after `x` was a str) — the same tagged-scalar
 representation `containers/05` needed, and `29` the int-key/str-key dict domain.
+
+## 2026-12-03: 36 OK / 4 WRONG
+
+- `35` (`print(read_flags())` printed `1`): a `-> bool` body whose arm was a
+  boxed word marked the function `_ret_boxed_word_funcs`, but the declared C
+  return type coerces the arm to `_Bool`, so the caller's `mojo_repr_boxed`
+  read the boolean as a box address. The mark now requires the DECLARED return
+  type to be the word as well.
+- Remaining: `19`/`20` are arbitrary precision, `25` is one C variable holding
+  both an int and a float over its lifetime, `33` is `type(a) == int` for a
+  value whose static type is the ambiguous word.

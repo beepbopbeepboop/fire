@@ -74,3 +74,20 @@ Still open: `21_str_and_repr`, the default-object-repr gap recorded in
 renders the compiler's own AST nodes in `--dump`/`--dump-full`, so it is a
 whole-tree behaviour change that needs its own round and the owner's call on the
 `.ast` baselines.
+
+## 2026-12-03: 40 OK / 1 WRONG (was 39/2 after the params merge)
+
+- `18` (`type(zoo[0]).__name__` said "int" for an `Animal` in a mixed list):
+  the struct-tag fallback passed the WORD instead of the word's TAG to
+  `_mojo_type_name`, so the fallback name was derived from the pointer value
+  and `mojo_word_type_name` declined to it only for a struct word. The word
+  helper `_mojo_type_name_word` is the single answer now (tag, then the word's
+  own kind) and it takes `mojo_read_type_tag_safe(word)`.
+- `24` (`"ann" in team` said False): an untyped `__contains__(self, name)`
+  parameter holds a str POINTER in an `int64_t`, and the str-list membership
+  chose `mojo_list_contains_mixed_int` because the needle's C type is a word.
+  `mojo_list_contains_word` classifies the word at run time (str box /
+  registered str / None box / double box / int) exactly as
+  `mojo_set_contains_word` does, and the word arm uses it.
+- `21` (default object repr) remains: it is the owner's call on the `.ast`
+  baselines (see the doc's own section).
