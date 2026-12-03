@@ -836,6 +836,13 @@ def _gen_stmt_VarDecl(gen, node):
     gen._layout_hint = gimple_solvers.LayoutSolver.HEAP
 
 
+def _dyn_word_locals_add(gen, name: str) -> None:
+    """Record NAME as a word whose runtime kind is unknown (see
+    `_gen_for_list`'s identical mark): its truthiness, stringification and
+    `is None` must ask the runtime, never the raw bits."""
+    gen._dyn_word_locals.add(name)
+
+
 def _track_pointer_actual_type(gen, tname: str, dst: str, v: str, vtype: str,
                                rhs_is_none: bool = False) -> None:
     """When storing a pointer value into an int64_t-declared local (either
@@ -1563,7 +1570,8 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # `_ensure_local` copies every non-temp into a fresh temp, which
             # is exactly the "evaluate the RHS once" snapshot Python takes.
             _pairs = []
-            for _rhs in node.value.elements:
+            _none_tis = []
+            for _ri, _rhs in enumerate(node.value.elements):
                 if gen._is_none_literal(_rhs):
                     # `x, y, z = (0, "", None)`: the None slot binds the
                     # shared None BOX — the same value a single `z = None`
@@ -1573,6 +1581,7 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                     # `0` (containers/23).
                     _pairs.append(('int64_t', gen._call_expr(
                         'int64_t', 'mojo_box_none', [])))
+                    _none_tis.append(_ri)
                     continue
                 _et, _ev = gen.lower_expr(_rhs)
                 _ev = gen._ensure_local(_et, _ev)
@@ -1581,6 +1590,15 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 gen._assign_target(targets[_ti],
                                    _as_str(_pairs[_ti][0]),
                                    _as_str(_pairs[_ti][1]))
+                # The None-bound target is a WORD whose runtime kind is a
+                # box, so it is truthy-unknown, not an integer: `in_str = None`
+                # in `parts, buf, in_str, depth = [], [], None, 0` is a real
+                # shape, and `if in_str:` read the box's ADDRESS as True —
+                # the string splitter then never left its "inside a string"
+                # state and `containers/14`'s input was never split
+                # (test_gimple_runner's gimple_erase_slot_holding_a_string).
+                if _ti in _none_tis and isinstance(targets[_ti], gimple_ctypes.IdentExpr):
+                    _dyn_word_locals_add(gen, _as_str(targets[_ti].name))
         else:
             # RHS is a single iterable — lower it, then index each element
             vtype, v = gen.lower_expr(node.value)
