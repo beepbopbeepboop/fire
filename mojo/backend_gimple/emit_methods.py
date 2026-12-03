@@ -2759,8 +2759,15 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
     # already answered, and this file's own field-name coincidence must
     # not redirect them (the callable-field arm's own gate).
     if (gimple_ctypes.TypeLattice.is_int_word(ot) and len(node.args) <= 8 and not node.kwargs
-            and _as_str(getattr(gen, '_current_filename', '') or '').endswith('.py')
-            and gen._is_dyn_word(node.func.obj, ov)):
+            and _as_str(getattr(gen, '_current_filename', '') or '').endswith('.py')):
+        # A dyn word by NAME (`_is_dyn_word`) OR a word of unknown kind that
+        # reached here because no specific arm claimed the call — a `d[k]`
+        # read, a list slot, a call result. Those are words too, and "return
+        # the receiver" (the stub below) is never Python's answer for a method
+        # call: `players["ann"].win()` answered the Player POINTER and the
+        # method's mutation never happened (classes/15). Asking the runtime's
+        # per-tag class table is the only lowering that can be right, and a
+        # word that is not an object raises the AttributeError CPython raises.
         _dynm_obj = gen._to_int64(ot, ov)
         _dynm_vp = gen._cast('void *', _dynm_obj)
         _dynm_fn = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
