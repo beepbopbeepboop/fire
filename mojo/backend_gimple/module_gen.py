@@ -23501,8 +23501,12 @@ def gen_module_impl(self, stmts: list):
         parts.append("{")
         parts.append("  char *n = _mojo_type_name (mojo_read_type_tag_safe (word));")
         parts.append("  if (strcmp (n, \"int\") != 0) return n;")
-        parts.append("  if (mojo_word_is_text (word)) return \"str\";")
-        parts.append("  return \"int\";")
+        # The word's own kind: a bool box is "bool", the None box
+        # "NoneType", a double box "float", a container/str word its own
+        # name. Reading the tag first is what keeps an INSTANCE's class name
+        # (`_mojo_type_name` above); the helper covers every non-struct word
+        # (`funcs/34` collects the type names of 0 / "" / False).
+        parts.append("  return mojo_box_kind_name (word);")
         parts.append("}")
         parts.append('')
     _gmp_emit_imported_toplevel_decls(self, all_modules_to_declare, our_mod, parts)

@@ -19694,6 +19694,35 @@ float  mojo_div_float(float a, float b)    { if (b == 0.0f) mojo_raise_zero_divi
  * a value, where the call site cannot see the callee's parameter types:
  * `twice(lambda s: s + "!", "hi")` handed the lambda's `char *` parameter
  * the box's address and printed `!!` (funcs/31). */
+/* `type(w).__name__` for a word of unknown kind: the name of what the word
+ * HOLDS, by the runtime's own discriminators. The generated
+ * `_mojo_type_name_word` asks this after the struct-tag path has declined, so
+ * a box's MAGIC field can no longer be read as a type tag: `type(False)`
+ * said "int" (`funcs/34` collects the type names of 0 / "" / False). The
+ * strings are static; the caller never owns them. */
+char *mojo_box_kind_name(int64_t w)
+{
+    if (mojo_is_boxed(w)) {
+        switch (((MojoBox *)(intptr_t)w)->kind) {
+            case 'n': return (char *)"NoneType";
+            case 'b': return (char *)"bool";
+            case 'd': return (char *)"float";
+            case 'p': return (char *)"str";
+            case 's': return (char *)"bytes";
+            case 'l': return (char *)"list";
+            default:  break;   /* 'i', 'v', an id() token: integers */
+        }
+        return (char *)"int";
+    }
+    if (mojo_is_registered_dict(w)) return (char *)"dict";
+    if (mojo_is_registered_set(w)) return (char *)"set";
+    if (mojo_is_registered_bytes(w)) return (char *)"bytes";
+    if (mojo_is_registered_list(w))
+        return mojo_is_tuple((MojoList *)(intptr_t)w) ? (char *)"tuple" : (char *)"list";
+    if (mojo_boxed_is_str(w)) return (char *)"str";
+    return (char *)"int";
+}
+
 int64_t mojo_fnptr_unbox_arg(int64_t w)
 {
     if (!mojo_is_boxed(w)) return w;

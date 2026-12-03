@@ -2469,6 +2469,8 @@ int64_t mojo_abs_int(int64_t a);
 /* One argument of a call through a function value: the payload of a
  * tagged word; see the definition. */
 int64_t mojo_fnptr_unbox_arg(int64_t w);
+/* `type(w).__name__` for a word of unknown kind (static strings). */
+char *mojo_box_kind_name(int64_t w);
 /* `divmod(a, b)` on FLOATS: the pair `(floor(a / b), a - floor(a / b) * b)`
  * with Python's sign rule for the remainder. The integer entry point below
  * reads its arguments as int64_t, so `divmod(17.5, 5)` answered (3, 2)
