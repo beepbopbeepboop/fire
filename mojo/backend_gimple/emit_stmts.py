@@ -3602,7 +3602,17 @@ def _gen_stmt_AugAssignStmt(gen, node):
         # kind into it, so it boxes by kind exactly as the plain-assignment
         # path does. Without this a double result was C-cast into the box
         # slot (`y += 0.5` printed 13 for 13.5, min/float_arith).
-        if ginf.mixed_box_name(gen, tname):
+        # A MODULE-LEVEL name is a struct field with its own declared C type
+        # and its own read path (`_global_dst_ctype`); the box rule is for
+        # locals. Boxing a global's store put a heap word into an int64_t
+        # field the global reader never unboxes (`x = 9; x /= 2; print(x)`
+        # printed the box's address, the
+        # gimple_float_augmented_assignment_widens_a_module_global runner row).
+        _is_mod_global = (
+            tname in gen._global_var_types
+            and (getattr(gen, '_in_toplevel_gen', False)
+                 or tname in getattr(gen, '_func_declared_globals', ())))
+        if not _is_mod_global and ginf.mixed_box_name(gen, tname):
             v, vtype = ginf.box_mixed_store(gen, node.value, vtype, v, tname)
             _bv = gen._cname(tname)
             gen._word_mark_boxed(_bv)

@@ -68,3 +68,14 @@ compiler's own dicts, which is the two-sided change the containers round left
 for an owner-level bootstrap check; the codegen would have to pass the key's
 domain (an int key is an int slot by construction) rather than let the runtime
 guess from the text.
+
+
+`19_repr_containers`'s int-vs-str key domain was APPROVED by the owner
+(2026-12-03) with the explicit "we run the bootstrap after" condition. The
+implementation plan is in this doc: the runtime stops canonicalizing a
+decimal-looking str key into the integer slot, and the codegen passes the key's
+DOMAIN (an int key is an integer slot by construction) through a per-dict
+pending-domain marker before the store/get, so `{1: 'one', '1': 1}` keeps two
+entries while `d[5]` keeps hitting the integer it stored. Every int-keyed
+store/get site (about six) must be converted; a missed site is a silent miss,
+which is why it is its own round with a bootstrap run after.

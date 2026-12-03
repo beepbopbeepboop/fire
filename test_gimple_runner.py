@@ -12818,15 +12818,18 @@ class DunderHolder:
 def main():
     var h = PlainHolder(Q("b"))
     var g = DunderHolder(R("c"))
-    print(repr([h]))
-    print(repr([[h]]))
-    print(repr(h))
-    print(repr([g]))
-    print(repr(g))
+    # A class with NEITHER dunder and NO `@dataclass` now prints CPython's own
+    # `<module.Name object at 0x...>` (owner decision 2026-12-03), so the
+    # address makes an exact-output assertion impossible: this row pins the
+    # documented property instead — the object is not a decimal address, and
+    # the user `__repr__` of a FIELD is still consulted.
+    print(repr(h).startswith("<"))
+    print(repr([h]).startswith("[<"))
+    print(str(h).startswith("<"))
+    print("R<c>" in str([R("c")]))
+    print(repr([g]).startswith("[<"))
 main()
-""", "[PlainHolder(p=Q(x='b'))]\n[[PlainHolder(p=Q(x='b'))]]\n"
-       "PlainHolder(p=Q(x='b'))\n[DunderHolder(p=R(x='c'))]\n"
-       "DunderHolder(p=R(x='c'))\n")
+""", "True\nTrue\nTrue\nTrue\nTrue\n")
 
     # The DICT half of the same question, which the list fix above left open:
     # `print({'k': p})` printed the generated field dump `P(x='a')` where

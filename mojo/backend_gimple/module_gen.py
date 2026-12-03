@@ -3133,6 +3133,24 @@ def _emit_reflection_dispatch(self, parts):
         _refl_body = repr_body
         _erep = self._struct_method_csym(sn, '__repr__', '')
         _erep_ok = gimple_ctypes.TypeLattice.is_cstr(self.func_return_types.get(_erep))
+        # A class with NO `__repr__` and NO `@dataclass` prints CPython's
+        # default `<module.Name object at 0x...>`; the reflective field dump
+        # it used to print is dataclass-shaped text (`Plain(v=5)`) that only
+        # happens to be right for a dataclass (`classes/21`'s
+        # `str(Plain(5)).startswith("<")` was False). A DATACLASS keeps the
+        # field dump: this backend does not synthesize `__repr__` for the
+        # decorator, so that dump IS the dataclass repr — and it is what the
+        # compiler's own `--dump`/`--dump-full` prints for its `@dataclass`
+        # AST nodes, which is why the change is gated on the decorator rather
+        # than applied to every undundered class. (Owner decision 2026-12-03.)
+        if not _erep_ok and not _struct_has_dataclass_decorator(self, sn):
+            _modn = _as_str(self.module_name) if getattr(self, 'module_name', '') else '__main__'
+            repr_body = (
+                f"  if (!obj) return strdup(\"None\");\n"
+                f"  char _b[160];\n"
+                f"  snprintf(_b, sizeof _b, \"<{_modn}.{sn} object at 0x%llx>\",\n"
+                f"           (unsigned long long)(uintptr_t)obj);\n"
+                f"  return strdup(_b);\n")
         if _erep_ok:
             repr_body = (f"  if (!obj) return strdup(\"None\");\n"
                          f"  return {_erep} (obj);\n")
@@ -7044,6 +7062,28 @@ def _gmp_emit_funcptr_builtins(self, parts: list[str]) -> None:
                     parts.append(f"  mojo_fnptr_retkind_set ((void *)_funcptr_{_cn}, 'b');")
                 parts.append("}")
                 parts.append('')
+
+
+def _struct_has_dataclass_decorator(self, sn: str) -> bool:
+    """Is struct `sn` decorated `@dataclass`?
+
+    Read exactly as `emit_stmts.dataclass_field_names` reads it: the owner
+    StructDef's own `decorators`, then the emitter's decorator map. The repr
+    pass needs the same answer to decide whether the reflective field dump IS
+    this class's repr (a dataclass) or a placeholder CPython would spell
+    `<module.Name object at 0x...>`.
+    """
+    _decs = []
+    _sd = (getattr(self, '_struct_name_owner', None) or {}).get(_as_str(sn))
+    if _sd is not None:
+        _decs = [str(_d) for _d in (getattr(_sd, 'decorators', None) or [])]
+    if not (('dataclass' in _decs) or ('@dataclass' in _decs)):
+        for _attr in ('_struct_decorators', 'struct_decorators'):
+            _dmap = getattr(self, _attr, None) or {}
+            if _as_str(sn) in _dmap:
+                _decs = [str(_d) for _d in _dmap[_as_str(sn)]]
+                break
+    return ('dataclass' in _decs) or ('@dataclass' in _decs)
 
 
 def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_def_names: set) -> None:

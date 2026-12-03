@@ -112,3 +112,17 @@ row loses the exact-value pin it exists for ("not a decimal address"). Changing
 it is a deliberate decision about what the compiler's own `--dump` renders for
 a non-dataclass struct, so it stays the owner's call. The worktree change was
 NOT landed; the corpus row remains open.
+
+
+## 2026-12-03 (owner-approved): `21` closed — CPython's default object repr
+
+Owner decision: a class with no `__repr__`/`__str__` and no `@dataclass` prints
+`<module.Name object at 0x...>` (CPython), not the reflective field dump. The
+switch is gated on the `@dataclass` decorator, so the compiler's own `@dataclass`
+AST dumps (and the `.ast` baselines) are untouched; a dataclass keeps the field
+dump, which IS its repr in this backend. `test_gimple_runner.py`'s
+`gimple_struct_field_dump_is_not_an_address` pinned the old dump for undundered
+holders; its classes now print an ADDRESS, so the row asserts the documented
+property (an angle-bracketed object, not a decimal) plus the field `__repr__`
+consulted through a container. Corpus `classes/`: **41 programs, 40 OK / 1 WRONG**
+(`str/repr` of `Point`/`Label`/`Plain` are all right; `39`'s row is unrelated).

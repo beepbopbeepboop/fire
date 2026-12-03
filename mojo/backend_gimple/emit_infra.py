@@ -5393,6 +5393,14 @@ def mixed_scalar_locals(gen) -> set:
     for _n, _ks in kinds.items():
         if len(_ks) > 1 and _n not in annotated:
             mixed.add(_n)
+    # A MODULE-LEVEL name is a struct FIELD, not a local: it has its own
+    # declared C type and its own reader, neither of which knows the box. The
+    # mixed-local rule is the local twin of the parameter rule and stops at
+    # the module boundary (`x = 9; x /= 2; print(x)` at top level printed the
+    # box's address and `y += 0.5` printed 16, the
+    # gimple_float_augmented_assignment_widens_a_module_global row).
+    if getattr(gen, '_in_toplevel_gen', False):
+        mixed = set()
     gen._mixed_scalar_locals = mixed
     return mixed
 
