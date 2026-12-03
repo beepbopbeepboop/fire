@@ -6168,18 +6168,26 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
             gen._free_fresh_container(rv, 'MojoList *')
         return 'MojoList *', t
 
-    # MojoList * + <int word> → mojo_list_concat. The MIRROR of the
-    # `<opaque int64_t> + MojoList *` arm below. The old arm returned the list
-    # unchanged, silently dropping the right operand; adding an integer to a
-    # list is never meaningful, so a list operand makes this a concat of the
-    # word, read as the list it carries at run time.
+    # MojoList * + <int word> → a run-time-dispatched add. The MIRROR of the
+    # `<opaque int64_t> + MojoList *` arm below, and like it this used to emit
+    # a bare `mojo_list_concat`, on the assumption that the word side is
+    # always the list it was inferred to be. That assumption is false for a
+    # value whose static type came from ONE branch: in `sum_nested`
+    # (params/19) the loop element `x` is `MojoList *` only because another
+    # branch passes it to `sum_nested(x)`; the else branch's `x` is an int, and
+    # `mojo_list_concat(total, x)` dereferenced address 1 (SIGSEGV, exit 139).
+    # `mojo_add_words` answers the question the static types cannot — two
+    # registered lists concat, a double box adds as a double, everything else
+    # as integers — and a genuine concat (`path + [fname]`) still gets one.
+    def _concat_or_add(_lt, _lv, _rt, _rv):
+        _w = gen._rt_call('int64_t', 'mojo_add_words',
+                          [gen._to_int64(_lt, _lv), gen._to_int64(_rt, _rv)])
+        _t = gen._cast('MojoList *', _w)
+        _concat_result_kinds(_t, _lv, _rv)
+        return 'MojoList *', _t
+
     if op == '+' and gimple_ctypes.TypeLattice.is_list(lt) and gimple_ctypes.TypeLattice.is_int_word(rt):
-        rcast = gen._coerce_to_type(rt, 'MojoList *', rv)
-        t = gen._rt_call('MojoList *', 'mojo_list_concat', [f"{lv}", f"{rcast}"])
-        if lv in gen._elem_types:
-            _elem_put(gen, t, gen._elem_types[lv])
-        _concat_result_kinds(t, lv, rcast)
-        return 'MojoList *', t
+        return _concat_or_add(lt, lv, rt, rv)
 
     # MojoList * + <pointer-ish> → mojo_list_concat after casting the RHS to
     # MojoList *. Covers polymorphic locals: a name (e.g. `body`) that is a
@@ -6198,21 +6206,19 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         _concat_result_kinds(t, lv, rcast)
         return 'MojoList *', t
 
-    # <opaque int64_t> + MojoList * → mojo_list_concat. The MIRROR of the
-    # two cases above, for when it's the LEFT side whose type was lost:
-    # `path + [fname]` in ast_rewriter.py, where `path` is an untyped
-    # (boxed int64_t) parameter and the right side is a list literal.
-    # Adding a list to an integer is never meaningful arithmetic, so a
-    # MojoList* on either side makes this unambiguously a concat — without
-    # it we emitted a literal `path + _t38`, i.e. pointer arithmetic on a
-    # boxed handle, producing a garbage list that faulted later in
-    # mojo_str_join (A5-BUG.md section 1's bootstrap failure).
+    # <opaque int64_t> + MojoList * → the same run-time-dispatched add. The
+    # MIRROR of the case just above, for when it's the LEFT side whose type
+    # was lost: `path + [fname]` in ast_rewriter.py, where `path` is an
+    # untyped (boxed int64_t) parameter and the right side is a list literal.
+    # Without this arm we emitted a literal `path + _t38`, i.e. pointer
+    # arithmetic on a boxed handle, producing a garbage list that faulted later
+    # in mojo_str_join (A5-BUG.md section 1's bootstrap failure) — so the
+    # comment used to conclude "a MojoList* on either side makes this
+    # unambiguously a concat". It does not: a statically-list operand can be an
+    # int at run time (params/19), and `mojo_add_words` answers BOTH shapes by
+    # the operands' real kinds.
     if op == '+' and gimple_ctypes.TypeLattice.is_list(rt) and gimple_ctypes.TypeLattice.is_int_word_or_voidp(lt):
-        lcast = gen._coerce_to_type(lt, 'MojoList *', lv)
-        t = gen._rt_call('MojoList *', 'mojo_list_concat', [f"{lcast}", f"{rv}"])
-        if rv in gen._elem_types:
-            _elem_put(gen, t, gen._elem_types[rv])
-        return 'MojoList *', t
+        return _concat_or_add(lt, lv, rt, rv)
 
     # MojoStr + MojoStr → mojo_str_concat
     if op == '+' and gimple_ctypes.TypeLattice.is_str(lt) and gimple_ctypes.TypeLattice.is_str(rt):
