@@ -2863,7 +2863,19 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # (see BUG-2026-044).  Keyed by field name (not variable name)
             # since that's what _lower_MemberExpr looks up.
             if gimple_ctypes.TypeLattice.is_list(field_type) and v in gen._elem_types:
-                gen._field_elem_types.setdefault(struct_name, {})[node.target.member] = gen._elem_types[v]
+                # Never DOWNGRADE a field's element type to the "no answer"
+                # word: a parameter's own `_elem_types` entry is often just
+                # `int64_t` (the storage default), and letting it overwrite a
+                # real STRUCT element type recorded from the constructor's own
+                # call sites made `self.children` lose `Node *` and every read
+                # of it an untyped word — the recursive-method walk in
+                # `classes/39` then dispatched every call at run time.
+                _fld_new_el = gen._elem_types[v]
+                _fld_old_el = gen._field_elem_types.get(struct_name, {}).get(node.target.member)
+                if not (gimple_ctypes.TypeLattice.is_word(_fld_new_el)
+                        and gimple_ctypes.TypeLattice.ends_in_star(_fld_old_el)
+                        and not gimple_ctypes.TypeLattice.is_cstr(_fld_old_el)):
+                    gen._field_elem_types.setdefault(struct_name, {})[node.target.member] = _fld_new_el
                 # Also store the dict value type for list-of-dicts fields
                 # so f.scopes[0]["key"] dispatches to mojo_dict_get_str
                 # instead of mojo_dict_get_int.

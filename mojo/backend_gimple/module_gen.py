@@ -8965,10 +8965,30 @@ def _gmp_register_struct_fields(self, stmts: list, _xf_own_ctor_params: dict, al
                             pm[pname] = self._resolve_type(ptype)
                         elif pname in _defaults:
                             _dv = _defaults[pname]
+                            # A CONTAINER literal at the call sites is
+                            # stronger evidence than a default that is not a
+                            # scalar literal: `def __init__(self, children=
+                            # None): self.children = children` called as
+                            # `Node("root", [Node(...)])` is a list field, and
+                            # the `int64_t` this arm used to answer made every
+                            # read of it a WORD — so `for c in self.children:`
+                            # fell to the runtime's per-container-shape
+                            # dispatch and read the list as a file path
+                            # (classes/39: `c.count()` answered by the string
+                            # stub, recursive total 1 instead of 6). Scoped to
+                            # a container ctype: a `None` default beside a
+                            # string/int argument is the mixed-field case the
+                            # `_pv_*` passes own, and must not be decided
+                            # here.
+                            _dv_ev = (_ctor_param_evidence(
+                                self, s.name, pname, _xf_own_ctor_params)
+                                if _as_str(method.name) == '__init__' else '')
                             if isinstance(_dv, StringLiteral):
                                 pm[pname] = 'char *'
                             elif isinstance(_dv, BoolLiteral):
                                 pm[pname] = '_Bool'
+                            elif _dv_ev and _gmi_is_ctor_container_ctype(_dv_ev):
+                                pm[pname] = _dv_ev
                             else:
                                 pm[pname] = 'int64_t'
                         # Literal evidence, from this module's own call
@@ -9713,6 +9733,73 @@ def _gmp_ctor_init_param_fields(self, stmts: list, _ctor_init_methods: dict, _ct
                 # pass). Same composite-string-key convention this codebase
                 # already uses elsewhere.
                 self._ctor_lit_param_types[_cs_name2 + '::' + _pname] = _kind
+
+    # A LIST LITERAL argument also proves what the container HOLDS. The
+    # element type is the only thing a field assigned from that parameter can
+    # be read by: without it `for c in self.children:` over a `List[Node]`
+    # parameter has no element type at all, so the loop falls to the runtime's
+    # per-container-shape dispatch and reads the MojoList as a FILE PATH
+    # (`mojo_file_lines`) and each element as a `char *` — `classes/39`'s
+    # `c.count()` was then answered by the STRING method stub and the
+    # recursive total came back 1 instead of 6.
+    #
+    # Collected HERE (the pass that has the call sites) and APPLIED by
+    # `_gmp_register_struct_fields` (the pass that types the fields), because
+    # this one runs first and has no field table to write into yet. Per
+    # `<struct>::<param>`, first-wins with a unanimity veto — the same
+    # bookkeeping the container KIND above uses.
+    _ctle_elems: dict = {}
+    _ctle_conflict: dict = {}
+    for _ctle_cn in _ctor_init_params:
+        for _ctle_call in _ctor_calls:
+            if not isinstance(_ctle_call.func, IdentExpr):
+                continue
+            if _as_str(_ctle_call.func.name) != _ctle_cn:
+                continue
+            _ctle_pn = _ctor_init_params[_ctle_cn]
+            for _ctle_i, _ctle_a in enumerate(_ctle_call.args):
+                if _ctle_i >= len(_ctle_pn):
+                    break
+                if not isinstance(_ctle_a, (ListExpr, TupleExpr, SetExpr)):
+                    continue
+                _ctle_el = ''
+                try:
+                    _ctle_el = _as_str(self._infer_list_elem_type(_ctle_a.elements))
+                except Exception:
+                    _ctle_el = ''
+                if not _ctle_el or gimple_ctypes.TypeLattice.is_word(_ctle_el):
+                    continue
+                _ctle_k = _ctle_cn + '::' + _as_str(_ctle_pn[_ctle_i])
+                _ctle_prev = _ctle_elems.get(_ctle_k, '')
+                if not _ctle_prev:
+                    _ctle_elems[_ctle_k] = _ctle_el
+                elif _ctle_prev != _ctle_el:
+                    _ctle_conflict[_ctle_k] = True
+    for _ctle_ck in _ctle_conflict:
+        _ctle_elems.pop(_ctle_ck, None)
+    self._ctor_list_elem_params = _ctle_elems
+    # ...and map it onto the FIELD the constructor assigns that parameter to.
+    # This pass runs AFTER `_gmp_register_struct_fields` (so the field table is
+    # final, which is what the parameter itself is typed from in that pass) and
+    # BEFORE any function body is generated (so every `self.<f>` read sees it).
+    if _ctle_elems:
+        import mojo.backend_gimple.emit_infra as _ctle_ei
+        for _ctle_cn2 in _ctor_init_params:
+            _ctle_init2 = _ctor_init_methods.get(_ctle_cn2)
+            if _ctle_init2 is None:
+                continue
+            _ctle_found: list = []
+            _ctle_ei._self_field_stores(_ctle_init2.body, _ctle_found)
+            for _ctle_pair in _ctle_found:
+                _ctle_fname = _as_str(_ctle_pair[0])
+                _ctle_v = _ctle_pair[1]
+                if not isinstance(_ctle_v, IdentExpr):
+                    continue
+                _ctle_el2 = _as_str(_ctle_elems.get(
+                    _ctle_cn2 + '::' + _as_str(_ctle_v.name), ''))
+                if not _ctle_el2:
+                    continue
+                self._field_elem_types.setdefault(_ctle_cn2, {})[_ctle_fname] = _ctle_el2
 
 
 def _gmp_apply_gimplegen_sigs(self, _gg_sigs) -> None:
