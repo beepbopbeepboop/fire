@@ -6812,6 +6812,29 @@ def _gmp_emit_funcptr_builtins(self, parts: list[str]) -> None:
                     parts.append(f"static void * _funcptr_{c_name} = (void *){_funcptr_target(c_name)};")
                 self._emitted_funcptr_builtins.add(c_name)
             parts.append('')
+            # Which of these callables return a Python BOOL: a fnptr call's
+            # C ABI returns one int64_t, so a bool came back as the plain 0/1
+            # word and printed `0`/`1` (`twice(lambda b: not b, False)`
+            # printed 0, funcs/31). The kind is recorded once, at module init,
+            # because the call site that matters may be a FORWARDING call
+            # (`f(f(x))` inside `twice`, where `f` is a parameter) that cannot
+            # see the callee at all. `mojo_fpret` in the call helpers boxes
+            # exactly the registered kinds; an unregistered callable keeps
+            # today's plain-word behaviour.
+            _rk_bool = []
+            for c_name in _new_names:
+                _cn = _as_str(c_name)
+                if self.func_return_types.get(_cn) and \
+                        gimple_ctypes.TypeLattice.is_bool(self.func_return_types.get(_cn)):
+                    _rk_bool.append(_cn)
+            if _rk_bool:
+                _rk_sym = _ctor_sym(self, '__mojo_register_fnret')
+                parts.append(f"void {_rk_sym} (void) __attribute__((constructor, used));")
+                parts.append(f"void {_rk_sym} (void) {{")
+                for _cn in _rk_bool:
+                    parts.append(f"  mojo_fnptr_retkind_set ((void *)_funcptr_{_cn}, 'b');")
+                parts.append("}")
+                parts.append('')
 
 
 def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_def_names: set) -> None:

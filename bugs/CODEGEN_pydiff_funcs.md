@@ -229,7 +229,7 @@ Corpus `funcs/`: **40 programs, 38 OK / 2 WRONG** (`08`, `31`; `34` closed below
   updated. Its remaining line: `False` crosses `for_each` -> `callback` ->
   `type(x)`, and `callback` is a runtime function VALUE whose parameter's kind
   no call site can see, so the box is unboxed at that boundary.
-- `08` (partial): a dict literal keeps each LITERAL key's callable return type
+- `08` (closed later by the fnptr return kind, below): a dict literal keeps each LITERAL key's callable return type
   (`_dict_key_callable_ret`, read by the subscript-callee gate), so
   `table["is_empty"]("")` prints `True`; the container-wide table is
   unanimous-or-nothing and this table holds five kinds. The remaining line
@@ -255,3 +255,31 @@ first-class callable's result kind does not cross `mojo_fnptr_call_N`, so a
 value has no entry to read (`08`'s loop-variable line). Landing it means
 registering each callable's return kind and having the helpers box the result,
 with every consumer of an indirect call's result taught to read a box.
+
+## 2026-12-03 (final): `31` and `08` closed — a callable's RETURN kind crosses the fnptr ABI
+
+Corpus `funcs/`: **40 programs, 40 OK**.
+
+`twice(lambda b: not b, False)` printed `0` and `table[key](...)` for a
+run-time key printed `1`: a fnptr call's C ABI is one int64_t in and out, so a
+callee returning a Python bool handed back the plain 0/1 word, and a call site
+that is a FORWARDING call (`f(f(x))` inside `twice`) cannot see the callee at
+all. The kind is now recorded where the callable VALUE is built and read where
+it is called:
+
+- `runtime`: `mojo_fnptr_retkind_set/of` (keyed by the function pointer, a
+  bound method's inner function included) and `mojo_fpret(fp, r)`, which boxes
+  a result whose registered kind is `'b'` (`mojo_box_from_bool`). All 35 return
+  paths of the `mojo_fnptr_call_0..8` family go through it. An UNREGISTERED
+  callable keeps the old plain-word behaviour, so nothing changes for a call
+  the compile knows nothing about.
+- `module_gen`: the `_funcptr_` statics' own pass emits a module constructor
+  that registers every callable whose compiled return type is `_Bool`
+  (`mojo_fnptr_retkind_set`), which is the only point by which every lifted
+  body's return type is known.
+- `emit_calls`: a call whose call site KNOWS the callee returns a bool unboxes
+  the result back to 0/1 (`mojo_box_int`) and keeps returning `_Bool`, so
+  every existing bool consumer — print's cast, `map`/`filter`'s verdict, a
+  list's `_Bool` element repr — sees exactly what it saw before; only the
+  unknown-kinded forwarding call keeps the box. That unbox is what kept
+  funcs/06, 16 and 17 green when the runtime started boxing.

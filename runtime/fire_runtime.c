@@ -20034,6 +20034,47 @@ char *mojo_box_kind_name(int64_t w)
     return (char *)"int";
 }
 
+/* The return KIND of a first-class callable, keyed by its function pointer
+ * (see fire_runtime.h's `mojo_fpret`). The codegen registers only the kinds
+ * with no int64_t spelling, at the point the VALUE is materialized. A linear
+ * scan over a small static table: a program's callable values number in the
+ * dozens, and this is read once per indirect call. */
+typedef struct { void *fp; char kind; } _FnRetKind;
+static _FnRetKind _fp_retkind[1024];
+static int _fp_retkind_n = 0;
+
+void mojo_fnptr_retkind_set(void *fp, char kind)
+{
+    if (!fp) return;
+    for (int i = 0; i < _fp_retkind_n; i++) {
+        if (_fp_retkind[i].fp == fp) { _fp_retkind[i].kind = kind; return; }
+    }
+    if (_fp_retkind_n < (int)(sizeof _fp_retkind / sizeof _fp_retkind[0])) {
+        _fp_retkind[_fp_retkind_n].fp = fp;
+        _fp_retkind[_fp_retkind_n].kind = kind;
+        _fp_retkind_n++;
+    }
+}
+
+int64_t mojo_fpret(void *fp, int64_t r)
+{
+    /* A callee whose declared return kind is a bool hands back 0/1; the box
+     * is what keeps True/False through the caller's print/str. */
+    if (mojo_fnptr_retkind_of(fp) == 'b') return mojo_box_from_bool(r != 0);
+    return r;
+}
+
+char mojo_fnptr_retkind_of(void *fp)
+{
+    /* A bound method's callable is its own object; ask the function it wraps
+     * as well, which is what the materialization site registered. */
+    if (fp && mojo_is_bound_method(fp)) fp = ((MojoBoundMethod *)fp)->fn;
+    if (!fp) return 0;
+    for (int i = 0; i < _fp_retkind_n; i++)
+        if (_fp_retkind[i].fp == fp) return _fp_retkind[i].kind;
+    return 0;
+}
+
 int64_t mojo_fnptr_unbox_arg(int64_t w)
 {
     if (!mojo_is_boxed(w)) return w;

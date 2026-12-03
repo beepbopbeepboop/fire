@@ -12071,6 +12071,15 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
                            [('void *', fp_void)] + [('int64_t', w) for w in widened[:4]])
         return 'double', t
     raw_t = gen._rt_call('int64_t', helper, call_args)
+    if gimple_ctypes.TypeLattice.is_bool(ret_type):
+        # A callee this call site KNOWS returns a bool: `mojo_fpret` may have
+        # boxed it (the runtime cannot tell a typed call site from a
+        # forwarding one), and every consumer of a `_Bool` value here expects
+        # the plain 0/1 word — the print arm CASTS it, so a box would read as
+        # its non-null address and a False printed True (funcs/06, funcs/16,
+        # funcs/17 regressed before this). Unbox, keeping the old contract.
+        _unb = gen._rt_call('int64_t', 'mojo_box_int', [f"{raw_t}"])
+        return '_Bool', gen._cast('_Bool', _unb)
     if gimple_ctypes.TypeLattice.is_word(ret_type):
         if _as_str(fp_raw) in getattr(gen, '_callable_tagged', ()):
             # Stage 5c: the callee's lifted body returns a scalar beside None,
