@@ -9381,6 +9381,75 @@ def root_cas_hash_call(parts) -> str:
 
     _run_isolated(lambda: test_inherited_method_line_directive_names_its_own_module(), 'test_inherited_method_line_directive_names_its_own_module (line 6807)')
 
+    def test_imported_issubclass_operand_is_not_inferred_a_container():
+        """`issubclass(cls, X)`'s FIRST argument is a class, so a body that
+        also iterates it must not type the parameter `MojoList *`.
+
+        Measured on Lib/enum.py's `verify.__call__(self, enumeration)`, whose
+        body is `issubclass(enumeration, Flag)`,
+        `enumeration.__members__...items()` and `set(e.value for e in
+        enumeration)`: compiled as an ENTRY the parameter came out `int64_t`
+        and the module compiled; compiled as an IMPORTED module the same body
+        typed it `MojoList *` and enum.py was REFUSED with `issubclass()
+        argument 'enumeration' is not a class (statically typed MojoList *)`.
+        That refusal is what kept every closure containing enum.py
+        (contextlib's among them) from compiling.
+
+        `_infer_param_types` now leaves an `issubclass(param, ...)` first
+        argument the kind-neutral word — the same rule it already had for
+        `isinstance(param, ...)` (a polymorphic parameter stays int64_t).
+
+        The two-file shape is the point: the sibling is compiled through the
+        imported-module (temp_gen) path, which is where the inference fired.
+        """
+        global _PASS, _FAIL
+        name = "imported_issubclass_arg_is_not_inferred_a_container"
+        with tempfile.TemporaryDirectory() as wd:
+            shapes = ("class Base:\n"
+                      "    pass\n"
+                      "\n"
+                      "class Derived(Base):\n"
+                      "    pass\n"
+                      "\n"
+                      "def check(cls):\n"
+                      "    total = 0\n"
+                      "    for e in cls:\n"
+                      "        total += 1\n"
+                      "    return issubclass(cls, Base)\n")
+            open(os.path.join(wd, 'issubclass_shapes.py'), 'w').write(shapes)
+            entry = os.path.join(wd, 'issubclass_entry.py')
+            main = ("import issubclass_shapes\n"
+                    "print(issubclass_shapes.check(issubclass_shapes.Derived))\n")
+            open(entry, 'w').write(main)
+            try:
+                c_src = compile_to_gimple(main, do_imports=True,
+                                          filename=entry)
+            except Exception as e:
+                print(f"FAIL  {name}: the compiler raised: {e}")
+                _FAIL += 1
+                return
+        problems = []
+        _errs = [l for l in c_src.splitlines()
+                 if l.startswith('# ERROR: compiling imported module')]
+        if _errs:
+            problems.append('an imported module was refused: ' +
+                            _errs[0][:160])
+        if 'MojoList * cls' in c_src:
+            problems.append('the issubclass operand was typed MojoList *')
+        if '(int64_t cls)' not in c_src:
+            problems.append('the operand did not keep the kind-neutral word '
+                            '(no `int64_t cls` in the emitted signature)')
+        if problems:
+            print(f"FAIL  {name}:")
+            for p in problems:
+                print(f"      {p}")
+            _FAIL += 1
+            return
+        print(f"PASS  {name}")
+        _PASS += 1
+
+    _run_isolated(lambda: test_imported_issubclass_operand_is_not_inferred_a_container(), 'test_imported_issubclass_operand_is_not_inferred_a_container (line 6808)')
+
     def test_conflicting_callsite_yield_kind_refused_not_miscompiled():
         """A generator has ONE fixed C value-slot, so a generator that
         YIELDS a parameter whose call sites do not all pass the same

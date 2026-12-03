@@ -1368,6 +1368,34 @@ def _infer_param_types(gen, func: gimple_ctypes.FunctionDef,
             if is_polymorphic:
                 continue  # leave as int64_t (default for unannotated)
 
+            # ...and the same for `issubclass(param, X)`'s FIRST argument: by
+            # the language's own contract that operand is a CLASS (or a tuple
+            # of classes), never an element-typed container. A body that
+            # iterates it (`for e in cls:` — enum.py's `set(e.value for e in
+            # enumeration)`) or subscripts it therefore does not make it a
+            # list: the caller passes a class word and the class table is what
+            # answers for it.
+            #
+            # Measured: enum.py's `verify.__call__(self, enumeration)` does
+            # `issubclass(enumeration, Flag)`, `enumeration.__members__...items()`
+            # and `set(e.value for e in enumeration)`. As an ENTRY module the
+            # parameter came out `int64_t` and the module compiled; as an
+            # IMPORTED module the same body typed it `MojoList *` and the
+            # module was refused with `issubclass() argument 'enumeration' is
+            # not a class (statically typed MojoList *)` — which is what kept
+            # every closure containing enum.py (contextlib's among them) from
+            # compiling. The two paths run the same inference; this rule makes
+            # the answer the same one the language requires, instead of
+            # whichever of the two the pass ordering happened to produce.
+            is_class_arg = False
+            for _fc in function_calls:
+                _fcp = _as_str(_fc).split(_FC_SEP)
+                if _fcp[0] == 'issubclass' and int(_fcp[1]) == 0:
+                    is_class_arg = True
+                    break
+            if is_class_arg:
+                continue  # leave as int64_t (the kind-neutral class word)
+
             # `param.decode(...)` / `param.hex()` anywhere in the body is
             # unambiguous "param is bytes" — no str/list/dict method shares
             # those names. Wins over every other signal (subscript / `in` /

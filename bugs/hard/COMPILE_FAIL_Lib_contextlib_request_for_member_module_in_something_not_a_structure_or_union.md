@@ -1,3 +1,113 @@
+## 2026-12-03 — `enum.py` as an IMPORTED module: `issubclass`'s first operand is a class, not a container
+
+The fifth entry's next-wall #2, first half. One rule in
+`mojo/middle/infra_infer.py`; no other file changed.
+
+### The wall, and where it actually came from
+
+The `pprint` link build reported
+
+    # ERROR: compiling imported module 'enum' — issubclass() argument
+    'enumeration' is not a class (statically typed MojoList *)
+
+while `enum.py` compiled as an ENTRY (3 MB of C). The refusal is
+`emit_calls._issubclass_refuse_known_nonclass` firing on the operand's static
+C type (`MojoList *`), and the site is enum.py:1940 —
+`verify.__call__(self, enumeration)`, whose body is `issubclass(enumeration,
+Flag)`, `enumeration.__members__...items()` and `set(e.value for e in
+enumeration)`.
+
+Measured with a one-line instrumentation of `gen._inferred_param_types` at
+that site, the two pipelines disagreed about the SAME function and body:
+
+| path | `_inferred_param_types['verify___call__']` |
+|---|---|
+| entry | `{'self': 'verify *'}` → `enumeration` stays `int64_t`, module compiles |
+| imported (temp_gen) | `{'self': 'verify *', 'enumeration': 'MojoList *'}` → refused |
+
+So this was never "the temp_gen lacks the entry pipeline's class state": it
+was an inference answer that depended on pass ordering. The body's iteration
+evidence (`set(e.value for e in enumeration)`) reached the signature in the
+imported path only, and a container-typed operand can never be the class word
+`issubclass` needs.
+
+### The fix
+
+`_infer_param_types` now leaves a parameter passed as the FIRST argument of
+`issubclass(...)` the kind-neutral `int64_t` — the same rule, 40 lines above,
+that already keeps an `isinstance(param, ...)` operand polymorphic. The
+justification is the language's: `issubclass`'s first operand IS a class (or a
+tuple of classes), never an element-typed container, so iteration/subscript
+evidence about that name is not evidence about its C type, and the runtime
+class table answers for whatever word arrives.
+
+### Measured
+
+* Cheap repro (`/tmp/enumtest`: a copy of `enum.py` beside a two-line
+  `import enum` entry, so the sibling is compiled through the temp_gen path
+  without dragging in enum's whole closure — 2.9 s):
+
+      before: # ERROR: compiling imported module 'enum' — issubclass() argument
+              'enumeration' is not a class (statically typed MojoList *)
+      after:  ci = 2,796,353 B, cpp = 0 B, 0 module errors
+
+  (`compile_to_gimple` alone refuses this entry with "20 C++20-coroutine
+  generator symbol(s) ... whose definitions are in a companion .cpp" — enum's
+  `Flag.__iter_member` generators — so the measurement uses
+  `compile_to_gimple_with_cpp`; that is the single-.ci limit, not enum's
+  error.)
+
+* `fire.py build Lib/pprint.py`: the `enum` line is GONE from the report.
+  What remains there is every module's OWN refusal (measured standalone as
+  entries, so none of them is an import-path bug):
+
+      statistics         constructing LinearRegression with keyword or wrong-arity arguments;
+                         the compiled path lowers namedtuple LinearRegression only (entry too)
+      urllib.parse       generator function(s) _generate_unquoted_parts (entry too)
+      signal             decorator '_wraps' on 'pthread_sigmask' is inside a module-level block (entry too)
+      email.*            polymorphic struct receiver, 3-arg type(), tagged/container mix
+      typing             'StructDef' object has no attribute 'body'
+      tarfile            cannot coerce MojoBytes * to MojoList * (tarfile.py:563)
+      ipaddress          the cpp companion shapes (std::function cast, address_class arity)
+
+  No binary is produced (those walls plus the cpp shapes).
+
+* Per-module entry table (in-process, this tree): `enum` 3,010,015 B,
+  `quopri` 297,833, `re/__init__.py` 241,531, `unittest/loader.py` 368,951,
+  `os.py` ci 369,563 + cpp 40,844, `ipaddress.py` ci 2,211,041 + cpp 34,040,
+  `pprint.py` 427,676 — all COMPILED, same verdicts as the fourth/fifth
+  entries (the byte counts drift with the concurrent lanes' commits).
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile mojo/middle/infra_infer.py test_gimple.py      -> OK
+    python3 test_gimple.py                          -> 481 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    compile_to_gimple(<infra_infer.py>) (self-host proxy) -> 3,906,676 B
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function` (`mojo_list_get_boxed=2`,
+want 1), unchanged from the second entry's measurement.
+
+New regression case: `test_gimple.py::imported_issubclass_arg_is_not_inferred_a_container`
+— a sibling `issubclass_shapes.py` (`def check(cls)` that iterates `cls` and
+returns `issubclass(cls, Base)`) imported by a two-line entry, compiled through
+the imported-module path; asserts no `# ERROR: compiling imported module`, no
+`MojoList * cls`, and that the emitted signature kept `int64_t cls`.
+
+### Next wall
+
+The import-path class of wall is now empty for this closure: every remaining
+`# ERROR` line names a module whose OWN body refuses as an entry, and they are
+one-wall-each rather than shared — `namedtuple(...)` (statistics, ssl,
+selectors, unittest.util; all `COMPILE_FAIL_collections___init__`),
+`typing`'s `StructDef.body`, `email.*`, `tarfile`'s bytes/list, `signal`'s
+module-level `_wraps` (`COMPILE_FAIL_decorator_application_dropped`), and the
+`ipaddress` cpp companions. The shortest of those to close next is
+`statistics`' namedtuple-with-keyword-arguments construction, which is the same
+`namedtuple` wall five modules share.
+
 ## 2026-12-02 (fifth session) — `pprint`'s `next_ent`/`ent` copy: the tagged-name rule claimed a box for a plain list iterator
 
 The fourth entry's (1). One predicate changed, in `emit_infra.tagged_next_bind_name`.
