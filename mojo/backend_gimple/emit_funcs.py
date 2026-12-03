@@ -2417,6 +2417,44 @@ def _local_def_pts(gen, bare_name: str) -> list | None:
     return pts
 
 
+def _module_relative_alias_qualifier(gen) -> str:
+    """The basename-derived qualifier a RELATIVE import of this unit's file
+    computes — the second spelling one file's committed signature must be
+    readable under.
+
+    When this unit is compiled under a RELATIVE module name
+    (`.parser._regexes`, produced by `from .parser._regexes import ...` in a
+    module of the parent package), `_func_qualifier` spells its own emitted
+    symbol prefix `parser__regexes`; a sibling in the SAME directory that
+    imports it as `from ._regexes import ...` derives `_regexes` from its own
+    import string (`module_shared._register_sym`'s `_qual`). Both name one
+    file. Without a second key the sibling's `_imported_def_pts` misses the
+    committed entry, the extern keeps the text scan's erased `int64_t`
+    parameters while the symbol suffix came from the definer's refined list —
+    measured as the c-analyzer's
+    `parser__regexes__ind_0f1876: conflicting types ... have
+    'char *(int64_t, int64_t, char *)'` against the definition's
+    `char *(char *, int64_t, char *)`, plus `passing argument 1 ... makes
+    integer from pointer`.
+
+    `module_loader.module_name_for_path` answers the file's basename for
+    either spelling, so `module_qualifier` of that is the shared identity.
+    Only RELATIVE-named units need the alias: an absolute module name already
+    matches what its importers derive. Returns '' when there is no alias."""
+    name = _as_str(getattr(gen, 'module_name', '') or '')
+    if not name.startswith('.') or not name.strip('.'):
+        return ''
+    path = _as_str(getattr(gen, '_current_filename', '') or '')
+    if not path:
+        return ''
+    try:
+        import module_loader as _ml_alias
+        from mojo.middle.module_shared import module_qualifier
+        return module_qualifier(_ml_alias.module_name_for_path(path))
+    except Exception:
+        return ''
+
+
 def _record_home_def_pts(gen, bare_name: str, pts: list) -> None:
     """Publish `bare_name`'s DEFINITION-side parameter ctypes into the
     whole-program-shared `_home_def_param_types` store, under the qualifier
@@ -2490,6 +2528,13 @@ def _record_home_def_pts(gen, bare_name: str, pts: list) -> None:
     key = _pair_key(_func_qualifier(gen, bare_name), bare_name)
     if key not in store:
         store[key] = list(pts)
+    # The same file under the basename spelling a sibling's relative import
+    # derives — see `_module_relative_alias_qualifier`.
+    _alias_q = _module_relative_alias_qualifier(gen)
+    if _alias_q:
+        _akey = _pair_key(_alias_q, bare_name)
+        if _akey not in store:
+            store[_akey] = list(pts)
 
 
 def _commit_home_def_pts(gen, node) -> list:
@@ -2553,6 +2598,14 @@ def _commit_home_def_pts(gen, node) -> list:
     key = _pair_key(_func_qualifier(gen, node.name), node.name)
     store[key] = list(sig)
     gen._home_def_pts_committed.add(key)
+    # The basename spelling a sibling's relative import of this same file
+    # derives (`from ._regexes import ...`); the commit is authoritative for
+    # both keys, exactly like the primary one.
+    _alias_q = _module_relative_alias_qualifier(gen)
+    if _alias_q:
+        _akey = _pair_key(_alias_q, node.name)
+        store[_akey] = list(sig)
+        gen._home_def_pts_committed.add(_akey)
     return sig
 
 

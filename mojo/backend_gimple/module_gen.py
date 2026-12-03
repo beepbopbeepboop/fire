@@ -10241,6 +10241,65 @@ def _gmp_selfhost_ast_layouts(self, _is_selfhost_file: bool) -> None:
         self.struct_boxed_fields['MemberExpr'] = {'obj'}
 
 
+def _gmp_pre_register_inline_module_names(self, stmts=None) -> None:
+    """Give every imported module ONE canonical compiled name, for every
+    spelling an importer can derive, BEFORE any imported module compiles.
+
+    The compile loop is in sorted order, so an importer that runs earlier
+    than the defining module's own turn derives the file's basename
+    (`_regexes`, from `module_loader.module_name_for_path`) while a later
+    importer finds `_inline_module_qualifiers` already populated with the
+    compiled spelling (`.sub._regexes`) and uses that. The two halves of one
+    symbol then disagree: `pkg/info.py`'s `from .sub._regexes import X`
+    emitted an extern for `_regexes__mojo_global_get_X` while the definer
+    emitted `_sub__regexes__mojo_global_get_X` (the c-analyzer's
+    `parser__regexes__ind_0f1876` family's global-accessor twin). Registering
+    the path key and every name-derived key up front — the module's own
+    spelling, its sanitized form, and the file's basename module name — makes
+    every importer, whichever spelling it used, resolve the one name the
+    definer emits under.
+
+    Both import modes feed it: link mode from `_link_inline_modules`, the
+    inline (`do_imports`) temp_gens from `_collect_import_modules` over their
+    own statements. Idempotent (`setdefault`), a no-op when nothing is
+    imported."""
+    _names = set(_as_str(_x) for _x in (getattr(self, '_link_inline_modules', None) or ()))
+    if stmts is not None and getattr(self, 'do_imports', False):
+        try:
+            _mt: dict = {}
+            _collect_import_modules(_mt, stmts)
+            # Keep the walk: `_gmp_compile_imports` reuses this exact dict
+            # rather than walking the module's statements a second time (the
+            # self-host closure has ~160 modules, each with a full recursive
+            # import walk).
+            self._pre_registered_import_modules = _mt
+            _names.update(_as_str(_x) for _x in _mt.keys())
+        except Exception:
+            pass
+    if not _names:
+        return
+    import module_loader as _mlmod_pre
+    for _lmi in sorted(_names):
+        try:
+            _lmp = self._parsed_import(_lmi)[0]
+        except Exception:
+            _lmp = None
+        if not _lmp:
+            continue
+        _lak = gimple_ctypes.os.path.abspath(_lmp)
+        _canon = self._inline_module_qualifiers.get(_lak) or _lmi
+        self._inline_module_qualifiers.setdefault(_lak, _canon)
+        _lkeys = [gimple_exprtypes.module_qualifier(_lmi)]
+        try:
+            _lkeys.append(gimple_exprtypes.module_qualifier(
+                _mlmod_pre.module_name_for_path(_lmp)))
+        except Exception:
+            pass
+        for _lk in _lkeys:
+            if _lk:
+                self._inline_module_qualifiers.setdefault(_lk, _canon)
+
+
 def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_stmts: list) -> None:
     """Compile or link every imported module (`do_imports` / `link_imports`).
 
@@ -10248,7 +10307,14 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
     if self.do_imports or self.link_imports:
         modules_to_compile = {}  # dict not set: `sorted(<set>)` self-hosted is address order -> nondeterministic module COMPILE order in --dump-full (whole modules emitted vs stubbed run to run; also feeds the OOM per comment below)
         if self.do_imports:
-            _collect_import_modules(modules_to_compile, stmts)
+            # `_gmp_pre_register_inline_module_names` already walked this
+            # module's statements for the same dict (it has to, before the
+            # accessor pass reads a canonical name); reuse it rather than
+            # paying for a second recursive import walk per module.
+            modules_to_compile = getattr(
+                self, '_pre_registered_import_modules', None) or {}
+            if not modules_to_compile:
+                _collect_import_modules(modules_to_compile, stmts)
         else:
             for _lmi in sorted(self._link_inline_modules):
                 modules_to_compile[_as_str(_lmi)] = True
@@ -10806,7 +10872,6 @@ def _gmp_compile_imports(self, stmts: list, imported_code: list[str], imported_s
                                 self._global_inline_defs.add(_m.name)
                                 self._global_inline_defs.add(f"{_ms.name}_{_m.name}")
                             self._imported_struct_home.setdefault(_ms.name, _mn)
-                self._compiled_modules.add(_mn)
 
         if self.do_imports:
             already_in_stmts = set(id(s) for s in imported_stmts)
@@ -16371,7 +16436,19 @@ def gen_module_impl(self, stmts: list):
     _gmp_device_kernel_meta(self, stmts, _device_explicit, _device_fallbacks, _device_kernels_meta, _device_kinds)
     self._actual_types['stmts'] = 'MojoList *'
     if self._current_filename:
-        self._inline_module_qualifiers[os.path.abspath(self._current_filename)] = self.module_name
+        # FIRST-WINS per FILE: the same source can be reached under two
+        # spellings (`p.sub` from `from p.sub import ...`, `.sub` from
+        # `from .sub import ...` inside `p/__init__.py`) and therefore
+        # compiled twice into one TU. Repointing the path at the second
+        # spelling made every later qualifier lookup resolve the basename
+        # (`sub_tri`) against a definition emitted as `p_sub_tri` —
+        # `implicit declaration of function 'sub_tri_...'` (the single-TU
+        # leg of `aliased_and_reexported_imports_resolve_to_the_defining_
+        # module`). The first spelling a file compiles under is its canonical
+        # name; `_gmp_pre_register_inline_module_names` seeds it before any
+        # compile so importers agree even when they run first.
+        self._inline_module_qualifiers.setdefault(
+            os.path.abspath(self._current_filename), self.module_name)
         # The solver's early decision needs the qualifier -> file map before this
         # module's imports compile (see emit_funcs._early_return_decision).
         # Keyed by the sanitized qualifier the symbols and the store use
@@ -17019,6 +17096,10 @@ def gen_module_impl(self, stmts: list):
     self._link_import_decl_list = []
     if self.link_imports:
         self._link_import_decl_list = self._register_link_imports(stmts)
+    # One canonical compiled name per imported module, for every spelling an
+    # importer derives — BEFORE the accessor/extern passes below read a
+    # qualifier (`_gmp_pre_register_inline_module_names`).
+    _gmp_pre_register_inline_module_names(self, stmts)
 
     self._link_import_decl_list = list(self._link_import_decl_list)
     self._emit_stdlib_import_externs(stmts)

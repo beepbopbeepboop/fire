@@ -1,3 +1,99 @@
+## 2026-12-03 (round 9): one signature per file — the relative-import qualifier wall; next startup wall is `logging`
+
+The wall recorded last round (`parser__regexes__ind_0f1876: conflicting
+types ... have 'char *(int64_t, int64_t, char *)'` against the definition's
+`char *(char *, int64_t, char *)`, plus `passing argument 1 ... makes integer
+from pointer`) is FIXED, and so is the link-mode accessor half it exposed. The
+cause was module identity, not type inference: ONE file (`_regexes.py`) is
+reached under two relative spellings — `.sub._regexes` from a module of the
+parent package and `._regexes` from its sibling — so it compiled twice under
+two module names, the definer committed its signature under only its own
+spelling (`parser__regexes`), and the sibling's `_imported_def_pts` lookup
+(`_regexes`) missed and left the extern typed by the text scan.
+
+Four measured pieces, each in the family the round-6 item-6 fix started:
+
+1. **`emit_funcs._module_relative_alias_qualifier`** — a unit compiled under a
+   RELATIVE module name (`._regexes`, `.sub._regexes`) also publishes its
+   committed parameter signature under the file's basename qualifier
+   (`module_loader.module_name_for_path` -> `_regexes`), which is the spelling a
+   relative import derives. Written in both `_record_home_def_pts` (first-wins
+   guess) and `_commit_home_def_pts` (authoritative emit-time commit), so
+   `_imported_def_pts` hits the DEFINITION's list and the extern is typed from
+   it instead of the scan. This alone removes the conflicting-types pair.
+2. **`module_gen._gmp_pre_register_inline_module_names`** — every spelling of
+   every imported module (link mode: `_link_inline_modules`; inline temp gens:
+   their `_collect_import_modules` walk) is mapped to ONE canonical compiled
+   name BEFORE any module compiles, under the path key, the module's own
+   sanitized spelling, and the file's basename. Called right after
+   `_register_link_imports`, before `_emit_stdlib_import_externs` /
+   `_emit_imported_global_accessors` read a qualifier. The walk is reused by
+   `_gmp_compile_imports` (`_pre_registered_import_modules`) instead of walking
+   the statements twice.
+3. **`emit_infra._register_global`** — the home qualifier of an imported global
+   is remapped through `_inline_module_qualifiers`, so the accessor symbol an
+   importer emits is the one the definer emits
+   (`_sub__regexes__mojo_global_get_X`, not `_regexes__...`). This is the
+   link-time half of the same divergence.
+4. **`module_gen`: the file's canonical name is FIRST-WINS** — the
+   `_inline_module_qualifiers[abspath(current file)] = module_name`
+   registration is now `setdefault`. A second spelling compiling the same file
+   no longer repoints the path, which is what made a later call site resolve
+   `sub_tri` against a definition emitted as `p_sub_tri`; that regression was
+   caught by `test_gimple.py`'s
+   `aliased_and_reexported_imports_resolve_to_the_defining_module [single-TU]`
+   and is fixed by the `setdefault` (a by-file compile DEDUPE was tried and
+   reverted: skipping the second spelling removed the unqualified struct-method
+   symbols that unit's `_mojo_getattr_<S>` still names, an undefined
+   `_Dialog___init__`).
+
+Regression: **`test_import_relative_signature.py`** (registered
+`import-relative-signature`, `check` bucket, mem tiny). It builds a three-module
+package where the definer freezes its first parameter to `char *` with its own
+literal call, a sibling imports it relatively and calls it with a string-typed
+module global, and a parent-package module reaches the same file by the longer
+relative spelling. Before the fix the build dies with exactly the two
+diagnostics above; after it the build links and the binary starts (the check
+asserts the absence of `conflicting types` / `passing argument` /
+`Undefined symbols` and a zero-exit run, not a value — see the note below).
+Fail-before/pass-after confirmed by stashing the three source files.
+
+Measured on this round's tree: c-analyzer build **exit 0**, `Built:` (only the
+intermediate stdlib-dylib `Undefined symbols` note, as always), with **zero**
+`conflicting types` / `passing argument` diagnostics; the binary now starts past
+the regex tables and exits 1 with `AttributeError: getLogger`
+(`c_common/logging.py:9`, the round-8 module-identity wall). `test_gimple.py`
+480 passed / 1 failed (the pre-existing `kinds_marker...` only);
+`test_enum_desugar.py` PASS; `python3-absolute-imports` and
+`import-relative-signature` 2/2 through `tools/suite.py`; `py_compile` clean.
+
+**Next wall: `logging` — the round-8 plan stands (Option B).** After A.1,
+`import logging` is a host-importable name, so `_module_missing` leaves it as a
+runtime-provided module word with no source compiled, and no shim implements
+`logging.getLogger`. Needed API (measured across `.tmp/ca`): `getLogger` (12
+sites), `StreamHandler(sys.stdout)` / `FileHandler(path)` / `Formatter()`,
+`logging.raiseExceptions` (read and written), the level constants
+(`CRITICAL`/`ERROR`/...), and logger methods
+`setLevel/addHandler/debug/info/warn/error/log` (~30 sites). Nothing formats or
+reads a record for the program's output. Implement either as
+  1. a runtime shim (`mojo_logging_getLogger` returning a registered stub
+     logger word with no-op arms, plus handler/formatter constructors and the
+     level words) wired the way `os.getcwd`/`shlex.join` are, or
+  2. compiling the host `logging` package by giving bare names a host-stdlib
+     source root (`sysconfig.get_paths()['stdlib']`, appended last, the place
+     the CPython `Lib/` candidate already occupies) — measured 2369 lines plus
+     its `threading`/`weakref`/`warnings` closure, which may hit other walls.
+  The shim is the smaller, honest next step for a diagnostics channel; the doc
+  keeps both so the choice is explicit.
+
+**Unrelated observation (recorded, not this lane).** A `from pkg.sub._mod
+import X` in a LINK-mode root whose module is compiled as its own unit still
+reads `X` as `(int64_t)0  /* ct param or undeclared: X */` (the small
+relative-signature program printed 0 where CPython prints 3). It is a
+cross-module GLOBAL read gap for a separately-compiled sibling — the
+c-analyzer's globals travel the inline/accessor routes and are unaffected — and
+the regression test deliberately asserts compile+start, not that value.
+
 ## 2026-12-02 (round 8): Python-3 absolute imports for packaged importers (A.1); next wall is a signature divergence
 
 Landed (no commits): **A.1, the absolute-import rule for a packaged importer.**
