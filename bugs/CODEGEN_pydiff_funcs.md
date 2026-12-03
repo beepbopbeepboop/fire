@@ -205,7 +205,7 @@ record, so its appended strings render through `mojo_repr_list_ints`).
 
 ## 2026-12-03 (later still): 35 OK -> 37 OK of 40 (kind-tested parameters, captured appends, per-key callables)
 
-Corpus `funcs/`: **40 programs, 37 OK / 3 WRONG** (`08`, `31`, `34`).
+Corpus `funcs/`: **40 programs, 38 OK / 2 WRONG** (`08`, `31`; `34` closed below).
 
 - `17` and `06` closed by one rule plus its call-site half.
   `infra_infer.param_kind_test_names` names an UNANNOTATED parameter whose
@@ -236,6 +236,22 @@ Corpus `funcs/`: **40 programs, 37 OK / 3 WRONG** (`08`, `31`, `34`).
   reads the callee through a LOOP variable (a run-time key), which needs the
   entry's return kind in the value itself.
 
-The three remaining rows (`08`, `31`, `34`) are one gap: a first-class callable
-carries no return/parameter KIND through `mojo_fnptr_call_N`, so a bool result
-or a kind-tested parameter degrades to its int word at that boundary.
+### 2026-12-03 (last): `34` closed — the callback's box survives the forwarding call
+
+`for_each([0, "", False], lambda x: seen.append(type(x).__name__))` forwards
+`x` through `mojo_fnptr_call_1`, whose call site cannot see the callee's C ABI
+and therefore UNBOXED the tagged word, so `False` reached the lambda as the
+bare 0 and `type(x).__name__` said "int". The lambda is VISIBLE at the
+`for_each(...)` call site, so `infra_infer.callback_kind_param_names` records
+which of the callee's parameters receive a lambda whose own parameter only
+asks a value's kind (`param_kind_test_names`), and the forwarding call inside
+the callee keeps the word as-is (`_kind_fwd` in `_lower_fnptr_call_value`).
+Only a literal lambda argument is read; a name bound to one is not chased.
+
+The two remaining rows (`08`, `31`) are the RETURN half of the same gap: a
+first-class callable's result kind does not cross `mojo_fnptr_call_N`, so a
+`_Bool`-returning callee's 0/1 word prints as `0`/`1` (`31`'s
+`twice(lambda b: not b, False)`), and a call site whose key is a run-time
+value has no entry to read (`08`'s loop-variable line). Landing it means
+registering each callable's return kind and having the helpers box the result,
+with every consumer of an indirect call's result taught to read a box.
