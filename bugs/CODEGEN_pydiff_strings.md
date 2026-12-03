@@ -79,3 +79,21 @@ pending-domain marker before the store/get, so `{1: 'one', '1': 1}` keeps two
 entries while `d[5]` keeps hitting the integer it stored. Every int-keyed
 store/get site (about six) must be converted; a missed site is a silent miss,
 which is why it is its own round with a bootstrap run after.
+
+
+## 2026-12-03 (owner-approved): `19` closed — the int/str key domain
+
+`{1: 'one', '1': 1}` kept collapsing into `{'1': 1}`: every key is stored as
+text, and `_dict_find_k` canonicalized ANY canonically-decimal text into the
+integer slot (`keykind 2`), so the str key "1" and the int key 1 were one entry.
+
+The runtime now decides the domain from the key's ORIGIN, with no codegen
+change: every int key is formatted by `mojo_int_str_transient`, whose blocks
+come from the transient pool (`_int_str_block`), and those blocks are recorded;
+a str key is a literal/heap string and never one. `_dict_find_k` and
+`_dict_set_raw` canonicalize only a key whose text IS a pool block, so
+`d[5]` is the integer slot, `d["5"]` is a str slot, both round-trip, and
+`{1: 'one', '1': 1}` keeps two entries (strings/19 OK; the whole corpus is
+287 OK / 1 WRONG here, `flow/20` needing the checked-arithmetic branch).
+`d[5]` and `d["5"]` are now DIFFERENT keys, which is CPython's rule and the
+behaviour change the owner approved with a post-landing bootstrap run.

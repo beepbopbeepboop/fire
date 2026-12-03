@@ -3269,6 +3269,9 @@ static int64_t _bi_box(MojoBigInt *a)
 /* Defined with the repr family far below; `mojo_repr_int` asks it to spell a
  * box that reached the int renderer. */
 static int _box_spelled_by_kind(int64_t v);
+/* Defined beside the transient-key pool far below; the dict key domain asks it
+ * whether a key's text came from the INT-key conversion (strings/19). */
+static int _key_is_int_text(const char *p);
 
 /* The BigInt a word stands for: its own vector for an 'I' box, else the word as
  * an int64. NULL only on allocation failure. */
@@ -9361,7 +9364,12 @@ static _DictSlot *_dict_lookup_ik(MojoDict *d, int64_t k)
 static _DictSlot *_dict_find_k(MojoDict *d, char *key, int64_t keykind)
 {
     int64_t iv;
-    if (keykind == 0 && _canon_int(key, &iv)) return _dict_find_ik(d, iv);
+    /* Only text the INT-key conversion produced enters the integer domain: a
+     * STR key that happens to spell a decimal is its own key (`"5"` is not
+     * `5`), which is Python's rule and what keeps `{1: 'one', '1': 1}` two
+     * entries (strings/19). Every other lookup is the str domain below. */
+    if (keykind == 0 && key && _key_is_int_text(key) && _canon_int(key, &iv))
+        return _dict_find_ik(d, iv);
     if (keykind == 3) {
         uint64_t mask = (uint64_t)d->cap - 1;
         uint64_t h = _ik_hash(0) & mask;
@@ -9409,7 +9417,8 @@ static void _dict_set_raw_seq_kind_k(MojoDict *d, char *key, int64_t val,
             sl->key = _ikey_lazy ? _ikey_lazy : strdup("");
             sl->keykind = 3;
             sl->ikey = 0;
-        } else if (keykind == 0 && key && _canon_int(key, &iv)) {
+        } else if (keykind == 0 && key && _key_is_int_text(key)
+                   && _canon_int(key, &iv)) {
             sl->key = _ikey_lazy;
             sl->keykind = 2;
             sl->ikey = iv;
@@ -19000,13 +19009,33 @@ char *mojo_repr_list_elem_bool(int64_t v) {
  * blocks that came from `_int_str_block`. Not thread-safe, like the rest. */
 static char *_int_str_pool;   /* free list; the next pointer lives in a block's first 8 bytes */
 
+/* Every pool block ever allocated, so a dict key can ask whether its text came
+ * from the INT-key conversion (`mojo_int_str_transient`) or is an ordinary
+ * string. That is the key's DOMAIN: `{1: 'one', '1': 1}` keeps two entries in
+ * Python, and canonicalizing every decimal-looking text into the integer slot
+ * collapsed them (strings/19). A str key is a literal/heap string, never a
+ * pool block, so membership answers exactly. Bounded by the number of
+ * CONCURRENT transient keys, which is a handful. */
+static char *_int_blocks[256];
+static int _int_blocks_n = 0;
+
+static int _key_is_int_text(const char *p)
+{
+    for (int i = 0; i < _int_blocks_n; i++)
+        if (_int_blocks[i] == p) return 1;
+    return 0;
+}
+
 static char *_int_str_block(void) {
     char *b = _int_str_pool;
     if (b) {
         _int_str_pool = *(char **)b;
         return b;
     }
-    return (char *)malloc(_INT_STR_BLOCK);
+    b = (char *)malloc(_INT_STR_BLOCK);
+    if (b && _int_blocks_n < (int)(sizeof _int_blocks / sizeof _int_blocks[0]))
+        _int_blocks[_int_blocks_n++] = b;
+    return b;
 }
 
 static char *_int_str_transient(int64_t v) {
