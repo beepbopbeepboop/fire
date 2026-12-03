@@ -5406,15 +5406,20 @@ def _gmi_decorator_pass(self, stmts: list, outer_defs: dict, at_module: bool) ->
         raise
     if at_module:
         # A module global is bound by a top-level statement, and the global
-        # function-value machinery never sees an assignment inside a
-        # module-level `if`/`for`/`with`/`try` block. So a decorated def there
-        # cannot be rebound yet: refuse it, rather than let the compiled path
-        # call the undecorated body (or a stub for the unbound name).
+        # function-value machinery does not carry an assignment made inside a
+        # module-level `if`/`for`/`with`/`try` block, so a decorated def there
+        # is refused rather than rebound. The conditional-def promotion now
+        # keeps the block for its other statements (`_gmh_drop_defs`, which
+        # stops a plain `z = 5` after a promoted def from vanishing), but a
+        # decorator is still not proven safe there: its BODY may need things
+        # the compiled path does not model (functools.wraps' `wrapper.__doc__ =
+        # wrapped.__doc__` is a runtime AttributeError on a function value), so
+        # the refusal stays until that is decided. A decorated CLASS in such a
+        # block is refused for the same reason (and the promotion pass lifts
+        # FunctionDefs only).
         for _rb_s in stmts or []:
             if isinstance(_rb_s, FunctionDef) or isinstance(_rb_s, StructDef):
                 continue
-            if isinstance(_rb_s, StructDef):
-                continue  # direct decorated classes/structs at module level are handled separately
             for _rb_d in _gmi_scope_defs([_rb_s]):
                 if isinstance(_rb_d, (FunctionDef, StructDef)):
                     for _rb_dec in _rb_d.decorators or []:
@@ -5465,6 +5470,32 @@ def _gmi_child_blocks(stmt) -> list:
     if isinstance(stmt, MatchStmt):
         return [_c.body for _c in stmt.cases]
     return []
+
+
+def _gmh_drop_defs(stmt, drop_ids):
+    """`stmt` with the FunctionDefs whose `id()` is in `drop_ids` removed from
+    its blocks, recursively — or None when `stmt` IS one of them.
+
+    The conditional-def promotion lifts a `def` out of a module-level
+    `if`/`for`/`with`/`try` block so it becomes a real module function. The
+    block itself must still run for its OTHER statements (`if True: def h();
+    z = 5` lost `z` entirely, and `@deco def f` lost its rebinding
+    `f = deco(f__undecorated)`), so the promoted defs are removed from a copy
+    of the block rather than the block being dropped."""
+    if isinstance(stmt, FunctionDef):
+        return None if id(stmt) in drop_ids else stmt
+    _blocks = _gmi_child_blocks(stmt)
+    if not _blocks:
+        return stmt
+    _new = []
+    for _b in _blocks:
+        _kept = []
+        for _s in (_b or []):
+            _r = _gmh_drop_defs(_s, drop_ids)
+            if _r is not None:
+                _kept.append(_r)
+        _new.append(_kept)
+    return _gmi_with_blocks(stmt, _new)
 
 
 def _gmi_with_blocks(stmt, blocks):
@@ -5622,6 +5653,13 @@ def _gmi_refuse_scalar_decorator_rebind(self, stmts: list, scope: dict) -> None:
             _rd_shown = _rd_dec if isinstance(_rd_dec, str) else f"{_rd_name}(...)"
             _rd_target = _rd_defs.get(_rd_name)
             if _rd_target is None or _rd_target is _rd_fn:
+                continue
+            # `scope` holds StructDefs too (a class is a callable decorator),
+            # and a StructDef has no function body: asking for one raised
+            # `'StructDef' object has no attribute 'body'` on typing.py, whose
+            # classes are decorated. A class returns the class — callable — so
+            # the scalar-rebind refusal cannot apply to it.
+            if not isinstance(_rd_target, FunctionDef):
                 continue
             _rd_ret = self._infer_return_type(_rd_target.body, _rd_target)
             if _rd_ret not in _GMI_NONCALLABLE_DECORATOR_RET:
@@ -16951,6 +16989,19 @@ def gen_module_impl(self, stmts: list):
                     _stack.append((_nested_body, 0))
             if _promoted:
                 _replaced.extend(_promoted)
+                # Keep the block for its NON-promoted statements. Dropping it
+                # discarded every other statement of the block — including a
+                # decorated def's rebinding `f = deco(f__undecorated)`, which
+                # left `f` bound to the unresolved-name stub (measured:
+                # `g: unavailable in compiled mode` and exit 0), and a plain
+                # `z = 5` after a def in the same block (measured: `z` read as
+                # an undeclared name).
+                _drop_ids = set()
+                for _p in _promoted:
+                    _drop_ids.add(id(_p))
+                _kept_block = _gmh_drop_defs(_s, _drop_ids)
+                if _kept_block is not None:
+                    _replaced.append(_kept_block)
             else:
                 _replaced.append(_s)
         stmts = _replaced

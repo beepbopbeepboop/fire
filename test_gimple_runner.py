@@ -18687,6 +18687,49 @@ main()
 """)
 
 
+def test_statement_after_a_promoted_def_in_module_block_matches_cpython():
+    """A statement after a promoted `def` in a module-level block still runs.
+
+    `module_gen`'s conditional-def promotion lifts a `def` out of a
+    module-level `if`/`for`/`with`/`try` block so it becomes a real module
+    function — and it used to REPLACE the block with the promoted defs alone,
+    so every other statement of the block was dropped:
+
+        if True:
+            def h(x): ...
+            z = 5            # never emitted: `z` read as an undeclared name (printed 0)
+
+    (Measured on HEAD: the block's `z = 5` produced no store and `print(z)`
+    read the undeclared-name placeholder.) `_gmh_drop_defs` now removes only
+    the promoted defs from a copy of the block, so the rest of it runs.
+
+    A *decorated* def in such a block stays REFUSED (see
+    `decorator_in_a_module_level_block_is_refused` in test_gimple.py): the
+    rebinding needs `functools.wraps`-style function-value attributes the
+    compiled path does not model. The top-level decorated def here is the
+    control: decoration outside a block already worked.
+    """
+    test_gimple_matches_cpython(
+        "gimple_statement_after_promoted_def_in_module_block", """\
+def deco(f):
+    def wrapper(x):
+        return f(x) + 1
+    return wrapper
+
+if True:
+    def h(x):
+        return x * 2
+    z = 5
+
+@deco
+def top(x):
+    return x * 3
+
+print(h(3), z)
+print(top(1))
+""", filename='promoted_def_block.py')
+
+
 def test_namedtuple_computed_field_list_matches_cpython():
     """`namedtuple('X', ('a',) + Base._fields)` lowers, including the field
     list of a namedtuple SUBCLASS.
@@ -19022,6 +19065,10 @@ main()
 # The test will be discovered by name if run differently, but easier to just run it directly
 if __name__ == '__main__':
     # Run all tests including our new one
+    try:
+        test_statement_after_a_promoted_def_in_module_block_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
     try:
         test_namedtuple_computed_field_list_matches_cpython()
     except Exception as e:

@@ -1,3 +1,104 @@
+## 2026-12-03 (sixth session) — `signal`'s `_wraps` wall: the SILENT half was a real bug (fixed); the rest is function-value attributes (refused again, tree green)
+
+`signal.py` stops at `module_gen.py`'s decorator pass:
+
+    decorator '_wraps' on 'pthread_sigmask' is inside a module-level block,
+    which the compiled path cannot rebind yet; it would silently call the
+    undecorated function (see COMPILE_FAIL_decorator_application_dropped)
+
+signal.py:68-74 is `if 'pthread_sigmask' in _globals:` / `@_wraps(_signal.pthread_sigmask)`
+/ `def pthread_sigmask(...)`. Investigated end to end; the outcome is one
+real silent-miscompile fix (landed) and one feature that is bigger than this
+round (signal stays refused).
+
+### What the investigation established
+
+1. **The decorator machinery is already supported.** `_wraps` is a factory
+   returning a nested `decorator` closure; the compiled path emits the env
+   struct (`_wraps_decorator_env`), the bound method and `_wraps_decorator`
+   itself. Nothing about "decorator with a closure" is missing.
+2. **The silent half was the module-level conditional-def promotion.** For a
+   module-level `if`/`for`/`with`/`try` block, `module_gen` promotes the
+   `def`s inside it to module functions and then did
+   `if _promoted: _replaced.extend(_promoted)` — i.e. it REPLACED the block.
+   Every other statement of the block was dropped:
+   * a decorated def's rebinding `f = deco(f__undecorated)` (so `f` kept the
+     unresolved-name stub: measured `g: unavailable in compiled mode`, exit 0);
+   * any plain statement after a promoted def: measured
+     `if True: def h(); z = 5` → `z` was never stored, `print(z)` read the
+     undeclared-name placeholder and printed `0` where CPython prints `5`.
+   `_gmh_drop_defs` now removes only the promoted defs from a COPY of the
+   block, so the rest of it still runs. Pinned by
+   `test_gimple_runner.py::test_statement_after_a_promoted_def_in_module_block_matches_cpython`
+   (compiled and RUN against CPython).
+3. **The remaining half is a feature, not a small fix: function-value
+   attributes.** With the block kept, a decorated def in a block compiles and
+   the rebinding runs — but `_wraps`'s body is
+   `wrapper.__doc__ = wrapped.__doc__`, and a function value on the compiled
+   path is an `int64_t` word with no attribute store: measured
+   `Unhandled exception: AttributeError: __doc__`, exit 1, at module init.
+   `emit_infra`'s `_func_attrs` models `f.attr = v` only for a STATICALLY
+   NAMED function (`f` a literal name), never for a function passed as a
+   parameter, which is exactly what a decorator receives. So signal's four
+   block-decorated wrappers (`pthread_sigmask`, `sigpending`, `sigwait`,
+   `valid_signals`) would compile and then abort the module.
+
+So the refusal is CORRECT today, and the c-analyzer gate's
+`decorator_in_a_module_level_block_is_refused` (test_gimple.py) pins it. It was
+restored verbatim (functions AND classes, the original predicate) after the
+experiment; no probe-only disable (`if False and ...`) remains in the tree.
+
+**Plan for signal, when the feature is wanted** (the raise site is
+`module_gen._gmi_decorator_pass`'s `at_module` refusal, the fix site is not):
+
+1. function-value attribute storage: a runtime table keyed by the function
+   word (`mojo_func_setattr`/`mojo_func_getattr` next to `_func_attrs`), and
+   lower `f.attr = v` / `f.attr` on a NON-static receiver through it;
+2. then lift the `at_module` refusal for FunctionDefs — the rebinding inside
+   the block is already emitted correctly (`_gmh_drop_defs`);
+3. `emit_calls`'s call of a rebound global already goes through the global
+   function-value machinery (`_global_func_value_names`), which the decorator
+   pass sets for `at_module` block recursion too.
+
+### Also landed: `typing.py`'s crash (`'StructDef' object has no attribute 'body'`)
+
+`module_gen._gmi_refuse_scalar_decorator_rebind` read `_rd_target.body` after
+looking the decorator head up in a scope that holds StructDefs as well as
+FunctionDefs (a class is a callable decorator). typing.py decorates classes, so
+the pass crashed with an `AttributeError` inside the compiler. Guarded: a
+non-FunctionDef target is skipped (a class returns the class, which is
+callable, so the scalar-rebind refusal cannot apply). `typing.py` now reaches
+its next wall — `_gmh_refuse_mixed_container_params`: `parameter 'globalns' of
+'_eval_type' is passed a container at one call site and a str or number at
+another` (an inference question, not a crash).
+
+### Measured
+
+| probe | before | after |
+|---|---|---|
+| `if True: def h(); z = 5` + `print(z)` | `0` (statement dropped) | `5` |
+| decorated def in a module-level block | refused | still refused (feature, see above) |
+| the same program with the refusal lifted | `g: unavailable in compiled mode`, exit 0 | rebinding emitted; `AttributeError: __doc__` at run time for `_wraps` |
+| `typing.py` | crashed (`AttributeError: 'StructDef' object has no attribute 'body'`) | reaches `globalns` mixed-container refusal |
+| `signal.py` | refused (`_wraps`) | refused (`_wraps`) — unchanged, by design |
+| `platform.py`, `ssl.py`, `statistics.py`, `pprint.py` | COMPILED | unchanged |
+
+`fire.py build Lib/pprint.py`: 94 `# ERROR` lines over the same 21 modules
+(86/92/94 across sessions; the module set does not change), still past a
+1500 s `timeout`, no binary.
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile mojo/backend_gimple/module_gen.py test_gimple_runner.py -> OK
+    python3 test_gimple.py                          -> 481 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    test_statement_after_a_promoted_def_in_module_block_matches_cpython() -> PASS
+    test_gimple.py::decorator_in_a_module_level_block_is_refused -> PASS (restored)
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function`.
+
 ## 2026-12-03 (fifth session) — a namedtuple's COMPUTED field list; `inspect.py` reaches `f_locals`
 
 Started from the fourth session's remaining-wall list. Every candidate was
