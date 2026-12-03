@@ -1,3 +1,194 @@
+## 2026-12-02 (third session) — `sys.builtin_module_names` folds to the host's value, and the `do_imports` closure collector is fold-aware
+
+Both walls the second entry left are closed. Three files changed:
+`mojo/middle/comptime.py` (the fold + the shared arm-liveness rule),
+`mojo/middle/module_shared.py` (the module-level constant fold and the
+collector), and `mojo/backend_gimple/emit_resolve.py` (its IfStmt arm now
+calls the SHARED rule instead of keeping its own copy of it — the only edit
+there). `imports.py` needed nothing this round; the platform-absent table from
+the first session already carries the diagnostic half.
+
+### 1. `sys.builtin_module_names` — a comptime fold AND a module-level value fold
+
+Three pieces, because the compile-time answer alone is not enough:
+
+1. **`comptime.eval_const` folds `sys.builtin_module_names`** to
+   `tuple(sys.builtin_module_names)` of the COMPILING process (CPython), and
+   `_const_foldable` gates it on `eval_const(...) is not None` exactly like
+   `sys.byteorder`. One table spells the set — `HOST_CONST_SYS_MEMBERS` +
+   `sys_host_const_member(node)` + `host_const_value(node)` — so the value, the
+   shape test and the module prefold below cannot drift apart (the
+   `byteorder` value/fold disagreement is what that consolidation removes).
+   The `AttributeError` guard is load-bearing: once comptime.py is compiled by
+   mojoc, its `sys` is the compiled stdlib's, which exposes no
+   `builtin_module_names`, so the fold DECLINES there and the self-hosted build
+   keeps its pre-fold behaviour instead of deleting a live branch.
+2. **The module-level prefold rewrites `NAME = sys.<host constant>` into the
+   literal it stands for** (`module_shared._gmi_prefold_host_const_assigns`).
+   Folding the condition alone is half a fix: os.py:33's assignment still
+   lowered to `_mojo_dispatch_getattr(<bare sys marker>, "builtin_module_names")`
+   — obj=NULL in that dispatch — so the program died at module init, before any
+   branch. The rewrite is what removes the runtime read; the global then holds
+   a real tuple (a `TupleExpr` of the same strings, which lowers to the list
+   the membership test would need) and `gen._comptime_vals` gets the name too.
+   Top level only: a name a conditional arm may never assign is not a module
+   constant, and folding it would let a later branch be picked that Python
+   could not have taken.
+3. `sys.platform` is deliberately NOT rewritten — it already has a value arm of
+   its own in `_lower_MemberExpr` (literal), and this fold must not become a
+   second spelling of it. `host_const_value` therefore answers only
+   `byteorder`/`builtin_module_names`.
+
+Measured on the os.py head (same source, `compile_to_gimple(..., do_imports=True)`;
+the two earlier states reproduced in-process by disabling the fold — `HEAD` by
+making `comptime.sys_host_const_member` answer None, `fold only` by making the
+prefold a no-op — never by reverting a file):
+
+| state | C bytes | `"builtin_module_names"` read | runtime `in` dispatches | `/* module marker */` (the `nt` import) |
+|---|---|---|---|---|
+| HEAD (no fold) | 28694 | 1 (a getattr at module init) | 2 | 1 |
+| fold only, no RHS fold | 27371 | 1 (the same getattr — still fatal) | 0 | 0 |
+| landed (both) | 34780 | **0** | **0** | **0** |
+
+End to end (`python3 fire.py build -o /tmp/probes/oshead.out /tmp/probes/oshead.py`,
+the probe file having exactly os.py's head shape): before this round the binary
+printed `Unhandled exception: AttributeError: builtin_module_names` and exited 1;
+after, it prints `1` and exits 0 (CPython prints 1). The same probe built at the
+intermediate "fold only, no RHS fold" state ALSO died with that AttributeError,
+which is why the RHS fold exists and is pinned by the test.
+
+### 2. `module_shared._collect_import_modules_rec` — fold-aware arms, one rule
+
+The `do_imports` closure collector walked every arm of every `if`, so it
+collected (and `_compile_imported_module` then refused) imports in arms the
+lowering drops. It now folds each arm's condition with
+`comptime.branch_condition_state` — the pure tri-state evaluator, no `gen`,
+which is what a pre-generation walker can have — against a table built from the
+module's own top-level constants (`_gmi_toplevel_host_const_bindings`: plain
+assignments and `comptime NAME = ...`, folding the SAME names the lowering
+folds, immutable values only — a list can be mutated before its branch runs, so
+a list binding stays unknown and its arms are scanned).
+
+The arm-liveness RULE itself moved to one place, `comptime.live_branch_bodies`,
+and `emit_resolve._register_link_imports`'s IfStmt arm now calls it too instead
+of keeping a second copy. Only the FOLDER is per-site (the link scan has a `gen`
+and keeps `gen._eval_const_bool_state`, so no fold it had is lost). Measured in
+process, `compile_to_gimple(..., do_imports=True)`, the old walk reproduced by
+monkeypatching `live_branch_bodies` to return every arm:
+
+| probe | old (every arm) | landed |
+|---|---|---|
+| `if sys.platform == 'win32': import totally_fake_module_zz` (module level) | REFUSED | **COMPILED** |
+| `if sys.platform != 'win32': import totally_fake_module_zz` (live arm) | REFUSED | REFUSED |
+| `if len(sys.argv) > 99: import totally_fake_module_zz` (unfoldable) | REFUSED | REFUSED |
+| the os.py head, fake import in the dead `elif 'nt' in _names:` arm | REFUSED | **COMPILED** |
+| dead win32 arm inside a function body | REFUSED | **COMPILED** |
+
+Same outcome for the neighbouring shapes: a module-level `iswin = sys.platform
+== 'win32'` folds dead (COMPILED) while `darwin = sys.platform == 'darwin'`
+folds live (REFUSED — the arm really runs on this host), `comptime flag = False`
+folds dead, and a list constant (`L = ['nt']`) stays conservative (REFUSED), which
+is the direction that cannot hide a real import.
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile mojo/middle/comptime.py mojo/middle/module_shared.py \
+        mojo/backend_gimple/emit_resolve.py test_import_missing_module_diagnostic.py  -> OK
+    python3 test_import_missing_module_diagnostic.py   -> all tests passed (13; 4 new)
+    python3 test_ambiguous_import_diagnostic.py        -> all tests passed (8)
+    python3 test_regress_stat_comptime.py              -> PASS (import_module_comptime_regression)
+    python3 test_module_cache.py                       -> 189 passed, 0 failed
+    python3 test_gimple.py                             -> 479 passed, 2 failed (both not this round)
+    compile_to_gimple(<each changed file>, do_imports=False)  (self-host proxy) ->
+        comptime.py 1235409 B, module_shared.py 2274811 B, emit_resolve.py 4943084 B,
+        every new symbol present in the emitted C
+    compile_to_gimple(Lib/random.py, do_imports=False) -> 677738 B, byte-identical
+        to the second entry's measurement (no codegen drift on a file with no
+        `sys` host constants)
+    python3 tools/dangling_doc_refs.py --ratchet       -> no new dangling citation
+
+The two `test_gimple` failures are not this round's, and the tree is NOT clean:
+a concurrent lane has uncommitted edits in `runtime/fire_runtime.c`,
+`emit_exprs.py`, `emit_loops.py`, `ast_rewriter.py`, `emit_methods.py`,
+`module_parse.py` and `rt_sigs.py` (measured with `git status`), which is why
+`emit_exprs.py` was off limits for the value-read half of §1:
+  * `kinds_marker_does_not_leak_into_a_later_function` (`mojo_list_get_boxed=2`,
+    want 1) — the failure the second entry already measured and attributed to
+    the c-analyzer round; its source has no import and no `sys` reference at all.
+  * `dynamic_attribute_runtime_getattr_miss_calls_raise_attributeerror` — reads
+    `runtime/fire_runtime.c`'s `mojo_obj_getattr` body, which that lane is
+    editing live (their diff adds `_class_lookup` calls inside it).
+The AST census `every_ast_mutation_site_invalidates_the_walk_memo` DID catch
+this round once: the prefold writes `stmt.value`, and the memo must be dropped —
+`_gmi_prefold_host_const_assigns` now calls `_walk_ast_invalidate(_cn)` right
+after the write (which is also the correct behaviour, not just the test's
+demand), and the census passes.
+
+`test_module_cache.py` (189/0) and `test_regress_stat_comptime.py` were
+re-run after that last edit: the former could not start, because the shared
+tree is at that moment carrying the other lane's UNRESOLVED MERGE CONFLICT in
+`mojo/backend_gimple/emit_methods.py` (lines 7528-7558, `<<<<<<< Updated
+upstream`) — `import gimple_codegen` raises `SyntaxError` there, so every
+compile in the tree fails, mine and theirs alike. That is a tree state, not a
+result: re-run both once that file imports again.
+
+### The full-closure measurement, and why it is not the number to read
+
+A full `compile_to_gimple(..., do_imports=True)` closure was attempted twice and
+is not a usable instrument on a stdlib entry file:
+
+- `import os` as the source: resolves as a runtime-provided module and inlines
+  nothing (26 KB of C in 0.1 s), so it measures nothing at all;
+- `Lib/os.py` itself as the entry: the closure it builds reaches
+  `inspect`/`pkgutil`/`runpy`/`platform`/`unittest`/`test.support`/`setuptools`,
+  far beyond os.py's own top-level imports because the collector also walks
+  function bodies (an arm this round deliberately did NOT change), and each
+  module goes through the cpp-companion link path. That run reached
+  **50m43s and 26.8 GB RSS** (growing ~45 MB/s when sampled) with 233
+  `# ERROR: compiling imported module` lines — `enum`, `quopri`, `re`, `pprint`,
+  `statistics`, `urllib.parse`, `ssl`, `tarfile`, `email.*`, `pkgutil`, `runpy`,
+  `unittest.*`, `test.support`, `platform`, `random` — and was TERMINATED with
+  `SIGTERM` before its final verdict (pid 54475, my own process, the process-kill
+  policy's "report a runaway rather than let it collapse the box" case; the
+  machine was down to ~47 GB free and the same tree has another lane running).
+`os` itself never appears in that error list, but that is absence of evidence,
+not the measurement: what actually proves the file is the head probe in §1,
+which builds, links and RUNS. The closure's own size/time is a pre-existing
+`CODEGEN_bootstrap_resource_blowup`-class property of `do_imports` on large
+stdlib entries and cannot be made worse by this round (the collector only ever
+collects FEWER modules now).
+
+The new regression cases live in `test_import_missing_module_diagnostic.py`,
+next to the platform-only table test: `test_dead_platform_import_arm_is_not_collected`,
+`test_live_import_arm_still_refused`, `test_unfoldable_import_arm_still_refused`,
+and `test_os_head_folds_builtin_module_names` (which asserts the emitted C
+contains no `"builtin_module_names"` runtime read at all).
+
+`linkmode`/`gate`/`bootstrap` were NOT run (owner's call; the first is a
+7200 s-class job).
+
+### What is still NOT done
+
+- **`sys.builtin_module_names` as a VALUE read outside a module-level
+  assignment.** `print(sys.builtin_module_names)` still lowers to the generic
+  module-marker dispatch and raises `AttributeError` at run time, exactly like
+  `sys.platform` did before `_lower_MemberExpr` grew its own arm. The clean fix
+  is the analogous arm in `emit_exprs.py` (a `MojoList` of the host's names);
+  that file was another lane's this round, which is why the fold landed as a
+  prefold rewrite instead. Real stdlib readers of it as a value: `pydoc.py:504`,
+  `pyclbr.py:144`, `modulefinder.py:489`, `unittest/loader.py:309`.
+- **The collector still does not walk `TryStmt` HANDLERS** (only `TryStmt.body`),
+  in both the collector and the link scan. `random.py`'s
+  `try: from _sha2 import sha512` / `except ImportError: from hashlib import
+  sha512` works because the fallback module is runtime-provided, not because the
+  handler is walked. Pre-existing, not this round's subject, but it is the same
+  class of "two walkers disagree with the lowering" defect.
+- Then the remaining member-module errors the closure still reports (`enum`'s
+  `issubclass(<MojoList *>)`, `quopri`'s `MojoList *`→`MojoBytes *`, `re`,
+  `pprint`'s tagged for-loop target, `statistics`/`urllib.parse` namedtuple,
+  `tarfile`, and the `ipaddress` cpp companions) and finally the three async
+  functions this doc is named for.
+
 ## 2026-12-02 (second session) — the three backend edits landed: platform-absent modules, exclusive import arms, dead platform branches
 
 `emit_resolve.py` and `emit_funcs.py` were released for this round; `imports.py`

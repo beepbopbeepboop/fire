@@ -1187,6 +1187,64 @@ def _eval_compilation_target_pred(node):
     return None
 
 
+# `sys` attributes whose value is a property of the HOST this compiler is
+# building FOR, not of the program: they are fixed when the binary is built,
+# so a `if sys.X ...` decides at compile time exactly as it would at run time.
+# ONE spelling of that set — `eval_const` (the value), `_const_foldable` (the
+# shape) and the module-level prefold that records
+# `_names = sys.builtin_module_names` (`module_shared._gmi_prefold_host_const_
+# assigns`) all route through `sys_host_const_member`, because three copies of
+# "which `sys` members are host constants" is how the value and the fold came
+# to disagree for `sys.byteorder` (see `eval_const`'s arm).
+HOST_CONST_SYS_MEMBERS = ('platform', 'byteorder', 'builtin_module_names')
+
+
+def sys_host_const_member(node):
+    """The `sys` host-constant attribute `node` names — `'platform'`,
+    `'byteorder'`, `'builtin_module_names'` — or None when it names none.
+
+    Shape-only: whether this host's `sys` can actually answer the value is
+    `host_const_value`'s question (the self-hosted compiler's own `sys`
+    exposes neither `byteorder` nor `builtin_module_names`)."""
+    if (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)
+            and node.obj.name == 'sys'
+            and node.member in HOST_CONST_SYS_MEMBERS):
+        return node.member
+    return None
+
+
+def host_const_value(node):
+    """The value a `sys.<host constant>` member expression names, read from
+    the COMPILING process, or None when `node` is not one of those or this
+    host's `sys` cannot answer it.
+
+    The attribute guards are load-bearing, exactly as `eval_const`'s
+    `sys.byteorder` arm says: once this file is compiled by mojoc, `sys` is
+    the compiled stdlib's, which exposes no `byteorder` and no
+    `builtin_module_names`. The fold must then DECLINE (None), not answer a
+    wrong value — a fold that answers wrongly deletes the live branch of a
+    platform `if`.
+
+    `sys.platform` is not read here on purpose: `eval_const` answers that one
+    from its own `platform` parameter, which a cross-compiler sets to the
+    TARGET's platform rather than this host's.
+    """
+    _member = sys_host_const_member(node)
+    if _member is None:
+        return None
+    try:
+        if _member == 'byteorder':
+            return sys.byteorder
+        if _member == 'builtin_module_names':
+            # A tuple, so the membership tests CPython's own stdlib uses
+            # (`if 'posix' in _names:` / `elif 'nt' in _names:`, os.py's head)
+            # evaluate to a real True/False instead of CONST_UNKNOWN.
+            return tuple(sys.builtin_module_names)
+    except AttributeError:
+        return None
+    return None
+
+
 # The tri-state answer as an INT: 1 (true), 0 (false), -1 (not a compile-time
 # constant). `eval_const_bool`'s `bool | None` cannot carry three states once
 # this file is compiled by the self-hosted compiler: its value model spells
@@ -1681,34 +1739,33 @@ def eval_const(node, bindings: dict, platform: str = None, conforms_to_pred=None
     # (matching CPython's own sys.platform, which is the platform the
     # `if sys.platform == 'X': def f(): ...` conditional-toplevel-def idiom is
     # really being resolved for).
-    if (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)
-            and node.obj.name == 'sys'):
-        if node.member == 'platform':
+    _sys_const = sys_host_const_member(node)
+    if _sys_const is not None:
+        if _sys_const == 'platform':
             return platform
-        if node.member == 'byteorder':
-            # `sys.byteorder` is a host constant in exactly the sense the
-            # `sys.platform` fold above is one: CPython's value is fixed for
-            # the machine the binary runs on, and this path resolves with no
-            # target attached, so the plain-`import sys` fallback is the same
-            # (the unaliased import must stay unaliased — see this
-            # function's docstring). Measured need (row 10, ctypes/_endian):
-            # its `if sys.byteorder == "little":` / `elif "big":`
-            # conditional-toplevel shape unfolded to BOTH branches, and the
-            # dead branch's plain `BigEndianStructure = Structure` assignment
-            # references a module global the live branch's `class
-            # BigEndianStructure` never registers as a lookable member —
-            # `struct _ctypes__endian_toplev has no member named
-            # 'BigEndianStructure'; did you mean 'Little...'` at _endian.py
-            # :63:27 and :70:27. Folding picks the host's branch exactly as
-            # the runtime would, and removes the other one. The
-            # AttributeError guard keeps the self-host route byte-identical
-            # to the pre-fold behavior: there the unaliased `import sys`
-            # binds the compiled stdlib's sys, which exposes no byteorder,
-            # so the fold declines and both branches emit, as before.
-            try:
-                return sys.byteorder
-            except AttributeError:
-                return None
+        # `byteorder` / `builtin_module_names`: the host value, or None when
+        # the self-hosted compiler's own `sys` cannot answer (see
+        # `host_const_value`) — declining keeps the pre-fold behaviour for the
+        # branches that read it.
+        #
+        # `sys.byteorder`'s measured need (row 10, ctypes/_endian): its
+        # `if sys.byteorder == "little":` / `elif "big"` conditional-toplevel
+        # shape unfolded to BOTH branches, and the dead branch's plain
+        # `BigEndianStructure = Structure` assignment references a module
+        # global the live branch's `class BigEndianStructure` never registers
+        # as a lookable member — `struct _ctypes__endian_toplev has no member
+        # named 'BigEndianStructure'; did you mean 'Little...'` at _endian.py
+        # :63:27 and :70:27. Folding picks the host's branch exactly as the
+        # runtime would, and removes the other one.
+        #
+        # `sys.builtin_module_names`' measured need: os.py:33
+        # `_names = sys.builtin_module_names`, then `if 'posix' in _names:` /
+        # `elif 'nt' in _names: import nt`. Unfolded, the `elif` arm was
+        # emitted and its `import nt` had no provider; folded, only the
+        # host's own arm exists. `imports.is_platform_only` already keeps the
+        # diagnostic quiet for the OTHER platform's name — the fold is what
+        # keeps the dead arm out of the emitted program.
+        return host_const_value(node)
     # `CompilationTarget.<predicate>()` is a compile-time constant for the
     # host this compiler is building for, the same way `sys.platform` is: a
     # `comptime if CompilationTarget.is_macos(): ... elif
@@ -1911,15 +1968,15 @@ def _const_foldable(node, bindings: dict, call_hook=None, conforms_to_pred=None)
         _ch = _chained_dot_predicate(node.func)
         if _ch is not None and dtype_predicate_for_spelling(*_ch) is not None:
             return True
-    if (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)
-            and node.obj.name == 'sys' and node.member == 'platform'):
+    _sys_const = sys_host_const_member(node)
+    if _sys_const == 'platform':
         return True
-    if (isinstance(node, MemberExpr) and isinstance(node.obj, IdentExpr)
-            and node.obj.name == 'sys' and node.member == 'byteorder'):
-        # Foldable only where `eval_const` really can read the host value:
-        # in the self-hosted binary `sys` binds the compiled stdlib's, which
-        # exposes no byteorder, the fold declines, and a shape-only "yes"
-        # would then read as CONST_FALSE and drop the live branch.
+    if _sys_const is not None:
+        # `byteorder`/`builtin_module_names` are foldable only where
+        # `eval_const` really can read the host value: in the self-hosted
+        # binary `sys` binds the compiled stdlib's, which exposes neither, the
+        # fold declines, and a shape-only "yes" would then read as
+        # CONST_FALSE and drop the live branch.
         return eval_const(node, bindings) is not None
     # CompilationTarget host predicates fold to constants for this host.
     if _eval_compilation_target_pred(node) is not None:
@@ -2065,6 +2122,62 @@ def eval_const_bool_state(node, bindings: dict, call_hook=None,
     if isinstance(result, (bool, int)):
         return CONST_TRUE if result else CONST_FALSE
     return CONST_UNKNOWN
+
+
+def branch_condition_state(condition, bindings: dict) -> int:
+    """`CONST_TRUE`/`CONST_FALSE`/`CONST_UNKNOWN` for a branch condition, folded
+    against a plain binding table — NO `gen`, so the import-closure walkers
+    (which run before a module's body is generated and have no backend object)
+    can ask the same question the lowering asks.
+
+    A fold that RAISES answers `CONST_UNKNOWN`, never `CONST_FALSE`: a broken
+    fold must not delete a live branch's imports (same rule as
+    `emit_resolve._import_scan_cond_state`)."""
+    try:
+        return eval_const_bool_state(condition, bindings)
+    except Exception:
+        return CONST_UNKNOWN
+
+
+def live_branch_bodies(bodies: list, states: list, else_body) -> list:
+    """The arms of an `if`/`elif`/`else` chain that can execute.
+
+    `bodies[i]` is arm i's statement list and `states[i]` is
+    `CONST_TRUE`/`CONST_FALSE`/`CONST_UNKNOWN` for arm i's CONDITION, in source
+    order (`if` first, then each `elif`); `else_body` may be None.
+
+    - a `CONST_FALSE` arm is dropped (the lowering drops it too, so it is not
+      an import site);
+    - `CONST_UNKNOWN` arms are KEPT — an unfoldable condition means "could
+      run", and skipping one would hide a real missing module;
+    - arms after a `CONST_TRUE` one are unreachable and dropped.
+
+    The conditions are folded by the CALLER and handed in as plain ints, not
+    folded here: the two walkers that need this rule fold with different
+    evaluators — `emit_resolve._register_link_imports` has a `gen` and uses the
+    lowering's own `gen._eval_const_bool_state` (host folds, the comptime call
+    hook), while `module_shared._collect_import_modules_rec` has only a
+    bindings dict (`branch_condition_state`). The RULE is the part that must
+    not be duplicated; which folder answers is the caller's business, and
+    keeping it there keeps a fold that only one path can do from being lost.
+
+    Pure and hoisted: both callers are on the self-hosted compiler's own
+    closure (`module_shared`, `emit_resolve`), so no closure captures and no
+    default arguments."""
+    _out = []
+    _taken = False
+    _i = 0
+    for _state in states:
+        if _taken:
+            break
+        if _state != CONST_FALSE:
+            _out.append(bodies[_i])
+        if _state == CONST_TRUE:
+            _taken = True
+        _i += 1
+    if not _taken and else_body:
+        _out.append(else_body)
+    return _out
 
 
 # ── The STATEMENT-level comptime rules ────────────────────────────────────

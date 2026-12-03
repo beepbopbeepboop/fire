@@ -125,6 +125,103 @@ def test_platform_only_module_is_not_a_typo():
         assert not imports.is_platform_only(name), name
 
 
+def test_dead_platform_import_arm_is_not_collected():
+    """`do_imports` must not collect an import from a statically DEAD arm.
+
+    Link mode (`fire.py build`) stopped diagnosing these when its scan became
+    fold-aware; the `do_imports` closure collector
+    (`module_shared._collect_import_modules_rec`) still walked every arm, so
+    `compile_to_gimple(do_imports=True)` refused the same file through
+    `_compile_imported_module`. Both now use one arm-liveness rule
+    (`comptime.live_branch_bodies`), pinned here at the collector's own raise
+    site. `sys.platform` folds to the host's value, so the win32 arm cannot
+    run on this build.
+    """
+    _compile("""import sys
+
+if sys.platform == 'win32':
+    import totally_fake_module_zz
+
+fn main():
+    pass
+""")
+
+
+def test_live_import_arm_still_refused():
+    """The control for the case above: the SAME import in the arm this host
+    takes is a real import site and keeps its diagnostic."""
+    try:
+        _compile("""import sys
+
+if sys.platform != 'win32':
+    import totally_fake_module_zz
+
+fn main():
+    pass
+""")
+    except RuntimeError as e:
+        assert "unable to locate module 'totally_fake_module_zz'" in str(e), e
+        return
+    raise AssertionError('a live import arm was not collected')
+
+
+def test_unfoldable_import_arm_still_refused():
+    """Only a statically FALSE arm is skipped — never an arm this compiler
+    cannot decide. `len(sys.argv)` is a run-time quantity, so its arm must be
+    scanned exactly as before."""
+    try:
+        _compile("""import sys
+
+if len(sys.argv) > 99:
+    import totally_fake_module_zz
+
+fn main():
+    pass
+""")
+    except RuntimeError as e:
+        assert "unable to locate module 'totally_fake_module_zz'" in str(e), e
+        return
+    raise AssertionError('an unfoldable import arm was skipped')
+
+
+def test_os_head_folds_builtin_module_names():
+    """os.py's head, verbatim in shape: the dead `elif 'nt' in _names:` arm is
+    not an import site AND the assignment no longer reads the attribute at run
+    time.
+
+    Two separate defects, both pinned here:
+      * `sys.builtin_module_names` had no fold, so `'posix' in _names` was
+        CONST_UNKNOWN and the `elif` arm was emitted (`import nt` had no
+        provider — the `AttributeError: builtin_module_names` measured in
+        bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_
+        something_not_a_structure_or_union.md);
+      * even folded, `_names = sys.builtin_module_names` lowered to a
+        `_mojo_dispatch_getattr` on a bare module marker, which is obj=NULL and
+        raised at run time before any branch. The module-level prefold rewrites
+        the RHS to the value it stands for, so the emitted C contains no
+        `builtin_module_names` READ at all — the string may still appear in the
+        source-line comments, never as a getattr operand.
+    """
+    c = _compile("""import sys
+
+_names = sys.builtin_module_names
+
+if 'posix' in _names:
+    _x = 1
+elif 'nt' in _names:
+    import totally_fake_module_zz
+    _x = 2
+else:
+    _x = 3
+
+fn main():
+    pass
+""")
+    assert '"builtin_module_names"' not in c, (
+        'the folded assignment still emits a runtime attribute read')
+    assert 'totally_fake_module_zz' not in c
+
+
 if __name__ == '__main__':
     for name, fn in sorted(list(globals().items())):
         if name.startswith('test_') and callable(fn):

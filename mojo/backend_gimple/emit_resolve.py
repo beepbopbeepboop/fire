@@ -48,6 +48,11 @@ from mojo.middle.types import _elem_put
 from mojo.middle.module_parse import parse_module_source
 import mojo.middle.solvers as gimple_solvers
 import mojo.middle.exprtypes as gimple_exprtypes
+# The arm-liveness RULE (`live_branch_bodies`) is shared with the do_imports
+# closure collector in `mojo.middle.module_shared`; only the condition FOLDER
+# differs (this scan has a `gen`). `comptime` is a leaf, so this edge cannot
+# close the `gimple_codegen` cycle the header warns about.
+import mojo.middle.comptime as comptime_eval
 import mojo.middle.float8_dtype as _float8_dtype
 import gimple_codegen
 import mojo.middle.rt_call as rt_call
@@ -2306,21 +2311,19 @@ def _register_link_imports(gen, stmts: list) -> list:
                 # Fold-aware, matching the lowering: an arm whose condition is
                 # provably false is not an import site (see
                 # `_import_scan_cond_state`). `-1` (unfoldable) scans every
-                # arm, so nothing that could run loses its diagnostic.
-                _cond = _import_scan_cond_state(gen, stmt.condition)
-                if _cond != 0:
-                    scan(stmt.then_body)
-                _taken = (_cond == 1)
-                for _elif_cond, eb in stmt.elifs:
-                    if _taken:
-                        break
-                    _ev = _import_scan_cond_state(gen, _elif_cond)
-                    if _ev != 0:
-                        scan(eb)
-                    if _ev == 1:
-                        _taken = True
-                if not _taken and stmt.else_body:
-                    scan(stmt.else_body)
+                # arm, so nothing that could run loses its diagnostic. Which
+                # arms are live is `comptime.live_branch_bodies`, the SAME rule
+                # the do_imports closure collector uses, so the two pipelines
+                # cannot disagree about a dead arm again; only the folder is
+                # per-site (this one has `gen`, the collector has a table).
+                _states = [_import_scan_cond_state(gen, stmt.condition)]
+                _bodies = [stmt.then_body]
+                for _elif_pair in stmt.elifs:
+                    _states.append(_import_scan_cond_state(gen, _elif_pair[0]))
+                    _bodies.append(_elif_pair[1])
+                for _arm in comptime_eval.live_branch_bodies(
+                        _bodies, _states, stmt.else_body):
+                    scan(_arm)
             elif isinstance(stmt, (gimple_ctypes.WhileStmt, gimple_ctypes.ForStmt, gimple_ctypes.TryStmt)):
                 scan(stmt.body)
 
