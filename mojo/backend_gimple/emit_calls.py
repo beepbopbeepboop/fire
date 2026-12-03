@@ -3347,7 +3347,23 @@ def _lc_non_ident_callee(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
                  # read is still a potential first-class callable, and the
                  # runtime helper dispatches on the value's actual tag, so
                  # attempt the call instead of stubbing it to 0.
-                 or node.func.obj.name in getattr(gen, '_global_var_types', {}))):
+                 or node.func.obj.name in getattr(gen, '_global_var_types', {})
+                 # A LOCAL list/tuple of callables — `ops = make_ops();
+                 # ops[1](-1)`, where `make_ops` returns three nested defs
+                 # (funcs/35) — is the same first-class callee read. The
+                 # store that put the closures in it happened inside the
+                 # CALLEE, so no store-site table here names the local. A
+                 # local whose static type really IS `MojoList *` is
+                 # distinguishable from the `re._RE.finditer(src)` shape the
+                 # paragraph above warns about: there the base is a bare
+                 # int64_t word whose real kind is not a container, and
+                 # lowering it speculatively duplicated a generator's call.
+                 # Subscripting a real list cannot be that mistake; the
+                 # element arrives as the int64_t word every closure is
+                 # stored as, and `mojo_fnptr_call_N` dispatches its bound
+                 # method.
+                 or gimple_ctypes.TypeLattice.is_list(
+                     _elem_name(gen.var_types.get(node.func.obj.name))))):
         _callee_t, _callee_v = gen.lower_expr(node.func)
         if gimple_ctypes.TypeLattice.is_bound_method(_callee_t):
             return gen._lower_bound_method_call_value(_callee_v, node)
@@ -8546,10 +8562,33 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
         elif _k == 'default':
             default_expr = _v
     at, av = _as_str(arg_pairs[0][0]), _as_str(arg_pairs[0][1])
-    at, av = _resolve_container_kind(gen, at, av)
-    if at not in _LIST_CTYPES:
-        av = gen._materialize_as_list(at, av)
-    elem = gen._elem_of(av)
+    # `min(a, b, key=f)` — the MULTI-ARGUMENT form: the key is applied to
+    # each ARGUMENT (not to the elements of an iterable) and the extreme
+    # ARGUMENT is returned unchanged. It used to fall through to the scalar
+    # ternary fold, which ignores keywords, so `min((2, 9), (2, 3), key=lambda
+    # t: t[1])` answered the packed list's address (funcs/18 printed `0` for
+    # CPython's `(2, 3)`). Packing the arguments into one list with their
+    # per-slot kinds lets the same key/sort/select tail answer it, and the
+    # kinded read keeps each argument's own type (a str argument stays a
+    # string, a tuple stays a list).
+    _packed_args = len(arg_pairs) > 1
+    _elem = None
+    if _packed_args:
+        _lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
+        _kbytes: list = []
+        for _ap in arg_pairs:
+            _append_vararg_element(gen, _lst, _as_str(_ap[0]), _as_str(_ap[1]))
+            _kbytes.append(_vararg_elem_kind(_as_str(_ap[0])))
+        _pack_vararg_kinds(gen, _lst, ''.join(_kbytes))
+        gen._word_mark_slot_kinds(_lst)
+        av = _lst
+        _elem = 'int64_t'
+    else:
+        at, av = _resolve_container_kind(gen, at, av)
+        if at not in _LIST_CTYPES:
+            av = gen._materialize_as_list(at, av)
+        _elem = gen._elem_of(av)
+    elem = _elem
     keys_val = _build_sort_keys(gen, av, elem, key_expr)
     if keys_val == 'NULL':
         return None
@@ -8587,6 +8626,13 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
         gen._word_mark_boxed(res)
         gen._word_mark_dyn(res)
         return 'int64_t', res
+    if _packed_args:
+        # The winning ARGUMENT, by its own runtime kind.
+        _pw = gen._call_expr('int64_t', 'mojo_list_get_boxed',
+                             [('MojoList *', srt), ('int64_t', zero)])
+        gen._word_mark_boxed(_pw)
+        gen._word_mark_dyn(_pw)
+        return 'int64_t', _pw
     if gimple_ctypes.TypeLattice.is_float(elem):
         return 'double', gen._call_expr('double', 'mojo_list_get_double',
                                         [('MojoList *', srt), ('int64_t', zero)])
@@ -13774,7 +13820,9 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # list handle as a "numeric arg" and hand it straight back unchanged
     # (returning the list POINTER as the min/max value — garbage). Real in an
     # A3 stack-switch generator body: `yield min(xs)` on an unannotated param.
-    if (fname_raw in ('min', 'max') and len(arg_pairs) == 1
+    # `min(a, b, key=f)` is the multi-argument form of the same question, and
+    # `_lower_minmax_keyed` owns both (see its own comment).
+    if (fname_raw in ('min', 'max') and arg_pairs
             and not gen._locally_binds_name(fname_raw)
             and 'key' in {k for k, _ in getattr(node, 'kwargs', []) or []}):
         _kr = _lower_minmax_keyed(gen, fname_raw, node, arg_pairs)
