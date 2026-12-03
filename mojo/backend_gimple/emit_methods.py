@@ -4482,11 +4482,21 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
                 # function nothing defines (`mlines_iter_lines_9f63a2`, undefined
                 # at link time). It takes the bare-name route, as it did before
                 # the symbol route existed, and `_lower_call` finds its api.
-                if (_mgc_csym is not None
-                        and _as_str(_mgc_csym[1]) not in (
-                            getattr(gen, '_generator_api', None) or {})):
-                    _mgc_raw = None
-                    _mgc_callee = _as_str(_mgc_csym[0])
+                # Generators may also be imported (`from X import Y as Z`);
+                # those are tracked in `_imported_generator_bindings` under the
+                # alias/bare name. If the member is a generator (local or
+                # imported), use the bare name; otherwise use the C symbol.
+                if _mgc_csym is not None:
+                    _def_name = _as_str(_mgc_csym[1])
+                    _is_generator = (
+                        _def_name in (getattr(gen, '_generator_api', None) or {})
+                        or _def_name in (getattr(gen, '_imported_generator_bindings', None) or {})
+                    )
+                    if _is_generator:
+                        _mgc_callee = _def_name
+                    else:
+                        _mgc_raw = None
+                        _mgc_callee = _as_str(_mgc_csym[0])
                 else:
                     _mgc_sub_ref, _mgc_raw = _register_sibling_module_member(
                         gen, module_name, method_name, _mgc_sub_ref)
