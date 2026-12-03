@@ -5690,9 +5690,10 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (fname_raw == 'next' and 1 <= len(node.args) <= 2
             and isinstance(node.args[0], gimple_ctypes.IdentExpr)
             and not gen._locally_binds_name('next')):
-        _bare = _bind_bare_list_cursor(gen, node.args[0].name)
-        if _bare is not None:
-            return _lower_next_iter_cursor(gen, node, _bare, node.args)
+        if _bare_list_is_single_pass(gen, node.args[0].name):
+            return _lower_next_iter_cursor(
+                gen, node, _bind_bare_list_cursor(gen, node.args[0].name),
+                node.args)
     if fname_raw == 'next' and len(node.args) == 1:
         at, av = gen.lower_expr(node.args[0])
         at = gen._get_actual_type(at, av)
@@ -7469,8 +7470,22 @@ def _lower_builtin_issubclass(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
     return '_Bool', t
 
 
-def _bind_bare_list_cursor(gen, name):
+def _bare_list_is_single_pass(gen, name) -> bool:
+    """True when `name` is a bare list local bound by `map`/`filter`/`filterfalse`
+    (see `_bind_bare_list_cursor`). A predicate on purpose: the caller used to take the
+    record from `_bind_bare_list_cursor`, which answered None for every other name, and
+    the compiled build does not test that None-or-record result with `is not None`
+    (the `KeyError: cursor` the stage-2 dump of myinterpreter.py hit)."""
+    if name not in itc.single_pass_names(getattr(gen, '_cur_func_body', None)):
+        return False
+    _at = gen._get_actual_type(_elem_name(gen.var_types.get(name, 'int64_t')),
+                               gen._cname(name))
+    return gimple_ctypes.TypeLattice.is_list(_at)
+
+
+def _bind_bare_list_cursor(gen, name) -> dict:
     """Bind a resumable cursor for a bare `MojoList *` local, lazily.
+    Only called once `_bare_list_is_single_pass` has said yes.
 
     `map(f, xs)` and `filter(f, xs)` materialize to a list (see
     `_lower_builtin_map`), so `it = map(...)` is a LIST local that Python
@@ -7488,11 +7503,6 @@ def _bind_bare_list_cursor(gen, name):
     _rec = itc.cursor_for(gen, _cname)
     if _rec is not None:
         return _rec
-    if name not in itc.single_pass_names(getattr(gen, '_cur_func_body', None)):
-        return None
-    _at = gen._get_actual_type(_elem_name(gen.var_types.get(name, 'int64_t')), _cname)
-    if not gimple_ctypes.TypeLattice.is_list(_at):
-        return None
     _cur = gen._new_temp('int64_t')
     gen._cast_into(_cur, 'int64_t', '0')
     _full = gen._call_expr('int64_t', 'mojo_list_len', [('MojoList *', _cname)])
