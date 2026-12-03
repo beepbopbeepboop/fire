@@ -6900,7 +6900,8 @@ def _lower_builtin_len(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     return 'int64_t', gen._new_val('int64_t', f'(int64_t)0  /* len() on unsupported type {at} */')
 
 
-def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str) -> str:
+def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
+                         obj_node=None) -> str:
     """Emit the check for `isinstance(x, SingleType)` and return a _Bool
     value name. Factored out of _lower_builtin_isinstance so `isinstance(x,
     (A, B, ...))` (a tuple of types) can OR together one of these per
@@ -7059,6 +7060,21 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str) -> st
                      and (gen._word_is_dyn(_ov_name)
                           or _ov_name in gen._dyn_word_locals
                           or _ov_name in getattr(gen, '_cur_untyped_params', ())))
+    # `isinstance(True, bool)`: a BoolLiteral lowers to a plain C `int` (the
+    # same word an integer literal takes), so the C-type table cannot tell
+    # the two apart and the runtime stub answered False -- where CPython says
+    # True for the literal and False for the int 1 (flow/33's
+    # `not isinstance(item, bool)` then counted a True as an int). The
+    # SOURCE expression's static type can tell: ask `_quick_type`, which
+    # answers `_Bool` for a bool literal and for every name it inferred as a
+    # bool.
+    if obj_node is not None and type_name == 'bool':
+        try:
+            _bq = _as_str(gen._quick_type(obj_node))
+        except Exception:
+            _bq = ''
+        if gimple_ctypes.TypeLattice.is_bool(_bq):
+            return gen._new_val('_Bool', '1')
     if type_name in _SCALAR_TYPE_MATCH and not _unknown_word:
         if obj_type in _SCALAR_TYPE_MATCH[type_name]:
             # `isinstance(t, list)` where `t` may be a TUPLE. A tuple is a
@@ -7199,7 +7215,8 @@ def _lower_builtin_isinstance(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
     t = gen._new_temp('_Bool')
     _single_tn = _isinstance_type_name(type_arg)
     if _single_tn is not None:
-        cmp_t = gen._isinstance_one_type(obj_type, obj_val, _single_tn)
+        cmp_t = gen._isinstance_one_type(obj_type, obj_val, _single_tn,
+                                         obj_node=node.args[0])
         gen._cast_into(t, '_Bool', f"{cmp_t}")
     elif isinstance(type_arg, gimple_ctypes.TupleExpr):
         # isinstance(x, (A, B, ...)) — OR together a per-alternative check
@@ -7218,7 +7235,8 @@ def _lower_builtin_isinstance(gen, node: gimple_ctypes.CallExpr) -> tuple[str, s
             # printed the string's ADDRESS — `_t19 = 40139116528 | _t18;`.
             # A raw heap address in emitted code is both invalid C and a
             # per-run difference, since addresses move under ASLR.
-            one = _as_str(gen._isinstance_one_type(obj_type, obj_val, _alt_tn))
+            one = _as_str(gen._isinstance_one_type(obj_type, obj_val, _alt_tn,
+                                                   obj_node=node.args[0]))
             # `|` not `||`: GIMPLE rejects a raw `||` token in a plain
             # assignment RHS ("not valid in GIMPLE") — only simple binary
             # ops are allowed. Bitwise OR on two already-computed _Bool

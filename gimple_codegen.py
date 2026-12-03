@@ -5082,8 +5082,10 @@ class GimpleGen:
     def _lower_builtin_len(self, node: CallExpr) -> tuple[str, str]:
         return ggc._lower_builtin_len(self, node)
 
-    def _isinstance_one_type(self, obj_type: str, obj_val: str, type_name: str) -> str:
-        return ggc._isinstance_one_type(self, obj_type, obj_val, type_name)
+    def _isinstance_one_type(self, obj_type: str, obj_val: str, type_name: str,
+                             obj_node=None) -> str:
+        return ggc._isinstance_one_type(self, obj_type, obj_val, type_name,
+                                        obj_node=obj_node)
 
     def _lower_builtin_isinstance(self, node: CallExpr) -> tuple[str, str]:
         return ggc._lower_builtin_isinstance(self, node)

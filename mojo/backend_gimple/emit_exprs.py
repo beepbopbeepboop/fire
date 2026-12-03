@@ -2034,6 +2034,89 @@ def _static_type_name(gen, arg) -> str:
     return _STATIC_CTYPE_NAMES.get(_t, '')
 
 
+def _type_obj_static_name(gen, arg) -> str:
+    """The Python type name of `arg` when the compiler knows it EXACTLY, with
+    no runtime ambiguity left — else ''.
+
+    Narrower than `_static_type_name`, deliberately: that one answers 'int'
+    for an `int64_t` (a best-effort name for `type(x).__name__`), but an
+    `int64_t` is also every erased pointer in this codegen, so a comparison
+    against it can be a str/list/bool at run time. A tuple is likewise a
+    `MojoList *` and a bool/int literal is a plain `int`/`_Bool` word. Only
+    the C types and literal shapes that name one Python type are answered
+    here; everything else returns '' and the comparison stays a runtime
+    question."""
+    _n = _STATIC_TYPE_NAMES.get(type(arg).__name__, '')
+    if _n:
+        return _n
+    if isinstance(arg, gimple_ctypes.IdentExpr) and gimple_ctypes.TypeLattice.is_none_type(_as_str(arg.name)):
+        return 'NoneType'
+    if isinstance(arg, gimple_ctypes.StringLiteral):
+        return 'bytes' if getattr(arg, 'is_bytes', False) else 'str'
+    try:
+        _t = _elem_name(gen._quick_type(arg))
+    except Exception:
+        return ''
+    T = gimple_ctypes.TypeLattice
+    if T.is_double(_t) or T.is_c_float(_t):
+        return 'float'
+    if T.is_bool(_t):
+        return 'bool'
+    if T.is_dict(_t):
+        return 'dict'
+    if T.is_set(_t):
+        return 'set'
+    if T.is_bytes(_t):
+        return 'bytes'
+    if T.is_cstr(_t):
+        return 'str'
+    if _t == 'int':
+        return 'int'
+    return ''
+
+
+# The builtin type OBJECTS a `type(x) == T` comparison can name. `bool` is
+# in the list and `type(True) == int` still answers False, because the name
+# comparison is exact equality: a `_Bool` operand answers 'bool', which is
+# not 'int'.
+def _type_obj_compare_constant(gen, op: str, lnode, rnode):
+    """`type(<expr>) == <builtin type name>` (and `!=`, `is`, `is not`) folded
+    to a constant when `<expr>`'s Python type is statically exact. None when
+    the shape is not this one or the type is not certain.
+
+    `type(x)` lowers to a runtime type TAG (`mojo_read_type_tag_safe`), and
+    the builtin type NAMES lower to their constructor function addresses
+    (`int` -> `_funcptr_mojo_make_int`), so the comparison compared a tag
+    with a function pointer: ALWAYS false. `type(4 / 2) == float` answered
+    False where CPython answers True (flow/23). When the operand's type is
+    statically exact the whole question is decidable here, with no runtime
+    representation change; an ambiguous `int64_t` word keeps the runtime
+    comparison (which is what still needs a tagged-scalar representation —
+    see flow/33's `type(a) == int` for a mixed-return value)."""
+    if op not in ('==', '!=', 'is', 'is not'):
+        return None
+    for _a, _b in ((lnode, rnode), (rnode, lnode)):
+        if not (isinstance(_a, gimple_ctypes.CallExpr)
+                and isinstance(_a.func, gimple_ctypes.IdentExpr)
+                and _a.func.name == 'type' and len(_a.args) == 1
+                and not gen._locally_binds_name('type')):
+            continue
+        if not isinstance(_b, gimple_ctypes.IdentExpr):
+            continue
+        _bn = _as_str(_b.name)
+        if _bn not in ('int', 'float', 'str', 'bool', 'bytes', 'bytearray',
+                       'dict', 'set', 'NoneType'):
+            continue
+        if gen._locally_binds_name(_bn):
+            continue
+        _tn = _type_obj_static_name(gen, _a.args[0])
+        if not _tn:
+            continue
+        _same = (_tn == _bn)
+        return _same if op in ('==', 'is') else (not _same)
+    return None
+
+
 def _lme_name_member(gen, node, ot: str, ov) -> tuple[str, str] | None:
     """`x.__name__`: for the `type(node)` receiver the real struct name is recovered from the runtime type tag, and every other object gets its dynamic attribute through the runtime dispatch.
 
@@ -5369,6 +5452,11 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     if _f8_l is not None or _f8_r is not None:
         return _lower_float8_binary(gen, op, left_node, lt, lv, right_node, rt, rv,
                                     _f8_l, _f8_r)
+    # `type(x) == int` / `is float` / ... : decidable at compile time whenever
+    # x's Python type is exact (see the helper). Returns the 0/1 word.
+    _toc = _type_obj_compare_constant(gen, op, left_node, right_node)
+    if _toc is not None:
+        return '_Bool', gen._new_val('_Bool', '1' if _toc else '0')
     # `x == None` / `x != None` on a BOXED name (a tagged-generator value, or
     # any slot read kept as a box). This must be decided BEFORE the boxed
     # operand conversion below, which unwraps the box to its word: a None
