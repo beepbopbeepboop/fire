@@ -2724,6 +2724,60 @@ def param_boxed_names(gen, func, func_key: str = None) -> set:
     out |= param_kind_test_names(gen, func)
     return out
 
+def callback_kind_param_names(gen, all_functions, module_stmts) -> dict:
+    """Which of a function's PARAMETERS receive a first-class callable whose
+    own parameter only asks a value's KIND, keyed `{function: {param_name}}`.
+
+    A call `for_each(items, callback)` passes a lambda, and inside `for_each`
+    the forwarding call `callback(x)` goes through a function VALUE — where the
+    call site cannot see the callee's C ABI and therefore UNBOXES a tagged
+    word. For a callback whose body is `type(x).__name__` / `isinstance(x, T)`
+    that loses the kind: `False` arrives as the bare 0 and `type(x).__name__`
+    says "int" (funcs/34). The lambda is visible at the CALL SITE, so the fact
+    is recorded here, before any body is emitted, and the forwarding call keeps
+    the box.
+
+    Only a literal lambda argument is read (a name bound to one is a second
+    hop this rule deliberately does not chase); a parameter marked by ANY such
+    call site is treated as kind-transmitting for the whole function, which is
+    the conservative direction for a box (a word is still a word)."""
+    _pn_by_fn: dict = {}
+    for s in all_functions:
+        if isinstance(s, gimple_ctypes.FunctionDef):
+            _names = []
+            for _p in (getattr(s, 'params', None) or []):
+                _pn = _as_str(_p[0] if isinstance(_p, (tuple, list)) else _p)
+                _names.append(_pn)
+            _pn_by_fn[_as_str(s.name)] = _names
+    out: dict = {}
+    for _n in gimple_exprtypes._walk_ast(list(module_stmts or [])):
+        if not (isinstance(_n, gimple_ctypes.CallExpr)
+                and isinstance(_n.func, gimple_ctypes.IdentExpr)):
+            continue
+        _fname = _as_str(_n.func.name)
+        _pnames = _pn_by_fn.get(_fname)
+        if not _pnames:
+            continue
+        _args = list(getattr(_n, 'args', None) or [])
+        for _j in range(min(len(_args), len(_pnames))):
+            _an = _args[_j]
+            if not isinstance(_an, gimple_ctypes.LambdaExpr):
+                continue
+            _syn = gimple_ctypes.FunctionDef(
+                name='<callback>',
+                params=[(_as_str(_p), None) for _p, _pd in (_an.params or [])],
+                return_type=None,
+                body=[gimple_ctypes.ReturnStmt(value=_an.body, line=0, col=0)])
+            _kt = param_kind_test_names(gen, _syn)
+            if not _kt:
+                continue
+            _param = _pnames[_j]
+            if _param.startswith('*'):
+                continue
+            out.setdefault(_fname, set()).add(_param)
+    return out
+
+
 def _seed_addressed_locals(gen, body: list):
     """Pre-scan `body` (BEFORE any statement in it compiles) for every
     plain-call `UnsafePointer(to=x)` / `Pointer(to=x)` / `OwnedPointer(

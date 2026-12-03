@@ -10879,6 +10879,11 @@ def _gmh_record_param_box_names(self, all_functions, all_structs_for_methods,
     are pre-signature and either may be the first to see a function."""
     import mojo.middle.infra_infer as ginf
     self._param_box_names: dict[str, set] = {}
+    # A function-value parameter some call site binds to a kind-testing lambda
+    # (`infra_infer.callback_kind_param_names`): the forwarding call inside the
+    # callee must keep the tagged word instead of unboxing it (funcs/34).
+    self._param_callback_kind: dict[str, set] = ginf.callback_kind_param_names(
+        self, all_functions, module_stmts)
     # The SUBSET of each callee's boxed parameters that is boxed because the
     # body only asks the value's KIND (`param_kind_test_names`): an int
     # argument for one of these must become a kind-'v' box even when it is 0,

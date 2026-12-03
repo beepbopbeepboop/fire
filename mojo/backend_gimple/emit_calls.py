@@ -11887,6 +11887,15 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
             if _as_str(_pn) in _kt_names:
                 _kt_slots.add(_psi)
             _psi += 1
+    # A FUNCTION-VALUE PARAMETER bound (at some call site) to a lambda whose
+    # body only asks a value's KIND: the forwarding call must keep the tagged
+    # word, because unboxing it is what made `type(x).__name__` say "int" for
+    # a False that crossed `for_each`'s callback (funcs/34). See
+    # `infra_infer.callback_kind_param_names`.
+    _kind_fwd = (isinstance(node.func, gimple_ctypes.IdentExpr)
+                 and _as_str(node.func.name)
+                 in ((getattr(gen, '_param_callback_kind', None) or {}).get(
+                     _as_str(gen.current_func_name)) or ()))
     _node_args = list(getattr(node, 'args', None) or [])
     _aligned = len(_node_args) == len(arg_pairs)
     widened = []
@@ -11938,6 +11947,11 @@ def _lower_fnptr_call_value(gen, fp_type: str, fp_raw: str, node: gimple_ctypes.
             # double BOX, which is how every other tagged word carries one.
             _bw, _bt = ginf.box_word_value(gen, _anode, at, av)
             widened.append(gen._cast('int64_t', _bw))
+            continue
+        if _kind_fwd:
+            # Pass the tagged word through untouched (a bare word is its own
+            # box here): the callee's body dispatches on the kind.
+            widened.append(gen._cast('int64_t', av))
             continue
         if gimple_ctypes.TypeLattice.is_word(at):
             # The callee's C ABI is positional and typed, and the call site
