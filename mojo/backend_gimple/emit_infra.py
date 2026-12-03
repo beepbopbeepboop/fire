@@ -10809,9 +10809,25 @@ def _float_param_arith(gen, op: str, lnode, lt: str, lv: str, rnode, rt: str, rv
     `_float_param_arith_flags` with its own answers. Two positional functions, not one
     with keyword-only defaults: the self-hosted compiler did not apply the defaults, so
     every plain call read as "neither operand may be a box" and never boxed."""
-    return _float_param_arith_flags(gen, op, lnode, lt, lv, rnode, rt, rv,
-                                    _is_may_hold_float_param(gen, lnode),
-                                    _is_may_hold_float_param(gen, rnode))
+    _lp = _is_may_hold_float_param(gen, lnode)
+    _rp = _is_may_hold_float_param(gen, rnode)
+    # A READ-side BOX decides the answer's kind exactly as a float-possible
+    # parameter does: `n` read out of a kind-mixed list is an integer VALUE or
+    # a double box, and the raw-word int arm added the box's ADDRESS
+    # (`total(0, 1, 2, 3)` printed a pointer for its sum, funcs/27). A boxed
+    # CONTAINER word is excluded -- it is not arithmetic -- the same exclusion
+    # `_kind_arith_operand` makes, and a read of a mixed struct field holds an
+    # int or the None box only.
+    if op in _FLOAT_PARAM_OPS:
+        if (not _lp and gen._word_may_be_box(lv)
+                and not gen._word_is_boxed_container(lv)
+                and not gen._word_is_mixed_field(lv)):
+            _lp = True
+        if (not _rp and gen._word_may_be_box(rv)
+                and not gen._word_is_boxed_container(rv)
+                and not gen._word_is_mixed_field(rv)):
+            _rp = True
+    return _float_param_arith_flags(gen, op, lnode, lt, lv, rnode, rt, rv, _lp, _rp)
 
 
 def _float_param_arith_flags(gen, op: str, lnode, lt: str, lv: str, rnode, rt: str, rv: str,
