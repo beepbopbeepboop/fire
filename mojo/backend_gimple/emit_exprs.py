@@ -1802,6 +1802,18 @@ def _lower_TernaryExpr(gen, node) -> tuple[str, str]:
     # each arm by its own kind and every consumer resolves the result by the
     # kind it carries (see `_ternary_arms_need_word`).
     _arm_word = _ternary_arms_need_word(gen, node.then_val, node.else_val, res_type)
+    # The scalar/str mix is the case this arm's word representation exists
+    # for; the per-arm `box_word_value` below is what records each arm's kind,
+    # and the RESULT is marked dynamic so print/str render it by the runtime
+    # word rule instead of by the joined C type (`get_count(2) if ... is not
+    # None else "never"` printed None for the integer 0, params/33).
+    _qt_then = gen._quick_type(node.then_val)
+    _qt_else = gen._quick_type(node.else_val)
+    _mix_str_int = (
+        (gimple_ctypes.TypeLattice.is_cstr(_qt_then)
+         and gimple_ctypes.TypeLattice.is_int_word(_qt_else))
+        or (gimple_ctypes.TypeLattice.is_int_word(_qt_then)
+            and gimple_ctypes.TypeLattice.is_cstr(_qt_else)))
     if _arm_word:
         res_type = 'int64_t'
     # A `None` branch of a WORD-typed ternary is the shared None box, not the
@@ -2457,9 +2469,11 @@ def _lme_type_call_name(gen, arg) -> tuple[str, str] | None:
     # `int64_t` 1, whose word classifies as "int" — `type(True).__name__`
     # printed `int` (min/type_name_static). `type(None)` (the 0 word),
     # `type(1)` and `type(1.5)` are the same shape; a bytes literal is "bytes".
-    if isinstance(arg, (gimple_ctypes.BoolLiteral, gimple_ctypes.NoneLiteral,
-                        gimple_ctypes.IntLiteral, gimple_ctypes.FloatLiteral,
-                        gimple_ctypes.StringLiteral)):
+    if (gen._is_none_literal(arg)
+            or isinstance(arg, (gimple_ctypes.BoolLiteral,
+                                gimple_ctypes.IntLiteral,
+                                gimple_ctypes.FloatLiteral,
+                                gimple_ctypes.StringLiteral))):
         _ln = _static_type_name(gen, arg)
         if _ln:
             return 'char *', gen._new_val('char *', gen._intern_string(_ln))
@@ -2467,17 +2481,17 @@ def _lme_type_call_name(gen, arg) -> tuple[str, str] | None:
     _at = _as_str(_at)
     if gimple_ctypes.TypeLattice.is_int_word(_at):
         _w = gen._cast('int64_t', _av)
-        # The struct-tag name is this compile's own table (`_mojo_type_name`),
-        # the one answer the runtime cannot spell; every builtin kind is
-        # classified from the word itself. It takes the word's TAG, not the
-        # word: passing the pointer made `type(zoo[0]).__name__` answer "int"
-        # for an instance in a mixed list (classes/18).
-        _fb = gen._rt_call('char *', '_mojo_type_name',
-                           [gen._rt_call('int64_t', 'mojo_read_type_tag_safe',
-                                         [gen._cast('int64_t', _av)])])
+        # One helper answers the whole question: the struct tag when the word
+        # is an instance (`_mojo_type_name` over `mojo_read_type_tag_safe`),
+        # then the word's OWN kind (None box/bool box/float/str/containers,
+        # `mojo_box_kind_name`), then the integer. `mojo_word_type_name` is
+        # deliberately NOT used here: it answers `NoneType` for the bare word
+        # 0 (the absent-optional convention of the mixed-return design), but a
+        # None that reaches a parameter is BOXED now (`mojo_word_is_none` asks
+        # the box kind), so a bare 0 is the integer 0 and `type(0).__name__`
+        # said "NoneType" (params/29's `type_name(parse("0"))`).
         gen._needs_type_name_table = True
-        return 'char *', gen._rt_call('char *', 'mojo_word_type_name',
-                                      [f"{_w}", f"{_fb}"])
+        return 'char *', gen._rt_call('char *', '_mojo_type_name_word', [f"{_w}"])
     if gimple_ctypes.TypeLattice.is_list(_at):
         _lw = gen._cast('int64_t', _av)
         _istup = gen._rt_call('int', 'mojo_is_tuple',

@@ -11967,23 +11967,21 @@ def _gen_print(gen, args: list, kwargs: list = None):
             # existing NULL-arm of mojo_print already says "None" for a
             # container miss, so make the literal agree with it.
             _emit_literal_print('None', print_fn)
+        elif gimple_ctypes.TypeLattice.is_cstr(atype):
+            # BEFORE the bool arm: a bool-valued argument was already turned
+            # into its TEXT by the resolution loop above (`resolved_parts`),
+            # and re-applying `mojo_repr_bool` to that heap pointer printed
+            # `False` as `True` (min/bool_print's `print(r)`), because a
+            # non-null pointer is truthy.
+            gen._rt_void(print_fn, [f"{aval}"])
         elif gimple_ctypes.TypeLattice.is_bool(atype) or (gimple_ctypes.TypeLattice.is_bool(_stat) and (gimple_ctypes.TypeLattice.is_int_word(atype) or gimple_ctypes.TypeLattice.is_cstr(atype) or gimple_ctypes.TypeLattice.is_c_long(atype))):
             # Python prints True/False; the generic numeric path below would
             # sprintf a _Bool with "%d" and print 1. Also reached for
             # `_Bool`-typed locals, which is how a comparison or a
             # builtin-returning bool (any/all/isinstance/in) reaches here.
-            #
-            # BEFORE the `char *` arm: a bool-valued argument whose LOWERED
-            # type came out `char *` (the usage inference of a word that also
-            # feeds a string context) hit that arm first and printed the word
-            # as text/NULL — `print(bool(get_count(3)))` said `1`/`None`
-            # where CPython says `True` (params/33). The `_stat` gate keeps
-            # every genuine string on the arm below.
             rv = gen._call_expr('char *', 'mojo_repr_bool',
                                 [('_Bool', gen._to_int64(atype, aval))])
             gen._rt_void(print_fn, [f"{rv}"])
-        elif gimple_ctypes.TypeLattice.is_cstr(atype):
-            gen._rt_void(print_fn, [f"{aval}"])
         elif gimple_ctypes.TypeLattice.is_int_word(atype) and gen._word_may_be_box(aval):
             # A slot read out of a heterogeneous list at a NON-constant index
             # is a BOX when its runtime kind is a float: a heap cell, because
