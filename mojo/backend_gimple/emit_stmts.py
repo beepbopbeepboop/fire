@@ -7003,6 +7003,31 @@ def _gen_stmt_AssertStmt(gen, node):
     gen._emit_label(bb_ok)
 
 
+def _is_user_exception_class(gen, name: str) -> bool:
+    """Is the compiled struct `name` an exception class (a subclass, however
+    indirectly, of `Exception`/`BaseException` or of a known builtin
+    exception)? Walked over the compile's own `_struct_bases` table, so
+    `class LimitError(Exception)` and `class MyErr(LimitError)` both answer
+    True. `_exc_descendants` cannot be used here: it only keys an ancestor a
+    builtin exception declares as a parent (`OSError`, `LookupError`, ...) and
+    `Exception` itself has no such entry."""
+    _bases = getattr(gen, '_struct_bases', None) or {}
+    _known = getattr(gen, '_KNOWN_EXCEPTION_NAMES', ())
+    _todo = [name]
+    _seen: dict = {}
+    while _todo:
+        _cur = _as_str(_todo.pop())
+        if _cur in _seen:
+            continue
+        _seen[_cur] = True
+        for _b in (_bases.get(_cur) or []):
+            _b = _as_str(_b)
+            if _b in ('Exception', 'BaseException') or _b in _known:
+                return True
+            _todo.append(_b)
+    return False
+
+
 def _gen_stmt_RaiseStmt(gen, node):
     # Bare `raise` (re-raise): the currently-live exception's type tag,
     # message, and object were already set when it was first raised (or
@@ -7010,6 +7035,56 @@ def _gen_stmt_RaiseStmt(gen, node):
     if node.value is None:
         gen._rt_void('mojo_raise', [])
         return
+    val = node.value
+
+    # `raise e` where `e` is a USER EXCEPTION INSTANCE (a struct-typed local
+    # or a struct-bound `except ... as e`): CPython derives the type from the
+    # object, so the compiled runtime slots have to be told about it. The
+    # re-raise arm below assumed "the type tag set when this was originally
+    # raised is still live", which is false for an instance built by a plain
+    # `e = LimitError(...)`: the tag was 0 and the object slot stale, and a
+    # handler casting the slot to `LimitError *` dereferenced it (a hard
+    # SIGSEGV). Setting both from the value is the same pairing the
+    # constructor form above records.
+    if isinstance(val, gimple_ctypes.IdentExpr):
+        _rv_t = _as_str(gen._quick_type(val))
+        if gimple_ctypes.TypeLattice.ends_in_star(_rv_t):
+            _rv_sn = gimple_exprtypes._struct_name_of(_rv_t)
+            if (_rv_sn and _rv_sn in gen.struct_field_types
+                    and _is_user_exception_class(gen, _rv_sn)):
+                _rv_vt, _rv_vv = gen.lower_expr(val)
+                gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id(_rv_sn)}"])
+                gen._rt_void('mojo_exc_obj_set', [f'(void *){_rv_vv}'])
+                gen._rt_void('mojo_raise', [])
+                return
+
+    # `raise <UserExcClass>(args...)` where the class is a registered struct
+    # with fields of its own: the exception travels as a real INSTANCE, not as
+    # a message string. `except LimitError as e: e.value` reads a struct field,
+    # and the handler casts the runtime object slot to `LimitError *`
+    # (`_emit_except_handler`'s rule: a field-bearing exception class binds as
+    # its struct), so an object slot holding the message text was read as that
+    # struct's fields -- garbage for every attribute, and `print(e)` printed
+    # the pointer (`flow/17_custom_exception` printed
+    # `limit: 77051896 858595386 0`). Constructing the instance here runs the
+    # class's own `__init__`, which is what fills those fields.
+    #
+    # The message is NOT dropped: `Exception.__init__(self, msg)` records it
+    # through `mojo_exc_msg_set` (see `_lower_method_call`'s arm), and the
+    # type tag is set AFTER construction because `mojo_exc_value_set` state
+    # does not matter here but `mojo_exc_type_set` must not be undone.
+    if (isinstance(val, gimple_ctypes.CallExpr)
+            and isinstance(val.func, gimple_ctypes.IdentExpr)):
+        _ie_name = _as_str(val.func.name)
+        if (_ie_name in gen.struct_field_types
+                and len(gen.struct_field_types[_ie_name]) > 0
+                and _is_user_exception_class(gen, _ie_name)
+                and not gen._locally_binds_name(_ie_name)):
+            _ie_t, _ie_v = gen.lower_expr(val)
+            gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id(_ie_name)}"])
+            gen._rt_void('mojo_exc_obj_set', [f'(void *){_ie_v}'])
+            gen._rt_void('mojo_raise', [])
+            return
 
     # `raise ExcName(...)` / `raise ExcName` (constructor call or bare
     # class reference): tag the runtime's exception slot with a stable
@@ -7018,7 +7093,6 @@ def _gen_stmt_RaiseStmt(gen, node):
     # running the first handler. Exception *constructors* still can't be
     # generally lowered to GIMPLE, but a single string argument is a
     # common enough case (str(e) / the message) to special-case.
-    val = node.value
     exc_name = None
     msg_arg = None
     if isinstance(val, gimple_ctypes.CallExpr) and isinstance(val.func, gimple_ctypes.IdentExpr):
@@ -7136,6 +7210,7 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
     # site referencing `e`) and reproduced standalone with a 2-line
     # `except Exception as e: note(e)`.
     bind_name = _as_str(gen._handler_bind_name(handler))
+    _exc_obj_bound = False
     if bind_name:
         # Exception handlers are typed as pointers to exception objects.
         exc_type_name = gen._handler_exc_name(handler)
@@ -7147,6 +7222,15 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
         if (exc_type_name and exc_type_name in gen.struct_field_types
                 and len(gen.struct_field_types[exc_type_name]) > 0):
             exc_ctype = f"{exc_type_name} *"
+            # A struct-bound exception object is str()ed as the message its
+            # `__init__` recorded (`Exception.__init__` -> the runtime msg
+            # slot). `_gen_print` needs to know which NAMES are such objects:
+            # printing the receiver itself as a `%s` would print its address,
+            # which is what flow/17's `print("limit:", e, ...)` did. Recorded
+            # for exactly this handler body and dropped after it, like
+            # `_except_as_names` below.
+            gen._exc_obj_names.add(bind_name)
+            _exc_obj_bound = True
         else:
             # Builtin exceptions (ValueError, KeyError, ...) and bare
             # `except as e` have no struct: the object slot is populated
@@ -7261,6 +7345,8 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
             del gen.var_types[bind_name]
         if added_except_as:
             gen._except_as_names.discard(bind_name)
+    if _exc_obj_bound:
+        gen._exc_obj_names.discard(bind_name)
 
 
 def _gen_stmt_TryStmt(gen, node):

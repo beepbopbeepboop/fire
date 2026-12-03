@@ -1014,6 +1014,13 @@ def _reset_func(gen, body: list = None, params: list = None,
     # "Residual gap: caught exception objects" section for why that
     # broader fix was rejected as too risky).
     gen._except_as_names: set          = set()
+    # Names bound by `except <UserExcClass as e>` where that class is a
+    # compiled STRUCT: those objects are instances, not message strings, so
+    # print()/str() of the name is the message their `__init__` recorded (see
+    # `_gen_print` and _lower_method_call's `Exception.__init__` arm). A
+    # separate set from `_except_as_names` because that one means "this name
+    # is the message TEXT" and drives member-read dispatch accordingly.
+    gen._exc_obj_names: set            = set()
     # Names declared `global` inside this function — reads/writes route to module struct
     gen._func_declared_globals: set    = set()
     # Names declared `nonlocal` inside this function. Same scoping discipline as
@@ -1167,6 +1174,7 @@ class FuncState:
         self.fs_inner_func_name: str = ''
         self.fs_c_names: dict = {}
         self.fs_except_as_names: set = set()
+        self.fs_exc_obj_names: set = set()
         self.fs_func_declared_globals: set = set()
         self.fs_func_declared_nonlocals: set = set()
         self.fs_in_toplevel_gen: bool = False
@@ -1291,6 +1299,7 @@ def save_func_state(gen) -> FuncState:
     st.fs_inner_func_name = gen._inner_func_name
     st.fs_c_names = gen._c_names
     st.fs_except_as_names = gen._except_as_names
+    st.fs_exc_obj_names = gen._exc_obj_names
     st.fs_func_declared_globals = gen._func_declared_globals
     st.fs_func_declared_nonlocals = gen._func_declared_nonlocals
     st.fs_in_toplevel_gen = gen._in_toplevel_gen
@@ -1425,6 +1434,7 @@ def restore_func_state(gen, st: FuncState) -> None:
     gen._inner_func_name = st.fs_inner_func_name
     gen._c_names = st.fs_c_names
     gen._except_as_names = st.fs_except_as_names
+    gen._exc_obj_names = st.fs_exc_obj_names
     gen._func_declared_globals = st.fs_func_declared_globals
     gen._func_declared_nonlocals = st.fs_func_declared_nonlocals
     gen._in_toplevel_gen = st.fs_in_toplevel_gen
@@ -11154,7 +11164,18 @@ def _gen_print(gen, args: list, kwargs: list = None):
     # prototype), and a module-level from-import would be a circular import.
     parts = []
     for a in args:
-        at, av = gen.lower_expr(a)
+        # A struct-bound `except ... as e` exception INSTANCE: `print(e)` /
+        # `str(e)` is the message, not the object's address. CPython's
+        # BaseException.__str__ answers args[0], which the class's own
+        # `__init__` handed to `Exception.__init__` and which that call
+        # recorded in the runtime msg slot (see _lower_method_call). Printing
+        # the `LimitError *` receiver fell into the generic `%s` path and
+        # printed a pointer (flow/17).
+        if (isinstance(a, gimple_ctypes.IdentExpr)
+                and a.name in getattr(gen, '_exc_obj_names', ())):
+            at, av = 'char *', gen._call_expr('char *', 'mojo_exc_msg_get', [])
+        else:
+            at, av = gen.lower_expr(a)
         parts.append(ggc._box_escaping_dict_slot_read(gen, a, at, av))
     # The STATIC type of each printed expression, for the dispatch below.
     # Needed because a boolean's C type is often a plain `int`: a BoolLiteral

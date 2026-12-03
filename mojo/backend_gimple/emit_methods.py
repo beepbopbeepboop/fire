@@ -5175,6 +5175,31 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     """Lower obj.method(args) — handles module calls, raw C pointers (UnsafePointer) and structs."""
     func = node.func  # MemberExpr
 
+    # `Exception.__init__(self, msg)` written inside a user exception class's
+    # own `__init__`. There is no Exception struct here (it is a builtin with
+    # no fields), so the call used to fall to the unknown-scalar method stub
+    # (`int64_t.__init__() stubbed`) and the message was thrown away: a
+    # field-bearing exception raised as an instance then had no text, and
+    # `print(e)`/`str(e)` had nothing to answer. CPython's contract is that
+    # this call sets the exception's args/message; the compiled convention for
+    # "the live exception's message" is the runtime's msg slot (the same one
+    # every builtin raiser fills), so record it there. Registered copy, because
+    # the fresh concat/f-string the caller built is an owned frame temp that
+    # the unwind frees (`mojo_raise`'s own message arm does the same).
+    if (func.member == '__init__'
+            and isinstance(func.obj, gimple_ctypes.IdentExpr)
+            and _gmm_as_str(func.obj.name) in ('Exception', 'BaseException')
+            and func.obj.name not in gen.struct_field_types
+            and len(node.args) >= 2):
+        _ei_t, _ei_v = gen.lower_expr(node.args[1])
+        for _ei_extra in node.args[2:]:
+            gen.lower_expr(_ei_extra)
+        if gimple_ctypes.TypeLattice.is_cstr(_ei_t):
+            gen._rt_void('mojo_exc_msg_set', [
+                gen._call_expr('char *', 'mojo_str_dup_registered',
+                               [('char *', _gmm_as_str(_ei_v))])])
+        return 'int64_t', gen._new_val('int64_t', '(int64_t)0')
+
     # A receiver whose PROVEN type is an erased fat-pointer mention (`Span[X, o]`)
     # is a boxed word holding the span header: lower the call against the
     # materialized instance instead of the word stub (see the helper).
