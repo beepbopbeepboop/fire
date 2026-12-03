@@ -1010,6 +1010,58 @@ def _emit_generator_start_call(gen, node: gimple_ctypes.CallExpr, api: dict,
     return _finish_generator_start(gen, api, arg_pairs)
 
 
+def _generator_api_for_call(gen, fname_raw: str):
+    """(api, came_from_an_import_binding) for constructing `fname_raw`.
+
+    A compiled generator reached through an import — its own name or an
+    alias (`from c_parser import parse_files as _parse_files`) — is bound in
+    `_imported_generator_bindings` by the FromImportStmt pass, keyed by the
+    LOCAL spelling and holding the DEFINING module's own api. That binding
+    must win over `_generator_api`, which is a bare-name table shared by the
+    whole compile and therefore collides whenever two sibling modules define
+    the same name.
+
+    Measured on the c-analyzer corpus: `c_common/scriptutil.py` defines
+    `_parse_files(filenames)`, while `cpython/_parser.py` imports
+    `c_parser.parse_files as _parse_files` and calls it with a `**dict`
+    spread plus explicit keyword-only arguments (`match_kind`,
+    `get_file_preprocessor`, `file_maxsizes`). The bare-name entry answered
+    with scriptutil's api, whose `param_names` are `['filenames']`, so the
+    `**dict` binder refused `match_kind` — from the FALSE premise that the
+    callee has no such parameter — and `._parser` fell back to
+    interpretation (the link's `__parser_parse_files_*` undefined symbol).
+    The defining module's api carries the real names.
+
+    A name THIS module defines at top level keeps winning: a local `def
+    _parse_files` is a different function from an import of the same name,
+    and the local definition is the one a call in this module means."""
+    _imp = getattr(gen, '_imported_generator_bindings', {}).get(fname_raw)
+    if (_imp is not None
+            and fname_raw not in getattr(gen, '_local_top_level_func_names', ())):
+        return _imp, True
+    return gen._generator_api.get(fname_raw), False
+
+
+def _emit_imported_generator_start(gen, node, api: dict, fname_raw: str):
+    """Construct a generator handle whose api came from the WHOLE-PROGRAM
+    registry (`_imported_generator_bindings`, fed by `_generator_home_api`),
+    seeding this gen's per-symbol tables from it first.
+
+    A foreign api's `params`/`defaults` were registered in the DEFINING
+    temp_gen's own dicts, so the call's padding and default filling cannot
+    see them here. `setdefault`, never overwrite: a same-named local
+    definition must keep its own entries. One implementation for the
+    alias-first branch and the fallback binding branch in `_lower_call`, so
+    the two cannot drift."""
+    gen.func_param_types.setdefault(
+        f"{api['base']}_start", list(api.get('params') or []))
+    if api.get('defaults'):
+        gen._func_param_defaults.setdefault(
+            f"{api['base']}_start", list(api['defaults']))
+    return 'MojoGenerator *', _emit_generator_start_call(
+        gen, node, api, fname_raw)
+
+
 def _record_generator_value_kind(api: dict) -> None:
     """Record the container kind a generator's value slot carries, on the
     api entry every consumer of the handle reads (`boxed_container`)."""
@@ -5966,9 +6018,26 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if _ng_key in gen._nested_generator_api:
         return 'MojoGenerator *', _emit_nested_generator_start_call(
             gen, node, gen._nested_generator_api[_ng_key])
-    if fname_raw in gen._generator_api:
+    # An IMPORT of another module's compiled generator, under its own name or
+    # an alias (`from c_parser import parse_files as _parse_files`): the
+    # whole-program binding is keyed by the LOCAL name and carries the
+    # DEFINING module's own api. It must win over the bare-name table, which
+    # is shared by the whole compile and therefore collides whenever two
+    # siblings define the same generator name. Measured on the c-analyzer
+    # corpus: `c_common/scriptutil.py`'s own `_parse_files(filenames)` (one
+    # parameter) shadowed `c_parser.parse_files(filenames, *, match_kind,
+    # get_file_preprocessor, file_maxsizes)` under the alias `_parse_files`;
+    # the `**dict` binder then read the WRONG callee's parameter names,
+    # refused the explicit `match_kind`, and `cpython/_parser.py` fell back
+    # to interpretation (link-mode: `_parse_files` undefined). A name THIS
+    # module defines at top level keeps winning, so a local `def parse_files`
+    # is unaffected.
+    _call_api, _call_api_from_import = _generator_api_for_call(gen, fname_raw)
+    if _call_api is not None and _call_api_from_import:
+        return _emit_imported_generator_start(gen, node, _call_api, fname_raw)
+    if _call_api is not None:
         return 'MojoGenerator *', _emit_generator_start_call(
-            gen, node, gen._generator_api[fname_raw], fname_raw)
+            gen, node, _call_api, fname_raw)
     # A coroutine nested INSIDE an ordinary function (`@parameter async def
     # wrapper()` / a nested `async def gen()`), whose call site coro.py's
     # `_rewrite_asyncio_run` has ALREADY rewritten from the bare name to
@@ -6031,17 +6100,12 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # params were registered in the DEFINING temp_gen's own dicts), so the
     # binding's own 'params'/'defaults' snapshot seeds THIS gen's dicts
     # before emission — setdefault, never overwrite: a same-named local
-    # definition must keep winning (it takes the _generator_api branch
-    # above first anyway).
+    # definition must keep winning (the alias-first branch above handles an
+    # unshadowed import binding; this one keeps the historical fallback for
+    # a binding whose local name is also bound here).
     _imp_gen_api = getattr(gen, '_imported_generator_bindings', {}).get(fname_raw)
     if _imp_gen_api is not None:
-        gen.func_param_types.setdefault(
-            f"{_imp_gen_api['base']}_start", list(_imp_gen_api.get('params') or []))
-        if _imp_gen_api.get('defaults'):
-            gen._func_param_defaults.setdefault(
-                f"{_imp_gen_api['base']}_start", list(_imp_gen_api['defaults']))
-        return 'MojoGenerator *', _emit_generator_start_call(
-            gen, node, _imp_gen_api, fname_raw)
+        return _emit_imported_generator_start(gen, node, _imp_gen_api, fname_raw)
     # Step B (revised — see bugs/CODEGEN_compiled_async_eager_execution_
     # semantic_mismatch.md): `f()` where `f` is a supported compiled
     # async function, with its result actually CONSUMED as a value
