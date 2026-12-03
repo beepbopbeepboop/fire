@@ -72,6 +72,9 @@ from mojo.middle.calls_shared import (
 from mojo.middle.stmts_shared import _annotation_container_elem_type
 from mojo.middle.methods_shared import _is_selfhost_source_file
 
+# `isinstance(x, bool)`'s SOURCE spelling: a Python type name, not a C type.
+_PY_BOOL_TYPE_NAME = 'bool'
+
 def _module_generic_function_names(gen) -> set:
     """Names of this module's top-level generic FUNCTIONS (a `comptime_params`
     list on a FunctionDef), read from the root statements the pipeline gave the
@@ -191,7 +194,7 @@ def _callee_expected_params(gen, fname, fname_raw):
         expected_params = gen._KNOWN_SIGS[fname_raw][1]
     elif not expected_params and fname in gen._KNOWN_SIGS:
         # `fname_raw` (the ORIGINAL Python name, e.g. 'eval') is never
-        # itself a _KNOWN_SIGS key — only its BUILTIN_VALUE_MAP-renamed
+        # itself a _KNOWN_SIGS key — only its `BUILTIN_VALUE_MAP`-renamed
         # C symbol ('mojo_eval') is. Python's 1-arg `eval(expr)` (the
         # overwhelmingly common form; globals/locals default to the
         # caller's own scope) called this renamed 3-arg C function with
@@ -6249,7 +6252,7 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (fname_raw == 'pow' and len(node.args) == 2
             and _pow_exp_const is not None and _pow_exp_const >= 0):
         _pb, _pv = gen.lower_expr(node.args[0])
-        if _pb in ('int64_t', 'int', '_Bool') or gimple_ctypes.TypeLattice.is_int_word(_pb):
+        if gimple_ctypes.TypeLattice.is_int_word(_pb):
             _pe = gen.lower_expr(node.args[1])
             return 'int64_t', gen._call_expr(
                 'int64_t', 'mojo_ipow',
@@ -7130,7 +7133,7 @@ def _isinstance_one_type(gen, obj_type: str, obj_val: str, type_name: str,
     # SOURCE expression's static type can tell: ask `_quick_type`, which
     # answers `_Bool` for a bool literal and for every name it inferred as a
     # bool.
-    if obj_node is not None and type_name == 'bool':
+    if obj_node is not None and type_name == _PY_BOOL_TYPE_NAME:
         try:
             _bq = _as_str(gen._quick_type(obj_node))
         except Exception:
@@ -11439,8 +11442,12 @@ def _lower_fnptr_call(gen, fname_raw: str, var_ctype: str,
     cast-and-call in a single expression.  All args are widened to int64_t;
     the result is then narrowed to the expected return type.
     """
-    arg_pairs = [gen.lower_expr(a) for a in node.args]
-    n = len(arg_pairs)
+    # The arguments are lowered ONCE, by the value-based twin this delegates
+    # to below (`_lower_fnptr_call_value`). Lowering them here as well
+    # evaluated every argument TWICE: `return f(f(x))` called `f(x)` twice, a
+    # discarded call plus the real one — `twice(lambda s: s + "!", "hi")`
+    # printed "!!" and a side-effecting argument ran twice (funcs/31).
+    # `n` was computed from that list and never used.
     # Load the raw function pointer value.
     # For captured vars, _lower_IdentExpr reads from _env->name.
     # For a module-level GLOBAL not shadowed by a same-named local (the
@@ -11554,10 +11561,28 @@ def _pad_lambda_defaults(gen, node: gimple_ctypes.CallExpr,
         return
     _supplied = _gld.params_supplied_at_calls(gen, _lam)
     _n_pos = len(getattr(node, 'args', None) or [])
+    _params = list(getattr(_lam, 'params', None) or [])
+    if any(not isinstance(_pn, str) or _pn.startswith('*') for _pn, _ in _params):
+        return
+    # Which parameter slots this call CONTRIBUTES an argument for: supplied
+    # positionally, or padded below. The C signature is positional, so a
+    # skipped ENV parameter that precedes a contributing one still needs a
+    # PLACEHOLDER here — `r_dup`'s `lambda x, y=n, z=10` called as `e(4)`
+    # passed (4, 10) and `z`'s 10 landed in `y`'s slot (the body's env read
+    # of `y` hid that, and `z` took garbage: a pointer printed for 17).
+    _contributes = []
+    for _i, (_pn0, _pd0) in enumerate(_params):
+        if _i < _n_pos:
+            _contributes.append(True)
+            continue
+        _cap0 = (isinstance(_pd0, gimple_ctypes.IdentExpr)
+                 and _as_str(_pd0.name) in gen.var_types)
+        if (_cap0 and _pn0 not in _supplied) or _pd0 is None:
+            _contributes.append(False)
+            continue
+        _contributes.append(True)
     _idx = 0
-    for _pname, _pdefault in (getattr(_lam, 'params', None) or []):
-        if not isinstance(_pname, str) or _pname.startswith('*'):
-            return
+    for _pi, (_pname, _pdefault) in enumerate(_params):
         _here = _idx < _n_pos
         _idx = _idx + 1
         if _here:
@@ -11568,11 +11593,11 @@ def _pad_lambda_defaults(gen, node: gimple_ctypes.CallExpr,
         # lifted body reads it from there: padding it would only pass a
         # value nothing reads. Left to the env whenever no call site passes
         # it by name, exactly as before.
-        _captured = (isinstance(_pdefault, gimple_ctypes.IdentExpr)
-                     and _as_str(_pdefault.name) in gen.var_types)
-        if _captured and _pname not in _supplied:
-            continue
-        if _pdefault is None:
+        if not _contributes[_pi]:
+            if any(_contributes[_pi + 1:]):
+                # Later parameters DO contribute: keep their positions by
+                # passing a placeholder THIS slot's body never reads.
+                arg_pairs.append(('int64_t', gen._new_val('int64_t', '(int64_t)0')))
             continue
         _dt, _dv = gen.lower_expr(_pdefault)
         if not gimple_ctypes.TypeLattice.is_word(_dt):
@@ -14284,6 +14309,13 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
     # the `_return_elem_types` block just below: the callee's slot types are
     # keyed by ITS internal value, so they have to be re-keyed by this
     # result for `a, b = f()` to read slot 0 with slot 0's type.
+    if fname_raw in getattr(gen, '_ret_boxed_word_funcs', ()):
+        # The callee returns a word of unknown kind (see emit_stmts' return
+        # handler): the result carries a kind, so `is None`/print/arithmetic
+        # must ask it rather than read the word's bits.
+        gen._word_mark_boxed(t)
+        gen._word_mark_maybe_none(t)
+        gen._word_mark_dyn(t)
     if fname_raw in gen._return_slot_types:
         gen._tuple_slot_types[t] = gen._return_slot_types[fname_raw]
     if fname_raw in getattr(gen, '_return_runtime_kinded', ()):

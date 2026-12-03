@@ -2158,31 +2158,22 @@ int64_t mojo_list_get_boxed_tagged(MojoList *l, int64_t i)
         return mojo_list_get_boxed(l, i);      /* raises IndexError */
     if (mojo_list_slot_kind(l, idx) == 'i') {
         int64_t v = l->data[idx];
-        /* ...unless the word is ADDRESS-SHAPED, which an integer value in
-         * this runtime never is: an int slot legitimately holds a function
-         * pointer (a list of lambdas: `ops = [lambda a, b: a + b, ...]`),
-         * an `id()` token's payload or a container word, and boxing one
-         * handed the consumer the BOX as the value -- a lambda invoked
-         * through its box's address was a SIGBUS in `mojo_fnptr_call_N`
-         * (funcs/07_lambda_in_list). `_mojo_ptr_shaped` is the runtime's own
-         * shared half of "this word is a pointer, not an integer" (see
-         * mojo_boxed_is_str); the >2 GiB integer that also passes it keeps
-         * the bare word it has always had, which is the same known limit the
-         * int-key note records. */
-        if (_mojo_ptr_shaped(v)) return v;
-        /* A registered CLASS TAG is an IDENTITY, not an integer value. An
-         * int slot legitimately holds a class OBJECT (`[Base, Child]`,
-         * a class stored in a list), and this is the one read that boxes an
-         * int slot, so boxing a class handed every consumer a 'v' box whose
-         * payload was the tag: `[c.kind for c in [Base, Child]]` then read
-         * the BOX as an object pointer and raised `AttributeError: kind`
-         * (c_parser/info.py's `KIND_CLASSES = {cls.kind: cls for cls in
-         * [Variable, ...]}`). `_mojo_ptr_shaped` cannot see it — a class that
-         * has never been instantiated is not in `_reg_struct_tag`, which only
-         * `_init_<S>` writes — while the class table is populated by the
-         * per-module classattr constructor BEFORE main. */
-        if (_class_find(v)) return v;
-        return _slot_box_cached(l, idx, 'v');
+        /* ONLY a ZERO needs the tag, and that is the whole reason the kind
+         * exists: `mojo_isinstance_p`'s int arm already answers True for
+         * every non-zero word that is not a container/string/struct, so an
+         * int slot holding 3 is an int to every consumer as the bare word.
+         * A 0 is the one ambiguous value (it is also the NULL/None word of
+         * an absent optional, and that arm must keep saying False there --
+         * 5f5842951), so only 0 is boxed. That also keeps the box registry
+         * from growing with every int read in a loop: a per-slot box for
+         * every nonzero value leaked ~60 MB over 200k iterations
+         * (gimple_solver_callee_summaries_iteration_sibling_loops' 40 MB
+         * tripwire). A word that is ADDRESS-SHAPED is never boxed either --
+         * a list of lambdas stores a function pointer in an int slot, and
+         * boxing it handed `mojo_fnptr_call_N` the box (SIGBUS,
+         * funcs/07_lambda_in_list). */
+        if (v == 0) return _slot_box_cached(l, idx, 'v');
+        return v;
     }
     return mojo_list_get_boxed(l, i);
 }

@@ -5710,7 +5710,7 @@ def _declare_posthoc_class_attrs(stmts: list) -> None:
         # attribute sees.
         if not (isinstance(n.value,
                             (IntLiteral, FloatLiteral, StringLiteral, BoolLiteral))
-                or _class_attr_ctype(n.value) == 'MojoSet *'):
+                or gimple_ctypes.TypeLattice.is_set(_class_attr_ctype(n.value))):
             continue
         sd = structs[n.target.obj.name]
         attr = n.target.member

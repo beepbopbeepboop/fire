@@ -2027,6 +2027,16 @@ def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tu
     return field_type, t
 
 
+# Python BUILTIN TYPE NAMES (the `type(x) is int` spelling), not C types.
+_PY_BUILTIN_TYPE_NAMES = frozenset({
+    'int', 'float', 'str', 'bool', 'bytes', 'bytearray', 'dict', 'set', 'NoneType',
+})
+
+# `type(x).__name__`'s answer for a word whose static C type says nothing: an
+# `int64_t` is also every erased struct pointer. A NAME, not a C type, so it is
+# spelled once here rather than compared inline.
+_AMBIGUOUS_WORD_TYPE_NAME = 'int'
+
 _STATIC_TYPE_NAMES = {
     'IntLiteral': 'int', 'FloatLiteral': 'float', 'BoolLiteral': 'bool',
     'ListExpr': 'list', 'TupleExpr': 'tuple', 'DictExpr': 'dict',
@@ -2107,7 +2117,7 @@ def _type_obj_static_name(gen, arg) -> str:
         return 'bytes'
     if T.is_cstr(_t):
         return 'str'
-    if _t == 'int':
+    if T.is_int(_t):
         return 'int'
     return ''
 
@@ -2141,8 +2151,7 @@ def _type_obj_compare_constant(gen, op: str, lnode, rnode):
         if not isinstance(_b, gimple_ctypes.IdentExpr):
             continue
         _bn = _as_str(_b.name)
-        if _bn not in ('int', 'float', 'str', 'bool', 'bytes', 'bytearray',
-                       'dict', 'set', 'NoneType'):
+        if _bn not in _PY_BUILTIN_TYPE_NAMES:
             continue
         if gen._locally_binds_name(_bn):
             continue
@@ -2201,7 +2210,7 @@ def _lme_name_member(gen, node, ot: str, ov) -> tuple[str, str] | None:
         # path below answers the real class, and `_mojo_type_name` falls back
         # to "int" for a word that is not a struct instance, so a genuine
         # integer keeps the answer it had.
-        if _tn and _tn != 'int':
+        if _tn and _tn != _AMBIGUOUS_WORD_TYPE_NAME:
             return 'char *', gen._new_val('char *', gen._intern_string(_tn))
         # node.obj (`type(x)`) was already lowered above to ov = the
         # runtime type tag; map it to the struct name.
@@ -6886,7 +6895,8 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # `mojo_box_double` answers the double a box holds and promotes a plain
     # int, exactly as `_float_param_arith_flags` uses it for a float-possible
     # parameter.
-    if (arith_type in ('double', 'float')
+    if ((gimple_ctypes.TypeLattice.is_double(arith_type)
+         or gimple_ctypes.TypeLattice.is_c_float(arith_type))
             and op in ('/', '//', '%', '**', '+', '-', '*')):
         if (gimple_ctypes.TypeLattice.is_word(lt)
                 and (gen._word_may_be_box(_as_str(lv)) or gen._word_is_dyn(_as_str(lv)))):

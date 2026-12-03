@@ -80,3 +80,65 @@ unboxes its arguments by its declared types, so every function value has the tag
 (b) a distinct value kind for lambdas (a different helper for lambda values only), so named
 functions keep their ABI. (a) is the general fix; (b) is narrower. Either is a subpart of its
 own; the attempt's patch is kept outside the repo.
+
+## 2026-12-02 round: 21 OK -> 32 OK
+
+Corpus `funcs/`: **40 programs, 32 OK / 7 WRONG / 1 CRASH** (from 21 OK). No
+program regressed; containers/ unchanged; whole-corpus pydiff kept every other
+row. `compile_stdlib.py` 610/610, `build_stdlib_dylib.py` 0 skips.
+
+The round's one idea: this tree already answers "what kind is this word?" at run
+time, and already had the right input set — `_cur_untyped_params`, whose comment
+says an unannotated parameter "holds a word of unknown kind — a container, a
+string, None or an int" — but only the TRUTHINESS test asked it. Everything else
+read the C type (`int64_t`) as an opinion. `_reset_func` now seeds
+`_dyn_word_locals` from that set, and the remaining consumers ask the runtime:
+`+`/`*` (`mojo_add_words`/`mojo_mul_word`), subscripting (`mojo_word_subscript`),
+slicing (`mojo_word_slice`) and the per-element callbacks `map`/`filter`/`min`/
+`max` build.
+
+- `07`, `16`, `30`: `a + b` on two untyped parameters is `mojo_add_words`, and a
+  per-element result records the kind its append arm stored, so
+  `list(map(lambda s: s.upper(), xs))` no longer prints addresses.
+- `11`, `15`: a subscript of such a word goes to `mojo_word_subscript`, and an
+  untyped parameter whose ONLY container evidence is a subscript stays the kind-
+  neutral word instead of a guessed `MojoList *` (the guess read a lambda's
+  `char *` key as a list header: SIGSEGV in `by_last`).
+- `09`: a lambda's LITERAL default is padded at each call that omits it; the
+  env-capture rule now applies only to an identifier default. (The padding needed
+  a further fix: an env-captured parameter that PRECEDES a padded one needs a
+  placeholder, or the later value lands in the wrong C slot — 2026-12-02, the
+  `gimple_lambda_declared_defaults_reach_the_call` regression.)
+- `16`: `map` takes Python's multi-iterable form (one argument per iterable,
+  stop at the shortest) instead of the identity `mojo_map` stub.
+- `18`: `min(a, b, key=f)` packs its arguments and answers the extreme ARGUMENT
+  with its own runtime kind.
+- `25`: `*args` is a TUPLE (marked at the callee entry; every call shape packs a
+  fresh list), and `type(<void call>).__name__` is `NoneType`.
+- `28`: `f(*a, *b)` packs every argument in source order first; and a LITERAL
+  `*` spread beside a `**` spread now binds by name
+  (`add3(*[], **kwargs)`; 2026-12-02).
+- `29`: CPython's argument-binding errors at a direct call (too many
+  positionals past the keyword-only ones; an unknown keyword), through
+  `mojo_raise_type_error` so `except TypeError` catches it. New table
+  `gimple_codegen._func_kwonly`.
+- `35`: `ops[1](-1)` on a local tuple of nested defs is a first-class callee
+  read, not the "indirect call via SubscriptExpr" 0 stub.
+- `27`: a read-side box operand decides arithmetic's answer kind like a
+  float-possible parameter (`total(0, 1, 2, 3)`'s `s += n` added the box's
+  address; 2026-12-02).
+
+Still open (8), with what each needs:
+
+- `06`, `08`, `17`, `23`, `25` (its last diff), `34`, `37` — ONE representation
+  gap: a bare `int64_t` cannot say "None" (06), "a bool" (08, 25) or "the
+  integer 0 rather than nothing" (17, 23); a value handed to a function VALUE
+  still travels as a raw word (the call site cannot see the callee's ABI, so the
+  callee's `x == 0` answers True for None and a returned `_Bool` comes back as
+  int 1). This is the dynamic scalar kind's decision; the cheapest sound half is
+  a distinct value kind for LAMBDAS, and `_dyn_word_locals`' seeding is its
+  body-side prerequisite.
+- `31` (CRASH): builtins as first-class values — `twice(abs, -4)` calls address
+  0 (no `_funcptr_abs`) and `twice(str, 5)` prints a pointer; `twice(lambda s:
+  s + "!", "hi")` prints `!!` because the call site boxes "hi" for the untyped
+  parameter and the lambda's `char *` ABI receives the box. Same gap as above.

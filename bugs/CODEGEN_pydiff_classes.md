@@ -21,3 +21,56 @@ Reproduce one program: `python3 tools/pydiff.py tools/pydiff_corpus/classes/NAME
 | WRONG | `39_recursive_tree_methods.py` | 4 | `6` | `1` |
 
 Status: open, re-measured 2026-12-02 (`python3 tools/pydiff.py tools/pydiff_corpus`): 12 program(s) in this theme still differ (CRASH 1, WRONG 11). The `min/` theme is now empty and its doc was deleted; `pow(int, int)` (an integer in Python, a double through libc `pow`) and scalar `min`/`max` with a float argument were fixed in the same round. Next step: group the remaining programs by their first differing construct and fix one group per round, as before.
+
+## 2026-12-02 round: 30 OK -> 40 OK (one row left)
+
+Corpus: **41 programs, 40 OK / 1 WRONG** (was 30 OK / 11 WRONG). containers/ was
+unchanged by this round, and funcs/flow/strings/params/min were row-for-row
+identical to the round's base commit (measured in a scratch worktree).
+`compile_stdlib.py` 610/610 with 0 unexpected and 0 skips; `build_stdlib_dylib.py`
+249 modules, 0 skips; generated C unchanged for the untouched rows.
+
+The cluster was **one question asked in five places**: a value whose C type is
+the erasure default (`int64_t`) or the usage inference's last guess (`char *`)
+needs the *runtime* answer — the object's own class — rather than the static one.
+
+- **Mixed fields** are tagged words whatever their declared C type says, and the
+  struct-typed-PARAMETER read arm and the reflective field dump did not consult
+  that decision: `def bump(box: Box): box.value += 1` concatenated `"10" + "1"`
+  (17) and `repr(Plain(5))` handed a box to `mojo_str_repr`, a live SIGSEGV. One
+  loader now serves both read arms (`_lme_mixed_field_value`), and the dump
+  renders such a field with `_mojo_generic_elem_repr`.
+- **Truthiness/length/identity of an instance**: `if obj:`, `bool(obj)`,
+  `not obj`, `len(obj)` and `type(obj).__name__` were pointer/word tests.
+  `ginf.struct_instance_truthiness` is `__bool__` then `__len__`; the runtime's
+  word entry points ask those dunders through the per-tag tables for a word
+  `mojo_is_struct_instance` calls a class instance, and `_mojo_type_name` answers
+  "int" for an unknown tag. A `__bool__` that answers a STRUCT (Mojo's
+  `Bool.__bool__ -> Bool`) is skipped, as recursing on it is a compile-time
+  infinite regress (a real stdlib regression caught by `compile_stdlib.py`).
+- **Class instances inside containers**: `[a] == [b]`, `a in [c, b]`,
+  `sorted(vs)`, `min`/`max` compared slot ADDRESSES. `_struct_word_eq` /
+  `_struct_word_lt` ask the object's `__eq__`/`__lt__` (with CPython's
+  reflection, identity as the no-dunder answer), gated on the struct-tag
+  registry, hooked in `_slot_eq`'s INT arm, `mojo_list_contains_int` and
+  `_mojo_sort_cmp` (22, 34).
+- **A method call on a word** is a runtime attribute lookup: the dyn arm no
+  longer requires a NAME marked dyn (15's `players["ann"].win()`), a str-only
+  method name on a dyn word asks whether the word is an instance before taking
+  the string table (20's `e.title()`), and a dict read whose recorded value type
+  is a class pointer is typed back to it so the call resolves statically (a
+  runtime-dispatched call cannot apply a method's DEFAULT arguments, which is why
+  `win(points=10)` returned garbage).
+- **Inference repairs the bucket exposed**: an inherited class attribute maps to
+  the BASE's `_classattr_` slot instead of minting a second global (36); a
+  container literal argument types the field's ELEMENT type too, a `= None`
+  default no longer vetoes that container evidence, and a store no longer
+  downgrades a struct element type to the `int64_t` default (39); `_join_dict_store`
+  treats a previous `int64_t` as the storage default rather than evidence (15).
+
+Still open: `21_str_and_repr`, the default-object-repr gap recorded in
+`test_gimple_runner.py` — a no-dunder class must print
+`<module.Class object at 0x…>`, not the reflective field dump. The same dump
+renders the compiler's own AST nodes in `--dump`/`--dump-full`, so it is a
+whole-tree behaviour change that needs its own round and the owner's call on the
+`.ast` baselines.

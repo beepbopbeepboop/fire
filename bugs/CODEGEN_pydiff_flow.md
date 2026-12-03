@@ -40,3 +40,43 @@ Three parser/lowering fixes, all in this theme's numeric edge cases:
 `flow/19_int_floor_mod_negative.py` now differs only at line 15, `3 ** 40 % 1000`, which
 is the same 64-bit overflow class as `flow/20_big_ints.py` (Python's unbounded integers)
 and is not part of these fixes.
+
+## 2026-12-02 round: 29 OK -> 36 OK
+
+Closed `15_try_finally_order`, `16_nested_try`, `17_custom_exception`,
+`24_builtin_numeric`, `36_bool_function_combine`, and later `40_bool_ops_in_loop`
+and `23_mixed_int_float`. Corpus: **40 programs, 36 OK / 4 WRONG**. Whole-corpus
+pydiff had no program regress; `compile_stdlib.py` 610/610, 0 unexpected, and
+`build_stdlib_dylib.py` 0 skips before and after.
+
+- `15`: an early `return` in an `except` HANDLER now runs the `finally` first —
+  the handler body is emitted inside an `EmitFrame` with its own `bb_finally`
+  landing pad, the mechanism the try body already used.
+- `16`: `a, b = <iterable>` of the wrong length raises CPython's ValueError from
+  the unpack itself (`mojo_raise_unpack_error`, all three spellings, both
+  counts) instead of reading a garbage slot.
+- `24`: `abs(-0.0)` goes through `mojo_abs_double` (fabs) instead of the
+  `x < 0 ? -x : x` fold; `divmod` on floats uses `mojo_divmod_double` (a 2-tuple
+  with a 'd' kinds row); `pow`'s integer path accepts a constant-folded
+  non-negative exponent; `min`/`max` of two lists folds with `mojo_list_cmp`.
+- `36`: a local bound to a bool is visible as `_Bool` to later statements in
+  `_infer_local_var_types`, and bool ARITHMETIC widens to `int64_t`
+  (`True + False` is 1; `&`/`|`/`^` keep bool).
+- `17`: a field-bearing user exception class is raised as a real INSTANCE
+  (`mojo_exc_obj_set`), so `except LimitError as e: e.value` reads the field;
+  `Exception.__init__(self, msg)` records the message and `print(e)` of a
+  struct-bound handler name prints it; `raise e` on a bound instance sets
+  type/object instead of re-raising a stale tag (that shape SIGSEGV'd).
+- `40`: an `and`/`or` WORD operand asks the runtime for its truth: the static
+  marks cannot see a loop-carried box (`best = best or item` kept the first
+  falsy value because `w != 0` read the box's address as true).
+- `23`: `sum()` over a list whose element kind is a runtime fact goes through
+  `mojo_sum_word` (each slot added by its own kind, the answer a word), and a
+  read-side box beside a FLOATING operator is read with `mojo_box_double`
+  instead of being cast (`average([2.5, 0])` printed 2e18).
+
+Remaining four: `19`, `20` arbitrary-precision integers (only values above 2^63
+differ), `25`, `33` (and `23`'s other rows) the dynamic SCALAR kind — a value
+whose Python type is a run-time fact (`n = 10 … n /= 2` joins the local to
+`double`; `x = [x, 1]` after `x` was a str) — the same tagged-scalar
+representation `containers/05` needed, and `29` the int-key/str-key dict domain.

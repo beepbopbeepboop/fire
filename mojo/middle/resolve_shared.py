@@ -693,7 +693,7 @@ def _quick_type_raw(gen, node) -> str:
                 _pb = _quick_type(gen, node.args[0])
                 if (isinstance(_pb, str)
                         and (gimple_ctypes.TypeLattice.is_int_word(_pb)
-                             or _pb in ('int', '_Bool'))):
+                             or gimple_ctypes.TypeLattice.is_int_word(_pb))):
                     return 'int64_t'
         if (fname in _LIBM_FN_RETVALS and not gen._locally_binds_name(fname)):
             return _LIBM_FN_RETVALS[fname]

@@ -1862,6 +1862,11 @@ class GimpleGen:
         # carries none and the call site reads the value through the runtime
         # kinds row; see the withdrawal in emit_stmts' return handler.
         self._return_slot_types_conflict: set = set()
+        # Functions that RETURN a word of unknown kind (a dyn read, a boxed
+        # slot): the caller marks the result boxed/maybe-none/dyn, so `is None`
+        # and print ask the word's kind instead of comparing its address.
+        # Module scope for the same reason as `_return_slot_types`.
+        self._ret_boxed_word_funcs: set = set()
         # Callee key -> per-slot C types its `-> tuple[...]` ANNOTATION
         # states; see funcs_shared.record_annotated_tuple_slots. Module scope
         # for the same reason as `_return_slot_types`.
