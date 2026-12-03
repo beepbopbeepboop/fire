@@ -903,11 +903,27 @@ def interpret_and_execute(src_code, filename=None, argv=None, diagnostic_format=
             # An unknown declaration in Mojo source is a diagnostic, not a
             # crash: print the modular-format block (file:line:col, the
             # source line, the caret) and no Python traceback.
+            from myinterpreter import mojo_diagnostic
             diag = mojo_diagnostic(e, filename, src_code, diagnostic_format)
             if diag is not None:
                 print(diag, file=sys.stderr)
                 exit_code.append(1)
                 return
+            # CPython 3.11+'s traceback module generates AttributeError suggestions
+            # from the exception's `name` and `obj` attributes. We set these in
+            # _tag_attribute_error for our own suggestion logic, but we don't
+            # want the traceback module to use them (we print our own suggestion
+            # in the "Error:" line). So we temporarily remove them before printing
+            # the traceback.
+            _saved_name = getattr(e, 'name', None)
+            _saved_obj = getattr(e, 'obj', None)
+            _saved_self_obj = getattr(e, 'self_obj', None)
+            if _saved_name is not None:
+                delattr(e, 'name')
+            if _saved_obj is not None:
+                delattr(e, 'obj')
+            if _saved_self_obj is not None:
+                delattr(e, 'self_obj')
             if msg != base_msg:
                 # A 3.15 suggestion was appended — CPython prints it on the
                 # exception's own final line, so the traceback's last line
