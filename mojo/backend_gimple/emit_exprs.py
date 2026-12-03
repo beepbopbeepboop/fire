@@ -2595,6 +2595,16 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
         # Lib_test_test_support's 2026-08-09 root-cause).
         _bound_mod = gen.imported_symbols.get(module_name, {}).get('module') \
             if module_name in gen.imported_symbols else None
+        # A RELATIVE submodule binding (`from . import info`) names a module
+        # by the literal `.info`, but the module's `_module_globals` entry —
+        # and so its globals struct — is keyed by the name it was compiled
+        # under. Two packages can both bind `.info`; looking the literal
+        # spelling up answered the OTHER package's struct and gcc reported
+        # `'struct __info_toplev' has no member named 'STORAGE'`. Resolve the
+        # reference against THIS module's own dotted name for the lookup.
+        if _bound_mod and _bound_mod.startswith('.'):
+            _bound_mod = gimple_ctypes._absolutize_import_module(
+                _as_str(getattr(gen, 'module_name', '') or ''), _as_str(_bound_mod))
         # THIS module's own field triple is the authoritative answer for what
         # `_<mod>_globals.NAME` actually holds — it is the exact
         # (name, c_type, g_mtype) the struct typedef, the initializer and the

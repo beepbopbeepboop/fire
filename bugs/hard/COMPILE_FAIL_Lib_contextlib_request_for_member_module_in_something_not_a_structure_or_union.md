@@ -1,3 +1,395 @@
+## 2026-12-02 (second session) — the three backend edits landed: platform-absent modules, exclusive import arms, dead platform branches
+
+`emit_resolve.py` and `emit_funcs.py` were released for this round; `imports.py`
+already carried `PLATFORM_ONLY_MODULES`/`is_platform_only` from the first
+session. All three changes are measured below.
+
+### 1. `_module_missing` now knows about platform-absent modules (emit_resolve.py)
+
+New last step in `_module_missing`, after `find_spec`, the importer-anchored
+search path and `imports.resolve()` have all failed:
+
+    try:
+        import imports as _imp2
+        if _imp2.is_platform_only(_mn):
+            return False
+    except Exception:
+        pass
+    return True
+
+Ordered last on purpose: on a POSIX host `posix`/`pwd`/`fcntl`/... are in the
+table AND resolvable, and a resolvable module must be imported for real.
+
+Measured with `compile_to_gimple(..., do_imports=True)`:
+
+| probe | before | after |
+|---|---|---|
+| `_names = sys.builtin_module_names` + `elif 'nt' in _names: import nt` (the os.py head) | `unable to locate module 'nt'` | COMPILED |
+| `if sys.platform == 'win32': import _winapi` (function body) | `unable to locate module '_winapi'` | COMPILED |
+| `import _winapi` at module level (shutil/popen_spawn_win32 shape) | refused | COMPILED |
+| `import does_not_exist` / `ntx` / `winregg` / `_winapix` | refused | still refused (table is not "anything unresolvable") |
+
+End-to-end runnable case: the function-body `_winapi` probe **builds, links and
+runs** and prints `7`, same as CPython. The module-level variant builds too; its
+run prints `0` instead of `None` because a module-level `x = None` global is
+word 0 in this codegen (pre-existing: `x = None; print(x)` prints 0 on HEAD,
+while `print(None)` prints `None`) — unrelated to imports.
+
+`os.py` itself now gets past the `nt` diagnostic but still hits the SECOND wall
+from the first session's entry: `_names = sys.builtin_module_names` is not
+folded and has no runtime provider (`AttributeError: builtin_module_names`).
+That fold was out of scope this round and is unchanged.
+
+### 2. Mutually exclusive import arms are no longer an ambiguity (emit_funcs.py)
+
+`_collect_body_import_bindings` now routes every compound statement through a
+new `_collect_body_import_arms`:
+- `if`/`elif`/`else` arms, and a `try` body vs each `except` handler, are walked
+  against a SNAPSHOT of the pre-construct scope, so arms cannot conflict with
+  each other; `try` body+`else` is one arm (sequential), `finally` is sequential
+  with the whole statement, `while`/`for`/`with` recurse directly.
+- Only what the arms agree on is merged back (a name one arm binds propagates; a
+  name two arms bind to the same qualifier propagates; a name two arms bind to
+  DIFFERENT modules is left unbound in the frame).
+- The same-arm conflict check now compares `import_ambiguity._canonical_home`
+  (the module-scope check's rule) instead of raw module strings, so two
+  spellings of one re-exported definition are not refused.
+- A narrow extra check keeps the loud diagnostic where the arms really are
+  irreconcilable: two arms binding one local name to two STATICALLY bound
+  functions (`gen._find_symbol_home_module(...)` on both sides) still raise
+  `import of 'X' is ambiguous` at the second import. Measured need: with the
+  merge only, a sibling-.mojo pair emitted `m2_thing` while only `m1` was
+  registered (`gcc: implicit declaration of function 'm2_thing'; did you mean
+  'm1_thing'?`) — a call to the fallback's symbol on the happy path, i.e. a
+  miscompile. `random`'s pair has no static home on either side (`_sha2` has no
+  source; `hashlib.sha512` is built in `globals()`), so it is not affected.
+
+Measured on the real file, same entry point
+(`compile_to_gimple(Lib/random.py, do_imports=False)`):
+
+    old flat-arm walk : REFUSED  random.py:163:51: error: import of '_sha512' is ambiguous
+    landed arm walk   : COMPILED (677738 bytes of C)
+
+and the full import closure (`import random` → `do_imports=True`) now compiles
+with **zero** `# ERROR: compiling imported module` lines (it printed eight
+before, `random`/`os`/`shutil`/`sysconfig`/`asyncio.*` among them).
+`test_ambiguous_import_diagnostic.py` stays green: same-arm and same-name
+straight-line imports still refuse, same-module re-imports still pass.
+
+### 3. The link-mode import scan is fold-aware (emit_resolve.py)
+
+`_register_link_imports`'s `scan()` used to walk every arm of every `if` and
+validate importability there, so `if sys.platform == 'win32': import _winapi`
+was refused even though the lowering drops that branch. The `IfStmt` arm now
+folds the condition with `gen._eval_const_bool_state` (the same evaluator the
+lowering uses) through a new `_import_scan_cond_state`:
+- `CONST_FALSE` arm → not scanned; `elif`/`else` skipped once a branch is
+  `CONST_TRUE`; `CONST_UNKNOWN` → scanned exactly as before.
+- A fold that raises answers `-1` (scan), never `0` (skip): a broken fold must
+  not delete a live branch's imports.
+
+`fire.py build` measurements:
+
+| probe | result |
+|---|---|
+| `if sys.platform == 'win32': import totally_fake_module_zz` | **builds and runs**, prints 1 (CPython 1) |
+| `if sys.platform != 'win32': import totally_fake_module_zz` (live arm) | still `unable to locate module` |
+| `if flag: import totally_fake_module_zz` (unfoldable) | still `unable to locate module` |
+| dead then-arm + live elif / live else | still refused (dead arm skipped, live arm diagnosed) |
+
+### Verification run (this tree, this session)
+
+    python3 -m py_compile imports.py test_import_missing_module_diagnostic.py \
+        mojo/backend_gimple/emit_resolve.py mojo/backend_gimple/emit_funcs.py   -> OK
+    python3 test_import_missing_module_diagnostic.py                            -> all tests passed (9)
+    python3 test_ambiguous_import_diagnostic.py                                 -> all tests passed (8)
+    python3 test_gimple.py                                                      -> 480 passed, 1 failed
+    python3 tools/dangling_doc_refs.py --ratchet                                -> no new dangling citation
+
+The one `test_gimple` failure is `kinds_marker_does_not_leak_into_a_later_function`
+(`mojo_list_get_boxed=2`, want 1). It is NOT from this round: its source has no
+import statements at all, and the count is identical with
+`emit_funcs._collect_body_import_arms` monkeypatched back to the pre-round flat
+walk (measured both ways in one process). It belongs to the concurrent
+c-analyzer round's uncommitted `cpp_core`/`emit_funcs`/`module_gen` work.
+
+`linkmode`/`gate` were not run (7200 s job; out of scope for an agent round).
+
+### What is still NOT done
+
+- `sys.builtin_module_names` folding — `os`'s second wall (first session's
+  plan, step 3). Needs `comptime.eval_const` + module-level constant recording.
+- The `do_imports` closure collector (`module_shared._collect_import_modules_rec`)
+  still walks dead arms and function bodies, so `compile_to_gimple(do_imports=True)`
+  on a dead-arm import of a NON-platform name still refuses through
+  `_compile_imported_module` (measured: `probe_dead` refuses under
+  `compile_to_gimple` but builds under `fire.py build`). Step 3 above is the
+  link-mode half only, as scoped.
+- The BODY pass (`_gen_stmt_FromImportStmt`) still lets the last arm win for a
+  post-construct reference; sibling-name pairs are refused up front instead
+  (see §2), and making them compile needs arm-scoped save/restore there.
+- Then the remaining member-module errors (`enum`/`unittest.loader`
+  `issubclass(<MojoList *>)`, `quopri`, `re`, `pprint`, `ipaddress`) and
+  finally the three async functions this doc is named for.
+
+## 2026-12-02 — planning round: both "import plumbing" blockers measured (each needs a backend file this round could not touch); the platform-module table landed in `imports.py`
+
+The two closure failures that looked like import plumbing are not plumbing. Each
+was isolated to a single call site with a runtime traceback (monkeypatching
+`_raise_missing_module` / `ambiguous_import_error` — no file edited), and every
+file that must change is `mojo/backend_gimple/emit_resolve.py`,
+`mojo/middle/module_shared.py`, `mojo/backend_gimple/module_gen.py` or
+`mojo/backend_gimple/emit_funcs.py`. The plan below is executable as written.
+
+**Landed this round — infrastructure, not a fix by itself**
+(`imports.py`, in this round's file scope):
+
+- `imports.PLATFORM_ONLY_MODULES` + `imports.is_platform_only(name)`: the
+  resolution authority's answer to "is this name a module that only SOME
+  platform's CPython build provides?" — `nt`/`_winapi`/`_overlapped`/`_wmi`/
+  `msvcrt`/`winreg`/`winsound` (Windows), `posix`/`pwd`/`grp`/`fcntl`/`termios`/
+  `resource`/`syslog`/`_posixsubprocess`/`_posixshmem` (POSIX), `_scproxy`
+  (macOS). Derived from the checkout's own `PC/config.c` `PyImport_Inittab`,
+  `PC/*.c`/`Modules/overlapped.c` and `Modules/Setup.stdlib.in`; removed names
+  (`_msi`, `spwd`, `_crypt`, `ossaudiodev`) are absent on purpose so `import
+  spwd` keeps its diagnostic. Pinned by
+  `test_import_missing_module_diagnostic.py::test_platform_only_module_is_not_a_typo`
+  (`import-missing-module-diagnostic`, tiny) and by compiling `imports.py`
+  itself through the GIMPLE path (161933 bytes of C, both new symbols present),
+  so the self-host closure sees the same table.
+- The one-line wiring is in `_module_missing` (emit_resolve), the function ALL
+  three raise sites already share, so one edit covers both pipelines:
+
+      # last step, after find_spec / search path / resolve() all failed
+      try:
+          import imports as _imp
+          if _imp.is_platform_only(_mn):
+              return False          # real module, another platform's build
+      except Exception:
+          pass
+      return True
+
+  Its absence was why `os.py`'s `nt` still refused at the end of THIS round: the
+  predicate is inert until the call is added (a file boundary, not an
+  unfinished implementation). That call landed later the same day — see the
+  second 2026-12-02 entry above.
+
+### Measurement 1 — `os`'s `unable to locate module 'nt'` is the *diagnostic*, not the import
+
+Minimal repro (compiles/refuses in ~2 s through
+`compile_to_gimple(src, do_imports=True)`):
+
+    import sys
+    _names = sys.builtin_module_names
+    if 'posix' in _names:
+        x = 1
+    elif 'nt' in _names:
+        import nt
+        x = 2
+    print(x)
+
+refuses with `unable to locate module 'nt'` **even when `_names` is a literal
+tuple** `('posix', 'errno')`, i.e. even when the branch folds to a constant. It
+is raised before any folding, from `_raise_missing_module`, which is called from
+THREE eager walkers (measured, one traceback each):
+
+1. **link path** (`fire.py build`, `driver.compile_program` →
+   `gimple_codegen.compile_linked` → `_run_pipeline` → `gen_module`):
+   `emit_resolve.py:1925` (`import M`) / `1970` (`from M import Y`), inside
+   `_register_link_imports`'s nested `scan()` (entered at 2270).
+   `scan` recurses into `IfStmt.then_body/elifs/else_body` (2261-2266),
+   `While/For/Try` bodies (2267-2268) and **`FunctionDef.body` (2259-2260)**,
+   and validates importability on the way in.
+2. **closure collector** (`module_gen.py:16827` → `_gmp_compile_imports` →
+   `module_shared.py::_collect_import_modules_rec`): records every module named
+   by *any* import at any depth, including imports in branches that can never
+   run and imports inside function bodies (Python makes those lazy).
+3. **`emit_resolve.py:1595`, `_compile_imported_module`**: raises for each
+   collected name with no source on the search path — this is the site the
+   `do_imports` pipeline hits (traceback: `module_gen.py:10528`).
+
+Two facts that decide the fix, both measured:
+
+- **Suppressing only the diagnostic is sufficient for the
+  `if sys.platform == 'win32'` family.** With `_raise_missing_module` patched to
+  no-op for `_winapi` only, this probe **builds, links and runs correctly**:
+
+      import sys
+      def f():
+          if sys.platform == 'win32':
+              import _winapi
+              return _winapi.OpenProcess(1, 2, 3)
+          return 7
+      print(f())        # prints 7, rc=0; CPython prints 7
+
+  i.e. lowering already drops that branch (`comptime.eval_const_bool` folds
+  `sys.platform`, comptime.py:1914); only the eager scan refuses. That one
+  change unblocks `shutil.py:50`, `sysconfig/__init__.py:398`,
+  `multiprocessing/{connection,spawn,shared_memory}.py` and
+  `multiprocessing/popen_spawn_win32.py:5`. Two shapes are NOT dead-branch
+  cases and need the two extra rules below: `sysconfig._init_non_posix` and
+  the other function-body `import _winapi` (lazy — Python raises at call
+  time), and `asyncio/windows_utils.py:4-8`, which is
+  `if sys.platform != 'win32': raise ImportError('win32 only')` followed by a
+  module-level `import _winapi` — a platform-EXCLUDED module, for which the
+  closure walker should report "not importable on this platform, nothing to
+  compile" instead of "missing module".
+- **For `os.py` the diagnostic is not the only wall.** With `nt` suppressed the
+  same probe builds and links, then dies at run time:
+
+      Unhandled exception: AttributeError: builtin_module_names   rc=1
+
+  `_names = sys.builtin_module_names` is not folded and not readable at run
+  time. Measured on this tree: at `_register_link_imports` time
+  `gen._comptime_vals` is **empty** and the `if 'posix' in _names` condition
+  folds to `CONST_UNKNOWN`, so the branch is emitted and reads the attribute at
+  run time. By contrast `print(sys.platform)` works (prints `darwin`) because
+  `sys.platform` is a comptime fold (comptime.py:1914-1916), not a runtime
+  attribute; `sys.byteorder` is the neighbouring fold (1917-1923). There is no
+  `builtin_module_names` provider anywhere in `runtime/`,
+  `module_shared._BUILTIN_MODULE_CONSTANTS` (only `os`/`signal`/`FloatLiteral`)
+  or the stdlib.
+
+### Measurement 2 — `random`'s `import of '_sha512' is ambiguous`
+
+Repro with two sibling modules, through `fire.py build` itself:
+
+    def f():
+        try:
+            from moda import thing as x
+        except Exception:
+            from modb import thing as x
+        return x()
+
+Traceback pins the raiser: `emit_funcs.py:3549` in
+`_collect_body_import_bindings`, called from `_prescan_func_import_frames`
+(`emit_funcs.py:3608`) at `module_gen.py:16166` (`gen_module_impl`). It is NOT
+the module-scope `check_module_from_imports`.
+
+Two defects in that one check, and the second is the real false positive:
+
+- imports in **mutually exclusive branches** (`try`/`except`, `if`/`else`) are
+  flattened into one sequential binding table (`emit_funcs.py:3564-3582`), so
+  the `except` fallback "conflicts" with the `try` arm. Python binds at most one
+  of them; CPython's own `random.Random.seed` is this exact idiom
+  (`from _sha2 import sha512 as _sha512` / `except ImportError:
+  from hashlib import sha512 as _sha512`).
+- the function pre-scan compares raw module strings (`_prev_q != q`,
+  `emit_funcs.py:3536`) and does **not** use `import_ambiguity._canonical_home`,
+  which the module-scope check does use precisely so two spellings of one
+  re-exported definition are not a conflict. Whatever lands should route both
+  scopes through ONE conflict predicate (CLAUDE.md: one implementation).
+
+### Measurement 3 — `pdb.py:2558` `unable to locate module '__main__'` is a false positive
+
+`importlib.util.find_spec('__main__')` **raises** `ValueError: __main__.__spec__
+is None` for any script/`-c` main; `_module_missing`'s `except Exception: pass`
+then falls through to "missing". `__main__` is a real module the runtime always
+has (`pdb` does `import __main__; __main__.__dict__...`), so this is the same
+class as `sys`/`posix` (both of which pass the check). Not on `contextlib`'s path
+today (it appeared in the `quopri` closure), listed because it is one line.
+
+### Exact implementation plan (ordered; no design decisions left)
+
+0. `emit_resolve._module_missing`: add the `is_platform_only` last step quoted
+   above. One edit, and it covers all three raise sites in both pipelines.
+   Measured scope of that edit alone: the `nt`/`_winapi`/`_overlapped`
+   refusals go away, which is 1 of `os`'s 2 walls and all of the
+   `multiprocessing`/`shutil`/`asyncio`-windows `_winapi` refusals.
+1. `emit_resolve.py::_register_link_imports.scan(stmt_list, lazy=False)`:
+   - `IfStmt` arm: `_cond = gen._eval_const_bool_state(stmt.condition)`
+     (`CONST_TRUE/CONST_FALSE/CONST_UNKNOWN` from `mojo.middle.comptime`) and
+     recurse **only** into branches that are not `CONST_FALSE`; the `elif`/`else`
+     arms are skipped once a branch is `CONST_TRUE`. Same shape as the existing
+     fold-aware lowering in `module_gen.py:21600-21607`.
+   - `FunctionDef` arm: `scan(stmt.body, lazy=True)` and pass `lazy` down through
+     `while/for/try`; call `_raise_missing_module` only when `not lazy` (Python
+     resolves those imports at call time — a missing module there is a runtime
+     `ImportError`). Resolution/registration of a *resolvable* module is
+     unchanged, so no extern/link behaviour moves.
+2. `module_shared._collect_import_modules_rec`: same fold, same `lazy` flag
+   (a nested `def`'s imports are not part of this module's import-time closure),
+   **and** consult the landed `imports.is_platform_only` in
+   `_compile_imported_module` before its 1595 raise. The allowlist is what
+   covers `multiprocessing/popen_spawn_win32.py:5`, which has no guard at all:
+   the file is chosen by the platform at run time (`multiprocessing/context.py`
+   picks `Popen`), so nothing in its own source says it is Windows-only.
+   `_compile_imported_module('_winapi')` is then not refused. Whether the
+   windows-only BODY then compiles (it does `from subprocess import STARTUPINFO`
+   and calls `_winapi.CreatePipe`) is NOT measured — if it does not, the next
+   step is a platform-excluded-module rule: `asyncio/windows_utils.py:4-6` is
+   `if sys.platform != 'win32': raise ImportError('win32 only')`, so a module
+   whose own top-level guard proves it cannot be imported on this host should be
+   skipped whole (`(None, [])`) instead of compiled. That detection would live
+   in `imports.py` (a `platform_excluded_source(text)` predicate beside
+   `is_platform_only`) so the closure walker and `_module_missing` share one
+   answer; it is NOT landed, and it is only needed for the files with the guard.
+3. `comptime.py`: add `sys.builtin_module_names` to `eval_const` beside
+   `platform`/`byteorder`, value = the **compiling process's**
+   `sys.builtin_module_names`; gate `_const_foldable` on
+   `eval_const(...) is not None` exactly like `byteorder` (comptime.py:1917-1923)
+   so the self-hosted binary, whose `sys` has no such name, declines instead of
+   dropping a live branch. Then record module-level foldable assignments in
+   `gen._comptime_vals` (module_gen's top-level `AssignStmt` arm, next to the
+   `ComptimeVarStmt` fold at ~22651) so `_names` is `('posix', 'nt', ...)` when
+   `'nt' in _names` is folded. Measured today: `_comptime_vals` is empty and the
+   condition is `CONST_UNKNOWN`.
+   *Alternative, not preferred:* provide it from the runtime `sys` shim. That
+   makes `_names` a runtime tuple (correct answer, dead branch still emitted);
+   it is the fallback if (3)'s fold proves self-host-fragile.
+4. `emit_funcs._collect_body_import_bindings`: give each compound statement its
+   own branch path (e.g. accumulate `(name, qualifier, path)` keys and only
+   conflict two bindings whose paths are prefixes of one another / equal), and
+   compare via `import_ambiguity`'s canonical home. Keep
+   `test_ambiguous_import_diagnostic.py` green: two *straight-line* imports of
+   one name are still a conflict, with the same message and notes.
+5. `emit_resolve._module_missing`: treat `__main__` as runtime-provided
+   (`_mn == '__main__'` → not missing) rather than relying on `find_spec`.
+
+### Regression tests to add with the fix (one home each, all cheap)
+
+- `test_gimple.py` (the file that already owns compiled-vs-CPython cases):
+  * dead-branch `import _winapi` inside `if sys.platform == 'win32'` —
+    build+run, must print `7` (fails today with `unable to locate module`);
+  * the `os.py` head verbatim (`_names = sys.builtin_module_names` +
+    `if 'posix' in _names / elif 'nt' in _names: import nt`) — must print
+    `posix` (fails today twice: diagnostic, then `AttributeError`);
+  * a function-body `import definitely_not_a_module` — pins the `lazy`
+    decision so the existing module-level refusal cannot be weakened by
+    accident.
+- `test_import_missing_module_diagnostic.py`: keep every current case green —
+  a module-level `import does_not_exist` must still refuse. **Landed this
+  round:** `test_platform_only_module_is_not_a_typo` pins the table
+  (`nt`/`_winapi`/... in, `os`/`_json`/typos out); the compile-time cases above
+  join it once step 0/1 are wired.
+- `test_ambiguous_import_diagnostic.py`: add the `try`/`except` alternative
+  case (must COMPILE) next to the straight-line cases (must still refuse).
+- `test_module_cache.py` (`modcache`): `__main__` resolves as
+  runtime-provided; a typo still refuses.
+
+### What did not land, and why
+
+Every remaining edit (steps 0-5 above) is in `emit_resolve.py`, `module_gen.py`,
+`module_shared.py` or `emit_funcs.py`, which this round's file scope reserved
+for other lanes (five of those files are in the concurrent c-analyzer round's
+uncommitted work). Nothing in `module_loader.py`, `imports.py`,
+`import_ambiguity.py`, `fire.py` or `driver.py` can change any of these
+outcomes on its own: the three raise sites are `_raise_missing_module`
+(emit_resolve) and `emit_funcs:3549`, and the `_comptime_vals`/fold seam is
+comptime+module_gen. What an in-scope file CAN own is the *data* those sites
+need, which is what did land: `imports.PLATFORM_ONLY_MODULES` /
+`is_platform_only` (step 0's predicate). The `_sha512` and `nt` blockers are
+therefore **not** "import plumbing", which is what the 2026-12-01 entry assumed.
+
+Order of work for `contextlib` after this: (0) the `_module_missing` wiring
+(one edit, `nt`/`_winapi` refusals gone), (1) `_winapi`/`nt` steps 1-3 — the
+biggest single reduction in the closure's error list (6+ modules plus `os`),
+(2) `_sha512` (step 4), (3) the remaining member-module errors
+(`enum`/`unittest.loader` `issubclass(<MojoList *>)`, `quopri`'s
+`MojoList *`→`MojoBytes *`, `re`'s dual-kind `code`, `pprint`'s tagged
+for-loop target, `ipaddress`'s cpp companions), (4) the three async functions
+this doc is named for — still the wall described in the 2026-11-19 entry.
+
 ## 2026-12-01 — the file's own refusal is still the three async functions, but the CLOSURE is now the first wall
 
 Re-measured two ways on this tree.

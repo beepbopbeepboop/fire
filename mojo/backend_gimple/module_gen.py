@@ -2518,6 +2518,97 @@ def _ctor_sym(self, base: str) -> str:
     return base + '_' + re.sub(r'[^a-zA-Z0-9_]', '_', _mn.lstrip('.'))
 
 
+def _virt_method_param_ctypes(gen, callee, fallback, alt_key='') -> list:
+    """A method's FINAL parameter ctypes, resolved the way the prototype pass
+    resolves them.
+
+    Precedence is `_home_struct_method_sigs` (the defining unit's body-lowered
+    signature, which `_emit_struct_method_prototypes` lets override its own
+    guess), then `func_param_types` under the symbol the plan uses and the
+    unqualified `<Struct>_<method><overload>` fallback the plan also consults,
+    then the caller's snapshot. Only an answer with the snapshot's arity is
+    admissible — the helper's arity is fixed, and a same-length list from the
+    wrong overload would silently re-bind the arguments."""
+    _fb = [_as_str(_p) for _p in (fallback or [])]
+    _n = len(_fb)
+    _hs = (getattr(gen, '_home_struct_method_sigs', None) or {}).get(callee)
+    if _hs is not None:
+        # Same shape the prototype pass reads (`_hsig[0]` / `_hsig[1]`) — a
+        # `(ret, param_ctypes)` pair; direct indexing is what the self-hosted
+        # backend can do with it.
+        _hp = [_as_str(_p) for _p in (_hs[1] or [])]
+        if _hp and (not _n or len(_hp) == _n):
+            return _hp
+    _fpt = getattr(gen, 'func_param_types', None) or {}
+    _cur = _fpt.get(callee)
+    if not _cur and alt_key:
+        _cur = _fpt.get(alt_key)
+    if _cur and (not _n or len(_cur) == _n):
+        _rt = []
+        for _p in _cur:
+            _rt.append(_as_str(_p))
+        return _rt
+    return _fb
+
+
+def _virt_refresh_param_ctypes(gen, vds) -> list:
+    """The parameter ctypes a virtual-dispatch helper is emitted with.
+
+    `_virt_dispatch_plan` caches the plan the first time a call site asks,
+    which can be BEFORE the base method's body has been emitted (a subclass
+    defined above its base in the same module). The cached list is the
+    pre-emission snapshot — for a varargs method all-`int64_t` — while the
+    emitted prototype can have the refined `MojoList *`/`MojoDict *` slots.
+    Emitting the helper from the stale list made its forward to the base pass
+    int64_t where the base expects a pointer ("passing argument 4 of
+    'errors_...___init__' makes pointer from integer").
+
+    The base is only HALF the story: the caller's own refinement is usually
+    on the SUBCLASS cases, not on the base (`PreprocessorFailure.__init__`
+    takes four fixed ints while `MissingDependenciesError.__init__` adds
+    `*args`/`**kwargs`), and those slots are converted per-case at the forward
+    (`_virt_coerce_arg`). What this function must guarantee is one list for
+    the helper's own signature, identical at the prototype and the definition
+    — the caller freezes it (`emitted_param_ctypes`) between the two."""
+    _pts = []
+    for _p in (vds.get('param_ctypes') or []):
+        _pts.append(_as_str(_p))
+    _callee = _as_str(vds.get('default_callee'))
+    if not _callee:
+        return _pts
+    return _virt_method_param_ctypes(
+        gen, _callee, _pts, _as_str(vds.get('param_key') or ''))
+
+
+def _virt_arg_ctypes(gen, callee, fallback) -> list:
+    """The parameter ctypes a virtual-dispatch helper must pass to `callee`."""
+    return _virt_method_param_ctypes(gen, _as_str(callee), fallback)
+
+
+def _virt_coerce_arg(expr: str, from_ctype: str, to_ctype: str) -> str:
+    """`expr` converted from the helper's parameter type to the callee's.
+
+    An explicit cast is what a call-site-to-prototype conversion would get,
+    and it is REQUIRED here: the helper's slots are the base method's
+    prototype types (all `int64_t` for an unannotated base), while the
+    concrete subclass's method may refine the same slot to `MojoList *` /
+    `MojoDict *` for `*args`/`**kwargs`. Forwarding the word uncast is
+    `-Wint-conversion` ("passing argument 4 of ... makes pointer from integer
+    without a cast"), and the word is exactly the pointer the call site
+    boxed into it, so `(T *)(intptr_t)word` is the identity conversion."""
+    _f = _as_str(from_ctype)
+    _t = _as_str(to_ctype)
+    if not _f or not _t or _f == _t:
+        return expr
+    _fp = gimple_ctypes.TypeLattice.ends_in_star(_f)
+    _tp = gimple_ctypes.TypeLattice.ends_in_star(_t)
+    if _fp and _tp:
+        return '(' + _t + ')(' + _f + ')' + expr
+    if _fp or _tp:
+        return '(' + _t + ')(intptr_t)' + expr
+    return '(' + _t + ')' + expr
+
+
 def _emit_reflection_dispatch(self, parts):
     """Emit the generic reflection dispatch (getattr/setattr/repr/
     dataclasses.fields/asdict). Extracted from gen_module_impl so its
@@ -3566,9 +3657,16 @@ def _emit_reflection_dispatch(self, parts):
         _vdh2 = getattr(self, '_virt_dispatch_helpers', None) or {}
         for _vdn in sorted(_vdh2):
             _vds = _vdh2[_vdn]
+            # The PROTOTYPE pass froze this helper's parameter list; using the
+            # same stored list here is what makes definition and prototype
+            # agree BY CONSTRUCTION rather than by both happening to read the
+            # same tables at two different moments.
+            _vpt = [_as_str(_p) for _p in (_vds.get('emitted_param_ctypes') or [])]
+            if not _vpt:
+                _vpt = _virt_refresh_param_ctypes(self, _vds)
             _vlines = []
             _vp = []
-            for _vi, _pt in enumerate(_vds['param_ctypes']):
+            for _vi, _pt in enumerate(_vpt):
                 if _vi:
                     _vp.append(', ')
                 _vp.append(_pt + ' __' + ('self' if _vi == 0 else 'a' + str(_vi - 1)))
@@ -3577,12 +3675,21 @@ def _emit_reflection_dispatch(self, parts):
             _vlines.append(
                 '  int64_t _vtid = mojo_read_type_tag_safe '
                 '((int64_t)(intptr_t)__self);')
-            for _vc, _vcallee, _vselfc, _vk in _vds['cases']:
+            for _vc, _vcallee, _vselfc, _vk, _vcase_pts in _vds['cases']:
                 _cast = '(' + _vselfc + ')__self'
-                if len(_vds['param_ctypes']) > 1:
+                # Each concrete method may refine a slot the base left as a
+                # word (`*args` -> MojoList *, `**kwargs` -> MojoDict *). The
+                # value in the helper's slot is the pointer the call site
+                # boxed into that word, so the forward needs the explicit
+                # inverse cast; without it gcc rejects the call with
+                # -Wint-conversion.
+                _cpts = _virt_arg_ctypes(self, _vcallee, _vcase_pts)
+                if len(_vpt) > 1:
                     _args = []
-                    for _ai in range(1, len(_vds['param_ctypes'])):
-                        _args.append('__a' + str(_ai - 1))
+                    for _ai in range(1, len(_vpt)):
+                        _ac = _as_str(_cpts[_ai]) if _ai < len(_cpts) else ''
+                        _args.append(_virt_coerce_arg(
+                            '__a' + str(_ai - 1), _as_str(_vpt[_ai]), _ac))
                     _callargs = _cast + ', ' + ', '.join(_args)
                 else:
                     _callargs = _cast
@@ -3603,8 +3710,13 @@ def _emit_reflection_dispatch(self, parts):
                 _vlines.append('  if (_vtid == ' + _taglit + ') { return '
                                + _retexpr + '; }')
             _da = []
-            for _di in range(1, len(_vds['param_ctypes'])):
-                _da.append('__a' + str(_di - 1))
+            _bpts = _virt_arg_ctypes(self, _as_str(_vds['default_callee']),
+                                     _vds.get('default_param_ctypes')
+                                     or _vpt)
+            for _di in range(1, len(_vpt)):
+                _bc = _as_str(_bpts[_di]) if _di < len(_bpts) else ''
+                _da.append(_virt_coerce_arg(
+                    '__a' + str(_di - 1), _as_str(_vpt[_di]), _bc))
             _default_args = '__self'
             if _da:
                 _default_args = '__self, ' + ', '.join(_da)
@@ -5432,9 +5544,10 @@ def _declare_posthoc_class_attrs(stmts: list) -> None:
     `A.extra` / `cls.extra` has no class global to resolve to and silently
     answered an empty container (`print(A.extra)` printed `[]`). The class body
     gets `extra = <the literal>`; the assignment statement itself stays and
-    writes the same class global. Only a literal right side (int / float / str /
-    bool) is declared (its type is then known), and never a name the class
-    already has as a field or method."""
+    writes the same class global. A literal right side (int / float / str /
+    bool) is declared, plus a SET-valued one (`frozenset(...)`/`{...}`), whose
+    type is `MojoSet *`; and never a name the class already has as a field or
+    method."""
     structs = {}
     for st in stmts:
         if isinstance(st, StructDef):
@@ -5444,8 +5557,20 @@ def _declare_posthoc_class_attrs(stmts: list) -> None:
     for n in gimple_exprtypes._walk_ast(stmts):
         if not (isinstance(n, AssignStmt) and isinstance(n.target, MemberExpr)
                 and isinstance(n.target.obj, IdentExpr)
-                and n.target.obj.name in structs
-                and isinstance(n.value, (IntLiteral, FloatLiteral, StringLiteral, BoolLiteral))):
+                and n.target.obj.name in structs):
+            continue
+        # A literal right side keeps its known scalar type. A SET-valued one
+        # (`KIND.DECLS = frozenset(...)`) is equally typed (`MojoSet *`), and
+        # leaving it undeclared made every read of it a literal `0` in a
+        # module this module does not define (the c-analyzer closure's
+        # `KIND.DECLS & set(kinds)`). Deliberately set-ONLY: widening this to
+        # every `_class_attr_ctype` answer was measured at 23 -> 78 errors,
+        # because a synthesized class-body initializer for a dict/list-valued
+        # post-hoc attribute changed the ctype every other consumer of that
+        # attribute sees.
+        if not (isinstance(n.value,
+                            (IntLiteral, FloatLiteral, StringLiteral, BoolLiteral))
+                or _class_attr_ctype(n.value) == 'MojoSet *'):
             continue
         sd = structs[n.target.obj.name]
         attr = n.target.member
@@ -6696,7 +6821,13 @@ def _gmp_emit_func_prototypes(self, func_defs: list, parts: list[str], _multi_de
                     # Taking the inferred type here declared
                     # `_debug_note(where, detail: object='')` as `char *` while
                     # the definition typed it `int64_t` ("conflicting types").
-                    param_ctypes.append(inferred_params[pn])
+                    # The default-value evidence (`default='summary'` is a
+                    # `char *`) is applied by the shared helper, because the
+                    # raw inferred entry here is the generic word.
+                    param_ctypes.append(
+                        funcs_shared._default_literal_param_ctype(
+                            inferred_params[pn], pn, pt,
+                            getattr(fdef, 'param_defaults', None) or {}))
                 else:
                     param_ctypes.append(self._param_ctype(pn, pt, fdef))
             self.func_param_types[fdef.name] = param_ctypes
@@ -7530,8 +7661,26 @@ def _gmp_refuse_or_stub_generators(self, _async_gen: list[str], _async_only: lis
                 # for never-defined names: an actual call prints an
                 # honest "unavailable in compiled mode" diagnostic and
                 # returns 0 instead of breaking the whole build.
+                # The stub's DECLARED parameter list must be the one its
+                # callers' extern declares. `(...)` is a zero-parameter
+                # prototype to this gcc (C23), so a concrete `extern int64_t
+                # f (int64_t, int64_t, char *, ...)` beside it is a hard
+                # "conflicting types" error — measured on `parse_table`
+                # once the call site started naming the definition's own
+                # suffix. The blank list is only for a name with no known
+                # signature.
+                _stub_pts = None
+                try:
+                    import mojo.backend_gimple.emit_funcs as _efn_stub
+                    _stub_pts = _efn_stub._effective_param_types(self, _fn_name)
+                except Exception:
+                    _stub_pts = None
+                if _stub_pts:
+                    _stub_sig = ', '.join([_as_str(_sp) for _sp in _stub_pts])
+                else:
+                    _stub_sig = '...'
                 _stub = (f'#ifndef {_g}\n#define {_g}\n'
-                         f'__attribute__((weak)) int64_t {_csym} (...) '
+                         f'__attribute__((weak)) int64_t {_csym} ({_stub_sig}) '
                          f'{{ mojo_print ((char *)"{_fn_name}: unavailable in compiled mode '
                          f'(unsupported generator/async function skipped)"); '
                          f'return (int64_t)0; }}\n#endif')
@@ -16677,6 +16826,17 @@ def gen_module_impl(self, stmts: list):
     # section of bugs/hard/README.md).
     _gmp_compile_imports(self, stmts, imported_code, imported_stmts)
 
+    # A post-hoc class attribute belongs to the class wherever the class is
+    # DEFINED, but a reader's ctype tables are built from the imported
+    # StructDef (the class-body fields are on it; the post-hoc assignment is
+    # a separate module-level statement the reader never walks). Run the same
+    # declaration pass over the imported statements so a set-valued
+    # `KIND.DECLS = frozenset(...)` in `c_parser/info.py` is a `MojoSet *`
+    # class attribute in `c_analyzer/__init__.py`'s own unit too — otherwise
+    # the read is an untyped word and the surrounding set operation cannot
+    # type-check. Idempotent (`attr in have` skips a second visit).
+    _declare_posthoc_class_attrs(imported_stmts)
+
     # No epoch bump here, and the absence is worth stating because it looks
     # like the omission a reader would expect to correct. Every nested
     # `_compile_imported_module` above ran a whole `gen_module_impl` of its
@@ -24233,8 +24393,13 @@ def gen_module_impl(self, stmts: list):
     _vdh = getattr(self, '_virt_dispatch_helpers', None) or {}
     for _vdn in sorted(_vdh):
         _vds = _vdh[_vdn]
+        _vpt = _virt_refresh_param_ctypes(self, _vds)
+        # Freeze the answer: `_emit_reflection_dispatch` emits the DEFINITION
+        # from this exact list, so prototype and definition agree by
+        # construction instead of by both re-reading tables at two moments.
+        _vds['emitted_param_ctypes'] = _vpt
         _vps = []
-        for _vi, _pt in enumerate(_vds['param_ctypes']):
+        for _vi, _pt in enumerate(_vpt):
             if _vi:
                 _vps.append(', ')
             _vps.append(_pt + ' __' + ('self' if _vi == 0 else 'a' + str(_vi - 1)))

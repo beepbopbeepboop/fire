@@ -114,6 +114,68 @@ def default_mojo_path():
     return out
 
 
+# ── Modules that only SOME platform's CPython build provides ───────────────
+#
+# The missing-module diagnostic (`error: unable to locate module 'X'`, raised
+# from `emit_resolve._raise_missing_module`) exists to refuse a name that
+# denotes no module at all — a typo, or a module somebody forgot to put on the
+# search path. A PLATFORM-SPECIFIC module is neither. `nt`, `_winapi`,
+# `_overlapped`, `_wmi`, `msvcrt`, `winreg` and `winsound` are real modules of
+# CPython's Windows build; `posix`, `pwd`, `grp`, `fcntl`, `termios`,
+# `resource`, `syslog`, `_posixsubprocess` and `_posixshmem` are real modules
+# of its POSIX build, and `_scproxy` of its macOS build. A CPython `Lib/`
+# source checkout is platform-neutral and names both sides of an if on
+# purpose: `os.py` imports `nt` in its `elif 'nt' in _names:` arm, and
+# `multiprocessing/popen_spawn_win32.py` — a whole FILE the platform picks at
+# run time — imports `_winapi` at module level with no guard at all. Refusing
+# those at compile time makes each of those stdlib modules uncompilable on the
+# other platform, which is the state recorded by
+# bugs/hard/COMPILE_FAIL_Lib_contextlib_request_for_member_module_in_something_not_a_structure_or_union.md
+# as "the import closure is the first wall".
+#
+# Deliberately NOT "every module this compiler cannot resolve":
+#   * a genuinely misspelled name must keep its compile-time diagnostic, and
+#   * a module that is a shared EXTENSION on one platform and a BUILTIN on
+#     another (`_json`, `_csv`, `_sha2`, `_pickle`, `_random`, ...) is
+#     resolvable here and must be imported for real, never skipped.
+# So the set is exactly the CPython modules whose absence from THIS host says
+# nothing about whether the name is real. It is read off the CPython source
+# tree the resolver already targets: `PC/config.c`'s `PyImport_Inittab` and the
+# per-module `PC/*.c`/`Modules/overlapped.c` files for the Windows-only names,
+# and `Modules/Setup.stdlib.in`'s UN*X block plus `@MODULE_PWD_TRUE@` for the
+# POSIX-only ones. Names CPython has since REMOVED (`_msi`, `spwd`, `_crypt`,
+# `ossaudiodev`) are absent on purpose: `import spwd` is a real error on 3.14
+# and must keep its diagnostic.
+PLATFORM_ONLY_MODULES = frozenset({
+    # Windows build only.
+    'nt', '_winapi', '_overlapped', '_wmi', 'msvcrt', 'winreg', 'winsound',
+    # POSIX (UN*X) build only.
+    'posix', 'pwd', 'grp', 'fcntl', 'termios', 'resource', 'syslog',
+    '_posixsubprocess', '_posixshmem',
+    # macOS build only.
+    '_scproxy',
+})
+
+
+def is_platform_only(name: str) -> bool:
+    """Does `name` denote a module that only some platform's CPython provides?
+
+    Contract for callers: ask this only AFTER your own resolution of `name`
+    FAILED. Several entries resolve on a POSIX host (`posix`, `pwd`, `grp`,
+    `fcntl`, `termios`, `resource`, `_posixsubprocess`, `_posixshmem`) and must
+    be imported for real; the table's job is what to conclude from a FAILURE,
+    not to pre-empt resolution. That is why
+    `emit_resolve._module_missing` consults it as its LAST step, after
+    `importlib.util.find_spec`, the importer-anchored search path and
+    `resolve()` have all come back empty: at that point membership means "the
+    name is real; this host's CPython build just does not carry it", so the
+    failure belongs to run time (`ImportError`), not to compilation.
+
+    `name` is a bare module name as written (`nt`), not a dotted submodule
+    path; a dotted name's root is what resolution fails on first."""
+    return name in PLATFORM_ONLY_MODULES
+
+
 class ModuleEntry:
     """One resolved module: its identity (fully-qualified name), canonical source,
     dylib, and reflection ABI. The dylib/exports are absent if it didn't resolve."""

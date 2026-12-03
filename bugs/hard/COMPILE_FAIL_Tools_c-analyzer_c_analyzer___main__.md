@@ -1,5 +1,145 @@
+## 2026-12-02 (round 6): 23 -> 0 compile errors; BUILD SUCCEEDS; the binary fails at startup (new follow-up)
 
-### Addendum (same day, two more measurements)
+Measured on `python3 fire.py build -o .tmp/out/cam31 .tmp/ca/c_analyzer/__main__.py`:
+23 `error:`-matching lines (21 real diagnostics) -> **0 gcc diagnostics, exit 0,
+`Built: /tmp/cam31/out`**. Ten families, each measured on this tree:
+
+1. **CPython's own typo now compiles to the same zero the ordinary GIMPLE path
+   uses.** `cpp_core._cpx_ident_expr`'s final fallback emitted the bare name; it
+   now answers `(int64_t)0` for an identifier that is DECLARED NOWHERE (not in
+   `_cpp_declared`, and not a known global/function/generator/import alias).
+   The predicate is the whole fix — a blanket version had replaced real
+   parameters and globals in the same body. Removes both `filenames` lines.
+
+2. **`KIND.DECLS` is a real set-valued class attribute.** The addendum's
+   "widening `_declare_posthoc_class_attrs` breaks other modules" still holds
+   for the general `_class_attr_ctype` predicate; the SET-only widening does
+   not. `KIND.DECLS = frozenset(...)` now gets a `MojoSet *` class global (in
+   the defining unit and, via a pass over `imported_stmts`, in every reader's
+   tables). `_cpp_expr_static_ctype` learned the class-attribute global's type,
+   the `&`/`|`/`^`/`-` set-operation result type, and a word/pointer ternary
+   join (`_cpp_ternary_word_join`), with `_cpp_expr_ex` emitting the matching
+   `(int64_t)(intptr_t)` cast on the pointer arm. Removes the
+   `invalid conversion from 'MojoSet*' to 'int64_t'` family.
+
+3. **A skipped generator/async stub carries the definer's parameter list.**
+   `_gmp_refuse_or_stub_generators` emitted `int64_t f (...)`; gcc reads `(...)`
+   as ZERO parameters, so the import extern (`int64_t f (int64_t, int64_t,
+   char *, ...)`) was a hard "conflicting types" for `parse_table` once the
+   call site started naming the definition's suffix. The stub now spells
+   `_effective_param_types(self, name)` and falls back to `(...)` only when
+   nothing is known.
+
+4. **The forward-declaration prototype applies default-value evidence.** The
+   prototype pass read `_inferred_param_types[pn]` raw (`int64_t` for
+   `add_output_cli(parser, *, default='summary')`) while the definition went
+   through `_param_ctype`, which turns a plain string default into `char *`.
+   The default-literal rule is now one helper
+   (`funcs_shared._default_literal_param_ctype`) used by both halves, so the
+   prototype and the definition agree by construction.
+
+5. **`_get_format`'s return type stopped flipping; the `csv.reader` callable
+   default stopped becoming a non-constant initializer.** (Landed by a
+   subagent.) `resolve_shared._infer_local_var_types_core`'s single-iterable
+   tuple-unpack arm typed every target of `_, ext = os.path.splitext(...)` as
+   the `int64_t` storage default; emission read the real per-slot `char *`, so
+   `_infer_return_type` alternated between `char *` and `int64_t` and whichever
+   pass ran last decided the call-site temp. The `os.path.split*` part is now
+   one resolver (`_ospath_part_ctype`) used by the unpack arm and `_quick_type`
+   alike. Separately, `calls_shared._callable_value_symbol` emitted
+   `static void * _funcptr_mojo_csv_reader_w = (void *)mojo_csv_reader_w;` for a
+   runtime DATA symbol (`extern void *mojo_csv_reader_w;`) — not a constant
+   expression; those symbols now read through a loaded temp. Removes both
+   `datafiles.py:48/56` lines and `:374`.
+
+6. **An aliased import's signature comes from the DEFINING name.** (Joint with
+   the cpp fix below.) `from .preprocessor import get_preprocessor as
+   _get_preprocessor` collided with that module's own private
+   `_get_preprocessor`: `_home_def_pts_committed`/`_imported_home_param_types`
+   are keyed by the LOCAL name, so the alias hashed the private one-parameter
+   signature (`preprocessor_get_preprocessor_9f63a2`) against the public
+   definition (`..._57bf70`); `_resolve_source` had the same shape against
+   `source_resolve` (`_2dbb98` vs `_d07985`). `_register_sym` now also records
+   the snapshot under the defining name; `_imported_def_pts` consults
+   `_imported_alias_def_pts` (the defining module's parsed FunctionDef) for a
+   genuine alias; `_local_def_pts`' committed-def tier is skipped for an alias.
+
+7. **A C++ call that omits defaulted arguments is padded to the declaration's
+   arity.** `_cpx_call_ident`'s padding branch read only
+   `func_param_types[bare]`; an imported callee can have just its mangled
+   symbol there, so `log_match(group, m, depth_before=None, depth_after=None)`
+   was emitted with two arguments against a four-parameter declaration
+   (`too few arguments to function ...`). The branch now falls back to
+   `_effective_param_types`, and only requires parameter NAMES when keywords
+   are actually passed (omitted trailing defaults are positional). This is what
+   let item 6 land: without it, correcting the alias signature brought the
+   `c_parser/parser/_common` C++ unit into the build with ~20 new errors.
+
+8. **Virtual dispatch forwards to each case with that case's own refined
+   signature.** The helper's parameters are the BASE's
+   (`PreprocessorFailure.__init__`, four fixed words) and stay words; the
+   `*args`/`**kwargs` refinement lives on the SUBCLASS cases
+   (`MissingDependenciesError`, `OSMismatchError`). `emit_methods` snapshots
+   each case's current parameter list, `_emit_reflection_dispatch` freezes the
+   helper's own list between prototype and definition, and each forward
+   converts pointer↔word with `(T *)(intptr_t)word` (the exact inverse of the
+   call site's boxing). Removes the four `errors_*___init__` argument-4/5
+   conversions; all 14 helper prototypes are byte-identical before/after.
+
+9. **The `.info` module-globals collision is resolved at the READ SITE, not by
+   renaming modules.** `from . import info` binds the literal `.info`, and two
+   packages can both do that; `_module_globals` is keyed by the name each
+   module was COMPILED under (`c_parser.info`), so the reader looked up the
+   other package's globals struct and gcc reported
+   `'struct __info_toplev' has no member named 'STORAGE'`. A new
+   `types._absolutize_import_module(importer, ref)` resolves a relative
+   reference against the reader's own dotted name, and `_lower_MemberExpr` /
+   `cpp_core._cpp_module_global_field` use it for the LOOKUP key only (symbol
+   qualifiers keep their existing, bootstrap-sensitive spelling). This is the
+   narrow half of the canonicalization the addendum warned about; the broad
+   version (changing `module_name` itself) is still reverted.
+
+10. **Two link-stage defects surfaced once compilation got far enough.**
+   (a) `_cpp_try_unpack_call` passed `func_param_types[fname]` — a whole
+   parameter LIST for an ordinary function — to `TypeLattice.is_word`, which
+   crashed `type_named` with `'list' object has no attribute 'strip'`; measured
+   on `c_common/scriptutil.py`'s `super().__init__(*args, **kwargs)`. Only a
+   STRING entry is a callable-value ctype. (b) A call to a generator defined
+   LATER in the same module fell through to an ordinary
+   `<name>_<suffix>` call (`Undefined symbols: _iter_decls_2bea85`); the cpp
+   body now raises the honest "not registered yet" shape so the existing
+   module-level retry loop re-attempts it after the callee registers.
+
+### Remaining: the build, not the compile
+
+The build now links, but the produced binary exits immediately with
+`Unhandled exception: TypeError: object is not iterable` (for any argv,
+including no arguments), so this file is NOT done. That is a RUNTIME/module-init
+defect, not a diagnostic: the compile has no `error:` line left. The build log
+also still shows one intermediate `link failed: Undefined symbols
+_c_common_tables_read_table_55d2ea` from the stdlib-dylib attempt before the
+source fallback, which does not stop the final link. Next round should start
+from the startup exception (likely a module-level value whose static type is a
+word being iterated, given the `TRACEBACK = os.environ.get(...).strip()` and
+regex tables in this module's import closure), NOT from the old error list.
+
+Verification for this round: the c-analyzer build exits 0 with `Built:` and no
+gcc diagnostics; `test_gimple.py` 480 passed / 1 failed — the failure
+(`kinds_marker_does_not_leak_into_a_later_function`) is pre-existing at HEAD
+(`f602ea96e`), confirmed by running the same file in a clean worktree.
+Subagent-attributed runs additionally passed `test_link_mode.py` cases 4/4,
+`test_foreign_callable_lambda_default.py`, and
+`test_foreign_callable_table_step2_regression.py`; the virtual-dispatch change
+left all 14 helper prototypes byte-identical; import-resolution changes passed
+`test_import_missing_module_diagnostic.py` (9) and
+`test_ambiguous_import_diagnostic.py` (8). `python3 -m py_compile` clean on
+every touched file.
+
+### Addendum (same day, earlier measurements; item 1 is superseded by the
+SET-ONLY widening above, which does not synthesize a dict/list initializer)
+
+
+
 
 - **`KIND.DECLS` is NOT fixed by declaring post-hoc class attrs with a
   container RHS.** Extending `_declare_posthoc_class_attrs` to accept

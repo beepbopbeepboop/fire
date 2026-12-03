@@ -926,10 +926,20 @@ def _register_sym(self, s, sym_name: str, orig_name: str, sym_info,
         # slot.
         try:
             _pts_snap = None
-            for _fs in (self._parsed_import(_eff_mod)[2] or []):
+            # A relative spelling (`..source`, from a package `__init__`)
+            # does not resolve through every path that opens a module; the
+            # DEFINING module the symbol's qualifier was derived from does.
+            # Ask the same resolver the re-export hop above uses, and only
+            # for the PARSE (never for `_eff_mod` itself, which also spells
+            # the qualifier half of the symbol).
+            _scan_mod = _eff_mod
+            if _scan_mod.startswith('.'):
+                _scan_mod = self._find_symbol_home_module(
+                    s.module, orig_name, 'fn') or _eff_mod
+            for _fs in (self._parsed_import(_scan_mod)[2] or []):
                 if (isinstance(_fs, FunctionDef) and _fs.name == orig_name
                         and not (getattr(_fs, 'comptime_params', None) or [])):
-                    _pts_snap = self._home_signature_ctypes(_eff_mod, _fs)
+                    _pts_snap = self._home_signature_ctypes(_scan_mod, _fs)
                     break
         except Exception:
             _pts_snap = None
@@ -937,6 +947,9 @@ def _register_sym(self, s, sym_name: str, orig_name: str, sym_info,
             _pts_snap = self.func_param_types.get(_sk)
         if _pts_snap is not None:
             self._imported_home_param_types[_pair_key(_qual, _sk)] = list(_pts_snap)
+            if orig_name and orig_name != _sk:
+                self._imported_home_param_types[
+                    _pair_key(_qual, orig_name)] = list(_pts_snap)
         self._note_own_func_home(_sk, _qual)
 
 def _gmi_prefold_toplevel_comptime(self, _node_list: list):
