@@ -2837,7 +2837,7 @@ def _lmc_logging_method(gen, node: gimple_ctypes.CallExpr, method: str, ot: str,
         _lt, _lv = gen.lower_expr(node.args[0])
         _lvl = gen._to_int64(_lt, _lv)
         _cur = gen._rt_call('int64_t', 'mojo_logging_get_level', [_h])
-        return '_Bool', gen._new_val('_Bool', f'{_lvl} >= {_cur}')
+        return '_Bool', gen._cmp(_lvl, '>=', _cur)
     if method in _LOGGING_METHOD_LEVELS:
         _level = str(_LOGGING_METHOD_LEVELS[method])
         _msg = gen._new_val('char *', gen._intern_string(''))
@@ -8630,7 +8630,7 @@ def _lower_set_method(gen, ov: str, method: str, args: list) -> tuple:
         # The runtime answers 0/1 (`int`), and a `_Bool` is what the print and
         # truthiness paths render as `True`/`False` and `not` as a real bool.
         _r = gen._call_expr('int', _cn, [('MojoSet *', ov), ('int64_t', _w)])
-        return '_Bool', gen._new_val('_Bool', f'{_r} != 0')
+        return '_Bool', gen._cmp(_r, '!=', '0')
     if method in ('union', 'intersection', 'difference') and args:
         _cn = {'union': 'mojo_set_union_iter',
                'intersection': 'mojo_set_intersection_iter',
@@ -9131,7 +9131,14 @@ def _lower_str_method(gen, ov: str, method: str, args: list, kwargs=None) -> tup
         loaded_args.append(av)
     arg_vals = loaded_args
     stored_type = _elem_name(gen.var_types.get(ov, 'char *'))
-    if gimple_ctypes.TypeLattice.is_word(stored_type):
+    if (gimple_ctypes.TypeLattice.is_word(stored_type)
+            or (gimple_ctypes.TypeLattice.is_pointer(stored_type)
+                and not gimple_ctypes.TypeLattice.is_cstr(stored_type))):
+        # A word holding the buffer, or a string handle type
+        # (`MojoString *`, `MojoStr *`): the runtime takes a `char *`, and
+        # in this codegen's model a String IS its char* buffer. Cast the
+        # handle (or box the word) so the call's argument has the
+        # parameter's type instead of a different pointer type.
         cstr_ov = gen._cast('char *', ov)
     else:
         cstr_ov = ov
