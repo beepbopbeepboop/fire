@@ -6807,6 +6807,24 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # across them the tail would see two unknown operands and mark nothing.
     # Cast operands to result type to satisfy GIMPLE strict type checking
     arith_type = 'double' if int_true_div else gimple_ctypes.TypeLattice.join(lt, rt)  # common type for arithmetic
+    # A READ-side box beside a FLOATING operation must be read as its VALUE:
+    # coercing the word to double casts the box's ADDRESS (`sum(untyped_list)
+    # / len(...)` printed 2169722216.0 for 1.25, flow/23_mixed_int_float).
+    # `mojo_box_double` answers the double a box holds and promotes a plain
+    # int, exactly as `_float_param_arith_flags` uses it for a float-possible
+    # parameter.
+    if (arith_type in ('double', 'float')
+            and op in ('/', '//', '%', '**', '+', '-', '*')):
+        if (gimple_ctypes.TypeLattice.is_word(lt)
+                and (gen._word_may_be_box(_as_str(lv)) or gen._word_is_dyn(_as_str(lv)))):
+            lv = gen._call_expr('double', 'mojo_box_double',
+                                [('int64_t', gen._ensure_local('int64_t', lv))])
+            lt = 'double'
+        if (gimple_ctypes.TypeLattice.is_word(rt)
+                and (gen._word_may_be_box(_as_str(rv)) or gen._word_is_dyn(_as_str(rv)))):
+            rv = gen._call_expr('double', 'mojo_box_double',
+                                [('int64_t', gen._ensure_local('int64_t', rv))])
+            rt = 'double'
     if lt != arith_type and not gimple_ctypes.TypeLattice.is_bool(arith_type) and not gimple_ctypes.TypeLattice.ends_in_star(arith_type):
         ct = gen._new_temp(arith_type)
         gen._safe_coerce_emit(lt, arith_type, lv, ct)

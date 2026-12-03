@@ -1051,6 +1051,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_subprocess_stdout': ['char *', 'MojoCompletedProcess *'],
     'mojo_sum': ['int64_t', 'void *'],
     'mojo_sum_double': ['double', 'void *'],
+    'mojo_sum_word': ['int64_t', 'MojoList *'],
     'mojo_tb_frame': ['int64_t', 'int64_t'],
     'mojo_tb_lineno': ['int64_t', 'int64_t'],
     'mojo_tb_next': ['int64_t', 'int64_t'],

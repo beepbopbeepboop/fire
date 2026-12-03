@@ -19193,6 +19193,33 @@ static double _mojo_slot_as_double(MojoList *l, int64_t i, const char *ks)
     return (double)l->data[i];
 }
 
+/* `sum(list)` for a list whose element kind is a RUNTIME fact (an untyped
+ * `list` parameter, a mixed literal): each slot is added by its OWN kind, so
+ * a double slot contributes its double instead of its IEEE-754 bits. The
+ * answer is a WORD — a plain integer when every slot was an int/bool, a
+ * double box otherwise — which is what the codegen marks dynamic so print and
+ * arithmetic ask its kind (`average([2.5, 0])` printed a 2e18 from the
+ * double's bits, flow/23_mixed_int_float). A str/None/container slot is added
+ * as its word, which is the lenient answer `mojo_sum` already gave for a
+ * type-confused list (CPython raises). */
+int64_t mojo_sum_word(MojoList *l)
+{
+    if (!l) return 0;
+    int64_t iacc = 0;
+    double dacc = 0.0;
+    int any_double = 0;
+    for (int64_t i = 0; i < l->len; i++) {
+        char k = mojo_list_slot_kind(l, i);
+        int64_t w = l->data[i];
+        if (k == 'd') { dacc += mojo_double_from_bits(w); any_double = 1; }
+        else if (k == 'b') iacc += (w != 0);
+        else if (k == 'i') iacc += w;
+        else iacc += w;
+    }
+    if (!any_double) return iacc;
+    return mojo_box_from_double(dacc + (double)iacc);
+}
+
 /* sum() over a list this codegen tracks (via _elem_types) as holding
  * doubles -- mojo_sum's plain mojo_list_get_int reads each slot's raw
  * int64_t bit pattern, silently truncating/misreading every float

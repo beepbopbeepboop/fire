@@ -2791,9 +2791,22 @@ def _lc_sum_one(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if not gimple_ctypes.TypeLattice.is_list(at):
         av = gen._materialize_as_list(at, av)
         at = 'MojoList *'
-    if gimple_ctypes.TypeLattice.is_double(gimple_ctypes._elem_stored(gen, av)):
+    _esum = gimple_ctypes._elem_stored(gen, av)
+    if gimple_ctypes.TypeLattice.is_double(_esum):
         acast = av if gimple_ctypes.TypeLattice.is_voidp(at) else gen._cast('void *', f"{av}")
         return 'double', gen._call_expr('double', 'mojo_sum_double', [('void *', acast)])
+    if (gimple_ctypes.TypeLattice.is_word(_esum)
+            or _esum is None
+            or gen._word_has_slot_kinds(_as_str(av))):
+        # An element kind that is a run-time fact (an untyped `list` parameter,
+        # a mixed literal): add each slot by its OWN kind. A double slot summed
+        # through `mojo_sum` contributed its IEEE-754 bits (`average([2.5, 0])`
+        # printed 2e18, flow/23_mixed_int_float); the answer is a word, marked
+        # dynamic so print and arithmetic ask its kind.
+        acast = av if gimple_ctypes.TypeLattice.is_voidp(at) else gen._cast('void *', f"{av}")
+        _sw = gen._call_expr('int64_t', 'mojo_sum_word', [('void *', acast)])
+        gen._word_mark_dyn(_sw)
+        return 'int64_t', _sw
     acast = av if gimple_ctypes.TypeLattice.is_voidp(at) else gen._cast('void *', f"{av}")
     return 'int64_t', gen._call_expr('int64_t', 'mojo_sum', [('void *', acast)])
 

@@ -2476,6 +2476,9 @@ int64_t mojo_min_word(void *args);
 double  mojo_max_double(void *args);
 double  mojo_min_double(void *args);
 double mojo_sum_double(void *args);
+/* `sum(list)` by each slot's runtime kind; the word is an int or a double box.
+ * See the definition. */
+int64_t mojo_sum_word(MojoList *l);
 /* Python bool repr: "True"/"False", not 1/0. */
 char *mojo_repr_bool(int b);
 char *mojo_repr_list_elem_double(int64_t v);
