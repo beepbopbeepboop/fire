@@ -91,3 +91,24 @@ whole-tree behaviour change that needs its own round and the owner's call on the
   `mojo_set_contains_word` does, and the word arm uses it.
 - `21` (default object repr) remains: it is the owner's call on the `.ast`
   baselines (see the doc's own section).
+
+## 2026-12-03: `21` measured against the runner — the default repr is a real decision, not a row
+
+Attempted the CPython default (`<module.Name object at 0x...>`) for a class with
+no `__repr__` and no `@dataclass`, gated on the decorator so the compiler's own
+`@dataclass` AST dumps (and the `.ast` baselines) are untouched, in a scratch
+worktree:
+
+- the corpus row passes (`str(Plain(5)).startswith("<")`), and the whole corpus
+  is 281 OK / 7 WRONG there;
+- but `test_gimple_runner.py`'s `gimple_struct_field_dump_is_not_an_address`
+  FAILS: it pins `PlainHolder(p=Q(x='b'))` / `DunderHolder(p=R(x='c'))` for
+  undundered holder classes, i.e. the reflective field dump, where the change
+  prints `<__main__.PlainHolder object at 0x...>`.
+
+That test cannot be updated mechanically: the CPython-correct text contains a
+heap ADDRESS, so its exact-output assertion becomes a prefix assertion and the
+row loses the exact-value pin it exists for ("not a decimal address"). Changing
+it is a deliberate decision about what the compiler's own `--dump` renders for
+a non-dataclass struct, so it stays the owner's call. The worktree change was
+NOT landed; the corpus row remains open.
