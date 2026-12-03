@@ -746,6 +746,16 @@ def record_bool_params(gen, node) -> None:
             continue
         if _p[1] is not None and TypeLattice.is_cpp_bool(_as_str(_p[1]).strip()):
             _names.add(_pn)
+            continue
+        # An UNANNOTATED parameter whose DEFAULT is a bool literal
+        # (`def configure(..., verbose=False)`) is bool-valued for the same
+        # reason and with the same evidence: the default IS a Python bool, so
+        # every value bound to it comes from a `True`/`False` argument (or
+        # that default). Without this `print(verbose)` formatted the C `int`
+        # as `0` where CPython prints `False` (params/30).
+        _dfl = (getattr(node, 'param_defaults', None) or {}).get(_pn)
+        if isinstance(_dfl, BoolLiteral):
+            _names.add(_pn)
 
 
 def bool_param_in_scope(gen, name: str) -> bool:
