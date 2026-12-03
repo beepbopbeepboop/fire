@@ -8426,6 +8426,60 @@ def _to_c_int_arg(gen, ctype: str, val: str) -> str:
     return t
 
 
+def struct_truth_dunder(gen, ctype: str) -> bool:
+    """Whether `ctype` is a user-class instance whose class defines `__bool__`
+    or `__len__` — i.e. whether its truthiness is a METHOD, not pointer
+    non-nullness. Emits nothing; the callers that need the value ask
+    `struct_instance_truthiness`."""
+    if not gimple_ctypes.TypeLattice.ends_in_star(ctype):
+        return False
+    sn = gimple_exprtypes._struct_name_of(ctype)
+    if not sn or sn not in gen.struct_field_types:
+        return False
+    import mojo.backend_gimple.emit_calls as _ggc
+    return (_ggc._struct_defines_method(gen, sn, '__bool__')
+            or _ggc._struct_defines_method(gen, sn, '__len__'))
+
+
+def struct_instance_truthiness(gen, sn: str, ctype: str, val: str):
+    """`if obj:` / `bool(obj)` / `not obj` for a USER-CLASS instance, or None.
+
+    Python's rule is `__bool__`, then `__len__ != 0`, then "always true"; this
+    codegen implemented only the last one, as POINTER NON-NULLNESS, which is
+    true for every live instance. Measured (classes/33): `if empty:` on an
+    object whose `__bool__` is False took the then-arm, `bool(empty)` printed
+    the integer `1`, and `Flag(False) or "fallback"` selected the object.
+
+    `sn` is the receiver's struct name; a class without either dunder answers
+    None so the caller keeps the pointer test, which is right for such a
+    class (and is all a plain C struct pointer can mean)."""
+    import mojo.backend_gimple.emit_calls as _ggc
+    for _dn in ('__bool__', '__len__'):
+        if not _ggc._struct_defines_method(gen, sn, _dn):
+            continue
+        _sym = gen._struct_method_csym(sn, _dn, '')
+        if not _sym:
+            continue
+        if _sym not in gen.func_return_types:
+            # The signature table is keyed by the OVERLOAD-MANGLED symbol; a
+            # dunder whose declaration took a suffix would otherwise be
+            # called with an undeclared return type. Nothing to call then.
+            continue
+        _ret = gen.func_return_types[_sym]
+        _call = gen._call_expr(_ret, _sym, [(ctype, val)])
+        if _dn == '__len__':
+            # `__len__` answers a COUNT; its truthiness is `!= 0`.
+            _n = gen._new_temp('int64_t')
+            _z = gen._new_temp('int64_t')
+            _b = gen._new_temp('_Bool')
+            gen._copy(_n, _call)
+            gen._cast_into(_z, 'int64_t', '0')
+            gen._binop_into(_b, _n, '!=', _z)
+            return _b
+        return gen._ensure_bool_cond(_ret, _call)
+    return None
+
+
 def _to_int64(gen, ctype: str, val: str) -> str:
     """Cast val to int64_t; emits to a temp so the result is always an lvalue."""
     _td = _tagged_dyn_read(gen, val, 'int')

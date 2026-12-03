@@ -4501,6 +4501,13 @@ def _ensure_bool_cond(gen, ctype: str, val: str) -> str:
         gen._binop_into(b, val, '!=', zero)
         return b
     if gimple_ctypes.TypeLattice.is_voidp(ctype) or (gimple_ctypes.TypeLattice.ends_in_star(ctype) and not gimple_ctypes.TypeLattice.is_bool(ctype)):
+        # A USER-CLASS instance answers to its own protocol first (`__bool__`,
+        # then `__len__`) — see `ginf.struct_instance_truthiness`.
+        _tsn = gimple_exprtypes._struct_name_of(ctype)
+        if _tsn and _tsn in gen.struct_field_types:
+            _tb = ginf.struct_instance_truthiness(gen, _tsn, ctype, val)
+            if _tb is not None:
+                return _tb
         ip   = gen._new_temp('int64_t')
         zero = gen._new_temp('int64_t')
         b    = gen._new_temp('_Bool')

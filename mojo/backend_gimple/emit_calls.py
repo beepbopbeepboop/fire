@@ -12611,6 +12611,17 @@ def _lnc_bool(gen, arg_pairs: list) -> tuple[str, str] | None:
         # compiled compiler (the pointer is not 0), and every dict loop
         # was lowered as an Int-keyed one.
         return '_Bool', gen._ensure_bool_cond(_bt, _bv)
+    if gimple_ctypes.TypeLattice.ends_in_star(_bt):
+        # A user-class instance with `__bool__`/`__len__` answers through the
+        # object's protocol, exactly as `if obj:` does (`_ensure_bool_cond`
+        # is the one place that rule lives). `classes/33`'s `bool(empty)`
+        # printed the integer `1` because it fell through to the generic
+        # `mojo_make_bool((int)ptr)` conversion below.
+        _sn = gimple_exprtypes._struct_name_of(_bt)
+        if _sn:
+            _tb = ginf.struct_instance_truthiness(gen, _sn, _bt, _bv)
+            if _tb is not None:
+                return '_Bool', _tb
     return None
 
 

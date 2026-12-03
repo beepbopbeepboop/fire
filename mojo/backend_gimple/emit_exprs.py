@@ -1576,6 +1576,7 @@ def _lower_UnaryOp(gen, node) -> tuple[str, str]:
         # printed 1 for five falsy entries, and `containers/36`'s
         # `sum(1 for v in d.values() if not v)` one short.
         if (ot in gen._CONTAINER_LEN_FN or gimple_ctypes.TypeLattice.is_cstr(ot)
+                or ginf.struct_truth_dunder(gen, ot)
                 or (gimple_ctypes.TypeLattice.is_word(ot) and (
                     gen._word_is_dyn(ov) or ov in gen._dyn_word_locals
                     or ov in getattr(gen, '_cur_untyped_params', ())
@@ -1867,6 +1868,36 @@ _FRAME_ATTRS = frozenset(('f_generator', 'gi_frame', 'cr_frame', 'ag_frame', 'f_
                           '__traceback__', 'tb_frame', 'tb_next', 'tb_lineno'))
 
 
+def _lme_mixed_field_value(gen, struct_name: str, member: str, field_type: str,
+                           fref: str):
+    """The load of a MIXED field, or None when the field is not one.
+
+    A mixed field (`emit_infra.mixed_field_names`) holds a tagged word whose
+    DECLARED C type may still be the usage-inference's pointer (`Point.x` is
+    `char *` because one call site passes a string), so every read must be
+    typed `int64_t` and marked: only then do `print`/`repr`/arithmetic take
+    the value apart by its box kind instead of treating the word as a
+    `char *` (measured: `classes/21_str_and_repr`'s `repr(self.x)` called the
+    str helper with the box's address). ONE rule for every struct-field read
+    site, so a field cannot be mixed on one spelling of the receiver and not
+    on another: `classes/17_mutate_via_function`'s `def bump(box: Box):
+    box.value += 1` read `value` through the struct-typed-PARAMETER arm,
+    which did not consult the mixed decision, so `10 + 1` became the string
+    concatenation `"10" + "1"` and `b.value` printed `1`."""
+    if not ginf.mixed_field_read(gen, struct_name, member):
+        return None
+    # A component_ref of the DECLARED pointer type assigned to an int64_t
+    # temp is a non-trivial conversion GIMPLE rejects; cast explicitly.
+    if gimple_ctypes.TypeLattice.is_word(field_type):
+        t = gen._new_val(field_type, fref)
+    else:
+        # `(int64_t)ptr` is an invalid GIMPLE unary; `_to_int64` routes a
+        # pointer through `void *` first.
+        t = gen._to_int64(field_type, fref)
+    gen._word_mark_mixed_field(t)
+    return 'int64_t', t
+
+
 def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tuple[str, str]:
     """`x.field` where `x` is a struct instance and the field is in its map: loads the field through its pointer (guarded by the instance's presence bit for a minted field) and carries the field's element and nested-container kinds onto the temp.
 
@@ -1886,23 +1917,16 @@ def _lme_struct_field(gen, node, field_map, op: str, ov, struct_name: str) -> tu
     # passes a string), so the READ is typed `int64_t` and marked. Otherwise
     # `repr(self.x)` on a field holding an int box called the str helper with
     # the box's address (SIGSEGV in classes/21_str_and_repr).
-    _is_mixed_f = ginf.mixed_field_read(gen, struct_name, node.member)
     _fref = f'{ov}{op}{gimple_ctypes._safe_field(node.member)}'
+    _mixed_read = _lme_mixed_field_value(gen, struct_name, node.member, field_type, _fref)
+    _is_mixed_f = _mixed_read is not None
     if _is_mixed_f:
-        # A component_ref of the DECLARED pointer type assigned to an int64_t
-        # temp is a non-trivial conversion GIMPLE rejects; cast explicitly.
-        if gimple_ctypes.TypeLattice.is_word(field_type):
-            t = gen._new_val(field_type, _fref)
-        else:
-            # `(int64_t)ptr` is an invalid GIMPLE unary; `_to_int64` routes a
-            # pointer through `void *` first.
-            t = gen._to_int64(field_type, _fref)
-        field_type = 'int64_t'
+        field_type, t = _mixed_read
     else:
         t = gen._new_val(field_type, _fref)
     _mark_boxed_field_read(gen, struct_name, node.member, field_type, t)
     if _is_mixed_f:
-        gen._word_mark_mixed_field(t)
+        pass   # already marked by `_lme_mixed_field_value`
     elif gimple_ctypes.TypeLattice.is_word(field_type):
         # Stage 5c rule 1: a REFS-ONLY field (every non-None store is a
         # reference) that ended up at the `int64_t` default still represents
@@ -2226,7 +2250,15 @@ def _lme_param_struct_field(gen, node, ot: str, ov) -> tuple[str, str]:
         ov = _np
         ot = _pt
     field_type = gen.struct_field_types[_pst][node.member]
-    t = gen._new_val(field_type, f"{ov}->{gimple_ctypes._safe_field(node.member)}")
+    _fref = f"{ov}->{gimple_ctypes._safe_field(node.member)}"
+    # A MIXED field read through a struct-typed PARAMETER is the same tagged
+    # word as through `self`/a local: one rule, `_lme_mixed_field_value`
+    # (see its docstring for the measured `classes/17` failure this arm's
+    # absence produced).
+    _mixed_read = _lme_mixed_field_value(gen, _pst, node.member, field_type, _fref)
+    if _mixed_read is not None:
+        return _mixed_read
+    t = gen._new_val(field_type, _fref)
     _mark_boxed_field_read(gen, _pst, node.member, field_type, t)
     # Propagate container element/value types onto the field-read temp,
     # exactly like the generic instance-field branch further below (its
