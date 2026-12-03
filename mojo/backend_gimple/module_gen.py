@@ -23477,7 +23477,20 @@ def gen_module_impl(self, stmts: list):
         for _tn in sorted(_type_name_set):
             _tn_s = '' + _tn
             parts.append(f"  if (tag == {_struct_type_id(_tn_s)}) return \"{_tn_s}\";")
-        parts.append("  return \"<type>\";")
+        # A tag that names no struct of this program is the word's own default:
+        # `type(<a plain int>).__name__` reads tag 0, and CPython says "int".
+        # (The old `"<type>"` placeholder was never right for any value.)
+        parts.append("  return \"int\";")
+        parts.append("}")
+        # The WORD form: `type(x).__name__` where `x` is a word of unknown kind
+        # records the word too, so a string-returning call's result is named
+        # "str" instead of inheriting the integer fallback above.
+        parts.append("static char * _mojo_type_name_word (int64_t word)")
+        parts.append("{")
+        parts.append("  char *n = _mojo_type_name (mojo_read_type_tag_safe (word));")
+        parts.append("  if (strcmp (n, \"int\") != 0) return n;")
+        parts.append("  if (mojo_word_is_text (word)) return \"str\";")
+        parts.append("  return \"int\";")
         parts.append("}")
         parts.append('')
     _gmp_emit_imported_toplevel_decls(self, all_modules_to_declare, our_mod, parts)
@@ -24763,6 +24776,7 @@ def gen_module_impl(self, stmts: list):
     parts.extend(REPR_CLUSTER_DECLS)
     if 'type_name_table' in self._emitted_singletons:
         parts.append("static char * _mojo_type_name (int64_t);")
+        parts.append("static char * _mojo_type_name_word (int64_t);")
     parts.append('')
 
     if not self.emit_struct_defs:

@@ -3610,6 +3610,11 @@ class GimpleGen:
         # (`funcs_shared.returns_struct_union`): a call result is a RAW struct
         # pointer in a word, marked `_word_mark_struct_union`.
         self._ret_struct_union: set = set()
+        # `type(x)` -> (tag temp, the WORD it read). `type(x).__name__` has only
+        # the tag, and a word of unknown kind needs the word itself to tell a
+        # string from an integer (see emit_exprs._lme_name_member and
+        # module_gen's `_mojo_type_name_word`).
+        self._type_tag_words: dict = {}
         self._param_value_obs: dict = {}
         self._early_def_pts_used: dict[str, list] = {}
         # _pair_key(sanitized home-module qualifier, fn name) -> return ctype —

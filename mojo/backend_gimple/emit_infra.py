@@ -10737,6 +10737,19 @@ Order matters and is the same one `_repr_boxed_container` uses: the live
     gen._rt_into(_res, 'mojo_strlen', [_sp2])
     gen._goto(bb_after)
     gen._emit_label(bb_not_str)
+    # An INSTANCE of a compiled class: `len(obj)` is the object's own
+    # `__len__` (`mojo_len_word`'s struct-word arm), not `mojo_list_len` over
+    # a struct pointer — which read the object's first field as a list length
+    # (classes/23's `for obj in [b, Word("xy"), Empty()]: total += len(obj)`
+    # summed a header word). Every other unrecognised value keeps exactly the
+    # list-length fallback it had.
+    _its = gen._call_expr('int', 'mojo_is_struct_instance', [('int64_t', _it64)])
+    bb_ins = gen._new_bb(); bb_not_ins = gen._new_bb()
+    gen._cond_goto(_its, bb_ins, bb_not_ins)
+    gen._emit_label(bb_ins)
+    gen._rt_into(_res, 'mojo_len_word', [_it64])
+    gen._goto(bb_after)
+    gen._emit_label(bb_not_ins)
     _lp2 = gen._coerce_to_type('int64_t', 'MojoList *', _it64)
     gen._rt_into(_res, 'mojo_list_len', [_lp2])
     gen._emit_label(bb_after)

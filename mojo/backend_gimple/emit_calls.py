@@ -6471,7 +6471,12 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         if gen._rt_classes_made:
             # a run-time class's metaclass / an instance's class, else the struct tag
             return 'int64_t', gen._call_expr('int64_t', 'mojo_type_of', [('int64_t', av64)])
-        return 'int64_t', gen._rt_call('int64_t', 'mojo_read_type_tag_safe', [f"{av64}"])
+        _tn_tag = gen._rt_call('int64_t', 'mojo_read_type_tag_safe', [f"{av64}"])
+        # `type(x).__name__` reads only the TAG, and a tag cannot tell a string
+        # word from an integer one — the word can, so carry it across (see
+        # `_lme_name_member`'s tag path).
+        gen._type_tag_words[_as_str(_tn_tag)] = av64
+        return 'int64_t', _tn_tag
     if fname_raw == 'setattr' and len(node.args) >= 3:
         pairs = [gen.lower_expr(a) for a in node.args[:3]]
         return gen._void_call('_mojo_dispatch_setattr', pairs)

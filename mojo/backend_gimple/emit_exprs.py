@@ -2193,12 +2193,27 @@ def _lme_name_member(gen, node, ot: str, ov) -> tuple[str, str] | None:
         # or a C type only that kind has) is named directly: the tag table
         # knows struct names only, so `type(1).__name__` answered `<type>`.
         _tn = _static_type_name(gen, node.obj.args[0])
-        if _tn:
+        # ...except the ambiguous WORD: `int64_t` is also every erased struct
+        # pointer, so a heterogeneous list's element (`zoo[0]`, a known
+        # `Animal` at run time) was named "int" and `type(x).__name__` could
+        # never dispatch on the instance's own class (classes/18). The tag
+        # path below answers the real class, and `_mojo_type_name` falls back
+        # to "int" for a word that is not a struct instance, so a genuine
+        # integer keeps the answer it had.
+        if _tn and _tn != 'int':
             return 'char *', gen._new_val('char *', gen._intern_string(_tn))
         # node.obj (`type(x)`) was already lowered above to ov = the
         # runtime type tag; map it to the struct name.
         ov64 = gen._cast('int64_t', f"{ov}")
-        t = gen._rt_call('char *', '_mojo_type_name', [f"{ov64}"])
+        _tnw = (getattr(gen, '_type_tag_words', None) or {}).get(_as_str(ov))
+        if _tnw:
+            # The WORD `type(...)` read, when this compile still has it: a tag
+            # alone cannot tell a str word from an int word, and the tag path's
+            # fallback would call every string-returning call's result an
+            # "int" (classes/20's `type(e.title()).__name__`).
+            t = gen._rt_call('char *', '_mojo_type_name_word', [f"{_tnw}"])
+        else:
+            t = gen._rt_call('char *', '_mojo_type_name', [f"{ov64}"])
         gen._needs_type_name_table = True
         return 'char *', t
     struct_name_check = gimple_exprtypes._struct_name_of(ot)

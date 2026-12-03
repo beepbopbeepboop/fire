@@ -2305,6 +2305,11 @@ char *mojo_input(char *prompt);
  * definition in fire_runtime.c. */
 int mojo_isinstance(int64_t obj, int type_id);
 int mojo_isinstance_p(int64_t obj, int type_id);
+/* Is this word an instance of a class THIS PROGRAM allocated (a codegen
+   struct pointer)? The registry's own answer, used where codegen has only a
+   bare slot word and must know whether the value's own protocol applies —
+   e.g. `len(x)` over a heterogeneous list of class instances. */
+int mojo_is_struct_instance(int64_t v);
 int64_t mojo_read_type_tag(int64_t addr);
 int64_t mojo_read_type_tag_safe(int64_t addr);
 char *mojo_str(void *obj);  /* Flexible signature for both int and char* */

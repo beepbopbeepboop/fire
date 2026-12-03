@@ -1483,8 +1483,14 @@ static int _mojo_tagged_addr_ok(int64_t addr);
  * registry predicate they are gated on. */
 static int _struct_word_eq(int64_t a, int64_t b, int *known);
 static int _struct_word_lt(int64_t a, int64_t b, int *known);
+static int _struct_word_truthy(int64_t w, int *known);
+static int64_t _struct_word_len(int64_t w, int *known);
 
 /* Is this pointer-shaped heap word a codegen-emitted struct instance? */
+static int _mojo_is_struct_word(int64_t v);
+
+int mojo_is_struct_instance(int64_t v) { return _mojo_is_struct_word(v); }
+
 static int _mojo_is_struct_word(int64_t v) {
     if (!_reg_struct_tag.used || !_mojo_tagged_addr_ok(v)) return 0;
     int64_t tag = *(int64_t *)(intptr_t)v;
@@ -2844,6 +2850,15 @@ int mojo_truthy_word(int64_t w)
         if (bx->kind == 'n') return 0;
         if (bx->kind == 'd') return mojo_double_from_bits(bx->bits) != 0.0;
         return mojo_truthy_word(bx->bits);
+    }
+    /* A compiled-class instance answers through its own protocol (see
+     * `_struct_word_truthy`): the gate is the registry's "this word is a
+     * struct this program allocated", so a string, a container or an integer
+     * keeps the answer below. */
+    {
+        int _tw_known = 0;
+        int _tw = _struct_word_truthy(w, &_tw_known);
+        if (_tw_known) return _tw;
     }
     if (mojo_boxed_is_str(w)) return *(const char *)(intptr_t)w != '\0';
     return 1;
@@ -19613,6 +19628,13 @@ int64_t mojo_len_word(int64_t v)
     if (mojo_is_registered_dict(v)) return mojo_dict_len((MojoDict *)(intptr_t)v);
     if (mojo_is_registered_set(v)) return mojo_set_len((MojoSet *)(intptr_t)v);
     if (mojo_is_registered_bytes(v)) return mojo_bytes_len((MojoBytes *)(intptr_t)v);
+    /* A compiled-class instance answers its own `__len__` before the str
+     * range test below, which would otherwise read the object as a C string. */
+    {
+        int _lw_known = 0;
+        int64_t _lw = _struct_word_len(v, &_lw_known);
+        if (_lw_known) return _lw;
+    }
     if (mojo_boxed_is_str(v)) return (int64_t)strlen((char *)(intptr_t)v);
     mojo_raise_type_error((char *)"object has no len()");
     return 0;
@@ -21745,6 +21767,46 @@ int64_t mojo_getattr_default(void *obj, char *attr, int64_t dflt)
  *
  * `*known` is 0 whenever neither rule applies, and then the caller keeps
  * exactly the answer it gave before this existed. */
+/* Truthiness and length of a compiled-class instance, for the consumers that
+ * have only a WORD (a heterogeneous list's element, a dyn word): `__bool__`,
+ * then `__len__`, else a live instance is true. Same gate and same reason as
+ * `_struct_word_eq`. */
+static int _struct_word_truthy(int64_t w, int *known)
+{
+    *known = 0;
+    if ((uint64_t)w < 0x10000ULL || ((uint64_t)w & 7ULL)) return 0;
+    if (!_mojo_is_struct_word(w)) return 0;
+    *known = 1;
+    {
+        int found = 0;
+        int64_t m = _getattr_any_lookup((void *)(intptr_t)w, "__bool__", &found);
+        if (found) return mojo_maybe_bound_call_0((void *)(intptr_t)m) != 0;
+        found = 0;
+        m = _getattr_any_lookup((void *)(intptr_t)w, "__len__", &found);
+        if (found) return mojo_maybe_bound_call_0((void *)(intptr_t)m) != 0;
+    }
+    return 1;
+}
+
+/* `len(<class instance>)` when only a word is available: its `__len__`.
+ * Anything else would read the object's header as a string and answer
+ * `strlen` of it (classes/23's heterogeneous `for obj in [b, Word("xy"),
+ * Empty()]` summed garbage). */
+static int64_t _struct_word_len(int64_t w, int *known)
+{
+    *known = 0;
+    if ((uint64_t)w < 0x10000ULL || ((uint64_t)w & 7ULL)) return 0;
+    if (!_mojo_is_struct_word(w)) return 0;
+    *known = 1;
+    {
+        int found = 0;
+        int64_t m = _getattr_any_lookup((void *)(intptr_t)w, "__len__", &found);
+        if (found) return mojo_maybe_bound_call_0((void *)(intptr_t)m);
+    }
+    mojo_raise_type_error((char *)"object has no len()");
+    return 0;
+}
+
 static int _struct_word_eq(int64_t a, int64_t b, int *known)
 {
     *known = 0;

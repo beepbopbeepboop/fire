@@ -1046,6 +1046,17 @@ def _join_dict_store(gen, key: str, value_node, vtype: str):
         return 'mixedbox'
     if _kind is None:
         return None
+    # A previous `int64_t` is the STORAGE default, not evidence of an integer
+    # value: an empty-literal default or an untyped first store records it, and
+    # joining it with a real struct pointer turned the dict into 'mixed', so
+    # `players["ann"].win()` could not resolve to the class method and went
+    # through the runtime's dynamic call — which cannot fill the method's
+    # defaulted arguments (classes/15). A struct pointer kind is strictly more
+    # informative than the default, so it replaces it.
+    if (_prev_vt == 'int64_t' and _kind
+            and gimple_ctypes.TypeLattice.ends_in_star(_kind)
+            and not gimple_ctypes.TypeLattice.is_cstr(_kind)):
+        _prev_vt = None
     _joined_vt = gimple_exprtypes.dict_kind_join(_prev_vt, _kind)
     if gimple_ctypes.TypeLattice.is_bool(_joined_vt):
         _joined_vt = 'int64_t'

@@ -559,6 +559,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_is_registered_list': ['int', 'int64_t'],
     'mojo_is_registered_set': ['int', 'int64_t'],
     'mojo_is_str_box': ['int', 'int64_t'],
+    'mojo_is_struct_instance': ['int', 'int64_t'],
     'mojo_is_tuple': ['int', 'MojoList *'],
     'mojo_is_vararg_fn': ['int', 'void *'],
     'mojo_isinstance': ['int', 'int64_t', 'int'],

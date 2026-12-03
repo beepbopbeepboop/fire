@@ -6542,6 +6542,42 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     if (gimple_ctypes.TypeLattice.is_int_word(ot) and gimple_ctypes.is_string_only_method(method)
             and isinstance(node.func, gimple_ctypes.MemberExpr)
             and gen._is_dyn_word(node.func.obj, ov)):
+        # ...but a word may also be an INSTANCE of a compiled class that
+        # defines the same name: a heterogeneous list's element calling
+        # `.title()` (classes/20) is a `Manager`, and the str table's
+        # `mojo_str_title` read the object as a C string. The runtime's own
+        # registry decides which of the two the word is; both arms produce a
+        # WORD, so the merge is one int64_t (the object arm's answer carries
+        # the runtime kind a str result needs for print) — zero-argument
+        # calls only, because the two lowerings would otherwise evaluate the
+        # arguments twice.
+        if not node.args and not node.kwargs and not gen._locally_binds_name(method):
+            _dw_res = gen._new_temp('int64_t')
+            _dw_isobj = gen._call_expr('int', 'mojo_is_struct_instance',
+                                       [('int64_t', gen._to_int64(ot, ov))])
+            _bb_obj = gen._new_bb()
+            _bb_str = gen._new_bb()
+            _bb_join = gen._new_bb()
+            gen._cond_goto(_dw_isobj, _bb_obj, _bb_str)
+            gen._emit_label(_bb_obj)
+            _dw_obj = gen._to_int64(ot, ov)
+            _dw_vp = gen._cast('void *', _dw_obj)
+            _dw_fn = gen._call_expr('int64_t', '_mojo_dispatch_getattr',
+                                    [('void *', _dw_vp), ('char *', f'"{method}"')])
+            _dw_fp = gen._cast('void *', _dw_fn)
+            _dw_call = gen._call_expr('int64_t', 'mojo_maybe_bound_call_0',
+                                      [('void *', _dw_fp)])
+            gen._copy(_dw_res, _dw_call)
+            gen._goto(_bb_join)
+            gen._emit_label(_bb_str)
+            _sw = gen._call_expr('char *', 'mojo_cstr_or_int_str',
+                                 [('int64_t', gen._to_int64(ot, ov))])
+            _str_r = gen._lower_str_method(_sw, method, node.args, node.kwargs)
+            _str64 = gen._coerce_to_type(_str_r[0], 'int64_t', _str_r[1])
+            gen._copy(_dw_res, _str64)
+            gen._emit_label(_bb_join)
+            gen._word_mark_dyn(_dw_res)
+            return 'int64_t', _dw_res
         _sw = gen._call_expr('char *', 'mojo_cstr_or_int_str',
                              [('int64_t', gen._to_int64(ot, ov))])
         return gen._lower_str_method(_sw, method, node.args, node.kwargs)
