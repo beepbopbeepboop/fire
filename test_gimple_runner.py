@@ -18687,6 +18687,54 @@ main()
 """)
 
 
+def test_namedtuple_unpack_reads_fields_matches_cpython():
+    """`x, y, z, w = <namedtuple value>` binds the class's FIELDS in order,
+    with CPython's ValueError when the target count differs.
+
+    The lowered namedtuple class has named fields and no tuple protocol, so
+    unpacking used to be refused outright (`unpacking a namedtuple P value;
+    ... has no tuple protocol`) — that refusal is what kept `platform.py`
+    uncompilable: `system, release, _, _ = ios_ver()` unpacks a value whose
+    namedtuple-ness only the CALL's return type reveals.
+    `emit_stmts._unpack_namedtuple_fields` now keys on the value's static C
+    type, so it also reaches a namedtuple returned by a call, and reads each
+    field into its target. A count mismatch raises CPython's own texts
+    ("too many values to unpack (expected N)" / "not enough values to unpack
+    (expected N, got M)") as a real catchable ValueError whose `str(e)` is the
+    message alone (the runtime's `mojo_raise_unpack_error` prefixes
+    "ValueError: ", so this uses the same prefix-free sequence a program's own
+    `raise ValueError(...)` lowers to).
+    """
+    test_gimple_matches_cpython(
+        "gimple_namedtuple_unpack_reads_fields", """\
+from collections import namedtuple
+
+Point = namedtuple('Point', ('x', 'y', 'z', 'w'))
+Pair = namedtuple('Pair', ('name', 'value'))
+
+def make(a, b, c, d):
+    return Point(a, b, c, d)
+
+p = Point(1, 2, 3, 4)
+x, y, z, w = p
+print(x, y, z, w)
+a, b, c, d = make(5, 6, 7, 8)
+print(a, b, c, d)
+n, v = Pair(name='n', value=9)
+print(n, v)
+q, r, s, t = Point(10, 11, 12, 13)
+print(q, r, s, t)
+try:
+    m1, m2 = p
+except ValueError as e:
+    print(e)
+try:
+    m1, m2, m3 = Pair('m', 2)
+except ValueError as e:
+    print(e)
+""", filename='namedtuple_unpack.py')
+
+
 def test_call_splat_binds_constructor_fields_matches_cpython():
     """`C(*xs)` / `C(**kw)` bind to the class's fields, with CPython's
     TypeError for the arity/binding mistakes.
@@ -18932,6 +18980,10 @@ main()
 # The test will be discovered by name if run differently, but easier to just run it directly
 if __name__ == '__main__':
     # Run all tests including our new one
+    try:
+        test_namedtuple_unpack_reads_fields_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
     try:
         test_call_splat_binds_constructor_fields_matches_cpython()
     except Exception as e:

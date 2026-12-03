@@ -1546,6 +1546,13 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 break
         if _star_idx is not None:
             vtype, v = gen.lower_expr(node.value)
+            # A starred unpack of a NAMEDTUPLE would materialize the struct
+            # pointer as a list and fail at RUN time ("TypeError: object is not
+            # iterable", measured); the class has named fields and no tuple
+            # protocol, so refuse it by name like every other tuple operation
+            # on one. The plain `a, b = nt` form IS lowered (field reads, see
+            # `_unpack_namedtuple_fields`).
+            ggc._refuse_namedtuple_tuple_use(gen, vtype, 'unpacking')
             # DESIGN.html R1/R5: shares _materialize_as_list with all()/
             # any()/enumerate()/*.join() - `*a, b = some_dict` is real
             # Python (unpacks the dict's keys).
@@ -1642,6 +1649,10 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
         else:
             # RHS is a single iterable — lower it, then index each element
             vtype, v = gen.lower_expr(node.value)
+            # A namedtuple value unpacks by FIELD, not by slot (see the
+            # helper); every other tuple operation on one is still refused.
+            if _unpack_namedtuple_fields(gen, vtype, v, targets):
+                return
             ggc._refuse_namedtuple_tuple_use(gen, vtype, 'unpacking')
             # CPython's unpack raises ValueError on a length mismatch instead of
             # reading past the end / dropping the excess (see _unpack_len_guard).
@@ -7509,6 +7520,98 @@ def _unpack_word_container_guard(gen, w: str, pred: str, lenfn: str, ctype: str,
     gen._emit_label(_bb_ok)
     gen._goto(bb_done)
     gen._emit_label(_bb_next)
+
+
+def _raise_unpack_value_error(gen, msg: str) -> None:
+    """Raise `ValueError(msg)` with `str(e)` EXACTLY `msg`.
+
+    The runtime's `mojo_raise_unpack_error` helper builds the same two texts
+    but prefixes them with "ValueError: " (its message slot is the
+    runtime-convention text), so `print(e)` on the compiled path printed
+    `ValueError: too many values to unpack (expected 2)` where CPython prints
+    `too many values to unpack (expected 2)`. This emits the same sequence a
+    program's own `raise ValueError("...")` lowers to (`_gen_stmt_RaiseStmt`),
+    which is prefix-free and keeps the message owned for the handler."""
+    _mv = gen._call_expr('char *', 'mojo_str_dup_registered',
+                         [('char *', gen._intern_string(
+                             gimple_ctypes._c_escape(msg)))])
+    _args = gen._new_temp('MojoList *')
+    gen._rt_into(_args, 'mojo_list_new', [])
+    gen._rt_void('mojo_list_append_str', [_args, _mv])
+    _tag = gen._new_val('int64_t', f"{gen._exc_type_id('ValueError')}")
+    _exc = gen._call_expr('char *', 'mojo_exc_text_new',
+                          [('int64_t', _tag), ('char *', _mv),
+                           ('MojoList *', _args)])
+    gen._rt_void('mojo_exc_obj_set', [_exc])
+    gen._rt_void('mojo_exc_msg_set', [_exc])
+    gen._rt_void('mojo_raise', [])
+
+
+def _unpack_namedtuple_fields(gen, vtype, v, targets: list) -> bool:
+    """`a, b, c = <namedtuple value>` — read the class's fields IN ORDER into
+    the targets. True when `vtype` is a namedtuple class this module lowered
+    (so the statement is handled), False otherwise.
+
+    A namedtuple value has named fields and no tuple protocol: indexing it read
+    struct storage as a tuple (`p[0]` printed a stack address), which is why
+    every other tuple operation on one is still refused. UNPACKING is the one
+    operation the lowered class can serve exactly — the field order is the
+    class's own — and CPython's own semantics are pure field access. Keyed on
+    the value's STATIC C type (not on a tracked name), so it also reaches a
+    namedtuple RETURNED by a call: platform.py's
+    `system, release, _ , _ = ios_ver()` unpacks `IOSVersionInfo(...)` through
+    `ios_ver`'s return type, which no name tracking at the desugar can see.
+
+    A target count that differs from the field count is CPython's ValueError
+    ("too many values to unpack (expected N)" / "not enough values to unpack
+    (expected N, got M)"), raised at this statement so an enclosing
+    `except ValueError:` catches it; `mojo_raise_unpack_error` takes the
+    TARGET count as `expected` and the VALUE length as `got`, exactly the
+    counts CPython prints."""
+    if not isinstance(vtype, str):
+        return False
+    base = vtype.rstrip(' *')
+    if base not in (getattr(gen, '_namedtuple_class_names', None) or ()):
+        return False
+    _fields = list((gen.struct_field_types.get(base) or {}).keys())
+    # A synthesized type-id member is storage, not a namedtuple field.
+    _fields = [_f for _f in _fields if _as_str(_f) != '__mojo_type_id']
+    if not _fields:
+        return False
+    # A STARRED target (`a, *rest = nt`) needs the tuple protocol for the
+    # middle fields, and the class has none. Refuse it (the caller's
+    # `_refuse_namedtuple_tuple_use` names the reason) rather than lowering a
+    # list whose element kinds a namedtuple's mixed field types cannot all
+    # carry: built naively that path raised `TypeError: object is not
+    # iterable` at RUN time, which is worse than a compile-time refusal.
+    for _st_t in targets:
+        if isinstance(_st_t, gimple_ctypes.UnaryOp) and _as_str(_st_t.op) == '*':
+            return False
+    _n = len(targets)
+    if _n != len(_fields):
+        # CPython names the TARGET count as "expected" and the VALUE length as
+        # "got": a 4-field value unpacked into 2 names is "too many values to
+        # unpack (expected 2)".
+        if len(_fields) > _n:
+            _msg = 'too many values to unpack (expected %d)' % _n
+        else:
+            _msg = 'not enough values to unpack (expected %d, got %d)' % (
+                _n, len(_fields))
+        _raise_unpack_value_error(gen, _msg)
+        # The raise never returns; bind the targets anyway so every later read
+        # of them still has a declared C type to lower against.
+        for _t in targets:
+            if isinstance(_t, gimple_ctypes.IdentExpr):
+                gen._assign_target(_t, 'int64_t',
+                                   gen._new_val('int64_t', '0'))
+        return True
+    for _i in range(_n):
+        _fname = _as_str(_fields[_i])
+        _ftype = gen.struct_field_types[base][_fname]
+        _t = gen._new_temp(_ftype)
+        gen._copy(f"{_t}", f"{v}->{gimple_ctypes._safe_field(_fname)}")
+        gen._assign_target(targets[_i], _ftype, _t)
+    return True
 
 
 def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,

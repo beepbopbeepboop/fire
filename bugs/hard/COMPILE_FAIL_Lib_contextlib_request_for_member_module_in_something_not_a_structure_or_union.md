@@ -1,3 +1,120 @@
+## 2026-12-03 (fourth session) — namedtuple UNPACKING reads fields; `platform.py` compiles
+
+The third session's next wall. One helper in `emit_stmts.py`, plus the
+desugar's unpacking refusal lifted.
+
+### The wall
+
+    system, release, model, is_simulator = IOSVersionInfo(*result)   # platform.py:537
+    system, release, _, _ = ios_ver()                               # platform.py:1074
+
+The lowered namedtuple class has named fields and no tuple protocol, so BOTH
+the desugar (`_namedtuple_tuple_use`) and the codegen
+(`_refuse_namedtuple_tuple_use`) refused every unpack by name. The second
+line is the harder half: the value is a CALL, and `ios_ver` merely RETURNS the
+namedtuple — no name tracking at the desugar can see through a return type,
+while the codegen can (the call's static type is `IOSVersionInfo *`).
+
+### The fix
+
+`emit_stmts._unpack_namedtuple_fields(gen, vtype, v, targets)`, called from
+`_gen_stmt_AssignStmt`'s single-iterable unpack path before the refusal:
+
+* keyed on the value's STATIC C TYPE (`vtype` in `gen._namedtuple_class_names`),
+  so it reaches a namedtuple returned by a call as well;
+* reads the class's fields in declaration order
+  (`gen.struct_field_types[<class>]`, skipping a synthesized
+  `__mojo_type_id`), one `gen._copy` + `gen._assign_target` per target, so each
+  target gets the field's real C type (no `mojo_list_get_*` slot guessing);
+* a target count that differs from the field count raises CPython's own
+  ValueError text, at that statement, so an enclosing `except ValueError:`
+  catches it. `_raise_unpack_value_error` emits the same sequence a program's
+  own `raise ValueError("...")` lowers to, because the runtime's
+  `mojo_raise_unpack_error` prefixes the message with `"ValueError: "` —
+  measured: `print(e)` printed `ValueError: too many values to unpack
+  (expected 2)` where CPython prints `too many values to unpack (expected 2)`.
+
+`fire_compiler._namedtuple_tuple_use` no longer refuses 'unpacking' (the one
+tuple operation the class can serve); indexing / iteration / tuple builtins /
+`_fields` are still refused, because those really do read struct storage as a
+tuple.
+
+A STARRED target (`a, *rest = nt`) stays REFUSED, by name, in both places it
+could be lowered: the plain-target helper declines it, and the starred branch
+of `_gen_stmt_AssignStmt` now refuses a namedtuple before `_materialize_as_list`
+turns the struct pointer into a list — which is what it did before, and the
+built binary died with `TypeError: object is not iterable` (measured). Building
+the middle list correctly needs the tuple protocol the class does not have.
+
+### Measured
+
+| probe | before | after |
+|---|---|---|
+| `x, y, z, w = Point(1,2,3,4)` (4 fields) | REFUSED | `1 2 3 4` |
+| `a, b, c, d = make(5,6,7,8)` (returned by a call) | REFUSED | `5 6 7 8` |
+| `n, v = Pair(name='n', value=9)` | REFUSED | `n 9` |
+| `m1, m2 = <4-field value>` (wrong arity) | REFUSED | `too many values to unpack (expected 2)` |
+| `m1, m2, m3 = <2-field value>` | REFUSED | `not enough values to unpack (expected 3, got 2)` |
+| `platform.py` ENTRY | REFUSED (unpacking) | **COMPILED** ci 857,956 B, cpp 0 |
+| `ssl.py`, `statistics.py`, `unittest/util.py` | COMPILED | unchanged |
+
+`fire.py build Lib/pprint.py`: 86 `# ERROR` lines over 21 modules (down from
+92); still exceeds a 1500 s `timeout` and produces no binary. `platform` now
+fails there for an UNRELATED reason — `platform.py:544: unable to locate
+module 'java'`, i.e. the lazy function-body import of a module no host build
+has (`from java.lang import System` inside `_java_getprop`, which CPython only
+resolves if that function is ever called). That is the `lazy` half of the
+import-floor plan (function-body imports must not be refused at compile time),
+not an unpacking issue.
+
+### Remaining walls, measured one by one as ENTRY compiles
+
+| module | first refusal |
+|---|---|
+| `inspect.py` | `namedtuple(...)` on a COMPUTED field list (`('frame',) + Traceback._fields`) |
+| `pkgutil.py` | `can only concatenate str (not "Ex") to str` |
+| `bdb.py` | frame attribute `f_locals` (`CODEGEN_frame_f_locals_and_settrace`) |
+| `pdb.py` | async functions |
+| `traceback.py` | generator functions |
+| `signal.py` | module-level `_wraps` decorator |
+| `typing.py` | `'StructDef' object has no attribute 'body'` |
+| `tarfile.py`, `http/server.py` | `MojoBytes *` → `MojoList *` coercion (tarfile.py:563, http/server.py:1194) |
+| `multiprocessing/resource_tracker.py` | a name bound to `MojoBytes *` and to a tagged word |
+| `platform.py` (as an IMPORT) | lazy `import java` in a function body |
+| `random`, `runpy`, `test.support`, `email.*` | the ambiguity/polymorphic/3-arg-`type()` walls already listed |
+| `pydoc.py`, `re/__init__.py` | **COMPILED** |
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile fire_compiler.py mojo/backend_gimple/emit_stmts.py \
+        test_gimple_runner.py                                       -> OK
+    python3 test_gimple.py                          -> 481 passed, 1 failed
+    python3 test_import_missing_module_diagnostic.py-> all tests passed (15)
+    python3 test_ambiguous_import_diagnostic.py     -> all tests passed (8)
+    test_namedtuple_unpack_reads_fields_matches_cpython() -> PASS
+    compile_to_gimple(<emit_stmts.py>)  (self-host proxy) -> 6,668,368 B,
+        `_unpack_namedtuple_fields` / `_raise_unpack_value_error` present
+    compile_to_gimple(<fire_compiler.py>)(self-host proxy) -> 4,457,583 B
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function`.
+
+New regression case:
+`test_gimple_runner.py::test_namedtuple_unpack_reads_fields_matches_cpython`
+— a 4-field namedtuple unpacked by name, the same unpacked from a helper's
+RETURN value, a 2-field one built by keyword, and both wrong-arity cases
+printed through `except ValueError as e: print(e)` — compiled and RUN against
+CPython.
+
+### Next wall
+
+`platform.py` as an IMPORT: the lazy function-body `import java`. The
+import-floor plan's step 1 already names it (`scan(..., lazy=True)` so a
+missing module inside a function body is a run-time ImportError, not a
+compile-time refusal); it is `emit_resolve`/`module_shared` work, outside this
+round's file set. After that, `inspect.py`'s computed namedtuple field list is
+the nearest namedtuple item.
+
 ## 2026-12-03 (third session) — a call splat binds to the constructor's fields; `ssl` compiles
 
 The second session's next-wall #1. One binder plus one hook in

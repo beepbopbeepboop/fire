@@ -4623,18 +4623,16 @@ _NT_TUPLE_BUILTINS = frozenset((
 _NT_TUPLE_MEMBERS = frozenset(('_asdict', '_make', '_fields', '_field_defaults'))
 
 
-def _namedtuple_tuple_use(nodes: list, name: str):
-    """A description of the first place a value of namedtuple `name` is used as
-    a TUPLE (indexed, unpacked, iterated, passed to a tuple builtin, or given a
-    tuple-only member), or None.
+def _namedtuple_value_names(nodes: list, name: str) -> set:
+    """The local names that hold a value of namedtuple `name` SOMEWHERE in
+    this module: a `name(...)` construction, a `._replace(...)` of one, the
+    name it is assigned to, or a parameter annotated `name`.
 
-    A value is one built by a `name(...)` call or a `._replace(...)` of one,
-    the name it is assigned to, or a parameter annotated `name`. Tracking is by
-    name across the whole module, so a name that is a namedtuple value anywhere
-    is checked everywhere: a false refusal, never a silent one. A value that
-    reaches a tuple operation WITHOUT passing through one of those names (an
-    element of a container, a field of another struct) is not seen here; that
-    gap is recorded in bug:COMPILE_FAIL_collections___init__."""
+    Tracking is by name across the whole module, so a name that is a
+    namedtuple value anywhere is treated as one everywhere — a false
+    positive, never a silent miss. Shared by `_namedtuple_tuple_use` (which
+    refuses the tuple operations the lowered class cannot serve) and
+    `_rewrite_namedtuple_unpacks` (which lowers the one it can)."""
     tracked: set = set()
 
     def is_value(e):
@@ -4659,14 +4657,38 @@ def _namedtuple_tuple_use(nodes: list, name: str):
                     and n.target.name not in tracked and is_value(n.value)):
                 tracked.add(n.target.name)
                 changed = True
+    return tracked
+
+
+def _namedtuple_tuple_use(nodes: list, name: str):
+    """A description of the first place a value of namedtuple `name` is used as
+    a TUPLE (indexed, iterated, passed to a tuple builtin, or given a
+    tuple-only member), or None.
+
+    UNPACKING is not in this list: `_rewrite_namedtuple_unpacks` lowers it into
+    field reads (`a, b = point` → `_nt = point; a = _nt.a; b = _nt.b`), which
+    the lowered class CAN serve, with CPython's ValueError when the target
+    count does not match the field count. Everything else here reads the
+    struct's storage as a tuple, which no lowering can fix: `p[0]` printed a
+    stack address with exit 0, `len(p)` was 0.
+
+    A value that reaches a tuple operation WITHOUT passing through one of the
+    tracked names (an element of a container, a field of another struct) is not
+    seen here; that gap is recorded in bug:COMPILE_FAIL_collections___init__."""
+    tracked = _namedtuple_value_names(nodes, name)
+
+    def is_value(e):
+        if isinstance(e, CallExpr):
+            if isinstance(e.func, IdentExpr) and e.func.name == name:
+                return True
+            if isinstance(e.func, MemberExpr) and e.func.member == '_replace':
+                return is_value(e.func.obj)
+            return False
+        return isinstance(e, IdentExpr) and e.name in tracked
+
     for n in nodes:
         if isinstance(n, SubscriptExpr) and is_value(n.obj):
             return 'indexing'
-        if isinstance(n, AssignStmt) and isinstance(n.target, (TupleExpr, ListExpr)) \
-                and is_value(n.value):
-            return 'unpacking'
-        if isinstance(n, MultiAssignStmt) and is_value(n.value):
-            return 'unpacking'
         if isinstance(n, ForStmt) and is_value(n.iterable):
             return 'iterating over'
         if isinstance(n, CallExpr) and isinstance(n.func, IdentExpr) \
