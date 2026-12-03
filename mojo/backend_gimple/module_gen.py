@@ -15015,6 +15015,69 @@ def _gmp_emit_imported_toplevel_decls(self, all_modules_to_declare: dict, our_mo
             parts.append(f'extern struct {struct_name} {global_var};')
 
 
+def _gmi_register_mutable_default_cells(gen, fd, toplevel_stmts: list) -> None:
+    """Give a top-level `def`'s MUTABLE container defaults ONE shared cell,
+    filled at the `def` statement.
+
+    Python evaluates every default expression when the `def` executes, so
+    `def push(item, bucket=[])` has ONE list shared by every call that omits
+    the argument. The padding path had no representation for that: a list
+    literal default became the "unrepresentable" NULL (`_default_expr_to_pair`
+    returns a typed zero for it) and the first `bucket.append` dereferenced
+    address 0 — SIGSEGV in `mojo_list_append_word`, params/06.
+
+    The cell is an ordinary MODULE GLOBAL (so it needs no new declaration
+    machinery: the globals struct is emitted from `_module_globals`), and the
+    initializer is an `AssignStmt` appended to the module body at the def's
+    own position — exactly how `_module_class_attr_global_stores` places a
+    class attribute that reads a global. `_default_expr_to_pair` answers the
+    read for every padding site, keyed by the DEFAULT NODE's identity (the
+    only handle those sites have).
+
+    Deliberately top-level only: a `def` inside a function body would need a
+    fresh cell per execution, which a module global cannot express. Such a
+    default keeps the pre-existing behaviour.
+    """
+    _dflts = getattr(fd, 'param_defaults', None) or {}
+    if not _dflts:
+        return
+    _mod = gen.module_name if len(gen.module_name) > 0 else "root"
+    _safe = _c_field_name(_mod)
+    for _pn in _dflts:
+        _dv = _dflts[_pn]
+        if isinstance(_dv, gimple_ctypes.ListExpr):
+            _ctype = 'MojoList *'
+        elif isinstance(_dv, gimple_ctypes.DictExpr):
+            _ctype = 'MojoDict *'
+        elif isinstance(_dv, gimple_ctypes.SetExpr):
+            _ctype = 'MojoSet *'
+        else:
+            continue
+        if id(_dv) in gen._dflt_cells:
+            continue
+        _cell = "_mojo_dflt_%s_%s" % (
+            _as_str(_safe_name(_as_str(fd.name))),
+            _as_str(_safe_name(_as_str(_pn))))
+        gen._global_var_types[_cell] = _ctype
+        # The FIELD is the real pointer type, not the `int64_t` box
+        # `_gscan_declare_global` uses for a module-level list: the value is
+        # this cell's own fresh list, read back here and handed straight to
+        # the callee's `MojoList *` slot, so a boxed field would need a cast at
+        # every padding site (GCC: "makes pointer from integer without a
+        # cast", params/06).
+        gen._global_c_decl_types[_cell] = _ctype
+        gen._own_global_var_types[_cell] = _ctype
+        gen._global_to_module[_cell] = _mod
+        if _mod not in gen._module_globals:
+            gen._module_globals[_mod] = []
+        gen._module_globals[_mod].append((_cell, _ctype, _ctype))
+        gen._dflt_cells[id(_dv)] = (_ctype, f"_{_safe}_globals.{_cell}")
+        _ln = getattr(fd, 'line', 0)
+        toplevel_stmts.append(AssignStmt(
+            target=IdentExpr(name=_cell, line=_ln, col=0),
+            value=_dv, line=_ln, col=0))
+
+
 def _gmp_emit_entry_point(self, stmts: list, func_parts: list[str], has_toplevel_code: bool) -> None:
     """Emit the entry point when the module has no `main` of its own.
 
@@ -22727,6 +22790,10 @@ def gen_module_impl(self, stmts: list):
     for stmt in _flatten_resolved_conditionals(stmts):
         try:
             if isinstance(stmt, FunctionDef):
+                # A top-level `def`'s mutable default literals get their one
+                # shared cell here, initialised in the module body at this
+                # statement (Python's def-time evaluation; params/06).
+                _gmi_register_mutable_default_cells(self, stmt, toplevel_stmts)
                 if (stmt.name in self._supported_generators or stmt.name in self._supported_async
                         or stmt.name in self._supported_async_gen):
                     continue

@@ -2095,6 +2095,20 @@ class GimpleGen:
         # `_funcattr_` decls for jit/arm64.py's `_toolchain_id._cached`.
         self._func_attrs: dict[str, dict[str, str]] = {}
         self._emitted_funcattr_decls: set = set()
+        # Mutable DEFAULT-argument cells, keyed by the DEFAULT EXPRESSION
+        # NODE's identity: `def push(item, bucket=[])` must share ONE list
+        # across calls (Python evaluates the default once, at `def` time), so
+        # the def site lowers the literal into a file-scope static
+        # (`_static_cell_decls`) and every padding site reads THAT static.
+        # Without a cell the default lowered to the "unrepresentable" NULL and
+        # the first `bucket.append` dereferenced address 0 (params/06,
+        # SIGSEGV in mojo_list_append_word).
+        #
+        # Keyed by identity, not by (function, parameter): the padding sites
+        # receive only the AST node, and the node in `param_defaults` IS the
+        # one every site passes. Nested defs are deliberately NOT given a cell
+        # (a static cannot be rebuilt per execution); only top-level defs are.
+        self._dflt_cells: dict = {}
         self._class_attr_inits: list = []
         # Set when a `type(x).__name__` call was actually lowered (see
         # _lower_MemberExpr) — gates emitting the `_mojo_type_name` tag→name

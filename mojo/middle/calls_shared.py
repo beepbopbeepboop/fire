@@ -459,6 +459,16 @@ def _default_expr_to_pair(gen, _dflt, cxx: bool = False,
         return ('double', _float_c_literal(_dflt.value))
     if isinstance(_dflt, gimple_ctypes.IntLiteral):
         return ('int', str(_dflt.value))
+    # A MUTABLE container default (`def push(item, bucket=[])`): the def site
+    # lowered it ONCE into a static cell (`_emit_default_cell_inits`), and
+    # every call that omits the argument reads that same object. Python shares
+    # one default value across calls, so building a fresh literal here (or, as
+    # the fallthrough did, passing NULL) is wrong: the NULL crashed the first
+    # `bucket.append` (params/06). The lookup is by the DEFAULT NODE's
+    # identity, which is the only handle a padding site has.
+    _cell = (getattr(gen, '_dflt_cells', None) or {}).get(id(_dflt))
+    if _cell is not None:
+        return _cell
     if isinstance(_dflt, (gimple_ctypes.ListExpr, gimple_ctypes.TupleExpr, gimple_ctypes.SetExpr, gimple_ctypes.DictExpr)):
         # part 4 (measured 2026-10-22, _progress's `_get_terminal_size()`):
         # a tuple-literal default padded into a call whose param is a
