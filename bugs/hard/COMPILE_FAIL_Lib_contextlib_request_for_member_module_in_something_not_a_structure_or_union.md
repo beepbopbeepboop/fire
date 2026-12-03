@@ -124,6 +124,14 @@ this round once: the prefold writes `stmt.value`, and the memo must be dropped â
 after the write (which is also the correct behaviour, not just the test's
 demand), and the census passes.
 
+`test_module_cache.py` (189/0) and `test_regress_stat_comptime.py` were
+re-run after that last edit: the former could not start, because the shared
+tree is at that moment carrying the other lane's UNRESOLVED MERGE CONFLICT in
+`mojo/backend_gimple/emit_methods.py` (lines 7528-7558, `<<<<<<< Updated
+upstream`) â€” `import gimple_codegen` raises `SyntaxError` there, so every
+compile in the tree fails, mine and theirs alike. That is a tree state, not a
+result: re-run both once that file imports again.
+
 ### The full-closure measurement, and why it is not the number to read
 
 A full `compile_to_gimple(..., do_imports=True)` closure was attempted twice and
