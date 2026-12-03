@@ -1,3 +1,170 @@
+## 2026-12-02 (fourth session) — the value read lands as a tuple; the per-module wall list re-measured (four of six are gone); `__main__` is runtime-provided
+
+Two edits, both in the import/lowering lane, plus the per-module re-measurement
+below. No full-closure run this round: the instrument is a single-module
+compile (`compile_to_gimple(..., do_imports=False)`, or
+`compile_to_gimple_with_cpp` where the module owns coroutine generators).
+
+### 1. `sys.builtin_module_names` as a VALUE (`emit_exprs._lower_MemberExpr`)
+
+The third entry's (a). The module-level prefold covers
+`_names = sys.builtin_module_names`; a bare EXPRESSION had no arm, so
+`len(sys.builtin_module_names)` / `x in sys.builtin_module_names` /
+`print(sys.builtin_module_names)` all lowered to
+`_mojo_dispatch_getattr(<bare sys marker>, "builtin_module_names")` — obj=NULL
+there, a fatal run-time `AttributeError`. The new arm sits beside the
+`sys.platform` one and reuses both existing pieces rather than adding a third
+spelling: the VALUE is `gen._eval_const(node)` (comptime's own host fold, which
+DECLINES on the self-hosted compiler because its `sys` has no such attribute —
+the arm then falls through to the previous behaviour), and the SHAPE is
+`module_shared._gmi_host_const_literal`, the same AST-literal builder the
+module-level prefold uses. It lowers through the ordinary TupleExpr path
+(list + `mojo_mark_as_tuple` + element kinds), because CPython's value IS a
+tuple.
+
+Measured on the four shapes that matter (emitted C, then the built binary):
+
+| probe | before | after |
+|---|---|---|
+| `n = len(sys.builtin_module_names); print(n > 0)` | getattr on the bare marker | tuple literal + `mojo_list_len` |
+| `print('posix' in sys.builtin_module_names)` | getattr | tuple literal + membership |
+| `print(sys.builtin_module_names)` | getattr | tuple literal |
+| `first(sys.builtin_module_names)` (passed to a function) | getattr | tuple literal |
+| `unittest/loader.py`, the whole real module (its `the_module.__name__ in sys.builtin_module_names`) | 358,391 B, **1** attribute read | 368,951 B, **0** attribute reads |
+
+`fire.py build` of the membership/len/iteration probe prints exactly CPython's
+five lines (`True`, `False`, `True`, `found posix by iteration`, `True`), rc=0.
+Before the arm the same program died with `AttributeError:
+builtin_module_names` at its first read. Real readers of the value:
+`pydoc.py:504`, `pyclbr.py:144`, `modulefinder.py:489`, `unittest/loader.py:309`.
+
+### 2. `_module_missing`: `__main__` is not a missing module (`emit_resolve`)
+
+The previous entry's Measurement 3, landed as the one-line exemption it called
+for: `find_spec('__main__')` RAISES `ValueError: __main__.__spec__ is None` for
+a script/`-c` main, and the probe's `except` read that as "missing". `pdb.py`'s
+`import __main__; __main__.__dict__...` (line 2558) is the real reader.
+`import __main__` and `from __main__ import x` compile; `import mian` still
+refuses with the same diagnostic. What the compiled runtime can do with
+`__main__`'s ATTRIBUTES is a separate, unmodelled question (there is no
+provider), so this removes a false compile-time refusal, not the runtime gap.
+(Landed and committed with the merge; `_module_missing` now answers `False` for
+`_mn == '__main__'` before it ever asks `find_spec`.)
+
+### The per-module wall list, re-measured (this tree)
+
+| module | recorded wall (second entry) | measured now |
+|---|---|---|
+| `enum.py` | `issubclass() argument 'enumeration' is not a class (statically typed MojoList *)` | **COMPILED** 3,008,036 B |
+| `quopri.py` | `cannot coerce MojoList * to MojoBytes *` (`encode_write`) | **COMPILED** 296,157 B |
+| `re/__init__.py` (3.14: a package) | `re`'s dual-kind `code` | **COMPILED** 239,998 B |
+| `unittest/loader.py` | `issubclass() argument 'testCaseClass' is not a class (MojoList *)` | **COMPILED** 368,951 B, 0 `builtin_module_names` reads |
+| `os.py` | `unable to locate module 'nt'`, then `AttributeError: builtin_module_names` | **COMPILED** whole module: ci 368,881 B + cpp 40,844 B (`compile_to_gimple_with_cpp`) |
+| `ipaddress.py` | cpp: `invalid cast from std::function<long long int()> to int64_t`, `too many arguments to address_class` | **both recorded cpp errors are GONE**; ci 2,208,663 B + cpp 34,040 B generated. The link build still fails g++ on DIFFERENT shapes — `invalid conversion from 'char*' to 'int64_t'` (2 sites), `cast from 'Popen*' to 'int' loses precision`, `request for member 'rstrip' in difflib__keep_original_ws(...)`, of non-class type `char*` — and on the two import resolutions below |
+| `pprint.py` | `internal: copy of a tagged for-loop target into 'ent' did not keep the box (source 'next_ent')` | **unchanged** |
+
+Four of the six recorded member-module walls are closed, and the two
+`ipaddress` cpp errors are closed with them. `enum`/`re`/`unittest.loader` went
+with the enum/class-table work of the concurrent lane, `quopri` with the
+container-kind work, `os` with this doc's own two rounds.
+
+`pprint` minimal repro (12 lines, `compile_to_gimple(do_imports=False)`):
+
+    def f(items):
+        it = iter(items)
+        try:
+            next_ent = next(it)
+        except StopIteration:
+            return
+        last = False
+        while not last:
+            ent = next_ent
+            try:
+                next_ent = next(it)
+            except StopIteration:
+                last = True
+            print(ent)
+    f([1, 2, 3])
+
+→ `internal: copy of a tagged for-loop target into 'ent' did not keep the box
+(source 'next_ent')`. That is `next()`'s tagged word copied between two
+ordinary locals, i.e. tagged-slot codegen (`emit_stmts`/`emit_loops`), NOT this
+lane; pprint needs it before anything else there.
+
+### The remaining import-path walls, measured by the `ipaddress` link build
+
+    # ERROR: compiling imported module 'pdb'          — pdb.py:2558 unable to locate module '__main__'  [FIXED this round]
+    # ERROR: compiling imported module '.async_case'  — unittest/async_case.py:6 unable to locate module 'case'
+    # ERROR: compiling imported module 'unittest'     — unittest/__init__.py:78 unable to locate module 'async_case'
+
+The two `unittest` lines are ONE defect: inside a package module, `from .case
+import ...` is resolved as the BARE `case` in the imported-module path, so a
+relative import loses its package anchor. That is
+`_module_candidate_paths_from` / relative-import resolution, the area the
+concurrent lane was working in (its Python-3 absolute-import rule for bare
+names, commit `650b8ce6d`); this round did not touch it, and it is why
+`unittest` cannot be part of any closure that reaches it.
+
+### (b) `TryStmt` arms: measured precisely, NOT landed
+
+The collector walks only `TryStmt.body`. Measured with
+`compile_to_gimple(..., do_imports=True)` and a missing-module import in each arm:
+
+| probe | result |
+|---|---|
+| `try: import totally_fake_module_zz` / `except ImportError: pass` | REFUSED (the body IS walked) |
+| `try: x = 1` / `except ImportError: import totally_fake_module_zz` | **COMPILED** — handler not walked |
+| `try: x = 1` / `except ImportError: from totally_fake_mod_zz import thing` | **COMPILED** |
+| `try: x = 1` / `except ImportError: pass` / `else: import totally_fake_module_zz` | **COMPILED** |
+| `try: x = 1` / `finally: import totally_fake_module_zz` | **COMPILED** |
+
+The fix is mechanical: split `TryStmt` out of the `(WhileStmt, ForStmt,
+TryStmt)` arm of `module_shared._collect_import_modules_rec` and walk
+`stmt.handlers[*].body`, `stmt.else_body`, `stmt.finally_body` — no folding,
+every arm can run. The reason it is not landed is that it ENLARGES the
+collected set for every module, and a handler-only import of a module that does
+not compile would turn a working build into a failing one. Measured on the one
+real instance in reach — `random.py`'s `except ImportError: from hashlib import
+sha512` — `hashlib.py` compiles standalone (131,995 B), so `random` would not
+newly break; a wider audit (which handler-only imports exist across the
+contextlib closure, and does each compile?) is the precondition for landing it.
+
+### Verification (this tree, this session)
+
+    python3 -m py_compile mojo/backend_gimple/emit_exprs.py mojo/backend_gimple/emit_resolve.py \
+        test_import_missing_module_diagnostic.py test_gimple_runner.py            -> OK
+    python3 test_import_missing_module_diagnostic.py  -> all tests passed (15; 2 new)
+    python3 test_ambiguous_import_diagnostic.py       -> all tests passed (8)
+    python3 test_gimple.py                            -> 480 passed, 1 failed
+    python3 -c "import test_gimple_runner as t; t.test_sys_builtin_module_names_value_read_matches_cpython()"
+                                                      -> PASS (the new run case)
+    fire.py build of the value-read probe             -> prints CPython's five lines, rc=0
+
+The one `test_gimple` failure is the standing
+`kinds_marker_does_not_leak_into_a_later_function` (`mojo_list_get_boxed=2`,
+want 1) recorded by the second entry as the concurrent round's — its source has
+no import and no `sys` reference, and the count is unchanged from that
+measurement.
+
+New regression cases:
+`test_import_missing_module_diagnostic.py::test_builtin_module_names_value_read_is_a_tuple_literal`
+(C shape: the attribute name cannot appear; the value is a marked tuple),
+`::test_dunder_main_is_runtime_provided` (both `__main__` forms compile, a typo
+still refuses), and
+`test_gimple_runner.py::test_sys_builtin_module_names_value_read_matches_cpython`
+(compiled stdout == CPython for `len`, membership, iteration and element
+identity).
+
+### What is still NOT done, in order
+
+1. `pprint`'s tagged-local copy (not this lane; minimal repro above).
+2. The `unittest` relative-import resolution (`from .case import ...` → bare
+   `case` in the imported-module path).
+3. The cpp shapes the `ipaddress` link build still hits (`char*`↔`int64_t`,
+   `Popen*`→`int`, `.rstrip` on a `char*` receiver).
+4. `TryStmt` handler/else/finally collection (measured plan above).
+5. Then the three async functions this doc is named for.
+
 ## 2026-12-02 (third session) — `sys.builtin_module_names` folds to the host's value, and the `do_imports` closure collector is fold-aware
 
 Both walls the second entry left are closed. Three files changed:

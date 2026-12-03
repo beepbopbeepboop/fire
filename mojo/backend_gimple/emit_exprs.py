@@ -52,7 +52,8 @@ import mojo.backend_gimple.emit_methods as gmp
 import mojo.backend_gimple.emit_calls as ggc
 import mojo.backend_gimple.emit_infra as ginf
 import mojo.middle.infra_infer as ginf_mid
-from mojo.middle.module_shared import builtin_module_constant, bare_global_read_plan
+from mojo.middle.module_shared import (
+    builtin_module_constant, bare_global_read_plan, _gmi_host_const_literal)
 # `_BOXED_CONTAINER_CTYPES` now lives in `mojo.middle.types` next to
 # `_CONTAINER_KIND_TYPES` (see its own comment for why it left this file) and
 # is imported under its own name: `import *` would drop the leading underscore.
@@ -2910,6 +2911,40 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             t = gen._new_val('char *', gen._intern_string(
                 gimple_ctypes._c_escape(sys.platform)))
             return 'char *', t
+        if _canon == 'sys' and node.member == 'builtin_module_names':
+            # The VALUE read of a host constant that already folds in a
+            # condition (`comptime.HOST_CONST_SYS_MEMBERS`). There was no case
+            # for it, so it fell to the generic dispatch, where a bare module
+            # marker is obj=NULL — a fatal runtime `AttributeError:
+            # builtin_module_names`. Real readers of it as a VALUE:
+            # `pydoc.py:504`, `pyclbr.py:144`, `modulefinder.py:489`,
+            # `unittest/loader.py:309`. (The other half — os.py's
+            # `_names = sys.builtin_module_names`, where the ASSIGNMENT itself
+            # crashed at module init — is the module-level prefold
+            # `module_shared._gmi_prefold_host_const_assigns`.)
+            #
+            # One source of truth for the VALUE: `gen._eval_const`, i.e.
+            # comptime's own host fold, which DECLINES (None) on the
+            # self-hosted compiler because its `sys` exposes no such attribute
+            # — this arm then falls through to the previous behaviour instead
+            # of inventing a list. One source for the SHAPE:
+            # `module_shared._gmi_host_const_literal`, the same builder the
+            # prefold uses, so a value read, a folded
+            # `if 'nt' in sys.builtin_module_names:` and a module-level
+            # assignment cannot disagree about the value or the container kind.
+            #
+            # Lowered through the ordinary TupleExpr path (list +
+            # `mojo_mark_as_tuple` + element kinds) because CPython's value IS
+            # a tuple: `'posix' in sys.builtin_module_names`, `len(...)` and
+            # iteration then behave as they do there.
+            try:
+                _bm_value = gen._eval_const(node)
+            except Exception:
+                _bm_value = None
+            if _bm_value is not None:
+                _bm_lit = _gmi_host_const_literal(_bm_value, node)
+                if _bm_lit is not None:
+                    return gen.lower_expr(_bm_lit)
         if _canon == 'sys' and node.member == 'maxsize':
             # `sys.maxsize` as a VALUE: the host's largest `Py_ssize_t`, which is
             # `INT64_MAX` on every 64-bit target this compiler emits for (its

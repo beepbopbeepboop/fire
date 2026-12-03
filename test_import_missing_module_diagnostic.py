@@ -125,6 +125,27 @@ def test_platform_only_module_is_not_a_typo():
         assert not imports.is_platform_only(name), name
 
 
+def test_dunder_main_is_runtime_provided():
+    """`import __main__` is not a missing module.
+
+    `importlib.util.find_spec('__main__')` RAISES `ValueError:
+    __main__.__spec__ is None` for a script/`-c` main, and the resolution
+    probe's `except` read that as "missing" — measured on `pdb.py:2558`
+    (`import __main__; __main__.__dict__...`), a real module every CPython
+    process has. The compiled runtime's ability to answer `__main__.attr` is a
+    separate, unmodelled question; the import itself must not be refused.
+    """
+    _compile('import __main__\n\nfn main():\n    pass\n')
+    _compile('from __main__ import anything\n\nfn main():\n    pass\n')
+    # A typo keeps its diagnostic (the escape hatch is the NAME, not the shape).
+    try:
+        _compile('import mian\n\nfn main():\n    pass\n')
+    except RuntimeError as e:
+        assert "unable to locate module 'mian'" in str(e), e
+        return
+    raise AssertionError('a typo compiled after the __main__ exemption')
+
+
 def test_dead_platform_import_arm_is_not_collected():
     """`do_imports` must not collect an import from a statically DEAD arm.
 
@@ -220,6 +241,31 @@ fn main():
     assert '"builtin_module_names"' not in c, (
         'the folded assignment still emits a runtime attribute read')
     assert 'totally_fake_module_zz' not in c
+
+
+def test_builtin_module_names_value_read_is_a_tuple_literal():
+    """A bare VALUE read (`len(sys.builtin_module_names)`, not an assignment)
+    must be the host's tuple too, not a dead `sys` marker read.
+
+    The module-level prefold covers `_names = sys.builtin_module_names`; a
+    direct expression is `_lower_MemberExpr`'s business and had no arm, so it
+    lowered to `_mojo_dispatch_getattr(<bare sys marker>, "builtin_module_names")`
+    — obj=NULL there, a fatal run-time `AttributeError`. The arm builds the
+    same tuple literal the prefold uses, so the attribute name cannot appear in
+    the emitted C at all, and the value is a real tuple (`mojo_mark_as_tuple`)
+    that `len`/membership/iteration read as CPython's does.
+    """
+    c = _compile("""import sys
+
+print(len(sys.builtin_module_names) > 0)
+
+fn main():
+    pass
+""")
+    assert '"builtin_module_names"' not in c, (
+        'a value read of sys.builtin_module_names still emits a getattr')
+    assert 'mojo_mark_as_tuple' in c, (
+        'the value was not materialized as a tuple')
 
 
 if __name__ == '__main__':

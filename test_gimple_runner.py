@@ -18687,6 +18687,45 @@ main()
 """)
 
 
+def test_sys_builtin_module_names_value_read_matches_cpython():
+    """`sys.builtin_module_names` read as a VALUE is the host's tuple, not a
+    dead `sys` marker read.
+
+    The fold (`comptime.HOST_CONST_SYS_MEMBERS`) already decided a
+    `if 'nt' in sys.builtin_module_names:` branch, but a bare VALUE read had no
+    arm in `_lower_MemberExpr`, so it fell to the generic dynamic-getattr
+    dispatch where a `sys` module marker is obj=NULL: a fatal
+    `AttributeError: builtin_module_names` at run time. Real readers of it as a
+    value are `pydoc.py:504`, `pyclbr.py:144`, `modulefinder.py:489`,
+    `unittest/loader.py:309`. The arm lowers the AST tuple literal through the
+    ordinary TupleExpr path (marked as a tuple, with element kinds), so `len`,
+    membership and iteration behave exactly as CPython's tuple does.
+
+    The ASSIGNMENT half of the same constant (os.py's
+    `_names = sys.builtin_module_names`, which crashed at module init) is the
+    module-level prefold; `test_import_missing_module_diagnostic.py` pins the
+    emitted shape for that one.
+    """
+    test_gimple_matches_cpython(
+        "gimple_sys_builtin_module_names_value_read_is_a_tuple", """\
+import sys
+
+names = sys.builtin_module_names
+print(len(names) > 0)
+print(len(sys.builtin_module_names) > 0)
+print(len(sys.builtin_module_names) == len(names))
+found = ''
+for x in sys.builtin_module_names:
+    if x == 'sys':
+        found = 'yes'
+print(found)
+first = sys.builtin_module_names[0]
+print(first == names[0])
+print('sys' in sys.builtin_module_names)
+print('definitely_not_a_builtin_module' in sys.builtin_module_names)
+""", filename='sysbmn.py')
+
+
 def test_del_missing_dict_key_raises_matches_cpython():
     """`del d[k]` raises a catchable KeyError for an ABSENT key and really
     removes a PRESENT one. It used to lower to `mojo_dict_pop_int(d, k, 0)`,
@@ -18723,6 +18762,10 @@ main()
 # The test will be discovered by name if run differently, but easier to just run it directly
 if __name__ == '__main__':
     # Run all tests including our new one
+    try:
+        test_sys_builtin_module_names_value_read_matches_cpython()
+    except Exception as e:
+        print(f"ERR: {e}")
     try:
         test_list_slice_of_mixed_list_reads_slots_as_values()
     except Exception as e:
