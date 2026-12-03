@@ -142,3 +142,36 @@ Still open (8), with what each needs:
   0 (no `_funcptr_abs`) and `twice(str, 5)` prints a pointer; `twice(lambda s:
   s + "!", "hi")` prints `!!` because the call site boxes "hi" for the untyped
   parameter and the lambda's `char *` ABI receives the box. Same gap as above.
+
+## 2026-12-03: 32 OK -> 34 OK (builtin values, zip pair kinds, type names)
+
+Corpus `funcs/`: **40 programs, 34 OK / 6 WRONG** (the one CRASH became WRONG).
+
+- `37`: `list(zip("ab", [None, False]))` printed `[('a', 0), ('b', 0)]`. The
+  kind-less `mojo_zip` appended both pair slots as ints, and the codegen's
+  static kind for a mixed literal was its promoted `int64_t`. `mojo_zip` now
+  appends each element from its SOURCE's per-slot kinds row (`mojo_list_get_boxed`
+  + `mojo_list_append_word`), and a zip input that carries its own row counts as
+  "kind unknown" on the static path, so the pair is built per slot.
+- `31` (was the bucket's only CRASH): `twice(abs, -4)` called address 0 and
+  `twice(lambda s: s + "!", "hi")` printed `!!`. `abs` as a VALUE has an int64
+  signature (`mojo_abs_int`, mapped in `BUILTIN_VALUE_MAP`); a call through a
+  function VALUE hands over the PAYLOAD of a `'v'/'b'/'p'/'s'/'l'` box
+  (`mojo_fnptr_unbox_arg` — `'n'/'i'/'d'` keep theirs for kind tests, token
+  identity and double bits), because the call site cannot see the callee's typed
+  C ABI; `mojo_str`'s two static buffers are REGISTERED (a `__DATA` static is not
+  "a string" to the provenance predicate, so `str(5)`'s answer printed as its
+  address through a function value); and the variadic "renamed builtin" stub is
+  not emitted for a name `rt_sigs.RT_SIGS` declares (it conflicted with
+  `mojo_abs_int`'s real signature and broke 10 corpus programs to GCC errors).
+  The row's LAST line still differs on the SPELLING of a bool (`False` vs `0`):
+  the dynamic-scalar project.
+- `34` (partial): `type(x).__name__` on a word of unknown kind read the box's
+  MAGIC field as a type tag, so `type(False)` said "int". `mojo_box_kind_name`
+  answers NoneType/bool/float/str/bytes/dict/set/tuple/list/int, and the
+  generated `_mojo_type_name_word` asks it after the struct-tag path declines.
+  The row's own last step still differs: a `seen = []` list's element record is
+  the EMPTY-LITERAL `int64_t` default, so the appended type names are stored and
+  printed as addresses. That is the list-element-evidence question (the same
+  "int64_t from `[]` is not evidence" rule the container docs record), not the
+  type-name question.
