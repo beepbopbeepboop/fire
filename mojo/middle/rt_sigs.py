@@ -601,6 +601,7 @@ RT_SIGS: dict[str, list[str]] = {
     'mojo_list_contains_none': ['int', 'MojoList *'],
     'mojo_list_contains_str': ['int', 'MojoList *', 'char *'],
     'mojo_list_contains_value': ['int', 'MojoList *', 'int64_t'],
+    'mojo_list_contains_word': ['int', 'MojoList *', 'int64_t'],
     'mojo_list_copy': ['MojoList *', 'MojoList *'],
     'mojo_list_count_bytes': ['int64_t', 'MojoList *', 'MojoBytes *'],
     'mojo_list_count_int': ['int64_t', 'MojoList *', 'int64_t'],

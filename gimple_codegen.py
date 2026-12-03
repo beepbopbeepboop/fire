@@ -2853,6 +2853,12 @@ class GimpleGen:
         # `verbose` default to `extra` and SIGSEGV'd in the list repr.
         # Populated by the same registration walk as `_func_kwargs_slot`.
         self._func_vararg_slot: dict[str, int] = {}
+        # lowered-argument value -> the `None`/bool LITERAL node it came from.
+        # The two kinds whose Python identity survives in no C type, looked up
+        # by `_append_vararg_element` when extra positional arguments are
+        # packed into a `*args` list (`*[None, False]` was packed as two int
+        # slots, funcs/27).
+        self._literal_arg_nodes: dict[str, object] = {}
         # free-fn name (both mangled and plain) -> (n_fixed, kind) for a
         # function that DECLARES a `*args`/`**kwargs`, exactly the pair
         # `_lower_LambdaExpr` records for a variadic lambda. Used ONLY when

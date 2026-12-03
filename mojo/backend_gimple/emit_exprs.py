@@ -2450,15 +2450,29 @@ def _lme_type_call_name(gen, arg) -> tuple[str, str] | None:
 
     Answers None for anything it cannot classify (so the caller keeps the
     existing tag-only path)."""
+    # A LITERAL's Python type is certain whatever its C spelling is, and it has
+    # no side effects, so it is answered without lowering: `True` is an
+    # `int64_t` 1, whose word classifies as "int" — `type(True).__name__`
+    # printed `int` (min/type_name_static). `type(None)` (the 0 word),
+    # `type(1)` and `type(1.5)` are the same shape; a bytes literal is "bytes".
+    if isinstance(arg, (gimple_ctypes.BoolLiteral, gimple_ctypes.NoneLiteral,
+                        gimple_ctypes.IntLiteral, gimple_ctypes.FloatLiteral,
+                        gimple_ctypes.StringLiteral)):
+        _ln = _static_type_name(gen, arg)
+        if _ln:
+            return 'char *', gen._new_val('char *', gen._intern_string(_ln))
     _at, _av = gen.lower_expr(arg)
     _at = _as_str(_at)
     if gimple_ctypes.TypeLattice.is_int_word(_at):
         _w = gen._cast('int64_t', _av)
         # The struct-tag name is this compile's own table (`_mojo_type_name`),
         # the one answer the runtime cannot spell; every builtin kind is
-        # classified from the word itself.
+        # classified from the word itself. It takes the word's TAG, not the
+        # word: passing the pointer made `type(zoo[0]).__name__` answer "int"
+        # for an instance in a mixed list (classes/18).
         _fb = gen._rt_call('char *', '_mojo_type_name',
-                           [gen._cast('int64_t', _av)])
+                           [gen._rt_call('int64_t', 'mojo_read_type_tag_safe',
+                                         [gen._cast('int64_t', _av)])])
         gen._needs_type_name_table = True
         return 'char *', gen._rt_call('char *', 'mojo_word_type_name',
                                       [f"{_w}", f"{_fb}"])
@@ -8331,8 +8345,18 @@ def _lower_in_dispatch(gen, xt: str, xv: str, rt: str, rv: str, negate: bool,
             # `1 in ["a", 1]`. Each slot is compared in its own domain
             # instead; see mojo_list_contains_mixed_int.
             xv64 = gen._to_int64(xt, xv)
-            gen._emit_call('int', ti, 'mojo_list_contains_mixed_int',
-                           [('MojoList *', rv), ('int64_t', xv64)])
+            if _set_needle_is_word(gen, xv):
+                # ...but an `int64_t` WORD is only "an int" if something said
+                # so: an untyped parameter over a str list held a str pointer
+                # and the int-domain compare answered False for every element
+                # (classes/24's `Team.__contains__(self, name)` called with
+                # "ann"). The runtime classifies the word itself; see
+                # mojo_list_contains_word.
+                gen._emit_call('int', ti, 'mojo_list_contains_word',
+                               [('MojoList *', rv), ('int64_t', xv64)])
+            else:
+                gen._emit_call('int', ti, 'mojo_list_contains_mixed_int',
+                               [('MojoList *', rv), ('int64_t', xv64)])
         elif gimple_ctypes.TypeLattice.is_double(xt) and gimple_ctypes.TypeLattice.is_word_or_cstr(list_elem):
             # A float needle over a str / kind-mixed list. It was cast to
             # `char *` by _cast_for_list below, a gcc error for

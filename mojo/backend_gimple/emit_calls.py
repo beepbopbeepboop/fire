@@ -144,8 +144,7 @@ def _pack_generator_star_args(gen, arg_pairs: list, star: int) -> list:
     for _gi in range(len(arg_pairs) - star):
         _gt = _as_str(arg_pairs[star + _gi][0])
         _gv = _as_str(arg_pairs[star + _gi][1])
-        _append_vararg_element(gen, _lst, _gt, _gv)
-        _kind_bytes.append(_vararg_elem_kind(_gt))
+        _kind_bytes.append(_append_vararg_element(gen, _lst, _gt, _gv))
     if _kind_bytes:
         _pack_vararg_kinds(gen, _lst, ''.join(_kind_bytes))
     _mark_varargs_pack(gen, _lst)
@@ -372,8 +371,7 @@ def _try_lower_call_with_dict_spreads(gen, node, fname, fname_raw,
                 for _pp in _rest:
                     _pt = _as_str(_pp[0])
                     _pv = _as_str(_pp[1])
-                    _append_vararg_element(gen, _pl, _pt, _pv)
-                    _pl_kinds.append(_vararg_elem_kind(_pt))
+                    _pl_kinds.append(_append_vararg_element(gen, _pl, _pt, _pv))
                 if _pl_kinds:
                     _pack_vararg_kinds(gen, _pl, ''.join(_pl_kinds))
             _mark_varargs_pack(gen, _pl)
@@ -8684,8 +8682,8 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
         _lst = gen._rt_call('MojoList *', 'mojo_list_new', [])
         _kbytes: list = []
         for _ap in arg_pairs:
-            _append_vararg_element(gen, _lst, _as_str(_ap[0]), _as_str(_ap[1]))
-            _kbytes.append(_vararg_elem_kind(_as_str(_ap[0])))
+            _kbytes.append(_append_vararg_element(
+                gen, _lst, _as_str(_ap[0]), _as_str(_ap[1])))
         _pack_vararg_kinds(gen, _lst, ''.join(_kbytes))
         gen._word_mark_slot_kinds(_lst)
         av = _lst
@@ -12022,7 +12020,9 @@ def lower_call_args(gen, args: list) -> list:
                                                gimple_ctypes.TupleExpr))):
                 for _el in _lit_els:
                     _lt2, _lv2 = gen.lower_expr(_el)
-                    out.append(_box_escaping_dict_slot_read(gen, _el, _lt2, _lv2))
+                    out.append(_note_literal_arg_node(
+                        gen, _el,
+                        _box_escaping_dict_slot_read(gen, _el, _lt2, _lv2)))
                 continue
             # Unknown arity: the single pass-through pair the spread path
             # expects, built from the operand already lowered rather than
@@ -12030,8 +12030,40 @@ def lower_call_args(gen, args: list) -> list:
             out.append((_st, _sv))
             continue
         _lt, _lv = gen.lower_expr(a)
-        out.append(_box_escaping_dict_slot_read(gen, a, _lt, _lv))
+        out.append(_note_literal_arg_node(
+            gen, a, _box_escaping_dict_slot_read(gen, a, _lt, _lv)))
     return out
+
+
+def _note_literal_arg_node(gen, node, pair) -> tuple:
+    """Record that the argument pair `pair` was lowered from `node` and return
+    the pair to use, for the `None`/bool LITERAL shapes whose Python kind
+    survives in no C type (`None` is the word 0 and `False` the word 0 too).
+
+    Only those two shapes are recorded: the table is read by
+    `_append_vararg_element` when a call's extra positional arguments are
+    packed into a `*args` list, and a `None`/`False` there used to become an
+    int slot (`*[None, False]` printed `['0', '0']`, funcs/27). Recording
+    every argument would keep one entry per call-argument temp for a whole
+    compile; these two are the only ones the packer cannot classify from the
+    C type.
+
+    The pair is given a TEMP first: a literal lowers to the bare word `"0"`,
+    which is not unique (every `None` and every `False` shares it, so the
+    table answered one for the other) and is not a legal GIMPLE call argument
+    anyway."""
+    if not (gen._is_none_literal(node)
+            or isinstance(node, gimple_ctypes.BoolLiteral)):
+        return pair
+    _ct, _cv = _as_str(pair[0]), _as_str(pair[1])
+    if not _cv.startswith('_t'):
+        _cv = gen._new_val(_ct, _cv)
+    _tbl = getattr(gen, '_literal_arg_nodes', None)
+    if _tbl is None:
+        _tbl = {}
+        gen._literal_arg_nodes = _tbl
+    _tbl[_cv] = node
+    return (_ct, _cv)
 
 
 def _expand_sole_spread_into_fixed_slots(gen, node: gimple_ctypes.CallExpr, fname, fname_raw,
@@ -12199,7 +12231,7 @@ def _vararg_elem_kind(ctype: str) -> str:
 
 
 def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str,
-                           node=None) -> None:
+                           node=None) -> str:
     """Append ONE packed `*args` element to the packed `MojoList *` `lst`
     through the accessor its own C type needs — `mojo_list_append_str` for a
     `char *`, `mojo_list_append_double` for a double, `mojo_list_append_int`
@@ -12213,13 +12245,30 @@ def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str,
     `_pack_vararg_trailing_params`, `_pack_kwargs_slot_call` and
     `_pack_generator_star_args` — the generator arm's own copy of the
     str/double/int dispatch is what this consolidated (see its docstring)."""
+    # The element's source node decides whether the WORD it lowers to is the
+    # whole story: a `None`/`False` argument is a 0 word under a kind only the
+    # AST still knows (`*[None, False]` into a `*args` pack packed two int
+    # slots, so `[str(i) for i in items]` printed `['0', '0']` where CPython
+    # prints `['None', 'False']`, funcs/27). `lower_call_args` records the
+    # node of every argument it lowers for this lookup; a node passed
+    # explicitly wins.
+    if node is None:
+        node = (getattr(gen, '_literal_arg_nodes', None) or {}).get(cvalue)
     if node is not None and gen._is_none_literal(node):
         # A `None` argument in the pack is the shared None box, appended under
         # its own slot kind; the callee's `*args` is slot-kinded
         # (`_reset_func`), so `args[i]` reads it back as None, not 0.
         _nw = gen._call_expr('int64_t', 'mojo_box_none', [])
         gen._rt_void('mojo_list_append_word', [lst, f"{_nw}"])
-        return
+        return 'n'
+    if isinstance(node, gimple_ctypes.BoolLiteral):
+        # A bool's slot is its own kind for the same reason: `False` is the
+        # word 0, which an 'i' slot prints as `0` and a `None` slot IS None.
+        _bw = gen._call_expr(
+            'int64_t', 'mojo_box_from_bool',
+            [('int64_t', gen._to_int64('_Bool', cvalue))])
+        gen._rt_void('mojo_list_append_word', [lst, f"{_bw}"])
+        return 'b'
     if gimple_ctypes.TypeLattice.is_cstr(ctype):
         gen._rt_void('mojo_list_append_str', [lst, f"{cvalue}"])
     elif gimple_ctypes.TypeLattice.is_double(ctype):
@@ -12227,6 +12276,7 @@ def _append_vararg_element(gen, lst: str, ctype: str, cvalue: str,
     else:
         cvalue = gen._coerce_to_type(ctype, 'int64_t', cvalue)
         gen._rt_void('mojo_list_append_int', [lst, f"{cvalue}"])
+    return _vararg_elem_kind(ctype)
 
 
 def _mark_varargs_pack(gen, lst: str) -> None:
@@ -12393,9 +12443,8 @@ def _bind_vararg_spread_call(gen, node, fname, fname_raw, arg_pairs, kwarg_dict,
                 _pack_v = gen._rt_call('MojoList *', 'mojo_list_new', [])
                 _pk = []
                 for _pp in _over:
-                    _append_vararg_element(gen, _pack_v, _as_str(_pp[0]),
-                                           _as_str(_pp[1]))
-                    _pk.append(_vararg_elem_kind(_as_str(_pp[0])))
+                    _pk.append(_append_vararg_element(
+                        gen, _pack_v, _as_str(_pp[0]), _as_str(_pp[1])))
                 if _pk:
                     _pack_vararg_kinds(gen, _pack_v, ''.join(_pk))
         _pre = _seq
@@ -12522,8 +12571,7 @@ def _pack_vararg_trailing_params(gen, fname, fname_raw, arg_pairs, kwarg_dict,
     for _v2i in range(len(_vararg2)):
         _at2 = _as_str(_vararg2[_v2i][0])
         _av2 = _as_str(_vararg2[_v2i][1])
-        _append_vararg_element(gen, _lst2, _at2, _av2)
-        _kind_bytes2.append(_vararg_elem_kind(_at2))
+        _kind_bytes2.append(_append_vararg_element(gen, _lst2, _at2, _av2))
     if _kind_bytes2:
         _pack_vararg_kinds(gen, _lst2, ''.join(_kind_bytes2))
     _mark_varargs_pack(gen, _lst2)
@@ -12870,8 +12918,7 @@ def _pack_kwargs_slot_call(gen, fname, fname_raw, arg_pairs, kwarg_dict,
             for _kp in range(len(_vararg_pairs)):
                 _at = _as_str(_vararg_pairs[_kp][0])
                 _av = _as_str(_vararg_pairs[_kp][1])
-                _append_vararg_element(gen, _lst, _at, _av)
-                _kind_bytes.append(_vararg_elem_kind(_at))
+                _kind_bytes.append(_append_vararg_element(gen, _lst, _at, _av))
             if _kind_bytes:
                 _pack_vararg_kinds(gen, _lst, ''.join(_kind_bytes))
             _mark_varargs_pack(gen, _lst)

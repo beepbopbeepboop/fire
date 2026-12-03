@@ -4612,6 +4612,35 @@ int mojo_list_contains_mixed_int(MojoList *l, int64_t v)
  *   'd'  a double slot  -- ordinary floating equality (NaN equals nothing).
  *   other (str, bytes, list, None) -- never equal to a number.
  * `2.5 in [2.5, "a"]` and `2.0 in [2, "a"]` are True; `2.5 in ["a"]` is False. */
+/* `x in <list>` where the NEEDLE is an `int64_t` word of unknown kind: an
+ * untyped parameter holds whatever its caller passed, and the caller may hand
+ * a str pointer over an `int64_t` C parameter (`Team.__contains__(self, name)`
+ * called with "ann" ran `mojo_list_contains_mixed_int` over a str list and
+ * answered False, classes/24). The runtime classifies the word with the same
+ * discriminators `mojo_set_contains_word` uses, so a str needle is compared as
+ * a string, a None box as None, a double box numerically, and anything else as
+ * an integer word. */
+int mojo_list_contains_word(MojoList *l, int64_t w)
+{
+    if (!l) return 0;
+    if (mojo_is_str_box(w))
+        return mojo_list_contains_str(l, (char *)(intptr_t)mojo_str_box_word(w));
+    if (mojo_is_boxed(w)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)w;
+        if (bx->kind == 'n') return mojo_list_contains_none(l);
+        if (bx->kind == 'd')
+            return mojo_list_contains_mixed_double(l, mojo_double_from_bits(bx->bits));
+        w = bx->bits;   /* 'b' (a bool's word) and 'i'/'v' (integers) */
+    }
+    /* A plain non-box word: a registered/interned string pointer is a string
+     * needle; every other word is compared as the integer it is (the mixed_int
+     * helper compares each slot in that slot's own domain). */
+    if (mojo_boxed_is_str(w)) {
+        if (mojo_list_contains_str(l, (char *)(intptr_t)w)) return 1;
+    }
+    return mojo_list_contains_mixed_int(l, w);
+}
+
 int mojo_list_contains_mixed_double(MojoList *l, double v)
 {
     int needle_is_int = v >= -9223372036854775808.0 && v < 9223372036854775808.0

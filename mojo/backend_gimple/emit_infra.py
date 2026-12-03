@@ -3517,9 +3517,11 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
                 gen._rt_void('mojo_list_extend', [lst, f"{_src}"])
                 _has_spread = True
                 continue
-            ggc._append_vararg_element(gen, lst, atype, aval, _vn)
-            _kind_bytes.append('n' if (gen._is_none_literal(_vn) if _vn is not None else False)
-                               else ggc._vararg_elem_kind(atype))
+            # The helper owns BOTH the stored value and its kind byte: a
+            # `None`/bool literal argument is a boxed word under a kind no C
+            # type carries (see `_append_vararg_element`; funcs/27).
+            _kind_bytes.append(
+                ggc._append_vararg_element(gen, lst, atype, aval, _vn))
         if not _has_spread:
             ggc._pack_vararg_kinds(gen, lst, ''.join(_kind_bytes))
         ggc._mark_varargs_pack(gen, lst)
@@ -3575,8 +3577,8 @@ def _emit_call(gen, ret_type: str, result_var: str, fname: str, arg_pairs: list[
             for _mi in range(len(middle)):
                 _mat = _as_str(middle[_mi][0])
                 _mav = _as_str(middle[_mi][1])
-                ggc._append_vararg_element(gen, lst, _mat, _mav)
-                _kind_bytes.append(ggc._vararg_elem_kind(_mat))
+                _kind_bytes.append(
+                    ggc._append_vararg_element(gen, lst, _mat, _mav))
             ggc._pack_vararg_kinds(gen, lst, ''.join(_kind_bytes))
             ggc._mark_varargs_pack(gen, lst)
             arg_pairs = arg_pairs[:i] + [('MojoList *', lst)] + suffix

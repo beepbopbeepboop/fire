@@ -4387,6 +4387,12 @@ def _gen_stmt_ReturnStmt(gen, node):
         # and read at the call site as a boxed/maybe-none/dyn word.
         if (gen.current_func_name
                 and gimple_ctypes.TypeLattice.is_word(_as_str(vtype))
+                # The DECLARED C return type must be the word too: a `-> bool`
+                # body coerces the arm to `_Bool`, which drops any box, so the
+                # caller must not read it as one (flow/35's `read_flags` printed
+                # `1` through mojo_repr_boxed).
+                and gimple_ctypes.TypeLattice.is_word(
+                    _as_str(getattr(gen, 'func_ret_type', '') or ''))
                 and (gen._word_may_be_box(_as_str(v)) or gen._word_is_dyn(_as_str(v)))):
             gen._ret_boxed_word_funcs.add(gen.current_func_name)
         # Same idea for a returned CALLABLE: `def mk(): return lambda: False`
