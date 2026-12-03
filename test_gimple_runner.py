@@ -8189,11 +8189,20 @@ main()
     # ceiling is too loose to see. Filed, not fixed here:
     # the repr-walker ownership family; all four consumers are pinned below.
     _P_REPR = ("[P(n=7, f=1.5, s='hi', l=[1, 2], d={'a': 1}, inner=Inner(k=3))]\n")
+    # The classes are @dataclass so the reflective FIELD dump is this class's
+    # repr (a class with neither dunder and no decorator now prints CPython's
+    # `<module.P object at 0x...>`, which contains an address and cannot be the
+    # expected text of a 100000-line memory check). The test's subject is the
+    # repr walker's allocation behaviour, which the field dump exercises.
     test_gimple_bounded_memory("gimple_printed_struct_repr_does_not_grow", """\
+from dataclasses import dataclass
+
+@dataclass
 class Inner:
     def __init__(self):
         self.k = 3
 
+@dataclass
 class P:
     def __init__(self):
         self.n = 7

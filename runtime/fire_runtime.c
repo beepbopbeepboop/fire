@@ -19111,14 +19111,31 @@ static char *_int_str_pool;   /* free list; the next pointer lives in a block's 
  * collapsed them (strings/19). A str key is a literal/heap string, never a
  * pool block, so membership answers exactly. Bounded by the number of
  * CONCURRENT transient keys, which is a handful. */
-static char *_int_blocks[256];
+static char **_int_blocks;
 static int _int_blocks_n = 0;
+static int _int_blocks_cap = 0;
 
 static int _key_is_int_text(const char *p)
 {
     for (int i = 0; i < _int_blocks_n; i++)
         if (_int_blocks[i] == p) return 1;
     return 0;
+}
+
+/* Growable: a long-running program can allocate more distinct transient blocks
+ * than a fixed array holds (a 20000-iteration loop of int-keyed dicts did), and
+ * an UNREGISTERED block is treated as a str key — so the insert and the lookup
+ * could then disagree about the domain. */
+static void _int_block_register(char *b)
+{
+    if (_int_blocks_n >= _int_blocks_cap) {
+        int ncap = _int_blocks_cap ? _int_blocks_cap * 2 : 64;
+        char **nb = (char **)realloc(_int_blocks, (size_t)ncap * sizeof(char *));
+        if (!nb) return;
+        _int_blocks = nb;
+        _int_blocks_cap = ncap;
+    }
+    _int_blocks[_int_blocks_n++] = b;
 }
 
 static char *_int_str_block(void) {
@@ -19128,8 +19145,7 @@ static char *_int_str_block(void) {
         return b;
     }
     b = (char *)malloc(_INT_STR_BLOCK);
-    if (b && _int_blocks_n < (int)(sizeof _int_blocks / sizeof _int_blocks[0]))
-        _int_blocks[_int_blocks_n++] = b;
+    if (b) _int_block_register(b);
     return b;
 }
 
