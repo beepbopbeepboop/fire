@@ -71,6 +71,22 @@ def _tuple_elem_value(gen, vtype: str, v: str, idx: int) -> tuple[str, str]:
             gen._word_mark_boxed(_nv0)
             gen._word_mark_tagged(_nv0)
             return 'int64_t', _nv0
+        # A POINTER slot (a set, a class instance, a dict) is read back as its
+        # recorded ctype: the list stores its word, and the boxed reader below
+        # would hand it back as an `int64_t` that then fails to compile where
+        # the name is used as a pointer (`c, n = g()` with `g` returning
+        # `(bool, set)`). The per-slot record is what the literal and the call
+        # site both carry.
+        _pst = gen._tuple_slot_types.get(_as_str(v))
+        if _pst is None:
+            _pst = gen._tuple_slot_types.get(_as_str(lp))
+        if _pst is not None and 0 <= idx < len(_pst):
+            _pct = _as_str(_pst[idx])
+            if gimple_ctypes.TypeLattice.ends_in_star(_pct):
+                _pw = gen._rt_call('int64_t', 'mojo_list_get_int', [f"{lp}", idx64])
+                _ptyped = gen._new_temp(_pct)
+                gen._cast_into(_ptyped, _pct, _pw)
+                return _pct, _ptyped
         # If the list is marked as having per-slot kinds that must be read
         # via mojo_list_get_boxed (e.g. a dict's keys materialized through
         # the opaque boxed path), use the boxed reader for every slot.
