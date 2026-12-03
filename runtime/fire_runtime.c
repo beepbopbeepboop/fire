@@ -2058,6 +2058,11 @@ static int64_t _norm_idx(MojoList *l, int64_t i);
 
 static int64_t _slot_box_cached(MojoList *l, int64_t idx, char kind);
 static int _mojo_ptr_shaped(int64_t addr);
+/* The run-time class table's finder, defined with the table further down.
+ * `mojo_list_get_boxed_tagged` needs it to tell a CLASS OBJECT word from an
+ * integer value (see the call). */
+typedef struct MojoClassRec MojoClassRec;
+static MojoClassRec *_class_find(int64_t tag);
 
 int64_t mojo_list_get_boxed(MojoList *l, int64_t i)
 {
@@ -2165,6 +2170,18 @@ int64_t mojo_list_get_boxed_tagged(MojoList *l, int64_t i)
          * the bare word it has always had, which is the same known limit the
          * int-key note records. */
         if (_mojo_ptr_shaped(v)) return v;
+        /* A registered CLASS TAG is an IDENTITY, not an integer value. An
+         * int slot legitimately holds a class OBJECT (`[Base, Child]`,
+         * a class stored in a list), and this is the one read that boxes an
+         * int slot, so boxing a class handed every consumer a 'v' box whose
+         * payload was the tag: `[c.kind for c in [Base, Child]]` then read
+         * the BOX as an object pointer and raised `AttributeError: kind`
+         * (c_parser/info.py's `KIND_CLASSES = {cls.kind: cls for cls in
+         * [Variable, ...]}`). `_mojo_ptr_shaped` cannot see it — a class that
+         * has never been instantiated is not in `_reg_struct_tag`, which only
+         * `_init_<S>` writes — while the class table is populated by the
+         * per-module classattr constructor BEFORE main. */
+        if (_class_find(v)) return v;
         return _slot_box_cached(l, idx, 'v');
     }
     return mojo_list_get_boxed(l, i);
@@ -14755,6 +14772,12 @@ MojoList *mojo_iter_word(int64_t v)
     }
     if (mojo_is_registered_dict(v)) return mojo_dict_keys((MojoDict *)(intptr_t)v);
     if (mojo_is_registered_set(v)) return mojo_set_to_list((MojoSet *)(intptr_t)v);
+    /* A desugared enum CLASS used as an iterable (`for k in SomeEnum`): its
+     * `__members__` class attribute is the member list. Imported enum classes
+     * reach a consumer's loop as the class's type-tag word, which no registry
+     * above claims; the defining module's class-attribute reader is what
+     * answers here. */
+    { MojoList *cm = mojo_class_members(v); if (cm) return cm; }
     { MojoList *g = mojo_iter_gen_handle(v); if (g) return g; }
     return mojo_iter_boxed_list(v);
 }
@@ -14830,6 +14853,13 @@ MojoList *mojo_iter_boxed_list(int64_t v)
     /* A live generator handle returned by a call through a function value
      * (`mojo_gen_note`) drains into the list its signature reads. */
     { MojoList *g = mojo_iter_gen_handle(v); if (g) return g; }
+    /* A desugared enum CLASS used as an iterable (`for k in SomeEnum` in a
+     * GENERATOR body, `list(SomeEnum)`, a comprehension): the class's
+     * `__members__` class attribute (see `mojo_class_members`). This arm is
+     * what the pre-fix `KIND._GROUPS.update((k.value, {k}) for k in KIND)`
+     * reached with the struct tag 2306964 and answered with the TypeError
+     * below. */
+    { MojoList *cm = mojo_class_members(v); if (cm) return cm; }
     /* A type-erased bytes value iterates its bytes as ints 0-255
      * (CPython), the same element source the statically-typed
      * `MojoBytes *` arm of `_materialize_as_list` uses. Before this arm,
@@ -14946,6 +14976,25 @@ static void mojo_raise_tuple_item_error(const char *verb) {
 int _mojo_getattr_nothrow = 0;
 int _mojo_getattr_missed = 0;
 
+/* The run-time class table's lookup, defined with the table itself further
+ * down (it postdates `mojo_obj_getattr`, which needs its answer for a class
+ * object that reaches it as a plain word — see the fallback in its body). */
+static int _class_lookup(int64_t tag, const char *name, int64_t *out, int depth);
+
+/* A CLASS OBJECT travelling as a word arrives here when nothing else claims it:
+ * `_KIND = _info.KIND`, a class in a list (`{cls.kind: cls for cls in
+ * [Variable, Function, ...]}`, c_parser/info.py), a class passed to a
+ * function. Its word is the class's type tag, and CPython's attribute lookup
+ * on a class object IS the class table's — the same answer
+ * `mojo_class_getattr` gives when the class was named statically. Without the
+ * fallback the read raised `AttributeError` for a class-valued name the
+ * compiler could not resolve statically.
+ *
+ * It is a MISS-ONLY fallback: everything above has already declined the word,
+ * a word that is not a registered class tag answers 0 and reaches the same
+ * raise as before, and the only false positive is an INTEGER that happens to
+ * equal a 31-bit class-name hash, which CPython would reject with the same
+ * AttributeError this replaces. */
 int64_t mojo_obj_getattr(void *obj, char *attr) {
     { int64_t _cw; if (mojo_classobj_lookup(obj, attr, &_cw)) return _cw; }
     { int64_t _rw = mojo_re_getattr((int64_t)(intptr_t)obj, attr); if (_rw) return _rw; }
@@ -14960,6 +15009,7 @@ int64_t mojo_obj_getattr(void *obj, char *attr) {
         }
     }
     { int64_t _iw; if (mojo_instobj_class_lookup(obj, attr, &_iw)) return _iw; }
+    { int64_t _cw; if (_class_lookup((int64_t)(intptr_t)obj, attr, &_cw, 0)) return _cw; }
     if (_mojo_getattr_nothrow) {
         _mojo_getattr_missed = 1;
         return 0;
@@ -15917,6 +15967,32 @@ MojoDict *mojo_dict_from_pairs(MojoList *pairs) {
     MojoDict *out = mojo_dict_new();
     mojo_dict_update_pairs(out, pairs);
     return out;
+}
+
+/* `dst.update(x)` where `x`'s kind is a RUNTIME fact: CPython's update takes
+ * a MAPPING (its entries are copied) or any ITERABLE of key/value pairs. The
+ * codegen used to hand every non-list argument to `mojo_dict_update`, which
+ * takes a `MojoDict *` and walks `src->used`/`src->slots` — so the generator
+ * object a genexp produces was read as a dict, and
+ * `d.update((k, v) for k in xs)` stored one garbage pair (measured: a one-entry
+ * dict with key "") instead of the pairs; with the argument reversed it read
+ * the generator's own memory. That is `Tools/c-analyzer/c_parser/info.py`'s
+ * `KIND._GROUPS.update((k.value, {k}) for k in KIND)`.
+ *
+ * The dispatch belongs here because the SAME call site can be reached with
+ * either kind depending on what a boxed attribute held: a registered dict goes
+ * through the pair-preserving mapping copy, anything else is materialised with
+ * `mojo_iter_word` (list is itself, generator drained, set/str as itself) and
+ * walked by the kinds-aware pair store. A non-iterable reaches
+ * `mojo_iter_word`'s `TypeError`, which is the closest this model has to
+ * CPython's "cannot convert dictionary update sequence element". */
+void mojo_dict_update_any(MojoDict *dst, int64_t src) {
+    if (!dst) return;
+    if (mojo_is_registered_dict(src)) {
+        mojo_dict_update(dst, (MojoDict *)(intptr_t)src);
+        return;
+    }
+    mojo_dict_update_pairs(dst, mojo_iter_word(src));
 }
 
 static void _dict_fromkeys_set(MojoDict *out, MojoList *keys, int64_t val, int64_t vkind) {
@@ -21339,6 +21415,26 @@ int64_t mojo_class_getattr(int64_t tag, char *name)
     if (_class_lookup(tag, name, &w, 0)) return w;
     mojo_raise_attribute_error(name);
     return 0;
+}
+/* The MEMBER LIST a desugared enum class registers as its `__members__` class
+ * attribute, or 0 for any other word. This is what makes
+ * `for k in SomeEnum:` / `list(SomeEnum)` / `[k for k in SomeEnum]` work for a
+ * class reached as a VALUE — the imported-class case, where the compile-time
+ * enum desugar of the DEFINING module cannot rewrite the consumer's loop.
+ *
+ * `ast_rewriter._desugar_one_enum` binds `K.__members__ = K__members` as a
+ * class attribute after the member globals, so the class table (which every
+ * module's class-attribute reader feeds and `mojo_class_register` files by
+ * tag) has it here. A word that is not a registered class tag, or a class
+ * with no such attribute, answers 0 — the callers treat that as "not a class"
+ * and fall through to their other arms, so this is a probe, not a claim. */
+MojoList *mojo_class_members(int64_t w)
+{
+    int64_t m = 0;
+    if (w <= 0) return 0;
+    if (!_class_lookup(w, "__members__", &m, 0)) return 0;
+    if (!mojo_is_registered_list(m)) return 0;
+    return (MojoList *)(intptr_t)m;
 }
 /* `getattr(cls, name, default)` */
 int64_t mojo_class_getattr_default(int64_t tag, char *name, int64_t dflt)

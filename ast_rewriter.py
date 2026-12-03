@@ -1364,6 +1364,26 @@ def _desugar_one_enum(sd, members):
                 st.methods.append(m)
             st.decorators = list(sd.decorators or [])
             break
+    # ...and bind every member AND the member list as CLASS ATTRIBUTES of the
+    # class itself. A module that IMPORTS this enum reads `mod.KIND.TYPEDEF`
+    # and `for k in mod.KIND` through the class-as-value lowering, which
+    # reaches the runtime class table, not this module's globals: without
+    # these bindings an imported member read was an AttributeError and an
+    # imported iteration was the class's type-tag word ("object is not
+    # iterable"). The `__members__` name is what `mojo_class_members` answers,
+    # which is the runtime half of that iteration (see `mojo_iter_boxed_list`
+    # and emit_loops' word-loop probe). Local references are still rewritten
+    # to the faster globals below; these are for the cross-module reader.
+    #
+    # The marker keeps `_rewrite_enum_node` from rewriting the TARGET of these
+    # same statements back to the globals (it would see `KIND.TYPEDEF` and
+    # turn it into `KIND__TYPEDEF = KIND__TYPEDEF`).
+    binds = Parser(py_tokenize('\n'.join(
+        ['%s.%s = %s__%s' % (cls, n, cls, n) for n in names]
+        + ['%s.__members__ = %s__members' % (cls, cls)]) + '\n')).parse_module()
+    for st in binds:
+        st._enum_classattr_binding = True
+    stmts.extend(binds)
     return stmts, names
 
 
@@ -1376,6 +1396,11 @@ def _iter_enum_name(node, enums):
 
 def _rewrite_enum_node(node, enums):
     if not dataclasses.is_dataclass(node):
+        return node
+    # `KIND.TYPEDEF = KIND__TYPEDEF` / `KIND.__members__ = KIND__members`, the
+    # class-attribute bindings `_desugar_one_enum` adds for cross-module
+    # readers: the TARGET must stay a member expression, so do not descend.
+    if getattr(node, '_enum_classattr_binding', False):
         return node
     for f in dataclasses.fields(node):
         if f.name in _SKIP_FIELDS:

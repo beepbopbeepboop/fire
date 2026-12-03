@@ -7505,8 +7505,17 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     bb_bad = gen._new_bb()
     gen._cond_goto(f"{ok}", bb_ok, bb_bad)
     gen._emit_label(bb_bad)
-    gen._rt_void('mojo_raise_unpack_error',
-                 [f'(int64_t){n_targets}', f'{ln}', f'(int64_t){mode}'])
+    # The two literal arguments go through a REAL temp each: `_rt_void` takes
+    # VALUES, and a cast spelled as one (`'(int64_t)1'`) has no C type the
+    # repr-fix can find, so it was emitted verbatim — and `-fgimple` rejects a
+    # cast as a call operand ("expected expression before '(' token", then
+    # "invalid argument to gimple call"). Reachable whenever a STARRED target
+    # unpacks a list/str/bytes/dict/set (`*values, _ = cls._parse(raw)`,
+    # Tools/c-analyzer/c_common/tables.py), which is 188 gcc errors in the
+    # c-analyzer build before this.
+    _n_arg = gen._new_val('int64_t', f'(int64_t){n_targets}')
+    _m_arg = gen._new_val('int64_t', f'(int64_t){mode}')
+    gen._rt_void('mojo_raise_unpack_error', [f'{_n_arg}', f'{ln}', f'{_m_arg}'])
     # `mojo_raise` never returns, but -fgimple wants every branch to name its
     # successor explicitly (the same rule every other raiser call obeys).
     gen._goto(bb_ok)

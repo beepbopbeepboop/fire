@@ -1298,7 +1298,8 @@ def _lower_IdentExpr(gen, node: IdentExpr) -> tuple[str, str]:
         t = gen._new_temp('int64_t')
         build.assign(gen, f'{t}', f'(int64_t){gimple_exprtypes._struct_type_id(_class_as_value)}LL', f'  /* class {_class_as_value} as value */')
         return 'int64_t', t
-    if (_class_as_value in gen.struct_field_types or name in _BUILTIN_TYPE_NAMES) and name not in gen.var_types:
+    if ((_class_as_value in gen.struct_field_types or name in _BUILTIN_TYPE_NAMES)
+            and name not in gen.var_types and name not in gen._global_var_types):
         # int64_t, not int: this placeholder commonly flows into a (void *)
         # cast (e.g. boxed for mojo_obj_getattr on `UInt64.MAX`-style class
         # refs) — a 4-byte int there is a real -Wint-to-pointer-cast size
@@ -3029,8 +3030,19 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             return _bm_ctype, gen._new_val(_bm_ctype, _bm_text)
 
         # Class attribute access: ClassName.ATTR
-        # Check if module_name is a known struct/class (not an instance variable)
-        if module_name in gen.struct_field_types and module_name not in gen.var_types:
+        # Check if module_name is a known struct/class (not an instance variable).
+        # An IMPORTED class read through its import alias (`from M import C as
+        # _C`, then `_C.ATTR` / `_C.__members__`) has to resolve to the DEFINING
+        # name first: the tag/class table is keyed by that name, and without
+        # this the read fell through to the generic instance dispatch
+        # (`_mojo_dispatch_getattr` on the class tag) and raised
+        # `AttributeError` at startup — measured on `c_parser/match.py`'s
+        # `_KIND.TYPEDEF` and every `Tools/c-analyzer` consumer of an imported
+        # enum class. Same resolution `_lower_IdentExpr`'s class-as-value
+        # branch already applies to the bare name.
+        _cls_name = ((getattr(gen, '_struct_import_aliases', None) or {})
+                     .get(module_name, module_name))
+        if _cls_name in gen.struct_field_types and module_name not in gen.var_types:
             # `comptime NAME: Type = value` struct member (e.g. IfStmt.KIND)
             # accessed directly on the type name, not through an instance —
             # expand to its defining expression, same mechanism
@@ -3042,14 +3054,14 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             # always emitted the literal 0 regardless of the alias's real
             # value — e.g. `IfStmt.KIND` printed 0 under --jit/--dump
             # instead of its declared value under `fire run`.
-            aliases = gen._struct_comptime_aliases.get(module_name)
+            aliases = gen._struct_comptime_aliases.get(_cls_name)
             if aliases and node.member in aliases:
                 # `Self` in the alias is this type, so a constructor-valued
                 # alias (`comptime RED = Self(0)`) is a construction of
                 # `module_name`, spelled as one. Left as `Self(0)` it lowered
                 # to a call of a `<Struct>___new` that is never defined.
                 val_ast = gen._subst_idents(aliases[node.member],
-                                            {'Self': gimple_ctypes.IdentExpr(name=module_name)})
+                                            {'Self': gimple_ctypes.IdentExpr(name=_cls_name)})
                 return gen.lower_expr(val_ast)
             # A plain class-level attribute (`LayoutSolver.HEAP = 'heap'`)
             # backed by a synthesized module global — the same redirect the
@@ -3058,7 +3070,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
             # constant stubbed to 0 (or, when the base was an opaque module
             # handle, raised AttributeError at runtime).
             _cattrs = gen._class_attrs.get(
-                gmp._resolve_fn_scoped_struct_name(gen, module_name))
+                gmp._resolve_fn_scoped_struct_name(gen, _cls_name))
             if _cattrs and node.member in _cattrs:
                 gname = _cattrs[node.member]
                 gtype = gen._global_var_types.get(gname, 'int64_t')
@@ -3077,7 +3089,7 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                 return gtype, _gv
             # Not declared in the class body: an attribute installed at run time
             # (`setattr(Cls, ..)` / `Cls.x = v` / a metaclass) lives in the run-time class table.
-            _rt_struct = gmp._resolve_fn_scoped_struct_name(gen, module_name)
+            _rt_struct = gmp._resolve_fn_scoped_struct_name(gen, _cls_name)
             if (_rt_struct in gen._struct_bases
                     and node.member not in gen._struct_method_names.get(_rt_struct, ())
                     and node.member not in gen.struct_field_types.get(_rt_struct, {})):
@@ -3159,6 +3171,20 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
                 and (node.member in gen.struct_field_types
                      or (module_name in getattr(gen, '_module_alias_names', ())
                          and module_member_is_struct(gen, module_name, node.member)))):
+            # A REAL class value now: `Token = lx.Token`, and the
+            # `_KIND = _info.KIND` at the top of c_parser/match.py. The class
+            # object is its type tag, exactly the value a local class name
+            # lowers to (see `_lower_IdentExpr`'s class-as-value branch), so
+            # attribute reads resolve through the run-time class table and the
+            # alias recorded for this assignment (`_gmi_record_class_value_
+            # aliases`) lets `_KIND.is_type_decl(...)` reach the classmethod.
+            if node.member in gen.struct_field_types:
+                gmp._note_module_alias_struct_home(gen, module_name, node.member)
+                t = gen._new_temp('int64_t')
+                build.assign(gen, f'{t}',
+                             f"(int64_t){gimple_exprtypes._struct_type_id(_as_str(node.member))}LL",
+                             f'  /* class {module_name}.{node.member} as value */')
+                return 'int64_t', t
             t = gen._new_temp('int')
             build.assign(gen, f'{t}', f'0', f'  /* class value {module_name}.{node.member} — UNRESOLVED, class-as-value not modeled */')
             return 'int', t

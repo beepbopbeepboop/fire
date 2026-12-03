@@ -110,18 +110,33 @@ Measured on `python3 fire.py build -o .tmp/out/cam31 .tmp/ca/c_analyzer/__main__
    body now raises the honest "not registered yet" shape so the existing
    module-level retry loop re-attempts it after the callee registers.
 
-### Remaining: the build, not the compile
+### Remaining: startup, after the enum work
 
-The build now links, but the produced binary exits immediately with
-`Unhandled exception: TypeError: object is not iterable` (for any argv,
-including no arguments), so this file is NOT done. That is a RUNTIME/module-init
-defect, not a diagnostic: the compile has no `error:` line left. The build log
-also still shows one intermediate `link failed: Undefined symbols
-_c_common_tables_read_table_55d2ea` from the stdlib-dylib attempt before the
-source fallback, which does not stop the final link. Next round should start
-from the startup exception (likely a module-level value whose static type is a
-word being iterated, given the `TRACEBACK = os.environ.get(...).strip()` and
-regex tables in this module's import closure), NOT from the old error list.
+The build now links (exit 0, `Built:`; the only `error:`-matching line is the
+intermediate stdlib-dylib `ld` note). The binary's startup crash has been moved
+twice this round:
+
+1. `TypeError: object is not iterable` — iterating the compiled `KIND` enum
+   class (`c_parser/info.py:141`, `for k in KIND`). Fixed by the enum work:
+   `module_parse.desugar_enums`, enum-member class attrs, and iteration over a
+   compiled enum class.
+2. `AttributeError: kind` — a class object read out of a tagged container was
+   boxed by the new read-side boxing (`mojo_list_get_boxed_tagged`), and an
+   imported temp_gen with `emit_struct_defs=False` never registered its classes
+   in the runtime class table. Fixed by the `_class_find(v)` early return and
+   the tags/bases-only `__mojo_register_classes_<module>` constructor.
+3. `AttributeError: indent` — NOW: `c_parser/parser/_regexes.py:11` calls
+   `textwrap.indent(text, indent)` at module scope. `textwrap.dedent` already
+   has a runtime helper/lowering arm (`mojo_textwrap_dedent`,
+   `emit_methods`'s `module_name == 'textwrap' and method_name == 'dedent'`),
+   but `indent` has none, so the call becomes a dynamic getattr on the
+   unresolved `textwrap` module marker (0) and raises. The next step is the
+   symmetric `mojo_textwrap_indent` helper + lowering arm (prefix each
+   non-blank line, `text.splitlines(True)` semantics) and a re-run.
+
+Measured on `06e555ec2` + the enum work: c-analyzer build exit 0; binary exits 1
+with `AttributeError: indent`; `test_enum_desugar.py` PASS;
+`test_gimple.py` 480/1 (the pre-existing `kinds_marker...` only).
 
 Verification for this round: the c-analyzer build exits 0 with `Built:` and no
 gcc diagnostics; `test_gimple.py` 480 passed / 1 failed — the failure

@@ -3938,6 +3938,23 @@ def _module_class_attr_global_ctype(gen, value):
         return 'int64_t'
     if _t in _MODULE_CLASS_ATTR_GLOBAL_CTYPES:
         return _t
+    # A POINTER-valued global (`kind = KIND.VARIABLE`, where the desugared enum
+    # member is a `KIND *` module global; a `Base = SomeClass` class reference)
+    # is exactly as factual as the three scalar kinds above, so the STORE must
+    # happen. The attribute global's declared type is the WORD, not the pointer
+    # type: the defining module and every importer's gen emit their own
+    # tentative copy of `_classattr_<Cls>__<attr>` (this pass runs over
+    # `all_struct_defs`, which carries the imported classes too), and the
+    # importing gen cannot resolve the value's pointer type, so a `Kind *` name
+    # in one copy and `int64_t` in the other is a hard "conflicting types"
+    # error. The store coerces the pointer to the word. Leaving the pointer
+    # case out entirely meant `.kind` was never stored at all:
+    # `Tools/c-analyzer/c_parser/info.py`'s
+    # `class Variable(Declaration): kind = KIND.VARIABLE` read 0, and
+    # `{cls.kind: cls for cls in [Variable, ...]}` died with
+    # `AttributeError: value` on the 0.
+    if gimple_ctypes.TypeLattice.ends_in_star(_t):
+        return 'int64_t'
     return None
 
 
@@ -4394,6 +4411,62 @@ def _lambda_pairs_ret_type(gen, pairs) -> str:
 
 
 
+
+
+def _gmi_record_class_value_aliases(self, stmts) -> None:
+    """Record `alias -> class` for `X = C` / `X = mod.C` where the value is a
+    CLASS OBJECT, so a later `X.ATTR` read and `X.method(...)` call resolve
+    through the class's own name.
+
+    `_struct_import_aliases` is the existing "this bare name denotes that
+    struct" map, and the lowering sites already consult it for exactly this.
+    Without the pass, `_KIND = _info.KIND` (`Tools/c-analyzer/c_parser/
+    match.py`) left `_KIND` a plain word, so the reads and calls below it went
+    to the runtime instance dispatch (`AttributeError`) and the scalar-method
+    stub (`_KIND.is_type_decl(item.kind)` answered the class tag).
+
+    Module-level assignments are scanned up front because a function body that
+    uses the alias may be lowered before the module body's own store. A name
+    that is later rebound to a non-class is only affected in the same way
+    Python's own class object would be — the alias map is first-writer-wins,
+    like every other entry in it.
+    """
+    bases = getattr(self, '_struct_bases', None) or {}
+    aliases = self._struct_import_aliases
+    _imported = getattr(self, 'imported_symbols', None) or {}
+
+    def _class_of(val):
+        if isinstance(val, IdentExpr):
+            n = _as_str(val.name)
+            if n in self.var_types:
+                return None
+            c = aliases.get(n, n)
+            return c if c in bases else None
+        if isinstance(val, MemberExpr) and isinstance(val.obj, IdentExpr):
+            mod_name = _as_str(val.obj.name)
+            m = _as_str(val.member)
+            if m in bases and mod_name in _imported and mod_name not in bases:
+                return m
+        return None
+
+    def _walk(body) -> None:
+        for st in (body or []):
+            if not st:
+                continue
+            if isinstance(st, AssignStmt) and isinstance(st.target, IdentExpr):
+                c = _class_of(getattr(st, 'value', None))
+                if c is not None:
+                    aliases.setdefault(_as_str(st.target.name), c)
+            for attr in ('body', 'orelse', 'then_body', 'else_body'):
+                v = getattr(st, attr, None)
+                if isinstance(v, list):
+                    _walk(v)
+            for _cond, _elif_body in (getattr(st, 'elifs', None) or []):
+                _walk(_elif_body)
+            for m in (getattr(st, 'methods', None) or []):
+                _walk([m])
+
+    _walk(stmts)
 
 
 def _gmi_has_unresolved_base(_struct_bases_map: dict, _all_struct_names: set,
@@ -17217,6 +17290,7 @@ def gen_module_impl(self, stmts: list):
     self._struct_def_nodes = {_as_str(_as_structdef_node(s).name): _as_structdef_node(s)
                               for s in all_struct_defs if isinstance(s, StructDef)}
     _all_struct_names = {_as_str(_as_structdef_node(s).name) for s in all_struct_defs if isinstance(s, StructDef)}
+    _gmi_record_class_value_aliases(self, _own_struct_stmts)
     _struct_bases_map = {}
     for _sbm in all_struct_defs:
         if isinstance(_sbm, StructDef):
@@ -24841,6 +24915,28 @@ def gen_module_impl(self, stmts: list):
         parts.append('')
     parts.extend(func_parts)
     _gmp_emit_str_pool_registration(self, parts)
+
+    if (not self.emit_struct_defs) and self._struct_bases:
+        # TAG/BASES registration only, for an IMPORTED module compiled by a
+        # throwaway temp_gen (`_compile_imported_module` passes
+        # `emit_struct_defs=False`): the block below is skipped for it, so the
+        # run-time class table never learned that module's classes. Nothing
+        # needed them until a class could travel as a VALUE — then a class read
+        # back as a word (`[Variable, Function, ...]`, `cls.kind`) missed the
+        # class table and the attribute read raised `AttributeError`
+        # (Tools/c-analyzer/c_parser/info.py's `KIND_CLASSES`). Only the
+        # tags/bases go here; the method slots need symbols this TU does not
+        # define, and the constructor's symbol stays module-qualified, so this
+        # cannot collide with the owning module's own registration.
+        parts.append('void ' + _ctor_sym(self, '__mojo_register_classes') + '(void) __attribute__((constructor, used));\n'
+            'void ' + _ctor_sym(self, '__mojo_register_classes') + '(void) {')
+        for _cn in sorted(self._struct_bases):
+            _ctag = gimple_exprtypes._struct_type_id(_as_str(_cn))
+            parts.append(f'    mojo_class_register({_ctag}LL, 0, "{_as_str(_cn)}");')
+            for _bn in self._struct_bases[_cn]:
+                parts.append(f'    mojo_class_register({_ctag}LL, '
+                             f'{gimple_exprtypes._struct_type_id(_as_str(_bn))}LL, 0);')
+        parts.append('}')
 
     if self.emit_struct_defs and self._struct_bases:
         # Every class announces itself (type tag, bases) to the run-time class table, so

@@ -1674,6 +1674,10 @@ void    mojo_register_classattr_reader(int (*fn)(int64_t, char *, int64_t *));
 int     mojo_class_hasattr(int64_t tag, char *name);
 int64_t mojo_class_getattr(int64_t tag, char *name);                       /* AttributeError when absent */
 int64_t mojo_class_getattr_default(int64_t tag, char *name, int64_t dflt);
+/* The `__members__` list a desugared `class K(enum.Enum)` registers, or 0 for
+ * any other word: the iterable behind `for k in K` when K reaches the loop as
+ * a class-as-value (an imported enum class). */
+MojoList *mojo_class_members(int64_t w);
 void    mojo_class_delattr(int64_t tag, char *name);
 /* a class made at run time (`type(name, bases, ns)`): a handle word, see mojo_type_new */
 #define MOJO_INSTOBJ_MAGIC 0x4d494e31LL   /* an instance of a run-time class */
@@ -1884,6 +1888,9 @@ MojoDict   *mojo_dict_union(MojoDict *a, MojoDict *b);  /* a | b */
  * the slot domain and kind their readers need. */
 void        mojo_dict_update_pairs(MojoDict *dst, MojoList *pairs);
 MojoDict   *mojo_dict_from_pairs(MojoList *pairs);  /* dict(list_of_pairs) */
+/* `dst.update(x)` for an `x` whose kind is only known at run time: a mapping
+ * copies its entries, any other iterable is walked as (key, value) pairs. */
+void        mojo_dict_update_any(MojoDict *dst, int64_t src);
 MojoList   *mojo_list_copy(MojoList *l);
 int         mojo_list_all(MojoList *l);
 int         mojo_list_any(MojoList *l);

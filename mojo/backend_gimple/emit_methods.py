@@ -2877,8 +2877,21 @@ def _lmc_word_update(gen, node: gimple_ctypes.CallExpr, ot: str, ov) -> tuple[st
     if _od_sub:
         other_val = gen._new_val('MojoDict *', f"{other_val}->_data")
         other_type = 'MojoDict *'
-    other_val_cast = gen._coerce_to_type(other_type, 'MojoDict *', other_val)
-    gen._rt_void('mojo_dict_update', [dp, other_val_cast])
+    if gimple_ctypes.TypeLattice.is_dict(other_type):
+        other_val_cast = gen._coerce_to_type(other_type, 'MojoDict *', other_val)
+        gen._rt_void('mojo_dict_update', [dp, other_val_cast])
+    elif gimple_ctypes.TypeLattice.is_generator(other_type):
+        # A generator expression / generator call is an iterable of pairs: a
+        # raw A3 handle has no runtime registry entry, so drain it statically
+        # (`_materialize_as_list`'s generator arm) and use the pair walk.
+        gen._rt_void('mojo_dict_update_pairs',
+                     [dp, gen._materialize_as_list(other_type, other_val)])
+    else:
+        # The receiver is a dict at run time but its ARGUMENT need not be: an
+        # opaque word that may be a mapping or any iterable of pairs goes
+        # through the runtime dispatch (see `mojo_dict_update_any`).
+        gen._rt_void('mojo_dict_update_any',
+                     [dp, gen._to_int64(other_type, other_val)])
     gen._emit_label(bb_after)
     return 'int', gen._new_val('int', '0')
 
@@ -3229,7 +3242,11 @@ def _lmc_unbound_class_receiver(gen, node: gimple_ctypes.CallExpr, func, method:
     """`Class.method(...)` where `Class` is not a variable or a compiled module.
 
     One arm of `_lower_method_call`, which tests the condition and calls this."""
-    struct_name = func.obj.name
+    # The call symbol and `_classmethod_names`/`func_return_types` keys are the
+    # DEFINING class's, so an import alias (`from M import C as _C`) resolves
+    # here exactly as the gate above resolved it.
+    struct_name = ((getattr(gen, '_struct_import_aliases', None) or {})
+                   .get(func.obj.name, func.obj.name))
     # _static_methods is keyed by the historical BARE mangled name
     # (populated elsewhere from source, never module-qualified), so
     # the membership check below must use that bare form even though
@@ -6281,12 +6298,22 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # hardcoded ctypes-structure shim (e.g. `_ReflectTable.in_dll` → a `char *`
     # dlsym stub in the unimplemented-helpers preamble, which is NOT in
     # func_return_types and must keep its historical opaque-int handling).
+    # A static/classmethod reached through an IMPORT ALIAS (`from M import C as
+    # _C`, then `_C.cm(...)`; the c-analyzer's `_KIND.get_group(k)`): both the
+    # emitted call symbol and the `_classmethod_names`/`func_return_types`
+    # entries are keyed by the DEFINING name, so the gate has to resolve the
+    # alias first or the call fell through to the scalar-method stub and
+    # answered the class tag.
+    _cm_cls = None
+    if isinstance(func.obj, gimple_ctypes.IdentExpr):
+        _cm_cls = ((getattr(gen, '_struct_import_aliases', None) or {})
+                   .get(func.obj.name, func.obj.name))
     if (isinstance(func.obj, gimple_ctypes.IdentExpr)
             and func.obj.name not in gen.var_types
             and func.obj.name not in gen._compiled_modules
-            and (f"{func.obj.name}_{gimple_ctypes._safe_name(method)}" in gen.func_return_types
-                 or (func.obj.name in gen.struct_field_types
-                     and _declared_method_return(gen, func.obj.name, method) is not None))
+            and (f"{_cm_cls}_{gimple_ctypes._safe_name(method)}" in gen.func_return_types
+                 or (_cm_cls in gen.struct_field_types
+                     and _declared_method_return(gen, _cm_cls, method) is not None))
             and gimple_ctypes.TypeLattice.is_int_word(ot)):
         return _lmc_unbound_class_receiver(gen, node, func, method, ot, ov)
 
@@ -7554,7 +7581,7 @@ def _ldm_update(gen, ov: str, args: list, kwargs: list) -> tuple:
             # says a `None` was stored AS THE BOX (see `_dict_slot_none_is_box`).
             if gen._dict_val_types.get(ov) != ginf._DICT_VAL_MIXEDBOX_MARKER:
                 gen._dict_val_types[ov] = ginf._DICT_VAL_MIXED_MARKER
-        else:
+        elif gimple_ctypes.TypeLattice.is_dict(other_type):
             other_val_cast = gen._coerce_to_type(other_type, 'MojoDict *', other_val)
             gen._rt_void('mojo_dict_update', [ov_cast, other_val_cast])
             # ...and the source's KEY DOMAIN, which `mojo_dict_update` carries at
@@ -7565,6 +7592,25 @@ def _ldm_update(gen, ov: str, args: list, kwargs: list) -> tuple:
             # allows.
             ginf._merge_dict_key_domain(gen, ov, _as_str(other_val))
             ginf._merge_dict_key_domain(gen, ov, _as_str(other_val_cast))
+        elif gimple_ctypes.TypeLattice.is_generator(other_type):
+            # A generator expression / generator call: drain it to the pair
+            # list its yields spell (`_materialize_as_list`'s generator arm),
+            # then the kinds-aware pair walk. A raw A3 handle has no runtime
+            # registry entry, so the generic word dispatch could not drain it.
+            _gpairs = gen._materialize_as_list(other_type, other_val)
+            gen._rt_void('mojo_dict_update_pairs', [ov_cast, _gpairs])
+            if gen._dict_val_types.get(ov) != ginf._DICT_VAL_MIXEDBOX_MARKER:
+                gen._dict_val_types[ov] = ginf._DICT_VAL_MIXED_MARKER
+        else:
+            # Any OTHER argument is CPython's second update form: an iterable
+            # of key/value pairs. The runtime dispatch decides
+            # mapping-vs-iterable, because the same call site can be reached
+            # with a word whose kind only the runtime knows. `mixed` for the
+            # same reason as the list arm.
+            other_val_word = gen._to_int64(other_type, other_val)
+            gen._rt_void('mojo_dict_update_any', [ov_cast, other_val_word])
+            if gen._dict_val_types.get(ov) != ginf._DICT_VAL_MIXEDBOX_MARKER:
+                gen._dict_val_types[ov] = ginf._DICT_VAL_MIXED_MARKER
     for _kw_key, _kw_val in (kwargs or []):
         # `d.update(g=7)`: the SAME per-pair store the dict literal and
         # `dict(k=v)` use (`_emit_dict_pair_store`), so the key coercion and the

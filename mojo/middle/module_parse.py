@@ -16,8 +16,21 @@ from fire_compiler import Parser, py_tokenize
 
 
 def parse_module_source(source: str, path: str) -> list:
-    """The rewritten statements of `source`, the text of the file at `path`."""
-    return ast_rewriter.rewrite(Parser(py_tokenize(source)).with_filename(path).parse_module())
+    """The rewritten statements of `source`, the text of the file at `path`.
+
+    `desugar_enums` runs here for the same reason the entry pipeline runs it
+    (`gimple_codegen._run_pipeline`): a plain `class X(Enum)` must be lowered
+    to its member globals + `X__members` before anything walks the tree. This
+    function is the only path an IMPORTED module's source takes, so skipping
+    the desugar there left the class a `StructDef` with literal class
+    attributes, and a module-level `for k in X` / `(k.value, {k}) for k in X`
+    iterated the class AS A VALUE — the struct type id word — and raised
+    `TypeError: object is not iterable` at module init (measured on
+    `Tools/c-analyzer/c_parser/info.py`'s `KIND._GROUPS.update(...)`).
+    The order matches the entry pipeline: desugar, then rewrite.
+    """
+    stmts = Parser(py_tokenize(source)).with_filename(path).parse_module()
+    return ast_rewriter.rewrite(ast_rewriter.desugar_enums(stmts))
 
 
 def parse_module_file(path: str) -> list:
