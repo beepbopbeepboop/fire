@@ -5461,30 +5461,6 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
             gen.lower_expr(_rk_a)
         return 'int64_t', gen._new_val('int64_t', '0')
 
-    # `mod.SystemType(...)` / `mod.Analysis.from_results(...)` — QUALIFIED
-    # CLASS CONSTRUCTOR / CLASSMETHOD CALLS: the receiver names an imported
-    # module and the member is a class constructor (`__init__`) or a method
-    # on a struct/class from that module. The `mod_a.Dialog(...)` block below
-    # handles the case where the member IS the struct name (e.g. `Dialog`)
-    # for constructor calls; this block handles the constructor call case too
-    # when the receiver is the module alias itself (`mod.SystemType(...)`).
-    # Without this, the call falls through to generic dispatch and emits a
-    # mangled C symbol (`_SystemType___init__`) that nothing defines,
-    # causing link failures.
-    if (isinstance(func.obj, gimple_ctypes.IdentExpr)
-            and func.obj.name in gen.imported_symbols
-            and func.obj.name in getattr(gen, '_module_alias_names', ())
-            and func.obj.name not in gen.struct_field_types
-            and func.obj.name not in gen.var_types
-            and func.member in gen.struct_field_types
-            and func.member not in gen.var_types):
-        _note_module_alias_struct_home(gen, func.obj.name, func.member)
-        _qcls = _as_str(_ctor_cname_via_module(gen, func.obj.name, func.member))
-        if _qcls in gen.struct_field_types:
-            # `mod.ClassName(args)` — class constructor via module alias
-            return gen._lower_struct_constructor(
-                _qcls, node.args, node.kwargs)
-
     # `mod_a.Dialog(...)` — a QUALIFIED CONSTRUCTOR CALL: the receiver names
     # a real module marker and the member names a real, already-inlined
     # STRUCT, so this is `Dialog(...)` reached through its owning module,
