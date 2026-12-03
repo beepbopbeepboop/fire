@@ -75,7 +75,7 @@ renders the compiler's own AST nodes in `--dump`/`--dump-full`, so it is a
 whole-tree behaviour change that needs its own round and the owner's call on the
 `.ast` baselines.
 
-## 2026-12-03: 40 OK / 1 WRONG (was 39/2 after the params merge)
+## 2026-12-03: 40 OK / 1 WRONG (18 and 24 closed; 21 remains)
 
 - `18` (`type(zoo[0]).__name__` said "int" for an `Animal` in a mixed list):
   the struct-tag fallback passed the WORD instead of the word's TAG to
