@@ -1,3 +1,84 @@
+## 2026-12-03 (round 14): the extern takes the definition's RETURN type by module; the parameter half is not safe with the existing stores
+
+**Landed: extern return types are resolved by the symbol's HOME MODULE.**
+`c_parser_preprocessor_get_preprocessor_57bf70` (extern `int64_t` vs definition
+`MojoBoundMethod *`) is gone: **9 → 8 distinct** conflicting-type symbols, no
+new ones. The extern site in `module_gen.py` now asks
+`emit_funcs._home_def_return_type_by_module(gen, sym_info['module'], name)`
+first — the shared store is keyed `(module_qualifier(module), bare_name)`, and
+the import record knows both halves, so no name resolution is involved. The
+previous lookup went through `_func_home_qualifier(bare_name)`, whose tier 3
+(`_imported_func_home`) is a first-claim shared registry: with
+`c_parser.preprocessor.get_preprocessor` (a closure) and
+`cpython._parser.get_preprocessor` (an int) both defined in the closure, the
+first-registered home answered for both, and the extern took the other
+definition's type.
+
+`_effective_def_name` recovers the bare name when a call-site-registered entry
+carries `original_name=None` and its key is the MANGLED symbol
+(`c_analyzer___main___cmd_check_f944d5`); the store is keyed by the bare name
+and the module qualifier.
+
+**Measured negative — the PARAMETER half must not be done this way.** Extending
+the same module-keyed trust to `_imported_def_pts`/`_effective_param_types`
+made the family GROW: **8 → 13 distinct** with five new symbols
+(`_analyzer_analyze_1ba23b`, `c_analyzer___main____cli_check_1ba23b`,
+`c_analyzer___main____cli_data_37bd8e`,
+`c_parser___main___add_output_cli_9f63a2`, `gcc_preprocess_57bf70`). Cause:
+`_home_def_param_types` is FIRST-WINS and can hold a pre-emission guess, not
+the emitted list — measured `cpython/_analyzer.py`'s `analyze` has **2**
+params in the store while the definition emits **3**, and `_cli_check` **2**
+vs **3**; trusting the store then gives the extern FEWER parameters than the
+definition (`have 'int64_t(int64_t, MojoDict *)'` vs `'int64_t(int64_t,
+int64_t, MojoDict *)'`). Reverted in this round; the parameter side needs a
+record of the EMITTED signature (see the plan).
+
+**Item 2 (frozen vs measured) is not implicated in this family.** A probe of
+`_record_home_def_return_type` / `_early_return_decision` for
+`get_preprocessor` over a full codegen shows: an early inference pass stores
+`int64_t`; the definition's own measurement then stores `MojoBoundMethod *`
+(`frozen=None`); later passes re-measure `int64_t` but are not this unit's own
+definition and do not store. The store ends on the measured value. The conflict
+was the QUALIFIER (which module's entry), not a frozen overwrite, so the store
+precedence was left unchanged.
+
+**Remaining 8, by mechanism.**
+* Five free functions — `c_analyzer___main___cmd_{check,analyze,data}_*`,
+  `c_parser___main___cmd_parse_*`, `_parser_get_preprocessor_f58a4e` — extern
+  parameter LIST/ARITY against the definition (`cmd_check` extern
+  `MojoList *` first vs definition `int64_t`; `_parser_get_preprocessor`
+  `int64_t` vs `MojoList *` for three params).
+* `parser__regexes__ind_0f1876` — a lifted closure: extern's last parameter
+  `char *` vs the definition's.
+* `fmt_summary_section` — TWO PROTOTYPES of one closure, arity 2 vs 3,
+  emitted by two units that lifted the same source closure with different
+  inferred params (the later one at `c_parser/__main__.py:793`).
+* `__mgco_Analysis___iter___body` — the coroutine unit's own API prototype
+  (`c_analyzer_info_Analysis *`) vs the `.ci` forward declaration
+  (`Analysis *`): a struct-spelling mismatch inside the coroutine lowering.
+
+**Plan for the next round (the redesign this one was told not to attempt).**
+Add a SYMBOL-keyed emitted-signature record written at EMISSION time (in
+`gen_func` / the prototype pass, last-wins, shared by reference like
+`_home_def_return_types`) and consult it in (a) the import-extern parameter
+rewrite, (b) the closure-prototype emitter, and (c) the coroutine API
+declaration. The existing stores answer "what does this NAME mean here" — the
+wrong question when two modules share a name and when a guess is written before
+the definition emits; a record keyed by the emitted symbol answers "what did the
+definition actually declare". Until then the family is a declared red in this
+lane's measurements, and the container-parameter wall is still behind it.
+
+Regression: **`test_closure_return_extern.py`** (registered
+`closure-return-extern`, `check`, tiny). Two modules: `helper.make()` returns a
+nested `def`; `main` imports it, calls it through the module object, and the
+test scans the emitted C — the mangled symbol must have an `extern`, and every
+declaration (extern, definition prototype, definition) must share one return
+type and one parameter shape — then builds and runs the program against
+CPython. Honest scope: on this simple two-module shape the name tiers already
+answer correctly, so the test passes with the module-keyed lookup disabled; it
+is an invariant guard for the declaration bookkeeping, while the corpus run
+above is the fix's evidence.
+
 ## 2026-12-03 (round 13): no C++-only callable spelling in any C-emitting path
 
 The fresh-corpus build died with exactly one gcc error:

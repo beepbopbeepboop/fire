@@ -13119,8 +13119,22 @@ def _gmp_emit_imported_symbol_stubs(self, _imp_syms: dict, _stub_only_modules: s
                 # states for the reverse case). No store entry — the
                 # definition never compiled in this closure, e.g. a dylib
                 # link — leaves the scan untouched, as before.
-                _home_ret_hit = _ggf_dup._home_def_return_type(
-                    self, _ggf_dup._func_home_qualifier(self, _sn), _sn)
+                # The import record's `module` is the symbol's ACTUAL home,
+                # so ask the shared store under that module's qualifier
+                # first. The name-based fallback below resolves the bare
+                # name through first-claim registries; with two same-named
+                # definitions in the closure it answers for the other one —
+                # measured: `c_parser.preprocessor.get_preprocessor`
+                # (definition returns a closure, `MojoBoundMethod *`) took
+                # `cpython._parser.get_preprocessor`'s `int64_t`, and gcc
+                # refused the TU with `conflicting types`. A module with no
+                # entry (dylib link, re-export) falls through unchanged.
+                _home_ret_hit = _ggf_dup._home_def_return_type_by_module(
+                    self, module,
+                    _ggf_dup._effective_def_name(self, module, orig_name, _sn))
+                if not _home_ret_hit:
+                    _home_ret_hit = _ggf_dup._home_def_return_type(
+                        self, _ggf_dup._func_home_qualifier(self, _sn), _sn)
                 if _home_ret_hit:
                     # The return type is a POSSIBLY-MULTI-TOKEN prefix
                     # (`char *`, `MojoList *`) ending where the function

@@ -2736,6 +2736,66 @@ def _home_def_return_type(gen, qualifier: str, bare_name: str):
     return got
 
 
+def _effective_def_name(gen, module: str, declared_name, symbol) -> str:
+    """The DEFINING function's bare name for an import record.
+
+    `declared_name` (`sym_info['original_name']`) is the definition's name when
+    the registration recorded one. It can legitimately be None: an entry made
+    from a CALL SITE carries only the mangled `symbol`, and the store keys are
+    `(module_qualifier(module), <bare name>)` — so looking a mangled symbol up
+    directly misses and the extern fell through to the importer's snapshot
+    (measured: `c_analyzer___main___cmd_check_f944d5` asked as-is returned
+    `MojoList *` for a parameter the definition types `int64_t`, a hard gcc
+    `conflicting types`). Recover the name part of the mangled symbol
+    (`<module_qualifier>_<name>_<6 hex>`), which is the spelling the store uses.
+    """
+    _n = _as_str(declared_name)
+    if _n and _n != 'None' and _n != 'unknown':
+        return _n
+    _sym = _as_str(symbol)
+    from mojo.middle.module_shared import module_qualifier
+    _q = module_qualifier(_as_str(module))
+    _pre = _q + '_'
+    if _q and _sym.startswith(_pre) and len(_sym) > len(_pre) + 7 and _sym[-7] == '_':
+        _tail = _sym[-6:]
+        _hexok = True
+        for _ch in _tail:
+            if _ch not in '0123456789abcdef':
+                _hexok = False
+                break
+        if _hexok:
+            return _sym[len(_pre):len(_sym) - 7]
+    return _n
+
+
+def _home_def_return_type_by_module(gen, module: str, bare_name: str):
+    """`_home_def_return_type` addressed by the symbol's actual HOME MODULE.
+
+    An import record carries both halves of the definition's identity
+    (`module`, `original_name`), and the store the DEFINING unit wrote is
+    keyed `(module_qualifier(module), name)`. The name-based
+    `_func_qualifier` tiers it otherwise goes through are first-claim shared
+    registries, so two same-named definitions in one closure make them answer
+    for the wrong module — the measured
+    `c_parser.preprocessor.get_preprocessor` (returns a closure,
+    `MojoBoundMethod *`) vs `cpython._parser.get_preprocessor` (`int64_t`),
+    where the extern took the latter and gcc refused the unit with
+    `conflicting types`.
+
+    None when that module's definition was not compiled into this closure
+    (a dylib link, or a re-export whose module does not define the name), so
+    every caller keeps its existing fallback unchanged.
+    """
+    _store = getattr(gen, '_home_def_return_types', None)
+    _mod = _as_str(module)
+    _name = _as_str(bare_name)
+    if _store is None or not _mod or not _name or _mod == 'unknown':
+        return None
+    from mojo.middle.module_shared import module_qualifier
+    return _store.get(_pair_key(module_qualifier(_mod),
+                                _effective_def_name(gen, _mod, _name, _name)))
+
+
 def _definer_name(gen, qualifier: str, sym: str):
     """The bare name of the definition a mangled symbol `sym` names, or None.
 
