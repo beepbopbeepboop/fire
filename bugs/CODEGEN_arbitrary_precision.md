@@ -146,3 +146,29 @@ and every other consumer of an int word, because the result of such an op may
 then be a box. That is the "every arithmetic site" stage the plan describes;
 the producers, the representation and the consumers of an ALREADY-boxed value
 are now in place for it.
+
+
+## 2026-12-03 stage 2 (landed): the checked arithmetic sites
+
+`flow/20` closed. Corpus: **288 programs, OK 287 / WRONG 1** (only
+`strings/19`'s dict key domain remains, owner-approved for its own round).
+
+- `mojo_add_words` / `mojo_mul_word` run the native operator on their plain
+  path and fall back to the limb vectors when `__builtin_add_overflow` /
+  `__builtin_mul_overflow` fires; `mojo_sub_words` is new with the same shape.
+- Every int `+ - *` site in `_lower_binary_tail` now calls those helpers
+  (`res_type == 'int64_t'`, both operands int words, not a narrow fixed-width
+  dtype) and marks the result a dynamic word, so print/compare/repeat ask its
+  kind. A boxed operand under `+ - *` also takes them (`_tagged_arith_select`):
+  the double select's int arm computed from `mojo_box_int`, which is the VECTOR
+  POINTER for an 'I' box, so `big * 2 - 1` printed the box address.
+- `mojo_cmp_word` (new) orders two words including 'I' boxes and double boxes;
+  it is the runtime half a box-aware `<`/`>` needs (the remaining consumer
+  sweep the plan names; the corpus rows no longer exercise it).
+- Marking `+` results may-be-box exposed one shape that had relied on a plain
+  int word: `"y" * (width + 1)` — the tail's boxed-operand block turned the
+  may-be-box count into a double and the string-repeat arm (which wants an int
+  count) missed, emitting `char * * double` and failing two stdlib files
+  (`std/benchmark/_progress.mojo`, `test/collections/string/
+  test_string_span.mojo`). The str/list exception in that block now covers `*`
+  as well as `+`, and `compile_stdlib` is clean again.

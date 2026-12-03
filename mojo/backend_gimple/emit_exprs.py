@@ -5569,17 +5569,19 @@ def _tagged_arith_select(gen, op: str, left_node, lt: str, lv: str,
     # A str box (kind 'p') is not numeric: `x + x` concatenates and `x * n`
     # repeats, dispatched at run time because the same tagged name can hold an
     # int box on other iterations.
-    if op == '+' and _box_l and _box_r:
-        _t = gen._call_expr('int64_t', 'mojo_add_words',
-                            [('int64_t', lv),
-                             ('int64_t', rv)])
+    if op in ('+', '-', '*') and (_box_l or _box_r):
+        # EVERY arithmetic shape with a box operand, one-sided included: the
+        # double select below asked `mojo_box_double` (an exact double for a
+        # small int, but the VECTOR POINTER for an 'I' box) and for `-`/`+`
+        # beside a plain int picked the int answer computed from that pointer
+        # (`big * 2 - 1` printed the box address, flow/20). The word helpers
+        # dispatch on the box kind and are overflow-checked.
+        _wfn = {'+': 'mojo_add_words', '-': 'mojo_sub_words',
+                '*': 'mojo_mul_word'}[op]
+        _t = gen._call_expr('int64_t', _wfn,
+                            [('int64_t', lv), ('int64_t', rv)])
         gen._word_mark_dyn(_t)
-        return _t
-    if op == '*':
-        _t = gen._call_expr('int64_t', 'mojo_mul_word',
-                            [('int64_t', lv),
-                             ('int64_t', rv)])
-        gen._word_mark_dyn(_t)
+        gen._word_mark_boxed(_t)
         return _t
     if op in ('//', '%') and (_box_l or _box_r):
         # The floor/modulo of an INT box is integer arithmetic: the float
@@ -6426,7 +6428,11 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # (Python's `x + list` is only defined for a list), so keep the word rather
     # than boxing it as a double.
     if gen._word_may_be_box(lv) and (gimple_ctypes.TypeLattice.is_cstr(rt)
-                                     or gimple_ctypes.TypeLattice.is_list(rt)) and op == '+':
+                                     or gimple_ctypes.TypeLattice.is_list(rt)) and op in ('+', '*'):
+        # `str * n` / `list * n` repetition keeps the count word: converting it
+        # to a double here made the repeat arm (which wants an INT count) miss
+        # and emitted `char * * double` (`"y" * (width + 1)` no longer compiled
+        # once `+` results were marked may-be-box).
         gen._word_mark_dyn(lv)
     elif gen._word_may_be_box(lv):
         if op in _ident_ops and (op in ('is', 'is not')
@@ -6445,7 +6451,7 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
         _as_str(gen._get_actual_type(rt, rv))) \
         if gen._word_may_be_box(rv) else False
     if gen._word_may_be_box(rv) and (gimple_ctypes.TypeLattice.is_cstr(lt)
-                                     or gimple_ctypes.TypeLattice.is_list(lt)) and op == '+':
+                                     or gimple_ctypes.TypeLattice.is_list(lt)) and op in ('+', '*'):
         gen._word_mark_dyn(rv)
     elif gen._word_may_be_box(rv):
         if op in _ident_ops and (op in ('is', 'is not')
@@ -7575,6 +7581,23 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     # value whose result type happens to be int64_t) reaches here as well, and
     # `__mojo_floormod` on a struct is the "invalid operand" the stdlib sweep
     # reported (std/utils/index.mojo's apply_fn, 2026-10-29).
+    # Python's `+ - *` on two integers is UNBOUNDED: the result of an ordinary
+    # int arithmetic site may leave int64_t (`x = x * 3` forty times, `2**62 *
+    # 2`), so the words go through the runtime's overflow-checked helpers,
+    # which answer a bare int when it fits and an 'I' box otherwise. The
+    # result is marked a dynamic word so print/compare/repeat ask its kind.
+    if (c_op in ('+', '-', '*') and res_type == 'int64_t'
+            and gimple_ctypes.TypeLattice.is_int_word(lt)
+            and gimple_ctypes.TypeLattice.is_int_word(rt)
+            and lt not in gimple_ctypes._NARROW_INT_CTYPES
+            and rt not in gimple_ctypes._NARROW_INT_CTYPES):
+        _wfn = {'+': 'mojo_add_words', '-': 'mojo_sub_words',
+                '*': 'mojo_mul_word'}[c_op]
+        _wt = gen._call_expr('int64_t', _wfn,
+                             [('int64_t', lv), ('int64_t', rv)])
+        gen._word_mark_dyn(_wt)
+        gen._word_mark_boxed(_wt)
+        return 'int64_t', _wt
     if (c_op == '%' and res_type in gimple_ctypes._SCALAR_INT_TYPES
             and lt in gimple_ctypes._SCALAR_INT_TYPES and rt in gimple_ctypes._SCALAR_INT_TYPES
             and not gimple_ctypes.TypeLattice.is_bool(res_type) and not res_type.startswith('uint')):
