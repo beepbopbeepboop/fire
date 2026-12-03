@@ -91,6 +91,7 @@ def _build(c_code, stdlib, dylibs, objects, target, gcc, objflags, link_driver,
 
     link = [link_driver, '-o', target, client_o] + list(objects) + link_dylibs
     link += list(extra_libs)
+    link += ['-lm']  # math library for floor, pow, fmod, etc.
     for rp in rpaths:
         link += [f'-Wl,-rpath,{rp}']
     if platform.system() == 'Darwin':
