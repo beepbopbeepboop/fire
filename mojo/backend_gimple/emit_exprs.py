@@ -2360,7 +2360,30 @@ def _lme_frame_attr(gen, node) -> tuple[str, str]:
     return 'char *', gen._call_expr('char *', 'mojo_frame_name', [('int64_t', _fr_w)])
 
 
+_LOGGING_CONSTANTS = {
+    'CRITICAL': 50, 'FATAL': 50, 'ERROR': 40, 'WARNING': 30, 'WARN': 30,
+    'INFO': 20, 'DEBUG': 10, 'NOTSET': 0,
+    'raiseExceptions': 1,
+}
+
+
 def _lower_MemberExpr(gen, node) -> tuple[str, str]:
+    # `logging` LEVELS and `raiseExceptions`: stdlib constants with no
+    # compiled module behind them (the runtime shim keeps the process-wide
+    # threshold, so these are plain words). `raiseExceptions` reads as True;
+    # the shim never re-raises handler exceptions, and a STORE to it lowers
+    # to the generic module-attribute setattr, which is a harmless no-op with
+    # no handler machinery behind it.
+    if isinstance(node.obj, gimple_ctypes.IdentExpr):
+        _log_canon = node.obj.name
+        _log_bound = gen.imported_symbols.get(node.obj.name)
+        if _log_bound:
+            _log_bm = _log_bound.get('module')
+            if _log_bm:
+                _log_canon = _as_str(_log_bm)
+        if _log_canon == 'logging' and node.member in _LOGGING_CONSTANTS:
+            return 'int64_t', gen._new_val(
+                'int64_t', str(_LOGGING_CONSTANTS[node.member]))
     # Attributes of a Python-level frame word (`sys._getframe(n)`), in a module that uses
     # frames. The names are specific to frame/code objects, and nothing is lowered here
     # unless a module of this compile mentions `_getframe`.
@@ -3892,6 +3915,15 @@ def _lower_MemberExpr(gen, node) -> tuple[str, str]:
           or (gimple_ctypes.TypeLattice.is_set(ot) or gimple_ctypes.TypeLattice.is_dict(ot) or gimple_ctypes.TypeLattice.is_str(ot) or gimple_ctypes.TypeLattice.is_list(ot))):
         # Opaque Python object typed as int, void *, or built-in container — use runtime attribute accessor
         # GIMPLE requires function args to be simple vars, not cast expressions
+        if (node.member == 'handlers'
+                and gimple_ctypes.TypeLattice.is_int_word_or_voidp(ot)):
+            # A `logging` shim logger (an opaque word) has no handler
+            # registry: the shim writes through `mojo_logging_emit` straight
+            # to stderr, so an empty list is the truthful "no handlers
+            # configured" and keeps `if not logger.handlers:` from reaching
+            # the runtime getattr (which raised on the NULL module marker
+            # before the shim).
+            return 'MojoList *', gen._rt_call('MojoList *', 'mojo_list_new', [])
         # A genuine 4-byte 'int' (as opposed to the 8-byte int64_t most
         # producers actually emit under this same 'int' type tag) is a
         # real -Wint-to-pointer-cast size mismatch when boxed directly —

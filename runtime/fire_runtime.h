@@ -2305,6 +2305,17 @@ void mojo_print(char *str);
 void mojo_print_stderr(char *str);
 char *mojo_input(char *prompt);
 
+/* `logging`, as a diagnostics shim only (no handlers/records/hierarchy):
+ * `getLogger` answers one shared handle, one process-wide level (WARNING by
+ * default), `debug`/`info` below it are dropped, `warning` and above go to
+ * stderr as `<LEVEL>: <message>`. See the block comment at the definition. */
+int64_t mojo_logging_get_logger(char *name);
+void    mojo_logging_set_level(int64_t logger, int64_t level);
+int64_t mojo_logging_get_level(int64_t logger);
+void    mojo_logging_add_handler(int64_t logger, int64_t handler);
+void    mojo_logging_remove_handler(int64_t logger, int64_t handler);
+void    mojo_logging_emit(int64_t logger, int64_t level, char *msg);
+
 /* Python built-in functions for C strings */
 /* Both take the handle at FULL width — a 32-bit `obj` silently truncated
  * every heap pointer past 4 GB and made isinstance(x, list/dict) answer NO

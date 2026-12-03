@@ -2794,6 +2794,78 @@ def _lmc_scalar_receiver(gen, node: gimple_ctypes.CallExpr, func, method: str, o
     return gen._stub_result(ot, ov_local, f'{ot}.{method}() stubbed')
 
 
+_LOGGING_METHOD_LEVELS = {
+    'debug': 10, 'info': 20,
+    'warning': 30, 'warn': 30,
+    'error': 40, 'exception': 40,
+    'critical': 50, 'fatal': 50,
+}
+_LOGGING_MODULE_LEVELS = dict(_LOGGING_METHOD_LEVELS)
+_LOGGING_MODULE_LEVELS['log'] = 0   # the level is the first ARGUMENT
+
+
+def _lmc_logging_method(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov) -> tuple[str, str] | None:
+    """A `logging` shim method on an opaque word receiver (logger or handler).
+
+    The runtime model is ONE shared logger handle and ONE process-wide level
+    (see runtime/fire_runtime.c's block comment), so these arms only need the
+    level a call names and its message. `setLevel` on a handler sets the same
+    shared level — `c_common/logging.py` calls it with the value the logger
+    just received, so the two agree where it matters.
+
+    One arm of `_lower_method_call`, which tests the condition and calls this."""
+    _h = gen._to_int64(ot, ov)
+    if method in ('addHandler', 'removeHandler'):
+        if node.args:
+            _at, _av = gen.lower_expr(node.args[0])
+            gen._rt_void('mojo_logging_%s_handler' % (
+                'add' if method == 'addHandler' else 'remove'),
+                [_h, gen._to_int64(_at, _av)])
+        for _a in node.args[1:]:
+            gen.lower_expr(_a)
+        return 'int', gen._new_val('int', '0')
+    if method == 'setLevel':
+        _lvl = '30'
+        if node.args:
+            _lt, _lv = gen.lower_expr(node.args[0])
+            _lvl = gen._to_int64(_lt, _lv)
+        gen._rt_void('mojo_logging_set_level', [_h, _lvl])
+        return 'int', gen._new_val('int', '0')
+    if method == 'getEffectiveLevel':
+        return 'int64_t', gen._rt_call('int64_t', 'mojo_logging_get_level', [_h])
+    if method == 'isEnabledFor' and node.args:
+        _lt, _lv = gen.lower_expr(node.args[0])
+        _lvl = gen._to_int64(_lt, _lv)
+        _cur = gen._rt_call('int64_t', 'mojo_logging_get_level', [_h])
+        return '_Bool', gen._new_val('_Bool', f'{_lvl} >= {_cur}')
+    if method in _LOGGING_METHOD_LEVELS:
+        _level = str(_LOGGING_METHOD_LEVELS[method])
+        _msg = gen._new_val('char *', gen._intern_string(''))
+        if node.args:
+            _mt, _mv = gen.lower_expr(node.args[0])
+            if not gimple_ctypes.TypeLattice.is_cstr(_mt):
+                _mv = gen._cast('char *', _mv)
+            _msg = _mv
+        for _a in node.args[1:]:
+            # printf-style arguments have no interpolation in the shim; they
+            # are still evaluated for their side effects (see the runtime
+            # comment: the message argument alone is printed).
+            gen.lower_expr(_a)
+        gen._rt_void('mojo_logging_emit', [_h, _level, _msg])
+        return 'int', gen._new_val('int', '0')
+    if method == 'log' and len(node.args) >= 2:
+        _lt, _lv = gen.lower_expr(node.args[0])
+        _lvl = gen._to_int64(_lt, _lv)
+        _mt, _mv = gen.lower_expr(node.args[1])
+        if not gimple_ctypes.TypeLattice.is_cstr(_mt):
+            _mv = gen._cast('char *', _mv)
+        for _a in node.args[2:]:
+            gen.lower_expr(_a)
+        gen._rt_void('mojo_logging_emit', [_h, _lvl, _mv])
+        return 'int', gen._new_val('int', '0')
+    return None
+
+
 def _lmc_file_handle(gen, node: gimple_ctypes.CallExpr, method: str, ot: str, ov) -> tuple[str, str] | None:
     """A file-handle method on an integer handle (`read`, `write`, `close`, ...).
 
@@ -3829,6 +3901,77 @@ def _lmc_name_receiver(gen, node: gimple_ctypes.CallExpr, func) -> tuple[str, st
         t = gen._call_expr('char *', 'mojo_textwrap_indent',
                            [('char *', arg_val), ('char *', pre_val)])
         return 'char *', t
+
+    # `logging`: a diagnostics SHIM (see runtime/fire_runtime.c's block
+    # comment). The module is not compiled into a built program, so every
+    # `logging.X` used to be an attribute read on the unresolved module marker
+    # (0) — `AttributeError: getLogger` at import
+    # (Tools/c-analyzer/c_common/logging.py:9). One shared logger handle, one
+    # process-wide level (WARNING), `warning`+ to stderr, handlers/formatters
+    # accepted and ignored. Level differences are carried here because they
+    # are the only per-call fact the runtime needs.
+    if module_name == 'logging':
+        if method_name == 'getLogger':
+            if node.args:
+                _lg_at, _lg_av = gen.lower_expr(node.args[0])
+                if not gimple_ctypes.TypeLattice.is_cstr(_lg_at):
+                    _lg_av = gen._cast('char *', _lg_av)
+            else:
+                _lg_av = gen._new_val('char *', gen._intern_string(''))
+            _lg_t = gen._call_expr('int64_t', 'mojo_logging_get_logger',
+                                   [('char *', _lg_av)])
+            return 'int64_t', _lg_t
+        if method_name in ('StreamHandler', 'FileHandler', 'Formatter',
+                           'Handler', 'NullHandler', 'Filter'):
+            # No handler model: the constructor's arguments are evaluated for
+            # their side effects and the handle is a plain word. `setLevel` /
+            # `addHandler` on it are the no-op arms of the logger shim.
+            for _lg_a in node.args:
+                gen.lower_expr(_lg_a)
+            for _lg_kn, _lg_kv in (getattr(node, 'kwargs', None) or []):
+                gen.lower_expr(_lg_kv)
+            return 'int64_t', gen._new_val('int64_t', '0')
+        if method_name == 'basicConfig':
+            # `level=` sets the shared threshold; every other keyword
+            # (filename/stream/format/handlers/...) is accepted and ignored.
+            _lg_lvl = None
+            for _lg_a in node.args:
+                gen.lower_expr(_lg_a)
+            for _lg_kn, _lg_kv in (getattr(node, 'kwargs', None) or []):
+                _lg_kt, _lg_kv2 = gen.lower_expr(_lg_kv)
+                if _lg_kn == 'level':
+                    _lg_lvl = gen._to_int64(_lg_kt, _lg_kv2)
+            if _lg_lvl is not None:
+                gen._rt_void('mojo_logging_set_level', ['1', _lg_lvl])
+            return 'int', gen._new_val('int', '0')
+        if method_name in ('addLevelName', 'disable', 'captureWarnings',
+                           'shutdown', 'setLoggerClass'):
+            for _lg_a in node.args:
+                gen.lower_expr(_lg_a)
+            for _lg_kn, _lg_kv in (getattr(node, 'kwargs', None) or []):
+                gen.lower_expr(_lg_kv)
+            return 'int', gen._new_val('int', '0')
+        _lg_lvl = _LOGGING_MODULE_LEVELS.get(method_name)
+        if _lg_lvl is not None:
+            # `logging.warning("...")` and friends: the same emit through the
+            # shared root handle.
+            _lg_msg = gen._new_val('char *', gen._intern_string(''))
+            _lg_off = 1 if method_name == 'log' else 0
+            _lg_lvl_v = str(_lg_lvl)
+            if method_name == 'log':
+                if len(node.args) < 2:
+                    return 'int', gen._new_val('int', '0')
+                _lg_lt, _lg_lv = gen.lower_expr(node.args[0])
+                _lg_lvl_v = gen._to_int64(_lg_lt, _lg_lv)
+            if len(node.args) > _lg_off:
+                _lg_mt, _lg_mv = gen.lower_expr(node.args[_lg_off])
+                if not gimple_ctypes.TypeLattice.is_cstr(_lg_mt):
+                    _lg_mv = gen._cast('char *', _lg_mv)
+                _lg_msg = _lg_mv
+            for _lg_a in node.args[_lg_off + 1:]:
+                gen.lower_expr(_lg_a)
+            gen._rt_void('mojo_logging_emit', ['1', _lg_lvl_v, _lg_msg])
+            return 'int', gen._new_val('int', '0')
 
     # os.getcwd() -> char* (runtime helper int_getcwd, a real getcwd(3)
     # call). This call shape had NO lowering case anywhere in this file
@@ -6660,6 +6803,9 @@ def _lower_method_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
 
     # File handle operations (int64_t handles from mojo_open_file)
     if gimple_ctypes.TypeLattice.is_int_word(ot):
+        _arm_r = _lmc_logging_method(gen, node, method, ot, ov)
+        if _arm_r is not None:
+            return _arm_r
         _arm_r = _lmc_file_handle(gen, node, method, ot, ov)
         if _arm_r is not None:
             return _arm_r

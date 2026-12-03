@@ -1075,6 +1075,81 @@ void mojo_print_stderr(char *str) {
     fflush(stderr);
 }
 
+/* ── `logging`: a DIAGNOSTICS shim, not a logging subsystem ─────────────
+ *
+ * Python's `logging` package is not compiled into a built program, so
+ * `logging.getLogger` used to be an attribute read on an unresolved module
+ * marker (0) and raised `AttributeError: getLogger` at import time —
+ * `Tools/c-analyzer/c_common/logging.py:9` is the measured instance.
+ *
+ * The model is deliberately minimal and is the whole of it:
+ *   * every `getLogger(...)` answers ONE shared handle (1); there is no
+ *     per-name logger object and therefore no per-logger level;
+ *   * ONE process-wide threshold, WARNING (30) by default, set by
+ *     `logger.setLevel(n)` / `logging.basicConfig(level=n)`;
+ *   * `debug`/`info` (and a `log(n, ...)` below the threshold) are dropped;
+ *     `warning` and above are written to STDERR as `<LEVEL>: <message>\n`;
+ *   * handlers and formatters are accepted and ignored — `addHandler` /
+ *     `removeHandler` / `setLevel` on a handler are no-ops, and a logger's
+ *     `.handlers` reads as an empty list (see the emitter arm), which is the
+ *     truthful "nothing configured" for a shim that writes straight to
+ *     `stderr`;
+ *   * printf-style arguments (`logger.warning("%s", x)`) are NOT
+ *     interpolated: only the message argument is printed. Nothing in this
+ *     tree's diagnostics relies on the interpolation at a level that is on by
+ *     default.
+ * Callers that need a real logging engine (handlers, formatters, records,
+ * per-logger levels, propagation) have no representation here — this shim
+ * exists so a program's own diagnostics are visible, not silenced. */
+static int64_t _mojo_logging_level = 30;
+
+int64_t mojo_logging_get_logger(char *name) {
+    (void)name;   /* one shared handle; see the block comment */
+    return 1;
+}
+
+void mojo_logging_set_level(int64_t logger, int64_t level) {
+    (void)logger;
+    /* CPython accepts any int; NOTSET (0) means "inherit", which for a shim
+     * with no hierarchy is the default WARNING, not "log everything". */
+    if (level > 0) _mojo_logging_level = level;
+}
+
+int64_t mojo_logging_get_level(int64_t logger) {
+    (void)logger;
+    return _mojo_logging_level;
+}
+
+void mojo_logging_add_handler(int64_t logger, int64_t handler) {
+    (void)logger; (void)handler;
+}
+void mojo_logging_remove_handler(int64_t logger, int64_t handler) {
+    (void)logger; (void)handler;
+}
+
+void mojo_logging_emit(int64_t logger, int64_t level, char *msg) {
+    (void)logger;
+    if (level < _mojo_logging_level) return;   /* debug/info gating */
+    if (!msg) msg = "";
+    const char *name = "LOG";
+    if (level >= 50) name = "CRITICAL";
+    else if (level >= 40) name = "ERROR";
+    else if (level >= 30) name = "WARNING";
+    else if (level >= 20) name = "INFO";
+    else if (level >= 10) name = "DEBUG";
+    size_t n = strlen(msg), nn = strlen(name);
+    char *line = (char *)malloc(nn + n + 3);
+    if (!line) { mojo_print_stderr(msg); return; }
+    memcpy(line, name, nn);
+    line[nn] = ':';
+    line[nn + 1] = ' ';
+    memcpy(line + nn + 2, msg, n);
+    line[nn + 2 + n] = '\n';
+    line[nn + 3 + n] = '\0';
+    mojo_print_stderr(line);
+    free(line);
+}
+
 /* File I/O — via Python (if enabled) or via C stdio */
 /* The open-file registry's definition is below (`_reg_file`, next to the
  * container registries); the opaque open/close pair above it needs these

@@ -1,3 +1,84 @@
+## 2026-12-03 (round 10): `logging` shim landed; startup now stops at a class-body attribute read (`kind`)
+
+**Landed: Option B, the `logging` diagnostics shim.** `logging` is not compiled
+into a built program, so `logging.getLogger` was an attribute read on the
+unresolved module marker (0) and `c_common/logging.py:9` raised at import. The
+shim is deliberately a diagnostics channel, not a logging subsystem — the
+limits are documented at the definition in `runtime/fire_runtime.c` and in the
+emitter arms:
+
+* `getLogger(...)` returns ONE shared handle (1): no per-name logger object;
+* ONE process-wide level, WARNING (30) by default, moved by
+  `logger.setLevel(n)` or `logging.basicConfig(level=n)` (NOTSET keeps the
+  default rather than "log everything");
+* `debug`/`info` below it are dropped; `warning` and above are written to
+  **stderr** as `<LEVEL>: <message>\n` via `mojo_print_stderr`;
+  `logger.log(n, msg)` gates on its own `n`;
+* handlers/formatters are accepted and ignored — `addHandler`,
+  `removeHandler` and `setLevel` on a handler are no-ops, and
+  `logger.handlers` reads as an empty list (`emit_exprs` arm; the truthful
+  "nothing configured" for a shim that writes straight to stderr);
+* `logging.CRITICAL/FATAL/ERROR/WARNING/WARN/INFO/DEBUG/NOTSET` and
+  `raiseExceptions` are plain words (50/50/40/30/30/20/10/0/1); a STORE to
+  `raiseExceptions` goes through the generic module-attribute setattr, which no
+  handler machinery reads — the read stays 1;
+* printf-style arguments are NOT interpolated (`logger.warning("%s", x)` prints
+  the message with `%s`; the extra arguments are evaluated and dropped). No
+  default-on diagnostic in this tree relies on that interpolation.
+
+Files: `runtime/fire_runtime.c/.h` (6 entry points:
+`mojo_logging_get_logger`, `_set_level`, `_get_level`, `_add_handler`,
+`_remove_handler`, `_emit`), `mojo/middle/rt_sigs.py` (regenerated),
+`mojo/backend_gimple/emit_methods.py` (module arm for `getLogger`, the handler
+constructors, `basicConfig`, the no-op module functions and the module-level
+`debug/info/.../log`; word-method arm `_lmc_logging_method` for
+`setLevel/addHandler/removeHandler/getEffectiveLevel/isEnabledFor` and the
+emit methods), `mojo/backend_gimple/emit_exprs.py` (the level/`raiseExceptions`
+constants and the `.handlers` read).
+
+Regression: `test_logging_shim.py` (registered `logging-shim`, `check`, mem
+tiny; peak 0.2 GB). It asserts the documented observable behaviour: constants,
+default-WARNING gating (`debug`/`info`/`log(1)` never appear), warning/error to
+stderr, `setLevel(DEBUG)` showing debug/info, `basicConfig(level=ERROR)`
+suppressing a warning and keeping an error, an empty handler list, and no
+leaked gated message anywhere. The build log is clean of any
+`the surface needs threading/weakref`-class growth: 6 runtime functions, the
+whole measured API surface, nothing more.
+
+**Next wall: `AttributeError: kind` — a class-body attribute read on a class
+OBJECT whose module's reader did not survive.** With the shim in place the
+binary starts past `logging` and dies in `c_parser/info.py:1358`'s
+`KIND_CLASSES = {cls.kind: cls for cls in [Variable, Function, ...]}`, at
+`cls.kind`: lldb `mojo_obj_getattr(obj=0x395f369c = _struct_type_id('Variable'),
+"kind")`, and the runtime class-table fallback `_class_lookup` misses.
+Measured on the kept build (`.main.build/main.ci`): the store is emitted
+(`_classattr_Variable__kind = ...`), but the ONE registered
+`_mojo_classattr_read` is the ROOT's and its arms list only
+`c_common.logging`/`c_common.scriptutil` classes; imported temp gens' class-body
+attributes never reach a reader, because the reader is emitted only where
+`emit_struct_defs` is true (one `static` per TU) and the root's
+`all_struct_defs` is captured before the link-mode import loop fills
+`imported_stmts`.
+
+Fix (module_gen — OFF-LIMITS this round, another agent): emit ONE READER PER
+MODULE with a unique static name (`static int _mojo_classattr_read_<module>`)
+and register each with `mojo_register_classattr_reader` (the runtime already
+keeps a LIST of readers); the `emit_struct_defs` gate and the single-name
+dedup then stop being load-bearing. Expected signal: `cls.kind.value` resolves
+for `Variable`/`Function`/... in the c-analyzer's `KIND_CLASSES`. If module_gen
+is unavailable for longer, the fallback is to answer a class-body attribute
+read on a class word from `gen._class_attrs` by tag at the read site
+(`emit_exprs`), which duplicates the reader in a second place and is therefore
+the second choice.
+
+Measured: c-analyzer build exit 0 (`Built:`; only the intermediate
+stdlib-dylib `Undefined symbols` note), binary now `AttributeError: kind`;
+`test_gimple.py` 480 passed / 1 failed (the pre-existing
+`kinds_marker_does_not_leak_into_a_later_function`); `test_enum_desugar.py`
+PASS; `logging-shim` 1/1 through `tools/suite.py`; runtime census regenerated
+(`fire_runtime.h` 958 entry points) and `test_runtime_header_scan.py` 84/84;
+`test_formal_doc_truth.py` 462/0; `py_compile` clean.
+
 ## 2026-12-03 (round 9): one signature per file — the relative-import qualifier wall; next startup wall is `logging`
 
 The wall recorded last round (`parser__regexes__ind_0f1876: conflicting
