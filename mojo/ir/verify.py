@@ -9,7 +9,9 @@ Every finding has a `code`.  The codes are the vocabulary the ratchet in
                   (`x = 1` into an int64_t, `p != 0` on a pointer)
   cmp-result      a comparison stored into something that is not _Bool
   cast-illegal    a cast GIMPLE has no conversion for
+  op-ptr-illegal  a binary operator C does not allow on a pointer (int - ptr, ptr * int)
   arg-count       wrong number of arguments
+  sym-conflict    one symbol declared with two different prototypes
 
 `unknown` things (an undeclared name, an unknown callee, an unmodelled
 expression) never produce a finding: the checker only reports what it can
@@ -186,6 +188,33 @@ def _type_call(cx: _Ctx, e: Ex) -> Type:
     return sig.ret
 
 
+def _pointer_binop(cx: _Ctx, e: Ex, at: Type, bt: Type) -> Type:
+    """C's rules for a binary operator with a pointer operand.
+
+    Legal: pointer +/- integer, integer + pointer (the result is the pointer), and
+    pointer - pointer (a ptrdiff, an int64).  Illegal, and rejected by GCC: integer -
+    pointer, pointer + pointer, and any multiply, divide, modulo, bitwise or shift on a
+    pointer.  The illegal forms are reported as `op-ptr-illegal`; the result is the
+    pointer's own type so the enclosing statement is still checked."""
+    a_ptr = at.kind == 'ptr'
+    b_ptr = bt.kind == 'ptr'
+    op = e.op
+    if op == '-' and a_ptr and b_ptr:
+        return I64
+    if op == '+' and (a_ptr != b_ptr):
+        return at if a_ptr else bt
+    if op == '-' and b_ptr and not a_ptr:
+        bad = f"integer minus pointer ({at.name} - {bt.name})"
+    elif op == '+' and a_ptr and b_ptr:
+        bad = f"pointer plus pointer ({at.name} + {bt.name})"
+    elif op == '-' and a_ptr:
+        return at                       # pointer - integer
+    else:
+        bad = f"'{op}' on a pointer ({at.name} {op} {bt.name})"
+    cx.report('op-ptr-illegal', bad)
+    return at if a_ptr else bt
+
+
 def type_of(cx: _Ctx, e: Ex) -> Type:
     """The type of `e`.  When something is unknown, sets cx.unknown and
     returns VOID; the caller must then skip its check."""
@@ -286,10 +315,7 @@ def type_of(cx: _Ctx, e: Ex) -> Type:
         if e.op in _SHIFT_OPS:
             return at
         if at.kind == 'ptr' or bt.kind == 'ptr':
-            # pointer arithmetic: not modelled
-            if at.kind == 'ptr':
-                return at
-            return bt
+            return _pointer_binop(cx, e, at, bt)
         if _is_literal(e.b):
             _check_use(cx, 'op', at, bt, e.b)
             return at
@@ -398,11 +424,20 @@ def verify_module(mod: Module, rep: Report) -> None:
     counted in `Report.stmts_opaque` and not checked."""
     for fn in mod.functions:
         verify_function(mod, fn, rep)
+    # A symbol declared with two different prototypes in one .ci.
+    for name, out_line, first, second in mod.conflicts:
+        rep.findings.append(Finding(
+            'sym-conflict', name, False, 0, out_line, '',
+            f"'{name}' declared as {second.ret.name} (" + ', '.join(t.name for t in second.params)
+            + f") but earlier as {first.ret.name} (" + ', '.join(t.name for t in first.params) + ')'))
 
 
 def is_gimple_illegal(code: str) -> bool:
     """Would GCC's verifier reject this in a __GIMPLE function?"""
     if code == 'cmp-result' or code == 'cast-illegal':
+        return True
+    # Not a GIMPLE question: the C compiler rejects a clashing prototype anywhere in the file.
+    if code == 'sym-conflict' or code == 'op-ptr-illegal':
         return True
     i = code.find('-')
     if i < 0:
