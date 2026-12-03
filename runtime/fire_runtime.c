@@ -12689,6 +12689,31 @@ static char *_mojo_repr_pairlist(MojoList *l, int _kind) {
          * means this pair says nothing, which is every codegen-built pair
          * (a literal `[(1, 'a')]`) — so the guess stays for those. */
         char *_pr = mojo_list_repr_elem(_pair, _v);
+        /* The pair's own per-slot kinds row, when no value repr was recorded:
+         * `list(enumerate(<mixed list>))` builds its pairs with
+         * `mojo_list_append_word`, so the row says what slot 1 really holds
+         * (an int 0, a str, a None, a float) where the list-wide element type
+         * is only the promoted one. Without this the int 0 printed as its
+         * box's ADDRESS and a float as an integer. AFTER `_pr`, and that
+         * order is load-bearing: a struct-valued `dict.items()` pair records
+         * a thunk AND a row whose byte is the int fallback `mojo_dict_kind_byte`
+         * answers for a kind it does not own, so the thunk is the only one of
+         * the two that can render it. A stated int is printed here directly:
+         * `mojo_repr_slot_kind` declines a NON-ZERO int word (it cannot tell
+         * an int from a boxed pointer), and its answer must not reach the
+         * static guess. Pairs that record no row take the paths below exactly
+         * as before. */
+        const char *_pk = _pr ? NULL : mojo_list_get_kinds(_pair);
+        if (_pk && _pk[1]) {
+            char *_sk = (_pk[1] == MOJO_KIND_INT)
+                        ? mojo_repr_int(_v)
+                        : mojo_repr_slot_kind(_pk[1], _v);
+            if (!_sk) _sk = mojo_repr_int(_v);
+            _buf = mojo_str_cat_free(_buf, _sk);
+            free(_sk);
+            _buf = mojo_str_cat_free(_buf, ")");
+            continue;
+        }
         if (_pr) {
             _buf = mojo_str_cat_free(_buf, _pr);
             free(_pr);
@@ -12746,6 +12771,21 @@ static char *_mojo_repr_intlists(MojoList *l) {
             continue;
         }
         MojoList *_in = (MojoList *)(intptr_t)_p;
+        /* An inner list that recorded its OWN per-slot kinds describes itself
+         * better than this helper's "every inner slot is an int" can: a
+         * comprehension of MIXED pairs — `[(i, v) for i, v in
+         * enumerate(mixed)]`, whose pair slots are runtime-described words —
+         * is routed here by the codegen (it only knows the inner slot CTYPE is
+         * int64_t), and reading every slot as an int printed a double's raw
+         * IEEE bits, a string's address and `True` as 1 (containers/30's
+         * comprehension line). The exact helper for such a value is the
+         * kinds-aware list reader, which also opens on the tuple marker. */
+        if (mojo_list_get_kinds(_in)) {
+            char *_ks = mojo_repr_list_kinds(_in, NULL);
+            _buf = mojo_str_cat_free(_buf, _ks);
+            free(_ks);
+            continue;
+        }
         int64_t _m = mojo_list_len(_in);
         /* Each INNER element is a tuple or a list in its own right, and
          * `mojo_repr_list_ints`/`_doubles`/`_bytes` all open on
@@ -18856,16 +18896,38 @@ int64_t mojo_sum(void *args) {
     return total;
 }
 
+/* One slot as a double, by its OWN kind: `mojo_list_get_double` reinterprets
+ * the bits, which is only right for a 'd' slot. A mixed int/float list
+ * (`max([2, 2.0])`) is numerically orderable in Python even though its slots
+ * do not share a kind, and comparing the 2.0 slot's IEEE bits as an int64_t
+ * answered 2.0's bit pattern (4611686018427387904) as the maximum. */
+static double _mojo_slot_as_double(MojoList *l, int64_t i, const char *ks)
+{
+    if (ks && ks[i] == MOJO_KIND_DOUBLE) return mojo_double_from_bits(l->data[i]);
+    if (ks && ks[i] == MOJO_KIND_BOOL) return (double)(l->data[i] != 0);
+    return (double)l->data[i];
+}
+
 /* sum() over a list this codegen tracks (via _elem_types) as holding
  * doubles -- mojo_sum's plain mojo_list_get_int reads each slot's raw
  * int64_t bit pattern, silently truncating/misreading every float
  * element (found via Tools/lockbench/lockbench.py's `sum(values)` on a
- * list of floats). */
+ * list of floats).
+ *
+ * Each slot is added by ITS OWN kind, exactly as min/max compare them: the
+ * list is "tracked as double" from its PROMOTED element type, which a mixed
+ * literal `[0.5, 1]` shares with its int slots. Reading those through
+ * `mojo_list_get_double` reinterpreted the int 1's bits as the double
+ * 5e-324, so `sum([0.5, 1])` answered 0.5 where CPython answers 1.5
+ * (containers/29). An unkinded list has no row and every slot answers
+ * `l->data[i]`, identical to before. */
 double mojo_sum_double(void *args) {
     MojoList *l = (MojoList *)args;
+    const char *ks = l ? mojo_list_get_kinds(l) : NULL;
     double total = 0.0;
+    if (!l) return 0.0;
     for (int64_t i = 0; i < l->len; i++)
-        total += mojo_list_get_double(l, i);
+        total += _mojo_slot_as_double(l, i, ks);
     return total;
 }
 
@@ -18969,21 +19031,9 @@ void setattr(int obj, int attr, int value) {
  * strings and double bits compare by content and value, a tuple elementwise, and an int by its
  * word. The raw-word compare this replaces ordered strings and tuples by address. The first of
  * equal maxima/minima wins, as in Python. */
-/* One slot as a double, by its OWN kind: `mojo_list_get_double` reinterprets
- * the bits, which is only right for a 'd' slot. A mixed int/float list
- * (`max([2, 2.0])`) is numerically orderable in Python even though its slots
- * do not share a kind, and comparing the 2.0 slot's IEEE bits as an int64_t
- * answered 2.0's bit pattern (4611686018427387904) as the maximum. */
-static double _mojo_slot_as_double(MojoList *l, int64_t i, const char *ks)
+static int64_t _mojo_extreme_index(MojoList *l, int want_max, int kind)
 {
-    if (ks && ks[i] == MOJO_KIND_DOUBLE) return mojo_double_from_bits(l->data[i]);
-    if (ks && ks[i] == MOJO_KIND_BOOL) return (double)(l->data[i] != 0);
-    return (double)l->data[i];
-}
-
-static int64_t _mojo_extreme_k(MojoList *l, int want_max, int kind)
-{
-    if (!l || l->len == 0) return 0;
+    if (!l || l->len == 0) return -1;
     const char *ks = mojo_list_get_kinds(l);
     int mixed_num = 0;
     if (kind == 0) {
@@ -19019,7 +19069,28 @@ static int64_t _mojo_extreme_k(MojoList *l, int want_max, int kind)
         }
         if (want_max ? c > 0 : c < 0) best = i;
     }
-    return l->data[best];
+    return best;
+}
+
+static int64_t _mojo_extreme_k(MojoList *l, int want_max, int kind)
+{
+    int64_t best = _mojo_extreme_index(l, want_max, kind);
+    return best < 0 ? 0 : l->data[best];
+}
+
+/* The extreme slot as the WORD its own kind gives it (`mojo_list_get_boxed`:
+ * a bare int verbatim, every other kind boxed). This is the answer a MIXED
+ * list needs, because Python returns the winning ARGUMENT itself, not a value
+ * converted to the list's promoted type: `max([3, 3.0, 2])` is the int 3 and
+ * `max([2.5, 3])` keeps the int 3's kind, while the double-typed
+ * `mojo_max_double` below can only answer 3.0. `mojo_list_get_boxed` also
+ * answers an unkinded 'i' slot with the identical word, so a caller may use
+ * these for any list; the codegen does so only when the value records
+ * per-slot kinds. */
+static int64_t _mojo_extreme_word(MojoList *l, int want_max, int kind)
+{
+    int64_t best = _mojo_extreme_index(l, want_max, kind);
+    return best < 0 ? 0 : mojo_list_get_boxed(l, best);
 }
 
 static int64_t _mojo_extreme(MojoList *l, int want_max) { return _mojo_extreme_k(l, want_max, 0); }
@@ -19032,6 +19103,9 @@ int64_t mojo_min(void *args) { return _mojo_extreme((MojoList *)args, 0); }
  * `kind` is one of the MOJO_KIND_* letters; 0 leaves it to the list. */
 int64_t mojo_max_kinded(void *args, int kind) { return _mojo_extreme_k((MojoList *)args, 1, kind); }
 int64_t mojo_min_kinded(void *args, int kind) { return _mojo_extreme_k((MojoList *)args, 0, kind); }
+
+int64_t mojo_max_word(void *args) { return _mojo_extreme_word((MojoList *)args, 1, 0); }
+int64_t mojo_min_word(void *args) { return _mojo_extreme_word((MojoList *)args, 0, 0); }
 
 /* min()/max() over a list this codegen tracks (via _elem_types) as holding
  * doubles — the plain int64_t mojo_min/mojo_max above compare each slot's

@@ -8347,9 +8347,12 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
     the first element of the keys' DESCENDING stable order and `min` of the
     ascending one, which is the first extreme element, as Python returns."""
     key_expr = None
+    default_expr = None
     for _k, _v in (getattr(node, 'kwargs', []) or []):
         if _k == 'key':
             key_expr = _v
+        elif _k == 'default':
+            default_expr = _v
     at, av = _as_str(arg_pairs[0][0]), _as_str(arg_pairs[0][1])
     at, av = _resolve_container_kind(gen, at, av)
     if at not in _LIST_CTYPES:
@@ -8362,6 +8365,36 @@ def _lower_minmax_keyed(gen, fname_raw: str, node, arg_pairs: list) -> tuple:
                          [('MojoList *', av), ('MojoList *', keys_val),
                           ('int', '1' if fname_raw == 'max' else '0')])
     zero = gen._new_val('int64_t', '(int64_t)0')
+    if default_expr is not None:
+        # `min(xs, key=f, default=d)` / `max(...)`: the default answers an
+        # EMPTY iterable. Without this arm the keyword was dropped and the
+        # element read below indexed slot 0 of an empty sorted list, answering
+        # 0 (containers/29's `max([], default=...)` sibling; measured with
+        # `min([], key=abs, default=5)`). Both branch values are the same
+        # KINDED WORD the unkeyed arm builds — the winning element's own kind
+        # from `mojo_list_get_boxed`, the default's from `box_word_value` —
+        # because the winner is the argument itself in Python, not a value
+        # converted to the list's element type.
+        dt, dv = gen.lower_expr(default_expr)
+        res = gen._new_temp('int64_t')
+        n = gen._new_temp('int64_t')
+        gen._rt_into(n, 'mojo_list_len', [f"{srt}"])
+        empty = gen._cmp(n, '==', zero)
+        bb_empty = gen._new_bb(); bb_value = gen._new_bb(); bb_after = gen._new_bb()
+        gen._cond_goto(empty, bb_empty, bb_value)
+        gen._emit_label(bb_empty)
+        _dv, _ = ginf.box_word_value(gen, default_expr, dt, dv)
+        gen._copy(res, _dv)
+        gen._goto(bb_after)
+        gen._emit_label(bb_value)
+        _w = gen._call_expr('int64_t', 'mojo_list_get_boxed',
+                            [('MojoList *', srt), ('int64_t', zero)])
+        gen._copy(res, _w)
+        gen._goto(bb_after)
+        gen._emit_label(bb_after)
+        gen._word_mark_boxed(res)
+        gen._word_mark_dyn(res)
+        return 'int64_t', res
     if gimple_ctypes.TypeLattice.is_float(elem):
         return 'double', gen._call_expr('double', 'mojo_list_get_double',
                                         [('MojoList *', srt), ('int64_t', zero)])
@@ -8722,6 +8755,18 @@ def _lower_builtin_enumerate_value(gen, node: gimple_ctypes.CallExpr) -> tuple[s
                 start = gen._to_int64(st, sv)
     av = gen._materialize_as_list(at, av)
     elem = gen._elem_of(av)
+    # When the list's slots are described per slot at RUNTIME (a mixed
+    # literal, a value whose element type nothing recorded), the pair's second
+    # slot is the value's KINDED WORD, appended with `mojo_list_append_word` so
+    # the pair's own kinds row records what it holds. Reading with the int
+    # accessor recorded the list-wide element type on the pair instead, so
+    # `list(enumerate(["", 0, None]))` printed `[(0, ''), (1, ''), (2, '')]`
+    # — the None and the int 0 both read back through the string accessor
+    # (containers/30). Same rule as the `for`-statement enumerate; see
+    # `loop_elem_needs_kinded_read`.
+    _kinded_elem = ginf.loop_elem_needs_kinded_read(gen, at, av)
+    if _kinded_elem:
+        elem = 'int64_t'
     res = gen._new_temp('MojoList *')
     gen._rt_into(res, 'mojo_list_new', [])
     len64 = gen._rt_call('int64_t', 'mojo_list_len', [av])
@@ -8740,20 +8785,28 @@ def _lower_builtin_enumerate_value(gen, node: gimple_ctypes.CallExpr) -> tuple[s
     pair = gen._new_temp('MojoList *')
     gen._rt_into(pair, 'mojo_list_new', [])
     gen._void_call('mojo_list_append_int', [('MojoList *', pair), ('int64_t', idx)])
-    raw = gen._rt_call('int64_t', 'mojo_list_get_int', [av, pos])
-    # `mojo_list_get_int` already hands back the element's stored word
-    # (a list boxes container pointers as int64), so the old double cast
-    # was value-identical to a copy — but it is a NESTED cast, and gcc
-    # -fgimple rejects nested casts in a conversion statement inside
-    # `__GIMPLE`-tagged functions (`expected expression before '(' token`
-    # at the inner cast; the tag rule is `'' if gen._func_used_setjmp
-    # else '__GIMPLE '`, so every no-setjmp method is affected). Measured
-    # 2026-10-25: Lib/mailbox.py:942/986/1432/1433 — four
-    # `_generate_toc`-family methods of the `dict(enumerate(zip(...)))`
-    # row — fail on exactly this line; the identity copy emits the same
-    # bits and parses as gimple.
-    boxed = gen._new_val('int64_t', raw)
-    gen._void_call('mojo_list_append_int', [('MojoList *', pair), ('int64_t', boxed)])
+    if _kinded_elem:
+        # The value's own kind (a str/int/None/double slot of a mixed list)
+        # travels into the pair's kinds row, so every later read of the pair
+        # asks the runtime rather than the list-wide type. One read, not a
+        # get_int beside it: that accessor is the WRONG read for these slots.
+        boxed = gen._rt_call('int64_t', 'mojo_list_get_boxed', [av, pos])
+        gen._void_call('mojo_list_append_word', [('MojoList *', pair), ('int64_t', boxed)])
+    else:
+        raw = gen._rt_call('int64_t', 'mojo_list_get_int', [av, pos])
+        # `mojo_list_get_int` already hands back the element's stored word
+        # (a list boxes container pointers as int64), so the old double cast
+        # was value-identical to a copy — but it is a NESTED cast, and gcc
+        # -fgimple rejects nested casts in a conversion statement inside
+        # `__GIMPLE`-tagged functions (`expected expression before '(' token`
+        # at the inner cast; the tag rule is `'' if gen._func_used_setjmp
+        # else '__GIMPLE '`, so every no-setjmp method is affected). Measured
+        # 2026-10-25: Lib/mailbox.py:942/986/1432/1433 — four
+        # `_generate_toc`-family methods of the `dict(enumerate(zip(...)))`
+        # row — fail on exactly this line; the identity copy emits the same
+        # bits and parses as gimple.
+        boxed = gen._new_val('int64_t', raw)
+        gen._void_call('mojo_list_append_int', [('MojoList *', pair), ('int64_t', boxed)])
     gen._void_call('mojo_mark_as_tuple', [('MojoList *', pair)])
     # The pair's SECOND slot holds the element, so record its type or a
     # consumer reads a string back as a raw integer.
@@ -12281,16 +12334,41 @@ def _lnc_minmax(gen, fname_raw: str, arg_pairs: list) -> tuple[str, str] | None:
     # next use).
     if gimple_ctypes.TypeLattice.is_list(at) or gimple_ctypes.TypeLattice.is_dict(at) or gimple_ctypes.TypeLattice.is_set(at) \
             or gimple_ctypes.TypeLattice.is_generator(at) \
+            or gimple_ctypes.TypeLattice.is_cstr(at) \
             or gimple_ctypes.TypeLattice.is_int_word_or_voidp(at):
         # `min(a_dict)`/`max(a_set)` is real Python (min/max KEY, or
         # element) — DESIGN.html R1/R5, shares _materialize_as_list.
+        #
+        # A `str` is in this list for the same reason: Python iterates it as
+        # 1-char strings, and _materialize_as_list's `char *` arm builds
+        # exactly that list. Without the case `min("hello")` lowered to
+        # `mojo_min(_slit_...)` — the string POINTER handed to a function that
+        # reads its argument as a `MojoList *` header — so `print(min("hello"),
+        # max("hello"))` SIGSEGV'd inside `_mojo_sort_kind` (containers/29).
+        # (The one-arg `_STRINGY` fold below cannot take it: that arm is the
+        # two-or-more-argument lexicographic compare.)
         lp = gen._materialize_as_list(at, av)
-        if gimple_ctypes.TypeLattice.is_double(gimple_ctypes._elem_type_of(gen, av)):
+        # The ELEMENT type of the list actually being scanned, not of `av`:
+        # for a dict/set/generator that is the materialized view, and for a
+        # str it is the char list `_materialize_as_list` just built (whose
+        # element record is 'char *'). Reading it off `av` missed both — a
+        # str's own name records nothing, so `min("hello")` would have kept
+        # the unkinded int compare even once materialized.
+        _ek = gimple_ctypes._elem_type_of(gen, lp)
+        if gimple_ctypes.TypeLattice.is_double(_ek):
+            # A MIXED numeric list's winner keeps its OWN kind: Python returns
+            # the winning argument, not a value converted to the list's
+            # promoted type, so `max([3, 3.0, 2])` is the int 3 while the
+            # double-typed call below can only answer 3.0 (containers/29).
+            # `_word_has_slot_kinds` is exactly "this value's slots disagree",
+            # which is the only case where the promoted type is not the
+            # answer; a homogeneous float list keeps the plain double call.
+            if gen._word_has_slot_kinds(_as_str(av)) or gen._word_has_slot_kinds(_as_str(lp)):
+                return _lnc_minmax_word(gen, fname_raw, lp)
             return 'double', gen._call_expr(
                 'double', f"mojo_{fname_raw}_double", [('void *', lp)])
         # The element kind the call site knows (a tuple or str list): a tuple records no per-slot
         # kind, so the runtime cannot order it by content. 'l' tuples, 'p' strings.
-        _ek = gimple_ctypes._elem_type_of(gen, av)
         _kc = 'l' if (_ek and gimple_ctypes.TypeLattice.is_list(_ek)) else (
             'p' if (_ek and gimple_ctypes.TypeLattice.is_cstr(_ek)) else None)
         if _kc is not None:
@@ -12318,6 +12396,77 @@ def _lnc_minmax(gen, fname_raw: str, arg_pairs: list) -> tuple[str, str] | None:
         return 'int64_t', gen._call_expr(
             'int64_t', f'mojo_bytes_{fname_raw}', [('MojoBytes *', av)])
     return None
+
+
+def _lnc_minmax_word(gen, fname_raw: str, lp: str) -> tuple[str, str]:
+    """`min(list)`/`max(list)` answered as the winning slot's own KINDED WORD.
+
+    `mojo_min_word`/`mojo_max_word` return `mojo_list_get_boxed`'s answer for
+    the winning slot: a bare int verbatim, every other kind a box the print and
+    repr paths already spell by its kind. That is what Python returns — the
+    argument itself — where a value converted to the list's element type loses
+    the kind. The caller marks the result the same way `_gen_for_list` marks a
+    loop target read from a kind-mixed list, so every consumer asks the word
+    rather than trusting one C type.
+
+    One arm of `_lnc_minmax`, which tests the condition and calls this."""
+    _t = gen._call_expr('int64_t', f"mojo_{fname_raw}_word", [('void *', lp)])
+    gen._word_mark_boxed(_t)
+    gen._word_mark_dyn(_t)
+    return 'int64_t', _t
+
+
+def _lnc_minmax_default(gen, fname_raw: str, node, arg_pairs: list):
+    """`min(xs, default=d)` / `max(xs, default=d)`: the default only when the iterable is EMPTY.
+
+    The keyword used to be dropped entirely, so `max([], default="none")`
+    compiled to a plain `mojo_max` over an empty list and printed `0`
+    (containers/29). Both sides of the branch are the same KINDED WORD —
+    the extreme's own kind from `mojo_min_word`/`_max_word`, the default's from
+    the shared `box_word_value` — because the two can be of different types
+    (`max(xs, default=None)` over a list of strings), and a single C type for
+    the result is exactly the guess that would lose one of them. Returns None
+    for an argument shape `_lnc_minmax` does not own, so the ordinary paths
+    decide it.
+
+    One arm of `_lower_named_call`, which tests the condition and calls this."""
+    at, av = arg_pairs[0]
+    if not (gimple_ctypes.TypeLattice.is_list(at) or gimple_ctypes.TypeLattice.is_dict(at)
+            or gimple_ctypes.TypeLattice.is_set(at)
+            or gimple_ctypes.TypeLattice.is_generator(at)
+            or gimple_ctypes.TypeLattice.is_cstr(at)
+            or gimple_ctypes.TypeLattice.is_int_word_or_voidp(at)):
+        return None
+    default_expr = None
+    for _k, _v in (getattr(node, 'kwargs', []) or []):
+        if _k == 'default':
+            default_expr = _v
+    if default_expr is None:
+        return None
+    dt, dv = gen.lower_expr(default_expr)
+    lp = gen._materialize_as_list(at, av)
+    res = gen._new_temp('int64_t')
+    n = gen._new_temp('int64_t')
+    gen._rt_into(n, 'mojo_list_len', [f"{lp}"])
+    zero = gen._new_val('int64_t', '(int64_t)0')
+    empty = gen._cmp(n, '==', zero)
+    bb_empty = gen._new_bb(); bb_value = gen._new_bb(); bb_after = gen._new_bb()
+    gen._cond_goto(empty, bb_empty, bb_value)
+    gen._emit_label(bb_empty)
+    # The default as the same kinded word the non-empty arm answers with: a
+    # str/float/bool/None is BOXED by its kind (so print/repr read it back as
+    # that value), an int is its own word, a container its pointer.
+    _dv, _ = ginf.box_word_value(gen, default_expr, dt, dv)
+    gen._copy(res, _dv)
+    gen._goto(bb_after)
+    gen._emit_label(bb_value)
+    _w = gen._call_expr('int64_t', f"mojo_{fname_raw}_word", [('void *', lp)])
+    gen._copy(res, _w)
+    gen._goto(bb_after)
+    gen._emit_label(bb_after)
+    gen._word_mark_boxed(res)
+    gen._word_mark_dyn(res)
+    return 'int64_t', res
 
 
 def _lnc_abs(gen, arg_pairs: list) -> tuple[str, str] | None:
@@ -13396,6 +13545,15 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
         _kr = _lower_minmax_keyed(gen, fname_raw, node, arg_pairs)
         if _kr is not None:
             return _kr
+    # `min(xs, default=d)`/`max(xs, default=d)` — an empty iterable answers
+    # the default. Checked before the plain arm below, which ignores every
+    # keyword but `key` and so answered 0 for `max([], default="none")`.
+    if (fname_raw in ('min', 'max') and len(arg_pairs) == 1
+            and not gen._locally_binds_name(fname_raw)
+            and 'default' in {k for k, _ in getattr(node, 'kwargs', []) or []}):
+        _dr = _lnc_minmax_default(gen, fname_raw, node, arg_pairs)
+        if _dr is not None:
+            return _dr
     if (fname_raw in ('min', 'max') and len(arg_pairs) == 1
             and not gen._locally_binds_name(fname_raw)
             and 'key' not in {k for k, _ in getattr(node, 'kwargs', []) or []}):

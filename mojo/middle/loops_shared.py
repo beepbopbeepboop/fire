@@ -261,6 +261,52 @@ def starred_slot_index(slots: list) -> int:
     return -1
 
 
+def enumerate_start_node(node):
+    """The `start=` expression of an `enumerate(...)` call, or None.
+
+    Both spellings Python allows: a second POSITIONAL argument and the
+    `start=` KEYWORD. The keyword one was silently dropped by the
+    `for`-statement and comprehension lowerings (only `node.args` was read), so
+    `for i, ch in enumerate(letters, start=1)` counted from 0 — containers/30
+    printed `0 'c'` where CPython prints `1 'c'`, with no error anywhere.
+    """
+    _args = getattr(node, 'args', None) or []
+    if len(_args) >= 2:
+        return _args[1]
+    for _k, _v in (getattr(node, 'kwargs', None) or []):
+        if _as_str(_k) == 'start':
+            return _v
+    return None
+
+
+def loop_elem_needs_kinded_read(gen, it_val: str, list_ptr: str) -> bool:
+    """True when an iterable's slots are described per slot at RUNTIME, so a
+    loop target must be the KINDED WORD `mojo_list_get_boxed` answers rather
+    than a value read through the single accessor its promoted element type
+    names.
+
+    The one rule, shared by the `for` statement (`_gen_for_list`), `enumerate`
+    (`_gen_for_enumerate`) and the comprehension `for` clause
+    (`_compr_enumerate_loop`): `_gen_for_list` had it and the two enumerate
+    paths did not, so `for i, v in enumerate(["", 0, None])` read every value
+    with `mojo_list_get_str` — the list's joined element type is `char *` —
+    which turned the int slot into `(char *)-1` (truthy, and a wild pointer
+    repr dereferenced: containers/30 SIGSEGV) and printed the None slot as
+    `''`. A slot no accessor can name is exactly what the runtime row is for.
+
+    An iterable whose element type the codegen knows NOTHING about is included
+    for the same reason `_gen_for_list` includes it: the value may carry a row
+    only the runtime can read (a returned list, a generator's drained output),
+    and a list with no row answers the identical word from
+    `mojo_list_get_boxed`, so the boxed read costs nothing there.
+    """
+    if (gen._word_has_slot_kinds(_as_str(it_val))
+            or gen._word_has_slot_kinds(_as_str(list_ptr))):
+        return True
+    return (_as_str(it_val) not in gen._elem_types
+            and _as_str(list_ptr) not in gen._elem_types)
+
+
 def starred_slot_name(slot: str) -> str:
     """The name a starred target slot binds: `'*rest'` -> `'rest'`. A slot
     with no star is returned unchanged, so a caller that has already found

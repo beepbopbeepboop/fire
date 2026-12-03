@@ -60,6 +60,7 @@ from mojo.middle.loops_shared import (
     _try_const_fold_int, _tuple_elem_value, _tuple_unpack_slot_elems,
     _emit_starred_slot_from_cstr, _emit_starred_slot_from_value,
     _emit_starred_slot_list, starred_slot_index, starred_slot_name,
+    loop_elem_needs_kinded_read, enumerate_start_node,
     ZipLongestFillRefusal,
 )
 
@@ -2246,8 +2247,9 @@ def _gen_for_enumerate(gen, node):
     # every `mojo_list_get_*` call); only the user-visible `cidx_var`
     # gets the start offset added.
     start_val = None
-    if len(node.iterable.args) >= 2:
-        _, start_raw = gen.lower_expr(node.iterable.args[1])
+    _start_node = enumerate_start_node(node.iterable)
+    if _start_node is not None:
+        _, start_raw = gen.lower_expr(_start_node)
         start_val = gen._cast('int64_t', start_raw)
 
     # PART 6 (2026-10-23, family S): `for i, byte in enumerate(s.bytes())` —
@@ -2349,6 +2351,13 @@ def _gen_for_enumerate(gen, node):
             list_ptr = gen._materialize_as_list(lst_type, lst_val)
 
     elem = gen._elem_of(list_ptr)
+    # The list's per-slot kinds, when the RUNTIME is the only one that knows
+    # them (see `loop_elem_needs_kinded_read`): the value slot is then the
+    # kinded word `mojo_list_get_boxed` answers and is declared `int64_t`,
+    # never the promoted element type. `for i, v in enumerate(["", 0, None])`
+    # read the int 0 as `""` and the None as `''` because the joined `char *`
+    # element type is exact for slot 0 alone (containers/30).
+    _kinded_elem = loop_elem_needs_kinded_read(gen, lst_val, list_ptr)
     gen._declare_var(idx_var, 'int64_t', force=not gimple_ctypes.TypeLattice.is_word_or_none(gimple_ctypes._var_of(gen, idx_var)))
     star_elem = None
     if val_is_star:
@@ -2362,7 +2371,7 @@ def _gen_for_enumerate(gen, node):
             'str': 'char *', 'double': 'double'}.get(
                 gimple_ctypes.TypeLattice.list_suffix(star_elem), 'int64_t'))
     elif not val_is_tuple:
-        val_ctype = elem if elem else 'int64_t'
+        val_ctype = 'int64_t' if _kinded_elem else (elem if elem else 'int64_t')
         force = _elem_name(gen.var_types.get(val_var)) not in (None, val_ctype)
         gen._declare_var(val_var, val_ctype, force=force)
         # An element of a sequence whose element kind nothing recorded is a
@@ -2453,6 +2462,14 @@ def _gen_for_enumerate(gen, node):
         gen._copy(f"{cval_var}", _sv)
         _emit_starred_slot_from_value(gen, starred_slot_name(raw_val),
                                       star_elem, cval_var, star_elem)
+    elif _kinded_elem:
+        # The slot's kind is a runtime fact: `mojo_list_get_boxed` answers a
+        # bare int verbatim and every other kind as a box the body's print /
+        # repr / arithmetic spell by kind. The target was declared `int64_t`
+        # above for exactly this store.
+        elem64 = gen._rt_call('int64_t', 'mojo_list_get_boxed', [f"{list_ptr}", idx_t])
+        gen._word_mark_boxed(cval_var)
+        gen._copy(f"{cval_var}", elem64)
     elif gimple_ctypes.TypeLattice.is_double(suf):
         gen._rt_into(cval_var, 'mojo_list_get_double', [f"{list_ptr}", idx_t])
     elif suf == 'str':

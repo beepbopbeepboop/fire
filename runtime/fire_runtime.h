@@ -2431,6 +2431,11 @@ float  mojo_div_float(float a, float b);
 int64_t mojo_max(void *args);
 int64_t mojo_min(void *args);
 int64_t mojo_sum(void *args);
+/* The extreme slot as its own kind's word (an int verbatim, every other kind
+ * boxed) -- the answer a MIXED list needs, since Python returns the winning
+ * argument itself: `max([3, 3.0, 2])` is the int 3. */
+int64_t mojo_max_word(void *args);
+int64_t mojo_min_word(void *args);
 double  mojo_max_double(void *args);
 double  mojo_min_double(void *args);
 double mojo_sum_double(void *args);

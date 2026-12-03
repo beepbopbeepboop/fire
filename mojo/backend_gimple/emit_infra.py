@@ -94,7 +94,7 @@ from mojo.middle.stmts_shared import _annotation_container_elem_type, _iter_ast
 # `_compr_list_loop`'s own comment and `starred_slot_index`'s docstring.
 from mojo.middle.loops_shared import (
     _emit_starred_slot_list, _single_loop_target_name, starred_slot_index,
-    starred_slot_name,
+    starred_slot_name, loop_elem_needs_kinded_read, enumerate_start_node,
 )
 
 # Separator for `function_calls`' `name<sep>index` composite strings — see
@@ -7292,6 +7292,33 @@ def _materialize_as_list(gen, src_type: str, value: str) -> str:
     the exact gap CODEGEN_all_any_dict_set_miscompile documented
     (that doc is gone, closed by this change).
     Fixing it here, once, closes it for all 5 call sites at once."""
+    src_type = gimple_ctypes._elem_name(src_type)
+    # An in-TU iterator-factory wrapper (`z = enumerate(x)` / `take(x, n)` /
+    # ... after the lift — a LAZY `_Enumerate_... *` / `_TakeIterator_... *`
+    # struct, not a container) is CONSUMED into the list its `__next__`
+    # would yield. This is the shared "give me a MojoList view" chokepoint, so
+    # the arm belongs here once: `list(z)` and `print(z)` each had their own
+    # copy of this probe, and every OTHER consumer walked the struct pointer
+    # as whatever the word looked like — `sorted(enumerate([5, 1]),
+    # key=lambda p: p[1])` reached the generic runtime-kind dispatch below,
+    # matched none of the three registries, and raised CPython's
+    # "object is not iterable" (containers/30's last line). The wrapper
+    # pointer may also arrive as a boxed word with its real type only in
+    # `_actual_types` (a module-global read-back), so resolve that first.
+    _wct = None
+    if (isinstance(src_type, str)
+            and gimple_ctypes.TypeLattice.ends_in_star(src_type)
+            and src_type[:-2] in getattr(gen, '_intu_prereg_structs', ())):
+        _wct = src_type
+    else:
+        _wact = gen._get_actual_type(src_type, value)
+        if (isinstance(_wact, str)
+                and gimple_ctypes.TypeLattice.ends_in_star(_wact)
+                and _wact[:-2] in getattr(gen, '_intu_prereg_structs', ())):
+            _wct = _wact
+            value = gen._cast(_wact, value)
+    if _wct is not None and gen._struct_defines_method(_wct[:-2], '__next__'):
+        return gen._materialize_in_tu_wrapper(_wct[:-2], value)
     if gimple_ctypes.TypeLattice.is_list(src_type):
         return value
     if gimple_ctypes.TypeLattice.is_dict(src_type):

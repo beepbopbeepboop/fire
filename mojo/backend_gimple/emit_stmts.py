@@ -1341,6 +1341,55 @@ def _lower_out_param_store(gen, node) -> bool:
     return True
 
 
+def _ost_opaque_list_store(gen, obj_v: str, idx_v: str, vtype: str, v: str,
+                           it: str) -> None:
+    """`<opaque word>[i] = v` as a MojoList element store.
+
+    One spelling for the three call sites that make this decision (a static
+    list, the runtime dispatch's list arm, and nothing else), so the element
+    type / accessor choice cannot drift between them. `obj_v` is an int64_t
+    word holding the list pointer; `it` is the key's lowered C type, unused
+    here but kept in the signature so the two halves of the store pair are
+    interchangeable at a call site (see `_ost_opaque_dict_store`)."""
+    ip = gen._new_temp('int64_t')
+    gen._cast_into(ip, 'int64_t', f"{obj_v}")
+    lp = gen._coerce_to_type('int64_t', 'MojoList *', ip)
+    idx64 = gen._cast('int64_t', idx_v)
+    # Get element type from the nested list
+    # First try _elem_of, then check _nested_elem_types, then default to int64_t
+    elem = gen._elem_of(obj_v)
+    if not elem or gimple_ctypes.TypeLattice.is_word(elem):
+        if obj_v in gen._elem_types:
+            elem = gen._elem_types[obj_v]
+        elif obj_v in gen._nested_elem_types:
+            elem = gen._nested_elem_types[obj_v]
+    elem = elem or 'int64_t'
+    suf = _list_store_suffix(gen, vtype, elem, v)
+    ev_cast = gen._cast_for_list(vtype, v, suf)
+    gen._rt_void(f"mojo_list_set_{suf}", [f"{lp}", f"{idx64}", ev_cast])
+
+
+def _ost_opaque_dict_store(gen, obj_v: str, idx_v: str, vtype: str, v: str,
+                           it: str, value_node, target_obj) -> None:
+    """`<opaque word>[k] = v` as a MojoDict value store.
+
+    The ONE store the statically-typed dict arm also uses
+    (`_emit_dict_int_value_store`); only the dict handle is a coerced int
+    here. It also records the module-global store's value type — a
+    module-scope dict is boxed as int64_t, so its store comes through THIS
+    shape and not the typed one, and without the record a later read of the
+    same global prints the stored double's bits."""
+    ip = gen._new_temp('int64_t')
+    gen._cast_into(ip, 'int64_t', f"{obj_v}")
+    dp = gen._coerce_to_type('int64_t', 'MojoDict *', ip)
+    _, key_tmp = gen._char_to_cstr(it, idx_v, True, True)
+    gen._emit_dict_int_value_store(dp, 'char *', key_tmp, vtype, v, value_node)
+    if isinstance(target_obj, IdentExpr) and msh.bare_global_read_plan(gen, target_obj.name)[0]:
+        _gjoined = _join_dict_store(gen, _as_str(target_obj.name), value_node, vtype)
+        if _gjoined is not None:
+            _note_global_dict_store(gen, target_obj, _gjoined)
+
+
 def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
     if _lower_out_param_store(gen, node):
         return
@@ -2949,45 +2998,64 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
                 # pointers (see mojo_isinstance).
                 _idx_is_str = ((gimple_ctypes.TypeLattice.is_str(it) or gimple_ctypes.TypeLattice.is_cstr(it))
                                or gimple_ctypes.TypeLattice.is_cstr(gen._get_actual_type(it, idx_v)))
-                _is_dict = (gimple_ctypes.TypeLattice.is_dict(actual_type)
-                            or (_idx_is_str and not (gimple_ctypes.TypeLattice.is_set(actual_type) or gimple_ctypes.TypeLattice.is_list(actual_type))))
-                if not _is_dict:
-                    # It's a list - cast to MojoList* and set element
-                    ip = gen._new_temp('int64_t')
-                    gen._cast_into(ip, 'int64_t', f"{obj_v}")
-                    lp = gen._coerce_to_type('int64_t', 'MojoList *', ip)
-                    idx64 = gen._cast('int64_t', idx_v)
-                    # Get element type from the nested list
-                    # First try _elem_of, then check _nested_elem_types, then default to int64_t
-                    elem = gen._elem_of(obj_v)
-                    if not elem or gimple_ctypes.TypeLattice.is_word(elem):
-                        if obj_v in gen._elem_types:
-                            elem = gen._elem_types[obj_v]
-                        elif obj_v in gen._nested_elem_types:
-                            elem = gen._nested_elem_types[obj_v]
-                    elem = elem or 'int64_t'
-                    suf = _list_store_suffix(gen, vtype, elem, v)
-                    ev_cast = gen._cast_for_list(vtype, v, suf)
-                    gen._rt_void(f"mojo_list_set_{suf}", [f"{lp}", f"{idx64}", ev_cast])
+                _static_dict = gimple_ctypes.TypeLattice.is_dict(actual_type)
+                _static_other = (gimple_ctypes.TypeLattice.is_set(actual_type)
+                                 or gimple_ctypes.TypeLattice.is_list(actual_type))
+                _is_dict = _static_dict or (_idx_is_str and not _static_other)
+                if _static_dict:
+                    _ost_opaque_dict_store(gen, obj_v, idx_v, vtype, v, it,
+                                           node.value, node.target.obj)
+                elif _static_other:
+                    _ost_opaque_list_store(gen, obj_v, idx_v, vtype, v, it)
                 else:
-                    # Default to dict (original behavior)
+                    # NO static answer: the word's real kind is a RUNTIME fact,
+                    # and the registries that answer it are the same three the
+                    # read side asks (DESIGN.html R1/R5). Guessing from the KEY
+                    # was the remaining crash in this class: a nested container
+                    # built by a helper (`tree.setdefault(dept, {})`, then
+                    # `tree[dept][person] = ...`) reached the store as an
+                    # OPAQUE word while its key was a STRING held in an int64_t
+                    # slot, so `_idx_is_str` was false, the guess said "list",
+                    # and `mojo_list_set_int` wrote into a dict header
+                    # (containers/37 SIGSEGV). A registered set is not
+                    # assignable by subscript at all, which is CPython's
+                    # TypeError rather than a header write.
                     ip = gen._new_temp('int64_t')
                     gen._cast_into(ip, 'int64_t', f"{obj_v}")
-                    dp = gen._coerce_to_type('int64_t', 'MojoDict *', ip)
-                    _, key_tmp2 = gen._char_to_cstr(it, idx_v, True, True)
-                    # The same one store the statically-typed arm above uses;
-                    # only the dict handle is a coerced int here.
-                    gen._emit_dict_int_value_store(dp, 'char *', key_tmp2,
-                                                  vtype, v, node.value)
-                    # A module-scope dict is boxed as int64_t, so its store
-                    # comes through THIS arm and not the typed one above:
-                    # without the record here the read of the same global
-                    # has no value type and prints the stored double's bits.
-                    _tgt = node.target.obj
-                    if isinstance(_tgt, IdentExpr) and msh.bare_global_read_plan(gen, _tgt.name)[0]:
-                        _gjoined = _join_dict_store(gen, _as_str(_tgt.name), node.value, vtype)
-                        if _gjoined is not None:
-                            _note_global_dict_store(gen, _tgt, _gjoined)
+                    isd = gen._call_expr('int', 'mojo_is_registered_dict', [('int64_t', ip)])
+                    bb_dict = gen._new_bb(); bb_not_dict = gen._new_bb()
+                    bb_list = gen._new_bb(); bb_not_list = gen._new_bb()
+                    bb_set = gen._new_bb(); bb_fallback = gen._new_bb()
+                    bb_after = gen._new_bb()
+                    gen._cond_goto(isd, bb_dict, bb_not_dict)
+                    gen._emit_label(bb_dict)
+                    _ost_opaque_dict_store(gen, obj_v, idx_v, vtype, v, it,
+                                           node.value, node.target.obj)
+                    gen._goto(bb_after)
+                    gen._emit_label(bb_not_dict)
+                    isl = gen._call_expr('int', 'mojo_is_registered_list', [('int64_t', ip)])
+                    gen._cond_goto(isl, bb_list, bb_not_list)
+                    gen._emit_label(bb_list)
+                    _ost_opaque_list_store(gen, obj_v, idx_v, vtype, v, it)
+                    gen._goto(bb_after)
+                    gen._emit_label(bb_not_list)
+                    iss = gen._call_expr('int', 'mojo_is_registered_set', [('int64_t', ip)])
+                    gen._cond_goto(iss, bb_set, bb_fallback)
+                    gen._emit_label(bb_set)
+                    gen._emit_call('void', '', 'mojo_raise_type_error',
+                                   [('char *', gen._intern_string(
+                                       "'set' object does not support item assignment"))])
+                    gen._goto(bb_after)
+                    gen._emit_label(bb_fallback)
+                    # Not one of the three registered containers: keep the
+                    # pre-existing heuristic answer for such a word.
+                    if _is_dict:
+                        _ost_opaque_dict_store(gen, obj_v, idx_v, vtype, v, it,
+                                               node.value, node.target.obj)
+                    else:
+                        _ost_opaque_list_store(gen, obj_v, idx_v, vtype, v, it)
+                    gen._goto(bb_after)
+                    gen._emit_label(bb_after)
             elif _dsw_sn and not gen._struct_defines_method(_dsw_sn, '__setitem__'):
                 # `d[k] = v` on a builtin-`dict` subclass with no
                 # `__setitem__` override: store into the backing MojoDict.

@@ -10,9 +10,6 @@ Reproduce one program: `python3 tools/pydiff.py tools/pydiff_corpus/containers/N
 | WRONG | `05_mixed_list.py` | 3 | `int:0` | `other` |
 | WRONG | `15_dict_int_keys.py` | 11 | `[-2, -1, 0, 1, 2, 3]` | `['-1', '-2', '0', '1', '2', '3']` |
 | WRONG | `16_dict_tuple_keys.py` | 10 | `[(-1, 0), (0, 0), (0, 1), (1, 0)]` | `['T1100032I100030I100030', 'T1100032I100030I100031', 'T1100032I100031I100030', 'T1100032I20002d31I100030']` |
-| CRASH | `29_sum_min_max.py` | 7 | `1.5` | `0.5` |
-| CRASH | `30_sorted_reversed_enumerate.py` | 7 | `1 'c'` | `0 'c'` |
-| CRASH | `37_nested_dict_list.py` | 1 | `{'eng': {'ann': 3, 'bo': 2}, 'ops': {'': 0, 'cy': 2}}` | `<no line>` |
 
 Status: open, re-measured 2026-12-02. This round closed `containers/19_dict_iter_views.py` and moved the FIRST difference of three more rows past the constructs it fixed:
 
@@ -228,3 +225,43 @@ where `d["a"]` prints `True` — a bool-valued dict records its domain as
 `int64_t` (`dict_literal_val_ctype` maps bool to int64_t), so the typed pop
 cannot see slot kind 3; the fix is a bool marker on the recorded domain, the
 shape `'mixedbox'` already gives `None`.
+
+## 2026-12-02 round (5): per-slot kinds decide min/max, enumerate and opaque stores
+
+Closed `29_sum_min_max`, `30_sorted_reversed_enumerate`, `37_nested_dict_list`
+(landed from the `pd-crashes` lane, commit `9a6deb8c4`). All three had one
+shape: the C type or accessor the codegen chose from a value disagreed with
+what the runtime holds, and the per-slot kinds row that says the truth was not
+consulted where the decision was made.
+
+- `29`: a `str` was missing from `_lnc_minmax`'s iterable shapes, so
+  `min("hello")` handed the string pointer to `mojo_min` as a `MojoList *`
+  header (SIGSEGV in `_mojo_sort_kind`); it now materializes the characters and
+  takes the element kind from the materialized list. The same round made
+  `min`/`max` of a MIXED numeric list answer the winning slot's own kind
+  (`mojo_{min,max}_word`), honoured `default=` for an empty iterable (with and
+  without `key=`; it was dropped, printing `0`), and made `mojo_sum_double`
+  add each slot by its own kind (`sum([0.5, 1])` was `0.5`).
+- `30`: `enumerate` chose its element accessor from the list's joined element
+  type and ignored the per-slot kinds row, so `["", 0, None]` read the int slot
+  as `(char *)-1` (truthy) and its repr dereferenced a wild pointer. The rule
+  `_gen_for_list` already had is now `loops_shared.loop_elem_needs_kinded_read`,
+  shared with the `for`-statement enumerate, the comprehension clause and
+  `list(enumerate(...))`; `enumerate(x, start=n)` honours the keyword form, and
+  `_materialize_as_list` consumes an in-TU iterator wrapper.
+- `37`: an opaque (`int64_t`) subscript STORE guessed list-vs-dict from the
+  KEY's static shape; the key was a string held in an `int64_t` slot, so it
+  emitted `mojo_list_set_int` into a `MojoDict` header. The store now
+  dispatches on `mojo_is_registered_dict/list/set` (raising CPython's
+  `TypeError` for a set) — the same registry evidence the read side asks.
+
+Corpus after this round (and the four above): **39 OK of 42**. The only
+remaining rows are `05`, `15`, `16`, whose design notes are above; whole-corpus
+pydiff also moved `funcs/24_genexpr_join_max.py` WRONG -> OK, with no program
+going from OK to anything and `test_gimple_runner.py` 709 passed / 0 failed.
+
+A stray observation, not part of this round: a subscript store on a
+statically-typed `MojoSet *` argument (`def put(x): x[0] = 3` called with
+`{1, 2}`) is a GCC error — "conversion to non-scalar type requested" from
+`_mojo_at_MojoSet` + struct copy; it fails identically on the commit before
+this round.

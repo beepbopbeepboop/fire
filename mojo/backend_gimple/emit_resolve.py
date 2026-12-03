@@ -70,6 +70,9 @@ from mojo.middle.resolve_shared import (
     _refine_generic_return_type, _sms_key, _str_literal_to_slit, _subst_idents, _type_expr_to_ann
 )
 from mojo.middle.calls_shared import user_dunder_repr_call
+# The enumerate-loop element-read rule, shared with the `for` statement and
+# `_gen_for_enumerate` (see its docstring in loops_shared).
+from mojo.middle.loops_shared import loop_elem_needs_kinded_read
 # gimple_gen_coro is reached via `gimple_codegen.gimple_gen_coro` below,
 # not a separate import of its own here -- see gimple_codegen.py's own
 # module-level `import gimple_gen_coro` and its comment on why a
@@ -5478,6 +5481,13 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
     val_var = parts[1] if len(parts) >= 2 and parts[1] else '_enum_val'
 
     elem = gen._elem_of(it_val)
+    # The list's per-slot kinds when only the RUNTIME knows them: the value
+    # slot is the kinded word `mojo_list_get_boxed` answers, bound as
+    # `int64_t`, not the promoted element type. Same rule as
+    # `_gen_for_enumerate` / `_gen_for_list` — see
+    # `loop_elem_needs_kinded_read`'s docstring for the crash it prevents
+    # (`[... for i, v in enumerate(mixed)]`, containers/30).
+    _kinded_elem = loop_elem_needs_kinded_read(gen, it_val, it_val)
     # `gi` collects `(source name, saved token)` for every binding this arm
     # makes, restored together at the loop's end. Both slots are a
     # comprehension's OWN bindings, so neither may take over the enclosing
@@ -5500,7 +5510,8 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
         _var_put(gen, val_var, 'int64_t')
     else:
         gi.append((val_var, ginf._compr_bind_target(gen, _as_str(val_var),
-                                               elem if elem else 'int64_t')))
+                                               'int64_t' if _kinded_elem
+                                               else (elem if elem else 'int64_t'))))
     # Emitted references go through _cname: _declare_var renames targets
     # colliding with C reserved identifiers (`index` is a POSIX function →
     # `_var_index`), and emitting the raw Python name wrote an UNDECLARED
@@ -5527,7 +5538,13 @@ def _compr_enumerate_loop(gen, node, gen0, res: str, res_type: str, it_val: str,
     # `_dyn_word_locals`), exactly as in the `for` statement's enumerate.
     if (not elem or gimple_ctypes.TypeLattice.is_word(elem)) and gimple_ctypes.TypeLattice.is_word(gimple_ctypes._var_of(gen, val_var)):
         gen._dyn_word_locals.add(_as_str(val_var))
-    if gimple_ctypes.TypeLattice.is_double(suf):
+    if _kinded_elem:
+        # A runtime-described slot (see `loop_elem_needs_kinded_read`): the
+        # kinded word, precisely as the `for`-statement enumerate reads it.
+        _ew = gen._rt_call('int64_t', 'mojo_list_get_boxed', [it_val, idx64])
+        gen._word_mark_boxed(val_c)
+        build.assign(gen, val_c, f"(int64_t) {_ew}")
+    elif gimple_ctypes.TypeLattice.is_double(suf):
         gen._rt_into(val_c, 'mojo_list_get_double', [it_val, idx64])
     elif suf == 'str':
         temp_str = gen._rt_call('char *', 'mojo_list_get_str', [it_val, idx64])
