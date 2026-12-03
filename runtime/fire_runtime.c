@@ -2555,6 +2555,49 @@ int64_t mojo_box_none(void)
  * under the kind it carries, so the list's per-slot kinds render it right: a
  * float box appends a double, a bool box a bool, a str box or a live heap
  * string a string, anything else an int. */
+/* The kind a slot ACTUALLY holds, for a slot whose compile-time kind is not
+ * known. `prior` is the caller's static element kind; it is passed as 'i' by
+ * every append site that has NO evidence (`mojo_list_append_word`, the codegen
+ * path for "append a word of unknown kind"), so an 'i' prior means "unknown"
+ * here rather than "proven int".
+ *
+ * Only kinds the runtime can PROVE are reported: a box carries its own kind, a
+ * str is positive `_reg_str` membership (or a live heap block), bytes/lists are
+ * their registries. A bare word keeps `prior`, because no registry can tell an
+ * int from a bool from None WITHOUT the compile-time kind that is missing.
+ *
+ * This is what a kinds row must be built from when the row describes slots
+ * that were appended before it existed. A row built from the blanket prior
+ * said 'i' for a string list, and every kinds-aware reader then spelled those
+ * slots as pointer decimals: `params/05_empty_list_made_inside` printed
+ * `[4301627464, 4301627472, 'b']` for `['x', 'y', 'b']`, because the list of
+ * strings recorded no row (a deliberate policy — the generic walker names
+ * those slots itself) and the first kinded append to it created one under
+ * prior 'i'. `params/36_mutate_list_arg` is the same failure one call away:
+ * `["x", 1] + ["copy"]` extends the left row with 'i' for the right side's
+ * undescribed string slot. */
+static char _slot_kind_derive(int64_t w, char prior)
+{
+    if (prior != 'i') return prior;
+    if (w == 0) return prior;
+    if (mojo_is_boxed(w)) {
+        MojoBox *bx = (MojoBox *)(intptr_t)w;
+        switch (bx->kind) {
+            case 'd': return 'd';
+            case 'p': return 'p';
+            case 'b': return MOJO_KIND_BOOL;
+            case 'n': return MOJO_KIND_NONE;
+            case 's': return MOJO_KIND_BYTES;
+            case 'l': return MOJO_KIND_LIST;
+            default:  return prior;
+        }
+    }
+    if (mojo_boxed_is_str(w)) return 'p';
+    if (mojo_is_registered_bytes(w)) return MOJO_KIND_BYTES;
+    if (mojo_is_registered_list(w)) return MOJO_KIND_LIST;
+    return prior;
+}
+
 static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
 {
     /* Append `raw` and extend the list's per-slot kinds string by `kind`.
@@ -2590,7 +2633,9 @@ static void _list_word_push(MojoList *l, char kind, int64_t raw, char prior)
         *(int64_t *)nb = ncap;
         buf = nb + 8;
         const char *old = (!fresh && r->kinds) ? r->kinds : NULL;
-        for (int64_t i = 0; i < n; i++) buf[i] = (old && old[i]) ? old[i] : prior;
+        for (int64_t i = 0; i < n; i++)
+            buf[i] = (old && old[i]) ? old[i]
+                                     : _slot_kind_derive(l->data[i], prior);
         if (!fresh && r->kinds && r->owned != 0) free(r->kinds);
     }
     buf[n] = kind;
@@ -5073,9 +5118,20 @@ MojoList *mojo_list_concat(MojoList *a, MojoList *b)
             char *kk = (char *)malloc((size_t)(na + nb) + 1);
             if (kk) {
                 size_t _la = ka ? strlen(ka) : 0, _lb = kb ? strlen(kb) : 0;
-                memset(kk, _fill, (size_t)(na + nb));
-                if (ka) memcpy(kk, ka, _la < (size_t)na ? _la : (size_t)na);
-                if (kb) memcpy(kk + na, kb, _lb < (size_t)nb ? _lb : (size_t)nb);
+                /* A source slot its own row does not describe is derived from
+                 * what the slot HOLDS, not blanketed as 'i': the whole point
+                 * of this row is describing a concatenation of lists whose
+                 * rows differ, and a string list records no row at all (see
+                 * `_slot_kind_derive` for the params/36 measurement). The
+                 * `_fill` fallback above still applies when the OTHER side is
+                 * a uniform row and the value itself cannot be classified —
+                 * the two answers agree on every slot they both describe. */
+                for (int64_t _i = 0; _i < na; _i++)
+                    kk[_i] = (_i < (int64_t)_la && ka[_i])
+                           ? ka[_i] : _slot_kind_derive(a->data[_i], _fill);
+                for (int64_t _i = 0; _i < nb; _i++)
+                    kk[na + _i] = (_i < (int64_t)_lb && kb[_i])
+                                ? kb[_i] : _slot_kind_derive(b->data[_i], _fill);
                 kk[na + nb] = '\0';
                 mojo_list_set_kinds(r, kk);
             }
@@ -5111,8 +5167,15 @@ MojoList *mojo_list_repeat(MojoList *l, int64_t n)
         const char *k = mojo_list_get_kinds(l);
         if (k && n > 0) {
             char *kk = (char *)malloc((size_t)(l->len * n) + 1);
+            /* An undescribed source slot (a string list carries no row) is
+             * derived per slot, exactly as `mojo_list_concat` does — see
+             * `_slot_kind_derive`. */
+            size_t _lk = strlen(k);
             for (int64_t rep = 0; rep < n; rep++)
-                memcpy(kk + rep * l->len, k, (size_t)l->len);
+                for (int64_t i = 0; i < l->len; i++)
+                    kk[rep * l->len + i] =
+                        (i < (int64_t)_lk && k[i]) ? k[i]
+                                                   : _slot_kind_derive(l->data[i], 'i');
             kk[l->len * n] = '\0';
             mojo_list_set_kinds(r, kk);
         }
