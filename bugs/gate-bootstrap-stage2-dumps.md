@@ -37,3 +37,20 @@ catches it). The `KeyError` is a compiled-dict read of a record's `'cursor'` key
 records: `emit_stmts` (`_list_iter_cursor`), `emit_calls` (`_rec` in the list-iteration helper),
 `cpp_core` (`_cpp_list_iter_cursor`). Next step: find which record lacks `'cursor'` in the
 compiled run, by printing the record's keys at the `rec['cursor']` sites in a copy.
+
+## Status 2026-12-02 (KeyError fixed in b36d7b330; the build is blocked by a new regression)
+
+The `KeyError: cursor` is resolved. Bisecting `myinterpreter.py` by chunk, then by function,
+isolated it to one function, `_mojo_next(iterator, *default)`, and then to the bare
+`next(name)` arm that bound a cursor for any name. In the compiled build,
+`_bind_bare_list_cursor` returned `None` for a non-`map` name, and the caller's
+`if _bare is not None` took that as a record and read `rec['cursor']`. The other lane landed
+the same fix as `b36d7b330` (a `_bare_list_is_single_pass` predicate). With it, a verification
+build dumps `myinterpreter.py` to exit 0 with no error output, and `test_gimple` is 481/0 and
+`compile_stdlib` has 0 failures.
+
+Blocked: stage2 no longer builds from HEAD. `gcc -fgimple` fails on `ownership_destruct.py`
+line 1446 (`names |= n`, "cannot convert to a pointer type"). See
+`bugs/CODEGEN_tuple_slot_set_word_unpack.md`. It was introduced by `c9f9094f1` (the
+returned-tuple slot join); the parent of that commit builds. Until it is fixed, the stage-2
+dumps and the rest of `make bootstrap` cannot be run from HEAD.
