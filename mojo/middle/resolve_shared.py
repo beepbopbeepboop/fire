@@ -598,8 +598,18 @@ def _quick_type_raw(gen, node) -> str:
             _rb, _ = _py_box_expr(gen, node.right)
             if not (_lb or _rb):
                 return _td
-        return gimple_ctypes._elem_name(
-            gimple_ctypes.TypeLattice.join(lt, rt))
+        _jt = gimple_ctypes._elem_name(gimple_ctypes.TypeLattice.join(lt, rt))
+        # Mirror `_lower_binary_tail`'s bool-arithmetic rule: the join of two
+        # `_Bool` operands is `_Bool`, but Python's bool is an int SUBCLASS and
+        # only `&`/`|`/`^` keep the bool type -- `True + False` is the int 1.
+        # Without the same widening here the emitter computes an int64_t and
+        # the PRINT/dispatch path still believes it holds a bool, so
+        # `print(r1 + r3)` emitted `mojo_repr_bool ((int)_t17)` and said
+        # `True` where CPython prints `1` (flow/36 line 17).
+        if (gimple_ctypes.TypeLattice.is_bool(_jt)
+                and node.op not in ('&', '|', '^')):
+            return 'int64_t'
+        return _jt
     if isinstance(node, gimple_ctypes.CompareChain):
         # Same as any single comparison above: a chained comparison
         # (`a < b < c`) always yields a bool, regardless of the operand
@@ -2153,6 +2163,13 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
     # `module_gen`'s container-vs-scalar refusal.
     unpacked_locals: set = set()
 
+    # The bool-visibility bookkeeping for the AssignStmt arm below: the names
+    # seeded as `_Bool` in the scratch `var_types` (so a later expression can
+    # read one), and the names that turned out to bind a NON-bool value too
+    # (which withdraws the seed for good).
+    _seeded_bools: set = set()
+    _nonbool_bindings: set = set()
+
     # This pre-pass runs before self.var_types is populated for this
     # function, so _quick_type(IdentExpr(param_name)) falls through to its
     # int64_t default for every parameter reference — e.g. `prefix, rest =
@@ -2255,6 +2272,34 @@ def _infer_local_var_types_core(gen, func: gimple_ctypes.FunctionDef) -> dict[st
                         if vname not in inferred:
                             inferred[vname] = []
                         inferred[vname].append(vtype)
+                        # A BOOL local is the one scalar this scan must make
+                        # visible to the statements AFTER its binding, because
+                        # `int64_t` erases it with no recovery path (an int 1
+                        # and True are the same word). Without this,
+                        # `pos = is_positive(n); both = pos and pos; return
+                        # both` typed `both` int64_t -- the join saw only the
+                        # `and` result, whose left operand was a name this
+                        # scratch table did not hold yet -- so the function
+                        # returned int64_t and `print(r1, r2, r3)` said
+                        # `1 0 0` where CPython says `True False False`
+                        # (flow/36). Seeded only while every binding of the
+                        # name so far is bool, so a name rebound to a str/int
+                        # keeps the ordinary unknown answer; the final join
+                        # over `inferred` is unchanged either way.
+                        if gimple_ctypes.TypeLattice.is_bool(vtype):
+                            if (vname not in gen.var_types
+                                    and vname not in _nonbool_bindings):
+                                _var_put(gen, vname, '_Bool')
+                                _seeded_bools.add(vname)
+                        elif vname in _seeded_bools:
+                            _seeded_bools.discard(vname)
+                            _nonbool_bindings.add(vname)
+                            gen.var_types.pop(vname, None)
+                        if _is_confident_scalar(gen, _as_node.value) or (
+                                isinstance(_as_node.value, gimple_ctypes.TupleExpr)
+                                and _zi < len(_as_node.value.elements)
+                                and _is_confident_scalar(gen, _as_node.value.elements[_zi])):
+                            confident_scalars.add(vname)
                         if _is_confident_scalar(gen, _as_node.value) or (
                                 isinstance(_as_node.value, gimple_ctypes.TupleExpr)
                                 and _zi < len(_as_node.value.elements)

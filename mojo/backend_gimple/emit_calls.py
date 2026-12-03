@@ -6128,6 +6128,25 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
         return 'char *', gen._call_expr('char *', 'mojo_str_from_word',
                                         [('int64_t', gen._to_int64(et, ev)), ('char *', enc), ('char *', err)])
 
+    # divmod(a, b) with a FLOAT operand: Python's float divmod is
+    # `(floor(a / b), a - floor(a / b) * b)` with the remainder taking the
+    # DIVISOR's sign. The generic entry point below declares both parameters
+    # `int64_t`, so `divmod(17.5, 5)` truncated its arguments and answered
+    # `(3, 2)` where CPython answers `(3.0, 2.5)` (flow/24); the pair also
+    # carries a per-slot kinds row so repr keeps the `.0`.
+    if (fname_raw == 'divmod' and len(node.args) == 2
+            and not gen._locally_binds_name('divmod')):
+        _dla, _dlv = gen.lower_expr(node.args[0])
+        _dlb, _dlv2 = gen.lower_expr(node.args[1])
+        if (gimple_ctypes.TypeLattice.is_double(_dla)
+                or gimple_ctypes.TypeLattice.is_c_float(_dla)
+                or gimple_ctypes.TypeLattice.is_double(_dlb)
+                or gimple_ctypes.TypeLattice.is_c_float(_dlb)):
+            return 'MojoList *', gen._call_expr(
+                'MojoList *', 'mojo_divmod_double',
+                [('double', gen._coerce_to_type(_as_str(_dla), 'double', _as_str(_dlv))),
+                 ('double', gen._coerce_to_type(_as_str(_dlb), 'double', _as_str(_dlv2)))])
+
     # pow(base, exp, mod): real Python's 3-arg modular-exponentiation
     # form -- integer semantics, entirely distinct from the ordinary
     # 2-arg pow(x, y) (which stays real-valued, routed to libc's own
@@ -6152,12 +6171,26 @@ def _lower_call(gen, node: gimple_ctypes.CallExpr) -> tuple[str, str]:
     # `print(pow(2, 10))` printed `1024.0` (min/minmax_args). mojo_ipow is the
     # same repeated-squaring loop the `**` operator already uses; it is only
     # valid for a non-negative exponent (a negative one is a FLOAT in Python,
-    # `pow(2, -1) == 0.5`, which the double path below still answers). Bind
-    # the exponent node ONCE: it is a literal here, but the check must not
-    # depend on that by re-reading a side-effecting expression.
+    # `pow(2, -1) == 0.5`, which the double path below still answers).
+    #
+    # The exponent is CONSTANT-FOLDED, not required to be an IntLiteral: a
+    # spelled-out constant expression (`pow(3, -1 + 3)`) is just as provably
+    # non-negative, and without the fold it took the double path and printed
+    # `9.0` where CPython prints `9` (flow/24). A genuinely runtime exponent
+    # still takes the double path, since its sign is a runtime fact this
+    # static dispatch cannot branch on.
+    _pow_exp_const = None
+    if fname_raw == 'pow' and len(node.args) == 2:
+        if isinstance(node.args[1], gimple_ctypes.IntLiteral):
+            _pow_exp_const = node.args[1].value
+        else:
+            try:
+                from mojo.middle.comptime import eval_const_int as _pow_ev_int
+                _pow_exp_const = _pow_ev_int(node.args[1], {})
+            except Exception:
+                _pow_exp_const = None
     if (fname_raw == 'pow' and len(node.args) == 2
-            and isinstance(node.args[1], gimple_ctypes.IntLiteral)
-            and node.args[1].value >= 0):
+            and _pow_exp_const is not None and _pow_exp_const >= 0):
         _pb, _pv = gen.lower_expr(node.args[0])
         if _pb in ('int64_t', 'int', '_Bool') or gimple_ctypes.TypeLattice.is_int_word(_pb):
             _pe = gen.lower_expr(node.args[1])
@@ -12487,15 +12520,16 @@ def _lnc_abs(gen, arg_pairs: list) -> tuple[str, str] | None:
         # through to the libc `abs`, which truncates to int: `abs(-3.5)`
         # returned `3` where CPython returns `3.5`. Wrong with no error
         # at all -- the one failure mode a test suite catches last --
-        # and every float `abs()` in the tree hit it. Same inline shape
-        # as the integer case, in the argument's own floating type so a
-        # `float`/`__fp16` keeps its precision instead of being widened
-        # and narrowed again.
+        # and every float `abs()` in the tree hit it.
+        #
+        # Through `mojo_abs_double` (fabs), NOT the inline conditional
+        # negation this used to emit: `-0.0 < 0` is false, so the inline
+        # answered `-0.0` where CPython's `abs(-0.0)` is `0.0`
+        # (flow/24). The double round-trip is exact for every float type
+        # here (abs only clears a sign bit), so no precision is lost.
         v = gen._ensure_local(at, av)
-        zero = gen._new_val(at, '(%s)0' % at)
-        neg = gen._cmp(v, '<', zero)
-        negv = gen._new_val(at, f'-{v}')
-        return at, gen._new_val(at, f'{neg} ? {negv} : {v}')
+        return at, gen._cast(at, gen._call_expr(
+            'double', 'mojo_abs_double', [('double', gen._cast('double', v))]))
     if at in _SCALAR_INT_TYPES or at == 'long long' or gimple_ctypes.TypeLattice.ends_in_star(at):
         v = gen._ensure_local('int64_t', av if not gimple_ctypes.TypeLattice.ends_in_star(at)
                                else gen._cast('int64_t', f"{av}"))
@@ -13677,6 +13711,40 @@ def _lower_named_call(gen, fname_raw: str, node: gimple_ctypes.CallExpr) -> tupl
             cond = gen._binop('_Bool', f"{cmp64}", f"{replace_op}", zero)
             acc = gen._new_val('char *', f'{cond} ? {cv} : {_as_str(acc)}')
         return 'char *', acc
+
+    # min/max over TWO OR MORE LISTS (`min([3, 1], [2, 9])`): Python compares
+    # them LEXICOGRAPHICALLY, element by element, and answers the winning
+    # argument itself. The generic arms below cannot: the numeric fold reads
+    # each argument as an int (a `MojoList *` pointer compared by address),
+    # and the "unsupported types" refusal answered a literal 0 -- CPython
+    # prints `[2, 9]` (flow/24). `mojo_list_cmp` is the same three-way
+    # predicate the `<` operator already uses for two lists, so the ordering
+    # rule (including an unorderable element pair, which raises TypeError)
+    # cannot drift between the two. The element codes come from the SAME
+    # `_eq_elem_code` the operator path uses: 0 when the list carries its own
+    # per-slot kinds row, else the list-wide element type.
+    if (fname_raw in ('min', 'max') and len(arg_pairs) >= 2
+            and not gen._locally_binds_name(fname_raw)
+            and all(gimple_ctypes.TypeLattice.is_list(t) for t, _ in arg_pairs)):
+        acc = _as_str(arg_pairs[0][1])
+        for _ap in arg_pairs[1:]:
+            cv = _as_str(_ap[1])
+            _ea = gex._eq_elem_code(gen, 'list', acc)
+            _eb = gex._eq_elem_code(gen, 'list', cv)
+            _cmp_i = gen._call_expr(
+                'int', 'mojo_list_cmp',
+                [('MojoList *', acc), ('MojoList *', cv),
+                 ('int', str(int(_ea))), ('int', str(int(_eb))),
+                 ('int', '0')])
+            _cmp64 = gen._cast('int64_t', _cmp_i)
+            _lzero = gen._new_val('int64_t', '(int64_t)0')
+            # min replaces the accumulator when it sorts AFTER the candidate,
+            # max when it sorts before; ties keep the first argument, as in
+            # the numeric and string folds.
+            _replace = '>' if fname_raw == 'min' else '<'
+            _cond = gen._binop('_Bool', f"{_cmp64}", f"{_replace}", _lzero)
+            acc = gen._new_val('MojoList *', f'{_cond} ? {cv} : {acc}')
+        return 'MojoList *', acc
 
     # min/max with unsupported types (e.g., struct pointers like SIMD):
     # Don't fall through to generic call which would incorrectly call

@@ -1947,6 +1947,7 @@ void        mojo_raise_type_error(char *detail);
  * operation rejects its ARGUMENT rather than failing to find something
  * (mojo_bytes_partition's empty separator). */
 void        mojo_raise_value_error(char *detail);
+void        mojo_raise_unpack_error(int64_t expected, int64_t got, int mode);
 void        mojo_frame_clear(int64_t w);
 int64_t     mojo_frame_get_attr(int64_t w, int64_t id);
 void        mojo_frame_set_attr(int64_t w, int64_t id, int64_t v);
@@ -2431,6 +2432,18 @@ double mojo_make_float(char *s);
 int mojo_make_bool(int val);
 double mojo_div_double(double a, double b);
 float  mojo_div_float(float a, float b);
+/* `abs(x)` of a float, as its own runtime entry point rather than an inline
+ * sign flip: `x < 0 ? -x : x` answers `-0.0` for `abs(-0.0)`, because -0.0 is
+ * not less than 0 (flow/24). fabs() clears the sign bit, which is what
+ * CPython's `abs` does and also keeps NaN/inf behaviour. Kept out of the
+ * generated C so gcc -fgimple never sees the libc builtin on a computed
+ * temp (the same `-fgimple` ICE class the integer `llabs` comment records). */
+double mojo_abs_double(double a);
+/* `divmod(a, b)` on FLOATS: the pair `(floor(a / b), a - floor(a / b) * b)`
+ * with Python's sign rule for the remainder. The integer entry point below
+ * reads its arguments as int64_t, so `divmod(17.5, 5)` answered (3, 2)
+ * instead of (3.0, 2.5) (flow/24). */
+MojoList *mojo_divmod_double(double a, double b);
 int64_t mojo_max(void *args);
 int64_t mojo_min(void *args);
 int64_t mojo_sum(void *args);

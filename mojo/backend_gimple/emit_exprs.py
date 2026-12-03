@@ -6606,6 +6606,18 @@ def _lower_binary_tail(gen, op: str, left_node, lt: str, lv: str,
     res_type  = '_Bool' if op in gimple_ctypes._CMP_OPS else gimple_ctypes.TypeLattice.join(lt, rt)
     if int_true_div:
         res_type = 'double'
+    # Python's `bool` is an int SUBCLASS, and only its BITWISE operators keep
+    # the bool type: `True + False` is the int 1, `True * 3` is 3, `True << 2`
+    # is 4, while `True & False` is the bool False. The join of two `_Bool`
+    # operands is `_Bool`, so an arithmetic op on two bools used to be computed
+    # into a `_Bool` temp -- `print(r1 + r3)` with r1, r3 bools said `True`
+    # where CPython prints `1` (flow/36 line 17). A float operand already
+    # answers `double` through the join/keyword arms above, so only the pure
+    # bool+bools-to-bool case needs widening here.
+    if (gimple_ctypes.TypeLattice.is_bool(res_type)
+            and op not in gimple_ctypes._CMP_OPS
+            and op not in ('&', '|', '^')):
+        res_type = 'int64_t'
 
     # Type system: Check BIT_WIDTH_PRESERVATION for arithmetic ops
     # `a | b` where either operand is a real MojoDict* is Dict.__or__ (key

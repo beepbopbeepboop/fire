@@ -14490,6 +14490,40 @@ void mojo_raise_value_error(char *detail) {
     mojo_raise();
 }
 
+/* `x, y = <iterable>` with the wrong number of elements. CPython's three
+ * spellings, verbatim:
+ *   too few, plain:   not enough values to unpack (expected N, got M)
+ *   too many:         too many values to unpack (expected N)
+ *   too few, starred: not enough values to unpack (expected at least N, got M)
+ * `mode` is 0 for an exact unpack (the runtime picks too-many vs too-few from
+ * the two counts) and 2 for the starred form (only "at least" can fail). The
+ * codegen used to read the elements by index with no length test at all, so
+ * `left, right = "10".split(",")` read a garbage second slot and the program
+ * continued with a value Python never produces (flow/16: `parse_pair("10")`
+ * took its ZeroDivisionError branch because the missing slot read as 0). The
+ * text is built here rather than in the caller because it interpolates both
+ * counts, and the caller has already branched on "length is acceptable". */
+void mojo_raise_unpack_error(int64_t expected, int64_t got, int mode) {
+    char msg[256];
+    if (mode == 2)
+        snprintf(msg, sizeof msg,
+                 "ValueError: not enough values to unpack (expected at least %lld, got %lld)",
+                 (long long)expected, (long long)got);
+    else if (got > expected)
+        snprintf(msg, sizeof msg,
+                 "ValueError: too many values to unpack (expected %lld)",
+                 (long long)expected);
+    else
+        snprintf(msg, sizeof msg,
+                 "ValueError: not enough values to unpack (expected %lld, got %lld)",
+                 (long long)expected, (long long)got);
+    char *heap_msg = strdup(msg);
+    mojo_exc_type_set(_MOJO_EXC_TAG_VALUEERROR);
+    mojo_exc_msg_set(heap_msg);
+    mojo_exc_obj_set(heap_msg);
+    mojo_raise();
+}
+
 /* `IndexError: <detail>` — the fifth typed raiser, same mechanism and same
  * hardcoded-tag derivation as the four above. Needed because an
  * out-of-range read used to answer a VALUE: `b'abc'[10]` and `b''[0]`
@@ -19335,6 +19369,30 @@ void *mojo_map(void *func, void *iterable) { (void)func; return iterable; }
    regularly-compiled translation unit, where it works correctly. */
 double mojo_div_double(double a, double b) { if (b == 0.0) mojo_raise_zero_division(); return a / b; }
 float  mojo_div_float(float a, float b)    { if (b == 0.0f) mojo_raise_zero_division(); return a / b; }
+
+/* `abs(x)` of a float: fabs clears the sign bit, so `abs(-0.0)` is `0.0`
+ * instead of the `-0.0` the inline `x < 0 ? -x : x` fold produces (flow/24).
+ * Libc fabs is fine here: this file is compiled as ordinary C, never under
+ * gcc -fgimple, so the builtin-on-a-computed-temp ICE that keeps `abs` an
+ * inline fold in the generated code cannot happen. */
+double mojo_abs_double(double a) { return fabs(a); }
+
+/* divmod(a, b) on floats. Python's floor division on floats floors toward
+ * minus infinity, and the remainder takes the DIVISOR's sign:
+ * `divmod(-17.5, 5)` is `(-4.0, 2.5)`. The tuple carries a per-slot kinds row
+ * ('d' for both slots) so repr prints `(3.0, 2.5)` and not `(3, 2)`; a list
+ * of raw double bits with no row prints as two huge integers (flow/24). */
+MojoList *mojo_divmod_double(double a, double b) {
+    if (b == 0.0) mojo_raise_zero_division();
+    double q = floor(a / b);
+    double r = a - q * b;
+    MojoList *out = mojo_list_new();
+    mojo_list_append_double_kinded(out, q, 'i');
+    mojo_list_append_double_kinded(out, r, 'd');
+    /* after the appends: a marked tuple refuses append */
+    mojo_mark_as_tuple(out);
+    return out;
+}
 
 /* Decimal string of an integer (heap-allocated). Used when a string is
    concatenated with a numeric operand (String + Int) so codegen never has

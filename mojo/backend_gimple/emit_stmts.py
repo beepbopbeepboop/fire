@@ -1517,6 +1517,10 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             before, after = targets[:_star_idx], targets[_star_idx + 1:]
             star_target = targets[_star_idx].operand
             n_before, n_after = len(before), len(after)
+            # `a, *b, c = xs` needs at least one element per non-starred target
+            # (CPython raises ValueError from the unpack itself, not from the
+            # slice); the starred remainder then takes whatever is left.
+            _unpack_len_guard(gen, 'MojoList *', f"{lp}", n_before + n_after, mode=2)
             elem_type = gen._elem_of(lp)
             suf = gimple_ctypes.TypeLattice.list_suffix(gimple_ctypes._elem_type_of(gen, lp))
             set_et = elem_type if elem_type != 'unknown' else 'int64_t'
@@ -1603,6 +1607,9 @@ def _gen_stmt_AssignStmt(gen, node: gimple_ctypes.AssignStmt) -> None:
             # RHS is a single iterable — lower it, then index each element
             vtype, v = gen.lower_expr(node.value)
             ggc._refuse_namedtuple_tuple_use(gen, vtype, 'unpacking')
+            # CPython's unpack raises ValueError on a length mismatch instead of
+            # reading past the end / dropping the excess (see _unpack_len_guard).
+            _unpack_len_guard(gen, vtype, v, len(targets))
             # A TAGGED nested generator tuple (`args` from
             # `for what, args in scan_opcodes(co):`, see
             # `_emit_generator_tuple_unpack`'s nested-slot path): destructure
@@ -7322,10 +7329,30 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
             _box_ct = gen._boxed_mut_locals[bind_name]
             build.assign(gen, f'{_box_dest}', f'({_box_ct}) {bound}')
     gen._last_was_terminal = False
-    _bscope = ginf._open_block_scope(gen)
-    for s in handler.body:
-        gen.gen_stmt(s)
-    ginf._close_block_scope(gen, _bscope)
+    # An early `return` INSIDE a handler must run the `finally` before it
+    # returns, exactly like one in the try body (`_gen_stmt_TryStmt`'s own
+    # `bb_finally` frame). The handler body used to be emitted with no frame,
+    # so `except X: return -1` emitted the `return` where it stood and the
+    # `finally` copy below became unreachable dead code:
+    # `try: ... except ZeroDivisionError: return -1 ... finally: print(...)`
+    # printed nothing for the handler's own finally (flow/15's `nested(0)`).
+    # The frame rewrites each return to `mojo_exc_pop (); goto <handler
+    # finally>;`, the landing pad below runs the finally once and returns the
+    # saved value. The fall-through path still runs the inline copy, and the
+    # landing pad is emitted AFTER it, so neither path runs it twice.
+    _hframe = None
+    if node.finally_body:
+        _hframe = ginf.new_emit_frame('try')
+        _hframe.bb_finally = gen._new_bb()
+        ginf.push_emit_frame(gen, _hframe)
+    try:
+        _bscope = ginf._open_block_scope(gen)
+        for s in handler.body:
+            gen.gen_stmt(s)
+        ginf._close_block_scope(gen, _bscope)
+    finally:
+        if _hframe is not None:
+            ginf.pop_emit_frame(gen)
     if node.finally_body:
         _bscope = ginf._open_block_scope(gen)
         for s in node.finally_body:
@@ -7334,6 +7361,23 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
     # Only emit goto if the exception handler didn't end with a return
     if not gen._last_was_terminal:
         gen._goto(bb_after)
+    # The early-return landing pad (see `_hframe` above): the handler body
+    # jumped here with the return value saved, and the finally copy just
+    # emitted is not on this path.
+    if _hframe is not None and _hframe.saw_return:
+        gen._emit_label(_hframe.bb_finally)
+        _bscope = ginf._open_block_scope(gen)
+        for s in node.finally_body:
+            gen.gen_stmt(s)
+        ginf._close_block_scope(gen, _bscope)
+        if _hframe.has_return_value:
+            gen._ret(f"{_hframe.return_value}")
+        else:
+            # A valueless `return;` in the handler: `_gen_stmt_ReturnStmt`
+            # rewrites a non-void `return` to a typed `return 0`/None temp,
+            # so this arm is the void (generator) body, exactly as
+            # `_gen_stmt_TryStmt`'s own deferred-return block documents.
+            gen._ret_void()
     if bind_name:
         if had_c_name:
             gen._c_names[bind_name] = restore_c_name
@@ -7347,6 +7391,52 @@ def _emit_except_handler(gen, handler, node, bb_after: str):
             gen._except_as_names.discard(bind_name)
     if _exc_obj_bound:
         gen._exc_obj_names.discard(bind_name)
+
+
+def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
+                      mode: int = 0) -> None:
+    """Emit CPython's `ValueError` when the iterable being unpacked has the
+    wrong length: `mode` 0 = exactly `n_targets`, 2 = at least (starred target).
+    The runtime picks the exact text from the two counts (see
+    `mojo_raise_unpack_error`).
+
+    The single-iterable unpack path below indexes each target's slot with no
+    length test, so a short iterable read past its end and a long one dropped
+    the excess -- both silently. `left, right = text.split(",")` on "10"
+    produced a garbage `right` (read as 0), so flow/16's `parse_pair("10")`
+    took a ZeroDivisionError branch where CPython raises ValueError from the
+    unpack itself. Emitted only for the containers whose length this runtime
+    can ask; a generator or an erased word keeps the old behaviour rather than
+    being materialized on a path that was never measured.
+    """
+    T = gimple_ctypes.TypeLattice
+    if T.is_list(vtype):
+        ln = gen._rt_call('int64_t', 'mojo_list_len', [f"{v}"])
+    elif T.is_cstr(vtype):
+        # A str unpacks its CHARACTERS, so the count is the codepoint count,
+        # not strlen of a UTF-8 byte sequence.
+        ln = gen._rt_call('int64_t', 'mojo_str_codepoint_len', [f"{v}"])
+    elif T.is_bytes(vtype):
+        ln = gen._rt_call('int64_t', 'mojo_bytes_len', [f"{v}"])
+    elif T.is_dict(vtype):
+        ln = gen._rt_call('int64_t', 'mojo_dict_len', [f"{v}"])
+    elif T.is_set(vtype):
+        ln = gen._rt_call('int64_t', 'mojo_set_len', [f"{v}"])
+    else:
+        return
+    n64 = gen._new_val('int64_t', f'(int64_t){n_targets}')
+    ok = gen._new_temp('_Bool')
+    gen._binop_into(ok, ln, '>=' if mode == 2 else '==', n64)
+    bb_ok = gen._new_bb()
+    bb_bad = gen._new_bb()
+    gen._cond_goto(f"{ok}", bb_ok, bb_bad)
+    gen._emit_label(bb_bad)
+    gen._rt_void('mojo_raise_unpack_error',
+                 [f'(int64_t){n_targets}', f'{ln}', f'(int64_t){mode}'])
+    # `mojo_raise` never returns, but -fgimple wants every branch to name its
+    # successor explicitly (the same rule every other raiser call obeys).
+    gen._goto(bb_ok)
+    gen._emit_label(bb_ok)
 
 
 def _gen_stmt_TryStmt(gen, node):
