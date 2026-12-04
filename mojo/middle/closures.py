@@ -20,6 +20,8 @@ Optional:
 """
 from __future__ import annotations
 
+import os
+
 from fire_compiler import (
     AssignStmt, AugAssignStmt, CallExpr, ExprStmt, ForStmt, FunctionDef,
     IdentExpr, IfStmt, LambdaExpr, MatchStmt, MemberExpr, NonlocalStmt,
@@ -121,14 +123,13 @@ def closure_lift_tag(ctx) -> str:
     _path = _as_str(getattr(ctx, '_current_filename', '') or '')
     if _path:
         try:
-            import os as _os
             import module_loader as _ml
             from mojo.middle.module_shared import module_qualifier as _mq
-            _ap = _os.path.abspath(_path)
+            _ap = os.path.abspath(_path)
             _pfx = _as_str(_ml.STDLIB_PATH).rstrip('/') + '/'
             if _ap.startswith(_pfx):
                 return _mq(_ml.module_name_for_path(_ap))
-            _parts = _ap.split(_os.sep)
+            _parts = _ap.split(os.sep)
             _stem = _as_str(_parts[-1])
             if '.' in _stem:
                 _stem = _stem.rsplit('.', 1)[0]

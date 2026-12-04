@@ -863,9 +863,16 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # Strictly additive: a module that declares the name keeps reading its
     # own field, and a name nobody declares (owner None) is untouched, so
     # both cost one dict-free `is None` comparison and nothing else.
+    # `_imp_fields` is None exactly when the name has no imported home. A None
+    # passed as a CALL ARGUMENT reaches the self-hosted compiled body as a
+    # non-None word (GIR stage 5c), so `_imp_fields is not None` was true for
+    # every plain module global and routed the read to the empty home
+    # (`__globals.`). The home/field strings are real strings, so they carry
+    # the same fact without the None test.
+    _has_imp_fields: bool = len(_imp_home) > 0 and len(_imp_field) > 0 and _imp_fields is not None
     _read_mod = gen._current_module_ctx or "root"
     _read_types = gen._module_global_field_type(_read_mod, name)
-    if _read_types is None and _imp_fields is not None:
+    if _read_types is None and _has_imp_fields:
         _read_types = _imp_fields
         _read_mod = _imp_home
     elif _read_types is None and _imp_pending:
@@ -1101,7 +1108,7 @@ def _lie_global_window(gen, _global_owner_mod, _imp_field, _imp_fields, _imp_hom
     # then formatted its ADDRESS (`_root_globals.4387891680`) for every
     # read of a module global.
     _field_name: str = ''
-    if _imp_fields is not None or _imp_pending:
+    if _has_imp_fields or _imp_pending:
         _field_name = gimple_ctypes._c_field_name(_imp_field)
     else:
         _field_name = gimple_ctypes._c_field_name(name)
@@ -1963,7 +1970,7 @@ def _stat_module_constant(gen, node):
     the build). None unless `node` is `<stat module name>.<UPPER_CASE int>`."""
     if not (isinstance(node.obj, gimple_ctypes.IdentExpr)
             and node.obj.name not in gen.var_types
-            and node.member.isupper() and node.member.startswith('S_')):
+            and _as_str(node.member).isupper() and _as_str(node.member).startswith('S_')):
         return None
     _imp = getattr(gen, 'imported_symbols', {}).get(node.obj.name) or {}
     if node.obj.name != 'stat' and _imp.get('module') != 'stat':
@@ -2230,18 +2237,17 @@ def _type_obj_static_name(gen, arg) -> str:
         _t = _elem_name(gen._quick_type(arg))
     except Exception:
         return ''
-    T = gimple_ctypes.TypeLattice
-    if T.is_double(_t) or T.is_c_float(_t):
+    if gimple_ctypes.TypeLattice.is_double(_t) or gimple_ctypes.TypeLattice.is_c_float(_t):
         return 'float'
-    if T.is_bool(_t):
+    if gimple_ctypes.TypeLattice.is_bool(_t):
         return 'bool'
-    if T.is_dict(_t):
+    if gimple_ctypes.TypeLattice.is_dict(_t):
         return 'dict'
-    if T.is_set(_t):
+    if gimple_ctypes.TypeLattice.is_set(_t):
         return 'set'
-    if T.is_bytes(_t):
+    if gimple_ctypes.TypeLattice.is_bytes(_t):
         return 'bytes'
-    if T.is_cstr(_t):
+    if gimple_ctypes.TypeLattice.is_cstr(_t):
         return 'str'
     # ONLY the plain `int` C type names a Python int. An `int64_t` is this
     # backend's word: it is also every erased pointer and every MIXED return
@@ -9809,20 +9815,19 @@ def _dict_key_store_kind(gen, key_node, ktype: str, kname: str = '') -> str:
       `ginf._dict_key_of`), so silence cannot change any reader's C type.
     """
     t = _as_str(ktype)
-    TL = gimple_ctypes.TypeLattice
-    if TL.is_bytes(t) or TL.is_cstr(t) or TL.is_str(t):
+    if gimple_ctypes.TypeLattice.is_bytes(t) or gimple_ctypes.TypeLattice.is_cstr(t) or gimple_ctypes.TypeLattice.is_str(t):
         return ginf._DICT_KEY_STR_MARKER
     if _is_none_literal(key_node):
         return ginf._DICT_KEY_MIXED_MARKER
-    if TL.is_int_word_or_bool(t):
+    if gimple_ctypes.TypeLattice.is_int_word_or_bool(t):
         return (ginf._DICT_KEY_INT_MARKER
                 if _provably_int_word(gen, key_node, kname)
                 else ginf._DICT_KEY_MIXED_MARKER)
-    if TL.is_double(t) or TL.is_c_float(t):
+    if gimple_ctypes.TypeLattice.is_double(t) or gimple_ctypes.TypeLattice.is_c_float(t):
         return (ginf._DICT_KEY_INT_MARKER
                 if _float_key_is_integral(key_node)
                 else ginf._DICT_KEY_MIXED_MARKER)
-    if TL.is_list(t) or TL.is_set(t) or TL.is_dict(t):
+    if gimple_ctypes.TypeLattice.is_list(t) or gimple_ctypes.TypeLattice.is_set(t) or gimple_ctypes.TypeLattice.is_dict(t):
         return ginf._DICT_KEY_MIXED_MARKER
     return ''
 

@@ -98,7 +98,9 @@ class _Solver:
                 new = sty.join(old, val)
             if new.key != old.key:
                 prog.vars[dst] = new
-                readers = self.depends.get(dst, {})
+                # Typed: an untyped `.get(...)` word iterates as a file (`mojo_file_lines`), and an
+                # unparametrized `dict` yields its keys as text; `dict[int, bool]` is the int-key iterator.
+                readers: dict[int, bool] = self.depends.get(dst, {})
                 for g in readers:
                     self.enqueue(g)
 

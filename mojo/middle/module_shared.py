@@ -1426,7 +1426,7 @@ def _gmi_collect_self_assigns(self, _sname: str, body, param_types: dict,
     # calls in `_emit_struct_method`. A fresh walk is still the source of truth
     # for the pinning test `every_ast_mutation_site_invalidates_the_walk_memo`-
     # style guard in test_gimple.py.
-    _key = (id(body), id(param_types), str(_sname))
+    _key = (id(body) * 2 + 1, id(param_types) * 2 + 1, str(_sname))  # odd: see exprtypes._nid
     _hit = _SELF_ASSIGN_MEMO.get(_key)
     if _hit is not None:
         _updates, _bool_hits, _dv_hits, _et_hits = _hit

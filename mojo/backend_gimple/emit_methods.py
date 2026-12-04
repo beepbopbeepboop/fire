@@ -1970,7 +1970,7 @@ def _uncompiled_module_marker(gen, node) -> str:
     # raise fired on them, and the self-hosted compiler died on its first
     # compile with
     #
-    #   NotImplementedError: ownership_check.check_module: module
+    #   NotImplementedError: ownership_check.check_module_ownership: module
     #   'ownership_check' is not compiled into this binary
     #
     # naming a module that was, from a call site (`gimple_codegen.

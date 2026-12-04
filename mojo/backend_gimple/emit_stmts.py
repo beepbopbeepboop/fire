@@ -7278,7 +7278,7 @@ def _gen_stmt_RaiseStmt(gen, node):
                     and _is_user_exception_class(gen, _rv_sn)):
                 _rv_vt, _rv_vv = gen.lower_expr(val)
                 gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id(_rv_sn)}"])
-                gen._rt_void('mojo_exc_obj_set', [f'(void *){_rv_vv}'])
+                gen._rt_void('mojo_exc_obj_set', [gen._cast('void *', f"{_rv_vv}")])
                 gen._rt_void('mojo_raise', [])
                 return
 
@@ -7306,7 +7306,7 @@ def _gen_stmt_RaiseStmt(gen, node):
                 and not gen._locally_binds_name(_ie_name)):
             _ie_t, _ie_v = gen.lower_expr(val)
             gen._rt_void('mojo_exc_type_set', [f"{gen._exc_type_id(_ie_name)}"])
-            gen._rt_void('mojo_exc_obj_set', [f'(void *){_ie_v}'])
+            gen._rt_void('mojo_exc_obj_set', [gen._cast('void *', f"{_ie_v}")])
             gen._rt_void('mojo_raise', [])
             return
 
@@ -7751,7 +7751,6 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     can ask; a generator or an erased word keeps the old behaviour rather than
     being materialized on a path that was never measured.
     """
-    T = gimple_ctypes.TypeLattice
     # The two literal arguments go through REAL temps each, at the top:
     # `_rt_void` takes VALUES, and an int64_t temp is what the WORD arm
     # below needs before the type dispatch runs. The temps are declared
@@ -7760,19 +7759,19 @@ def _unpack_len_guard(gen, vtype: str, v: str, n_targets: int,
     # operand).
     n64 = gen._new_val('int64_t', str(n_targets))
     _m64 = gen._new_val('int64_t', str(mode))
-    if T.is_list(vtype):
+    if gimple_ctypes.TypeLattice.is_list(vtype):
         ln = gen._rt_call('int64_t', 'mojo_list_len', [f"{v}"])
-    elif T.is_cstr(vtype):
+    elif gimple_ctypes.TypeLattice.is_cstr(vtype):
         # A str unpacks its CHARACTERS, so the count is the codepoint count,
         # not strlen of a UTF-8 byte sequence.
         ln = gen._rt_call('int64_t', 'mojo_str_codepoint_len', [f"{v}"])
-    elif T.is_bytes(vtype):
+    elif gimple_ctypes.TypeLattice.is_bytes(vtype):
         ln = gen._rt_call('int64_t', 'mojo_bytes_len', [f"{v}"])
-    elif T.is_dict(vtype):
+    elif gimple_ctypes.TypeLattice.is_dict(vtype):
         ln = gen._rt_call('int64_t', 'mojo_dict_len', [f"{v}"])
-    elif T.is_set(vtype):
+    elif gimple_ctypes.TypeLattice.is_set(vtype):
         ln = gen._rt_call('int64_t', 'mojo_set_len', [f"{v}"])
-    elif T.is_int_word_or_voidp(vtype):
+    elif gimple_ctypes.TypeLattice.is_int_word_or_voidp(vtype):
         # A WORD whose runtime kind is a CONTAINER (a dict subscript, a boxed
         # member, a call result typed `int64_t`): CPython's unpack raises
         # ValueError on a length mismatch, but with no static container type

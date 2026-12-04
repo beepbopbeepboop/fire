@@ -2128,7 +2128,7 @@ def _param_annotation_cached(gen, pname: str, ann_ctype, body) -> str | None:
     if cache is None:
         cache = {}
         gen._param_conflict_cache = cache
-    key = (id(body), _as_str(pname), _as_str(ann_ctype))
+    key = (id(body) * 2 + 1, _as_str(pname), _as_str(ann_ctype))  # odd: see exprtypes._nid
     got = cache.get(key)
     if got is not None:
         return got if got != '<none>' else None
