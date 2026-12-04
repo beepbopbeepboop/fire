@@ -2300,3 +2300,44 @@ accepts and forwards `gpu_target` (`gimple_codegen.py`, commit `cf871115a`);
 * **Issue 4** (contextlib async/coroutine in `cpp_async.py`: `frame.f_locals`/
   `f_settrace` refusal, `@contextlib.asynccontextmanager`, `contextvars`,
   `async` generator machinery): not started. NOT fixed.
+
+## 2026-12-04 — `_c_common_tables_parse_table_57bf70` + `_match_filter_forward_2dbb98` CLEARED (caller-side weak stub)
+
+The two remaining link symbols are fixed (commit `fc35a24`). Approach: NOT
+canonicalizing call sites (a single all-`int64_t`/`_def_param_ctypes`
+canonical, tried first, broke `read_table` which legitimately matches
+today). Instead:
+
+- `_unsupported_generator_names` is **shared across temp_gens** in a
+  closure (`emit_resolve.py::_compile_imported_module`, like
+  `_imported_struct_home`); and
+- `module_gen.py`'s `/* from <module> */` import-extern block, when `safe`
+  names a skipped generator, ALSO appends a **WEAK** stub under `safe`
+  with the exact `signature` just declared (calls use `safe`; prototype
+  matches the caller extern). `_gmp_refuse_or_stub_generators`' own stub
+  under a different spelling coexists harmlessly (WEAK).
+
+`_c_common_tables_parse_table_57bf70` (`c_common.tables.parse_table`,
+arity-6 generator; stub was `..._9f0256`) and `_match_filter_forward_
+2dbb98` (`c_analyzer.match.filter_forward`, arity-2 generator refused on
+unresolved `set(...)`; stub was `..._d07985`) are no longer undefined.
+
+### Verified
+fresh-cache `fire.py build` of `.tmp/ca/c_analyzer/__main__.py` **twice**:
+`Built`, exit=0; `ld` reports NO `_c_common_tables_parse_table_57bf70`,
+`_match_filter_forward_2dbb98`, `_c_common_tables_read_table_*`,
+`_logging_Printer_*`; no `-Wint-conversion`. `compile_stdlib.py`
+`FAILED: 0 (0,0)`; `build_stdlib_dylib.py` exit=0, 0 `skip`;
+`test_gimple_generator_runner` 501/13-pre-existing (A/B same 13);
+`test_dump_full_reports_closure_stubs` 5/5; `test_gimple_class_method_
+import_inlined`; `py_compile`. `dangling_doc_refs --ratchet` clean.
+
+### Still open
+linking succeeds; remaining are NOT link-symbol issues in this doc:
+- runtime `AttributeError: pprint` on the built c-analyzer;
+- `read_table`/`parse_table`/`filter_forward` are LINK-fixed via WEAK stub
+  but still print `unavailable in compiled mode` and return 0 at RUNTIME
+  (need real cpp-generator eligibility; `filter_forward`'s `set(...)`);
+- Issue 2 (`parent`), Issue 3 (stale `anonymous_names`), Issue 4
+  (contextlib async/coroutine), relative/absolute module-name
+  canonicalization, and `_UnsupportedGeneratorShape` on `filter_forward`.
